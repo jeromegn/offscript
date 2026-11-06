@@ -1,92 +1,112 @@
-# Oxc native frontend: stage 3h island increment
+# Oxc native frontend: merged-head repair and body lowering
 
-Branch: `agent/oxc-frontend`; base `b2dd9289`. This increment advances step 1;
-full tests/js threshold-2 `FERROSCRIPT_OXC_NATIVE_STATS=assert` is still open.
-Do not advance to the body-fallback groups until the remaining islands are done.
+Branch: `agent/oxc-frontend`; session base `659321c7`.
+Strategy: body tier-up only. No further native-island migration this session.
 
-## Changes
+## Repair checkpoint
 
-- Named class expressions and class declarations with static method keys and
-  identifier/null heritage use oxc class plans and selected child stub headers.
-  They create the immutable inner class binding, preserve its TDZ during heritage
-  evaluation, initialize the declaration's outer binding only after successful
-  class evaluation, and restore the enclosing scope on exceptions. Anonymous
-  classes keep their existing path, without the name scope or exception region.
-- These class expressions/declarations also work in contextual derived owners;
-  the accepted heritage shapes read bindings without consuming the owner's
-  derived receiver. Contextual assignments retain ordinary reference evaluation.
-- Nested method objects recursively validate the entire object tree before
-  emission. Nested functions/classes share the owner's facts; nested objects do
-  not acquire separate island ordinals. Existing oxc object emission preserves
-  method home objects, computed keys, property order and inferred names.
-- Tiered lazy cache identity is v53. No runtime ABI or serialized layout change.
-  No tier 0 emission or `src/tier0/direct.rs` changes.
+- Merged lazy-emit `5c355ec8` as `ea7dfc65`, resolving the cache identity.
+- `0a9e004a` fixes duplicate mapped parameters: oxc omitted the Scope operand
+  of `fs_finish_mapped_arguments`, producing invalid Wasm when lazy emission
+  finally promoted `duplicate` in `oxc-native-lowering.js`.
+- The full independent inf run exposed one more eligibility hole:
+  `using-in-for-head.js`, both optimization settings. For-head declarations
+  bypass the statement visitor; resource declarations now reject deferred
+  placeholders and keep ordinary eager eligibility, rather than compiling
+  natively on first call.
+- Repair cache identity v55; body migration cache identity v56. No runtime ABI
+  or serialized record layout change.
 
-## Validation and counters
+Repair validation (`target/body-fallback/`):
 
-Scratch logs and measurements: `target/stage3h/`.
+- Full linked corpus: 794 cases at inf and 794 at 2, zero failures.
+- Full library: 346 passed, 20 ignored, zero failures.
+- Full independent corpus: 794 cases per threshold, zero regressions;
+  four unchanged off/tiered `with` failures per run. Inf verifies zero
+  first-call native compilations. The final inf rerun includes the resource
+  eligibility repair; focused eligibility checks also pass at inf and 2.
+- The focused duplicate-parameter regression passes in both optimization modes.
 
-- New `oxc-native-named-class-islands` and `oxc-native-nested-object-islands`,
-  threshold 2 with `STATS=assert`, both optimization settings: 4 cases,
-  44 interpreter entries, 24 promotions; islands 14/14 oxc and promoted bodies
-  24/24 oxc; zero Boa fallbacks or failures (`islands-final.log`).
-- The new fixtures check inner-name identity after outer reassignment, immutable
-  names, heritage TDZ and exception recovery, contextual derived owners,
-  retained closures, nested method homes and computed/inferred property names.
-  Owners in the named-class fixture stay cold to isolate the island seam; hot
-  owners containing declarations/try still require the later body migration.
-- Existing `oxc-native-class`, `oxc-native-object`, `tier0-class-body-context`:
-  14 cases, 246 interpreter entries, 168 promotions, zero failures. Counters:
-  islands 40 / oxc 32 / Boa 8; bodies 168 / oxc 144 / Boa 24. These are focused
-  selection counters, not full-corpus coverage (`existing.log`).
-- Independent script units, new fixtures at inf and 2: 4 cases per threshold,
-  zero regressions. Inf also asserts that nothing compiles natively.
-- Ordinary whole modules, new fixtures: default and unoptimized, 4/4 pass.
-- Test262 threshold 2: `language/statements/class/name-binding` and
-  `language/expressions/object/method-definition`: 569/569 variants pass in each
-  optimization setting (`test262-final.log`, `test262-optimized-final.log`).
-  The earlier optimized receipt was invalidated by a concurrent binary rebuild
-  and is excluded.
-- No checkpoint gates or full library/corpus runs; the integrator owns them.
+## Body changes
 
-## Zoo parity
+- Try/catch/finally lowers directly from oxc, with lexical-environment restoration
+  on abrupt exits and completion-aware finally lowering. Protected returns do
+  not use self tail calls. Destructuring catches retain the general fallback:
+  their binding instantiation needs a separate TDZ plan.
+- Lexical arrows use the existing constructor-cell ABI for this/new.target/super.
+  This cells are shared through nested arrows and parameter defaults; derived
+  initialization is published back to saved closures. Arrow super calls share
+  the same AST-independent lowering as Boa, including constructor-hook metadata,
+  reentrant initialization checks and argument ordering.
+- Supported native children, including derived constructors with arrows, lower
+  eagerly through oxc. Lexical new.target no longer rejects an entire owner.
+  Metadata decoding is done once per invocation only when required.
+- Super receivers are checked before computed keys and cached in a local for
+  property access/calls. This uses ordinary instructions on both encoding paths.
+  Super argument values survive suspension; completed argument buffers and
+  spread temporaries are cleared.
 
-`bench/tier0/steady.py` through the scratch filtering wrapper, release probe built
-with `scripts/agent-cargo.sh rustc --release --locked --example tier0_steady`.
-CPU 4, median of three instruction samples, eager versus threshold 2, setup
-subtracted. Final raw data: `target/stage3h/zoo-final.json`.
+## Body validation
+
+- Final encode-checked linked selection: 18 cases / 250 promotions, zero failures;
+  240 bodies oxc / 10 Boa. Includes new `oxc-native-body-context`, existing
+  `oxc-native-class*`, `oxc-native-object*`, `tier0-class-body-context`, and
+  `oxc-native-lowering`, threshold 2, both optimization settings.
+- New fixture: 2 cases / 36 promotions, every promoted body uses oxc. It covers
+  catch scope/retained closures, return/finally overrides, nested new.target,
+  this before/after super, repeated super calls, parameter-default arrows,
+  eager nested constructors, fields with direct super, and async arrow super
+  calls with argument suspension. The pre-existing async-creation island still
+  uses its general fallback; whole-fixture strict island assertions do not apply.
+- Existing selection: 16 cases / 214 promotions, zero failures; 204 bodies oxc,
+  10 Boa. The original 24 body fallback cases drop to 10 (12 sites to 5).
+- New fixture also passes ordinary whole modules and independent units at inf
+  and 2, in both optimization modes; independent inf checks zero promotions.
+- Test262 threshold 2: `language/statements/try` and
+  `language/expressions/super`, 570/572 passing in both optimization settings.
+  Both `try/completion-values.js` failures reproduce with tiering off with the
+  identical `39` versus `undefined` diagnostic. Optimized selection rerun after
+  the final conservative catch guard.
+
+## Zoo recheck
+
+Final-source release probe, CPU 4, median of three instruction samples,
+linked eager versus linked threshold 2, setup subtracted:
 
 | Benchmark | Threshold-2 instruction delta |
 | --- | ---: |
-| raytrace | -1.56% |
-| richards | -0.06% |
-| deltablue | +0.39% |
+| raytrace | -1.564% |
+| richards | -0.058% |
+| deltablue | +0.392% |
 
-All meet the +5% limit and reproduce restored parity. The probe was rebuilt
-from the final source before measurement; other lane validation had finished.
+All meet the +5% limit. Raw results: `target/body-fallback/zoo-final.json`.
+This is the focused steady-state check, not the integrator's compile/size gate.
 
-## Cost review and remaining work
+## Cost and remaining work
 
-Class headers borrow the compatibility tree without cloning bodies/elements.
-One boxed class name is copied per named plan and dies with the owner's facts;
-no names are allocated for anonymous plans, although every plan carries the
-optional-name field. Nested preflight and emission each
-walk the supported object tree once and reuse existing child lookups; there is
-no per-nesting-level copy of the subtree, new cache or retained arena. Named
-classes require the same runtime name Scope as the general path. Declaration-only
-owners now require an oxc owner parse; owners with other islands share it.
-Preparation time, resident memory and generated-code-size savings were not
-measured; frontend migration alone does not establish savings.
+No new persistent cache or retained AST. Catalog flags are reused rather than
+rescanning arrow bodies; the nested-constructor super-cell vector is allocated
+only for owners containing nested derived constructors and dies with compilation.
+Most functions gain no runtime locals or allocation. Lexical new.target is read
+once; super receiver decoding is reused within each reference. This-only derived
+arrow cells are materialized on demand; constructors whose arrows can call super
+keep the existing six-slot cell and refresh protocol. Spread super calls still
+build a temporary Array and copy its elements into JSArgs; ordinary fixed-arity
+super calls use JSArgs directly. Resident memory and preparation savings were
+not measured; no reduction is claimed.
 
-Step 1 remains incomplete: fields/private elements/static blocks, computed class
-keys and heritage beyond identifiers/null, contextual variable-list islands and
-nested object values outside the recursive supported shapes still need the
-correct general path. Then migrate Boa body fallbacks by identifier, largest
-first; eager children; derived-arrow cells; and nested-body laziness. Compatibility
-header construction, traversal and nested-body rescans also remain. The exploratory
-hot-owner named fixture exposed body fallbacks for its declaration, try/catch
-owner and derived constructor; they are not island-counter failures.
+Five body fallback sites remain in `tier0-class-body-context.js` (two cases each):
 
-Integrator lane-check directories: `language/statements/class/name-binding`,
-`language/expressions/object/method-definition`. Also run the full library and
-independent corpus checks required by the merge queue.
+- id 4, Derived constructor: nested class with a static field.
+- id 23, Fields.operations: optional/private operations and assignment patterns.
+- id 27, Fields.outer: nested named class with private fields/accessors.
+- id 30, IslandSuper constructor: contextual complex heritage and static field.
+- id 33, classTarget: new.target in nontrivial class heritage.
+
+Next: port those body shapes through an engine-owned class/private plan; retain
+fallbacks until complete guards and instantiation semantics exist. General eager
+Boa child paths and independently lazy native nested bodies remain. No island
+coverage claim is made for the preparation path being replaced by prep-no-boa.
+
+Integrator directories: `language/statements/try`, `language/expressions/super`,
+`language/expressions/arrow-function`, `language/expressions/new.target`.

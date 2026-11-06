@@ -79,11 +79,29 @@ pub(crate) fn translate(
                 })
                 .collect();
             classes.sort_unstable_by_key(|c| c.start);
+            // Propagate only along lexical arrow edges; ordinary functions and
+            // methods establish independent constructor contexts. One reverse
+            // pass avoids rescanning each constructor's subtree.
+            let nested = &catalog.functions[root + 1..];
+            let mut arrow_super = if nested.iter().any(|f| f.kind == Kind::DerivedConstructor) {
+                vec![false; catalog.functions.len()]
+            } else {
+                Vec::new()
+            };
+            for index in (root + 1..arrow_super.len()).rev() {
+                let f = &catalog.functions[index];
+                if f.kind == Kind::Arrow {
+                    if let Some(parent) = f.parent {
+                        arrow_super[parent as usize] |= f.super_call || arrow_super[index];
+                    }
+                }
+            }
             let mut plans: Vec<_> = catalog
                 .functions
                 .iter()
+                .enumerate()
                 .skip(root + 1)
-                .map(|f| {
+                .map(|(index, f)| {
                     let at =
                         |unit: u32| source.base_unit + unit.saturating_sub(source.prefix_units);
                     let constructor =
@@ -101,6 +119,12 @@ pub(crate) fn translate(
                         strict: f.strict,
                         own_arguments: f.kind != Kind::Arrow && f.implicit_arguments,
                         mapped_arguments: f.mapped_arguments && f.needs_arguments,
+                        captures_lexical: f.needs_this
+                            || f.new_target
+                            || f.super_property
+                            || f.super_call,
+                        new_target: f.new_target,
+                        super_cell: f.kind == Kind::DerivedConstructor && arrow_super[index],
                         name: f
                             .name
                             .map(|name| translator.interner.get_or_intern(catalog.name(name))),
@@ -129,6 +153,8 @@ pub(crate) fn translate(
                             .bindings
                             .iter()
                             .any(|b| b.scope != 0 && catalog.name(b.name) == "undefined"),
+                    constructor_hooks: environment.constructor_hooks
+                        || context.is_some_and(|c| c.constructor_hooks),
                     ..environment
                 },
                 plans,
@@ -163,9 +189,6 @@ fn with_function<T>(
         usize,
     ) -> T,
 ) -> Result<Option<T>> {
-    if contextual {
-        return Ok(None);
-    }
     let arena = oxc_allocator::Allocator::default();
     let context = crate::early_errors::Context {
         strict: function.enclosing_strict
@@ -316,8 +339,7 @@ fn with_function<T>(
     if catalog.functions.iter().skip(root).any(|f| {
         f.direct_eval
             || f.with
-            || (f.new_target && f.kind == Kind::Arrow)
-            || (f.super_call && f.kind != Kind::DerivedConstructor)
+            || (f.super_call && !matches!(f.kind, Kind::DerivedConstructor | Kind::Arrow))
             || !matches!(
                 f.kind,
                 Kind::Function
@@ -334,20 +356,18 @@ fn with_function<T>(
     }) {
         return Ok(None);
     }
-    if function.candidate.kind == jawsm::lazy::LazyKind::DerivedConstructor
-        && catalog
-            .functions
-            .iter()
-            .skip(root + 1)
-            .any(|f| f.kind == Kind::Arrow)
-    {
-        return Ok(None);
-    }
     let wat = emit(
         &native,
         jawsm::oxc::Environment {
             strict: record.strict,
             derived: function.candidate.kind == jawsm::lazy::LazyKind::DerivedConstructor,
+            lexical_cell: contextual,
+            constructor_hooks: function.candidate.initializers,
+            super_cell: function.candidate.kind == jawsm::lazy::LazyKind::DerivedConstructor
+                && catalog.functions.iter().skip(root + 1).any(|f| {
+                    f.parent == Some(root as u32) && f.kind == Kind::Arrow && f.super_call
+                }),
+            new_target: record.new_target,
             own_arguments: !native.arrow && record.implicit_arguments,
             mapped_arguments: record.mapped_arguments && record.needs_arguments,
             name: record.name.map(|id| catalog.name(id)),

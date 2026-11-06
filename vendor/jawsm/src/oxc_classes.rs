@@ -1178,22 +1178,6 @@ pub(crate) fn supports(class: &o::Class<'_>) -> bool {
             let o::ClassElement::MethodDefinition(method) = element else {
                 return false;
             };
-            if method.kind == o::MethodDefinitionKind::Constructor && class.heritage.is_some() {
-                struct Arrows(bool);
-                impl<'a> Visit<'a> for Arrows {
-                    fn visit_arrow_function_expression(
-                        &mut self,
-                        _: &o::ArrowFunctionExpression<'a>,
-                    ) {
-                        self.0 = true;
-                    }
-                }
-                let mut arrows = Arrows(false);
-                arrows.visit_function(&method.value, oxc_syntax::scope::ScopeFlags::empty());
-                if arrows.0 {
-                    return false;
-                }
-            }
             crate::oxc::supports(&crate::oxc::Function {
                 params: &method.value.params,
                 body: method.value.body.as_deref(),

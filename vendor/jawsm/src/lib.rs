@@ -4480,6 +4480,37 @@ impl WasmTranslator {
     /// constructor was entered with and [5] its call metadata. The constructor
     /// reads the binding back from the cell (see `derived_cell_refresh`).
     fn translate_arrow_super_call(&mut self, call: &boa_ast::expression::SuperCall) -> InstructionsList {
+        self.translate_arrow_super_call_with(|translator, arguments, argument_temp| {
+            let mut instructions = Vec::new();
+            if call.arguments().iter().any(|arg| matches!(arg, Expression::Spread(_))) {
+                instructions.extend(translator.translate_spread_arguments(call.arguments(), arguments));
+            } else {
+                instructions.extend(vec![
+                    W::ref_null_any(),
+                    W::i32_const(call.arguments().len() as i32),
+                    W::array_new("$JSArgs"),
+                    W::local_set(arguments),
+                ]);
+                for (index, argument) in call.arguments().iter().enumerate() {
+                    instructions.extend(translator.translate_expression(argument, true));
+                    instructions.extend(vec![
+                        W::local_set(argument_temp),
+                        W::local_get(arguments),
+                        W::ref_cast(WasmType::r#ref("$JSArgs")),
+                        W::i32_const(index as i32),
+                        W::local_get(argument_temp),
+                        W::array_set("$JSArgs"),
+                    ]);
+                }
+            }
+            instructions
+        })
+    }
+
+    fn translate_arrow_super_call_with(
+        &mut self,
+        lower_arguments: impl FnOnce(&mut Self, &str, &str) -> InstructionsList,
+    ) -> InstructionsList {
         assert!(
             self.uses_derived_lexical_this_cell(),
             "unsupported super() outside a derived constructor or its arrow functions"
@@ -4516,27 +4547,7 @@ impl WasmTranslator {
             W::call("$get_own_prototype"),
             W::local_set(&super_constructor),
         ];
-        if call.arguments().iter().any(|arg| matches!(arg, Expression::Spread(_))) {
-            instructions.extend(self.translate_spread_arguments(call.arguments(), &arguments));
-        } else {
-            instructions.extend(vec![
-                W::ref_null_any(),
-                W::i32_const(call.arguments().len() as i32),
-                W::array_new("$JSArgs"),
-                W::local_set(&arguments),
-            ]);
-            for (index, argument) in call.arguments().iter().enumerate() {
-                instructions.extend(self.translate_expression(argument, true));
-                instructions.extend(vec![
-                    W::local_set(&argument_temp),
-                    W::local_get(&arguments),
-                    W::ref_cast(WasmType::r#ref("$JSArgs")),
-                    W::i32_const(index as i32),
-                    W::local_get(&argument_temp),
-                    W::array_set("$JSArgs"),
-                ]);
-            }
-        }
+        instructions.extend(lower_arguments(self, &arguments, &argument_temp));
         instructions.extend(vec![
             W::local_get(&super_constructor),
             W::call("$fs_require_constructor"),
