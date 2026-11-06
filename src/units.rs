@@ -1076,6 +1076,7 @@ fn unit_passes(
     arities: &crate::numeric_locals::RuntimeArities,
     lazy: &crate::bindings::Lazy,
     setup: Option<(&[jawsm::lazy::LazyStub], &mut Vec<(u32, String)>, bool, bool)>,
+    shared_runtime_bodies: bool,
 ) -> Result<(WatModule, Vec<String>, crate::lazy::Resolved, bool)> {
     translator.exit_function();
     let scope_type = T::r#ref("$Scope");
@@ -1140,7 +1141,15 @@ fn unit_passes(
         // feed removed helpers/stubs to each of the following native passes.
         let live: HashSet<_> = module.functions().into_iter().map(|f| f.name.as_str()).collect();
         translator.translated_functions.retain(|name| live.contains(name.as_str()));
+        if script_record::recipe_only(&module) {
+            time("check runtime bodies", || check_runtime_bodies(&module))?;
+            return Ok((module, Vec::new(), resolved, early_sources));
+        }
     }
+    // The preceding binding/setup passes rewrite only unit definitions. Native
+    // optimization can derive helpers sharing nested runtime instructions, so
+    // it needs private bodies even before table lowering rewrites the runtime.
+    if shared_runtime_bodies { detach_runtime_bodies(&mut module); }
     let suspending = crate::timings::phase("generators, async, await");
     GeneratorFunctionsTransformer::new(&mut module, translator).transform();
     if native_async {
@@ -1205,6 +1214,7 @@ fn unit_passes(
 /// Fold the runtime's configuration into the unit and give its JS functions
 /// code-table indices from `base`, the tables' current length.
 fn lower_tables(module: &mut WatModule, runtime: &Runtime, base: usize) -> Result<()> {
+    if script_record::recipe_only(module) { return Ok(()); }
     use crate::timings::time;
     let options = runtime.options;
     time("configuration", || crate::lookups::specialize_configuration(module))?;
@@ -1271,7 +1281,7 @@ fn finish_unit(
     };
     let passes = crate::timings::phase("passes");
     let setup = tier0.as_mut().map(|(_, _, patches)| (stubs.as_slice(), patches, false, true));
-    let (mut module, site_functions, resolved, early_sources) = unit_passes(&mut translator, options, runtime.arities(), &lazy_bindings, setup)?;
+    let (mut module, site_functions, resolved, early_sources) = unit_passes(&mut translator, options, runtime.arities(), &lazy_bindings, setup, false)?;
     drop(passes);
     let layout = crate::layout::active() && lazy.is_none();
     if layout {
@@ -3518,7 +3528,6 @@ fn compile_dynamic_unit(
     let lookups=track.then(||translator.module.track_data_lookups());
     {
         let module = &mut translator.module;
-        detach_runtime_bodies(module);
         let start = request.data_start as usize;
         ensure!(start >= manifest.data_end as usize && start % 4 == 0, "invalid dynamic data start");
         // In front of the runtime's names, which the store's follow.
@@ -3645,7 +3654,7 @@ fn compile_dynamic_unit(
     // Function-constructor units are not eval_code, but their roots still use
     // the releasable eval entry. Only classic scripts use early script roots.
     let setup = tier0.as_mut().filter(|_| !layout).map(|(_, _, patches)| (stubs.as_slice(), patches, true, request.kind == DynamicKind::Script));
-    let (mut module, site_functions, resolved, early_sources) = unit_passes(&mut translator, options, runtime.arities(), &bindings, setup)?;
+    let (mut module, site_functions, resolved, early_sources) = unit_passes(&mut translator, options, runtime.arities(), &bindings, setup, true)?;
     if layout {
         let runtime_types: HashSet<&str> = manifest.types.iter().flat_map(|(names, _)| names.iter().map(String::as_str)).collect();
         let unit_types = module.types.iter().flat_map(type_names).filter(|name| !runtime_types.contains(name.as_str())).collect();
@@ -3718,9 +3727,12 @@ fn compile_dynamic_unit(
     // Dynamic scripts need the same body finalization as initial page units
     // and lazy batches. Otherwise a later-loaded bundle bypasses outlining
     // and final slot compaction even though it uses the same compiler.
-    time("function splitting", || crate::function_splitting::split(&mut module))?;
-    time("local slots", || crate::local_slots::run_final(&mut module));
-    time("late cleanup", || crate::late_cleanup::run(&mut module))?;
+    let recipe_only = script_record::recipe_only(&module);
+    if !recipe_only {
+        time("function splitting", || crate::function_splitting::split(&mut module))?;
+        time("local slots", || crate::local_slots::run_final(&mut module));
+        time("late cleanup", || crate::late_cleanup::run(&mut module))?;
+    }
     let interpreted_root = if request.kind != DynamicKind::Script && shared {
         time("tier0 eval root", || crate::tier0::eval_root(&mut module))?
     } else { None };
@@ -3731,9 +3743,11 @@ fn compile_dynamic_unit(
         eprintln!("ferroscript-tier0-eval-root: interpreted, data-only={}", eval_root.is_some());
     }
     let counts = manifest.functions.get("$fs_call_enter").is_some();
-    time("landing pads", || crate::call_protocol::landing_pads(&mut module, counts));
-    crate::call_protocol::localize_budget(&mut module, counts);
-    crate::call_adapters::run(&mut module, false, request.table_length);
+    if !recipe_only {
+        time("landing pads", || crate::call_protocol::landing_pads(&mut module, counts));
+        crate::call_protocol::localize_budget(&mut module, counts);
+        crate::call_adapters::run(&mut module, false, request.table_length);
+    }
     let data_start = request.data_start as usize;
     let data_end = module.data_offset.checked_add(3).context("data overflow")? & !3;
     let mut data = vec![0_u8; data_end - data_start];
@@ -4115,7 +4129,7 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
         ]);
     }
     let lazy = crate::bindings::Lazy { stubs: BTreeMap::new(), outer, tier0_owners: BTreeMap::new() };
-    let (mut module, site_functions, _, _) = time("lazy passes", || unit_passes(&mut translator, runtime.options, runtime.arities(), &lazy, None))?;
+    let (mut module, site_functions, _, _) = time("lazy passes", || unit_passes(&mut translator, runtime.options, runtime.arities(), &lazy, None, false))?;
     time("lazy function sources", || jawsm::resolve_function_sources(&mut module, &translator.source_table)).map_err(anyhow::Error::msg)?;
     let sites_start = module.data_offset.checked_add(3).context("data overflow")? & !3;
     module.data_offset = crate::lookups::place_read_sites(&mut module, &site_functions, sites_start)?;
@@ -5105,6 +5119,7 @@ fn compiler_thread() -> Result<std::sync::mpsc::Sender<CompilerJob>> {
         .name("ferroscript-unit".into())
         .stack_size(16 * 1024 * 1024)
         .spawn(move || {
+            crate::target::enter_compiler_thread();
             // A thread no longer in the idle list has no sender left: the
             // loop ends and the thread exits with its runtime views.
             for job in receiver {

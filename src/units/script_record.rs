@@ -71,9 +71,21 @@ pub(super) fn emit(
     {
         return Ok(None);
     }
-    let Some(init) = module.get_function("init") else {
-        return Ok(None);
-    };
+    root(module).map(|root| template(runtime, root, threshold)).transpose()
+}
+
+/// A stronger guard than `emit`: before the native passes, no runtime override
+/// or other native definition may remain. The fixed entry's body has no native
+/// locals, suspension, call protocol, code references or property sites to lower.
+pub(super) fn recipe_only(module: &WatModule) -> bool {
+    module.unit_initializers.is_empty()
+        && module.function_tables.values().all(|table| table.functions.is_empty())
+        && module.functions().iter().all(|function| function.name == "init")
+        && root(module).is_some()
+}
+
+fn root(module: &WatModule) -> Option<u32> {
+    let init = module.get_function("init")?;
     let body = init.body.borrow();
     let [
         W::GlobalGet(scope),
@@ -86,7 +98,7 @@ pub(super) fn emit(
         W::GlobalSet(result),
     ] = body.as_slice()
     else {
-        return Ok(None);
+        return None;
     };
     if scope != "$global_scope"
         || !matches!(cast, W::RefAsNonNull) && *cast != W::RefCast(T::r#ref("$Scope"))
@@ -96,12 +108,9 @@ pub(super) fn emit(
         || result != COMPLETION
         || recipe != "$fs_tier0_recipe"
     {
-        return Ok(None);
+        return None;
     }
-    let Some(root) = address.i32_identity().and_then(|at| u32::try_from(at).ok()) else {
-        return Ok(None);
-    };
-    Ok(Some(template(runtime, root, threshold)?))
+    address.i32_identity().and_then(|at| u32::try_from(at).ok())
 }
 
 pub(super) fn template(runtime: &Runtime, root: u32, threshold: u32) -> Result<Vec<u8>> {

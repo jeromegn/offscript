@@ -70,6 +70,16 @@ const STACK_BYTES: usize = 16 * 1024 * 1024;
 /// the work returns.
 const ARENA_FIRST_CHUNK: usize = 1 << 20;
 
+thread_local! {
+    static COMPILER_THREAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Both compiler entry points provide a large stack. Nested compilation can
+/// reuse that thread's runtime view instead of rebuilding one on another worker.
+pub(crate) fn is_compiler_thread() -> bool { COMPILER_THREAD.with(|thread| thread.get()) }
+
+pub(crate) fn enter_compiler_thread() { COMPILER_THREAD.with(|thread| thread.set(true)); }
+
 /// Run `work` on a new thread named `name` with the compiler's 16 MiB stack
 /// and a TypeScript arena that is freed when it returns. Everything that
 /// checks or translates happens inside it, through the [`Compiler`] it gets;
@@ -84,6 +94,7 @@ pub fn on_compiler_thread<R: Send>(
             .name(name.into())
             .stack_size(STACK_BYTES)
             .spawn_scoped(scope, || {
+                enter_compiler_thread();
                 let region = tsrs_core::arena::Region::new(ARENA_FIRST_CHUNK);
                 let _entered = region.enter();
                 work(&Compiler { _thread: PhantomData })

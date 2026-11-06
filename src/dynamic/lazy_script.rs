@@ -71,6 +71,10 @@ pub fn compile_lazy_script_unit<T: crate::embedding::Host>(
 }
 
 pub fn compile_lazy_script_snapshot(snapshot: &LazyScriptSnapshot) -> Result<LazyScriptUnit> {
+    // This entry point owns no thread-local capture/layout session. A host
+    // already on a compiler stack can reuse its warmed runtime view. Other
+    // entry points keep their worker isolation for those sessions.
+    if crate::target::is_compiler_thread() && !crate::layout::active() { return compile(snapshot); }
     crate::units::on_compiler_thread(|| compile(snapshot))
 }
 
