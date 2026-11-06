@@ -111,17 +111,12 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
                 self.catalog
                     .field_initializers
                     .insert((p.span.start, p.span.end), id);
-                if !p.computed {
-                    let name = match &p.key {
-                        PropertyKey::StaticIdentifier(id) => Some(id.name.to_string()),
-                        PropertyKey::PrivateIdentifier(id) => Some(format!("#{}", id.name)),
-                        PropertyKey::StringLiteral(s) => s.value.as_str().map(str::to_owned),
-                        PropertyKey::NumericLiteral(n) => Some(n.value.to_string()),
-                        _ => None,
-                    };
-                    if let Some(name) = name {
-                        self.catalog.initializer_names.insert(p.span.start, name);
-                    }
+                if !p.computed
+                    && p.value.as_ref().is_some_and(|value| {
+                        Emitter::anonymous(value) || islands::anonymous_class(value)
+                    })
+                {
+                    self.catalog.initializer_names.insert(p.span.start);
                 }
             }
             walk::walk_property_definition(self, p);
@@ -580,9 +575,7 @@ pub(crate) fn emit(
             Kind::BaseConstructor => jawsm::lazy::LazyKind::BaseConstructor,
             Kind::DerivedConstructor => jawsm::lazy::LazyKind::DerivedConstructor,
             _ if f.method => jawsm::lazy::LazyKind::Method,
-            _ if source[f.start.byte as usize..f.end.byte as usize].starts_with("function")
-                && is_declaration(&prepared.catalog, &prepared.declarations, record) =>
-            {
+            _ if is_declaration(&prepared.catalog, &prepared.declarations, record) => {
                 jawsm::lazy::LazyKind::Declaration
             }
             _ => jawsm::lazy::LazyKind::Expression,
@@ -647,6 +640,12 @@ pub(crate) fn emit(
             recipe.call("$new_static_string");
             recipe.call("$fs_set_function_name");
         }
+        match (f.generator, f.asynchronous) {
+            (true, true) => recipe.call("$fs_async_generator_function"),
+            (true, false) => recipe.call("$fs_generator_function"),
+            (false, true) => recipe.call("$fs_async_function"),
+            _ => {}
+        }
         if f.kind == Kind::Arrow {
             recipe.global("$current_home_object");
             recipe.call("$fs_set_function_home_object");
@@ -678,40 +677,51 @@ pub(crate) fn emit(
     let mut patches = Vec::new();
     let mut contexts = Vec::new();
     let mut helper_contexts = HashMap::new();
+    // Preparation-scoped cache: only contextual bodies retain these immutable
+    // layouts. Equal class/lexical modes share names through the Program Arc.
+    let mut body_contexts = HashMap::<_, std::sync::Arc<jawsm::lazy::BodyContext>>::new();
     let mut deferred = Vec::new();
     let mut class_sources = Vec::new();
     let mut templates = Vec::new();
+    let mut regexps = Vec::new();
     for &record in &active {
         let id = ids[&record];
         let f = &prepared.catalog.functions[record as usize];
         let mut stub = stub(id, f.strict, f.length);
-        let mut private_names = Vec::new();
-        let mut class = f.class;
-        while let Some(index) = class {
-            let row = &prepared.catalog.classes[index as usize];
-            if !row.private_names.is_empty() {
-                private_names.push(
-                    prepared.catalog.private_names
-                        [row.private_names.start as usize..row.private_names.end as usize]
-                        .iter()
-                        .map(|&id| prepared.catalog.name(id).to_owned())
-                        .collect(),
-                );
-            }
-            class = row.parent;
-        }
-        private_names.reverse();
         let lexical_cell =
             f.kind == Kind::Arrow && (f.new_target || f.super_property || f.super_call);
-        if !private_names.is_empty() || lexical_cell {
-            let context = std::sync::Arc::new(jawsm::lazy::BodyContext {
-                private_names,
-                lexical_cell,
-                constructor_hooks: f.super_call,
-                ..Default::default()
-            });
+        let context_key = (f.class, lexical_cell, f.super_call);
+        if let Some(context) = body_contexts.get(&context_key) {
             stub.context = Some(context.clone());
-            contexts.push((id, context));
+            contexts.push((id, context.clone()));
+        } else {
+            let mut private_names = Vec::new();
+            let mut class = f.class;
+            while let Some(index) = class {
+                let row = &prepared.catalog.classes[index as usize];
+                if !row.private_names.is_empty() {
+                    private_names.push(
+                        prepared.catalog.private_names
+                            [row.private_names.start as usize..row.private_names.end as usize]
+                            .iter()
+                            .map(|&id| prepared.catalog.name(id).to_owned())
+                            .collect(),
+                    );
+                }
+                class = row.parent;
+            }
+            private_names.reverse();
+            if !private_names.is_empty() || lexical_cell {
+                let context = std::sync::Arc::new(jawsm::lazy::BodyContext {
+                    private_names,
+                    lexical_cell,
+                    constructor_hooks: f.super_call,
+                    ..Default::default()
+                });
+                body_contexts.insert(context_key, context.clone());
+                stub.context = Some(context.clone());
+                contexts.push((id, context));
+            }
         }
         stubs.push(stub);
         if let Some(body) = prepared.bodies.remove(&record) {
@@ -743,6 +753,11 @@ pub(crate) fn emit(
         let Some(body) = bodies.get_mut(&id) else {
             continue;
         };
+        regexps.extend(
+            std::mem::take(&mut body.regexps)
+                .into_iter()
+                .map(|site| (id, site)),
+        );
         templates.extend(
             std::mem::take(&mut body.templates)
                 .into_iter()
@@ -828,6 +843,37 @@ pub(crate) fn emit(
                 .push(at + 16);
         }
         patches.push((owner, operand, at as u32));
+    }
+    for (owner, site) in regexps {
+        let mut record = Vec::with_capacity(20);
+        let mut relocations = Vec::new();
+        for units in [site.pattern, site.flags] {
+            let address = if units.is_empty() {
+                -1
+            } else {
+                translator.insert_data(&units).0
+            };
+            if address >= 0 {
+                relocations.push(record.len());
+                translator
+                    .module
+                    .unit_name_uses
+                    .push((address as u32, true));
+            }
+            record.extend(address.to_le_bytes());
+            record.extend((units.len() as u32).to_le_bytes());
+        }
+        record.extend(0u32.to_le_bytes());
+        let at = (translator.module.data_offset + 3) & !3;
+        translator.module.data_offset = at;
+        translator.module.add_raw_data(record);
+        if translator.module.unit_data_base.is_some() {
+            translator
+                .module
+                .unit_data_relocations
+                .extend(relocations.into_iter().map(|offset| (at + offset, 0)));
+        }
+        patches.push((owner, site.at, at as u32));
     }
     for (owner, site) in templates {
         let mut rows = Vec::with_capacity(20 + site.quasis.len() * 16);

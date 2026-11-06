@@ -4,6 +4,7 @@ use super::*;
 // Stable indices are bytecode ABI. No argument arrays or host calls are needed:
 // operands live in the interpreter's existing, bounded register window.
 const CALLS: &[&str] = &[
+    "$fs_tier0_initializer_name",
     "$fs_tier0_default_base_function",
     "$fs_tier0_default_derived_function",
     "$fs_tier0_class_setup",
@@ -67,6 +68,14 @@ pub(super) fn install(module: &mut WatModule) {
         }
     }
     drop(body);
+    crate::ecmascript::raw(
+        module,
+        "fs_tier0_initializer_name",
+        &[("$function", T::r#ref("$Function")), ("$key", T::Anyref)],
+        Some(T::Anyref),
+        &[],
+        "local.get $function local.get $key struct.set $Function $this local.get $function",
+    );
     let field = "$fs_direct_field";
     let fields = "$fs_direct_fields";
     module.add_type(
@@ -274,13 +283,16 @@ impl<'a> Emitter<'a, '_> {
         let Expression::FunctionExpression(function) = &property.value else {
             return self.unsupported("literal method body");
         };
+        let generator = function.generator;
         self.method_closure(function)?;
         let function = self.temp()?;
         self.reg_op(Op::Store, function);
-        self.intrinsic(
-            "$fs_nonconstructible_without_prototype",
-            &[Arg::Register(function)],
-        )?;
+        if !generator {
+            self.intrinsic(
+                "$fs_nonconstructible_without_prototype",
+                &[Arg::Register(function)],
+            )?;
+        }
         self.reg_op(Op::Store, function);
         if property.kind == PropertyKind::Init {
             self.intrinsic(
@@ -305,6 +317,19 @@ impl<'a> Emitter<'a, '_> {
         for register in mark..self.next {
             self.clear(register);
         }
+        self.next = mark;
+        Some(())
+    }
+    pub(super) fn named_initializer(&mut self, expression: &'a Expression<'a>) -> Option<()> {
+        let mark = self.next;
+        self.op(Op::InitializerName);
+        let key = self.temp()?;
+        self.reg_op(Op::Store, key);
+        self.direct_key_expr(expression, key)?;
+        if Self::anonymous(expression) {
+            self.reg_op(Op::FunctionKey, key);
+        }
+        self.clear(key);
         self.next = mark;
         Some(())
     }
@@ -571,6 +596,30 @@ impl<'a> Emitter<'a, '_> {
                     self.op(Op::Undefined);
                 }
                 self.reg_op(Op::Store, initializer);
+                if self
+                    .field_captures
+                    .initializer_names
+                    .contains(&property.span.start)
+                {
+                    let name = if let PropertyKey::PrivateIdentifier(id) = &property.key {
+                        self.string(format!("#{}", id.name).encode_utf16().collect());
+                        self.op(Op::PropertyKey);
+                        let name = self.temp()?;
+                        self.reg_op(Op::Store, name);
+                        name
+                    } else {
+                        key
+                    };
+                    self.intrinsic(
+                        "$fs_tier0_initializer_name",
+                        &[Arg::Register(initializer), Arg::Register(name)],
+                    )?;
+                    self.reg_op(Op::Store, initializer);
+                    if name != key {
+                        self.clear(name);
+                        self.next = name;
+                    }
+                }
                 if property.r#static {
                     static_fields.push((key, initializer, property.value.is_some(), private_slot));
                     continue;
@@ -618,10 +667,12 @@ impl<'a> Emitter<'a, '_> {
             self.method_closure(&method.value)?;
             let function = self.temp()?;
             self.reg_op(Op::Store, function);
-            self.intrinsic(
-                "$fs_nonconstructible_without_prototype",
-                &[Arg::Register(function)],
-            )?;
+            if !method.value.generator {
+                self.intrinsic(
+                    "$fs_nonconstructible_without_prototype",
+                    &[Arg::Register(function)],
+                )?;
+            }
             self.reg_op(Op::Store, function);
             let target = if method.r#static {
                 constructor

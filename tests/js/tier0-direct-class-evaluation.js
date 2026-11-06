@@ -5,7 +5,8 @@ class Base {
   method() { return this.n; }
   get value() { return this.n + 1; }
   set value(v) { this.n = v - 1; }
-  static method() { return 3; }
+  static /* source modifier */ method() { return 3; }
+  static get getter() { return 4; }
 }
 class Child extends Base {
   constructor(n) { super(n + 1); }
@@ -13,6 +14,7 @@ class Child extends Base {
   static method() { return super.method() + 4; }
   [log.push('key') && 'computed']() { return super.value; }
 }
+for (var staticCalls = 0; staticCalls < 3; staticCalls++) check(Child.method() === 7 && Base.getter === 4, 'static method promotion');
 var c = new Child(8);
 check(c.method() === 11 && c.computed() === 10, 'methods');
 check(c.target === Child && Child.method() === 7, 'metadata');

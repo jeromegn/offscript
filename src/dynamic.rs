@@ -2345,6 +2345,7 @@ fn compile_lazy<T: crate::embedding::Host>(
         eprintln!("ferroscript-lazy-constructs: {} class={} object={} template={} suspension-creation={} regexp={} pattern={} other-context={} body={}",
             if heat_promotion { "heat" } else { "first-use" }, constructs[0], constructs[1], constructs[2], constructs[3], constructs[4], constructs[5], constructs[6], constructs[7]);
     }
+    let first_use_body = !heat_promotion && program.contexts.get(&local_id).is_none_or(|context| context.preparation.is_none());
     let mut translation_cpu_ms = 0.;
     let mut phases = Vec::new();
     let mut attempts = 0;
@@ -2385,7 +2386,10 @@ fn compile_lazy<T: crate::embedding::Host>(
             if profiling {
                 host.lazy_totals.compilations += 1;
                 if heat_promotion { host.lazy_totals.heat_promotions += 1; }
-                else { host.lazy_totals.first_use_compilations += 1; }
+                else {
+                    host.lazy_totals.first_use_compilations += 1;
+                    host.lazy_totals.first_use_body_compilations += u64::from(first_use_body);
+                }
                 host.lazy_totals.link_cpu_ms += crate::timings::cpu_ms() - link_cpu;
             }
             return Ok(entry);
@@ -2455,7 +2459,10 @@ fn compile_lazy<T: crate::embedding::Host>(
         let totals = &mut caller.data_mut().ferroscript_mut().lazy_totals;
         totals.compilations += 1;
         if heat_promotion { totals.heat_promotions += 1; }
-        else { totals.first_use_compilations += 1; }
+        else {
+            totals.first_use_compilations += 1;
+            totals.first_use_body_compilations += u64::from(first_use_body);
+        }
         totals.translations += attempts;
         totals.translation_cpu_ms += translation_cpu_ms;
         totals.native_cpu_ms += native_cpu;

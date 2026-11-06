@@ -18,8 +18,10 @@ pub struct LazyTotals {
     pub compilations: u64,
     /// Batches requested by a bytecode function reaching its call threshold.
     pub heat_promotions: u64,
-    /// Batches requested by contexts without an interpreted body.
+    /// Batches requested without an interpreted body (setup or source bodies).
     pub first_use_compilations: u64,
+    /// First-use batches requested by source bodies, rather than setup contexts.
+    pub first_use_body_compilations: u64,
     pub translations: u64,
     pub translation_cpu_ms: f64,
     pub native_cpu_ms: f64,

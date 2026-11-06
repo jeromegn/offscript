@@ -199,6 +199,8 @@ enum Op {
     EmptyArguments,
     ClassSource,
     Template,
+    RegExp,
+    InitializerName,
 }
 
 struct LexicalBinding { key: u32, flags: u32, release: bool }
@@ -207,7 +209,10 @@ struct Creation { at: usize, start: u32, end: u32, environments: Vec<usize> }
 
 struct TemplateSite { at: usize, start: u32, quasis: Vec<(Vec<u16>, Option<Vec<u16>>)> }
 
+struct RegExpSite { at: usize, pattern: Vec<u16>, flags: Vec<u16> }
+
 pub(crate) struct Body {
+    regexps: Vec<RegExpSite>,
     templates: Vec<TemplateSite>,
     class_sources: Vec<(usize, u32, u32, Option<u32>)>,
     no_tierup: bool,
@@ -1021,7 +1026,7 @@ impl<'a> Emitter<'a, '_> {
                 } else {
                     let name = id.name.as_str();
                     if (name == "arguments" && !self.body.own_scope && !self.body.arrow)
-                        || Some(name) == self.private_name
+                        || !self.field_captures.direct && Some(name) == self.private_name
                     {
                         return self.unsupported("special binding");
                     }
@@ -1366,10 +1371,18 @@ impl<'a> Emitter<'a, '_> {
     fn expr(&mut self, expr: &'a Expression<'a>) -> Option<()> {
         let mark = self.next;
         if self.field_captures.direct {
+            if let Expression::RegExpLiteral(literal) = expr {
+                let pattern = literal.regex.pattern.text.encode_utf16().collect();
+                let flags = b"gimsuydv".iter().enumerate().filter_map(|(i, &flag)| (literal.regex.flags.bits() & (1 << i) != 0).then_some(u16::from(flag))).collect();
+                self.op(Op::RegExp);
+                self.body.regexps.push(RegExpSite { at: self.body.code.len(), pattern, flags });
+                self.body.code.extend(0u32.to_le_bytes());
+                return Some(());
+            }
             if let Expression::ClassExpression(class) = expr { return self.direct_class(class, None); }
         }
-        let direct_object = self.field_captures.direct && matches!(expr, Expression::ObjectExpression(object) if !object.properties.iter().any(|p| matches!(p, ObjectPropertyKind::ObjectProperty(p) if p.method && matches!(&p.value, Expression::FunctionExpression(f) if f.generator || f.r#async))));
-        if islands::expression_kind(expr).is_some_and(|kind| kind != 14 && !(self.field_captures.direct && kind == 13) && !(direct_object && kind == 2)) {
+        let direct_object = self.field_captures.direct && matches!(expr, Expression::ObjectExpression(_));
+        if islands::expression_kind(expr).is_some_and(|kind| kind != 14 && !(self.field_captures.direct && matches!(kind, 6 | 13)) && !(direct_object && kind == 2)) {
             if !islands::safe(expr) { return self.unsupported("native island context"); }
             return self.island(oxc_span::GetSpan::span(expr).start);
         }
@@ -1439,8 +1452,8 @@ impl<'a> Emitter<'a, '_> {
             Expression::NullLiteral(_) => self.op(Op::Null),
             Expression::ThisExpression(_) => self.op(Op::This),
             Expression::NewTarget(_) => self.op(Op::NewTarget),
-            Expression::FunctionExpression(f) if !f.generator && !f.r#async => self.closure(f.span),
-            Expression::ArrowFunctionExpression(f) if !f.r#async => self.closure(f.span),
+            Expression::FunctionExpression(f) if self.field_captures.direct || !f.generator && !f.r#async => self.closure(f.span),
+            Expression::ArrowFunctionExpression(f) if self.field_captures.direct || !f.r#async => self.closure(f.span),
             Expression::Identifier(id) => {
                 let name = id.name.as_str();
                 if let Some(register) = self.local(id) {
@@ -1451,7 +1464,7 @@ impl<'a> Emitter<'a, '_> {
                     }
                 } else {
                     if (name == "arguments" && !self.body.own_scope && !self.body.arrow)
-                        || Some(name) == self.private_name
+                        || !self.field_captures.direct && Some(name) == self.private_name
                     {
                         return self.unsupported(if name == "arguments" {
                             "arguments binding"
@@ -1506,7 +1519,7 @@ impl<'a> Emitter<'a, '_> {
                     if let Expression::Identifier(id) = argument {
                         if self.local(id).is_none() {
                             if (id.name == "arguments" && !self.body.own_scope && !self.body.arrow)
-                                || Some(id.name.as_str()) == self.private_name
+                                || !self.field_captures.direct && Some(id.name.as_str()) == self.private_name
                             {
                                 return self.unsupported("special binding");
                             }
@@ -2322,6 +2335,7 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
 
     let mut emitter = Emitter {
         body: Body {
+            regexps: Vec::new(),
             templates: Vec::new(),
             class_sources: Vec::new(),
             no_tierup: false,
@@ -2522,7 +2536,7 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
         for statement in statements {
             if let Statement::FunctionDeclaration(f) = statement {
                 let name = f.id.as_ref()?.name.as_str();
-                if f.generator || f.r#async { emitter.island(f.span.start)?; }
+                if !fields.direct && (f.generator || f.r#async) { emitter.island(f.span.start)?; }
                 else {
                     emitter.closure(f.span);
                     emitter.function_name(name);
@@ -2539,8 +2553,8 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
         }
     }
     if let Some(expression) = expression {
-        let emitted = if let Some(name) = fields.initializer_names.get(&span.start) {
-            emitter.named_expr(expression, name).map(|()| emitter.op(Op::Return))
+        let emitted = if fields.initializer_names.contains(&span.start) {
+            emitter.named_initializer(expression).map(|()| emitter.op(Op::Return))
         } else if completion {
             // Eval returns a completion without a function identity. It must
             // not tail-transfer through the lazy-function entry protocol.

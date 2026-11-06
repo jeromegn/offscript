@@ -61,7 +61,7 @@ fn run_parts_initial(parts: &[String], independent: bool, options: crate::Javasc
         // only describe newly compiled batches, so their length misses cache hits.
         let totals = store.data_mut().ferroscript_mut().take_lazy_totals();
         let compilations = totals.compilations;
-        eprintln!("independent tier0: {} heat promotions, {} first-use native compiles", totals.heat_promotions, totals.first_use_compilations);
+        eprintln!("independent tier0: {} heat promotions, {} first-use native contexts, {} first-call native bodies", totals.heat_promotions, totals.first_use_compilations - totals.first_use_body_compilations, totals.first_use_body_compilations);
         let interpreted = runtime.get_global(&mut store, "global/fs_tier0_entries").unwrap().get(&mut store).i32().unwrap();
         if parts.iter().any(|part| part.contains("linked units passed")) { assert!(interpreted > 0, "linked scripts must execute bytecode"); }
         if threshold != 2 {
