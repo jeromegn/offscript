@@ -1164,7 +1164,11 @@ impl WasmTranslator {
     }
     // Coroutine transforms snapshot locals, not the Wasm operand stack.
     fn oxc_pair(&mut self, left: &Expression<'_>, right: &Expression<'_>) -> InstructionsList {
-        let mut code = self.oxc_expression(left);
+        let code = self.oxc_expression(left);
+        let right = self.oxc_expression(right);
+        self.oxc_pair_code(code, right)
+    }
+    fn oxc_pair_code(&mut self, mut code: InstructionsList, right: InstructionsList) -> InstructionsList {
         if self.oxc_suspends() {
             let lhs = self
                 .current_function()
@@ -1173,7 +1177,7 @@ impl WasmTranslator {
                 .current_function()
                 .add_local("$operand_rhs", WasmType::Anyref);
             code.push(W::local_set(&lhs));
-            code.extend(self.oxc_expression(right));
+            code.extend(right);
             code.extend([
                 W::local_set(&rhs),
                 W::local_get(&lhs),
@@ -1184,7 +1188,7 @@ impl WasmTranslator {
                 W::local_set(&rhs),
             ]);
         } else {
-            code.extend(self.oxc_expression(right));
+            code.extend(right);
         }
         code
     }
@@ -2459,7 +2463,16 @@ impl WasmTranslator {
             Expression::Identifier(e) => self.oxc_read(e.name.as_str(), false),
             Expression::ParenthesizedExpression(e) => self.oxc_expression(&e.expression),
             Expression::BinaryExpression(e) => {
-                let mut c = self.oxc_pair(&e.left, &e.right);
+                let lhs = self.oxc_expression(&e.left);
+                let rhs = self.oxc_expression(&e.right);
+                if matches!(e.operator, B::Equality | B::Inequality | B::StrictEquality | B::StrictInequality) {
+                    let strict = matches!(e.operator, B::StrictEquality | B::StrictInequality);
+                    let negate = matches!(e.operator, B::Inequality | B::StrictInequality);
+                    if let Some(test) = Self::immediate_comparison(&lhs, &rhs, strict, negate) {
+                        return test;
+                    }
+                }
+                let mut c = self.oxc_pair_code(lhs, rhs);
                 c.push(W::call(binary(e.operator).unwrap()));
                 c
             }

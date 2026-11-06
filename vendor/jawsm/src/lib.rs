@@ -5337,6 +5337,36 @@ impl WasmTranslator {
         instructions
     }
 
+    // Shared by both frontends; only effect-free immediate operands disappear.
+    fn immediate_comparison(lhs: &[W], rhs: &[W], strict: bool, negate: bool) -> Option<InstructionsList> {
+        let (operand, constant) = match (Self::immediate_operand(lhs), Self::immediate_operand(rhs)) {
+            (_, Some(constant)) => (lhs, constant),
+            (Some(constant), _) => (rhs, constant),
+            _ => return None,
+        };
+        let mut test = match constant {
+            None if strict => {
+                let mut code = operand.to_vec();
+                code.push(W::ref_test(WasmType::NullRef));
+                code
+            }
+            Some(immediate) if strict => {
+                let mut code = operand.to_vec();
+                code.extend([W::i32_const(immediate), W::call("$fs_is_immediate")]);
+                code
+            }
+            None | Some(2) => {
+                let mut code = operand.to_vec();
+                code.push(W::call("$fs_loose_nullish"));
+                code
+            }
+            _ => return None,
+        };
+        if negate { test.push(W::I32Eqz); }
+        test.push(W::ref_i31());
+        Some(test)
+    }
+
     fn translate_binary(&mut self, binary: &Binary) -> InstructionsList {
         use boa_ast::expression::operator::binary::RelationalOp;
 
@@ -5470,35 +5500,7 @@ impl WasmTranslator {
                 let rhs = self.translate_expression(binary.rhs(), true);
                 let negate = matches!(relational_op, RelationalOp::StrictNotEqual | RelationalOp::NotEqual);
                 let strict = matches!(relational_op, RelationalOp::StrictEqual | RelationalOp::StrictNotEqual);
-                // A comparison with undefined, null or a boolean literal: those
-                // values are references with no other value equal to them
-                // (null and undefined loosely equal each other, and a host's
-                // [[IsHTMLDDA]] object, in fs_loose_nullish).
-                let (operand, constant) = match (Self::immediate_operand(&lhs), Self::immediate_operand(&rhs)) {
-                    (_, Some(constant)) => (Some(lhs.clone()), Some(constant)),
-                    (Some(constant), _) => (Some(rhs.clone()), Some(constant)),
-                    _ => (None, None),
-                };
-                let test = match (operand, constant) {
-                    (Some(mut operand), Some(None)) if strict => {
-                        operand.push(W::ref_test(WasmType::NullRef));
-                        Some(operand)
-                    }
-                    (Some(mut operand), Some(Some(immediate))) if strict => {
-                        operand.extend([W::i32_const(immediate), W::call("$fs_is_immediate")]);
-                        Some(operand)
-                    }
-                    (Some(mut operand), Some(None | Some(2))) => {
-                        operand.push(W::call("$fs_loose_nullish"));
-                        Some(operand)
-                    }
-                    _ => None,
-                };
-                if let Some(mut test) = test {
-                    if negate {
-                        test.push(W::I32Eqz);
-                    }
-                    test.push(W::ref_i31());
+                if let Some(test) = Self::immediate_comparison(&lhs, &rhs, strict, negate) {
                     return test;
                 }
                 let func_name = match relational_op {
