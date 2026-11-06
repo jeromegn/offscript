@@ -50,6 +50,11 @@ fn run() -> Result<()> {
     let (mut store, instance) = start(&engine, &base, &native(&engine, &empty.wasm, quick)?)?;
     // Fixed entry code is shared runtime work; leave the compiler worker cold.
     drop(units::prepare_tier0_entry(&engine, &runtime, !quick)?);
+    // Optional steady compiler-worker comparison; default remains source-cold.
+    if std::env::var_os("PROBE_WARM_PREPARE").is_some() {
+        let snapshot = embedding::LazyScriptSnapshot::independent(Variant::Script, Default::default(), source.clone(), 0, policy.clone());
+        drop(embedding::compile_lazy_script_snapshot(&snapshot)?);
+    }
     let counters = Arc::new(Mutex::new(counters::Counters::open()?));
     let samples = Arc::new(Mutex::new(Vec::new()));
     let active = Arc::new(Mutex::new(Vec::new()));
