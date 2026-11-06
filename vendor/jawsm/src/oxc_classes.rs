@@ -31,6 +31,7 @@ pub(crate) struct Class {
 }
 pub(crate) type Classes = HashMap<(u32, u32), Class>;
 pub(crate) type Functions<'a> = HashMap<(u32, u32), &'a o::Function<'a>>;
+type Arrows<'a> = HashMap<(u32, u32), &'a o::ArrowFunctionExpression<'a>>;
 
 fn static_key(key: &o::PropertyKey<'_>) -> bool {
     match key {
@@ -112,6 +113,7 @@ pub(crate) struct Islands<'a> {
     pub classes: Classes,
     pub variables: Vec<&'a o::VariableDeclaration<'a>>,
     pub functions: Functions<'a>,
+    arrows: Arrows<'a>,
     pub assignments: Vec<&'a o::AssignmentExpression<'a>>,
     pub objects: Vec<&'a o::ObjectExpression<'a>>,
     pub templates: Vec<&'a o::TaggedTemplateExpression<'a>>,
@@ -130,6 +132,7 @@ pub(crate) fn collect<'a>(
         classes: Classes,
         variables: Vec<&'a o::VariableDeclaration<'a>>,
         functions: Functions<'a>,
+        arrows: Arrows<'a>,
         assignments: Vec<&'a o::AssignmentExpression<'a>>,
         objects: Vec<&'a o::ObjectExpression<'a>>,
         templates: Vec<&'a o::TaggedTemplateExpression<'a>>,
@@ -171,6 +174,13 @@ pub(crate) fn collect<'a>(
             if self.root {
                 self.root = false;
                 walk::walk_arrow_function_expression(self, f);
+            } else if f.r#async {
+                if let (Some(start), Some(end)) = (
+                    f.span.start.checked_sub(self.prefix),
+                    f.span.end.checked_sub(self.prefix),
+                ) {
+                    self.arrows.insert((start, end), self.alloc(f));
+                }
             }
         }
         fn visit_expression(&mut self, e: &o::Expression<'a>) {
@@ -230,6 +240,7 @@ pub(crate) fn collect<'a>(
         classes: Classes::new(),
         variables: Vec::new(),
         functions: Functions::new(),
+        arrows: Arrows::new(),
         assignments: Vec::new(),
         objects: Vec::new(),
         templates: Vec::new(),
@@ -239,6 +250,7 @@ pub(crate) fn collect<'a>(
         classes: collect.classes,
         variables: collect.variables,
         functions: collect.functions,
+        arrows: collect.arrows,
         assignments: collect.assignments,
         objects: collect.objects,
         templates: collect.templates,
@@ -413,6 +425,107 @@ impl WasmTranslator {
         Some(self.translate_named_function_expression(name, code))
     }
 
+    /// Declaration islands use the oxc declaration's name and suspension kind.
+    /// The compatibility tree supplies only the selected child's stub header.
+    pub(crate) fn oxc_function_declaration(
+        &mut self,
+        declaration: &boa_ast::Declaration,
+        functions: &Functions<'_>,
+        base: u32,
+    ) -> Option<InstructionsList> {
+        use boa_ast::Declaration as D;
+        let (name, params, body, suspension) = match declaration {
+            D::GeneratorDeclaration(f) => (f.name(), f.parameters(), f.body(), 1),
+            D::AsyncFunctionDeclaration(f) => (f.name(), f.parameters(), f.body(), 2),
+            D::AsyncGeneratorDeclaration(f) => (f.name(), f.parameters(), f.body(), 3),
+            _ => return None,
+        };
+        let (start, end) = self
+            .function_sources
+            .as_mut()?
+            .byte_range(body.source_span()?);
+        let syntax = functions.get(&(start.checked_sub(base)?, end.checked_sub(base)?))?;
+        let id = syntax.id.as_ref()?;
+        if suspension != u8::from(syntax.generator) | (u8::from(syntax.r#async) << 1)
+            || !self.interner.resolve_expect(name.sym()).utf16().iter().copied()
+                .eq(id.name.as_str().encode_utf16())
+            || !self.oxc_selected_child(body)
+        {
+            return None;
+        }
+        let name = crate::Identifier::from(self.interner.get_or_intern(id.name.as_str()));
+        let mut creation = self
+            .translate_lazy_stub(Some(name), params, body)
+            .expect("prechecked declaration stub");
+        creation.push(W::call(match suspension {
+            1 => "$fs_generator_function",
+            2 => "$fs_async_function",
+            _ => "$fs_async_generator_function",
+        }));
+        let creation = self.with_declared_function_name(creation, &name);
+        let offset = self.add_identifier(&name);
+        let mut code = vec![W::local_get("$scope"), self.module.data_address(offset)];
+        code.extend(creation);
+        code.extend([
+            W::i32_const(VarType::Function.to_i32()),
+            W::call("$declare_variable"),
+            W::ref_null_any(),
+        ]);
+        Some(code)
+    }
+
+    pub(crate) fn oxc_async_arrow_island(
+        &mut self,
+        expression: &Expression,
+        facts: &Islands<'_>,
+        base: u32,
+    ) -> Option<InstructionsList> {
+        let Expression::AsyncArrowFunction(arrow) = expression else {
+            return None;
+        };
+        let (start, end) = self
+            .function_sources
+            .as_mut()?
+            .byte_range(arrow.body().source_span()?);
+        let syntax = facts.arrows.get(&(start.checked_sub(base)?, end.checked_sub(base)?))?;
+        if !syntax.r#async || !self.oxc_selected_child(arrow.body()) {
+            return None;
+        }
+        // new.target and direct eval need a shared lexical constructor cell.
+        // Reject those before mutation; ordinary lexical this/arguments only
+        // borrow the same receiver and parent Scope as the interpreted owner.
+        struct Context(bool);
+        impl<'a> Visit<'a> for Context {
+            fn visit_function(&mut self, _: &o::Function<'a>, _: oxc_syntax::scope::ScopeFlags) {}
+            fn visit_expression(&mut self, expression: &o::Expression<'a>) {
+                if matches!(expression, o::Expression::NewTarget(_)) {
+                    self.0 = true;
+                }
+                walk::walk_expression(self, expression);
+            }
+            fn visit_call_expression(&mut self, call: &o::CallExpression<'a>) {
+                self.0 |= matches!(call.callee.get_inner_expression(), o::Expression::Identifier(id) if id.name == "eval");
+                walk::walk_call_expression(self, call);
+            }
+        }
+        let mut context = Context(false);
+        context.visit_arrow_function_expression(syntax);
+        if context.0 {
+            return None;
+        }
+        let mut code = self
+            .translate_lazy_stub(None, arrow.parameters(), arrow.body())
+            .expect("prechecked async arrow stub");
+        code.extend([
+            W::call("$fs_async_function"),
+            W::global_get("$current_home_object"),
+            W::call("$fs_set_function_home_object"),
+            self.lexical_arrow_captured_this(),
+            W::call("$bind_this"),
+        ]);
+        Some(code)
+    }
+
     fn oxc_class_matches(
         &mut self,
         c: &ClassExpression,
@@ -506,10 +619,21 @@ impl WasmTranslator {
             return None;
         }
         for (property, syntax) in object.properties().iter().zip(&syntax.properties) {
+            if let (P::SpreadObject(_), o::ObjectPropertyKind::SpreadProperty(p)) = (property, syntax) {
+                if !crate::oxc::simple_island_expression(&p.argument) {
+                    return None;
+                }
+                continue;
+            }
             let o::ObjectPropertyKind::ObjectProperty(p) = syntax else {
                 return None;
             };
-            if p.computed || !static_key(&p.key) {
+            let supported_key = if p.computed {
+                p.key.as_expression().is_some_and(crate::oxc::simple_island_expression)
+            } else {
+                static_key(&p.key)
+            };
+            if !supported_key {
                 return None;
             }
             match property {

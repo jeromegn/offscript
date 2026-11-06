@@ -484,7 +484,7 @@ impl WasmTranslator {
             LazyKind::DerivedConstructor => ("(class extends Object {", "})"),
             _ => ("(", ")"),
         };
-        let (oxc_wrapped, oxc_owner_base) = if requests.iter().any(|&(kind, _)| matches!(kind, 1 | 2 | 6 | 12 | 13 | 14)) {
+        let (oxc_wrapped, oxc_owner_base) = if requests.iter().any(|&(kind, _)| matches!(kind, 1 | 2 | 6 | 8 | 12 | 13 | 14)) {
             body.source_span().and_then(|span| {
                 let sources = self.function_sources.as_mut()?;
                 let (base, _) = sources.byte_range(span);
@@ -645,7 +645,8 @@ impl WasmTranslator {
             let previous_oxc_islands = oxc_islands;
             let oxc_code = if !contextual {
                 match island {
-                    Island::Expression(e) => self.oxc_creation_expression(e, &oxc_island_facts.functions, oxc_owner_base).or_else(|| self.oxc_class_expression(e, &oxc_island_facts.classes, oxc_owner_base, None)).or_else(|| self.oxc_class_assignment(e, &oxc_island_facts.classes, oxc_owner_base, prefix.len() as u32, oxc_island_facts.assignments.get(site.1 as usize))).or_else(|| self.oxc_object_island(e, &oxc_island_facts, oxc_owner_base, prefix.len() as u32, site.1)).or_else(|| self.oxc_template_island(e, &oxc_island_facts, oxc_owner_base, prefix.len() as u32, site.1)),
+                    Island::Declaration(d) => self.oxc_function_declaration(d, &oxc_island_facts.functions, oxc_owner_base),
+                    Island::Expression(e) => self.oxc_async_arrow_island(e, &oxc_island_facts, oxc_owner_base).or_else(|| self.oxc_creation_expression(e, &oxc_island_facts.functions, oxc_owner_base)).or_else(|| self.oxc_class_expression(e, &oxc_island_facts.classes, oxc_owner_base, None)).or_else(|| self.oxc_class_assignment(e, &oxc_island_facts.classes, oxc_owner_base, prefix.len() as u32, oxc_island_facts.assignments.get(site.1 as usize))).or_else(|| self.oxc_object_island(e, &oxc_island_facts, oxc_owner_base, prefix.len() as u32, site.1)).or_else(|| self.oxc_template_island(e, &oxc_island_facts, oxc_owner_base, prefix.len() as u32, site.1)),
                     Island::Var(v) => self.oxc_class_variables(v.0.as_ref(), crate::VarType::Var, &oxc_island_facts.classes, oxc_owner_base, oxc_island_facts.variables.get(site.1 as usize), &oxc_island_facts.functions, prefix.len() as u32),
                     Island::Lexical(v) => self.oxc_class_variables(v.variable_list().as_ref(), if matches!(v, boa_ast::declaration::LexicalDeclaration::Const(_)) { crate::VarType::Const } else { crate::VarType::Let }, &oxc_island_facts.classes, oxc_owner_base, oxc_island_facts.variables.get(site.1 as usize), &oxc_island_facts.functions, prefix.len() as u32),
                     _ => None,

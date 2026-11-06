@@ -1,107 +1,91 @@
-# Oxc native frontend: steady execution parity
+# Oxc native frontend: stage 3g island expansion
 
-Base: `285e50d6`, branch `agent/oxc-frontend`. This session closes the Zoo
-instruction regression; the earlier structural-island migration remains intact.
-Preparation still uses Boa compatibility trees. This does not complete its removal.
+Branch: `agent/oxc-frontend`; base `a92da473`. This is a stable increment of
+stage 3g's first step, not completion of the full-corpus no-Boa goal. Preparation
+still builds compatibility trees. Earlier Zoo parity fixes remain intact.
 
-## Fixes and evidence
+## Changes
 
-Compared emitted linked WAT for the same hot operations under eager Boa lowering
-and promoted oxc lowering. Scratch, measurements and dumps: `target/oxc-perf/`.
+- Object islands accept computed keys and spread operands when the borrowed-frame
+  expression guard supports them. They share ordinary oxc object emission:
+  once-only key conversion, ordered spread getters, property ordering, accessors,
+  symbols, inferred function/class names and method home objects.
+- Generator, async and async-generator declaration islands use oxc source/name/
+  suspension facts and selected child stub headers. Unsupported children reject
+  before translator mutation. No declaration body is compiled through this seam.
+- Async-arrow islands use oxc span facts and selected stubs for ordinary lexical
+  receiver/arguments/home-object capture. `new.target`, direct eval and derived
+  contexts retain the general fallback; these require the later cell migration.
+- Tiered lazy cache identity is v52. Runtime ABI and serialized unit layout did
+  not change. No tier 0 emission or `src/tier0/direct.rs` changes.
 
-- `d3d83e27`: method calls use the shared call-property helpers, including computed
-  keys, and guarded built-in intrinsics. `Vector.magnitude` previously used
-  `fs_read_named_property_at` + `fs_call_scalar1`; Boa used `fs_read_method_at` +
-  `fs_intrinsic_sqrt_1`. Oxc now emits the latter pair. Existing identity and
-  descriptor guards preserve replacement/accessor behavior.
-- `d6ce3bf0`: share immediate equality lowering. Richards' null tests now use
-  `fs_loose_nullish`; strict null/undefined/boolean comparisons use the same
-  immediate tests as Boa. Unrecognized operands retain ordinary equality.
-  Suspending operands remain rooted; each operand emits/evaluates once.
-- `6121bb4f`: promoted units cache straight-line global reads too. Ordinary
-  deferred Full batches retain the loop heuristic; Quick stays generic.
-  Assignment helpers remain generic. Readers retain existing epoch, descriptor,
-  lexical-shadowing and realm guards.
-- Final forwarding fix: oxc recognizes the narrow, zero-formal ordinary wrapper
-  `return target.apply(receiver, arguments)` or its expression-statement form.
-  It shares Boa's emitter and `fs_forward_apply`; arrows, derived constructors,
-  suspending bodies, arbitrary operands and other argument uses keep the general
-  path. This covers raytrace's `this.initialize.apply(this, arguments)` constructor.
-  The shared fallback also preserves sloppy versus strict `arguments.callee`
-  descriptors; it previously always constructed strict arguments objects.
+## Validation and counters
 
-## Measurements
+Scratch logs and measurement data: `target/stage3g/`.
 
-`bench/tier0/steady.py`, release probe built through `scripts/agent-cargo.sh rustc
---release --example tier0_steady`, CPU 4, median of three process instruction
-counts. Threshold 2 versus linked eager in the same build, setup subtracted.
-Scratch harness only filters ITERATIONS; no benchmark/gate script was changed.
-Final run uses three warmups: the initial two-warmup baseline encountered one
-late navier-stokes compilation and correctly refused that sample. No compilation
-occurred in final steady windows. A second full run reproduced these results.
-
-| Benchmark | Baseline / integrator | Final delta |
-| --- | ---: | ---: |
-| raytrace | +79.70% reproduced | -1.55% |
-| richards | +10.69% reproduced | -0.06% |
-| navier-stokes | +0.04% integrator | +0.01% |
-| deltablue | +5.11% integrator | +0.42% |
-| splay | +1.51% integrator | +1.32% |
-| crypto | +0.12% integrator | -0.04% |
-
-Intermediate medians: method helpers gave raytrace +76.83%, richards +9.20%,
-deltablue +2.70%; immediate comparisons gave richards +4.41%; global readers
-then gave raytrace +75.74%, richards -0.06%, deltablue +0.39%. Forwarding closes
-raytrace's remaining gap. Final raw samples: `target/oxc-perf/final.json`.
-Hardware sampling with perf record was unavailable (event permission); attribution
-rests on matched WAT and controlled instruction comparisons, not sampled profiles.
-
-## Validation
-
-Encode checking, both optimization settings, 15 selected tests/js files:
-
-- Tier 0 threshold 2: 30 cases, 382 interpreter entries, 158 compilations, zero
-  failures. Independent corpus: 30 cases each at inf and 2, zero regressions;
-  inf enforces no native compilation.
-- Selections cover built-in intrinsics, inherited/mutated method holders, numeric
-  returns, loose/strict equality, suspended operands, globals and descriptor
-  mutation, arguments objects, adapters and forwarding.
-- New `tier0-immediate-comparisons` and `tier0-argument-forwarding` pass ordinary
-  whole modules in default/unoptimized modes (4 cases). Forwarding checks getters,
-  overrides, constructors, escaped independent arguments, formal-parameter
-  rejection, and sloppy/strict callee descriptors after promotion.
-- Three focused global-record Rust unit tests pass, including the bound of one
-  reader/two globals per distinct eligible read name and no assignment helpers.
-- Test262 threshold 2: `built-ins/Function/prototype/apply` and
-  `language/expressions/equals`, 181/181 variants in each optimization setting.
+- New `oxc-native-object-island-keys` and `oxc-native-declaration-islands`:
+  threshold 2 with `FERROSCRIPT_OXC_NATIVE_STATS=assert`, both optimization
+  settings: 4 cases, 48 interpreter entries, 22 promotions; 20/20 islands and
+  22/22 promoted bodies use oxc, zero Boa fallbacks or failures.
+- Independent script units, the same two fixtures: 4 cases each at inf and 2,
+  zero regressions. Inf also checks that no function compiles natively.
+- Ordinary whole modules: both fixtures pass default and unoptimized (4 cases).
+- Existing focused selection: `oxc-native-object`, `oxc-native-creation`,
+  `oxc-native-patterns`, `tier0-native-islands`, `tier0-class-body-context`.
+  Both settings: 12 cases, 256 interpreter entries, 144 promotions, zero failures.
+  Diagnostic totals: islands 64 / oxc 38 / Boa 26; bodies 144 / oxc 118 / Boa 26.
+  These are selection counters, not full-corpus coverage claims.
+- Test262 threshold 2: `language/expressions/object/method-definition` and
+  `language/expressions/async-arrow-function`: 667/667 variants pass in each
+  optimization setting. The optimized receipt is `test262-optimized-final.log`.
 - `scripts/agents.py check --path .` and `git diff --check` pass.
 
-Integrator lane-check directories: `built-ins/Function/prototype/apply`,
-`language/expressions/equals`, `language/expressions/does-not-equals`,
-`language/expressions/strict-equals`, `language/expressions/strict-does-not-equals`,
-`built-ins/Math/sqrt`, `language/expressions/call`.
+The wrapper's Rust test filter belongs after `--`, e.g.
+`scripts/agent-cargo.sh test --lib -- tier0_js_corpus --ignored --nocapture`.
+Initial exploratory invocations put it before `--` and ran unrelated ignored
+probes; their results are excluded from the validation above.
 
-## Costs, risks and next step
+## Zoo parity
 
-Forwarding removes the per-call arguments object/snapshot from the builtin path.
-The helper still allocates one independent JSArgs buffer and bulk-copies argument
-references: callees can retain/mutate their input. Overridden apply still gets a
-real independently snapshotted arguments object. Emitted constructor-wrapper WAT
-shrinks from 27 instructions/6 locals to 19 instructions/3 locals, matching Boa's
-shape. No runtime ABI, unit-format or cache-identity change was needed.
+`bench/tier0/steady.py` through a scratch filtering wrapper; release probe built
+with `scripts/agent-cargo.sh rustc --release --locked --example tier0_steady`.
+CPU 4, median of three instruction samples, three warmups, eager versus threshold
+2, setup subtracted. Final raw data: `target/stage3g/zoo-final.json`.
 
-Global records trade bounded code/roots for fewer runtime crossings: one reader,
-one nullable Property root and one i32 epoch per distinct eligible batch read
-name, shared across that batch's sites. They die with the installed instance;
-there is no process-wide growing cache. A stale descriptor can remain rooted
-until reread or instance disposal, as in existing readers. Missing/non-own global
-records retain the generic fallback. Quick/deferred code-size policy is unchanged.
-The final raytrace dump contains 43 local reader definitions across its units.
-Actual resident memory and aggregate generated-Wasm size deltas were not measured;
-reduced allocation traffic alone is not a resident-memory claim.
+| Benchmark | Threshold-2 instruction delta |
+| --- | ---: |
+| raytrace | -1.55% |
+| richards | -0.06% |
+| deltablue | +0.42% |
 
-No checkpoint gates or YouTube preparation measurements were run. Next: integrator
-lane-check including output/compile gates, then resume the structural migration
-and lazy per-function emission described by the previous lane handoff. Remaining
-front-end work includes unsupported islands/bodies, eager children, derived-arrow
-cells and nested-body laziness; full-corpus no-Boa assertions remain open.
+All satisfy the +5% limit and reproduce the restored parity. No checkpoint gates,
+full library/corpus runs or YouTube preparation measurements were intentionally
+run; the integrator owns those checks.
+
+## Costs and remaining work
+
+These paths execute during owner outlining/preparation, not on each JS call.
+Computed/spread islands reuse existing emitters and runtime helpers; declarations
+reuse stub headers. The added map borrows direct async-arrow AST nodes, allocates
+only when populated, is bounded by that owner's direct async arrows and dies
+with the owner's oxc arena. Ordinary arrows add no entries. A lexical-context
+scan visits an async arrow before emission. There are no new global caches,
+retained ASTs, runtime crossings or data copies in the emitted paths.
+
+Declaration-only owners now require a transitional oxc owner parse; owners
+already collecting other oxc island facts share that parse. Compatibility
+headers and traversal, nested-body rescans and separate regexp parsing remain.
+No preparation-time or resident-memory reduction was measured. Removing legacy
+lowering routes is evidence of migration progress, not a memory saving claim.
+
+Finish unsupported islands before advancing to the later steps. The focused
+selection still falls back for named/declaration classes, fields/contextual class
+initializers, class assignments and nested object shapes whose child plans are
+not available. Next come Boa body groups (e.g. try/catch, class/context and
+computed assignment restrictions), eager children, derived-arrow cells, then
+nested-body laziness. Full tests/js threshold-2 `STATS=assert` remains open.
+
+Integrator lane-check directories: `language/expressions/object/method-definition`,
+`language/expressions/object/dstr`, `language/expressions/async-arrow-function`,
+`language/statements/generators`, `language/statements/async-function`,
+`language/statements/async-generator`.
