@@ -57,7 +57,9 @@ fn run_parts_initial(parts: &[String], independent: bool, options: crate::Javasc
     }
     for (index, entry) in entries { call(&mut store, index, entry); }
     if let Some(threshold) = lazy.and_then(|lazy| lazy.tier_threshold) {
-        let compilations = store.data_mut().ferroscript_mut().take_lazy_profiles().len();
+        // Cached native installations count as tier-up too; detailed profiles
+        // only describe newly compiled batches, so their length misses cache hits.
+        let compilations = store.data_mut().ferroscript_mut().take_lazy_totals().compilations;
         let interpreted = runtime.get_global(&mut store, "global/fs_tier0_entries").unwrap().get(&mut store).i32().unwrap();
         if parts.iter().any(|part| part.contains("linked units passed")) { assert!(interpreted > 0, "linked scripts must execute bytecode"); }
         if threshold != 2 { assert_eq!(compilations, 0, "first calls must not compile below the threshold"); }

@@ -63,7 +63,7 @@ pub(crate) fn parse_tiered_scripts(sources: &[&str], catalogs: &mut [crate::tier
             }
         } else { parse_syntax(source, &mut interner)? };
         drop(shell);
-        let omitted = crate::timings::time("tier0 binding summaries", || catalog.restore_shell(&mut script, source_index.as_ref(), &mut interner, index as u32));
+        let omitted = crate::timings::time("tier0 binding summaries", || catalog.restore_shell(&mut script, source_index.take(), &mut interner, index as u32));
         match crate::timings::time("parse scopes", || analyze_scope(&mut script, &interner)) {
             Ok(()) => elided.extend(omitted),
             Err(_) if !omitted.is_empty() => {
