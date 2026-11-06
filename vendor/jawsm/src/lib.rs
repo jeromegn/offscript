@@ -8081,33 +8081,38 @@ impl WasmTranslator {
                 }
                 push_data_word(out, data_kind::OBJECT, members.len() as u32);
                 for (key, value) in members {
-                    let units = self.interner.resolve_expect(key).utf16();
-                    let length = units.len() as u32;
-                    let offset = if self.data_literal_text_keys {
-                        // Text-only keys are raw too: a later REPL cell must
-                        // not turn a previous cell's map-local key canonical.
-                        let bytes = bytemuck::cast_slice(units);
-                        if let Some(offset) = self.module.data_offset_of(bytes) {
-                            i32::try_from(offset).expect("data offset")
-                        } else if let Some(offset) = self.data_literal_text_offsets.get(&key) {
-                            *offset
-                        } else {
-                            let offset = i32::try_from(self.module.add_raw_data(bytes.to_vec())).expect("data offset") | 1;
-                            self.data_literal_text_offsets.insert(key, offset);
-                            offset
-                        }
-                    } else {
-                        let offset = self.add_symbol(key);
-                        keys.push(out.len());
-                        offset
-                    };
-                    out.extend(offset.to_le_bytes());
-                    out.extend(length.to_le_bytes());
+                    self.write_data_literal_key(key, out, keys);
                     self.write_data_literal(value, out, keys);
                 }
             }
             _ => unreachable!("not data"),
         }
+    }
+
+    // Shared encoding and text-key reuse for both syntax frontends.
+    fn write_data_literal_key(&mut self, key: Sym, out: &mut Vec<u8>, keys: &mut Vec<usize>) {
+        let units = self.interner.resolve_expect(key).utf16();
+        let length = units.len() as u32;
+        let offset = if self.data_literal_text_keys {
+            // Text-only keys are raw too: a later REPL cell must
+            // not turn a previous cell's map-local key canonical.
+            let bytes = bytemuck::cast_slice(units);
+            if let Some(offset) = self.module.data_offset_of(bytes) {
+                i32::try_from(offset).expect("data offset")
+            } else if let Some(offset) = self.data_literal_text_offsets.get(&key) {
+                *offset
+            } else {
+                let offset = i32::try_from(self.module.add_raw_data(bytes.to_vec())).expect("data offset") | 1;
+                self.data_literal_text_offsets.insert(key, offset);
+                offset
+            }
+        } else {
+            let offset = self.add_symbol(key);
+            keys.push(out.len());
+            offset
+        };
+        out.extend(offset.to_le_bytes());
+        out.extend(length.to_le_bytes());
     }
 
     fn translate_object_literal(

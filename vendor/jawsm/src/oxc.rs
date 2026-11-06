@@ -16,6 +16,8 @@ mod annex;
 mod chain;
 #[path = "oxc_assign_pattern.rs"]
 mod assign_pattern;
+#[path = "oxc_data.rs"]
+mod data;
 
 enum ClassBody<'a, 'b> {
     Fields(&'b Class<'a>, bool, &'b [(u32, i32)]),
@@ -685,7 +687,9 @@ impl WasmTranslator {
         let f = Function { params: &params, body: Some(body), expression: None, arrow: false, suspension: 0 };
         let (direct_eval, block_functions) = function_facts(&f);
         self.oxc_annex = annex::plan(self, &f, strict, false, block_functions);
-        self.current_function().add_local_exact("$this", WasmType::Anyref);
+        if !self.current_function().params.iter().any(|(name, _)| name.as_ref().is_some_and(|name| name == "$this")) {
+            self.current_function().add_local_exact("$this", WasmType::Anyref);
+        }
         self.current_function().add_instructions(vec![W::global_get("$global_this"), W::local_set("$this")]);
         if direct_eval || !self.oxc_annex.is_empty() {
             self.current_function().add_local_exact("$annex_b_var_scope", WasmType::r#ref("$Scope"));
@@ -1058,10 +1062,9 @@ impl WasmTranslator {
                 let code = self.oxc_end_resources(code, resources);
                 self.current_function().add_instructions(code);
             } else {
-                for s in &body.statements {
-                    let code = self.oxc_statement(s);
-                    self.current_function().add_instructions(code);
-                }
+                let parts = body.statements.iter().map(|s| self.oxc_statement(s)).collect();
+                let code = self.oxc_split_parts(parts);
+                self.current_function().add_instructions(code);
             }
         }
         if let Some(class_body) = class_body {
@@ -1187,7 +1190,8 @@ impl WasmTranslator {
             let (offset, length) = if units.is_empty() { (-1, 0) } else { self.insert_data(&units) };
             code.extend([self.module.data_address(offset), W::i32_const(length), W::call("$new_static_string"), W::local_set("$__oxc_script_completion")]);
         }
-        for s in &body.statements { code.extend(self.oxc_statement(s)); }
+        let parts = body.statements.iter().map(|s| self.oxc_statement(s)).collect();
+        code.extend(self.oxc_split_parts(parts));
         vec![W::block("$fs_script_boundary", Signature::default(), code)]
     }
 
@@ -2561,13 +2565,23 @@ impl WasmTranslator {
         }));
         code
     }
+    // Retain stack-neutral boundaries only in large, non-suspending regions.
+    // Move the instruction vectors; never clone growing bodies or AST nodes.
+    fn oxc_split_parts(&self, parts: Vec<InstructionsList>) -> InstructionsList {
+        let split = parts.len() > 1 && self.can_split_expression_sequence()
+            && parts.iter().map(|code| tarnik_ast::instruction_count(code)).sum::<usize>() >= crate::SPLIT_BODY_INSTRUCTIONS;
+        parts.into_iter().flat_map(|code| {
+            if split && !code.is_empty() { vec![W::block(crate::SPLIT_BLOCK_LABEL, Signature::default(), code)] }
+            else { code }
+        }).collect()
+    }
+
     fn oxc_block(&mut self, block: &BlockStatement<'_>) -> InstructionsList {
         let resources = self.oxc_begin_resources(block.body.iter());
         let (mut code, scope) = self.oxc_lexicals(block.body.iter(), true);
         code.extend(self.oxc_block_entries(block.body.iter()));
-        for statement in &block.body {
-            code.extend(self.oxc_block_item(statement));
-        }
+        let parts = block.body.iter().map(|s| self.oxc_block_item(s)).collect();
+        code.extend(self.oxc_split_parts(parts));
         self.pop_lexical_renames();
         if scope {
             code.extend([
@@ -3052,6 +3066,9 @@ impl WasmTranslator {
     }
     fn oxc_variable(&mut self, s: &VariableDeclaration<'_>) -> InstructionsList {
         let mut c = vec![];
+        let split = s.kind == VariableDeclarationKind::Var && s.declarations.len() > 1
+            && self.can_split_expression_sequence();
+        let mut ends = Vec::new();
         for d in &s.declarations {
             if matches!(s.kind, VariableDeclarationKind::Using | VariableDeclarationKind::AwaitUsing) {
                 let BindingPattern::BindingIdentifier(id) = &d.id else { unreachable!("resource head binding") };
@@ -3121,6 +3138,16 @@ impl WasmTranslator {
                 let value = self.oxc_expression(d.init.as_ref().expect("pattern initializer"));
                 c.extend(self.oxc_pattern(&d.id, value, kind));
             }
+            if split { ends.push(c.len()); }
+        }
+        if split && tarnik_ast::instruction_count(&c) >= crate::SPLIT_BODY_INSTRUCTIONS {
+            let mut instructions = c.into_iter();
+            let mut start = 0;
+            return ends.into_iter().map(|end| {
+                let code = instructions.by_ref().take(end - start).collect();
+                start = end;
+                W::block(crate::SPLIT_BLOCK_LABEL, Signature::default(), code)
+            }).collect();
         }
         c
     }
@@ -4351,6 +4378,13 @@ impl WasmTranslator {
         code
     }
     pub(crate) fn oxc_expression(&mut self, e: &Expression<'_>) -> InstructionsList {
+        if matches!(e, Expression::ArrayExpression(_) | Expression::ObjectExpression(_)) {
+            if let Some((offset, keyed)) = self.oxc_data_literal(e) {
+                let at = self.module.data_address(offset);
+                return if keyed { vec![at, self.module.unit_key_table(), W::call("$fs_data_literal_keyed")] }
+                    else { vec![at, W::call("$fs_data_literal")] };
+            }
+        }
         match e {
             Expression::ChainExpression(chain) => self.oxc_chain(chain, false, false).0,
             Expression::RegExpLiteral(e) => self.emit_regexp_literal(&regexp(e)),
@@ -4484,14 +4518,11 @@ impl WasmTranslator {
                 c
             }
             Expression::SequenceExpression(e) => {
-                let mut c = vec![];
-                for (i, item) in e.expressions.iter().enumerate() {
-                    c.extend(self.oxc_expression(item));
-                    if i + 1 < e.expressions.len() {
-                        c.push(W::Drop);
-                    }
-                }
-                c
+                let (last, before) = e.expressions.split_last().unwrap();
+                let parts = before.iter().map(|item| self.oxc_discard(item)).collect();
+                let mut code = self.oxc_split_parts(parts);
+                code.extend(self.oxc_expression(last));
+                code
             }
             Expression::UnaryExpression(e) => {
                 if e.operator == U::Delete { return self.oxc_delete(&e.argument); }

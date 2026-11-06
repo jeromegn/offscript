@@ -1076,7 +1076,8 @@ mod tests {
     #[test]
     fn aligned_name_sets_reuse_strings_after_warmup_and_collection() {
         let strides = [4, 8, 16, 20, 28, 32, 40, 64, 128, 512, 1024];
-        let mut source = String::new();
+        // End the directive prologue: these must be emitted string expressions.
+        let mut source = String::from("0;\n");
         for (group, stride) in strides.iter().enumerate() {
             for i in 0..32 {
                 let id = group * 32 + i;
