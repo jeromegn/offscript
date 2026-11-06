@@ -1,96 +1,111 @@
-# Preparation wall: bounded scratch and setup lifetimes
+# Preparation wall: borrowed names and fixed-record placement
 
-Branch `agent/prep-wall`, based on `3daa572e`. Current main (`3be10d8c`),
-including requested `cdc7c22e`, is already an ancestor; merging main is a no-op.
+Branch `agent/prep-wall`; session baseline `886749ad`. One measured change set.
 
-## Change and cost
+## Change and ownership
 
-Placement previously allocated name, literal and layout address vectors for each
-full body. Reuse those vectors within one placement request. Each vector drops
-its allocation after a body if capacity exceeds 1024 entries. On 64-bit hosts,
-at most 16 KiB of scratch capacity survives between bodies; nothing survives
-placement. Large outliers remain temporary. Names, descriptors, ordering and
-aliasing use the same placement logic; there is no format or runtime ABI change.
+Name lookups used a temporary UTF-16 Vec for each new long/non-ASCII spelling,
+then copied long catalog spellings into the request cache and separately scanned
+function names for UTF-16 length. Borrow stable catalog spellings, reuse conversion
+scratch, and cache address plus length. Transient Body names retain owned keys.
+On this 64-bit host the key remains 24 bytes and its map entry remains 32 bytes;
+length uses former value padding. No 32-bit layout/performance measurement.
 
-## Measurements
+Scratch retains at most 4 KiB between conversions; larger allocations are dropped.
+The cache has one entry per distinct name used in this emission and dies with it.
+No process/store cache, new root, or extended catalog ownership is introduced.
+New canonical names still require module-owned UTF-16 bytes; static-prefix hits
+borrow scratch for lookup. The UTF-8-to-UTF-16 lookup conversion remains on a
+first miss, while subsequent function-name length uses reuse the cached count.
 
-Five alternating before/after samples on CPU 12, one compiler thread, fresh
-per-script caches and Stores, fixed runtimes cached. Tool:
-`bench/tier0/prepare-measure.py --events instructions:u,cycles:u,page-faults`.
-Sources: YouTube base/dom-shim and `bench/large/typescript.js` under the agent
-benchmark directory. Receipts: `target/prep-wall/s12/operands/results.json`.
-Probes: `s12/baseline-probe` (3daa572e) and `s12/operands-probe` (scratch only).
+Deferred helper site records now write their 20 bytes into the packed unit,
+removing one temporary allocation/copy per helper. The generic writer preserves
+owned segments above 4 KiB and for ordinary modules. Unit format, ordering,
+addresses, name aliasing and runtime ABI are unchanged; no cache identity bump.
 
-These use the required wrapper's standard **test262 profile**, which leaves
-JAWSM unoptimized. They are not comparable to the preceding release receipts.
-The wrapper rejects both release/profile overrides. No build or test from this
-lane overlaps the samples; the host is shared and not demonstrably quiet.
+## Release measurements
 
-Direct setup, before -> after; least / median; instructions and cycles in millions:
+Built with `scripts/agent-cargo.sh rustc --release --example tier0_prepare`.
+Five alternating samples, CPU 12, one compiler thread, cached fixed runtimes,
+fresh per-script cache/Store. No own build or test overlaps the samples. Host is
+shared; quiet conditions are not established. Events:
+`instructions:u,cycles:u,page-faults`. The table is the direct setup window,
+with least/median of five.
+I/C are millions of instructions/cycles; F is page faults.
 
-| Source/config | M instructions | M cycles | Page faults |
+Probe/receipt directory: `target/prep-wall/s13/`. `baseline-probe` is 886749ad;
+`narrow-probe` is the delivered code. Counters: `narrow/results.json`.
+Synthetic `name-heavy.js` has 1000 declarations, alternating long ASCII and
+non-ASCII names; its gain is not a general page-load claim.
+
+| Source/config | I before -> after | C before -> after | F before -> after |
 | --- | --- | --- | --- |
-| base/cli | 128.495/128.525 -> 127.688/127.711 | 87.234/129.447 -> 78.358/120.719 | 3798/3798 -> 3797/3799 |
-| base/bowser | 128.517/128.556 -> 127.676/127.720 | 90.810/119.486 -> 119.681/125.711 | 3791/3801 -> 3800/3802 |
-| typescript/cli | 202.281/202.293 -> 201.574/201.628 | 241.972/261.469 -> 189.607/210.310 | 6329/6330 -> 6330/6331 |
-| typescript/bowser | 202.265/202.331 -> 201.620/201.639 | 174.842/242.955 -> 233.110/261.872 | 6329/6332 -> 6332/6332 |
-| dom-shim/cli | 0.762/0.765 -> 0.760/0.763 | 0.667/0.699 -> 0.645/0.691 | 10/13 -> 12/14 |
-| dom-shim/bowser | 0.761/0.764 -> 0.761/0.762 | 0.682/0.751 -> 0.531/0.661 | 8/13 -> 16/17 |
+| dom-shim.js/cli | 0.551/0.552 -> 0.545/0.546 | 0.547/0.580 -> 0.484/0.590 | 10/11 -> 11/12 |
+| dom-shim.js/bowser | 0.550/0.551 -> 0.544/0.546 | 0.518/0.549 -> 0.521/0.552 | 7/10 -> 8/12 |
+| base.js/cli | 84.737/84.753 -> 84.614/84.623 | 64.960/78.433 -> 67.396/68.902 | 3362/3366 -> 3362/3363 |
+| base.js/bowser | 84.729/84.745 -> 84.612/84.620 | 69.400/78.319 -> 63.636/75.549 | 3361/3365 -> 3364/3367 |
+| typescript.js/cli | 136.260/136.272 -> 131.395/131.433 | 131.681/132.248 -> 128.550/143.105 | 5848/5850 -> 5847/5850 |
+| typescript.js/bowser | 136.256/136.282 -> 131.412/131.431 | 117.182/133.251 -> 117.088/119.639 | 5847/5848 -> 5848/5849 |
+| name-heavy.js/cli | 8.098/8.111 -> 6.878/6.881 | 2.593/2.609 -> 2.176/2.287 | 102/104 -> 105/105 |
+| name-heavy.js/bowser | 8.089/8.106 -> 6.875/6.880 | 2.594/2.668 -> 2.177/2.257 | 99/103 -> 82/105 |
 
-Setup median instructions fall 0.63–0.65% for base and 0.33–0.34% for TypeScript.
-Whole preparation median instructions fall 0.04–0.07% on those sources.
-Cycles vary in direction with large spreads; no consistent cycle improvement
-is established. Page faults are essentially unchanged. RSS was not measured;
-reduced allocation traffic does not establish lower resident memory.
+Whole preparation median instruction changes (CLI / Bowser):
+- dom-shim.js: -0.033% / -0.151%
+- base.js: -0.016% / -0.026%
+- typescript.js: -0.356% / -0.359%
+- name-heavy.js: -4.491% / -4.612%
 
-## Release finished setup storage
+Cycles vary substantially across runs; no general wall-time improvement is claimed.
+Whole-preparation fault medians rise 205/228 on TypeScript (about 0.6%), while
+setup fault medians are essentially unchanged; this is not a fault-count win.
+Wasm byte length and native text length match the reference for every workload.
+Host-probe ELF text grows 2204 bytes, data 488 bytes and BSS 1432 bytes (4124
+bytes total, about 0.007%). This is fixed compiler cost, separate from unit data.
 
-After their last use, drop the leaf-sharing table, old body-map buckets and
-unreachable initializers, contextual-layout cache references, span index and
-creation-recipe index. Live bodies and shared context Arcs retain their existing
-owners. These request-local maps no longer overlap final bytecode placement.
-Once descriptor IDs are final, reserve precisely for helper holes and the root
-instead of doubling the indexed body vector for a few extra slots. Each slot
-remains 16 bytes on this host; this changes capacity, not the representation.
+RSS uses `/data/ferro-agents/tools/rss-measure.py`, five samples, against
+`/data/ferro-agents/probes/tier0_prepare-main` (de21a758). Its peak RSS statistic is
+the **minimum** whole-process high-water mark, not phase-local live memory.
+Receipt: `rss-narrow.json`. KiB; minor faults are medians:
 
-Receipt: `target/prep-wall/s12/lifetimes/results.json`, comparing scratch-only
-`s12/operands-probe` against `s12/lifetimes-probe`, with the same five-sample
-protocol/profile above. Direct setup, least / median:
+| Source | Peak RSS main -> candidate | Minor faults main -> candidate |
+| --- | --- | --- |
+| warm.js | 267980 -> 267552 | 67424 -> 67551 |
+| base.js | 270192 -> 270484 | 76469 -> 76586 |
+| typescript.js | 300784 -> 300448 | 87336 -> 87605 |
 
-| Source/config | M instructions | M cycles | Page faults |
-| --- | --- | --- | --- |
-| base/cli | 127.692/127.728 -> 127.581/127.594 | 77.063/90.482 -> 79.185/83.152 | 3799/3801 -> 3364/3364 |
-| base/bowser | 127.693/127.702 -> 127.552/127.572 | 74.571/106.985 -> 74.501/82.387 | 3790/3801 -> 3364/3367 |
-| typescript/cli | 201.570/201.608 -> 201.462/201.523 | 110.813/131.330 -> 111.751/120.738 | 6328/6332 -> 5850/5851 |
-| typescript/bowser | 201.591/201.665 -> 201.469/201.511 | 126.789/131.780 -> 129.149/131.402 | 6330/6331 -> 5848/5851 |
-| dom-shim/cli | 0.761/0.764 -> 0.762/0.764 | 0.408/0.419 -> 0.397/0.411 | 11/16 -> 8/11 |
-| dom-shim/bowser | 0.762/0.763 -> 0.762/0.763 | 0.400/0.430 -> 0.418/0.426 | 12/17 -> 10/12 |
+Whole-process RSS includes runtime startup/compilation. Other five-sample runs
+showed roughly 27–34 MiB shifts, including in the unchanged reference; no stable
+RSS reduction is established. Fewer allocations alone do not prove less RSS.
 
-Setup median faults fall 11.4–11.5% on base and 7.6% on TypeScript. Whole
-preparation median faults fall about 2.1% and 1.0–1.1%, respectively. Small-script
-setup faults fall by five; its instruction change is under 0.1%. Setup median
-instructions fall 0.10% on base and 0.04–0.08% on TypeScript. Setup cycle medians
-improve in this run, but least values and whole-preparation cycles remain mixed;
-there is no reliable whole-preparation cycle claim. No RSS measurement.
+## Correctness and handoff
 
-## Validation and handoff
+All six focused `tier0::direct::tests` pass, covering packed/segmented equality, descriptor
+base 37, leaf sharing/promotion, name-key ownership, unchanged entry size, scratch
+bounds and canonical-byte independence. The new JS regression checks long ASCII,
+astral, combining and empty function names plus a lone-surrogate property key.
+Ordinary whole-module inferred function names for lone-surrogate keys have an
+unrelated failure; the new fixture asserts the surrogate key/value only.
 
-Both experiments preserve Wasm byte length and native text length for every
-source/configuration. Host-probe text grows by 2104 bytes across both changes
-(under 0.004%); ELF data+BSS is effectively unchanged.
+Focused corpus selection: `tier0-preparation-name-storage`,
+`tier0-named-site-closures`, `tier0-direct-preparation`,
+`tier0-direct-class-evaluation`. Threshold 2 uses encode checking; independent
+inf checks no native compilation. Both compiler configurations pass: eight cases
+at each setting. The ordinary whole-module JS case passes with exact stdout.
 `scripts/agents.py check --path .` passes.
-
-Both changes: five focused `tier0::direct::tests` pass, including packed/segmented output,
-nonzero descriptor bases (37), literal-leaf sharing and promotion.
-The threshold-2 corpus passes in both compiler configurations, filtered to
-`tier0-lexical`, `tier0-direct-preparation`, `tier0-named-site-closures`,
-`tier0-direct-class-evaluation`, `tier0-direct-tagged-templates` and
-`tier0-direct-regexp-literals`. The same six-case independently linked corpus
-passes in both configurations at inf, including the no-native-compilation check.
-
-Integrator Test262 directories: `language/statements/block`,
+No checkpoint gate or Test262 run in this lane. Integrator Test262 directories:
 `language/expressions/function`, `language/expressions/class`,
-`language/literals/string`. No checkpoint gate or Test262 run in this lane.
-Remaining costs include per-body symbolic storage, name conversion/lookups,
-and copying code into packed unit data. Next: release-profile lane-check,
-including measurements and independent-unit inf coverage.
+`language/literals/string`, `language/statements/block`.
+
+## Remaining work and rejected experiments
+
+Large symbolic Body instruction buffers, scope/layout tables, descriptor blocks,
+and packed-data copies remain. Broad direct encoding and upfront packed-capacity
+reservation were tried, then removed: TypeScript setup faults rose about 500 in
+several variants; conservative reservation added about 1–2M setup instructions.
+Receipts: `buffers/`, `reserved/`, `guarded/`, `final/` and corresponding RSS files.
+
+Next: profile allocation locations and retained capacity before removing large
+buffers. Establish phase-local memory alongside whole-process RSS, then design
+an ownership/placement plan that avoids growth copies without retaining an
+oversized buffer. Parse, semantic and catalog representations remain owned by
+the preparser lane and were not changed here.

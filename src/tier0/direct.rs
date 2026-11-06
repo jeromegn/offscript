@@ -39,18 +39,19 @@ pub(crate) struct Prepared {
     deferred_root: bool,
 }
 
-/// Direct data placement has no native symbols to intern. Remember only the
-/// UTF-8 spelling and its canonical address, for this emission's lifetime.
+/// Direct placement borrows stable catalog spellings and owns only transient
+/// body names. The cache and bounded conversion scratch die with this emission.
 #[derive(Default)]
-pub(super) struct NameKeys(FastMap<CachedName, i32>);
+pub(super) struct NameKeys<'a>(FastMap<CachedName<'a>, (i32, u32)>, Vec<u8>);
 
-// 22 bytes keep this key at 24 bytes on 64-bit hosts. Cache queries borrow
-// UTF-8 bytes, so inline keys need neither allocation nor UTF-8 revalidation.
-enum CachedName {
+// Both keys and key/length map entries keep their previous 24/32-byte sizes on
+// 64-bit hosts. UTF-16 length occupies the value's former alignment padding.
+enum CachedName<'a> {
     Inline { bytes: [u8; 22], len: u8 },
     Owned(Box<[u8]>),
+    Borrowed(&'a [u8]),
 }
-impl CachedName {
+impl CachedName<'_> {
     fn new(text: &str) -> Self {
         if text.len() <= 22 {
             let mut bytes = [0; 22];
@@ -59,48 +60,52 @@ impl CachedName {
         } else { Self::Owned(text.as_bytes().into()) }
     }
     fn bytes(&self) -> &[u8] {
-        match self { Self::Inline { bytes, len } => &bytes[..*len as usize], Self::Owned(bytes) => bytes }
+        match self { Self::Inline { bytes, len } => &bytes[..*len as usize], Self::Owned(bytes) => bytes, Self::Borrowed(bytes) => bytes }
     }
 }
-impl std::borrow::Borrow<[u8]> for CachedName {
+impl std::borrow::Borrow<[u8]> for CachedName<'_> {
     fn borrow(&self) -> &[u8] { self.bytes() }
 }
-impl std::hash::Hash for CachedName {
+impl std::hash::Hash for CachedName<'_> {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) { std::hash::Hash::hash(self.bytes(), state); }
 }
-impl PartialEq for CachedName {
+impl PartialEq for CachedName<'_> {
     fn eq(&self, other: &Self) -> bool { self.bytes() == other.bytes() }
 }
-impl Eq for CachedName {}
-impl NameKeys {
+impl Eq for CachedName<'_> {}
+impl<'a> NameKeys<'a> {
     pub(super) fn key(&mut self, module: &mut tarnik_ast::WatModule, name: &str) -> i32 {
+        self.key_with(module, name, || CachedName::new(name)).0
+    }
+    fn borrowed(&mut self, module: &mut tarnik_ast::WatModule, name: &'a str) -> i32 {
+        self.named(module, name).0
+    }
+    fn named(&mut self, module: &mut tarnik_ast::WatModule, name: &'a str) -> (i32, u32) {
+        self.key_with(module, name, || if name.len() <= 22 { CachedName::new(name) } else { CachedName::Borrowed(name.as_bytes()) })
+    }
+    fn key_with(&mut self, module: &mut tarnik_ast::WatModule, name: &str, cached: impl FnOnce() -> CachedName<'a>) -> (i32, u32) {
         if let Some(&key) = self.0.get(name.as_bytes()) { return key; }
-        // Most names are short ASCII spellings already placed by the static
-        // prefix (or supplied by the runtime). Probe their UTF-16 bytes on the
-        // stack; allocate an owned byte vector only for a genuinely new name.
+        // Ordinary ASCII names need no heap-backed conversion buffer.
         if name.len() <= 64 && name.is_ascii() {
             let mut bytes = [0; 128];
-            for (word, &byte) in bytes.chunks_exact_mut(2).zip(name.as_bytes()) {
-                word[0] = byte;
-            }
-            let bytes = &bytes[..name.len() * 2];
-            let key = module.add_data_bytes(bytes).0 as i32;
-            self.0.insert(CachedName::new(name), key);
+            for (word, &byte) in bytes.chunks_exact_mut(2).zip(name.as_bytes()) { word[0] = byte; }
+            let key = (module.add_data_bytes(&bytes[..name.len() * 2]).0 as i32, name.len() as u32);
+            self.0.insert(cached(), key);
             return key;
         }
-        let bytes = if name.is_ascii() {
-            // Exact-size stores avoid growing a Vec through the general
-            // UTF-16/flat-map iterator.
-            let mut bytes = vec![0; name.len() * 2];
-            for (word, &byte) in bytes.chunks_exact_mut(2).zip(name.as_bytes()) {
-                word[0] = byte;
-            }
-            bytes
+        // The static prefix usually already owns these canonical bytes. Only
+        // a new name needs a module-owned copy. Keep at most 4 KiB of scratch.
+        self.1.clear();
+        self.1.reserve(name.len() * 2);
+        if name.is_ascii() {
+            self.1.resize(name.len() * 2, 0);
+            for (word, &byte) in self.1.chunks_exact_mut(2).zip(name.as_bytes()) { word[0] = byte; word[1] = 0; }
         } else {
-            name.encode_utf16().flat_map(u16::to_le_bytes).collect()
-        };
-        let key = module.add_data(bytes).0 as i32;
-        self.0.insert(CachedName::new(name), key);
+            self.1.extend(name.encode_utf16().flat_map(u16::to_le_bytes));
+        }
+        let key = (module.add_data_bytes(&self.1).0 as i32, (self.1.len() / 2) as u32);
+        if self.1.capacity() > 4096 { self.1 = Vec::new(); }
+        self.0.insert(cached(), key);
         key
     }
 }
@@ -583,7 +588,7 @@ pub(crate) fn emit(
 ) -> Result<Option<Emitted>> {
     // A bounded initial reservation covers small units without sizing a
     // lookup cache for every cold name in a large script.
-    let mut name_keys = NameKeys(FastMap::with_capacity(prepared.names.len().min(256)));
+    let mut name_keys = NameKeys(FastMap::with_capacity(prepared.names.len().min(256)), Vec::new());
     // Exact-source sharing is restricted to anonymous, parameterless leaves
     // that only return primitive literals. There are no outer captures, lexical
     // receiver cells, private/class contexts or creation/layout dependencies.
@@ -636,7 +641,7 @@ pub(crate) fn emit(
         };
         if seed_names {
             if let Some((bytes, len)) = short {
-                name_keys.0.insert(CachedName::Inline { bytes, len }, offset);
+                name_keys.0.insert(CachedName::Inline { bytes, len }, (offset, units.len() as u32));
             }
         }
     });
@@ -673,7 +678,7 @@ pub(crate) fn emit(
                 &prepared.catalog.captures[f.captures.start as usize..f.captures.end as usize]
             {
                 if capture.scope.is_some_and(|scope| scope != root_scope) {
-                    let key = name_keys.key(&mut translator.module, prepared.catalog.name(capture.name));
+                    let key = name_keys.borrowed(&mut translator.module, prepared.catalog.name(capture.name));
                     free.push((key, crate::lazy::Placed::NONE));
                 }
             }
@@ -732,8 +737,8 @@ pub(crate) fn emit(
         {
             if let Some(name) = f.name {
                 let name = prepared.catalog.name(name);
-                let key = name_keys.key(&mut translator.module, name) as u32;
-                named.push((record, site, key, name.encode_utf16().count() as u32));
+                let (key, length) = name_keys.named(&mut translator.module, name);
+                named.push((record, site, key as u32, length));
                 continue;
             }
         }
@@ -752,7 +757,7 @@ pub(crate) fn emit(
         recipe.address(site);
         recipe.call(crate::lazy::SHARED_FACTORY);
         if let Some(name) = f.name {
-            let key = name_keys.key(&mut translator.module, prepared.catalog.name(name));
+            let (key, length) = name_keys.named(&mut translator.module, prepared.catalog.name(name));
             recipe.set(5);
             if named {
                 recipe.local(4);
@@ -763,7 +768,7 @@ pub(crate) fn emit(
             }
             recipe.local(5);
             recipe.address(key as u32);
-            recipe.int(prepared.catalog.name(name).encode_utf16().count() as u32);
+            recipe.int(length);
             recipe.call("$new_static_string");
             recipe.call("$fs_set_function_name");
         }
@@ -1113,14 +1118,11 @@ pub(crate) fn emit(
                 })
                 .clone(),
         ));
-        let mut site = Vec::with_capacity(20);
-        site.extend(start_unit.to_le_bytes());
-        site.extend(0u32.to_le_bytes());
-        site.extend(0u32.to_le_bytes());
-        site.extend(0u32.to_le_bytes());
-        site.extend(id.to_le_bytes());
         translator.module.data_offset = (translator.module.data_offset + 3) & !3;
-        let site = translator.module.add_raw_data(site);
+        let site = translator.module.add_raw_data_with(20, |site| {
+            site[..4].copy_from_slice(&start_unit.to_le_bytes());
+            site[16..20].copy_from_slice(&id.to_le_bytes());
+        });
         translator
             .module
             .unit_lazy_sites
@@ -1237,7 +1239,7 @@ pub(crate) fn emit(
         }
     }
     let declarations: Vec<_> = declarations.into_iter()
-        .map(|name| name_keys.key(&mut translator.module, name) as u32).collect();
+        .map(|name| name_keys.borrowed(&mut translator.module, name) as u32).collect();
     // A compact table avoids re-encoding the same binding keys in four
     // recipe passes. Small roots retain the existing general recipe.
     if root_bindings.len() + declarations.len() >= 8 {
@@ -1372,9 +1374,42 @@ mod tests {
     };
 
     #[test]
+    fn name_keys_borrow_stable_spellings_and_bound_conversion_scratch() {
+        for packed in [false, true] {
+            let catalog_name = "名前".repeat(24);
+            let mut module = tarnik_ast::WatModule::new();
+            if packed { module.pack_data(); }
+            let mut names = super::NameKeys::default();
+            let at = names.borrowed(&mut module, &catalog_name);
+            let bytes: Vec<_> = catalog_name.encode_utf16().flat_map(u16::to_le_bytes).collect();
+            assert_eq!(module.data_offset_of(&bytes), Some(at as usize));
+            let (cached, _) = names.0.get_key_value(catalog_name.as_bytes()).unwrap();
+            assert!(matches!(cached, super::CachedName::Borrowed(_)));
+            assert_eq!(names.key(&mut module, &catalog_name), at);
+            assert_eq!(names.named(&mut module, &catalog_name), (at, 48));
+            assert_eq!(names.0.len(), 1);
+            let long = "非".repeat(4096);
+            names.key(&mut module, &long);
+            assert!(names.1.capacity() <= 4096);
+            // Reusing the conversion buffer must not mutate canonical bytes.
+            names.key(&mut module, "é");
+            names.key(&mut module, &"a".repeat(80));
+            assert_eq!(module.data_offset_of(&bytes), Some(at as usize));
+            assert!(names.1.capacity() <= 4096);
+            #[cfg(target_pointer_width = "64")]
+            {
+                assert_eq!(std::mem::size_of::<super::CachedName<'_>>(), 24);
+                assert_eq!(std::mem::size_of::<(super::CachedName<'_>, (i32, u32))>(), 32);
+            }
+        }
+    }
+
+    #[test]
     fn packed_direct_data_matches_segments() {
         for source in [
             "var empty = ''; function f(a) { return a + empty; } f(1);",
+            "let x = 1; { let y = x; for (let i = 0; i < 2; i++) { let z = y + i; x += z; } } function f(a) { try { let b = a; return () => b; } catch (e) { return () => e; } } f(x)();",
+            "var leaves = [function() { return 1; }, function() { return 2; }, function() { return 1; }]; leaves[0]();",
             "var café = '🥚'; function 名(a) { return café + a; } var obj = {['']: 1, ['\\ud800']: 2}; 名(obj);",
             "class C { #x = 3; f() { return this.#x; } } var f = (a = 2) => new C().f() + a; f();",
             "function outer(x) { return function inner(y) { return x + y; }; } var f = outer(1); f(2);",

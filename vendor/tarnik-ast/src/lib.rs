@@ -1806,6 +1806,27 @@ impl WatModule {
         offset
     }
 
+    /// Encode a small raw segment in final packed storage. Large and ordinary
+    /// segments keep the established owned-buffer path. The writer sees zeroed
+    /// bytes and must not change their length.
+    pub fn add_raw_data_with(&mut self, len: usize, write: impl FnOnce(&mut [u8])) -> usize {
+        let offset = self.data_offset;
+        if len > 4096 || self.packed_data.is_none() {
+            let mut content = vec![0; len];
+            write(&mut content);
+            return self.add_raw_data(content);
+        }
+        let (base, bytes) = self.packed_data.as_mut().unwrap();
+        let at = offset.checked_sub(*base).expect("packed address before base");
+        assert!(at >= bytes.len(), "overlapping packed data");
+        let end = at.checked_add(len).expect("raw data size overflow");
+        bytes.resize(end, 0);
+        write(&mut bytes[at..end]);
+        self.raw_data.insert(offset);
+        self.data_offset += len.max(1).next_multiple_of(4);
+        offset
+    }
+
     /// `add_raw_data`, at an address `raw_hints` keeps for these bytes if
     /// one is left.
     pub fn add_raw_data_hinted(&mut self, content: Vec<u8>) -> usize {
