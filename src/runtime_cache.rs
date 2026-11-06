@@ -93,6 +93,15 @@ impl FileStore {
         Some(bytes)
     }
 
+    /// Cache entries are published by rename, never modified in place. Keep
+    /// their immutable bytes file-backed, including across cache eviction.
+    pub(crate) fn bytes(&self, name: &str, limit: u64) -> Option<StoredBytes> {
+        let (file, size) = self.open_file(name, limit)?;
+        let len = usize::try_from(size).ok()?;
+        if len == 0 { return None; }
+        Some(StoredBytes { file, len })
+    }
+
     /// The stored file `name`, opened and verified as `read` verifies it, and
     /// its size: for mapping native code instead of copying it.
     pub(crate) fn open_file(&self, name: &str, limit: u64) -> Option<(File, u64)> {
@@ -202,9 +211,86 @@ impl FileStore {
     }
 }
 
+pub(crate) struct StoredBytes {
+    file: File,
+    len: usize,
+}
+impl StoredBytes {
+    pub(crate) fn map(&self) -> Option<MappedFile> {
+        let ptr = unsafe {
+            rustix::mm::mmap(std::ptr::null_mut(), self.len, rustix::mm::ProtFlags::READ,
+                rustix::mm::MapFlags::PRIVATE, &self.file, 0).ok()?
+        };
+        // Rust slices require a non-null pointer even on hosts permitting a
+        // mapping at address zero. Fall back to positional I/O in that case.
+        if ptr.is_null() {
+            let _ = unsafe { rustix::mm::munmap(ptr, self.len) };
+            return None;
+        }
+        Some(MappedFile { ptr, len: self.len })
+    }
+
+    pub(crate) fn read(&self) -> Option<Vec<u8>> {
+        // Mapping can fail under address-space pressure. Positional I/O keeps
+        // the general fallback independent of other threads' file cursors.
+        match self.map() {
+            Some(mapping) => Some(mapping.as_ref().to_vec()),
+            None => {
+                use std::os::unix::fs::FileExt;
+                let mut bytes = vec![0; self.len];
+                self.file.read_exact_at(&mut bytes, 0).ok()?;
+                Some(bytes)
+            }
+        }
+    }
+}
+
+pub(crate) struct MappedFile {
+    ptr: *mut std::ffi::c_void,
+    len: usize,
+}
+impl AsRef<[u8]> for MappedFile {
+    fn as_ref(&self) -> &[u8] {
+        // Non-null, read-only mapping of len verified bytes. Published cache
+        // files are immutable; replacement/eviction only rename or unlink.
+        unsafe { std::slice::from_raw_parts(self.ptr.cast(), self.len) }
+    }
+}
+impl Drop for MappedFile {
+    fn drop(&mut self) {
+        let _ = unsafe { rustix::mm::munmap(self.ptr, self.len) };
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::FileStore;
+
+    #[test]
+    fn stored_bytes_survive_replacement_and_eviction() {
+        let root = std::env::current_dir().unwrap().join("target")
+            .join(format!("runtime-bytes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let store = FileStore::in_root(&root).unwrap();
+        let name = "runtime-mapped-bytes.wasm";
+        store.write(name, b"original runtime").unwrap();
+        assert!(store.bytes(name, 1).is_none());
+        let bytes = std::sync::Arc::new(store.bytes(name, 1024).unwrap());
+        store.write(name, b"replacement").unwrap();
+        std::fs::remove_file(root.join("runtimes").join(name)).unwrap();
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                let bytes = bytes.clone();
+                scope.spawn(move || {
+                    let mut first = bytes.read().unwrap();
+                    first[0] = b'X';
+                    assert_eq!(bytes.read().unwrap(), b"original runtime");
+                });
+            }
+        });
+        drop(bytes);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     /// Storing a build's entry removes older builds of the same executable,
     /// keeps that build's other variants and other executables' entries, and

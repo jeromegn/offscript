@@ -1999,14 +1999,18 @@ fn fill_unit_data(wasm: Vec<u8>, data: &[u8]) -> Result<Vec<u8>> {
         }
         // One segment, passive (flag 1), empty.
         ensure!(wasm.get(content..at) == Some(&[1, 1, 0][..]), "unexpected unit data section");
-        let mut section = vec![1, 1];
-        leb(data.len(), &mut section);
-        section.extend_from_slice(data);
+        // Write the payload straight into its final module. A temporary
+        // section would allocate and copy the complete multi-megabyte data
+        // segment while the source data and output are both still live.
+        let length_bytes = (usize::BITS - data.len().leading_zeros()).max(1).div_ceil(7) as usize;
+        let section_len = data.len().checked_add(2 + length_bytes).context("unit data section too large")?;
         let mut out = Vec::with_capacity(wasm.len() + data.len() + 8);
         out.extend_from_slice(&wasm[..start]);
         out.push(11);
-        leb(section.len(), &mut out);
-        out.extend_from_slice(&section);
+        leb(section_len, &mut out);
+        out.extend_from_slice(&[1, 1]);
+        leb(data.len(), &mut out);
+        out.extend_from_slice(data);
         out.extend_from_slice(&wasm[at..]);
         return Ok(out);
     }
@@ -4719,7 +4723,7 @@ pub fn instantiate<T: 'static>(
 }
 
 thread_local! {
-    static RUNTIMES: std::cell::RefCell<HashMap<(Variant, u32), std::rc::Rc<Runtime>>> =
+    static RUNTIMES: std::cell::RefCell<HashMap<(Variant, u32, bool), std::rc::Rc<Runtime>>> =
         Default::default();
 }
 
@@ -4729,8 +4733,37 @@ thread_local! {
 struct Built {
     baseline: std::sync::Arc<std::sync::OnceLock<std::result::Result<RuntimeBaseline, String>>>,
     lookups: std::sync::Arc<Lookups>,
-    wasm: Vec<u8>,
+    wasm: RuntimeImage,
     manifest: std::sync::Arc<Manifest>,
+}
+
+/// Keep the immutable cache inode, rather than another resident Wasm copy.
+/// A thread's public Runtime.wasm remains its own mutable Vec for compatibility.
+enum RuntimeImage {
+    #[cfg(unix)]
+    File(crate::runtime_cache::StoredBytes),
+    Owned(Vec<u8>),
+}
+impl RuntimeImage {
+    fn read(&self, keep: bool, check: u64) -> Result<Vec<u8>> {
+        match self {
+            #[cfg(unix)]
+            Self::File(file) => {
+                if let Some(mapping) = file.map() {
+                    let bytes = mapping.as_ref();
+                    ensure!(wasm_check(bytes) == check, "stored runtime changed");
+                    return Ok(if keep { bytes.to_vec() } else { Vec::new() });
+                }
+                let bytes = file.read().context("reading stored runtime")?;
+                ensure!(wasm_check(&bytes) == check, "stored runtime changed");
+                Ok(if keep { bytes } else { Vec::new() })
+            }
+            Self::Owned(bytes) => {
+                ensure!(wasm_check(bytes) == check, "stored runtime changed");
+                Ok(if keep { bytes.clone() } else { Vec::new() })
+            }
+        }
+    }
 }
 
 /// Process-owned metadata has no Rc/RefCell instruction lists. Each compiler
@@ -4782,29 +4815,50 @@ static BUILDING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// through the private cache when one is configured. Must run on a compiler
 /// thread.
 pub fn runtime(variant: Variant, options: crate::JavascriptOptions) -> Result<std::rc::Rc<Runtime>> {
-    let key = (variant, option_bits(options));
+    runtime_view(variant, options, true)
+}
+
+/// Compiler-only view: compilation uses the manifest, never Runtime.wasm.
+/// Do not expose these views through the public runtime() API, which promises
+/// an independent mutable Vec. Reuse an existing public view when available;
+/// otherwise a separate slot preserves that API for later public requests.
+pub(crate) fn runtime_metadata(variant: Variant, options: crate::JavascriptOptions) -> Result<std::rc::Rc<Runtime>> {
+    let bits = option_bits(options);
+    if let Some(runtime) = RUNTIMES.with(|cache| {
+        let cache = cache.borrow();
+        cache.get(&(variant, bits, false)).or_else(|| cache.get(&(variant, bits, true))).cloned()
+    }) {
+        return Ok(runtime);
+    }
+    runtime_view(variant, options, false)
+}
+
+fn runtime_view(variant: Variant, options: crate::JavascriptOptions, keep_wasm: bool) -> Result<std::rc::Rc<Runtime>> {
+    let configuration = (variant, option_bits(options));
+    let key = (variant, configuration.1, keep_wasm);
     if let Some(runtime) = RUNTIMES.with(|cache| cache.borrow().get(&key).cloned()) {
         return Ok(runtime);
     }
     let slot = {
         let mut built = BUILT.lock().unwrap_or_else(|error| error.into_inner());
-        built.get_or_insert_with(HashMap::new).entry(key).or_default().clone()
+        built.get_or_insert_with(HashMap::new).entry(configuration).or_default().clone()
     };
     let mut own = None;
     let shared = slot.get_or_init(|| {
         let _building = BUILDING.lock().unwrap_or_else(|error| error.into_inner());
-        let runtime = match load(variant, options) {
+        let (mut runtime, image) = match load(variant, options, keep_wasm) {
             Some(runtime) => runtime,
             None => {
                 let runtime = Runtime::build(variant, options).map_err(|error| format!("{error:#}"))?;
-                save(&runtime);
-                runtime
+                let image = save(&runtime).unwrap_or_else(|| RuntimeImage::Owned(runtime.wasm.clone()));
+                (runtime, image)
             }
         };
         if let Some(baseline) = runtime.baseline.get() {
             let _ = runtime.shared_baseline.set(Ok(RuntimeBaseline::new(baseline)));
         }
-        let built = std::sync::Arc::new(Built { baseline: runtime.shared_baseline.clone(), lookups: runtime.lookups.clone(), wasm: runtime.wasm.clone(), manifest: runtime.manifest.clone() });
+        let built = std::sync::Arc::new(Built { baseline: runtime.shared_baseline.clone(), lookups: runtime.lookups.clone(), wasm: image, manifest: runtime.manifest.clone() });
+        if !keep_wasm { runtime.wasm = Vec::new(); }
         own = Some(runtime);
         Ok(built)
     });
@@ -4813,10 +4867,11 @@ pub fn runtime(variant: Variant, options: crate::JavascriptOptions) -> Result<st
         None => {
             let built = shared.as_ref().map_err(|error| anyhow::anyhow!("{error}"))?;
             let fingerprint = built.manifest.fingerprint.clone();
+            let wasm = if keep_wasm { built.wasm.read(true, built.manifest.wasm_check)? } else { Vec::new() };
             Runtime {
                 variant,
                 options,
-                wasm: built.wasm.clone(),
+                wasm,
                 manifest: built.manifest.clone(),
                 baseline: Default::default(), release_after_native_view: Default::default(),
                 shared_baseline: built.baseline.clone(),
@@ -5039,26 +5094,77 @@ pub fn prepare_tier0_entry(engine: &wasmtime::Engine, runtime: &Runtime, full: b
 
 /// Compile an independent script's entry; guarded data-only entries reuse one
 /// immutable Module per runtime and exact Engine, outside source cache keys.
+/// Quick bootstrap modules up to 64 KiB reuse the bounded private disk cache.
+/// Hosts excluding origin code from that cache should use `quick_module`.
 pub fn script_module(engine: &wasmtime::Engine, wasm: &[u8], full: bool) -> Result<wasmtime::Module> {
-    if !full { return quick_module(engine, wasm); }
+    if !full { return quick_module_with_cache(engine, wasm, true); }
     if let Some(module) = script_record::module(engine, wasm, true)? { return Ok(module); }
     wasmtime::Module::new(engine, wasm).map_err(|error| anyhow::anyhow!("{error:#}"))
 }
 
 /// Compile a waiting script with the Engine's quick compiler. Data-only
-/// entries share fixed code; ordinary native unit bodies remain source-specific.
+/// entries share fixed code; native bodies are not stored on disk. Use
+/// `script_module` to reuse small bootstrap artifacts across processes too.
 pub fn quick_module(engine: &wasmtime::Engine, wasm: &[u8]) -> Result<wasmtime::Module> {
+    quick_module_with_cache(engine, wasm, false)
+}
+
+fn quick_module_with_cache(engine: &wasmtime::Engine, wasm: &[u8], disk_cache: bool) -> Result<wasmtime::Module> {
     if let Some(module) = script_record::module(engine, wasm, false)? { return Ok(module); }
+    // Hashing/serializing large source-specific units would add work to cold
+    // preparation. Bootstrap shells are small; bound this path independently
+    // of FileStore's aggregate 512 MiB unit budget. No Engine/Module roots are
+    // retained in process by this cache.
+    let files = (disk_cache && small_quick_bootstrap(wasm)).then(FileStore::open).flatten();
+    let name = files.as_ref().and_then(|_| quick_module_cache_name(engine, wasm));
+    if let (Some(files), Some(name)) = (&files, &name) {
+        if let Some(module) = map_native(engine, files, name) { return Ok(module); }
+    }
     let convert = |error: wasmtime::Error| anyhow::anyhow!("{error:#}");
     let mut builder = wasmtime::CodeBuilder::new(engine);
     builder.wasm_binary(wasm, None).map_err(convert)?.ferroscript_quick(true);
     let module = crate::timings::time("Wasmtime compile (quick)", || builder.compile_module()).map_err(convert)?;
-    if crate::timings::enabled() {
+    if name.is_some() || crate::timings::enabled() {
         if let Ok(native) = module.serialize() {
-            crate::timings::size("native code (serialized, quick)", native.len());
+            if let (Some(files), Some(name)) = (&files, &name) {
+                if native.len() as u64 <= NATIVE_LIMIT { let _ = files.write(name, &native); }
+            }
+            if crate::timings::enabled() {
+                crate::timings::size("native code (serialized, quick)", native.len());
+            }
         }
     }
     Ok(module)
+}
+
+fn small_quick_bootstrap(wasm: &[u8]) -> bool {
+    if wasm.len() > 64 << 10 { return false; }
+    // Native dynamic bodies already have a policy-controlled cache including
+    // their link records. Do not serialize/store them a second time here.
+    // Stop at exports; neither code bodies nor data need to be decoded.
+    for payload in wasmparser::Parser::new(0).parse_all(wasm) {
+        match payload {
+            Ok(wasmparser::Payload::ExportSection(exports)) => return exports.into_iter().any(|export| {
+                export.is_ok_and(|export| export.kind == wasmparser::ExternalKind::Func && export.name == "wasi:cli/run@0.2.1#run")
+            }),
+            Err(_) => return false,
+            _ => {}
+        }
+    }
+    false
+}
+
+fn quick_module_cache_name(engine: &wasmtime::Engine, wasm: &[u8]) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let (_, current) = unit_tokens()?;
+    let mut digest = Sha256::new();
+    digest.update(b"ferroscript-small-quick-module-v1\0");
+    digest.update(engine_hash(engine).to_le_bytes());
+    // Compatibility deliberately excludes optimization/regalloc settings.
+    // Include the actual host configuration, including the no-quick fallback.
+    digest.update(format!("{:?}", engine.ferroscript_quick_compiler_settings()));
+    digest.update(wasm);
+    Some(format!("unit-v{VERSION}{current}-Q{:x}.cwasm", digest.finalize()))
 }
 
 /// `cached_module`, also storing the native code under the name of the
@@ -5199,10 +5305,10 @@ pub fn linked_script(
 /// Compile a page's scripts, in document order, as one page unit
 /// (`Runtime::compile_page`) against the ordinary runtime.
 pub fn compile_page(scripts: &[&str], options: crate::JavascriptOptions) -> Result<crate::Artifact> {
-    on_compiler_thread(|| runtime(Variant::Script, options)?.compile_page(scripts))
+    on_compiler_thread(|| runtime_metadata(Variant::Script, options)?.compile_page(scripts))
 }
 
-fn load(variant: Variant, options: crate::JavascriptOptions) -> Option<Runtime> {
+fn load(variant: Variant, options: crate::JavascriptOptions, keep_wasm: bool) -> Option<(Runtime, RuntimeImage)> {
     let store = FileStore::open()?;
     let name = stored_name(variant, options)?;
     use crate::timings::time;
@@ -5210,12 +5316,16 @@ fn load(variant: Variant, options: crate::JavascriptOptions) -> Option<Runtime> 
     let manifest: Manifest = time("runtime manifest", || {
         postcard::from_bytes(&store.read(&format!("{name}.manifest"), STORED_LIMIT)?).ok()
     })?;
-    let wasm = store.read(&format!("{name}.wasm"), STORED_LIMIT)?;
-    if manifest.version != VERSION || manifest.wasm_check != wasm_check(&wasm) {
+    #[cfg(unix)]
+    let image = RuntimeImage::File(store.bytes(&format!("{name}.wasm"), STORED_LIMIT)?);
+    #[cfg(not(unix))]
+    let image = RuntimeImage::Owned(store.read(&format!("{name}.wasm"), STORED_LIMIT)?);
+    if manifest.version != VERSION {
         return None;
     }
+    let wasm = image.read(keep_wasm, manifest.wasm_check).ok()?;
     let fingerprint = manifest.fingerprint.clone();
-    Some(Runtime {
+    Some((Runtime {
         variant,
         options,
         wasm,
@@ -5225,13 +5335,13 @@ fn load(variant: Variant, options: crate::JavascriptOptions) -> Option<Runtime> 
         shared_baseline: Default::default(),
         fingerprint,
         lookups: Default::default(),
-    })
+    }, image))
 }
 
-fn save(runtime: &Runtime) {
+fn save(runtime: &Runtime) -> Option<RuntimeImage> {
     let (Some(store), Some(stored)) = (FileStore::open(), stored(runtime.variant, runtime.options))
     else {
-        return;
+        return None;
     };
     let name = &stored.name;
     // The manifest goes last: a reader checks the Wasm against its id.
@@ -5240,7 +5350,12 @@ fn save(runtime: &Runtime) {
     });
     if saved.is_ok() {
         store.retire(&stored.owner, &stored.current);
+        #[cfg(unix)]
+        if let Some(bytes) = store.bytes(&format!("{name}.wasm"), STORED_LIMIT) {
+            return Some(RuntimeImage::File(bytes));
+        }
     }
+    None
 }
 
 /// The runtime a unit links against, compiled for `engine`. Native code is
@@ -5276,7 +5391,7 @@ pub fn runtime_module(
 /// Compile a script as a unit against the ordinary runtime.
 pub fn compile_script(source: &str, options: crate::JavascriptOptions) -> Result<crate::Artifact> {
     on_compiler_thread(|| {
-        let runtime = crate::timings::time("runtime", || runtime(Variant::Script, options))?;
+        let runtime = crate::timings::time("runtime", || runtime_metadata(Variant::Script, options))?;
         crate::timings::time("compile unit", || runtime.compile(&[source, "__fsDrain();"], |_, _| {}))
     })
 }
@@ -5290,7 +5405,7 @@ pub fn compile_script_layout(
     previous: Option<crate::layout::LayoutRecord>,
 ) -> Result<(crate::Artifact, crate::layout::LayoutRecord)> {
     on_compiler_thread(|| {
-        let runtime = crate::timings::time("runtime", || runtime(Variant::Script, options))?;
+        let runtime = crate::timings::time("runtime", || runtime_metadata(Variant::Script, options))?;
         crate::layout::session(previous, || {
             crate::timings::time("compile unit", || runtime.compile(&[source, "__fsDrain();"], |_, _| {}))
         })
@@ -5306,7 +5421,7 @@ pub fn compile_program_lazy(
     lazy: &crate::lazy::LazyOptions,
 ) -> Result<crate::Artifact> {
     let artifact = on_compiler_thread(|| {
-        let runtime = crate::timings::time("runtime", || runtime(Variant::Script, options))?;
+        let runtime = crate::timings::time("runtime", || runtime_metadata(Variant::Script, options))?;
         crate::timings::time("compile unit", || runtime.compile_lazy_program(&[source, LAZY_DRAIN], lazy))
     })?;
     // Its descriptors, for a later visit that maps its native code.
@@ -5465,7 +5580,7 @@ pub fn compile_module_entry(path: &std::path::Path) -> Result<crate::Artifact> {
         serde_json::to_string(&source)?
     );
     on_compiler_thread(|| {
-        runtime(Variant::Script, crate::JavascriptOptions::default())?.compile(
+        runtime_metadata(Variant::Script, crate::JavascriptOptions::default())?.compile(
             &[link.as_str(), "__es.module_evaluate_entry();", "__fsDrain();", "__es.module_check();"],
             |_, _| {},
         )
@@ -5474,14 +5589,24 @@ pub fn compile_module_entry(path: &std::path::Path) -> Result<crate::Artifact> {
 
 /// A program unit of the given scripts against the script runtime.
 pub fn compile_script_unit(scripts: &[&str]) -> Result<crate::Artifact> {
-    on_compiler_thread(|| runtime(Variant::Script, crate::JavascriptOptions::default())?.compile(scripts, |_, _| {}))
+    on_compiler_thread(|| runtime_metadata(Variant::Script, crate::JavascriptOptions::default())?.compile(scripts, |_, _| {}))
 }
 
 /// The ordinary runtime with id `id`, compiled for `engine`.
 pub fn script_runtime_module(engine: &wasmtime::Engine, id: &str) -> Result<wasmtime::Module> {
     let options = crate::JavascriptOptions::default();
     runtime_module(engine, Variant::Script, options, id, || {
-        on_compiler_thread(|| Ok(runtime(Variant::Script, options)?.wasm.clone()))
+        on_compiler_thread(|| {
+            let runtime = runtime_metadata(Variant::Script, options)?;
+            let slot = BUILT.lock().unwrap_or_else(|error| error.into_inner())
+                .as_ref().and_then(|built| built.get(&(Variant::Script, option_bits(options))))
+                .cloned().context("runtime image missing")?;
+            let built = slot.get().context("runtime image uninitialized")?
+                .as_ref().map_err(|error| anyhow::anyhow!("{error}"))?;
+            // This buffer belongs only to runtime_module's cold compilation;
+            // neither the process nor a compiler-thread view retains it.
+            built.wasm.read(true, runtime.manifest.wasm_check)
+        })
     })
 }
 
@@ -6500,6 +6625,34 @@ try { (0, eval)('big.n19997'); } catch (e) { show(e.constructor.name); }
     }
 
     #[test]
+    fn metadata_runtime_preserves_public_wasm_in_both_request_orders() {
+        for public_first in [false, true] {
+            std::thread::spawn(move || crate::target::on_compiler_thread("runtime-images", |_| {
+                let options = crate::JavascriptOptions::default();
+                let (public, metadata) = if public_first {
+                    let public = runtime(Variant::Script, options)?;
+                    let metadata = runtime_metadata(Variant::Script, options)?;
+                    assert!(std::rc::Rc::ptr_eq(&public, &metadata));
+                    (public, metadata)
+                } else {
+                    let metadata = runtime_metadata(Variant::Script, options)?;
+                    (runtime(Variant::Script, options)?, metadata)
+                };
+                assert!(!public.wasm.is_empty());
+                assert_eq!(metadata.wasm.is_empty(), !public_first);
+                assert_eq!(wasm_check(&public.wasm), public.manifest.wasm_check);
+                assert!(std::sync::Arc::ptr_eq(&public.manifest, &metadata.manifest));
+                assert!(std::sync::Arc::ptr_eq(&public.lookups, &metadata.lookups));
+                let source = "function imageTest(x) { return x + 1; } print(imageTest(41));";
+                let lazy = crate::lazy::LazyOptions { tier_threshold: Some(u32::MAX), ..Default::default() };
+                assert_eq!(public.compile_lazy_program(&[source], &lazy)?.wasm,
+                    metadata.compile_lazy_program(&[source], &lazy)?.wasm);
+                Ok(())
+            })).join().unwrap().unwrap();
+        }
+    }
+
+    #[test]
     fn runtime_metadata_is_portable_and_forks_are_isolated() {
         fn portable<T: Send + Sync>() {}
         portable::<RuntimeBaseline>();
@@ -6617,6 +6770,52 @@ print(text.length + " " + text.charCodeAt(100000));
 print(eval("var local = read(10); local * 2"));"#;
         let outputs = run_units(Default::default(), &[script, "print(1);"]);
         assert_eq!(outputs[0], "12497500\n5000 k4999\n4999\nvalue 0 value 1500 value 2999 3000\n100001 233\n20\n");
+    }
+
+    #[test]
+    fn small_quick_module_cache_replays_and_separates_settings() {
+        let mut names = std::collections::HashSet::new();
+        for settings in [
+            Some((wasmtime::OptLevel::None, wasmtime::RegallocAlgorithm::Backtracking)),
+            Some((wasmtime::OptLevel::Speed, wasmtime::RegallocAlgorithm::Backtracking)),
+            None,
+        ] {
+            let mut config = crate::runtime_config();
+            config.ferroscript_quick_compiler(settings);
+            let engine = wasmtime::Engine::new(&config).unwrap();
+            // Unique to this test process, without altering executable code.
+            let wasm = wat::parse_str(format!(
+                "(module (@custom \"cache-test\" \"{}\") (func (export \"value\") (export \"wasi:cli/run@0.2.1#run\") (result i32) i32.const 42))",
+                std::process::id()
+            )).unwrap();
+            let name = quick_module_cache_name(&engine, &wasm).unwrap();
+            assert!(names.insert(name.clone()), "quick settings distinguish cache keys");
+            let files = FileStore::open().expect("private native cache");
+            quick_module(&engine, &wasm).unwrap();
+            assert!(map_native(&engine, &files, &name).is_none(), "uncached API keeps native bodies off disk");
+            let compiled = script_module(&engine, &wasm, false).unwrap();
+            assert!(map_native(&engine, &files, &name).is_some(), "published native artifact");
+            // A new Engine has its own type registry and no compiler contexts.
+            let fresh = wasmtime::Engine::new(&config).unwrap();
+            assert_eq!(quick_module_cache_name(&fresh, &wasm).unwrap(), name);
+            let replayed = script_module(&fresh, &wasm, false).unwrap();
+            let mut store = wasmtime::Store::new(&fresh, ());
+            let instance = wasmtime::Instance::new(&mut store, &replayed, &[]).unwrap();
+            assert_eq!(instance.get_typed_func::<(), i32>(&mut store, "value").unwrap().call(&mut store, ()).unwrap(), 42);
+            assert_eq!(compiled.serialize().unwrap(), replayed.serialize().unwrap());
+            // Failed deserialization must compile and replace the bad entry.
+            files.write(&name, b"invalid native artifact").unwrap();
+            assert!(map_native(&fresh, &files, &name).is_none());
+            script_module(&fresh, &wasm, false).unwrap();
+            assert!(map_native(&fresh, &files, &name).is_some());
+            let other = wat::parse_str("(module)").unwrap();
+            assert_ne!(quick_module_cache_name(&fresh, &other).unwrap(), name);
+            assert!(!small_quick_bootstrap(&other));
+            assert!(small_quick_bootstrap(&wasm));
+            let mut large = wasm.clone();
+            large.resize((64 << 10) + 1, 0);
+            assert!(!small_quick_bootstrap(&large));
+        }
     }
 
     /// A unit compiled by the engine's quick compiler (`quick_module`, as
