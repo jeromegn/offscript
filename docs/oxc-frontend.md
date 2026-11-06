@@ -1,97 +1,128 @@
-# oxc early-error frontend
+# Engine-owned function catalog
 
-Branch: `agent/oxc-frontend`, based on `ede4e098`.
+Branch `agent/oxc-frontend`, based on `32fb5ec6` (the stage-1 validator).
+Stage-1 production validation remains in force. The protected Test262 adapter
+still performs its Boa preflight; this lane did not edit it.
 
-## Implemented
+## Representation and consumers
 
-Production script, module, dynamic eval, Function-constructor, REPL evaluation,
-and native module-graph entry points validate with oxc before Boa lowering.
-Regex literal validation and semantic syntax checking are enabled. Catalogs
-retain only an error string on failure; valid catalogs reuse their existing
-parse/scopes instead of adding another validation pass. Native-only scripts
-now pay one oxc parse/semantic pass before their still-required Boa lowering.
+`src/function_catalog.rs` defines the arena-free script stencil; construction
+and oxc-version-specific access live in `src/function_catalog/oxc.rs`, and the
+native compatibility adapter lives in `src/function_catalog/boa.rs`.
 
-Classic scripts use the Script goal, including inherited strictness; they no
-longer borrow CommonJS's return/new.target permission or module lexical rules.
-Direct eval inherits new.target, super-property/call, arguments restrictions,
-and the actual enclosing private-name spellings. Indirect eval starts with the
-ordinary sloppy Script context. Constructor parameters and bodies are checked
-separately, then together, including generator/async forms. Constructor shape
-checking and eval's literal fast path use oxc instead of Boa. When tiered, the
-catalog supplies the combined constructor check without an extra parse.
+One description is built in the existing tier-0 parse/semantic lifetime. Native
+script preparation replaces standalone validation with the same checked build;
+parallel native parsers move the owned description with their private AST.
+No additional parse or semantic pass is introduced in those paths. Other native
+module/eval parsing entry points still use their stage-1 validation/lowering.
 
-Dynamic Boa parse failures after successful validation are lowering limitations
-(`Unsupported` / guest TypeError), never a second source of SyntaxError.
-Caller-environment declaration conflicts remain runtime instantiation checks.
-Diagnostics use one-based lines and UTF-16 columns, including CR, CRLF, and
-Unicode line separators. Guest dynamic error types/messages are unchanged.
+- Function identity is stable preorder, with script ID zero. Records contain
+  kind, async/generator/method flags, explicit name, parameter count and length,
+  semantic/own strictness, arguments/this/new.target/super requirements,
+  eval/with flags, enclosing function/scope/class IDs, and capture ranges.
+- Source positions include byte and absolute UTF-16 offsets. Line/scalar-column
+  positions bridge Boa; they are deliberately distinct from UTF-16 offsets.
+  All positions are computed with one sparse-request source scan.
+- Scope records contain parent/owner IDs and slices into one binding-ID buffer.
+  Bindings carry declaration byte, mutability, parameter/capture flags, and
+  register versus Scope policy. Captures resolve names to binding/scope IDs;
+  unresolved globals and implicit arguments remain distinguishable.
+- Classes retain parent/scope/range/heritage and private-name ranges. Eval roots
+  retain inherited grammar permissions and actual enclosing private names.
+  Class-self aliases and delayed initializer captures preserve the prior rules.
+- Names are pooled once. No AST pointers, source copies, Boa interners, or oxc
+  semantic ID types survive in the stored representation. No process cache.
 
-Private-name metadata uses the existing direct-eval parameter-text channel.
-Names are newline separated (identifier spellings cannot contain newlines),
-stored once in static unit data, and materialized only for an intrinsic eval.
-Class functions containing direct eval conservatively remain native until
-bytecode carries the private-name environment. The tiered cache identity is v49.
-Executing eval that actually uses external private names or a super call still
-has its existing native-lowering limitation; valid syntax reaches TypeError.
+The old `islands::Captures` implementation is replaced by a view of this table.
+Tier-0 layout/release checks use precomputed capture bits, summaries read its
+strictness, and lazy selection reads its UTF-16 source positions. Existing
+bytecode rows expose `function_record(start, end)`; their function ID is row
+index + 1. The lazy-emission lane should retain IDs/views of this stencil rather
+than copy function descriptions. `agent/lazy-emit` was inspected at session
+start; it still pointed at `ede4e098` and had no separate records implementation.
 
-## Vendored compatibility
+Physical bytecode layouts remain in `Body`, including its conservative choice
+to place whole function/lexical layouts in Scope storage. The stencil's storage
+policy is semantic/native placement, not a replacement for those ABI layouts.
+No serialized unit format changed; no cache identity bump is needed.
 
-See `vendor/oxc_parser/BOWSER-PATCH.md`, `vendor/oxc_ast/BOWSER-PATCH.md`,
-`vendor/oxc_ast_macros/BOWSER-PATCH.md`, and
-`vendor/unicode-id-start/BOWSER-PATCH.md` for upgrade instructions.
+## Native compatibility boundary
 
-- Parser exposes the inherited new.target grammar context independently of return.
-- SemanticBuilder borrows the enclosing context; ordinary functions reset the
-  super/arguments context, arrows inherit it, and private names remain lexical.
-- A real CallExpression target variant preserves Annex B call-target subtrees.
-  Strict, destructuring, optional-call, and logical-assignment targets are still
-  rejected. All four AST walkers and generated inheritance/derive helpers agree.
-  Existing unsupported-target emission leaves runtime ReferenceError behavior
-  to native lowering. AST target payload sizes do not increase.
-- Backported Unicode 17 identifier tables fix 32 otherwise passing variants.
-  TSRS's exact dependency pin prevents a simple lockfile version update. The
-  lookup implementation is unchanged; aligned static table layouts grow by
-  328 bytes (10,080 to 10,408), not a runtime allocation.
+The adapter matches function identities and scope binding sets, compares storage
+policies, and imports matching layouts into the existing Boa Scope cells. ASCII
+names borrow their existing bytes; other identifiers use a temporary conversion.
+All indexes and comparison buffers die after preparation.
 
-## Validation
+Boa's collector conservatively maps simple parameters using script/body-directive
+strictness, even when oxc correctly reports inherited/class strictness. The
+catalog preserves that native storage policy separately from semantic strictness.
+Initializer references also account for native synthetic function boundaries.
+Annex B block functions named `arguments` do not suppress the implicit object.
 
-Independent oxc source audit of the requested Test262 families: **47,217 source
-variants, zero mismatches**, including **8,172 parse-negative variants** from
-4,398 files. It also checks positive source, so rejecting valid syntax cannot
-look like success. The ignored `early_errors::tests::test262_source_audit` reads
-a JSON source inventory from `FERROSCRIPT_OXC_CASES`; the local inventory and
-full failure lists are scratch under `target/`. Six focused unit tests cover
-contexts, constructor goals, Annex B restrictions, and UTF-16 coordinates.
+**Boa scope analysis is still required.** A disagreement or unmatched native
+scope shape retains its existing Boa layout. This is a guarded migration seam,
+not authorization to delete `scope_analyzer` yet. Named-expression environments,
+independent parameter/body copies, per-iteration/TDZ environments and native
+initializer scopes need explicit engine environment identities before that step.
+Oxc AST consumers in the existing emitter/lowering are not ported by this change.
 
-Test262 execution selection: `language/global-code`, `language/eval-code`, plus
-23 exact Unicode/Annex B compatibility fixtures. Both unoptimized and optimized
-runs: **564/568 pass**, identical variant statuses to main `2d70d61e`'s cached
-binary. Existing failures, sloppy and strict: direct/new.target-arrow.js and
-direct/super-call-arrow.js. No new failure was observed.
+## Checks and remaining differences
 
-Two new tests/js regressions pass as ordinary modules. At threshold 2 the
-filtered new-case corpus passes four cases (both optimization variants).
-The existing tier0-eval-expressions corpus also passes both variants at 2.
-The isolated source audit did not reproduce further Annex B syntax failures;
-it does not establish correctness of Annex B runtime hoisting (#28765/#28146).
+The frontend-only ignored `function_catalog::tests::scope_corpus_audit` accepts a
+colon-separated `FERROSCRIPT_CATALOG_CORPUS` file/directory inventory. With
+`FERROSCRIPT_CATALOG_CHECK_LEGACY=1`, it also compares the new dense capture
+classification against the previous ancestor-walk algorithm, outside production.
 
-No Zoo, preparation-time, instruction, or RSS benchmark was run in this lane.
-Expected cost: regex checking adds work; native-only compilation adds oxc
-validation while retaining Boa lowering. Tiered catalogs share validation and
-emission. Eval literal decoding removes its Boa parse/interner; metadata has
-request/unit lifetime, with no new cache or unbounded retained roots.
+Tests/js plus YouTube: **379 files, 5,905,454 bytes, 21,153 explicit functions,
+zero unmatched function identities**, and **53,722 compared bindings**. No source
+was rejected by either frontend. Capture differential checks pass. This is not
+a full Wasm/bytecode binary diff.
 
-## Protected boundary and integration next step
+There are **24 storage differences**, all retaining Boa's layout: 23 captured
+bindings where Boa has a separate iteration/TDZ or parameter/body-copy binding,
+and one conservative outer binding for nested eval (`within` in
+`lexical-environments.js`). Eight of the split-iteration differences are in
+YouTube `base.js`. Another 5,032 native scope visits have no one-to-one catalog
+binding set and use the general fallback; the audit does not count them as equal.
+These differences do not change native placement because import requires equality.
+They remain work before removing the native analyzer.
 
-**The protected `src/conformance.rs` adapter still invokes Boa as its own syntax
-preflight.** This lane did not edit the adapter, runner, gates, or agent scripts.
-Consequently the repository-wide claim that Boa is never used for validation is
-not yet true. The independent audit above avoids that preflight entirely and
-proves the oxc results separately. The integrator must authorize replacing the
-adapter preflight with this validator to finish that part of stage 1.
+Three focused Rust tests pass. `oxc-function-catalog.js` passes ordinary modules
+with default/unoptimized options. Filtered threshold-2 corpus selection
+`oxc-function-catalog,tier0-eval-expressions` passes **4 cases**, 87 interpreter
+entries and 13 compilations. Pure expression eval avoids constructing unused
+function metadata; declarations/creations retain the general fallback.
 
-Run lane-check with the requested language directories: statements,
-expressions, function-code, global-code, eval-code, directive-prologue,
-literals, identifiers, white-space, comments, module-code; plus annexB/language
-and built-ins/RegExp. Gate threshold-off against 2, check the full corpus and
-js regressions, and measure Zoo/output/preparation before merging. No push.
+Test262 at threshold 2: `language/function-code` and
+`language/expressions/arrow-function`: **924/924** in each optimization setting.
+`agents.py check --path .` and whitespace checks pass. No checkpoint gates run.
+
+## Cost and integration
+
+Focused frontend-only audit, test262 optimized profile, CPU 4, three separate
+processes; decimal MB. Legacy differential instrumentation disabled for timings.
+Host contention is visible; these are wall times, not instruction measurements.
+YouTube alone: 11 files, 3,785,569 bytes, 16,941 explicit functions.
+
+| Phase | Median ms/MB | Three-run range ms/MB |
+|---|---:|---:|
+| oxc semantic | 14.97 | 12.39–16.36 |
+| catalog construction | 10.33 | 9.57–13.34 |
+| native compatibility adapter | 9.06 | 6.17–9.10 |
+
+Actual record sizes: function 96, scope 24, binding 20, capture 20, class 32 bytes.
+Estimated retained metadata (vector capacities, pooled name bytes, approximate
+hash buckets): 4,030,072 bytes for YouTube; 6,125,256 across both inventories.
+These are aggregate owned metadata estimates, not peak RSS or allocator-bin
+measurements. Temporary tables, captures and sorting buffers are released after
+construction; the parser arena is released after preparation. Source stays in
+its existing owner. Deduplication precedes capture propagation, table capacities
+use semantic counts, and captured-symbol queries no longer rescan references.
+
+The bridge adds comparison work while Boa remains. No net preparation speedup,
+RSS reduction, Zoo score or generated-code-size benefit is established here.
+The integrator should run lane-check, including those performance gates. Suggested
+Test262 coverage: language/function-code, expressions/{function,arrow-function,
+class}, statements/{for-of,for-in,try,with}, and annexB/language/functions.
+Next: model the remaining native synthetic/split environments, then replace Boa
+analysis behind the adapter; port native AST lowering in stage 3 independently.

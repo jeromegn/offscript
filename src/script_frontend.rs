@@ -19,6 +19,7 @@ use std::ops::ControlFlow;
 // Send + Sync and never contains scope/string reference-counted handles.
 struct ParsedScript {
     script: Script,
+    catalog: crate::function_catalog::FunctionCatalog,
 }
 
 // SAFETY: the only producer is `parse_private` below, and the packet has no
@@ -26,9 +27,10 @@ struct ParsedScript {
 unsafe impl Send for ParsedScript {}
 
 fn parse(source: &str, interner: &mut Interner) -> Result<Script> {
-    crate::early_errors::script(source)?;
+    let catalog = crate::function_catalog::FunctionCatalog::parse(source)?;
     let mut script = parse_syntax(source, interner)?;
     crate::timings::time("parse scopes", || analyze_scope(&mut script, interner))?;
+    crate::timings::time("native catalog adapter", || crate::function_catalog::boa::adapt(&catalog, &script, false));
     Ok(script)
 }
 
@@ -76,6 +78,7 @@ pub(crate) fn parse_tiered_scripts(sources: &[&str], catalogs: &mut [crate::tier
             }
             Err(error) => return Err(error),
         }
+        crate::timings::time("native catalog adapter", || crate::function_catalog::boa::adapt(&catalog.functions, &script, false));
         scripts.push(script);
     }
     Ok((scripts, interner, elided))
@@ -87,12 +90,12 @@ fn analyze_scope(script: &mut Script, interner: &Interner) -> Result<()> {
 }
 
 fn parse_private(source: &str) -> Result<(ParsedScript, Interner)> {
-    crate::early_errors::script(source)?;
+    let catalog = crate::function_catalog::FunctionCatalog::parse(source)?;
     let mut interner = Interner::default();
     let script = Parser::new(Source::from_bytes(source))
         .parse_script_syntax(&mut interner)
         .map_err(|error| anyhow!("Boa lowering: {error}"))?;
-    Ok((ParsedScript { script }, interner))
+    Ok((ParsedScript { script, catalog }, interner))
 }
 
 struct Remap<'a>(&'a [Sym]);
@@ -140,12 +143,12 @@ pub(crate) fn parse_scripts(sources: &[&str]) -> Result<(Vec<Script>, Interner)>
                 // Keep syntax errors in their source slots until scope analysis
                 // completes: an earlier scope error must precede a later syntax
                 // error, just as on the direct path.
-                let (ParsedScript { mut script }, local) = parsed?;
+                let (ParsedScript { mut script, catalog }, local) = parsed?;
                 // The first parser already has exactly the serial namespace.
                 // Transfer its buffers instead of copying all its strings.
                 if index == 0 {
                     interner = local;
-                    return Ok(ParsedScript { script });
+                    return Ok(ParsedScript { script, catalog });
                 }
                 let symbols = interner.merge_from(&local);
                 if !symbols
@@ -156,7 +159,7 @@ pub(crate) fn parse_scripts(sources: &[&str]) -> Result<(Vec<Script>, Interner)>
                 {
                     let _ = script.visit_with_mut(&mut Remap(&symbols));
                 }
-                Ok::<_, anyhow::Error>(ParsedScript { script })
+                Ok::<_, anyhow::Error>(ParsedScript { script, catalog })
             })
             .collect::<Vec<_>>()
     });
@@ -164,6 +167,7 @@ pub(crate) fn parse_scripts(sources: &[&str]) -> Result<(Vec<Script>, Interner)>
         crate::parallel::parse_map(scripts, |parsed| {
             let mut parsed = parsed?;
             analyze_scope(&mut parsed.script, &interner)?;
+            crate::function_catalog::boa::adapt(&parsed.catalog, &parsed.script, false);
             Ok(parsed)
         })
     })?
