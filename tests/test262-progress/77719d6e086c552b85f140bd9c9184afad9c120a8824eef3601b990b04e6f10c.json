@@ -1,0 +1,27 @@
+{
+  "id": "77719d6e086c552b85f140bd9c9184afad9c120a8824eef3601b990b04e6f10c",
+  "label": "Lazy function emission: toString and generator statements at tier threshold 2",
+  "reference_only": false,
+  "source_revision": "introducing-commit",
+  "recorded_utc": "2026-11-06T03:30:33.027287+00:00",
+  "series": {
+    "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+    "selection": "d35d3c6e6762162b9833130f081fe88ba9010be956898edba70d9cdd8c955c23",
+    "adapter": "e87bd64690d22de66eeeb2bea312426afcf27cf9c99fdfffad6c4fbc9c238614",
+    "protocol": "structured",
+    "timeout": 90.0,
+    "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+  },
+  "report": "target/test262-agent/20261106T032216.585007306Z",
+  "binary_sha256": "b988ad6d1d386fd5376977bdfafeae1465432ad9ca71d9726bb2ec99ab452f61",
+  "result_integrity": "sha256",
+  "files": 346,
+  "variants": 670,
+  "statuses": {
+    "pass": 670
+  },
+  "positive": {
+    "pass": 608
+  },
+  "files_all_variants_pass": 346
+}

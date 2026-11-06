@@ -339,7 +339,7 @@ fn functions_mode<const SIGNATURES: bool, U: Send>(
         })
         .map(|f| (f.name.clone(), f.params.clone(), f.results.clone()))
         .collect() } else { Vec::new() };
-    let types = if SIGNATURES { module.types.clone() } else { Vec::new() };
+    let types = if SIGNATURES { module.types.clone() } else { Default::default() };
     let jobs = crate::timings::time("detach function trees", || {
         names
             .iter().zip(keys)

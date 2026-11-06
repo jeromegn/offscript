@@ -488,7 +488,7 @@ fn run_runs_several_scripts_as_a_page_of_cached_script_units() {
     // script (as does c's zero-delay timer: the runtime drains timers with
     // them).
     let expected = "a undefined\na microtask\ninline A undefined\nb B a\nerror encountered b fails\n\
-                    error encountered SyntaxError: expected token ';', got 'error' in expression statement at line 1, col 8\n\
+                    error encountered SyntaxError: Expected a semicolon or an implicit semicolon after a statement, but found none at line 1, col 7\n\
                     c i undefined function fromA() { return 'A'; }\ntimer c\nerror encountered Duplicate global declaration\n";
     let page = ["run", "a.js", "--inline", "inline.js", "b.js", "bad.js", "c.js", "d.js"];
     for visit in 0..2 {

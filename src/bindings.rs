@@ -734,11 +734,7 @@ pub(crate) fn optimize_lazy(
         .encode_utf16()
         .flat_map(u16::to_le_bytes)
         .collect();
-    let arguments_id = module
-        .data
-        .iter()
-        .find(|(_, b)| b == &arguments)
-        .map(|(o, _)| *o as i32);
+    let arguments_id = module.data_offset_of(&arguments).map(|offset| offset as i32);
     // Follow independent environments while the function is on its worker,
     // before the parent/capture fixed point. Reuse that body ownership instead
     // of detaching it for a second pass. The uncommon newly-ineligible parent

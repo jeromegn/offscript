@@ -1461,7 +1461,7 @@ pub struct WasmTranslator {
     /// `yield` or `await`, requiring constructor temporaries to be snapshot-safe.
     suspending_function_stack: Vec<bool>,
     pub interner: Interner,
-    pub functions: HashMap<String, String>,
+    pub functions: tarnik_ast::OverlayMap<String>,
     pub init_code: Vec<String>,
     pub data_offset: i32,
     pub identifiers_map: HashMap<i32, i32>,
@@ -1504,7 +1504,7 @@ pub struct WasmTranslator {
     /// installs its natives and links its engine (docs/intl.md); analysed
     /// and defaulted like `may_use_regexp`.
     pub may_use_intl: bool,
-    pub function_name_counters: HashMap<String, u32>,
+    pub function_name_counters: tarnik_ast::OverlayMap<u32>,
     /// Functions emitted from JS syntax (as opposed to runtime helpers).
     pub translated_functions: Vec<String>,
     /// Where the program's own functions start in `translated_functions`
@@ -1702,7 +1702,7 @@ impl WasmTranslator {
             function_stack: vec![function],
             suspending_function_stack: Vec::new(),
             interner,
-            functions: HashMap::new(),
+            functions: Default::default(),
             init_code: Vec::new(),
             data_offset: data_offset + 4,
             identifiers_map: HashMap::new(),
@@ -1802,6 +1802,9 @@ impl WasmTranslator {
     pub fn fork_unit(&self, interner: Interner) -> Self {
         let mut module = self.module.clone();
         module.freeze_functions();
+        // Canonical runtime names stay in shared_data_offsets; only segments
+        // owned by this unit belong in its writable data table.
+        module.freeze_data();
         let mut unit = Self::new(interner, module);
         unit.legacy_timers = self.legacy_timers;
         unit.optimize_argument_forwarding = self.optimize_argument_forwarding;

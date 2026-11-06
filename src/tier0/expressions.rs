@@ -33,7 +33,7 @@ pub(crate) fn emit(source: &str) -> Option<Body> {
         span: statement.span, scope_id: None, private_name: None,
         // Eval has no implicit arguments binding. Read it from the supplied
         // environment, just as an arrow does; this does not create an arrow.
-        arrow: true, suspension: 0, constructor: 0, completion: true,
+        arrow: true, suspension: 0, constructor: 0, completion: true, plan: false,
     }, scopes, &fields, &mut reason)?;
     if body.own_scope || !body.creations.is_empty() || !body.islands.is_empty()
         || !body.patterns.is_empty() || !body.layouts.is_empty()

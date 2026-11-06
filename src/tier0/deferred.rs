@@ -1,0 +1,685 @@
+//! First-call emission for bodies with a compact native creation plan. The
+//! eager catalog remains authoritative for syntax and cross-function storage.
+use super::*;
+use jawsm::lazy::LazyKind;
+use oxc_ast_visit::{Visit, walk};
+
+pub(crate) const FLAG: u32 = 1 << 31;
+// Bound synchronous host work and its stack. Large factories and contextual
+// native islands keep the existing preparation path.
+const MAX_SOURCE: u32 = 32 * 1024;
+
+#[derive(Default)]
+struct Scan {
+    blocked: Option<&'static str>,
+    nodes: usize,
+    depth: usize,
+    children: usize,
+    complex_layout: bool,
+    statement_depth: usize,
+    root_lexical: Option<u32>,
+}
+struct Nesting {
+    depth: usize,
+    max: usize,
+}
+impl<'a> Visit<'a> for Nesting {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        self.depth += 1;
+        self.max = self.max.max(self.depth);
+    }
+    fn leave_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        self.depth -= 1;
+    }
+}
+impl<'a> Visit<'a> for Scan {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        self.nodes += 1;
+        self.depth += 1;
+        if self.depth > 96 { self.blocked.get_or_insert("AST depth limit"); }
+    }
+    fn leave_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        self.depth -= 1;
+    }
+    fn visit_function(&mut self, f: &Function<'a>, flags: oxc_syntax::scope::ScopeFlags) {
+        self.children += 1;
+        if f.generator || f.r#async { self.blocked.get_or_insert("suspending child"); }
+        let mut nesting = Nesting {
+            depth: self.depth,
+            max: self.depth,
+        };
+        walk::walk_function(&mut nesting, f, flags);
+        if nesting.max > 96 { self.blocked.get_or_insert("AST depth limit"); }
+    }
+    fn visit_arrow_function_expression(&mut self, f: &ArrowFunctionExpression<'a>) {
+        self.children += 1;
+        if f.r#async { self.blocked.get_or_insert("suspending child"); }
+        let mut nesting = Nesting {
+            depth: self.depth,
+            max: self.depth,
+        };
+        walk::walk_arrow_function_expression(&mut nesting, f);
+        if nesting.max > 96 { self.blocked.get_or_insert("AST depth limit"); }
+    }
+    fn visit_class(&mut self, _: &Class<'a>) {
+        self.blocked.get_or_insert("class context");
+    }
+    fn visit_expression(&mut self, expression: &Expression<'a>) {
+        if islands::expression_kind(expression).is_some() {
+            self.blocked.get_or_insert("native island");
+            return;
+        }
+        if matches!(
+            expression,
+            Expression::Super(_)
+                | Expression::PrivateFieldExpression(_)
+                | Expression::PrivateInExpression(_)
+        ) {
+            self.blocked.get_or_insert("private/super context");
+            return;
+        }
+        walk::walk_expression(self, expression);
+    }
+    fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
+        // Direct eval can capture otherwise unobserved parent bindings.
+        if id.name == "eval" { self.blocked.get_or_insert("eval reference"); }
+    }
+    fn visit_variable_declaration(&mut self, v: &VariableDeclaration<'a>) {
+        self.complex_layout |= (v.kind != VariableDeclarationKind::Var && self.root_lexical != Some(v.span.start))
+            || v.declarations
+                .iter()
+                .any(|d| !matches!(d.id, BindingPattern::BindingIdentifier(_)));
+        walk::walk_variable_declaration(self, v);
+    }
+    fn visit_catch_clause(&mut self, c: &CatchClause<'a>) {
+        self.complex_layout |= c.param.is_some();
+        walk::walk_catch_clause(self, c);
+    }
+    fn visit_statement(&mut self, statement: &Statement<'a>) {
+        // A for-head declaration has the same statement depth as a root
+        // declaration, but creates a loop environment absent from this plan.
+        self.root_lexical = match statement {
+            Statement::VariableDeclaration(v) if self.statement_depth == 0 => Some(v.span.start),
+            _ => None,
+        };
+        if matches!(statement, Statement::FunctionDeclaration(_)) && self.statement_depth != 0 {
+            self.blocked.get_or_insert("block function declaration");
+            return;
+        }
+        if islands::statement_kind(statement).is_some()
+            || matches!(statement, Statement::WithStatement(_))
+        {
+            self.blocked.get_or_insert("native statement/with");
+            return;
+        }
+        self.statement_depth += 1;
+        walk::walk_statement(self, statement);
+        self.statement_depth -= 1;
+    }
+}
+
+fn scan<'a>(
+    span: oxc_span::Span,
+    params: &'a FormalParameters<'a>,
+    body: Option<&'a FunctionBody<'a>>,
+    expression: Option<&'a Expression<'a>>,
+) -> std::result::Result<Scan, &'static str> {
+    if span.size() > MAX_SOURCE {
+        return Err("source size limit");
+    }
+    let mut scan = Scan::default();
+    scan.visit_formal_parameters(params);
+    if let Some(body) = body {
+        scan.visit_function_body(body);
+    }
+    if let Some(expression) = expression {
+        scan.visit_expression(expression);
+    }
+    match scan.blocked { Some(reason) => Err(reason), None => Ok(scan) }
+}
+
+fn non_simple(params: &FormalParameters<'_>) -> bool {
+    params.rest.is_some()
+        || params.items.iter().any(|p| {
+            p.initializer.is_some() || !matches!(p.pattern, BindingPattern::BindingIdentifier(_))
+        })
+}
+
+fn placeholder(arrow: bool, suspension: u8, estimated: usize) -> Body {
+    Body {
+        code: vec![0; 36],
+        arrow,
+        suspension,
+        deferred: Some(estimated),
+        ..Body::default()
+    }
+}
+pub(super) fn function<'a>(
+    f: &'a Function<'a>,
+    scopes: &oxc_semantic::Scoping,
+    fields: &islands::Captures,
+    constructor: u8,
+    constructor_fields: bool,
+) -> std::result::Result<Body, &'static str> {
+    if constructor == 2 || constructor_fields {
+        return Err("constructor fields/derived context");
+    }
+    let estimated = scan(f.span, &f.params, f.body.as_deref(), None)?;
+    if estimated.children != 0 {
+        if constructor != 0 { return Err("constructor creation plan"); }
+        if estimated.complex_layout { return Err("nested lexical/pattern layout"); }
+        if non_simple(&f.params) { return Err("nested non-simple parameters"); }
+        let mut body = emit_function(
+            f,
+            f.r#type != FunctionType::FunctionDeclaration,
+            scopes,
+            fields,
+            constructor,
+            true,
+        )
+        .map_err(|_| "native creation plan")?;
+        body.deferred = Some(estimated.nodes * 8);
+        return Ok(body);
+    }
+    let mut body = placeholder(false, u8::from(f.generator) | (u8::from(f.r#async) << 1), estimated.nodes * 8);
+    body.constructor = constructor;
+    Ok(body)
+}
+pub(super) fn arrow<'a>(
+    f: &'a ArrowFunctionExpression<'a>,
+    scopes: &oxc_semantic::Scoping,
+    fields: &islands::Captures,
+) -> std::result::Result<Body, &'static str> {
+    let (body, expression) = match &f.body {
+        ArrowFunctionBody::FunctionBody(body) => (Some(body.as_ref()), None),
+        body => (None, body.as_expression()),
+    };
+    let estimated = scan(f.span, &f.params, body, expression)?;
+    if estimated.children != 0 {
+        if estimated.complex_layout { return Err("nested lexical/pattern layout"); }
+        if non_simple(&f.params) { return Err("nested non-simple parameters"); }
+        let mut body = emit_arrow(f, scopes, fields, true).map_err(|_| "native creation plan")?;
+        body.deferred = Some(estimated.nodes * 8);
+        return Ok(body);
+    }
+    Ok(placeholder(
+        true,
+        u8::from(f.r#async) << 1,
+        estimated.nodes * 8,
+    ))
+}
+
+/// Reparse only this bounded range, with the enclosing strictness and grammar
+/// goal. Class/private/super owners retain their original eager representation.
+/// A failed emission uses native compilation before entering any body code.
+pub(crate) fn emit(source: &str, kind: LazyKind, strict: bool) -> Option<Body> {
+    if source.len() > MAX_SOURCE as usize {
+        return None;
+    }
+    let arena = oxc_allocator::Allocator::default();
+    let constructor = kind == LazyKind::BaseConstructor;
+    let method = kind == LazyKind::Method;
+    let declaration = kind == LazyKind::Declaration;
+    let text = format!(
+        "{}{}{}{}",
+        if strict { "\"use strict\";" } else { "" },
+        if constructor {
+            "(class{"
+        } else if declaration {
+            ""
+        } else if method {
+            "({"
+        } else {
+            "("
+        },
+        source,
+        if declaration {
+            ""
+        } else if method || constructor {
+            "})"
+        } else {
+            ")"
+        }
+    );
+    let parsed = oxc_parser::Parser::new(&arena, &text, oxc_span::SourceType::cjs()).parse();
+    // A private method's key is valid only in a class. Its parameters/body
+    // need no enclosing private environment when the eligibility scan admits
+    // them. Keep its original key and grammar rather than rewriting source.
+    let class_text = (method && strict && !parsed.diagnostics.is_empty())
+        .then(|| format!("(class{{{source}}})"));
+    let parsed = if let Some(text) = &class_text {
+        oxc_parser::Parser::new(&arena, text, oxc_span::SourceType::cjs()).parse()
+    } else {
+        parsed
+    };
+    if !parsed.diagnostics.is_empty() {
+        return None;
+    }
+    let semantic = oxc_semantic::SemanticBuilder::new_compiler().build(&parsed.program);
+    if !semantic.diagnostics.is_empty() {
+        return None;
+    }
+    let scopes = semantic.semantic.scoping();
+    let fields = crate::function_catalog::FunctionCatalog::build(
+        class_text.as_deref().unwrap_or(&text), &parsed.program, scopes,
+    );
+    if declaration {
+        let Statement::FunctionDeclaration(f) = parsed.program.body.first()? else {
+            return None;
+        };
+        let body = emit_function(f, false, scopes, &fields, 0, false).ok()?;
+        return supported(body);
+    }
+    let Statement::ExpressionStatement(statement) = parsed.program.body.first()? else {
+        return None;
+    };
+    let mut expression = &statement.expression;
+    while let Expression::ParenthesizedExpression(p) = expression {
+        expression = &p.expression;
+    }
+    if method || constructor {
+        if let Expression::ClassExpression(class) = expression {
+            let ClassElement::MethodDefinition(method) = class.body.body.first()? else {
+                return None;
+            };
+            return supported(emit_function(&method.value, false, scopes, &fields, u8::from(constructor), false).ok()?);
+        }
+        let Expression::ObjectExpression(object) = expression else {
+            return None;
+        };
+        let ObjectPropertyKind::ObjectProperty(property) = object.properties.first()? else {
+            return None;
+        };
+        expression = &property.value;
+    }
+    let body = match expression {
+        Expression::FunctionExpression(f) => {
+            emit_function(f, kind == LazyKind::Expression, scopes, &fields, 0, false).ok()?
+        }
+        Expression::ArrowFunctionExpression(f) => emit_arrow(f, scopes, &fields, false).ok()?,
+        _ => return None,
+    };
+    supported(body)
+}
+
+fn supported(body: Body) -> Option<Body> {
+    if !body.islands.is_empty() || !body.patterns.is_empty() || !body.private_fixups.is_empty() {
+        return None;
+    }
+    Some(body)
+}
+
+pub(crate) fn storage_bound(body: &Body) -> usize {
+    body.code.len().next_multiple_of(4)
+        + body
+            .names
+            .iter()
+            .map(|name| (name.len() * 2).max(1).next_multiple_of(4))
+            .sum::<usize>()
+        + body
+            .strings
+            .iter()
+            .map(|s| (s.len() * 2).next_multiple_of(4))
+            .sum::<usize>()
+        + body.scope_keys.len() * 8
+        + body
+            .layouts
+            .iter()
+            .map(|layout| 4 + layout.bindings.len() * 8)
+            .sum::<usize>()
+}
+
+/// Patch a private copy for this Store. Canonical lookups borrow the guest's
+/// hash tables; no runtime clone, name-table scan or native compilation.
+pub(crate) fn place(
+    body: &Body,
+    start: u32,
+    header: &[u8],
+    creators: &[u8],
+    mut find: impl FnMut(&[u8]) -> Result<Option<u32>>,
+) -> Result<super::expressions::Unit> {
+    ensure!(header.len() == 36, "deferred header length");
+    let mut code = Vec::with_capacity(storage_bound(body));
+    code.extend_from_slice(&body.code);
+    let lexical = u32::from_le_bytes(header[20..24].try_into()?) & (1 << 12) != 0;
+    if lexical {
+        for &at in &body.context_ops {
+            code[at] = match code[at] {
+                n if n == Op::This as u8 => Op::DerivedThis,
+                n if n == Op::NewTarget as u8 => Op::LexicalNewTarget,
+                _ => anyhow::bail!("deferred lexical operation"),
+            } as u8;
+        }
+    }
+    for creation in &body.creations {
+        let distance = body
+            .source_end
+            .checked_sub(creation.end)
+            .context("deferred creation range")?;
+        // Source-ordered direct children have decreasing end distances.
+        let (mut lo, mut hi) = (0, creators.len() / 9);
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            let key = u32::from_le_bytes(creators[mid * 9..mid * 9 + 4].try_into()?);
+            if key > distance {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        let entry = creators
+            .get(lo * 9..lo * 9 + 9)
+            .context("missing deferred creator")?;
+        ensure!(
+            u32::from_le_bytes(entry[..4].try_into()?) == distance,
+            "deferred creator mismatch"
+        );
+        code[creation.at - 1..creation.at + 4].copy_from_slice(&entry[4..9]);
+    }
+    code[..36].copy_from_slice(header);
+    code[..4].copy_from_slice(&u32::from(body.registers).to_le_bytes());
+    code[4..8].copy_from_slice(&body.parameters.to_le_bytes());
+    code[8..12].fill(0);
+    let flags = (u32::from(lexical) << 12)
+        | (u32::from(body.suspension) << 8)
+        | (u32::from(body.constructor != 0) << 7)
+        | (u32::from(body.non_simple) << 6)
+        | (u32::from(!body.layouts.is_empty()) << 5)
+        | u32::from(body.own_scope)
+        | (u32::from(body.arguments) << 1)
+        | (u32::from(body.arrow) << 2)
+        | (u32::from(body.release_arguments) << 3)
+        | (u32::from(body.release.iter().any(|&r| r)) << 4);
+    code[20..24].copy_from_slice(&flags.to_le_bytes());
+    code[28..32].copy_from_slice(&(body.scope_keys.len() as u32).to_le_bytes());
+    code[32..36].fill(255);
+    let scope_at = code.len();
+    code[24..28].copy_from_slice(&(start + scope_at as u32).to_le_bytes());
+    code.resize(code.len() + body.scope_keys.len() * 8, 0);
+    let mut layouts = Vec::with_capacity(body.layouts.len());
+    for layout in &body.layouts {
+        layouts.push(code.len());
+        code.extend((layout.bindings.len() as u32).to_le_bytes());
+        code.resize(code.len() + layout.bindings.len() * 8, 0);
+    }
+    let append = |data: &mut Vec<u8>, bytes: &[u8]| -> Result<u32> {
+        data.resize(data.len().next_multiple_of(4), 0);
+        let at = start
+            .checked_add(u32::try_from(data.len())?)
+            .context("deferred data overflow")?;
+        data.extend(bytes);
+        if bytes.is_empty() {
+            data.resize(data.len() + 4, 0);
+        }
+        Ok(at)
+    };
+    let mut names = Vec::new();
+    let keys = body
+        .names
+        .iter()
+        .map(|name| {
+            let text: Vec<_> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
+            if let Some(at) = find(&text)? {
+                return Ok(at);
+            }
+            let at = append(&mut code, &text)?;
+            names.push((at, text));
+            Ok(at)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let literals = body
+        .strings
+        .iter()
+        .map(|units| {
+            if units.is_empty() {
+                return Ok(u32::MAX);
+            }
+            code.resize(code.len().next_multiple_of(4), 0);
+            let at = start
+                .checked_add(u32::try_from(code.len())?)
+                .context("deferred literal overflow")?;
+            code.extend(units.iter().flat_map(|u| u.to_le_bytes()));
+            Ok(at)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    for &(at, index) in &body.fixups {
+        code[at..at + 4].copy_from_slice(&keys[index as usize].to_le_bytes());
+    }
+    for &(at, index) in &body.string_fixups {
+        code[at..at + 4].copy_from_slice(&literals[index].to_le_bytes());
+    }
+    let binding = |code: &mut [u8], at: usize, index: u32, flags: u32, release: bool| {
+        code[at..at + 4]
+            .copy_from_slice(&(keys[index as usize] | (u32::from(release) << 31)).to_le_bytes());
+        code[at + 4..at + 8].copy_from_slice(&flags.to_le_bytes());
+    };
+    for (slot, &index) in body.scope_keys.iter().enumerate() {
+        binding(
+            &mut code,
+            scope_at + slot * 8,
+            index,
+            body.binding_flags[slot],
+            body.release.get(slot).copied().unwrap_or(false),
+        );
+    }
+    for (index, layout) in body.layouts.iter().enumerate() {
+        for (slot, b) in layout.bindings.iter().enumerate() {
+            binding(
+                &mut code,
+                layouts[index] + 4 + slot * 8,
+                b.key,
+                b.flags,
+                b.release,
+            );
+        }
+    }
+    for &(at, layout) in &body.layout_fixups {
+        code[at..at + 4].copy_from_slice(&(start + layouts[layout] as u32).to_le_bytes());
+    }
+    for &at in &body.jumps {
+        let target = u32::from_le_bytes(code[at..at + 4].try_into()?);
+        code[at..at + 4].copy_from_slice(
+            &target
+                .checked_add(start)
+                .context("deferred jump overflow")?
+                .to_le_bytes(),
+        );
+    }
+    code.resize(code.len().next_multiple_of(4), 0);
+    ensure!(
+        u64::from(start) + code.len() as u64 <= i32::MAX as u64,
+        "deferred data overflow"
+    );
+    Ok(super::expressions::Unit {
+        data: code,
+        names,
+        record: start,
+    })
+}
+
+// Symbolic bodies contain no Store addresses. A small process cache allows a
+// warm visit to relocate the emitted body without parsing/emitting again. Work
+// and destruction happen outside the lock; contention simply bypasses caching.
+const CACHE_ENTRIES: usize = 256;
+const CACHE_BYTES: usize = 4 * 1024 * 1024;
+#[derive(Default)]
+struct Cache {
+    bodies: HashMap<[u8; 32], (std::sync::Arc<Body>, usize)>,
+    bytes: usize,
+}
+static CACHE: std::sync::Mutex<Option<Cache>> = std::sync::Mutex::new(None);
+
+fn retained(body: &Body) -> usize {
+    use std::mem::size_of;
+    size_of::<Body>()
+        + body.code.capacity()
+        + body.creations.capacity() * size_of::<Creation>()
+        + body
+            .creations
+            .iter()
+            .map(|c| c.environments.capacity() * size_of::<usize>())
+            .sum::<usize>()
+        + body.context_ops.capacity() * size_of::<usize>()
+        + body.layouts.capacity() * size_of::<LexicalLayout>()
+        + body
+            .layouts
+            .iter()
+            .map(|l| l.bindings.capacity() * size_of::<LexicalBinding>())
+            .sum::<usize>()
+        + body.layout_fixups.capacity() * size_of::<(usize, usize)>()
+        + body.names.capacity() * size_of::<String>()
+        + body.names.iter().map(String::capacity).sum::<usize>()
+        + body.fixups.capacity() * size_of::<(usize, u32)>()
+        + (body.scope_keys.capacity() + body.binding_flags.capacity()) * size_of::<u32>()
+        + body.release.capacity()
+        + body.strings.capacity() * size_of::<Vec<u16>>()
+        + body.strings.iter().map(|s| s.capacity() * 2).sum::<usize>()
+        + body.string_fixups.capacity() * size_of::<(usize, usize)>()
+        + body.jumps.capacity() * size_of::<usize>()
+}
+
+pub(crate) fn cached(source: &str, kind: LazyKind, strict: bool) -> Option<std::sync::Arc<Body>> {
+    use sha2::Digest;
+    let mut hash = sha2::Sha256::new();
+    hash.update([kind as u8, u8::from(strict)]);
+    hash.update(source.as_bytes());
+    let key: [u8; 32] = hash.finalize().into();
+    if let Ok(guard) = CACHE.try_lock()
+        && let Some(cache) = guard.as_ref()
+        && let Some((body, _)) = cache.bodies.get(&key)
+    {
+        return Some(body.clone());
+    }
+    let body = std::sync::Arc::new(crate::timings::time(
+        "tier0 deferred parse/scopes/emission",
+        || emit(source, kind, strict),
+    )?);
+    let bytes = retained(&body) + 64; // Arc and hash-table bookkeeping allowance.
+    if bytes <= CACHE_BYTES {
+        let mut evicted = Vec::new();
+        if let Ok(mut guard) = CACHE.try_lock() {
+            let cache = guard.get_or_insert_with(Cache::default);
+            while cache.bodies.len() >= CACHE_ENTRIES || cache.bytes + bytes > CACHE_BYTES {
+                let key = *cache.bodies.keys().next().expect("nonempty bounded cache");
+                let (body, size) = cache.bodies.remove(&key).unwrap();
+                cache.bytes -= size;
+                evicted.push(body);
+            }
+            if let Some((old, size)) = cache.bodies.insert(key, (body.clone(), bytes)) {
+                cache.bytes -= size;
+                evicted.push(old);
+            }
+            cache.bytes += bytes;
+        }
+        drop(evicted);
+    }
+    Some(body)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn preparation_keeps_the_native_child_scope_layout() {
+        for source in [
+            "function factory(p) { function child(x) { return p + x; } var q = p + 1; return function () { return child(q); }; }",
+            "function factory(p) { var q = p; return () => arguments[0] + q; }",
+            "function factory(p) { var unused = 1; return () => p; }",
+            "function factory(p) { let value = p; const read = () => value; return read; }",
+        ] {
+            let mut catalog = Catalog::parse(source);
+            let plan = catalog.take(0, source.len() as u32).unwrap();
+            assert!(plan.deferred.is_some());
+            let body = emit(source, LazyKind::Declaration, false).unwrap();
+            let layout = |body: &Body| {
+                body.scope_keys
+                    .iter()
+                    .map(|&key| &body.names[key as usize])
+                    .cloned()
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(layout(&plan), layout(&body));
+            assert_eq!(plan.binding_flags, body.binding_flags);
+            assert_eq!(plan.release, body.release);
+            assert_eq!(plan.release_arguments, body.release_arguments);
+            assert_eq!(plan.parameters, body.parameters);
+            assert_eq!(plan.own_scope, body.own_scope);
+            assert_eq!(plan.arguments, body.arguments);
+            assert_eq!(plan.creations.len(), body.creations.len());
+        }
+    }
+    #[test]
+    fn expression_arrow_factories_keep_the_root_scope_plan() {
+        for source in ["p => q => p + q", "p => ({ read: () => p, write: x => p = x })"] {
+            let mut catalog = Catalog::parse(source);
+            let plan = catalog.take(0, source.len() as u32).unwrap();
+            assert!(plan.deferred.is_some());
+            let body = emit(source, LazyKind::Arrow, false).unwrap();
+            assert_eq!(plan.parameters, body.parameters);
+            assert_eq!(plan.own_scope, body.own_scope);
+            assert_eq!(plan.binding_flags, body.binding_flags);
+            assert_eq!(plan.release, body.release);
+            assert_eq!(plan.creations.len(), body.creations.len());
+        }
+    }
+    #[test]
+    fn only_leaf_base_constructors_without_field_hooks_defer() {
+        for (source, deferred) in [
+            ("class Plain { constructor(value) { this.value = value; } }", true),
+            ("class Fields { value = 1; constructor(value) { this.value = value; } }", false),
+            ("class Derived extends Object { constructor(value) { super(); this.value = value; } }", false),
+            ("class Factory { constructor(value) { this.read = () => value; } }", false),
+        ] {
+            let mut catalog = Catalog::parse(source);
+            let start = source.find("constructor").unwrap();
+            let plan = catalog.take(start as u32, source.len() as u32 - 2).unwrap();
+            assert_eq!(plan.deferred.is_some(), deferred, "{source}");
+            if deferred {
+                let body = emit(&source[start..source.len() - 2], LazyKind::BaseConstructor, true).unwrap();
+                assert_eq!(body.constructor, 1);
+                assert_eq!(plan.constructor, 1);
+            }
+        }
+    }
+    #[test]
+    fn sloppy_generator_declaration_keeps_its_binding_grammar() {
+        assert!(
+            emit(
+                "function* yield() { yield 3; }",
+                LazyKind::Declaration,
+                false
+            )
+            .is_some()
+        );
+        assert!(
+            emit(
+                "function* yield() { yield 3; }",
+                LazyKind::Declaration,
+                true
+            )
+            .is_none()
+        );
+    }
+    #[test]
+    fn private_method_key_retains_the_class_grammar() {
+        assert!(emit("#constant() { return 12; }", LazyKind::Method, true).is_some());
+        assert!(emit("get #constant() { return 12; }", LazyKind::Method, true).is_some());
+    }
+    #[test]
+    fn unused_bodies_remain_headers_and_warm_visits_reuse_emission() {
+        let source = "function uniqueDeferredProbe(x) { return x * 17 + 923; }";
+        let mut catalog = Catalog::parse(source);
+        let plan = catalog.take(0, source.len() as u32).unwrap();
+        assert!(plan.deferred.is_some());
+        assert_eq!(plan.code.len(), 36);
+        let one = cached(source, LazyKind::Declaration, false).unwrap();
+        let (two, phases) =
+            crate::timings::capture(|| cached(source, LazyKind::Declaration, false).unwrap());
+        assert!(std::sync::Arc::ptr_eq(&one, &two));
+        assert!(
+            !phases
+                .iter()
+                .any(|p| p.name == "tier0 deferred parse/scopes/emission")
+        );
+    }
+}

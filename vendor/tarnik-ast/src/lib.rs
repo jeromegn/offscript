@@ -1,5 +1,12 @@
 pub mod owned;
 mod name;
+mod shared;
+mod overlay;
+pub use overlay::OverlayMap;
+pub type Globals = OverlayMap<Global>;
+mod runtime_view;
+pub use runtime_view::RuntimeView;
+pub use shared::Shared;
 pub use name::{Name, NameText};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -1321,12 +1328,19 @@ impl fmt::Display for WatFunction {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct Global {
     pub name: String,
     pub ty: WasmType,
     pub init: Vec<WatInstruction>,
     pub mutable: bool,
+}
+
+impl Clone for Global {
+    fn clone(&self) -> Self {
+        Self { name: self.name.clone(), ty: self.ty.clone(),
+            init: deep_clone_instructions(&self.init), mutable: self.mutable }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -1359,25 +1373,26 @@ pub struct StaticFunctionTable {
 
 #[derive(Debug, Clone, Default)]
 pub struct WatModule {
-    pub tags: IndexMap<Name, Name>,
-    pub types: Vec<TypeDefinition>,
-    pub imports: Vec<(String, String, WasmType)>,
-    /// Shared between clones until one changes a function (copy on
-    /// write): a unit forked from a runtime's view copies no function.
+    pub tags: Shared<IndexMap<Name, Name>>,
+    pub types: Shared<Vec<TypeDefinition>>,
+    pub imports: Shared<Vec<(String, String, WasmType)>>,
+    /// Definitions owned by this unit. Frozen runtime functions and their
+    /// lookup indexes live in the shared base below.
     functions: SlotMap<FunctionKey, Rc<WatFunction>>,
     function_keys: Vec<FunctionKey>,
     /// Name (without `$`) to key. Functions are renamed only before insertion
     /// or by `WatFunction::replace` with a function of the same name.
     /// By name; looked up for every call a pass inspects, never iterated.
     function_names: HashMap<Name, FunctionKey, foldhash::fast::RandomState>,
-    /// The first `frozen` functions belong to a separately compiled unit: they
-    /// can be inspected by name, but are neither walked nor emitted.
-    frozen: usize,
-    frozen_keys: std::collections::HashSet<FunctionKey, foldhash::fast::RandomState>,
+    /// Functions from a separately compiled runtime: visible by name, never
+    /// walked as unit definitions or emitted. Mutations create unit overrides.
+    frozen_functions: Option<Rc<FrozenFunctions>>,
+    frozen_overrides: HashMap<FunctionKey, Rc<WatFunction>>,
     // TODO: changet it to a struct
     pub exports: Vec<(String, String, Name)>,
-    pub globals: HashMap<String, Global>,
-    pub data: Vec<(usize, Vec<u8>)>,
+    pub globals: Globals,
+    pub data: Shared<Vec<(usize, Vec<u8>)>>,
+    inherited_data: Option<Shared<Vec<(usize, Vec<u8>)>>>,
     /// Offsets of the segments in `data` that hold bytes other than a
     /// string (`add_raw_data`): they are not names, so name tables and
     /// indexes leave them out, and no string is placed at their offset.
@@ -1391,7 +1406,7 @@ pub struct WatModule {
     /// shared and never changed through this module: `data_offset_of` reads
     /// `data_offsets`, then these in order, so a module that only adds to
     /// them need not copy them.
-    pub shared_data_offsets: Vec<Rc<DataOffsets>>,
+    pub shared_data_offsets: Vec<std::sync::Arc<DataOffsets>>,
     /// Optional per-unit dependency collection. Forked/cloned modules share
     /// the collector so later lowering cannot lose a canonical data lookup.
     data_lookups: Option<Rc<std::cell::RefCell<std::collections::HashSet<usize>>>>,
@@ -1427,6 +1442,27 @@ pub struct WatModule {
     pub unit_name_uses: Vec<(u32, bool)>,
 }
 
+// SlotMap uses odd nonzero generations. Reserve the high generation bit for
+// unit keys after freezing; existing keys keep their identity in the base.
+fn tag_unit(key: FunctionKey) -> FunctionKey {
+    use slotmap::Key;
+    slotmap::KeyData::from_ffi(key.data().as_ffi() | (1 << 63)).into()
+}
+fn untag_unit(key: FunctionKey) -> FunctionKey {
+    use slotmap::Key;
+    slotmap::KeyData::from_ffi(key.data().as_ffi() & !(1 << 63)).into()
+}
+fn is_tagged_unit_key(key: FunctionKey) -> bool {
+    use slotmap::Key;
+    key.data().as_ffi() & (1 << 63) != 0
+}
+#[derive(Debug, Clone)]
+struct FrozenFunctions {
+    functions: SlotMap<FunctionKey, Rc<WatFunction>>,
+    keys: Vec<FunctionKey>,
+    names: HashMap<Name, FunctionKey, foldhash::fast::RandomState>,
+}
+
 /// The key of `bytes` in `WatModule::data_hints`: a hash and the length.
 pub fn data_hint_key(bytes: &[u8]) -> (u64, u32) {
     // FNV-1a, 64 bits: stable across builds and processes.
@@ -1440,13 +1476,14 @@ pub fn data_hint_key(bytes: &[u8]) -> (u64, u32) {
 impl WatModule {
     pub fn new() -> Self {
         WatModule {
-            tags: IndexMap::new(),
-            types: Vec::new(),
-            imports: Vec::new(),
+            tags: Default::default(),
+            types: Default::default(),
+            imports: Default::default(),
             functions: SlotMap::with_key(),
             exports: Vec::new(),
-            globals: HashMap::new(),
-            data: Vec::new(),
+            globals: Default::default(),
+            data: Default::default(),
+            inherited_data: None,
             raw_data: Default::default(),
             data_literal_keys: Vec::new(),
             data_offset: 100,
@@ -1463,36 +1500,42 @@ impl WatModule {
             unit_data_base: None, unit_table_base: None, unit_initializers: Vec::new(), unit_data_relocations: Vec::new(), unit_lazy_sites: None, unit_name_uses: Vec::new(),
             function_keys: Default::default(),
             function_names: HashMap::default(),
-            frozen: 0,
-            frozen_keys: Default::default(),
+            frozen_functions: None,
+            frozen_overrides: Default::default(),
         }
     }
 
-    /// Keys of the functions this module defines, in insertion order.
-    pub fn function_keys(&self) -> Vec<FunctionKey> {
-        self.function_keys[self.frozen..].to_vec()
+    /// Keep immutable runtime segments available to reverse-name analyses,
+    /// while writes append only to this unit's own data table.
+    pub fn freeze_data(&mut self) {
+        if self.data.is_empty() { return; }
+        let mut data = std::mem::take(&mut self.data);
+        if let Some(prefix) = self.inherited_data.take() {
+            let mut combined: Vec<_> = prefix.into_iter().collect();
+            combined.extend(data);
+            data = combined.into();
+        }
+        self.inherited_data = Some(data);
     }
+    pub fn all_data(&self) -> impl Iterator<Item=&(usize, Vec<u8>)> {
+        self.inherited_data.iter().flat_map(|data| data.iter()).chain(self.data.iter())
+    }
+
+    /// Keys of this unit's definitions, in insertion order.
+    pub fn function_keys(&self) -> Vec<FunctionKey> { self.function_keys.clone() }
 
     pub fn add_function(&mut self, function: WatFunction) -> FunctionKey {
         let name = function.name.clone();
         let key = self.functions.insert(Rc::new(function));
+        assert!(!is_tagged_unit_key(key), "unit function generation exhausted");
+        let key = if self.frozen_functions.is_some() { tag_unit(key) } else { key };
         self.function_keys.push(key);
-        // A defined function shadows a frozen one of the same name.
-        match self.function_names.get(&name) {
-            Some(existing) if !self.frozen_keys.contains(existing) => {}
-            _ => {
-                self.function_names.insert(name, key);
-            }
-        }
+        self.function_names.entry(name).or_insert(key);
         key
     }
 
-    /// Keep only the functions `keep` accepts. The module is rebuilt in
-    /// insertion order, so functions added later take the positions they
-    /// would have taken had the removed ones never been added (a slot map
-    /// reuses freed slots). Frozen modules are not supported.
     pub fn retain_functions(&mut self, mut keep: impl FnMut(&WatFunction) -> bool) {
-        assert_eq!(self.frozen, 0, "cannot remove functions from a frozen module");
+        assert!(self.frozen_functions.is_none(), "cannot remove functions from a frozen module");
         let mut functions = std::mem::take(&mut self.functions);
         let keys = std::mem::take(&mut self.function_keys);
         self.function_names.clear();
@@ -1505,134 +1548,105 @@ impl WatModule {
         }
     }
 
-    /// Remove definitions from a forked unit in one pass, preserving frozen
-    /// runtime functions and the keys/order of surviving definitions. Unlike
-    /// rebuilding the module, this never clones the shared runtime bodies.
     pub fn retain_defined_functions(&mut self, mut keep: impl FnMut(&WatFunction) -> bool) {
-        if self.frozen == 0 {
-            self.retain_functions(keep);
-            return;
-        }
+        if self.frozen_functions.is_none() { self.retain_functions(keep); return; }
         let functions = &mut self.functions;
         let names = &mut self.function_names;
-        let frozen = &self.frozen_keys;
         self.function_keys.retain(|key| {
-            if frozen.contains(key) || keep(&functions[*key]) { return true; }
-            let function = functions.remove(*key).unwrap();
+            if keep(&functions[untag_unit(*key)]) { return true; }
+            let function = functions.remove(untag_unit(*key)).unwrap();
             if names.get(&function.name) == Some(key) { names.remove(&function.name); }
             false
         });
-        // Removing a unit definition that shadowed a runtime function makes
-        // the frozen name visible again. Ordinary removals allocate nothing.
-        for key in &self.function_keys[..self.frozen] {
-            let function = &functions[*key];
-            if !names.contains_key(&function.name) { names.insert(function.name.clone(), *key); }
-        }
     }
 
-    /// Functions this module defines, excluding frozen ones.
     pub fn functions_mut(&mut self) -> Vec<&mut WatFunction> {
-        let frozen = &self.frozen_keys;
-        self.functions
-            .iter_mut()
-            .filter(|(key, _)| !frozen.contains(key))
-            .map(|(_, f)| Rc::make_mut(f))
-            .collect()
-    }
-
-    /// Functions this module defines, excluding frozen ones.
-    pub fn functions(&self) -> Vec<&WatFunction> {
-        if self.frozen == 0 {
-            return self.functions.values().map(|f| &**f).collect();
-        }
-        self.function_keys[self.frozen..]
-            .iter()
-            .map(|key| &*self.functions[*key])
-            .collect()
-    }
-
-    /// Every function, including frozen ones, in insertion order.
-    pub fn all_functions(&self) -> Vec<&WatFunction> {
-        self.functions.values().map(|f| &**f).collect()
-    }
-
-    /// Every function, including frozen ones.
-    pub fn all_functions_mut(&mut self) -> Vec<&mut WatFunction> {
         self.functions.values_mut().map(Rc::make_mut).collect()
     }
-
-    /// Rename a function, keeping the name index current.
+    pub fn functions(&self) -> Vec<&WatFunction> {
+        self.function_keys.iter().map(|key| &*self.functions[untag_unit(*key)]).collect()
+    }
+    pub fn all_functions(&self) -> Vec<&WatFunction> {
+        let mut functions = Vec::with_capacity(self.frozen_functions.as_ref().map_or(0, |f| f.keys.len()) + self.functions.len());
+        if let Some(frozen) = &self.frozen_functions {
+            functions.extend(frozen.keys.iter().map(|key| self.get_function_by_key_unchecked(*key)));
+        }
+        functions.extend(self.functions.values().map(|f| &**f));
+        functions
+    }
+    pub fn all_functions_mut(&mut self) -> Vec<&mut WatFunction> {
+        if let Some(frozen) = &self.frozen_functions {
+            for key in &frozen.keys {
+                self.frozen_overrides.entry(*key).or_insert_with(|| frozen.functions[untag_unit(*key)].clone());
+            }
+        }
+        self.frozen_overrides.values_mut().chain(self.functions.values_mut()).map(Rc::make_mut).collect()
+    }
     pub fn rename_function(&mut self, from: &str, to: &str) -> anyhow::Result<()> {
-        let key = self
-            .get_function_key_any(from)
-            .ok_or_else(|| anyhow::anyhow!("Could not find function {from}"))?;
+        let key = self.get_function_key_any(from).ok_or_else(|| anyhow::anyhow!("Could not find function {from}"))?;
         let to: Name = to.strip_prefix('$').unwrap_or(to).into();
-        Rc::make_mut(&mut self.functions[key]).name = to.clone();
+        self.get_function_by_key_unchecked_mut(key).name = to.clone();
         self.function_names.remove(crate::NameText::new(from.strip_prefix('$').unwrap_or(from)));
         self.function_names.insert(to, key);
         Ok(())
     }
 
-    /// Freeze every current function: later passes see them only by name.
+    /// Freeze a runtime once. Forks share its indexes and only own new definitions
+    /// and explicit overrides. No runtime-sized index is copied on insertion.
     pub fn freeze_functions(&mut self) {
-        self.frozen = self.function_keys.len();
-        self.frozen_keys = self.function_keys.iter().copied().collect();
-    }
-
-    pub fn is_frozen(&self, name: &str) -> bool {
-        self.get_function_key_any(name)
-            .is_some_and(|key| self.frozen_keys.contains(&key))
-    }
-
-    pub fn get_function_by_key_unchecked(&self, key: FunctionKey) -> &WatFunction {
-        &self.functions[key]
-    }
-
-    pub fn get_function_by_key_unchecked_mut(&mut self, key: FunctionKey) -> &mut WatFunction {
-        match self.functions.get_mut(key) {
-            Some(r) => Rc::make_mut(r),
-            None => panic!("invalid SlotMap key used"),
+        if self.frozen_functions.is_some() {
+            assert!(self.functions.is_empty(), "cannot refreeze unit definitions");
+            return;
         }
+        self.frozen_functions = Some(Rc::new(FrozenFunctions {
+            functions: std::mem::take(&mut self.functions),
+            keys: std::mem::take(&mut self.function_keys),
+            names: std::mem::take(&mut self.function_names),
+        }));
     }
-
-    /// Look up a function by name with or without `$`.
+    pub fn is_frozen(&self, name: &str) -> bool {
+        self.get_function_key_any(name).is_some_and(|key| self.frozen_functions.is_some() && !is_tagged_unit_key(key))
+    }
+    pub fn get_function_by_key_unchecked(&self, key: FunctionKey) -> &WatFunction {
+        if self.frozen_functions.is_some() && !is_tagged_unit_key(key) {
+            self.frozen_overrides.get(&key).map(|f| &**f).unwrap_or_else(|| &self.frozen_functions.as_ref().unwrap().functions[untag_unit(key)])
+        } else { &self.functions[untag_unit(key)] }
+    }
+    pub fn get_function_by_key_unchecked_mut(&mut self, key: FunctionKey) -> &mut WatFunction {
+        if self.frozen_functions.is_some() && !is_tagged_unit_key(key) {
+            let frozen = self.frozen_functions.as_ref().expect("frozen function");
+            Rc::make_mut(self.frozen_overrides.entry(key).or_insert_with(|| frozen.functions[untag_unit(key)].clone()))
+        } else { Rc::make_mut(self.functions.get_mut(untag_unit(key)).expect("invalid SlotMap key used")) }
+    }
     fn get_function_key_any(&self, name: &str) -> Option<FunctionKey> {
         let name = name.strip_prefix('$').unwrap_or(name);
         if let Some(key) = self.function_names.get(crate::NameText::new(name)) {
-            if self.functions.get(*key).is_some_and(|f| f.name == name) {
-                return Some(*key);
-            }
+            if self.get_function_by_key_unchecked(*key).name == name { return Some(*key); }
         }
-        // Absent, or renamed in place: keep the original scan's answer.
-        self.function_keys
-            .iter()
-            .copied()
-            .find(|k| self.functions.get(*k).is_some_and(|f| f.name == name))
+        if let Some(key) = self.frozen_functions.as_ref().and_then(|f| f.names.get(crate::NameText::new(name))) {
+            if self.get_function_by_key_unchecked(*key).name == name { return Some(*key); }
+        }
+        // Frozen names cannot change except through this small override map.
+        // A missing ABI lookup must not rescan the runtime.
+        self.frozen_overrides.iter().find_map(|(key, f)| (f.name == name).then_some(*key))
+            .or_else(|| self.function_keys.iter().copied().find(|key| self.functions[untag_unit(*key)].name == name))
     }
-
-    /// The key of a function this module defines (not a frozen one).
     pub fn get_function_key(&self, name: &str) -> Option<FunctionKey> {
-        let key = self.get_function_key_any(name)?;
-        (!self.frozen_keys.contains(&key)).then_some(key)
+        self.get_function_key_any(name).filter(|key| self.frozen_functions.is_none() || is_tagged_unit_key(*key))
     }
-
-    /// Any function by name, including frozen ones.
     pub fn get_function(&self, name: &str) -> Option<&WatFunction> {
-        self.get_function_key_any(name).map(|key| &*self.functions[key])
+        self.get_function_key_any(name).map(|key| self.get_function_by_key_unchecked(key))
     }
-
-    /// An immutable ABI name, without the compatibility scan for functions
-    /// renamed in place. Use the general lookup when a pass can rename it.
     pub fn get_function_exact(&self, name: &str) -> Option<&WatFunction> {
         let name = name.strip_prefix('$').unwrap_or(name);
-        let key = self.function_names.get(crate::NameText::new(name))?;
-        self.functions.get(*key).filter(|function| function.name == name).map(|function| &**function)
+        let key = self.function_names.get(crate::NameText::new(name))
+            .or_else(|| self.frozen_functions.as_ref().and_then(|f| f.names.get(crate::NameText::new(name))))?;
+        let function = self.get_function_by_key_unchecked(*key);
+        (function.name == name).then_some(function)
     }
-
-    /// Any function by name, including frozen ones.
     pub fn get_function_mut(&mut self, name: &str) -> Option<&mut WatFunction> {
         let key = self.get_function_key_any(name)?;
-        self.functions.get_mut(key).map(Rc::make_mut)
+        Some(self.get_function_by_key_unchecked_mut(key))
     }
 
     pub fn add_type(&mut self, name: impl Into<Name>, ty: WasmType) {
@@ -2057,7 +2071,7 @@ mod tests {
         assert_eq!(a_len, 2);
         assert_eq!(a_offset, empty_offset + 4);
         assert_eq!(module.data_offset, a_offset + 4);
-        assert_eq!(module.data, vec![(100, Vec::new()), (104, vec![b'a', 0])]);
+        assert_eq!(&*module.data, &vec![(100, Vec::new()), (104, vec![b'a', 0])]);
     }
 
     #[test]

@@ -474,7 +474,7 @@ fn unit_baseline_from(
     // including the installers' own; new data follows the runtime's.
     // Shared, so that forking the view for each unit does not copy them.
     module.data_offsets = Default::default();
-    module.shared_data_offsets = vec![std::rc::Rc::new(names.iter().map(|(o, b)| (b.clone(), *o)).collect())];
+    module.shared_data_offsets = vec![std::sync::Arc::new(names.iter().map(|(o, b)| (b.clone(), *o)).collect())];
     module.data_offset = manifest.data_end as usize;
     let mut translator = WasmTranslator::new(Interner::default(), module);
     translator.optimize_argument_forwarding = forwarding;
@@ -490,7 +490,7 @@ fn unit_baseline_from(
         translator.module.data.iter().all(|(offset, _)| *offset < data_end),
         "runtime installers added data the runtime lacks"
     );
-    translator.module.data = names;
+    translator.module.data = names.into();
     translator.function_name_counters =
         manifest.counters.iter().map(|(name, count)| (name.clone(), *count)).collect();
     // Browser runtime bindings contain literal-site caches. Units own their
@@ -510,6 +510,10 @@ fn unit_baseline_from(
         }
     }
     strip_runtime_bodies(&mut translator.module);
+    translator.module.freeze_functions();
+    translator.module.globals.freeze();
+    translator.functions.freeze();
+    translator.function_name_counters.freeze();
     Ok(translator)
 }
 
@@ -527,14 +531,14 @@ pub struct Runtime {
     fingerprint: String,
     /// What each unit's passes look up in the runtime, computed when the
     /// first unit needs it.
-    lookups: Lookups,
+    lookups: std::sync::Arc<Lookups>,
 }
 
 #[derive(Default)]
 struct Lookups {
-    script_entry: std::cell::OnceCell<Vec<u8>>,
-    arities: std::cell::OnceCell<crate::numeric_locals::RuntimeArities>,
-    code_entries: std::cell::OnceCell<crate::function_tables::RuntimeEntries>,
+    script_entry: std::sync::OnceLock<Vec<u8>>,
+    arities: std::sync::OnceLock<crate::numeric_locals::RuntimeArities>,
+    code_entries: std::sync::OnceLock<crate::function_tables::RuntimeEntries>,
 }
 
 impl Runtime {
@@ -619,7 +623,7 @@ impl Runtime {
             baseline_globals: baseline.module.globals.keys().cloned().collect(),
             baseline,
             fingerprint,
-            lookups: Lookups::default(),
+            lookups: Default::default(),
         })
     }
 
@@ -1075,6 +1079,7 @@ fn unit_passes(
     arities: &crate::numeric_locals::RuntimeArities,
     lazy: &crate::bindings::Lazy,
     setup: Option<(&[jawsm::lazy::LazyStub], &mut Vec<(u32, String)>, bool, bool)>,
+    shared_runtime_bodies: bool,
 ) -> Result<(WatModule, Vec<String>, crate::lazy::Resolved, bool)> {
     translator.exit_function();
     let scope_type = T::r#ref("$Scope");
@@ -1139,7 +1144,15 @@ fn unit_passes(
         // feed removed helpers/stubs to each of the following native passes.
         let live: HashSet<_> = module.functions().into_iter().map(|f| f.name.as_str()).collect();
         translator.translated_functions.retain(|name| live.contains(name.as_str()));
+        if script_record::recipe_only(&module) {
+            time("check runtime bodies", || check_runtime_bodies(&module))?;
+            return Ok((module, Vec::new(), resolved, early_sources));
+        }
     }
+    // The preceding binding/setup passes rewrite only unit definitions. Native
+    // optimization can derive helpers sharing nested runtime instructions, so
+    // it needs private bodies even before table lowering rewrites the runtime.
+    if shared_runtime_bodies { detach_runtime_bodies(&mut module); }
     let suspending = crate::timings::phase("generators, async, await");
     GeneratorFunctionsTransformer::new(&mut module, translator).transform();
     if native_async {
@@ -1204,6 +1217,7 @@ fn unit_passes(
 /// Fold the runtime's configuration into the unit and give its JS functions
 /// code-table indices from `base`, the tables' current length.
 fn lower_tables(module: &mut WatModule, runtime: &Runtime, base: usize) -> Result<()> {
+    if script_record::recipe_only(module) { return Ok(()); }
     use crate::timings::time;
     let options = runtime.options;
     time("configuration", || crate::lookups::specialize_configuration(module))?;
@@ -1270,7 +1284,7 @@ fn finish_unit(
     };
     let passes = crate::timings::phase("passes");
     let setup = tier0.as_mut().map(|(_, _, patches)| (stubs.as_slice(), patches, false, true));
-    let (mut module, site_functions, resolved, early_sources) = unit_passes(&mut translator, options, runtime.arities(), &lazy_bindings, setup)?;
+    let (mut module, site_functions, resolved, early_sources) = unit_passes(&mut translator, options, runtime.arities(), &lazy_bindings, setup, false)?;
     drop(passes);
     let layout = crate::layout::active() && lazy.is_none();
     if layout {
@@ -1597,7 +1611,7 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     let mut digest = sha2::Sha256::new();
     digest.update(format!("ferroscript lazy {VERSION} {} {:03x} {} {}", variant.name(), option_bits(options), lazy.batch_bytes, lazy.min_bytes));
     if let Some(threshold) = lazy.tier_threshold {
-        digest.update(b" tier0-data-islands-script-record-oxc-eval-context-v49\0");
+        digest.update(b" tier0-data-islands-script-record-deferred-oxc-scope-v50\0");
         digest.update(threshold.to_le_bytes());
     }
     if let crate::lazy::BatchPolicy::Adaptive { target_batches, max_bytes } = lazy.batch_policy {
@@ -3441,8 +3455,8 @@ impl std::error::Error for RetryBoa {}
 /// within a generation, so a later request adds only the names linked since.
 /// A page whose external scripts made 22,900 names canonical copied and
 /// hashed every one for each inline script before.
-fn store_names(key: (u64, u64), names: &[(u32, Vec<u8>)]) -> std::rc::Rc<tarnik_ast::DataOffsets> {
-    type Layer = ((u64, u64), usize, std::rc::Rc<tarnik_ast::DataOffsets>);
+fn store_names(key: (u64, u64), names: &[(u32, Vec<u8>)]) -> std::sync::Arc<tarnik_ast::DataOffsets> {
+    type Layer = ((u64, u64), usize, std::sync::Arc<tarnik_ast::DataOffsets>);
     thread_local! {
         static LAYERS: std::cell::RefCell<Vec<Layer>> = const { std::cell::RefCell::new(Vec::new()) };
     }
@@ -3453,10 +3467,10 @@ fn store_names(key: (u64, u64), names: &[(u32, Vec<u8>)]) -> std::rc::Rc<tarnik_
         let found = layers.iter().position(|(cached, count, _)| *cached == key && *count <= names.len());
         let mut layer = match found {
             Some(index) => layers.remove(index),
-            None => (key, 0, std::rc::Rc::new(tarnik_ast::DataOffsets::with_capacity_and_hasher(names.len(), Default::default()))),
+            None => (key, 0, std::sync::Arc::new(tarnik_ast::DataOffsets::with_capacity_and_hasher(names.len(), Default::default()))),
         };
         if layer.1 < names.len() {
-            let map = std::rc::Rc::make_mut(&mut layer.2);
+            let map = std::sync::Arc::make_mut(&mut layer.2);
             for (offset, bytes) in &names[layer.1..] {
                 map.insert(bytes.clone(), *offset as usize);
             }
@@ -3487,7 +3501,6 @@ fn compile_dynamic_unit(
     let lookups=track.then(||translator.module.track_data_lookups());
     {
         let module = &mut translator.module;
-        detach_runtime_bodies(module);
         let start = request.data_start as usize;
         ensure!(start >= manifest.data_end as usize && start % 4 == 0, "invalid dynamic data start");
         // In front of the runtime's names, which the store's follow.
@@ -3614,7 +3627,7 @@ fn compile_dynamic_unit(
     // Function-constructor units are not eval_code, but their roots still use
     // the releasable eval entry. Only classic scripts use early script roots.
     let setup = tier0.as_mut().filter(|_| !layout).map(|(_, _, patches)| (stubs.as_slice(), patches, true, request.kind == DynamicKind::Script));
-    let (mut module, site_functions, resolved, early_sources) = unit_passes(&mut translator, options, runtime.arities(), &bindings, setup)?;
+    let (mut module, site_functions, resolved, early_sources) = unit_passes(&mut translator, options, runtime.arities(), &bindings, setup, true)?;
     if layout {
         let runtime_types: HashSet<&str> = manifest.types.iter().flat_map(|(names, _)| names.iter().map(String::as_str)).collect();
         let unit_types = module.types.iter().flat_map(type_names).filter(|name| !runtime_types.contains(name.as_str())).collect();
@@ -3687,9 +3700,12 @@ fn compile_dynamic_unit(
     // Dynamic scripts need the same body finalization as initial page units
     // and lazy batches. Otherwise a later-loaded bundle bypasses outlining
     // and final slot compaction even though it uses the same compiler.
-    time("function splitting", || crate::function_splitting::split(&mut module))?;
-    time("local slots", || crate::local_slots::run_final(&mut module));
-    time("late cleanup", || crate::late_cleanup::run(&mut module))?;
+    let recipe_only = script_record::recipe_only(&module);
+    if !recipe_only {
+        time("function splitting", || crate::function_splitting::split(&mut module))?;
+        time("local slots", || crate::local_slots::run_final(&mut module));
+        time("late cleanup", || crate::late_cleanup::run(&mut module))?;
+    }
     let interpreted_root = if request.kind != DynamicKind::Script && shared {
         time("tier0 eval root", || crate::tier0::eval_root(&mut module))?
     } else { None };
@@ -3700,9 +3716,11 @@ fn compile_dynamic_unit(
         eprintln!("ferroscript-tier0-eval-root: interpreted, data-only={}", eval_root.is_some());
     }
     let counts = manifest.functions.get("$fs_call_enter").is_some();
-    time("landing pads", || crate::call_protocol::landing_pads(&mut module, counts));
-    crate::call_protocol::localize_budget(&mut module, counts);
-    crate::call_adapters::run(&mut module, false, request.table_length);
+    if !recipe_only {
+        time("landing pads", || crate::call_protocol::landing_pads(&mut module, counts));
+        crate::call_protocol::localize_budget(&mut module, counts);
+        crate::call_adapters::run(&mut module, false, request.table_length);
+    }
     let data_start = request.data_start as usize;
     let data_end = module.data_offset.checked_add(3).context("data overflow")? & !3;
     let mut data = vec![0_u8; data_end - data_start];
@@ -4049,10 +4067,10 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
                 nested.remove(&name.sym());
             }
             for (key, _) in free.iter() {
-                // A unit's name, or the runtime's (the view's data holds them).
+                // A unit's name, or a canonical name in the shared runtime view.
                 let name = store_name(&request.names, key)
                     .or_else(|| {
-                        let bytes = &translator.module.data.iter().find(|(offset, _)| *offset as i64 == i64::from(key))?.1;
+                        let bytes = &runtime.baseline.module.data.iter().find(|(offset, _)| *offset as i64 == i64::from(key))?.1;
                         let units: Vec<u16> = bytes.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect();
                         String::from_utf16(&units).ok()
                     })
@@ -4123,7 +4141,7 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
         ]);
     }
     let lazy = crate::bindings::Lazy { stubs: BTreeMap::new(), outer, tier0_owners: BTreeMap::new() };
-    let (mut module, site_functions, _, _) = time("lazy passes", || unit_passes(&mut translator, runtime.options, runtime.arities(), &lazy, None))?;
+    let (mut module, site_functions, _, _) = time("lazy passes", || unit_passes(&mut translator, runtime.options, runtime.arities(), &lazy, None, false))?;
     time("lazy function sources", || jawsm::resolve_function_sources(&mut module, &translator.source_table)).map_err(anyhow::Error::msg)?;
     let sites_start = module.data_offset.checked_add(3).context("data overflow")? & !3;
     module.data_offset = crate::lookups::place_read_sites(&mut module, &site_functions, sites_start)?;
@@ -4332,12 +4350,47 @@ thread_local! {
 }
 
 /// A built runtime's Wasm and manifest, shared by every thread of the
-/// process. A runtime's baseline cannot cross threads, but it is rebuilt from
-/// the manifest in about 20 ms (as `load` does), while building the runtime
-/// takes seconds and gigabytes.
+/// process. Portable immutable metadata is built once; each compiler thread
+/// restores its Rc instruction handles and frozen function index once.
 struct Built {
+    baseline: RuntimeBaseline,
+    lookups: std::sync::Arc<Lookups>,
     wasm: Vec<u8>,
     manifest: std::sync::Arc<Manifest>,
+}
+
+/// Process-owned metadata has no Rc/RefCell instruction lists. Each compiler
+/// thread restores its small mutable handles once; scripts share their frozen
+/// indexes and Arc tables. Lifetime/bounds match BUILT's configuration slots.
+struct RuntimeBaseline {
+    module: tarnik_ast::RuntimeView,
+    functions: tarnik_ast::OverlayMap<String>,
+    counters: tarnik_ast::OverlayMap<u32>,
+    text_keys: bool,
+}
+impl RuntimeBaseline {
+    fn new(baseline: &WasmTranslator) -> Self {
+        Self { module: tarnik_ast::RuntimeView::new(&baseline.module),
+            functions: baseline.functions.clone(), counters: baseline.function_name_counters.clone(),
+            text_keys: baseline.data_literal_text_keys }
+    }
+    fn restore(&self, variant: Variant, options: crate::JavascriptOptions, manifest: &Manifest) -> WasmTranslator {
+        let mut translator = WasmTranslator::new(Interner::default(), self.module.restore());
+        let (forwarding, scalar) = call_options(variant, options);
+        translator.optimize_argument_forwarding = forwarding;
+        translator.localize_lexicals = forwarding;
+        translator.native_async_locals = forwarding;
+        translator.optimize_scalar_arguments = scalar;
+        translator.legacy_timers = true;
+        translator.data_literal_text_keys = self.text_keys;
+        translator.functions = self.functions.clone();
+        translator.function_name_counters = self.counters.clone();
+        if variant == Variant::Browser { translator.tagged_template_namespace = "bowser_unit".into(); }
+        translator.tagged_template_source = manifest.template_source;
+        translator.tagged_template_site_count = manifest.template_sites;
+        translator.new_sites = manifest.new_sites;
+        translator
+    }
 }
 
 type BuiltSlot = std::sync::Arc<std::sync::OnceLock<std::result::Result<std::sync::Arc<Built>, String>>>;
@@ -4351,7 +4404,7 @@ static BUILT: std::sync::Mutex<Option<HashMap<(Variant, u32), BuiltSlot>>> = std
 static BUILDING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// The runtime for this configuration: built at most once per process (each
-/// further thread rebuilds only its baseline), and shared between processes
+/// further thread restores only its local handles), and shared between processes
 /// through the private cache when one is configured. Must run on a compiler
 /// thread.
 pub fn runtime(variant: Variant, options: crate::JavascriptOptions) -> Result<std::rc::Rc<Runtime>> {
@@ -4374,7 +4427,7 @@ pub fn runtime(variant: Variant, options: crate::JavascriptOptions) -> Result<st
                 runtime
             }
         };
-        let built = std::sync::Arc::new(Built { wasm: runtime.wasm.clone(), manifest: runtime.manifest.clone() });
+        let built = std::sync::Arc::new(Built { baseline: RuntimeBaseline::new(&runtime.baseline), lookups: runtime.lookups.clone(), wasm: runtime.wasm.clone(), manifest: runtime.manifest.clone() });
         own = Some(runtime);
         Ok(built)
     });
@@ -4382,7 +4435,7 @@ pub fn runtime(variant: Variant, options: crate::JavascriptOptions) -> Result<st
         Some(runtime) => runtime,
         None => {
             let built = shared.as_ref().map_err(|error| anyhow::anyhow!("{error}"))?;
-            let baseline = unit_baseline(variant, options, &built.manifest)?;
+            let baseline = built.baseline.restore(variant, options, &built.manifest);
             let fingerprint = fingerprint(&baseline.module);
             ensure!(fingerprint == built.manifest.fingerprint, "runtime baseline does not match its manifest");
             let baseline_globals = baseline.module.globals.keys().cloned().collect();
@@ -4394,7 +4447,7 @@ pub fn runtime(variant: Variant, options: crate::JavascriptOptions) -> Result<st
                 baseline,
                 baseline_globals,
                 fingerprint,
-                lookups: Lookups::default(),
+                lookups: built.lookups.clone(),
             }
         }
     };
@@ -4796,7 +4849,7 @@ fn load(variant: Variant, options: crate::JavascriptOptions) -> Option<Runtime> 
         baseline_globals: baseline.module.globals.keys().cloned().collect(),
         baseline,
         fingerprint,
-        lookups: Lookups::default(),
+        lookups: Default::default(),
     })
 }
 
@@ -5115,6 +5168,7 @@ fn compiler_thread() -> Result<std::sync::mpsc::Sender<CompilerJob>> {
         .name("ferroscript-unit".into())
         .stack_size(16 * 1024 * 1024)
         .spawn(move || {
+            crate::target::enter_compiler_thread();
             // A thread no longer in the idle list has no sender left: the
             // loop ends and the thread exits with its runtime views.
             for job in receiver {
@@ -6030,6 +6084,52 @@ try { (0, eval)('big.n19997'); } catch (e) { show(e.constructor.name); }
             Ok(())
         })
         .unwrap();
+    }
+
+    #[test]
+    fn runtime_metadata_is_portable_and_forks_are_isolated() {
+        fn portable<T: Send + Sync>() {}
+        portable::<RuntimeBaseline>();
+        let mut keys = WatModule::new();
+        let original_key = keys.add_function(tarnik_ast::WatFunction::new("stable"));
+        keys.freeze_functions();
+        assert_eq!(keys.get_function_by_key_unchecked(original_key).name, "stable");
+        let new_key = keys.add_function(tarnik_ast::WatFunction::new("new"));
+        assert_ne!(original_key, new_key);
+        assert_eq!(keys.get_function_by_key_unchecked(new_key).name, "new");
+        on_compiler_thread(|| {
+            let runtime = runtime(Variant::Script, Default::default())?;
+            let metadata = std::sync::Arc::new(RuntimeBaseline::new(&runtime.baseline));
+            let original = baseline_state(&runtime.baseline);
+            let manifest = runtime.manifest.clone();
+            let lookups = runtime.lookups.clone();
+            let restored = std::thread::spawn(move || {
+                crate::target::on_compiler_thread("metadata-restore", |_| {
+                    let shared = super::runtime(Variant::Script, Default::default())?;
+                    assert!(std::sync::Arc::ptr_eq(&lookups, &shared.lookups));
+                    Ok(baseline_state(&metadata.restore(Variant::Script, Default::default(), &manifest)))
+                })
+            }).join().unwrap()?;
+            assert_eq!(original, restored);
+            let mut unit = runtime.baseline.fork_unit(Interner::default());
+            assert!(unit.module.data.is_empty(), "runtime segments stay shared, never writable unit data");
+            assert!(std::ptr::eq(unit.module.all_data().next().unwrap(), runtime.baseline.module.data.first().unwrap()));
+            let count = runtime.baseline.module.data.len();
+            unit.module.add_raw_data(vec![1, 2, 3]);
+            assert_eq!(unit.module.all_data().count(), count + 1);
+            let name = runtime.baseline.module.all_functions()[0].name.clone();
+            // A unit override and a same-name definition must leave the next
+            // script's runtime view unchanged, including index/order metadata.
+            unit.module.get_function_mut(&name).unwrap().set_body(vec![W::Nop]);
+            unit.module.add_function(tarnik_ast::WatFunction::new(name.clone()));
+            assert!(!unit.module.is_frozen(&name));
+            unit.module.retain_defined_functions(|f| f.name != name);
+            assert!(unit.module.is_frozen(&name));
+            let global = runtime.baseline.module.globals.keys().next().unwrap().clone();
+            unit.module.globals.get_mut(&global).unwrap().init.clear();
+            assert_eq!(original, baseline_state(&runtime.baseline));
+            Ok(())
+        }).unwrap();
     }
 
     #[test]

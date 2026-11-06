@@ -136,7 +136,7 @@ fn constant(code: &[W]) -> Option<i32> {
 pub(crate) fn record_declarations(module: &mut WatModule, names: &[String]) {
     let top = crate::backend::top_level(module);
     let arguments: Vec<_> = "arguments".encode_utf16().flat_map(u16::to_le_bytes).collect();
-    let arguments = module.data.iter().find(|(_, b)| b == &arguments).map(|(o, _)| *o as i32);
+    let arguments = module.data_offset_of(&arguments).map(|offset| offset as i32);
     let mut state = State::default();
     let mut cursor = module.cursor();
     for name in names.iter().chain(&top) {

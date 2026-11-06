@@ -2271,8 +2271,7 @@ pub(crate) fn optimize(
             HashMap::new()
         } else {
             module
-                .data
-                .iter()
+                .all_data()
                 .filter(|(_, bytes)| bytes.len() % 2 == 0)
                 .filter_map(|(offset, bytes)| {
                     let units: Vec<u16> = bytes
@@ -2398,8 +2397,7 @@ pub(crate) fn optimize(
             .filter_map(|name| hints[name].name.as_deref())
             .collect();
         module
-            .data
-            .iter()
+            .all_data()
             .filter(|(_, bytes)| bytes.len() % 2 == 0)
             .filter(|(_, bytes)| {
                 let units: Vec<u16> = bytes
