@@ -1,0 +1,868 @@
+//! Oxc-to-data preparation. Native source compilation is deferred to first use.
+use super::*;
+use crate::function_catalog::{FunctionCatalog, Kind};
+use oxc_ast_visit::{Visit, walk};
+use std::collections::{BTreeSet, HashSet};
+
+#[derive(Debug)]
+pub(crate) struct Syntax(pub String);
+impl std::fmt::Display for Syntax {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "JavaScript parse: {}", self.0)
+    }
+}
+impl std::error::Error for Syntax {}
+
+pub(crate) struct Prepared {
+    pub catalog: FunctionCatalog,
+    pub root: Body,
+    pub bodies: HashMap<u32, Body>,
+    pub names: BTreeSet<Vec<u16>>,
+    declarations: HashSet<u32>,
+    deferred_root: bool,
+}
+
+/// Validate every body with oxc. Unsupported bodies and script roots keep source
+/// ranges and compile on first use, without constructing a native AST here.
+pub(crate) fn prepare(source: &str) -> Result<Option<Prepared>> {
+    let arena = oxc_allocator::Allocator::default();
+    let mut parsed = crate::timings::time("oxc parse", || {
+        oxc_parser::Parser::new(&arena, source, oxc_span::SourceType::script())
+            .with_options(crate::early_errors::options(Default::default()))
+            .parse()
+    });
+    if let Some(error) = parsed.diagnostics.first() {
+        return Err(Syntax(crate::early_errors::diagnostic(source, error)).into());
+    }
+    let semantic = crate::timings::time("oxc scopes", || {
+        crate::early_errors::semantics(Default::default()).build(&parsed.program)
+    });
+    if let Some(error) = semantic.diagnostics.first() {
+        return Err(Syntax(crate::early_errors::diagnostic(source, error)).into());
+    }
+    let scoping = semantic.semantic.into_scoping();
+    let scopes = &scoping;
+    if let Some(error) =
+        crate::early_errors::contextual_error(&parsed.program, scopes, Default::default())
+    {
+        return Err(Syntax(error).into());
+    }
+    let catalog = crate::timings::time("oxc function catalog", || {
+        FunctionCatalog::build(source, &parsed.program, scopes)
+    });
+    // Preserve the complete static-name prefix, including native cold bodies.
+    struct Names<'a>(HashSet<&'a str>, BTreeSet<Vec<u16>>, HashSet<u32>);
+    impl<'a> Visit<'a> for Names<'a> {
+        fn visit_function(&mut self, f: &Function<'a>, flags: oxc_syntax::scope::ScopeFlags) {
+            if f.r#type == FunctionType::FunctionDeclaration {
+                self.2.insert(f.span.end);
+            }
+            walk::walk_function(self, f, flags);
+        }
+        fn visit_identifier_name(&mut self, id: &IdentifierName<'a>) {
+            self.0.insert(id.name.as_str());
+        }
+        fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
+            self.0.insert(id.name.as_str());
+        }
+        fn visit_binding_identifier(&mut self, id: &BindingIdentifier<'a>) {
+            self.0.insert(id.name.as_str());
+        }
+        fn visit_private_identifier(&mut self, id: &PrivateIdentifier<'a>) {
+            self.0.insert(id.name.as_str());
+        }
+        fn visit_property_key(&mut self, key: &PropertyKey<'a>) {
+            if let PropertyKey::StringLiteral(s) = key {
+                self.1.insert(s.value.encode_utf16().collect());
+            }
+            walk::walk_property_key(self, key);
+        }
+        fn visit_binary_expression(&mut self, e: &BinaryExpression<'a>) {
+            if e.operator == oxc_syntax::operator::BinaryOperator::In {
+                if let Expression::StringLiteral(s) = &e.left {
+                    self.1.insert(s.value.encode_utf16().collect());
+                }
+            }
+            walk::walk_binary_expression(self, e);
+        }
+    }
+    let mut names = Names(HashSet::new(), BTreeSet::new(), HashSet::new());
+    crate::timings::time("static name prefix", || {
+        names.visit_program(&parsed.program)
+    });
+    // Borrow existing statements in a synthetic root body; moving the arena
+    // vectors does not copy any AST nodes or source bytes.
+    let builder = oxc_ast::builder::AstBuilder::new(&arena);
+    let root_body = FunctionBody::new(
+        parsed.program.span,
+        std::mem::replace(
+            &mut parsed.program.directives,
+            oxc_allocator::Vec::new_in(&builder),
+        ),
+        std::mem::replace(
+            &mut parsed.program.body,
+            oxc_allocator::Vec::new_in(&builder),
+        ),
+        &builder,
+    );
+    let params = FormalParameters::boxed(
+        Default::default(),
+        FormalParameterKind::FormalParameter,
+        oxc_allocator::Vec::new_in(&builder),
+        None,
+        &builder,
+    );
+    let mut reason = "script root";
+    let root = crate::timings::time("tier0 root emission", || {
+        super::emit_body(
+            FunctionInput {
+                params: &params,
+                body: Some(&root_body),
+                expression: None,
+                span: root_body.span,
+                scope_id: Some(scopes.root_scope_id()),
+                private_name: None,
+                arrow: true,
+                suspension: 0,
+                constructor: 0,
+                completion: false,
+                script: true,
+            },
+            scopes,
+            &catalog,
+            &mut reason,
+        )
+    });
+    let deferred_root = root.as_ref().is_none_or(|body| !supported(body));
+    let root = if deferred_root {
+        // The script still validates in full. Only execution asks the native
+        // compiler for an unsupported root; preparation retains no native AST.
+        super::emit_body(
+            FunctionInput {
+                params: &params,
+                body: None,
+                expression: None,
+                span: root_body.span,
+                scope_id: Some(scopes.root_scope_id()),
+                private_name: None,
+                arrow: true,
+                suspension: 0,
+                constructor: 0,
+                completion: false,
+                script: true,
+            },
+            scopes,
+            &catalog,
+            &mut reason,
+        )
+        .expect("empty script bytecode")
+    } else {
+        root.unwrap()
+    };
+    // Only bodies reachable through interpreted creations need bytecode now.
+    // Native parents own their descendants until the parent's first compile.
+    struct Functions<'b, 's> {
+        scopes: &'s oxc_semantic::Scoping,
+        catalog: &'b FunctionCatalog,
+        wanted: HashSet<u32>,
+        bodies: HashMap<u32, Body>,
+        by_end: HashMap<u32, u32>,
+    }
+    impl Functions<'_, '_> {
+        fn retain(&mut self, id: u32, body: Option<Body>) -> bool {
+            if let Some(body) = body.filter(supported) {
+                self.wanted.extend(body.creations.iter().map(|c| c.end));
+                self.bodies.insert(id, body);
+                true
+            } else {
+                false
+            }
+        }
+    }
+    impl<'a> Visit<'a> for Functions<'_, '_> {
+        fn visit_function(&mut self, f: &Function<'a>, flags: oxc_syntax::scope::ScopeFlags) {
+            if !self.wanted.contains(&f.span.end) {
+                return;
+            }
+            let id = self.by_end[&f.span.end];
+            let body = super::emit_function(
+                f,
+                f.r#type != FunctionType::FunctionDeclaration,
+                self.scopes,
+                self.catalog,
+                0,
+            )
+            .ok();
+            if self.retain(id, body) {
+                walk::walk_function(self, f, flags);
+            }
+        }
+        fn visit_arrow_function_expression(&mut self, f: &ArrowFunctionExpression<'a>) {
+            if !self.wanted.contains(&f.span.end) {
+                return;
+            }
+            let id = self.by_end[&f.span.end];
+            let facts = &self.catalog.functions[id as usize];
+            if facts.new_target || facts.super_property || facts.super_call || facts.direct_eval {
+                return;
+            }
+            let body = super::emit_arrow(f, self.scopes, self.catalog).ok();
+            if self.retain(id, body) {
+                walk::walk_arrow_function_expression(self, f);
+            }
+        }
+    }
+    names.1.extend(
+        names
+            .0
+            .into_iter()
+            .map(|name| name.encode_utf16().collect()),
+    );
+    let mut functions = Functions {
+        scopes,
+        catalog: &catalog,
+        wanted: root.creations.iter().map(|c| c.end).collect(),
+        bodies: HashMap::new(),
+        by_end: catalog
+            .functions
+            .iter()
+            .enumerate()
+            .skip(1)
+            .map(|(i, f)| (f.end.byte, i as u32))
+            .collect(),
+    };
+    crate::timings::time("tier0 reachable emission", || {
+        functions.visit_function_body(&root_body)
+    });
+    let bodies = functions.bodies;
+    Ok(Some(Prepared {
+        catalog,
+        root,
+        bodies,
+        names: names.1,
+        declarations: names.2,
+        deferred_root,
+    }))
+}
+
+fn supported(body: &Body) -> bool {
+    body.patterns.is_empty()
+        && body.private_fixups.is_empty()
+        && !body.derived_super_cell
+        && body.constructor == 0
+}
+
+pub(crate) struct Emitted {
+    pub root: u32,
+    pub directory: usize,
+    pub count: usize,
+    pub functions: Vec<crate::lazy::Function>,
+    pub free: Vec<(i32, crate::lazy::Placed)>,
+    pub contexts: Vec<(u32, std::sync::Arc<jawsm::lazy::BodyContext>)>,
+}
+
+/// Emit descriptors and recipes directly into the unit's data segment. Captures
+/// use the general by-name path, so native cold bodies cannot assume a different
+/// register/slot assignment for an already running interpreted parent.
+pub(crate) fn emit(
+    mut prepared: Prepared,
+    translator: &mut jawsm::WasmTranslator,
+    source: &str,
+    identity: (u64, u32),
+    threshold: u32,
+    id_base: u32,
+) -> Result<Option<Emitted>> {
+    let mut active = Vec::new();
+    let by_end: HashMap<_, _> = prepared
+        .catalog
+        .functions
+        .iter()
+        .enumerate()
+        .skip(1)
+        .map(|(id, f)| (f.end.byte, id as u32))
+        .collect();
+    let mut pending: Vec<_> = prepared
+        .root
+        .creations
+        .iter()
+        .map(|c| by_end[&c.end])
+        .collect();
+    let mut visited = HashSet::new();
+    while let Some(id) = pending.pop() {
+        if !visited.insert(id) {
+            continue;
+        }
+        let f = &prepared.catalog.functions[id as usize];
+        if f.kind == Kind::Arrow
+            && (f.new_target || f.super_property || f.super_call || f.direct_eval)
+        {
+            continue;
+        }
+        if let Some(body) = prepared.bodies.get(&id) {
+            pending.extend(body.creations.iter().map(|c| by_end[&c.end]));
+        }
+        active.push(id);
+    }
+    active.sort_unstable();
+    let ids: HashMap<_, _> = active
+        .iter()
+        .enumerate()
+        .map(|(id, &record)| (record, id as u32 + id_base))
+        .collect();
+    // Establish the complete static-name prefix before placing any data.
+    for units in prepared.names {
+        translator
+            .module
+            .add_data(units.into_iter().flat_map(u16::to_le_bytes).collect());
+    }
+    let mut functions = Vec::with_capacity(active.len());
+    let free = Vec::new();
+    let mut sites = HashMap::new();
+    let mut blob = Vec::with_capacity(16 + active.len() * 20);
+    blob.extend((identity.0 as u32).to_le_bytes());
+    blob.extend(((identity.0 >> 32) as u32).to_le_bytes());
+    blob.extend(identity.1.to_le_bytes());
+    blob.extend(0u32.to_le_bytes());
+    for &record in &active {
+        let f = &prepared.catalog.functions[record as usize];
+        let id = ids[&record];
+        let offset = blob.len();
+        sites.insert(record, offset);
+        blob.extend(f.start.utf16.to_le_bytes());
+        blob.extend(f.end.utf16.to_le_bytes());
+        blob.extend((offset as u32).to_le_bytes());
+        blob.extend(f.length.to_le_bytes());
+        blob.extend(id.to_le_bytes());
+        // nested=false preserves dynamic by-name resolution in native code.
+        // No fixed placement is consumed, so retaining one NONE entry per
+        // capture would duplicate catalog names without serving a lookup.
+        let kind = match f.kind {
+            Kind::Arrow => jawsm::lazy::LazyKind::Arrow,
+            _ if source[f.start.byte as usize..f.end.byte as usize].starts_with("function")
+                && is_declaration(&prepared.catalog, &prepared.declarations, record) =>
+            {
+                jawsm::lazy::LazyKind::Declaration
+            }
+            _ => jawsm::lazy::LazyKind::Expression,
+        };
+        functions.push(crate::lazy::Function {
+            candidate: crate::lazy::Candidate {
+                script: 0,
+                start: f.start.byte,
+                end: f.end.byte,
+                start_unit: f.start.utf16,
+                kind,
+                global_name: false,
+                initializers: false,
+            },
+            enclosing_strict: f.strict && !f.own_strict,
+            strict: f.strict,
+            expected_arguments: f.length as i32,
+            free: (0, 0),
+            batch: id,
+        });
+    }
+    let base = (translator.module.data_offset + 3) & !3;
+    translator.module.data_offset = base;
+    translator.module.add_raw_data(blob);
+    let mut recipes = HashMap::new();
+    for &record in &active {
+        let f = &prepared.catalog.functions[record as usize];
+        let site = u32::try_from(base + sites[&record])?;
+        translator
+            .module
+            .unit_lazy_sites
+            .as_mut()
+            .unwrap()
+            .push(site as usize + 16);
+        let mut recipe = recipes::Direct::new(6);
+        let named = f.kind != Kind::Arrow
+            && !is_declaration(&prepared.catalog, &prepared.declarations, record)
+            && f.name.is_some();
+        recipe.local(0);
+        if named {
+            recipe.call("$new_scope");
+            recipe.set(4);
+            recipe.local(4);
+        }
+        recipe.int(u32::from(f.strict));
+        recipe.address(site);
+        recipe.call(crate::lazy::SHARED_FACTORY);
+        if let Some(name) = f.name {
+            let key = translator.name_key(prepared.catalog.name(name));
+            recipe.set(5);
+            if named {
+                recipe.local(4);
+                recipe.address(key as u32);
+                recipe.local(5);
+                recipe.int(17);
+                recipe.call("$declare_variable");
+            }
+            recipe.local(5);
+            recipe.address(key as u32);
+            recipe.int(prepared.catalog.name(name).encode_utf16().count() as u32);
+            recipe.call("$new_static_string");
+            recipe.call("$fs_set_function_name");
+        }
+        if f.kind == Kind::Arrow {
+            recipe.local(1);
+            recipe.call("$bind_this");
+            recipe.call("$fs_nonconstructible_without_prototype");
+        }
+        recipes.insert(record, recipe.finish(&mut translator.module)?);
+    }
+    if crate::lazy::stats() {
+        eprintln!(
+            "ferroscript-direct: {} descriptors, {} interpreted bodies, {} first-call native bodies",
+            active.len(),
+            prepared.bodies.len(),
+            active.len() - prepared.bodies.len()
+        );
+    }
+    let mut stubs = Vec::with_capacity(active.len() + 1);
+    let mut bodies = HashMap::new();
+    let mut patches = Vec::new();
+    let mut contexts = Vec::new();
+    let mut helper_contexts = HashMap::new();
+    let mut deferred = Vec::new();
+    for &record in &active {
+        let id = ids[&record];
+        let f = &prepared.catalog.functions[record as usize];
+        stubs.push(stub(id, f.strict, f.length));
+        if let Some(body) = prepared.bodies.remove(&record) {
+            bodies.insert(id, body);
+        }
+    }
+    let root_id = u32::MAX; // provisional owner, remapped after helper descriptors
+    if prepared.deferred_root {
+        let at = 37;
+        prepared.root.code.truncate(36);
+        prepared.root.code.push(Op::RecipeClosure as u8);
+        prepared.root.code.extend(0u32.to_le_bytes());
+        prepared.root.code.push(Op::Return as u8);
+        deferred.push((
+            root_id,
+            at,
+            0,
+            0,
+            source.len() as u32,
+            prepared.catalog.functions[0].strict,
+        ));
+    }
+    bodies.insert(root_id, prepared.root);
+    for id in stubs
+        .iter()
+        .map(|stub| stub.id)
+        .chain(std::iter::once(root_id))
+    {
+        let Some(body) = bodies.get_mut(&id) else {
+            continue;
+        };
+        for creation in std::mem::take(&mut body.creations) {
+            let record = by_end[&creation.end];
+            let f = &prepared.catalog.functions[record as usize];
+            if f.kind == Kind::Arrow
+                && (f.new_target || f.super_property || f.super_call || f.direct_eval)
+            {
+                deferred.push((id, creation.at, 1, creation.start, creation.end, f.strict));
+            } else {
+                patches.push((id, creation.at, recipes[&record]));
+            }
+            body.code[creation.at - 1] = Op::RecipeClosure as u8;
+        }
+        for (at, kind, _, _, (start, end)) in std::mem::take(&mut body.islands) {
+            deferred.push((
+                id,
+                at,
+                16 + kind,
+                start,
+                end,
+                if id == root_id {
+                    prepared.catalog.functions[0].strict
+                } else {
+                    stubs[(id - id_base) as usize].strict
+                },
+            ));
+            body.code[at - 1] = if matches!(kind, 11 | 12) {
+                Op::RecipePattern
+            } else {
+                Op::RecipeClosure
+            } as u8;
+        }
+    }
+    // Stable ordering makes descriptor ids/cache payloads deterministic.
+    deferred.sort_unstable_by_key(|&(owner, at, ..)| (owner, at));
+    let mut offsets: Vec<_> = deferred.iter().map(|entry| entry.3).collect();
+    offsets.sort_unstable();
+    offsets.dedup();
+    let mut previous = 0;
+    let mut units = 0;
+    let positions: HashMap<_, _> = offsets
+        .into_iter()
+        .map(|at| {
+            units += source[previous..at as usize].encode_utf16().count() as u32;
+            previous = at as usize;
+            (at, units)
+        })
+        .collect();
+    for (owner, operand, tag, start, end, strict) in deferred {
+        let id = id_base + functions.len() as u32;
+        let start_unit = positions[&start];
+        functions.push(crate::lazy::Function {
+            candidate: crate::lazy::Candidate {
+                script: 0,
+                start,
+                end,
+                start_unit,
+                kind: jawsm::lazy::LazyKind::Expression,
+                global_name: false,
+                initializers: false,
+            },
+            enclosing_strict: strict,
+            strict,
+            expected_arguments: 0,
+            free: (0, 0),
+            batch: id,
+        });
+        contexts.push((
+            id,
+            helper_contexts
+                .entry(tag)
+                .or_insert_with(|| {
+                    std::sync::Arc::new(jawsm::lazy::BodyContext {
+                        preparation: Some(tag),
+                        ..Default::default()
+                    })
+                })
+                .clone(),
+        ));
+        let mut site = Vec::with_capacity(20);
+        site.extend(start_unit.to_le_bytes());
+        site.extend(0u32.to_le_bytes());
+        site.extend(0u32.to_le_bytes());
+        site.extend(0u32.to_le_bytes());
+        site.extend(id.to_le_bytes());
+        translator.module.data_offset = (translator.module.data_offset + 3) & !3;
+        let site = translator.module.add_raw_data(site);
+        translator
+            .module
+            .unit_lazy_sites
+            .as_mut()
+            .unwrap()
+            .push(site + 16);
+        let mut recipe = recipes::Direct::new(4);
+        recipe.local(0);
+        recipe.local(1);
+        recipe.local(2);
+        recipe.local(3);
+        recipe.address(site as u32);
+        recipe.call("$fs_tier0_deferred");
+        patches.push((owner, operand, recipe.finish(&mut translator.module)?));
+        stubs.push(stub(id, strict, 0));
+    }
+    let root = bodies.remove(&root_id).unwrap();
+    let root_id = id_base + functions.len() as u32;
+    bodies.insert(root_id, root);
+    for (owner, _, _) in &mut patches {
+        if *owner == u32::MAX {
+            *owner = root_id;
+        }
+    }
+    stubs.push(stub(root_id, prepared.catalog.functions[0].strict, 0));
+    let root_bindings: Vec<_> = bodies
+        .get(&root_id)
+        .unwrap()
+        .scope_keys
+        .iter()
+        .zip(&bodies[&root_id].binding_flags)
+        .map(|(&key, &flags)| (bodies[&root_id].names[key as usize].clone(), flags))
+        .collect();
+    let root_body = bodies.get_mut(&root_id).unwrap();
+    root_body.own_scope = false;
+    root_body.arguments = false;
+    root_body.scope_keys.clear();
+    root_body.binding_flags.clear();
+    root_body.release.clear();
+    let (directory, _, native_patches) =
+        super::place_direct(translator, &stubs, bodies, threshold)?
+            .context("direct bytecode directory missing")?;
+    ensure!(
+        native_patches.is_empty(),
+        "direct preparation produced native creators"
+    );
+    let dir = translator
+        .module
+        .data
+        .iter()
+        .find(|(at, _)| *at == directory)
+        .context("direct directory")?;
+    let records: Vec<_> = dir
+        .1
+        .chunks_exact(4)
+        .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+        .collect();
+    // Index the data segments once: a linear search per patch was quadratic in
+    // the script's function count (about 40% of typescript.js preparation).
+    let mut segments = HashMap::with_capacity(translator.module.data.len());
+    for (index, (at, _)) in translator.module.data.iter().enumerate() {
+        segments.entry(*at).or_insert(index);
+    }
+    for (id, operand, recipe) in patches {
+        let record = records[(id - id_base) as usize];
+        let index = *segments.get(&(record as usize)).context("direct body")?;
+        let data = &mut translator.module.data[index];
+        data.1[operand..operand + 4].copy_from_slice(&recipe.to_le_bytes());
+        translator
+            .module
+            .unit_data_relocations
+            .push((record as usize + operand, 0));
+    }
+    let root_record = records[(root_id - id_base) as usize];
+    let index = *segments.get(&(root_record as usize)).context("direct root")?;
+    let data = &mut translator.module.data[index];
+    data.1[12..16].copy_from_slice(&u32::MAX.to_le_bytes());
+    let mut root = recipes::Direct::new(4);
+    root.int(u32::from(prepared.catalog.functions[0].strict));
+    root.global_set("$global_strict_mode");
+    // Complete validation precedes all declaration changes.
+    for (name, flags) in &root_bindings {
+        let key = translator.name_key(name) as u32;
+        root.local(0);
+        root.address(key);
+        root.call(if flags & 3 != 0 {
+            "$fs_validate_global_lexical"
+        } else {
+            "$fs_validate_global_var"
+        });
+    }
+    let mut declarations = BTreeSet::new();
+    for (record, f) in prepared.catalog.functions.iter().enumerate().skip(1) {
+        let record = record as u32;
+        if !prepared.deferred_root
+            && f.parent == Some(0)
+            && is_declaration(&prepared.catalog, &prepared.declarations, record)
+        {
+            if let Some(name) = f.name {
+                declarations.insert(prepared.catalog.name(name));
+            }
+        }
+    }
+    for name in &declarations {
+        root.address(translator.name_key(name) as u32);
+        root.call("$fs_validate_global_function");
+    }
+    for (name, flags) in &root_bindings {
+        root.local(0);
+        root.address(translator.name_key(name) as u32);
+        if flags & 3 != 0 {
+            root.int(*flags);
+            root.call("$fs_predeclare_global_lexical");
+        } else {
+            root.null();
+            root.int(4);
+            root.call("$declare_variable");
+        }
+    }
+    for name in declarations {
+        root.local(0);
+        root.address(translator.name_key(name) as u32);
+        root.null();
+        root.int(16);
+        root.call("$declare_variable");
+    }
+    root.call("$fs_script_lexicals_instantiated");
+    root.address(root_record);
+    root.local(0);
+    root.local(1);
+    root.local(2);
+    root.int(u32::MAX);
+    root.local(3);
+    root.call("$fs_tier0_run");
+    let root = root.finish(&mut translator.module)?;
+    Ok(Some(Emitted {
+        root,
+        directory,
+        count: functions.len(),
+        functions,
+        free,
+        contexts,
+    }))
+}
+
+fn stub(id: u32, strict: bool, length: u32) -> jawsm::lazy::LazyStub {
+    jawsm::lazy::LazyStub {
+        id,
+        candidate: id,
+        function: String::new(),
+        free: Vec::new(),
+        free_ids: Vec::new(),
+        enclosing_strict: strict,
+        strict,
+        expected_arguments: length as i32,
+        initializers: false,
+        context: None,
+    }
+}
+
+fn is_declaration(catalog: &FunctionCatalog, declarations: &HashSet<u32>, id: u32) -> bool {
+    // The catalog preserves syntax kind separately from constructibility.
+    declarations.contains(&catalog.functions[id as usize].end.byte)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{
+        lazy::LazyOptions,
+        units::{self, Variant, testing},
+    };
+
+    #[test]
+    fn direct_preparation_links_interpreted_and_first_call_native_functions() {
+        let source = include_str!("../../tests/js/tier0-direct-preparation.js");
+        for (threshold, options) in [u32::MAX, 2].into_iter().flat_map(|threshold| {
+            [
+                crate::JavascriptOptions::default(),
+                crate::JavascriptOptions::UNOPTIMIZED,
+            ]
+            .map(|options| (threshold, options))
+        }) {
+            let policy = LazyOptions {
+                tier_threshold: Some(threshold),
+                batch_bytes: 1,
+                ..Default::default()
+            };
+            let snapshot = crate::embedding::LazyScriptSnapshot::independent(
+                Variant::Script,
+                options,
+                source.into(),
+                0,
+                policy,
+            );
+            assert!(
+                super::prepare(source).unwrap().is_some(),
+                "fixture needs direct root support"
+            );
+            let unit = crate::embedding::compile_lazy_script_snapshot(&snapshot).unwrap();
+            let metadata = unit.link_metadata().unwrap();
+            let unit = crate::embedding::LazyScriptUnit::restore(
+                unit.unit.wasm.clone(),
+                &metadata,
+                source,
+            )
+            .unwrap();
+            assert!(unit.uses_shared_entry().unwrap());
+            let directory = crate::tier0::linked::Data::read(&unit.unit.wasm)
+                .unwrap()
+                .unwrap();
+            let at = directory.directory as usize;
+            assert!(
+                unit.unit.data[at..at + directory.count as usize * 4]
+                    .chunks_exact(4)
+                    .any(|word| word == [0, 0, 0, 0]),
+                "cold native child must have a zero bytecode entry"
+            );
+            let (initial, phases) = units::on_compiler_thread(|| {
+                let runtime = units::runtime(Variant::Script, options)?;
+                Ok(crate::timings::capture(|| runtime.compile_lazy_program(&[
+                    "function prepBefore(){return 8;} with({}){} print([prepBefore(),prepBefore()].join(' '));",
+                    source, "print(prepBefore()); __fsDrain();",
+                ], &LazyOptions { tier_threshold: Some(threshold), batch_bytes: 1, ..Default::default() })))
+            }).unwrap();
+            for phase in phases {
+                assert!(
+                    !matches!(
+                        phase.name,
+                        "parse syntax" | "parse scopes" | "lower" | "lazy selection" | "passes"
+                    ),
+                    "unexpected native preparation: {}",
+                    phase.name
+                );
+            }
+            let initial = initial.unwrap();
+            assert_eq!(
+                initial.lazy_program.as_ref().unwrap().functions(),
+                unit.program.functions() + 1
+            );
+            let (store, _, result) = testing::start(options, &initial.wasm, true);
+            assert_eq!(result.unwrap(), 0);
+            assert_eq!(
+                String::from_utf8_lossy(&store.data().stdout),
+                format!(
+                    "8 8\n{}8\n",
+                    include_str!("../../tests/js/tier0-direct-preparation.stdout")
+                )
+            );
+            let artifact = units::on_compiler_thread(|| {
+                units::runtime(Variant::Script, options)?.compile(&[""], |_, _| {})
+            })
+            .unwrap();
+            // Linking the same immutable unit twice checks independent name,
+            // descriptor, bytecode and recipe relocation in separate realms.
+            for _ in 0..2 {
+                let (mut store, _, result) = testing::start(options, &artifact.wasm, true);
+                assert_eq!(result.unwrap(), 0);
+                let module =
+                    units::script_module(testing::engine(), &unit.unit.wasm, true).unwrap();
+                let entry =
+                    crate::embedding::link_lazy_script_unit(&mut store, &unit, &module).unwrap();
+                entry
+                    .call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)])
+                    .unwrap();
+                assert_eq!(
+                    String::from_utf8_lossy(&store.data().stdout),
+                    include_str!("../../tests/js/tier0-direct-preparation.stdout")
+                );
+            }
+        }
+    }
+    #[test]
+    fn direct_preparation_preserves_script_completion_values() {
+        let options = Default::default();
+        let artifact = units::on_compiler_thread(|| {
+            units::runtime(Variant::Script, options)?.compile(&[""], |_, _| {})
+        })
+        .unwrap();
+        for (source, expected) in [
+            ("true; {}", Some(1)),
+            ("false; if (false) { true; }", None),
+            ("true; try { false; } finally { true; }", Some(0)),
+            ("try { throw true; } catch (e) { e; }", Some(1)),
+            ("true; while (false) { false; }", None),
+            ("with ({value:true}) { value; }", Some(1)),
+            ("with ({}) {} false;", Some(0)),
+            ("with ({}) {} this === globalThis;", Some(1)),
+            (
+                "with ({}) {} try { eval('new.target'); } catch (e) { e instanceof SyntaxError; }",
+                Some(1),
+            ),
+            ("var direct = () => eval('true'); direct();", Some(1)),
+        ] {
+            let snapshot = crate::embedding::LazyScriptSnapshot::independent(
+                Variant::Script,
+                options,
+                source.into(),
+                0,
+                LazyOptions {
+                    tier_threshold: Some(2),
+                    batch_bytes: 1,
+                    ..Default::default()
+                },
+            );
+            let unit = crate::embedding::compile_lazy_script_snapshot(&snapshot).unwrap();
+            let (mut store, _, result) = testing::start(options, &artifact.wasm, true);
+            assert_eq!(result.unwrap(), 0);
+            let module = units::script_module(testing::engine(), &unit.unit.wasm, true).unwrap();
+            let entry =
+                crate::embedding::link_lazy_script_unit(&mut store, &unit, &module).unwrap();
+            let mut result = [wasmtime::Val::AnyRef(None)];
+            entry.call(&mut store, &[], &mut result).unwrap();
+            let wasmtime::Val::AnyRef(value) = &result[0] else {
+                panic!("script result type")
+            };
+            let actual = value
+                .as_ref()
+                .map(|value| value.as_i31(&store).unwrap().unwrap().get_u32());
+            assert_eq!(actual, expected, "{source}");
+        }
+    }
+}

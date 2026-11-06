@@ -234,7 +234,7 @@ impl Summary {
             start: span.start, end: span.end, interior,
             header: None, parameters, children: body.creations.iter().map(|child| (child.start, child.end)).collect(),
             method_start: method_start.unwrap_or(span.start), concise, context: facts.context, private: facts.private.into_iter().map(str::to_owned).collect(),
-            strict: scopes.scope_flags(root).is_strict_mode(),
+            strict: fields.functions[fields.scopes[root.index()].function as usize].strict,
             root: locals.into_iter().collect(), nested: facts.nested.into_iter().map(str::to_owned).collect(),
             scope: root,
             captures: facts.references.iter().enumerate().filter_map(|(index, name)| facts.captures.get(name).map(|&owner| (index as u32, owner))).collect(),

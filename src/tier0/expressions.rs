@@ -19,7 +19,11 @@ pub(crate) fn emit(source: &str) -> Option<Body> {
     let semantic = oxc_semantic::SemanticBuilder::new_compiler().build(&parsed.program);
     if !semantic.diagnostics.is_empty() { return None; }
     let scopes = semantic.semantic.scoping();
-    let fields = islands::field_captures(&parsed.program, scopes);
+    // Successful expression units have no declarations or closure/native
+    // islands. Avoid constructing a script stencil on this frequent eval fast
+    // path; any symbol requires the general compiler, as do creations below.
+    if !scopes.symbols_is_empty() { return None; }
+    let fields = crate::function_catalog::FunctionCatalog::default();
     let builder = oxc_ast::builder::AstBuilder::new(&arena);
     let params = FormalParameters::boxed(Default::default(), FormalParameterKind::FormalParameter,
         oxc_allocator::Vec::new_in(&builder), None, &builder);
@@ -29,7 +33,7 @@ pub(crate) fn emit(source: &str) -> Option<Body> {
         span: statement.span, scope_id: None, private_name: None,
         // Eval has no implicit arguments binding. Read it from the supplied
         // environment, just as an arrow does; this does not create an arrow.
-        arrow: true, suspension: 0, constructor: 0, completion: true,
+        arrow: true, suspension: 0, constructor: 0, completion: true, script: false,
     }, scopes, &fields, &mut reason)?;
     if body.own_scope || !body.creations.is_empty() || !body.islands.is_empty()
         || !body.patterns.is_empty() || !body.layouts.is_empty()

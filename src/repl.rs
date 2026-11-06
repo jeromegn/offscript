@@ -1,9 +1,7 @@
 //! Incremental synchronous JavaScript evaluation in one Wasmtime store.
 //! Cells share GC globals, exception tags and canonical literal addresses.
 use anyhow::{Context, Result, ensure};
-use boa_ast::scope::Scope;
 use boa_interner::Interner;
-use boa_parser::{Parser, Source};
 use jawsm::WasmTranslator;
 use std::collections::{BTreeSet, HashMap};
 use tarnik_ast::{WasmType as T, WatInstruction as W, WatModule};
@@ -354,8 +352,7 @@ fn compile_cell(
     let mut scripts = Vec::new();
     for source in &sources {
         scripts.push(
-            Parser::new(Source::from_bytes(*source))
-                .parse_script(&Scope::default(), &mut interner)
+            crate::script_frontend::parse(source, &mut interner)
                 .map_err(|e| anyhow::anyhow!("JavaScript parse: {e}"))?,
         );
     }

@@ -104,6 +104,9 @@ pub struct Tier0Creator {
 /// Layouts are outermost first; empty class environments consume no depth.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct BodyContext {
+    /// Deferred preparation helper: 0 script, 1 creator, 16 + island kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preparation: Option<u8>,
     pub private_names: Vec<Vec<String>>,
     pub lexical_cell: bool,
     pub constructor_hooks: bool,
@@ -225,6 +228,7 @@ impl WasmTranslator {
                 || boa_ast::operations::contains(body, boa_ast::operations::ContainsSymbol::Super));
         let context = if lexical_cell || private || super_arrow {
             let context = BodyContext {
+                preparation: None,
                 private_names: if private { self.private_name_environments.iter().filter(|e| !e.is_empty()).map(|e|
                     e.iter().map(|(name, _, _, _)| self.interner.resolve_expect(*name).to_string()).collect()).collect() } else { Vec::new() },
                 lexical_cell,
@@ -389,6 +393,72 @@ impl WasmTranslator {
 }
 
 impl WasmTranslator {
+    pub fn translate_preparation_helper(&mut self, script: &Script, params: Option<&FormalParameterList>, body: Option<&FunctionBody>, strict: bool, tag: u8, source: LazySource<'_>) -> Result<String, &'static str> {
+        if tag != 0 && tag != 1 && !(16..=30).contains(&tag) { return Err("invalid deferred preparation kind"); }
+        self.function_sources = Some(FunctionSources::fragment(source.text, source.prefix_units, source.base_unit, source.identity));
+        self.strict = strict;
+        self.nested_names = None;
+        self.undefined_reads = None;
+        self.tagged_template_source += 1;
+        let helper = if tag == 0 {
+            let name = self.gen_function_name(Some("deferred_script".into()));
+            let mut function = WatFunction::new("init");
+            function.add_param("$scope", &WasmType::r#ref("$Scope"));
+            function.add_param("$this", &WasmType::Anyref);
+            function.add_param("$arguments", &WasmType::r#ref("$JSArgs"));
+            function.add_param("$meta", &WasmType::Anyref);
+            function.set_results(vec![WasmType::Anyref]);
+            // Script completion is tracked only at stack depth one. Temporarily
+            // replace the installer init instead of pretending this is a nested
+            // source function; nested real functions must still suppress it.
+            let init = self.function_stack.pop().expect("installer init");
+            self.enter_function(function);
+            let completion = self.completion.clone().expect("script completion");
+            self.current_function().add_instructions(vec![W::ref_null_any(), W::global_set(completion)]);
+            self.translate_script(script)?;
+            let completion = self.completion.clone().expect("script completion");
+            self.current_function().add_instruction(W::global_get(&completion));
+            // Each invocation owns its completion, including host reentry into
+            // this same installed script. No global save/restore or try region
+            // is needed after localizing the lowering's temporary marker.
+            fn localize(body: &mut Vec<W>, global: &str, local: &str) {
+                for instruction in body {
+                    match instruction {
+                        W::GlobalGet(name) if name == global => *instruction = W::local_get(local),
+                        W::GlobalSet(name) if name == global => *instruction = W::local_set(local),
+                        W::Block { instructions, .. } | W::Loop { instructions, .. } => localize(&mut instructions.borrow_mut(), global, local),
+                        W::If { then, r#else } => {
+                            localize(&mut then.borrow_mut(), global, local);
+                            if let Some(body) = r#else { localize(&mut body.borrow_mut(), global, local); }
+                        }
+                        W::Try { try_block, catches, catch_all } => {
+                            localize(&mut try_block.borrow_mut(), global, local);
+                            for (_, body) in catches { localize(&mut body.borrow_mut(), global, local); }
+                            if let Some(body) = catch_all { localize(&mut body.borrow_mut(), global, local); }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            let local = self.current_function().add_local("$script_completion", WasmType::Anyref);
+            localize(&mut self.current_function().body.borrow_mut(), &completion, &local);
+            self.exit_function();
+            // Preserve script-only lowering decisions (this, eval and global
+            // instantiation) while using a distinct installed code entry.
+            self.module.rename_function("init", &name).map_err(|_| "deferred script entry rename")?;
+            self.function_stack.push(init);
+            name
+        } else {
+            let requests = if tag >= 16 { vec![(tag - 16, 0)] } else { Vec::new() };
+            let first = self.tier0_creators.len();
+            self.outline_tier0_creations(0, params.unwrap(), body.unwrap(), strict, &requests, LazyKind::Expression, false, false);
+            self.tier0_creators[first..].iter().find(|creator| if tag == 1 { creator.island.is_none() && creator.declaration.is_none() } else { creator.island == Some((tag - 16, 0)) })
+                .ok_or("deferred preparation helper missing")?.helper.clone()
+        };
+        self.function_sources = None;
+        Ok(helper)
+    }
+
     fn outline_tier0_creations(&mut self, owner: u32, params: &FormalParameterList, body: &FunctionBody, strict: bool, requests: &[(u8, u32)], kind: LazyKind, initializers: bool, lexical_cell: bool) {
         use boa_ast::{function::{FunctionDeclaration, FunctionExpression, ArrowFunction}, visitor::{Visitor, VisitWith}};
         use std::ops::ControlFlow;

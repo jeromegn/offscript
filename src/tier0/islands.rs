@@ -217,7 +217,7 @@ pub(super) fn safe_statement<'a>(s: &'a Statement<'a>) -> bool {
 }
 
 pub(super) struct Plan {
-    pub sites: HashMap<u32, (u8, u32)>,
+    pub sites: HashMap<u32, (u8, u32, u32)>,
     counts: [u32; 15],
 }
 impl Plan {
@@ -227,16 +227,16 @@ impl Plan {
             counts: [0; 15],
         }
     }
-    fn site(&mut self, start: u32, kind: u8) {
+    fn site(&mut self, span: oxc_span::Span, kind: u8) {
         let ordinal = &mut self.counts[kind as usize];
-        self.sites.insert(start, (kind, *ordinal));
+        self.sites.insert(span.start, (kind, *ordinal, span.end));
         *ordinal += 1;
     }
 }
 impl<'a> Visit<'a> for Plan {
     fn visit_expression(&mut self, e: &Expression<'a>) {
         if let Some(kind) = expression_kind(e) {
-            self.site(e.span().start, kind);
+            self.site(e.span(), kind);
             if kind == 14 { walk::walk_expression(self, e); }
         } else {
             walk::walk_expression(self, e);
@@ -246,21 +246,21 @@ impl<'a> Visit<'a> for Plan {
     fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) {}
     fn visit_variable_declaration(&mut self, v: &VariableDeclaration<'a>) {
         if variable_island(v) {
-            self.site(v.span.start, 12);
+            self.site(v.span, 12);
             return;
         }
         walk::walk_variable_declaration(self, v);
     }
     fn visit_statement(&mut self, s: &Statement<'a>) {
         if let Some(kind) = statement_kind(s) {
-            self.site(s.span().start, kind);
+            self.site(s.span(), kind);
             if !safe_statement(s) { walk::walk_statement(self, s); }
             return;
         }
         match s {
-            Statement::ClassDeclaration(c) => self.site(c.span.start, 7),
+            Statement::ClassDeclaration(c) => self.site(c.span, 7),
             Statement::FunctionDeclaration(f) if f.generator || f.r#async => {
-                self.site(f.span.start, 8)
+                self.site(f.span, 8)
             }
             _ => walk::walk_statement(self, s),
         }
@@ -277,111 +277,4 @@ fn safe_arrow(_: &ArrowFunctionExpression<'_>) -> bool {
 // put an implicit constructor Function scope around those reference nodes.
 // Class declarations also reuse one semantic symbol for the mutable outer
 // name and the class's private immutable self-name; only the former is ours.
-pub(super) struct Captures {
-    fields: HashSet<oxc_syntax::symbol::SymbolId>,
-    class_scopes: HashMap<oxc_syntax::symbol::SymbolId, oxc_syntax::scope::ScopeId>,
-}
-impl Captures {
-    pub fn class_self(
-        &self,
-        symbol: oxc_syntax::symbol::SymbolId,
-        scope: oxc_syntax::scope::ScopeId,
-        scopes: &oxc_semantic::Scoping,
-    ) -> bool {
-        self.class_scopes
-            .get(&symbol)
-            .is_some_and(|&class| scopes.scope_ancestors(scope).any(|id| id == class))
-    }
-    pub fn captured(
-        &self,
-        symbol: oxc_syntax::symbol::SymbolId,
-        scopes: &oxc_semantic::Scoping,
-    ) -> bool {
-        if self.fields.contains(&symbol) {
-            return true;
-        }
-        let root = scopes.symbol_scope_id(symbol);
-        let Some(&class) = self.class_scopes.get(&symbol) else {
-            return scopes.get_resolved_references(symbol).any(|reference| {
-                scopes
-                    .scope_ancestors(reference.scope_id())
-                    .take_while(|&id| id != root)
-                    .any(|id| scopes.scope_flags(id).is_function())
-            });
-        };
-        scopes.get_resolved_references(symbol).any(|reference| {
-            let mut function = false;
-            for scope in scopes
-                .scope_ancestors(reference.scope_id())
-                .take_while(|&id| id != root)
-            {
-                if scope == class {
-                    return false;
-                }
-                function |= scopes.scope_flags(scope).is_function();
-            }
-            function
-        })
-    }
-}
-
-// One script walk and one shared result, not one scan/copy per factory.
-pub(super) fn field_captures<'a>(
-    program: &'a Program<'a>,
-    scopes: &oxc_semantic::Scoping,
-) -> Captures {
-    struct Fields<'s> {
-        scopes: &'s oxc_semantic::Scoping,
-        delayed: usize,
-        captures: Captures,
-    }
-    impl<'a> Visit<'a> for Fields<'_> {
-        fn visit_class(&mut self, c: &Class<'a>) {
-            if let (Some(symbol), Some(scope)) = (
-                c.id.as_ref().and_then(|id| id.symbol_id.get()),
-                c.scope_id.get(),
-            ) {
-                if self.scopes.symbol_scope_id(symbol) != scope {
-                    self.captures.class_scopes.insert(symbol, scope);
-                }
-            }
-            walk::walk_class(self, c);
-        }
-        fn visit_property_definition(&mut self, p: &PropertyDefinition<'a>) {
-            self.visit_property_key(&p.key);
-            if let Some(value) = &p.value {
-                self.delayed += usize::from(!p.r#static);
-                self.visit_expression(value);
-                self.delayed -= usize::from(!p.r#static);
-            }
-        }
-        fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
-            if self.delayed != 0 {
-                if let Some(reference) = id
-                    .reference_id
-                    .get()
-                    .map(|id| self.scopes.get_reference(id))
-                {
-                    if let Some(symbol) = reference.symbol_id() {
-                        if !self
-                            .captures
-                            .class_self(symbol, reference.scope_id(), self.scopes)
-                        {
-                            self.captures.fields.insert(symbol);
-                        }
-                    }
-                }
-            }
-        }
-    }
-    let mut fields = Fields {
-        scopes,
-        delayed: 0,
-        captures: Captures {
-            fields: HashSet::new(),
-            class_scopes: HashMap::new(),
-        },
-    };
-    fields.visit_program(program);
-    fields.captures
-}
+pub(super) type Captures = crate::function_catalog::FunctionCatalog;

@@ -1,97 +1,123 @@
-# oxc early-error frontend
+# Catalog-owned scope storage (stage 2)
 
-Branch: `agent/oxc-frontend`, based on `ede4e098`.
+Branch `agent/oxc-frontend`; parent `4d21c7cf`. Stage-1 oxc validation remains
+in force. This deliverable removes production Boa reference/escape analysis.
 
-## Implemented
+## Ownership and native compatibility
 
-Production script, module, dynamic eval, Function-constructor, REPL evaluation,
-and native module-graph entry points validate with oxc before Boa lowering.
-Regex literal validation and semantic syntax checking are enabled. Catalogs
-retain only an error string on failure; valid catalogs reuse their existing
-parse/scopes instead of adding another validation pass. Native-only scripts
-now pay one oxc parse/semantic pass before their still-required Boa lowering.
+`FunctionCatalog` supplies explicit binding storage, captured implicit arguments,
+self-name environment storage, global storage, and dynamic-access requirements.
+The native adapter assigns **every** visited binding; it never retains or selects
+Boa's escape decision. Legacy layouts are read only for audit diagnostics.
 
-Classic scripts use the Script goal, including inherited strictness; they no
-longer borrow CommonJS's return/new.target permission or module lexical rules.
-Direct eval inherits new.target, super-property/call, arguments restrictions,
-and the actual enclosing private-name spellings. Indirect eval starts with the
-ordinary sloppy Script context. Constructor parameters and bodies are checked
-separately, then together, including generator/async forms. Constructor shape
-checking and eval's literal fast path use oxc instead of Boa. When tiered, the
-catalog supplies the combined constructor check without an extra parse.
+Native preparation now performs these steps:
 
-Dynamic Boa parse failures after successful validation are lowering limitations
-(`Unsupported` / guest TypeError), never a second source of SyntaxError.
-Caller-environment declaration conflicts remain runtime instantiation checks.
-Diagnostics use one-based lines and UTF-16 columns, including CR, CRLF, and
-Unicode line separators. Guest dynamic error types/messages are unchanged.
+1. Parse Boa syntax for the lowering AST.
+2. Collect its environment shapes and declaration order, without reference walks.
+3. Project catalog storage into those native environment cells.
+4. Reorder slots and number environments after storage assignment.
 
-Private-name metadata uses the existing direct-eval parameter-text channel.
-Names are newline separated (identifier spellings cannot contain newlines),
-stored once in static unit data, and materialized only for an intrinsic eval.
-Class functions containing direct eval conservatively remain native until
-bytecode carries the private-name environment. The tiered cache identity is v49.
-Executing eval that actually uses external private names or a super call still
-has its existing native-lowering limitation; valid syntax reaches TypeError.
+The collector and index visitor remain native AST construction machinery in
+`vendor/boa-ast/src/scope_analyzer.rs`. They are still needed until stage 3 ports
+lowering. `BindingEscapeAnalyzer` is no longer called by production preparation.
+Protected `src/conformance.rs` preflight and legacy differential tests still call
+Boa's public analyzed parsers; they were intentionally left unchanged.
 
-## Vendored compatibility
+The catalog path covers serial/parallel scripts, tiered native shells, promotion
+wrappers, dynamic scripts/functions/direct eval, modules, selective runtime
+preludes and REPL lowering. REPL expression inspection and generated probe syntax
+no longer request scope analysis. Module construction now creates the synthetic
+`*default*` cell during collection instead of relying on the escape pass.
+Context-aware catalog construction replaces validation where those paths need
+scope facts; dynamic functions no longer validate the combined source twice.
 
-See `vendor/oxc_parser/BOWSER-PATCH.md`, `vendor/oxc_ast/BOWSER-PATCH.md`,
-`vendor/oxc_ast_macros/BOWSER-PATCH.md`, and
-`vendor/unicode-id-start/BOWSER-PATCH.md` for upgrade instructions.
+## Environment categories and the former differences
 
-- Parser exposes the inherited new.target grammar context independently of return.
-- SemanticBuilder borrows the enclosing context; ordinary functions reset the
-  super/arguments context, arrows inherit it, and private names remain lexical.
-- A real CallExpression target variant preserves Annex B call-target subtrees.
-  Strict, destructuring, optional-call, and logical-assignment targets are still
-  rejected. All four AST walkers and generated inheritance/derive helpers agree.
-  Existing unsupported-target emission leaves runtime ReferenceError behavior
-  to native lowering. AST target payload sizes do not increase.
-- Backported Unicode 17 identifier tables fix 32 otherwise passing variants.
-  TSRS's exact dependency pin prevents a simple lockfile version update. The
-  lookup implementation is unchanged; aligned static table layouts grow by
-  328 bytes (10,080 to 10,408), not a runtime allocation.
+- Exact semantic binding sets use catalog storage. Ambiguous same-name sets
+  conservatively use environment storage if any matching declaration requires it.
+- Separate parameter/body copies and TDZ/iteration shapes project the
+  same-function name policy when their binding sets are split. Native environment
+  identities, copies, creation points and declaration order remain distinct.
+- Implicit arguments uses a dedicated capture bit plus dynamic-access policy.
+  Its owning native function/parameter environment is explicit: a block-local
+  `arguments` cannot supply the implicit object's layout. Ordinary local uses
+  remain local. Arguments-only environments avoid temporary matching buffers.
+- Named function/class environments and unknown synthetic cells remain
+  addressable in Scope storage under the catalog's synthetic-binding policy.
+- Static blocks and initializer environments are assigned too; there is no
+  missing-current-function escape hatch for synthetic initializer scopes.
 
-## Validation
+The prior **24 differences** are accepted conservative Scope placements:
+23 iteration/TDZ or parameter/body-copy visits, plus `within` in nested eval.
+Changing storage does not merge their environments or change binding lifetime.
+Existing regression files covering these cases were selected at both thresholds;
+`oxc-catalog-layouts.js` also covers parameter copies, iteration lifetime, catch
+shadowing, recursive self names, mapped/captured arguments, lexical arguments
+shadows, default-parameter arguments, class initializers and nested eval.
 
-Independent oxc source audit of the requested Test262 families: **47,217 source
-variants, zero mismatches**, including **8,172 parse-negative variants** from
-4,398 files. It also checks positive source, so rejecting valid syntax cannot
-look like success. The ignored `early_errors::tests::test262_source_audit` reads
-a JSON source inventory from `FERROSCRIPT_OXC_CASES`; the local inventory and
-full failure lists are scratch under `target/`. Six focused unit tests cover
-contexts, constructor goals, Annex B restrictions, and UTF-16 coordinates.
+The prior **5,032 analyzer fallbacks are removed**. The final frontend audit covers
+380 files / 5,907,940 bytes (tests/js plus YouTube), 21,172 explicit functions and
+74,033 visited native bindings. Unmatched function identities: **0**.
 
-Test262 execution selection: `language/global-code`, `language/eval-code`, plus
-23 exact Unicode/Annex B compatibility fixtures. Both unoptimized and optimized
-runs: **564/568 pass**, identical variant statuses to main `2d70d61e`'s cached
-binary. Existing failures, sloppy and strict: direct/new.target-arrow.js and
-direct/super-call-arrow.js. No new failure was observed.
+| Assigned ordinary native environment category | Visits | Analyzer fallback |
+|---|---:|---:|
+| Exact semantic binding set | 17,616 | 0 |
+| Arguments-only / no explicit semantic binding set | 5,864 | 0 |
+| Split or unmatched semantic binding set | 685 | 0 |
 
-Two new tests/js regressions pass as ordinary modules. At threshold 2 the
-filtered new-case corpus passes four cases (both optimization variants).
-The existing tier0-eval-expressions corpus also passes both variants at 2.
-The isolated source audit did not reproduce further Annex B syntax failures;
-it does not establish correctness of Annex B runtime hoisting (#28765/#28146).
+These are current assignment counts, not a partition of the old fallback count;
+coverage now includes more synthetic visits. Self-name/global cells use the
+explicit synthetic policy outside these ordinary-environment counters.
+There are 89 differences against legacy decisions, **all Register to Scope**;
+this includes conservative ambiguous/split cases previously left unaudited.
+The audit asserts zero unmatched identities and zero retained analyzer layouts.
+A unit comparison also proves fresh, unanalyzed ASTs receive the same layouts
+as previously analyzed ASTs for its strictness/parameter/shared-end fixture.
 
-No Zoo, preparation-time, instruction, or RSS benchmark was run in this lane.
-Expected cost: regex checking adds work; native-only compilation adds oxc
-validation while retaining Boa lowering. Tiered catalogs share validation and
-emission. Eval literal decoding removes its Boa parse/interner; metadata has
-request/unit lifetime, with no new cache or unbounded retained roots.
+## Physical layouts and cost
 
-## Protected boundary and integration next step
+Bytecode physical ABI layouts remain in `Body`. Moving them is unnecessary for
+removing native escape decisions: bytecode's conservative environment ABI and
+native storage are separate projections of the catalog's semantic facts.
+No serialized unit format or cache identity changed.
 
-**The protected `src/conformance.rs` adapter still invokes Boa as its own syntax
-preflight.** This lane did not edit the adapter, runner, gates, or agent scripts.
-Consequently the repository-wide claim that Boa is never used for validation is
-not yet true. The independent audit above avoids that preflight entirely and
-proves the oxc results separately. The integrator must authorize replacing the
-adapter preflight with this validator to finish that part of stage 1.
+The added arguments-capture bit fits the existing **96-byte function record**.
+Scope/binding/capture/class records remain 24/20/20/32 bytes. The final audit's
+aggregate retained catalog estimate is 6,130,791 bytes, including vector capacity
+and approximate hash buckets; this is not peak RSS. Adapter indexes, per-function
+name policies and matching buffers die after materialization. ASCII names borrow
+existing bytes; there is no per-reference conversion or process cache.
 
-Run lane-check with the requested language directories: statements,
-expressions, function-code, global-code, eval-code, directive-prologue,
-literals, identifiers, white-space, comments, module-code; plus annexB/language
-and built-ins/RegExp. Gate threshold-off against 2, check the full corpus and
-js regressions, and measure Zoo/output/preparation before merging. No push.
+Expected benefit: remove one native reference/escape traversal, and avoid matching
+buffer allocations on common arguments-only environments. Remaining costs include
+Boa syntax, environment collection/indexing, temporary adapter maps, and extra
+Scope storage in ambiguous cases. Promotion wrappers now need context-aware oxc
+catalog construction as well as their temporary Boa AST; stage 3 should consume
+original engine identities instead. No runtime speed, RSS, instruction-count or
+output-size improvement is claimed. Checkpoint measurements belong to lane-check.
+
+## Validation and integration
+
+- Catalog unit tests: 3 passing, including fresh-vs-legacy materialization.
+- Native module default-export/capture construction comparison: passing.
+- New JS regression: passing with default and unoptimized ordinary-module options.
+- Selected existing difference regressions: 34 cases at threshold 2; 38 at inf
+  including direct eval. Follow-up arguments/direct-eval selection: 6 cases at
+  each threshold, covering the final environment-role fix.
+- Test262 threshold 2, `language/function-code` and
+  `language/statements/for-of`: 1,722/1,723 in each optimization setting.
+  `head-await-using-fresh-binding-per-iteration.js` fails with the existing
+  native-lowering resource-declaration rejection. The saved baseline executable
+  reproduces that failure and diagnostic.
+- `scripts/agents.py check --path .` and whitespace checks pass.
+
+Integrator: run lane-check. Suggested Test262 directories beyond the development
+selection: `language/expressions/{function,arrow-function,class}`,
+`language/statements/{for-in,try,with}`, and `annexB/language/functions`.
+
+Stage 3 remains the native compiler port: replace Boa syntax and structural
+collector/index consumers with oxc AST ranges and engine environment identities;
+port jawsm lowering and its helper visitors, selection/bindings/unit consumers;
+then remove the compatibility projection, wrappers, legacy preflight/audits and
+vendored Boa AST/parser/interner. Exact environment identities can also eliminate
+conservative same-name storage without restoring a second escape analyzer.

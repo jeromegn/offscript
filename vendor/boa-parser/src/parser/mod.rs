@@ -204,8 +204,7 @@ impl<'a, R: ReadChar> Parser<'a, R> {
     where
         R: ReadChar,
     {
-        self.cursor.set_goal(InputElement::HashbangOrRegExp);
-        let mut module = ModuleParser.parse(&mut self.cursor, interner)?;
+        let mut module = self.parse_module_syntax(interner)?;
         if !module.analyze_scope(scope, interner) {
             return Err(Error::general(
                 "invalid scope analysis",
@@ -213,6 +212,12 @@ impl<'a, R: ReadChar> Parser<'a, R> {
             ));
         }
         Ok(module)
+    }
+
+    /// Parse module syntax without constructing environments or deciding storage.
+    pub fn parse_module_syntax(&mut self, interner: &mut Interner) -> ParseResult<boa_ast::Module> {
+        self.cursor.set_goal(InputElement::HashbangOrRegExp);
+        ModuleParser.parse(&mut self.cursor, interner)
     }
 
     /// [`19.2.1.1 PerformEval ( x, strictCaller, direct )`][spec]
