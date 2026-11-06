@@ -10285,8 +10285,10 @@ impl WasmTranslator {
         evaluation.extend(var_initializer);
         evaluation.extend(target);
         evaluation.extend([
-            W::local_set(&iterable), W::local_get(&outer), W::local_set("$scope"), W::local_get(&iterable),
-            W::call("$fs_for_in_strategy"),
+            W::local_set(&iterable), W::local_get(&outer), W::local_set("$scope"),
+            W::local_get(&iterable), W::call("$is_null_or_undefined"),
+            W::r#if(vec![W::ref_null_any(), W::local_set(&iterable)], Some(vec![W::local_get(&iterable), W::call("$ToObject"), W::local_set(&iterable)])),
+            W::local_get(&iterable), W::call("$fs_for_in_strategy"),
             W::local_set(&has_proxy),
             W::local_get(&has_proxy),
             W::I32Const(1),
