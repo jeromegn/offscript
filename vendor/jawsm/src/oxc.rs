@@ -309,6 +309,16 @@ fn object_property(p: &ObjectPropertyKind<'_>) -> bool {
         }
     }
 }
+fn deletable(e: &Expression<'_>) -> bool {
+    match e.get_inner_expression() {
+        Expression::Identifier(_) => true,
+        Expression::StaticMemberExpression(e) => !e.optional && member_base(&e.object),
+        Expression::ComputedMemberExpression(e) => !e.optional && member_base(&e.object) && expression(&e.expression),
+        // Optional chains still need the chain's own reference plan.
+        Expression::ChainExpression(_) | Expression::PrivateFieldExpression(_) => false,
+        e => expression(e),
+    }
+}
 fn member_base(e: &Expression<'_>) -> bool {
     matches!(e, Expression::Super(_)) || expression(e)
 }
@@ -350,7 +360,9 @@ fn expression(e: &Expression<'_>) -> bool {
             expression(&e.test) && expression(&e.consequent) && expression(&e.alternate)
         }
         Expression::SequenceExpression(e) => e.expressions.iter().all(expression),
-        Expression::UnaryExpression(e) => e.operator != U::Delete && expression(&e.argument),
+        Expression::UnaryExpression(e) => {
+            if e.operator == U::Delete { deletable(&e.argument) } else { expression(&e.argument) }
+        },
         Expression::PrivateFieldExpression(e) => !e.optional && expression(&e.object),
         Expression::PrivateInExpression(e) => expression(&e.right),
         Expression::YieldExpression(e) => e.argument.as_ref().is_none_or(expression),
@@ -2792,6 +2804,43 @@ impl WasmTranslator {
         }
         code
     }
+    fn oxc_delete(&mut self, expression: &Expression<'_>) -> InstructionsList {
+        match expression.get_inner_expression() {
+            Expression::Identifier(id) => {
+                let key = self.oxc_binding_key(id.name.as_str());
+                vec![W::local_get("$scope"), self.module.data_address(key), W::call("$fs_delete_identifier")]
+            }
+            Expression::StaticMemberExpression(e) if matches!(e.object, Expression::Super(_)) => {
+                let mut code = self.oxc_super_guard();
+                code.push(W::call("$fs_delete_super_reference"));
+                code
+            }
+            Expression::ComputedMemberExpression(e) if matches!(e.object, Expression::Super(_)) => {
+                // Resolve this before evaluating the key; do not fetch the
+                // super base, coerce the key or invoke a property getter.
+                let mut code = self.oxc_super_guard();
+                code.extend(self.oxc_discard(&e.expression));
+                code.push(W::call("$fs_delete_super_reference"));
+                code
+            }
+            Expression::StaticMemberExpression(e) => {
+                let mut code = self.oxc_expression(&e.object);
+                code.extend(self.oxc_units(e.property.name.as_str().encode_utf16()));
+                code.push(W::call("$fs_delete_property_value"));
+                code
+            }
+            Expression::ComputedMemberExpression(e) => {
+                let mut code = self.oxc_pair(&e.object, &e.expression);
+                code.push(W::call("$fs_delete_property_value"));
+                code
+            }
+            e => {
+                let mut code = self.oxc_discard(e);
+                code.extend([W::i32_const(1), W::ref_i31()]);
+                code
+            }
+        }
+    }
     fn oxc_discard(&mut self, expression: &Expression<'_>) -> InstructionsList {
         if let Expression::UpdateExpression(update) = expression.get_inner_expression() {
             return self.oxc_update(update, false);
@@ -3028,6 +3077,7 @@ impl WasmTranslator {
                 c
             }
             Expression::UnaryExpression(e) => {
+                if e.operator == U::Delete { return self.oxc_delete(&e.argument); }
                 if e.operator == U::UnaryNegation {
                     if let Expression::NumericLiteral(number) = e.argument.get_inner_expression() {
                         return vec![W::f64_const(-number.value), W::call("$new_number")];

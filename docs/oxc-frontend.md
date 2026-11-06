@@ -100,6 +100,21 @@ self tail calls retain the existing identity-guarded return-call path.
   live with the script; each call allocates its argument buffer as before. No
   new persistent map or host crossing. Code size and RSS remain unmeasured.
 
+## Completed step: delete references
+
+Oxc emits identifier/property deletion without reading the reference. Computed
+keys use the suspension-safe pair plan. Super deletion resolves derived `this`
+before evaluating a computed key and throwing, without key coercion/base access.
+Optional-chain deletion remains guarded. Existing runtime delete helpers retain
+strict-mode and Proxy behavior; no runtime allocation or helper was added.
+
+- Linked/independent threshold 2 selection: 16 variants each, zero failures.
+  Linked: 154 / 150 / 4, versus baseline existing selection 136 / 118 / 18.
+  Remaining requests are script helpers and for-in.
+- Eight ordinary delete variants pass. New case covers lexical shadowing,
+  absent names, getter avoidance, object/Symbol keys, strict failure and yields.
+- Three-sample Zoo: raytrace -1.671%, richards -0.061%, deltablue +0.160%.
+
 ## Remaining work
 
 The full `FERROSCRIPT_OXC_NATIVE_STATS=assert` goal is not achieved. Deferred
@@ -108,12 +123,8 @@ The baseline rejection selection (122 scripts, 244 variants) passed with
 1,424 requests / 1,024 oxc / 400 Boa. That selection was derived from the old
 full-corpus log and is not claimed to cover every current fallback.
 
-Largest diagnostic groups in that baseline: assignment 50, expression 44,
-tagged template 38, BigInt 32, class expression 29, break 24, block function 17,
-for-of 16. Counts are one last syntax rejection per request; unclassified
-wrapper/preparation rejections are additional. Computed assignment targets are
-now supported. Destructuring assignment remains; next extend
-control-flow shapes.
+Next groups: control flow, class/private shapes, optional chains,
+destructuring assignment, eval and deferred script/preparation helpers.
 
 Then migrate eager children (the BigInt-native-only child fixture still has its
 creation fallback), and implement streaming wide call/new arguments before
@@ -131,3 +142,5 @@ Logical-assignment Test262: `language/expressions/logical-assignment`.
 
 Template Test262: `language/expressions/tagged-template`,
 `language/expressions/template-literal`.
+
+Delete Test262: `language/expressions/delete`.
