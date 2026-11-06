@@ -3,7 +3,6 @@
 //! compilation: any unexpected case is an error, and callers then compile the
 //! program as one module.
 use anyhow::{Context, Result, bail, ensure};
-use boa_ast::scope::Scope;
 use boa_interner::Interner;
 use boa_parser::{Parser, Source};
 use jawsm::{
@@ -3250,12 +3249,11 @@ pub enum DynamicError {
 fn parse_source(
     source: &str,
     interner: &mut Interner,
-    validated: bool,
 ) -> std::result::Result<boa_ast::Script, DynamicError> {
-    if !validated { crate::early_errors::validate(source, false, Default::default()).map_err(DynamicError::Syntax)?; }
-    Parser::new(Source::from_bytes(source))
-        .parse_script(&Scope::default(), interner)
-        .map_err(|error| DynamicError::Unsupported(format!("Boa lowering: {error}")))
+    let catalog = crate::function_catalog::FunctionCatalog::parse(source)
+        .map_err(|error| DynamicError::Syntax(error.to_string()))?;
+    crate::script_frontend::parse_catalog(source, interner, &catalog)
+        .map_err(|error| DynamicError::Unsupported(error.to_string()))
 }
 
 /// CreateDynamicFunction parses the parameters and the body on their own,
@@ -3309,12 +3307,14 @@ impl Runtime {
                 no_arguments: request.in_field_initializer,
                 ..Default::default()
             };
+            let mut native_eval_catalog = None;
             let eval_catalog = if lazy.is_some() {
                 let catalog = crate::tier0::Catalog::direct_eval(&request.body, context);
                 catalog.validate().map_err(|error| DynamicError::Syntax(error.to_string()))?;
                 Some(catalog)
             } else {
-                crate::early_errors::validate(&request.body, false, context).map_err(DynamicError::Syntax)?;
+                native_eval_catalog = Some(crate::function_catalog::FunctionCatalog::parse_context(&request.body, false, context)
+                    .map_err(|error| DynamicError::Syntax(error.to_string()))?);
                 None
             };
             let mut interner = Interner::default();
@@ -3322,7 +3322,7 @@ impl Runtime {
             if request.strict_caller {
                 parser.set_strict();
             }
-            let script = parser
+            let mut script = parser
                 .parse_eval(true, &mut interner)
                 .map_err(|error| DynamicError::Unsupported(format!("Boa lowering: {error}")))?;
             // These need the caller's function or class context, which a
@@ -3333,6 +3333,9 @@ impl Runtime {
             {
                 return Err(DynamicError::Unsupported("eval code needs more of its caller's context".into()));
             }
+            let catalog = eval_catalog.as_ref().map(|catalog| &catalog.functions)
+                .or(native_eval_catalog.as_ref()).expect("eval has a checked catalog");
+            crate::script_frontend::materialize_scopes(&mut script, &interner, catalog).map_err(unsupported)?;
             crate::syntax_support::check_with(&script, &interner, true).map_err(unsupported)?;
             let text = Text { parsed: &request.body, shown: None };
             let unit = if let Some(catalog) = eval_catalog {
@@ -3342,9 +3345,9 @@ impl Runtime {
         }
         if request.kind == DynamicKind::Module {
             let mut interner = Interner::default();
-            crate::early_errors::validate(&request.body, true, Default::default()).map_err(DynamicError::Syntax)?;
-            let module = Parser::new(Source::from_bytes(&request.body))
-                .parse_module(&Scope::default(), &mut interner)
+            let catalog = crate::function_catalog::FunctionCatalog::parse_context(&request.body, true, Default::default())
+                .map_err(|error| DynamicError::Syntax(error.to_string()))?;
+            let module = crate::script_frontend::parse_module_catalog(&request.body, &mut interner, &catalog)
                 .map_err(|error| DynamicError::Unsupported(format!("Boa lowering: {error}")))?;
             crate::syntax_support::check_module(&module, &interner, true).map_err(unsupported)?;
             let text = Text { parsed: &request.body, shown: None };
@@ -3361,9 +3364,8 @@ impl Runtime {
                 check_function_text(kind, &format!("({prefix} ({}\n) {{\n}})", request.parameters))?;
                 check_function_text(kind, &format!("({prefix} () {{\n{}\n}})", request.body))?;
                 let source = format!("({prefix} ({}\n) {{\n{}\n}})", request.parameters, request.body);
-                // The catalog checks the combined parameter/body early errors
-                // in its existing full-source parse; avoid parsing it twice.
-                if !prepare { check_function_text(kind, &source)?; }
+                // Both preparation and native catalog construction check the
+                // combined parameter/body errors in their existing full parse.
                 source.into()
             }
         };
@@ -3376,7 +3378,7 @@ impl Runtime {
         } else { None };
         let (script, interner, catalogs, elided) = if let Some(prepared) = prepared { prepared } else {
             let mut interner = Interner::default();
-            let script = crate::timings::time("parse source", || parse_source(&source, &mut interner, !matches!(request.kind, DynamicKind::Eval | DynamicKind::Script)))?;
+            let script = crate::timings::time("parse source", || parse_source(&source, &mut interner))?;
             (script, interner, Vec::new(), Default::default())
         };
         crate::timings::time("syntax support", || crate::syntax_support::check_with(&script, &interner, true)).map_err(unsupported)?;
@@ -3976,11 +3978,13 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
         if function.enclosing_strict {
             parser.set_strict();
         }
-        let script = parser.parse_script(&Scope::default(), &mut interner).map_err(|error| {
+        let mut script = parser.parse_script_syntax(&mut interner).map_err(|error| {
             let head: String = text.chars().take(80).collect();
             let tail: String = text.chars().rev().take(80).collect::<Vec<_>>().into_iter().rev().collect();
             anyhow::anyhow!("lazy function {id} (bytes {}..{}): {error}: {head:?} ... {tail:?}", function.candidate.start, function.candidate.end)
         })?;
+        let catalog = crate::function_catalog::FunctionCatalog::parse_context(&wrapped, false, crate::early_errors::Context { strict: function.enclosing_strict, ..Default::default() })?;
+        crate::script_frontend::materialize_scopes(&mut script, &interner, &catalog)?;
         parsed.push((id, wrapped, prefix, script));
     }
     drop(parsing);
