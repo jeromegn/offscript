@@ -141,9 +141,9 @@ impl Scope {
         }
     }
 
-    /// Import a checked frontend layout. A compatibility adapter must establish
-    /// name correspondence before calling this; missing synthetic bindings keep
-    /// the native analyzer's decision. Reorder once after the whole import.
+    /// Import frontend storage decisions in native binding order. Callers
+    /// assigning a complete layout must return `Some` for every binding;
+    /// `None` leaves an existing decision intact. Reorder once after import.
     pub fn import_binding_layout(&self, mut storage: impl FnMut(&JsString) -> Option<bool>) {
         for binding in self.inner.bindings.borrow_mut().iter_mut() {
             if let Some(local) = storage(&binding.name) { binding.escapes = !local; }
