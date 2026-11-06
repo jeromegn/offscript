@@ -47,7 +47,8 @@ fn run() -> Result<()> {
     let seed = runtime.compile_lazy_program(&["/a/.test('a'); new Intl.NumberFormat('en').format(1); Temporal.Now.instant(); 'a'.normalize();", "__fsDrain();"], &policy)?;
     drop(start(&engine, &base, &native(&engine, &seed.wasm, quick)?)?);
     let empty = runtime.compile_lazy_program(&["", "__fsDrain();"], &policy)?;
-    let (mut store, instance) = start(&engine, &base, &native(&engine, &empty.wasm, quick)?)?;
+    let empty_module = native(&engine, &empty.wasm, quick)?;
+    let (mut store, instance) = start(&engine, &base, &empty_module)?;
     // Fixed entry code is shared runtime work; leave the compiler worker cold.
     drop(units::prepare_tier0_entry(&engine, &runtime, !quick)?);
     let counters = Arc::new(Mutex::new(counters::Counters::open()?));
@@ -76,6 +77,15 @@ fn run() -> Result<()> {
     let physical_start = instance.get_memory(&mut store, "memory").context("runtime memory")?.data_size(&store) as u32;
     let entry = timings::time("link", || embedding::link_lazy_script_unit(&mut store, &unit, &module))?;
     drop(total);
+    if std::env::var_os("PROBE_RUN").is_some() {
+        entry.call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]).map_err(error)?;
+        let revisits: usize = std::env::var("PROBE_REVISITS").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
+        for _ in 0..revisits {
+            let (mut store, _) = start(&engine, &base, &empty_module)?;
+            let entry = embedding::link_lazy_script_unit(&mut store, &unit, &module)?;
+            entry.call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]).map_err(error)?;
+        }
+    }
     let template = if std::env::var_os("PROBE_ENTRY_TEMPLATE").is_some() {
         let record = entry_template::record(&unit.unit.wasm)?;
         let physical = physical_start.checked_add(record.checked_sub(unit.unit.data_start).context("template record precedes data")?).context("template record overflow")?;

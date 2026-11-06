@@ -2189,6 +2189,20 @@ pub(crate) fn install(module: &mut WatModule, function_tables: bool) -> Result<(
                  global.get $fs_tier0_directory local.get $id i32.const 2 i32.shl i32.add i32.load
                  local.tee $record
                  if
+                   local.get $record i32.load offset=20 i32.const -2147483648 i32.and
+                   if
+                     local.get $record i32.load offset=20 i32.const 1073741824 i32.and
+                     if
+                       local.get $record i32.load offset=24 local.set $record
+                       global.get $fs_tier0_directory local.get $id i32.const 2 i32.shl i32.add local.get $record i32.store
+                     else
+                     global.get $fs_dynamic_compiler ref.is_null if {unavailable} end
+                     i32.const {emit_kind} local.get $id local.get $record i32.const 0
+                     global.get $fs_dynamic_compiler ref.cast (ref $fs_dynamic_compile_type)
+                     call_ref $fs_dynamic_compile_type drop
+                     global.get $fs_tier0_directory local.get $id i32.const 2 i32.shl i32.add i32.load local.set $record
+                     end
+                   end
                    local.get $record call $fs_tier0_cold i32.eqz
                    if
                      global.get $fs_tier0_background
@@ -2212,7 +2226,8 @@ pub(crate) fn install(module: &mut WatModule, function_tables: bool) -> Result<(
              {count}
              local.get $scope local.get $this local.get $arguments local.get $meta
              {body_code}
-             {call}"
+             {call}",
+            emit_kind = LAZY_KIND | (1 << 8),
         ),
     );
     if function_tables {

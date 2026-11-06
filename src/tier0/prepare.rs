@@ -82,7 +82,7 @@ impl Summary {
             || params.items.iter().any(|p| p.initializer.is_some() || !matches!(p.pattern, BindingPattern::BindingIdentifier(_)))
             || !body.patterns.is_empty() { return false; }
         let children = body.creations.iter().map(|child| (child.end - child.start) as usize).sum::<usize>();
-        !body.islands.is_empty() || body.code.len() >= length.saturating_sub(children) / 8
+        !body.islands.is_empty() || body.preparation_cost() >= length.saturating_sub(children) / 8
     }
     pub fn function(function: &Function<'_>, body: &Body, scopes: &Scoping, fields: &super::islands::Captures, method_start: Option<u32>) -> Option<Self> {
         let source_body = function.body.as_ref()?;
@@ -211,7 +211,7 @@ impl Summary {
         if let Some(expression) = expression { facts.visit_expression(expression); }
         if facts.utf16_key { return None; }
         let retained = facts.fragments.iter().map(|fragment| (fragment.end - fragment.start) as usize).sum::<usize>();
-        if body.code.len() < interior.len().saturating_sub(retained) / 8 { return None; }
+        if body.preparation_cost() < interior.len().saturating_sub(retained) / 8 { return None; }
         let mut canonical: BTreeSet<String> = facts.canonical.iter().map(|name| (*name).to_owned()).collect();
         canonical.extend(body.names.iter().cloned());
         let mut locals: BTreeSet<String> = facts.locals.into_iter().map(str::to_owned).collect();

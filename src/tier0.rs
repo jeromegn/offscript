@@ -17,6 +17,7 @@ mod runtime;
 pub(crate) mod linked;
 mod suspension;
 pub(crate) mod expressions;
+pub(crate) mod deferred;
 pub(crate) use catalog::{Catalog, Coverage};
 
 /// None leaves tiering disabled. Zero selects the ordinary eager compiler.
@@ -195,7 +196,10 @@ struct LexicalBinding { key: u32, flags: u32, release: bool }
 struct LexicalLayout { bindings: Vec<LexicalBinding>, captured: bool }
 struct Creation { at: usize, start: u32, end: u32, environments: Vec<usize> }
 
+#[derive(Default)]
 pub(crate) struct Body {
+    deferred: Option<usize>,
+    source_end: u32,
     code: Vec<u8>,
     context_ops: Vec<usize>,
     private_fixups: Vec<(usize, String)>,
@@ -226,6 +230,7 @@ pub(crate) struct Body {
 }
 
 impl Body {
+    fn preparation_cost(&self) -> usize { self.deferred.unwrap_or(self.code.len()) }
     pub(crate) fn constructor(&self) -> u8 { self.constructor }
     pub(crate) fn island_requests(&self) -> Vec<(u8, u32)> {
         self.islands.iter().map(|&(_, kind, ordinal, _)| (kind, ordinal)).collect()
@@ -2058,17 +2063,18 @@ struct FunctionInput<'a> {
     suspension: u8,
     constructor: u8,
     completion: bool,
+    plan: bool,
 }
-fn emit_function<'a>(f: &'a Function<'a>, expression: bool, scopes: &oxc_semantic::Scoping, fields: &islands::Captures, constructor: u8) -> std::result::Result<Body, &'static str> {
+fn emit_function<'a>(f: &'a Function<'a>, expression: bool, scopes: &oxc_semantic::Scoping, fields: &islands::Captures, constructor: u8, plan: bool) -> std::result::Result<Body, &'static str> {
     let mut reason = "parameters/binding";
     emit_body(FunctionInput {
         params: &f.params, body: f.body.as_deref(), expression: None,
         span: f.span, scope_id: f.scope_id.get(),
         private_name: if expression { f.id.as_ref().map(|id| id.name.as_str()) } else { None },
-        arrow: false, suspension: u8::from(f.generator) | (u8::from(f.r#async) << 1), constructor, completion: false,
+        arrow: false, suspension: u8::from(f.generator) | (u8::from(f.r#async) << 1), constructor, completion: false, plan,
     }, scopes, fields, &mut reason).ok_or(reason)
 }
-fn emit_arrow<'a>(f: &'a ArrowFunctionExpression<'a>, scopes: &oxc_semantic::Scoping, fields: &islands::Captures) -> std::result::Result<Body, &'static str> {
+fn emit_arrow<'a>(f: &'a ArrowFunctionExpression<'a>, scopes: &oxc_semantic::Scoping, fields: &islands::Captures, plan: bool) -> std::result::Result<Body, &'static str> {
     let mut reason = "parameters/binding";
     let (body, expression) = match &f.body {
         ArrowFunctionBody::FunctionBody(body) => (Some(body.as_ref()), None),
@@ -2076,11 +2082,11 @@ fn emit_arrow<'a>(f: &'a ArrowFunctionExpression<'a>, scopes: &oxc_semantic::Sco
     };
     emit_body(FunctionInput {
         params: &f.params, body, expression, span: f.span, scope_id: f.scope_id.get(),
-        private_name: None, arrow: true, suspension: u8::from(f.r#async) << 1, constructor: 0, completion: false,
+        private_name: None, arrow: true, suspension: u8::from(f.r#async) << 1, constructor: 0, completion: false, plan,
     }, scopes, fields, &mut reason).ok_or(reason)
 }
 fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, fields: &islands::Captures, reason: &mut &'static str) -> Option<Body> {
-    let FunctionInput { params, body, expression, span, scope_id, private_name, arrow, suspension, constructor, completion } = input;
+    let FunctionInput { params, body, expression, span, scope_id, private_name, arrow, suspension, constructor, completion, plan } = input;
     // Three slots suffice for lexical this/new.target. Only an arrow that
     // calls super() must retain the running constructor, entry receiver and
     // metadata as well. Decide once, before any arrow can share the cell.
@@ -2203,10 +2209,13 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
     // Regexp/template site helpers borrow no constructor state. Other
     // contextual expression islands retain the complete native fallback.
 
+    if plan && (non_simple || dynamic.0 || !island_plan.sites.is_empty() || creations.lexical || creations.patterns || constructor != 0) { return None; }
     let mut emitter = Emitter {
         body: Body {
+            deferred: None,
+            source_end: span.end,
             code: {
-                let mut code = Vec::with_capacity(36 + (span.size() as usize).min(4096));
+                let mut code = Vec::with_capacity(36 + if plan { 0 } else { (span.size() as usize).min(4096) });
                 code.resize(36, 0);
                 code[32..36].fill(255);
                 code
@@ -2392,26 +2401,53 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
             let at = emitter.body.code.len();
             if emitter.enter_layout(layout)? { emitter.body.code[at] = Op::ParameterBodyScope as u8; }
         }
-        for statement in &body.statements {
-            if let Statement::FunctionDeclaration(f) = statement {
-                let name = f.id.as_ref()?.name.as_str();
-                if f.generator || f.r#async { emitter.island(f.span.start)?; }
-                else {
-                    emitter.closure(f.span);
-                    emitter.function_name(name);
-                    emitter.name(Op::WriteVar, name);
+        if plan {
+            // Creation sites and the immutable root Scope layout suffice for
+            // native children and promotion. Expressions remain unlowered.
+            struct Children<'e> { creations: &'e mut Vec<Creation> }
+            impl<'a> Visit<'a> for Children<'_> {
+                fn visit_function(&mut self, f: &Function<'a>, _: oxc_syntax::scope::ScopeFlags) {
+                    self.creations.push(Creation { at: 0, start: f.span.start, end: f.span.end, environments: Vec::new() });
+                }
+                fn visit_arrow_function_expression(&mut self, f: &ArrowFunctionExpression<'a>) {
+                    self.creations.push(Creation { at: 0, start: f.span.start, end: f.span.end, environments: Vec::new() });
                 }
             }
-        }
-        if suspension & 1 != 0 { emitter.op(Op::GeneratorStart); }
-        for statement in &body.statements {
-            if emitter.statement(statement).is_none() {
-                *reason = emitter.failure.unwrap_or("parameters/binding");
-                return None;
+            // Table: count, then (distance from parent end, opcode, operand).
+            // Normal creator/recipe placement patches the last two cells.
+            // This setup metadata is never an executable function body.
+            Children { creations: &mut emitter.body.creations }.visit_function_body(body);
+            let count = emitter.body.creations.len() as u32;
+            emitter.body.code.extend(count.to_le_bytes());
+            for creation in &mut emitter.body.creations {
+                emitter.body.code.extend((span.end - creation.end).to_le_bytes());
+                emitter.body.code.push(Op::Closure as u8);
+                creation.at = emitter.body.code.len();
+                emitter.body.code.extend(0u32.to_le_bytes());
+            }
+        } else {
+            for statement in &body.statements {
+                if let Statement::FunctionDeclaration(f) = statement {
+                    let name = f.id.as_ref()?.name.as_str();
+                    if f.generator || f.r#async { emitter.island(f.span.start)?; }
+                    else {
+                        emitter.closure(f.span);
+                        emitter.function_name(name);
+                        emitter.name(Op::WriteVar, name);
+                    }
+                }
+            }
+            if suspension & 1 != 0 { emitter.op(Op::GeneratorStart); }
+            for statement in &body.statements {
+                if emitter.statement(statement).is_none() {
+                    *reason = emitter.failure.unwrap_or("parameters/binding");
+                    return None;
+                }
             }
         }
     }
     if let Some(expression) = expression {
+        if plan { return None; }
         let emitted = if completion {
             // Eval returns a completion without a function identity. It must
             // not tail-transfer through the lazy-function entry protocol.
@@ -2422,8 +2458,12 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
             return None;
         }
     }
-    emitter.op(Op::Undefined);
-    emitter.op(Op::Return);
+    if !plan {
+        emitter.op(Op::Undefined);
+        emitter.op(Op::Return);
+    } else {
+        emitter.body.deferred = Some(span.size() as usize);
+    }
     for flag in emitter.body.binding_flags.iter_mut().take(emitter.body.parameters as usize) { *flag = 8; }
     if emitter.body.own_scope && (creations.closures || emitter.body.arguments) {
         emitter.body.release = emitter.scope_bindings.iter().enumerate().map(|(slot, &symbol)| {
@@ -2605,6 +2645,7 @@ pub(crate) fn place(
         body.code[16..20].copy_from_slice(&stub.candidate.to_le_bytes());
         let scope_flags = (u32::from(lexical) << 12) | (u32::from(body.suspension) << 8) | (u32::from(body.derived_super_cell) << 11) | (u32::from(body.constructor == 2) << 10) | (u32::from(body.constructor != 0) << 7) | (u32::from(body.non_simple) << 6) | (u32::from(!body.layouts.is_empty()) << 5) | u32::from(body.own_scope) | (u32::from(body.arguments) << 1) | (u32::from(body.arrow) << 2)
             | (u32::from(body.release_arguments) << 3) | (u32::from(body.release.iter().any(|&release| release)) << 4);
+        let scope_flags = scope_flags | if body.deferred.is_some() { deferred::FLAG } else { 0 };
         body.code[20..24].copy_from_slice(&scope_flags.to_le_bytes());
         body.code[28..32].copy_from_slice(&(body.scope_keys.len() as u32).to_le_bytes());
         let module = &mut translator.module;
@@ -2617,6 +2658,10 @@ pub(crate) fn place(
         if let Some(helper) = islands.get(&(stub.candidate, jawsm::lazy::TIER0_FIELD_INITIALIZER, 0)) {
             translator.source_table.record_tier0_initializer(stub.id, at as u32);
             patches.push(((at + 32) as u32, helper.clone()));
+        }
+        if body.deferred.is_some() && !body.creations.is_empty() {
+            body.code[32..36].copy_from_slice(&((at + 36) as u32).to_le_bytes());
+            if relocatable { relocations.push((32, 0)); }
         }
         for creation in body.creations {
             let Creation { at: operand, start, end, .. } = creation;

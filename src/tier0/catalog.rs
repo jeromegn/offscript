@@ -35,6 +35,7 @@ pub(crate) struct Coverage {
     pub boa_summary_bytes: usize,
     pub boa_selection_plans: usize,
     pub interpreted: usize,
+    pub deferred_emission: usize,
     pub eager: usize,
     pub reasons: BTreeMap<&'static str, usize>,
     #[serde(skip)]
@@ -124,7 +125,8 @@ impl Catalog {
                     AstKind::Function(function) => {
                         let expression = function.r#type != FunctionType::FunctionDeclaration;
                         let (body, reason) =
-                            match super::emit_function(function, expression, self.scopes, self.field_captures, self.constructors.get(&function.span.end).copied().unwrap_or(0)) {
+                            match super::deferred::function(function, self.scopes, self.field_captures, self.constructors.get(&function.span.end).copied().unwrap_or(0))
+                                .map(Ok).unwrap_or_else(|| super::emit_function(function, expression, self.scopes, self.field_captures, self.constructors.get(&function.span.end).copied().unwrap_or(0), false)) {
                                 Ok(body) => (Some(body), "selection context"),
                                 Err(reason) => (None, reason),
                             };
@@ -142,7 +144,7 @@ impl Catalog {
                         });
                     }
                     AstKind::ArrowFunctionExpression(function) => {
-                        let (body, reason) = match super::emit_arrow(function, self.scopes, self.field_captures) {
+                        let (body, reason) = match super::deferred::arrow(function, self.scopes, self.field_captures).map(Ok).unwrap_or_else(|| super::emit_arrow(function, self.scopes, self.field_captures, false)) {
                             Ok(body) => (Some(body), "selection context"),
                             Err(reason) => (None, reason),
                         };
@@ -294,6 +296,7 @@ impl Catalog {
         }
 
         let body = row.body.take()?;
+        self.coverage.deferred_emission += usize::from(body.deferred.is_some());
         self.coverage.selected.insert((start, end), (row.start, row.end));
         Some(body)
     }
