@@ -228,15 +228,15 @@ impl Leaf {
         code[32..36].fill(255);
         code
     }
-    pub fn place(self, candidate: u32, threshold: u32, at: usize, lexical: bool) -> Vec<u8> {
-        let mut code = self.header();
+    pub fn write(self, code: &mut [u8], candidate: u32, threshold: u32, at: usize, lexical: bool) {
+        debug_assert_eq!(code.len(), 36);
+        code[32..36].fill(255);
         code[12..16].copy_from_slice(&threshold.to_le_bytes());
         code[16..20].copy_from_slice(&candidate.to_le_bytes());
         let flags = FLAG | (u32::from(lexical) << 12) | (u32::from(self.arrow) << 2)
             | (u32::from(self.suspension) << 8) | (u32::from(self.constructor != 0) << 7);
         code[20..24].copy_from_slice(&flags.to_le_bytes());
         code[24..28].copy_from_slice(&((at + 36) as u32).to_le_bytes());
-        code
     }
 }
 pub(super) fn function<'a>(
