@@ -26,6 +26,7 @@ pub(crate) struct Method {
 }
 pub(crate) struct Class {
     heritage: Option<Heritage>,
+    name: Option<Box<str>>,
     constructor: bool,
     methods: Vec<Method>,
 }
@@ -46,17 +47,15 @@ fn static_key(key: &o::PropertyKey<'_>) -> bool {
 }
 
 fn shape(class: &o::Class<'_>) -> bool {
-    class.id.is_none()
-        && class.heritage.as_ref().is_none_or(|h| {
-            matches!(
-                h.expression.get_inner_expression(),
-                o::Expression::Identifier(_) | o::Expression::NullLiteral(_)
-            )
-        })
-        && class.body.body.iter().all(|element| match element {
-            o::ClassElement::MethodDefinition(m) => !m.computed && static_key(&m.key),
-            _ => false,
-        })
+    class.heritage.as_ref().is_none_or(|h| {
+        matches!(
+            h.expression.get_inner_expression(),
+            o::Expression::Identifier(_) | o::Expression::NullLiteral(_)
+        )
+    }) && class.body.body.iter().all(|element| match element {
+        o::ClassElement::MethodDefinition(m) => !m.computed && static_key(&m.key),
+        _ => false,
+    })
 }
 
 pub(crate) fn plan(class: &o::Class<'_>) -> Option<Class> {
@@ -103,6 +102,7 @@ pub(crate) fn plan(class: &o::Class<'_>) -> Option<Class> {
     }
     Some(Class {
         heritage,
+        name: class.id.as_ref().map(|id| Box::from(id.name.as_str())),
         constructor,
         methods,
     })
@@ -143,6 +143,14 @@ pub(crate) fn collect<'a>(
                 o::Expression::ClassExpression(c) => self.visit_class(c),
                 o::Expression::FunctionExpression(f) => {
                     self.visit_function(f, oxc_syntax::scope::ScopeFlags::empty())
+                }
+                o::Expression::ObjectExpression(object) => {
+                    for property in &object.properties {
+                        match property {
+                            o::ObjectPropertyKind::ObjectProperty(p) => self.initializer(&p.value),
+                            o::ObjectPropertyKind::SpreadProperty(p) => self.initializer(&p.argument),
+                        }
+                    }
                 }
                 _ => {}
             }
@@ -265,6 +273,39 @@ fn class_expression(e: &Expression) -> Option<&ClassExpression> {
     }
 }
 
+// Borrow compatibility headers without cloning bodies or class elements.
+#[derive(Clone, Copy)]
+enum ClassHeader<'a> {
+    Expression(&'a ClassExpression),
+    Declaration(&'a boa_ast::function::ClassDeclaration),
+}
+impl<'a> ClassHeader<'a> {
+    fn name(self) -> Option<crate::Identifier> {
+        match self {
+            Self::Expression(c) => c.name(),
+            Self::Declaration(c) => Some(c.name()),
+        }
+    }
+    fn source_span(self) -> Option<boa_ast::Span> {
+        match self {
+            Self::Expression(c) => c.source_span(),
+            Self::Declaration(c) => c.source_span(),
+        }
+    }
+    fn constructor(self) -> Option<&'a boa_ast::function::FunctionExpression> {
+        match self {
+            Self::Expression(c) => c.constructor(),
+            Self::Declaration(c) => c.constructor(),
+        }
+    }
+    fn elements(self) -> &'a [ClassElement] {
+        match self {
+            Self::Expression(c) => c.elements(),
+            Self::Declaration(c) => c.elements(),
+        }
+    }
+}
+
 impl WasmTranslator {
     fn oxc_class_plan<'a>(
         &mut self,
@@ -272,10 +313,22 @@ impl WasmTranslator {
         classes: &'a Classes,
         base: u32,
     ) -> Option<&'a Class> {
+        self.oxc_class_header_plan(ClassHeader::Expression(c), classes, base)
+    }
+
+    fn oxc_class_header_plan<'a>(
+        &mut self,
+        c: ClassHeader<'_>,
+        classes: &'a Classes,
+        base: u32,
+    ) -> Option<&'a Class> {
         let span = c.source_span()?;
         let (start, end) = self.function_sources.as_mut()?.byte_range(span);
         let plan = classes.get(&(start.checked_sub(base)?, end.checked_sub(base)?))?;
-        if c.name().is_some()
+        if c.name().is_some() != plan.name.is_some()
+            || !c.name().zip(plan.name.as_ref()).is_none_or(|(name, text)| {
+                self.interner.resolve_expect(name.sym()).utf16().iter().copied().eq(text.encode_utf16())
+            })
             || plan.constructor != c.constructor().is_some()
             || plan.methods.len() != c.elements().len()
         {
@@ -559,6 +612,18 @@ impl WasmTranslator {
         Some(self.emit_oxc_class(c, plan, inferred))
     }
 
+    pub(crate) fn oxc_class_declaration(
+        &mut self,
+        declaration: &boa_ast::Declaration,
+        classes: &Classes,
+        base: u32,
+    ) -> Option<InstructionsList> {
+        let boa_ast::Declaration::ClassDeclaration(c) = declaration else { return None; };
+        let header = ClassHeader::Declaration(c);
+        let plan = self.oxc_class_header_plan(header, classes, base)?;
+        Some(self.emit_oxc_class_header(header, plan, None))
+    }
+
     pub(crate) fn oxc_template_island(
         &mut self,
         e: &Expression,
@@ -610,11 +675,27 @@ impl WasmTranslator {
         prefix: u32,
         ordinal: u32,
     ) -> Option<InstructionsList> {
-        use boa_ast::expression::literal::PropertyDefinition as P;
         let Expression::ObjectLiteral(object) = e else {
             return None;
         };
         let syntax = *facts.objects.get(ordinal as usize)?;
+        if self.check_oxc_object(object, syntax, facts, base, prefix).is_none() {
+            return None;
+        }
+        Some(self.emit_oxc_object(object, syntax, facts, base))
+    }
+
+    // Validate the complete object tree before any emitter mutates the module.
+    // Nested objects share their owner's facts rather than owning island ordinals.
+    fn check_oxc_object(
+        &mut self,
+        object: &boa_ast::expression::literal::ObjectLiteral,
+        syntax: &o::ObjectExpression<'_>,
+        facts: &Islands<'_>,
+        base: u32,
+        prefix: u32,
+    ) -> Option<()> {
+        use boa_ast::expression::literal::PropertyDefinition as P;
         if syntax.properties.len() != object.properties().len() || !self.oxc_creation_context() {
             return None;
         }
@@ -666,6 +747,8 @@ impl WasmTranslator {
                             return None;
                         }
                         self.oxc_class_plan(c, &facts.classes, base)?;
+                    } else if let (Expression::ObjectLiteral(nested), o::Expression::ObjectExpression(syntax)) = (init, p.value.get_inner_expression()) {
+                        self.check_oxc_object(nested, syntax, facts, base, prefix)?;
                     } else if self
                         .oxc_creation_plan(init, &facts.functions, base)
                         .is_none()
@@ -678,7 +761,18 @@ impl WasmTranslator {
                 _ => return None,
             }
         }
-        Some(self.oxc_object_values(syntax, |translator, index, p| {
+        Some(())
+    }
+
+    fn emit_oxc_object(
+        &mut self,
+        object: &boa_ast::expression::literal::ObjectLiteral,
+        syntax: &o::ObjectExpression<'_>,
+        facts: &Islands<'_>,
+        base: u32,
+    ) -> InstructionsList {
+        use boa_ast::expression::literal::PropertyDefinition as P;
+        self.oxc_object_values(syntax, |translator, index, p| {
             match &object.properties()[index] {
                 P::MethodDefinition(m) => {
                     let o::Expression::FunctionExpression(f) = &p.value else {
@@ -714,14 +808,19 @@ impl WasmTranslator {
                     }
                     code
                 }
-                P::Property(_, init) => translator
-                    .oxc_class_expression(init, &facts.classes, base, None)
-                    .or_else(|| translator.oxc_creation_expression(init, &facts.functions, base))
-                    .unwrap_or_else(|| translator.oxc_expression(&p.value)),
+                P::Property(_, init) => {
+                    if let (Expression::ObjectLiteral(nested), o::Expression::ObjectExpression(syntax)) = (init, p.value.get_inner_expression()) {
+                        translator.emit_oxc_object(nested, syntax, facts, base)
+                    } else {
+                        translator.oxc_class_expression(init, &facts.classes, base, None)
+                            .or_else(|| translator.oxc_creation_expression(init, &facts.functions, base))
+                            .unwrap_or_else(|| translator.oxc_expression(&p.value))
+                    }
+                }
                 P::IdentifierReference(_) => translator.oxc_expression(&p.value),
                 _ => unreachable!("prechecked object property"),
             }
-        }))
+        })
     }
 
     pub(crate) fn oxc_class_assignment(
@@ -845,6 +944,18 @@ impl WasmTranslator {
         plan: &Class,
         inferred: Option<&str>,
     ) -> InstructionsList {
+        self.emit_oxc_class_header(ClassHeader::Expression(c), plan, inferred)
+    }
+
+    fn emit_oxc_class_header(
+        &mut self,
+        c: ClassHeader<'_>,
+        plan: &Class,
+        inferred: Option<&str>,
+    ) -> InstructionsList {
+        if c.name().is_some() {
+            self.push_lexical_shadows(c.name());
+        }
         let previous_strict = std::mem::replace(&mut self.strict, true);
         let code = if let Some(f) = c.constructor() {
             self.source_override = c.source_span();
@@ -874,7 +985,7 @@ impl WasmTranslator {
                 W::call("$fs_function_with_site"),
             ]
         };
-        let code = self.oxc_class_setup(plan, inferred, code, |translator, index| {
+        let mut code = self.oxc_class_setup(plan, plan.name.as_deref().or(inferred), code, |translator, index| {
             let ClassElement::MethodDefinition(m) = &c.elements()[index] else {
                 unreachable!()
             };
@@ -889,6 +1000,35 @@ impl WasmTranslator {
             }
             code
         });
+        if let Some(name) = c.name() {
+            let key = self.add_identifier(&name);
+            let outer = self.current_function().add_local("$oxc_outer_class_scope", T::r#ref("$Scope"));
+            let value = self.current_function().add_local("$oxc_named_class", T::Anyref);
+            let mut body = vec![
+                W::local_get("$scope"), W::call("$new_scope"), W::local_set("$scope"),
+                W::local_get("$scope"), self.module.data_address(key),
+                W::i32_const(VarType::Const.to_i32()), W::call("$fs_predeclare_lexical"),
+            ];
+            body.append(&mut code);
+            body.extend([
+                W::local_set(&value), W::local_get("$scope"), self.module.data_address(key),
+                W::local_get(&value), W::i32_const(VarType::Const.to_i32()), W::call("$declare_variable"),
+            ]);
+            if matches!(c, ClassHeader::Declaration(_)) {
+                body.extend([
+                    W::local_get(&outer), self.module.data_address(key), W::local_get(&value),
+                    W::i32_const(VarType::Let.to_i32()), W::call("$declare_variable"),
+                ]);
+            }
+            code = vec![W::local_get("$scope"), W::local_set(&outer)];
+            code.extend(crate::finally::lower(self.current_function(), body,
+                vec![W::local_get(&outer), W::local_set("$scope")]));
+            code.push(if matches!(c, ClassHeader::Declaration(_)) { W::ref_null_any() } else { W::local_get(&value) });
+            code.extend([W::ref_null_any(), W::local_set(&value)]);
+        }
+        if c.name().is_some() {
+            self.pop_lexical_renames();
+        }
         self.strict = previous_strict;
         code
     }
@@ -973,8 +1113,9 @@ impl WasmTranslator {
             W::call("$fs_set_function_home_object"),
             W::Drop,
         ]);
-        // All supported classes are anonymous. NamedEvaluation must precede
-        // later observable use; no static initializers occur on this path.
+        // NamedEvaluation precedes later observable use. The caller initializes
+        // the inner name binding after method creation; no static initializers
+        // occur on this path.
         if let Some(name) = inferred {
             let (offset, length) = self.insert_data_string(name);
             code.extend([
@@ -1032,7 +1173,7 @@ impl WasmTranslator {
 }
 
 pub(crate) fn supports(class: &o::Class<'_>) -> bool {
-    shape(class)
+    class.id.is_none() && shape(class)
         && class.body.body.iter().all(|element| {
             let o::ClassElement::MethodDefinition(method) = element else {
                 return false;

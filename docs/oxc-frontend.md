@@ -1,91 +1,92 @@
-# Oxc native frontend: stage 3g island expansion
+# Oxc native frontend: stage 3h island increment
 
-Branch: `agent/oxc-frontend`; base `a92da473`. This is a stable increment of
-stage 3g's first step, not completion of the full-corpus no-Boa goal. Preparation
-still builds compatibility trees. Earlier Zoo parity fixes remain intact.
+Branch: `agent/oxc-frontend`; base `b2dd9289`. This increment advances step 1;
+full tests/js threshold-2 `FERROSCRIPT_OXC_NATIVE_STATS=assert` is still open.
+Do not advance to the body-fallback groups until the remaining islands are done.
 
 ## Changes
 
-- Object islands accept computed keys and spread operands when the borrowed-frame
-  expression guard supports them. They share ordinary oxc object emission:
-  once-only key conversion, ordered spread getters, property ordering, accessors,
-  symbols, inferred function/class names and method home objects.
-- Generator, async and async-generator declaration islands use oxc source/name/
-  suspension facts and selected child stub headers. Unsupported children reject
-  before translator mutation. No declaration body is compiled through this seam.
-- Async-arrow islands use oxc span facts and selected stubs for ordinary lexical
-  receiver/arguments/home-object capture. `new.target`, direct eval and derived
-  contexts retain the general fallback; these require the later cell migration.
-- Tiered lazy cache identity is v52. Runtime ABI and serialized unit layout did
-  not change. No tier 0 emission or `src/tier0/direct.rs` changes.
+- Named class expressions and class declarations with static method keys and
+  identifier/null heritage use oxc class plans and selected child stub headers.
+  They create the immutable inner class binding, preserve its TDZ during heritage
+  evaluation, initialize the declaration's outer binding only after successful
+  class evaluation, and restore the enclosing scope on exceptions. Anonymous
+  classes keep their existing path, without the name scope or exception region.
+- These class expressions/declarations also work in contextual derived owners;
+  the accepted heritage shapes read bindings without consuming the owner's
+  derived receiver. Contextual assignments retain ordinary reference evaluation.
+- Nested method objects recursively validate the entire object tree before
+  emission. Nested functions/classes share the owner's facts; nested objects do
+  not acquire separate island ordinals. Existing oxc object emission preserves
+  method home objects, computed keys, property order and inferred names.
+- Tiered lazy cache identity is v53. No runtime ABI or serialized layout change.
+  No tier 0 emission or `src/tier0/direct.rs` changes.
 
 ## Validation and counters
 
-Scratch logs and measurement data: `target/stage3g/`.
+Scratch logs and measurements: `target/stage3h/`.
 
-- New `oxc-native-object-island-keys` and `oxc-native-declaration-islands`:
-  threshold 2 with `FERROSCRIPT_OXC_NATIVE_STATS=assert`, both optimization
-  settings: 4 cases, 48 interpreter entries, 22 promotions; 20/20 islands and
-  22/22 promoted bodies use oxc, zero Boa fallbacks or failures.
-- Independent script units, the same two fixtures: 4 cases each at inf and 2,
-  zero regressions. Inf also checks that no function compiles natively.
-- Ordinary whole modules: both fixtures pass default and unoptimized (4 cases).
-- Existing focused selection: `oxc-native-object`, `oxc-native-creation`,
-  `oxc-native-patterns`, `tier0-native-islands`, `tier0-class-body-context`.
-  Both settings: 12 cases, 256 interpreter entries, 144 promotions, zero failures.
-  Diagnostic totals: islands 64 / oxc 38 / Boa 26; bodies 144 / oxc 118 / Boa 26.
-  These are selection counters, not full-corpus coverage claims.
-- Test262 threshold 2: `language/expressions/object/method-definition` and
-  `language/expressions/async-arrow-function`: 667/667 variants pass in each
-  optimization setting. The optimized receipt is `test262-optimized-final.log`.
-- `scripts/agents.py check --path .` and `git diff --check` pass.
-
-The wrapper's Rust test filter belongs after `--`, e.g.
-`scripts/agent-cargo.sh test --lib -- tier0_js_corpus --ignored --nocapture`.
-Initial exploratory invocations put it before `--` and ran unrelated ignored
-probes; their results are excluded from the validation above.
+- New `oxc-native-named-class-islands` and `oxc-native-nested-object-islands`,
+  threshold 2 with `STATS=assert`, both optimization settings: 4 cases,
+  44 interpreter entries, 24 promotions; islands 14/14 oxc and promoted bodies
+  24/24 oxc; zero Boa fallbacks or failures (`islands-final.log`).
+- The new fixtures check inner-name identity after outer reassignment, immutable
+  names, heritage TDZ and exception recovery, contextual derived owners,
+  retained closures, nested method homes and computed/inferred property names.
+  Owners in the named-class fixture stay cold to isolate the island seam; hot
+  owners containing declarations/try still require the later body migration.
+- Existing `oxc-native-class`, `oxc-native-object`, `tier0-class-body-context`:
+  14 cases, 246 interpreter entries, 168 promotions, zero failures. Counters:
+  islands 40 / oxc 32 / Boa 8; bodies 168 / oxc 144 / Boa 24. These are focused
+  selection counters, not full-corpus coverage (`existing.log`).
+- Independent script units, new fixtures at inf and 2: 4 cases per threshold,
+  zero regressions. Inf also asserts that nothing compiles natively.
+- Ordinary whole modules, new fixtures: default and unoptimized, 4/4 pass.
+- Test262 threshold 2: `language/statements/class/name-binding` and
+  `language/expressions/object/method-definition`: 569/569 variants pass in each
+  optimization setting (`test262-final.log`, `test262-optimized-final.log`).
+  The earlier optimized receipt was invalidated by a concurrent binary rebuild
+  and is excluded.
+- No checkpoint gates or full library/corpus runs; the integrator owns them.
 
 ## Zoo parity
 
-`bench/tier0/steady.py` through a scratch filtering wrapper; release probe built
+`bench/tier0/steady.py` through the scratch filtering wrapper, release probe built
 with `scripts/agent-cargo.sh rustc --release --locked --example tier0_steady`.
-CPU 4, median of three instruction samples, three warmups, eager versus threshold
-2, setup subtracted. Final raw data: `target/stage3g/zoo-final.json`.
+CPU 4, median of three instruction samples, eager versus threshold 2, setup
+subtracted. Final raw data: `target/stage3h/zoo-final.json`.
 
 | Benchmark | Threshold-2 instruction delta |
 | --- | ---: |
-| raytrace | -1.55% |
+| raytrace | -1.56% |
 | richards | -0.06% |
-| deltablue | +0.42% |
+| deltablue | +0.39% |
 
-All satisfy the +5% limit and reproduce the restored parity. No checkpoint gates,
-full library/corpus runs or YouTube preparation measurements were intentionally
-run; the integrator owns those checks.
+All meet the +5% limit and reproduce restored parity. The probe was rebuilt
+from the final source before measurement; other lane validation had finished.
 
-## Costs and remaining work
+## Cost review and remaining work
 
-These paths execute during owner outlining/preparation, not on each JS call.
-Computed/spread islands reuse existing emitters and runtime helpers; declarations
-reuse stub headers. The added map borrows direct async-arrow AST nodes, allocates
-only when populated, is bounded by that owner's direct async arrows and dies
-with the owner's oxc arena. Ordinary arrows add no entries. A lexical-context
-scan visits an async arrow before emission. There are no new global caches,
-retained ASTs, runtime crossings or data copies in the emitted paths.
+Class headers borrow the compatibility tree without cloning bodies/elements.
+One boxed class name is copied per named plan and dies with the owner's facts;
+no names are allocated for anonymous plans, although every plan carries the
+optional-name field. Nested preflight and emission each
+walk the supported object tree once and reuse existing child lookups; there is
+no per-nesting-level copy of the subtree, new cache or retained arena. Named
+classes require the same runtime name Scope as the general path. Declaration-only
+owners now require an oxc owner parse; owners with other islands share it.
+Preparation time, resident memory and generated-code-size savings were not
+measured; frontend migration alone does not establish savings.
 
-Declaration-only owners now require a transitional oxc owner parse; owners
-already collecting other oxc island facts share that parse. Compatibility
-headers and traversal, nested-body rescans and separate regexp parsing remain.
-No preparation-time or resident-memory reduction was measured. Removing legacy
-lowering routes is evidence of migration progress, not a memory saving claim.
+Step 1 remains incomplete: fields/private elements/static blocks, computed class
+keys and heritage beyond identifiers/null, contextual variable-list islands and
+nested object values outside the recursive supported shapes still need the
+correct general path. Then migrate Boa body fallbacks by identifier, largest
+first; eager children; derived-arrow cells; and nested-body laziness. Compatibility
+header construction, traversal and nested-body rescans also remain. The exploratory
+hot-owner named fixture exposed body fallbacks for its declaration, try/catch
+owner and derived constructor; they are not island-counter failures.
 
-Finish unsupported islands before advancing to the later steps. The focused
-selection still falls back for named/declaration classes, fields/contextual class
-initializers, class assignments and nested object shapes whose child plans are
-not available. Next come Boa body groups (e.g. try/catch, class/context and
-computed assignment restrictions), eager children, derived-arrow cells, then
-nested-body laziness. Full tests/js threshold-2 `STATS=assert` remains open.
-
-Integrator lane-check directories: `language/expressions/object/method-definition`,
-`language/expressions/object/dstr`, `language/expressions/async-arrow-function`,
-`language/statements/generators`, `language/statements/async-function`,
-`language/statements/async-generator`.
+Integrator lane-check directories: `language/statements/class/name-binding`,
+`language/expressions/object/method-definition`. Also run the full library and
+independent corpus checks required by the merge queue.
