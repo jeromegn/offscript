@@ -1794,7 +1794,7 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     let mut digest = sha2::Sha256::new();
     digest.update(format!("ferroscript lazy {VERSION} {} {:03x} {} {}", variant.name(), option_bits(options), lazy.batch_bytes, lazy.min_bytes));
     if let Some(threshold) = lazy.tier_threshold {
-        digest.update(b" tier0-retained-resources-v69\0");
+        digest.update(b" tier0-retained-oxc-native-v70\0");
         digest.update(threshold.to_le_bytes());
     }
     if let crate::lazy::BatchPolicy::Adaptive { target_batches, max_bytes } = lazy.batch_policy {
@@ -4217,8 +4217,8 @@ fn lazy_function(
 fn store_name(names: &[(u32, Vec<u8>)], offset: i32) -> Option<String> {
     let offset = u32::try_from(offset).ok()?;
     let at = names.binary_search_by_key(&offset, |(at, _)| *at).ok()?;
-    let units: Vec<u16> = names[at].1.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect();
-    String::from_utf16(&units).ok()
+    char::decode_utf16(names[at].1.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])))
+        .collect::<std::result::Result<String, _>>().ok()
 }
 
 // A method's computed key belongs to its creation context, not its body.
@@ -4286,8 +4286,25 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
     let ids = background_ids.map(crate::lazy::BatchIds::Owned).unwrap_or(batch_ids);
     // Each function's text, wrapped to parse on its own, with the
     // strictness of the code around it.
-    let mut interner = Interner::default();
-    let mut parsed = Vec::with_capacity(ids.len());
+    let manifest = &runtime.manifest;
+    let baseline = runtime.baseline()?;
+    let mut translator = time("fork runtime view", || baseline.fork_unit(Interner::default()));
+    if background_ids.is_some() {
+        translator.module.unit_data_base = Some(request.data_start as usize);
+        translator.module.unit_table_base = Some(request.table_length);
+    }
+    let lookups = track.then(|| translator.module.track_data_lookups());
+    {
+        let module = &mut translator.module;
+        detach_runtime_bodies(module);
+        let start = request.data_start as usize;
+        ensure!(start >= manifest.data_end as usize && start % 4 == 0, "invalid dynamic data start");
+        module.shared_data_offsets.insert(0, store_names(request.names_key, &request.names));
+        module.data_offset = start;
+    }
+    translator.direct_eval = true;
+    let mut direct = Vec::new();
+    let mut parsed = Vec::new();
     let parsing = crate::timings::phase("lazy parse");
     for id in ids.iter() {
         let function = program.function(id as usize).context("lazy function")?;
@@ -4334,40 +4351,51 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
             contextual.push(';');
             wrapped = contextual;
         }
+        if program.tiered {
+            let outer_names = || script.nested.then(|| program.free(id).iter()
+                .map(|(key, _)| store_name(&request.names, key))
+                .collect::<Option<Vec<_>>>()).flatten();
+            if let Some(wat) = crate::oxc_native::translate(
+                &mut translator,
+                jawsm::lazy::LazySource {
+                    text: &wrapped, prefix_units: prefix,
+                    base_unit: function.candidate.start_unit, identity: script.identity,
+                },
+                &function, program.contexts.get(&id).map(|context| &**context),
+                script.undefined_constant, outer_names,
+            )? {
+                direct.push((id, wat));
+                continue;
+            }
+        }
+        if program.tiered && crate::oxc_native::stats() {
+            eprintln!(
+                "ferroscript-oxc-native: fallback=body id={id} script={} bytes={}..{} kind={:?}",
+                function.candidate.script, function.candidate.start, function.candidate.end,
+                function.candidate.kind,
+            );
+            ensure!(
+                !crate::oxc_native::assert_no_boa(),
+                "oxc native counter assertion: Boa body fallback for function {id}",
+            );
+        }
         let mut parser = Parser::new(Source::from_bytes(wrapped.as_str()));
         if function.enclosing_strict {
             parser.set_strict();
         }
-        let mut script = parser.parse_script_syntax(&mut interner).map_err(|error| {
+        let mut script = parser.parse_script_syntax(&mut translator.interner).map_err(|error| {
             let head: String = text.chars().take(80).collect();
             let tail: String = text.chars().rev().take(80).collect::<Vec<_>>().into_iter().rev().collect();
             anyhow::anyhow!("lazy function {id} (bytes {}..{}): {error}: {head:?} ... {tail:?}", function.candidate.start, function.candidate.end)
         })?;
         let catalog = crate::function_catalog::FunctionCatalog::parse_context(&wrapped, false, crate::early_errors::Context { strict: function.enclosing_strict, ..Default::default() })?;
-        crate::script_frontend::materialize_scopes(&mut script, &interner, &catalog)?;
-
+        crate::script_frontend::materialize_scopes(&mut script, &translator.interner, &catalog)?;
         parsed.push((id, wrapped, prefix, script));
     }
     drop(parsing);
-    let manifest = &runtime.manifest;
-    let baseline = runtime.baseline()?;
-    let mut translator = time("fork runtime view", || baseline.fork_unit(interner));
-    if background_ids.is_some() {
-        translator.module.unit_data_base = Some(request.data_start as usize);
-        translator.module.unit_table_base = Some(request.table_length);
-    }
-    let lookups = track.then(|| translator.module.track_data_lookups());
-    {
-        let module = &mut translator.module;
-        detach_runtime_bodies(module);
-        let start = request.data_start as usize;
-        ensure!(start >= manifest.data_end as usize && start % 4 == 0, "invalid dynamic data start");
-        module.shared_data_offsets.insert(0, store_names(request.names_key, &request.names));
-        module.data_offset = start;
-    }
-    translator.direct_eval = true;
+
     let lowering = crate::timings::phase("lazy lower");
-    let mut installs = Vec::with_capacity(parsed.len());
+    let mut installs = Vec::with_capacity(ids.len());
     let mut outer = BTreeMap::new();
     for (id, wrapped, prefix, script) in &parsed {
         let function = program.function(*id as usize).context("lazy function")?;
@@ -4438,6 +4466,15 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
         outer.insert(wat.clone(), table);
         installs.push((*id, wat, function.strict, function.expected_arguments));
     }
+    if crate::oxc_native::stats() {
+        eprintln!("ferroscript-oxc-native: tierups={} oxc={} boa={}", direct.len() + parsed.len(), direct.len(), parsed.len());
+    }
+    for (id, wat) in direct {
+        let function = program.function(id as usize).context("oxc lazy function")?;
+        let table = program.free(id).iter().filter_map(|(key, placed)| placed.get(key).map(|binding| (key, binding))).collect();
+        outer.insert(wat.clone(), table);
+        installs.push((id, wat, function.strict, function.expected_arguments));
+    }
     drop(lowering);
     drop(parsed);
     // The unit's top level installs each body: a Function whose code it is,
@@ -4473,8 +4510,8 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
         crate::lazy::compact_body_installs(&mut module, installs.len())?;
     }
     // After every pass that recognizes generic global reads, as finish_unit.
-    // Only Full-selected deferred batches get loop readers. Quick batches keep
-    // the generic reads without the selection walk or added code/root metadata.
+    // Promoted code optimizes straight-line reads across calls too. Other
+    // Full batches use the static loop heuristic; Quick batches stay generic.
     let mut record_census = None;
     if program.batch_full_tier(request.batch) && crate::global_records::offered(
         |name| manifest.functions.get(name).is_some(),
@@ -4482,7 +4519,11 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
     ) {
         let reads = crate::lazy::stats().then(|| crate::global_records::read_census(&module, &translator.global_lexical_names));
         let stats = time("global records", || {
-            crate::global_records::loop_reads(&mut module, &translator.global_lexical_names)
+            if program.tiered {
+                crate::global_records::hot_reads(&mut module, &translator.global_lexical_names)
+            } else {
+                crate::global_records::loop_reads(&mut module, &translator.global_lexical_names)
+            }
         });
         record_census = reads.map(|reads| (reads, stats));
     }

@@ -5,6 +5,7 @@ mod allocator;
 mod array_storage;
 mod arrays;
 mod backend;
+mod oxc_native;
 pub mod browser;
 mod benchmark;
 mod binding_report;
