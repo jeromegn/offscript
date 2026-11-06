@@ -274,7 +274,7 @@ fn emit_prepared<'a>(
     mut program: Program<'a>,
     scopes: &oxc_semantic::Scoping,
     mut catalog: FunctionCatalog,
-    names: Vec<Vec<u16>>,
+    names: crate::function_catalog::StaticNames,
     declarations: HashSet<u32>,
     plans: FastMap<u32, super::deferred::Leaf>,
     accounting: Option<super::preparse::Accounting>,

@@ -23,6 +23,8 @@ mod scratch_tests {
         let (catalog, mut names) = crate::function_catalog::FunctionCatalog::build_with_preparsed(source, &parsed.program, checked.semantic.scoping(), &parsed.preparsed_scopes);
         names.include_preparsed(parsed.preparsed_names);
         let (names, _) = names.into_names(&catalog);
+        let mut decoded_names = Vec::with_capacity(names.len());
+        names.for_each(|units, _| decoded_names.push(units.to_vec()));
         let facts = catalog.functions.iter().filter(|f| f.name.is_some()).map(|f| {
             let mut captures: Vec<_> = catalog.captures[f.captures.start as usize..f.captures.end as usize].iter().map(|c| catalog.name(c.name).to_owned()).collect();
             captures.sort();
@@ -30,7 +32,7 @@ mod scratch_tests {
             bindings.sort();
             (catalog.name(f.name.unwrap()).to_owned(), captures, bindings, f.needs_this, f.new_target)
         }).collect();
-        (facts, names, parsed.preparsed_functions.len(), true)
+        (facts, decoded_names, parsed.preparsed_functions.len(), true)
     }
 
     #[test]
