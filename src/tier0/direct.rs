@@ -2,7 +2,8 @@
 use super::*;
 use crate::function_catalog::{FunctionCatalog, Kind};
 use oxc_ast_visit::{Visit, walk};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::BTreeSet;
+use foldhash::{HashMap as FastMap, HashMapExt, HashSet, HashSetExt};
 
 #[derive(Debug)]
 pub(crate) struct Syntax(pub String);
@@ -22,6 +23,44 @@ pub(crate) struct Prepared {
     deferred_root: bool,
 }
 
+/// Direct data placement has no native symbols to intern. Remember only the
+/// UTF-8 spelling and its canonical address, for this emission's lifetime.
+#[derive(Default)]
+pub(super) struct NameKeys(FastMap<String, i32>);
+impl NameKeys {
+    pub(super) fn key(&mut self, module: &mut tarnik_ast::WatModule, name: &str) -> i32 {
+        if let Some(&key) = self.0.get(name) { return key; }
+        // Most names are short ASCII spellings already placed by the static
+        // prefix (or supplied by the runtime). Probe their UTF-16 bytes on the
+        // stack; allocate an owned byte vector only for a genuinely new name.
+        if name.len() <= 64 && name.is_ascii() {
+            let mut bytes = [0; 128];
+            for (word, &byte) in bytes.chunks_exact_mut(2).zip(name.as_bytes()) {
+                word[0] = byte;
+            }
+            let bytes = &bytes[..name.len() * 2];
+            let key = module.data_offset_of(bytes)
+                .unwrap_or_else(|| module.add_data(bytes.to_vec()).0) as i32;
+            self.0.insert(name.into(), key);
+            return key;
+        }
+        let bytes = if name.is_ascii() {
+            // Exact-size stores avoid growing a Vec through the general
+            // UTF-16/flat-map iterator.
+            let mut bytes = vec![0; name.len() * 2];
+            for (word, &byte) in bytes.chunks_exact_mut(2).zip(name.as_bytes()) {
+                word[0] = byte;
+            }
+            bytes
+        } else {
+            name.encode_utf16().flat_map(u16::to_le_bytes).collect()
+        };
+        let key = module.add_data(bytes).0 as i32;
+        self.0.insert(name.into(), key);
+        key
+    }
+}
+
 /// Validate every body with oxc. Unsupported bodies and script roots keep source
 /// ranges and compile on first use, without constructing a native AST here.
 pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepared>> {
@@ -35,7 +74,7 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
         return Err(Syntax(crate::early_errors::diagnostic(source, error)).into());
     }
     let semantic = crate::timings::time("oxc scopes", || {
-        crate::early_errors::semantics(Default::default()).build(&parsed.program)
+        crate::early_errors::semantics(Default::default()).with_stats(crate::early_errors::capacity_stats(source, &arena)).build(&parsed.program)
     });
     if let Some(error) = semantic.diagnostics.first() {
         return Err(Syntax(crate::early_errors::diagnostic(source, error)).into());
@@ -47,8 +86,8 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
     {
         return Err(Syntax(error).into());
     }
-    let mut catalog = crate::timings::time("oxc function catalog", || {
-        FunctionCatalog::build(source, &parsed.program, scopes)
+    let (mut catalog, names) = crate::timings::time("oxc function catalog", || {
+        FunctionCatalog::build_with_names(source, &parsed.program, scopes)
     });
     catalog.legacy_timers = legacy_timers;
     catalog.direct = true;
@@ -56,7 +95,7 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
     // source ranges identify data bodies; they are never heat-promoted.
     struct Fields<'b> {
         catalog: &'b mut FunctionCatalog,
-        classes: HashMap<u32, u32>,
+        classes: FastMap<u32, u32>,
         current: Option<u32>,
     }
     impl<'a> Visit<'a> for Fields<'_> {
@@ -135,46 +174,9 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
     };
     fields.visit_program(&parsed.program);
     drop(fields);
-    // Preserve the complete static-name prefix, including native cold bodies.
-    struct Names<'a>(HashSet<&'a str>, BTreeSet<Vec<u16>>, HashSet<u32>);
-    impl<'a> Visit<'a> for Names<'a> {
-        fn visit_function(&mut self, f: &Function<'a>, flags: oxc_syntax::scope::ScopeFlags) {
-            if f.r#type == FunctionType::FunctionDeclaration {
-                self.2.insert(f.span.end);
-            }
-            walk::walk_function(self, f, flags);
-        }
-        fn visit_identifier_name(&mut self, id: &IdentifierName<'a>) {
-            self.0.insert(id.name.as_str());
-        }
-        fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
-            self.0.insert(id.name.as_str());
-        }
-        fn visit_binding_identifier(&mut self, id: &BindingIdentifier<'a>) {
-            self.0.insert(id.name.as_str());
-        }
-        fn visit_private_identifier(&mut self, id: &PrivateIdentifier<'a>) {
-            self.0.insert(id.name.as_str());
-        }
-        fn visit_property_key(&mut self, key: &PropertyKey<'a>) {
-            if let PropertyKey::StringLiteral(s) = key {
-                self.1.insert(s.value.encode_utf16().collect());
-            }
-            walk::walk_property_key(self, key);
-        }
-        fn visit_binary_expression(&mut self, e: &BinaryExpression<'a>) {
-            if e.operator == oxc_syntax::operator::BinaryOperator::In {
-                if let Expression::StringLiteral(s) = &e.left {
-                    self.1.insert(s.value.encode_utf16().collect());
-                }
-            }
-            walk::walk_binary_expression(self, e);
-        }
-    }
-    let mut names = Names(HashSet::new(), BTreeSet::new(), HashSet::new());
-    crate::timings::time("static name prefix", || {
-        names.visit_program(&parsed.program)
-    });
+
+    // Sort by UTF-16 exactly as before, but decode only distinct spellings.
+    let (names, declarations) = crate::timings::time("static name prefix", || names.into_names(&catalog));
     // Borrow existing statements in a synthetic root body; moving the arena
     // vectors does not copy any AST nodes or source bytes.
     let builder = oxc_ast::builder::AstBuilder::new(&arena);
@@ -350,7 +352,7 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
         catalog: &'b FunctionCatalog,
         wanted: HashSet<(u32, u32)>,
         bodies: HashMap<u32, Body>,
-        by_span: HashMap<(u32, u32), u32>,
+        by_span: FastMap<(u32, u32), u32>,
     }
     impl Functions<'_, '_> {
         fn retain(&mut self, id: u32, body: Option<Body>) -> bool {
@@ -436,12 +438,6 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
             }
         }
     }
-    names.1.extend(
-        names
-            .0
-            .into_iter()
-            .map(|name| name.encode_utf16().collect()),
-    );
     let mut functions = Functions {
         scopes,
         catalog: &catalog,
@@ -463,8 +459,8 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
         catalog,
         root,
         bodies,
-        names: names.1,
-        declarations: names.2,
+        names,
+        declarations,
         deferred_root,
     }))
 }
@@ -495,8 +491,9 @@ pub(crate) fn emit(
     id_base: u32,
     script_index: u32,
 ) -> Result<Option<Emitted>> {
+    let mut name_keys = NameKeys::default();
     let mut active = Vec::new();
-    let by_span: HashMap<_, _> = prepared
+    let by_span: FastMap<_, _> = prepared
         .catalog
         .functions
         .iter()
@@ -521,13 +518,13 @@ pub(crate) fn emit(
         active.push(id);
     }
     active.sort_unstable();
-    let ids: HashMap<_, _> = active
-        .iter()
-        .enumerate()
-        .map(|(id, &record)| (record, id as u32 + id_base))
-        .collect();
     // Establish the complete static-name prefix before placing any data.
     for units in prepared.names {
+        // insert_data copies the contiguous UTF-16 buffer. The Wasm data ABI
+        // is little endian; retain explicit conversion on other hosts.
+        #[cfg(target_endian = "little")]
+        translator.insert_data(&units);
+        #[cfg(target_endian = "big")]
         translator
             .module
             .add_data(units.into_iter().flat_map(u16::to_le_bytes).collect());
@@ -543,17 +540,16 @@ pub(crate) fn emit(
         .any(|s| s.dynamic || s.in_with);
     let root_scope = prepared.catalog.functions[0].scope;
     let mut free = Vec::new();
-    let mut sites = HashMap::new();
+
     let mut blob = Vec::with_capacity(16 + active.len() * 20);
     blob.extend((identity.0 as u32).to_le_bytes());
     blob.extend(((identity.0 >> 32) as u32).to_le_bytes());
     blob.extend(identity.1.to_le_bytes());
     blob.extend(0u32.to_le_bytes());
-    for &record in &active {
+    for (index, &record) in active.iter().enumerate() {
         let f = &prepared.catalog.functions[record as usize];
-        let id = ids[&record];
+        let id = index as u32 + id_base;
         let offset = blob.len();
-        sites.insert(record, offset);
         blob.extend(f.start.utf16.to_le_bytes());
         blob.extend(f.end.utf16.to_le_bytes());
         blob.extend((offset as u32).to_le_bytes());
@@ -565,7 +561,7 @@ pub(crate) fn emit(
                 &prepared.catalog.captures[f.captures.start as usize..f.captures.end as usize]
             {
                 if capture.scope.is_some_and(|scope| scope != root_scope) {
-                    let key = translator.name_key(prepared.catalog.name(capture.name));
+                    let key = name_keys.key(&mut translator.module, prepared.catalog.name(capture.name));
                     free.push((key, crate::lazy::Placed::NONE));
                 }
             }
@@ -600,10 +596,12 @@ pub(crate) fn emit(
     let base = (translator.module.data_offset + 3) & !3;
     translator.module.data_offset = base;
     translator.module.add_raw_data(blob);
-    let mut recipes = HashMap::new();
-    for &record in &active {
+    let mut recipes = FastMap::new();
+    // Site records have a fixed stride and the same order as descriptors.
+    // Neither their addresses nor descriptor IDs need a per-script index.
+    for (index, &record) in active.iter().enumerate() {
         let f = &prepared.catalog.functions[record as usize];
-        let site = u32::try_from(base + sites[&record])?;
+        let site = u32::try_from(base + 16 + index * 20)?;
         translator
             .module
             .unit_lazy_sites
@@ -625,7 +623,7 @@ pub(crate) fn emit(
         recipe.address(site);
         recipe.call(crate::lazy::SHARED_FACTORY);
         if let Some(name) = f.name {
-            let key = translator.name_key(prepared.catalog.name(name));
+            let key = name_keys.key(&mut translator.module, prepared.catalog.name(name));
             recipe.set(5);
             if named {
                 recipe.local(4);
@@ -676,16 +674,16 @@ pub(crate) fn emit(
     let mut bodies = HashMap::new();
     let mut patches = Vec::new();
     let mut contexts = Vec::new();
-    let mut helper_contexts = HashMap::new();
+    let mut helper_contexts = FastMap::new();
     // Preparation-scoped cache: only contextual bodies retain these immutable
     // layouts. Equal class/lexical modes share names through the Program Arc.
-    let mut body_contexts = HashMap::<_, std::sync::Arc<jawsm::lazy::BodyContext>>::new();
+    let mut body_contexts = FastMap::<_, std::sync::Arc<jawsm::lazy::BodyContext>>::new();
     let mut deferred = Vec::new();
     let mut class_sources = Vec::new();
     let mut templates = Vec::new();
     let mut regexps = Vec::new();
-    for &record in &active {
-        let id = ids[&record];
+    for (index, &record) in active.iter().enumerate() {
+        let id = index as u32 + id_base;
         let f = &prepared.catalog.functions[record as usize];
         let mut stub = stub(id, f.strict, f.length);
         let lexical_cell =
@@ -812,10 +810,11 @@ pub(crate) fn emit(
     offsets.dedup();
     let mut previous = 0;
     let mut units = 0;
-    let positions: HashMap<_, _> = offsets
+    let positions: FastMap<_, _> = offsets
         .into_iter()
         .map(|at| {
-            units += source[previous..at as usize].encode_utf16().count() as u32;
+            let chunk = &source[previous..at as usize];
+            units += if chunk.is_ascii() { chunk.len() } else { chunk.encode_utf16().count() } as u32;
             previous = at as usize;
             (at, units)
         })
@@ -831,7 +830,7 @@ pub(crate) fn emit(
                 .map_or(0, |id| prepared.catalog.functions[id as usize].length)
                 .to_le_bytes(),
         );
-        descriptor.extend(constructor.map_or(u32::MAX, |id| ids[&id]).to_le_bytes());
+        descriptor.extend(constructor.map_or(u32::MAX, |id| active.binary_search(&id).expect("active constructor") as u32 + id_base).to_le_bytes());
         translator.module.data_offset = at;
         translator.module.add_raw_data(descriptor);
         if constructor.is_some() {
@@ -997,7 +996,7 @@ pub(crate) fn emit(
     root_body.binding_flags.clear();
     root_body.release.clear();
     let (directory, _, native_patches) =
-        super::place_direct(translator, &stubs, bodies, threshold)?
+        super::place_direct(translator, &stubs, bodies, threshold, &mut name_keys)?
             .context("direct bytecode directory missing")?;
     ensure!(
         native_patches.is_empty(),
@@ -1016,7 +1015,7 @@ pub(crate) fn emit(
         .collect();
     // Index the data segments once: a linear search per patch was quadratic in
     // the script's function count (about 40% of typescript.js preparation).
-    let mut segments = HashMap::with_capacity(translator.module.data.len());
+    let mut segments = FastMap::with_capacity(translator.module.data.len());
     for (index, (at, _)) in translator.module.data.iter().enumerate() {
         segments.entry(*at).or_insert(index);
     }
@@ -1041,7 +1040,7 @@ pub(crate) fn emit(
     root.global_set("$global_strict_mode");
     // Complete validation precedes all declaration changes.
     for (name, flags) in &root_bindings {
-        let key = translator.name_key(name) as u32;
+        let key = name_keys.key(&mut translator.module, name) as u32;
         root.local(0);
         root.address(key);
         root.call(if flags & 3 != 0 {
@@ -1063,12 +1062,12 @@ pub(crate) fn emit(
         }
     }
     for name in &declarations {
-        root.address(translator.name_key(name) as u32);
+        root.address(name_keys.key(&mut translator.module, name) as u32);
         root.call("$fs_validate_global_function");
     }
     for (name, flags) in &root_bindings {
         root.local(0);
-        root.address(translator.name_key(name) as u32);
+        root.address(name_keys.key(&mut translator.module, name) as u32);
         if flags & 3 != 0 {
             root.int(*flags);
             root.call("$fs_predeclare_global_lexical");
@@ -1080,7 +1079,7 @@ pub(crate) fn emit(
     }
     for name in declarations {
         root.local(0);
-        root.address(translator.name_key(name) as u32);
+        root.address(name_keys.key(&mut translator.module, name) as u32);
         root.null();
         root.int(16);
         root.call("$declare_variable");

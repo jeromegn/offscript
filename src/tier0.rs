@@ -3,6 +3,7 @@
 use anyhow::{Context, Result, ensure};
 use oxc_ast::ast::*;
 use std::collections::HashMap;
+use foldhash::{HashMap as FastMap, HashMapExt, HashSet as FastSet, HashSetExt};
 use tarnik_ast::{WatModule, WatFunction, WatInstruction as W, WasmType as T};
 
 mod catalog;
@@ -316,18 +317,18 @@ struct Branch<'a> {
 
 struct Emitter<'a, 's> {
     body: Body,
-    bindings: HashMap<oxc_syntax::symbol::SymbolId, u16>,
+    bindings: FastMap<oxc_syntax::symbol::SymbolId, u16>,
     scope_bindings: Vec<oxc_syntax::symbol::SymbolId>,
     scopes: &'s oxc_semantic::Scoping,
     field_captures: &'s islands::Captures,
     branches: Vec<Branch<'a>>,
     cleanups: Vec<Cleanup<'a>>,
     catch_names: Vec<&'a str>,
-    declarations: std::collections::HashSet<u32>,
+    declarations: FastSet<u32>,
     environments: Vec<usize>,
-    declaration_ordinals: HashMap<u32, u32>,
-    island_sites: HashMap<u32, (u8, u32, u32)>,
-    name_indices: HashMap<&'a str, u32>,
+    declaration_ordinals: FastMap<u32, u32>,
+    island_sites: FastMap<u32, (u8, u32, u32)>,
+    name_indices: FastMap<&'a str, u32>,
     next: u16,
     strict: bool,
     // Named expressions have a private self-binding that the enclosing Scope
@@ -2236,18 +2237,30 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
     } else { false };
     struct DynamicBindings(bool);
     impl<'a> oxc_ast_visit::Visit<'a> for DynamicBindings {
+        fn visit_statement(&mut self, statement: &Statement<'a>) {
+            if !self.0 { oxc_ast_visit::walk::walk_statement(self, statement); }
+        }
+        fn visit_expression(&mut self, expression: &Expression<'a>) {
+            if !self.0 { oxc_ast_visit::walk::walk_expression(self, expression); }
+        }
         fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
             let mut callee = &call.callee;
             while let Expression::ParenthesizedExpression(p) = callee { callee = &p.expression; }
             self.0 |= !call.optional && matches!(callee, Expression::Identifier(id) if id.name == "eval");
-            oxc_ast_visit::walk::walk_call_expression(self, call);
+            if !self.0 { oxc_ast_visit::walk::walk_call_expression(self, call); }
         }
     }
     use oxc_ast_visit::Visit as _;
     let mut dynamic = DynamicBindings(false);
-    dynamic.visit_formal_parameters(params);
-    if let Some(statements) = statements { for statement in statements { dynamic.visit_statement(statement); }; }
-    if let Some(expression) = expression { dynamic.visit_expression(expression); }
+    // The catalog already propagates eval/with through ancestor scopes. A
+    // non-dynamic scope proves this complete subtree has no direct eval.
+    // `with`, synthetic inputs, and expression-only eval retain the exact scan.
+    if scope_id.and_then(|id| fields.scopes.get(id.index())).is_none_or(|scope| scope.dynamic) {
+        dynamic.visit_formal_parameters(params);
+        if let Some(statements) = statements { for statement in statements { dynamic.visit_statement(statement); } }
+        if let Some(expression) = expression { dynamic.visit_expression(expression); }
+    }
+
     let non_simple = params.rest.is_some() || params.items.iter().any(|p| p.initializer.is_some() || !matches!(p.pattern, BindingPattern::BindingIdentifier(_)));
 
     // Closures and observed arguments need shared Scope storage. Leaf
@@ -2285,7 +2298,7 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
     if let Some(statements) = statements { for statement in statements { arguments.visit_statement(statement); }; }
     if let Some(expression) = expression { arguments.visit_expression(expression); }
     arguments.visit_formal_parameters(params);
-    struct Creations { closures: bool, lexical: bool, patterns: bool, declarations: HashMap<u32, u32> }
+    struct Creations { closures: bool, lexical: bool, patterns: bool, declarations: FastMap<u32, u32> }
     impl<'a> Visit<'a> for Creations {
         fn visit_statement(&mut self, s: &Statement<'a>) {
             if islands::statement_kind(s).is_some() && islands::safe_statement(s) { self.closures = true; }
@@ -2311,13 +2324,14 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
             oxc_ast_visit::walk::walk_variable_declaration(self, v);
         }
     }
-    let mut creations = Creations { closures: false, lexical: false, patterns: false, declarations: HashMap::new() };
-    if let Some(statements) = statements { for statement in statements { creations.visit_statement(statement); }; }
+    let mut creations = Creations { closures: false, lexical: false, patterns: false, declarations: FastMap::new() };
+    if let Some(statements) = statements { for statement in statements { creations.visit_statement(statement); } }
+
     if let Some(expression) = expression { creations.visit_expression(expression); }
     // Parameter-created closures must see only the parameter environment.
     // Until a separate var environment is emitted, conservatively retain
     // native execution for defaults containing closures and body vars.
-    let mut parameter_creations = Creations { closures: false, lexical: false, patterns: false, declarations: HashMap::new() };
+    let mut parameter_creations = Creations { closures: false, lexical: false, patterns: false, declarations: FastMap::new() };
     parameter_creations.visit_formal_parameters(params);
     let parameter_closures = parameter_creations.closures;
     creations.closures |= parameter_closures;
@@ -2373,18 +2387,18 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
             registers: 0,
             parameters: 0,
         },
-        bindings: HashMap::new(),
+        bindings: FastMap::new(),
         scope_bindings: Vec::new(),
         scopes,
         field_captures: fields,
         branches: Vec::new(),
         cleanups: Vec::new(),
         catch_names: Vec::new(),
-        declarations: std::collections::HashSet::new(),
+        declarations: FastSet::new(),
         environments: Vec::new(),
         declaration_ordinals: std::mem::take(&mut creations.declarations),
         island_sites: island_plan.sites,
-        name_indices: HashMap::new(),
+        name_indices: FastMap::new(),
         next: 0,
         strict: scope_id.is_some_and(|id| scopes.scope_flags(id).is_strict_mode()),
         failure: None,
@@ -2429,7 +2443,7 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
             if emitter.target(Target::Binding(&rest.rest.argument, 8)).is_none() { *reason = emitter.failure.unwrap_or("rest parameter"); return None; }
         }
     }
-    let parameter_reads: std::collections::HashSet<_> = emitter.body.fixups.iter().filter_map(|&(at, key)| {
+    let parameter_reads: FastSet<_> = emitter.body.fixups.iter().filter_map(|&(at, key)| {
         (at > parameter_start).then_some(key)
     }).collect();
     if let Some(statements) = statements {
@@ -2503,9 +2517,9 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
             // Parameter-created closures capture this environment before body
             // vars exist. Body vars/lexicals get a child environment; a var
             // redeclaring a parameter copies its initialized value once.
-            let parameters: std::collections::HashSet<_> = emitter.body.scope_keys[..parameter_bindings].iter().copied().collect();
+            let parameters: FastSet<_> = emitter.body.scope_keys[..parameter_bindings].iter().copied().collect();
             let mut layout = LexicalLayout { bindings: Vec::new(), captured: false };
-            let mut keys = std::collections::HashSet::new();
+            let mut keys = FastSet::new();
             for (slot, &key) in emitter.body.scope_keys.iter().enumerate().skip(parameter_bindings) {
                 keys.insert(key);
                 let captured = emitter.captured(emitter.scope_bindings[slot]);
@@ -2664,14 +2678,14 @@ pub(crate) fn place(
     bodies: HashMap<u32, Body>,
     threshold: u32,
 ) -> Result<Option<(usize, usize, Vec<(u32, String)>)>> {
-    place_inner(translator, stubs, bodies, threshold, false)
+    place_inner(translator, stubs, bodies, threshold, false, jawsm::WasmTranslator::name_key)
 }
 
-pub(crate) fn place_direct(translator: &mut jawsm::WasmTranslator, stubs: &[jawsm::lazy::LazyStub], bodies: HashMap<u32, Body>, threshold: u32) -> Result<Option<(usize, usize, Vec<(u32, String)>)>> {
-    place_inner(translator, stubs, bodies, threshold, true)
+fn place_direct(translator: &mut jawsm::WasmTranslator, stubs: &[jawsm::lazy::LazyStub], bodies: HashMap<u32, Body>, threshold: u32, names: &mut direct::NameKeys) -> Result<Option<(usize, usize, Vec<(u32, String)>)>> {
+    place_inner(translator, stubs, bodies, threshold, true, |translator, name| names.key(&mut translator.module, name))
 }
 
-fn place_inner(translator: &mut jawsm::WasmTranslator, stubs: &[jawsm::lazy::LazyStub], mut bodies: HashMap<u32, Body>, threshold: u32, native: bool) -> Result<Option<(usize, usize, Vec<(u32, String)>)>> {
+fn place_inner(translator: &mut jawsm::WasmTranslator, stubs: &[jawsm::lazy::LazyStub], mut bodies: HashMap<u32, Body>, threshold: u32, native: bool, mut name_key: impl FnMut(&mut jawsm::WasmTranslator, &str) -> i32) -> Result<Option<(usize, usize, Vec<(u32, String)>)>> {
     if stubs.is_empty() {
         // A script with no source functions can still have a data setup
         // program. Its empty directory reserves no guest bytes.
@@ -2688,7 +2702,7 @@ fn place_inner(translator: &mut jawsm::WasmTranslator, stubs: &[jawsm::lazy::Laz
         .filter(|c| c.derived_context).filter_map(|c| c.island.map(|(kind, ordinal)| (c.owner, kind, ordinal))).collect();
     let patterns: HashMap<_, _> = translator.tier0_creators.iter().filter_map(|creator| creator.declaration.map(|ordinal| ((creator.owner, ordinal), creator.helper.clone()))).collect();
     let mut bytes = 0;
-    let mut placed = HashMap::<u32, u32>::new();
+    let mut placed = foldhash::HashMap::<u32, u32>::with_capacity_and_hasher(bodies.len(), Default::default());
     for stub in stubs {
         if let Some(offset) = placed.get(&stub.candidate) {
             if islands.contains_key(&(stub.candidate, jawsm::lazy::TIER0_FIELD_INITIALIZER, 0)) {
@@ -2726,7 +2740,7 @@ fn place_inner(translator: &mut jawsm::WasmTranslator, stubs: &[jawsm::lazy::Laz
         let keys: Vec<_> = body
             .names
             .iter()
-            .map(|name| translator.name_key(name))
+            .map(|name| name_key(translator, name))
             .collect();
         let literals: Vec<_> = body
             .strings

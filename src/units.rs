@@ -532,7 +532,9 @@ pub struct Runtime {
 
 #[derive(Default)]
 struct Lookups {
-    script_entry: std::cell::OnceCell<Vec<u8>>,
+    // Entry code depends only on this runtime configuration. Compiler workers
+    // share it with the thread that prepared the runtime, just like its manifest.
+    script_entry: std::sync::Arc<std::sync::OnceLock<Vec<u8>>>,
     arities: std::cell::OnceCell<crate::numeric_locals::RuntimeArities>,
     code_entries: std::cell::OnceCell<crate::function_tables::RuntimeEntries>,
 }
@@ -1684,7 +1686,7 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     let mut digest = sha2::Sha256::new();
     digest.update(format!("ferroscript lazy {VERSION} {} {:03x} {} {}", variant.name(), option_bits(options), lazy.batch_bytes, lazy.min_bytes));
     if let Some(threshold) = lazy.tier_threshold {
-        digest.update(b" tier0-direct-preparation-v59\0");
+        digest.update(b" tier0-direct-preparation-v60-prep-wall\0");
         digest.update(threshold.to_le_bytes());
     }
     if let crate::lazy::BatchPolicy::Adaptive { target_batches, max_bytes } = lazy.batch_policy {
@@ -3519,18 +3521,30 @@ fn compile_direct_script(runtime: &Runtime, request: &DynamicRequest,
     use crate::timings::time;
     let prepared = time("tier0 direct preparation", || crate::tier0::direct::prepare(&request.body, runtime.variant != Variant::Browser))?;
     let Some(prepared) = prepared else { return Ok(None) };
-    let mut translator = time("fork runtime view", || runtime.baseline.fork_unit(Interner::default()));
-    detach_runtime_bodies(&mut translator.module);
+    // Direct setup only places data and fixed-ABI recipes. It does not inspect
+    // runtime IR, types, globals, or function-name counters. Keep canonical
+    // runtime names shared, without cloning the native compiler's whole view.
+    let mut translator = time("direct data view", || {
+        let mut module = WatModule::new();
+        module.shared_data_offsets = runtime.baseline.module.shared_data_offsets.clone();
+        WasmTranslator::new(Interner::default(), module)
+    });
     let start = request.data_start as usize;
     ensure!(start >= runtime.manifest.data_end as usize && start % 4 == 0, "invalid direct data start");
     if relocatable {
         translator.module.unit_data_base = Some(start);
         translator.module.unit_table_base = Some(request.table_length);
     }
-    translator.module.shared_data_offsets.insert(0, store_names(request.names_key, &request.names));
+    if !request.names.is_empty() {
+        translator.module.shared_data_offsets.insert(0, store_names(request.names_key, &request.names));
+    }
     translator.module.data_offset = start;
     translator.module.unit_lazy_sites = Some(Vec::new());
-    let lookups = track.then(|| translator.module.track_data_lookups());
+    // Dependencies are drawn exclusively from the request's canonical names.
+    // Independent units have none: tracking, hashing and sorting all of their
+    // own/runtime name hits cannot produce a dependency.
+    let lookups = (track && !request.names.is_empty())
+        .then(|| translator.module.track_data_lookups());
     let source_identity = jawsm::script_identity(&request.body);
     let emitted = time("tier0 direct setup", || crate::tier0::direct::emit(prepared, &mut translator,
         &request.body, source_identity, policy.tier_threshold.unwrap(), 0, 0))?;
@@ -3559,9 +3573,9 @@ fn compile_direct_script(runtime: &Runtime, request: &DynamicRequest,
     let end = (module.data_offset + 3) & !3;
     let mut data = vec![0; end - start];
     let mut names = Vec::new();
-    for (at, bytes) in module.data.iter().filter(|(at, _)| *at >= start) {
-        data[at - start..at - start + bytes.len()].copy_from_slice(bytes);
-        if module.is_name(*at) { names.push((u32::try_from(*at)?, bytes.clone())); }
+    for (at, bytes) in std::mem::take(&mut module.data).into_iter().filter(|(at, _)| *at >= start) {
+        data[at - start..at - start + bytes.len()].copy_from_slice(&bytes);
+        if module.is_name(at) { names.push((u32::try_from(at)?, bytes)); }
     }
     let mut wasm = script_record::template(runtime, emitted.root, policy.tier_threshold.unwrap())?;
     crate::tier0::linked::append(&mut wasm, module, request.data_start, &names, Some((emitted.directory, emitted.count)))?;
@@ -4486,6 +4500,7 @@ thread_local! {
 struct Built {
     wasm: Vec<u8>,
     manifest: std::sync::Arc<Manifest>,
+    script_entry: std::sync::Arc<std::sync::OnceLock<Vec<u8>>>,
 }
 
 type BuiltSlot = std::sync::Arc<std::sync::OnceLock<std::result::Result<std::sync::Arc<Built>, String>>>;
@@ -4522,7 +4537,8 @@ pub fn runtime(variant: Variant, options: crate::JavascriptOptions) -> Result<st
                 runtime
             }
         };
-        let built = std::sync::Arc::new(Built { wasm: runtime.wasm.clone(), manifest: runtime.manifest.clone() });
+        let built = std::sync::Arc::new(Built { wasm: runtime.wasm.clone(), manifest: runtime.manifest.clone(),
+            script_entry: runtime.lookups.script_entry.clone() });
         own = Some(runtime);
         Ok(built)
     });
@@ -4542,7 +4558,7 @@ pub fn runtime(variant: Variant, options: crate::JavascriptOptions) -> Result<st
                 baseline,
                 baseline_globals,
                 fingerprint,
-                lookups: Lookups::default(),
+                lookups: Lookups { script_entry: built.script_entry.clone(), ..Default::default() },
             }
         }
     };

@@ -3,7 +3,8 @@
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
 use oxc_span::GetSpan;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
+use foldhash::{HashMap, HashMapExt};
 
 pub(super) fn anonymous_class(e: &Expression<'_>) -> bool {
     match e {
