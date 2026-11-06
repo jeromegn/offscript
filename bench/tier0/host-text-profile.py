@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Update optional ELF startup placement hints from perf page-fault recordings.
+"""Update optional ELF startup placement hints from perf recordings.
 
 Record cached CLI runs with `perf record -e page-faults -c 1 -d -o FILE -- ...`.
 Pass the exact executable that produced each recording. Missing input sections
 remain in the linker's ordinary order; the profile never removes code.
+Instruction samples also find executed functions already mapped by fault-around:
+`perf record -e instructions:u -c 1000 -d -o FILE -- ...`.
 """
 import argparse
 import bisect
@@ -84,6 +86,10 @@ def main():
         '/* Generated startup placement hints; see docs/mem-retained.md.\n'
         ' * Compiler hashes are wildcards. Unmatched sections retain their normal order.\n'
         ' * Regenerate with bench/tier0/host-text-profile.py. */\n'
+        '/* The dynamic loader has consumed these immutable records before main.\n'
+        ' * Keep their bounds so the CLI can discard resident input pages afterward. */\n'
+        'HIDDEN(__ferroscript_rela_start = ADDR(.rela.dyn));\n'
+        'HIDDEN(__ferroscript_rela_end = ADDR(.rela.dyn) + SIZEOF(.rela.dyn));\n'
         'SECTIONS { .text.ferroscript_startup : {\n'
         + ''.join(f'  *(.text.{pattern})\n' for pattern in patterns)
         + '} } INSERT BEFORE .text;\n')
