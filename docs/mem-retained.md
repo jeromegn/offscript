@@ -100,6 +100,24 @@ all of that improvement to reclamation. Latest e2e: 160,572 KiB, 1.25234G
 instructions, 1.005 s under contention; paired direct page times were 0.788 s
 candidate / 0.896 s parent. All page output checks pass.
 
+## Win 3: compact and share retained descriptor tables
+
+Function rows and batch membership compact once while uniquely owned, then
+share across realm bindings; free-name relocations remain independent. With one
+prepared page unit and four live stores, requested live heap drops 46.10 to
+41.67 MB; after dropping the prepared unit, 34.88 to 31.71 MB. Sampled RSS drops
+171,420 to 168,924 KiB. Encoded legacy descriptors still materialize on binding.
+The relocation/sharing/copy-on-write and descriptor wire roundtrip test passes.
+
+Step-3 whole-process probes (KiB / faults / instructions M / cycles M): print
+40,364 / 3,298 / 92.62 / 48.45; dom 40,904 / 3,364 / 96.26 / 53.75; base
+118,232 / 31,207 / 1,103.57 / 850.99. Page e2e: 163,728 KiB, 1.26543G,
+0.621 s; supplemental page: 30,175 faults, 1.13928G cycles. Total preparation
+windows (`prepare-measure.py`, CLI): base instructions 1.00555G parent to
+1.00332G, cycles 818.7M to 798.3M, faults 27,207 to 27,255; QJS 1.58788G
+compile-only instructions. Small dom window faults rise 49 to 70, while its
+whole-process faults fall substantially. No speed claim comes from wall time.
+
 ## Validation and handoff
 
 Passed: focused cold-view/release/native/reflection regression in both option
@@ -116,3 +134,8 @@ live with their bounded configuration caches. First native promotion now pays
 view creation on that compiler worker. Data-only loads avoid it completely.
 The page's allocator retention and preparation peak still dominate; do not
 infer a page RSS reduction from reduced allocation traffic or fixed heap alone.
+
+Next architectural candidates: persist/map the portable native view instead of
+regenerating it (the measured ~22 MB of compiler file-page touches), and add a
+shared runtime-Wasm byte API (each current Vec copy is ~1.5 MB). Both require
+metadata/API work beyond these changes.

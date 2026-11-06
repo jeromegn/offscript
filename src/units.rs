@@ -1216,7 +1216,7 @@ fn compile_direct_program(runtime: &Runtime, sources: &[&str], policy: &crate::l
     let batches = crate::lazy::preparation_batches(&mut functions, &contexts, policy, sources);
     let identity = lazy_identity(runtime.variant, sources, runtime.options, policy);
     let program = crate::lazy::Program { key: identity.key() as u64, scripts,
-        tables: crate::lazy::Tables::Owned(crate::lazy::OwnedTables { functions, free, batches }),
+        tables: crate::lazy::Tables::Owned(crate::lazy::OwnedTables::new(functions, free, batches)),
         contexts: contexts.into_iter().collect(), coalesced: false, tiered: true,
         input_identity: Some(identity), native_digest: Default::default(),
     };
@@ -1947,7 +1947,7 @@ fn lazy_program(
                 + batches.iter().map(|batch| batch.len() * 4 + 24).sum::<usize>(),
         );
     }
-    let program = crate::lazy::Program { key: identity.key() as u64, scripts, tables: crate::lazy::Tables::Owned(crate::lazy::OwnedTables { functions, free, batches }), contexts, coalesced, tiered: options.tier_threshold.is_some_and(|threshold| threshold != 0),
+    let program = crate::lazy::Program { key: identity.key() as u64, scripts, tables: crate::lazy::Tables::Owned(crate::lazy::OwnedTables::new(functions, free, batches)), contexts, coalesced, tiered: options.tier_threshold.is_some_and(|threshold| threshold != 0),
         input_identity: Some(identity), native_digest: Default::default() };
     // The source registry uses a shorter reflection identity. Never bind
     // its text to the strong input digest without checking the actual text.
@@ -3668,9 +3668,7 @@ fn compile_direct_script(runtime: &Runtime, request: &DynamicRequest,
         key: identity.key() as u64,
         scripts: vec![crate::lazy::ProgramScript { text: script?, identity: source_identity,
             undefined_constant: false, nested: emitted.global_names }],
-        tables: crate::lazy::Tables::Owned(crate::lazy::OwnedTables {
-            functions: emitted.functions, free: emitted.free, batches,
-        }),
+        tables: crate::lazy::Tables::Owned(crate::lazy::OwnedTables::new(emitted.functions, emitted.free, batches)),
         contexts: emitted.contexts.into_iter().collect(), coalesced: false, tiered: true,
         input_identity: Some(identity), native_digest: Default::default(),
     });
@@ -5858,7 +5856,7 @@ mod tests {
                 crate::lazy::register(crate::lazy::Program {
                     key: program_key.wrapping_add(number), scripts: Vec::new(),
                     tables: crate::lazy::Tables::Owned(crate::lazy::OwnedTables {
-                        functions: Vec::new(), free: Vec::new(), batches: Vec::new(),
+                        functions: Default::default(), free: Vec::new(), batches: Default::default(),
                     }), contexts: Default::default(), coalesced: false, tiered: false, input_identity: None, native_digest: Default::default(),
                 });
             }
