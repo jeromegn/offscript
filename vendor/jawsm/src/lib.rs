@@ -1543,6 +1543,8 @@ pub struct WasmTranslator {
     // Root oxc compile scratch, restored/dropped after translating its subtree.
     // Capture positions are wrapper-local declaration byte offsets.
     oxc_plans: Vec<oxc::Plan>,
+    // Native class-side initializer inherited only by lexical constructor arrows.
+    oxc_constructor_initializer: Option<String>,
     oxc_classes: Vec<oxc::ClassSite>,
     oxc_templates: Vec<(u32, u32)>,
     oxc_captured: HashSet<u32>,
@@ -1740,6 +1742,7 @@ impl WasmTranslator {
             lexical_frames: Vec::new(),
             lexical_functions: Vec::new(),
             oxc_plans: Vec::new(),
+            oxc_constructor_initializer: None,
             oxc_classes: Vec::new(),
             oxc_templates: Vec::new(),
             oxc_captured: HashSet::new(),

@@ -10,6 +10,11 @@ use oxc_syntax::operator::{
 };
 use tarnik_ast::{InstructionsList, Signature, WasmType, WatFunction, WatInstruction as W};
 
+enum ClassBody<'a, 'b> {
+    Fields(&'b Class<'a>, bool),
+    StaticBlock(&'b StaticBlock<'a>),
+}
+
 pub struct Function<'a, 'b> {
     pub params: &'b FormalParameters<'a>,
     pub body: Option<&'b FunctionBody<'a>>,
@@ -173,7 +178,7 @@ fn simple_parameters(p: &FormalParameters<'_>) -> bool {
             p.initializer.is_none() && matches!(p.pattern, BindingPattern::BindingIdentifier(_))
         })
 }
-fn ordinary_function(f: &oxc_ast::ast::Function<'_>) -> bool {
+pub(crate) fn ordinary_function(f: &oxc_ast::ast::Function<'_>) -> bool {
     f.body.as_ref().is_some_and(|body| {
         supports(&Function {
             params: &f.params,
@@ -196,7 +201,7 @@ fn arrow_function<'a, 'b>(f: &'b ArrowFunctionExpression<'a>) -> Function<'a, 'b
         suspension: u8::from(f.r#async) << 1,
     }
 }
-fn statement(s: &Statement<'_>) -> bool {
+pub(crate) fn statement(s: &Statement<'_>) -> bool {
     match s {
         Statement::EmptyStatement(_) => true,
         Statement::ExpressionStatement(s) => expression(&s.expression),
@@ -334,7 +339,7 @@ fn deletable(e: &Expression<'_>) -> bool {
 fn member_base(e: &Expression<'_>) -> bool {
     matches!(e, Expression::Super(_)) || expression(e)
 }
-fn expression(e: &Expression<'_>) -> bool {
+pub(crate) fn expression(e: &Expression<'_>) -> bool {
     match e {
         Expression::NumericLiteral(_)
         | Expression::BigIntLiteral(_)
@@ -529,7 +534,9 @@ impl WasmTranslator {
             if derived {
                 crate::expand_derived_field_markers(&mut function.body.borrow_mut(), &hook);
             } else {
-                function.body.borrow_mut().splice(0..0, hook);
+                let mut body = function.body.borrow_mut();
+                let at = body.iter().position(|w| matches!(w, W::If { .. })).expect("constructor check") + 1;
+                body.splice(at..at, hook);
             }
         }
     }
@@ -596,6 +603,12 @@ impl WasmTranslator {
         name
     }
     fn oxc_body(&mut self, f: &Function<'_, '_>, env: Environment<'_>) -> String {
+        self.oxc_body_with_fields(f, env, None)
+    }
+
+    fn oxc_body_with_fields(&mut self, f: &Function<'_, '_>, env: Environment<'_>, class_body: Option<ClassBody<'_, '_>>) -> String {
+        let inherit_initializer = f.arrow || env.derived;
+        let outer_initializer = if inherit_initializer { None } else { self.oxc_constructor_initializer.take() };
         let name = self.gen_function_name(env.name.map(str::to_owned));
         let mut wat = WatFunction::new(name.clone());
         wat.add_param("$parentScope", &WasmType::r#ref("$Scope"));
@@ -695,6 +708,10 @@ impl WasmTranslator {
                 }
             }),
         );
+        let outer_static = self.in_static_initialization;
+        self.in_static_initialization &= f.arrow;
+        let outer_field = self.in_field_initializer;
+        self.in_field_initializer &= f.arrow;
         let outer_strict = std::mem::replace(&mut self.strict, env.strict);
         let outer_hooks =
             std::mem::replace(&mut self.tier0_constructor_hooks, env.constructor_hooks);
@@ -846,6 +863,21 @@ impl WasmTranslator {
                 self.current_function().add_instructions(code);
             }
         }
+        if let Some(class_body) = class_body {
+            let code = match class_body {
+                ClassBody::Fields(class, is_static) => self.oxc_field_initializers(class, is_static),
+                ClassBody::StaticBlock(block) => {
+                    let previous = std::mem::replace(&mut self.in_static_initialization, true);
+                    let frame = std::mem::replace(&mut self.static_initialization_frame, self.function_stack.len());
+                    let (mut code, _) = self.oxc_lexicals(block.body.iter(), false);
+                    for statement in &block.body { code.extend(self.oxc_statement(statement)); }
+                    self.in_static_initialization = previous;
+                    self.static_initialization_frame = frame;
+                    code
+                }
+            };
+            self.current_function().add_instructions(code);
+        }
         if let Some(expression) = f.expression {
             let code = self.oxc_return(expression);
             self.current_function().add_instructions(code);
@@ -867,6 +899,9 @@ impl WasmTranslator {
         self.exit_lexical_function();
         self.exit_function();
         self.tail_self_targets.pop();
+        if !inherit_initializer { self.oxc_constructor_initializer = outer_initializer; }
+        self.in_static_initialization = outer_static;
+        self.in_field_initializer = outer_field;
         self.strict = outer_strict;
         self.tier0_constructor_hooks = outer_hooks;
         self.translated_functions.push(name.clone());
@@ -978,32 +1013,102 @@ impl WasmTranslator {
     }
 
     fn oxc_class(&mut self, class: &Class<'_>, inferred: Option<&str>) -> InstructionsList {
+        self.oxc_class_with_key(class, inferred, None)
+    }
+
+    fn oxc_class_with_key(&mut self, class: &Class<'_>, inferred: Option<&str>, inferred_key: Option<i32>) -> InstructionsList {
         let inner_name = class.id.as_ref().map(|id| crate::Identifier::new(self.interner.get_or_intern(id.name.as_str())));
         if let Some(name) = inner_name { self.push_lexical_shadows([name]); }
         let plan = crate::oxc_classes::native_plan(class).expect("guarded class");
         let private = plan.private_layout(self);
         let has_private = !private.is_empty();
-        if has_private { self.private_name_environments.push(private); }
+
         let site = self.oxc_classes[self.oxc_classes.binary_search_by_key(&class.span.start, |p| p.start).expect("class source plan")].site;
         let previous_strict = std::mem::replace(&mut self.strict, true);
         let constructor = class.body.body.iter().find_map(|element| match element {
             ClassElement::MethodDefinition(m) if m.kind == MethodDefinitionKind::Constructor => Some(m),
             _ => None,
         });
+        let has_initializers = class.body.body.iter().any(|e| matches!(e, ClassElement::PropertyDefinition(f) if !f.r#static))
+            || private.iter().any(|(_, _, kind, _)| matches!(*kind, crate::PRIVATE_INSTANCE_METHOD | crate::PRIVATE_INSTANCE_ACCESSOR));
+        if has_private { self.private_name_environments.push(private); }
+        let allocator = oxc_allocator::Allocator::default();
+        let builder = oxc_ast::builder::AstBuilder::new(&allocator);
+        let params = FormalParameters::new(Default::default(), FormalParameterKind::FormalParameter, oxc_allocator::Vec::new_in(&builder), None, &builder);
+        let empty = Function { params: &params, body: None, expression: None, arrow: false, suspension: 0 };
+        let has_static_fields = class.body.body.iter().any(|e| matches!(e, ClassElement::PropertyDefinition(f) if f.r#static) || matches!(e, ClassElement::StaticBlock(_)));
+        let initializer = has_initializers.then(|| self.oxc_body_with_fields(&empty, Environment {
+            preparation: Some(1), strict: true, derived: false, lexical_cell: false, constructor_hooks: false,
+            super_cell: false, new_target: false, own_arguments: false, mapped_arguments: false,
+            name: None, non_global: None, undefined_constant: false,
+        }, Some(ClassBody::Fields(class, false))));
+        let static_initializer = has_static_fields.then(|| self.oxc_body_with_fields(&empty, Environment {
+            preparation: Some(1), strict: true, derived: false, lexical_cell: false, constructor_hooks: false,
+            super_cell: false, new_target: false, own_arguments: false, mapped_arguments: false,
+            name: None, non_global: None, undefined_constant: false,
+        }, Some(ClassBody::Fields(class, true))));
+        let previous_initializer = std::mem::replace(&mut self.oxc_constructor_initializer, initializer.clone());
         let code = if let Some(m) = constructor {
             self.oxc_closure(&Function { params: &m.value.params, body: m.value.body.as_deref(), expression: None, arrow: false, suspension: 0 }, m.span.start, false)
+        } else if has_initializers {
+            let body = self.oxc_body(&empty, Environment {
+                preparation: None, strict: true, derived: false, lexical_cell: false, constructor_hooks: false,
+                super_cell: false, new_target: class.heritage.is_some(), own_arguments: false, mapped_arguments: false,
+                name: None, non_global: None, undefined_constant: false,
+            });
+            self.insert_class_constructor_check(&body);
+            self.source_table.record_function(&body, site);
+            vec![W::local_get("$scope"), W::ref_func(format!("${body}")), W::ref_null_any(), W::call("$new_function"),
+                W::i32_const(1), W::i32_const(site), W::call("$fs_function_with_site")]
         } else {
             vec![W::local_get("$scope"), W::ref_null_any(), W::call(if class.heritage.is_some() { "$fs_tier0_default_derived_function" } else { "$fs_tier0_default_base_function" }), W::i32_const(1), W::i32_const(site), W::call("$fs_function_with_site")]
         };
+        self.oxc_constructor_initializer = previous_initializer;
+        if let Some(initializer) = initializer {
+            let body = code.iter().find_map(|w| match w { W::RefFunc(name) => Some(name.to_string().trim_start_matches('$').to_owned()), _ => None }).expect("constructor function");
+            // Preserve transitive class-side captures in the binding fixed point.
+            self.source_table.record_derived_function(&body, &initializer);
+            let mut hook = vec![W::ref_func(format!("${initializer}")), W::Drop, W::local_get("$parentScope"), W::local_get("$this"),
+                W::global_get("$fs_empty_js_args"), W::ref_null_any(), W::call(format!("${initializer}")), W::Drop];
+            let function = self.module.get_function_mut(&body).unwrap();
+            if class.heritage.is_some() && constructor.is_some() {
+                crate::expand_derived_field_markers(&mut function.body.borrow_mut(), &hook);
+            } else if class.heritage.is_some() {
+                let super_local = function.add_local("$oxc_default_super", WasmType::r#ref("$Function"));
+                let mut code = vec![W::local_get("$meta"), W::call("$fs_current_constructor"), W::call("$get_own_prototype"),
+                    W::call("$fs_require_constructor"), W::local_set(&super_local),
+                    W::local_get("$this"), W::local_get("$new_target"), W::local_get(&super_local), W::call("$fs_prepare_derived_super_receiver"), W::local_set("$this"),
+                    W::local_get("$meta"), W::local_get(&super_local), W::local_get("$this"), W::local_get("$arguments"), W::call("$fs_call_super"),
+                    W::local_get("$this"), W::call("$fs_super_constructor_result"), W::local_set("$this")];
+                code.append(&mut hook);
+                code.extend([W::local_get("$this"), W::Return]);
+                let mut body = function.body.borrow_mut();
+                let at = body.iter().position(|w| *w == W::call("$arguments_declared")).expect("constructor prologue") + 1;
+                body.splice(at..at, code);
+            } else {
+                // Fields precede parameter defaults and body bindings.
+                let mut body = function.body.borrow_mut();
+                let at = body.iter().position(|w| matches!(w, W::If { .. })).expect("constructor check") + 1;
+                body.splice(at..at, hook);
+            }
+        }
         let methods: Vec<_> = class.body.body.iter().filter_map(|e| match e {
             ClassElement::MethodDefinition(m) if m.kind != MethodDefinitionKind::Constructor => Some(m),
             _ => None,
         }).collect();
-        let mut code = self.oxc_class_setup(&plan, class.id.as_ref().map(|id| id.name.as_str()).or(inferred), code, |translator, index| {
+        let mut code = self.oxc_class_setup(&plan, class.id.as_ref().map(|id| id.name.as_str()).or(inferred), inferred_key.filter(|_| class.id.is_none()), code, |translator, index| {
             let m = methods[index];
             translator.oxc_closure(&Function { params: &m.value.params, body: m.value.body.as_deref(), expression: None, arrow: false, suspension: u8::from(m.value.generator) | (u8::from(m.value.r#async) << 1) }, translator.oxc_method_start(m), false)
         });
         if has_private { self.private_name_environments.pop(); }
+        if class.id.is_none() && !has_private {
+            if let Some(helper) = &static_initializer {
+                let value = self.current_function().add_local("$oxc_static_class", WasmType::Anyref);
+                code.push(W::local_set(&value));
+                code.extend(self.oxc_static_fields_call(helper, &value));
+                code.extend([W::local_get(&value), W::ref_null_any(), W::local_set(value)]);
+            }
+        }
         if class.id.is_some() || has_private {
             let key = class.id.as_ref().map(|id| self.oxc_key(id.name.as_str()));
             let outer = self.current_function().add_local("$oxc_outer_class_scope", WasmType::ref_null("$Scope"));
@@ -1017,10 +1122,13 @@ impl WasmTranslator {
             body.push(W::local_set(&value));
             if let Some(key) = key { body.extend([W::local_get("$scope"), self.module.data_address(key),
                 W::local_get(&value), W::i32_const(VarType::Const.to_i32()), W::call("$declare_variable")]); }
+            if let Some(helper) = &static_initializer {
+                body.extend(self.oxc_static_fields_call(helper, &value));
+            }
             let cleanup = vec![W::local_get(&outer), W::ref_cast(WasmType::r#ref("$Scope")), W::local_set("$scope"),
                 W::ref_null(WasmType::ref_null("$Scope")), W::local_set(&outer)];
             code = vec![W::local_get("$scope"), W::local_set(&outer)];
-            if class.heritage.is_some() {
+            if class.heritage.is_some() || has_static_fields {
                 code.extend(crate::finally::lower(self.current_function(), body, cleanup));
             } else {
                 code.extend(body); code.extend(cleanup);
@@ -1029,6 +1137,191 @@ impl WasmTranslator {
             if class.id.is_some() { self.pop_lexical_renames(); }
         }
         self.strict = previous_strict;
+        code
+    }
+    fn oxc_static_fields_call(&mut self, helper: &str, constructor: &str) -> InstructionsList {
+        let home = self
+            .current_function()
+            .add_local("$oxc_static_home", WasmType::Anyref);
+        let body = vec![
+            W::ref_func(format!("${helper}")),
+            W::Drop,
+            W::local_get(constructor),
+            W::global_set("$current_home_object"),
+            W::local_get("$scope"),
+            W::local_get(constructor),
+            W::global_get("$fs_empty_js_args"),
+            W::ref_null_any(),
+            W::call(format!("${helper}")),
+            W::Drop,
+        ];
+        let cleanup = vec![
+            W::local_get(&home),
+            W::global_set("$current_home_object"),
+            W::ref_null_any(),
+            W::local_set(&home),
+        ];
+        let mut code = vec![W::global_get("$current_home_object"), W::local_set(&home)];
+        code.extend(crate::finally::lower_with_completion(
+            self.current_function(),
+            body,
+            |kind| {
+                let mut cleanup = cleanup;
+                cleanup.extend([
+                    W::local_get(kind),
+                    W::i32_const(2),
+                    W::I32Eq,
+                    W::r#if(vec![W::ref_null_any(), W::local_set(constructor)], None),
+                ]);
+                cleanup
+            },
+        ));
+        code
+    }
+    fn oxc_field_initializers(&mut self, class: &Class<'_>, is_static: bool) -> InstructionsList {
+        let mut code = Vec::new();
+        // Methods/accessors are branded before any field initializer executes.
+        let own_private = class.body.body.iter().any(|e| match e {
+            ClassElement::MethodDefinition(m) => matches!(m.key, PropertyKey::PrivateIdentifier(_)),
+            ClassElement::PropertyDefinition(f) => {
+                matches!(f.key, PropertyKey::PrivateIdentifier(_))
+            }
+            _ => false,
+        });
+        for (_, slot, kind, _) in self
+            .private_name_environments
+            .last()
+            .filter(|_| own_private && !is_static)
+            .into_iter()
+            .flatten()
+        {
+            if matches!(
+                *kind,
+                crate::PRIVATE_INSTANCE_METHOD | crate::PRIVATE_INSTANCE_ACCESSOR
+            ) {
+                code.extend([
+                    W::local_get("$this"),
+                    W::local_get("$parentScope"),
+                    W::i32_const(0),
+                    W::call("$fs_private_environment_at"),
+                    W::i32_const(*slot),
+                    W::call("$fs_brand_private_element"),
+                ]);
+            }
+        }
+        for element in &class.body.body {
+            if let ClassElement::StaticBlock(block) = element {
+                if is_static {
+                    let allocator = oxc_allocator::Allocator::default();
+                    let builder = oxc_ast::builder::AstBuilder::new(&allocator);
+                    let params = FormalParameters::new(
+                        Default::default(),
+                        FormalParameterKind::FormalParameter,
+                        oxc_allocator::Vec::new_in(&builder),
+                        None,
+                        &builder,
+                    );
+                    let empty = Function {
+                        params: &params,
+                        body: None,
+                        expression: None,
+                        arrow: false,
+                        suspension: 0,
+                    };
+                    let helper = self.oxc_body_with_fields(
+                        &empty,
+                        Environment {
+                            preparation: None,
+                            strict: true,
+                            derived: false,
+                            lexical_cell: false,
+                            constructor_hooks: false,
+                            super_cell: false,
+                            new_target: false,
+                            own_arguments: false,
+                            mapped_arguments: false,
+                            name: None,
+                            non_global: None,
+                            undefined_constant: false,
+                        },
+                        Some(ClassBody::StaticBlock(block)),
+                    );
+                    code.extend([
+                        W::ref_func(format!("${helper}")),
+                        W::Drop,
+                        W::local_get("$scope"),
+                        W::local_get("$this"),
+                        W::global_get("$fs_empty_js_args"),
+                        W::ref_null_any(),
+                        W::call(format!("${helper}")),
+                        W::Drop,
+                    ]);
+                }
+                continue;
+            }
+            let ClassElement::PropertyDefinition(field) = element else {
+                continue;
+            };
+            if field.r#static != is_static {
+                continue;
+            }
+            let private = match &field.key {
+                PropertyKey::PrivateIdentifier(id) => Some(id.name.as_str()),
+                _ => None,
+            };
+            let public_name = field.key.static_name();
+            let private_name = private.map(|s| format!("#{s}"));
+            let name = private_name
+                .as_deref()
+                .or_else(|| public_name.as_ref().and_then(|n| n.as_str()));
+            code.push(W::local_get("$this"));
+            if let Some(name) = private {
+                let sym = self.interner.get_or_intern(name);
+                let (depth, slot) = self
+                    .resolve_private_name(sym)
+                    .expect("field private descriptor");
+                code.extend(self.private_environment_instructions(depth));
+                code.push(W::i32_const(slot));
+            } else {
+                let key = self.oxc_property_key(public_name.as_ref().unwrap());
+                code.push(self.module.data_address(key));
+            }
+            let previous = std::mem::replace(&mut self.in_field_initializer, true);
+            if let Some(value) = field.value.as_ref() {
+                if name.is_none() {
+                    // A lone surrogate is a valid property/function name. Keep
+                    // its UTF-16 key through NamedEvaluation, before a class's
+                    // static initializers can observe its name.
+                    let key = self.oxc_property_key(public_name.as_ref().unwrap());
+                    if let Expression::ClassExpression(class) = value.get_inner_expression() {
+                        code.extend(self.oxc_class_with_key(class, None, Some(key)));
+                    } else {
+                        code.extend(self.oxc_expression(value));
+                        if matches!(
+                            value.get_inner_expression(),
+                            Expression::ArrowFunctionExpression(_)
+                        ) || matches!(value.get_inner_expression(), Expression::FunctionExpression(f) if f.id.is_none())
+                        {
+                            code.extend([
+                                self.module.data_address(key),
+                                W::call("$offset_to_string"),
+                                W::call("$fs_set_function_name"),
+                            ]);
+                        }
+                    }
+                } else {
+                    code.extend(self.oxc_named_expression(value, name));
+                }
+            } else {
+                code.push(W::ref_null_any());
+            }
+            self.in_field_initializer = previous;
+            code.push(W::call(if private.is_some() {
+                "$fs_define_private_field"
+            } else {
+                "$fs_define_field"
+            }));
+        }
         code
     }
     fn oxc_method_start(&self, method: &MethodDefinition<'_>) -> u32 {
@@ -2780,11 +3073,40 @@ impl WasmTranslator {
         })
     }
     fn oxc_arrow_super_call(&mut self, call: &CallExpression<'_>) -> InstructionsList {
-        self.translate_arrow_super_call_with(|translator, arguments, _| {
+        let mut code = self.translate_arrow_super_call_with(|translator, arguments, _| {
             let mut code = translator.oxc_super_arguments(call);
             code.push(W::local_set(arguments));
             code
-        })
+        });
+        if self.oxc_constructor_initializer.is_some() {
+            let receiver = self
+                .current_function()
+                .add_local("$oxc_arrow_fields_receiver", WasmType::Anyref);
+            let helper = self.oxc_constructor_initializer.as_deref().unwrap();
+            // The lexical super cell retains the original constructor. Its
+            // class-side scope remains correct for parameter/block arrows and
+            // arrows invoked after the constructor has returned.
+            code.extend([
+                W::local_set(&receiver),
+                W::ref_func(format!("${helper}")),
+                W::Drop,
+                W::local_get("$this"),
+                W::ref_cast(WasmType::r#ref("$JSArgs")),
+                W::i32_const(3),
+                W::array_get("$JSArgs"),
+                W::ref_cast(WasmType::r#ref("$Function")),
+                W::struct_get("$Function", "$scope"),
+                W::local_get(&receiver),
+                W::global_get("$fs_empty_js_args"),
+                W::ref_null_any(),
+                W::call(format!("${helper}")),
+                W::Drop,
+                W::local_get(&receiver),
+                W::ref_null_any(),
+                W::local_set(&receiver),
+            ]);
+        }
+        code
     }
     fn oxc_super_arguments(&mut self, call: &CallExpression<'_>) -> InstructionsList {
         if !call
