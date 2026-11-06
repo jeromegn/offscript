@@ -103,6 +103,8 @@ pub struct HeldScript {
 }
 
 impl HeldScript {
+    pub(crate) fn identity(&self) -> (u64, u32) { self.identity }
+
     /// The unit holding this can no longer run: drop the text unless another
     /// unit holds it or something else registered it.
     pub(crate) fn release(mut self) {

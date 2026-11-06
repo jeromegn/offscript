@@ -1068,7 +1068,7 @@ fn unit_passes(
     options: crate::JavascriptOptions,
     arities: &crate::numeric_locals::RuntimeArities,
     lazy: &crate::bindings::Lazy,
-    setup: Option<(&[jawsm::lazy::LazyStub], &mut Vec<(u32, String)>, bool)>,
+    setup: Option<(&[jawsm::lazy::LazyStub], &mut Vec<(u32, String)>, bool, bool)>,
 ) -> Result<(WatModule, Vec<String>, crate::lazy::Resolved, bool)> {
     translator.exit_function();
     let scope_type = T::r#ref("$Scope");
@@ -1115,7 +1115,7 @@ fn unit_passes(
     }
     drop(binding_phase);
     let early_sources = setup.is_some();
-    if let Some((stubs, patches, private)) = setup {
+    if let Some((stubs, patches, private, script_roots)) = setup {
         // Binding analysis still needs the complete native helper bodies.
         // Resolve their creation metadata now, then remove guarded setup
         // programs before the numeric, suspension and local pipelines walk it.
@@ -1128,7 +1128,7 @@ fn unit_passes(
             module.shared_data_offsets = shared;
             for (offset, _) in module.data.iter().skip(first) { module.raw_data.insert(*offset); }
         }
-        time("tier0 early setup", || crate::tier0::prepare_creators(&mut module, patches, &mut translator.tier0_creators, &mut translator.tier0_implicit_constructors))?;
+        time("tier0 early setup", || crate::tier0::prepare_creators(&mut module, patches, &mut translator.tier0_creators, &mut translator.tier0_implicit_constructors, script_roots))?;
         // Missing-name lookup has a rename-compatible linear fallback. Never
         // feed removed helpers/stubs to each of the following native passes.
         let live: HashSet<_> = module.functions().into_iter().map(|f| f.name.as_str()).collect();
@@ -1263,7 +1263,7 @@ fn finish_unit(
         tier0_owners,
     };
     let passes = crate::timings::phase("passes");
-    let setup = tier0.as_mut().map(|(_, _, patches)| (stubs.as_slice(), patches, false));
+    let setup = tier0.as_mut().map(|(_, _, patches)| (stubs.as_slice(), patches, false, true));
     let (mut module, site_functions, resolved, early_sources) = unit_passes(&mut translator, options, runtime.arities(), &lazy_bindings, setup)?;
     drop(passes);
     let layout = crate::layout::active() && lazy.is_none();
@@ -1348,7 +1348,7 @@ fn finish_unit(
         index = Some((offset, size));
     }
     if let Some((_, _, patches)) = &mut tier0 {
-        crate::timings::time("tier0 shared creators", || crate::tier0::share_creators(&mut module, patches, &translator.tier0_creators, &translator.tier0_implicit_constructors))?;
+        crate::timings::time("tier0 shared creators", || crate::tier0::share_creators(&mut module, patches, &translator.tier0_creators, &translator.tier0_implicit_constructors, true))?;
     }
     // The property sites' cells follow the data, outside the data segment:
     // the entry zeroes them, so they cost no bytes in the unit's Wasm.
@@ -1591,7 +1591,7 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     let mut digest = sha2::Sha256::new();
     digest.update(format!("ferroscript lazy {VERSION} {} {:03x} {} {}", variant.name(), option_bits(options), lazy.batch_bytes, lazy.min_bytes));
     if let Some(threshold) = lazy.tier_threshold {
-        digest.update(b" tier0-oxc-direct-selection-early-setup-sites-v45\0");
+        digest.update(b" tier0-oxc-direct-catalog-eval-roots-v47\0");
         digest.update(threshold.to_le_bytes());
     }
     if let crate::lazy::BatchPolicy::Adaptive { target_batches, max_bytes } = lazy.batch_policy {
@@ -3366,7 +3366,10 @@ impl Runtime {
             }
             crate::syntax_support::check_with(&script, &interner, true).map_err(unsupported)?;
             let text = Text { parsed: &request.body, shown: None };
-            return compile_dynamic_unit(self, request, Unit::Script(&script), text, interner, track, relocatable, lazy).map_err(unsupported);
+            let unit = if lazy.is_some() {
+                Unit::PreparedScript(&script, vec![crate::tier0::Catalog::direct_eval(&request.body, script.strict())], Default::default())
+            } else { Unit::Script(&script) };
+            return compile_dynamic_unit(self, request, unit, text, interner, track, relocatable, lazy).map_err(unsupported);
         }
         if request.kind == DynamicKind::Module {
             let mut interner = Interner::default();
@@ -3390,7 +3393,7 @@ impl Runtime {
                 source.into()
             }
         };
-        let prepared = if shell && matches!(request.kind, DynamicKind::Script | DynamicKind::Eval)
+        let prepared = if shell && matches!(request.kind, DynamicKind::Script | DynamicKind::Eval | DynamicKind::Function | DynamicKind::Generator | DynamicKind::AsyncFunction | DynamicKind::AsyncGenerator)
             && lazy.is_some_and(|options| options.tier_threshold.is_some_and(|threshold| threshold != 0)) {
             let mut catalogs = crate::timings::time("tier0 whole-script parse/scopes/emission", || vec![crate::tier0::Catalog::prepare(&source)]);
             let (mut scripts, interner, elided) = crate::script_frontend::parse_tiered_scripts(&[&source], &mut catalogs, lazy.unwrap())
@@ -3568,7 +3571,7 @@ fn compile_dynamic_unit(
     if lazy.is_some() { translator.module.unit_lazy_sites = Some(Vec::new()); }
     let mut lazy = lazy.map(|options| {
         let mut selection = time("lazy selection", || match catalogs.take() {
-            Some(catalogs) if request.kind == DynamicKind::Eval => crate::lazy::select_eval_catalogs(script, text.parsed, &translator.interner, options, catalogs),
+            Some(catalogs) if request.kind != DynamicKind::Script => crate::lazy::select_eval_catalogs(script, text.parsed, &translator.interner, options, catalogs),
             Some(catalogs) => crate::lazy::select_catalogs(std::slice::from_ref(script), &[text.parsed], &translator.interner, options, catalogs),
             None => crate::lazy::select(std::slice::from_ref(script), &[text.parsed], &translator.interner, options),
         });
@@ -3610,7 +3613,7 @@ fn compile_dynamic_unit(
     }
     // Its functions report the text they were parsed from. A module's
     // lowering keeps the functions and classes of the module it was given.
-    let (lowered, sources) = crate::script_sources::transient(|| {
+    let (lowered, mut sources) = crate::script_sources::transient(|| {
         time("lower", || crate::backend::translate_script_showing(&mut translator, script, text.parsed, text.shown))
     });
     if !expected.is_empty() && (lowered.is_err() || !translator.lazy_blocked.is_empty()
@@ -3632,7 +3635,9 @@ fn compile_dynamic_unit(
         outer: BTreeMap::new(),
         tier0_owners,
     };
-    let setup = tier0.as_mut().filter(|_| !layout).map(|(_, _, patches)| (stubs.as_slice(), patches, true));
+    // Function-constructor units are not eval_code, but their roots still use
+    // the releasable eval entry. Only classic scripts use early script roots.
+    let setup = tier0.as_mut().filter(|_| !layout).map(|(_, _, patches)| (stubs.as_slice(), patches, true, request.kind == DynamicKind::Script));
     let (mut module, site_functions, resolved, early_sources) = unit_passes(&mut translator, options, runtime.arities(), &bindings, setup)?;
     if layout {
         let runtime_types: HashSet<&str> = manifest.types.iter().flat_map(|(names, _)| names.iter().map(String::as_str)).collect();
@@ -3663,7 +3668,7 @@ fn compile_dynamic_unit(
         for (offset, _) in module.data.iter().skip(first) { module.raw_data.insert(*offset); }
     }
     if let Some((_, _, patches)) = &mut tier0 {
-        crate::tier0::share_creators(&mut module, patches, &translator.tier0_creators, &translator.tier0_implicit_constructors)?;
+        crate::tier0::share_creators(&mut module, patches, &translator.tier0_creators, &translator.tier0_implicit_constructors, request.kind == DynamicKind::Script)?;
         crate::tier0::patch_creators(&mut module, patches, options.optimize_function_tables);
     }
     let lazy_sites = module.unit_lazy_sites.iter().flatten().map(|&at| u32::try_from(at)?.checked_sub(request.data_start).context("lazy site precedes data")).collect::<Result<Vec<_>>>()?;
@@ -3680,8 +3685,13 @@ fn compile_dynamic_unit(
         } else { Vec::new() }
     } else { Vec::new() };
     let tier_policy = lazy.as_ref().and_then(|lazy| lazy.options.tier_threshold);
-    let lazy_program = lazy.take().map(|lazy| lazy_program(&mut module, &translator, lazy, stubs, &resolved,
-        runtime, request.table_length, &[text.parsed], shared, false)).transpose()?;
+    let has_stubs = request.kind == DynamicKind::Script || !stubs.is_empty();
+    let (lazy_program, program_sources) = crate::script_sources::transient(|| {
+        lazy.take().filter(|_| has_stubs).map(|lazy| lazy_program(&mut module, &translator, lazy, stubs, &resolved,
+            runtime, request.table_length, &[text.parsed], shared, false)).transpose()
+    });
+    sources.extend(program_sources);
+    let lazy_program = lazy_program?;
     if lazy_program.is_some() { crate::lazy::relocate_stub_ids(&mut module)?; }
     // The property sites' cells follow the data: zeros the host writes with it.
     let sites_start = module.data_offset.checked_add(3).context("data overflow")? & !3;
@@ -3704,6 +3714,15 @@ fn compile_dynamic_unit(
     time("function splitting", || crate::function_splitting::split(&mut module))?;
     time("local slots", || crate::local_slots::run_final(&mut module));
     time("late cleanup", || crate::late_cleanup::run(&mut module))?;
+    let interpreted_root = if request.kind != DynamicKind::Script && shared {
+        time("tier0 eval root", || crate::tier0::eval_root(&mut module))?
+    } else { None };
+    let eval_root = interpreted_root.filter(|_| module.unit_initializers.is_empty()
+        && module.functions().into_iter().all(|function| function.name == "init"
+            || manifest.functions.get(&format!("${}", function.name.trim_start_matches('$'))).is_some() || function.body.borrow().is_empty()));
+    if crate::lazy::stats() && interpreted_root.is_some() {
+        eprintln!("ferroscript-tier0-eval-root: interpreted, data-only={}", eval_root.is_some());
+    }
     let counts = manifest.functions.get("$fs_call_enter").is_some();
     time("landing pads", || crate::call_protocol::landing_pads(&mut module, counts));
     crate::call_protocol::localize_budget(&mut module, counts);
@@ -3823,7 +3842,7 @@ fn compile_dynamic_unit(
             Some(request.names[at].clone())
         }).collect()
     }).unwrap_or_default();
-    Ok(CompiledLazyUnit {unit:DynamicUnit {wasm,data,names,sources},dependencies,lazy_program,lazy_sites})
+    Ok(CompiledLazyUnit {unit:DynamicUnit {wasm,data,names,sources},dependencies,lazy_program,lazy_sites,eval_root})
 }
 
 impl Runtime {
@@ -3849,6 +3868,7 @@ pub(crate) struct CompiledLazyUnit {
     pub dependencies: Vec<(u32, Vec<u8>)>,
     pub lazy_program: Option<std::sync::Arc<crate::lazy::Program>>,
     pub lazy_sites: Vec<u32>,
+    pub eval_root: Option<u32>,
 }
 
 /// A deferred function's parameters, body and scopes in its batch's parse
@@ -4012,8 +4032,7 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
         // those of its free names the script binds below its top level; a
         // declaration's own name is the script's when declared at its top.
         let free = program.free(*id);
-        let nested = if info.nested {
-            let mut nested = jawsm::global_names::nested_bindings(script).unwrap_or_default();
+        let nested = if info.nested && let Some(mut nested) = jawsm::global_names::nested_bindings(script) {
             if let (Some(name), true) = (name, function.candidate.global_name) {
                 nested.remove(&name.sym());
             }
@@ -4184,7 +4203,7 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
             Some(request.names[at].clone())
         }).collect()
     } else { Vec::new() };
-    Ok(CompiledLazyUnit { unit: DynamicUnit { wasm, data, names, sources: Vec::new() }, dependencies, lazy_program: None, lazy_sites: Vec::new() })
+    Ok(CompiledLazyUnit { unit: DynamicUnit { wasm, data, names, sources: Vec::new() }, dependencies, lazy_program: None, lazy_sites: Vec::new(), eval_root: None })
 }
 
 /// The relocations of the encoded literal member keys in a unit's `data`
@@ -4359,13 +4378,13 @@ pub fn runtime(variant: Variant, options: crate::JavascriptOptions) -> Result<st
     Ok(runtime)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 use crate::runtime_cache::FileStore;
 
-/// Elsewhere there is no runtime cache.
-#[cfg(not(target_os = "linux"))]
+/// Off Unix there is no runtime cache.
+#[cfg(not(unix))]
 struct FileStore;
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(unix))]
 impl FileStore {
     fn open() -> Option<Self> {
         None

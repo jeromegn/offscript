@@ -90,7 +90,7 @@ mod type_hints;
 mod typed_calls;
 #[cfg(all(feature = "test262-cache", target_os = "linux"))]
 mod test262_cache;
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 mod runtime_cache;
 pub mod units;
 #[cfg(test)]

@@ -78,7 +78,7 @@ impl Summary {
         Self::possible(&function.params, body, length)
     }
     fn possible(params: &FormalParameters<'_>, body: &Body, length: usize) -> bool {
-        if length < 32 || params.rest.is_some()
+        if body.dynamic_bindings || length < 32 || params.rest.is_some()
             || params.items.iter().any(|p| p.initializer.is_some() || !matches!(p.pattern, BindingPattern::BindingIdentifier(_)))
             || !body.patterns.is_empty() { return false; }
         let children = body.creations.iter().map(|child| (child.end - child.start) as usize).sum::<usize>();
@@ -105,6 +105,8 @@ impl Summary {
     fn build(span: oxc_span::Span, source_body: Option<&oxc_ast::ast::FunctionBody<'_>>, expression: Option<&Expression<'_>>, params: &FormalParameters<'_>, root: ScopeId, body: &Body, scopes: &Scoping, fields: &super::islands::Captures, method_start: Option<u32>) -> Option<Self> {
         // Native lowering retains the smallest creation/island source ranges.
         // oxc supplies the binding and lexical facts for the rest of the body.
+        // Binding/name analysis must still see direct eval and its dynamic environment.
+        if body.dynamic_bindings { return None; }
         let concise = expression.is_some();
         let interior = if let Some(e) = expression { e.span().start as usize..e.span().end as usize }
             else { let source_body = source_body?; source_body.span.start as usize + 1..source_body.span.end as usize - 1 };

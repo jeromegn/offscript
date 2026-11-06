@@ -1034,3 +1034,65 @@ retain raw instructions/seconds, source and binary hashes, native/code footprint
 layouts, final and rejected conformance reports, default-off identities, RSS,
 Zoo repeats and the nine-repeat inline1 follow-up. Nothing is pushed and no
 Bowser or other worktree is changed.
+
+## Fourth-session integration checkpoint — 2026-11-05
+
+This checkpoint merges `cc8edc09` (`agent/tier0-phase1`, also the requested
+`test262/trunk` head) into the direct-catalog checkpoint `3cccb9f1`. It preserves
+the direct selection plans and compact summaries alongside interpreted eval
+roots, direct-eval callers, Function constructors, releasable data units and the
+Unix runtime cache. Planned bodies retain their fast eligibility path; other
+bodies use eval's kind-specific eligibility checks. Dynamic-binding bodies are
+rejected by the cheap summary guard, before preparation facts allocate, so Boa
+still sees their actual dynamic environment. Unsupported headers and native
+capture witnesses keep the general path. Ordinary script setup and releasable
+eval/Function roots retain their distinct explicit root policies.
+
+The merged tiered lazy cache identity is
+`tier0-oxc-direct-catalog-eval-roots-v47`, distinct from both parents. Tiering
+remains opt-in. No new optimization is mixed into this integration checkpoint.
+The next optimization checkpoint remains the verified binding/global-name packet,
+once-built canonical IDs and removal of the ASCII precheck scan described in the
+preceding handoff. Setup encoding and placement remain the no-native lane's scope.
+
+The first embedding run passes, but a repeat exposes an inherited assertion that
+counts detailed compilation profiles as tier-ups. Native-cache installations
+increment the aggregate compilation counter without emitting a detailed profile.
+The assertion now reads that aggregate counter and still requires actual tier-up
+at threshold 2. All thirteen embedding tests pass with cold and warm worktree
+caches; a separate warm exact run exercises **104 native-cache hits**. The failed
+pre-correction runs remain in scratch and are not counted as final gates. This
+changes only test observation, with no production profiler/runtime change.
+
+Before the merge commit, both compiler variants pass the full linked corpus:
+**728/728 at infinity**, with **4,810,648 interpreter entries / zero compilations**,
+and **728/728 at 2**, with **7,727 entries / 3,484 compilations**. Both runs set
+`FERROSCRIPT_CHECK_ENCODE=1`. The ordinary whole-module `js_regressions` suite
+also passes all **728 cases in default/unoptimized variants**. The seven
+preparation proofs, thirteen embedding tests, three background tests, four eval
+host tests, caller-scope release, active/native release and focused independent
+corpora at infinity/2 pass. The independent fixture selection includes linked
+units, direct eval, mixed recipes, native binding witnesses and catalog plans.
+
+Shipping Test262 off/2 select **15,605 files / 29,811 variants**, including
+`language/eval-code`, `built-ins/eval`, `built-ins/Function` and the existing
+lazy-context directories. Each has **29,775 passes, 32 runtime failures and four
+unsupported variants**; there are **zero lost passes, zero gains and zero changed
+statuses**. The sorted `[path, mode, engine]` passing-set SHA-256 is
+`b719c07998cb10f72c5d215eb12a779077890f401e570988ccafb2b6c43ad1de`.
+The frozen threshold-2 run resumes 7,700 authenticated results from four to
+sixteen workers using the supported runner reuse path; only its complete final
+report counts. Executable, runner/adapter, pin, selection, compiler settings and
+timeout stay unchanged. The full off/0/infinity/2 matrix remains the end-of-round
+integration gate under the user's checkpoint rule.
+
+All seven default-off minimal/Zoo Wasm artifacts remain byte-identical to
+`3cccb9f1`; the ordinary release perf gate is waived under the user's rule.
+The separate warmed tiering-on Zoo instruction gate passes, three warmups/three
+repeats with setup subtraction: raytrace **-0.2410%**, richards **+4.4094%**,
+navier-stokes **+0.0370%**, deltablue **+2.3734%**, splay **+1.0869%**, crypto
+**+0.0312%**. Every timed window has zero interpreter entries and compilations.
+Repository protection and whitespace checks pass. Scratch and frozen binaries
+are under `target/lazy-parse4/integration/`; exact commands are `gates.sh`,
+`extra-gates.sh`, `remaining-gates.sh`, `build-release.sh`, `release-gates.sh` and
+`verify.py`. The post-commit measurements and portable receipt follow below.

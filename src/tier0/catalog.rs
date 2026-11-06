@@ -56,15 +56,18 @@ struct CensusRow {
 }
 impl Catalog {
     pub fn parse(source: &str) -> Self {
-        Self::parse_with_summaries(source, false)
+        Self::parse_with_summaries(source, false, false)
     }
     pub fn prepare(source: &str) -> Self {
-        Self::parse_with_summaries(source, true)
+        Self::parse_with_summaries(source, true, false)
     }
-    fn parse_with_summaries(source: &str, summarize: bool) -> Self {
+    pub(crate) fn direct_eval(source: &str, strict: bool) -> Self {
+        Self::parse_with_summaries(source, false, strict)
+    }
+    fn parse_with_summaries(source: &str, summarize: bool, strict: bool) -> Self {
         let allocator = oxc_allocator::Allocator::default();
         let parsed = crate::timings::time("oxc parse", ||
-            oxc_parser::Parser::new(&allocator, source, oxc_span::SourceType::cjs()).parse());
+            oxc_parser::Parser::new(&allocator, source, if strict { oxc_span::SourceType::mjs() } else { oxc_span::SourceType::cjs() }).parse());
         let mut result = Self {
             rows: Vec::new(),
             by_end: HashMap::new(),
