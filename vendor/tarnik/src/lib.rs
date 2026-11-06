@@ -3859,9 +3859,18 @@ impl ToTokens for OurWatFunction {
 
             #(#params);*;
             #(#results);*;
-            if body {
+            // Keep signature-only runtime views on compact code pages. The
+            // complete builders can be megabytes of native instructions; even
+            // a skipped branch would fault in their entry pages for every
+            // runtime function if its signature lived in the same function.
+            #[cold]
+            #[inline(never)]
+            fn build_wasm_body(function: &mut tarnik_ast::WatFunction) {
                 #(#locals);*;
                 #(#instructions);*;
+            }
+            if body {
+                build_wasm_body(&mut function);
             }
         });
     }
