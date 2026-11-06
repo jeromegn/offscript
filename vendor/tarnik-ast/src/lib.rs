@@ -58,6 +58,14 @@ pub fn keep_body(name: &str) -> bool {
 /// they use foldhash, which reads eight bytes a step, instead of SipHash.
 pub type DataOffsets = HashMap<Vec<u8>, usize, foldhash::fast::RandomState>;
 
+/// Immutable canonical data stored without one owned byte vector per key.
+pub trait SharedDataLookup: std::fmt::Debug + Send + Sync {
+    fn offset(&self, content: &[u8]) -> Option<usize>;
+}
+impl SharedDataLookup for DataOffsets {
+    fn offset(&self, content: &[u8]) -> Option<usize> { self.get(content).copied() }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Nullable {
     True,
@@ -1409,6 +1417,8 @@ pub struct WatModule {
     /// `data_offsets`, then these in order, so a module that only adds to
     /// them need not copy them.
     pub shared_data_offsets: Vec<std::sync::Arc<DataOffsets>>,
+    /// Compact immutable sources, after the mutable and shared map overlays.
+    pub shared_data_lookups: Vec<std::sync::Arc<dyn SharedDataLookup>>,
     /// Optional per-unit dependency collection. Forked/cloned modules share
     /// the collector so later lowering cannot lose a canonical data lookup.
     data_lookups: Option<Rc<std::cell::RefCell<std::collections::HashSet<usize>>>>,
@@ -1492,6 +1502,7 @@ impl WatModule {
             data_offset: 100,
             data_offsets: DataOffsets::default(),
             shared_data_offsets: Vec::new(),
+            shared_data_lookups: Vec::new(),
             data_lookups: None,
             memories: HashMap::new(),
             function_tables: IndexMap::new(),
@@ -1780,7 +1791,8 @@ impl WatModule {
         let offset = self.data_offsets
             .get(content)
             .or_else(|| self.shared_data_offsets.iter().find_map(|offsets| offsets.get(content)))
-            .copied();
+            .copied()
+            .or_else(|| self.shared_data_lookups.iter().find_map(|lookup| lookup.offset(content)));
         if let (Some(lookups), Some(offset)) = (&self.data_lookups, offset) {
             lookups.borrow_mut().insert(offset);
         }
