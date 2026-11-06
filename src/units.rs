@@ -18,6 +18,12 @@ use tarnik_ast::{Global, TypeDefinition, WasmType as T, WatFunction, WatInstruct
 
 pub(crate) mod script_record;
 mod entry_recipe;
+mod runtime_layout;
+mod runtime_names;
+mod manifest_storage;
+#[cfg(test)]
+mod metadata_tests;
+pub use manifest_storage::Text as ManifestText;
 
 /// Bumped whenever the manifest or the linkage changes meaning.
 const VERSION: u32 = 12;
@@ -70,7 +76,7 @@ pub(crate) fn option_bits(options: crate::JavascriptOptions) -> u32 {
 
 /// What a script unit needs to know about the compiled runtime.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Manifest {
+pub struct Manifest<E = Entities, S = ManifestText> {
     pub version: u32,
     /// Portable script exception boundary; native views remain lazy.
     pub entry: Option<entry_recipe::EntryRecipe>,
@@ -97,14 +103,14 @@ pub struct Manifest {
     /// Code tables: element signature and entries, which units extend.
     pub tables: BTreeMap<String, Table>,
     /// Name (with `$`) to import declaration and definition hash.
-    pub functions: Entities,
-    pub globals: Entities,
+    pub functions: E,
+    pub globals: E,
     /// Tag name to its type name.
     pub tags: BTreeMap<String, String>,
     /// The name table: each name's offset and UTF-16 length in bytes, and
     /// all names' bytes as hex, in order.
     pub names: Vec<(u32, u32)>,
-    pub name_bytes: String,
+    pub name_bytes: S,
     pub data_end: u32,
     pub memory_pages: u32,
     /// Runtime functions that can observe the call protocol's state, whose
@@ -137,7 +143,7 @@ pub struct Entity {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Entities {
     /// Each entity's name, then its import declaration, in name order.
-    text: String,
+    text: ManifestText,
     /// Each entity's end of name and end of import in `text`, hash and
     /// constant.
     index: Vec<(u32, u32, u64, Option<i32>)>,
@@ -162,7 +168,7 @@ impl Entities {
             text.push_str(&entity.import);
             index.push((name_end, u32::try_from(text.len())?, entity.hash, entity.constant));
         }
-        Ok(Self { text, index })
+        Ok(Self { text: text.into(), index })
     }
 
     fn entry(&self, at: usize) -> EntityRef<'_> {
@@ -196,6 +202,35 @@ impl Entities {
 
     pub fn len(&self) -> usize {
         self.index.len()
+    }
+}
+
+impl<E, S> Manifest<E, S> {
+    fn map_storage<E2, S2>(self, mut entity: impl FnMut(E) -> E2, text: impl FnOnce(S) -> S2) -> Manifest<E2, S2> {
+        Manifest {
+            version: self.version,
+            entry: self.entry,
+            variant: self.variant,
+            options: self.options,
+            fingerprint: self.fingerprint,
+            counters: self.counters,
+            template_source: self.template_source,
+            template_sites: self.template_sites,
+            new_sites: self.new_sites,
+            id: self.id,
+            wasm_check: self.wasm_check,
+            types: self.types,
+            tables: self.tables,
+            functions: entity(self.functions),
+            globals: entity(self.globals),
+            tags: self.tags,
+            names: self.names,
+            name_bytes: text(self.name_bytes),
+            data_end: self.data_end,
+            memory_pages: self.memory_pages,
+            call_observers: self.call_observers,
+            non_collecting: self.non_collecting,
+        }
     }
 }
 
@@ -545,6 +580,7 @@ struct Lookups {
     arities: std::sync::OnceLock<crate::numeric_locals::RuntimeArities>,
     code_entries: std::sync::OnceLock<crate::function_tables::RuntimeEntries>,
     names: std::sync::OnceLock<std::sync::Arc<tarnik_ast::DataOffsets>>,
+    compact_names: std::sync::OnceLock<std::sync::Arc<runtime_names::Names>>,
 }
 
 impl Runtime {
@@ -593,6 +629,19 @@ impl Runtime {
         Ok(self.baseline_globals.get_or_init(|| baseline.module.globals.keys().cloned().collect()))
     }
 
+    fn compact_names(&self) -> Result<std::sync::Arc<dyn tarnik_ast::SharedDataLookup>> {
+        // A native view has already paid for the general owned dictionary.
+        // Reuse it for later direct/eval preparation rather than building or
+        // searching a second index on that path.
+        if let Some(names) = self.baseline.get().and_then(|baseline| baseline.module.shared_data_offsets.first()) {
+            return Ok(names.clone());
+        }
+        if let Some(names) = self.lookups.compact_names.get() { return Ok(names.clone()); }
+        let names = std::sync::Arc::new(runtime_names::Names::new(self.manifest.clone())?);
+        Ok(self.lookups.compact_names.get_or_init(|| names).clone())
+    }
+
+    #[cfg(test)]
     fn names(&self) -> Result<std::sync::Arc<tarnik_ast::DataOffsets>> {
         if let Some(names) = self.lookups.names.get() { return Ok(names.clone()); }
         if let Some(names) = self.baseline.get().and_then(|baseline| baseline.module.shared_data_offsets.first()) {
@@ -621,9 +670,9 @@ impl Runtime {
         let mut module = WatModule::new();
         module.shared_data_offsets.push(store_names(names_key, names));
         module.data_offset = start as usize;
-        let names = self.names()?;
+        let names = self.compact_names()?;
         crate::tier0::expressions::place(body, &mut module, start,
-            |bytes| names.get(bytes).copied())
+            |bytes| tarnik_ast::SharedDataLookup::offset(&*names, bytes))
     }
     fn arities(&self) -> Result<&crate::numeric_locals::RuntimeArities> {
         let baseline = self.baseline()?;
@@ -653,6 +702,7 @@ impl Runtime {
             crate::backend::Partition::Runtime(&mut state),
             |module| {
                 manifest = Some(describe(module, variant, options)?);
+                runtime_layout::pack(module);
                 Ok(())
             },
         )?;
@@ -680,7 +730,7 @@ impl Runtime {
             .iter()
             .map(|(offset, bytes)| Ok((u32::try_from(*offset)?, u32::try_from(bytes.len())?)))
             .collect::<Result<_>>()?;
-        manifest.name_bytes = state.names.iter().map(|(_, bytes)| hex(bytes)).collect();
+        manifest.name_bytes = state.names.iter().map(|(_, bytes)| hex(bytes)).collect::<String>().into();
         manifest.counters = state.counters.into_iter().collect();
         manifest.template_source = state.template_source;
         manifest.template_sites = state.template_sites;
@@ -931,7 +981,7 @@ fn describe(
             .map(|(name, ty)| (name.to_string(), ty.to_string()))
             .collect(),
         names: Vec::new(),
-        name_bytes: String::new(),
+        name_bytes: String::new().into(),
         data_end: u32::try_from(data_end)?,
         memory_pages: u32::try_from(module.memories[tarnik_ast::NameText::new("$memory")].0)?,
     })
@@ -1163,7 +1213,7 @@ fn compile_direct_program(runtime: &Runtime, sources: &[&str], policy: &crate::l
     }
     let mut translator = if minimal {
         let mut module = WatModule::new();
-        module.shared_data_offsets.push(runtime.names()?);
+        module.shared_data_lookups.push(runtime.compact_names()?);
         module.data_offset = runtime.manifest.data_end as usize;
         let entry = match &runtime.manifest.entry {
             Some(entry) => entry.restore(),
@@ -1302,12 +1352,13 @@ fn unit_passes(
         // Resolve their creation metadata now, then remove guarded setup
         // programs before the numeric, suspension and local pipelines walk it.
         let offsets = private.then(|| (std::mem::take(&mut module.data_offsets),
-            std::mem::take(&mut module.shared_data_offsets), module.data.len()));
+            std::mem::take(&mut module.shared_data_offsets), std::mem::take(&mut module.shared_data_lookups), module.data.len()));
         ensure!(time("early source descriptors", || jawsm::resolve_lazy_function_sources(&mut module, &translator.source_table)).map_err(anyhow::Error::msg)?, "tier0 early source descriptors exceed address space");
         if options.optimize_function_tables { time("early share lazy stubs", || crate::lazy::share_stubs(&mut module, stubs))?; }
-        if let Some((offsets, shared, first)) = offsets {
+        if let Some((offsets, shared, compact, first)) = offsets {
             module.data_offsets = offsets;
             module.shared_data_offsets = shared;
+            module.shared_data_lookups = compact;
             for (offset, _) in module.data.iter().skip(first) { module.raw_data.insert(*offset); }
         }
         time("tier0 early setup", || crate::tier0::prepare_creators(&mut module, patches, &mut translator.tier0_creators, &mut translator.tier0_implicit_constructors, script_roots))?;
@@ -1795,7 +1846,7 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     let mut digest = sha2::Sha256::new();
     digest.update(format!("ferroscript lazy {VERSION} {} {:03x} {} {}", variant.name(), option_bits(options), lazy.batch_bytes, lazy.min_bytes));
     if let Some(threshold) = lazy.tier_threshold {
-        digest.update(b" tier0-arguments-shadow-independent-cli-v84\0");
+        digest.update(b" tier0-preparse-arguments-bootstrap-text-v86\0");
         digest.update(threshold.to_le_bytes());
     }
     if let crate::lazy::BatchPolicy::Adaptive { target_batches, max_bytes } = lazy.batch_policy {
@@ -3654,10 +3705,10 @@ fn compile_direct_script(runtime: &Runtime, request: &DynamicRequest,
     // Direct setup only places data and fixed-ABI recipes. It does not inspect
     // runtime IR, types, globals, or function-name counters. Keep canonical
     // runtime names shared, without cloning the native compiler's whole view.
-    let names = runtime.names()?;
+    let names = runtime.compact_names()?;
     let mut translator = time("direct data view", || {
         let mut module = WatModule::new();
-        module.shared_data_offsets.push(names);
+        module.shared_data_lookups.push(names);
         WasmTranslator::new(Interner::default(), module)
     });
     let start = data_start as usize;
@@ -3947,7 +3998,7 @@ fn compile_dynamic_unit(
     // Linked lazy descriptors are mutable at placement (namespace IDs). Never
     // canonicalize/share their blob with another script or a string literal.
     let private_sources = lazy.is_some().then(|| (std::mem::take(&mut module.data_offsets),
-        std::mem::take(&mut module.shared_data_offsets), module.data.len()));
+        std::mem::take(&mut module.shared_data_offsets), std::mem::take(&mut module.shared_data_lookups), module.data.len()));
     if early_sources {
         // The guarded early path has already placed and rewritten these.
     } else if shared || tier0.is_some() {
@@ -3957,9 +4008,10 @@ fn compile_dynamic_unit(
     } else {
         jawsm::resolve_function_sources(&mut module, &translator.source_table).map_err(anyhow::Error::msg)?;
     }
-    if let Some((offsets, shared_offsets, first)) = private_sources {
+    if let Some((offsets, shared_offsets, compact, first)) = private_sources {
         module.data_offsets = offsets;
         module.shared_data_offsets = shared_offsets;
+        module.shared_data_lookups = compact;
         for (offset, _) in module.data.iter().skip(first) { module.raw_data.insert(*offset); }
     }
     if let Some((_, _, patches)) = &mut tier0 {
@@ -5325,8 +5377,8 @@ fn load(variant: Variant, options: crate::JavascriptOptions, keep_wasm: bool) ->
     let name = stored_name(variant, options)?;
     use crate::timings::time;
     // Binary (postcard): its JSON took 3-4 ms of every process's first unit.
-    let manifest: Manifest = time("runtime manifest", || {
-        postcard::from_bytes(&store.read(&format!("{name}.manifest"), STORED_LIMIT)?).ok()
+    let manifest = time("runtime manifest", || {
+        manifest_storage::load(&store, &format!("{name}.manifest"))
     })?;
     #[cfg(unix)]
     let image = RuntimeImage::File(store.bytes(&format!("{name}.wasm"), STORED_LIMIT)?);

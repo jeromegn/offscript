@@ -1,9 +1,11 @@
-//! First-call emission for bodies with a compact native creation plan. The
-//! eager catalog remains authoritative for syntax and cross-function storage.
+//! First-call emission for bodies with a compact native creation plan.
+//! Validated scope packets or eager syntax supply cross-function storage.
 use super::*;
 use jawsm::lazy::LazyKind;
 use oxc_ast::AstKind;
 use oxc_ast_visit::{Visit, walk};
+mod plan;
+pub(crate) use plan::CreationPlan;
 
 pub(crate) const FLAG: u32 = 1 << 31;
 // Bound synchronous host work and its stack. Large factories and contextual
@@ -11,7 +13,8 @@ pub(crate) const FLAG: u32 = 1 << 31;
 const MAX_SOURCE: u32 = 32 * 1024;
 
 #[derive(Default)]
-struct Scan<'a> {
+struct Scan<'a, const SUMMARY: bool = false> {
+    facts: Option<ScratchFacts<'a>>,
     private_name: Option<&'a str>,
     blocked: Option<&'static str>,
     nodes: usize,
@@ -21,6 +24,16 @@ struct Scan<'a> {
     statement_depth: usize,
     root_lexical: Option<u32>,
 }
+struct ScratchFacts<'a> {
+    references: Vec<&'a IdentifierReference<'a>>,
+    names: foldhash::HashMap<&'a str, oxc_span::Span>,
+    utf16: bool,
+    this: bool,
+    new_target: bool,
+    children: Vec<ScratchNode<'a>>,
+}
+#[derive(Clone, Copy)]
+enum ScratchNode<'a> { Function(&'a Function<'a>), Arrow(&'a ArrowFunctionExpression<'a>) }
 struct Nesting {
     depth: usize,
     max: usize,
@@ -36,7 +49,7 @@ impl<'a> Visit<'a> for Nesting {
         self.depth -= 1;
     }
 }
-impl<'a> Visit<'a> for Scan<'a> {
+impl<'a, const SUMMARY: bool> Visit<'a> for Scan<'a, SUMMARY> {
     fn enter_node(&mut self, node: AstKind<'a>) {
         // Assignment targets and property keys do not always pass through
         // visit_expression. Inspect their shared node kinds as well.
@@ -57,6 +70,11 @@ impl<'a> Visit<'a> for Scan<'a> {
     fn visit_function(&mut self, f: &Function<'a>, flags: oxc_syntax::scope::ScopeFlags) {
         self.children += 1;
         if f.generator || f.r#async { self.blocked.get_or_insert("suspending child"); }
+        if SUMMARY {
+            let f = self.alloc(f);
+            self.facts.as_mut().unwrap().children.push(ScratchNode::Function(f));
+            return;
+        }
         let mut nesting = Nesting {
             depth: self.depth,
             max: self.depth,
@@ -69,6 +87,11 @@ impl<'a> Visit<'a> for Scan<'a> {
     fn visit_arrow_function_expression(&mut self, f: &ArrowFunctionExpression<'a>) {
         self.children += 1;
         if f.r#async { self.blocked.get_or_insert("suspending child"); }
+        if SUMMARY {
+            let f = self.alloc(f);
+            self.facts.as_mut().unwrap().children.push(ScratchNode::Arrow(f));
+            return;
+        }
         let mut nesting = Nesting {
             depth: self.depth,
             max: self.depth,
@@ -80,6 +103,15 @@ impl<'a> Visit<'a> for Scan<'a> {
     }
     fn visit_class(&mut self, _: &Class<'a>) {
         self.blocked.get_or_insert("class context");
+    }
+    fn visit_object_property(&mut self, p: &ObjectProperty<'a>) {
+        // A method's creation range and home object come from its key. Until
+        // child records carry that context, keep the enclosing syntax intact.
+        if SUMMARY && (p.method || p.kind != PropertyKind::Init) {
+            self.blocked.get_or_insert("method creation context");
+            return;
+        }
+        walk::walk_object_property(self, p);
     }
     fn visit_expression(&mut self, expression: &Expression<'a>) {
         if islands::expression_kind(expression).is_some() {
@@ -101,9 +133,37 @@ impl<'a> Visit<'a> for Scan<'a> {
         if id.name == "arguments" || id.name == "eval" { self.blocked.get_or_insert("special binding"); }
     }
     fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
+        if SUMMARY { let id = self.alloc(id); self.facts.as_mut().unwrap().references.push(id); }
         // Direct eval can capture otherwise unobserved parent bindings.
         if id.name == "eval" { self.blocked.get_or_insert("eval reference"); }
         if Some(id.name.as_str()) == self.private_name { self.blocked.get_or_insert("named expression binding"); }
+    }
+    fn visit_identifier_name(&mut self, id: &IdentifierName<'a>) {
+        if SUMMARY { self.facts.as_mut().unwrap().names.insert(id.name.as_str(), id.span); }
+    }
+    fn visit_property_key(&mut self, key: &PropertyKey<'a>) {
+        if SUMMARY && let PropertyKey::StringLiteral(literal) = key {
+            let facts = self.facts.as_mut().unwrap();
+            if let Some(name) = literal.value.as_str() { facts.names.insert(name, literal.span); }
+            else { facts.utf16 = true; }
+        }
+        walk::walk_property_key(self, key);
+    }
+    fn visit_binary_expression(&mut self, e: &BinaryExpression<'a>) {
+        if SUMMARY && e.operator == oxc_syntax::operator::BinaryOperator::In {
+            if let Expression::StringLiteral(literal) = &e.left {
+                let facts = self.facts.as_mut().unwrap();
+                if let Some(name) = literal.value.as_str() { facts.names.insert(name, literal.span); }
+                else { facts.utf16 = true; }
+            }
+        }
+        walk::walk_binary_expression(self, e);
+    }
+    fn visit_this_expression(&mut self, _: &ThisExpression) {
+        if SUMMARY { self.facts.as_mut().unwrap().this = true; }
+    }
+    fn visit_new_target(&mut self, _: &NewTarget) {
+        if SUMMARY { self.facts.as_mut().unwrap().new_target = true; }
     }
     fn visit_variable_declaration(&mut self, v: &VariableDeclaration<'a>) {
         // For-head declarations also need the resource-owner layout.
@@ -150,10 +210,20 @@ fn scan<'a>(
     expression: Option<&'a Expression<'a>>,
     private_name: Option<&'a str>,
 ) -> std::result::Result<Scan<'a>, &'static str> {
+    scan_facts::<false>(span, params, body, expression, private_name, None)
+}
+fn scan_facts<'a, const SUMMARY: bool>(
+    span: oxc_span::Span,
+    params: &'a FormalParameters<'a>,
+    body: Option<&'a FunctionBody<'a>>,
+    expression: Option<&'a Expression<'a>>,
+    private_name: Option<&'a str>,
+    facts: Option<ScratchFacts<'a>>,
+) -> std::result::Result<Scan<'a, SUMMARY>, &'static str> {
     if span.size() > MAX_SOURCE {
         return Err("source size limit");
     }
-    let mut scan = Scan { private_name, ..Scan::default() };
+    let mut scan = Scan { private_name, facts, ..Scan::default() };
     // Keep the common duplicate check allocation-free and bounded. Larger
     // signatures use ordinary eager eligibility/emission, not a native stub.
     if params.items.len() > 32 { return Err("parameter count limit"); }
@@ -161,7 +231,7 @@ fn scan<'a>(
         if let BindingPattern::BindingIdentifier(id) = &param.pattern {
             if params.items[..index].iter().any(|previous| matches!(
                     &previous.pattern, BindingPattern::BindingIdentifier(previous)
-                        if previous.symbol_id.get() == id.symbol_id.get()
+                        if previous.name == id.name
             )) {
                 return Err("duplicate parameter");
             }
@@ -214,21 +284,37 @@ pub(crate) struct Leaf {
 }
 pub(crate) enum PreparedBody {
     Leaf(Leaf),
+    Plan(Box<CreationPlan>),
     Full(Box<Body>),
 }
 impl PreparedBody {
     pub fn full(&self) -> Option<&Body> {
-        match self { Self::Full(body) => Some(body), Self::Leaf(_) => None }
+        match self { Self::Full(body) => Some(body), Self::Leaf(_) | Self::Plan(_) => None }
     }
     pub fn full_mut(&mut self) -> Option<&mut Body> {
-        match self { Self::Full(body) => Some(body), Self::Leaf(_) => None }
+        match self { Self::Full(body) => Some(body), Self::Leaf(_) | Self::Plan(_) => None }
     }
     pub fn deferred(&self) -> bool {
-        match self { Self::Leaf(_) => true, Self::Full(body) => body.deferred.is_some() }
+        match self { Self::Leaf(_) | Self::Plan(_) => true, Self::Full(body) => body.deferred.is_some() }
+    }
+    pub fn children(&self, mut visit: impl FnMut(u32, u32)) {
+        match self {
+            Self::Leaf(_) => {},
+            Self::Plan(plan) => for span in &plan.children { visit(span.start, span.end); },
+            Self::Full(body) => for child in &body.creations { visit(child.start, child.end); },
+        }
+    }
+    pub fn expand_plan(&mut self) {
+        if let Self::Plan(plan) = self {
+            let leaf = plan.leaf;
+            let Self::Plan(plan) = std::mem::replace(self, Self::Leaf(leaf)) else { unreachable!() };
+            *self = Self::Full(Box::new(plan.into_body()));
+        }
     }
     pub fn into_body(self) -> Body {
         match self {
             Self::Full(body) => *body,
+            Self::Plan(plan) => plan.into_body(),
             Self::Leaf(leaf) => Body {
                 code: leaf.header(), arrow: leaf.arrow, suspension: leaf.suspension,
                 constructor: leaf.constructor, deferred: Some(leaf.estimated),
@@ -283,26 +369,141 @@ pub(super) fn function_plan<'a>(
         f.id.as_ref().map(|id| id.name.as_str())
     } else { None };
     let estimated = scan(f.span, &f.params, f.body.as_deref(), None, private_name)?;
+    let leaf = Leaf { arrow: false, suspension: u8::from(f.generator) | (u8::from(f.r#async) << 1), constructor, estimated: estimated.nodes * 8, shareable: false };
     if estimated.children != 0 {
         if constructor != 0 { return Err("constructor creation plan"); }
         if estimated.complex_layout { return Err("nested lexical/pattern layout"); }
         if non_simple(&f.params) { return Err("nested non-simple parameters"); }
-        let mut body = emit_function(
-            f,
-            f.r#type != FunctionType::FunctionDeclaration,
-            scopes,
-            fields,
-            constructor,
-            true,
-        )
-        .map_err(|_| "native creation plan")?;
-        body.deferred = Some(estimated.nodes * 8);
-        return Ok(body.into());
+        if !fields.compact_creation_plans {
+            let mut body = emit_function(f, !f.is_declaration(), scopes, fields, constructor, true)
+                .map_err(|_| "native creation plan")?;
+            body.deferred = Some(estimated.nodes * 8);
+            return Ok(body.into());
+        }
+        let plan = CreationPlan::from_syntax(leaf, f.span, &f.params, f.body.as_deref(), None,
+            f.scope_id.get().ok_or("missing function scope")?, scopes, fields, None).ok_or("native creation plan")?;
+        return Ok(PreparedBody::Plan(Box::new(plan)));
     }
     // These anonymous bodies cannot observe their declaration environment or
     // expose a running frame. Exact source text and strictness can share an
     // immutable descriptor/header; each evaluation still creates a Function.
-    let shareable = f.id.is_none() && !f.generator && !f.r#async && constructor == 0
+    let shareable = shareable_leaf(f, constructor);
+    Ok(PreparedBody::Leaf(Leaf { shareable, ..leaf }))
+}
+
+/// Scratch subtrees use the deferred grammar guards, with one root binding
+/// environment per function. Nested lexical environments keep eager syntax.
+pub(super) struct ScratchBody<'a> {
+    node: ScratchNode<'a>,
+    scanned: Scan<'a, true>,
+    children: Vec<ScratchBody<'a>>,
+}
+pub(super) fn scratch_function<'a>(f: &'a Function<'a>) -> Option<ScratchBody<'a>> {
+    scratch_node(ScratchNode::Function(f))
+}
+pub(super) fn scratch_arrow<'a>(f: &'a ArrowFunctionExpression<'a>) -> Option<ScratchBody<'a>> {
+    scratch_node(ScratchNode::Arrow(f))
+}
+fn scratch_node(node: ScratchNode<'_>) -> Option<ScratchBody<'_>> {
+    scratch_node_depth(node, 0)
+}
+fn scratch_node_depth(node: ScratchNode<'_>, depth: usize) -> Option<ScratchBody<'_>> {
+    if depth > 64 { return None; }
+    let (span, params, block, expression, private_name) = match node {
+        ScratchNode::Function(f) => {
+            if f.r#async || f.generator { return None; }
+            (f.span, f.params.as_ref(), f.body.as_deref(), None,
+                (!f.is_declaration()).then(|| f.id.as_ref().map(|id| id.name.as_str())).flatten())
+        }
+        ScratchNode::Arrow(f) => {
+            if f.r#async { return None; }
+            let (block, expression) = match &f.body {
+                ArrowFunctionBody::FunctionBody(body) => (Some(body.as_ref()), None),
+                body => (None, body.as_expression()),
+            };
+            (f.span, f.params.as_ref(), block, expression, None)
+        }
+    };
+    let facts = ScratchFacts { references: Vec::new(), names: Default::default(), utf16: false, this: false, new_target: false, children: Vec::new() };
+    let mut scanned = scan_facts::<true>(span, params, block, expression, private_name, Some(facts)).ok()?;
+    if scanned.complex_layout || non_simple(params) || scanned.facts.as_ref()?.utf16 { return None; }
+    // Prove the complete subtree eligible before running its semantic checker.
+    // A late unsupported child must not make us validate this parent and then
+    // validate the same descendants again through the eager retry.
+    let children = std::mem::take(&mut scanned.facts.as_mut()?.children).into_iter()
+        .map(|child| scratch_node_depth(child, depth + 1)).collect::<Option<Vec<_>>>()?;
+    Some(ScratchBody { node, scanned, children })
+}
+impl ScratchBody<'_> {
+    pub(super) fn finish(self, scopes: &oxc_semantic::Scoping, source: &str) -> Option<oxc_parser::FunctionBodySummary> {
+        use oxc_span::GetSpan;
+        let (root, span, strict, shareable) = match self.node {
+            ScratchNode::Function(f) => {
+                let block = f.body.as_deref()?;
+                (f.scope_id.get()?, block.span, block.directives.iter().find(|d| d.directive == "use strict").map(|d| d.span), shareable_leaf(f, 0))
+            }
+            ScratchNode::Arrow(f) => {
+                let strict = match &f.body { ArrowFunctionBody::FunctionBody(body) => body.directives.iter().find(|d| d.directive == "use strict").map(|d| d.span), _ => None };
+                (f.scope_id.get()?, f.body.span(), strict, false)
+            }
+        };
+        let scanned = self.scanned;
+        let uses = scanned.facts?;
+        let mut declarations = Vec::new();
+        for &symbol in scopes.get_bindings(root).values() {
+            let declaration_span = scopes.symbol_span(symbol);
+            if declaration_span.start < span.start { continue; }
+            let flags = scopes.symbol_flags(symbol);
+            declarations.push(oxc_parser::SummaryDeclaration { span: declaration_span,
+                name: oxc_parser::SummaryName::new(declaration_span, scopes.symbol_name(symbol), source).name, flags });
+        }
+        declarations.sort_unstable_by_key(|d| d.span.start);
+        let mut free: foldhash::HashMap<&str, (oxc_span::Span, bool, bool)> = Default::default();
+        for id in uses.references {
+            let reference = scopes.get_reference(id.reference_id.get().unwrap());
+            if reference.symbol_id().is_some_and(|symbol| scopes.symbol_scope_id(symbol) == root) { continue; }
+            free.entry(id.name.as_str()).and_modify(|(_, read, write)| {
+                *read |= reference.is_read(); *write |= reference.is_write();
+            }).or_insert((id.span, reference.is_read(), reference.is_write()));
+        }
+        let mut references: Vec<_> = free.into_iter().map(|(name, (span, read, write))| oxc_parser::SummaryReference {
+            span, name: oxc_parser::SummaryName::new(span, name, source).name, read, write,
+        }).collect();
+        references.sort_unstable_by_key(|r| r.span.start);
+        let mut children = Vec::with_capacity(self.children.len());
+        for child in self.children {
+            let (child_span, id, params, declaration, arrow) = match child.node {
+                ScratchNode::Function(f) => (f.span, f.id.as_ref(), f.params.as_ref(), f.is_declaration(), false),
+                ScratchNode::Arrow(f) => (f.span, None, f.params.as_ref(), false, true),
+            };
+            let body = child.finish(scopes, source)?;
+            let name = |id: &BindingIdentifier<'_>| oxc_parser::SummaryName::new(id.span, id.name.as_str(), source);
+            let params_names = params.items.iter().map(|p| match &p.pattern {
+                BindingPattern::BindingIdentifier(id) => Some(name(id)), _ => None,
+            }).collect::<Option<Vec<_>>>()?;
+            children.push(oxc_parser::SummaryChild { scope: 0, span: child_span, name: id.map(name),
+                params_span: params.span, params: params_names, declaration, arrow, body });
+        }
+        let mut names: Vec<_> = uses.names.into_iter().map(|(name, span)| oxc_parser::SummaryName::new(span, name, source)).collect();
+        if children.is_empty() {
+            // No descendant can capture a leaf's locals. First-call parsing
+            // reconstructs them; preparation needs only its external uses.
+            // Keep the names in the static-name ABI without materializing
+            // local semantic symbols or catalog bindings.
+            names.extend(declarations.drain(..).map(|d| oxc_parser::SummaryName { span: d.span, name: d.name }));
+        }
+        Some(oxc_parser::FunctionBodySummary {
+            span, declarations, scopes: Vec::new(),
+            references,
+            names,
+            strict,
+            this: uses.this, new_target: uses.new_target, nodes: scanned.nodes, shareable, children,
+        })
+    }
+}
+
+fn shareable_leaf(f: &Function<'_>, constructor: u8) -> bool {
+    f.id.is_none() && !f.generator && !f.r#async && constructor == 0
         && f.params.items.is_empty() && f.params.rest.is_none()
         && f.body.as_ref().is_some_and(|body| body.statements.iter().all(|statement| match statement {
             Statement::EmptyStatement(_) => true,
@@ -310,8 +511,7 @@ pub(super) fn function_plan<'a>(
                 Expression::BooleanLiteral(_) | Expression::NullLiteral(_)
                     | Expression::NumericLiteral(_) | Expression::StringLiteral(_))),
             _ => false,
-        }));
-    Ok(PreparedBody::Leaf(Leaf { arrow: false, suspension: u8::from(f.generator) | (u8::from(f.r#async) << 1), constructor, estimated: estimated.nodes * 8, shareable }))
+        }))
 }
 pub(super) fn arrow_plan<'a>(
     f: &'a ArrowFunctionExpression<'a>,
@@ -323,14 +523,20 @@ pub(super) fn arrow_plan<'a>(
         body => (None, body.as_expression()),
     };
     let estimated = scan(f.span, &f.params, body, expression, None)?;
+    let leaf = Leaf { arrow: true, suspension: u8::from(f.r#async) << 1, constructor: 0, estimated: estimated.nodes * 8, shareable: false };
     if estimated.children != 0 {
         if estimated.complex_layout { return Err("nested lexical/pattern layout"); }
         if non_simple(&f.params) { return Err("nested non-simple parameters"); }
-        let mut body = emit_arrow(f, scopes, fields, true).map_err(|_| "native creation plan")?;
-        body.deferred = Some(estimated.nodes * 8);
-        return Ok(body.into());
+        if !fields.compact_creation_plans {
+            let mut body = emit_arrow(f, scopes, fields, true).map_err(|_| "native creation plan")?;
+            body.deferred = Some(estimated.nodes * 8);
+            return Ok(body.into());
+        }
+        let plan = CreationPlan::from_syntax(leaf, f.span, &f.params, body, expression,
+            f.scope_id.get().ok_or("missing arrow scope")?, scopes, fields, None).ok_or("native creation plan")?;
+        return Ok(PreparedBody::Plan(Box::new(plan)));
     }
-    Ok(PreparedBody::Leaf(Leaf { arrow: true, suspension: u8::from(f.r#async) << 1, constructor: 0, estimated: estimated.nodes * 8, shareable: false }))
+    Ok(PreparedBody::Leaf(leaf))
 }
 
 /// Reparse only this bounded range, with the enclosing strictness and grammar

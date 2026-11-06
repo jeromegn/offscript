@@ -1,127 +1,129 @@
-# Lazy native compiler initialization and the remaining floor
+# Host startup text and relocation data
 
-Branch `agent/mem-retained`, base `cd7e50ac`. First win: `e1d79c0e`.
-No parsing, catalog, bytecode emission, guest layout or unit-format change;
-the tiered lazy identity remains v74.
+Branch `agent/mem-retained`, merged `a71575b5` at `6383d57d` (unit cache
+identity v86). This session changes only Linux x86-64 optimized CLI placement
+hints and diagnostic tools. Evidence is under `target/mem-retained/session11/`
+(uncommitted). Previous allocator, borrowed-manifest and lazy-compiler changes
+remain in effect.
 
-## Implementation and cost
+## Cost and change
 
-Ferroscript's Cranelift engines keep validated immutable target/flag metadata
-and prepared configuration. Actual primary and quick Compiler objects and
-context pools are constructed separately, once, on their first compilation.
-Compatibility hashing, config getters, host checks and deserialization use the
-metadata, including branch protection, without constructing either backend.
-Invalid flags and target constraints still fail at Engine creation. Bytecode
-preparation continues to use its existing worker; native compilation workers
-are not started by cache hits. Cached executable runtime code is still needed.
+A cached runtime still touches scattered executable pages during host setup,
+metadata decoding, source preparation and teardown. Linux fault-around maps
+neighboring functions that were never executed. This is fixed process startup
+cost, rather than per-guest-operation allocation traffic.
 
-Cold Script runtime compilation packages the fixed CLI shell and both entry
-modes before publishing its native runtime artifact. Uncached/invalid native
-artifacts retain compilation fallback. Quick entries bind actual quick settings;
-without a quick compiler the two entry modes share one artifact. Bowser hosts
-using their own bootstrap/bundle path should include `prepare_tier0_entry` in
-artifact creation; no external Bowser checkout was modified.
+The startup layout adds 112 function-section hints from cached-runtime,
+source-cold print/dom-shim fault and instruction samples. Moving those functions
+together avoids bringing in cold neighbors. No code is removed, no calls are
+redirected, and no runtime allocation, copying, cache or retention is added.
+Unmatched sections keep ordinary placement. Existing platform/profile guards
+and `FERROSCRIPT_HOST_STARTUP_LAYOUT=0` still apply. Runtime and unit formats
+are unchanged; no additional cache identity bump is needed.
 
-The fixed entry's 528 encoded Wasm bytes are also stored with the runtime,
-plus an eight-byte checksum. This avoids per-process entry encoding even when
-native code was already cached. A missing or corrupt record regenerates it.
-The encoder is a separate cold function so cache hits avoid its code pages.
-The filename binds executable build, runtime version/options and runtime ID.
-The existing 48-runtime-file bound applies, with an additional 64 KiB limit
-per encoded entry. Loading truncates the checksum in place; no second payload
-copy or new process-level root cache is introduced. Existing eight-entry
-Engine/Module caching and preparation-pool limits/releases remain in force.
+`bench/tier0/host-resident-profile.py` reads present PTE bits from a stopped
+process's pagemap, or saved file-page offsets, and intersects them with ELF
+sections and symbol extents. JSON includes attribution by defining crate and
+function, with padding separate and overlapping aliases counted once.
+Generic instantiations belong to their defining crate (for example core drop
+code), not necessarily to the type appearing in their arguments. These are
+resident bytes, **not executed instructions**; mincore alone cannot establish
+process RSS. Example:
 
-Concurrent cold callers previously could return before another same-process
-writer published the runtime cache file, causing unexpected native compilation
-in a subsequent warmed engine. Cold runtime/shell misses now serialize and
-recheck; hits take no lock. The runtime is published last as the readiness
-marker. A host's Wasm-provider callback runs before the lock, allowing it to
-prepare dependencies. No Store or source is retained by these locks.
+```
+python3 bench/tier0/host-resident-profile.py --binary PATH --pid PID --output OUT.json
+```
 
-## Measurements
+`host-text-profile.py` now documents instruction sampling and preserves the
+loader-metadata boundary symbols when regenerating the linker script. It
+previously dropped these required symbols. Missing hints remain harmless.
 
-Evidence is under `target/mem-retained/session6/` (uncommitted). Release binaries
-were built through `scripts/agent-cargo.sh rustc --release`; the reference library
-was rebuilt from exactly `cd7e50ac`. Diagnostic source is identical for reference
-and candidate. CPU 10, one compiler thread, one Rayon thread, private per-binary
-caches, three samples per round. No checkpoint gates were run.
+## Focused measurements
 
-`rss-measure.py` results below are the latest repeated round's **median** wait4
-peak/fault counts, not the helper's minimum-RSS summary. Both probes perform the
-same engine-seeding/program-wrapper startup before measuring preparation.
+Release CLIs, one compiler/Rayon thread, cached runtime/engine artifacts,
+source-cold private cache per process. Artifacts are rekeyed between the
+layout-only binaries; runtime formats and content are identical. Every run
+checks exact output. These are focused comparisons, not checkpoint gates.
+The page is dom-shim + base from the earlier e2e fixture.
 
-| Source | Reference peak KiB | Final peak KiB | Reference / final minor faults |
-| --- | ---: | ---: | ---: |
-| print(0) | 32,528 | 32,352 | 2,712 / 2,732 |
-| dom-shim.js | 33,260 | 33,152 | 2,778 / 2,787 |
-| base.js | 110,400 | 110,136 | 28,491 / 28,506 |
+Nine alternating pairs on CPU 9, direct-child wait4 medians:
 
-A separate fresh-cache round gave reference/final peaks of 35,496/33,200,
-36,128/33,884 and 113,360/110,984 KiB respectively. Within-round samples were
-close; cache-seeding cohorts move mapped-code RSS by several MiB. Both final
-paired rounds pass the 5% peak/fault budget; do not infer a precise small-probe
-RSS speedup from these differences. An earlier encoder placement regressed
-small-probe RSS and was replaced by the cold-function version reported here.
-
-`e2e.py`, tiered/default threshold, shared engines seeded, latest repeated round:
-
-| Metric | Reference | Final | Change |
-| --- | ---: | ---: | ---: |
-| Instructions | 1,272,702,540 | 1,216,170,069 | -4.44% |
-| Perf page faults | 28,246 | 27,021 | -4.34% |
-| wait4 peak RSS KiB | 153,984 | 148,372 | -3.64% |
-
-The other final round was 1,216,140,573 instructions, 26,969 faults and
-148,324 KiB. Both return the expected page check. The page tiers one hot body;
-it is not the infinity-threshold no-compiler test. This recovers about 5.5 MiB
-of page peak, not the requested full 10 MiB.
-
-## Live floor and next target
-
-Three source-cold standalone print snapshots, runtime/shell/entry artifacts
-seeded separately: lazy initialization alone versus final encoded-entry cache.
-These are live smaps observations, distinct from process peak measurements.
-
-| Run-phase category, KiB | Lazy initialization only | Final |
+| Workload | Peak RSS KiB before -> after | Minor faults before -> after |
 | --- | ---: | ---: |
-| RSS | 28,404 | 27,244 |
-| Host executable code | 11,388 | 10,192 |
-| Host data/rodata | 2,944 | 2,996 |
-| Native artifacts | 6,584 | 6,584 |
-| Anonymous mappings | 5,160 | 5,116 |
+| print(0) | 19,292 -> **18,440** | 1,571 -> **1,568** |
+| dom-shim.js | 20,816 -> **19,648** | 1,659 -> **1,650** |
+| dom + base page | 116,308 -> **115,484** | 24,781 -> **24,768** |
 
-Group medians need not sum exactly. Saving about 1.1 MiB here is principally
-code residency, not a large freed compiler allocation. The shared runtime alone
-accounts for 6,536 KiB: 5,324 executable, 820 read-only and 388 writable KiB,
-plus its header. Other shell/entry artifacts total only 48 KiB.
+Page perf medians: instructions 1,249,849,321 -> 1,249,815,923 (-0.003%);
+cycles 898,063,237 -> 899,618,519 (+0.17%); user page faults
+24,096 -> 24,109 (+0.054%). CLI size is unchanged: **88,833,192 bytes**.
 
-The diagnostic now records present executable file pages through pagemap,
-without reading/faulting that code. Symbol-span attribution measures resident
-pages, not which functions executed. A separate cached-script minor-fault
-profile observed 83 distinct faulting runtime RX pages, all with guest-code
-IPs, against 5,324 KiB resident RX in smaps. This is consistent with substantial
-file fault-around; prefetched pages may subsequently execute, so 332 KiB is
-not a measured complete instruction working set. Next investigate packing
-bootstrap callees (install_globals/module_start and property helpers). Merely
-disabling fault-around may exchange RSS for faults and breach the fault gate.
-The remaining floor is mostly mapped code, not another obvious 10 MiB buffer.
+An earlier seven-pair CPU 10 run gives print/dom/page peak RSS
+19,344/20,804/116,164 -> 18,624/19,500/113,076 KiB, with faults
+1,571/1,661/24,776 -> 1,571/1,645/24,761. Instructions rose 0.015%; cycles
+rose 5.7%. The quieter repeat above did not reproduce the cycle increase.
+A byte-identical safe-ICF control also had a 19% cycle difference on CPU 10;
+shared-host timing and allocator decay make small RSS/cycle changes noisy.
+The repeated small-script RSS reduction and text attribution support the win;
+no precise page-RSS saving beyond the reported medians is claimed.
 
-## Validation and handoff
+## Attribution and remaining data
 
-Four focused unit tests pass together: metadata/deserialization without native
-initialization, concurrent first native compilation, cached interpreter-only
-execution, standalone threshold-2/infinity semantics, and raw-entry corruption
-recovery. The concurrent cold-cache selection passed four consecutive fresh
-runs after publication was fixed. The text-encoder selection also passes.
-The final cold-function build passes all four focused tests and the filtered,
-encode-checked standalone corpus at threshold 2 (two cases, no failures) and
-independent corpus at infinity (two cases, zero native compilations).
-`git diff --check` and `scripts/agents.py check --path .` pass.
+End-of-print pagemap snapshots (diagnostic preload only): resident host text
+7,402 -> 6,806 KiB. A separately stopped, freshly prepared
+`print(0); while(true) {}` process gives 7,598 -> 6,842 KiB. Source-cache hits
+omit preparation code, so these must not be compared with source-cold runs.
+The preload snapshots attribute resident text as follows (KiB):
 
-Integrator Test262 directories: `built-ins/eval`,
-`built-ins/Function/prototype/toString`, `language/expressions/arrow-function`,
-`language/statements/async-generator`. No Test262, Zoo, broad correctness gates
-or cycle measurements were run; the integrator should run those gates and
-repeat the seeded-cache RSS comparison. Runtime bootstrap code placement is
-the next supported investigation; parser/preparer work remains with mem-prep.
+| Defining crate/group | Before | After |
+| --- | ---: | ---: |
+| ferroscript | 1,205 | 1,076 |
+| core | 1,169 | 990 |
+| alloc | 642 | 542 |
+| wasmtime | 569 | 564 |
+| std | 449 | 424 |
+| hashbrown | 377 | 368 |
+| wasmtime_internal_cranelift | 198 | 146 |
+| Boa crates combined | 269 | 226 |
+
+Large resident neighbors include wasmparser's Operator formatter and compiler
+translation code. Their residency does not show they run on a cache hit.
+No Boa usage was edited. Anonymous/C/padding and generic core code prevent
+these crate totals from being a complete subsystem ownership attribution.
+
+There are **71,827 relative relocations**. `.data.rel.ro` contains 42,611
+pointers into rodata, 14,644 into text, and 4,218 into RELRO itself.
+The loader writes 291 RELRO pages and 21 GOT pages. Resident section bytes
+remain about 1,164 KiB RELRO and 78 KiB GOT after placement. Packing input
+records cannot eliminate these relocated target pages.
+
+Tested `-Wl,--icf=safe`: byte-identical CLI, no benefit. Tested
+`-Wl,-z,pack-relative-relocs`: `.rela.dyn` shrinks to 3,432 bytes plus a
+20,472-byte RELR section; CLI shrinks 1,703,192 bytes to 87,130,000.
+Five CPU 9 pairs give print/dom/page faults 1,567/1,649/24,769 ->
+1,541/1,623/24,748. Peak RSS 18,544/19,624/115,404 ->
+18,344/19,844/115,164 KiB; no consistent RSS gain. RELRO/GOT sizes remain
+unchanged. This adds `GLIBC_ABI_DT_RELR` (glibc 2.36), so it is **not enabled**:
+the current mandatory baseline stays glibc 2.34. Existing consumed-RELA
+page discard already removes most steady input residency.
+
+Further data reduction needs fewer absolute pointers, not just relocation
+packing. One anonymous 70,512-byte char-to-slice table matches regex-syntax's
+simple case-fold table; TypeScript diagnostic tables are another candidate.
+Compact offsets or narrower dependency features merit separate validation;
+blanket Unicode disabling, unsafe ICF and changing PIE are not proposed.
+
+## Validation and integration
+
+Release CLI exact-output checks pass at threshold 2 for
+`tier0-deferred-name-integrity`, `tier0-linked-units`, `intl-number-format`
+and `temporal-zoned`; CLI help passes. All measured print/dom/page runs pass.
+Diagnostic scripts compile, and attributed function-byte totals equal the
+executable section-byte totals in both saved captures. Diff whitespace and
+`scripts/agents.py check --path .` pass.
+
+No local Test262 or checkpoint gates were run. Integrator Test262 selections:
+`language/expressions/call`, `language/expressions/new`, `intl402/NumberFormat`.
+Next: run the integrator's quiet gates and refresh hints after Boa removal.
+Residual text is still mostly fault-around neighbors; RELRO remains dirty
+because its absolute pointer targets must retain relocated values.

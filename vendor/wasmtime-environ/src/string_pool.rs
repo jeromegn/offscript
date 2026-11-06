@@ -30,6 +30,10 @@ pub struct StringPool {
     /// `self.strings`) to its `Atom`.
     map: mem::ManuallyDrop<TryHashMap<&'static str, Atom>>,
 
+    /// Deserialized pools use four bytes per string instead of a hash table.
+    /// The mutable hash index is materialized only on insertion.
+    sorted: Option<TryVec<Atom>>,
+
     /// Strings in this pool. These must never be mutated or reallocated once
     /// inserted.
     strings: mem::ManuallyDrop<TryVec<Box<str>>>,
@@ -148,20 +152,33 @@ impl<'de> serde::de::Deserialize<'de> for StringPool {
                 let mut pool = StringPool::new();
 
                 if let Some(len) = seq.size_hint() {
-                    pool.map.reserve(len).map_err(|oom| A::Error::custom(oom))?;
                     pool.strings
                         .reserve(len)
                         .map_err(|oom| A::Error::custom(oom))?;
                 }
 
                 while let Some(s) = seq.next_element::<TryString>()? {
-                    debug_assert_eq!(s.len(), s.capacity());
-                    let s = s.into_boxed_str().map_err(|oom| A::Error::custom(oom))?;
-                    if !pool.map.contains_key(&*s) {
-                        pool.insert_new_boxed_str(s)
-                            .map_err(|oom| A::Error::custom(oom))?;
-                    }
+                    let s = s.into_boxed_str().map_err(A::Error::custom)?;
+                    pool.strings.push(s).map_err(A::Error::custom)?;
                 }
+                let mut sorted = TryVec::new();
+                sorted
+                    .reserve(pool.strings.len())
+                    .map_err(A::Error::custom)?;
+                for i in 0..pool.strings.len() {
+                    sorted.push(Atom::new(i)).map_err(A::Error::custom)?;
+                }
+                sorted.sort_unstable_by(|a, b| pool[*a].cmp(&pool[*b]));
+                // Preserve the old decoder's first-occurrence deduplication
+                // even for sequences not produced by StringPool::serialize.
+                if sorted.windows(2).any(|w| pool[w[0]] == pool[w[1]]) {
+                    let mut unique = StringPool::new();
+                    for s in pool.strings.iter() {
+                        unique.insert(s).map_err(A::Error::custom)?;
+                    }
+                    return Ok(unique);
+                }
+                pool.sorted = Some(sorted);
 
                 Ok(pool)
             }
@@ -178,8 +195,21 @@ impl StringPool {
 
     /// Insert a new string into this pool.
     pub fn insert(&mut self, s: &str) -> Result<Atom, OutOfMemory> {
-        if let Some(atom) = self.map.get(s) {
-            return Ok(*atom);
+        if let Some(atom) = self.get_atom(s) {
+            return Ok(atom);
+        }
+        if self.sorted.is_some() {
+            // Build off to the side: a fallible insertion must leave the
+            // compact lookup usable when allocation fails.
+            let mut map = TryHashMap::with_capacity(self.strings.len() + 1)?;
+            for (index, string) in self.strings.iter().enumerate() {
+                // SAFETY: as in insert_new_boxed_str, the boxed strings stay
+                // immutable and the map is dropped before their owner.
+                let string = unsafe { mem::transmute::<&str, &'static str>(string) };
+                map.insert(string, Atom::new(index))?;
+            }
+            *self.map = map;
+            self.sorted = None;
         }
 
         self.map.reserve(1)?;
@@ -215,7 +245,13 @@ impl StringPool {
     /// Get the `Atom` for the given string, if it has already been inserted
     /// into this pool.
     pub fn get_atom(&self, s: &str) -> Option<Atom> {
-        self.map.get(s).copied()
+        match &self.sorted {
+            Some(sorted) => sorted
+                .binary_search_by(|atom| self[*atom].cmp(s))
+                .ok()
+                .map(|index| sorted[index]),
+            None => self.map.get(s).copied(),
+        }
     }
 
     /// Does this pool contain the given `atom`?
