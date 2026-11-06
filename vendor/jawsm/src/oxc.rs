@@ -1096,7 +1096,8 @@ impl WasmTranslator {
             ClassElement::MethodDefinition(m) if m.kind != MethodDefinitionKind::Constructor => Some(m),
             _ => None,
         }).collect();
-        let mut code = self.oxc_class_setup(&plan, class.id.as_ref().map(|id| id.name.as_str()).or(inferred), inferred_key.filter(|_| class.id.is_none()), code, |translator, index| {
+        let heritage_code = class.heritage.as_ref().map(|h| self.oxc_expression(&h.expression));
+        let mut code = self.oxc_class_setup(&plan, class.id.as_ref().map(|id| id.name.as_str()).or(inferred), inferred_key.filter(|_| class.id.is_none()), heritage_code, code, |translator, index| {
             let m = methods[index];
             translator.oxc_closure(&Function { params: &m.value.params, body: m.value.body.as_deref(), expression: None, arrow: false, suspension: u8::from(m.value.generator) | (u8::from(m.value.r#async) << 1) }, translator.oxc_method_start(m), false)
         });

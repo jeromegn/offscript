@@ -18,6 +18,7 @@ use tarnik_ast::{InstructionsList, WasmType as T, WatInstruction as W};
 pub(crate) enum Heritage {
     Identifier(String),
     Null,
+    Expression,
 }
 pub(crate) struct Method {
     key: Vec<u16>,
@@ -74,10 +75,7 @@ pub(crate) fn plan(class: &o::Class<'_>) -> Option<Class> {
 }
 fn native_shape(class: &o::Class<'_>) -> bool {
     class.heritage.as_ref().is_none_or(|h| {
-        matches!(
-            h.expression.get_inner_expression(),
-            o::Expression::Identifier(_) | o::Expression::NullLiteral(_)
-        )
+        crate::oxc::expression(&h.expression)
     }) && class.body.body.iter().all(|element| match element {
         o::ClassElement::MethodDefinition(m) => {
             !m.computed
@@ -105,7 +103,7 @@ fn build_plan(class: &o::Class<'_>) -> Option<Class> {
         None => None,
         Some(o::Expression::Identifier(id)) => Some(Heritage::Identifier(id.name.to_string())),
         Some(o::Expression::NullLiteral(_)) => Some(Heritage::Null),
-        _ => return None,
+        Some(_) => Some(Heritage::Expression),
     };
     let mut methods = Vec::new();
     let mut private = Vec::new();
@@ -1082,7 +1080,7 @@ impl WasmTranslator {
                 W::call("$fs_function_with_site"),
             ]
         };
-        let mut code = self.oxc_class_setup(plan, plan.name.as_deref().or(inferred), None, code, |translator, index| {
+        let mut code = self.oxc_class_setup(plan, plan.name.as_deref().or(inferred), None, None, code, |translator, index| {
             let ClassElement::MethodDefinition(m) = &c.elements()[index] else {
                 unreachable!()
             };
@@ -1135,6 +1133,7 @@ impl WasmTranslator {
         plan: &Class,
         inferred: Option<&str>,
         inferred_key: Option<i32>,
+        heritage_code: Option<InstructionsList>,
         mut code: InstructionsList,
         mut method_code: impl FnMut(&mut Self, usize) -> InstructionsList,
     ) -> InstructionsList {
@@ -1161,10 +1160,11 @@ impl WasmTranslator {
             let superclass = self
                 .current_function()
                 .add_local("$oxc_superclass", T::Anyref);
-            code.extend(match heritage {
+            code.extend(heritage_code.unwrap_or_else(|| match heritage {
                 Heritage::Identifier(name) => self.oxc_read(name, false),
                 Heritage::Null => vec![W::i32_const(2), W::ref_i31()],
-            });
+                Heritage::Expression => unreachable!("native heritage expression"),
+            }));
             code.extend([
                 W::local_set(&superclass),
                 W::local_get(&superclass),
