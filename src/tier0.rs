@@ -205,7 +205,7 @@ pub(crate) struct Body {
     layouts: Vec<LexicalLayout>,
     layout_fixups: Vec<(usize, usize)>,
     patterns: Vec<(usize, u32)>,
-    islands: Vec<(usize, u8, u32, Vec<usize>)>,
+    islands: Vec<(usize, u8, u32, Vec<usize>, (u32, u32))>,
     names: Vec<String>,
     fixups: Vec<(usize, u32)>,
     scope_keys: Vec<u32>,
@@ -230,7 +230,7 @@ pub(crate) struct Body {
 impl Body {
     pub(crate) fn constructor(&self) -> u8 { self.constructor }
     pub(crate) fn island_requests(&self) -> Vec<(u8, u32)> {
-        self.islands.iter().map(|&(_, kind, ordinal, _)| (kind, ordinal)).collect()
+        self.islands.iter().map(|&(_, kind, ordinal, _, _)| (kind, ordinal)).collect()
     }
 }
 
@@ -307,7 +307,7 @@ struct Emitter<'a, 's> {
     declarations: std::collections::HashSet<u32>,
     environments: Vec<usize>,
     declaration_ordinals: HashMap<u32, u32>,
-    island_sites: HashMap<u32, (u8, u32)>,
+    island_sites: HashMap<u32, (u8, u32, u32)>,
     name_indices: HashMap<&'a str, u32>,
     next: u16,
     strict: bool,
@@ -424,11 +424,11 @@ impl<'a> Emitter<'a, '_> {
         self.body.code.extend(0u32.to_le_bytes());
     }
     fn island(&mut self, start: u32) -> Option<()> {
-        let &(kind, ordinal) = self.island_sites.get(&start)?;
+        let &(kind, ordinal, end) = self.island_sites.get(&start)?;
         // Statement/declaration initializers borrow the function var Scope in
         // the fourth argument. Expression helpers borrow constructor metadata.
         self.op(if matches!(kind, 11 | 12) { Op::Pattern } else { Op::Closure });
-        self.body.islands.push((self.body.code.len(), kind, ordinal, self.environments.clone()));
+        self.body.islands.push((self.body.code.len(), kind, ordinal, self.environments.clone(), (start, end)));
         self.body.code.extend(0u32.to_le_bytes());
         Some(())
     }
@@ -2227,7 +2227,7 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
     if let Some(expression) = expression { island_plan.visit_expression(expression); }
     // Regexp creation reads no borrowed bindings. Keep a leaf's register
     // locals and avoid allocating a Scope just to create the literal.
-    let has_islands = island_plan.sites.values().any(|&(kind, _)| !matches!(kind, 0 | 14));
+    let has_islands = island_plan.sites.values().any(|&(kind, _, _)| !matches!(kind, 0 | 14));
     // Regexp/template site helpers borrow no constructor state. Other
     // contextual expression islands retain the complete native fallback.
 
@@ -2493,7 +2493,7 @@ pub(crate) fn owners(translator: &mut jawsm::WasmTranslator, stubs: &[jawsm::laz
         for creation in &body.creations {
             creation_environments.entry((owner, creation.end)).or_default().push(creation);
         }
-        for (_, kind, ordinal, environments) in &body.islands {
+        for (_, kind, ordinal, environments, _) in &body.islands {
             island_environments.insert((owner, *kind, *ordinal), environments);
         }
     }
@@ -2679,7 +2679,7 @@ fn place_inner(translator: &mut jawsm::WasmTranslator, stubs: &[jawsm::lazy::Laz
             let helper = patterns.get(&(stub.candidate, ordinal)).with_context(|| format!("missing tier0 pattern declaration {ordinal}"))?;
             patches.push(((at + operand) as u32, helper.clone()));
         }
-        for (operand, kind, ordinal, _) in body.islands {
+        for (operand, kind, ordinal, _, _) in body.islands {
             let helper = islands.get(&(stub.candidate, kind, ordinal)).context("missing tier0 native island")?;
             if contextual_islands.contains(&(stub.candidate, kind, ordinal)) {
                 body.code[operand - 1] = if matches!(kind, 11 | 12) { Op::DerivedPattern } else { Op::DerivedClosure } as u8;

@@ -2,6 +2,13 @@ use anyhow::Result;
 use tarnik_ast::{Global, WasmType as T, WatInstruction as W, WatModule};
 
 pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: bool) -> Result<()> {
+    // Borrowed helpers use the raw frame ABI; no Function allocation, healing,
+    // protocol entry or call-count adjustment belongs at this boundary.
+    let body = if function_tables { "i32.wrap_i64 return_call_indirect $fs_js_code_table (type $JSFunc)" }
+        else { "struct.get $Function $func return_call_ref $JSFunc" };
+    crate::ecmascript::raw(module, "fs_tier0_deferred",
+        &[("$scope", T::r#ref("$Scope")), ("$this", T::Anyref), ("$arguments", T::r#ref("$JSArgs")), ("$meta", T::Anyref), ("$site", T::I32)],
+        Some(T::Anyref), &[], &format!("local.get $scope local.get $this local.get $arguments local.get $meta local.get $site i32.load offset=16 call $fs_lazy_body {body}"));
     let constructor_params = &[("$scope", T::r#ref("$Scope")), ("$this", T::Anyref), ("$arguments", T::r#ref("$JSArgs")), ("$meta", T::Anyref)];
     let construct_only = "local.get $meta call $is_new_target i32.eqz if call $fs_class_constructor_call_error end";
     crate::ecmascript::raw(module, "fs_tier0_default_base", constructor_params, Some(T::Anyref), &[],

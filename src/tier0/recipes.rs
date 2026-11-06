@@ -121,6 +121,7 @@ const CALLS: &[&str] = &[
     "$fs_tier0_run",
     "$fs_validate_global_lexical",
     "$fs_predeclare_global_lexical",
+    "$fs_tier0_deferred",
 ];
 const TYPES: &[&str] = &[
     "$Scope",

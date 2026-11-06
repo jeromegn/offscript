@@ -1,116 +1,109 @@
-# Direct tiered preparation
+# Oxc-only tiered script preparation
 
-This is a guarded migration, **not complete removal of Boa from every tiered
-preparation**. `src/tier0/direct.rs` prepares supported classic-script roots from
-one oxc parse, semantic pass and engine-owned catalog. Initial programs, page
-units, linked scripts and independent script snapshots use it. Tiering off keeps
-the existing pipeline.
+Stage 2b (`3114f752`) is merged. Tiered classic scripts now prepare through
+`src/tier0/direct.rs` for initial programs, page units, linked units and
+independent snapshots. Preparation constructs no source Boa AST, native source
+IR, selection tree or general native pass pipeline. Tiering off keeps the native
+pipeline. Runtime construction is separate, shared work.
 
-## Implemented path
+## Execution boundaries
 
-- Emit script-root bytecode, source descriptors, static-name prefixes, function
-  creation recipes, setup records and directories directly into unit data.
-- Emit only bodies reachable through interpreted parents. A function needing a
-  native island becomes a first-call native function; its descendants stay with
-  that native compilation. The existing compiler parses only that function's
-  source range on demand. This deliberately reduces interpreter coverage.
-- Use the existing shared runtime entry and lazy factory, with independently
-  linked namespace/source/name/recipe/bytecode relocations. Cache identity is v50.
-- Initial/page units encode small entry functions; they skip the general native
-  source-function passes. Custom hooks that generate native functions keep their
-  passes. The String layout specialization is still needed for runtime ABI parity.
-- Preserve script completion values and finally completion, global validation,
-  lexical TDZs, function declaration attributes, named-expression environments,
-  lexical `this`, strictness, function names/lengths and source reflection.
-- Native tier-ups/first calls run the catalog adapter over the wrapped function
-  range. Equal layouts are imported only after comparison. Differences and
-  synthetic scopes keep the native fallback and are reported with
-  `FERROSCRIPT_LAZY_STATS=1`. This does **not** enforce exact equality for the
-  incomplete catalog layouts.
+- Validate the complete script with oxc, including every deferred body; build
+  catalog scope facts and the complete static-name prefix once.
+- Emit bytecode only for functions reachable through interpreted parents.
+  Unsupported functions retain their existing first-call native descriptors.
+- Borrowed-frame islands (classes, object methods, regexp/template sites,
+  async/generator creators and declaration helpers) retain source ranges and
+  data recipes. Their first evaluation compiles a native helper from that range;
+  subsequent evaluations reuse its installed body.
+- Contextual arrows use a deferred creator with the original scope, this,
+  arguments and constructor metadata. The creator compiles when evaluated;
+  its returned functions preserve independent identity and captured state.
+- Unsupported roots use a deferred native script entry. Native lowering owns
+  their declaration instantiation and completion when that entry executes.
+- Unoptimized tables use a shared funcref trampoline/factory. Table/layout-mode
+  guards no longer send script preparation through the native frontend.
 
-## Guards and remaining work
+Native helper dispatch borrows the raw four-argument frame ABI. It allocates no
+JavaScript Function at each helper evaluation and bypasses ordinary call healing
+and budget adjustment. Its tail dispatch publishes the code index for shared
+scalar adapters. Helper installations use the existing lazy namespace, caches,
+linking and source relocation. Native source compilation (including eval and
+Function requests made during execution) still uses Boa syntax until stage 3.
 
-The old preparation path remains for an unsupported root (including root native
-islands and direct eval), contextual arrow creation, async/generator creation,
-unoptimized function tables, and layout-recording mode. Eval/Function/module
-preparation also retains its existing pipeline. Guards may add an oxc attempt
-before the old path; unsupported-root performance needs the integration gate.
+Initial and dynamic classic-script entry paths reject any tiered preparation
+that would fall through to the native frontend. Thus the corpus cannot silently
+pass by reverting to Boa. Existing direct-preparation tests also inspect phase
+records for native preparation and round-trip cached independent-unit metadata.
+Native compiles now use stage 2b's authoritative scope materialization, replacing
+the old guarded layout audit. Bytecode physical layouts remain in `Body`;
+by-name outer resolution bridges interpreted parents and native children.
 
-Interpreted parents continue using their bytecode environment layouts. Native
-outer accesses use the general by-name boundary (`nested=false`), so the 24
-storage differences and 5,032 synthetic/unmatched visits documented by the
-catalog lane cannot become incorrect fixed-slot reads. No unused NONE placement
-entry is retained per capture. This is compatible migration behavior, not the
-requested completed catalog-owned layout contract.
+## Format, ownership and costs
 
-The next step is to integrate stage 2b's complete layouts, retain/verify the
-required native layout contract, and emit deferred borrowed-frame islands and
-contextual creators instead of making their entire owning function native. In
-particular, base.js's large bootstrap is now deferred native work: this receipt
-measures preparation, not execution or first-call latency. Then remove the root,
-eval and layout guards. Do not treat the current checkpoint as that deliverable.
+Tiered lazy cache identity is **v51**. Deferred-helper tags live in the existing
+serialized body-context directory; contexts are shared by helper kind within a
+unit. The bytecode directory contains zero entries for deferred helpers. No
+placeholder function descriptor is retained for the script root.
 
-## Cost model and measurement
+Island planning retains start/end offsets in its existing site records, rather
+than allocating another map per emitted body. Source positions for deferred
+helpers are converted to UTF-16 in one ordered scan, avoiding repeated scans of
+the source prefix. The oxc arena/catalog and preparation maps die after emission;
+source and immutable descriptors use the existing program lifetime. No process
+cache or unbounded queue was added. Existing lazy native code caches own compiled
+helpers; source functions/objects are still created independently at evaluation.
 
-Preparation owns the oxc arena/scoping only until emission finishes. It retains
-source once through the existing registry and keeps descriptors/bytecode/recipes;
-there are no retained AST/interner/Boa shells or native helper trees on this
-path. Static identifier names are deduplicated as borrowed strings before UTF-16
-encoding, avoiding one allocation per reference. Final data flattening still
-copies segment bytes into the contiguous link payload. Initial units also retain
-a small duplicate directory. There are no new global caches or unbounded pools.
+Expected benefit: remove the remaining whole-script native preparation costs,
+particularly fixed costs on small scripts. This moves native compilation to
+execution; it does not establish an end-to-end improvement. First use still
+copies/wraps its source range, builds Boa syntax plus an oxc scope catalog, runs
+native passes, compiles Wasm and links it. Unsupported roots can move an entire
+script's native work to its entry. Initial data flattening still copies payload
+bytes, and initial units retain a small duplicate directory. No RSS claim.
 
-One before/after sample per source/configuration with
-`bench/tier0/prepare-measure.py`, CPU 10, cached runtime, frontend window only:
+## Validation
 
-| Source/config | Before instructions | After instructions | Change | Before/after time |
-|---|---:|---:|---:|---:|
-| base.js CLI | 8.999 G | 1.383 G | -84.6% | 1.940 / 0.231 s |
-| base.js Bowser | 9.003 G | 1.383 G | -84.6% | 1.778 / 0.221 s |
-| dom-shim.js CLI | 102.98 M | 55.85 M | -45.8% | 14.59 / 8.78 ms |
-| dom-shim.js Bowser | 102.89 M | 55.85 M | -45.7% | 25.89 / 17.68 ms |
+- Focused corpus at inf: deferred fixtures, native islands and lexical contexts,
+  both optimization configurations: 8 cases, 102 interpreter entries,
+  58 native compilations, zero failures. A further statement-island/deferred
+  selection passes 6 cases with 221 entries and 24 native compilations.
+- Focused corpus at 2 adds eval expressions: 10 cases, 95 interpreter entries,
+  73 native compilations, zero failures. Text/binary encoding check enabled.
+- Direct-preparation tests cover initial and independent linked units, source
+  metadata, cache round-trip and script completion (including deferred roots).
+  Linking covers both optimization settings at thresholds inf and 2, including
+  cross-script globals exported by a deferred root. Reentry checks cover both
+  interpreted and deferred roots; native root completion is local to each call.
+  The focused reentry test passes for both entry forms.
+- New JS regressions: `tier0-deferred-preparation` and `tier0-deferred-root`;
+  pass ordinary compilation with default and unoptimized options. The final
+  tagged-template/deferred selection passes 4 cases at threshold 2. A focused
+  independent-unit selection passes 4 cases at inf without hot compilation.
+- Test262 at threshold 2: `language/statements/with` and
+  `language/expressions/arrow-function`, 825/825 in the fast configuration.
+  The required optimized rerun also passes all 825 variants.
 
-These probes use the agent `test262` profile (opt-level 2, jawsm opt-level 0),
-**not release**. They are not comparable to the prompt's release counts. Other
-lanes were running; wall times are noisy, and these are single samples. The
-probe was frozen before the final empty-capture cleanup and root-direct-eval
-guard; the quoted effects belong to that feature build. The final cleanup's
-additional saving is expected, not measured. Integrator lane-check measures the
-final commit in release mode.
+## Checkpoint measurements and next step
 
-Remaining Bowser frontend phase counts (windows overlap):
+No checkpoint gates or performance measurements were run in this session, per
+lane instructions. The previous session's agent-profile preparation samples were
+base.js 1.383G instructions / 0.221s (Bowser) and dom-shim.js 55.85M / 17.68ms;
+**these are historical, not measurements of this commit**. Current preparation
+and first-use costs must be supplied by the integrator's checkpoint.
 
-| Phase | base.js | dom-shim.js |
-|---|---:|---:|
-| oxc parse | 348.95 M | 0.66 M |
-| oxc semantic | 233.51 M | 0.40 M |
-| function catalog | 316.69 M | 0.95 M |
-| static-name collection/materialization | 129.19 M | 0.35 M |
-| reachable body emission | 73.19 M | 0.65 M |
-| direct setup/data placement | 27.74 M | 10.88 M |
-| Boa parse/scopes, selection, native lowering | 0 | 0 |
+`examples/tier0_units.rs` now reports native compilation request/descriptor counts,
+translation time, Wasmtime time, link time and total compile time per visit.
+Run its independent dom-shim+base load at `FERROSCRIPT_TIER_THRESHOLD=inf`,
+`PROBE_CONFIG=quick`, with a private cold cache to identify first-use native
+compiles without hot tier-ups. Its existing frontend timings separate the two
+scripts. Threshold 2 additionally measures native promotion. Profile rows count
+cache misses; warm native-cache hits are not fresh compilations. Keep fixed
+runtime/engine compilation outside source preparation, as existing probes do.
 
-Wasm link-record bytes: base.js 3,622,621 -> 719; dom-shim.js 12,187 -> 13,595
-(+11.6%). Payload data is separate, so these are not total retained-memory
-measurements. No resident-memory or runtime/first-call improvement is claimed.
-Raw local receipt: `target/prep-no-boa/measure/results.json` (not committed).
-
-## Validation and integration
-
-The focused integration test covers initial scripts plus independent units in
-two realms, at thresholds infinity and 2, interpreted captures, first-call native
-children, strictness/name/source metadata and lexical this. The JS fixture is
-`tests/js/tier0-direct-preparation.js`; it also runs in ordinary module mode.
-
-Validation completed: two focused Rust integration tests pass (including cache
-metadata round-trip and script completion/finally results); the three-fixture
-threshold-2 corpus passes 6 cases with 33 interpreter entries and 18 compiles;
-the new JS regression passes default and unoptimized. Both Test262 directories
-pass all 793 variants / 442 files at threshold 2, first with the agent's fast
-configuration and then with `FERROSCRIPT_AGENT_TEST_OPTIMIZED=1`.
-`git diff --check` and `scripts/agents.py check --path .` pass. No checkpoint
-or Zoo gate was run; those remain with the integrator.
-
-Suggested lane-check Test262 directories: `language/expressions/function`,
-`language/statements/variable`; also exercise `language/statements/try`,
-`language/expressions/arrow-function` and global declaration/lexical fixtures.
+Integrator: run lane-check with `language/statements/with` and
+`language/expressions/arrow-function`; additional useful selections are
+`language/expressions/class`, `language/statements/async-function`,
+`language/statements/generators`, `language/statements/try` and
+`annexB/language/functions`. Replace Boa at these deferred compile points in
+stage 3, then assess native first-use cost before increasing interpreter coverage.

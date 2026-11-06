@@ -1,4 +1,4 @@
-//! Guarded oxc-to-data preparation. No native IR or Boa tree is constructed.
+//! Oxc-to-data preparation. Native source compilation is deferred to first use.
 use super::*;
 use crate::function_catalog::{FunctionCatalog, Kind};
 use oxc_ast_visit::{Visit, walk};
@@ -19,10 +19,11 @@ pub(crate) struct Prepared {
     pub bodies: HashMap<u32, Body>,
     pub names: BTreeSet<Vec<u16>>,
     declarations: HashSet<u32>,
+    deferred_root: bool,
 }
 
-/// The script root must be representable as bytecode. An unsupported function
-/// can instead compile on its first call, without parsing its body with Boa now.
+/// Validate every body with oxc. Unsupported bodies and script roots keep source
+/// ranges and compile on first use, without constructing a native AST here.
 pub(crate) fn prepare(source: &str) -> Result<Option<Prepared>> {
     let arena = oxc_allocator::Allocator::default();
     let mut parsed = crate::timings::time("oxc parse", || {
@@ -132,11 +133,31 @@ pub(crate) fn prepare(source: &str) -> Result<Option<Prepared>> {
             &mut reason,
         )
     });
-    let Some(root) = root.filter(|body| supported(body) && !body.has_direct_eval) else {
-        if crate::lazy::stats() {
-            eprintln!("ferroscript-direct: root fallback ({reason})");
-        }
-        return Ok(None);
+    let deferred_root = root.as_ref().is_none_or(|body| !supported(body));
+    let root = if deferred_root {
+        // The script still validates in full. Only execution asks the native
+        // compiler for an unsupported root; preparation retains no native AST.
+        super::emit_body(
+            FunctionInput {
+                params: &params,
+                body: None,
+                expression: None,
+                span: root_body.span,
+                scope_id: Some(scopes.root_scope_id()),
+                private_name: None,
+                arrow: true,
+                suspension: 0,
+                constructor: 0,
+                completion: false,
+                script: true,
+            },
+            scopes,
+            &catalog,
+            &mut reason,
+        )
+        .expect("empty script bytecode")
+    } else {
+        root.unwrap()
     };
     // Only bodies reachable through interpreted creations need bytecode now.
     // Native parents own their descendants until the parent's first compile.
@@ -181,6 +202,10 @@ pub(crate) fn prepare(source: &str) -> Result<Option<Prepared>> {
                 return;
             }
             let id = self.by_end[&f.span.end];
+            let facts = &self.catalog.functions[id as usize];
+            if facts.new_target || facts.super_property || facts.super_call || facts.direct_eval {
+                return;
+            }
             let body = super::emit_arrow(f, self.scopes, self.catalog).ok();
             if self.retain(id, body) {
                 walk::walk_arrow_function_expression(self, f);
@@ -216,12 +241,12 @@ pub(crate) fn prepare(source: &str) -> Result<Option<Prepared>> {
         bodies,
         names: names.1,
         declarations: names.2,
+        deferred_root,
     }))
 }
 
 fn supported(body: &Body) -> bool {
-    body.islands.is_empty()
-        && body.patterns.is_empty()
+    body.patterns.is_empty()
         && body.private_fixups.is_empty()
         && !body.derived_super_cell
         && body.constructor == 0
@@ -233,6 +258,7 @@ pub(crate) struct Emitted {
     pub count: usize,
     pub functions: Vec<crate::lazy::Function>,
     pub free: Vec<(i32, crate::lazy::Placed)>,
+    pub contexts: Vec<(u32, std::sync::Arc<jawsm::lazy::BodyContext>)>,
 }
 
 /// Emit descriptors and recipes directly into the unit's data segment. Captures
@@ -267,15 +293,10 @@ pub(crate) fn emit(
             continue;
         }
         let f = &prepared.catalog.functions[id as usize];
-        // Contextual arrows and methods need the general creator until their
-        // lexical cells/private environments are emitted directly.
-        if f.method
-            || f.asynchronous
-            || f.generator
-            || (f.kind == Kind::Arrow
-                && (f.new_target || f.super_property || f.super_call || f.direct_eval))
+        if f.kind == Kind::Arrow
+            && (f.new_target || f.super_property || f.super_call || f.direct_eval)
         {
-            return Ok(None);
+            continue;
         }
         if let Some(body) = prepared.bodies.get(&id) {
             pending.extend(body.creations.iter().map(|c| by_end[&c.end]));
@@ -288,7 +309,7 @@ pub(crate) fn emit(
         .enumerate()
         .map(|(id, &record)| (record, id as u32 + id_base))
         .collect();
-    // No unit changes until every creation passes the guard.
+    // Establish the complete static-name prefix before placing any data.
     for units in prepared.names {
         translator
             .module
@@ -401,39 +422,167 @@ pub(crate) fn emit(
     let mut stubs = Vec::with_capacity(active.len() + 1);
     let mut bodies = HashMap::new();
     let mut patches = Vec::new();
+    let mut contexts = Vec::new();
+    let mut helper_contexts = HashMap::new();
+    let mut deferred = Vec::new();
     for &record in &active {
         let id = ids[&record];
         let f = &prepared.catalog.functions[record as usize];
         stubs.push(stub(id, f.strict, f.length));
-        if let Some(mut body) = prepared.bodies.remove(&record) {
-            for creation in std::mem::take(&mut body.creations) {
-                patches.push((id, creation.at, recipes[&by_end[&creation.end]]));
-                body.code[creation.at - 1] = Op::RecipeClosure as u8;
-            }
+        if let Some(body) = prepared.bodies.remove(&record) {
             bodies.insert(id, body);
         }
     }
-    let root_id = active.len() as u32 + id_base;
-    let root_bindings: Vec<_> = prepared
-        .root
+    let root_id = u32::MAX; // provisional owner, remapped after helper descriptors
+    if prepared.deferred_root {
+        let at = 37;
+        prepared.root.code.truncate(36);
+        prepared.root.code.push(Op::RecipeClosure as u8);
+        prepared.root.code.extend(0u32.to_le_bytes());
+        prepared.root.code.push(Op::Return as u8);
+        deferred.push((
+            root_id,
+            at,
+            0,
+            0,
+            source.len() as u32,
+            prepared.catalog.functions[0].strict,
+        ));
+    }
+    bodies.insert(root_id, prepared.root);
+    for id in stubs
+        .iter()
+        .map(|stub| stub.id)
+        .chain(std::iter::once(root_id))
+    {
+        let Some(body) = bodies.get_mut(&id) else {
+            continue;
+        };
+        for creation in std::mem::take(&mut body.creations) {
+            let record = by_end[&creation.end];
+            let f = &prepared.catalog.functions[record as usize];
+            if f.kind == Kind::Arrow
+                && (f.new_target || f.super_property || f.super_call || f.direct_eval)
+            {
+                deferred.push((id, creation.at, 1, creation.start, creation.end, f.strict));
+            } else {
+                patches.push((id, creation.at, recipes[&record]));
+            }
+            body.code[creation.at - 1] = Op::RecipeClosure as u8;
+        }
+        for (at, kind, _, _, (start, end)) in std::mem::take(&mut body.islands) {
+            deferred.push((
+                id,
+                at,
+                16 + kind,
+                start,
+                end,
+                if id == root_id {
+                    prepared.catalog.functions[0].strict
+                } else {
+                    stubs[(id - id_base) as usize].strict
+                },
+            ));
+            body.code[at - 1] = if matches!(kind, 11 | 12) {
+                Op::RecipePattern
+            } else {
+                Op::RecipeClosure
+            } as u8;
+        }
+    }
+    // Stable ordering makes descriptor ids/cache payloads deterministic.
+    deferred.sort_unstable_by_key(|&(owner, at, ..)| (owner, at));
+    let mut offsets: Vec<_> = deferred.iter().map(|entry| entry.3).collect();
+    offsets.sort_unstable();
+    offsets.dedup();
+    let mut previous = 0;
+    let mut units = 0;
+    let positions: HashMap<_, _> = offsets
+        .into_iter()
+        .map(|at| {
+            units += source[previous..at as usize].encode_utf16().count() as u32;
+            previous = at as usize;
+            (at, units)
+        })
+        .collect();
+    for (owner, operand, tag, start, end, strict) in deferred {
+        let id = id_base + functions.len() as u32;
+        let start_unit = positions[&start];
+        functions.push(crate::lazy::Function {
+            candidate: crate::lazy::Candidate {
+                script: 0,
+                start,
+                end,
+                start_unit,
+                kind: jawsm::lazy::LazyKind::Expression,
+                global_name: false,
+                initializers: false,
+            },
+            enclosing_strict: strict,
+            strict,
+            expected_arguments: 0,
+            free: (0, 0),
+            batch: id,
+        });
+        contexts.push((
+            id,
+            helper_contexts
+                .entry(tag)
+                .or_insert_with(|| {
+                    std::sync::Arc::new(jawsm::lazy::BodyContext {
+                        preparation: Some(tag),
+                        ..Default::default()
+                    })
+                })
+                .clone(),
+        ));
+        let mut site = Vec::with_capacity(20);
+        site.extend(start_unit.to_le_bytes());
+        site.extend(0u32.to_le_bytes());
+        site.extend(0u32.to_le_bytes());
+        site.extend(0u32.to_le_bytes());
+        site.extend(id.to_le_bytes());
+        translator.module.data_offset = (translator.module.data_offset + 3) & !3;
+        let site = translator.module.add_raw_data(site);
+        translator
+            .module
+            .unit_lazy_sites
+            .as_mut()
+            .unwrap()
+            .push(site + 16);
+        let mut recipe = recipes::Direct::new(4);
+        recipe.local(0);
+        recipe.local(1);
+        recipe.local(2);
+        recipe.local(3);
+        recipe.address(site as u32);
+        recipe.call("$fs_tier0_deferred");
+        patches.push((owner, operand, recipe.finish(&mut translator.module)?));
+        stubs.push(stub(id, strict, 0));
+    }
+    let root = bodies.remove(&root_id).unwrap();
+    let root_id = id_base + functions.len() as u32;
+    bodies.insert(root_id, root);
+    for (owner, _, _) in &mut patches {
+        if *owner == u32::MAX {
+            *owner = root_id;
+        }
+    }
+    stubs.push(stub(root_id, prepared.catalog.functions[0].strict, 0));
+    let root_bindings: Vec<_> = bodies
+        .get(&root_id)
+        .unwrap()
         .scope_keys
         .iter()
-        .zip(&prepared.root.binding_flags)
-        .map(|(&key, &flags)| (prepared.root.names[key as usize].clone(), flags))
+        .zip(&bodies[&root_id].binding_flags)
+        .map(|(&key, &flags)| (bodies[&root_id].names[key as usize].clone(), flags))
         .collect();
-    for creation in std::mem::take(&mut prepared.root.creations) {
-        patches.push((root_id, creation.at, recipes[&by_end[&creation.end]]));
-        prepared.root.code[creation.at - 1] = Op::RecipeClosure as u8;
-    }
-    // Root bindings belong to the script environment; it must not allocate a
-    // function Scope, declare arguments or release global values on return.
-    prepared.root.own_scope = false;
-    prepared.root.arguments = false;
-    prepared.root.scope_keys.clear();
-    prepared.root.binding_flags.clear();
-    prepared.root.release.clear();
-    bodies.insert(root_id, prepared.root);
-    stubs.push(stub(root_id, prepared.catalog.functions[0].strict, 0));
+    let root_body = bodies.get_mut(&root_id).unwrap();
+    root_body.own_scope = false;
+    root_body.arguments = false;
+    root_body.scope_keys.clear();
+    root_body.binding_flags.clear();
+    root_body.release.clear();
     let (directory, _, native_patches) =
         super::place_direct(translator, &stubs, bodies, threshold)?
             .context("direct bytecode directory missing")?;
@@ -489,9 +638,11 @@ pub(crate) fn emit(
         });
     }
     let mut declarations = BTreeSet::new();
-    for &record in &active {
-        let f = &prepared.catalog.functions[record as usize];
-        if f.parent == Some(0) && is_declaration(&prepared.catalog, &prepared.declarations, record)
+    for (record, f) in prepared.catalog.functions.iter().enumerate().skip(1) {
+        let record = record as u32;
+        if !prepared.deferred_root
+            && f.parent == Some(0)
+            && is_declaration(&prepared.catalog, &prepared.declarations, record)
         {
             if let Some(name) = f.name {
                 declarations.insert(prepared.catalog.name(name));
@@ -533,9 +684,10 @@ pub(crate) fn emit(
     Ok(Some(Emitted {
         root,
         directory,
-        count: active.len(),
+        count: functions.len(),
         functions,
         free,
+        contexts,
     }))
 }
 
@@ -569,8 +721,13 @@ mod tests {
     #[test]
     fn direct_preparation_links_interpreted_and_first_call_native_functions() {
         let source = include_str!("../../tests/js/tier0-direct-preparation.js");
-        for threshold in [u32::MAX, 2] {
-            let options = Default::default();
+        for (threshold, options) in [u32::MAX, 2].into_iter().flat_map(|threshold| {
+            [
+                crate::JavascriptOptions::default(),
+                crate::JavascriptOptions::UNOPTIMIZED,
+            ]
+            .map(|options| (threshold, options))
+        }) {
             let policy = LazyOptions {
                 tier_threshold: Some(threshold),
                 batch_bytes: 1,
@@ -609,8 +766,8 @@ mod tests {
             let (initial, phases) = units::on_compiler_thread(|| {
                 let runtime = units::runtime(Variant::Script, options)?;
                 Ok(crate::timings::capture(|| runtime.compile_lazy_program(&[
-                    "function prepBefore(){return 8;} print([prepBefore(),prepBefore()].join(' '));",
-                    source, "__fsDrain();",
+                    "function prepBefore(){return 8;} with({}){} print([prepBefore(),prepBefore()].join(' '));",
+                    source, "print(prepBefore()); __fsDrain();",
                 ], &LazyOptions { tier_threshold: Some(threshold), batch_bytes: 1, ..Default::default() })))
             }).unwrap();
             for phase in phases {
@@ -633,7 +790,7 @@ mod tests {
             assert_eq!(
                 String::from_utf8_lossy(&store.data().stdout),
                 format!(
-                    "8 8\n{}",
+                    "8 8\n{}8\n",
                     include_str!("../../tests/js/tier0-direct-preparation.stdout")
                 )
             );
@@ -673,6 +830,14 @@ mod tests {
             ("true; try { false; } finally { true; }", Some(0)),
             ("try { throw true; } catch (e) { e; }", Some(1)),
             ("true; while (false) { false; }", None),
+            ("with ({value:true}) { value; }", Some(1)),
+            ("with ({}) {} false;", Some(0)),
+            ("with ({}) {} this === globalThis;", Some(1)),
+            (
+                "with ({}) {} try { eval('new.target'); } catch (e) { e instanceof SyntaxError; }",
+                Some(1),
+            ),
+            ("var direct = () => eval('true'); direct();", Some(1)),
         ] {
             let snapshot = crate::embedding::LazyScriptSnapshot::independent(
                 Variant::Script,

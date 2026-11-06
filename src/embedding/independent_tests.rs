@@ -62,8 +62,19 @@ fn run_parts_initial(parts: &[String], independent: bool, options: crate::Javasc
         let compilations = store.data_mut().ferroscript_mut().take_lazy_totals().compilations;
         let interpreted = runtime.get_global(&mut store, "global/fs_tier0_entries").unwrap().get(&mut store).i32().unwrap();
         if parts.iter().any(|part| part.contains("linked units passed")) { assert!(interpreted > 0, "linked scripts must execute bytecode"); }
-        if threshold != 2 { assert_eq!(compilations, 0, "first calls must not compile below the threshold"); }
-        else if parts.iter().any(|part| part.contains("linked units passed")) { assert!(compilations > 0, "linked functions must tier up"); }
+        if threshold != 2 {
+            // Native-only functions and borrowed helpers compile on first use,
+            // including at infinity. Bytecode-backed functions must stay cold.
+            let profiles = store.data_mut().ferroscript_mut().take_lazy_profiles();
+            let directory = runtime.get_global(&mut store, "global/fs_tier0_directory").unwrap().get(&mut store).i32().unwrap() as usize;
+            let memory = runtime.get_memory(&mut store, "memory").unwrap();
+            let bytes = memory.data(&store);
+            for profile in profiles {
+                let at = directory + (profile.namespace + profile.function) as usize * 4;
+                assert_eq!(u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()), 0,
+                    "bytecode-backed first call must not compile below the threshold");
+            }
+        } else if parts.iter().any(|part| part.contains("linked units passed")) { assert!(compilations > 0, "linked functions must tier up"); }
         assert_eq!(runtime.get_global(&mut store, "global/fs_tier0_top").unwrap().get(&mut store).i32(), Some(0));
     }
     String::from_utf8(store.data().stdout.clone()).unwrap()
@@ -464,6 +475,10 @@ fn tier0_data_entry_reenters_the_same_instance() {
     use wasmtime::error::Context as _;
     use super::*;
     use std::sync::{Arc, Mutex, atomic::{AtomicBool, AtomicU64, Ordering}};
+    for source in [
+        "dataRecordDepth; var dataRecordIgnored = (dataRecordDepth += 1, print('record reenter'));",
+        "with ({}) {} dataRecordDepth; var dataRecordIgnored = (dataRecordDepth += 1, print('record reenter'));",
+    ] {
     let options = crate::JavascriptOptions::default();
     let linked = testing::linked(Variant::Script, options);
     let initial = testing::units(Variant::Script, options, &["var dataRecordDepth = 0;"]).remove(0);
@@ -502,7 +517,6 @@ fn tier0_data_entry_reenters_the_same_instance() {
     enable_dynamic(&mut store, runtime, Variant::Script, options).unwrap();
     assert_eq!(initial.get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run").unwrap().call(&mut store, ()).unwrap(), 0);
     let lazy = crate::lazy::LazyOptions { tier_threshold: Some(u32::MAX), ..Default::default() };
-    let source = "dataRecordDepth; var dataRecordIgnored = (dataRecordDepth += 1, print('record reenter'));";
     let snapshot = snapshot_independent_lazy_script_unit(&mut store, source, 0, &lazy).unwrap();
     let unit = compile_lazy_script_snapshot(&snapshot).unwrap();
     assert!(unit.uses_shared_entry().unwrap());
@@ -516,4 +530,5 @@ fn tier0_data_entry_reenters_the_same_instance() {
     let result = call.call(&mut store, ()).unwrap().unwrap();
     assert_eq!(reader.call(&mut store, result).unwrap(), 2.0, "repeated entry remains usable");
     assert_eq!(runtime.get_global(&mut store, "global/fs_tier0_top").unwrap().get(&mut store).i32(), Some(0));
+    }
 }
