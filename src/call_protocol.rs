@@ -613,7 +613,7 @@ fn direct_targets(
     // lookup precedence as add_data and keep dependency tracking intact.
     // Preserve the scan above as well: existing local aliases remain valid
     // hints. Every hint is still guarded against the actual Function value.
-    if !module.shared_data_offsets.is_empty() {
+    if !module.shared_data_offsets.is_empty() || !module.shared_data_lookups.is_empty() {
         for (bytes, candidates) in &by_bytes {
             if let [target] = candidates.as_slice()
                 && let Some(offset) = module.data_offset_of(bytes)

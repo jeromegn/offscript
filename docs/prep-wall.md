@@ -1,91 +1,96 @@
-# Preparation wall: merged memory lanes and cycle repeat
+# Preparation wall: bounded scratch and setup lifetimes
 
-Branch `agent/prep-wall`; session starts at `31d93906` and merges `36c589e1`.
+Branch `agent/prep-wall`, based on `3daa572e`. Current main (`3be10d8c`),
+including requested `cdc7c22e`, is already an ancestor; merging main is a no-op.
 
-## Integration
+## Change and cost
 
-Conflict resolution keeps both sides:
-- The preparation probe retains repeated fresh realms and gains main's scope
-  statistics, prefix/warmup controls and optional preparation-memory release.
-- Bound descriptors retain the root `Arc<Program>`, with separate relocated free
-  names and a cold native digest. Main's owned tables still share immutable
-  function/batch vectors and compact capacities once. Rebinding flattens to the
-  root; registry accounting conservatively includes that owner.
-- The combined unit cache identity is
-  `tier0-packed-retained-oxc-native-prep-pool-v73`.
-- Main's descriptor-sharing regression now checks the bound root and mutates a
-  detached owned copy to verify copy-on-write independence.
+Placement previously allocated name, literal and layout address vectors for each
+full body. Reuse those vectors within one placement request. Each vector drops
+its allocation after a body if capacity exceeds 1024 entries. On 64-bit hosts,
+at most 16 KiB of scratch capacity survives between bodies; nothing survives
+placement. Large outliers remain temporary. Names, descriptors, ordering and
+aliasing use the same placement logic; there is no format or runtime ABI change.
 
-No new runtime optimization, cache, queue or root is added by the resolution.
-The changed path retains the session-8 packed payloads and on-demand alias
-storage alongside main's source borrowing, retained oxc resources and direct
-relocation writes. Resident effects are not inferred from allocation traffic;
-RSS/page-load/Zoo remain the integrator's work.
+## Measurements
 
-## Validation
+Five alternating before/after samples on CPU 12, one compiler thread, fresh
+per-script caches and Stores, fixed runtimes cached. Tool:
+`bench/tier0/prepare-measure.py --events instructions:u,cycles:u,page-faults`.
+Sources: YouTube base/dom-shim and `bench/large/typescript.js` under the agent
+benchmark directory. Receipts: `target/prep-wall/s12/operands/results.json`.
+Probes: `s12/baseline-probe` (3daa572e) and `s12/operands-probe` (scratch only).
 
-Library: 364 passed, zero failures, 20 ignored.
-Corpus filter: `oxc-,tier0-` (114 files), `FERROSCRIPT_CHECK_ENCODE=1`.
-Both default and unoptimized JavaScript options are exercised by each corpus.
+These use the required wrapper's standard **test262 profile**, which leaves
+JAWSM unoptimized. They are not comparable to the preceding release receipts.
+The wrapper rejects both release/profile overrides. No build or test from this
+lane overlaps the samples; the host is shared and not demonstrably quiet.
 
-- Linked threshold 2: 228 cases, 3,981 interpreter entries, 1,785 compilations,
-  zero failures.
-- Independent threshold 2: 228 cases, zero unchanged-off failures/regressions.
-- Independent infinity: 228 cases, zero unchanged-off failures/regressions;
-  completed cases report no heat promotions/native contexts/first-call bodies.
-- `git diff --check` and `scripts/agents.py check --path .` pass after the merge
-  commit. The latter also passes with explicit base `36c589e1`. Before committing,
-  it saw main's staged merge-queue change as protected; no lane edit was made.
+Direct setup, before -> after; least / median; instructions and cycles in millions:
 
-Merge commit: `ac596c43`. Logs and scratch: `target/prep-wall/s9/`.
+| Source/config | M instructions | M cycles | Page faults |
+| --- | --- | --- | --- |
+| base/cli | 128.495/128.525 -> 127.688/127.711 | 87.234/129.447 -> 78.358/120.719 | 3798/3798 -> 3797/3799 |
+| base/bowser | 128.517/128.556 -> 127.676/127.720 | 90.810/119.486 -> 119.681/125.711 | 3791/3801 -> 3800/3802 |
+| typescript/cli | 202.281/202.293 -> 201.574/201.628 | 241.972/261.469 -> 189.607/210.310 | 6329/6330 -> 6330/6331 |
+| typescript/bowser | 202.265/202.331 -> 201.620/201.639 | 174.842/242.955 -> 233.110/261.872 | 6329/6332 -> 6332/6332 |
+| dom-shim/cli | 0.762/0.765 -> 0.760/0.763 | 0.667/0.699 -> 0.645/0.691 | 10/13 -> 12/14 |
+| dom-shim/bowser | 0.761/0.764 -> 0.761/0.762 | 0.682/0.751 -> 0.531/0.661 | 8/13 -> 16/17 |
 
-No checkpoint gate or Test262 run was performed in this lane.
-Test262 selections for lane-check: `language/statements/function`,
-`language/statements/variable`, `language/expressions/function`,
-`language/expressions/assignment`, `language/expressions/object`,
-`language/expressions/class`, `built-ins/Map`.
+Setup median instructions fall 0.63–0.65% for base and 0.33–0.34% for TypeScript.
+Whole preparation median instructions fall 0.04–0.07% on those sources.
+Cycles vary in direction with large spreads; no consistent cycle improvement
+is established. Page faults are essentially unchanged. RSS was not measured;
+reduced allocation traffic does not establish lower resident memory.
 
-## Cycle comparison
+## Release finished setup storage
 
-Seven interleaved repetitions per source/binary, pinned to CPU 12, Bowser
-configuration, one compiler thread, fresh source caches/Stores, cached fixed
-runtimes. `perf stat` measures acknowledged `total` preparation windows with
-`instructions:u,cycles:u,page-faults`; execution, fixed-runtime startup and I/O
-are excluded. Reference is exactly
-`/data/ferro-agents/probes/tier0_prepare-main-4452f9ca`. Compared both the saved
-session-8 final binary (`31d93906` code at `e0ae6b5f`) and the merged release probe.
-Sample order rotates across the three binaries. This lane's builds/tests had
-finished; other host workloads remained active. Raw script, log and receipt:
-`target/prep-wall/s9/cycles.py`, `cycles.log`, `cycles/results.json`.
+After their last use, drop the leaf-sharing table, old body-map buckets and
+unreachable initializers, contextual-layout cache references, span index and
+creation-recipe index. Live bodies and shared context Arcs retain their existing
+owners. These request-local maps no longer overlap final bytecode placement.
+Once descriptor IDs are final, reserve precisely for helper holes and the root
+instead of doubling the indexed body vector for a few extra slots. Each slot
+remains 16 bytes on this host; this changes capacity, not the representation.
 
-| Source / binary | Least M cycles | Median M cycles | Median M instructions |
-| --- | ---: | ---: | ---: |
-| typescript.js / main-4452f9ca | 1954.775 | 2051.058 | 1621.041 |
-| typescript.js / session 8 | 1746.723 | 1885.854 | 1408.021 |
-| typescript.js / merged | 1747.147 | 1797.291 | 1400.491 |
-| base.js / main-4452f9ca | 1163.582 | 1284.902 | 1006.491 |
-| base.js / session 8 | 1109.262 | 1182.473 | 897.348 |
-| base.js / merged | 1063.210 | 1200.428 | 895.466 |
+Receipt: `target/prep-wall/s12/lifetimes/results.json`, comparing scratch-only
+`s12/operands-probe` against `s12/lifetimes-probe`, with the same five-sample
+protocol/profile above. Direct setup, least / median:
 
-Against the requested baseline, merged TypeScript improves least/median cycles
-**10.62% / 12.37%**; base improves **8.63% / 6.57%**. Session 8 itself improves
-TypeScript least/median **10.64% / 8.05%**, and base **4.67% / 7.97%**.
-The reported TypeScript +12.3% minimum-cycle regression does not reproduce;
-the evidence supports sampling noise, so no session-8 commit is reverted or
-bisected. The original receipts also show lower session-8 TypeScript medians:
-1666.330 -> 1571.355M and the separate repeat 1737.249 -> 1635.319M. Its lone
-1397.814M baseline minimum caused the earlier +12.3% figure. Those old receipts
-used the older session-8 reference, not the requested main-4452f9ca binary.
+| Source/config | M instructions | M cycles | Page faults |
+| --- | --- | --- | --- |
+| base/cli | 127.692/127.728 -> 127.581/127.594 | 77.063/90.482 -> 79.185/83.152 | 3799/3801 -> 3364/3364 |
+| base/bowser | 127.693/127.702 -> 127.552/127.572 | 74.571/106.985 -> 74.501/82.387 | 3790/3801 -> 3364/3367 |
+| typescript/cli | 201.570/201.608 -> 201.462/201.523 | 110.813/131.330 -> 111.751/120.738 | 6328/6332 -> 5850/5851 |
+| typescript/bowser | 201.591/201.665 -> 201.469/201.511 | 126.789/131.780 -> 129.149/131.402 | 6330/6331 -> 5848/5851 |
+| dom-shim/cli | 0.761/0.764 -> 0.762/0.764 | 0.408/0.419 -> 0.397/0.411 | 11/16 -> 8/11 |
+| dom-shim/bowser | 0.762/0.763 -> 0.762/0.763 | 0.400/0.430 -> 0.418/0.426 | 12/17 -> 10/12 |
 
-This repeat does not establish a quiet-host wall-time or RSS improvement. Sample
-spread remains material (merged base has a 1868.099M-cycle outlier); report the
-least and median rather than selecting a single favorable timing. No cycle
-regression against the requested baseline remains to fix.
+Setup median faults fall 11.4–11.5% on base and 7.6% on TypeScript. Whole
+preparation median faults fall about 2.1% and 1.0–1.1%, respectively. Small-script
+setup faults fall by five; its instruction change is under 0.1%. Setup median
+instructions fall 0.10% on base and 0.04–0.08% on TypeScript. Setup cycle medians
+improve in this run, but least values and whole-preparation cycles remain mixed;
+there is no reliable whole-preparation cycle claim. No RSS measurement.
 
-## Risks and next step
+## Validation and handoff
 
-Global declaration ordering, packed name aliases and root-facts guards keep
-correct general fallbacks and their existing equivalence tests. The merge adds
-no intended JavaScript behavior change. Integrator: run lane-check and the merge
-queue selections. Broader performance work should profile direct setup and root
-emission rather than introduce another representation without measurements.
+Both experiments preserve Wasm byte length and native text length for every
+source/configuration. Host-probe text grows by 2104 bytes across both changes
+(under 0.004%); ELF data+BSS is effectively unchanged.
+`scripts/agents.py check --path .` passes.
+
+Both changes: five focused `tier0::direct::tests` pass, including packed/segmented output,
+nonzero descriptor bases (37), literal-leaf sharing and promotion.
+The threshold-2 corpus passes in both compiler configurations, filtered to
+`tier0-lexical`, `tier0-direct-preparation`, `tier0-named-site-closures`,
+`tier0-direct-class-evaluation`, `tier0-direct-tagged-templates` and
+`tier0-direct-regexp-literals`. The same six-case independently linked corpus
+passes in both configurations at inf, including the no-native-compilation check.
+
+Integrator Test262 directories: `language/statements/block`,
+`language/expressions/function`, `language/expressions/class`,
+`language/literals/string`. No checkpoint gate or Test262 run in this lane.
+Remaining costs include per-body symbolic storage, name conversion/lookups,
+and copying code into packed unit data. Next: release-profile lane-check,
+including measurements and independent-unit inf coverage.
