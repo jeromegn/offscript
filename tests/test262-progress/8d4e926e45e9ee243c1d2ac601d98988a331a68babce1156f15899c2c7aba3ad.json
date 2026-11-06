@@ -1,0 +1,27 @@
+{
+  "id": "8d4e926e45e9ee243c1d2ac601d98988a331a68babce1156f15899c2c7aba3ad",
+  "label": "Bounded function scratch (option on), function and arrow directories",
+  "reference_only": false,
+  "source_revision": "introducing-commit",
+  "recorded_utc": "2026-11-06T16:30:01.475805+00:00",
+  "series": {
+    "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+    "selection": "e4dd03c671e2442370e9c50fc60efebbf7504ae00ada0a5acf7e92f617683472",
+    "adapter": "e87bd64690d22de66eeeb2bea312426afcf27cf9c99fdfffad6c4fbc9c238614",
+    "protocol": "structured",
+    "timeout": 90.0,
+    "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+  },
+  "report": "target/test262-agent/20261106T162809.241512529Z",
+  "binary_sha256": "057e2fe7381b711c954fb3b882b6c55375f8ed4efb2080d28449729b090d41fa",
+  "result_integrity": "sha256",
+  "files": 794,
+  "variants": 1426,
+  "statuses": {
+    "pass": 1426
+  },
+  "positive": {
+    "pass": 1160
+  },
+  "files_all_variants_pass": 794
+}

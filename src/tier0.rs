@@ -23,6 +23,7 @@ mod resources;
 mod object_env;
 pub(crate) mod expressions;
 pub(crate) mod deferred;
+mod preparse;
 pub(crate) use catalog::{Catalog, Coverage};
 
 /// None leaves tiering disabled. Zero selects the ordinary eager compiler.
@@ -2492,11 +2493,13 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
     let mut arguments = Arguments { scopes, root: scope_id, arrows: 0, observed: false, captured: false };
     // Arrows (including script roots) never own arguments. Every consumer
     // of these facts is guarded by !arrow, so their scan would be unused.
-    if !arrow {
+    let parameter_arguments = if !arrow {
+        arguments.visit_formal_parameters(params);
+        let parameter_arguments = arguments.observed;
         if let Some(statements) = statements { for statement in statements { arguments.visit_statement(statement); }; }
         if let Some(expression) = expression { arguments.visit_expression(expression); }
-        arguments.visit_formal_parameters(params);
-    }
+        parameter_arguments
+    } else { false };
     // Collect layout/creation facts during the existing island walk. Facts
     // stop at maximal islands; their execution-context keys still get sites.
     let mut island_plan = islands::Plan::new();
@@ -2725,7 +2728,7 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
     if let Some(statements) = statements {
         for statement in statements {
             if let Statement::FunctionDeclaration(f) = statement {
-                if !non_simple && f.id.as_ref()?.name == "arguments" { emitter.body.arguments = false; }
+                if f.id.as_ref()?.name == "arguments" { emitter.body.arguments &= parameter_arguments; }
                 emitter.binding(f.id.as_ref()?)?;
                 emitter.declarations.insert(f.span.end);
             }
@@ -3051,7 +3054,7 @@ impl PlacementBody for Body {
 impl PlacementBody for deferred::PreparedBody {
     const COMPACT_LEAVES: bool = true;
     fn leaf(&self) -> Option<deferred::Leaf> {
-        match self { Self::Leaf(leaf) => Some(*leaf), Self::Full(_) => None }
+        match self { Self::Leaf(leaf) => Some(*leaf), Self::Plan(_) | Self::Full(_) => None }
     }
     fn into_body(self) -> Body { self.into_body() }
 }

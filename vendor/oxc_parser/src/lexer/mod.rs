@@ -285,6 +285,12 @@ impl<'a, C: Config> Lexer<'a, C> {
         self.finish_next(kind)
     }
 
+    /// Only for a fresh scratch lexer, or after a validated omitted body. No
+    /// scratch tokens, decoded strings, trivia or checkpoints cross this seam.
+    pub(crate) fn seek_offset(&mut self, offset: u32) {
+        self.source.seek_offset(offset);
+    }
+
     /// Read the next token after `=` in a JSX attribute.
     pub(crate) fn next_jsx_attribute_value(&mut self) -> Token {
         let kind = self.read_next_jsx_attribute_value();

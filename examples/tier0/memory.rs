@@ -51,10 +51,21 @@ pub fn sample(phase: &str) {
         .and_then(|s| s.split_whitespace().next()?.parse::<usize>().ok()).unwrap_or(0);
     eprintln!("memory phase={phase:?} heap_live={live} heap_total={total} allocations={calls} rss_kib={} anon_kib={} private_dirty_kib={}",
         field("Rss:"), field("Anonymous:"), field("Private_Dirty:"));
+    if phase == "unit dropped" && std::env::var_os("FERROSCRIPT_MEMORY_SMAPS_DIR").is_some() {
+        mappings(phase);
+    }
 }
 
 pub fn mappings(phase: &str) {
     let Ok(smaps) = std::fs::read_to_string("/proc/self/smaps") else { return };
+    if let Some(directory) = std::env::var_os("FERROSCRIPT_MEMORY_SMAPS_DIR") {
+        static INDEX: AtomicUsize = AtomicUsize::new(0);
+        let index = INDEX.fetch_add(1, Relaxed);
+        let directory = std::path::PathBuf::from(directory);
+        let _ = std::fs::create_dir_all(&directory);
+        let _ = std::fs::write(directory.join(format!("{index:03}.smaps")), &smaps);
+        let _ = std::fs::write(directory.join(format!("{index:03}.phase")), phase);
+    }
     let mut current = "[anonymous]".to_string();
     let mut totals = std::collections::BTreeMap::<String, usize>::new();
     for line in smaps.lines() {
