@@ -697,6 +697,7 @@ pub(crate) fn emit(
     translator.module.data_offset = base;
     translator.module.add_raw_data(blob);
     let mut recipes = FastMap::with_capacity(active.len());
+    let mut named = Vec::new();
     // Site records have a fixed stride and the same order as descriptors.
     // Neither their addresses nor descriptor IDs need a per-script index.
     for (index, &record) in active.iter().enumerate() {
@@ -713,6 +714,16 @@ pub(crate) fn emit(
         {
             recipes.insert(record, (Op::SiteClosure, site));
             continue;
+        }
+        if f.kind == Kind::Function && !f.method && !f.generator && !f.asynchronous
+            && is_declaration(&prepared.catalog, &prepared.declarations, record)
+        {
+            if let Some(name) = f.name {
+                let name = prepared.catalog.name(name);
+                let key = name_keys.key(&mut translator.module, name) as u32;
+                named.push((record, site, key, name.encode_utf16().count() as u32));
+                continue;
+            }
         }
         let mut recipe = recipes::Direct::new(6);
         let named = !f.method
@@ -762,6 +773,26 @@ pub(crate) fn emit(
             recipe.call("$fs_nonconstructible_without_prototype");
         }
         recipes.insert(record, (Op::RecipeClosure, recipe.finish(&mut translator.module)?));
+    }
+    // Named declarations use the same factory plus two immutable name words.
+    // Bulk placement avoids a setup recipe and allocation per declaration.
+    if !named.is_empty() {
+        let module = &mut translator.module;
+        let at = (module.data_offset + 3) & !3;
+        let mut records = Vec::with_capacity(named.len() * 12);
+        for (record, site, key, length) in named {
+            let offset = at + records.len();
+            records.extend(site.to_le_bytes());
+            records.extend(key.to_le_bytes());
+            records.extend(length.to_le_bytes());
+            if module.unit_data_base.is_some() {
+                module.unit_data_relocations.extend([(offset, 0), (offset + 4, 0)]);
+            }
+            module.unit_name_uses.push((key, false));
+            recipes.insert(record, (Op::NamedSiteClosure, u32::try_from(offset)?));
+        }
+        module.data_offset = at;
+        module.add_raw_data(records);
     }
     if crate::lazy::stats() {
         let (interpreted, lazy) = active.iter().fold((0, 0), |(all, lazy), id| {
