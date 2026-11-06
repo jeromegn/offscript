@@ -111,7 +111,7 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
     let account = std::env::var_os("FERROSCRIPT_PREPARSE_STATS").is_some();
     let compact = std::env::var_os("FERROSCRIPT_PREPARSE_COMPACT").is_some();
     let trivial = !compact && std::env::var_os("FERROSCRIPT_PREPARSE_TRIVIAL").is_some();
-    let scratch = !compact && std::env::var_os("FERROSCRIPT_PREPARSE_SCRATCH").is_some();
+    let scratch = !compact && std::env::var_os("FERROSCRIPT_PREPARSE_SCRATCH").is_none_or(|value| value != "0");
     // Return the parse arena first, so semantic reuse sees its capacity budget.
     let scoping;
     let arena = crate::preparation_memory::Arena::new();

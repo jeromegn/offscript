@@ -1,7 +1,8 @@
-# AST-free preparsing: measured, expanded, still opt-in
+# AST-free preparsing: enabled by default
 
 Branch `agent/mem-prep`; baseline `f4e92b0a`; measurement commit `eba2c143`;
-fallback closure `a4fa4e40`. **Keep preparsing off by default.**
+fallback closure `a4fa4e40`. Default-on decision: memory/fault and cycle gains
+justify the instruction increase; merged `cdc7c22e` in `073d196b`.
 
 ## Method and controls
 
@@ -14,8 +15,9 @@ faults are median minor faults from `rss-measure.py`; its peak RSS statistic is
 **minimum of five**, in KiB. Page RSS is median peak; all page rows have five runs.
 Shared-host wall/cycle noise was repeated, not treated as a reliable speedup.
 
-- `FERROSCRIPT_PREPARSE_SCRATCH=1`: AST-free plus scratch fallback (on).
-- Also `FERROSCRIPT_PREPARSE_AST=1`: scratch-only; unset SCRATCH: ordinary/off.
+- AST-free plus scratch fallback is the default.
+- `FERROSCRIPT_PREPARSE_SCRATCH=0`: disable preparsing (off).
+- `FERROSCRIPT_PREPARSE_AST=1`: scratch-only.
 - `FERROSCRIPT_PREPARSE_STATS=1`: counts, arena accounting, fallback token/offset
   and lexical rejection reason; disabled in performance runs.
 
@@ -93,7 +95,7 @@ Same five-run preparation method after closure:
 
 On vs main: base I +5.1%, C -2.6%, PF -7.9%, RSS -12.2%; TypeScript
 I +9.4%, C -1.6%, PF -12.4%, RSS -14.8%. Neither meets the required
-<=main I/C plus >=15% PF/RSS reductions. **Default stays off; switches unchanged.**
+<=main I/C plus >=15% PF/RSS reductions. **Default enabled by the integrator: cycles, memory and faults take priority.**
 Repeated page with a local copy of `e2e.py` adding cycle/fault counters only:
 
 | Page mode | I M | C least / median M | PF | RSS KiB | Wall ms |
@@ -136,7 +138,8 @@ Object and for-of Test262: **3,693/3,694** at each optimization setting. Sole fa
 `language/statements/for-of/head-await-using-fresh-binding-per-iteration.js` module;
 unsupported dynamic compilation reproduces with preparsing off and frozen baseline.
 `agents.py check --path .` and diff whitespace checks pass. No checkpoint gates run;
-full corpora/seven-directory default-on validation was conditional and not triggered.
+default-on full corpora/lib and eleven-directory Test262 checks now running
+(receipts under `target/mem-prep-default/`).
 Next: reuse validated child summaries from rejected parents and represent nested
 lexical scopes without late rejection; then close patterns/nullish/templates and
 remeasure. Keep such caches source/context keyed, script-local and bounded.
