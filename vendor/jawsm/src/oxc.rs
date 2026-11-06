@@ -202,6 +202,9 @@ fn statement(s: &Statement<'_>) -> bool {
                 && s.alternate.as_ref().is_none_or(statement)
         }
         Statement::WhileStatement(s) => expression(&s.test) && statement(&s.body),
+        Statement::DoWhileStatement(s) => expression(&s.test) && statement(&s.body),
+        Statement::BreakStatement(_) | Statement::ContinueStatement(_) => true,
+        Statement::LabeledStatement(s) => statement(&s.body),
         Statement::ForStatement(s) => {
             s.init.as_ref().is_none_or(|i| match i {
                 ForStatementInit::VariableDeclaration(v) => variable(v),
@@ -1315,22 +1318,38 @@ impl WasmTranslator {
                 c.push(W::r#if(yes, no));
                 c
             }
-            Statement::WhileStatement(s) => {
-                let label = self.random_block_name();
-                let mut c = self.oxc_expression(&s.test);
-                c.extend([
-                    W::call("$cast_ref_to_i32_bool"),
-                    W::I32Eqz,
-                    W::BrIf(label.clone().into()),
-                ]);
-                c.extend(self.oxc_statement(&s.body));
-                c.push(W::Br(format!("{label}_loop").into()));
-                vec![W::block(
-                    &label,
-                    Signature::default(),
-                    vec![W::r#loop(format!("{label}_loop"), c)],
-                )]
+            Statement::BreakStatement(s) => {
+                let target = if let Some(label) = &s.label {
+                    let sym = self.interner.get_or_intern(label.name.as_str());
+                    self.labelled_break_targets.iter().rev().find(|(name, _)| *name == sym).expect("validated break label").1.clone()
+                } else { self.active_break_target() };
+                vec![W::br(target)]
             }
+            Statement::ContinueStatement(s) => {
+                let target = if let Some(label) = &s.label {
+                    let sym = self.interner.get_or_intern(label.name.as_str());
+                    self.labelled_continue_targets.iter().rev().find(|(name, _)| *name == sym).expect("validated continue label").1.clone()
+                } else { self.active_continue_target() };
+                vec![W::br(target)]
+            }
+            Statement::LabeledStatement(s) => {
+                let target = self.random_block_name();
+                let sym = self.interner.get_or_intern(s.label.name.as_str());
+                self.labelled_break_targets.push((sym, target.clone()));
+                let iteration = matches!(s.body, Statement::WhileStatement(_) | Statement::ForStatement(_) | Statement::DoWhileStatement(_) | Statement::LabeledStatement(_));
+                if iteration { self.pending_loop_labels.push(sym); }
+                let locals = self.current_function().locals.len();
+                let body = self.oxc_statement(&s.body);
+                if iteration { self.pending_loop_labels.pop(); }
+                self.labelled_break_targets.pop();
+                let (mut code, body, cleanup) = self.oxc_scope_target(body, &target, locals, false);
+                if cleanup.is_empty() { code.push(W::block(&target, Signature::default(), body)); }
+                else { code.extend(body); }
+                code.extend(cleanup);
+                code
+            }
+            Statement::WhileStatement(s) => self.oxc_while(&s.test, &s.body, false),
+            Statement::DoWhileStatement(s) => self.oxc_while(&s.test, &s.body, true),
             Statement::ForStatement(s) => {
                 let lexical = matches!(&s.init, Some(ForStatementInit::VariableDeclaration(v)) if v.kind != VariableDeclarationKind::Var);
                 let (mut c, scope) = if let Some(ForStatementInit::VariableDeclaration(v)) = &s.init
@@ -1373,7 +1392,9 @@ impl WasmTranslator {
                         W::br_if(&label),
                     ]);
                 }
-                body.extend(self.oxc_statement(&s.body));
+                let (init, iteration, cleanup) = self.oxc_iteration(&s.body, &label);
+                c.extend(init);
+                body.extend(iteration);
                 body.extend(next_iteration);
                 if let Some(update) = &s.update {
                     body.extend(self.oxc_discard(update));
@@ -1384,6 +1405,7 @@ impl WasmTranslator {
                     Signature::default(),
                     vec![W::r#loop(format!("{label}_loop"), body)],
                 ));
+                c.extend(cleanup);
                 if lexical {
                     self.pop_lexical_renames();
                 }
@@ -1421,6 +1443,54 @@ impl WasmTranslator {
             _ => unreachable!("checked before lowering"),
         }
     }
+    // Restore scope at control targets, after any intervening finally clauses.
+    // Only bodies with escaping branches need a snapshot; ordinary loops keep
+    // their existing instruction path. Roots of abandoned nested loops are
+    // cleared here as well, including a labelled continue over several loops.
+    fn oxc_scope_target(&mut self, body: InstructionsList, target: &str, locals: usize, repeat: bool)
+        -> (InstructionsList, InstructionsList, InstructionsList) {
+        if !crate::finally::branches_out(&body) { return (vec![], body, vec![]); }
+        let nested: Vec<_> = self.current_function().locals.keys().skip(locals)
+            .filter(|name| name.starts_with("$oxc_loop_scope")).cloned().collect();
+        let saved = self.current_function().add_local("$oxc_loop_scope", WasmType::ref_null("$Scope"));
+        let save = vec![W::local_get("$scope"), W::local_set(&saved)];
+        let restore = vec![W::local_get(&saved), W::ref_cast(WasmType::r#ref("$Scope")), W::local_set("$scope")];
+        let clear_nested: InstructionsList = nested.iter().flat_map(|name|
+            [W::ref_null(WasmType::ref_null("$Scope")), W::local_set(name)]).collect();
+        let mut iteration = if repeat { save.clone() } else { vec![] };
+        iteration.push(W::block(target, Signature::default(), body));
+        if repeat {
+            iteration.extend(restore.iter().cloned());
+            iteration.extend(clear_nested.iter().cloned());
+        }
+        let mut cleanup = restore;
+        cleanup.extend(clear_nested);
+        cleanup.extend([W::ref_null(WasmType::ref_null("$Scope")), W::local_set(saved)]);
+        (save, iteration, cleanup)
+    }
+    fn oxc_iteration(&mut self, body: &Statement<'_>, label: &str)
+        -> (InstructionsList, InstructionsList, InstructionsList) {
+        let next = format!("{label}_continue");
+        let token = self.begin_iteration_body(label, &next);
+        let locals = self.current_function().locals.len();
+        let body = self.oxc_statement(body);
+        self.end_iteration_body(token);
+        self.oxc_scope_target(body, &next, locals, true)
+    }
+    fn oxc_while(&mut self, test: &Expression<'_>, body: &Statement<'_>, do_while: bool) -> InstructionsList {
+        let label = self.random_block_name();
+        let mut condition = self.oxc_expression(test);
+        condition.extend([W::call("$cast_ref_to_i32_bool"), W::I32Eqz, W::br_if(&label)]);
+        let (mut code, iteration, cleanup) = self.oxc_iteration(body, &label);
+        let mut body = vec![];
+        if !do_while { body.extend(condition.iter().cloned()); }
+        body.extend(iteration);
+        if do_while { body.extend(condition); }
+        body.push(W::br(format!("{label}_loop")));
+        code.push(W::block(&label, Signature::default(), vec![W::r#loop(format!("{label}_loop"), body)]));
+        code.extend(cleanup);
+        code
+    }
     fn oxc_block(&mut self, block: &BlockStatement<'_>) -> InstructionsList {
         let (mut code, scope) = self.oxc_lexicals(block.body.iter(), true);
         for statement in &block.body {
@@ -1442,6 +1512,7 @@ impl WasmTranslator {
             .add_local("$try_scope", WasmType::r#ref("$Scope"));
         let barrier = self.tail_call_barrier_depth;
         self.tail_call_barrier_depth += 1;
+        let locals = self.current_function().locals.len();
         let mut body = self.oxc_block(&statement.block);
         if let Some(catch) = &statement.handler {
             let mut handler = vec![
@@ -1482,6 +1553,11 @@ impl WasmTranslator {
         }
         let mut result = vec![W::local_get("$scope"), W::local_set(&scope)];
         let mut cleanup = vec![W::local_get(&scope), W::local_set("$scope")];
+        let loop_roots: Vec<_> = self.current_function().locals.keys().skip(locals)
+            .filter(|name| name.starts_with("$oxc_loop_scope")).cloned().collect();
+        for root in loop_roots {
+            cleanup.extend([W::ref_null(WasmType::ref_null("$Scope")), W::local_set(root)]);
+        }
         self.tail_call_barrier_depth = barrier;
         if let Some(finalizer) = &statement.finalizer {
             cleanup.extend(self.oxc_block(finalizer));
