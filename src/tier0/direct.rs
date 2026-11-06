@@ -4,7 +4,7 @@ use super::deferred::PreparedBody;
 use crate::function_catalog::{FunctionCatalog, Kind};
 use oxc_ast_visit::{Visit, walk};
 use std::collections::BTreeSet;
-use foldhash::{HashMap as FastMap, HashMapExt, HashSet, HashSetExt};
+use foldhash::{HashMap as FastMap, HashMapExt, HashSet};
 
 // Plain `this` arrows in derived constructors share the TDZ binding too.
 // Stop at the first non-arrow: ordinary nested functions own their receiver.
@@ -188,7 +188,7 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
         classes,
         current: None,
     };
-    fields.visit_program(&parsed.program);
+    if !fields.catalog.classes.is_empty() { fields.visit_program(&parsed.program); }
     drop(fields);
 
     // Sort by UTF-16 exactly as before, but decode only distinct spellings.
@@ -304,7 +304,7 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
         bodies: HashMap::with_capacity(catalog.field_initializers.len()),
         failed: Vec::new(),
     };
-    initializers.visit_function_body(&root_body);
+    if !catalog.field_initializers.is_empty() { initializers.visit_function_body(&root_body); }
     let initializer_bodies = initializers.bodies;
     for id in initializers.failed {
         let mut class = Some(id);
@@ -524,7 +524,6 @@ pub(crate) fn emit(
     script_index: u32,
 ) -> Result<Option<Emitted>> {
     let mut name_keys = NameKeys::default();
-    let mut active = Vec::new();
     // Exact-source sharing is restricted to anonymous, parameterless leaves
     // that only return primitive literals. There are no outer captures, lexical
     // receiver cells, private/class contexts or creation/layout dependencies.
@@ -548,9 +547,10 @@ pub(crate) fn emit(
         .iter()
         .map(|c| by_span[&(c.start, c.end)])
         .collect();
-    let mut visited = HashSet::new();
+    let mut active = Vec::with_capacity(pending.len());
+    let mut visited = if pending.is_empty() { Vec::new() } else { vec![false; prepared.catalog.functions.len()] };
     while let Some(id) = pending.pop() {
-        if !visited.insert(id) {
+        if std::mem::replace(&mut visited[id as usize], true) {
             continue;
         }
         if let Some(body) = prepared.bodies.get(&id).and_then(PreparedBody::full) {
@@ -637,7 +637,7 @@ pub(crate) fn emit(
     let base = (translator.module.data_offset + 3) & !3;
     translator.module.data_offset = base;
     translator.module.add_raw_data(blob);
-    let mut recipes = FastMap::new();
+    let mut recipes = FastMap::with_capacity(active.len());
     // Site records have a fixed stride and the same order as descriptors.
     // Neither their addresses nor descriptor IDs need a per-script index.
     for (index, &record) in active.iter().enumerate() {
@@ -1206,6 +1206,7 @@ mod tests {
 
     #[test]
     fn direct_shares_only_literal_leaf_descriptors() {
+        eprintln!("direct layouts: Body={} PreparedBody={} Leaf={}", std::mem::size_of::<super::Body>(), std::mem::size_of::<super::PreparedBody>(), std::mem::size_of::<super::super::deferred::Leaf>());
         let source = "var a=function(){}; var b=function(){}; var c=function(){return null;}; var d=function(){return null;}; var e=function(){return this;}; var f=function(){return this;};";
         let snapshot = crate::embedding::LazyScriptSnapshot::independent(
             Variant::Script, Default::default(), source.into(), 0,

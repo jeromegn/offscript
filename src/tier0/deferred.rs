@@ -186,14 +186,14 @@ fn non_simple(params: &FormalParameters<'_>) -> bool {
 /// Leaf headers need no symbolic operands or creation/layout vectors. Keep
 /// them compact until placement rather than moving a full Body through maps.
 #[derive(Clone, Copy)]
-pub(super) struct Leaf {
+pub(crate) struct Leaf {
     pub arrow: bool,
     pub suspension: u8,
     pub constructor: u8,
     pub estimated: usize,
     pub shareable: bool,
 }
-pub(super) enum PreparedBody {
+pub(crate) enum PreparedBody {
     Leaf(Leaf),
     Full(Box<Body>),
 }

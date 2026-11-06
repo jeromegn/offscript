@@ -18,14 +18,21 @@ impl PreparationNames<'_> {
         // Deduplicate UTF-8 spellings before decoding: the catalog overlaps
         // names collected from syntax. Decode ASCII with an exact-size
         // iterator, then sort code units to preserve the static-name ABI.
-        let values = self.values.iter().copied().chain(catalog.names.iter()
-            .map(|name| name.as_ref()).filter(|name| !self.values.contains(name)));
-        let mut names: Vec<_> = self.utf16.into_iter().chain(values.map(|name| {
-            if name.is_ascii() { name.bytes().map(u16::from).collect() }
-            else { name.encode_utf16().collect() }
-        })).collect();
-        names.sort_unstable();
-        names.dedup();
+        let mut values: Vec<_> = self.values.iter().copied()
+            .chain(catalog.names.iter().map(|name| name.as_ref())).collect();
+        let names = if self.utf16.is_empty() && values.iter().all(|name| name.is_ascii()) {
+            // ASCII byte order is UTF-16 order. Sort borrowed spellings while
+            // comparisons can use memcmp, before allocating code-unit buffers.
+            values.sort_unstable();
+            values.dedup();
+            values.into_iter().map(|name| name.bytes().map(u16::from).collect()).collect()
+        } else {
+            let mut names: Vec<_> = self.utf16.into_iter()
+                .chain(values.into_iter().map(|name| name.encode_utf16().collect())).collect();
+            names.sort_unstable();
+            names.dedup();
+            names
+        };
         (names, self.declarations)
     }
 }
@@ -35,7 +42,8 @@ struct Build<'s, 'a> {
 
     catalog: FunctionCatalog,
     semantic: &'s Scoping,
-    names: HashMap<String, u32>,
+    // Lookup keys borrow the semantic/AST session; only the catalog owns text.
+    names: HashMap<&'s str, u32>,
     scope_stack: Vec<u32>,
     functions: Vec<u32>,
     classes: Vec<u32>,
@@ -47,7 +55,7 @@ struct Build<'s, 'a> {
     methods: HashMap<u32, (Kind, u32)>,
     static_names: Option<PreparationNames<'a>>,
 }
-impl<'a> Build<'_, 'a> {
+impl<'s, 'a: 's> Build<'s, 'a> {
     fn static_name(&mut self, name: &'a str) {
         if let Some(names) = &mut self.static_names { names.values.insert(name); }
     }
@@ -59,13 +67,13 @@ impl<'a> Build<'_, 'a> {
             names.utf16.insert(literal.value.encode_utf16().collect());
         }
     }
-    fn name(&mut self, name: &str) -> u32 {
+    fn name(&mut self, name: &'s str) -> u32 {
         if let Some(&id) = self.names.get(name) {
             return id;
         }
         let id = self.catalog.names.len() as u32;
         self.catalog.names.push(name.into());
-        self.names.insert(name.into(), id);
+        self.names.insert(name, id);
         id
     }
     fn current(&self) -> u32 {
@@ -78,7 +86,7 @@ impl<'a> Build<'_, 'a> {
         &mut self,
         span: Span,
         scope: ScopeId,
-        name: Option<&str>,
+        name: Option<&'s str>,
         params: &FormalParameters<'_>,
         kind: Kind,
     ) {
@@ -181,7 +189,7 @@ impl<'a> Build<'_, 'a> {
         }
     }
 }
-impl<'a> Visit<'a> for Build<'_, 'a> {
+impl<'s, 'a: 's> Visit<'a> for Build<'s, 'a> {
     fn enter_scope(
         &mut self,
         _: oxc_syntax::scope::ScopeFlags,
