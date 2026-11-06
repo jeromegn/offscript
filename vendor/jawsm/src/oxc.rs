@@ -218,6 +218,12 @@ pub(crate) fn statement(s: &Statement<'_>) -> bool {
         Statement::BreakStatement(_) | Statement::ContinueStatement(_) => true,
         Statement::LabeledStatement(s) => statement(&s.body),
         Statement::ForInStatement(s) => for_in(s),
+        Statement::ForOfStatement(s) => {
+            (match &s.left {
+                ForStatementLeft::VariableDeclaration(v) => v.declarations.len() == 1 && variable(v),
+                left => left.as_assignment_target().is_some_and(|a| assignment_target(a).is_some()),
+            }) && expression(&s.right) && statement(&s.body)
+        },
         Statement::ForStatement(s) => {
             s.init.as_ref().is_none_or(|i| match i {
                 ForStatementInit::VariableDeclaration(v) => variable(v),
@@ -1910,7 +1916,7 @@ impl WasmTranslator {
             }
             if matches!(s, Statement::IfStatement(_) | Statement::WhileStatement(_)
                 | Statement::DoWhileStatement(_) | Statement::ForStatement(_)
-                | Statement::SwitchStatement(_) | Statement::TryStatement(_) | Statement::ForInStatement(_)) {
+                | Statement::SwitchStatement(_) | Statement::TryStatement(_) | Statement::ForInStatement(_) | Statement::ForOfStatement(_)) {
                 let mut code = vec![W::ref_null_any(), W::local_set("$__oxc_script_completion")];
                 code.extend(self.oxc_statement_inner(s));
                 return code;
@@ -1958,7 +1964,7 @@ impl WasmTranslator {
                 let target = self.random_block_name();
                 let sym = self.interner.get_or_intern(s.label.name.as_str());
                 self.labelled_break_targets.push((sym, target.clone()));
-                let iteration = matches!(s.body, Statement::WhileStatement(_) | Statement::ForStatement(_) | Statement::DoWhileStatement(_) | Statement::ForInStatement(_) | Statement::LabeledStatement(_));
+                let iteration = matches!(s.body, Statement::WhileStatement(_) | Statement::ForStatement(_) | Statement::DoWhileStatement(_) | Statement::ForInStatement(_) | Statement::ForOfStatement(_) | Statement::LabeledStatement(_));
                 if iteration { self.pending_loop_labels.push(sym); }
                 let locals = self.current_function().locals.len();
                 let body = self.oxc_statement(&s.body);
@@ -1974,6 +1980,7 @@ impl WasmTranslator {
             Statement::WhileStatement(s) => self.oxc_while(&s.test, &s.body, false),
             Statement::DoWhileStatement(s) => self.oxc_while(&s.test, &s.body, true),
             Statement::ForInStatement(s) => self.oxc_for_in(s),
+            Statement::ForOfStatement(s) => self.oxc_for_of(s),
             Statement::ForStatement(s) => {
                 let lexical = matches!(&s.init, Some(ForStatementInit::VariableDeclaration(v)) if v.kind != VariableDeclarationKind::Var);
                 let (mut c, scope) = if let Some(ForStatementInit::VariableDeclaration(v)) = &s.init
@@ -2196,6 +2203,72 @@ impl WasmTranslator {
         for local in [&target, &current, &keys, &iterator] { release.extend([W::ref_null_any(), W::local_set(local)]); }
         if scope { code.extend(crate::finally::lower(self.current_function(), evaluation, release)); }
         else { code.extend(evaluation); code.extend(release); }
+        if lexical { self.pop_lexical_renames(); }
+        code
+    }
+    fn oxc_for_of(&mut self, s: &ForOfStatement<'_>) -> InstructionsList {
+        let label = self.random_block_name();
+        let outer = self.current_function().add_local("$oxc_for_of_scope", WasmType::r#ref("$Scope"));
+        let iterator = self.current_function().add_local("$oxc_for_of_iterator", WasmType::Anyref);
+        let next = self.current_function().add_local("$oxc_for_of_next", WasmType::Anyref);
+        let value = self.current_function().add_local("$oxc_for_of_value", WasmType::Anyref);
+        let result = self.current_function().add_local("$oxc_for_of_result", WasmType::Anyref);
+        let close_needed = self.current_function().add_local("$oxc_for_of_close", WasmType::I32);
+        let declaration = match &s.left { ForStatementLeft::VariableDeclaration(v) => Some(v.as_ref()), _ => None };
+        let lexical = declaration.is_some_and(|v| v.kind != VariableDeclarationKind::Var);
+        let (head, _) = declaration.map_or((vec![], false), |v| self.oxc_for_lexicals(v));
+        let mut evaluation = vec![W::i32_const(0), W::local_set(&close_needed)];
+        evaluation.extend(head.iter().cloned());
+        evaluation.extend(self.oxc_expression(&s.right));
+        evaluation.extend([W::local_set(&value), W::local_get(&outer), W::local_set("$scope"),
+            W::local_get(&value), W::call(if s.r#await { "$fs_get_async_iterator" } else { "$get_iterator" }), W::local_set(&iterator),
+            W::ref_null_any(), W::local_set(&value),
+            W::local_get(&iterator), W::call("$get_iterator_next_method"), W::local_set(&next)]);
+        let mut body = if s.r#await {
+            self.has_async_iteration = true;
+            vec![W::local_get(&iterator), W::local_get(&next), W::call("$create_arguments_0"),
+                W::call("$fs_async_iterator_call"), self.await_marker(true), W::call("$fs_async_iterator_result"),
+                W::local_tee(&result), W::call("$is_iterator_done"), W::br_if(&label),
+                W::local_get(&result), W::call("$get_iterator_result_value"), W::local_set(&value)]
+        } else {
+            vec![W::local_get(&iterator), W::local_get(&next), W::call("$fs_iterator_step"),
+                W::local_tee(&result), W::call("$fs_iterator_step_done"), W::br_if(&label),
+                W::local_get(&result), W::local_set(&value)]
+        };
+        body.extend([W::ref_null_any(), W::local_set(&result), W::i32_const(1), W::local_set(&close_needed)]);
+        body.extend(head);
+        if let Some(v) = declaration {
+            let kind = match v.kind { VariableDeclarationKind::Let => VarType::Let, VariableDeclarationKind::Const => VarType::Const, _ => VarType::Var };
+            body.extend(self.oxc_pattern(&v.declarations[0].id, vec![W::local_get(&value)], kind));
+        } else {
+            let target = assignment_target(s.left.as_assignment_target().unwrap()).unwrap();
+            let (resolve, _, write) = self.oxc_reference(target, &value, false);
+            body.extend(resolve); body.extend(write);
+        }
+        body.extend([W::ref_null_any(), W::local_set(&value)]);
+        // Every abrupt completion after binding must close the iterator. In
+        // particular, calls in return position cannot bypass this finalizer.
+        self.tail_call_barrier_depth += 1;
+        let (init, iteration, cleanup) = self.oxc_iteration(&s.body, &label);
+        self.tail_call_barrier_depth -= 1;
+        evaluation.extend(init);
+        body.extend(iteration);
+        body.extend([W::i32_const(0), W::local_set(&close_needed),
+            W::local_get(&outer), W::local_set("$scope"), W::br(format!("{label}_loop"))]);
+        evaluation.push(W::block(&label, Signature::default(), vec![W::r#loop(format!("{label}_loop"), body)]));
+        evaluation.extend(cleanup);
+        let awaits = s.r#await.then(|| (self.await_marker(true), self.await_marker(false)));
+        let mut code = vec![W::local_get("$scope"), W::local_set(&outer)];
+        code.extend(crate::finally::lower_with_completion(self.current_function(), evaluation, |kind| {
+            let close = if let Some((used, dropped)) = &awaits {
+                crate::async_iterator_close(&iterator, &result, kind, used, dropped)
+            } else { vec![W::local_get(&iterator), W::ref_null_any(), W::local_set(&iterator),
+                W::local_get(kind), W::i32_const(2), W::I32Eq, W::call("$fs_iterator_close")] };
+            vec![W::local_get(&outer), W::local_set("$scope"),
+                W::ref_null_any(), W::local_set(&next), W::ref_null_any(), W::local_set(&value),
+                W::ref_null_any(), W::local_set(&result), W::local_get(&close_needed),
+                W::r#if(close, Some(vec![W::ref_null_any(), W::local_set(&iterator)]))]
+        }));
         if lexical { self.pop_lexical_renames(); }
         code
     }
