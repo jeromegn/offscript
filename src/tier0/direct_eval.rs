@@ -27,6 +27,17 @@ const CALLS: &[&str] = &[
     "$fs_generator_function",
     "$fs_async_generator_function",
     "$fs_define_literal_accessor",
+    "$fs_async_resource_scope_create",
+    "$fs_async_resource_scope_add_await",
+    "$fs_async_resource_scope_add_sync",
+    "$fs_async_stack_begin",
+    "$fs_async_resource_next",
+    "$fs_async_resource_is_sync",
+    "$fs_async_resource_is_plain_sync",
+    "$fs_async_resource_is_nullish",
+    "$fs_async_resource_call",
+    "$fs_async_resource_scope_suppressed_error",
+    "$fs_async_resource_scope_rejected",
 ];
 
 pub(super) fn install(module: &mut WatModule) {
@@ -214,7 +225,7 @@ pub(super) fn install(module: &mut WatModule) {
 }
 
 #[derive(Clone, Copy)]
-enum Arg<'a> {
+pub(super) enum Arg<'a> {
     Register(u16),
     Integer(u32),
     Name(&'a str),
@@ -222,7 +233,7 @@ enum Arg<'a> {
     Undefined,
 }
 impl<'a> Emitter<'a, '_> {
-    fn intrinsic(&mut self, name: &str, args: &[Arg<'a>]) -> Option<()> {
+    pub(super) fn intrinsic(&mut self, name: &str, args: &[Arg<'a>]) -> Option<()> {
         let mark = self.next;
         for arg in args {
             let slot = self.temp()?;
