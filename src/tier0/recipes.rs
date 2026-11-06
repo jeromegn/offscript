@@ -1057,22 +1057,23 @@ pub(super) fn lower(
 /// original native body; no partially placed program survives rejection.
 pub(super) fn eval_root(module: &mut WatModule) -> Result<Option<u32>> {
     let signatures = signatures(module);
+    let calls: Calls = CALLS.iter().enumerate().map(|(index, &name)| (name, index as u8)).collect();
     let Some(function) = module.get_function("init") else { return Ok(None) };
     if !function.params.is_empty() || !function.results.is_empty()
         || function.locals.values().any(|ty| !matches!(ty, T::Anyref | T::Ref(_, _) | T::I32)) {
         return Ok(None);
     }
     let mut program = Program {
-        code: vec![0; 8], relocations: Vec::new(), names: Vec::new(),
+        code: vec![0; 8], relocations: Vec::new(), namespaces: Vec::new(), names: Vec::new(),
         locals: function.locals.keys().enumerate().map(|(i, name)| (name.as_str(), (4 + i) as u32)).collect(),
-        signatures: &signatures, constants: Vec::new(), literals: Vec::new(), numbers: Vec::new(),
+        signatures: &signatures, calls: &calls, constants: Vec::new(), literals: Vec::new(), numbers: Vec::new(),
         code_fixups: Vec::new(), cache_fixups: Vec::new(), module, script: false, eval: true, cached_sites: false, depth: 0, maximum: 0,
     };
     for (index, (_, ty)) in function.locals.iter().enumerate() {
         if *ty == T::I32 { program.op(1, 0, 0, 1); program.op(3, (4 + index) as u32, 1, 0); }
     }
     if program.body(&function.body.borrow()).is_none() || program.depth != 0
-        || !program.code_fixups.is_empty() {
+        || !program.code_fixups.is_empty() || !program.namespaces.is_empty() {
         return Ok(None);
     }
     let locals = 4 + function.locals.len();

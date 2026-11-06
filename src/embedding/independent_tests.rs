@@ -405,6 +405,12 @@ fn script_metadata_bulk_decode_capacity_and_legacy_wire() {
 #[test]
 fn tier0_data_entry_reuses_code_and_keeps_completion_private() {
     use super::*;
+    eprintln!("data entry layouts: Runtime={} Record={} LinkData={} LazyScriptUnit={} DynamicState={} EmbeddingState={} OnceCellVec={} NativeCacheEntry={}",
+        std::mem::size_of::<crate::units::Runtime>(), std::mem::size_of::<crate::units::script_record::Record>(),
+        std::mem::size_of::<crate::tier0::linked::Data>(), std::mem::size_of::<LazyScriptUnit>(),
+        std::mem::size_of::<crate::dynamic::State>(), std::mem::size_of::<State>(),
+        std::mem::size_of::<std::cell::OnceCell<Vec<u8>>>(),
+        std::mem::size_of::<(wasmtime::Engine, bool, Vec<u8>, wasmtime::Module)>());
     for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions::UNOPTIMIZED] {
         for independent in [false, true] {
             let initial = testing::units(Variant::Script, options, &["var recordRuns = 0;"]).remove(0);

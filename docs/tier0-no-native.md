@@ -689,3 +689,46 @@ scan before ordinary native compilation. Neither audit changes guest bytes.
 Eligibility also checks any regenerated runtime helper against the manifest's
 existing definition hash, just as ordinary unit emission does. A familiar name
 alone is not evidence that a remaining body can be replaced by an import.
+
+### Remaining direct-data compiler boundary
+
+Coordination was refreshed against lazy-parse `257ce814`. Its current interned
+plan covers complete reconstructed ordinary creation trees; native fragments
+and unsupported headers still use AST selection. Its new escape witnesses
+across native boundaries must survive any earlier setup emission. This lane
+introduces no parallel source/scope catalog. oxc Body layouts and stable child/
+island identities remain authoritative; private/class/constructor context still
+comes from the existing context bridge and native fallback.
+
+Moving setup before native lowering and binding analysis is **not completed by
+this checkpoint**. The combined baseline still spends 0.452G instructions in
+lowering and 0.837G in passes, besides 1.010G in Boa syntax/scopes and 1.218G
+in oxc/facts/bytecode. Removing source native bodies and sharing entry code do
+not erase those earlier representations. The next checkpoint should consume
+the catalog's selected creation/context/capture plan directly into guarded
+recipe records, preserve its native-boundary escape witnesses and promotion
+layouts, and materialize native AST/IR only for unsupported sites. Extend the
+existing plan with the lazy-parse lane; do not infer captures from erased helper
+bodies or invent another Scope layout. The manifest-only data path can later
+avoid the remaining 34M-instruction compiler-thread view entirely; the measured
+11.24M signature-generation stage and baseline hashing/name reconstruction
+remain fixed costs on small cold scripts.
+
+### Required integration refresh
+
+Before the final checkpoint, integration advanced to `222b563b` (eval roots,
+constructor roots, release/ownership fixes and whole-module fixture guards).
+Merge `80c167f9` preserves both loader paths. Eval roots keep their runtime root
+entry; classic data-only script records keep the cached immutable Module.
+Recipe slots 22–24 remain eval global-store/regexp/string operations; the new
+JSArgs creation/store and signed-i31 operations use 25–27. Both compiler and
+runtime use this combined vocabulary, and positive-tier cache identity is v47.
+The eval-root encoder uses the same immutable call-index map and rejects any
+unbound template namespace operand. No second source/scope plan is introduced.
+
+The frozen performance receipt measures `cf770712` before this integration
+refresh; its binaries are retained under `target/no-native3/frozen-after/`.
+Fresh merged-head correctness, default identity, Zoo and load results follow.
+The initial merge compile was rejected for a missing Program initializer;
+the corrected merge passes the 38 focused recipe/eval/constructor cases,
+12 embedding tests and all four runtime-baseline proofs before broad gates.
