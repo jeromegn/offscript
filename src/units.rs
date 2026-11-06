@@ -3381,7 +3381,7 @@ impl Runtime {
         // Direct tiered preparation borrows source and derives its placement
         // separately. Only the native fallback needs an owned rebased request.
         let mut rebased;
-        let request = if independent && !lazy.tier_threshold.is_some_and(|n| n != 0) {
+        let request = if independent && (request.kind != DynamicKind::Script || !lazy.tier_threshold.is_some_and(|n| n != 0)) {
             rebased = request.clone();
             let placement = self.independent_layout();
             rebased.data_start = placement.0;
