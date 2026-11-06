@@ -484,8 +484,8 @@ fn tier0_data_entry_reuses_code_and_keeps_completion_private() {
             let snapshot = if independent { snapshot_independent_lazy_script_unit(&mut store, source, 1, &lazy) }
                 else { snapshot_lazy_script_unit(&mut store, source, 1, &lazy) }.unwrap();
             let unit = compile_lazy_script_snapshot(&snapshot).unwrap();
-            assert_eq!(crate::units::script_record::read(&unit.unit.wasm).unwrap().is_some(), options.optimize_function_tables,
-                "the unindexed Function ABI retains its native stub fallback");
+            assert!(crate::units::script_record::read(&unit.unit.wasm).unwrap().is_some(),
+                "both Function ABIs use the shared data entry");
             let module = crate::units::script_module(testing::engine(), &unit.unit.wasm, false).unwrap();
             let entry = link_lazy_script_unit(&mut store, &unit, &module).unwrap();
             for _ in 0..2 {
