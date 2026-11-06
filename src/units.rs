@@ -4135,8 +4135,8 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
         crate::lazy::compact_body_installs(&mut module, installs.len())?;
     }
     // After every pass that recognizes generic global reads, as finish_unit.
-    // Only Full-selected deferred batches get loop readers. Quick batches keep
-    // the generic reads without the selection walk or added code/root metadata.
+    // Promoted code optimizes straight-line reads across calls too. Other
+    // Full batches use the static loop heuristic; Quick batches stay generic.
     let mut record_census = None;
     if program.full_tier() && crate::global_records::offered(
         |name| manifest.functions.get(name).is_some(),
@@ -4144,7 +4144,11 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
     ) {
         let reads = crate::lazy::stats().then(|| crate::global_records::read_census(&module, &translator.global_lexical_names));
         let stats = time("global records", || {
-            crate::global_records::loop_reads(&mut module, &translator.global_lexical_names)
+            if program.tiered {
+                crate::global_records::hot_reads(&mut module, &translator.global_lexical_names)
+            } else {
+                crate::global_records::loop_reads(&mut module, &translator.global_lexical_names)
+            }
         });
         record_census = reads.map(|reads| (reads, stats));
     }
