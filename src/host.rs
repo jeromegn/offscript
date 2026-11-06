@@ -262,6 +262,12 @@ pub fn run_lazy_program_with_reclaimer(
                 .map_err(|error| wasmtime::format_err!("{error:#}"))?;
             if let Some(release) = release_compiler_memory.filter(|_| prepared && source.len() >= 1 << 20) {
                 crate::units::on_compiler_thread(|| {
+                    // The unit now owns everything linking needs. Do not let
+                    // freed preparation pages overlap runtime startup and the
+                    // first native view. Keep the later native-view release as
+                    // well: that construction has its own temporary buffers.
+                    crate::preparation_memory::release();
+                    release();
                     crate::units::runtime_metadata(crate::units::Variant::Script, js)?.release_preparation_memory(release);
                     Ok(())
                 }).map_err(|error| wasmtime::format_err!("{error:#}"))?;
@@ -510,6 +516,14 @@ fn run_module_with_script(
             }
             let result = (|| -> Result<i32> {
                 if let Some((unit, module)) = &script {
+                    if page == 0 && crate::load_timings::enabled() {
+                        crate::load_timings::note(&format!(
+                            "script transport bytes: wasm={} data={} names={} descriptors_and_source={}",
+                            unit.unit.wasm.len(), unit.unit.data.len(),
+                            unit.unit.names.iter().map(|(_, bytes)| bytes.len()).sum::<usize>(),
+                            unit.program.retained_bytes(),
+                        ));
+                    }
                     instance.get_typed_func::<(), ()>(&mut store, crate::units::PAGE_START)?.call(&mut store, ())?;
                     let entry = crate::embedding::link_lazy_script_unit(&mut store, unit, module)
                         .map_err(|error| wasmtime::format_err!("{error:#}"))?;
@@ -551,7 +565,10 @@ fn run_module_with_script(
             }
             stores.push(store);
         }
-        Ok(String::from_utf8(stores.swap_remove(0).into_data().stdout)?)
+        let output = String::from_utf8(stores.swap_remove(0).into_data().stdout)?;
+        drop(stores);
+        crate::load_timings::mark("stores released");
+        Ok(output)
     }
 }
 
@@ -564,15 +581,20 @@ fn report_instance_memory<T>(store: &mut Store<T>, runtime: &Instance, unit: &In
     for (label, instance) in instances {
         let exports: Vec<_> = instance
             .exports(&mut *store)
-            .map(|export| (export.name().to_owned(), export.into_extern()))
+            .map(|export| export.into_extern())
             .collect();
-        let (mut memory, mut memory_resident, mut tables, mut elements) = (0usize, 0u64, 0usize, 0u64);
-        for (_, item) in exports {
+        let (mut memory, mut memory_resident, mut tables, mut elements) = (0usize, Some(0u64), 0usize, 0u64);
+        let mut ranges = Vec::new();
+        for item in exports {
             match item {
                 wasmtime::Extern::Memory(m) => {
-                    crate::load_timings::note(&format!("{label} linear range: {:#x} + {:#x}", m.data_ptr(&*store) as usize, m.data_size(&*store)));
-                    memory += m.data_size(&*store);
-                    memory_resident += crate::load_timings::mapping_resident(m.data_ptr(&*store) as usize);
+                    let range = (m.data_ptr(&*store) as usize, m.data_size(&*store));
+                    if ranges.contains(&range) { continue; }
+                    ranges.push(range);
+                    crate::load_timings::note(&format!("{label} linear range: {:#x} + {:#x}", range.0, range.1));
+                    memory += range.1;
+                    memory_resident = memory_resident.zip(crate::load_timings::range_resident(range.0, range.1))
+                        .map(|(total, bytes)| total + bytes);
                 }
                 wasmtime::Extern::Table(t) => {
                     tables += 1;
@@ -582,17 +604,17 @@ fn report_instance_memory<T>(store: &mut Store<T>, runtime: &Instance, unit: &In
             }
         }
         crate::load_timings::note(&format!(
-            "{label}: exported linear memory {:.2} MiB ({:.2} MiB resident), {tables} exported tables with {elements} elements",
+            "{label}: exported linear memory {:.2} MiB ({} resident), {tables} exported tables with {elements} elements",
             memory as f64 / (1 << 20) as f64,
-            memory_resident as f64 / (1 << 20) as f64
+            memory_resident.map_or_else(|| "unknown".into(), |bytes| format!("{:.2} MiB", bytes as f64 / (1 << 20) as f64))
         ));
     }
-    let gc_resident = crate::load_timings::mapping_resident(store.gc_heap_base_address());
-    crate::load_timings::note(&format!("GC space ranges: {:?}", store.gc_heap_space_ranges()));
+    let gc_resident = crate::load_timings::range_resident(store.gc_heap_base_address(), store.gc_heap_capacity());
+    crate::load_timings::note(&format!("GC base: {:#x}, space ranges: {:?}", store.gc_heap_base_address(), store.gc_heap_space_ranges()));
     crate::load_timings::note(&format!(
-        "GC heap: capacity {:.2} MiB, {:.2} MiB resident, {:.2} MiB allocated",
+        "GC heap: capacity {:.2} MiB, {} resident, {:.2} MiB allocated",
         store.gc_heap_capacity() as f64 / (1 << 20) as f64,
-        gc_resident as f64 / (1 << 20) as f64,
+        gc_resident.map_or_else(|| "unknown".into(), |bytes| format!("{:.2} MiB", bytes as f64 / (1 << 20) as f64)),
         store.gc_heap_allocated_bytes() as f64 / (1 << 20) as f64
     ));
 }

@@ -513,6 +513,7 @@ impl<'a, C: Config> ParserImpl<'a, C> {
             modifiers.contains(ModifierKind::Async),
             None,
             FunctionKind::ClassMethod,
+            computed,
         );
         let method_definition = MethodDefinition::boxed(
             self.end_span(start),
@@ -582,6 +583,7 @@ impl<'a, C: Config> ParserImpl<'a, C> {
             modifiers.contains(ModifierKind::Async),
             None,
             FunctionKind::Constructor,
+            false,
         );
         let method_definition = MethodDefinition::boxed(
             self.end_span(start),
@@ -728,6 +730,7 @@ impl<'a, C: Config> ParserImpl<'a, C> {
             modifiers.contains(ModifierKind::Async),
             generator,
             FunctionKind::ClassMethod,
+            computed,
         );
         let method_definition = MethodDefinition::boxed(
             self.end_span(start),

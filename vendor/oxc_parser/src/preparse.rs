@@ -115,6 +115,12 @@ impl<'a, C: ParserConfig> ParserImpl<'a, C> {
             self.preparsed_syntax_only += self.preparsed_functions.len() - before;
             return Some(body);
         }
+        // Empty bodies need neither scope packets nor speculative parser state.
+        // Let the normal parser build its single body header. Deferred emission
+        // will still recognize the same leaf without retaining extra metadata.
+        if self.source_text.as_bytes().get(self.cur_start() as usize + 1) == Some(&b'}') {
+            return None;
+        }
         let main_allocated = self.options.measure_function_bodies.then(|| self.allocator().used_bytes());
         let mut scratch = self.function_scratch.take().unwrap_or_default();
         let summary = crate::parser_parse::summarize_function(&scratch, self.allocator(), &self.source_text[..limit],
