@@ -60,8 +60,30 @@ Remaining static ineligible counts: tests/js 598 bodies / 196 islands; base.js
 3,722 bodies / 1,369 islands. This step changes no eligibility rules; the new
 regression adds 14 accepted bodies. Actual full-corpus executed/fallback counts,
 base.js load, Zoo and preparation measurements remain for lane-check.
-`FERROSCRIPT_OXC_NATIVE_STATS=1` reports actual native cache-miss requests;
-cached native replays do not increment these compiler counters.
+`FERROSCRIPT_OXC_NATIVE_STATS=1` reports actual native cache-miss requests and
+identifies each fallback (body ID, script, byte span and kind; island owner,
+kind and ordinal). `FERROSCRIPT_OXC_NATIVE_STATS=assert` fails at the first
+fallback. Use a cold native cache, e.g. a fresh `FERROSCRIPT_CACHE_DIR` inside
+this worktree; cache replays do not invoke either frontend or increment their
+compiler counters. This assertion covers these native body/island boundaries,
+not Boa use elsewhere in preparation.
+
+The encode-checked cold-cache construction selection also passes with `assert`:
+28 oxc requests, zero fallbacks. A deliberate negative check against
+oxc-native-literals rejects owner 2, island kind 2, ordinal 0, as expected.
+The static audit now prints island counts by numeric kind. Exact remaining
+islands in that audit (all non-regexp kinds still use Boa):
+
+| Kind | Construct | tests/js | base.js |
+|---|---|---:|---:|
+| 1 | Class expression | 20 | 13 |
+| 2 | Object with methods/accessors/class values | 60 | 16 |
+| 6 | Generator/async creation expression | 7 | 151 |
+| 7 | Class declaration | 37 | 0 |
+| 8 | Generator/async declaration | 20 | 0 |
+| 12 | Variable list with anonymous class initializer | 34 | 1,095 |
+| 13 | Assignment of anonymous class | 1 | 91 |
+| 14 | Tagged template site | 17 | 3 |
 
 ## Remaining work and integrator selection
 

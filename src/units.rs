@@ -4007,6 +4007,17 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
                 continue;
             }
         }
+        if program.tiered && crate::oxc_native::stats() {
+            eprintln!(
+                "ferroscript-oxc-native: fallback=body id={id} script={} bytes={}..{} kind={:?}",
+                function.candidate.script, function.candidate.start, function.candidate.end,
+                function.candidate.kind,
+            );
+            ensure!(
+                !crate::oxc_native::assert_no_boa(),
+                "oxc native counter assertion: Boa body fallback for function {id}",
+            );
+        }
         let mut parser = Parser::new(Source::from_bytes(wrapped.as_str()));
         if function.enclosing_strict {
             parser.set_strict();

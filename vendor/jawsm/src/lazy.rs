@@ -614,6 +614,7 @@ impl WasmTranslator {
             let previous_hooks = std::mem::replace(&mut self.tier0_constructor_hooks, hooks);
             let previous = self.strict; self.strict = strict;
             let pending = self.pending_body_scope.take();
+            let previous_oxc_islands = oxc_islands;
             let mut code = match island {
                 Island::Expression(boa_ast::Expression::TaggedTemplate(template)) => {
                     let (site, mut code) = self.translate_template_object(template);
@@ -637,6 +638,14 @@ impl WasmTranslator {
                 Island::Var(v) => { let mut code = self.translate_var(v); code.push(W::ref_null_any()); code }
                 Island::Lexical(v) => { let mut code = self.translate_lexical(v); code.push(W::ref_null_any()); code }
             };
+            if oxc_native_stats() && oxc_islands == previous_oxc_islands {
+                eprintln!("ferroscript-oxc-native: fallback=island owner={owner} kind={} ordinal={}", site.0, site.1);
+                assert!(
+                    std::env::var_os("FERROSCRIPT_OXC_NATIVE_STATS").is_none_or(|v| v != "assert"),
+                    "oxc native counter assertion: Boa island fallback for owner {owner}, kind {}, ordinal {}",
+                    site.0, site.1,
+                );
+            }
             self.current_function().add_instructions(std::mem::take(&mut code));
             self.pending_body_scope = pending;
             self.strict = previous;

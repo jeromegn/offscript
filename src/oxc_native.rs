@@ -311,6 +311,15 @@ pub(crate) fn stats() -> bool {
     *ENABLED.get_or_init(|| std::env::var_os("FERROSCRIPT_OXC_NATIVE_STATS").is_some())
 }
 
+/// Strict diagnostics require a cold native cache: cache replays do not invoke
+/// either frontend. Ordinary statistics remain observational.
+pub(crate) fn assert_no_boa() -> bool {
+    static ASSERT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ASSERT.get_or_init(|| {
+        std::env::var_os("FERROSCRIPT_OXC_NATIVE_STATS").is_some_and(|v| v == "assert")
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -331,6 +340,7 @@ mod tests {
         }
         let mut total = (0usize, 0usize);
         let mut total_islands = (0usize, 0usize);
+        let mut total_island_kinds = [0usize; 15];
         for path in paths {
             let source = std::fs::read_to_string(&path).unwrap();
             let Ok(catalog) = FunctionCatalog::parse(&source) else {
@@ -339,6 +349,7 @@ mod tests {
             let mut count = (0usize, 0usize);
             let mut bytecode = crate::tier0::Catalog::parse(&source);
             let mut islands = (0usize, 0usize);
+            let mut island_kinds = [0usize; 15];
             for record in catalog.functions.iter().skip(1) {
                 count.0 += 1;
                 let text = &source[record.start.byte as usize..record.end.byte as usize];
@@ -413,6 +424,9 @@ mod tests {
                 if let Some(body) = bytecode.take(record.start.byte, record.end.byte) {
                     let requests = body.island_requests();
                     islands.0 += requests.len();
+                    for &(kind, _) in &requests {
+                        island_kinds[kind as usize] += 1;
+                    }
                     if requests.iter().any(|&(kind, _)| kind == 0)
                         && !jawsm::oxc::regexp_islands(text, kind).is_empty()
                     {
@@ -439,17 +453,22 @@ mod tests {
                     "oxc native eligibility base.js: {}/{}; islands {}/{}",
                     count.1, count.0, islands.1, islands.0
                 );
+                eprintln!("oxc native island kinds base.js: {island_kinds:?}");
             } else {
                 total.0 += count.0;
                 total.1 += count.1;
                 total_islands.0 += islands.0;
                 total_islands.1 += islands.1;
+                for (total, count) in total_island_kinds.iter_mut().zip(island_kinds) {
+                    *total += count;
+                }
             }
         }
         eprintln!(
             "oxc native eligibility tests/js: {}/{}; islands {}/{}",
             total.1, total.0, total_islands.1, total_islands.0
         );
+        eprintln!("oxc native island kinds tests/js: {total_island_kinds:?}");
         assert!(total.1 > 0);
     }
 }
