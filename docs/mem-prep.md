@@ -1,150 +1,120 @@
-# Lazy parsing memory spike
+# Bounded function scratch, first implementation
 
-Parent: 21431579 (sessions 1–2, including the bounded compiler-thread pool).
-This spike adds accounting, opt-in validated body eviction, and a guarded
-literal-leaf preparser. It does **not** ship a general preparser or format change.
-Default preparation still parses once without copying the AST.
+Parent: `f39331b6`. Experimental, default off. Enable with
+`FERROSCRIPT_PREPARSE_SCRATCH=1` on the independent tier-0 data preparation path.
+The vendored parser hook is `ParseOptions::preparse_function_body`.
+No serialized unit format changes; ordinary parsing is unchanged when disabled.
 
-## Cost model and accounting
+## What this step implements
 
-Preparation runs once per script. Deferred AST, semantic and catalog allocations
-overlap bytecode emission even for never-called bodies. Function counts alone
-overstate the opportunity: large eager parents contain many nodes.
+Ordinary synchronous leaf functions with simple parameters are parsed with the
+existing oxc grammar in a separate, reusable arena. Regex validation remains on.
+A source prefix preserves original byte offsets without copying source. Each
+attempt reads at most 32 KiB from the function start. An incomplete production
+at that budget retries the full eager parser. Encountering a child function,
+arrow or class aborts scratch early, avoiding repeated descendant traversal.
 
-`FERROSCRIPT_PREPARSE_STATS=1` enables parser arena deltas for each block body and
-concise arrow body. Deltas include nested bodies; the report sums the union of
-ranges deferred by direct preparation, including first-call native bodies.
-Parameters and outer headers are excluded unless inside another deferred body.
-Speculative parse allocations and arena growth waste can be included. These are
-allocation bytes, not a measurement of resident pages. No AST pointers survive
-accounting. Semantic attribution counts actual Rust layouts, binding-map entries
-and resolved-reference payload by owning scope. It excludes spare capacity,
-hash control bytes, optional side tables and unassignable arena waste. Catalog accounting covers core
-flat tables and owned names; class maps and the separate static-name prefix are
-not included. Deferred catalog payload includes descriptors/captures that a full
-implementation must retain in a compact form.
+The engine callback applies the existing deferred-emission guards, then runs
+oxc semantic early-error checking. It validates under strict mode conservatively:
+strict-sensitive sloppy bodies retry eagerly with their actual enclosing goal.
+Only accepted bodies are discarded. Errors and unsupported summaries always
+retry the original parser/checker before any script executes.
 
-[Measurement summary](benchmarks/mem-prep-preparse.json) records the source hashes,
-probe settings and medians. Diagnostic runs are separate from timed/RSS runs.
+Only owned declaration/free-use/context facts leave scratch. The main arena
+gets a skeletal body containing function-scope declarations and one witness per
+distinct free name, including read/write flags. The ordinary outer scope pass
+resolves those witnesses and marks captures, including uses confined to a cold
+body. Parameter and own-strict facts, `this`, `new.target`, `arguments`, static
+property spellings and original source spans survive. Executable first-call
+emission reparses the original range through the existing deferred Leaf path.
+The skeletal AST must never be eagerly emitted.
 
-| Attribution (MiB) | base.js | typescript.js |
-| --- | ---: | ---: |
-| Full AST arena used | 42.94 | 51.48 |
-| Deferred body arena | 24.97 (58.2%) | 32.87 (63.8%) |
-| Semantic payload owned by deferred functions | 4.90 / 6.87 total | 8.29 / 11.90 total |
-| Main semantic backing capacity | 20.53 | 26.16 |
-| Deferred core catalog payload | 2.59 | 4.75 |
-| Core catalog capacity + names | 3.42 | 6.81 |
+The child parser owns its lexer state and exchanges no SourcePositions, tokens,
+diagnostics or arena references with the suspended parent. A checked byte seek
+resumes the main lexer after the closing brace, so an escaped following token
+belongs to the main arena. Parser rollback truncates speculative summary records.
 
-Assigned payload totals are 32.46/45.91 MiB. For these accounted stores, a generous
-ceiling for ideal RSS reduction is 48.09/63.77 MiB if all assigned bytes were
-resident at peak (12,312/16,327 page equivalents). Body arena
-alone is 6,394/8,414 page equivalents. The parent parse/scopes/catalog fault
-windows were 10,929/3,496/1,375 for base and 12,931/5,796/3,519 for TypeScript:
-15,800/22,246 faults across these phases is an even broader observed envelope,
-not a body-specific count. Early-error checking and capture summaries remain
-necessary; neither ceiling is a realizable saving without replacement metadata.
+Scratch AST capacity is reused within one script, trimmed to 2 MiB after each
+attempt, and released with the parser. A transient attempt can exceed that
+retained cap; its source window is bounded. Semantic tables reuse the existing
+64 MiB compiler-thread pool with its two-second idle expiry and explicit host
+release. No new persistent roots or idle workers are added.
 
-| Parent -> eviction | Instructions G | Cycles G | Window faults | Peak KiB |
+## Scope and remaining work
+
+This is a general-grammar **leaf** step, not the complete general preparser.
+Methods/constructors, async/generator functions, arrows, non-simple parameters,
+children, nested lexical/pattern layouts, eval/with and contextual/native islands
+keep the eager fallback. Unsupported computed creation keys retry the script
+without scratch before scope analysis. The linked/native-shell catalog and eval
+front ends continue using their existing full parse.
+
+Remaining recurring costs: headers parse twice; unsupported prefixes retry;
+accepted leaves get a separate semantic pass and the main summary pass. Scratch
+lexer maps and temporary distinct-name sets are recreated per attempt. Main
+scope witnesses remain AST nodes rather than packed scope records. A shared
+scope-packet consumer, declaration-scope trees and child/capture summaries are
+needed before handling general functions and arrows. Extend grammar sharing;
+do not add a second scanner or discard cross-scope/private/eval checks.
+
+## Validation and measurements
+
+Focused tests compare eager/scratch captures, root bindings, lexical context and
+the static-name prefix. They cover cold early errors, strict-sensitive fallback,
+regex/private names and the source budget. The JS regression exercises mutation,
+first-call/tier-up execution, mapped arguments, source reflection, escapes,
+classes/arrows and guarded eval negatives.
+
+Focused Rust tests and the new whole-module JS regression pass. The filtered
+linked corpus passes all four preparse cases at threshold 2. With scratch enabled and WAT encode checking, the
+independent corpus selection (preparse, deferred eligibility/name integrity,
+class logical keys and eval expressions) passes 12 cases each at inf/2, across
+both optimization settings. Function and arrow-function Test262 directories:
+1,426/1,426 variants pass at both optimization settings with the option exported.
+The Test262 adapter uses its native compilation path; the independent corpus
+and focused parser tests establish actual scratch-path coverage. Class and
+eval-code directories are left to lane-check's requested selection.
+
+Two serial runs of three samples, CPU 10, cached runtime; combined six-sample
+medians against the parent. Instructions/cycles/faults cover preparation; RSS
+covers the whole process. [Numbers and hashes](benchmarks/mem-prep-scratch.json).
+
+| Script, parent → scratch | Instructions G | Cycles G | Prep faults | Peak KiB |
 | --- | ---: | ---: | ---: | ---: |
-| base.js | 1.0001 -> 1.0661 | 1.3001 -> 1.5017 | 26,229 -> 32,174 | 137,940 -> 155,192 |
-| typescript.js | 1.6139 -> 1.6682 | 1.9925 -> 2.1342 | 38,880 -> 42,860 | 171,760 -> 182,788 |
+| base.js | 1.0009 → 1.0874 | 1.2067 → 1.2846 | 26,228.5 → 24,987 | 141,056 → 134,536 |
+| typescript.js | 1.6144 → 1.8240 | 1.8535 → 1.9705 | 38,897 → 36,433.5 | 174,580 → 166,164 |
 
-Eviction is rejected as a production optimization: copying the retained AST
-adds first touches and overlaps the original arena. The literal path matches
-only 2/4 functions, removing 160/256 arena bytes: no measurable RSS/fault win.
-Its cycles vary within host noise. Default instructions differ by +0.03%/-0.03%;
-faults are flat and RSS differs by +1.0%/+0.6%. All modes produce the same unit
-sizes (1,608,157/2,488,052 bytes). No preparation improvement is claimed.
+Scratch reduces RSS 4.6%/4.8% and faults 4.7%/6.3%, but raises instructions
+8.6%/13.0% and cycles about 6.5%/6.3%. It is not ready to enable. Cycles vary
+between the two runs; the instruction and fault effects repeat. With the option
+off, instructions change +0.04%/+0.06%, faults stay flat, RSS changes -0.5%/-0.4%,
+and cycles +1.3%/-2.0%. No default-path improvement is claimed.
 
-The ceiling charges all semantic capacity to removable work and overstates the
-possible saving. Pages mix live data, unused capacity need not be touched, and
-summaries still need memory. Allocator reuse and lifetime overlap prevent direct
-RSS/fault predictions. Fixed runtime cost already exceeds QuickJS's small process.
+2,984/7,121 functions (467,074/2,301,224 source bytes) are summarized, versus
+2/4 matches in the literal-only spike. Main AST use falls 5.4/8.8 MiB, while
+semantic retained capacity falls only 0.15/0.28 MiB despite eliminating
+29,902/45,746 reference records. This supports examining reference reservation
+and packed scope summaries next; it does not justify assuming all removed AST
+bytes become RSS savings. Unit sizes stay 1,608,157/2,488,052 bytes. The release probe text segment grows
+58,425,613 → 58,485,925 bytes (+0.10%); data/BSS remain below 560 KiB combined.
 
-## Chosen design
-
-Use oxc grammar with **bounded parse-then-discard function scratch**. Emit compact
-scope/declaration/free-use summaries before recycling each body. Keep root and
-eager/contextual ASTs; reparse original ranges on first call. Unknown summaries
-use full fallback. A separate general token/brace scanner is insufficient.
-
-The eviction prototype tests the lifetime boundary using the current whole-script
-validator as an oracle. It identifies independently deferred leaves, strips only
-their statements, copies the remaining AST with semantic IDs intact, releases
-the original arena, then performs ordinary reachable emission. Cached leaf
-plans retain the exact original eligibility and sharing decisions. Methods,
-constructors, computed contextual keys, expression arrows and functions with
-children keep the general path. This **whole-script** stage materializes all
-bodies once and keeps all scope facts: it tests shortening retention, not
-avoiding first materialization.
-
-`FERROSCRIPT_PREPARSE_COMPACT=1` enables eviction. Both modes are off by default.
-The clone borrows source, but copies retained identifier/literal storage.
-Temporary plans/arenas die with preparation. The existing 64 MiB pool cap,
-two-second expiry and host release call remain. No new cache or execution roots
-are retained; unit encoding and cache identity are unchanged.
-
-`FERROSCRIPT_PREPARSE_TRIVIAL=1` instead enables a real, deliberately narrow
-preparse boundary in vendored oxc: ordinary, synchronous functions with no
-parameters whose entire body is a single return of an unescaped string,
-non-leading-zero decimal integer, boolean, null, or no value. It uses the normal
-lexer, enforces ASI and the closing brace, caps ranges at 32 KiB, and leaves all
-other bodies to the full parser/checker. No statement/literal AST or semantic
-references are built for accepted bodies. Free-variable summaries are provably
-empty; headers and scope checks still run. Span/node-estimate/sharing records
-feed existing deferred Leaf plans, and first call reparses original source.
-Methods, constructors, async/generator functions, directives, escaped strings,
-regexps, legacy numerals and every body with identifiers/bindings fall back.
-This validates the parser-to-deferred-plan seam; it is not representative of
-skipping the remaining 25–33 MiB of deferred AST. Compact mode wins if both flags
-are set. Never hand these skeletal AST bodies to an eager emitter.
-
-## Correctness requirements for bounded scratch
-
-- Run the same grammar and regex validator through every skipped body before
-  evaluation. Keep full fallback for any unsupported summary. Preserve duplicate
-  declarations, parameter/body conflicts, labels, retroactive strict directives,
-  Annex B declarations, private-name environments, `super`, `new.target`, await,
-  yield and eval/with restrictions. Eviction keeps all checks; literal preparse
-  accepts a context-independent production and falls back for everything else.
-- Resolve free uses against enclosing scopes after local declarations are known.
-  Propagate captures transitively and retain dynamic-eval/with and mapped-
-  arguments facts. A name used only inside a skipped child must still force its
-  outer binding into Scope storage. Eviction keeps the original scope facts;
-  literal leaves have no references, declarations or parameter effects.
-- Keep byte spans, UTF-16 positions, kind, length and strictness in descriptors.
-  `Function.prototype.toString` reads the original registered source. Never use
-  the stripped AST as the function's executable representation; only consume
-  its precomputed deferred plan.
-
-The parser/lexer share one arena lifetime; resetting it at function return is
-unsound. Bounded scratch needs explicit ownership, owned diagnostics, and names
-that outlive scratch. Slice-local semantics cannot establish outer lexical,
-Annex B or class-private errors: merge scope summaries or fall back. Giant
-functions still need a budget; use an AST-free handler sharing the grammar if
-per-function scratch stays too large. Do not build a second general grammar.
-
-## Validation and next step
-
-Eviction: selected independent corpus at inf/2, both optimization settings,
-encode check on. Literal preparse: the same selection at inf/2; 943/943 Test262
-variants passed both optimization settings in language/statements/function and
-built-ins/Function/prototype/toString. The JS regression covers cold captures,
-mutation, strict/mapped arguments, source text, ASI, contextual keys and early
-errors. Final fixture/ownership corpus checks passed. Test262 records are committed.
-Next: general grammar-backed scope summaries with bounded body scratch; neither
-prototype is a reason to enable lazy parsing by default.
-
-Reproduce the focused cold comparison after building the release probe:
+Reproduce the focused release comparison (quiet host, serial alternating modes):
 
 ```
 scripts/agent-cargo.sh rustc --release --example tier0_prepare
-python3 bench/tier0/preparse-measure.py --parent PARENT_PROBE \
-  --candidate target/release/examples/tier0_prepare --work target/preparse \
-  --cpu 10 --repetitions 5 --attribution-phases SOURCE.js OTHER_SOURCE.js
+python3 bench/tier0/preparse-measure.py --scratch-only \
+  --parent PARENT_PROBE --candidate target/release/examples/tier0_prepare \
+  --work target/mem-prep/session4/measure --cpu 10 --repetitions 3 \
+  /data/ferro-agents/bench/youtube/base.js \
+  /data/ferro-agents/bench/large/typescript.js
 ```
 
-Perf measures instructions:u,cycles:u,page-faults in the preparation window;
-wait4 measures whole-process peak RSS/faults. Runtime seeding and diagnostics are
-separate. Scratch: `target/mem-prep/session3/`. No checkpoint/full corpus was run.
+Perf measures preparation instructions, cycles and faults; wait4 measures
+whole-process peak RSS/minor faults. Runtime seeding and diagnostic accounting
+runs are separate. The parent/default/scratch modes separate option overhead
+from the default parser changes. Keep the option off pending complete coverage
+and acceptable cycles/faults/RSS evidence.
+
+Integrator Test262 selections: `language/statements/function`,
+`language/expressions/arrow-function`, `language/statements/class`,
+`language/eval-code`. Run with `FERROSCRIPT_PREPARSE_SCRATCH=1`.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Focused cold preparation comparison for the opt-in body eviction spike.
+"""Focused cold preparation comparison for opt-in body preparsing.
 
 Build probes with scripts/agent-cargo.sh rustc --release --example tier0_prepare.
 Runtime seeding, perf FIFO setup and source reading are outside the total window.
@@ -22,6 +22,8 @@ def main():
     parser.add_argument('--work', type=Path, required=True)
     parser.add_argument('--cpu', default='10')
     parser.add_argument('--repetitions', type=int, default=3)
+    parser.add_argument('--scratch-only', action='store_true',
+                        help='compare parent, default and bounded full-grammar scratch only')
     parser.add_argument('--attribution-phases', action='store_true',
                         help='also measure parent parse/semantic/catalog fault envelopes')
     parser.add_argument('sources', type=Path, nargs='+')
@@ -35,9 +37,12 @@ def main():
     spec.loader.exec_module(measure)
     env = dict(os.environ, TMPDIR=str(work / 'tmp'), FERROSCRIPT_COMPILER_THREADS='1',
                RAYON_NUM_THREADS='1', FERROSCRIPT_QUICK_UNITS='1', PROBE_CONFIG='bowser')
-    for key in ('FERROSCRIPT_PREPARSE_COMPACT', 'FERROSCRIPT_PREPARSE_STATS', 'FERROSCRIPT_PREPARSE_TRIVIAL', 'FERROSCRIPT_TIMINGS', 'FERROSCRIPT_TIER_THRESHOLD'):
+    for key in ('FERROSCRIPT_PREPARSE_COMPACT', 'FERROSCRIPT_PREPARSE_STATS', 'FERROSCRIPT_PREPARSE_TRIVIAL', 'FERROSCRIPT_PREPARSE_SCRATCH', 'FERROSCRIPT_TIMINGS', 'FERROSCRIPT_TIER_THRESHOLD'):
         env.pop(key, None)
     modes = {'parent': args.parent.resolve(), 'default': args.candidate.resolve(), 'compact': args.candidate.resolve(), 'trivial': args.candidate.resolve()}
+    if args.scratch_only:
+        modes = {mode: modes[mode] for mode in ('parent', 'default')}
+        modes['scratch'] = args.candidate.resolve()
     environments = {}
     for mode, probe in modes.items():
         sample_env = dict(env, FERROSCRIPT_CACHE_DIR=str(work / (mode + '-seed')))
@@ -45,6 +50,8 @@ def main():
             sample_env['FERROSCRIPT_PREPARSE_COMPACT'] = '1'
         if mode == 'trivial':
             sample_env['FERROSCRIPT_PREPARSE_TRIVIAL'] = '1'
+        if mode == 'scratch':
+            sample_env['FERROSCRIPT_PREPARSE_SCRATCH'] = '1'
         environments[mode] = sample_env
         subprocess.run(['taskset', '-c', args.cpu, str(probe), str(warm), 'seed'], env=sample_env,
                        capture_output=True, check=True)
@@ -71,7 +78,7 @@ def main():
             summary[mode] = {kind: {key: statistics.median(row[key] for row in values)
                                    for key in values[0]} for kind, values in samples.items()}
         diagnostics = {}
-        for mode in ('default', 'compact', 'trivial'):
+        for mode in (mode for mode in modes if mode != 'parent'):
             run = subprocess.run(['taskset', '-c', args.cpu, str(modes[mode]), str(source), 'total'],
                                  env=dict(environments[mode], FERROSCRIPT_PREPARSE_STATS='1'),
                                  text=True, capture_output=True, check=True)
@@ -86,7 +93,11 @@ def main():
             if mode == 'trivial':
                 diagnostics[mode]['trivial'] = [line for line in run.stderr.splitlines()
                                                if line.startswith('ferroscript-preparse-trivial:')][-1]
-        assert len({row['prepared_wasm_bytes'] for row in diagnostics.values()}) == 1
+            if mode == 'scratch':
+                diagnostics[mode]['scratch'] = [line for line in run.stderr.splitlines()
+                                               if line.startswith('ferroscript-preparse-scratch:')][-1]
+        if not args.scratch_only:
+            assert len({row['prepared_wasm_bytes'] for row in diagnostics.values()}) == 1
         phase_faults = {}
         if args.attribution_phases:
             for phase in ('oxc parse', 'oxc scopes', 'oxc function catalog'):

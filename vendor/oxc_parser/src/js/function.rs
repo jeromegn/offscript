@@ -327,6 +327,7 @@ impl<'a, C: Config> ParserImpl<'a, C> {
         param_kind: FormalParameterKind,
         modifiers: &Modifiers,
     ) -> ArenaBox<'a, Function<'a>> {
+        if self.scratch_root.is_some_and(|root| root != start) { return self.unexpected(); }
         let ctx = self.ctx;
         // `new.target` is allowed in a function's parameters and body (but not arrow
         // functions, which are parsed via `parse_function_body` directly).
@@ -337,13 +338,20 @@ impl<'a, C: Config> ParserImpl<'a, C> {
             .and_yield(generator.is_some())
             .and_new_target(true);
         let type_parameters = self.parse_ts_type_parameters();
+        let parameters_start = self.cur_start();
         let (this_param, params) = self.parse_formal_parameters(func_kind, param_kind);
         let return_type = if self.is_ts { self.parse_ts_return_type_annotation() } else { None };
         let body = if self.at(Kind::LCurly) || func_kind == FunctionKind::Expression {
+            let general = self.options.preparse_function_body.is_some() && self.options.enable_ident_hashes && !self.is_ts && !r#async && generator.is_none()
+                && matches!(func_kind, FunctionKind::Declaration | FunctionKind::Expression)
+                && params.rest.is_none() && params.items.len() <= 32
+                && params.items.iter().all(|p| p.initializer.is_none() && matches!(p.pattern, BindingPattern::BindingIdentifier(_)));
             let eligible = self.options.preparse_literal_functions && !self.is_ts && !r#async && generator.is_none()
                 && matches!(func_kind, FunctionKind::Declaration | FunctionKind::Expression)
                 && params.items.is_empty() && params.rest.is_none();
-            if eligible && let Some((body, nodes)) = self.preparse_literal_function_body(start) {
+            if general && let Some(body) = self.preparse_general_function_body(start, parameters_start, id.as_ref(), func_kind, ctx) {
+                Some(body)
+            } else if eligible && let Some((body, nodes)) = self.preparse_literal_function_body(start) {
                 self.preparsed_functions.push((self.end_span(start), nodes, id.is_none()));
                 Some(body)
             } else { Some(self.parse_function_body()) }

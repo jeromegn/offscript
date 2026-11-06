@@ -37,6 +37,12 @@ impl PreparationNames<'_> {
     }
 }
 
+impl<'a> PreparationNames<'a> {
+    pub(crate) fn include_preparsed(&mut self, names: impl IntoIterator<Item = &'a str>) {
+        self.values.extend(names);
+    }
+}
+
 struct Build<'s, 'a> {
     source: &'s str,
 

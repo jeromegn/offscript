@@ -161,7 +161,7 @@ fn scan<'a>(
         if let BindingPattern::BindingIdentifier(id) = &param.pattern {
             if params.items[..index].iter().any(|previous| matches!(
                     &previous.pattern, BindingPattern::BindingIdentifier(previous)
-                        if previous.symbol_id.get() == id.symbol_id.get()
+                        if previous.name == id.name
             )) {
                 return Err("duplicate parameter");
             }
@@ -302,7 +302,22 @@ pub(super) fn function_plan<'a>(
     // These anonymous bodies cannot observe their declaration environment or
     // expose a running frame. Exact source text and strictness can share an
     // immutable descriptor/header; each evaluation still creates a Function.
-    let shareable = f.id.is_none() && !f.generator && !f.r#async && constructor == 0
+    let shareable = shareable_leaf(f, constructor);
+    Ok(PreparedBody::Leaf(Leaf { arrow: false, suspension: u8::from(f.generator) | (u8::from(f.r#async) << 1), constructor, estimated: estimated.nodes * 8, shareable }))
+}
+
+/// Scratch leaves use precisely the same deferred grammar guards, with an
+/// additional restriction to a single binding layout until scope packets grow
+/// support for nested lexical environments and child functions.
+pub(super) fn scratch_leaf<'a>(f: &'a Function<'a>) -> Option<(usize, bool)> {
+    let private_name = (f.r#type != FunctionType::FunctionDeclaration).then(|| f.id.as_ref().map(|id| id.name.as_str())).flatten();
+    let scanned = scan(f.span, &f.params, f.body.as_deref(), None, private_name).ok()?;
+    if scanned.children != 0 || scanned.complex_layout || non_simple(&f.params) { return None; }
+    Some((scanned.nodes, shareable_leaf(f, 0)))
+}
+
+fn shareable_leaf(f: &Function<'_>, constructor: u8) -> bool {
+    f.id.is_none() && !f.generator && !f.r#async && constructor == 0
         && f.params.items.is_empty() && f.params.rest.is_none()
         && f.body.as_ref().is_some_and(|body| body.statements.iter().all(|statement| match statement {
             Statement::EmptyStatement(_) => true,
@@ -310,8 +325,7 @@ pub(super) fn function_plan<'a>(
                 Expression::BooleanLiteral(_) | Expression::NullLiteral(_)
                     | Expression::NumericLiteral(_) | Expression::StringLiteral(_))),
             _ => false,
-        }));
-    Ok(PreparedBody::Leaf(Leaf { arrow: false, suspension: u8::from(f.generator) | (u8::from(f.r#async) << 1), constructor, estimated: estimated.nodes * 8, shareable }))
+        }))
 }
 pub(super) fn arrow_plan<'a>(
     f: &'a ArrowFunctionExpression<'a>,

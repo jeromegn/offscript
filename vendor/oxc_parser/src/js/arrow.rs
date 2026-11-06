@@ -338,6 +338,7 @@ impl<'a, C: Config> ParserImpl<'a, C> {
         arrow_function_head: ArrowFunctionHead<'a>,
         allow_return_type_in_arrow_function: bool,
     ) -> Expression<'a> {
+        if self.scratch_root.is_some() { return self.unexpected(); }
         let ArrowFunctionHead { type_parameters, params, return_type, r#async, start } =
             arrow_function_head;
         let has_await = self.ctx.has_await();

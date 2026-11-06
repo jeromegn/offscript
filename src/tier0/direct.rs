@@ -112,18 +112,24 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
     let account = std::env::var_os("FERROSCRIPT_PREPARSE_STATS").is_some();
     let compact = std::env::var_os("FERROSCRIPT_PREPARSE_COMPACT").is_some();
     let trivial = !compact && std::env::var_os("FERROSCRIPT_PREPARSE_TRIVIAL").is_some();
+    let scratch = !compact && std::env::var_os("FERROSCRIPT_PREPARSE_SCRATCH").is_some();
     // Return the parse arena first, so semantic reuse sees its capacity budget.
     let scoping;
     let arena = crate::preparation_memory::Arena::new();
-    let mut parsed = crate::timings::time("oxc parse", || {
+    let parse = |scratch: bool| crate::timings::time("oxc parse", || {
         oxc_parser::Parser::new(&arena, source, oxc_span::SourceType::script())
             .with_options(oxc_parser::ParseOptions {
                 measure_function_bodies: account,
                 preparse_literal_functions: trivial,
+                preparse_function_body: scratch.then_some(super::preparse::summarize_function),
                 ..crate::early_errors::options(Default::default())
             })
             .parse()
     });
+    let mut parsed = parse(scratch);
+    if scratch && super::preparse::contextual_summary(&parsed.program, &parsed.preparsed_functions) {
+        parsed = parse(false);
+    }
     if let Some(error) = parsed.diagnostics.first() {
         return Err(Syntax(crate::early_errors::diagnostic(source, error)).into());
     }
@@ -140,9 +146,10 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
     {
         return Err(Syntax(error).into());
     }
-    let (mut catalog, names) = crate::timings::time("oxc function catalog", || {
+    let (mut catalog, mut names) = crate::timings::time("oxc function catalog", || {
         FunctionCatalog::build_with_names(source, &parsed.program, scopes)
     });
+    names.include_preparsed(parsed.preparsed_names.drain(..));
     catalog.legacy_timers = legacy_timers;
     catalog.direct = true;
     // Field initializers are internal, strictly interpreted callbacks. Their
@@ -254,8 +261,8 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
         drop(arena);
         return emit_prepared(&compact_arena, program, scopes, catalog, names, declarations, plans, accounting);
     }
-    if account && trivial {
-        eprintln!("ferroscript-preparse-trivial: functions={}", parsed.preparsed_functions.len());
+    if account && (trivial || scratch) {
+        eprintln!("ferroscript-preparse-{}: functions={} source_bytes={}", if scratch { "scratch" } else { "trivial" }, parsed.preparsed_functions.len(), parsed.preparsed_functions.iter().map(|(span, ..)| span.size() as usize).sum::<usize>());
     }
     let plans = parsed.preparsed_functions.into_iter().map(|(span, nodes, shareable)| (span.start,
         super::deferred::Leaf { arrow: false, suspension: 0, constructor: 0, estimated: nodes * 8, shareable }

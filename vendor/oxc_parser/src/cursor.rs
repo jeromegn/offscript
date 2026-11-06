@@ -17,6 +17,8 @@ pub struct ParserCheckpoint<'a> {
     cur_token: Token,
     prev_token_end: u32,
     errors_pos: usize,
+    preparsed_functions_len: usize,
+    preparsed_names_len: usize,
     fatal_error: Option<FatalError<'a>>,
 }
 
@@ -318,6 +320,8 @@ impl<'a, C: Config> ParserImpl<'a, C> {
             cur_token: self.token,
             prev_token_end: self.prev_token_end,
             errors_pos: self.errors.len(),
+            preparsed_functions_len: self.preparsed_functions.len(),
+            preparsed_names_len: self.preparsed_names.len(),
             fatal_error: self.fatal_error.take(),
         }
     }
@@ -328,18 +332,22 @@ impl<'a, C: Config> ParserImpl<'a, C> {
             cur_token: self.token,
             prev_token_end: self.prev_token_end,
             errors_pos: self.errors.len(),
+            preparsed_functions_len: self.preparsed_functions.len(),
+            preparsed_names_len: self.preparsed_names.len(),
             fatal_error: self.fatal_error.take(),
         }
     }
 
     pub(crate) fn rewind(&mut self, checkpoint: ParserCheckpoint<'a>) {
-        let ParserCheckpoint { lexer, cur_token, prev_token_end, errors_pos, fatal_error } =
+        let ParserCheckpoint { lexer, cur_token, prev_token_end, errors_pos, preparsed_functions_len, preparsed_names_len, fatal_error } =
             checkpoint;
 
         self.lexer.rewind(lexer);
         self.token = cur_token;
         self.prev_token_end = prev_token_end;
         self.errors.truncate(errors_pos);
+        self.preparsed_functions.truncate(preparsed_functions_len);
+        self.preparsed_names.truncate(preparsed_names_len);
         self.fatal_error = fatal_error;
     }
 

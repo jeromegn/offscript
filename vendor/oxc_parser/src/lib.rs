@@ -74,6 +74,8 @@ mod error_handler;
 mod modifiers;
 mod module_record;
 mod state;
+mod preparse;
+pub use preparse::{FunctionBodySummary, SummaryDeclaration, SummaryReference};
 
 mod js;
 mod jsx;
@@ -220,6 +222,9 @@ pub struct ParserReturn<'a> {
     /// Engine-only omitted literal leaves: full function span and original node estimate.
     /// Consumers must emit these from original source, never from the empty AST body.
     pub preparsed_functions: Vec<(Span, usize, bool)>,
+
+    /// Static property spellings retained by the engine's body summaries.
+    pub preparsed_names: Vec<&'a str>,
 }
 
 /// Parse options
@@ -283,6 +288,11 @@ pub struct ParseOptions {
 
     /// Engine-only literal-return leaf elision. Requires consuming `preparsed_functions`.
     pub preparse_literal_functions: bool,
+
+    /// Engine-only, bounded full-grammar leaf preparsing. A successful callback
+    /// certifies semantic validation and deferred emission eligibility. The
+    /// returned body is a scope summary and must never be executed as an AST.
+    pub preparse_function_body: Option<fn(&oxc_ast::ast::Program<'_>) -> Option<FunctionBodySummary>>,
 }
 
 impl Default for ParseOptions {
@@ -297,6 +307,7 @@ impl Default for ParseOptions {
             enable_ident_hashes: true,
             measure_function_bodies: false,
             preparse_literal_functions: false,
+            preparse_function_body: None,
         }
     }
 }
@@ -350,16 +361,59 @@ impl<'a, C: ParserConfig> Parser<'a, C> {
 
 mod parser_parse {
     use super::*;
+    use crate::{js::FunctionKind, modifiers::Modifiers};
+
+    /// The parent is suspended for this call. This parser owns all its cursor
+    /// state and returns only owned facts and byte spans, never SourcePositions,
+    /// tokens, diagnostics or arena borrows. Thus the two Sources cannot exchange
+    /// positions (the reason for UniquePromise's normal single-parser rule).
+    pub(super) fn summarize_function(
+        allocator: &Allocator,
+        source: &str,
+        source_type: SourceType,
+        mut options: ParseOptions,
+        context: Context,
+        start: u32,
+        parameters_start: u32,
+        id: Option<&oxc_ast::ast::BindingIdentifier<'_>>,
+        kind: FunctionKind,
+        callback: fn(&oxc_ast::ast::Program<'_>) -> Option<FunctionBodySummary>,
+    ) -> Option<(Span, FunctionBodySummary)> {
+        use oxc_allocator::{ArenaVec, CloneIn};
+        use oxc_ast::ast::*;
+        options.preparse_function_body = None;
+        options.preparse_literal_functions = false;
+        options.measure_function_bodies = false;
+        let mut parser = ParserImpl::new(allocator, source, source_type, options, NoTokensParserConfig, UniquePromise::new());
+        parser.lexer.seek_offset(parameters_start);
+        parser.bump_any();
+        parser.ctx = context;
+        parser.scratch_root = Some(start);
+        let id = id.map(|id| id.clone_in(allocator));
+        let function = parser.parse_function(start, id, false, None, kind, FormalParameterKind::FormalParameter, &Modifiers::empty());
+        if parser.fatal_error.is_some() || parser.errors_count() != 0 { return None; }
+        let span = function.body.as_ref()?.span;
+        let statement = if function.is_declaration() { Statement::FunctionDeclaration(function) }
+            else { Statement::ExpressionStatement(ExpressionStatement::boxed(function.span, Expression::FunctionExpression(function), &parser)) };
+        let mut statements = ArenaVec::new_in(&parser);
+        statements.push(statement);
+        let program = Program::new(Span::new(0, source.len() as u32), source_type, source,
+            ArenaVec::new_in(&parser), None, ArenaVec::new_in(&parser), statements, &parser);
+        program.node_id.set(oxc_syntax::node::NodeId::new(0));
+        callback(&program).map(|summary| (span, summary))
+    }
 
     /// `UniquePromise` is a way to use the type system to enforce the invariant that only
-    /// a single `ParserImpl`, `Lexer` and `lexer::Source` can exist at any time on a thread.
+    /// a single active `ParserImpl`, `Lexer` and `lexer::Source` can exist on a thread.
     /// This constraint is required to guarantee the soundness of some methods of these types
     /// e.g. `Source::set_position`.
     ///
     /// `ParserImpl::new`, `Lexer::new` and `lexer::Source::new` all require a `UniquePromise`
     /// to be provided to them. `UniquePromise::new` is not visible outside this module, so only
     /// `Parser::parse` can create one, and it only calls `ParserImpl::new` once.
-    /// This enforces the invariant throughout the entire parser.
+    /// The isolated `summarize_function` driver above also creates one while its
+    /// parent is suspended. Its byte-only interface prevents exchanging source
+    /// positions between the two parsers.
     ///
     /// `UniquePromise` is a zero-sized type and has no runtime cost. It's purely for the type-checker.
     ///
@@ -648,6 +702,11 @@ struct ParserImpl<'a, C: ParserConfig> {
 
     function_body_allocations: Vec<(Span, usize)>,
     preparsed_functions: Vec<(Span, usize, bool)>,
+    preparsed_names: Vec<&'a str>,
+    function_scratch: Option<Allocator>,
+    // Scratch attempts stop at the first unsupported child, avoiding repeated
+    // traversal of every descendant for each enclosing function.
+    scratch_root: Option<u32>,
 
     pub(crate) lexer: Lexer<'a, C::LexerConfig>,
 
@@ -713,6 +772,9 @@ impl<'a, C: ParserConfig> ParserImpl<'a, C> {
             options,
             function_body_allocations: Vec::new(),
             preparsed_functions: Vec::new(),
+            preparsed_names: Vec::new(),
+            function_scratch: None,
+            scratch_root: None,
             lexer: Lexer::new(allocator, source_text, source_type, config.lexer_config(), unique),
             source_type,
             source_text,
@@ -821,6 +883,7 @@ impl<'a, C: ParserConfig> ParserImpl<'a, C> {
             is_flow_language,
             function_body_allocations: self.function_body_allocations,
             preparsed_functions: self.preparsed_functions,
+            preparsed_names: self.preparsed_names,
         }
     }
 
