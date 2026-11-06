@@ -20,7 +20,7 @@ and oxc-only script preparation; no whole-script Boa preparation fallback.
   spread calls use the existing bulk argument helper. Browser calls still resolve
   the browser global. The catalog carries this temporary target emission policy.
 
-Cache identity: v52 (new bytecode timer operations and preparation behavior).
+Cache identity: v53 (new bytecode timer operations and preparation behavior).
 No new process cache or retained parser tree. Full-span keys add four bytes of
 key payload per reachable-emission map entry; these maps die after preparation.
 Raw field keys retain debug bytes but no canonical-name entry. General contextual
@@ -41,3 +41,33 @@ getter/setter counts and single evaluation of the base and key.
 
 Focused encode-checked corpus: 2 optimizer variants, 12 entries and 12 native
 compilations, zero failures. Class Test262 selections are running.
+
+## Deferred native batching and page execution
+
+The full-span identity fix also restores dom-shim+base execution. The plain CLI
+probe prints `object,object,object,undefined`, matching the page check.
+
+Direct initial and independent units partition native preparation contexts
+separately from call-count promotions. Native contexts compile together in source
+order, within one script and at most 64 KiB of total source per batch; oversized
+individual contexts stand alone. Installation caches every sibling body normally,
+so later evaluation creates fresh source values without recompiling helpers.
+Ordinary promotions keep their configured source/adaptive/profile batch policy.
+
+Partitioning retains only immutable batch membership. Temporary ID lists and a
+one-bit-per-descriptor membership vector die after preparation. It avoids making
+and discarding singleton helper batches. No host/Wasm crossing or queue is added.
+This can compile unused sibling helpers and retain their native code until the
+existing program/cache lifetime ends; source bytes bound each speculative batch,
+not total live code or compiler IR expansion.
+
+Focused encode-checked corpus at 2: 16 optimizer variants, 122 interpreter entries,
+62 native compilations, zero failures. Boundary unit check covers exact-budget,
+oversized contexts, separate scripts, separate promotions and adaptive policy.
+The plain page probe drops from 1,377 singleton native batches to 23 batches;
+1,551 descriptors compile instead of 1,377, with 1,369,331 vs 1,361,255 source bytes.
+These counts are execution diagnostics, not an instruction/RSS measurement.
+
+The integrator's richards samples have zero steady compiles and zero steady
+interpreter entries. Its 36 native compiles occur in warmup. Thus first-use
+compilation does not explain the reported +5.99% steady instruction regression.

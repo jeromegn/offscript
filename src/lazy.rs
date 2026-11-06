@@ -1325,10 +1325,49 @@ pub(crate) fn batches(functions: &mut [Function], bytes: usize) -> Vec<Vec<u32>>
 }
 
 pub(crate) fn form_batches(functions: &mut [Function], options: &LazyOptions, sources: &[&str]) -> Vec<Vec<u32>> {
+    form_batches_matching(functions, options, sources, |_| true)
+}
+
+/// Native preparation contexts have a fixed per-batch Wasmtime/link cost.
+/// Partition them separately from call-count promotions, with a hard source
+/// budget (an individual oversized context necessarily occupies its own batch).
+/// Static membership means every installed sibling is reused on later first use.
+pub(crate) fn preparation_batches(functions: &mut [Function], contexts: &[(u32, Arc<jawsm::lazy::BodyContext>)], options: &LazyOptions, sources: &[&str]) -> Vec<Vec<u32>> {
+    let mut native = vec![false; functions.len()];
+    let mut order = Vec::with_capacity(contexts.len());
+    for (id, context) in contexts {
+        if context.preparation.is_some() {
+            native[*id as usize] = true;
+            order.push(*id);
+        }
+    }
+    let mut batches = form_batches_matching(functions, options, sources, |id| !native[id as usize]);
+    order.sort_unstable_by_key(|&id| {
+        let c = &functions[id as usize].candidate;
+        (c.script, c.start, id)
+    });
+    let mut script = None;
+    let mut size = 0;
+    for id in order {
+        let c = &functions[id as usize].candidate;
+        let length = (c.end - c.start) as usize;
+        if script != Some(c.script) || size + length > DEFAULT_BATCH_BYTES {
+            batches.push(Vec::new());
+            script = Some(c.script);
+            size = 0;
+        }
+        size += length;
+        functions[id as usize].batch = (batches.len() - 1) as u32;
+        batches.last_mut().unwrap().push(id);
+    }
+    batches
+}
+
+fn form_batches_matching(functions: &mut [Function], options: &LazyOptions, sources: &[&str], include: impl Fn(u32) -> bool) -> Vec<Vec<u32>> {
     if let BatchPolicy::Profiled { hot_bytes } = options.batch_policy {
         if let Some(profile) = &options.batch_profile {
             let ranges: Vec<_> = sources.iter().enumerate().map(|(index, source)| profile.ranges(index, source)).collect();
-            let mut order: Vec<u32> = (0..functions.len() as u32).collect();
+            let mut order: Vec<u32> = (0..functions.len() as u32).filter(|&id| include(id)).collect();
             let hot = |function: &Function| {
                 let c = &function.candidate;
                 ranges.get(c.script as usize).and_then(|r| *r).and_then(|r| r.range(..=c.start).next_back())
@@ -1355,21 +1394,25 @@ pub(crate) fn form_batches(functions: &mut [Function], options: &LazyOptions, so
             }
             return batches;
         }
-        return batches(functions, options.batch_bytes);
+        return batches_sized_matching(functions, |_| options.batch_bytes, &include);
     }
-    let BatchPolicy::Adaptive { target_batches, max_bytes } = options.batch_policy else { return batches(functions, options.batch_bytes) };
+    let BatchPolicy::Adaptive { target_batches, max_bytes } = options.batch_policy else { return batches_sized_matching(functions, |_| options.batch_bytes, &include) };
     let count = functions.iter().map(|f| f.candidate.script as usize + 1).max().unwrap_or(0);
     let mut sizes = vec![0_usize; count];
-    for function in functions.iter() { sizes[function.candidate.script as usize] += (function.candidate.end - function.candidate.start) as usize; }
+    for (_, function) in functions.iter().enumerate().filter(|(id, _)| include(*id as u32)) { sizes[function.candidate.script as usize] += (function.candidate.end - function.candidate.start) as usize; }
     for bytes in &mut sizes {
         *bytes = if *bytes < 256 * 1024 { options.batch_bytes }
             else { options.batch_bytes.max(bytes.div_ceil(target_batches.max(1)).min(max_bytes.max(1))) };
     }
-    batches_sized(functions, |script| sizes[script as usize])
+    batches_sized_matching(functions, |script| sizes[script as usize], include)
 }
 
 fn batches_sized(functions: &mut [Function], bytes: impl Fn(u32) -> usize) -> Vec<Vec<u32>> {
-    let mut order: Vec<u32> = (0..functions.len() as u32).collect();
+    batches_sized_matching(functions, bytes, |_| true)
+}
+
+fn batches_sized_matching(functions: &mut [Function], bytes: impl Fn(u32) -> usize, include: impl Fn(u32) -> bool) -> Vec<Vec<u32>> {
+    let mut order: Vec<u32> = (0..functions.len() as u32).filter(|&id| include(id)).collect();
     order.sort_by_key(|&id| {
         let candidate = &functions[id as usize].candidate;
         (candidate.script, candidate.start)
@@ -2432,6 +2475,25 @@ mod tests {
         let mut legacy = options.clone(); legacy.batch_policy = super::BatchPolicy::SourceOrder;
         assert_ne!(crate::units::lazy_key(Variant::Script, &[&source], Default::default(), &options),
             crate::units::lazy_key(Variant::Script, &[&source], Default::default(), &legacy));
+    }
+
+    #[test]
+    fn preparation_batches_bound_native_sources_and_keep_promotions_separate() {
+        let mut functions = coalesce_fixture(&[32_768, 32_768, 1, 70_000, 4, 4]);
+        functions[4].candidate.script = 1;
+        functions[5].candidate.script = 1;
+        let context = std::sync::Arc::new(jawsm::lazy::BodyContext {
+            preparation: Some(16), ..Default::default()
+        });
+        let contexts: Vec<_> = (0..5).map(|id| (id, context.clone())).collect();
+        for policy in [super::BatchPolicy::SourceOrder, super::BatchPolicy::Adaptive { target_batches: 2, max_bytes: 128 * 1024 }] {
+            let options = super::LazyOptions { tier_threshold: Some(2), batch_bytes: 1, batch_policy: policy, ..Default::default() };
+            let batches = super::preparation_batches(&mut functions, &contexts, &options, &[]);
+            assert_eq!(batches, vec![vec![5], vec![0, 1], vec![2], vec![3], vec![4]]);
+            for (batch, ids) in batches.iter().enumerate() {
+                for id in ids { assert_eq!(functions[*id as usize].batch, batch as u32); }
+            }
+        }
     }
 
     fn coalesce_fixture(lengths: &[u32]) -> Vec<super::Function> {
