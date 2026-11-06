@@ -2,17 +2,25 @@ use anyhow::Result;
 use tarnik_ast::{Global, WasmType as T, WatInstruction as W, WatModule};
 
 pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: bool) -> Result<()> {
+    // Borrowed helpers use the raw frame ABI; no Function allocation, healing,
+    // protocol entry or call-count adjustment belongs at this boundary.
+    let body = if function_tables { "i32.wrap_i64 return_call_indirect $fs_js_code_table (type $JSFunc)" }
+        else { "struct.get $Function $func return_call_ref $JSFunc" };
+    crate::ecmascript::raw(module, "fs_tier0_deferred",
+        &[("$scope", T::r#ref("$Scope")), ("$this", T::Anyref), ("$arguments", T::r#ref("$JSArgs")), ("$meta", T::Anyref), ("$site", T::I32)],
+        Some(T::Anyref), &[], &format!("local.get $scope local.get $this local.get $arguments local.get $meta local.get $site i32.load offset=16 call $fs_lazy_body {body}"));
     let constructor_params = &[("$scope", T::r#ref("$Scope")), ("$this", T::Anyref), ("$arguments", T::r#ref("$JSArgs")), ("$meta", T::Anyref)];
     let construct_only = "local.get $meta call $is_new_target i32.eqz if call $fs_class_constructor_call_error end";
     crate::ecmascript::raw(module, "fs_tier0_default_base", constructor_params, Some(T::Anyref), &[],
-        &format!("{construct_only} ref.null any"));
+        &format!("{construct_only} local.get $this local.get $meta call $fs_tier0_initialize_fields ref.null any"));
     crate::ecmascript::raw(module, "fs_tier0_default_derived", constructor_params, Some(T::Anyref), &[("$super", T::r#ref("$Function"))],
         &format!("{construct_only}
           local.get $meta call $fs_current_constructor call $get_own_prototype call $fs_require_constructor local.set $super
           local.get $this local.get $meta ref.cast (ref $FunctionMetadata) struct.get $FunctionMetadata $new_target
           local.get $super call $fs_prepare_derived_super_receiver local.set $this
           local.get $meta local.get $super local.get $this local.get $arguments call $fs_call_super
-          local.get $this call $fs_super_constructor_result"));
+          local.get $this call $fs_super_constructor_result local.set $this
+          local.get $this local.get $meta call $fs_tier0_initialize_fields local.get $this"));
     for kind in ["base", "derived"] {
         // Keep these fixed JS-code entries in the runtime's table, so a
         // linked setup program can name them without adding unit-local code.
@@ -20,7 +28,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         function.add_param("$scope", &T::r#ref("$Scope"));
         function.add_param("$environment", &T::Anyref);
         function.add_result(T::r#ref("$Function"));
-        function.add_instructions(vec![W::local_get("$scope"), W::ref_func(format!("$fs_tier0_default_{kind}")), W::local_get("$environment"), W::call("$new_function")]);
+        function.add_instructions(vec![W::local_get("$scope"), W::ref_func(format!("$fs_tier0_default_{kind}")), W::local_get("$environment"), W::call("$new_function"), W::i32_const(0), W::call("$fs_function_with_length")]);
         module.add_function(function);
     }
     if function_tables {
@@ -69,6 +77,51 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
            end
            local.get $entry ref.as_non_null struct.get $fs_tier0_template_site $next local.set $entry br $find
          end end ref.null any");
+    crate::ecmascript::raw(module, "fs_tier0_regexp_literal",
+        &[("$record", T::I32)], Some(T::Anyref),
+        &[("$slot", T::I32), ("$value", T::Anyref)],
+        "local.get $record i32.load offset=16 local.tee $slot
+         if
+           local.get $slot i32.const 1 i32.sub table.get $fs_tier0_constants local.set $value
+         else
+           ref.null any local.get $record i32.load local.get $record i32.load offset=4
+           local.get $record i32.load offset=8 local.get $record i32.load offset=12
+           call $fs_regexp_literal_record local.set $value
+           table.size $fs_tier0_constants i32.const 65536 i32.lt_u if
+             local.get $value i32.const 1 table.grow $fs_tier0_constants local.tee $slot i32.const -1 i32.eq if unreachable end
+             local.get $record local.get $slot i32.const 1 i32.add i32.store offset=16
+           end
+         end
+         local.get $value call $fs_regexp_from_record");
+    crate::ecmascript::raw(module, "fs_tier0_template_literal",
+        &[("$record", T::I32)], Some(T::Anyref),
+        &[("$slot", T::I32), ("$index", T::I32), ("$row", T::I32), ("$raw", T::r#ref("$Array")), ("$cooked", T::r#ref("$Array")), ("$value", T::Anyref)],
+        "local.get $record i32.load offset=16 local.tee $slot
+         if local.get $slot i32.const 1 i32.sub table.get $fs_tier0_constants return end
+         local.get $record i32.load local.get $record i64.load offset=4 call $fs_tier0_template_get local.set $value
+         local.get $value ref.is_null if
+           local.get $record i32.load offset=12 call $create_array local.set $raw
+           local.get $record i32.load offset=12 call $create_array local.set $cooked
+           local.get $record i32.const 20 i32.add local.set $row
+           block $done loop $next
+             local.get $index local.get $record i32.load offset=12 i32.ge_u br_if $done
+             local.get $raw local.get $index local.get $row i32.load local.get $row i32.load offset=4 call $new_static_string call $fs_template_set
+             local.get $cooked local.get $index
+             local.get $row i32.load offset=12 i32.const -1 i32.eq
+             if (result anyref) ref.null any
+             else local.get $row i32.load offset=8 local.get $row i32.load offset=12 call $new_static_string end call $fs_template_set
+             local.get $row i32.const 16 i32.add local.set $row
+             local.get $index i32.const 1 i32.add local.set $index br $next
+           end end
+           local.get $cooked local.get $raw call $fs_template_finish local.set $value
+           local.get $record i32.load local.get $record i64.load offset=4 local.get $value call $fs_tier0_template_put
+         end
+         table.size $fs_tier0_constants i32.const 65536 i32.lt_u if
+           local.get $value i32.const 1 table.grow $fs_tier0_constants local.tee $slot i32.const -1 i32.eq if unreachable end
+           local.get $record local.get $slot i32.const 1 i32.add i32.store offset=16
+         end
+         local.get $value");
+
     crate::ecmascript::raw(module, "fs_tier0_template_put",
         &[("$base", T::I32), ("$site", T::I64), ("$value", T::Anyref)], None, &[],
         "local.get $base local.get $site local.get $value global.get $fs_tier0_templates
@@ -576,6 +629,8 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         &[("$this", T::Anyref), ("$meta", T::Anyref)], None,
         &[("$constructor", T::r#ref("$Function")), ("$code", T::I32)],
         &format!("local.get $meta call $fs_current_constructor ref.cast (ref $Function) local.set $constructor
+          local.get $constructor struct.get $Function $this ref.test (ref $fs_direct_fields)
+          if local.get $constructor local.get $this call $fs_tier0_direct_initialize_fields return end
           local.get $constructor struct.get $Function $strict i32.const 64 i32.and i32.eqz if return end
           local.get $constructor struct.get $Function $source i32.load offset=20
           i32.load offset=32 local.set $code
@@ -629,6 +684,16 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         i32.const -1 i32.const 0
         local.get $pc i32.load8_u offset=8 call $fs_direct_eval local.set $acc
         ref.null $JSArgs local.set $args", rd(5), get(1)));
+    handlers.push(format!("{} {} call $set_timeout local.set $acc", get(1), get(3)));
+    handlers.push(format!("{} ref.cast (ref $Array) call $fs_spread_array_to_arguments call $fs_set_timeout_from_arguments local.set $acc", get(1)));
+    handlers.push(format!("local.get $pc i32.load8_u offset=1 {} call $fs_tier0_intrinsic local.set $acc", rd(2)));
+    handlers.push("local.get $pc i32.load offset=1 call $fs_tier0_recipe_box local.set $acc".into());
+    handlers.push("local.get $scope local.set $acc".into());
+    handlers.push("global.get $fs_empty_js_args local.set $acc".into());
+    handlers.push("local.get $acc ref.cast (ref $Function) local.get $acc ref.cast (ref $Function) struct.get $Function $strict i32.const 15 i32.and local.get $pc i32.load offset=1 call $fs_function_with_site local.set $acc".into());
+    handlers.push("local.get $pc i32.load offset=1 call $fs_tier0_template_literal local.set $acc".into());
+    handlers.push("local.get $pc i32.load offset=1 call $fs_tier0_regexp_literal local.set $acc".into());
+    handlers.push("local.get $function ref.cast (ref $Function) struct.get $Function $this local.set $acc".into());
     let lengths = [
         1, 1, 1, 1, 1, 9, 3, 3, 1, 5, 7, 5 + crate::lookups::SITE_BYTES, 8, 3, 3, 3, 3, 3, 3, 1, 5, 5, 5, 5, 3, 3, 3, 3, 3, 3,
         3, 3, 3, 3, 3, 3, 3, 1, 1, 1, 1, 1, 5, 1, 1, 1, 9, 5, 5, 7, 5, 3, 7, 3, 7, 5, 3, 1, 7, 3,
@@ -639,7 +704,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         1, 7, 3, 7, 5,
         1, 1, 1, 1, 8, 8, 5,
         5, 1, 1, 8, 8, 11, 11, 9,
-        5, 5, 5, 5, 9,
+        5, 5, 5, 5, 9, 5, 3, 4, 5, 1, 1, 5, 5, 5, 1,
     ];
     debug_assert_eq!(lengths.len(), handlers.len());
     let dispatch = if tarnik_ast::keep_body("fs_tier0_loop") {

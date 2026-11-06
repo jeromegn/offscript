@@ -106,6 +106,9 @@ impl<'a> Visit<'a> for Scan<'a> {
         if Some(id.name.as_str()) == self.private_name { self.blocked.get_or_insert("named expression binding"); }
     }
     fn visit_variable_declaration(&mut self, v: &VariableDeclaration<'a>) {
+        if matches!(v.kind, VariableDeclarationKind::Using | VariableDeclarationKind::AwaitUsing) {
+            self.blocked.get_or_insert("resource binding");
+        }
         self.complex_layout |= (v.kind != VariableDeclarationKind::Var && self.root_lexical != Some(v.span.start))
             || v.declarations
                 .iter()
@@ -182,7 +185,13 @@ fn non_simple(params: &FormalParameters<'_>) -> bool {
 
 fn placeholder(arrow: bool, suspension: u8, estimated: usize) -> Body {
     Body {
-        code: vec![0; 36],
+        code: {
+            let mut code = vec![0; 36];
+            // A leaf has no creator table or field-initializer recipe.
+            // Zero is an address, not the absent-table sentinel.
+            code[32..36].fill(255);
+            code
+        },
         arrow,
         suspension,
         deferred: Some(estimated),

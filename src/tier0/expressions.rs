@@ -16,7 +16,7 @@ pub(crate) fn emit(source: &str) -> Option<Body> {
     let mut statements = parsed.program.body.iter().filter(|s| !matches!(s, Statement::EmptyStatement(_)));
     let Statement::ExpressionStatement(statement) = statements.next()? else { return None; };
     if statements.next().is_some() { return None; }
-    let semantic = oxc_semantic::SemanticBuilder::new_compiler().build(&parsed.program);
+    let semantic = oxc_semantic::SemanticBuilder::new_compiler().with_stats(crate::early_errors::capacity_stats(source, &arena)).build(&parsed.program);
     if !semantic.diagnostics.is_empty() { return None; }
     let scopes = semantic.semantic.scoping();
     // Successful expression units have no declarations or closure/native
@@ -28,12 +28,12 @@ pub(crate) fn emit(source: &str) -> Option<Body> {
     let params = FormalParameters::boxed(Default::default(), FormalParameterKind::FormalParameter,
         oxc_allocator::Vec::new_in(&builder), None, &builder);
     let mut reason = "eval expression";
-    let body = emit_body(FunctionInput {
+    let body = emit_body(FunctionInput { statements: None,
         params: &params, body: None, expression: Some(&statement.expression),
         span: statement.span, scope_id: None, private_name: None,
         // Eval has no implicit arguments binding. Read it from the supplied
         // environment, just as an arrow does; this does not create an arrow.
-        arrow: true, suspension: 0, constructor: 0, completion: true, plan: false,
+        arrow: true, suspension: 0, constructor: 0, completion: true, plan: false, script: false,
     }, scopes, &fields, &mut reason)?;
     if body.own_scope || !body.creations.is_empty() || !body.islands.is_empty()
         || !body.patterns.is_empty() || !body.layouts.is_empty()
