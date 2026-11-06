@@ -2,7 +2,8 @@
 use super::*;
 use crate::function_catalog::{FunctionCatalog, Kind};
 use oxc_ast_visit::{Visit, walk};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::BTreeSet;
+use foldhash::{HashMap as FastMap, HashMapExt, HashSet, HashSetExt};
 
 #[derive(Debug)]
 pub(crate) struct Syntax(pub String);
@@ -166,7 +167,7 @@ pub(crate) fn prepare(source: &str) -> Result<Option<Prepared>> {
         catalog: &'b FunctionCatalog,
         wanted: HashSet<u32>,
         bodies: HashMap<u32, Body>,
-        by_end: HashMap<u32, u32>,
+        by_end: FastMap<u32, u32>,
     }
     impl Functions<'_, '_> {
         fn retain(&mut self, id: u32, body: Option<Body>) -> bool {
@@ -273,7 +274,7 @@ pub(crate) fn emit(
     id_base: u32,
 ) -> Result<Option<Emitted>> {
     let mut active = Vec::new();
-    let by_end: HashMap<_, _> = prepared
+    let by_end: FastMap<_, _> = prepared
         .catalog
         .functions
         .iter()
@@ -304,7 +305,7 @@ pub(crate) fn emit(
         active.push(id);
     }
     active.sort_unstable();
-    let ids: HashMap<_, _> = active
+    let ids: FastMap<_, _> = active
         .iter()
         .enumerate()
         .map(|(id, &record)| (record, id as u32 + id_base))
@@ -317,7 +318,7 @@ pub(crate) fn emit(
     }
     let mut functions = Vec::with_capacity(active.len());
     let free = Vec::new();
-    let mut sites = HashMap::new();
+    let mut sites = FastMap::new();
     let mut blob = Vec::with_capacity(16 + active.len() * 20);
     blob.extend((identity.0 as u32).to_le_bytes());
     blob.extend(((identity.0 >> 32) as u32).to_le_bytes());
@@ -365,7 +366,7 @@ pub(crate) fn emit(
     let base = (translator.module.data_offset + 3) & !3;
     translator.module.data_offset = base;
     translator.module.add_raw_data(blob);
-    let mut recipes = HashMap::new();
+    let mut recipes = FastMap::new();
     for &record in &active {
         let f = &prepared.catalog.functions[record as usize];
         let site = u32::try_from(base + sites[&record])?;
@@ -423,7 +424,7 @@ pub(crate) fn emit(
     let mut bodies = HashMap::new();
     let mut patches = Vec::new();
     let mut contexts = Vec::new();
-    let mut helper_contexts = HashMap::new();
+    let mut helper_contexts = FastMap::new();
     let mut deferred = Vec::new();
     for &record in &active {
         let id = ids[&record];
@@ -497,7 +498,7 @@ pub(crate) fn emit(
     offsets.dedup();
     let mut previous = 0;
     let mut units = 0;
-    let positions: HashMap<_, _> = offsets
+    let positions: FastMap<_, _> = offsets
         .into_iter()
         .map(|at| {
             units += source[previous..at as usize].encode_utf16().count() as u32;
@@ -603,7 +604,7 @@ pub(crate) fn emit(
         .collect();
     // Index the data segments once: a linear search per patch was quadratic in
     // the script's function count (about 40% of typescript.js preparation).
-    let mut segments = HashMap::with_capacity(translator.module.data.len());
+    let mut segments = FastMap::with_capacity(translator.module.data.len());
     for (index, (at, _)) in translator.module.data.iter().enumerate() {
         segments.entry(*at).or_insert(index);
     }

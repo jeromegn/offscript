@@ -3,6 +3,7 @@
 use anyhow::{Context, Result, ensure};
 use oxc_ast::ast::*;
 use std::collections::HashMap;
+use foldhash::{HashMap as FastMap, HashMapExt, HashSet as FastSet, HashSetExt};
 use tarnik_ast::{WatModule, WatFunction, WatInstruction as W, WasmType as T};
 
 mod catalog;
@@ -297,18 +298,18 @@ struct Branch<'a> {
 
 struct Emitter<'a, 's> {
     body: Body,
-    bindings: HashMap<oxc_syntax::symbol::SymbolId, u16>,
+    bindings: FastMap<oxc_syntax::symbol::SymbolId, u16>,
     scope_bindings: Vec<oxc_syntax::symbol::SymbolId>,
     scopes: &'s oxc_semantic::Scoping,
     field_captures: &'s islands::Captures,
     branches: Vec<Branch<'a>>,
     cleanups: Vec<Cleanup<'a>>,
     catch_names: Vec<&'a str>,
-    declarations: std::collections::HashSet<u32>,
+    declarations: FastSet<u32>,
     environments: Vec<usize>,
-    declaration_ordinals: HashMap<u32, u32>,
-    island_sites: HashMap<u32, (u8, u32, u32)>,
-    name_indices: HashMap<&'a str, u32>,
+    declaration_ordinals: FastMap<u32, u32>,
+    island_sites: FastMap<u32, (u8, u32, u32)>,
+    name_indices: FastMap<&'a str, u32>,
     next: u16,
     strict: bool,
     // Named expressions have a private self-binding that the enclosing Scope
@@ -2184,7 +2185,7 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
     if let Some(body) = body { arguments.visit_function_body(body); }
     if let Some(expression) = expression { arguments.visit_expression(expression); }
     arguments.visit_formal_parameters(params);
-    struct Creations { closures: bool, lexical: bool, patterns: bool, declarations: HashMap<u32, u32> }
+    struct Creations { closures: bool, lexical: bool, patterns: bool, declarations: FastMap<u32, u32> }
     impl<'a> Visit<'a> for Creations {
         fn visit_statement(&mut self, s: &Statement<'a>) {
             if islands::statement_kind(s).is_some() && islands::safe_statement(s) { self.closures = true; }
@@ -2210,13 +2211,13 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
             oxc_ast_visit::walk::walk_variable_declaration(self, v);
         }
     }
-    let mut creations = Creations { closures: false, lexical: false, patterns: false, declarations: HashMap::new() };
+    let mut creations = Creations { closures: false, lexical: false, patterns: false, declarations: FastMap::new() };
     if let Some(body) = body { creations.visit_function_body(body); }
     if let Some(expression) = expression { creations.visit_expression(expression); }
     // Parameter-created closures must see only the parameter environment.
     // Until a separate var environment is emitted, conservatively retain
     // native execution for defaults containing closures and body vars.
-    let mut parameter_creations = Creations { closures: false, lexical: false, patterns: false, declarations: HashMap::new() };
+    let mut parameter_creations = Creations { closures: false, lexical: false, patterns: false, declarations: FastMap::new() };
     parameter_creations.visit_formal_parameters(params);
     let parameter_closures = parameter_creations.closures;
     creations.closures |= parameter_closures;
@@ -2267,18 +2268,18 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
             registers: 0,
             parameters: 0,
         },
-        bindings: HashMap::new(),
+        bindings: FastMap::new(),
         scope_bindings: Vec::new(),
         scopes,
         field_captures: fields,
         branches: Vec::new(),
         cleanups: Vec::new(),
         catch_names: Vec::new(),
-        declarations: std::collections::HashSet::new(),
+        declarations: FastSet::new(),
         environments: Vec::new(),
         declaration_ordinals: std::mem::take(&mut creations.declarations),
         island_sites: island_plan.sites,
-        name_indices: HashMap::new(),
+        name_indices: FastMap::new(),
         next: 0,
         strict: scope_id.is_some_and(|id| scopes.scope_flags(id).is_strict_mode()),
         failure: None,
@@ -2323,7 +2324,7 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
             if emitter.target(Target::Binding(&rest.rest.argument, 8)).is_none() { *reason = emitter.failure.unwrap_or("rest parameter"); return None; }
         }
     }
-    let parameter_reads: std::collections::HashSet<_> = emitter.body.fixups.iter().filter_map(|&(at, key)| {
+    let parameter_reads: FastSet<_> = emitter.body.fixups.iter().filter_map(|&(at, key)| {
         (at > parameter_start).then_some(key)
     }).collect();
     if let Some(body) = body {
@@ -2397,9 +2398,9 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
             // Parameter-created closures capture this environment before body
             // vars exist. Body vars/lexicals get a child environment; a var
             // redeclaring a parameter copies its initialized value once.
-            let parameters: std::collections::HashSet<_> = emitter.body.scope_keys[..parameter_bindings].iter().copied().collect();
+            let parameters: FastSet<_> = emitter.body.scope_keys[..parameter_bindings].iter().copied().collect();
             let mut layout = LexicalLayout { bindings: Vec::new(), captured: false };
-            let mut keys = std::collections::HashSet::new();
+            let mut keys = FastSet::new();
             for (slot, &key) in emitter.body.scope_keys.iter().enumerate().skip(parameter_bindings) {
                 keys.insert(key);
                 let captured = emitter.captured(emitter.scope_bindings[slot]);

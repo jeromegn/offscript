@@ -259,7 +259,7 @@ struct Program<'a> {
     relocations: Vec<usize>,
     namespaces: Vec<usize>,
     names: Vec<(u32, bool)>,
-    locals: HashMap<&'a str, u32>,
+    locals: foldhash::HashMap<&'a str, u32>,
     signatures: &'a [Option<(Vec<T>, Vec<T>)>],
     calls: &'a Calls,
     constants: Vec<(usize, String)>,
@@ -721,7 +721,7 @@ pub(super) fn lower(
         {
             continue;
         }
-        let locals: HashMap<_, _> = function
+        let locals: foldhash::HashMap<_, _> = function
             .params
             .iter()
             .filter_map(|(name, _)| name.as_ref())

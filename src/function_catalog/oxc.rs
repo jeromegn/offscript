@@ -5,7 +5,7 @@ use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::Scoping;
 use oxc_span::Span;
 use oxc_syntax::scope::ScopeId;
-use std::collections::HashMap;
+use foldhash::{HashMap, HashMapExt};
 
 struct Build<'s> {
     catalog: FunctionCatalog,
