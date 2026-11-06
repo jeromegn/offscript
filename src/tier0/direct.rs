@@ -176,7 +176,12 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
     let (mut catalog, mut names) = crate::timings::time("oxc function catalog", || {
         FunctionCatalog::build_with_preparsed(source, &parsed.program, scopes, &parsed.preparsed_scopes)
     });
-    names.include_preparsed(parsed.preparsed_names.drain(..));
+    if account {
+        eprintln!("ferroscript-preparse-name-buffer: names={} capacity_bytes={}", parsed.preparsed_names.len(), parsed.preparsed_names.capacity() * std::mem::size_of::<&str>());
+    }
+    // The spellings borrow source/the arena. Transfer the pointer vector to
+    // the consumer so its capacity dies now, rather than after emission.
+    names.include_preparsed(std::mem::take(&mut parsed.preparsed_names));
     catalog.legacy_timers = legacy_timers;
     catalog.direct = true;
     catalog.compact_creation_plans = scratch;
@@ -653,7 +658,7 @@ fn emit_prepared<'a>(
         functions.visit_function_body(&root_body)
     });
     let bodies = functions.bodies;
-    if let Some(accounting) = accounting { accounting.report(scopes, &catalog, &bodies); }
+    if let Some(accounting) = accounting { accounting.report(scopes, &catalog, &bodies, &root); }
     Ok(Some(Prepared {
         catalog: catalog.into(),
         root,
