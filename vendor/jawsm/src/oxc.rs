@@ -268,7 +268,7 @@ macro_rules! target {
                 Some(Target::Named(&e.object, e.property.name.as_str()))
             }
             $kind::ComputedMemberExpression(e)
-                if !e.optional && member_base(&e.object) && primitive_key(&e.expression) =>
+                if !e.optional && member_base(&e.object) && expression(&e.expression) =>
             {
                 Some(Target::Computed(&e.object, &e.expression))
             }
@@ -1849,7 +1849,7 @@ impl WasmTranslator {
             _ => return None,
         };
         let value = self.current_function().add_local("$assigned_class", WasmType::Anyref);
-        let (mut code, _, write) = self.oxc_reference(target, &value);
+        let (mut code, _, write) = self.oxc_reference(target, &value, false);
         code.extend(rhs(self, inferred));
         code.push(W::local_set(&value));
         code.extend(write);
@@ -1861,6 +1861,7 @@ impl WasmTranslator {
         &mut self,
         target: Target<'_, '_>,
         value: &str,
+        will_read: bool,
     ) -> (InstructionsList, InstructionsList, InstructionsList) {
         match target {
             Target::Identifier(name) => {
@@ -1970,8 +1971,9 @@ impl WasmTranslator {
                 )
             }
             Target::Computed(object, expression) => {
-                // Only primitive literal keys enter this slice. General keys
-                // need a once-only ToPropertyKey plan shared by read and write.
+                // Preserve numeric keys for the runtime array fast path. Only
+                // compound reads/updates must convert object keys before the
+                // RHS and share that converted key with the subsequent write.
                 let receiver = self
                     .current_function()
                     .add_local("$receiver", WasmType::Anyref);
@@ -2002,6 +2004,10 @@ impl WasmTranslator {
                 prefix.push(W::local_set(&receiver));
                 prefix.extend(self.oxc_expression(expression));
                 prefix.push(W::local_set(&key));
+                if will_read && !primitive_key(expression) {
+                    prefix.extend([W::local_get(&receiver), W::local_get(&key),
+                        W::call("$fs_reference_key"), W::local_set(&key)]);
+                }
                 (
                     prefix,
                     vec![
@@ -2729,7 +2735,7 @@ impl WasmTranslator {
         let value = self
             .current_function()
             .add_local("$updated", WasmType::Anyref);
-        let (mut c, read, write) = self.oxc_reference(update_target(&e.argument).unwrap(), &value);
+        let (mut c, read, write) = self.oxc_reference(update_target(&e.argument).unwrap(), &value, true);
         c.extend(read);
         if let Some(old) = &old {
             c.extend([W::call("$ToNumeric"), W::local_tee(old)]);
@@ -3060,7 +3066,7 @@ impl WasmTranslator {
                     .current_function()
                     .add_local("$assigned", WasmType::Anyref);
                 let (mut c, read, write) =
-                    self.oxc_reference(assignment_target(&e.left).unwrap(), &value);
+                    self.oxc_reference(assignment_target(&e.left).unwrap(), &value, !e.operator.is_assign());
                 let previous = if !e.operator.is_assign() && self.oxc_suspends() {
                     let previous = self
                         .current_function()
