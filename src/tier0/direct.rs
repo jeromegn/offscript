@@ -1328,7 +1328,10 @@ mod tests {
             "function outer(x) { return function inner(y) { return x + y; }; } var f = outer(1); f(2);",
             include_str!("../../tests/js/tier0-named-site-closures.js"),
         ] {
-            let emit = |packed| {
+            let emit = |packed: bool| {
+                // Segments use the former full root walk; packed data uses
+                // the guarded root path. Compare addresses and all payloads.
+                let previous = super::super::DIRECT_ROOT_PLAN_ORACLE.with(|force| force.replace(!packed));
                 let prepared = super::prepare(source, false).unwrap().expect("direct fixture");
                 let mut module = tarnik_ast::WatModule::new();
                 module.unit_data_base = Some(module.data_offset);
@@ -1337,6 +1340,7 @@ mod tests {
                 let mut translator = jawsm::WasmTranslator::new(boa_interner::Interner::default(), module);
                 let emitted = super::emit(prepared, &mut translator, source, (42, 7), 2, 0, 0)
                     .unwrap().expect("emitted fixture");
+                super::super::DIRECT_ROOT_PLAN_ORACLE.with(|force| force.set(previous));
                 (translator.module, emitted)
             };
             let (segments, plain) = emit(false);

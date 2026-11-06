@@ -3053,7 +3053,7 @@ fn link_independent_script<T:crate::embedding::Host>(
     // One temporary record serves canonical resolution, map-local filtering
     // and bulk registration. The indexed path hashes a name just once.
     struct AddedName<'a> { physical: u32, virtual_address: u32, text: &'a [u8], hash: Option<u32> }
-    let mut addresses=Vec::with_capacity(unit.names.len());let mut added=Vec::new();
+    let mut addresses=Vec::new();let mut added=Vec::new();
     // Encoded literals' keys among the unit's names read their addresses
     // from a table of every name's, in order (units::index_data_literal_keys).
     let key_table=module.imports().any(|import|import.module()=="ferroscript:unit" && import.name()=="fs_unit_key_table");
@@ -3066,7 +3066,10 @@ fn link_independent_script<T:crate::embedding::Host>(
         let resolved=match &fallback { Some(names) => names.get(text.as_slice()).copied(), None => existing.find(text,hash.unwrap())? }.unwrap_or(physical);
         // Only aliases differ from the ordinary data-base translation. Keep
         // the relocation search proportional to aliases, not every new name.
-        if resolved != physical { addresses.push((*offset,resolved,text.len() as u32)); }
+        if resolved != physical {
+            if addresses.is_empty() { addresses.reserve(unit.names.len().min(64)); }
+            addresses.push((*offset,resolved,text.len() as u32));
+        }
         if key_table {keys.push(resolved);}
         if resolved==physical {added.push(AddedName { physical, virtual_address: *offset, text, hash });}
     }

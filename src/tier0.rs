@@ -2254,6 +2254,12 @@ fn emit_arrow<'a>(f: &'a ArrowFunctionExpression<'a>, scopes: &oxc_semantic::Sco
         private_name: None, arrow: true, suspension: u8::from(f.r#async) << 1, constructor: 0, completion: false, plan, script: false,
     }, scopes, fields, &mut reason).ok_or(reason)
 }
+#[cfg(test)]
+thread_local! {
+    // Retain the full walk as a byte-for-byte oracle for the direct root path.
+    static DIRECT_ROOT_PLAN_ORACLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, fields: &islands::Captures, reason: &mut &'static str) -> Option<Body> {
     let FunctionInput { statements, params, body, expression, span, scope_id, private_name, arrow, suspension, constructor, completion, plan, script } = input;
     let statements = statements.or_else(|| body.map(|body| body.statements.as_slice()));
@@ -2352,10 +2358,19 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
     // stop at maximal islands; their execution-context keys still get sites.
     let mut island_plan = islands::Plan::new();
     island_plan.direct = fields.direct;
-    island_plan.visit_formal_parameters(params);
+    // Direct roots own their global environment unconditionally; setup extracts
+    // their root bindings and clears release flags. Without classes, expression
+    // islands have direct emitters; layout facts and native ordinals are unused.
+    let direct_root = script && fields.direct && fields.classes.is_empty()
+        && params.items.is_empty() && params.rest.is_none();
+    #[cfg(test)]
+    let direct_root = direct_root && !DIRECT_ROOT_PLAN_ORACLE.with(|force| force.get());
+    if !direct_root { island_plan.visit_formal_parameters(params); }
     let parameter_closures = island_plan.closures;
-    if let Some(statements) = statements { for statement in statements { island_plan.visit_statement(statement); }; }
-    if let Some(expression) = expression { island_plan.visit_expression(expression); }
+    if !direct_root {
+        if let Some(statements) = statements { for statement in statements { island_plan.visit_statement(statement); }; }
+        if let Some(expression) = expression { island_plan.visit_expression(expression); }
+    }
     #[cfg(test)] {
         struct Creations { closures: bool, lexical: bool, patterns: bool, declarations: FastMap<u32, u32> }
         impl<'a> Visit<'a> for Creations {
@@ -2395,10 +2410,12 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
         assert_eq!(parameter_closures, parameter_creations.closures);
         creations.closures |= parameter_closures;
 
-        assert_eq!(island_plan.closures, creations.closures);
-        assert_eq!(island_plan.lexical, creations.lexical);
-        assert_eq!(island_plan.patterns, creations.patterns);
-        assert_eq!(island_plan.declarations, creations.declarations);
+        if !direct_root {
+            assert_eq!(island_plan.closures, creations.closures);
+            assert_eq!(island_plan.lexical, creations.lexical);
+            assert_eq!(island_plan.patterns, creations.patterns);
+            assert_eq!(island_plan.declarations, creations.declarations);
+        }
     }
     // Regexp creation reads no borrowed bindings. Keep a leaf's register
     // locals and avoid allocating a Scope just to create the literal.
