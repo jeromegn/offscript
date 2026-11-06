@@ -977,6 +977,26 @@ impl<'a, C: ParserConfig> Syntax<'_, 'a, C> {
         self.expect(Kind::RCurly)
     }
 
+    // Untagged quasis need no AST or decoded strings. Escaped/invalid quasis
+    // keep the full parser's cooked-value and early-error handling.
+    fn template(&mut self, depth: usize) -> Option<()> {
+        loop {
+            let kind = self.parser.cur_kind();
+            if self.parser.cur_token().escaped() { return None; }
+            let tail = matches!(kind, Kind::NoSubstitutionTemplate | Kind::TemplateTail);
+            self.bump()?;
+            if tail { return Some(()); }
+            let previous = std::mem::replace(&mut self.no_in, false);
+            let value = self.value(1, depth + 1);
+            self.no_in = previous;
+            value?;
+            self.parser.re_lex_template_substitution_tail();
+            if !matches!(self.parser.cur_kind(), Kind::TemplateMiddle | Kind::TemplateTail) {
+                return None;
+            }
+        }
+    }
+
     fn primary(&mut self, depth: usize, allow_arrow: bool) -> Option<Expr> {
         self.primary_with_calls(depth, allow_arrow, true)
     }
@@ -1080,6 +1100,10 @@ impl<'a, C: ParserConfig> Syntax<'_, 'a, C> {
                 self.bump()?;
                 Expr::Literal
             }
+            Kind::NoSubstitutionTemplate | Kind::TemplateHead => {
+                self.template(depth + 1)?;
+                Expr::Value
+            }
             Kind::Str => {
                 let span = self.parser.cur_token().span();
                 if self.text(span).contains('\\') {
@@ -1126,6 +1150,10 @@ impl<'a, C: ParserConfig> Syntax<'_, 'a, C> {
         let mut optional = false;
         loop {
             match self.parser.cur_kind() {
+                // A following template is a tag suffix even across a newline.
+                // Do not let statement ASI split an unsupported tag into two
+                // accepted expression statements (especially after a chain).
+                Kind::NoSubstitutionTemplate | Kind::TemplateHead => return None,
                 Kind::QuestionDot if calls => {
                     self.read(expression)?;
                     self.bump()?;

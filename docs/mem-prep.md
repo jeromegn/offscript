@@ -77,23 +77,54 @@ Versus main: base instructions +1.9%, faults -13.7%, RSS -9.9%; TypeScript
 instructions -0.8%, faults -22.6%, RSS -18.8%. Base cycle medians are noisy and
 need a repeat; least cycles improve 3.1%. Small-script overhead remains.
 Raw five-run results: `target/mem-prep-session3/optional/{perf/results,rss}.json`.
-Page measurements are pending the release CLI build.
+Three-run release page medians: main 1,231.21 M instructions / 143,088 KiB
+peak RSS; optional step 1,242.39 M / 130,240 KiB (+0.9% / -9.0%).
+
+## Second step: templates and empty bodies
+
+Untagged, unescaped templates now use the normal lexer without AST quasis or
+cooked strings. Escapes/tags keep full parsing. A template suffix rejects the
+handler even across a newline, preserving tag grammar rather than splitting it
+through ASI. Empty `{}` bodies skip the speculative parser and redundant scope
+packet; ordinary parsing plus the existing deferred leaf scan handles them.
+
+Five further interleaved runs (same setup; other lanes active):
+
+| Script/mode | I M | C least/median M | Process faults | RSS KiB |
+| --- | ---: | ---: | ---: | ---: |
+| base/main | 891.69 | 1134.94/1224.59 | 28,436 | 112,984 |
+| base/templates | 894.82 | 738.83/1126.98 | 24,312 | 101,084 |
+| TypeScript/main | 1393.16 | 1233.87/1244.78 | 43,796 | 150,156 |
+| TypeScript/templates | 1361.88 | 1064.18/1316.11 | 33,466 | 120,264 |
+| dom-shim/main | 2.66 | 1.91/2.47 | 2,792 | 34,436 |
+| dom-shim/templates | 2.92 | 2.26/2.77 | 2,749 | 34,728 |
+
+Base is now +0.35% instructions versus main, down 1.5% versus optional chains.
+Process faults/RSS versus main are -14.5%/-10.5% (base), -23.6%/-19.9% (TS).
+Page: 1,228.45 M instructions / 131,600 KiB peak RSS (-0.2%/-8.0% versus main).
+Wall minima/medians: main 437/490 ms; optional 431/475; templates 273/276.
+These wall and cycle differences are noisy; no firm speed claim.
+Raw receipts: `templates/`, `page-{main,optional,templates}/` under the scratch root.
 
 ## Correctness and continuation
 
 - Four focused syntax-only unit tests pass, including expanded precedence and
   early-error oracles and a no-scratch-AST optional-chain example.
-- Filtered linked tier 0 corpus at threshold 2: 18 cases, zero failures.
+- Filtered linked tier 0 corpus at threshold 2: 20 cases, zero failures.
+- Template regression passes as an ordinary whole module.
+- Template Test262: 114/114 pass, unoptimized and optimized
+  (`20261106T212941.492569672Z`, `20261106T212955.507219231Z`).
 - Test262 optional-chaining and delete: 179/179 pass, both unoptimized and
   optimized (`20261106T212217.300094579Z`, `20261106T212304.206040392Z`).
 - Added `tests/js/tier0-preparse-optional-chains.js` for short circuiting, receiver
   preservation, computed calls, captures, deletion and guarded syntax negatives.
 
-Next: reduce fixed work on empty/tiny bodies or remaining template fallbacks,
-then repeat measurements and finish filtered independent/whole-module checks.
+Next: guard ordinary method preparsing, the largest remaining deferred AST
+category, then finish independent/whole-module checks and a measurement repeat.
 Integrator selection should retain the prior directories:
 `language/statements/function`, `language/expressions/arrow-function`,
 `language/statements/class`, `language/eval-code`, `language/statements/let`,
 `language/statements/const`, `annexB/language`, `language/expressions/object`,
 `language/statements/for-in`, `language/statements/for-of`, `language/statements/switch`,
-plus `language/expressions/optional-chaining` and `language/expressions/delete`.
+plus `language/expressions/optional-chaining`, `language/expressions/delete`
+and `language/expressions/template-literal`.

@@ -23,6 +23,9 @@ mod scratch_tests {
                     delete input?.field, delete input.field,
                     (input?.field).other, new C()?.field];
             }
+            function templates(input) {
+                return [`plain`, `value=${input}`, `${input?.value}:${outside}`, `nested=${`v=${input}`}`];
+            }
             function constructors(C, a) {
                 return [new C, new C(a), new C.member(a).value,
                     new (a ? C : D)(...values), new new C()()];
@@ -84,8 +87,8 @@ mod scratch_tests {
                 ..crate::early_errors::options(Default::default())
             }).parse();
         assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
-        assert_eq!(parsed.preparsed_functions.len(), 18);
-        assert_eq!(parsed.preparsed_syntax_only, 18);
+        assert_eq!(parsed.preparsed_functions.len(), 19);
+        assert_eq!(parsed.preparsed_syntax_only, 19);
         let checked = crate::early_errors::semantics(Default::default())
             .with_preparsed_scopes(&parsed.preparsed_scopes).build(&parsed.program);
         assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
@@ -213,6 +216,7 @@ mod scratch_tests {
     #[test]
     fn syntax_only_expression_precedence_matches_full_grammar() {
         let expressions = [
+            "`plain`", "`${x}`", "`x=${x} y=${y}`", "x\n`template`", "x?.y\n`template`",
             "x?.y", "x?.[y]", "x?.(y)", "x?.y.z", "(x?.y).z", "new x?.y",
             "x", "x.y", "x[y]", "(x)", "x+y", "x,y", "x?y:z", "x=y", "[x,y]",
             "()=>x", "x=>x", "()=>{}", "(x)=>x", "(x,y)=>x+y", "++x", "x++", "-x", "(x=>x)",
@@ -244,6 +248,7 @@ mod scratch_tests {
             include_str!("../../tests/js/tier0-preparse-summary-reuse.js").to_owned(),
             include_str!("../../tests/js/tier0-preparse-lexical-scopes.js").to_owned(),
             include_str!("../../tests/js/tier0-preparse-optional-chains.js").to_owned(),
+            include_str!("../../tests/js/tier0-preparse-templates.js").to_owned(),
             "function outer(a) { var a; var alias; function alias() { return a; } function read() { return alias; } const b = 1; let c = 2; return [read, () => a + b + c]; }".to_owned(),
             "var outer = (a) => { let b = a; return (c) => (d) => { b += c + d; return b + this.offset; }; };".to_owned(),
         ];
