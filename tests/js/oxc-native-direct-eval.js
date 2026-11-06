@@ -1,5 +1,7 @@
 var canEval = false;
 try { canEval = (0, eval)('1') === 1; } catch (_) {}
+if (canEval) {
+  (0, eval)(`
 function nativeEval(value) {
     let saved = value;
     {
@@ -29,5 +31,7 @@ if (canEval) {
     if (pair[0] !== 7 || pair[1] !== 9) throw Error('parameter eval environment');
   }
   for (var k = 0; k < 4; k++) if (shadowed(x => x + 1) !== 3) throw Error('shadowed eval');
+}
+`);
 }
 print('native eval ok');

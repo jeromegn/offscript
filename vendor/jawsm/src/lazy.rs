@@ -583,7 +583,9 @@ impl WasmTranslator {
                 let span = body.source_span()?;
                 // Ensure the original script identity exists before creating
                 // wrapper-local source sites for grandchildren.
-                sources.placeholder(&mut self.source_table, span, 0);
+                if sources.identity(&self.source_table).is_none() {
+                    sources.placeholder(&mut self.source_table, span, 0);
+                }
                 let identity = sources.identity(&self.source_table)?;
                 let base_unit = sources.template_offset(span.start());
                 build(self, &parsed.program, LazySource {

@@ -72,6 +72,23 @@ pub(crate) fn translate(
     )
 }
 
+// Eval can observe lexical this/new.target/arguments through arrows only.
+// Ordinary nested functions still force Scope storage for outer bindings, but
+// must not make their creators allocate mapped arguments or lexical cells.
+fn eval_contexts(catalog: &FunctionCatalog) -> Option<Vec<bool>> {
+    catalog.functions.iter().any(|f| f.direct_eval).then(|| {
+        let mut contexts = vec![false; catalog.functions.len()];
+        for index in (0..contexts.len()).rev() {
+            let f = &catalog.functions[index];
+            contexts[index] |= f.direct_eval;
+            if contexts[index] && f.kind == Kind::Arrow {
+                if let Some(parent) = f.parent { contexts[parent as usize] = true; }
+            }
+        }
+        contexts
+    })
+}
+
 fn metadata(
     translator: &mut jawsm::WasmTranslator,
     source: jawsm::lazy::LazySource<'_>,
@@ -165,11 +182,7 @@ fn metadata(
             }
         }
     }
-    let dynamic = catalog.scopes.iter().any(|scope| scope.dynamic).then(|| {
-        let mut functions = vec![false; catalog.functions.len()];
-        for scope in &catalog.scopes { functions[scope.function as usize] |= scope.dynamic; }
-        functions
-    });
+    let dynamic = eval_contexts(catalog);
     let mut plans: Vec<_> = catalog
         .functions
         .iter()
@@ -237,7 +250,10 @@ pub(crate) fn eager_metadata(
     if !checked.diagnostics.is_empty() { return None; }
     let mut catalog = FunctionCatalog::build(source.text, program, checked.semantic.scoping());
     catalog.inherit_context(context);
-    Some(metadata(translator, source, &catalog, 0, None, Some(program)))
+    // The first function is the borrowed owner wrapper. Only its children
+    // create native closures here, so do not allocate an unused owner site.
+    let root = catalog.functions.iter().position(|f| f.kind != Kind::Script)?;
+    Some(metadata(translator, source, &catalog, root, None, Some(program)))
 }
 
 fn rejected<T>(reason: &'static str) -> Result<Option<T>> {
@@ -455,6 +471,7 @@ fn with_function<T>(
     }) {
         return rejected("body-context");
     }
+    let eval = eval_contexts(&catalog).is_some_and(|contexts| contexts[root]);
     let wat = emit(
         &native,
         jawsm::oxc::Environment {
@@ -466,9 +483,9 @@ fn with_function<T>(
                 && catalog.functions.iter().skip(root + 1).any(|f| {
                     f.parent == Some(root as u32) && f.kind == Kind::Arrow && f.super_call
                 }),
-            new_target: record.new_target || catalog.scopes.iter().any(|s| s.function == root as u32 && s.dynamic),
+            new_target: record.new_target || eval,
             own_arguments: preparation.is_none() && !native.arrow && record.implicit_arguments,
-            mapped_arguments: preparation.is_none() && record.mapped_arguments && (record.needs_arguments || catalog.scopes.iter().any(|s| s.function == root as u32 && s.dynamic)),
+            mapped_arguments: preparation.is_none() && record.mapped_arguments && (record.needs_arguments || eval),
             name: record.name.map(|id| catalog.name(id)),
             non_global: None,
             undefined_constant: false,

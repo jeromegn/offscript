@@ -18,6 +18,7 @@ use tarnik_ast::{InstructionsList, WasmType as T, WatInstruction as W};
 pub(crate) enum InferredKey {
     Static(i32),
     Computed(i32),
+    Local(tarnik_ast::Name),
 }
 pub(crate) enum Heritage {
     Identifier(String),
@@ -872,8 +873,8 @@ impl WasmTranslator {
         base: u32,
     ) -> InstructionsList {
         use boa_ast::expression::literal::PropertyDefinition as P;
-        self.oxc_object_values(syntax, |translator, index, p| {
-            match &object.properties()[index] {
+        self.oxc_object_values(syntax, |translator, index, p, _| {
+            let code = match &object.properties()[index] {
                 P::MethodDefinition(m) => {
                     let o::Expression::FunctionExpression(f) = &p.value else {
                         unreachable!()
@@ -919,7 +920,8 @@ impl WasmTranslator {
                 }
                 P::IdentifierReference(_) => translator.oxc_expression(&p.value),
                 _ => unreachable!("prechecked object property"),
-            }
+            };
+            (code, false)
         })
     }
 
@@ -1232,6 +1234,8 @@ impl WasmTranslator {
             match key {
                 InferredKey::Static(key) => code.extend([W::local_get(&constructor), self.module.data_address(key),
                     W::call("$offset_to_string"), W::call("$fs_set_function_name"), W::Drop]),
+                InferredKey::Local(key) => code.extend([W::local_get(&constructor), W::ref_cast(T::r#ref("$Function")),
+                    W::local_get(&key), W::i32_const(0), W::call("$fs_literal_function_name")]),
                 InferredKey::Computed(key) => code.extend([W::local_get(&constructor), W::ref_cast(T::r#ref("$Function")),
                     W::local_get("$scope"), self.module.data_address(key), W::call("$get_variable"),
                     W::i32_const(0), W::call("$fs_literal_function_name")]),

@@ -1,6 +1,6 @@
 //! Compile-only Annex B plans. No syntax or name sets survive native emission.
 use super::*;
-use oxc_ast_visit::{Visit, walk};
+use oxc_ast_visit::Visit;
 use std::collections::{HashMap, HashSet};
 
 fn lexical_names<'a, 'b>(statements: impl Iterator<Item = &'b Statement<'a>>, functions: bool) -> HashSet<&'a str>
@@ -79,22 +79,9 @@ impl<'a> Visit<'a> for Collect<'a> {
     }
 }
 
-pub(super) fn plan(translator: &mut WasmTranslator, f: &Function<'_, '_>, strict: bool, arguments: bool) -> HashMap<u32, boa_interner::Sym> {
-    if strict { return HashMap::new(); }
-    struct Detect(bool);
-    impl<'a> Visit<'a> for Detect {
-        fn visit_function(&mut self, _: &oxc_ast::ast::Function<'a>, _: oxc_syntax::scope::ScopeFlags) {}
-        fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) {}
-        fn visit_class(&mut self, _: &Class<'a>) {}
-        fn visit_statement(&mut self, s: &Statement<'a>) {
-            if matches!(s, Statement::FunctionDeclaration(_)) { self.0 = true; }
-            else { walk::walk_statement(self, s); }
-        }
-    }
+pub(super) fn plan(translator: &mut WasmTranslator, f: &Function<'_, '_>, strict: bool, arguments: bool, block_functions: bool) -> HashMap<u32, boa_interner::Sym> {
+    if strict || !block_functions { return HashMap::new(); }
     let Some(body) = f.body else { return HashMap::new(); };
-    let mut detect = Detect(false);
-    for s in &body.statements { if !matches!(s, Statement::FunctionDeclaration(_)) { detect.visit_statement(s); } }
-    if !detect.0 { return HashMap::new(); }
     let mut root = lexical_names(body.statements.iter(), false);
     let mut parameters = Vec::new();
     for p in &f.params.items { bound_names(&p.pattern, &mut parameters); }
