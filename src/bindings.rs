@@ -434,6 +434,9 @@ fn resolve_outer(name: &str, id: i32, functions: &NameMap<Function>) -> OuterBin
                     OuterBinding::Dynamic { depth: at } => OuterBinding::Dynamic { depth: depth + at },
                 };
             }
+            if owner.dynamic {
+                return OuterBinding::Dynamic { depth: depth + usize::from(owner.private.is_some()) + owner.environments.len() };
+            }
             depth += owner.hops;
             current = &owner.parent;
             continue;
@@ -703,6 +706,7 @@ pub(crate) struct Tier0Owner {
     pub private: Option<crate::environments::Binding>,
     pub environments: Vec<std::sync::Arc<BTreeMap<i32, OuterBinding>>>,
     pub hops: usize,
+    pub dynamic: bool,
 }
 
 /// What lazy compilation (lazy.rs) tells the binding optimizer.

@@ -615,6 +615,19 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
     handlers.push("local.get $scope local.get $this local.get $original_arguments local.get $function_scope local.get $pc i32.load offset=1 call $fs_tier0_recipe local.set $acc".into());
     handlers.push(derived_creator.replace(creator_call, "call $fs_tier0_recipe"));
     handlers.push(derived_creator.replace("local.get $original_arguments local.get $meta local.get $pc", "local.get $original_arguments local.get $function_scope local.get $pc").replace(creator_call, "call $fs_tier0_recipe"));
+    handlers.push(format!("local.get $pc i32.load8_u offset=7 local.set $count
+        ref.null any local.get $count array.new $JSArgs local.set $args
+        i32.const 0 local.set $index
+        block $done loop $copy
+          local.get $index local.get $count i32.ge_u br_if $done
+          local.get $args ref.as_non_null local.get $index {} local.get $index i32.add table.get $fs_tier0_registers array.set $JSArgs
+          local.get $index i32.const 1 i32.add local.set $index br $copy
+        end end
+        {} local.get $args ref.as_non_null local.get $scope local.get $function_scope local.get $this
+        local.get $meta ref.test (ref $FunctionMetadata)
+        if (result anyref) local.get $meta ref.cast (ref $FunctionMetadata) struct.get $FunctionMetadata $new_target else ref.null any end
+        local.get $pc i32.load8_u offset=8 call $fs_direct_eval local.set $acc
+        ref.null $JSArgs local.set $args", rd(5), get(1)));
     let lengths = [
         1, 1, 1, 1, 1, 9, 3, 3, 1, 5, 7, 5 + crate::lookups::SITE_BYTES, 8, 3, 3, 3, 3, 3, 3, 1, 5, 5, 5, 5, 3, 3, 3, 3, 3, 3,
         3, 3, 3, 3, 3, 3, 3, 1, 1, 1, 1, 1, 5, 1, 1, 1, 9, 5, 5, 7, 5, 3, 7, 3, 7, 5, 3, 1, 7, 3,
@@ -625,7 +638,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         1, 7, 3, 7, 5,
         1, 1, 1, 1, 8, 8, 5,
         5, 1, 1, 8, 8, 11, 11, 9,
-        5, 5, 5, 5,
+        5, 5, 5, 5, 9,
     ];
     debug_assert_eq!(lengths.len(), handlers.len());
     let mut dispatch = format!(

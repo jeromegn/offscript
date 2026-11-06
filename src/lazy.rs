@@ -325,14 +325,17 @@ impl<'a> SourceIndex<'a> {
 /// Bindings a deferred body cannot reproduce: dynamic environments, or a
 /// computed instance field's hidden binding named during class lowering.
 /// Scan nested functions too, since they compile with a deferred parent.
-fn needs_eager_bindings<N: VisitWith>(node: &N) -> bool {
-    struct Scan;
+fn needs_eager_bindings<N: VisitWith>(node: &N, allow_eval: bool) -> bool {
+    struct Scan { allow_eval: bool }
     impl<'ast> Visitor<'ast> for Scan {
         type BreakTy = ();
         fn visit_with(&mut self, _: &'ast With) -> ControlFlow<()> {
             ControlFlow::Break(())
         }
         fn visit_class_element(&mut self, element: &'ast ClassElement) -> ControlFlow<()> {
+            if self.allow_eval && jawsm::contains_eval_identifier_for_arguments_mapping(element) {
+                return ControlFlow::Break(());
+            }
             if matches!(element, ClassElement::FieldDefinition(field)
                 if matches!(field.name(), boa_ast::property::PropertyName::Computed(_)))
             {
@@ -345,13 +348,13 @@ fn needs_eager_bindings<N: VisitWith>(node: &N) -> bool {
             while let Expression::Parenthesized(inner) = callee {
                 callee = inner.expression();
             }
-            if matches!(callee, Expression::Identifier(identifier) if identifier.sym() == Sym::EVAL) {
+            if !self.allow_eval && matches!(callee, Expression::Identifier(identifier) if identifier.sym() == Sym::EVAL) {
                 return ControlFlow::Break(());
             }
             call.visit_with(self)
         }
     }
-    node.visit_with(&mut Scan).is_break()
+    node.visit_with(&mut Scan { allow_eval }).is_break()
 }
 
 /// Collect captures and static names in one walk, including nested bodies.
@@ -466,7 +469,8 @@ impl Select<'_> {
         let tiered = self.options.tier_threshold.is_some_and(|n| n != 0);
         // Positive tiering records the lexical class/arrow context and reuses
         // it for promotion. Ordinary lazy batches retain their standalone guard.
-        let supported = !needs_eager_bindings(params) && !needs_eager_bindings(body)
+        let eval = tiered && matches!(kind, LazyKind::Declaration | LazyKind::Expression);
+        let supported = !needs_eager_bindings(params, eval) && !needs_eager_bindings(body, eval)
             && (tiered || (
                 !contains(params, ContainsSymbol::Super) && !contains(body, ContainsSymbol::Super)
                 && boa_ast::operations::all_private_identifiers_valid(params, Vec::new())
@@ -598,6 +602,10 @@ struct SelectVisitor<'a, 'b> {
 impl SelectVisitor<'_, '_> {
     fn class_parts(&mut self, heritage: Option<&Expression>, constructor: Option<&FunctionExpression>, elements: &[ClassElement]) -> ControlFlow<()> {
         if let Some(heritage) = heritage { let _ = self.visit_expression(heritage); }
+        let dynamic = self.select.options.tier_threshold.is_some_and(|n| n != 0)
+            && (constructor.is_some_and(jawsm::contains_eval_identifier_for_arguments_mapping)
+                || elements.iter().any(jawsm::contains_eval_identifier_for_arguments_mapping));
+        self.select.blocked += usize::from(dynamic);
         if let Some(constructor) = constructor {
             // Class creation keeps initializer code and private environments;
             // interpreted bodies invoke that same hook before/after super().
@@ -614,6 +622,7 @@ impl SelectVisitor<'_, '_> {
             } else { let _ = self.visit_function_expression(constructor); }
         }
         for element in elements { let _ = self.visit_class_element(element); }
+        self.select.blocked -= usize::from(dynamic);
         ControlFlow::Continue(())
     }
 }
@@ -736,6 +745,13 @@ impl<'ast> Visitor<'ast> for SelectVisitor<'_, '_> {
         &mut self,
         method: &'ast boa_ast::expression::literal::ObjectMethodDefinition,
     ) -> ControlFlow<()> {
+        if self.select.options.tier_threshold.is_some_and(|n| n != 0)
+            && jawsm::contains_eval_identifier_for_arguments_mapping(method) {
+            self.select.blocked += 1;
+            let result = method.visit_with(self);
+            self.select.blocked -= 1;
+            return result;
+        }
         let plain = (matches!(
             method.kind(),
             MethodDefinitionKind::Ordinary | MethodDefinitionKind::Get | MethodDefinitionKind::Set

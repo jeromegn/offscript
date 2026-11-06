@@ -64,6 +64,50 @@ pub(super) fn install(module: &mut WatModule) -> Result<()> {
     entry.add_instruction(W::local_get("$strict"));
     entry.add_instruction(W::global_set("$global_strict_mode"));
     entry.add_instruction(W::local_get("$result"));
+    module.globals.insert("$fs_tier0_completion".into(), tarnik_ast::Global {
+        name: "$fs_tier0_completion".into(), ty: T::Anyref, mutable: true, init: vec![W::ref_null_any()],
+    });
+    crate::ecmascript::raw(module, "fs_tier0_eval_root", &[("$record", T::I32)], Some(T::Anyref),
+        &[("$strict", T::I32), ("$completion", T::Anyref), ("$result", T::Anyref)],
+        "global.get $global_strict_mode local.set $strict
+         global.get $fs_tier0_completion local.set $completion
+         ref.null any global.set $fs_tier0_completion");
+    for suffix in ["scope", "var_scope", "this", "new_target"] {
+        let name = format!("$fs_tier0_eval_{suffix}");
+        module.globals.insert(name.clone(), tarnik_ast::Global {
+            name, ty: T::Anyref, mutable: true, init: vec![W::ref_null_any()],
+        });
+    }
+    for name in ["$fs_tier0_root_record", "$fs_tier0_eval_active"] {
+        module.globals.insert(name.into(), tarnik_ast::Global {
+            name: name.into(), ty: T::I32, mutable: true, init: vec![W::i32_const(0)],
+        });
+    }
+    let root = module.get_function_mut("fs_tier0_eval_root").unwrap();
+    root.add_local_exact("$base", T::I32);
+    root.add_local_exact("$previous", T::I32);
+    root.add_instruction(W::Identifier(crate::allocator::flat_body(
+        "i32.const 2 call $fs_tier0_push local.set $base
+         global.get $fs_tier0_eval_active local.set $previous
+         local.get $base local.get $previous ref.i31 table.set $fs_tier0_registers
+         local.get $base i32.const 1 i32.add local.get $record ref.i31 table.set $fs_tier0_registers
+         local.get $base i32.const 1 i32.add global.set $fs_tier0_eval_active")));
+    let mut restore = String::from("local.get $strict global.set $global_strict_mode local.get $completion global.set $fs_tier0_completion i32.const 0 global.set $fs_eval_configurable");
+    for suffix in ["scope", "var_scope", "this", "new_target"] {
+        root.add_local_exact(format!("$saved_{suffix}"), T::Anyref);
+        root.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
+            "global.get $fs_tier0_eval_{suffix} local.set $saved_{suffix} global.get $fs_direct_eval_{suffix} global.set $fs_tier0_eval_{suffix} ref.null any global.set $fs_direct_eval_{suffix}"))));
+        restore.push_str(&format!(" local.get $saved_{suffix} global.set $fs_tier0_eval_{suffix}"));
+    }
+    restore.push_str(" local.get $previous global.set $fs_tier0_eval_active local.get $base i32.const 2 call $fs_tier0_pop");
+    root.add_instruction(W::r#try(vec![W::Identifier(crate::allocator::flat_body(
+        "global.get $global_scope ref.cast (ref $Scope) global.get $global_this
+         global.get $fs_empty_js_args ref.null any local.get $record call $fs_tier0_recipe local.set $result"))],
+        vec![("$JSException".into(), vec![W::Identifier(crate::allocator::flat_body(&format!(
+            "local.set $result {restore} local.get $result throw $JSException")))])], None));
+    root.add_instruction(W::Identifier(crate::allocator::flat_body(&format!("{restore} local.get $result"))));
+    crate::ecmascript::raw(module, "fs_tier0_eval_data", &[], Some(T::Anyref), &[("$record", T::I32)],
+        "global.get $fs_tier0_root_record local.set $record i32.const 0 global.set $fs_tier0_root_record local.get $record call $fs_tier0_eval_root");
     Ok(())
 }
 

@@ -70,7 +70,8 @@ impl Summary {
     fn build(span: oxc_span::Span, source_body: Option<&oxc_ast::ast::FunctionBody<'_>>, expression: Option<&Expression<'_>>, params: &FormalParameters<'_>, root: ScopeId, body: &Body, scopes: &Scoping, method_start: Option<u32>) -> Option<Self> {
         // Native lowering retains the smallest creation/island source ranges.
         // oxc supplies the binding and lexical facts for the rest of the body.
-        if params.rest.is_some()
+        // Binding/name analysis must still see direct eval and its dynamic environment.
+        if body.dynamic_bindings || params.rest.is_some()
             || params.items.iter().any(|p| p.initializer.is_some() || !matches!(p.pattern, BindingPattern::BindingIdentifier(_)))
             || !body.patterns.is_empty()
         { return None; }
