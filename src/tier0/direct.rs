@@ -1196,9 +1196,11 @@ mod tests {
             assert_eq!(result.unwrap(), 0);
             assert_eq!(String::from_utf8_lossy(&store.data().stdout),
                 include_str!("../../tests/js/tier0-direct-lazy-emission.stdout"));
-            let attempts = store.data().embedded.dynamic.as_ref().unwrap().lazy_translation_attempts;
-            if threshold == u32::MAX { assert_eq!(attempts, 0, "first calls emit bytecode only"); }
-            else { assert!(attempts > 0, "hot functions still tier up"); }
+            let state = store.data().embedded.dynamic.as_ref().unwrap();
+            // A warmed native cache can satisfy promotion without translating.
+            let installations = state.lazy_translation_attempts + state.lazy_native_hits;
+            if threshold == u32::MAX { assert_eq!(installations, 0, "first calls emit bytecode only"); }
+            else { assert!(installations > 0, "hot functions still tier up"); }
         }
     }
 

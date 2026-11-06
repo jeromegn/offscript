@@ -596,15 +596,15 @@ impl FunctionCatalog {
         false
     }
     pub fn build<'a>(source: &str, program: &'a Program<'a>, semantic: &Scoping) -> Self {
-        Self::build_inner(source, program, semantic, None).0
+        Self::build_inner(source, program, semantic, None, false).0
     }
     /// Preparation also needs names from cold bodies. Borrow and deduplicate
     /// their spellings during the catalog walk; no strings escape the arena.
     pub fn build_with_names<'a>(source: &str, program: &'a Program<'a>, semantic: &Scoping) -> (Self, PreparationNames<'a>) {
-        let (catalog, names) = Self::build_inner(source, program, semantic, Some(PreparationNames::default()));
+        let (catalog, names) = Self::build_inner(source, program, semantic, Some(PreparationNames::default()), true);
         (catalog, names.unwrap())
     }
-    fn build_inner<'a>(source: &str, program: &'a Program<'a>, semantic: &Scoping, static_names: Option<PreparationNames<'a>>) -> (Self, Option<PreparationNames<'a>>) {
+    fn build_inner<'a>(source: &str, program: &'a Program<'a>, semantic: &Scoping, static_names: Option<PreparationNames<'a>>, direct: bool) -> (Self, Option<PreparationNames<'a>>) {
         #[cfg(test)]
         let check_legacy = std::env::var_os("FERROSCRIPT_CATALOG_CHECK_LEGACY").is_some();
         let mut build = Build {
@@ -825,7 +825,17 @@ impl FunctionCatalog {
             f.captures = cursor..cursor + count;
             cursor += count;
         }
-        positions(source, &mut build.catalog.functions);
+        if direct && source.is_ascii() {
+            // Direct bytecode recipes need UTF-16 offsets, never Boa's scalar
+            // line/column coordinates. ASCII offsets are already code-unit
+            // offsets: avoid a sorted endpoint list and rescanning every line.
+            for f in &mut build.catalog.functions {
+                f.start.utf16 = f.start.byte;
+                f.end.utf16 = f.end.byte;
+            }
+        } else {
+            positions(source, &mut build.catalog.functions);
+        }
         if let Some(names) = &mut build.static_names {
             // Property keys can overlap binding/reference names. Check each
             // distinct key once, rather than rehashing every identifier use.
