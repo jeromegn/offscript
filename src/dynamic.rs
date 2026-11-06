@@ -2781,7 +2781,7 @@ pub struct ScriptSnapshot {
     position_independent:bool,
     variant: Variant,
     options: crate::JavascriptOptions,
-    request: DynamicRequest,
+    request: std::sync::Arc<DynamicRequest>,
     names_digest: [u8; 32],
 }
 /// Compact identities for explaining a cache miss without recording source text
@@ -2799,12 +2799,12 @@ pub struct ScriptCacheIdentity {
 impl ScriptSnapshot {
     /// Prepare a source-only unit without constructing or borrowing a realm.
     pub fn independent(variant:Variant,options:crate::JavascriptOptions,source:String)->Self {
-        Self {variant,options,position_independent:true,names_digest:[0;32],request:DynamicRequest {
+        Self {variant,options,position_independent:true,names_digest:[0;32],request:std::sync::Arc::new(DynamicRequest {
             kind:DynamicKind::Script,strict_caller:false,in_function:false,in_parameters:false,
             in_derived_constructor:false,in_field_initializer:false,has_new_target:false,
             in_method:false,in_class:false,in_with:false,in_parameter_expressions:false,
             parameters:String::new(),body:source,names:Default::default(),names_key:(0,0),data_start:0,table_length:0,
-        }}
+        })}
     }
     pub fn cache_identity(&self) -> Result<ScriptCacheIdentity> {
         use sha2::Digest;
@@ -2913,7 +2913,7 @@ fn snapshot_unit<T:crate::embedding::Host>(store:&mut impl wasmtime::AsContextMu
             table_length: table_length as usize,
         };
 
-    Ok(ScriptSnapshot { variant, options, request, names_digest,position_independent })
+    Ok(ScriptSnapshot { variant, options, request: request.into(), names_digest,position_independent })
 }
 
 /// A source-only compilation snapshot. Realm addresses are bound by the linker,
@@ -2925,7 +2925,7 @@ pub fn compile_script_snapshot(snapshot: &ScriptSnapshot) -> Result<ScriptUnit> 
     let (compiled,placement)=crate::units::on_compiler_thread(||->Result<_>{
         let runtime=crate::units::runtime_metadata(snapshot.variant,snapshot.options)?;
         if snapshot.position_independent {
-            let mut request=snapshot.request.clone();let placement=runtime.independent_layout();
+            let mut request=(*snapshot.request).clone();let placement=runtime.independent_layout();
             request.data_start=placement.0;request.table_length=placement.1;request.names=Default::default();request.names_key=(0,0);
             Ok((runtime.compile_independent_script(&request),placement))
         }else {Ok((runtime.compile_script_for_cache(&snapshot.request),(snapshot.request.data_start,snapshot.request.table_length)))}
@@ -4250,12 +4250,13 @@ mod tests {
         assert!(right.adopt_cached(&mut unit));
         let mut incompatible=super::ScriptSnapshot::decode(&right.encode().unwrap()).unwrap();
         let used=unit.dependencies[0].0;
-        std::sync::Arc::make_mut(&mut incompatible.request.names).iter_mut().find(|(at,_)|*at==used).unwrap().1.push(0);
+        std::sync::Arc::make_mut(&mut std::sync::Arc::make_mut(&mut incompatible.request).names).iter_mut().find(|(at,_)|*at==used).unwrap().1.push(0);
         assert!(!incompatible.adopt_cached(&mut unit),"used canonical mapping changes invalidate code");
         let mut collision=super::ScriptSnapshot::decode(&right.encode().unwrap()).unwrap();
         let text:Vec<u8>="dependency reuse passed".encode_utf16().flat_map(u16::to_le_bytes).collect();
         assert!(unit.names.iter().any(|(_,name)|*name==text));
-        std::sync::Arc::make_mut(&mut collision.request.names).push((collision.request.data_start-1024,text));
+        let at = collision.request.data_start - 1024;
+        std::sync::Arc::make_mut(&mut std::sync::Arc::make_mut(&mut collision.request).names).push((at,text));
         assert!(!collision.adopt_cached(&mut unit),"new canonical collisions invalidate previous negative lookups");
         let module=crate::units::quick_module(testing::engine(),&unit.wasm).unwrap();
         let entry=super::link_script_unit(&mut second,&unit,&module).unwrap();
@@ -4497,21 +4498,21 @@ mod tests {
             let snapshot = super::snapshot_script_unit(&mut store, &source).unwrap();
             let mut transferred = super::ScriptSnapshot::decode(&snapshot.encode().unwrap()).unwrap();
             let key = snapshot.cache_key_material().unwrap();
-            transferred.request.names_key = (u64::MAX, u64::MAX);
+            std::sync::Arc::make_mut(&mut transferred.request).names_key = (u64::MAX, u64::MAX);
             assert_eq!(key, transferred.cache_key_material().unwrap());
             // The fake hint proves it is absent from artifact identity. Restore
             // the real memoization scope before compiling: reusing MAX/MAX for
             // two different runtime configurations aliases the compiler's LRU.
-            transferred.request.names_key = snapshot.request.names_key;
-            transferred.request.strict_caller = true;
+            std::sync::Arc::make_mut(&mut transferred.request).names_key = snapshot.request.names_key;
+            std::sync::Arc::make_mut(&mut transferred.request).strict_caller = true;
             assert_ne!(key, transferred.cache_key_material().unwrap());
-            transferred.request.strict_caller = false;
-            transferred.request.table_length += 1;
+            std::sync::Arc::make_mut(&mut transferred.request).strict_caller = false;
+            std::sync::Arc::make_mut(&mut transferred.request).table_length += 1;
             assert_ne!(key, transferred.cache_key_material().unwrap());
-            transferred.request.table_length -= 1;
-            transferred.request.body.push(' ');
+            std::sync::Arc::make_mut(&mut transferred.request).table_length -= 1;
+            std::sync::Arc::make_mut(&mut transferred.request).body.push(' ');
             assert_ne!(key, transferred.cache_key_material().unwrap());
-            transferred.request.body.pop();
+            std::sync::Arc::make_mut(&mut transferred.request).body.pop();
             let unit = super::compile_script_snapshot(&transferred).unwrap();
             let metadata = unit.link_metadata().unwrap();
             let restored = super::ScriptUnit::restore(unit.wasm.clone(), &metadata).unwrap();
