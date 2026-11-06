@@ -19,6 +19,7 @@ mod islands;
 mod runtime;
 pub(crate) mod linked;
 mod suspension;
+mod resources;
 pub(crate) mod expressions;
 pub(crate) mod deferred;
 pub(crate) use catalog::{Catalog, Coverage};
@@ -204,6 +205,9 @@ enum Op {
     RegExp,
     InitializerName,
     SiteClosure,
+    ResourceNew,
+    ResourceAdd,
+    ResourceDispose,
 }
 
 struct LexicalBinding { key: u32, flags: u32, release: bool }
@@ -308,7 +312,7 @@ enum PatternKey<'a> { Name(&'a str), Expression(&'a PropertyKey<'a>) }
 struct Prepared<'a> { target: Target<'a>, default: Option<&'a Expression<'a>>, reference: Option<Reference<'a>> }
 
 #[derive(Clone)]
-enum CleanupKind<'a> { Handler, Finally(&'a BlockStatement<'a>), Iterator(u16), AsyncIterator(u16), PatternIterator(u16, u16) }
+enum CleanupKind<'a> { Handler, Finally(&'a BlockStatement<'a>), Iterator(u16), AsyncIterator(u16), PatternIterator(u16, u16), Resources(u16) }
 #[derive(Clone)]
 struct Cleanup<'a> { slot: u16, depth: usize, branches: usize, catches: usize, kind: CleanupKind<'a> }
 
@@ -499,7 +503,7 @@ impl<'a> Emitter<'a, '_> {
     fn enter_lexicals(&mut self, declarations: impl IntoIterator<Item = &'a VariableDeclaration<'a>>, classes: impl IntoIterator<Item = &'a Class<'a>>) -> Option<bool> {
         let mut layout = LexicalLayout { bindings: Vec::new(), captured: false };
         for declaration in declarations {
-            let flags = match declaration.kind { VariableDeclarationKind::Let => 2, VariableDeclarationKind::Const => 1, VariableDeclarationKind::Var => continue, _ => return self.unsupported("resource binding") };
+            let flags = match declaration.kind { VariableDeclarationKind::Let => 2, VariableDeclarationKind::Const | VariableDeclarationKind::Using => 1, VariableDeclarationKind::Var => continue, _ => return self.unsupported("resource binding") };
             for declarator in &declaration.declarations {
                 for id in pattern_names(&declarator.id) {
                     if id.name == "arguments" || id.name == "eval" { return self.unsupported("special lexical binding"); }
@@ -576,7 +580,9 @@ impl<'a> Emitter<'a, '_> {
     }
     fn block(&mut self, block: &'a BlockStatement<'a>) -> Option<()> {
         let entered = self.enter_block(block.body.iter())?;
+        let resources = self.begin_resources(block.body.iter().filter_map(resources::declaration))?;
         for statement in &block.body { self.statement(statement)?; }
+        self.end_resources(resources)?;
         self.leave_block(entered)
     }
     fn end_handler(&mut self, slot: u16) { self.reg_op(Op::EndHandler, slot); }
@@ -596,6 +602,7 @@ impl<'a> Emitter<'a, '_> {
             let catches = self.catch_names.split_off(cleanup.catches);
             match cleanup.kind {
                 CleanupKind::Handler => {},
+                CleanupKind::Resources(resources) => self.dispose_resources(resources, false),
                 CleanupKind::Finally(block) => self.finalizer(block)?,
                 CleanupKind::Iterator(iterator) => self.reg_op(Op::IteratorClose, iterator),
                 CleanupKind::AsyncIterator(iterator) => self.async_close(iterator, false)?,
@@ -707,6 +714,9 @@ impl<'a> Emitter<'a, '_> {
         if asynchronous && self.body.suspension & 2 == 0 { return self.unsupported("suspension"); }
         let mark = self.next;
         let declaration = if let ForStatementLeft::VariableDeclaration(v) = &statement.left { Some(v.as_ref()) } else { None };
+        if declaration.is_some_and(|v| matches!(v.kind, VariableDeclarationKind::Using | VariableDeclarationKind::AwaitUsing)) {
+            return self.unsupported("per-iteration resource binding");
+        }
         // The TDZ environment covers RHS evaluation, but iterator methods run
         // in the outer environment. Each item receives a fresh lexical Scope.
         let entered = self.enter_lexicals(declaration, std::iter::empty())?;
@@ -995,6 +1005,7 @@ impl<'a> Emitter<'a, '_> {
             return self.island(v.span.start);
         }
 
+        if v.kind == VariableDeclarationKind::AwaitUsing { return self.unsupported("async resource binding"); }
         for d in &v.declarations {
             let BindingPattern::BindingIdentifier(id) = &d.id else {
                 self.expr(d.init.as_ref()?)?;
@@ -1003,14 +1014,20 @@ impl<'a> Emitter<'a, '_> {
             };
             if let Some(init) = &d.init {
                 self.named_expr(init, id.name.as_str())?;
+                if v.kind == VariableDeclarationKind::Using {
+                    let resources = self.cleanups.iter().rev().find_map(|cleanup| {
+                        if let CleanupKind::Resources(resources) = cleanup.kind { Some(resources) } else { None }
+                    })?;
+                    self.reg_op(Op::ResourceAdd, resources);
+                }
                 if v.kind != VariableDeclarationKind::Var {
                     self.name(Op::InitLexical, id.name.as_str());
-                    self.body.code.push(if v.kind == VariableDeclarationKind::Const { 1 } else { 2 });
+                    self.body.code.push(if matches!(v.kind, VariableDeclarationKind::Const | VariableDeclarationKind::Using) { 1 } else { 2 });
                 } else { self.write_var(id)?; }
             } else if v.kind != VariableDeclarationKind::Var {
                 self.op(Op::Undefined);
                 self.name(Op::InitLexical, id.name.as_str());
-                self.body.code.push(if v.kind == VariableDeclarationKind::Const { 1 } else { 2 });
+                self.body.code.push(if matches!(v.kind, VariableDeclarationKind::Const | VariableDeclarationKind::Using) { 1 } else { 2 });
             }
         }
         Some(())
@@ -1950,11 +1967,7 @@ impl<'a> Emitter<'a, '_> {
                 self.op(Op::Throw);
             }
             Statement::VariableDeclaration(v) => self.variables(v)?,
-            Statement::BlockStatement(b) => {
-                let entered = self.enter_block(b.body.iter())?;
-                for s in &b.body { self.statement(s)?; }
-                self.leave_block(entered)?;
-            }
+            Statement::BlockStatement(b) => self.block(b)?,
             Statement::IfStatement(s) => {
                 self.expr(&s.test)?;
                 let no = self.jump(Op::JumpFalse);
@@ -2005,6 +2018,7 @@ impl<'a> Emitter<'a, '_> {
             Statement::ForStatement(s) => {
                 let declaration = s.init.as_ref().and_then(|init| if let ForStatementInit::VariableDeclaration(v) = init { Some(v.as_ref()) } else { None });
                 let entered = self.enter_lexicals(declaration, std::iter::empty())?;
+                let resources = self.begin_resources(declaration)?;
                 let clone = entered && declaration.is_some_and(|v| v.kind == VariableDeclarationKind::Let) && self.body.layouts[*self.environments.last()?].captured;
                 if let Some(init) = &s.init {
                     if let ForStatementInit::VariableDeclaration(v) = init {
@@ -2036,6 +2050,7 @@ impl<'a> Emitter<'a, '_> {
                 }
                 self.jump_to(start);
                 self.end_branch(update);
+                self.end_resources(resources)?;
                 self.leave_block(entered)?;
             }
             Statement::BreakStatement(s) => {
@@ -2512,7 +2527,7 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
                 *emitter.body.binding_flags.last_mut()? = 2;
             }
             if let Statement::VariableDeclaration(v) = statement {
-                let flags = match v.kind { VariableDeclarationKind::Let => 2, VariableDeclarationKind::Const => 1, VariableDeclarationKind::Var => continue, _ => return None };
+                let flags = match v.kind { VariableDeclarationKind::Let => 2, VariableDeclarationKind::Const | VariableDeclarationKind::Using => 1, VariableDeclarationKind::Var => continue, _ => return None };
                 for d in &v.declarations {
                     for id in pattern_names(&d.id) {
                         let previous = emitter.body.scope_keys.len();
@@ -2572,12 +2587,14 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
                 }
             }
             if suspension & 1 != 0 { emitter.op(Op::GeneratorStart); }
+            let resources = emitter.begin_resources(statements.iter().filter_map(resources::declaration))?;
             for statement in statements {
                 if emitter.statement(statement).is_none() {
                     *reason = emitter.failure.unwrap_or("parameters/binding");
                     return None;
                 }
             }
+            emitter.end_resources(resources)?;
         }
     }
     if let Some(expression) = expression.filter(|_| !plan) {

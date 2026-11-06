@@ -697,6 +697,9 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
     // Ordinary anonymous closures need only scope, strictness and a site.
     // Pass the immutable record directly instead of interpreting a recipe.
     handlers.push(format!("local.get $scope local.get $pc i32.load offset=1 local.tee $creator i32.load offset=20 local.get $creator call {} local.set $acc", crate::lazy::SHARED_FACTORY));
+    handlers.push("call $fs_create_disposable_resources local.set $acc".into());
+    handlers.push(format!("{} local.get $acc call $fs_add_disposable_resource", get(1)));
+    handlers.push(format!("{} local.get $pc i32.load8_u offset=3 local.get $acc call $fs_dispose_resources", get(1)));
     let lengths = [
         1, 1, 1, 1, 1, 9, 3, 3, 1, 5, 7, 5 + crate::lookups::SITE_BYTES, 8, 3, 3, 3, 3, 3, 3, 1, 5, 5, 5, 5, 3, 3, 3, 3, 3, 3,
         3, 3, 3, 3, 3, 3, 3, 1, 1, 1, 1, 1, 5, 1, 1, 1, 9, 5, 5, 7, 5, 3, 7, 3, 7, 5, 3, 1, 7, 3,
@@ -708,6 +711,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         1, 1, 1, 1, 8, 8, 5,
         5, 1, 1, 8, 8, 11, 11, 9,
         5, 5, 5, 5, 9, 5, 3, 4, 5, 1, 1, 5, 5, 5, 1, 5,
+        1, 3, 4,
     ];
     debug_assert_eq!(lengths.len(), handlers.len());
     let dispatch = if tarnik_ast::keep_body("fs_tier0_loop") {
