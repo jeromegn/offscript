@@ -1,6 +1,6 @@
 //! Code related to navigating `Token`s from the lexer
 
-use oxc_allocator::{ArenaBox, ArenaVec};
+use oxc_allocator::{Allocator, ArenaBox, ArenaVec};
 use oxc_ast::ast::{BindingRestElement, RegExpFlags};
 use oxc_span::{GetSpan, Span};
 use oxc_str::JSStr;
@@ -11,6 +11,40 @@ use crate::{
     error_handler::FatalError,
     lexer::{Kind, LexerCheckpoint, Token, cold_branch},
 };
+
+// Small header lists should not retain every geometric growth buffer in the
+// AST arena. Bound temporary storage to sixteen entries, then use ordinary
+// arena growth for long lists without a source-sized temporary copy at finish.
+pub(crate) struct AstList<'a, T: 'a> {
+    allocator: &'a Allocator,
+    temporary: Option<Vec<T>>,
+    arena: ArenaVec<'a, T>,
+}
+
+impl<'a, T: 'a> AstList<'a, T> {
+    pub(crate) fn new(allocator: &'a Allocator) -> Self {
+        Self { allocator, temporary: Some(Vec::new()), arena: ArenaVec::new_in(&allocator) }
+    }
+
+    pub(crate) fn push(&mut self, value: T) {
+        if let Some(items) = &mut self.temporary {
+            if items.len() < 16 {
+                items.push(value);
+                return;
+            }
+            let items = self.temporary.take().unwrap();
+            self.arena = ArenaVec::from_iter_in(items, &self.allocator);
+        }
+        self.arena.push(value);
+    }
+
+    pub(crate) fn into_arena(self) -> ArenaVec<'a, T> {
+        match self.temporary {
+            Some(items) => ArenaVec::from_iter_in(items, &self.allocator),
+            None => self.arena,
+        }
+    }
+}
 
 pub struct ParserCheckpoint<'a> {
     lexer: LexerCheckpoint<'a>,
