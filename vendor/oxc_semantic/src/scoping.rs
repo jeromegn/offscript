@@ -252,6 +252,10 @@ mod scoping_cell {
             self.0.borrow_owner().used_bytes()
         }
 
+        pub fn allocator_capacity(&self) -> usize {
+            self.0.borrow_owner().capacity()
+        }
+
         /// Consume [`ScopingCell`] and return the [`Allocator`] it contains.
         #[expect(dead_code)]
         #[inline(always)]
@@ -300,6 +304,36 @@ pub struct ScopingInner<'cell> {
 
 // Symbol Table Methods
 impl Scoping {
+    /// Clear script-owned data before returning these tables to a compiler pool.
+    /// No source names, bindings, or semantic IDs survive. Flat stores and the
+    /// last arena chunk remain allocated; the caller must bound their capacity.
+    pub fn clear_for_reuse(&mut self) {
+        self.symbol_table.clear();
+        self.scope_table.clear();
+        self.references.clear();
+        self.no_side_effects = FxHashSet::default();
+        self.enum_data = EnumData::default();
+        // Destroy all self-referential dependents before resetting their owner.
+        let cell = std::mem::replace(&mut self.cell, Self::default().cell);
+        let mut allocator = cell.into_owner();
+        allocator.reset();
+        self.cell = ScopingCell::new(allocator, |allocator| ScopingInner {
+            symbol_names: ArenaVec::new_in(&allocator),
+            resolved_references: ArenaVec::new_in(&allocator),
+            symbol_redeclarations: FxHashMap::default(),
+            bindings: IndexVec::new(),
+            root_unresolved_references: UnresolvedReferences::new_in(allocator),
+        });
+    }
+
+    /// Backing capacity retained after `clear_for_reuse`, in bytes.
+    pub fn reusable_capacity_bytes(&self) -> usize {
+        debug_assert!(self.symbols_is_empty() && self.scopes_len() == 0);
+        self.symbol_table.capacity_bytes() + self.scope_table.capacity_bytes()
+            + self.references.raw.capacity() * std::mem::size_of::<Reference>()
+            + self.cell.allocator_capacity()
+    }
+
     /// Returns the number of symbols in this table.
     #[inline]
     pub fn symbols_len(&self) -> usize {

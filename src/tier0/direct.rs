@@ -109,7 +109,7 @@ impl NameKeys {
 /// Validate every body with oxc. Unsupported bodies and script roots keep source
 /// ranges and compile on first use, without constructing a native AST here.
 pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepared>> {
-    let arena = oxc_allocator::Allocator::default();
+    let arena = crate::preparation_memory::Arena::new(source.len());
     let mut parsed = crate::timings::time("oxc parse", || {
         oxc_parser::Parser::new(&arena, source, oxc_span::SourceType::script())
             .with_options(crate::early_errors::options(Default::default()))
@@ -119,12 +119,12 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
         return Err(Syntax(crate::early_errors::diagnostic(source, error)).into());
     }
     let semantic = crate::timings::time("oxc scopes", || {
-        crate::early_errors::semantics(Default::default()).with_stats(crate::early_errors::capacity_stats(source, &arena)).build(&parsed.program)
+        crate::early_errors::semantics(Default::default()).with_reusable_scoping(crate::preparation_memory::scoping()).with_stats(crate::early_errors::capacity_stats(source, &arena)).build(&parsed.program)
     });
     if let Some(error) = semantic.diagnostics.first() {
         return Err(Syntax(crate::early_errors::diagnostic(source, error)).into());
     }
-    let scoping = semantic.semantic.into_scoping();
+    let scoping = crate::preparation_memory::Scopes::new(semantic.semantic.into_scoping());
     let scopes = &scoping;
     if let Some(error) =
         crate::early_errors::contextual_error(&parsed.program, scopes, Default::default())

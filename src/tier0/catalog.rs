@@ -76,7 +76,7 @@ impl Catalog {
         Self::parse_with_summaries(source, false, context)
     }
     fn parse_with_summaries(source: &str, summarize: bool, context: crate::early_errors::Context<'_>) -> Self {
-        let allocator = oxc_allocator::Allocator::default();
+        let allocator = crate::preparation_memory::Arena::new(source.len());
         let parsed = crate::timings::time("oxc parse", ||
             oxc_parser::Parser::new(&allocator, source, oxc_span::SourceType::script())
                 .with_options(crate::early_errors::options(context)).parse());
@@ -99,13 +99,14 @@ impl Catalog {
             return result;
         }
         // Compiler mode does not retain an AstNodes mirror or CFG/JSDoc tables.
-        let semantic = crate::timings::time("oxc scopes", || crate::early_errors::semantics(context).with_stats(crate::early_errors::capacity_stats(source, &allocator)).build(&parsed.program));
+        let semantic = crate::timings::time("oxc scopes", || crate::early_errors::semantics(context).with_reusable_scoping(crate::preparation_memory::scoping()).with_stats(crate::early_errors::capacity_stats(source, &allocator)).build(&parsed.program));
         if let Some(error) = semantic.diagnostics.first() {
             result.early_error = Some(crate::early_errors::diagnostic(source, error));
             result.coverage.diagnostics = semantic.diagnostics.len();
             return result;
         }
-        let scopes = semantic.semantic.scoping();
+        let scoping = crate::preparation_memory::Scopes::new(semantic.semantic.into_scoping());
+        let scopes = &*scoping;
         if let Some(error) = crate::early_errors::contextual_error(&parsed.program, scopes, context) {
             result.early_error = Some(error);
             result.coverage.diagnostics = 1;

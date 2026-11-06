@@ -51,6 +51,13 @@ fn run() -> Result<()> {
     let (mut store, instance) = start(&engine, &base, &empty_module)?;
     // Fixed entry code is shared runtime work; leave the compiler worker cold.
     drop(units::prepare_tier0_entry(&engine, &runtime, !quick)?);
+    // Optional page/worker prefix. Compile on this same thread before the
+    // measured source, without keeping its prepared artifact alive.
+    if let Some(prefix) = std::env::var_os("PROBE_PREPARE_PREFIX") {
+        let source = std::fs::read_to_string(prefix)?;
+        let snapshot = embedding::LazyScriptSnapshot::independent(Variant::Script, Default::default(), source, 0, policy.clone());
+        drop(embedding::compile_lazy_script_snapshot(&snapshot)?);
+    }
     // Optional steady compiler-worker comparison; default remains source-cold.
     if std::env::var_os("PROBE_WARM_PREPARE").is_some() {
         let snapshot = embedding::LazyScriptSnapshot::independent(Variant::Script, Default::default(), source.clone(), 0, policy.clone());
