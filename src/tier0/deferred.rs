@@ -2,6 +2,7 @@
 //! eager catalog remains authoritative for syntax and cross-function storage.
 use super::*;
 use jawsm::lazy::LazyKind;
+use oxc_ast::AstKind;
 use oxc_ast_visit::{Visit, walk};
 
 pub(crate) const FLAG: u32 = 1 << 31;
@@ -10,7 +11,8 @@ pub(crate) const FLAG: u32 = 1 << 31;
 const MAX_SOURCE: u32 = 32 * 1024;
 
 #[derive(Default)]
-struct Scan {
+struct Scan<'a> {
+    private_name: Option<&'a str>,
     blocked: Option<&'static str>,
     nodes: usize,
     depth: usize,
@@ -22,23 +24,34 @@ struct Scan {
 struct Nesting {
     depth: usize,
     max: usize,
+    contextual: bool,
 }
 impl<'a> Visit<'a> for Nesting {
-    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+    fn enter_node(&mut self, node: AstKind<'a>) {
+        self.contextual |= matches!(node, AstKind::PrivateIdentifier(_) | AstKind::Super(_));
         self.depth += 1;
         self.max = self.max.max(self.depth);
     }
-    fn leave_node(&mut self, _: oxc_ast::AstKind<'a>) {
+    fn leave_node(&mut self, _: AstKind<'a>) {
         self.depth -= 1;
     }
 }
-impl<'a> Visit<'a> for Scan {
-    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+impl<'a> Visit<'a> for Scan<'a> {
+    fn enter_node(&mut self, node: AstKind<'a>) {
+        // Assignment targets and property keys do not always pass through
+        // visit_expression. Inspect their shared node kinds as well.
+        if matches!(node,
+            AstKind::PrivateIdentifier(_) | AstKind::Super(_)
+                | AstKind::BigIntLiteral(_) | AstKind::ImportMeta(_)
+                | AstKind::DebuggerStatement(_)
+        ) {
+            self.blocked.get_or_insert("contextual/unsupported node");
+        }
         self.nodes += 1;
         self.depth += 1;
         if self.depth > 96 { self.blocked.get_or_insert("AST depth limit"); }
     }
-    fn leave_node(&mut self, _: oxc_ast::AstKind<'a>) {
+    fn leave_node(&mut self, _: AstKind<'a>) {
         self.depth -= 1;
     }
     fn visit_function(&mut self, f: &Function<'a>, flags: oxc_syntax::scope::ScopeFlags) {
@@ -47,8 +60,10 @@ impl<'a> Visit<'a> for Scan {
         let mut nesting = Nesting {
             depth: self.depth,
             max: self.depth,
+            contextual: false,
         };
         walk::walk_function(&mut nesting, f, flags);
+        if nesting.contextual { self.blocked.get_or_insert("nested private/super context"); }
         if nesting.max > 96 { self.blocked.get_or_insert("AST depth limit"); }
     }
     fn visit_arrow_function_expression(&mut self, f: &ArrowFunctionExpression<'a>) {
@@ -57,8 +72,10 @@ impl<'a> Visit<'a> for Scan {
         let mut nesting = Nesting {
             depth: self.depth,
             max: self.depth,
+            contextual: false,
         };
         walk::walk_arrow_function_expression(&mut nesting, f);
+        if nesting.contextual { self.blocked.get_or_insert("nested private/super context"); }
         if nesting.max > 96 { self.blocked.get_or_insert("AST depth limit"); }
     }
     fn visit_class(&mut self, _: &Class<'a>) {
@@ -80,9 +97,13 @@ impl<'a> Visit<'a> for Scan {
         }
         walk::walk_expression(self, expression);
     }
+    fn visit_binding_identifier(&mut self, id: &BindingIdentifier<'a>) {
+        if id.name == "arguments" || id.name == "eval" { self.blocked.get_or_insert("special binding"); }
+    }
     fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
         // Direct eval can capture otherwise unobserved parent bindings.
         if id.name == "eval" { self.blocked.get_or_insert("eval reference"); }
+        if Some(id.name.as_str()) == self.private_name { self.blocked.get_or_insert("named expression binding"); }
     }
     fn visit_variable_declaration(&mut self, v: &VariableDeclaration<'a>) {
         self.complex_layout |= (v.kind != VariableDeclarationKind::Var && self.root_lexical != Some(v.span.start))
@@ -123,11 +144,25 @@ fn scan<'a>(
     params: &'a FormalParameters<'a>,
     body: Option<&'a FunctionBody<'a>>,
     expression: Option<&'a Expression<'a>>,
-) -> std::result::Result<Scan, &'static str> {
+    private_name: Option<&'a str>,
+) -> std::result::Result<Scan<'a>, &'static str> {
     if span.size() > MAX_SOURCE {
         return Err("source size limit");
     }
-    let mut scan = Scan::default();
+    let mut scan = Scan { private_name, ..Scan::default() };
+    // Keep the common duplicate check allocation-free and bounded. Larger
+    // signatures use ordinary eager eligibility/emission, not a native stub.
+    if params.items.len() > 32 { return Err("parameter count limit"); }
+    for (index, param) in params.items.iter().enumerate() {
+        if let BindingPattern::BindingIdentifier(id) = &param.pattern {
+            if params.items[..index].iter().any(|previous| matches!(
+                    &previous.pattern, BindingPattern::BindingIdentifier(previous)
+                        if previous.symbol_id.get() == id.symbol_id.get()
+            )) {
+                return Err("duplicate parameter");
+            }
+        }
+    }
     scan.visit_formal_parameters(params);
     if let Some(body) = body {
         scan.visit_function_body(body);
@@ -164,7 +199,10 @@ pub(super) fn function<'a>(
     if constructor == 2 || constructor_fields {
         return Err("constructor fields/derived context");
     }
-    let estimated = scan(f.span, &f.params, f.body.as_deref(), None)?;
+    let private_name = if f.r#type != FunctionType::FunctionDeclaration {
+        f.id.as_ref().map(|id| id.name.as_str())
+    } else { None };
+    let estimated = scan(f.span, &f.params, f.body.as_deref(), None, private_name)?;
     if estimated.children != 0 {
         if constructor != 0 { return Err("constructor creation plan"); }
         if estimated.complex_layout { return Err("nested lexical/pattern layout"); }
@@ -194,7 +232,7 @@ pub(super) fn arrow<'a>(
         ArrowFunctionBody::FunctionBody(body) => (Some(body.as_ref()), None),
         body => (None, body.as_expression()),
     };
-    let estimated = scan(f.span, &f.params, body, expression)?;
+    let estimated = scan(f.span, &f.params, body, expression, None)?;
     if estimated.children != 0 {
         if estimated.complex_layout { return Err("nested lexical/pattern layout"); }
         if non_simple(&f.params) { return Err("nested non-simple parameters"); }

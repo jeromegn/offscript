@@ -1,67 +1,72 @@
-# Lazy emission integration merge
+# Lazy emission: preserve preparation-time fallback boundaries
 
-Branch: `agent/lazy-emit`; merge parents `86e2683b` and `6ae5ed7f`.
-This session merges only `agent/tier0-phase1`, including authoritative oxc
-native scope storage (stage 2b). `agent/prep-no-boa` is not merged.
+Branch: `agent/lazy-emit`, based on `f3f926b0`.
 
-## Resolution
+## Fix
 
-- Keep lazy factories, shared runtime metadata and compact creation plans.
-- Keep the authoritative `FunctionCatalog`, scope materialization, early-error
-  validation and catalog fields from the integration branch.
-- Retain both deferred/source metadata and `Body::has_direct_eval`.
-  Eager emission still rejects direct eval under a private class environment;
-  the deferred eligibility scanner already rejects eval references.
-- First-call emission now builds `FunctionCatalog` from its exact parsed wrapper
-  source, including the private-method class wrapper. This replaces the removed
-  `islands::field_captures` API and builds the catalog once per emission.
-- Combined cache identity:
-  `tier0-data-islands-script-record-deferred-oxc-scope-v50`.
+The deferred eligibility scan admitted bodies which the real emitter or its
+isolated source reparse could not handle. Their placeholder survived selection,
+then the first call compiled natively below the tier-up threshold.
+
+- Inspect shared AST nodes, including assignment targets and property keys,
+  for private/super contexts and unsupported BigInt/meta/debugger constructs.
+- Extend the existing nested depth walk to detect enclosing private/super
+  requirements. Such owners keep their original contextual preparation path.
+- Reject duplicate semantic parameter symbols and special binding names from
+  deferred eligibility. Keep self-referencing named expressions on the original
+  eligibility path; named expressions without self references can still defer.
+- Limit the allocation-free duplicate scan to 32 parameters; larger signatures
+  use ordinary eager eligibility/emission.
+- A failed deferred eligibility check still runs the original emitter. Thus
+  previously supported contextual bodies retain prepared bytecode, while
+  previously unsupported bodies retain their preparation-time native boundary.
+  Ordinary supported functions still emit bytecode on first call and compile
+  natively only on promotion.
+- Bump the tiered cache identity to `...deferred-oxc-scope-v51` so old cached
+  placeholders cannot preserve the rejected eligibility decisions.
+- Add `tests/js/tier0-deferred-eligibility.js` covering the affected boundaries.
+  No existing assertion or runner was changed.
 
 ## Cost and ownership
 
-The merge preserves on-demand emission and shared immutable metadata. The
-additional direct-eval flag introduces no allocation or retained roots. The
-first-call catalog is transient and reused across emission branches; nothing
-new is cached or retained. Preparation still parses/scans with oxc, while
-unsupported deferred bodies retain the native fallback. No new performance,
-RSS, code-size or preparation measurements were run; checkpoint measurements
-belong to the integrator. Prior preparation gains are expected, not remeasured.
+The common path adds scalar checks to existing AST/depth walks, a borrowed
+self-name, and bounded symbol-ID comparisons for parameters. No new traversal,
+heap allocation, cache, copied source, or retained root is introduced by these
+checks. The existing bytecode cache remains bounded to 256 entries / 4 MiB.
+Context-dependent and unsupported bodies do more preparation than the buggy
+placeholder path, avoiding failed first-call parsing and native compilation.
+All other lazy emission and compact creation-plan machinery remains intact.
+
+No instruction, RSS, code-size or page measurements were run: those belong to
+the integrator. Preserving the previous preparation gains is an expectation,
+not a new measurement. Conservative contextual guards can eagerly emit some
+self-contained nested-class cases; a richer reparse context is future work.
 
 ## Validation
 
-All requested corpus runs use `FERROSCRIPT_CHECK_ENCODE=1` and the exact
-`tier0::tests::tier0_js_corpus` test. The harness covers default and unoptimized
-compiler configurations in every invocation.
+Logs are under `target/lazy-emit-fix/` (uncommitted).
 
-Focused filter: `tier0-deferred,tier0-small-script-preparation,prelude_globals,
-lexical-environments,lexical-locals,async-lexical-locals,tier0-iteration-handlers,
-oxc-`. This includes the five lazy-emission fixtures and integration fixtures.
-Infinity: 30 cases, zero failures. Threshold 2: 30 cases, zero failures.
+- `--lib -- tier0::tests::`: 7 passed, 1 ignored, including both originally
+  failing tests, with unchanged assertions. The boundary test checks thresholds
+  0, infinity and 2 in both compiler configurations.
+- Focused encode-checked linked corpus, both compiler configurations:
+  infinity: 22 cases, 3,511 entries, **0 native compilations**, 0 failures;
+  threshold 2: 22 cases, 587 entries, 265 compilations, 0 failures.
+  Filter: `tier0-deferred,tier0-class-body-context,tier0-class-context,`
+  `tier0-boundaries,tier0-factory-native-child,oxc-catalog-layouts,`
+  `lexical-environments`.
+- Focused independent corpus at infinity and 2: **218 cases each, 0 regressions**.
+  Infinity retains the unmodified assertion of zero first-call compilations.
+  Filter: `tier0-,oxc-,lexical-,async-,class-,function-,destructur,arguments`.
+- Additional independent infinity selection: 192 cases, 0 regressions;
+  filter `array,object,promise,generator,eval,typed,math,string,scope`.
+- Deferred-emission unit tests: 6 passed.
+- New ordinary JS regression: default and unoptimized configurations passed.
+- `git diff --check` and `scripts/agents.py check --path .` passed.
 
-Full infinity corpus: 748 cases, 4,811,393 interpreter entries,
-123 native compilation attempts, zero failures.
-Full threshold-2 corpus: 748 cases, 7,887 interpreter entries,
-3,511 native compilation attempts, zero failures.
-Native caching stayed enabled, so compilation counts are not comparable with
-the preceding cache-disabled checkpoint. `git diff --check` and
-`scripts/agents.py check --path .` pass.
-Logs: `target/lazy-emit-merge/` (not committed).
-
-The initial command put the Rust filter before the wrapper separator and also
-ran unrelated ignored probes. It was stopped, then the exact corpus rerun passed.
-That accidental invocation reported independent-linker execution failures in
-`lexical-environments.js` and `oxc-catalog-layouts.js` at infinity in both
-compiler settings. These are outside the requested linked-unit corpus, were
-not investigated, and should not be interpreted as a clean independent-linker
-result. Several measurement probes also lacked their required environment.
-
-## Handoff
-
-Lane-check Test262 directories: `language/statements/for`,
-`built-ins/Promise/all`; additional scope coverage:
-`language/statements/for-in`, `language/statements/for-of`,
-`language/expressions/class`, `language/eval-code`.
-No Test262 or checkpoint/performance gate was run this session.
-Next: integrator lane-check and preparation/performance comparison. The later
-prep-no-Boa merge must preserve the combined expression-emission path.
+Full library/corpus checkpoint runs, Test262, and performance measurements are
+left to lane-check as instructed. Test262 selections for the integrator:
+`language/expressions/function`, `language/statements/function`,
+`language/statements/class` (private assignment targets and nested super).
+Next: run lane-check, verify the full zero-compilation invariant at infinity,
+and compare preparation instructions against the prior 5.07G / 4.68G result.
