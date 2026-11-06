@@ -1109,7 +1109,12 @@ fn compile_unit_inner(
         translator.lazy_script = index as u32;
         translator.tier0_template_context = lazy.as_ref().filter(|lazy| lazy.options.tier_threshold.is_some_and(|t| t != 0)).map(|_| (index as u32, None));
         // Every script of a unit is the program's: none is runtime source.
-        let identity = crate::backend::translate_user_script(&mut translator, script, sources[index])?;
+        let identity = if lazy.is_none() && crate::oxc_native::eager_enabled()
+            && crate::oxc_native::translate_script(&mut translator, sources[index])? {
+            None
+        } else {
+            crate::backend::translate_user_script(&mut translator, script, sources[index])?
+        };
         if let Some(lazy) = &mut lazy {
             lazy.identities[index] = identity;
         }
@@ -1795,7 +1800,7 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     let mut digest = sha2::Sha256::new();
     digest.update(format!("ferroscript lazy {VERSION} {} {:03x} {} {}", variant.name(), option_bits(options), lazy.batch_bytes, lazy.min_bytes));
     if let Some(threshold) = lazy.tier_threshold {
-        digest.update(b" tier0-native-exceptions-oxc-closure-v83\0");
+        digest.update(b" tier0-native-exceptions-oxc-eager-v84\0");
         digest.update(threshold.to_le_bytes());
     }
     if let crate::lazy::BatchPolicy::Adaptive { target_batches, max_bytes } = lazy.batch_policy {
@@ -3898,7 +3903,15 @@ fn compile_dynamic_unit(
     // Its functions report the text they were parsed from. A module's
     // lowering keeps the functions and classes of the module it was given.
     let (lowered, mut sources) = crate::script_sources::transient(|| {
-        time("lower", || crate::backend::translate_script_showing(&mut translator, script, text.parsed, text.shown))
+        time("lower", || {
+            if lazy.is_none() && request.kind == DynamicKind::Script && text.shown.is_none()
+                && crate::oxc_native::eager_enabled()
+                && crate::oxc_native::translate_script(&mut translator, text.parsed)? {
+                Ok(())
+            } else {
+                crate::backend::translate_script_showing(&mut translator, script, text.parsed, text.shown)
+            }
+        })
     });
     if !expected.is_empty() && (lowered.is_err() || !translator.lazy_blocked.is_empty()
         || !expected.is_subset(&translator.lazy_stubs.iter().map(|stub| stub.candidate).collect())) {
@@ -4951,7 +4964,8 @@ fn unit_tokens() -> Option<(String, String)> {
     }
     let (owner, current) = build_tokens()?;
     let names = if crate::wasm_names::keep_all() { "-names" } else { "" };
-    Some((owner, format!("{current}{names}")))
+    let frontend = if crate::oxc_native::eager_enabled() { "-eager-oxc-v1" } else { "" };
+    Some((owner, format!("{current}{names}{frontend}")))
 }
 
 /// `-p<path>-` and `-p<path>-b<build>` for this executable.

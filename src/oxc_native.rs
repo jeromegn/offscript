@@ -8,6 +8,72 @@ use anyhow::Result;
 use oxc_ast::ast::*;
 use oxc_span::GetSpan;
 
+/// A/B switch for the ordinary whole-script native compiler. Runtime preludes
+/// and typed-hint compilation keep their existing frontend during migration.
+pub(crate) fn eager_enabled() -> bool {
+    std::env::var_os("FERROSCRIPT_EAGER_FRONTEND").is_some_and(|v| v == "oxc")
+        && std::env::var_os("FERROSCRIPT_PROBE_FUNCTIONS").is_none()
+}
+
+pub(crate) fn translate_script(translator: &mut jawsm::WasmTranslator, source: &str) -> Result<bool> {
+    let arena = oxc_allocator::Allocator::default();
+    let context = crate::early_errors::Context::default();
+    let mut parsed = oxc_parser::Parser::new(&arena, source, oxc_span::SourceType::script())
+        .with_options(crate::early_errors::options(context)).parse();
+    if !parsed.diagnostics.is_empty() || !jawsm::oxc::supports_script(&parsed.program) {
+        anyhow::ensure!(!assert_no_boa(), "oxc eager script rejected syntax");
+        if stats() { eprintln!("ferroscript-oxc-native: eager-script=boa syntax"); }
+        return Ok(false);
+    }
+    let checked = crate::early_errors::semantics(context).build(&parsed.program);
+    anyhow::ensure!(checked.diagnostics.is_empty(), "oxc eager script semantics: {:?}", checked.diagnostics);
+    let catalog = FunctionCatalog::build(source, &parsed.program, checked.semantic.scoping());
+    drop(checked);
+    let identity = jawsm::script_identity(source);
+    let source_info = jawsm::lazy::LazySource { text: source, identity, base_unit: 0, prefix_units: 0 };
+    if !catalog.classes.is_empty() { eager_class_defaults(&mut translator.module); }
+    let metadata = metadata(translator, source_info, &catalog, 0, None, Some(&parsed.program));
+    let dynamic = catalog.scopes.iter().any(|s| s.dynamic);
+    let non_global = (!dynamic).then(|| catalog.bindings.iter().filter(|b| b.scope != 0).map(|b| catalog.name(b.name)).collect());
+    let undefined_constant = !dynamic && !catalog.bindings.iter().any(|b| catalog.name(b.name) == "undefined");
+    let builder = oxc_ast::builder::AstBuilder::new(&arena);
+    let body = FunctionBody::new(parsed.program.span,
+        std::mem::replace(&mut parsed.program.directives, oxc_allocator::Vec::new_in(&builder)),
+        std::mem::replace(&mut parsed.program.body, oxc_allocator::Vec::new_in(&builder)), &builder);
+    translator.translate_oxc_script(&body, catalog.functions[0].strict, metadata, non_global, undefined_constant);
+    if catalog.functions.len() > 1 || !catalog.classes.is_empty() {
+        crate::script_sources::register_identified(identity, source);
+    }
+    if stats() { eprintln!("ferroscript-oxc-native: eager-script=oxc"); }
+    Ok(true)
+}
+
+// Empty constructors need no interpreter, field registry, or per-class native
+// body. Explicit/field-bearing constructors use the ordinary oxc emitter.
+fn eager_class_defaults(module: &mut tarnik_ast::WatModule) {
+    use tarnik_ast::{WasmType as T, WatInstruction as W};
+    if module.get_function("fs_tier0_default_base_function").is_some() { return; }
+    let params = &[("$scope", T::r#ref("$Scope")), ("$this", T::Anyref), ("$arguments", T::r#ref("$JSArgs")), ("$meta", T::Anyref)];
+    let check = "local.get $meta call $is_new_target i32.eqz if call $fs_class_constructor_call_error end";
+    crate::ecmascript::raw(module, "fs_tier0_default_base", params, Some(T::Anyref), &[],
+        &format!("{check} ref.null any"));
+    crate::ecmascript::raw(module, "fs_tier0_default_derived", params, Some(T::Anyref), &[("$super", T::r#ref("$Function"))],
+        &format!("{check}
+          local.get $meta call $fs_current_constructor call $get_own_prototype call $fs_require_constructor local.set $super
+          local.get $this local.get $meta ref.cast (ref $FunctionMetadata) struct.get $FunctionMetadata $new_target
+          local.get $super call $fs_prepare_derived_super_receiver local.set $this
+          local.get $meta local.get $super local.get $this local.get $arguments call $fs_call_super
+          local.get $this call $fs_super_constructor_result"));
+    for kind in ["base", "derived"] {
+        let mut f = tarnik_ast::WatFunction::new(format!("fs_tier0_default_{kind}_function"));
+        f.add_param("$scope", &T::r#ref("$Scope")); f.add_param("$environment", &T::Anyref);
+        f.set_results(vec![T::r#ref("$Function")]);
+        f.add_instructions(vec![W::local_get("$scope"), W::ref_func(format!("$fs_tier0_default_{kind}")),
+            W::local_get("$environment"), W::call("$new_function"), W::i32_const(0), W::call("$fs_function_with_length")]);
+        module.add_function(f);
+    }
+}
+
 pub(crate) fn translate(
     translator: &mut jawsm::WasmTranslator,
     source: jawsm::lazy::LazySource<'_>,

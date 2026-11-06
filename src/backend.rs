@@ -458,7 +458,13 @@ fn start_scripts_options(
             translator.function_hints =
                 crate::type_hints::attach(&script, &translator.interner, hints);
         }
-        translate_script(&mut translator, &script, texts[index], retained[index])?;
+        if !runtime && retained[index] && hints.is_none() && crate::oxc_native::eager_enabled() {
+            if !crate::oxc_native::translate_script(&mut translator, texts[index])? {
+                translate_script(&mut translator, &script, texts[index], retained[index])?;
+            }
+        } else {
+            translate_script(&mut translator, &script, texts[index], retained[index])?;
+        }
         translator.function_hints.clear();
         if index == 0 {
             if let Some(prelude) = &async_iteration {

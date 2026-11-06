@@ -229,7 +229,9 @@ pub(crate) fn statement(s: &Statement<'_>) -> bool {
         Statement::ForInStatement(s) => for_in(s),
         Statement::ForOfStatement(s) => {
             (match &s.left {
-                ForStatementLeft::VariableDeclaration(v) => v.declarations.len() == 1 && variable(v),
+                ForStatementLeft::VariableDeclaration(v) => v.declarations.len() == 1 && (variable(v)
+                    || (matches!(v.kind, VariableDeclarationKind::Using | VariableDeclarationKind::AwaitUsing)
+                        && matches!(v.declarations[0].id, BindingPattern::BindingIdentifier(_)))),
                 left => left.as_assignment_target().is_some_and(assign_pattern::supports),
             }) && expression(&s.right) && statement(&s.body)
         },
@@ -250,7 +252,7 @@ pub(crate) fn statement(s: &Statement<'_>) -> bool {
                 && s.finalizer.as_ref().is_none_or(|b| b.body.iter().all(statement))
         }
         Statement::ClassDeclaration(c) => crate::oxc_classes::supports(c),
-        Statement::VariableDeclaration(s) => variable(s),
+        Statement::VariableDeclaration(s) => variable(s) || resource_head(s),
         // Annex B block declarations, abrupt loop targets and suspension
         // still need their own lowering plans.
         _ => false,
@@ -427,7 +429,6 @@ pub(crate) fn expression(e: &Expression<'_>) -> bool {
         }
         Expression::CallExpression(e) => {
             !e.optional
-                && !matches!(e.callee.get_inner_expression(), Expression::Identifier(n) if matches!(n.name.as_str(), "setTimeout" | "__fsLog"))
                 && (matches!(e.callee, Expression::Super(_)) || expression(&e.callee))
                 && e.arguments
                     .iter()
@@ -650,6 +651,57 @@ impl WasmTranslator {
                 body.splice(at..at, hook);
             }
         }
+    }
+
+    /// Lower a checked classic script directly into the existing initializer.
+    /// All metadata is compile-local and released at the script boundary.
+    pub fn translate_oxc_script(
+        &mut self,
+        body: &FunctionBody<'_>,
+        strict: bool,
+        metadata: Metadata,
+        non_global: Option<std::collections::HashSet<&str>>,
+        undefined_constant: bool,
+    ) {
+        self.strict = strict;
+        self.tagged_template_source += 1;
+        self.nested_names = non_global.map(|names| names.into_iter().map(|n| self.interner.get_or_intern(n)).collect());
+        self.undefined_reads = undefined_constant.then(|| self.interner.get_or_intern("undefined"));
+        self.oxc_plans = metadata.plans;
+        self.oxc_classes = metadata.classes;
+        self.oxc_templates = metadata.templates;
+        self.oxc_captured = metadata.captured;
+        let arena = oxc_allocator::Allocator::default();
+        let builder = oxc_ast::builder::AstBuilder::new(&arena);
+        let params = FormalParameters::new(Default::default(), FormalParameterKind::FormalParameter,
+            oxc_allocator::Vec::new_in(&builder), None, &builder);
+        let f = Function { params: &params, body: Some(body), expression: None, arrow: false, suspension: 0 };
+        let (direct_eval, block_functions) = function_facts(&f);
+        self.oxc_annex = annex::plan(self, &f, strict, false, block_functions);
+        self.current_function().add_local_exact("$this", WasmType::Anyref);
+        self.current_function().add_instructions(vec![W::global_get("$global_this"), W::local_set("$this")]);
+        if direct_eval || !self.oxc_annex.is_empty() {
+            self.current_function().add_local_exact("$annex_b_var_scope", WasmType::r#ref("$Scope"));
+            self.current_function().add_instructions(vec![W::local_get("$scope"), W::local_set("$annex_b_var_scope")]);
+        }
+        let completion = self.completion_target();
+        if completion.is_some() {
+            self.current_function().add_local_exact("$__oxc_script_completion", WasmType::Anyref);
+            self.current_function().add_instructions(vec![W::ref_null_any(), W::local_set("$__oxc_script_completion")]);
+        }
+        let code = self.oxc_script(body, strict);
+        self.current_function().add_instructions(code);
+        if let Some(completion) = completion {
+            self.current_function().add_instructions(vec![W::local_get("$__oxc_script_completion"), W::global_set(completion),
+                W::ref_null_any(), W::local_set("$__oxc_script_completion")]);
+        }
+        self.oxc_annex.clear();
+        self.oxc_plans = Vec::new();
+        self.oxc_classes = Vec::new();
+        self.oxc_templates = Vec::new();
+        self.oxc_captured = Default::default();
+        self.nested_names = None;
+        self.undefined_reads = None;
     }
 
     pub fn translate_oxc_body(
@@ -990,9 +1042,17 @@ impl WasmTranslator {
             let code = self.oxc_script(f.body.expect("script body"), env.strict);
             self.current_function().add_instructions(code);
         } else if let Some(body) = f.body {
-            for s in &body.statements {
-                let code = self.oxc_statement(s);
+            let resources = self.oxc_begin_resources(body.statements.iter());
+            if let Some(resources) = resources {
+                let mut code = Vec::new();
+                for s in &body.statements { code.extend(self.oxc_statement(s)); }
+                let code = self.oxc_end_resources(code, resources);
                 self.current_function().add_instructions(code);
+            } else {
+                for s in &body.statements {
+                    let code = self.oxc_statement(s);
+                    self.current_function().add_instructions(code);
+                }
             }
         }
         if let Some(class_body) = class_body {
@@ -1001,8 +1061,10 @@ impl WasmTranslator {
                 ClassBody::StaticBlock(block) => {
                     let previous = std::mem::replace(&mut self.in_static_initialization, true);
                     let frame = std::mem::replace(&mut self.static_initialization_frame, self.function_stack.len());
+                    let resources = self.oxc_begin_resources(block.body.iter());
                     let (mut code, _) = self.oxc_lexicals(block.body.iter(), false);
                     for statement in &block.body { code.extend(self.oxc_statement(statement)); }
+                    if let Some(resources) = resources { code = self.oxc_end_resources(code, resources); }
                     self.in_static_initialization = previous;
                     self.static_initialization_frame = frame;
                     code
@@ -1110,7 +1172,7 @@ impl WasmTranslator {
         }
         code.extend(declarations);
         code.push(W::call("$fs_script_lexicals_instantiated"));
-        if let Some(directive) = body.directives.last() {
+        if let Some(directive) = body.directives.last().filter(|_| self.current_function().locals.contains_key(tarnik_ast::NameText::new("$__oxc_script_completion"))) {
             let units: Vec<u16> = directive.expression.value.encode_utf16().collect();
             let (offset, length) = if units.is_empty() { (-1, 0) } else { self.insert_data(&units) };
             code.extend([self.module.data_address(offset), W::i32_const(length), W::call("$new_static_string"), W::local_set("$__oxc_script_completion")]);
@@ -2318,9 +2380,18 @@ impl WasmTranslator {
                 W::local_get(&result), W::local_set(&value)]
         };
         body.extend([W::ref_null_any(), W::local_set(&result), W::i32_const(1), W::local_set(&close_needed)]);
+        let binding_start = body.len();
+        let resources = declaration.filter(|v| matches!(v.kind, VariableDeclarationKind::Using | VariableDeclarationKind::AwaitUsing))
+            .map(|v| self.oxc_resource_frame(v.kind == VariableDeclarationKind::AwaitUsing));
         body.extend(head);
+        if let Some((resources, _, asynchronous)) = &resources {
+            body.extend([W::local_get(resources), W::local_get(&value)]);
+            if *asynchronous {
+                body.extend([W::call("$fs_async_resource_scope_add_await"), W::local_set(&value)]);
+            } else { body.push(W::call("$fs_add_disposable_resource")); }
+        }
         if let Some(v) = declaration {
-            let kind = match v.kind { VariableDeclarationKind::Let => VarType::Let, VariableDeclarationKind::Const => VarType::Const, _ => VarType::Var };
+            let kind = match v.kind { VariableDeclarationKind::Let => VarType::Let, VariableDeclarationKind::Const | VariableDeclarationKind::Using | VariableDeclarationKind::AwaitUsing => VarType::Const, _ => VarType::Var };
             body.extend(self.oxc_pattern(&v.declarations[0].id, vec![W::local_get(&value)], kind));
         } else {
             let target = s.left.as_assignment_target().unwrap();
@@ -2337,6 +2408,10 @@ impl WasmTranslator {
         self.tail_call_barrier_depth -= 1;
         evaluation.extend(init);
         body.extend(iteration);
+        if let Some(resources) = resources {
+            let binding = body.split_off(binding_start);
+            body.extend(self.oxc_end_resources(binding, resources));
+        }
         body.extend([W::i32_const(0), W::local_set(&close_needed),
             W::local_get(&outer), W::local_set("$scope"), W::br(format!("{label}_loop"))]);
         evaluation.push(W::block(&label, Signature::default(), vec![W::r#loop(format!("{label}_loop"), body)]));
@@ -2371,6 +2446,7 @@ impl WasmTranslator {
         code
     }
     fn oxc_switch(&mut self, statement: &SwitchStatement<'_>) -> InstructionsList {
+        let resources = self.oxc_begin_resources(statement.cases.iter().flat_map(|c| c.consequent.iter()));
         let target = self.random_block_name();
         let discriminant = self.current_function().add_local("$switch_value", WasmType::Anyref);
         let selected = self.current_function().add_local("$switch_case", WasmType::I32);
@@ -2421,6 +2497,7 @@ impl WasmTranslator {
         if cleanup.is_empty() { code.push(W::block(&target, Signature::default(), body)); }
         else { code.extend(body); }
         code.extend(cleanup);
+        if let Some(resources) = resources { code = self.oxc_end_resources(code, resources); }
         code
     }
     fn oxc_with(&mut self, s: &WithStatement<'_>) -> InstructionsList {
@@ -2441,7 +2518,41 @@ impl WasmTranslator {
         } else { code.extend(body); code.extend(cleanup); }
         code
     }
+    // Only lists that declare resources allocate a stack or protected region.
+    fn oxc_begin_resources<'a, 'b>(&mut self, statements: impl Iterator<Item = &'b Statement<'a>>)
+        -> Option<(tarnik_ast::Name, tarnik_ast::Name, bool)> where 'a: 'b {
+        let mut found = false;
+        let mut asynchronous = false;
+        for s in statements {
+            if let Statement::VariableDeclaration(v) = s {
+                found |= matches!(v.kind, VariableDeclarationKind::Using | VariableDeclarationKind::AwaitUsing);
+                asynchronous |= v.kind == VariableDeclarationKind::AwaitUsing;
+            }
+        }
+        found.then(|| self.oxc_resource_frame(asynchronous))
+    }
+    fn oxc_resource_frame(&mut self, asynchronous: bool) -> (tarnik_ast::Name, tarnik_ast::Name, bool) {
+        let resources = self.current_function().add_local("$resources", WasmType::Anyref);
+        let outer = self.current_function().add_local("$resource_outer", WasmType::r#ref("$Scope"));
+        self.resource_stack_locals.push(resources.clone());
+        self.resource_stack_async.push(asynchronous);
+        self.tail_call_barrier_depth += 1;
+        (resources, outer, asynchronous)
+    }
+    fn oxc_end_resources(&mut self, body: InstructionsList,
+        (resources, outer, asynchronous): (tarnik_ast::Name, tarnik_ast::Name, bool)) -> InstructionsList {
+        self.resource_stack_locals.pop(); self.resource_stack_async.pop(); self.tail_call_barrier_depth -= 1;
+        let mut code = vec![W::local_get("$scope"), W::local_set(&outer),
+            W::call(if asynchronous { "$fs_async_resource_scope_create" } else { "$fs_create_disposable_resources" }), W::local_set(&resources)];
+        code.extend(crate::finally::lower_with_completion_and_value(self.current_function(), body, |function, kind, value| {
+            let disposal = if asynchronous { crate::lower_async_resource_scope_disposal(function, &resources, kind, value) }
+                else { vec![W::local_get(&resources), W::local_get(kind), W::local_get(value), W::call("$fs_dispose_resources")] };
+            crate::finally::lower(function, disposal, vec![W::local_get(&outer), W::local_set("$scope"), W::ref_null_any(), W::local_set(&resources)])
+        }));
+        code
+    }
     fn oxc_block(&mut self, block: &BlockStatement<'_>) -> InstructionsList {
+        let resources = self.oxc_begin_resources(block.body.iter());
         let (mut code, scope) = self.oxc_lexicals(block.body.iter(), true);
         code.extend(self.oxc_block_entries(block.body.iter()));
         for statement in &block.body {
@@ -2455,6 +2566,7 @@ impl WasmTranslator {
                 W::local_set("$scope"),
             ]);
         }
+        if let Some(resources) = resources { code = self.oxc_end_resources(code, resources); }
         code
     }
     fn oxc_try(&mut self, statement: &TryStatement<'_>) -> InstructionsList {
@@ -2620,7 +2732,7 @@ impl WasmTranslator {
         let key = self.oxc_key(id.name.as_str());
         let reference = self.current_function().add_local("$with_pattern_reference", WasmType::ref_null("$Scope"));
         let mut code = Vec::new();
-        if !self.current_function().locals.contains_key(tarnik_ast::NameText::new("$__oxc_script_completion")) {
+        if !(self.current_function().name == "init" || self.current_function().locals.contains_key(tarnik_ast::NameText::new("$__oxc_script_completion"))) {
             code.extend([W::local_get("$scope"), self.module.data_address(key), W::ref_null_any(),
                 W::i32_const(crate::VAR_WITHOUT_INITIALIZER), W::call("$declare_variable")]);
         }
@@ -2663,7 +2775,7 @@ impl WasmTranslator {
                 } else {
                     self.oxc_binding_key(id.name.as_str())
                 };
-                let declaration = !(matches!(kind, VarType::Var) && self.current_function().locals.contains_key(tarnik_ast::NameText::new("$__oxc_script_completion")));
+                let declaration = !(matches!(kind, VarType::Var) && (self.current_function().name == "init" || self.current_function().locals.contains_key(tarnik_ast::NameText::new("$__oxc_script_completion"))));
                 let kind = declaration.then_some(&kind);
                 let mut code = Vec::new();
                 if self.oxc_suspends() {
@@ -2941,6 +3053,8 @@ impl WasmTranslator {
                 c.extend([W::local_get(&resources), W::local_get(&selected)]);
                 if s.kind == VariableDeclarationKind::AwaitUsing {
                     c.extend([W::call("$fs_async_resource_scope_add_await"), W::local_set(&selected)]);
+                } else if self.resource_stack_async.last().copied().unwrap_or(false) {
+                    c.extend([W::call("$fs_async_resource_scope_add_sync"), W::local_set(&selected)]);
                 } else { c.push(W::call("$fs_add_disposable_resource")); }
                 c.extend([W::local_get("$scope"), self.module.data_address(key), W::local_get(&selected), W::i32_const(VarType::Const.to_i32()),
                     W::call("$declare_variable"), W::ref_null_any(), W::local_set(&selected)]);
@@ -2952,7 +3066,7 @@ impl WasmTranslator {
                 VariableDeclarationKind::Const => VarType::Const,
                 _ => VarType::Var,
             };
-            let script_var = matches!(kind, VarType::Var) && self.current_function().locals.contains_key(tarnik_ast::NameText::new("$__oxc_script_completion"));
+            let script_var = matches!(kind, VarType::Var) && (self.current_function().name == "init" || self.current_function().locals.contains_key(tarnik_ast::NameText::new("$__oxc_script_completion")));
             if script_var && d.init.is_none() { continue; }
             if let BindingPattern::BindingIdentifier(id) = &d.id {
                 let key = if s.kind == VariableDeclarationKind::Var {
@@ -3198,6 +3312,7 @@ impl WasmTranslator {
             return self.oxc_tail_return(expression, &target);
         }
         let mut code = self.oxc_expression(expression);
+        if self.in_async_generator() { code.push(self.await_marker(true)); }
         code.push(W::r#return());
         code
     }
@@ -3883,6 +3998,34 @@ impl WasmTranslator {
     fn oxc_call(&mut self, e: &CallExpression<'_>, tail: Option<&str>) -> InstructionsList {
         if matches!(e.callee, Expression::Super(_)) {
             return self.oxc_super_call(e);
+        }
+        if let Expression::Identifier(id) = e.callee.get_inner_expression() {
+            let special = if id.name == "__fsLog" {
+                let mut code = self.oxc_arguments(&e.arguments);
+                code.extend([W::call("$log"), W::ref_null_any()]);
+                Some(code)
+            } else if id.name == "setTimeout" && self.legacy_timers && self.with_depth == 0 {
+                if e.arguments.iter().any(|a| matches!(a, Argument::SpreadElement(_))) {
+                    let mut code = self.oxc_arguments(&e.arguments);
+                    code.push(W::call("$fs_set_timeout_from_arguments"));
+                    Some(code)
+                } else {
+                    // Keep the legacy timer ABI: only the first two scalar
+                    // operands are evaluated. Release their temporary roots.
+                    let callback = self.current_function().add_local("$callback", WasmType::Anyref);
+                    let duration = self.current_function().add_local("$duration", WasmType::Anyref);
+                    let mut code = e.arguments.first().map_or_else(|| vec![W::ref_null_any()], |a| self.oxc_expression(a.as_expression().unwrap()));
+                    code.push(W::local_set(&callback));
+                    code.extend(e.arguments.get(1).map_or_else(|| vec![W::ref_null_any()], |a| self.oxc_expression(a.as_expression().unwrap())));
+                    code.extend([W::local_set(&duration), W::local_get(&callback), W::ref_null_any(), W::local_set(callback),
+                        W::local_get(&duration), W::ref_null_any(), W::local_set(duration), W::call("$set_timeout")]);
+                    Some(code)
+                }
+            } else { None };
+            if let Some(mut code) = special {
+                if tail.is_some() { code.push(W::r#return()); }
+                return code;
+            }
         }
         let (mut c, callee, call_this, method_name) = self.oxc_callee(&e.callee);
         if self.direct_eval && matches!(e.callee.get_inner_expression(), Expression::Identifier(id) if id.name == "eval") {
