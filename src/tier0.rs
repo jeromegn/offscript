@@ -3385,6 +3385,9 @@ mod tests {
         for options in [JavascriptOptions::default(), JavascriptOptions::UNOPTIMIZED] {
             for path in &paths {
                 let source = std::fs::read_to_string(path).unwrap();
+                if crate::oxc_native::stats() {
+                    eprintln!("ferroscript-oxc-native: source={} optimize={}", path.display(), options.optimize_bindings);
+                }
                 let policy = LazyOptions {
                     tier_threshold: Some(threshold),
                     batch_bytes: 1,

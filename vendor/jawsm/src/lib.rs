@@ -317,6 +317,8 @@ pub mod generator_functions_transformer;
 pub mod hoisting_transformer;
 pub mod intrinsics;
 pub mod lazy;
+pub mod oxc;
+mod oxc_classes;
 pub mod object_environments;
 pub mod tail_call_transformer;
 pub mod type_hints;
@@ -1538,6 +1540,11 @@ pub struct WasmTranslator {
     lexical_frames: Vec<Vec<(Sym, Option<i32>)>>,
     /// The functions being translated, innermost last.
     lexical_functions: Vec<LexicalFunction>,
+    // Root oxc compile scratch, restored/dropped after translating its subtree.
+    // Capture positions are wrapper-local declaration byte offsets.
+    oxc_plans: Vec<oxc::Plan>,
+    oxc_classes: Vec<oxc::ClassSite>,
+    oxc_captured: HashSet<u32>,
     /// The name `undefined` while translating a script in which every
     /// reference to it reads the global object's immutable property
     /// (`may_rebind_undefined`): such reads compile to the value itself
@@ -1731,6 +1738,9 @@ impl WasmTranslator {
             localized_lexicals: Default::default(),
             lexical_frames: Vec::new(),
             lexical_functions: Vec::new(),
+            oxc_plans: Vec::new(),
+            oxc_classes: Vec::new(),
+            oxc_captured: HashSet::new(),
             pending_body_scope: None,
             optimize_scalar_arguments: false,
             forwarded_functions: Vec::new(),
@@ -4470,6 +4480,37 @@ impl WasmTranslator {
     /// constructor was entered with and [5] its call metadata. The constructor
     /// reads the binding back from the cell (see `derived_cell_refresh`).
     fn translate_arrow_super_call(&mut self, call: &boa_ast::expression::SuperCall) -> InstructionsList {
+        self.translate_arrow_super_call_with(|translator, arguments, argument_temp| {
+            let mut instructions = Vec::new();
+            if call.arguments().iter().any(|arg| matches!(arg, Expression::Spread(_))) {
+                instructions.extend(translator.translate_spread_arguments(call.arguments(), arguments));
+            } else {
+                instructions.extend(vec![
+                    W::ref_null_any(),
+                    W::i32_const(call.arguments().len() as i32),
+                    W::array_new("$JSArgs"),
+                    W::local_set(arguments),
+                ]);
+                for (index, argument) in call.arguments().iter().enumerate() {
+                    instructions.extend(translator.translate_expression(argument, true));
+                    instructions.extend(vec![
+                        W::local_set(argument_temp),
+                        W::local_get(arguments),
+                        W::ref_cast(WasmType::r#ref("$JSArgs")),
+                        W::i32_const(index as i32),
+                        W::local_get(argument_temp),
+                        W::array_set("$JSArgs"),
+                    ]);
+                }
+            }
+            instructions
+        })
+    }
+
+    fn translate_arrow_super_call_with(
+        &mut self,
+        lower_arguments: impl FnOnce(&mut Self, &str, &str) -> InstructionsList,
+    ) -> InstructionsList {
         assert!(
             self.uses_derived_lexical_this_cell(),
             "unsupported super() outside a derived constructor or its arrow functions"
@@ -4506,27 +4547,7 @@ impl WasmTranslator {
             W::call("$get_own_prototype"),
             W::local_set(&super_constructor),
         ];
-        if call.arguments().iter().any(|arg| matches!(arg, Expression::Spread(_))) {
-            instructions.extend(self.translate_spread_arguments(call.arguments(), &arguments));
-        } else {
-            instructions.extend(vec![
-                W::ref_null_any(),
-                W::i32_const(call.arguments().len() as i32),
-                W::array_new("$JSArgs"),
-                W::local_set(&arguments),
-            ]);
-            for (index, argument) in call.arguments().iter().enumerate() {
-                instructions.extend(self.translate_expression(argument, true));
-                instructions.extend(vec![
-                    W::local_set(&argument_temp),
-                    W::local_get(&arguments),
-                    W::ref_cast(WasmType::r#ref("$JSArgs")),
-                    W::i32_const(index as i32),
-                    W::local_get(&argument_temp),
-                    W::array_set("$JSArgs"),
-                ]);
-            }
-        }
+        instructions.extend(lower_arguments(self, &arguments, &argument_temp));
         instructions.extend(vec![
             W::local_get(&super_constructor),
             W::call("$fs_require_constructor"),
@@ -5330,6 +5351,36 @@ impl WasmTranslator {
         instructions
     }
 
+    // Shared by both frontends; only effect-free immediate operands disappear.
+    fn immediate_comparison(lhs: &[W], rhs: &[W], strict: bool, negate: bool) -> Option<InstructionsList> {
+        let (operand, constant) = match (Self::immediate_operand(lhs), Self::immediate_operand(rhs)) {
+            (_, Some(constant)) => (lhs, constant),
+            (Some(constant), _) => (rhs, constant),
+            _ => return None,
+        };
+        let mut test = match constant {
+            None if strict => {
+                let mut code = operand.to_vec();
+                code.push(W::ref_test(WasmType::NullRef));
+                code
+            }
+            Some(immediate) if strict => {
+                let mut code = operand.to_vec();
+                code.extend([W::i32_const(immediate), W::call("$fs_is_immediate")]);
+                code
+            }
+            None | Some(2) => {
+                let mut code = operand.to_vec();
+                code.push(W::call("$fs_loose_nullish"));
+                code
+            }
+            _ => return None,
+        };
+        if negate { test.push(W::I32Eqz); }
+        test.push(W::ref_i31());
+        Some(test)
+    }
+
     fn translate_binary(&mut self, binary: &Binary) -> InstructionsList {
         use boa_ast::expression::operator::binary::RelationalOp;
 
@@ -5463,35 +5514,7 @@ impl WasmTranslator {
                 let rhs = self.translate_expression(binary.rhs(), true);
                 let negate = matches!(relational_op, RelationalOp::StrictNotEqual | RelationalOp::NotEqual);
                 let strict = matches!(relational_op, RelationalOp::StrictEqual | RelationalOp::StrictNotEqual);
-                // A comparison with undefined, null or a boolean literal: those
-                // values are references with no other value equal to them
-                // (null and undefined loosely equal each other, and a host's
-                // [[IsHTMLDDA]] object, in fs_loose_nullish).
-                let (operand, constant) = match (Self::immediate_operand(&lhs), Self::immediate_operand(&rhs)) {
-                    (_, Some(constant)) => (Some(lhs.clone()), Some(constant)),
-                    (Some(constant), _) => (Some(rhs.clone()), Some(constant)),
-                    _ => (None, None),
-                };
-                let test = match (operand, constant) {
-                    (Some(mut operand), Some(None)) if strict => {
-                        operand.push(W::ref_test(WasmType::NullRef));
-                        Some(operand)
-                    }
-                    (Some(mut operand), Some(Some(immediate))) if strict => {
-                        operand.extend([W::i32_const(immediate), W::call("$fs_is_immediate")]);
-                        Some(operand)
-                    }
-                    (Some(mut operand), Some(None | Some(2))) => {
-                        operand.push(W::call("$fs_loose_nullish"));
-                        Some(operand)
-                    }
-                    _ => None,
-                };
-                if let Some(mut test) = test {
-                    if negate {
-                        test.push(W::I32Eqz);
-                    }
-                    test.push(W::ref_i31());
+                if let Some(test) = Self::immediate_comparison(&lhs, &rhs, strict, negate) {
                     return test;
                 }
                 let func_name = match relational_op {
@@ -7256,7 +7279,21 @@ impl WasmTranslator {
     }
 
     pub(crate) fn translate_template_object(&mut self, template: &TaggedTemplate) -> (String, InstructionsList) {
-        let key = (self.tagged_template_source, template.identifier());
+        self.emit_template_object(template.identifier(), template.position(), template.raws().len(), |translator, index| {
+            let raw_utf16 = translator.interner.resolve_expect(template.raws()[index]).utf16().to_vec();
+            let (offset, length) = if raw_utf16.is_empty() { (-1, 0) } else { translator.insert_data(&raw_utf16) };
+            let raw = vec![translator.module.data_address(offset), W::i32_const(length), W::call("$new_static_string")];
+            let cooked = if let Some(cooked) = template.cookeds()[index] {
+                let utf16 = translator.interner.resolve_expect(cooked).utf16().to_vec();
+                let (offset, length) = if utf16.is_empty() { (-1, 0) } else { translator.insert_data(&utf16) };
+                vec![translator.module.data_address(offset), W::i32_const(length), W::call("$new_static_string")]
+            } else { vec![W::ref_null_any()] };
+            (raw, cooked)
+        })
+    }
+
+    pub(crate) fn emit_template_object(&mut self, identifier: u64, position: Option<boa_ast::Position>, count: usize, mut element: impl FnMut(&mut Self, usize) -> (InstructionsList, InstructionsList)) -> (String, InstructionsList) {
+        let key = (self.tagged_template_source, identifier);
         let site = if let Some(existing) = self.tagged_template_sites.get(&key) {
             existing.clone()
         } else {
@@ -7272,36 +7309,33 @@ impl WasmTranslator {
 
         let raw_local = self.current_function().add_local("$template_raw", WasmType::ref_null("$Array"));
         let cooked_local = self.current_function().add_local("$template_cooked", WasmType::ref_null("$Array"));
-        let count = template.raws().len() as i32; // checked by syntax_support
+        let count = count as i32; // checked by syntax_support
         let mut initialize = vec![
             W::i32_const(count), W::call("$create_array"), W::local_set(&raw_local),
             W::i32_const(count), W::call("$create_array"), W::local_set(&cooked_local),
         ];
-        for (index, (raw, cooked)) in template.raws().iter().zip(template.cookeds()).enumerate() {
-            let raw_utf16 = self.interner.resolve_expect(*raw).utf16().to_vec();
-            let (offset, length) = if raw_utf16.is_empty() { (-1, 0) } else { self.insert_data(&raw_utf16) };
-            initialize.extend([W::local_get(&raw_local), W::ref_cast(WasmType::r#ref("$Array")),
-                W::i32_const(index as i32), self.module.data_address(offset), W::i32_const(length),
-                W::call("$new_static_string"), W::call("$fs_template_set")]);
+        for index in 0..count as usize {
+            let (raw, cooked) = element(self, index);
+            initialize.extend([W::local_get(&raw_local), W::ref_cast(WasmType::r#ref("$Array")), W::i32_const(index as i32)]);
+            initialize.extend(raw);
+            initialize.push(W::call("$fs_template_set"));
             initialize.extend([W::local_get(&cooked_local), W::ref_cast(WasmType::r#ref("$Array")), W::i32_const(index as i32)]);
-            if let Some(cooked) = cooked {
-                let utf16 = self.interner.resolve_expect(*cooked).utf16().to_vec();
-                let (offset, length) = if utf16.is_empty() { (-1, 0) } else { self.insert_data(&utf16) };
-                initialize.extend([self.module.data_address(offset), W::i32_const(length), W::call("$new_static_string")]);
-            } else { initialize.push(W::ref_null_any()); }
+            initialize.extend(cooked);
             initialize.push(W::call("$fs_template_set"));
         }
         initialize.extend([
             W::local_get(&cooked_local), W::ref_cast(WasmType::r#ref("$Array")),
             W::local_get(&raw_local), W::ref_cast(WasmType::r#ref("$Array")),
             W::call("$fs_template_finish"), W::global_set(site.as_str()),
+            W::ref_null(WasmType::ref_null("$Array")), W::local_set(&raw_local),
+            W::ref_null(WasmType::ref_null("$Array")), W::local_set(&cooked_local),
         ]);
         // A factory's native children can be recreated by its hot batch. Their
         // local globals are distinct but must refer to the original site object.
         // An initial shared site always follows an emitted stub, so its namespace
         // is reserved (empty lazy programs cannot accidentally share base zero).
         if let Some((script, base)) = self.tier0_template_context.filter(|(_, base)| base.is_some() || !self.lazy_stubs.is_empty()) {
-            if let Some(position) = template.position() {
+            if let Some(position) = position {
                 let offset = self.function_sources.as_mut().expect("tiered source").template_offset(position);
                 let key = (u64::from(script) << 32) | u64::from(offset);
                 let namespace = if let Some(base) = base { W::i32_const(base as i32) } else {
@@ -7488,8 +7522,13 @@ impl WasmTranslator {
         let Some(target) = yield_expression.target() else {
             return vec![W::ref_null_any()];
         };
+        let value = self.translate_expression(target, true);
+        self.emit_yield_star(value, will_use_return)
+    }
+
+    fn emit_yield_star(&mut self, value: InstructionsList, will_use_return: bool) -> InstructionsList {
         if self.in_async_generator() {
-            return self.translate_async_yield_star_expression(target, will_use_return);
+            return self.emit_async_yield_star(value, will_use_return);
         }
 
         let iterator = self.current_function().add_local("$yield_star_iterator", WasmType::Anyref);
@@ -7585,7 +7624,7 @@ impl WasmTranslator {
             ),
         ];
 
-        let mut instructions = self.translate_expression(target, true);
+        let mut instructions = value;
         instructions.extend([
             W::call("$get_iterator"), W::local_set(&iterator),
             W::local_get(&iterator), W::call("$get_iterator_next_method"), W::local_set(&next_method),
@@ -7593,18 +7632,19 @@ impl WasmTranslator {
             W::i32_const(0), W::local_set(&mode),
             W::block(&break_label, Signature::default(), vec![W::r#loop(&loop_label, iteration)]),
         ]);
-        if will_use_return {
-            instructions.push(W::local_get(&step));
-        }
+        instructions.extend([W::ref_null_any(), W::local_set(&iterator),
+            W::ref_null_any(), W::local_set(&next_method), W::ref_null_any(), W::local_set(&resume_value)]);
+        if will_use_return { instructions.push(W::local_get(&step)); }
+        instructions.extend([W::ref_null_any(), W::local_set(&step)]);
         instructions
     }
 
     /// Async `yield*` (15.5.5 with generatorKind async). Every delegate result
     /// is awaited before it is checked; its value is yielded without a further
     /// await, and resumption completions are forwarded to next/throw/return.
-    fn translate_async_yield_star_expression(
+    fn emit_async_yield_star(
         &mut self,
-        target: &Expression,
+        value: InstructionsList,
         will_use_return: bool,
     ) -> InstructionsList {
         let iterator = self.current_function().add_local("$yield_star_iterator", WasmType::Anyref);
@@ -7705,7 +7745,7 @@ impl WasmTranslator {
             ),
         ];
 
-        let mut instructions = self.translate_expression(target, true);
+        let mut instructions = value;
         instructions.extend([
             W::call("$fs_get_async_iterator"), W::local_set(&iterator),
             W::local_get(&iterator), W::call("$get_iterator_next_method"), W::local_set(&next_method),
@@ -7715,9 +7755,10 @@ impl WasmTranslator {
             W::ref_null_any(), W::local_set(&iterator),
             W::ref_null_any(), W::local_set(&next_method),
         ]);
-        if will_use_return {
-            instructions.push(W::local_get(&step));
-        }
+        instructions.extend([W::ref_null_any(), W::local_set(&iterator),
+            W::ref_null_any(), W::local_set(&next_method), W::ref_null_any(), W::local_set(&resume_value)]);
+        if will_use_return { instructions.push(W::local_get(&step)); }
+        instructions.extend([W::ref_null_any(), W::local_set(&step)]);
         instructions
     }
 
@@ -8434,69 +8475,11 @@ impl WasmTranslator {
             self.new_scratch_depth -= 1;
             return result;
         }
-        // An ordinary construction takes the prototype and the metadata from
-        // the site's cache (`fs_new_instance`); a derived or Proxy
-        // constructor creates its receiver itself.
-        let site = format!("$fs_new_site_{}_{}", self.tagged_template_namespace, self.new_sites);
-        self.new_sites += 1;
-        self.module.globals.insert(site.clone().into(), Global {
-            name: site.clone().into(),
-            ty: WasmType::ref_null("$NewSite"),
-            init: vec![W::ref_null(WasmType::ref_null("$NewSite"))],
-            mutable: true,
-        });
-        let site_local = scratch(self,"$new_site", WasmType::ref_null("$NewSite"));
+        let site_local = scratch(self, "$new_site", WasmType::ref_null("$NewSite"));
+        let prototype_instructions = self.cached_new_setup(
+            &constructor, &new_instance, &metadata, &defer_receiver, &site_local,
+        );
         let instance_ref_cast = vec![W::ref_cast(WasmType::r#ref("$Object"))];
-        // The hit for a constructor whose prototype never changes (a class's)
-        // is inline: compare the constructor, allocate, set the prototype.
-        let prototype_instructions = vec![
-            W::call("$fs_require_constructor"),
-            W::local_tee(&constructor),
-            W::ref_cast(WasmType::r#ref("$Function")),
-            W::call("$fs_should_defer_receiver_allocation"),
-            W::local_set(&defer_receiver),
-            W::local_get(&defer_receiver),
-            W::I32Eqz,
-            W::r#if(
-                vec![
-                    W::global_get(&site),
-                    W::ref_test(WasmType::r#ref("$NewSite")),
-                    W::I32Eqz,
-                    W::r#if(vec![W::call("$fs_new_site"), W::global_set(&site)], None),
-                    W::global_get(&site),
-                    W::local_tee(&site_local),
-                    W::struct_get("$NewSite", "$fast"),
-                    W::local_get(&constructor),
-                    W::RefEq,
-                    W::r#if(
-                        vec![
-                            W::call("$create_object"),
-                            W::local_tee(&new_instance),
-                            W::local_get(&site_local),
-                            W::struct_get("$NewSite", "$prototype"),
-                            W::struct_set("$Object", "$own_prototype"),
-                        ],
-                        Some(vec![
-                            W::local_get(&site_local),
-                            W::local_get(&constructor),
-                            W::call("$fs_new_instance"),
-                            W::local_set(&new_instance),
-                        ]),
-                    ),
-                    W::local_get(&site_local),
-                    W::struct_get("$NewSite", "$metadata"),
-                    W::local_set(&metadata),
-                ],
-                Some(vec![
-                    W::ref_null(WasmType::ref_null("$Object")),
-                    W::local_set(&new_instance),
-                    W::local_get(&constructor),
-                    W::ref_cast(WasmType::r#ref("$Function")),
-                    W::call("$fs_create_constructor_metadata"),
-                    W::local_set(&metadata),
-                ]),
-            ),
-        ];
         let returned = scratch(self, "$new_constructor_result", WasmType::Anyref);
         let mut result = vec![
             ..self.translate_call(
@@ -8528,6 +8511,80 @@ impl WasmTranslator {
 
         self.new_scratch_depth -= 1;
         result
+    }
+
+    /// Shared native constructor cache. Run after argument evaluation, which
+    /// may mutate the constructor's prototype. Derived/Proxy allocation and
+    /// mutable-prototype invalidation keep the runtime's general fallback.
+    fn cached_new_setup(
+        &mut self,
+        constructor: &str,
+        new_instance: &str,
+        metadata: &str,
+        defer_receiver: &str,
+        site_local: &str,
+    ) -> InstructionsList {
+        // An ordinary construction takes the prototype and the metadata from
+        // the site's cache (`fs_new_instance`); a derived or Proxy
+        // constructor creates its receiver itself.
+        let site = format!("$fs_new_site_{}_{}", self.tagged_template_namespace, self.new_sites);
+        self.new_sites += 1;
+        self.module.globals.insert(site.clone().into(), Global {
+            name: site.clone().into(),
+            ty: WasmType::ref_null("$NewSite"),
+            init: vec![W::ref_null(WasmType::ref_null("$NewSite"))],
+            mutable: true,
+        });
+        // The hit for a constructor whose prototype never changes (a class's)
+        // is inline: compare the constructor, allocate, set the prototype.
+        vec![
+            W::call("$fs_require_constructor"),
+            W::local_tee(constructor),
+            W::ref_cast(WasmType::r#ref("$Function")),
+            W::call("$fs_should_defer_receiver_allocation"),
+            W::local_set(defer_receiver),
+            W::local_get(defer_receiver),
+            W::I32Eqz,
+            W::r#if(
+                vec![
+                    W::global_get(&site),
+                    W::ref_test(WasmType::r#ref("$NewSite")),
+                    W::I32Eqz,
+                    W::r#if(vec![W::call("$fs_new_site"), W::global_set(&site)], None),
+                    W::global_get(&site),
+                    W::local_tee(site_local),
+                    W::struct_get("$NewSite", "$fast"),
+                    W::local_get(constructor),
+                    W::RefEq,
+                    W::r#if(
+                        vec![
+                            W::call("$create_object"),
+                            W::local_tee(new_instance),
+                            W::local_get(site_local),
+                            W::struct_get("$NewSite", "$prototype"),
+                            W::struct_set("$Object", "$own_prototype"),
+                        ],
+                        Some(vec![
+                            W::local_get(site_local),
+                            W::local_get(constructor),
+                            W::call("$fs_new_instance"),
+                            W::local_set(new_instance),
+                        ]),
+                    ),
+                    W::local_get(site_local),
+                    W::struct_get("$NewSite", "$metadata"),
+                    W::local_set(metadata),
+                ],
+                Some(vec![
+                    W::ref_null(WasmType::ref_null("$Object")),
+                    W::local_set(new_instance),
+                    W::local_get(constructor),
+                    W::ref_cast(WasmType::r#ref("$Function")),
+                    W::call("$fs_create_constructor_metadata"),
+                    W::local_set(metadata),
+                ]),
+            ),
+        ]
     }
 
     /// `new` without a site cache: the prototype looked up and the metadata
@@ -9398,28 +9455,12 @@ impl WasmTranslator {
     // RegExpCreate for a literal: the site's global caches the compiled
     // record, so each evaluation allocates only the RegExp object.
     fn translate_regexp_literal(&mut self, literal: &boa_ast::expression::RegExpLiteral) -> InstructionsList {
-        let site = format!("$fs_regexp_site_{}_{}", self.tagged_template_namespace, self.regexp_literal_sites);
-        self.regexp_literal_sites += 1;
-        self.module.globals.insert(site.clone().into(), Global {
-            name: site.clone().into(), ty: WasmType::Anyref,
-            init: vec![W::ref_null_any()], mutable: true,
-        });
-        let pattern = self.interner.resolve_expect(literal.pattern()).utf16().to_vec();
-        let flags = self.interner.resolve_expect(literal.flags()).utf16().to_vec();
-        let (pattern_offset, pattern_length) = if pattern.is_empty() { (-1, 0) } else { self.insert_data(&pattern) };
-        let (flags_offset, flags_length) = if flags.is_empty() { (-1, 0) } else { self.insert_data(&flags) };
-        // Straight-line code: generator lowering splits functions at control flow.
-        vec![
-            W::global_get(&site),
-            self.module.data_address(pattern_offset),
-            W::i32_const(pattern_length),
-            self.module.data_address(flags_offset),
-            W::i32_const(flags_length),
-            W::call("$fs_regexp_literal_record"),
-            W::global_set(&site),
-            W::global_get(&site),
-            W::call("$fs_regexp_from_record"),
-        ]
+        // Compatibility syntax adapter; both front ends use one Wasm emitter.
+        let literal = oxc::RegExp {
+            pattern: self.interner.resolve_expect(literal.pattern()).utf16().to_vec(),
+            flags: self.interner.resolve_expect(literal.flags()).utf16().to_vec(),
+        };
+        self.emit_regexp_literal(&literal)
     }
 
     fn translate_literal(&mut self, lit: &Literal) -> InstructionsList {
