@@ -136,6 +136,13 @@ impl SourceTable {
         &self.scripts
     }
 
+    /// Oxc catalog positions already use UTF-16 offsets in the original script.
+    /// Reuse descriptors without a source copy or parser position conversion.
+    pub fn oxc_site(&mut self, identity: (u64, u32), start: u32, end: u32, arity: i32) -> i32 {
+        let script = self.script(identity);
+        self.site(script, start, end, arity, None)
+    }
+
     fn script(&mut self, identity: (u64, u32)) -> usize {
         self.scripts.iter().position(|known| *known == identity).unwrap_or_else(|| {
             self.scripts.push(identity);

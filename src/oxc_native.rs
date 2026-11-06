@@ -9,14 +9,14 @@ use oxc_ast::ast::*;
 
 pub(crate) fn translate(
     translator: &mut jawsm::WasmTranslator,
-    source: &str,
+    source: jawsm::lazy::LazySource<'_>,
     function: &Function,
     contextual: bool,
     undefined_constant: bool,
     outer_names: impl FnOnce() -> Option<Vec<String>>,
 ) -> Result<Option<String>> {
     with_function(
-        source,
+        source.text,
         function,
         contextual,
         |native, environment, catalog| {
@@ -33,6 +33,37 @@ pub(crate) fn translate(
                     .chain(outer.iter().map(String::as_str))
                     .collect()
             });
+            let mut plans: Vec<_> = catalog
+                .functions
+                .iter()
+                .skip(2)
+                .map(|f| {
+                    let at =
+                        |unit: u32| source.base_unit + unit.saturating_sub(source.prefix_units);
+                    jawsm::oxc::Plan {
+                        start: f.start.byte,
+                        strict: f.strict,
+                        own_arguments: f.kind != Kind::Arrow && f.implicit_arguments,
+                        mapped_arguments: f.mapped_arguments && f.needs_arguments,
+                        name: f
+                            .name
+                            .map(|name| translator.interner.get_or_intern(catalog.name(name))),
+                        site: translator.source_table.oxc_site(
+                            source.identity,
+                            at(f.start.utf16),
+                            at(f.end.utf16),
+                            f.length as i32,
+                        ),
+                    }
+                })
+                .collect();
+            plans.sort_unstable_by_key(|p| p.start);
+            let captured = catalog
+                .bindings
+                .iter()
+                .filter(|b| b.captured || b.native_capture)
+                .map(|b| b.declaration)
+                .collect();
             translator.translate_oxc_body(
                 native,
                 jawsm::oxc::Environment {
@@ -44,6 +75,8 @@ pub(crate) fn translate(
                             .any(|b| b.scope != 0 && catalog.name(b.name) == "undefined"),
                     ..environment
                 },
+                plans,
+                captured,
             )
         },
     )
@@ -137,18 +170,17 @@ fn with_function<T>(
     let Some(record) = catalog.functions.get(1) else {
         return Ok(None);
     };
-    // The guarded subset has one function environment, supplied by the catalog.
-    // No structural AST collector, escape analyzer or Boa scope is constructed.
-    if catalog.functions.len() != 2
-        || record.direct_eval
-        || record.with
-        || record.new_target
-        || record.super_call
-        || record.super_property
-        || record.captured_arguments
-        || !record.simple_parameters
-        || !matches!(record.kind, Kind::Function | Kind::Arrow | Kind::Method)
-    {
+    // All environments and captures come from this catalog. No structural
+    // AST collector, escape analyzer or Boa scope is constructed.
+    if catalog.functions.iter().skip(1).any(|f| {
+        f.direct_eval
+            || f.with
+            || f.new_target
+            || f.super_call
+            || f.super_property
+            || !f.simple_parameters
+            || !matches!(f.kind, Kind::Function | Kind::Arrow | Kind::Method)
+    }) {
         return Ok(None);
     }
     let wat = emit(

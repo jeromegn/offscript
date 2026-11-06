@@ -3995,7 +3995,12 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
                 .map(|(key, _)| store_name(&request.names, key))
                 .collect::<Option<Vec<_>>>()).flatten();
             if let Some(wat) = crate::oxc_native::translate(
-                &mut translator, &wrapped, &function, program.contexts.get(&id).is_some(),
+                &mut translator,
+                jawsm::lazy::LazySource {
+                    text: &wrapped, prefix_units: prefix,
+                    base_unit: function.candidate.start_unit, identity: script.identity,
+                },
+                &function, program.contexts.get(&id).is_some(),
                 script.undefined_constant, outer_names,
             )? {
                 direct.push((id, wat));

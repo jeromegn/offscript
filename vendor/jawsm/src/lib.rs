@@ -1539,6 +1539,10 @@ pub struct WasmTranslator {
     lexical_frames: Vec<Vec<(Sym, Option<i32>)>>,
     /// The functions being translated, innermost last.
     lexical_functions: Vec<LexicalFunction>,
+    // Root oxc compile scratch, restored/dropped after translating its subtree.
+    // Capture positions are wrapper-local declaration byte offsets.
+    oxc_plans: Vec<oxc::Plan>,
+    oxc_captured: HashSet<u32>,
     /// The name `undefined` while translating a script in which every
     /// reference to it reads the global object's immutable property
     /// (`may_rebind_undefined`): such reads compile to the value itself
@@ -1732,6 +1736,8 @@ impl WasmTranslator {
             localized_lexicals: Default::default(),
             lexical_frames: Vec::new(),
             lexical_functions: Vec::new(),
+            oxc_plans: Vec::new(),
+            oxc_captured: HashSet::new(),
             pending_body_scope: None,
             optimize_scalar_arguments: false,
             forwarded_functions: Vec::new(),

@@ -21,8 +21,36 @@ pub fn supports(f: &Function<'_, '_>) -> bool {
         && f.params.items.iter().all(|p| {
             p.initializer.is_none() && matches!(p.pattern, BindingPattern::BindingIdentifier(_))
         })
-        && f.body.is_none_or(|b| b.statements.iter().all(statement))
+        && f.body.is_none_or(|b| {
+            b.statements.iter().all(|s| match s {
+                Statement::FunctionDeclaration(f) => ordinary_function(f),
+                s => statement(s),
+            })
+        })
         && f.expression.is_none_or(expression)
+}
+fn ordinary_function(f: &oxc_ast::ast::Function<'_>) -> bool {
+    !f.r#async
+        && !f.generator
+        && f.body.as_ref().is_some_and(|body| {
+            supports(&Function {
+                params: &f.params,
+                body: Some(body),
+                expression: None,
+                arrow: false,
+            })
+        })
+}
+fn arrow_function<'a, 'b>(f: &'b ArrowFunctionExpression<'a>) -> Function<'a, 'b> {
+    Function {
+        params: &f.params,
+        body: match &f.body {
+            ArrowFunctionBody::FunctionBody(b) => Some(b),
+            _ => None,
+        },
+        expression: f.body.as_expression(),
+        arrow: true,
+    }
 }
 fn statement(s: &Statement<'_>) -> bool {
     match s {
@@ -46,8 +74,8 @@ fn statement(s: &Statement<'_>) -> bool {
                 && statement(&s.body)
         }
         Statement::VariableDeclaration(s) => variable(s),
-        // Lexical blocks, iteration cells, abrupt loop targets, closures and
-        // suspension need their own structural environments in the next slice.
+        // Annex B block declarations, abrupt loop targets and suspension
+        // still need their own lowering plans.
         _ => false,
     }
 }
@@ -124,6 +152,8 @@ fn expression(e: &Expression<'_>) -> bool {
         | Expression::Identifier(_)
         | Expression::ThisExpression(_)
         | Expression::RegExpLiteral(_) => true,
+        Expression::FunctionExpression(f) => ordinary_function(f),
+        Expression::ArrowFunctionExpression(f) => !f.r#async && supports(&arrow_function(f)),
         Expression::ParenthesizedExpression(e) => expression(&e.expression),
         Expression::BinaryExpression(e) => {
             binary(e.operator).is_some() && expression(&e.left) && expression(&e.right)
@@ -183,9 +213,19 @@ fn binary(op: B) -> Option<&'static str> {
     })
 }
 
-/// Catalog-owned function instantiation facts. Simple parameters and var-only
-/// bodies have one function environment. Captured outer cells retain the normal
-/// Scope ABI; the binding pass may localize the uncaptured declarations.
+/// Arena-free nested-function metadata, owned only during one native compile.
+#[derive(Clone, Copy)]
+pub struct Plan {
+    pub start: u32,
+    pub strict: bool,
+    pub own_arguments: bool,
+    pub mapped_arguments: bool,
+    pub name: Option<boa_interner::Sym>,
+    pub site: i32,
+}
+
+/// Catalog-owned instantiation facts. Captured cells retain the normal Scope
+/// ABI; the binding pass may localize uncaptured declarations.
 pub struct Environment<'a> {
     pub strict: bool,
     pub own_arguments: bool,
@@ -195,11 +235,17 @@ pub struct Environment<'a> {
     pub undefined_constant: bool,
 }
 impl WasmTranslator {
-    pub fn translate_oxc_body(&mut self, f: &Function<'_, '_>, env: Environment<'_>) -> String {
+    pub fn translate_oxc_body(
+        &mut self,
+        f: &Function<'_, '_>,
+        mut env: Environment<'_>,
+        plans: Vec<Plan>,
+        captured: std::collections::HashSet<u32>,
+    ) -> String {
         debug_assert!(supports(f));
         let previous_nested = std::mem::replace(
             &mut self.nested_names,
-            env.non_global.map(|names| {
+            env.non_global.take().map(|names| {
                 names
                     .into_iter()
                     .map(|name| self.interner.get_or_intern(name))
@@ -211,6 +257,16 @@ impl WasmTranslator {
             env.undefined_constant
                 .then(|| self.interner.get_or_intern("undefined")),
         );
+        let previous_plans = std::mem::replace(&mut self.oxc_plans, plans);
+        let previous_captured = std::mem::replace(&mut self.oxc_captured, captured);
+        let name = self.oxc_body(f, env);
+        self.oxc_plans = previous_plans;
+        self.oxc_captured = previous_captured;
+        self.nested_names = previous_nested;
+        self.undefined_reads = previous_undefined;
+        name
+    }
+    fn oxc_body(&mut self, f: &Function<'_, '_>, env: Environment<'_>) -> String {
         let name = self.gen_function_name(env.name.map(str::to_owned));
         let mut wat = WatFunction::new(name.clone());
         wat.add_param("$parentScope", &WasmType::r#ref("$Scope"));
@@ -306,10 +362,66 @@ impl WasmTranslator {
         self.exit_function();
         self.tail_self_targets.pop();
         self.strict = outer_strict;
-        self.nested_names = previous_nested;
-        self.undefined_reads = previous_undefined;
         self.translated_functions.push(name.clone());
         name
+    }
+    fn oxc_closure(&mut self, f: &Function<'_, '_>, start: u32, named: bool) -> InstructionsList {
+        let at = self
+            .oxc_plans
+            .binary_search_by_key(&start, |p| p.start)
+            .expect("catalog closure plan");
+        let plan = self.oxc_plans[at];
+        let name = plan
+            .name
+            .map(|sym| self.interner.resolve_expect(sym).to_string());
+        let body = self.oxc_body(
+            f,
+            Environment {
+                strict: plan.strict,
+                own_arguments: plan.own_arguments,
+                mapped_arguments: plan.mapped_arguments,
+                name: name.as_deref(),
+                non_global: None,
+                undefined_constant: false,
+            },
+        );
+        self.source_table.record_function(&body, plan.site);
+        let mut code = vec![
+            W::local_get("$scope"),
+            W::ref_func(format!("${body}")),
+            W::ref_null_any(),
+            W::call("$new_function"),
+            W::i32_const(i32::from(plan.strict)),
+            W::i32_const(plan.site),
+            W::call("$fs_function_with_site"),
+        ];
+        if f.arrow {
+            code.extend([
+                W::global_get("$current_home_object"),
+                W::call("$fs_set_function_home_object"),
+                W::local_get("$this"),
+                W::call("$bind_this"),
+                W::call("$fs_nonconstructible_without_prototype"),
+            ]);
+        } else if named {
+            let id = plan.name.map(crate::Identifier::new);
+            code = self.translate_named_function_expression(id, code);
+        }
+        code
+    }
+    fn oxc_named_expression(&mut self, e: &Expression<'_>, name: Option<&str>) -> InstructionsList {
+        let mut code = self.oxc_expression(e);
+        if matches!(
+            e.get_inner_expression(),
+            Expression::ArrowFunctionExpression(_)
+        ) || matches!(e.get_inner_expression(), Expression::FunctionExpression(f) if f.id.is_none())
+        {
+            if let Some(name) = name {
+                let id = crate::Identifier::new(self.interner.get_or_intern(name));
+                code = self.with_declared_function_name(code, &id);
+            }
+        }
+        code
     }
     fn oxc_key(&mut self, name: &str) -> i32 {
         let sym = self.interner.get_or_intern(name);
@@ -320,10 +432,9 @@ impl WasmTranslator {
         self.add_identifier(&crate::Identifier::new(sym))
     }
 
-    // No nested functions, eval or with pass this slice's guard: lexical cells
-    // cannot escape. Reuse the native renamed-key ABI to reset TDZ per entry
-    // without allocating an environment per block/iteration. Keep the general
-    // Scope path for arguments and for exhausted compact key space.
+    // Catalog capture positions prove which lexical cells cannot escape.
+    // Reuse the renamed-key ABI to reset their TDZ without allocating a Scope
+    // per block/iteration. Captures, arguments and exhausted keys keep Scopes.
     fn oxc_lexicals<'a, 'b>(
         &mut self,
         statements: impl Iterator<Item = &'b Statement<'a>>,
@@ -341,6 +452,44 @@ impl WasmTranslator {
             }),
             block,
         )
+    }
+    fn oxc_next_iteration(&mut self, v: &VariableDeclaration<'_>) -> InstructionsList {
+        let mut code = Vec::new();
+        let mut copies = Vec::with_capacity(v.declarations.len());
+        for d in &v.declarations {
+            let BindingPattern::BindingIdentifier(id) = &d.id else {
+                unreachable!()
+            };
+            let key = self.oxc_binding_key(id.name.as_str());
+            let value = self
+                .current_function()
+                .add_local("$iteration_copy", WasmType::Anyref);
+            code.extend([
+                W::local_get("$scope"),
+                self.module.data_address(key),
+                W::call("$get_variable"),
+                W::local_set(&value),
+            ]);
+            copies.push((key, value));
+        }
+        code.extend([
+            W::local_get("$scope"),
+            W::call("$extract_parent_scope"),
+            W::call("$new_scope"),
+            W::local_set("$scope"),
+        ]);
+        for (key, value) in copies {
+            code.extend([
+                W::local_get("$scope"),
+                self.module.data_address(key),
+                W::local_get(&value),
+                W::i32_const(VarType::Let.to_i32()),
+                W::call("$declare_variable"),
+                W::ref_null_any(),
+                W::local_set(value),
+            ]);
+        }
+        code
     }
     fn oxc_for_lexicals(&mut self, v: &VariableDeclaration<'_>) -> (InstructionsList, bool) {
         if v.kind == VariableDeclarationKind::Var {
@@ -371,8 +520,9 @@ impl WasmTranslator {
             .map(|(id, _)| crate::Identifier::new(self.interner.get_or_intern(id.name.as_str())))
             .collect();
         let localized = self.localize_lexicals
-            && names.iter().all(|name| {
+            && names.iter().zip(&declared).all(|(name, (id, _))| {
                 name.sym() != boa_interner::Sym::ARGUMENTS
+                    && !self.oxc_captured.contains(&id.span.start)
                     && self.add_symbol(name.sym()) <= crate::RENAMED_ORIGINAL_MASK
                     && self
                         .lexical_functions
@@ -520,6 +670,19 @@ impl WasmTranslator {
                     }
                     None => vec![],
                 });
+                let next_iteration = if scope {
+                    match &s.init {
+                        Some(ForStatementInit::VariableDeclaration(v))
+                            if v.kind == VariableDeclarationKind::Let =>
+                        {
+                            self.oxc_next_iteration(v)
+                        }
+                        _ => vec![],
+                    }
+                } else {
+                    vec![]
+                };
+                c.extend(next_iteration.iter().cloned());
                 let label = self.random_block_name();
                 let mut body = vec![];
                 if let Some(test) = &s.test {
@@ -531,6 +694,7 @@ impl WasmTranslator {
                     ]);
                 }
                 body.extend(self.oxc_statement(&s.body));
+                body.extend(next_iteration);
                 if let Some(update) = &s.update {
                     body.extend(self.oxc_discard(update));
                 }
@@ -552,6 +716,25 @@ impl WasmTranslator {
                 }
                 c
             }
+            Statement::FunctionDeclaration(f) => {
+                let id = f.id.as_ref().unwrap();
+                let key = self.oxc_key(id.name.as_str());
+                let mut code = vec![W::local_get("$scope"), self.module.data_address(key)];
+                let native = Function {
+                    params: &f.params,
+                    body: f.body.as_deref(),
+                    expression: None,
+                    arrow: false,
+                };
+                let creation = self.oxc_closure(&native, f.span.start, false);
+                let name = crate::Identifier::new(self.interner.get_or_intern(id.name.as_str()));
+                code.extend(self.with_declared_function_name(creation, &name));
+                code.extend([
+                    W::i32_const(VarType::Function.to_i32()),
+                    W::call("$declare_variable"),
+                ]);
+                code
+            }
             Statement::VariableDeclaration(s) => self.oxc_variable(s),
             _ => unreachable!("checked before lowering"),
         }
@@ -568,11 +751,10 @@ impl WasmTranslator {
                 self.oxc_binding_key(id.name.as_str())
             };
             c.extend([W::local_get("$scope"), self.module.data_address(key)]);
-            c.extend(
-                d.init
-                    .as_ref()
-                    .map_or_else(|| vec![W::ref_null_any()], |e| self.oxc_expression(e)),
-            );
+            c.extend(d.init.as_ref().map_or_else(
+                || vec![W::ref_null_any()],
+                |e| self.oxc_named_expression(e, Some(id.name.as_str())),
+            ));
             c.extend([
                 W::i32_const(match s.kind {
                     VariableDeclarationKind::Let => VarType::Let.to_i32(),
@@ -882,6 +1064,18 @@ impl WasmTranslator {
                     W::call("$new_static_string"),
                 ]
             }
+            Expression::FunctionExpression(f) => {
+                let native = Function {
+                    params: &f.params,
+                    body: f.body.as_deref(),
+                    expression: None,
+                    arrow: false,
+                };
+                self.oxc_closure(&native, f.span.start, true)
+            }
+            Expression::ArrowFunctionExpression(f) => {
+                self.oxc_closure(&arrow_function(f), f.span.start, false)
+            }
             Expression::ThisExpression(_) => vec![W::local_get("$this")],
             Expression::Identifier(e) => self.oxc_read(e.name.as_str(), false),
             Expression::ParenthesizedExpression(e) => self.oxc_expression(&e.expression),
@@ -983,7 +1177,15 @@ impl WasmTranslator {
                 if !e.operator.is_assign() {
                     c.extend(read);
                 }
-                c.extend(self.oxc_expression(&e.right));
+                let inferred = if e.operator.is_assign() {
+                    match assignment_target(&e.left).unwrap() {
+                        Target::Identifier(name) => Some(name),
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+                c.extend(self.oxc_named_expression(&e.right, inferred));
                 if let Some(op) = assignment(e.operator) {
                     c.push(W::call(op));
                 }
