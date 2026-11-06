@@ -210,6 +210,7 @@ enum Op {
     ResourceDispose,
     NamedSiteClosure,
     BigInt,
+    DirectEvalSpread,
 }
 
 struct LexicalBinding { key: u32, flags: u32, release: bool }
@@ -351,6 +352,8 @@ struct Emitter<'a, 's> {
     last_call: Option<usize>,
     dynamic_bindings: bool,
     completion_register: Option<u16>,
+    eval_flags: u16,
+    in_parameters: bool,
 }
 
 impl<'a> Emitter<'a, '_> {
@@ -403,7 +406,7 @@ impl<'a> Emitter<'a, '_> {
     fn binding(&mut self, id: &BindingIdentifier<'a>) -> Option<u16> {
         let name = id.name.as_str();
         let symbol = id.symbol_id.get()?;
-        if name == "arguments" || name == "eval" {
+        if name == "arguments" {
             return None;
         }
         if let Some(&register) = self.bindings.get(&symbol) {
@@ -510,7 +513,7 @@ impl<'a> Emitter<'a, '_> {
             let flags = match declaration.kind { VariableDeclarationKind::Let => 2, VariableDeclarationKind::Const | VariableDeclarationKind::Using | VariableDeclarationKind::AwaitUsing => 1, VariableDeclarationKind::Var => continue };
             for declarator in &declaration.declarations {
                 for id in pattern_names(&declarator.id) {
-                    if id.name == "arguments" || id.name == "eval" { return self.unsupported("special lexical binding"); }
+                    if id.name == "arguments" { return self.unsupported("special lexical binding"); }
                     let symbol = id.symbol_id.get()?;
                     self.bindings.insert(symbol, 0);
                     let captured = self.captured(symbol);
@@ -534,7 +537,7 @@ impl<'a> Emitter<'a, '_> {
     fn enter_pattern_scope(&mut self, pattern: &'a BindingPattern<'a>) -> Option<bool> {
         let mut layout = LexicalLayout { bindings: Vec::new(), captured: false };
         for id in pattern_names(pattern) {
-            if id.name == "arguments" || id.name == "eval" { return self.unsupported("special lexical binding"); }
+            if id.name == "arguments" { return self.unsupported("special lexical binding"); }
             let symbol = id.symbol_id.get()?;
             self.bindings.insert(symbol, 0);
             let captured = self.captured(symbol);
@@ -815,7 +818,6 @@ impl<'a> Emitter<'a, '_> {
         Some(())
     }
     fn identifier_reference(&mut self, id: &'a IdentifierReference<'a>) -> Option<Reference<'a>> {
-        if id.name == "eval" { return self.unsupported("eval"); }
         if let Some(register) = self.local(id) {
             if !self.body.own_scope { return Some(Reference::Local(register)); }
         }
@@ -1340,10 +1342,6 @@ impl<'a> Emitter<'a, '_> {
             return Some(());
         }
         let direct = !c.optional && matches!(name, Expression::Identifier(id) if id.name == "eval");
-        if direct && (self.body.arrow || self.body.non_simple || self.body.constructor != 0
-            || c.arguments.iter().any(|a| matches!(a, Argument::SpreadElement(_)))) {
-            return self.unsupported("direct eval context");
-        }
         let callee = self.temp()?;
         let receiver = self.temp()?;
         self.chain_value(&c.callee, Some(receiver), shorts)?;
@@ -1351,7 +1349,8 @@ impl<'a> Emitter<'a, '_> {
         self.reg_op(Op::Store, callee);
         if c.arguments.iter().any(|a| matches!(a, Argument::SpreadElement(_))) {
             let arguments = self.spread_arguments(&c.arguments)?;
-            self.op(Op::CallSpread); self.word(callee); self.word(receiver); self.word(arguments); self.body.code.push(0);
+            self.op(if direct { Op::DirectEvalSpread } else { Op::CallSpread }); self.word(callee); self.word(receiver); self.word(arguments);
+            if direct { self.eval_context(); } else { self.body.code.push(0); }
             self.clear(arguments);
             return Some(());
         }
@@ -1368,8 +1367,16 @@ impl<'a> Emitter<'a, '_> {
         self.word(receiver);
         self.word(first);
         self.body.code.push(c.arguments.len() as u8);
-        if direct { self.body.has_direct_eval = true; self.body.code.push(u8::from(self.strict) | 2 | 32); }
+        if direct { self.eval_context(); }
         Some(())
+    }
+    fn eval_context(&mut self) {
+        let flags = self.eval_flags | if self.in_parameters { 4 | 512 } else { 0 };
+        self.body.code.extend(flags.to_le_bytes());
+        // Empty private-fixup names identify an entire eval name list. Reuse
+        // this sparse context vector instead of adding storage to every Body.
+        self.body.private_fixups.push((self.body.code.len(), String::new()));
+        self.body.code.extend([0; 8]);
     }
     fn super_call(&mut self, c: &'a CallExpression<'a>) -> Option<()> {
         if self.body.constructor != 2 && !self.body.arrow { return self.unsupported("super call context"); }
@@ -2433,6 +2440,15 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
             _ => false,
         })
     } else { false };
+    let initializer = fields.field_initializers.contains_key(&(span.start, span.end));
+    let mut eval_owner = scope_id.filter(|_| dynamic.0).and_then(|id| fields.scopes.get(id.index()))
+        .and_then(|scope| fields.functions.get(scope.function as usize));
+    while eval_owner.is_some_and(|f| f.kind == crate::function_catalog::Kind::Arrow) {
+        eval_owner = eval_owner.and_then(|f| f.parent).and_then(|id| fields.functions.get(id as usize));
+    }
+    let eval_function = !script && (initializer || eval_owner.map_or(!arrow, |f| f.kind != crate::function_catalog::Kind::Script))
+        || fields.enclosing.new_target;
+    let eval_derived = constructor == 2 || arrow && eval_owner.is_some_and(|f| f.kind == crate::function_catalog::Kind::DerivedConstructor);
     let mut emitter = Emitter {
         body: Body {
             deferred: None,
@@ -2464,7 +2480,7 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
             release_arguments: !dynamic.0 && !arrow && arguments.observed && !arguments.captured,
             dynamic_bindings: dynamic.0,
             own_scope: duplicate_parameters || script || dynamic.0 || non_simple || has_islands || island_plan.closures || island_plan.lexical || (!arrow && arguments.observed) || scope_id.is_some_and(|id| scopes.get_bindings(id).len() > 512),
-            arguments: !arrow && (arguments.observed || dynamic.0),
+            arguments: !initializer && !arrow && (arguments.observed || dynamic.0),
             arrow,
             non_simple,
             suspension,
@@ -2494,6 +2510,11 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
         last_call: None,
         dynamic_bindings: dynamic.0,
         completion_register: None,
+        eval_flags: u16::from(scope_id.is_some_and(|id| scopes.scope_flags(id).is_strict_mode()))
+            | if eval_function { 2 | 32 } else { 0 }
+            | if eval_derived { 8 } else { 0 }
+            | if initializer { 16 | 32 } else { 0 },
+        in_parameters: non_simple,
         private_name,
     };
     if script {
@@ -2537,6 +2558,7 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
             if emitter.target(Target::Binding(&rest.rest.argument, 8)).is_none() { *reason = emitter.failure.unwrap_or("rest parameter"); return None; }
         }
     }
+    emitter.in_parameters = false;
     let parameter_reads: FastSet<_> = emitter.body.fixups.iter().filter_map(|&(at, key)| {
         (at > parameter_start).then_some(key)
     }).collect();
@@ -2608,7 +2630,7 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
                 }
             }
         }
-        if non_simple && (emitter.body.scope_keys[parameter_bindings..].iter().any(|key| parameter_reads.contains(key))
+        if non_simple && (dynamic.0 || emitter.body.scope_keys[parameter_bindings..].iter().any(|key| parameter_reads.contains(key))
             || (parameter_closures && (emitter.body.scope_keys.len() > parameter_bindings || !emitter.declaration_ordinals.is_empty()
                 || statements.iter().any(|s| matches!(s, Statement::FunctionDeclaration(_)))))) {
             // Parameter-created closures capture this environment before body
@@ -2925,7 +2947,27 @@ fn place_inner<B: PlacementBody, S: std::hash::BuildHasher, P: PlacementStub>(tr
                 } as u8;
             }
         }
+        let mut eval_names = None;
         for (at, name) in &body.private_fixups {
+            if name.is_empty() {
+                let (index, length) = *eval_names.get_or_insert_with(|| {
+                    let mut names = String::new();
+                    if let Some(context) = stub.context() {
+                        for name in context.private_names.iter().flatten() {
+                            if !names.is_empty() { names.push('\n'); }
+                            names.push_str(name);
+                        }
+                    }
+                    let units: Vec<_> = names.encode_utf16().collect();
+                    let result = (body.strings.len(), units.len() as u32);
+                    body.strings.push(units);
+                    result
+                });
+                if length != 0 { body.code[*at-2] |= 128; }
+                body.code[*at+4..*at+8].copy_from_slice(&length.to_le_bytes());
+                body.string_fixups.push((*at, index));
+                continue;
+            }
             let (depth, slot) = stub.context().and_then(|c| c.private(name)).context("missing private layout")?;
             body.code[*at..*at+4].copy_from_slice(&depth.to_le_bytes());
             body.code[*at+4..*at+8].copy_from_slice(&slot.to_le_bytes());

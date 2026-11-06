@@ -36,13 +36,27 @@ The three resource independent cases pass at infinity with zero first-use
 compiles and at 2 with promotions. The new whole-module regression passes.
 Await-using/using Test262: 332/342 pass at threshold 2 and tiering off; the same
 six module cases and four async-generator variants fail in both settings.
-The optimized threshold-2 selection is being rerun after an overlapping build
-invalidated its executable snapshot.
+Optimized threshold-2 resource Test262 passes 336/342; only the same six module
+cases fail. The async-generator cases improve when kept interpreted.
 
 Async disposal adds bounded frame registers and inline bytecode per cleanup
 exit. Resource records are detached as consumed, completed frames clear roots,
 and there is no additional disposal Promise/await. No runtime benchmark was run.
 
-Remaining: direct-eval preparation contexts, unsupported initializers, with
-object environments required by the pinned class-context fixture, and global
-zero-counter assertions.
+Direct eval now carries 16-bit caller flags and one shared private-name list per
+body. Parameters, spread calls, arrows, methods, constructors and field
+initializers use the existing eval helper; lexical arrows carry this/new.target
+in their existing cell. Parameter eval gets its own body-var environment, and
+sloppy bindings named eval no longer force native compilation. Classes containing
+eval are no longer blanket native islands. The catalog/preparser is unchanged.
+
+The eval/context and direct-class independent fixtures pass at infinity with
+zero first-use compiles, and at 2 with promotions. New coverage includes default
+parameters, escaped parameter closures, arrow this/new.target, spread eval,
+shadowed eval, constructor defaults, initializer eval, and method super eval.
+The eval-code/async-function optimized Test262 selection is running.
+Eval metadata adds ten bytes per site; private names are shared per body and
+interned as immutable unit data. Ordinary opcodes/calls acquire no eval work.
+
+Remaining: other unsupported initializers, with object environments required by
+the pinned class-context fixture, and global zero-counter assertions.

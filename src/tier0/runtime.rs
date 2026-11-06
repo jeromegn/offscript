@@ -670,6 +670,18 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
     handlers.push("local.get $scope local.get $this local.get $original_arguments local.get $function_scope local.get $pc i32.load offset=1 call $fs_tier0_recipe local.set $acc".into());
     handlers.push(derived_creator.replace(creator_call, "call $fs_tier0_recipe"));
     handlers.push(derived_creator.replace("local.get $original_arguments local.get $meta local.get $pc", "local.get $original_arguments local.get $function_scope local.get $pc").replace(creator_call, "call $fs_tier0_recipe"));
+    let direct_eval = format!("{refresh}
+        {} {} local.get $args ref.as_non_null local.get $scope local.get $function_scope
+        local.get $record i32.load offset=20 i32.const 4096 i32.and
+        if (result anyref) local.get $cell ref.as_non_null call $fs_derived_this_from_cell
+        else local.get $initialized call $fs_require_derived_this local.get $this end
+        local.get $record i32.load offset=20 i32.const 4096 i32.and
+        if (result anyref) local.get $cell ref.as_non_null i32.const 1 array.get $JSArgs
+        else local.get $meta ref.test (ref $FunctionMetadata)
+          if (result anyref) local.get $meta ref.cast (ref $FunctionMetadata) struct.get $FunctionMetadata $new_target else ref.null any end end
+        local.get $pc i32.load offset=10 local.get $pc i32.load offset=14
+        local.get $pc i32.load16_u offset=8 call $fs_direct_eval_with_base local.set $acc
+        ref.null $JSArgs local.set $args", get(1), get(3));
     handlers.push(format!("local.get $pc i32.load8_u offset=7 local.set $count
         ref.null any local.get $count array.new $JSArgs local.set $args
         i32.const 0 local.set $index
@@ -677,13 +689,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
           local.get $index local.get $count i32.ge_u br_if $done
           local.get $args ref.as_non_null local.get $index {} local.get $index i32.add table.get $fs_tier0_registers array.set $JSArgs
           local.get $index i32.const 1 i32.add local.set $index br $copy
-        end end
-        {} local.get $args ref.as_non_null local.get $scope local.get $function_scope local.get $this
-        local.get $meta ref.test (ref $FunctionMetadata)
-        if (result anyref) local.get $meta ref.cast (ref $FunctionMetadata) struct.get $FunctionMetadata $new_target else ref.null any end
-        i32.const -1 i32.const 0
-        local.get $pc i32.load8_u offset=8 call $fs_direct_eval local.set $acc
-        ref.null $JSArgs local.set $args", rd(5), get(1)));
+        end end {direct_eval}", rd(5)));
     handlers.push(format!("{} {} call $set_timeout local.set $acc", get(1), get(3)));
     handlers.push(format!("{} ref.cast (ref $Array) call $fs_spread_array_to_arguments call $fs_set_timeout_from_arguments local.set $acc", get(1)));
     handlers.push(format!("local.get $pc i32.load8_u offset=1 {} call $fs_tier0_intrinsic local.set $acc", rd(2)));
@@ -713,6 +719,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
          end end
          local.get $array i32.const 10 i32.const 0 call $bigint_from_digits");
     handlers.push("local.get $pc i32.load offset=1 local.get $pc i32.load offset=5 call $fs_tier0_bigint_literal local.set $acc".into());
+    handlers.push(format!("{} ref.cast (ref $Array) call $fs_spread_array_to_arguments local.set $args {}", get(5), direct_eval.replace("offset=10", "offset=9").replace("offset=14", "offset=13").replace("offset=8 call $fs_direct_eval", "offset=7 call $fs_direct_eval")));
     let lengths = [
         1, 1, 1, 1, 1, 9, 3, 3, 1, 5, 7, 5 + crate::lookups::SITE_BYTES, 8, 3, 3, 3, 3, 3, 3, 1, 5, 5, 5, 5, 3, 3, 3, 3, 3, 3,
         3, 3, 3, 3, 3, 3, 3, 1, 1, 1, 1, 1, 5, 1, 1, 1, 9, 5, 5, 7, 5, 3, 7, 3, 7, 5, 3, 1, 7, 3,
@@ -723,8 +730,8 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         1, 7, 3, 7, 5,
         1, 1, 1, 1, 8, 8, 5,
         5, 1, 1, 8, 8, 11, 11, 9,
-        5, 5, 5, 5, 9, 5, 3, 4, 5, 1, 1, 5, 5, 5, 1, 5,
-        1, 3, 4, 5, 9,
+        5, 5, 5, 5, 18, 5, 3, 4, 5, 1, 1, 5, 5, 5, 1, 5,
+        1, 3, 4, 5, 9, 17,
     ];
     debug_assert_eq!(lengths.len(), handlers.len());
     let dispatch = if tarnik_ast::keep_body("fs_tier0_loop") {

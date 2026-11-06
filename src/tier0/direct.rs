@@ -10,7 +10,7 @@ use foldhash::{HashMap as FastMap, HashMapExt, HashSet};
 // Stop at the first non-arrow: ordinary nested functions own their receiver.
 fn lexical_cell(catalog: &FunctionCatalog, f: &crate::function_catalog::Function) -> bool {
     if f.kind != Kind::Arrow { return false; }
-    if f.new_target || f.super_property || f.super_call { return true; }
+    if f.direct_eval || f.new_target || f.super_property || f.super_call { return true; }
     if !f.needs_this { return false; }
     let mut parent = f.parent;
     while let Some(id) = parent {
@@ -168,17 +168,6 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
                 .insert((block.span.start, block.span.end), id);
             walk::walk_static_block(self, block);
         }
-        fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
-            if matches!(&call.callee, Expression::Identifier(id) if id.name == "eval") {
-                let mut class = self.current;
-                while let Some(id) = class {
-                    let row = &self.catalog.classes[id as usize];
-                    self.catalog.native_classes.insert(row.start);
-                    class = row.parent;
-                }
-            }
-            walk::walk_call_expression(self, call);
-        }
         fn visit_property_definition(&mut self, p: &PropertyDefinition<'a>) {
             if p.value.is_some() {
                 let mut record = self.catalog.functions[0].clone();
@@ -296,6 +285,9 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
                     self.catalog,
                     &mut reason,
                 );
+                if body.is_none() && crate::lazy::stats() {
+                    eprintln!("ferroscript-direct-initializer-native: {}..{} {reason}", p.span.start, p.span.end);
+                }
                 self.retain(id, body);
             }
             walk::walk_property_definition(self, p);
@@ -323,6 +315,9 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
                 self.catalog,
                 &mut reason,
             );
+            if body.is_none() && crate::lazy::stats() {
+                eprintln!("ferroscript-direct-initializer-native: {}..{} {reason}", block.span.start, block.span.end);
+            }
             self.retain(id, body);
             walk::walk_static_block(self, block);
         }
