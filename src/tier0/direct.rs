@@ -613,7 +613,7 @@ pub(crate) fn emit(
     let root_scope = prepared.catalog.functions[0].scope;
     let mut free = Vec::new();
 
-    let mut blob = Vec::with_capacity(16 + active.len() * 20);
+    let mut blob = Vec::with_capacity(16 + active.len() * 24);
     blob.extend((identity.0 as u32).to_le_bytes());
     blob.extend(((identity.0 >> 32) as u32).to_le_bytes());
     blob.extend(identity.1.to_le_bytes());
@@ -627,6 +627,7 @@ pub(crate) fn emit(
         blob.extend((offset as u32).to_le_bytes());
         blob.extend(f.length.to_le_bytes());
         blob.extend(id.to_le_bytes());
+        blob.extend(u32::from(f.strict).to_le_bytes());
         let free_start = free.len() as u32;
         if global_names {
             for capture in
@@ -673,13 +674,19 @@ pub(crate) fn emit(
     // Neither their addresses nor descriptor IDs need a per-script index.
     for (index, &record) in active.iter().enumerate() {
         let f = &prepared.catalog.functions[record as usize];
-        let site = u32::try_from(base + 16 + index * 20)?;
+        let site = u32::try_from(base + 16 + index * 24)?;
         translator
             .module
             .unit_lazy_sites
             .as_mut()
             .unwrap()
             .push(site as usize + 16);
+        if f.kind == Kind::Function && !f.method && f.name.is_none()
+            && !f.generator && !f.asynchronous
+        {
+            recipes.insert(record, (Op::SiteClosure, site));
+            continue;
+        }
         let mut recipe = recipes::Direct::new(6);
         let named = !f.method
             && f.kind != Kind::Arrow
@@ -727,7 +734,7 @@ pub(crate) fn emit(
             });
             recipe.call("$fs_nonconstructible_without_prototype");
         }
-        recipes.insert(record, recipe.finish(&mut translator.module)?);
+        recipes.insert(record, (Op::RecipeClosure, recipe.finish(&mut translator.module)?));
     }
     if crate::lazy::stats() {
         let (interpreted, lazy) = active.iter().fold((0, 0), |(all, lazy), id| {
@@ -848,12 +855,13 @@ pub(crate) fn emit(
         for creation in std::mem::take(&mut body.creations) {
             let record = by_span[&(creation.start, creation.end)];
             let f = &prepared.catalog.functions[record as usize];
-            patches.push((id, creation.at, recipes[&record]));
+            let (opcode, address) = recipes[&record];
+            patches.push((id, creation.at, address));
             body.code[creation.at - 1] =
                 if lexical_cell(&prepared.catalog, f) {
                     Op::DerivedRecipeClosure
                 } else {
-                    Op::RecipeClosure
+                    opcode
                 } as u8;
         }
         for (at, kind, _, _, (start, end)) in std::mem::take(&mut body.islands) {

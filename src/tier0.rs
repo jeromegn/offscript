@@ -203,6 +203,7 @@ enum Op {
     Template,
     RegExp,
     InitializerName,
+    SiteClosure,
 }
 
 struct LexicalBinding { key: u32, flags: u32, release: bool }
