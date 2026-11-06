@@ -29,6 +29,28 @@ mod scratch_tests {
             function templates(input) {
                 return [`plain`, `value=${input}`, `${input?.value}:${outside}`, `nested=${`v=${input}`}`];
             }
+            function nullish(input) {
+                input ??= fallback;
+                return [input ?? missing ?? other, (input || other) ?? fallback,
+                    input ?? (other && last), (input ?? other) || last];
+            }
+            function labels(input) {
+                exit: { if (input) break exit; input++; }
+                again: while (input) { if (--input) continue again; break again; }
+                return input;
+            }
+            function exceptions(input) {
+                try { if (input) throw input; }
+                catch (error) { return () => error + outside; }
+                finally { cleanup(); }
+                try { return input; } finally { cleanup(); }
+            }
+            function optionalCatch(input) { try { return input; } catch { return outside; } }
+            function entries(input) {
+                for (let [key, value] of input) { use(key, value); }
+                for (var [first,, third,] of input) { use(first, third); }
+                return () => first;
+            }
             function constructors(C, a) {
                 return [new C, new C(a), new C.member(a).value,
                     new (a ? C : D)(...values), new new C()()];
@@ -90,8 +112,8 @@ mod scratch_tests {
                 ..crate::early_errors::options(Default::default())
             }).parse();
         assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
-        assert_eq!(parsed.preparsed_functions.len(), 23);
-        assert_eq!(parsed.preparsed_syntax_only, 23);
+        assert_eq!(parsed.preparsed_functions.len(), 30);
+        assert_eq!(parsed.preparsed_syntax_only, 30);
         let checked = crate::early_errors::semantics(Default::default())
             .with_preparsed_scopes(&parsed.preparsed_scopes).build(&parsed.program);
         assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
@@ -121,6 +143,11 @@ mod scratch_tests {
             "function f() { for (async of list) {} }",
             "function f() { for (const x;;) {} }",
             "function f() { for (let x = 1 of list) {} }",
+            "function f() { for (let [x, x] of list) {} }",
+            "function f() { for (let [x] = list of list) {} }",
+            "function f() { for (let [x];;) {} }",
+            "function f() { for (var [x], y of list) {} }",
+            "function f() { for (const [x] of list) { var x; } }",
             "function f() { for (var x, y in list) {} }",
             "function f() { for (a + b of list) {} }",
             "function f() { if (a) { const x = 1; const x = 2; } }",
@@ -142,6 +169,19 @@ mod scratch_tests {
             "function f() { return a ** b **; }",
             "function f() { return -a ** b; }",
             "function f() { return a ?? b || c; }",
+            "function f() { return a || b ?? c; }",
+            "function f() { return a ?? b && c; }",
+            "function f() { return a && b ?? c; }",
+            "function f() { label: { continue label; } }",
+            "function f() { label: { break absent; } }",
+            "function f() { label: { label: while (a) {} } }",
+            "function f() { label: let x; }",
+            "function f() { try {} }",
+            "function f() { try {} catch () {} }",
+            "function f() { try {} catch (error) { let error; } }",
+            "function f() { 'use strict'; try {} catch (arguments) {} }",
+            "function f() { try {} finally return 1; }",
+            "function f() { label: { function g() { break label; } } }",
             "function f() { return a?.b = c; }",
             "function f() { throw\n1; }",
             "function f() { let x = 1, x = 2; }",
@@ -253,6 +293,9 @@ mod scratch_tests {
             include_str!("../../tests/js/tier0-preparse-optional-chains.js").to_owned(),
             include_str!("../../tests/js/tier0-preparse-templates.js").to_owned(),
             include_str!("../../tests/js/tier0-preparse-methods.js").to_owned(),
+            include_str!("../../tests/js/tier0-preparse-labels-nullish.js").to_owned(),
+            include_str!("../../tests/js/tier0-preparse-try.js").to_owned(),
+            include_str!("../../tests/js/tier0-preparse-array-heads.js").to_owned(),
             "function outer(a) { var a; var alias; function alias() { return a; } function read() { return alias; } const b = 1; let c = 2; return [read, () => a + b + c]; }".to_owned(),
             "var outer = (a) => { let b = a; return (c) => (d) => { b += c + d; return b + this.offset; }; };".to_owned(),
         ];
@@ -511,6 +554,7 @@ pub(super) struct Accounting {
     arena_capacity: usize,
     source_bytes: usize,
     semantic: usize,
+    semantic_arena: (usize, usize),
     packed_scopes: usize,
     allocations: Vec<(Span, usize)>,
     references: Vec<usize>,
@@ -546,7 +590,7 @@ impl Accounting {
         let packed_scopes = packet_capacity * size_of::<oxc_ast::preparse::ScopeSummary<'_>>()
             + packets.iter().map(|p| p.declarations.capacity() * p.declarations.first().map_or(0, std::mem::size_of_val)
                 + p.references.capacity() * size_of::<(IdentifierReference<'_>, oxc_syntax::reference::ReferenceFlags)>()).sum::<usize>();
-        Self { arena: arena.used_bytes(), arena_capacity: arena.capacity(), source_bytes: program.source_text.len(), semantic: scopes.capacity_bytes(), packed_scopes, allocations, references: refs.counts }
+        Self { arena: arena.used_bytes(), arena_capacity: arena.capacity(), source_bytes: program.source_text.len(), semantic: scopes.capacity_bytes(), semantic_arena: scopes.arena_bytes(), packed_scopes, allocations, references: refs.counts }
     }
     pub fn report(&self, scoping: &oxc_semantic::Scoping, catalog: &FunctionCatalog, bodies: &FastMap<u32, PreparedBody>, root: &super::Body) {
         let deferred: Vec<_> = catalog.functions.iter().enumerate().map(|(i, _)|
@@ -606,7 +650,11 @@ impl Accounting {
             "arena_used_bytes": self.arena, "arena_capacity_bytes": self.arena_capacity,
             "borrowed_source_bytes": self.source_bytes, "full_body_capacity_bytes": body_bytes,
             "full_bodies": full_bodies, "largest_deferred_body_allocations": largest, "deferred_body_arena_bytes": bytes,
-            "semantic_capacity_bytes": self.semantic, "packed_scope_capacity_bytes": self.packed_scopes,
+            "semantic_capacity_bytes": self.semantic,
+            "semantic_arena_used_bytes": self.semantic_arena.0,
+            "semantic_arena_capacity_bytes": self.semantic_arena.1,
+            "semantic_flat_capacity_bytes": self.semantic - self.semantic_arena.1,
+            "packed_scope_capacity_bytes": self.packed_scopes,
             "deferred_semantic_payload_bytes": semantic_payload, "total_semantic_payload_bytes": total_semantic_payload, "catalog_capacity_bytes": catalog_bytes,
             "functions": catalog.functions.len() - 1, "deferred_functions": deferred.iter().filter(|&&d| d).count(),
             "deferred_references": references, "total_references": self.references.iter().sum::<usize>(),
