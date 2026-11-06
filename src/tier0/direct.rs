@@ -338,6 +338,7 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
     });
     let deferred_root = root.as_ref().is_none_or(|body| !supported(body));
     let root = if deferred_root {
+        if crate::lazy::stats() { eprintln!("ferroscript-direct-root-native: {reason}"); }
         // The script still validates in full. Only execution asks the native
         // compiler for an unsupported root; preparation retains no native AST.
         super::emit_body(

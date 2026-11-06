@@ -64,7 +64,14 @@ fn run_parts_initial(parts: &[String], independent: bool, options: crate::Javasc
         eprintln!("independent tier0: {} heat promotions, {} first-use native contexts, {} first-call native bodies", totals.heat_promotions, totals.first_use_compilations - totals.first_use_body_compilations, totals.first_use_body_compilations);
         let interpreted = runtime.get_global(&mut store, "global/fs_tier0_entries").unwrap().get(&mut store).i32().unwrap();
         if parts.iter().any(|part| part.contains("linked units passed")) { assert!(interpreted > 0, "linked scripts must execute bytecode"); }
+        if parts.iter().any(|part| part.contains("tier0 using cleanup ok") || part.contains("using in for head ok")) {
+            assert_eq!(totals.first_use_compilations - totals.first_use_body_compilations, 0,
+                "resource owners must not defer a native script preparation context");
+        }
         if threshold != 2 {
+            if parts.iter().any(|part| part.contains("tier0 using cleanup ok")) {
+                assert_eq!(compilations, 0, "synchronous resource scopes stay entirely interpreted");
+            }
             assert_eq!(totals.heat_promotions, 0, "no heat promotions below the threshold");
             // Native-only functions and borrowed helpers compile on first use,
             // including at infinity. Bytecode-backed functions must stay cold.
