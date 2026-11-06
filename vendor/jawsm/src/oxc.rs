@@ -2649,6 +2649,19 @@ impl WasmTranslator {
                 .into_iter()
                 .map(|id| crate::Identifier::new(self.interner.get_or_intern(id.name.as_str())))
                 .collect();
+            // Annex B can merge a simple catch/var redeclaration into a root
+            // semantic symbol. At these use sites it still shadows the global.
+            // Update the existing fast-path proof once per catch, rather than
+            // searching lexical frames on every identifier read or assignment.
+            let catch_name = catch.param.as_ref().and_then(|parameter| {
+                matches!(parameter.pattern, BindingPattern::BindingIdentifier(_))
+                    .then(|| names[0].sym())
+            });
+            let restore_global = catch_name.is_some_and(|name| {
+                self.nested_names.as_mut().is_some_and(|names| names.insert(name))
+            });
+            let undefined_reads = self.undefined_reads;
+            if catch_name == self.undefined_reads { self.undefined_reads = None; }
             self.push_lexical_shadows(names.iter().cloned());
             if let Some(parameter) = &catch.param {
                 let thrown = self
@@ -2685,6 +2698,10 @@ impl WasmTranslator {
             }
             handler.extend(self.oxc_block(&catch.body));
             self.pop_lexical_renames();
+            if restore_global {
+                self.nested_names.as_mut().expect("catch global proof").remove(&catch_name.unwrap());
+            }
+            self.undefined_reads = undefined_reads;
             self.tail_call_barrier_depth = barrier + 1;
             body = vec![W::r#try(body, vec![("$JSException".into(), handler)], None)];
         }
