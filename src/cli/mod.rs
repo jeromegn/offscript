@@ -770,7 +770,7 @@ pub fn run() -> Result<()> {
                     lazy.batch_bytes = 1;
                 }
                 ferroscript::run_lazy_program_with_reclaimer(&source, &lazy, run_options(),
-                    Some(ferroscript::native_allocator::release_unused_memory))?;
+                    Some(ferroscript::native_allocator::release_all_unused_memory))?;
                 return Ok(());
             }
             // A program compiled lazily otherwise runs only in this process:

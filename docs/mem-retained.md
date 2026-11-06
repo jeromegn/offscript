@@ -1,129 +1,135 @@
-# Host startup text and relocation data
+# Page preparation retention
 
-Branch `agent/mem-retained`, merged `a71575b5` at `6383d57d` (unit cache
-identity v86). This session changes only Linux x86-64 optimized CLI placement
-hints and diagnostic tools. Evidence is under `target/mem-retained/session11/`
-(uncommitted). Previous allocator, borrowed-manifest and lazy-compiler changes
-remain in effect.
+Branch `agent/mem-retained`, based on `02e591da`. First win: `f15b7b33`;
+following commit reclaims the oversize arena. Evidence is under
+`target/mem-retained/session12/` (uncommitted). Unit/runtime formats unchanged.
 
-## Cost and change
+## Cost and changes
 
-A cached runtime still touches scattered executable pages during host setup,
-metadata decoding, source preparation and teardown. Linux fault-around maps
-neighboring functions that were never executed. This is fixed process startup
-cost, rather than per-guest-operation allocation traffic.
+A large tier 0 CLI preparation deferred its allocator release until the first
+native compiler view. Freed preparation pages therefore overlapped runtime
+startup and that view's construction (the page reaches it through Function).
+The callback also purged only the current thread's ordinary jemalloc arena.
+The separate oversize arena retained 68 MiB of dirty capacity after execution.
+This was bounded allocator decay, not live JavaScript data or an unbounded leak.
 
-The startup layout adds 112 function-section hints from cached-runtime,
-source-cold print/dom-shim fault and instruction samples. Moving those functions
-together avoids bringing in cold neighbors. No code is removed, no calls are
-redirected, and no runtime allocation, copying, cache or retention is added.
-Unmatched sections keep ordinary placement. Existing platform/profile guards
-and `FERROSCRIPT_HOST_STARTUP_LAYOUT=0` still apply. Runtime and unit formats
-are unchanged; no additional cache identity bump is needed.
+For an uncached tier 0 source of at least 1 MiB with a host release callback:
+release idle scratch and call the callback once the unit owns its link data,
+then preserve the existing callback after native-view construction. The CLI
+now supplies `native_allocator::release_all_unused_memory`, using jemalloc's
+public all-arena purge sentinel, including oversize extents. Existing
+`release_unused_memory` keeps its thread-only semantics. Other embedders must
+explicitly choose the process-wide API; library allocation policy is unchanged.
+Small scripts and cache hits keep their paths. Live scratch, source, metadata,
+GC objects and buffers on other threads are not freed by a purge.
 
-`bench/tier0/host-resident-profile.py` reads present PTE bits from a stopped
-process's pagemap, or saved file-page offsets, and intersects them with ELF
-sections and symbol extents. JSON includes attribution by defining crate and
-function, with padding separate and overlapping aliases counted once.
-Generic instantiations belong to their defining crate (for example core drop
-code), not necessarily to the type appearing in their arguments. These are
-resident bytes, **not executed instructions**; mincore alone cannot establish
-process RSS. Example:
-
-```
-python3 bench/tier0/host-resident-profile.py --binary PATH --pid PID --output OUT.json
-```
-
-`host-text-profile.py` now documents instruction sampling and preserves the
-loader-metadata boundary symbols when regenerating the linker script. It
-previously dropped these required symbols. Missing hints remain harmless.
+There are no additional allocations or representations on the execution path;
+the all-arena control uses a constant C string. Source/descriptors remain
+shared/owned as before. Transport is already dropped after linking and before
+guest execution. GC policy is unchanged: it is a small part of this workload.
+Existing 64 MiB scratch caps, two-second expiry and explicit release remain.
 
 ## Focused measurements
 
-Release CLIs, one compiler/Rayon thread, cached runtime/engine artifacts,
-source-cold private cache per process. Artifacts are rekeyed between the
-layout-only binaries; runtime formats and content are identical. Every run
-checks exact output. These are focused comparisons, not checkpoint gates.
-The page is dom-shim + base from the earlier e2e fixture.
+Release CLI, CPU 9, one compiler/Rayon thread, fixed runtime/engine artifacts
+cached, script units cold. Same concatenated dom + base + check fixture as
+`bench/tier0/e2e.py`; this is one prepared script, not Bowser's independent
+per-script worker lifecycle. Exact output checked on every measured run.
+Seven alternating triples, direct-child wait4 medians:
 
-Nine alternating pairs on CPU 9, direct-child wait4 medians:
-
-| Workload | Peak RSS KiB before -> after | Minor faults before -> after |
+| Workload | Peak RSS KiB baseline / early / final | Minor faults baseline / early / final |
 | --- | ---: | ---: |
-| print(0) | 19,292 -> **18,440** | 1,571 -> **1,568** |
-| dom-shim.js | 20,816 -> **19,648** | 1,659 -> **1,650** |
-| dom + base page | 116,308 -> **115,484** | 24,781 -> **24,768** |
+| print(0) | 18,616 / 18,552 / 18,652 | 1,567 / 1,569 / 1,570 |
+| dom-shim.js | 19,636 / 19,804 / 19,744 | 1,650 / 1,653 / 1,651 |
+| dom + base page | 115,432 / 105,052 / 93,108 | 24,776 / 25,438 / 25,429 |
 
-Page perf medians: instructions 1,249,849,321 -> 1,249,815,923 (-0.003%);
-cycles 898,063,237 -> 899,618,519 (+0.17%); user page faults
-24,096 -> 24,109 (+0.054%). CLI size is unchanged: **88,833,192 bytes**.
+Final page peak is **19.34% lower**, direct-child faults **2.64% higher**.
+Perf medians, baseline -> final: instructions 1,249,880,223 -> 1,247,113,929
+(-0.22%); cycles 905,428,710 -> 867,405,021 (-4.2%, shared-host noise applies);
+user faults 24,097 -> 24,764 (+2.77%). A previous five-pair comparison gave
+115,152 -> 92,928 KiB, faults 24,787 -> 25,510, instructions unchanged and
+cycles +0.94%. Thus no precise cycle improvement is claimed.
 
-An earlier seven-pair CPU 10 run gives print/dom/page peak RSS
-19,344/20,804/116,164 -> 18,624/19,500/113,076 KiB, with faults
-1,571/1,661/24,776 -> 1,571/1,645/24,761. Instructions rose 0.015%; cycles
-rose 5.7%. The quieter repeat above did not reproduce the cycle increase.
-A byte-identical safe-ICF control also had a 19% cycle difference on CPU 10;
-shared-host timing and allocator decay make small RSS/cycle changes noisy.
-The repeated small-script RSS reduction and text attribution support the win;
-no precise page-RSS saving beyond the reported medians is claimed.
+The first commit's five-pair result: page 115,604 -> 104,644 KiB; faults
+24,760 -> 25,440; instructions unchanged. Its print/dom peaks were
+18,308/19,584 -> 18,408/19,488 KiB, faults 1,569/1,648 -> 1,565/1,646.
 
-## Attribution and remaining data
+Uninstrumented final binary: 88,917,944 bytes vs baseline 88,833,192 (+0.095%).
+The default release executable was restored after diagnostic builds and is
+byte-identical to the measured `cli-final` (SHA256 starts c7efcf0fb27e7e8ce230).
 
-End-of-print pagemap snapshots (diagnostic preload only): resident host text
-7,402 -> 6,806 KiB. A separately stopped, freshly prepared
-`print(0); while(true) {}` process gives 7,598 -> 6,842 KiB. Source-cache hits
-omit preparation code, so these must not be compared with source-cold runs.
-The preload snapshots attribute resident text as follows (KiB):
+## Physical attribution and lifetime
 
-| Defining crate/group | Before | After |
-| --- | ---: | ---: |
-| ferroscript | 1,205 | 1,076 |
-| core | 1,169 | 990 |
-| alloc | 642 | 542 |
-| wasmtime | 569 | 564 |
-| std | 449 | 424 |
-| hashbrown | 377 | 368 |
-| wasmtime_internal_cranelift | 198 | 146 |
-| Boa crates combined | 269 | 226 |
+Normal-build smaps at final guest completion, Store/modules still live:
 
-Large resident neighbors include wasmparser's Operator formatter and compiler
-translation code. Their residency does not show they run on a cache hit.
-No Boa usage was edited. Anonymous/C/padding and generic core code prevent
-these crate totals from being a complete subsystem ownership attribution.
+| Group | Resident KiB |
+| --- | ---: |
+| Host executable text, rodata, RELRO and BSS | 27,552 |
+| Wasm native code/module mappings, including 8 KiB dynamic code | 9,504 |
+| Shared runtime manifest | 1,024 |
+| Unique exported linear memories | 6,444 |
+| Wasm GC heap | 4,096 |
+| Other native allocations, system libraries, stacks and bookkeeping | 18,496 |
+| Total | 67,116 |
 
-There are **71,827 relative relocations**. `.data.rel.ro` contains 42,611
-pointers into rodata, 14,644 into text, and 4,218 into RELRO itself.
-The loader writes 291 RELRO pages and 21 GOT pages. Resident section bytes
-remain about 1,164 KiB RELRO and 78 KiB GOT after placement. Packing input
-records cannot eliminate these relocated target pages.
+Baseline guest completion was ~103 MiB (64 MiB anon + 39 MiB file); final is
+~65.5 MiB (27 MiB anon + 38 MiB file). Final after Store teardown but before
+caller module handles drop: ~55.5 MiB. A diagnostic destructor captures both
+binaries after the run returns, before exit: three alternating pairs give
+87,164 -> 49,104 KiB RSS and 56,084 -> 17,816 KiB Anonymous. The same tiny
+preload captures both; these are separate diagnostics, not benchmark results.
 
-Tested `-Wl,--icf=safe`: byte-identical CLI, no benefit. Tested
-`-Wl,-z,pack-relative-relocs`: `.rela.dyn` shrinks to 3,432 bytes plus a
-20,472-byte RELR section; CLI shrinks 1,703,192 bytes to 87,130,000.
-Five CPU 9 pairs give print/dom/page faults 1,567/1,649/24,769 ->
-1,541/1,623/24,748. Peak RSS 18,544/19,624/115,404 ->
-18,344/19,844/115,164 KiB; no consistent RSS gain. RELRO/GOT sizes remain
-unchanged. This adds `GLIBC_ABI_DT_RELR` (glibc 2.36), so it is **not enabled**:
-the current mandatory baseline stays glibc 2.34. Existing consumed-RELA
-page discard already removes most steady input residency.
+Final peak (~91 MiB) occurs before execution, during preparation; native-view
+construction and execution stay below it. Preparation internals remain with
+mem-prep/prep-wall. GC is 4 MiB resident / 3.28 MiB allocated, with four minor
+collections and no heap growth. Exported table slots total 4,514 (includes
+aliases); table storage is not the multi-megabyte gap. Module mappings are
+mostly the fixed shared runtime/engines, not script-specific native code.
 
-Further data reduction needs fewer absolute pointers, not just relocation
-packing. One anonymous 70,512-byte char-to-slice table matches regex-syntax's
-simple case-fold table; TypeScript diagnostic tables are another candidate.
-Compact offsets or narrower dependency features merit separate validation;
-blanket Unicode disabling, unsafe ICF and changing PIE are not proposed.
+Before linking: transport has 1,585,035 Wasm bytes, 4,702,928 data bytes and
+538,840 name bytes. Source + compact descriptors account for ~4.1 MB; shared
+context-map overhead is excluded. Transport drops before execution; source
+is required for lazy emission, promotion and reflection. No catalog/AST is
+owned by the built unit. Cached compiler views and bounded source/program
+registries survive the page; they are distinct from idle parse scratch.
 
-## Validation and integration
+## Heap accounting and diagnostic limits
 
-Release CLI exact-output checks pass at threshold 2 for
-`tier0-deferred-name-integrity`, `tier0-linked-units`, `intl-number-format`
-and `temporal-zoned`; CLI help passes. All measured print/dom/page runs pass.
-Diagnostic scripts compile, and attributed function-byte totals equal the
-executable section-byte totals in both saved captures. Diff whitespace and
-`scripts/agents.py check --path .` pass.
+Opt-in load timings now report jemalloc allocated/active/resident/metadata
+when built with `--features tikv-jemalloc-sys/stats`. Normal builds have no
+allocator counters. Instrumented binaries are not used for performance data.
+At guest completion both builds have ~15 MB live jemalloc allocations; after
+Store/caller teardown both have ~10.1 MB live and ~11.6 MB active. Live data
+is essentially unchanged. Post-teardown oversize dirty capacity falls from
+17,408 pages (68 MiB) to zero. Total allocator mapped + retained virtual
+capacity stays exactly 132,644,864 bytes; purge moves extents to decommitted
+retention, rather than unmapping address space. It does not bound virtual
+address reservations or reclaim live caches.
 
-No local Test262 or checkpoint gates were run. Integrator Test262 selections:
-`language/expressions/call`, `language/expressions/new`, `intl402/NumberFormat`.
-Next: run the integrator's quiet gates and refresh hints after Boa removal.
-Residual text is still mostly fault-around neighbors; RELRO remains dirty
-because its absolute pointer targets must retain relocated values.
+Smaps is the physical RSS authority; allocator resident/dirty estimates can
+include untouched pages. Load diagnostics now sum all VMAs within a memory's
+range and avoid duplicate memory exports: the old base-VMA lookup reported
+under 1 MiB linear residency, missing grown anonymous segments. A partially
+overlapping resident VMA reports unknown, rather than counting neighbors.
+FERROSCRIPT_LOAD_SMAPS_DIR also captures native-view/reclamation boundaries
+and Store teardown. Diagnostics do not run in performance measurements.
+
+## Validation and next step
+
+Focused linked tier 0 corpus: tier0-linked-units and
+tier0-deferred-name-integrity at threshold 2, both optimization settings pass.
+Encode-checked final CLI runs of those fixtures and lazy-recovery-reflection
+pass at thresholds 2 and inf. Reflection is padded beyond 1 MiB to exercise
+the actual callback while checking Unicode source, aliases and promotion.
+An initial misplaced filter ran unrelated ignored probes: six lacked their
+required env inputs and one requires a dynamic compiler. The corrected
+focused invocation passes. Whitespace and `agents.py check --path .` pass.
+
+Integrator Test262 selections: built-ins/Function/prototype/toString and
+language/function-code. No runner, adapter, gates or agent scripts changed.
+Risk: a process-wide purge can increase future allocation faults on other
+threads; the CLI chooses it at completed large preparations, while embedders
+retain an explicit choice. Local fault increases remain below 5%.
+Next: reduce preparation peak in its owning lanes; Boa removal can reduce
+host text/native metadata. Do not tighten the GC heap to target allocator
+retention. Independent-script worker idle release needs its own host evidence.
