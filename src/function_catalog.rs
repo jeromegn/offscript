@@ -43,7 +43,7 @@ pub(crate) enum SyntheticBinding {
     Global,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Function {
     pub start: Position,
     pub end: Position,
@@ -130,6 +130,10 @@ pub(crate) struct EnclosingContext {
 pub(crate) struct FunctionCatalog {
     /// Target call policy, used only during direct bytecode emission.
     pub legacy_timers: bool,
+    pub direct: bool,
+    pub initializer_names: std::collections::HashMap<u32, String>,
+    pub native_classes: std::collections::HashSet<u32>,
+    pub field_initializers: std::collections::HashMap<(u32, u32), u32>,
     pub enclosing: EnclosingContext,
     pub functions: Vec<Function>,
     pub scopes: Vec<Scope>,
@@ -182,6 +186,10 @@ impl FunctionCatalog {
             + self.names.capacity() * size_of::<Box<str>>()
             + self.names.iter().map(|s| s.len()).sum::<usize>()
             + self.class_symbols.capacity() * (size_of::<(u32, u32)>() + 1)
+            + self.field_initializers.capacity() * (size_of::<((u32, u32), u32)>() + 1)
+            + self.initializer_names.capacity() * (size_of::<(u32, String)>() + 1)
+            + self.initializer_names.values().map(String::capacity).sum::<usize>()
+            + self.native_classes.capacity() * (size_of::<u32>() + 1)
     }
 }
 

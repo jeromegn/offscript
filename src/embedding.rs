@@ -16,6 +16,10 @@ pub struct State {
 #[derive(Clone, Copy, Debug, Default, serde::Serialize)]
 pub struct LazyTotals {
     pub compilations: u64,
+    /// Batches requested by a bytecode function reaching its call threshold.
+    pub heat_promotions: u64,
+    /// Batches requested by contexts without an interpreted body.
+    pub first_use_compilations: u64,
     pub translations: u64,
     pub translation_cpu_ms: f64,
     pub native_cpu_ms: f64,

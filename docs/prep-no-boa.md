@@ -1,135 +1,86 @@
-# Oxc-only preparation gate repairs
+# Direct tier-0 creation and evaluation
 
-Base: `4306de2c` on `agent/prep-no-boa`. Preserve direct data-segment indexing
-and oxc-only script preparation; no whole-script Boa preparation fallback.
+Base: `5ecb6039`, branch `agent/prep-no-boa`. No Boa parsing or native
+lowering during direct script preparation. Cache identity: v56.
 
-## Corpus repairs
+## Class evaluation
 
-- Identify creations by full byte span. Concise arrows can share an end offset
-  with their returned arrow/function; end-only keys selected the wrong body.
-- Deferred script entries use an unused caller-this parameter. Native script
-  lowering owns its top-level/static `$this` local; duplicate names invalidated
-  Wasm for roots containing static class initialization.
-- Keep native owners for declaration-pattern islands that need new.target.
-  The pattern ABI carries the var Scope where expression islands carry metadata.
-- Computed instance fields use opaque, unit-local raw keys in their private
-  captured scope. Their debug spellings must not become public canonical names
-  after user maps have already interned identical strings.
-- Direct CLI bytecode calls the existing timer intrinsic. Ordinary calls use
-  two registers without an argument-array allocation or first-use native compile;
-  spread calls use the existing bulk argument helper. Browser calls still resolve
-  the browser global. The catalog carries this temporary target emission policy.
+Oxc emits class declarations/expressions, inferred names, heritage, constructor
+creation, methods/accessors, computed keys, fields, private environments and
+static blocks directly. A fixed typed intrinsic dispatch reads the existing
+bounded register window; it allocates no JS argument array and crosses no host
+boundary. Helpers are the same runtime operations used by native lowering.
+Class source descriptors retain whole-class text and the constructor's lazy ID.
 
-Cache identity: v55 (new bytecode timer operations and preparation behavior).
-No new process cache or retained parser tree. Full-span keys add four bytes of
-key payload per reachable-emission map entry; these maps die after preparation.
-Raw field keys retain debug bytes but no canonical-name entry. General contextual
-native compilation remains a first-use cost.
+Constructors and methods use existing super/new.target/private bytecode.
+Contextual arrows capture the shared receiver cell and home object. Private
+slots follow native declaration order, including complementary accessor pairs.
 
-Validation: focused seven-file corpus at threshold 2, both optimizer settings:
-14 cases, 110 interpreter entries, 68 native compilations, zero failures.
-At inf the same selection passes 14 cases, 788 interpreter entries and 30
-native compilations. Both runs include the register-leak checks.
+Field/static-block callbacks are internal interpreted bodies with promotion
+explicitly disabled. Initializer expressions are emitted before their class;
+an unsupported initializer preserves the complete native class fallback.
+Static blocks borrow their statement slice without copying the oxc AST.
+Static initialization follows all computed keys and method installation.
+Instance brands precede instance fields. Instance initializer state is rooted
+through its constructor's otherwise unused receiver slot, and dies with it.
+Classes involving direct eval preserve the existing native context fallback.
 
-## Logical assignment
+Costs: fields retain one internal Function per initializer, a linked field entry
+(four reference fields and one i32), and one two-reference head/tail container
+per constructor with instance fields/brands. This avoids a process/store-global
+root and quadratic appends, but costs more guest objects than a compact field
+record would. Static callbacks are released after evaluation. Ordinary classes
+without fields allocate no field container. Preparation-only field/name maps are
+included in catalog memory accounting and die after emission. Callback bodies
+are eagerly emitted; lazy body emission remains a separate optimization.
 
-Emit &&= and ||= with the same single-reference, conditional-store bytecode path
-as ??=. Previously an ordinary logical assignment forced a native owner/root.
-This avoids the invalid deferred-root path for computed class-field keys and
-keeps reference/key/RHS evaluation lazy. The regression checks class keys,
-getter/setter counts and single evaluation of the base and key.
+The direct island planner now visits other declarators in a declaration that
+contains a class, and visits heritage/computed-key expressions. Missing those
+sites silently forced the enclosing 2.66 MB base function native in the first
+measurement; the corrected result below is the useful class checkpoint.
 
-Focused encode-checked corpus: 2 optimizer variants, 12 entries and 12 native
-compilations, zero failures. All 16 previously lost Test262 variants pass in both fast and optimized
-configurations. A broader class run was stopped after 3,350 passing variants;
-full-directory comparison belongs to lane-check.
+## Compiler telemetry
 
-## Deferred native batching and page execution
+`LazyTotals` preserves `compilations` and adds `heat_promotions` and
+`first_use_compilations`, including native-cache installations. The interpreter
+directory classifies the requested function, including independent namespaces.
+Independent tests assert zero heat promotions below the threshold and report
+first-use native compiles. Stats print batch membership by construct. Counts
+include speculative siblings selected by the existing source-size batching.
 
-The full-span identity fix also restores dom-shim+base execution. The plain CLI
-probe prints `object,object,object,undefined`, matching the page check.
+## Measurements
 
-Direct initial and independent units partition native preparation contexts
-separately from call-count promotions. Native contexts compile together in source
-order, within one script and at most 64 KiB of total source per batch; oversized
-individual contexts stand alone. Installation caches every sibling body normally,
-so later evaluation creates fresh source values without recompiling helpers.
-Ordinary promotions keep their configured source/adaptive/profile batch policy.
+Single-CPU `e2e.py`, shared engines, one repetition; page output matches.
+Historical baseline supplied by integrator: 84.2G instructions, 23 batches,
+1,551 functions / 1.37 MB of source.
 
-Partitioning retains only immutable batch membership. Temporary ID lists and a
-one-byte-per-descriptor membership vector die after preparation. It avoids making
-and discarding singleton helper batches. No host/Wasm crossing or queue is added.
-This can compile unused sibling helpers and retain their native code until the
-existing program/cache lifetime ends; source bytes bound each speculative batch,
-not total live code or compiler IR expansion.
+| Step | Page instructions | Native batches | First-use membership |
+| --- | ---: | ---: | --- |
+| Classes, corrected | 22,354,468,036 | 2 | 0 classes; 16 objects; 3 templates; 149 suspension creators; 249 regexps |
 
-Focused encode-checked corpus at 2: 16 optimizer variants, 122 interpreter entries,
-62 native compilations, zero failures. Boundary unit check covers exact-budget,
-oversized contexts, separate scripts, separate promotions and adaptive policy.
-The plain page probe drops from 1,377 singleton native batches to 23 batches;
-1,551 descriptors compile instead of 1,377, with 1,369,331 vs 1,361,255 source bytes.
-These counts are execution diagnostics, not an instruction/RSS measurement.
+The first-use batch contains 417 functions / 55,884 source bytes; the other batch
+is one heat promotion (46 bytes). Page time 3.04 s, peak RSS 242,952 KiB.
+The discarded planner-blocked run was 292.14G, compiling the entire base owner.
 
-The integrator's richards samples have zero steady compiles and zero steady
-interpreter entries. Its 36 native compiles occur in warmup. Thus first-use
-compilation does not explain the reported +5.99% steady instruction regression.
+Base-only `tier0_prepare base.js total`, acknowledged perf FIFO, `instructions:u`:
+3,450,399,670 instructions, 0.464 s, shared entry, 3,598,851 unit Wasm bytes.
+Preparation emits 15,155 reachable interpreted bodies instead of retaining their
+native class owners. This is above the supplied 1.63G preparation result; eager
+bytecode/body metadata is now the cost to address, not restored Boa preparation.
+No RSS saving is inferred from native batch reduction.
 
-## Promotion global-name proof
+## Focused validation and integration
 
-Direct preparation previously discarded the native global-name proof entirely.
-Promoted functions now retain only their non-global capture keys (without fixed
-slot claims) and use the existing native global-name fast path for other names.
-Any dynamic scope in the original script disables that proof. Context helpers
-keep their general borrowed-frame lowering. Declaration self references keep
-root/global versus block-local resolution through the sparse capture list.
+- Infinity corpus: 8 optimizer variants, 634 interpreter entries, 4 native
+  compilations, zero failures (includes regexp/object contexts not yet ported).
+- Threshold-2 class constructor selection: 4 optimizer variants, 84 entries,
+  42 native compilations, zero failures.
+- Test262 class definition/name-binding: 142/142 pass.
+- Class elements: 3009/3049 initially pass; after context/home-object fixes,
+  14/40 failed variants recover. The remaining 26 also fail with tiering off
+  (24 private-eval dynamic-compiler failures, 2 unsupported private patterns).
+- Agent workflow check passes. The pre-existing Cargo.lock change is excluded.
 
-Expected benefit is fewer outer-scope walks per promoted global read; no new
-richards measurement was run because checkpoint measurements belong to the
-integrator. The saved richards samples already establish that its regression is
-steady native execution rather than first-use compilation. Sparse capture tuples
-add retained program data (12,920 tuples for the combined base-page probe), while
-avoiding a tuple for every global reference. Actual resident memory is not inferred
-from this representation change.
-
-Encode-checked context selection: 24 optimizer variants, 182 interpreter entries,
-75 native compilations, no failures. New promotion/global-name regression: both
-optimizers pass. Existing direct initial/independent/cache-roundtrip linking test
-passes at inf and 2 with both optimizers. Agent workflow check passes.
-
-The single permitted end-to-end measurement (v54) completes with the expected
-page output: 176.233G instructions, 20.678s, 231,428 KiB peak RSS, 23 native batches.
-This greatly exceeds the supplied historical 5.03G whole-script result. Native
-translation accounts for about 4.36s and Wasmtime/link for 14.62s in this run.
-This identifies optimizing cold preparation contexts as a remaining major cost;
-the result is not evidence of an end-to-end speedup.
-
-Integrator paths: language/expressions/class, language/statements/class,
-language/expressions/arrow-function, language/statements/with.
-
-## Cold-context compiler tier correction
-
-The v54 end-to-end result above exposed an incorrect compiler-tier boundary:
-all tiered-program batches used optimizing Wasmtime compilation, including cold
-preparation contexts whose first use blocks the script. `batch_full_tier` now
-uses the quick tier for batches consisting entirely of preparation contexts.
-Hot promotions retain full optimization; FERROSCRIPT_LAZY_TIER=full still forces
-it explicitly. Native-cache keys include this per-batch decision and quick
-compiler settings. Quick batches also skip the full-tier loop-reader pass.
-
-The final plain page probe completes with the expected output and 23 batches /
-1,551 descriptors. Its unpinned phase diagnostics are not equivalent to the
-single-CPU e2e measurement. No second e2e measurement was run: final-head
-instructions, RSS, richards and preparation gates remain the integrator's work.
-Expected benefit is lower first-use compiler work, with potentially slower native
-execution of unsupported cold descendants; no hot promotion policy changed.
-
-Final focused encode-checked corpus at 2: 18 optimizer variants, 140 entries,
-78 compilations, zero failures. Updated boundary test checks cold-versus-hot
-compiler policy. Optimized Test262 context/class-loss selection: 841/841 pass;
-fast context selection: 825/825 pass. Full class directories are still requested
-for lane-check, along with the context paths listed above.
-
-Final inf corpus: 18 optimizer variants, 980 entries, 18 compilations, zero
-failures. Both new JS fixtures also pass as ordinary modules with default and
-unoptimized options (4 cases). Final fast class-loss selection passes 16/16.
-The pre-existing Cargo.lock ordering change is left uncommitted.
+Gate directories: `language/statements/class`, `language/expressions/class`.
+Next steps: direct object methods/accessors, templates, suspension creators;
+then rerun the focused selection with optimization enabled and independent units.

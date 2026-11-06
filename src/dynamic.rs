@@ -2318,6 +2318,33 @@ fn compile_lazy<T: crate::embedding::Host>(
     let mut lookup_time = std::time::Duration::ZERO;
     let mut translation_time = std::time::Duration::ZERO;
     let profiling = caller.data().ferroscript().lazy_profiles.is_some();
+    // The directory is authoritative even for independently linked namespaces
+    // and native-only function bodies (which have no preparation context tag).
+    let heat_promotion = if profiling || crate::lazy::stats() {
+        runtime.get_global(&mut *caller, "global/fs_tier0_directory")
+            .and_then(|global| global.get(&mut *caller).i32())
+            .filter(|&directory| directory > 0)
+            .and_then(|directory| memory.data(&*caller).get(directory as usize + id as usize * 4..directory as usize + id as usize * 4 + 4))
+            .is_some_and(|word| word != [0, 0, 0, 0])
+    } else { false };
+    if crate::lazy::stats() {
+        let mut constructs = [0usize; 8];
+        for id in ids.iter() {
+            let kind = match program.contexts.get(&id).and_then(|context| context.preparation) {
+                Some(17 | 23 | 28 | 29) => 0,
+                Some(18) => 1,
+                Some(30) => 2,
+                Some(22 | 24) => 3,
+                Some(16) => 4,
+                Some(27) => 5,
+                Some(_) => 6,
+                None => 7,
+            };
+            constructs[kind] += 1;
+        }
+        eprintln!("ferroscript-lazy-constructs: {} class={} object={} template={} suspension-creation={} regexp={} pattern={} other-context={} body={}",
+            if heat_promotion { "heat" } else { "first-use" }, constructs[0], constructs[1], constructs[2], constructs[3], constructs[4], constructs[5], constructs[6], constructs[7]);
+    }
     let mut translation_cpu_ms = 0.;
     let mut phases = Vec::new();
     let mut attempts = 0;
@@ -2357,6 +2384,8 @@ fn compile_lazy<T: crate::embedding::Host>(
             host.record_linked_lazy_batch(id_base, batch, program.batches());
             if profiling {
                 host.lazy_totals.compilations += 1;
+                if heat_promotion { host.lazy_totals.heat_promotions += 1; }
+                else { host.lazy_totals.first_use_compilations += 1; }
                 host.lazy_totals.link_cpu_ms += crate::timings::cpu_ms() - link_cpu;
             }
             return Ok(entry);
@@ -2425,6 +2454,8 @@ fn compile_lazy<T: crate::embedding::Host>(
     if profiling {
         let totals = &mut caller.data_mut().ferroscript_mut().lazy_totals;
         totals.compilations += 1;
+        if heat_promotion { totals.heat_promotions += 1; }
+        else { totals.first_use_compilations += 1; }
         totals.translations += attempts;
         totals.translation_cpu_ms += translation_cpu_ms;
         totals.native_cpu_ms += native_cpu;

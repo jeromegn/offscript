@@ -59,10 +59,13 @@ fn run_parts_initial(parts: &[String], independent: bool, options: crate::Javasc
     if let Some(threshold) = lazy.and_then(|lazy| lazy.tier_threshold) {
         // Cached native installations count as tier-up too; detailed profiles
         // only describe newly compiled batches, so their length misses cache hits.
-        let compilations = store.data_mut().ferroscript_mut().take_lazy_totals().compilations;
+        let totals = store.data_mut().ferroscript_mut().take_lazy_totals();
+        let compilations = totals.compilations;
+        eprintln!("independent tier0: {} heat promotions, {} first-use native compiles", totals.heat_promotions, totals.first_use_compilations);
         let interpreted = runtime.get_global(&mut store, "global/fs_tier0_entries").unwrap().get(&mut store).i32().unwrap();
         if parts.iter().any(|part| part.contains("linked units passed")) { assert!(interpreted > 0, "linked scripts must execute bytecode"); }
         if threshold != 2 {
+            assert_eq!(totals.heat_promotions, 0, "no heat promotions below the threshold");
             // Native-only functions and borrowed helpers compile on first use,
             // including at infinity. Bytecode-backed functions must stay cold.
             let profiles = store.data_mut().ferroscript_mut().take_lazy_profiles();

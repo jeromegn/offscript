@@ -1195,6 +1195,7 @@ pub(super) fn install(module: &mut WatModule, function_tables: bool) -> Result<(
     crate::ecmascript::raw(module, "fs_tier0_recipe_method",
         &[("$target", T::Anyref), ("$name", T::I32), ("$site", T::I32)], Some(T::Anyref), &[],
         "local.get $target local.get $name call $fs_get_call_property");
+    super::direct_eval::install(module);
     install_loop(module);
     crate::ecmascript::raw(
         module,
@@ -1424,6 +1425,10 @@ impl Direct {
     pub fn call(&mut self, name: &str) {
         let index = CALLS.iter().position(|candidate| *candidate == name).expect("direct recipe ABI call");
         self.code.push(CALL + index as u8);
+    }
+    pub fn global(&mut self, name: &str) {
+        let index = GLOBALS.iter().position(|candidate| *candidate == name).expect("direct recipe ABI global");
+        self.code.push(GLOBAL + index as u8);
     }
     pub fn global_set(&mut self, name: &str) {
         let index = GLOBALS.iter().position(|candidate| *candidate == name).expect("direct recipe ABI global");

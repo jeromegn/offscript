@@ -12,14 +12,15 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
     let constructor_params = &[("$scope", T::r#ref("$Scope")), ("$this", T::Anyref), ("$arguments", T::r#ref("$JSArgs")), ("$meta", T::Anyref)];
     let construct_only = "local.get $meta call $is_new_target i32.eqz if call $fs_class_constructor_call_error end";
     crate::ecmascript::raw(module, "fs_tier0_default_base", constructor_params, Some(T::Anyref), &[],
-        &format!("{construct_only} ref.null any"));
+        &format!("{construct_only} local.get $this local.get $meta call $fs_tier0_initialize_fields ref.null any"));
     crate::ecmascript::raw(module, "fs_tier0_default_derived", constructor_params, Some(T::Anyref), &[("$super", T::r#ref("$Function"))],
         &format!("{construct_only}
           local.get $meta call $fs_current_constructor call $get_own_prototype call $fs_require_constructor local.set $super
           local.get $this local.get $meta ref.cast (ref $FunctionMetadata) struct.get $FunctionMetadata $new_target
           local.get $super call $fs_prepare_derived_super_receiver local.set $this
           local.get $meta local.get $super local.get $this local.get $arguments call $fs_call_super
-          local.get $this call $fs_super_constructor_result"));
+          local.get $this call $fs_super_constructor_result local.set $this
+          local.get $this local.get $meta call $fs_tier0_initialize_fields local.get $this"));
     for kind in ["base", "derived"] {
         // Keep these fixed JS-code entries in the runtime's table, so a
         // linked setup program can name them without adding unit-local code.
@@ -27,7 +28,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         function.add_param("$scope", &T::r#ref("$Scope"));
         function.add_param("$environment", &T::Anyref);
         function.add_result(T::r#ref("$Function"));
-        function.add_instructions(vec![W::local_get("$scope"), W::ref_func(format!("$fs_tier0_default_{kind}")), W::local_get("$environment"), W::call("$new_function")]);
+        function.add_instructions(vec![W::local_get("$scope"), W::ref_func(format!("$fs_tier0_default_{kind}")), W::local_get("$environment"), W::call("$new_function"), W::i32_const(0), W::call("$fs_function_with_length")]);
         module.add_function(function);
     }
     if function_tables {
@@ -583,6 +584,8 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         &[("$this", T::Anyref), ("$meta", T::Anyref)], None,
         &[("$constructor", T::r#ref("$Function")), ("$code", T::I32)],
         &format!("local.get $meta call $fs_current_constructor ref.cast (ref $Function) local.set $constructor
+          local.get $constructor struct.get $Function $this ref.test (ref $fs_direct_fields)
+          if local.get $constructor local.get $this call $fs_tier0_direct_initialize_fields return end
           local.get $constructor struct.get $Function $strict i32.const 64 i32.and i32.eqz if return end
           local.get $constructor struct.get $Function $source i32.load offset=20
           i32.load offset=32 local.set $code
@@ -638,6 +641,11 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         ref.null $JSArgs local.set $args", rd(5), get(1)));
     handlers.push(format!("{} {} call $set_timeout local.set $acc", get(1), get(3)));
     handlers.push(format!("{} ref.cast (ref $Array) call $fs_spread_array_to_arguments call $fs_set_timeout_from_arguments local.set $acc", get(1)));
+    handlers.push(format!("local.get $pc i32.load8_u offset=1 {} call $fs_tier0_intrinsic local.set $acc", rd(2)));
+    handlers.push("local.get $pc i32.load offset=1 call $fs_tier0_recipe_box local.set $acc".into());
+    handlers.push("local.get $scope local.set $acc".into());
+    handlers.push("global.get $fs_empty_js_args local.set $acc".into());
+    handlers.push("local.get $acc ref.cast (ref $Function) local.get $acc ref.cast (ref $Function) struct.get $Function $strict i32.const 15 i32.and local.get $pc i32.load offset=1 call $fs_function_with_site local.set $acc".into());
     let lengths = [
         1, 1, 1, 1, 1, 9, 3, 3, 1, 5, 7, 5 + crate::lookups::SITE_BYTES, 8, 3, 3, 3, 3, 3, 3, 1, 5, 5, 5, 5, 3, 3, 3, 3, 3, 3,
         3, 3, 3, 3, 3, 3, 3, 1, 1, 1, 1, 1, 5, 1, 1, 1, 9, 5, 5, 7, 5, 3, 7, 3, 7, 5, 3, 1, 7, 3,
@@ -648,7 +656,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         1, 7, 3, 7, 5,
         1, 1, 1, 1, 8, 8, 5,
         5, 1, 1, 8, 8, 11, 11, 9,
-        5, 5, 5, 5, 9, 5, 3,
+        5, 5, 5, 5, 9, 5, 3, 4, 5, 1, 1, 5,
     ];
     debug_assert_eq!(lengths.len(), handlers.len());
     let dispatch = if tarnik_ast::keep_body("fs_tier0_loop") {

@@ -8,6 +8,7 @@ use tarnik_ast::{WatModule, WatFunction, WatInstruction as W, WasmType as T};
 mod catalog;
 mod prepare;
 pub(crate) mod direct;
+mod direct_eval;
 mod census;
 mod creators;
 mod class_methods;
@@ -192,6 +193,11 @@ enum Op {
     DirectEval,
     LegacyTimer,
     LegacyTimerSpread,
+    Intrinsic,
+    Integer,
+    CurrentScope,
+    EmptyArguments,
+    ClassSource,
 }
 
 struct LexicalBinding { key: u32, flags: u32, release: bool }
@@ -199,6 +205,8 @@ struct LexicalLayout { bindings: Vec<LexicalBinding>, captured: bool }
 struct Creation { at: usize, start: u32, end: u32, environments: Vec<usize> }
 
 pub(crate) struct Body {
+    class_sources: Vec<(usize, u32, u32, Option<u32>)>,
+    no_tierup: bool,
     has_direct_eval: bool,
     code: Vec<u8>,
     context_ops: Vec<usize>,
@@ -459,6 +467,10 @@ impl<'a> Emitter<'a, '_> {
     fn named_expr(&mut self, expr: &'a Expression<'a>, name: &str) -> Option<()> {
         // Naming a class must precede its static initialization. Other naming
         // contexts use complete native declaration/object/assignment islands.
+        if self.field_captures.direct {
+            if let Expression::ParenthesizedExpression(p) = expr { return self.named_expr(&p.expression, name); }
+            if let Expression::ClassExpression(class) = expr { return self.direct_class(class, Some(name)); }
+        }
         if islands::anonymous_class(expr) { return self.unsupported("class named pattern context"); }
         self.expr(expr)?;
         if Self::anonymous(expr) { self.function_name(name); }
@@ -508,7 +520,7 @@ impl<'a> Emitter<'a, '_> {
         self.enter_layout(layout)
     }
     fn enter_layout(&mut self, layout: LexicalLayout) -> Option<bool> {
-        if layout.bindings.is_empty() { return Some(false); }
+        if layout.bindings.is_empty() && !layout.captured { return Some(false); }
         let index = self.body.layouts.len();
         self.body.layouts.push(layout);
         self.environments.push(index);
@@ -950,7 +962,17 @@ impl<'a> Emitter<'a, '_> {
         Some(())
     }
     fn variables(&mut self, v: &'a VariableDeclaration<'a>) -> Option<()> {
-        if islands::variable_island(v) {
+        if self.field_captures.direct && islands::variable_island(v) && v.declarations.iter().any(|d| {
+            let mut value = d.init.as_ref();
+            while let Some(Expression::ParenthesizedExpression(p)) = value { value = Some(&p.expression); }
+            matches!(value, Some(Expression::ClassExpression(c)) if self.field_captures.native_classes.contains(&c.span.start))
+        }) {
+            self.op(Op::Pattern);
+            self.body.islands.push((self.body.code.len(), 12, 0, self.environments.clone(), (v.span.start, v.span.end)));
+            self.body.code.extend(0u32.to_le_bytes());
+            return Some(());
+        }
+        if !self.field_captures.direct && islands::variable_island(v) {
             if v.kind == VariableDeclarationKind::Var && v.declarations.iter().any(|d| pattern_names(&d.id).iter().any(|id| self.catch_names.contains(&id.name.as_str()))) { return self.unsupported("class catch var context"); }
             if !islands::safe_variable(v) { return self.unsupported("native island context"); }
             return self.island(v.span.start);
@@ -1339,7 +1361,10 @@ impl<'a> Emitter<'a, '_> {
     }
     fn expr(&mut self, expr: &'a Expression<'a>) -> Option<()> {
         let mark = self.next;
-        if islands::expression_kind(expr).is_some_and(|kind| kind != 14) {
+        if self.field_captures.direct {
+            if let Expression::ClassExpression(class) = expr { return self.direct_class(class, None); }
+        }
+        if islands::expression_kind(expr).is_some_and(|kind| kind != 14 && !(self.field_captures.direct && kind == 13)) {
             if !islands::safe(expr) { return self.unsupported("native island context"); }
             return self.island(oxc_span::GetSpan::span(expr).start);
         }
@@ -1520,7 +1545,10 @@ impl<'a> Emitter<'a, '_> {
                         "||=" => Op::JumpTrue,
                         _ => Op::JumpNotNullish,
                     });
-                    self.expr(&a.right)?;
+                    if self.field_captures.direct && islands::anonymous_class(&a.right) {
+                        if let SimpleAssignmentTarget::AssignmentTargetIdentifier(id) = a.left.as_simple_assignment_target()? { self.named_expr(&a.right, id.name.as_str())?; }
+                        else { self.expr(&a.right)?; }
+                    } else { self.expr(&a.right)?; }
                     if Self::anonymous(&a.right) {
                         if let SimpleAssignmentTarget::AssignmentTargetIdentifier(id) = a.left.as_simple_assignment_target()? { self.function_name(id.name.as_str()); }
                     }
@@ -1546,7 +1574,10 @@ impl<'a> Emitter<'a, '_> {
                     self.expr(&a.right)?;
                     self.reg_op(op, left);
                 } else {
-                    self.expr(&a.right)?;
+                    if self.field_captures.direct && islands::anonymous_class(&a.right) {
+                        if let SimpleAssignmentTarget::AssignmentTargetIdentifier(id) = a.left.as_simple_assignment_target()? { self.named_expr(&a.right, id.name.as_str())?; }
+                        else { self.expr(&a.right)?; }
+                    } else { self.expr(&a.right)?; }
                     if Self::anonymous(&a.right) {
                         if let SimpleAssignmentTarget::AssignmentTargetIdentifier(id) = a.left.as_simple_assignment_target()? { self.function_name(id.name.as_str()); }
                     }
@@ -2020,6 +2051,11 @@ impl<'a> Emitter<'a, '_> {
                 self.next = mark;
             }
             Statement::ClassDeclaration(c) => {
+                if self.field_captures.direct {
+                    self.direct_class(c, None)?;
+                    self.name(Op::InitLexical, c.id.as_ref()?.name.as_str()); self.body.code.push(2);
+                    return Some(());
+                }
                 if !islands::safe_class(c) { return self.unsupported("native island context"); }
                 self.island(c.span.start)?;
             }
@@ -2103,6 +2139,7 @@ fn pattern_names<'a, 'p>(pattern: &'p BindingPattern<'a>) -> Vec<&'p BindingIden
 
 /// oxc owns the complete AST and scope pass; emitted bytecode owns no AST data.
 struct FunctionInput<'a> {
+    statements: Option<&'a [Statement<'a>]>,
     params: &'a FormalParameters<'a>,
     body: Option<&'a FunctionBody<'a>>,
     expression: Option<&'a Expression<'a>>,
@@ -2117,7 +2154,7 @@ struct FunctionInput<'a> {
 }
 fn emit_function<'a>(f: &'a Function<'a>, expression: bool, scopes: &oxc_semantic::Scoping, fields: &islands::Captures, constructor: u8) -> std::result::Result<Body, &'static str> {
     let mut reason = "parameters/binding";
-    emit_body(FunctionInput {
+    emit_body(FunctionInput { statements: None,
         params: &f.params, body: f.body.as_deref(), expression: None,
         span: f.span, scope_id: f.scope_id.get(),
         private_name: if expression { f.id.as_ref().map(|id| id.name.as_str()) } else { None },
@@ -2130,13 +2167,14 @@ fn emit_arrow<'a>(f: &'a ArrowFunctionExpression<'a>, scopes: &oxc_semantic::Sco
         ArrowFunctionBody::FunctionBody(body) => (Some(body.as_ref()), None),
         body => (None, body.as_expression()),
     };
-    emit_body(FunctionInput {
+    emit_body(FunctionInput { statements: None,
         params: &f.params, body, expression, span: f.span, scope_id: f.scope_id.get(),
         private_name: None, arrow: true, suspension: u8::from(f.r#async) << 1, constructor: 0, completion: false, script: false,
     }, scopes, fields, &mut reason).ok_or(reason)
 }
 fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, fields: &islands::Captures, reason: &mut &'static str) -> Option<Body> {
-    let FunctionInput { params, body, expression, span, scope_id, private_name, arrow, suspension, constructor, completion, script } = input;
+    let FunctionInput { statements, params, body, expression, span, scope_id, private_name, arrow, suspension, constructor, completion, script } = input;
+    let statements = statements.or_else(|| body.map(|body| body.statements.as_slice()));
     // Three slots suffice for lexical this/new.target. Only an arrow that
     // calls super() must retain the running constructor, entry receiver and
     // metadata as well. Decide once, before any arrow can share the cell.
@@ -2158,7 +2196,7 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
         use oxc_ast_visit::Visit;
         let mut scan = ArrowSuper { arrow: false, found: false };
         scan.visit_formal_parameters(params);
-        if let Some(body) = body { scan.visit_function_body(body); }
+        if let Some(statements) = statements { for statement in statements { scan.visit_statement(statement); }; }
         scan.found
     } else { false };
     struct DynamicBindings(bool);
@@ -2173,7 +2211,7 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
     use oxc_ast_visit::Visit as _;
     let mut dynamic = DynamicBindings(false);
     dynamic.visit_formal_parameters(params);
-    if let Some(body) = body { dynamic.visit_function_body(body); }
+    if let Some(statements) = statements { for statement in statements { dynamic.visit_statement(statement); }; }
     if let Some(expression) = expression { dynamic.visit_expression(expression); }
     let non_simple = params.rest.is_some() || params.items.iter().any(|p| p.initializer.is_some() || !matches!(p.pattern, BindingPattern::BindingIdentifier(_)));
 
@@ -2209,7 +2247,7 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
         }
     }
     let mut arguments = Arguments { scopes, root: scope_id, arrows: 0, observed: false, captured: false };
-    if let Some(body) = body { arguments.visit_function_body(body); }
+    if let Some(statements) = statements { for statement in statements { arguments.visit_statement(statement); }; }
     if let Some(expression) = expression { arguments.visit_expression(expression); }
     arguments.visit_formal_parameters(params);
     struct Creations { closures: bool, lexical: bool, patterns: bool, declarations: HashMap<u32, u32> }
@@ -2239,7 +2277,7 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
         }
     }
     let mut creations = Creations { closures: false, lexical: false, patterns: false, declarations: HashMap::new() };
-    if let Some(body) = body { creations.visit_function_body(body); }
+    if let Some(statements) = statements { for statement in statements { creations.visit_statement(statement); }; }
     if let Some(expression) = expression { creations.visit_expression(expression); }
     // Parameter-created closures must see only the parameter environment.
     // Until a separate var environment is emitted, conservatively retain
@@ -2250,8 +2288,9 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
     creations.closures |= parameter_closures;
 
     let mut island_plan = islands::Plan::new();
+    island_plan.direct = fields.direct;
     island_plan.visit_formal_parameters(params);
-    if let Some(body) = body { island_plan.visit_function_body(body); }
+    if let Some(statements) = statements { for statement in statements { island_plan.visit_statement(statement); }; }
     if let Some(expression) = expression { island_plan.visit_expression(expression); }
     // Regexp creation reads no borrowed bindings. Keep a leaf's register
     // locals and avoid allocating a Scope just to create the literal.
@@ -2261,6 +2300,8 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
 
     let mut emitter = Emitter {
         body: Body {
+            class_sources: Vec::new(),
+            no_tierup: false,
             has_direct_eval: false,
             code: {
                 let mut code = Vec::with_capacity(36 + (span.size() as usize).min(4096));
@@ -2354,8 +2395,8 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
     let parameter_reads: std::collections::HashSet<_> = emitter.body.fixups.iter().filter_map(|&(at, key)| {
         (at > parameter_start).then_some(key)
     }).collect();
-    if let Some(body) = body {
-        for statement in &body.statements {
+    if let Some(statements) = statements {
+        for statement in statements {
             if let Statement::FunctionDeclaration(f) = statement {
                 emitter.binding(f.id.as_ref()?)?;
                 emitter.declarations.insert(f.span.end);
@@ -2392,17 +2433,17 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
         vars: Vec::new(),
         track_vars: non_simple && (parameter_closures || !parameter_reads.is_empty()),
     };
-    if let Some(body) = body { hoist.visit_function_body(body); }
+    if let Some(statements) = statements { for statement in statements { hoist.visit_statement(statement); }; }
     if hoist.failed {
         *reason = emitter.failure.unwrap_or("lexical/destructured binding");
         return None;
     }
     let vars = std::mem::take(&mut hoist.vars);
     drop(hoist);
-    if let Some(body) = body {
+    if let Some(statements) = statements {
         // Function-body lexicals can share the function environment: simple
         // parameters cannot redeclare them, and eval/with remain native.
-        for statement in &body.statements {
+        for statement in statements {
             if let Statement::ClassDeclaration(c) = statement {
                 emitter.binding(c.id.as_ref()?)?;
                 *emitter.body.binding_flags.last_mut()? = 2;
@@ -2421,7 +2462,7 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
         }
         if non_simple && (emitter.body.scope_keys[parameter_bindings..].iter().any(|key| parameter_reads.contains(key))
             || (parameter_closures && (emitter.body.scope_keys.len() > parameter_bindings || !emitter.declaration_ordinals.is_empty()
-                || body.statements.iter().any(|s| matches!(s, Statement::FunctionDeclaration(_)))))) {
+                || statements.iter().any(|s| matches!(s, Statement::FunctionDeclaration(_)))))) {
             // Parameter-created closures capture this environment before body
             // vars exist. Body vars/lexicals get a child environment; a var
             // redeclaring a parameter copies its initialized value once.
@@ -2436,7 +2477,7 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
                 layout.bindings.push(LexicalBinding { key, flags: flags | if flags & 3 == 0 && parameters.contains(&key) { 256 } else { 0 }, release: !captured });
             }
             let mut vars = vars;
-            for statement in &body.statements {
+            for statement in statements {
                 if let Statement::FunctionDeclaration(f) = statement {
                     let id = f.id.as_ref()?;
                     vars.push((emitter.name_indices[id.name.as_str()], id.symbol_id.get()?));
@@ -2455,7 +2496,7 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
             let at = emitter.body.code.len();
             if emitter.enter_layout(layout)? { emitter.body.code[at] = Op::ParameterBodyScope as u8; }
         }
-        for statement in &body.statements {
+        for statement in statements {
             if let Statement::FunctionDeclaration(f) = statement {
                 let name = f.id.as_ref()?.name.as_str();
                 if f.generator || f.r#async { emitter.island(f.span.start)?; }
@@ -2467,7 +2508,7 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
             }
         }
         if suspension & 1 != 0 { emitter.op(Op::GeneratorStart); }
-        for statement in &body.statements {
+        for statement in statements {
             if emitter.statement(statement).is_none() {
                 *reason = emitter.failure.unwrap_or("parameters/binding");
                 return None;
@@ -2475,7 +2516,9 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
         }
     }
     if let Some(expression) = expression {
-        let emitted = if completion {
+        let emitted = if let Some(name) = fields.initializer_names.get(&span.start) {
+            emitter.named_expr(expression, name).map(|()| emitter.op(Op::Return))
+        } else if completion {
             // Eval returns a completion without a function identity. It must
             // not tail-transfer through the lazy-function entry protocol.
             emitter.expr(expression).map(|()| emitter.op(Op::Return))
@@ -2675,7 +2718,7 @@ fn place_inner(translator: &mut jawsm::WasmTranslator, stubs: &[jawsm::lazy::Laz
         }
         body.code[..4].copy_from_slice(&u32::from(body.registers).to_le_bytes());
         body.code[4..8].copy_from_slice(&u32::from(body.parameters).to_le_bytes());
-        body.code[12..16].copy_from_slice(&threshold.to_le_bytes());
+        body.code[12..16].copy_from_slice(&(if body.no_tierup { u32::MAX } else { threshold }).to_le_bytes());
         // Source-body identity is shared by duplicate stubs; runtime tier
         // transfers carry the actual function descriptor ID separately.
         body.code[16..20].copy_from_slice(&stub.candidate.to_le_bytes());

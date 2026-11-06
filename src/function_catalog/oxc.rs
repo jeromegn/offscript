@@ -211,14 +211,12 @@ impl<'a> Visit<'a> for Build<'_> {
                     };
                     if let Some(PropertyKey::PrivateIdentifier(p)) = key {
                         let name = self.name(p.name.as_str());
-                        self.catalog.private_names.push(name);
+                        if !self.catalog.private_names[start as usize..].contains(&name) { self.catalog.private_names.push(name); }
                     }
                 }
                 // A getter/setter pair declares a single private name.
-                self.catalog.private_names[start as usize..].sort_unstable();
-                let mut names = self.catalog.private_names.split_off(start as usize);
-                names.dedup();
-                self.catalog.private_names.extend(names);
+                // Match native class descriptor slots in declaration order.
+                // The complementary half of an accessor shares its slot.
                 let end = self.catalog.private_names.len() as u32;
                 let scope = c.scope_id.get().unwrap().index() as u32;
                 self.catalog.classes.push(ClassRecord {
