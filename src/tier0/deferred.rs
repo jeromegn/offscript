@@ -176,6 +176,24 @@ fn scan<'a>(
     match scan.blocked { Some(reason) => Err(reason), None => Ok(scan) }
 }
 
+/// A deferred method range includes its creation key. Keep keys requiring
+/// an enclosing execution context on the eager bytecode path. No source copy
+/// or speculative range parse is needed during preparation.
+pub(super) fn standalone_key(key: &Expression<'_>) -> bool {
+    struct Key(bool);
+    impl<'a> Visit<'a> for Key {
+        fn enter_node(&mut self, node: AstKind<'a>) {
+            if matches!(node, AstKind::YieldExpression(_) | AstKind::AwaitExpression(_)
+                | AstKind::Super(_) | AstKind::NewTarget(_) | AstKind::PrivateIdentifier(_)) {
+                self.0 = false;
+            }
+        }
+    }
+    let mut scan = Key(true);
+    scan.visit_expression(key);
+    scan.0
+}
+
 fn non_simple(params: &FormalParameters<'_>) -> bool {
     params.rest.is_some()
         || params.items.iter().any(|p| {

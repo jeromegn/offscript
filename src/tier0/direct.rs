@@ -338,6 +338,7 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
     });
     let deferred_root = root.as_ref().is_none_or(|body| !supported(body));
     let root = if deferred_root {
+        if crate::lazy::stats() { eprintln!("ferroscript-direct-root-native: {reason}"); }
         // The script still validates in full. Only execution asks the native
         // compiler for an unsupported root; preparation retains no native AST.
         super::emit_body(
@@ -372,6 +373,7 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
         wanted: HashSet<(u32, u32)>,
         bodies: HashMap<u32, Body>,
         by_span: FastMap<(u32, u32), u32>,
+        contextual_key: Option<u32>,
     }
     impl Functions<'_, '_> {
         fn retain(&mut self, id: u32, body: Option<Body>) -> bool {
@@ -386,6 +388,26 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
         }
     }
     impl<'a> Visit<'a> for Functions<'_, '_> {
+        fn visit_method_definition(&mut self, method: &MethodDefinition<'a>) {
+            let previous = self.contextual_key;
+            self.contextual_key = (method.computed
+                && method.key.as_expression().is_some_and(|key| !super::deferred::standalone_key(key)))
+                .then_some(method.value.span.start);
+            walk::walk_method_definition(self, method);
+            self.contextual_key = previous;
+        }
+        fn visit_object_property(&mut self, property: &ObjectProperty<'a>) {
+            let previous = self.contextual_key;
+            self.contextual_key = if property.computed
+                && property.key.as_expression().is_some_and(|key| !super::deferred::standalone_key(key)) {
+                match &property.value {
+                    Expression::FunctionExpression(f) => Some(f.span.start),
+                    _ => None,
+                }
+            } else { None };
+            walk::walk_object_property(self, property);
+            self.contextual_key = previous;
+        }
         fn visit_static_block(&mut self, block: &StaticBlock<'a>) {
             if self.wanted.contains(&(block.span.start, block.span.end)) {
                 let id = self.catalog.field_initializers[&(block.span.start, block.span.end)];
@@ -419,7 +441,11 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
             };
             // Deferred emission has its own guarded range parser. Contextual
             // constructors and unsupported plans retain complete bytecode.
-            let deferred = if constructor == 0 {
+            // The range parser reparses the creation key too. Contextual keys
+            // have already run in the enclosing frame and cannot stand alone;
+            // retain eager bytecode rather than a first-call native fallback.
+            let contextual_key = self.contextual_key == Some(f.span.start);
+            let deferred = if constructor == 0 && !contextual_key {
                 super::deferred::function(f, self.scopes, self.catalog, 0, false).ok()
             } else { None };
             let body = deferred.map(Ok).unwrap_or_else(|| super::emit_function(
@@ -469,6 +495,7 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
         catalog: &catalog,
         wanted: root.creations.iter().map(|c| (c.start, c.end)).collect(),
         bodies: initializer_bodies,
+        contextual_key: None,
         by_span: catalog
             .functions
             .iter()

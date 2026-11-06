@@ -694,6 +694,9 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
     handlers.push("local.get $pc i32.load offset=1 call $fs_tier0_template_literal local.set $acc".into());
     handlers.push("local.get $pc i32.load offset=1 call $fs_tier0_regexp_literal local.set $acc".into());
     handlers.push("local.get $function ref.cast (ref $Function) struct.get $Function $this local.set $acc".into());
+    handlers.push("call $fs_create_disposable_resources local.set $acc".into());
+    handlers.push(format!("{} local.get $acc call $fs_add_disposable_resource", get(1)));
+    handlers.push(format!("{} local.get $pc i32.load8_u offset=3 local.get $acc call $fs_dispose_resources", get(1)));
     let lengths = [
         1, 1, 1, 1, 1, 9, 3, 3, 1, 5, 7, 5 + crate::lookups::SITE_BYTES, 8, 3, 3, 3, 3, 3, 3, 1, 5, 5, 5, 5, 3, 3, 3, 3, 3, 3,
         3, 3, 3, 3, 3, 3, 3, 1, 1, 1, 1, 1, 5, 1, 1, 1, 9, 5, 5, 7, 5, 3, 7, 3, 7, 5, 3, 1, 7, 3,
@@ -705,6 +708,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         1, 1, 1, 1, 8, 8, 5,
         5, 1, 1, 8, 8, 11, 11, 9,
         5, 5, 5, 5, 9, 5, 3, 4, 5, 1, 1, 5, 5, 5, 1,
+        1, 3, 4,
     ];
     debug_assert_eq!(lengths.len(), handlers.len());
     let dispatch = if tarnik_ast::keep_body("fs_tier0_loop") {
