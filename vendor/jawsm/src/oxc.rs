@@ -216,6 +216,7 @@ pub(crate) fn statement(s: &Statement<'_>) -> bool {
                 && s.alternate.as_ref().is_none_or(statement)
         }
         Statement::WhileStatement(s) => expression(&s.test) && statement(&s.body),
+        Statement::WithStatement(s) => expression(&s.object) && statement(&s.body),
         Statement::DoWhileStatement(s) => expression(&s.test) && statement(&s.body),
         Statement::SwitchStatement(s) => expression(&s.discriminant) && s.cases.iter()
             .all(|c| c.test.as_ref().is_none_or(expression) && c.consequent.iter().all(statement)),
@@ -1916,11 +1917,12 @@ impl WasmTranslator {
 
     pub(crate) fn oxc_read(&mut self, name: &str, typeof_: bool) -> InstructionsList {
         let sym = self.interner.get_or_intern(name);
-        if self.undefined_reads == Some(sym) {
+        if self.with_depth == 0 && self.undefined_reads == Some(sym) {
             return vec![W::ref_null_any()];
         }
         let key = self.oxc_binding_key(name);
         if !typeof_
+            && self.with_depth == 0
             && sym != boa_interner::Sym::ARGUMENTS
             && self
                 .nested_names
@@ -1970,6 +1972,7 @@ impl WasmTranslator {
                 c
             }
             Statement::BlockStatement(s) => self.oxc_block(s),
+            Statement::WithStatement(s) => self.oxc_with(s),
             Statement::IfStatement(s) => {
                 let mut c = self.oxc_expression(&s.test);
                 c.push(W::call("$cast_ref_to_i32_bool"));
@@ -2371,6 +2374,24 @@ impl WasmTranslator {
         code.extend(cleanup);
         code
     }
+    fn oxc_with(&mut self, s: &WithStatement<'_>) -> InstructionsList {
+        let object = self.current_function().add_local("$with_object", WasmType::Anyref);
+        let outer = self.current_function().add_local("$with_outer_scope", WasmType::r#ref("$Scope"));
+        let mut code = self.oxc_expression(&s.object);
+        code.extend([W::call("$ToObject"), W::local_set(&object)]);
+        self.with_depth += 1;
+        let body = self.oxc_branch(&s.body);
+        self.with_depth -= 1;
+        if self.with_depth == 0 { let name = self.current_function().name.to_string(); self.with_functions.insert(name); }
+        let body = vec![W::block(format!("{}{}", crate::object_environments::BODY_LABEL, outer.trim_start_matches("$with_outer_scope")), Signature::default(), body)];
+        code.extend([W::local_get("$scope"), W::local_set(&outer), W::local_get("$scope"), W::local_get(&object),
+            W::call("$fs_with_scope"), W::local_set("$scope"), W::ref_null_any(), W::local_set(&object)]);
+        let cleanup = vec![W::local_get(&outer), W::local_set("$scope")];
+        if self.oxc_suspends() || crate::finally::branches_out(&body) {
+            code.extend(crate::finally::lower(self.current_function(), body, cleanup));
+        } else { code.extend(body); code.extend(cleanup); }
+        code
+    }
     fn oxc_block(&mut self, block: &BlockStatement<'_>) -> InstructionsList {
         let (mut code, scope) = self.oxc_lexicals(block.body.iter(), true);
         code.extend(self.oxc_block_entries(block.body.iter()));
@@ -2539,12 +2560,53 @@ impl WasmTranslator {
         value
     }
 
+    fn oxc_with_pattern_reference(&mut self, p: &BindingPattern<'_>, kind: &VarType)
+        -> Option<(InstructionsList, tarnik_ast::Name)> {
+        if self.with_depth == 0 || !matches!(kind, VarType::Var) { return None; }
+        let id = match p {
+            BindingPattern::BindingIdentifier(id) => id,
+            BindingPattern::AssignmentPattern(p) => return self.oxc_with_pattern_reference(&p.left, kind),
+            _ => return None,
+        };
+        let key = self.oxc_key(id.name.as_str());
+        let reference = self.current_function().add_local("$with_pattern_reference", WasmType::ref_null("$Scope"));
+        let mut code = Vec::new();
+        if !self.current_function().locals.contains_key(tarnik_ast::NameText::new("$__oxc_script_completion")) {
+            code.extend([W::local_get("$scope"), self.module.data_address(key), W::ref_null_any(),
+                W::i32_const(crate::VAR_WITHOUT_INITIALIZER), W::call("$declare_variable")]);
+        }
+        code.extend([W::local_get("$scope"), self.module.data_address(key), W::call("$fs_with_resolve_binding"), W::local_set(&reference)]);
+        Some((code, reference))
+    }
+    fn oxc_with_pattern_binding(&mut self, p: &BindingPattern<'_>, value: InstructionsList, reference: &tarnik_ast::Name) -> InstructionsList {
+        let id = match p {
+            BindingPattern::BindingIdentifier(id) => id,
+            BindingPattern::AssignmentPattern(p) => {
+                let value = self.oxc_default(value, Some(&p.right), &p.left);
+                return self.oxc_with_pattern_binding(&p.left, value, reference);
+            }
+            _ => unreachable!("simple with pattern target"),
+        };
+        let key = self.oxc_key(id.name.as_str());
+        let selected = self.current_function().add_local("$with_pattern_value", WasmType::Anyref);
+        let mut code = value;
+        code.extend([W::local_set(&selected), W::local_get(reference), self.module.data_address(key), W::local_get(&selected),
+            W::ref_null(WasmType::ref_null("$Scope")), W::local_set(reference), W::ref_null_any(), W::local_set(&selected),
+            W::call("$fs_with_put_binding_reference")]);
+        code
+    }
     fn oxc_pattern(
         &mut self,
         p: &BindingPattern<'_>,
         value: InstructionsList,
         kind: VarType,
     ) -> InstructionsList {
+        if matches!(p, BindingPattern::BindingIdentifier(_)) {
+            if let Some((mut code, reference)) = self.oxc_with_pattern_reference(p, &kind) {
+                code.extend(self.oxc_with_pattern_binding(p, value, &reference));
+                return code;
+            }
+        }
         match p {
             BindingPattern::BindingIdentifier(id) => {
                 let key = if matches!(kind, VarType::Var | VarType::Param) {
@@ -2631,7 +2693,18 @@ impl WasmTranslator {
                             selected.push(W::call("$get_property_or_array_value"));
                         }
                     }
-                    if property.computed && self.oxc_suspends() {
+                    if property.computed && self.with_depth > 0 && matches!(kind, VarType::Var) {
+                        // ToPropertyKey precedes resolving the target binding in
+                        // an object environment; GetValue follows that lookup.
+                        let key = self.current_function().add_local("$pattern_with_key", WasmType::Anyref);
+                        let suffix = if excluded.is_some() { 4 } else { 1 };
+                        let tail = selected.split_off(selected.len() - suffix);
+                        selected.remove(0);
+                        code.extend(selected);
+                        code.push(W::local_set(&key));
+                        selected = vec![W::local_get(&source), W::local_get(&key), W::ref_null_any(), W::local_set(&key)];
+                        selected.extend(tail);
+                    } else if property.computed && self.oxc_suspends() {
                         // Everything between receiver and the get/exclusion suffix
                         // computes one key; materialize it with an empty stack.
                         let key = self
@@ -2710,6 +2783,8 @@ impl WasmTranslator {
                     if element.is_none() {
                         self.ensure_pattern_elision_step();
                     }
+                    let reference = element.as_ref().and_then(|p| self.oxc_with_pattern_reference(p, &kind))
+                        .map(|(resolve, reference)| { bindings.extend(resolve); reference });
                     bindings.extend(Self::pattern_iterator_step(
                         &iterator,
                         &next,
@@ -2719,11 +2794,11 @@ impl WasmTranslator {
                         element.is_some(),
                     ));
                     if let Some(element) = element {
-                        bindings.extend(self.oxc_pattern(
-                            element,
-                            vec![W::local_get(&value_local)],
-                            kind.clone(),
-                        ));
+                        if let Some(reference) = reference {
+                            bindings.extend(self.oxc_with_pattern_binding(element, vec![W::local_get(&value_local)], &reference));
+                        } else {
+                            bindings.extend(self.oxc_pattern(element, vec![W::local_get(&value_local)], kind.clone()));
+                        }
                     }
                 }
                 let rest_array = p.rest.as_ref().map(|rest| {
@@ -2887,7 +2962,7 @@ impl WasmTranslator {
         match target {
             Target::Identifier(name) => {
                 let sym = self.interner.get_or_intern(name);
-                let global = sym != boa_interner::Sym::ARGUMENTS
+                let global = self.with_depth == 0 && sym != boa_interner::Sym::ARGUMENTS
                     && self
                         .nested_names
                         .as_ref()
@@ -3634,6 +3709,12 @@ impl WasmTranslator {
         let mut call_this = W::ref_null_any();
         let mut method_name = None;
         let mut c = match expression.get_inner_expression() {
+            Expression::Identifier(id) if self.with_depth > 0 => {
+                let id = crate::Identifier::new(self.interner.get_or_intern(id.name.as_str()));
+                let (code, receiver) = self.with_identifier_callee(&id);
+                call_this = receiver;
+                code
+            }
             Expression::PrivateFieldExpression(m) => {
                 let receiver = self
                     .current_function()
@@ -3731,7 +3812,7 @@ impl WasmTranslator {
         if self.direct_eval && matches!(e.callee.get_inner_expression(), Expression::Identifier(id) if id.name == "eval") {
             let (arguments, args) = self.oxc_stream_arguments(&e.arguments);
             c.extend(arguments);
-            c.extend(self.finish_direct_eval(&callee, &args, None));
+            c.extend(self.finish_direct_eval(&callee, &args, (self.with_depth > 0).then_some(call_this)));
             c.extend([W::ref_null_any(), W::local_set(&callee), W::ref_null(WasmType::ref_null("$JSArgs")), W::local_set(&args)]);
             return c;
         }

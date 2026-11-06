@@ -25,7 +25,7 @@ pub(crate) fn translate(
         |native, environment, catalog, root| {
             // Materialize the global-resolution set only after the entire native
             // guard succeeds. Missing store names keep the correct by-name path.
-            let outer = outer_names();
+            let outer = (!catalog.scopes.iter().any(|scope| scope.dynamic)).then(outer_names).flatten();
             let non_global = outer.as_ref().map(|outer| {
                 catalog
                     .bindings
@@ -237,7 +237,6 @@ pub(crate) fn eager_metadata(
     if !checked.diagnostics.is_empty() { return None; }
     let mut catalog = FunctionCatalog::build(source.text, program, checked.semantic.scoping());
     catalog.inherit_context(context);
-    if catalog.functions.iter().any(|f| f.with) { return None; }
     Some(metadata(translator, source, &catalog, 0, None, Some(program)))
 }
 
@@ -286,9 +285,6 @@ fn with_function<T>(
         let mut catalog = FunctionCatalog::build(source, &parsed.program, checked.semantic.scoping());
         drop(checked);
         catalog.inherit_context(context);
-        if catalog.functions.iter().any(|f| f.with) {
-            return rejected("script-context");
-        }
         // Transfer the statement vector into the body adapter, without copying
         // any AST nodes. The catalog and semantic checks already consumed it.
         let builder = oxc_ast::builder::AstBuilder::new(&arena);
@@ -442,8 +438,7 @@ fn with_function<T>(
     // All environments and captures come from this catalog. No structural
     // AST collector, escape analyzer or Boa scope is constructed.
     if catalog.functions.iter().skip(root).any(|f| {
-        f.with
-            || (f.super_call && !matches!(f.kind, Kind::DerivedConstructor | Kind::Arrow))
+        (f.super_call && !matches!(f.kind, Kind::DerivedConstructor | Kind::Arrow))
             || !matches!(
                 f.kind,
                 Kind::Function
