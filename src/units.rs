@@ -21,6 +21,8 @@ mod entry_recipe;
 mod runtime_layout;
 mod runtime_names;
 mod manifest_storage;
+mod preparation;
+pub use preparation::{RuntimePreparation, runtime_preparation};
 #[cfg(test)]
 mod metadata_tests;
 pub use manifest_storage::Text as ManifestText;
@@ -1811,9 +1813,9 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     digest.update(format!("ferroscript lazy {VERSION} {} {:03x} {} {}", variant.name(), option_bits(options), lazy.batch_bytes, lazy.min_bytes));
     // Keep the frontend revision separate from shared policy revisions so
     // parallel lanes can invalidate their caches without replacing this tag.
-    digest.update(b" tier0-landed-full-check-2bee724e-v7\0");
+    digest.update(b" tier0-landed-oxc-frontend-51b5413f-v8\0");
     if let Some(threshold) = lazy.tier_threshold {
-        digest.update(b" tier0-fused-link-wire-v109\0");
+        digest.update(b" tier0-stream-packet-facts-v110\0");
         digest.update(threshold.to_le_bytes());
     } else {
         digest.update(b" ordinary-lazy-oxc-full-check-array-targets-v11\0");
@@ -3532,13 +3534,13 @@ impl Runtime {
         if shell && request.kind == DynamicKind::Script && lazy.is_some_and(|policy| policy.tier_threshold.is_some_and(|t| t != 0)) {
             return Err(DynamicError::Unsupported("tiered script preparation attempted native frontend".into()));
         }
-        // Leaf evals have no lazy child selection or creation helpers. A cheap
-        // source filter skips common factory syntax before doing semantic work;
-        // the checked catalog also excludes shorthand methods and accessors.
-        // Comments/strings may conservatively keep the existing general path.
+        // Oxc owns leaf evals and callable evals without outliner helpers.
+        // Factories, class/arrow syntax and callable evals inside with keep
+        // their general outliner and dynamic creation environment.
         if matches!(request.kind, DynamicKind::Eval | DynamicKind::DirectEval)
             && lazy.is_some_and(|policy| policy.tier_threshold.is_some_and(|t| t != 0))
-            && !request.body.contains("function") && !request.body.contains("class")
+            && request.body.split_once("function").is_none_or(|(_, tail)| !request.in_with && !tail.contains("function"))
+            && !request.body.contains("class")
             && !request.body.contains("=>")
         {
             let private_names: Vec<_> = request.parameters.split('\n').filter(|name| !name.is_empty()).collect();
@@ -3552,8 +3554,8 @@ impl Runtime {
                 no_arguments: request.in_field_initializer,
             } } else { Default::default() };
             let arena = crate::preparation_memory::Arena::new();
-            match crate::oxc_native::Script::prepare_eval(&arena, &request.body, context) {
-                Ok(Some(script)) if script.catalog.functions.len() == 1 && script.catalog.classes.is_empty() => {
+            match crate::oxc_native::Script::prepare_tiered_eval(&arena, &request.body, context) {
+                Ok(Some(script)) => {
                     let text = Text { parsed: &request.body, shown: None };
                     return compile_dynamic_unit(self, request, Unit::OxcScript(script, &arena), text,
                         Interner::default(), track, relocatable, lazy).map_err(unsupported);
@@ -3965,7 +3967,17 @@ fn compile_dynamic_unit(
         if let Some((script, _)) = &mut native_script {
             let mut identity = None;
             let mut selection = crate::lazy::Selection::default();
-            if matches!(request.kind, DynamicKind::Eval | DynamicKind::DirectEval | DynamicKind::ScopedFunction) {
+            if let Some(bodies) = script.tiered_eval.take() {
+                if bodies.is_empty() {
+                    selection.nested.push(false);
+                } else {
+                    if crate::oxc_native::stats() { eprintln!("ferroscript-oxc-native: tiered-eval=oxc bodies={}", bodies.len()); }
+                    let source_identity = script.source_identity();
+                    identity = Some(source_identity);
+                    translator.oxc_lazy_candidates = time("eval lazy selection", || crate::lazy::oxc::select_leaf_eval(
+                        &script.catalog, bodies, text.parsed, source_identity, options, &mut translator.interner, &mut selection));
+                }
+            } else if matches!(request.kind, DynamicKind::Eval | DynamicKind::DirectEval | DynamicKind::ScopedFunction) {
                 // Ordinary lazy batches cannot reconstruct an eval/with
                 // caller's dynamic scope. The compatibility lowerer kept
                 // these bodies eager too.
@@ -4705,6 +4717,55 @@ struct Built {
     manifest: std::sync::Arc<Manifest>,
 }
 
+/// A temporary borrow of immutable runtime bytes during native compilation.
+/// The shared owner keeps cacheless builds alive without cloning their Wasm.
+enum RuntimeBytes {
+    #[cfg(unix)]
+    Mapped(crate::runtime_cache::MappedFile),
+    Owned(Vec<u8>),
+    Shared(std::sync::Arc<Built>),
+}
+
+impl AsRef<[u8]> for RuntimeBytes {
+    fn as_ref(&self) -> &[u8] {
+        match self {
+            #[cfg(unix)]
+            Self::Mapped(mapping) => mapping.as_ref(),
+            Self::Owned(bytes) => bytes,
+            Self::Shared(built) => match &built.wasm {
+                RuntimeImage::Owned(bytes) => bytes,
+                #[cfg(unix)]
+                RuntimeImage::File(_) => unreachable!("shared bytes require an owned image"),
+            },
+        }
+    }
+}
+
+impl Built {
+    fn bytes(self: std::sync::Arc<Self>, check: u64) -> Result<RuntimeBytes> {
+        let bytes = match &self.wasm {
+            #[cfg(unix)]
+            RuntimeImage::File(file) => match file.map() {
+                Some(mapping) => RuntimeBytes::Mapped(mapping),
+                None => RuntimeBytes::Owned(file.read().context("reading stored runtime")?),
+            },
+            RuntimeImage::Owned(_) => RuntimeBytes::Shared(self),
+        };
+        ensure!(wasm_check(bytes.as_ref()) == check, "stored runtime changed");
+        Ok(bytes)
+    }
+}
+
+fn runtime_image(runtime: &Runtime) -> Result<std::sync::Arc<Built>> {
+    let slot = BUILT.lock().unwrap_or_else(|error| error.into_inner())
+        .as_ref().and_then(|built| built.get(&(runtime.variant, option_bits(runtime.options))))
+        .cloned().context("runtime image missing")?;
+    let built = slot.get().context("runtime image uninitialized")?
+        .as_ref().map_err(|error| anyhow::anyhow!("{error}"))?;
+    ensure!(built.manifest.id == runtime.manifest.id, "runtime image changed");
+    Ok(built.clone())
+}
+
 /// Keep the immutable cache inode, rather than another resident Wasm copy.
 /// A thread's public Runtime.wasm remains its own mutable Vec for compatibility.
 enum RuntimeImage {
@@ -4822,8 +4883,12 @@ fn runtime_view(variant: Variant, options: crate::JavascriptOptions, keep_wasm: 
         let (mut runtime, image) = match load(variant, options, keep_wasm) {
             Some(runtime) => runtime,
             None => {
-                let runtime = Runtime::build(variant, options).map_err(|error| format!("{error:#}"))?;
-                let image = save(&runtime).unwrap_or_else(|| RuntimeImage::Owned(runtime.wasm.clone()));
+                let mut runtime = Runtime::build(variant, options).map_err(|error| format!("{error:#}"))?;
+                // Metadata-only callers can transfer the image. The public
+                // mutable Vec needs its independent copy when saving fails.
+                let image = save(&runtime).unwrap_or_else(|| RuntimeImage::Owned(
+                    if keep_wasm { runtime.wasm.clone() } else { std::mem::take(&mut runtime.wasm) }
+                ));
                 (runtime, image)
             }
         };
@@ -5367,6 +5432,16 @@ pub fn runtime_module(
     id: &str,
     wasm: impl FnOnce() -> Result<Vec<u8>>,
 ) -> Result<wasmtime::Module> {
+    runtime_module_bytes(engine, variant, options, id, || Ok(RuntimeBytes::Owned(wasm()?)))
+}
+
+fn runtime_module_bytes(
+    engine: &wasmtime::Engine,
+    variant: Variant,
+    options: crate::JavascriptOptions,
+    id: &str,
+    wasm: impl FnOnce() -> Result<RuntimeBytes>,
+) -> Result<wasmtime::Module> {
     let convert = |error: wasmtime::Error| anyhow::anyhow!("{error:#}");
     let store = FileStore::open();
     let native = stored_name(variant, options)
@@ -5379,7 +5454,8 @@ pub fn runtime_module(
     // Invoke the host's provider before taking our publication lock: providers
     // may prepare other runtimes themselves.
     let wasm = wasm()?;
-    ensure!(format!("{:016x}", fnv(&wasm)) == id, "unit was compiled against another runtime");
+    let wasm = wasm.as_ref();
+    ensure!(format!("{:016x}", fnv(wasm)) == id, "unit was compiled against another runtime");
     // Publish one complete bootstrap package per cold cache miss. Concurrent
     // hosts otherwise compile the same runtime, and a losing same-process
     // temporary-file writer can return before the winner publishes its code.
@@ -5391,7 +5467,7 @@ pub fn runtime_module(
     if let (Some(store), Some(native)) = (&store, &native) {
         if let Some(module) = map_native(engine, store, native) { return Ok(module); }
     }
-    let module = wasmtime::Module::new(engine, &wasm).map_err(convert)?;
+    let module = wasmtime::Module::new(engine, wasm).map_err(convert)?;
     // Package the source-independent tier-0 shell and entry with the native
     // runtime. An eager cache seed must also support a later interpreter-only
     // process without constructing either native compiler.
@@ -5726,17 +5802,11 @@ pub fn compile_script_unit(scripts: &[&str]) -> Result<crate::Artifact> {
 /// The ordinary runtime with id `id`, compiled for `engine`.
 pub fn script_runtime_module(engine: &wasmtime::Engine, id: &str) -> Result<wasmtime::Module> {
     let options = crate::JavascriptOptions::default();
-    runtime_module(engine, Variant::Script, options, id, || {
+    runtime_module_bytes(engine, Variant::Script, options, id, || {
         on_compiler_thread(|| {
             let runtime = runtime_metadata(Variant::Script, options)?;
-            let slot = BUILT.lock().unwrap_or_else(|error| error.into_inner())
-                .as_ref().and_then(|built| built.get(&(Variant::Script, option_bits(options))))
-                .cloned().context("runtime image missing")?;
-            let built = slot.get().context("runtime image uninitialized")?
-                .as_ref().map_err(|error| anyhow::anyhow!("{error}"))?;
-            // This buffer belongs only to runtime_module's cold compilation;
-            // neither the process nor a compiler-thread view retains it.
-            built.wasm.read(true, runtime.manifest.wasm_check)
+            // The temporary mapping/owner lives only through compilation.
+            runtime_image(&runtime)?.bytes(runtime.manifest.wasm_check)
         })
     })
 }

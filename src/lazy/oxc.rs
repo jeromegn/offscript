@@ -54,6 +54,44 @@ pub(crate) fn select(
     select.candidates
 }
 
+/// All captures in eval resolve through the eval environment, including
+/// globals: there is no classic-script nested-name optimization here.
+pub(crate) fn select_leaf_eval(
+    catalog: &FunctionCatalog, bodies: Vec<crate::tier0::LeafEvalBody>,
+    source: &str, identity: (u64, u32), options: &LazyOptions, interner: &mut Interner,
+    selection: &mut Selection,
+) -> HashMap<u32, OxcLazyCandidate> {
+    selection.nested.push(false);
+    let mut candidates = HashMap::with_capacity(bodies.len());
+    let ranges = options.eager_profile.as_ref().and_then(|profile| profile.ranges(0, source));
+    for (f, leaf) in catalog.functions.iter().skip(1).zip(bodies) {
+        debug_assert_eq!(f.start.byte, leaf.start);
+        selection.stats.functions += 1;
+        if options.eager_prefix != 0 || options.eager_scripts.as_ref().is_some_and(|s| s.contains(&0))
+            || ((f.end.byte - f.start.byte) as usize) < options.min_bytes
+            || options.eager.as_ref().is_some_and(|s| s.contains(&(f.start.line, f.start.column)))
+            || ranges.is_some_and(|ranges| ranges.range(..=f.start.byte).next_back().is_some_and(|(_, end)| f.end.byte <= *end)) {
+            continue;
+        }
+        let mut free: Vec<_> = catalog.captures[f.captures.start as usize..f.captures.end as usize].iter()
+            .map(|capture| interner.get_or_intern(catalog.name(capture.name))).collect();
+        free.sort_unstable();
+        free.dedup();
+        let kind = if leaf.expression { LazyKind::Expression } else { LazyKind::Declaration };
+        let candidate = u32::try_from(selection.found.len()).expect("eval candidate count");
+        selection.found.push(Candidate { script: 0, start: f.start.byte, end: f.end.byte,
+            start_unit: f.start.utf16, kind, global_name: false, initializers: false });
+        selection.tier0_bodies.insert(candidate, leaf.body);
+        candidates.insert(f.start.byte, OxcLazyCandidate {
+            candidate: LazyCandidate { kind, candidate, free, tier0: true, islands: Vec::new(), initializers: false },
+            identity, start: f.start.utf16, end: f.end.utf16,
+        });
+        selection.stats.deferred += 1;
+        selection.stats.deferred_bytes += (f.end.byte - f.start.byte) as usize;
+    }
+    candidates
+}
+
 struct GlobalBlocks<'a> {
     catalog: &'a FunctionCatalog,
     names: &'a mut HashSet<u32>,

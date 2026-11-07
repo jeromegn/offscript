@@ -48,6 +48,8 @@ impl<'a, C: Config> ParserImpl<'a, C> {
             stream.begin(body_start);
             crate::streaming::StatementArena::new()
         });
+        let mut pending = Vec::new();
+        let mut pending_marks = None;
         let stmt_ctx =
             if is_top_level { StatementContext::Program } else { StatementContext::StatementList };
         let is_ambient_block = (is_top_level || in_ts_namespace_body) && self.ctx.has_ambient();
@@ -85,7 +87,9 @@ impl<'a, C: Config> ParserImpl<'a, C> {
                 parent
             });
             let statement_start = self.cur_start();
-            let packet_marks = stream.map(|_| (self.preparsed_scopes.len(), self.preparsed_functions.len(), self.preparsed_names.len()));
+            if stream.is_some() && pending_marks.is_none() {
+                pending_marks = Some((self.preparsed_scopes.len(), self.preparsed_functions.len(), self.preparsed_names.len()));
+            }
             let stream_parent = statement_arena.as_ref().map(|arena| {
                 let parent = self.ast.allocator();
                 // SAFETY: scratch is boxed for this list's lifetime, and the
@@ -134,6 +138,7 @@ impl<'a, C: Config> ParserImpl<'a, C> {
                             directives.push(directive);
                             self.finish_streamed_statement(Span::new(statement_start, u32::MAX));
                             statement_arena.as_mut().unwrap().reset(stream, span.end);
+                            pending_marks = None;
                         } else { directives.push(directive); }
                         continue;
                     }
@@ -160,14 +165,25 @@ impl<'a, C: Config> ParserImpl<'a, C> {
             }
             if let Some(stream) = stream {
                 let span = stmt.span();
-                self.publish_streamed_statement(body_start, &stmt, packet_marks.unwrap());
                 self.finish_streamed_statement(Span::new(statement_start, u32::MAX));
-                drop(stmt);
-                statement_arena.as_mut().unwrap().reset(stream, span.end);
+                pending.push(stmt);
+                if pending.len() >= stream.group || statement_arena.as_ref().unwrap().full() {
+                    self.publish_streamed_statement(body_start, &pending, pending_marks.take().unwrap());
+                    pending.clear();
+                    statement_arena.as_mut().unwrap().reset(stream, span.end);
+                }
             } else { statements.push(stmt); }
         }
 
-        if let Some(stream) = stream { stream.event(crate::StatementEvent::End { body: body_start }); }
+        if let Some(stream) = stream {
+            if let Some(last) = pending.last() {
+                let end = last.span().end;
+                self.publish_streamed_statement(body_start, &pending, pending_marks.take().unwrap());
+                pending.clear();
+                statement_arena.as_mut().unwrap().reset(stream, end);
+            }
+            stream.event(crate::StatementEvent::End { body: body_start });
+        }
         self.statement_depth -= 1;
         (directives, statements.into_arena())
     }

@@ -97,7 +97,10 @@ impl<'a, C: ParserConfig> ParserImpl<'a, C> {
         arrow: bool,
     ) -> Option<ArenaBox<'a, FunctionBody<'a>>> {
         let callback = self.options.preparse_function_body?;
-        if self.streaming.is_some_and(|stream| stream.selects(Some(self.cur_start()))) { return None; }
+        if let Some(stream) = self.streaming.filter(|stream| stream.selects(Some(self.cur_start()))) {
+            stream.event(crate::StatementEvent::Header { body: self.cur_start(), arrow });
+            return None;
+        }
         // A prefix, not a copied substring: all spans retain original offsets.
         // EOF within a token/production fails speculation and uses eager parsing.
         let limit = self.source_text.floor_char_boundary((start as usize).saturating_add(32 * 1024).min(self.source_text.len()));
@@ -128,7 +131,17 @@ impl<'a, C: ParserConfig> ParserImpl<'a, C> {
         // Script-local reuse only. No additional thread-local roots or idle
         // timers: this arena dies with ParserImpl at the end of the script.
         if scratch.capacity() <= 2 * 1024 * 1024 { self.function_scratch = Some(scratch); }
-        let (span, summary, syntax_only) = summary?;
+        let Some((span, summary, syntax_only)) = summary else {
+            // A failed 32 KiB window already identifies a large outer body.
+            // Continue with per-statement storage in this same parser instead
+            // of parsing a separate whole-file declaration pre-scan.
+            if self.statement_depth == 1 && id.is_none() && kind == FunctionKind::Expression
+                && let Some(stream) = self.streaming.filter(|stream| stream.select_automatic(self.cur_start()))
+            {
+                stream.event(crate::StatementEvent::Header { body: self.cur_start(), arrow });
+            }
+            return None;
+        };
         if self.streaming.is_some_and(|stream| stream.intersects(span)) { return None; }
         // Leave outside-body lexing to the main lexer: the next token can own
         // an escaped spelling which must live in the main allocator.

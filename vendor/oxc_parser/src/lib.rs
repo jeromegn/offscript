@@ -77,7 +77,7 @@ mod state;
 mod preparse;
 mod statement_regions;
 mod streaming;
-pub use streaming::{StatementEvent, StatementParseReturn};
+pub use streaming::{StatementEvent, StatementParseReturn, MAX_AUTOMATIC_STREAM_BODIES};
 pub use statement_regions::StatementRegions;
 pub use preparse::{FunctionBodySummary, SummaryChild, SummaryDeclaration, SummaryName, SummaryReference, SummaryScope};
 

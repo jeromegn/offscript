@@ -55,7 +55,7 @@ type Arrows<'a> = HashMap<(u32, u32), &'a o::ArrowFunctionExpression<'a>>;
 fn static_key(key: &o::PropertyKey<'_>) -> bool {
     match key {
         o::PropertyKey::StaticIdentifier(_) | o::PropertyKey::StringLiteral(_) => true,
-        o::PropertyKey::NumericLiteral(_) => true,
+        o::PropertyKey::NumericLiteral(_) | o::PropertyKey::BigIntLiteral(_) => true,
         _ => false,
     }
 }

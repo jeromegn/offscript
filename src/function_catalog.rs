@@ -167,6 +167,28 @@ pub(crate) struct FunctionCatalog {
 }
 
 impl FunctionCatalog {
+    /// Only capacities survive a streamed statement. No source, semantic ID or
+    /// class/initializer state may be observed by the following fragment.
+    pub(crate) fn recycle_streamed(mut self) -> Self {
+        self.legacy_timers = false;
+        self.direct = false;
+        self.compact_creation_plans = false;
+        self.initializer_names.clear();
+        self.native_classes.clear();
+        self.field_initializers.clear();
+        self.enclosing = EnclosingContext::default();
+        self.functions.clear();
+        self.scopes.clear();
+        self.bindings.clear();
+        self.captures.clear();
+        self.classes.clear();
+        self.private_names.clear();
+        self.names.clear();
+        self.scope_bindings.clear();
+        self.class_symbols.clear();
+        if self.retained_bytes() > 2 << 20 { Self::default() } else { self }
+    }
+
     /// Native implicit arguments is synthesized by environment construction.
     /// Lexical capture and dynamic access require an environment cell. Ordinary
     /// local uses need no cell. No reference walk in the native AST.

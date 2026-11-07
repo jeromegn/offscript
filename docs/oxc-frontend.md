@@ -1,120 +1,109 @@
 # Oxc frontend lane
 
-Branch `agent/oxc-frontend`, based on `test262/trunk` `31efb628`; nothing pushed.
+Branch `agent/oxc-frontend`, based on `test262/trunk` `12f700bd`; nothing pushed.
 
 ## Deliverable
 
-The compiler interner now belongs to `crates/interner`. Root lowering, JAWSM,
-the remaining compatibility AST/parser, tests and examples use
-`ferroscript_interner` directly. Deleted `vendor/boa-interner` and its Cargo
-patch/dependencies; `boa_gc` also leaves the lockfile. Stable buffer storage
-retains its upstream MIT/Unlicense attribution.
+Recover preparation work before the next Boa deletion. The syntax-only Oxc
+summarizer now skips own-body references to already-known function-root
+bindings. Previously it inserted/updated these references in a hash table,
+resolved them again, then discarded them before sorting the free references.
+The fast path avoids that transient materialization for parameters and earlier
+root declarations. Forward declarations and block locals retain final scope
+resolution. Child capture packets and declarations are unchanged.
 
-Symbols use `NonZeroU32` rather than `NonZeroUsize`: `Sym`, `Option<Sym>` and
-transparent identifiers occupy four bytes instead of eight on this host.
-Common symbol IDs and insertion order remain unchanged. One declarative table
-generates common constants, UTF-8 perfect-hash entries and static UTF-16 arrays.
-Common UTF-16 lookup narrows at most sixteen ASCII units on the stack, replacing
-the lazy UTF-16 hash set and its allocated lookup storage. General Unicode,
-including lone surrogates, retains the previous dual-encoding interning path.
-New static names borrow both immutable encodings instead of copying them into
-owned buffers; a pointer-identity unit test guards that allocation contract.
-The startup linker selectors and tiered frontend cache identity are updated.
+A root binding keeps an own-body use local even if an intervening lexical scope
+shadows it. Existing eval, named-recursion and arguments-write rejection checks
+run before the fast path. The new regression covers mutable captures, lexical
+shadows, forward var uses and named recursion.
 
-This is the shared-interner portion of the Boa deletion. Callable tiered eval
-still requires the compatibility AST/outliner; shared AST types and the
-remaining Boa AST/parser crates are not removed in this commit.
+No unit format changes; cache identity remains `oxc-callable-leaf-eval-v7`.
+Boa remains linked. Module loading and deferred native bodies already use Oxc;
+the interner is already engine-owned. Contextual eval outliners and shared
+JAWSM AST types still require migration before removing the Boa crates.
 
 ## Cost and measurements
 
-Per new dynamic identifier, the interner still allocates/converts both encoded forms,
-uses two lookup maps and stores bytes in pinned growing buffers. The maps and
-buffers live only as long as their compiler owner. No new cache, source pass,
-root, host/Wasm crossing or retained request state is introduced. Compact
-symbols reduce vectors and some AST/map layouts; padding can hide savings in
-other layouts. The static common UTF-16 table avoids a process-global mutable
-allocation. These are expected compiler costs, not proof of an RSS win.
+Raw logs, frozen binaries, hashes and commands: `target/oxc-session45/`.
+CPU 14 under its shared measurement lock, one compiler/Rayon thread. Matched
+control and candidate use the agent wrapper with release settings: root and
+dependencies opt-level 3, thin LTO, sixteen codegen units, incremental/debug
+assertions/overflow checks disabled. Fixed runtimes are seeded before sampling.
+Supplied main was frozen at `1cebd2ca`; hashes are in `binaries.sha256`.
 
-All measurements use locked CPU 14, one compiler/Rayon thread, cached fixed
-runtimes and cold script units; seed/runtime compilation is outside the perf
-windows. Both local binaries use the agent wrapper's test262 profile with
-release defaults, root/dependency/JAWSM opt-level 3, thin LTO, sixteen codegen
-units, and disabled debug assertions/overflow checks. Supplied main is measured
-separately; the matched local pair isolates this change. Commands, raw samples
-and frozen `*-release-{before,final}` binaries are in `target/oxc-session43/`.
+`prepare-measure.py`, three-sample medians, millions of user instructions:
 
-Release-settings CLI `.text*`: 45,951,936 -> 46,160,720 bytes, **+208,784
-(+0.454%)**. ELF file: 86,128,912 -> 86,345,872 bytes (+216,960). Compact
-symbol storage does not imply smaller generated host code; this is a measured
-code-size cost, and no resident-memory saving is inferred from it.
-
-Three-sample median instructions from `prepare-measure.py` (millions):
-
-| Source/configuration | Local control -> lane | Change |
+| Source / configuration | Control -> candidate | Change |
 | --- | ---: | ---: |
-| base / Bowser | 879.042 -> 878.845 | -0.0224% |
-| TypeScript / Bowser | 1,335.339 -> 1,335.341 | +0.0001% |
-| base / CLI | 878.886 -> 878.821 | -0.0074% |
-| TypeScript / CLI | 1,335.464 -> 1,335.315 | -0.0111% |
+| base / Bowser | 878.628 -> 868.408 | -1.16% |
+| TypeScript / Bowser | 1,334.972 -> 1,318.781 | -1.21% |
+| base / CLI | 878.708 -> 868.438 | -1.17% |
+| TypeScript / CLI | 1,334.858 -> 1,318.562 | -1.22% |
 
-Preparation cost is effectively flat. Supplied main / lane Bowser counts are
-859.859M / 878.877M (+2.212%) and 1,306.883M / 1,335.264M (+2.172%). The
-matched pre-change trunk already has that gap. Build configuration and merged
-trunk differences are not isolated by the supplied-main comparison; do not
-attribute that gap to this interner change or claim a fresh CPU recovery.
-The approximately 880M local baseline is also present in `docs/mem-retained.md`.
+The parse window accounts for the reduction: Bowser base 346.627M -> 336.483M;
+TypeScript 509.889M -> 493.775M. Earlier compact-link-record recovery is already
+on trunk; this commit does not claim that work again.
 
-Seven interleaved `rss-measure.py` runs, least RSS and median minor faults:
+Separate three-sample supplied-main comparisons: base 861.288M -> 868.427M
+(remaining **+0.83%**); TypeScript 1,301.867M -> 1,318.574M (**+1.28%**).
+The starting matched control was about 2.0% / 2.5% above supplied main. This is
+partial recovery, not proof of the residual gap's cause or complete recovery.
+Phase samples put most of the starting gap in parsing, with a further catalog
+gap for TypeScript. Those source paths were unchanged between `1cebd2ca` and
+the starting trunk. Build/code-generation effects still need isolation.
 
-| Source | Peak KiB control -> lane | Faults control -> lane |
-| --- | ---: | ---: |
-| print(0) | 33,540 -> 34,212 | 2,165 -> 2,142 |
-| base | 73,636 -> 74,304 | 16,522 -> 16,499 |
-| TypeScript | 98,764 -> 99,484 | 23,726 -> 23,702 |
+`rss-measure.py`, seven interleaved runs, least peak KiB / median minor faults:
 
-Seven-run `vs-quickjs.py`; cells are least MiB / median minor faults:
+| Source | Control -> candidate |
+| --- | ---: |
+| print(0) | 34,752 / 2,108 -> 34,804 / 2,103 |
+| base | 74,872 / 16,465 -> 74,480 / 16,470 |
+| TypeScript | 100,488 / 23,502 -> 100,344 / 23,669 |
 
-| Workload | Supplied main | Local control | Lane | QuickJS-NG |
-| --- | ---: | ---: | ---: | ---: |
-| print(0) preparation | 34.2 / 2,108 | 35.2 / 2,109 | 34.5 / 2,103 | 15.7 / 232 |
-| base preparation | 73.2 / 16,761 | 74.2 / 16,473 | 73.2 / 16,468 | 34.9 / 8,603 |
-| TS preparation | 98.1 / 23,787 | 98.9 / 23,518 | 98.2 / 23,663 | 66.2 / 16,638 |
-| page | 64.7 / 16,495 | 64.7 / 16,408 | 64.9 / 16,588 | 35.1 / 8,653 |
+RSS changes are below the host's 2–3 MiB noise floor; no resident-memory or
+fault win is established. CPU samples are noisy: base 172 -> 169 ms,
+TypeScript 270 -> 271 ms. The instruction reduction is the demonstrated win.
+The first RSS attempt used a relative cache path and rebuilt runtimes; discard
+`rss-matched*`. Valid cached samples are `rss-valid*`, with an absolute work path.
 
-No general RSS/fault win is claimed: RSS shifts are below the host's 2–3 MiB
-noise floor, and separate seeded runs move some fault counts in opposite
-directions. Local control/lane page wall medians are both 0.208s (QuickJS
-0.180/0.182s). The substantial process-memory and latency gaps remain.
+Seven-run `vs-quickjs.py`: candidate print(0) **34.1 MiB / 2,107 faults** versus
+QuickJS **15.7 MiB / 233**. Supplied main: 33.9 MiB / 2,120. Candidate base:
+73.1 MiB / 16,463; TypeScript: 97.9 MiB / 23,511. Page: 0.218 s / 65.8 MiB /
+16,412 versus QuickJS 0.190 s / 35.1 MiB / 8,652. Timing changed substantially
+between main/candidate measurement blocks; do not attribute their wall-time
+difference to this patch. The substantial QuickJS memory/fault gap remains.
 
-The historical `d2ea9b4b` preparation instruction regression was already
-recovered before this session by compact relocation encoding/decoding; see
-prior lane commits `9e435c1e` and successors. This change does not claim that
-recovery again.
+CLI ELF `.text*`: 46,183,232 -> 46,180,672 bytes (**-2,560**).
+ELF file: 86,289,296 -> 86,286,488 bytes (-2,808). This is not a Boa deletion.
+
+The extra root-binding lookup also runs for free references. No cache, retained
+root, source copy or host/Wasm crossing is added. Reference maps die with their
+summary; globals, forward declarations and block locals retain the general
+path. Oxc parsing, catalog construction, body emission and placement remain.
+Lower transient allocation traffic does not establish lower resident memory.
 
 ## Correctness
 
-- Final release-settings root `--lib`: 439 passed, 21 ignored, zero failures.
-- Interner unit tests: eleven pass with all optional features enabled.
-- `oxc-interner-symbols`: both whole-module compiler settings pass. Covers
-  Unicode identifiers, string keys, lone/paired surrogates, key order, captures
-  and callable indirect eval behind feature detection.
-- Encode-checked linked corpus at threshold 2: ten variants, 64 interpreter
-  entries, 19 compilations, zero failures.
-- Encode-checked independent corpus at infinity: ten variants, no heat
-  promotions/first-use native contexts/first-call native bodies, zero failures.
-- Corpus filter: `oxc-interner-symbols,oxc-tiered-leaf-eval,tier0-eval-functions,tier0-direct-eval`.
-- Test262 `language/identifiers` and `built-ins/eval`: 555/555 variants pass
-  at each optimizer setting, threshold 2.
-- Protected-path check and `git diff --check`: pass.
+- Root `--lib`: 440 passed, 21 ignored, zero failures; includes exhaustive
+  syntax-only/full-grammar comparison tests.
+- New `tier0-preparse-root-locals` whole-module regression passes with both
+  default and unoptimized compiler settings. Protected-path and diff checks pass.
+- Encode-checked linked threshold 2: eight variants, 110 interpreter entries,
+  zero compilations or failures. Independent infinity: eight cases, zero
+  regressions, including assertions against native compilation below threshold.
+- Filter: `tier0-preparse-root-locals,tier0-preparse-summary-reuse,tier0-preparse-lexical-scopes,tier0-preparse-subtrees`.
+- Test262 `language/statements/variable` and `language/statements/let`:
+  **596/596** variants pass at each optimizer setting, threshold 2.
+- Initial ignored-test invocation put the filter before `--`; opt-in external
+  oracles failed for missing inputs. Corrected filtered invocations pass.
 
-## Integration and next step
+Lane-check directories: `language/statements/variable`, `language/statements/let`.
+No checkpoint gate was run. Corpus runs were restricted by the filter above.
 
-Symbols now cap the interner at `u32::MAX` names; exhaustion still fails
-rather than wrapping a symbol. Shared AST/parser APIs remain temporary adapters.
+## Next step
 
-Lane-check directories: `language/identifiers`, `built-ins/eval`.
-
-Port callable tiered eval's creation/island outliner to Oxc while preserving
-interpreter-only execution at an infinite threshold. Then migrate the shared
-JAWSM AST types and delete `vendor/boa-ast` and `vendor/boa-parser` plus Cargo
-entries. Deferred native bodies and module loading already use Oxc.
+Isolate the remaining supplied-main preparation gap before further deletion.
+Then port callable eval creation/island outlining to checked Oxc syntax,
+including factories and contextual classes, preserving interpreter-only
+execution at infinity. Remove compatibility parser paths, migrate shared JAWSM
+AST types, then delete `vendor/boa-ast`, `vendor/boa-parser` and Cargo entries.

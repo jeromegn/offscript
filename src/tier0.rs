@@ -2442,6 +2442,49 @@ struct FunctionInput<'a> {
     plan: bool,
     script: bool,
 }
+pub(crate) struct LeafEvalBody {
+    pub start: u32,
+    pub expression: bool,
+    pub body: Body,
+}
+
+/// Callable evals with no outliner work can reuse the checked Oxc owner.
+/// No source copies, secondary parse or compatibility scope graph are needed.
+pub(crate) fn leaf_eval_bodies<'a>(program: &Program<'a>, scopes: &oxc_semantic::Scoping, catalog: &crate::function_catalog::FunctionCatalog) -> Option<Vec<LeafEvalBody>> {
+    use oxc_ast_visit::Visit;
+    use crate::function_catalog::Kind;
+    if !catalog.classes.is_empty() || catalog.functions.iter().skip(1).any(|f|
+        f.kind != Kind::Function || f.direct_eval || f.with || f.super_property || f.super_call
+            || catalog.scopes[f.scope as usize].in_with) {
+        return None;
+    }
+    if catalog.functions.len() == 1 { return Some(Vec::new()); }
+    struct Collect<'s> {
+        scopes: &'s oxc_semantic::Scoping,
+        catalog: &'s crate::function_catalog::FunctionCatalog,
+        bodies: Vec<LeafEvalBody>,
+        failed: bool,
+    }
+    impl<'a> Visit<'a> for Collect<'_> {
+        fn visit_function(&mut self, function: &Function<'a>, _: oxc_syntax::scope::ScopeFlags) {
+            if self.failed { return; }
+            let body = emit_function(function, function.r#type != FunctionType::FunctionDeclaration, self.scopes, self.catalog, 0, false);
+            match body {
+                Ok(body) if body.creations.is_empty() && body.patterns.is_empty() && body.islands.is_empty()
+                    && body.regexps.is_empty() && body.templates.is_empty() && body.class_sources.is_empty() => {
+                    self.bodies.push(LeafEvalBody { start: function.span.start, expression: function.r#type != FunctionType::FunctionDeclaration, body });
+                }
+                _ => self.failed = true,
+            }
+        }
+    }
+    let mut collect = Collect { scopes, catalog, bodies: Vec::with_capacity(catalog.functions.len() - 1), failed: false };
+    collect.visit_program(program);
+    // A selected owner with nested functions is rejected above. This also
+    // proves that every callable is represented before any IR is changed.
+    (!collect.failed && collect.bodies.len() + 1 == catalog.functions.len()).then_some(collect.bodies)
+}
+
 fn emit_function<'a>(f: &'a Function<'a>, expression: bool, scopes: &oxc_semantic::Scoping, fields: &islands::Captures, constructor: u8, plan: bool) -> std::result::Result<Body, &'static str> {
     emit_function_scoped(f, expression, &EmissionScopes::full(scopes, fields), fields, constructor, plan)
 }

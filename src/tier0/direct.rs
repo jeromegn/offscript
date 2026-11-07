@@ -158,15 +158,27 @@ impl<'a> NameKeys<'a> {
     }
 }
 
+/// Streaming diagnostics on stderr, only when `FERROSCRIPT_STREAM_STATS` is set (read once).
+pub(crate) fn stream_stats() -> bool {
+    static STATS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *STATS.get_or_init(|| std::env::var_os("FERROSCRIPT_STREAM_STATS").is_some_and(|value| value != "0"))
+}
+
 /// Validate every body with oxc. Unsupported bodies and script roots keep source
 /// ranges and compile on first use, without constructing a native AST here.
 pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepared>> {
-    if let Some(selection) = std::env::var_os("FERROSCRIPT_STREAM_SCOPE_BODIES") {
-        let bodies = selection.to_string_lossy().split(',').filter(|s| !s.is_empty())
-            .map(str::parse::<u32>).collect::<std::result::Result<Vec<_>, _>>();
-        match bodies.map_err(|_| "invalid body offsets").and_then(|bodies| stream::prepare(source, legacy_timers, &bodies)) {
+    if let Some(selection) = std::env::var_os("FERROSCRIPT_STREAM_SCOPE_BODIES")
+        .or_else(|| (source.len() >= 64 << 10).then(|| "auto".into()))
+        .filter(|selection| selection != "off" && (selection != "auto" || source.len() >= 64 << 10))
+    {
+        let prepared = if selection == "auto" { stream::prepare_automatically(source, legacy_timers) } else {
+            let bodies = selection.to_string_lossy().split(',').filter(|s| !s.is_empty())
+                .map(str::parse::<u32>).collect::<std::result::Result<Vec<_>, _>>();
+            bodies.map_err(|_| "invalid body offsets").and_then(|bodies| stream::prepare(source, legacy_timers, &bodies))
+        };
+        match prepared {
             Ok(prepared) => return Ok(Some(prepared)),
-            Err(reason) => eprintln!("ferroscript-stream: fallback={reason}"),
+            Err(reason) => if stream_stats() { eprintln!("ferroscript-stream: fallback={reason}") },
         }
     }
     prepare_with_regions(source, legacy_timers, std::env::var_os("FERROSCRIPT_STATEMENT_REGIONS").is_some_and(|value| value != "0"))
@@ -396,7 +408,7 @@ fn emit_prepared<'a>(
         root.unwrap()
     };
     let bodies = emit_reachable(program.source_text, &root_body.statements, scopes, &catalog,
-        root.creations.iter().map(|c| (c.start, c.end)).collect(), plans, packets, regions, initializer_bodies, true);
+        Wanted::Many(root.creations.iter().map(|c| (c.start, c.end)).collect()), LeafPlans::Many(plans), packets, regions, initializer_bodies, true);
     if let Some(accounting) = accounting {
         if let Some(regions) = regions {
             let (used, capacity) = regions.memory();
@@ -624,8 +636,73 @@ fn emit_initializers<'a>(params: &'a FormalParameters<'a>, statements: &'a [Stat
     initializer_bodies
 }
 
+enum Wanted {
+    Small(Vec<(u32, u32)>),
+    Many(HashSet<(u32, u32)>),
+}
+impl Wanted {
+    fn from_vec(mut entries: Vec<(u32, u32)>) -> Self {
+        if entries.len() > 8 { return Self::Many(entries.into_iter().collect()); }
+        entries.sort_unstable();
+        entries.dedup();
+        Self::Small(entries)
+    }
+    fn contains(&self, key: &(u32, u32)) -> bool {
+        match self { Self::Small(entries) => entries.contains(key), Self::Many(entries) => entries.contains(key) }
+    }
+    fn remove(&mut self, key: &(u32, u32)) -> bool {
+        match self {
+            Self::Small(entries) => if let Some(index) = entries.iter().position(|entry| entry == key) { entries.swap_remove(index); true } else { false },
+            Self::Many(entries) => entries.remove(key),
+        }
+    }
+    fn insert(&mut self, key: (u32, u32)) {
+        match self {
+            Self::Small(entries) => {
+                if entries.contains(&key) { return; }
+                if entries.len() < 8 { entries.push(key); return; }
+                let mut many: HashSet<_> = std::mem::take(entries).into_iter().collect();
+                many.insert(key);
+                *self = Self::Many(many);
+            }
+            Self::Many(entries) => { entries.insert(key); }
+        }
+    }
+    fn extend(&mut self, entries: impl IntoIterator<Item = (u32, u32)>) {
+        if let Self::Many(many) = self { many.extend(entries); }
+        else { for entry in entries { self.insert(entry); } }
+    }
+    fn retain(&mut self, predicate: impl FnMut(&(u32, u32)) -> bool) {
+        match self { Self::Small(entries) => entries.retain(predicate), Self::Many(entries) => entries.retain(predicate) }
+    }
+}
+
+enum LeafPlans {
+    Empty,
+    One(Option<(u32, super::deferred::Leaf)>),
+    Many(FastMap<u32, super::deferred::Leaf>),
+}
+impl LeafPlans {
+    fn from_entries(mut entries: impl Iterator<Item = (u32, super::deferred::Leaf)>) -> Self {
+        let Some(first) = entries.next() else { return Self::Empty; };
+        let Some(second) = entries.next() else { return Self::One(Some(first)); };
+        let mut many = FastMap::default();
+        many.insert(first.0, first.1);
+        many.insert(second.0, second.1);
+        many.extend(entries);
+        Self::Many(many)
+    }
+    fn remove(&mut self, key: &u32) -> Option<super::deferred::Leaf> {
+        match self {
+            Self::Empty => None,
+            Self::One(entry) => if entry.as_ref().is_some_and(|entry| entry.0 == *key) { entry.take().map(|entry| entry.1) } else { None },
+            Self::Many(entries) => entries.remove(key),
+        }
+    }
+}
+
 fn emit_reachable<'a>(source: &'a str, statements: &'a [Statement<'a>], scopes: &super::EmissionScopes<'_>,
-    catalog: &FunctionCatalog, wanted: HashSet<(u32, u32)>, plans: FastMap<u32, super::deferred::Leaf>,
+    catalog: &FunctionCatalog, wanted: Wanted, plans: LeafPlans,
     packets: &[oxc_ast::preparse::ScopeSummary<'a>], regions: Option<&oxc_parser::StatementRegions>,
     initializer_bodies: FastMap<u32, PreparedBody>, timed: bool,
 ) -> Bodies {
@@ -635,11 +712,11 @@ fn emit_reachable<'a>(source: &'a str, statements: &'a [Statement<'a>], scopes: 
         source: &'a str,
         scopes: &'s super::EmissionScopes<'s>,
         catalog: &'b FunctionCatalog,
-        wanted: HashSet<(u32, u32)>,
+        wanted: Wanted,
         bodies: Bodies,
         by_span: FastMap<(u32, u32), u32>,
         contextual_key: Option<u32>,
-        plans: FastMap<u32, super::deferred::Leaf>,
+        plans: LeafPlans,
         packets: &'s [oxc_ast::preparse::ScopeSummary<'s>],
         regions: Option<&'s oxc_parser::StatementRegions>,
         transactions: usize,

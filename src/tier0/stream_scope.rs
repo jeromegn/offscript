@@ -11,6 +11,7 @@ use oxc_semantic::Scoping;
 use oxc_span::{SourceType, Span};
 use oxc_syntax::{reference::ReferenceId, scope::ScopeId, symbol::SymbolFlags};
 mod fast;
+pub(super) mod flat;
 
 #[derive(Debug)]
 pub(super) struct Declaration {
@@ -40,6 +41,15 @@ pub(super) struct List {
     pub hoists: Vec<(Span, CompactString)>,
     pub arguments: bool,
     pub captured_arguments: bool,
+}
+impl List {
+    pub fn implicit_arguments(&self) -> bool {
+        self.body.is_some() && !self.arrow
+            && !self.parameters.iter().any(|name| name == "arguments")
+            && !self.hoists.iter().any(|(_, name)| name == "arguments")
+            && !self.declarations.get("arguments").is_some_and(|d| d.flags.intersects(SymbolFlags::BlockScoped))
+    }
+    pub fn needs_arguments(&self) -> bool { self.arguments && self.implicit_arguments() }
 }
 #[derive(Default, Debug)]
 pub(super) struct Summary {
@@ -96,7 +106,8 @@ impl Summary {
         if let Some(prior) = self.lists[list].uses.get_mut(name) { prior.include(usage); }
         else { self.lists[list].uses.insert(name.into(), usage); }
     }
-    fn resolve(&mut self) -> Result<(), &'static str> {
+    pub(super) fn resolve(&mut self) -> Result<(), &'static str> {
+        for list in &mut self.lists { list.hoists.sort_unstable_by_key(|(span, _)| span.start); }
         // Lists begin before descendants; headers attach their final parent
         // later. Resolve only after every sibling declaration has been seen.
         for index in (0..self.lists.len()).rev() {
@@ -126,11 +137,15 @@ impl Summary {
     }
 }
 
+pub(super) const CONTEXT_HEADERS: [&str; 6] = ["", "'use strict';", "function __stream__(){}", "function __stream__(){'use strict';}", "()=>{};", "()=>{'use strict';};"];
+
 pub(super) fn context_headers<'a>(source: &'a str, arena: &'a Allocator) -> Vec<Program<'a>> {
     // Six tiny immutable headers per scan; their node/scope cells are reused
     // only after the previous fragment's semantic result has been dropped.
-    ["", "'use strict';", "function __stream__(){}", "function __stream__(){'use strict';}", "()=>{};", "()=>{'use strict';};"]
-        .into_iter().map(|text| {
+    CONTEXT_HEADERS.into_iter().map(|text| context_header(source, text, arena)).collect()
+}
+
+pub(super) fn context_header<'a>(source: &'a str, text: &'a str, arena: &'a Allocator) -> Program<'a> {
             let mut program = Parser::new(arena, text, SourceType::script()).parse().program;
             program.source_text = source;
             program.span = Span::new(0, source.len() as u32);
@@ -149,7 +164,6 @@ pub(super) fn context_headers<'a>(source: &'a str, arena: &'a Allocator) -> Vec<
                 body.span = Span::new(u32::MAX - 1, u32::MAX);
             }
             program
-        }).collect()
 }
 
 pub(super) fn context_root(program: &Program<'_>, body: Option<u32>) -> ScopeId {
@@ -190,6 +204,7 @@ fn scan_with(source: &str, bodies: &[u32], compact: bool) -> Result<Summary, &'s
         }).parse_statements(bodies, &mut |event| {
             if failure.is_some() { return; }
             match event {
+                StatementEvent::Header { .. } => {}
                 StatementEvent::Begin { body } => {
                     let strict = stack.last().is_some_and(|&index: &usize| summary.lists[index].strict);
                     stack.push(summary.lists.len());
@@ -218,7 +233,7 @@ fn scan_with(source: &str, bodies: &[u32], compact: bool) -> Result<Summary, &'s
                     else {
                         let scopes = checked.semantic.scoping();
                         let root = context_root(program, body);
-                        if let Err(reason) = collect(&mut summary, index, root, scopes, statement) { failure = Some(reason); }
+                        if let Err(reason) = collect(&mut summary, index, root, scopes, statement, false) { failure = Some(reason); }
                     }
                     if failure.is_none() {
                         let mut scopes = checked.semantic.into_scoping();
@@ -241,9 +256,59 @@ fn scan_with(source: &str, bodies: &[u32], compact: bool) -> Result<Summary, &'s
     Ok(summary)
 }
 
-fn collect(summary: &mut Summary, index: usize, root: ScopeId, scopes: &Scoping, statement: &Statement<'_>) -> Result<(), &'static str> {
-    if let Statement::FunctionDeclaration(f) = statement {
-        if let Some(id) = &f.id { summary.lists[index].hoists.push((f.span, id.name.as_str().into())); }
+/// The catalog has already reduced references to distinct closure captures.
+/// Reuse those facts rather than walking every reference and AST a second time.
+pub(super) fn collect_catalog_group(summary: &mut Summary, index: usize, root: ScopeId, scopes: &Scoping,
+    statements: &[&Statement<'_>], catalog: &crate::function_catalog::FunctionCatalog,
+) -> Result<(), &'static str> {
+    use oxc_span::GetSpan;
+    let span = Span::new(statements.first().unwrap().span().start, statements.last().unwrap().span().end);
+    let selected = summary.lists.partition_point(|list| list.body.is_none_or(|body| body < span.start));
+    let context = usize::from(index != 0);
+    let contextual_header = summary.lists.get(selected).is_some_and(|list| list.body.is_some_and(|body| body < span.end));
+    let block_function = catalog.functions.iter().skip(context + 1).any(|f| {
+        f.kind == crate::function_catalog::Kind::Function && f.name.is_some()
+            && scopes.scope_parent_id(ScopeId::from_usize(f.scope as usize)).is_some_and(|parent| {
+                parent != root && catalog.scopes[parent.index()].function as usize == context
+            })
+    });
+    if contextual_header || !catalog.classes.is_empty() || block_function {
+        return collect_group(summary, index, root, scopes, statements, true);
+    }
+    for statement in statements {
+        if let Statement::FunctionDeclaration(f) = statement {
+            if let Some(id) = &f.id { summary.lists[index].hoists.push((f.span, id.name.as_str().into())); }
+        }
+    }
+    for &symbol in scopes.get_bindings(root).values() {
+        let name = scopes.symbol_name(symbol);
+        summary.declare(index, name, scopes.symbol_span(symbol), scopes.symbol_flags(symbol))?;
+        summary.lists[index].declarations.get_mut(name).unwrap().captured |= catalog.bindings[symbol.index()].captured;
+    }
+    let function = &catalog.functions[context];
+    if function.needs_arguments {
+        summary.usage(index, "arguments", Use { nested: function.captured_arguments });
+    }
+    for (id, function) in catalog.functions.iter().enumerate().skip(context) {
+        let nested = id != context;
+        for capture in &catalog.captures[function.captures.start as usize..function.captures.end as usize] {
+            if capture.scope().is_none() || nested && capture.scope() == Some(root.index() as u32) {
+                summary.usage(index, catalog.name(capture.name), Use { nested });
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn collect(summary: &mut Summary, index: usize, root: ScopeId, scopes: &Scoping, statement: &Statement<'_>, deferred: bool) -> Result<(), &'static str> {
+    collect_group(summary, index, root, scopes, &[statement], deferred)
+}
+
+fn collect_group(summary: &mut Summary, index: usize, root: ScopeId, scopes: &Scoping, statements: &[&Statement<'_>], deferred: bool) -> Result<(), &'static str> {
+    for statement in statements {
+        if let Statement::FunctionDeclaration(f) = statement {
+            if let Some(id) = &f.id { summary.lists[index].hoists.push((f.span, id.name.as_str().into())); }
+        }
     }
     for &symbol in scopes.get_bindings(root).values() {
         summary.declare(index, scopes.symbol_name(symbol), scopes.symbol_span(symbol), scopes.symbol_flags(symbol))?;
@@ -254,7 +319,7 @@ fn collect(summary: &mut Summary, index: usize, root: ScopeId, scopes: &Scoping,
     for (name, references) in scopes.root_unresolved_references() {
         for &reference in references { summary.reference(index, root, scopes, name, reference); }
     }
-    struct Headers<'s> { summary: &'s mut Summary, index: usize, root: ScopeId, scopes: &'s Scoping, failure: Option<&'static str> }
+    struct Headers<'s> { summary: &'s mut Summary, index: usize, root: ScopeId, scopes: &'s Scoping, failure: Option<&'static str>, delayed: bool, deferred: bool }
     impl Headers<'_> {
         fn selected(&mut self, body: u32, scope: ScopeId, params: &FormalParameters<'_>, arrow: bool) {
             let Some(index) = self.summary.index(Some(body)) else { return; };
@@ -274,7 +339,33 @@ fn collect(summary: &mut Summary, index: usize, root: ScopeId, scopes: &Scoping,
         }
     }
     impl<'a> Visit<'a> for Headers<'_> {
+        fn visit_property_definition(&mut self, p: &PropertyDefinition<'a>) {
+            self.visit_property_key(&p.key);
+            let delayed = self.delayed;
+            self.delayed |= !p.r#static;
+            if let Some(value) = &p.value { self.visit_expression(value); }
+            self.delayed = delayed;
+        }
+        fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
+            if !self.delayed { return; }
+            let reference = self.scopes.get_reference(id.reference_id.get().unwrap());
+            if reference.symbol_id().is_some_and(|symbol| self.scopes.symbol_scope_id(symbol) != self.root) { return; }
+            if id.name == "arguments" && reference.symbol_id().is_none()
+                && self.scopes.scope_ancestors(reference.scope_id()).take_while(|&scope| scope != self.root)
+                    .any(|scope| { let flags = self.scopes.scope_flags(scope); flags.is_function() && !flags.is_arrow() })
+            { return; }
+            self.summary.usage(self.index, id.name.as_str(), Use { nested: true });
+        }
         fn visit_function(&mut self, f: &Function<'a>, flags: oxc_syntax::scope::ScopeFlags) {
+            if self.deferred && f.is_declaration()
+                && let Some(parent) = self.scopes.scope_parent_id(f.scope_id.get().unwrap())
+                && parent != self.root
+                && !self.scopes.scope_ancestors(parent).take_while(|&id| id != self.root)
+                    .any(|id| self.scopes.scope_flags(id).is_function())
+            {
+                self.failure = Some("streamed block function needs whole-list Annex B resolution");
+                return;
+            }
             if let Some(body) = &f.body {
                 self.selected(body.span.start, f.scope_id.get().unwrap(), &f.params, false);
                 if let Some(index) = self.summary.index(Some(body.span.start)) {
@@ -299,8 +390,8 @@ fn collect(summary: &mut Summary, index: usize, root: ScopeId, scopes: &Scoping,
             walk::walk_call_expression(self, call);
         }
     }
-    let mut headers = Headers { summary, index, root, scopes, failure: None };
-    headers.visit_statement(statement);
+    let mut headers = Headers { summary, index, root, scopes, failure: None, delayed: false, deferred };
+    for statement in statements { headers.visit_statement(statement); }
     headers.failure.map_or(Ok(()), Err)
 }
 
