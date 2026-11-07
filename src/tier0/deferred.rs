@@ -68,8 +68,9 @@ impl<'a, const SUMMARY: bool> Visit<'a> for Scan<'a, SUMMARY> {
         self.depth -= 1;
     }
     fn visit_function(&mut self, f: &Function<'a>, flags: oxc_syntax::scope::ScopeFlags) {
+        if self.blocked.is_some() { return; }
         self.children += 1;
-        if f.generator || f.r#async { self.blocked.get_or_insert("suspending child"); }
+        if f.generator || f.r#async { self.blocked.get_or_insert("suspending child"); return; }
         if SUMMARY {
             let f = self.alloc(f);
             self.facts.as_mut().unwrap().children.push(ScratchNode::Function(f));
@@ -85,8 +86,9 @@ impl<'a, const SUMMARY: bool> Visit<'a> for Scan<'a, SUMMARY> {
         if nesting.max > 96 { self.blocked.get_or_insert("AST depth limit"); }
     }
     fn visit_arrow_function_expression(&mut self, f: &ArrowFunctionExpression<'a>) {
+        if self.blocked.is_some() { return; }
         self.children += 1;
-        if f.r#async { self.blocked.get_or_insert("suspending child"); }
+        if f.r#async { self.blocked.get_or_insert("suspending child"); return; }
         if SUMMARY {
             let f = self.alloc(f);
             self.facts.as_mut().unwrap().children.push(ScratchNode::Arrow(f));
@@ -114,6 +116,7 @@ impl<'a, const SUMMARY: bool> Visit<'a> for Scan<'a, SUMMARY> {
         walk::walk_object_property(self, p);
     }
     fn visit_expression(&mut self, expression: &Expression<'a>) {
+        if self.blocked.is_some() { return; }
         if islands::expression_kind(expression).is_some() {
             self.blocked.get_or_insert("native island");
             return;
@@ -181,6 +184,7 @@ impl<'a, const SUMMARY: bool> Visit<'a> for Scan<'a, SUMMARY> {
         walk::walk_catch_clause(self, c);
     }
     fn visit_statement(&mut self, statement: &Statement<'a>) {
+        if self.blocked.is_some() { return; }
         // A for-head declaration has the same statement depth as a root
         // declaration, but creates a loop environment absent from this plan.
         self.root_lexical = match statement {
@@ -238,6 +242,7 @@ fn scan_facts<'a, const SUMMARY: bool>(
         }
     }
     scan.visit_formal_parameters(params);
+    if let Some(reason) = scan.blocked { return Err(reason); }
     if let Some(body) = body {
         scan.visit_function_body(body);
     }

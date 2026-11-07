@@ -4,6 +4,11 @@ use super::deferred::PreparedBody;
 use crate::function_catalog::{FunctionCatalog, Kind};
 use oxc_ast_visit::{Visit, walk};
 use oxc_span::GetSpan;
+
+#[cfg(test)]
+thread_local! {
+    static FULL_DISCOVERY_ORACLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 use std::collections::BTreeSet;
 use foldhash::{HashMap as FastMap, HashMapExt, HashSet};
 
@@ -217,8 +222,30 @@ fn prepare_with_regions(source: &str, legacy_timers: bool, statement_regions: bo
         catalog: &'b mut FunctionCatalog,
         classes: FastMap<u32, u32>,
         current: Option<u32>,
+        starts: Vec<u32>,
+    }
+    impl Fields<'_> {
+        fn contains_class(&self, span: oxc_span::Span) -> bool {
+            #[cfg(test)]
+            if FULL_DISCOVERY_ORACLE.with(|force| force.get()) { return true; }
+            let index = self.starts.partition_point(|&start| start < span.start);
+            self.starts.get(index).is_some_and(|&start| start < span.end)
+        }
     }
     impl<'a> Visit<'a> for Fields<'_> {
+        // Only class elements create field/static-block descriptors. The
+        // catalog already records every class start, including nested classes
+        // in parameters, computed keys and heritage. Preserve the original
+        // walk order while skipping subtrees that cannot add a descriptor.
+        fn visit_statement(&mut self, statement: &Statement<'a>) {
+            if self.contains_class(statement.span()) { walk::walk_statement(self, statement); }
+        }
+        fn visit_function(&mut self, function: &Function<'a>, flags: oxc_syntax::scope::ScopeFlags) {
+            if self.contains_class(function.span) { walk::walk_function(self, function, flags); }
+        }
+        fn visit_arrow_function_expression(&mut self, function: &ArrowFunctionExpression<'a>) {
+            if self.contains_class(function.span) { walk::walk_arrow_function_expression(self, function); }
+        }
         fn visit_class(&mut self, c: &Class<'a>) {
             let previous = self.current.replace(self.classes[&c.span.start]);
             walk::walk_class(self, c);
@@ -276,10 +303,13 @@ fn prepare_with_regions(source: &str, legacy_timers: bool, statement_regions: bo
         .enumerate()
         .map(|(id, c)| (c.start, id as u32))
         .collect();
+    let mut starts: Vec<_> = catalog.classes.iter().map(|class| class.start).collect();
+    starts.sort_unstable();
     let mut fields = Fields {
         catalog: &mut catalog,
         classes,
         current: None,
+        starts,
     };
     if !fields.catalog.classes.is_empty() { fields.visit_program(&parsed.program); }
     drop(fields);
@@ -562,10 +592,16 @@ fn emit_prepared<'a>(
     impl Functions<'_, '_, '_> {
         fn retain(&mut self, id: u32, body: Option<PreparedBody>, children: bool) -> bool {
             if let Some(body) = body.filter(|body| body.full().is_none_or(supported)) {
-                if children { body.children(|start, end| { self.wanted.insert((start, end)); }); }
+                let mut descendants = false;
+                if children { body.children(|start, end| {
+                    descendants = true;
+                    self.wanted.insert((start, end));
+                }); }
                 self.bodies.insert(id, body);
                 if self.transactions != 0 { self.admitted.push(id); }
-                true
+                #[cfg(test)]
+                let descendants = descendants || FULL_DISCOVERY_ORACLE.with(|force| force.get());
+                descendants
             } else {
                 false
             }
@@ -1764,13 +1800,16 @@ mod tests {
             "class C { #x = 3; f() { return this.#x; } } var f = (a = 2) => new C().f() + a; f();",
             "function outer(x) { return function inner(y) { return x + y; }; } var f = outer(1); f(2);",
             include_str!("../../tests/js/tier0-named-site-closures.js"),
+            include_str!("../../tests/js/tier0-class-discovery.js"),
         ] {
             for (id_base, staged, compact) in [(0, false, false), (37, false, false), (0, true, false), (37, true, false), (0, true, true), (37, true, true)] {
                 let emit = |packed: bool| {
                     // Segments use the former full root walk; packed data uses
                     // the guarded root path. Compare addresses and all payloads.
                     let previous = super::super::DIRECT_ROOT_PLAN_ORACLE.with(|force| force.replace(!packed));
+                    let discovery = super::FULL_DISCOVERY_ORACLE.with(|force| force.replace(!packed));
                     let prepared = super::prepare(source, false).unwrap().expect("direct fixture");
+                    super::FULL_DISCOVERY_ORACLE.with(|force| force.set(discovery));
                     let mut module = tarnik_ast::WatModule::new();
                     module.unit_data_base = Some(module.data_offset);
                     module.unit_lazy_sites = Some(Vec::new());
