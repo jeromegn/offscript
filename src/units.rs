@@ -5149,10 +5149,11 @@ fn program_key(sources: &[&str]) -> String {
 /// code, and retired with the build's runtime (its name carries the build's
 /// tokens: a patched Wasmtime of the same version would otherwise reuse
 /// native code another build compiled).
-pub(crate) fn cached_engine_module(engine: &wasmtime::Engine, key: &str, wasm: &[u8]) -> Result<wasmtime::Module> {
+pub(crate) fn cached_engine_module(engine: &wasmtime::Engine, spec: &crate::regex_engine::Spec) -> Result<wasmtime::Module> {
+    let key = spec.key();
     let store = FileStore::open();
     let name = build_tokens()
-        .map(|(_, current)| format!("runtime-engine-{key}{current}-{}-{:016x}.cwasm", sha256(wasm), engine_hash(engine)));
+        .map(|(_, current)| format!("runtime-engine-{key}{current}-{}-{:016x}.cwasm", spec.module_hash(), engine_hash(engine)));
     if let (Some(store), Some(name)) = (&store, &name) {
         if let Some(module) = map_native(engine, store, name) {
             return Ok(module);
@@ -5164,7 +5165,7 @@ pub(crate) fn cached_engine_module(engine: &wasmtime::Engine, key: &str, wasm: &
         "normalizer" => "engine normalizer compile",
         _ => "engine other compile",
     };
-    let module = crate::timings::time(phase, || wasmtime::Module::new(engine, wasm))
+    let module = crate::timings::time(phase, || wasmtime::Module::new(engine, spec.module()))
         .map_err(|error| anyhow::anyhow!("{error:#}"))?;
     if let (Some(store), Some(name)) = (&store, &name) {
         if let Ok(bytes) = module.serialize() {

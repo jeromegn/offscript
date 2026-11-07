@@ -68,8 +68,9 @@ impl<'a, const SUMMARY: bool> Visit<'a> for Scan<'a, SUMMARY> {
         self.depth -= 1;
     }
     fn visit_function(&mut self, f: &Function<'a>, flags: oxc_syntax::scope::ScopeFlags) {
+        if self.blocked.is_some() { return; }
         self.children += 1;
-        if f.generator || f.r#async { self.blocked.get_or_insert("suspending child"); }
+        if f.generator || f.r#async { self.blocked.get_or_insert("suspending child"); return; }
         if SUMMARY {
             let f = self.alloc(f);
             self.facts.as_mut().unwrap().children.push(ScratchNode::Function(f));
@@ -85,8 +86,9 @@ impl<'a, const SUMMARY: bool> Visit<'a> for Scan<'a, SUMMARY> {
         if nesting.max > 96 { self.blocked.get_or_insert("AST depth limit"); }
     }
     fn visit_arrow_function_expression(&mut self, f: &ArrowFunctionExpression<'a>) {
+        if self.blocked.is_some() { return; }
         self.children += 1;
-        if f.r#async { self.blocked.get_or_insert("suspending child"); }
+        if f.r#async { self.blocked.get_or_insert("suspending child"); return; }
         if SUMMARY {
             let f = self.alloc(f);
             self.facts.as_mut().unwrap().children.push(ScratchNode::Arrow(f));
@@ -114,6 +116,7 @@ impl<'a, const SUMMARY: bool> Visit<'a> for Scan<'a, SUMMARY> {
         walk::walk_object_property(self, p);
     }
     fn visit_expression(&mut self, expression: &Expression<'a>) {
+        if self.blocked.is_some() { return; }
         if islands::expression_kind(expression).is_some() {
             self.blocked.get_or_insert("native island");
             return;
@@ -181,6 +184,7 @@ impl<'a, const SUMMARY: bool> Visit<'a> for Scan<'a, SUMMARY> {
         walk::walk_catch_clause(self, c);
     }
     fn visit_statement(&mut self, statement: &Statement<'a>) {
+        if self.blocked.is_some() { return; }
         // A for-head declaration has the same statement depth as a root
         // declaration, but creates a loop environment absent from this plan.
         self.root_lexical = match statement {
@@ -238,6 +242,7 @@ fn scan_facts<'a, const SUMMARY: bool>(
         }
     }
     scan.visit_formal_parameters(params);
+    if let Some(reason) = scan.blocked { return Err(reason); }
     if let Some(body) = body {
         scan.visit_function_body(body);
     }
@@ -355,9 +360,12 @@ pub(super) fn arrow<'a>(
 ) -> std::result::Result<Body, &'static str> {
     arrow_plan(f, scopes, fields).map(PreparedBody::into_body)
 }
-pub(super) fn function_plan<'a>(
+pub(super) fn function_plan<'a>(f: &'a Function<'a>, scopes: &oxc_semantic::Scoping, fields: &islands::Captures, constructor: u8, constructor_fields: bool) -> std::result::Result<PreparedBody, &'static str> {
+    function_plan_scoped(f, &super::EmissionScopes::full(scopes, fields), fields, constructor, constructor_fields)
+}
+pub(super) fn function_plan_scoped<'a>(
     f: &'a Function<'a>,
-    scopes: &oxc_semantic::Scoping,
+    scopes: &super::EmissionScopes<'_>,
     fields: &islands::Captures,
     constructor: u8,
     constructor_fields: bool,
@@ -375,12 +383,12 @@ pub(super) fn function_plan<'a>(
         if estimated.complex_layout { return Err("nested lexical/pattern layout"); }
         if non_simple(&f.params) { return Err("nested non-simple parameters"); }
         if !fields.compact_creation_plans {
-            let mut body = emit_function(f, !f.is_declaration(), scopes, fields, constructor, true)
+            let mut body = super::emit_function_scoped(f, !f.is_declaration(), scopes, fields, constructor, true)
                 .map_err(|_| "native creation plan")?;
             body.deferred = Some(estimated.nodes * 8);
             return Ok(body.into());
         }
-        let plan = CreationPlan::from_syntax(leaf, f.span, &f.params, f.body.as_deref(), None,
+        let plan = CreationPlan::from_scopes(leaf, f.span, &f.params, f.body.as_deref(), None,
             f.scope_id.get().ok_or("missing function scope")?, scopes, fields, None).ok_or("native creation plan")?;
         return Ok(PreparedBody::Plan(Box::new(plan)));
     }
@@ -513,9 +521,12 @@ fn shareable_leaf(f: &Function<'_>, constructor: u8) -> bool {
             _ => false,
         }))
 }
-pub(super) fn arrow_plan<'a>(
+pub(super) fn arrow_plan<'a>(f: &'a ArrowFunctionExpression<'a>, scopes: &oxc_semantic::Scoping, fields: &islands::Captures) -> std::result::Result<PreparedBody, &'static str> {
+    arrow_plan_scoped(f, &super::EmissionScopes::full(scopes, fields), fields)
+}
+pub(super) fn arrow_plan_scoped<'a>(
     f: &'a ArrowFunctionExpression<'a>,
-    scopes: &oxc_semantic::Scoping,
+    scopes: &super::EmissionScopes<'_>,
     fields: &islands::Captures,
 ) -> std::result::Result<PreparedBody, &'static str> {
     let (body, expression) = match &f.body {
@@ -528,11 +539,11 @@ pub(super) fn arrow_plan<'a>(
         if estimated.complex_layout { return Err("nested lexical/pattern layout"); }
         if non_simple(&f.params) { return Err("nested non-simple parameters"); }
         if !fields.compact_creation_plans {
-            let mut body = emit_arrow(f, scopes, fields, true).map_err(|_| "native creation plan")?;
+            let mut body = super::emit_arrow_scoped(f, scopes, fields, true).map_err(|_| "native creation plan")?;
             body.deferred = Some(estimated.nodes * 8);
             return Ok(body.into());
         }
-        let plan = CreationPlan::from_syntax(leaf, f.span, &f.params, body, expression,
+        let plan = CreationPlan::from_scopes(leaf, f.span, &f.params, body, expression,
             f.scope_id.get().ok_or("missing arrow scope")?, scopes, fields, None).ok_or("native creation plan")?;
         return Ok(PreparedBody::Plan(Box::new(plan)));
     }

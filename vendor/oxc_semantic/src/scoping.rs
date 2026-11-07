@@ -424,6 +424,28 @@ impl Scoping {
         bytes
     }
 
+    /// Snapshot diagnostic payload attribution before retiring semantic storage.
+    /// Like `scope_payload_bytes`, excludes spare capacity and hash control bytes.
+    pub fn scope_payload_sizes(&self) -> Vec<usize> {
+        let cell = self.cell.borrow_dependent();
+        let mut sizes = vec![0; self.scopes_len()];
+        for reference in &self.references {
+            sizes[reference.scope_id().index()] += std::mem::size_of::<Reference>();
+        }
+        for scope in self.scope_descendants_from_root() {
+            sizes[scope.index()] += std::mem::size_of::<Option<ScopeId>>() + std::mem::size_of::<NodeId>()
+                + std::mem::size_of::<ScopeFlags>() + std::mem::size_of::<Bindings<'_>>()
+                + cell.bindings[scope].len() * std::mem::size_of::<(Ident<'_>, SymbolId)>();
+        }
+        for symbol in self.symbol_ids() {
+            sizes[self.symbol_scope_id(symbol).index()] += std::mem::size_of::<Span>() + std::mem::size_of::<SymbolFlags>()
+                + std::mem::size_of::<ScopeId>() + std::mem::size_of::<NodeId>()
+                + std::mem::size_of::<Ident<'_>>() + std::mem::size_of::<ArenaVec<'_, ReferenceId>>()
+                + cell.resolved_references[symbol.index()].len() * std::mem::size_of::<ReferenceId>();
+        }
+        sizes
+    }
+
     /// Returns the number of symbols in this table.
     #[inline]
     pub fn symbols_len(&self) -> usize {
@@ -695,6 +717,12 @@ impl Scoping {
     /// Create and store a reference entry.
     pub fn create_reference(&mut self, reference: Reference) -> ReferenceId {
         self.references.push(reference)
+    }
+
+    /// Transfer references to an arena-free compiler consumer, releasing all
+    /// scope/symbol tables and the semantic arena. Reference IDs stay unchanged.
+    pub fn into_references(self) -> Vec<Reference> {
+        self.references.raw
     }
 
     /// Get a resolved or unresolved reference.

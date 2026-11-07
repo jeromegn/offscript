@@ -3,6 +3,12 @@ use super::*;
 use super::deferred::PreparedBody;
 use crate::function_catalog::{FunctionCatalog, Kind};
 use oxc_ast_visit::{Visit, walk};
+use oxc_span::GetSpan;
+
+#[cfg(test)]
+thread_local! {
+    static FULL_DISCOVERY_ORACLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 use std::collections::BTreeSet;
 use foldhash::{HashMap as FastMap, HashMapExt, HashSet};
 
@@ -197,8 +203,30 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
         catalog: &'b mut FunctionCatalog,
         classes: FastMap<u32, u32>,
         current: Option<u32>,
+        starts: Vec<u32>,
+    }
+    impl Fields<'_> {
+        fn contains_class(&self, span: oxc_span::Span) -> bool {
+            #[cfg(test)]
+            if FULL_DISCOVERY_ORACLE.with(|force| force.get()) { return true; }
+            let index = self.starts.partition_point(|&start| start < span.start);
+            self.starts.get(index).is_some_and(|&start| start < span.end)
+        }
     }
     impl<'a> Visit<'a> for Fields<'_> {
+        // Only class elements create field/static-block descriptors. The
+        // catalog already records every class start, including nested classes
+        // in parameters, computed keys and heritage. Preserve the original
+        // walk order while skipping subtrees that cannot add a descriptor.
+        fn visit_statement(&mut self, statement: &Statement<'a>) {
+            if self.contains_class(statement.span()) { walk::walk_statement(self, statement); }
+        }
+        fn visit_function(&mut self, function: &Function<'a>, flags: oxc_syntax::scope::ScopeFlags) {
+            if self.contains_class(function.span) { walk::walk_function(self, function, flags); }
+        }
+        fn visit_arrow_function_expression(&mut self, function: &ArrowFunctionExpression<'a>) {
+            if self.contains_class(function.span) { walk::walk_arrow_function_expression(self, function); }
+        }
         fn visit_class(&mut self, c: &Class<'a>) {
             let previous = self.current.replace(self.classes[&c.span.start]);
             walk::walk_class(self, c);
@@ -256,10 +284,13 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
         .enumerate()
         .map(|(id, c)| (c.start, id as u32))
         .collect();
+    let mut starts: Vec<_> = catalog.classes.iter().map(|class| class.start).collect();
+    starts.sort_unstable();
     let mut fields = Fields {
         catalog: &mut catalog,
         classes,
         current: None,
+        starts,
     };
     if !fields.catalog.classes.is_empty() { fields.visit_program(&parsed.program); }
     drop(fields);
@@ -294,7 +325,7 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
         }
         drop(parsed);
         drop(arena);
-        return emit_prepared(&compact_arena, program, scopes, catalog, names, declarations, plans, &[], accounting);
+        return emit_prepared(&compact_arena, program, scoping, catalog, names, declarations, plans, &[], accounting);
     }
     if account && (trivial || scratch) {
         // Summaries are source ordered, with each parent before its children.
@@ -307,13 +338,13 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
     let plans = parsed.preparsed_functions.into_iter().map(|(span, nodes, shareable)| (span.start,
         super::deferred::Leaf { arrow: false, suspension: 0, constructor: 0, estimated: nodes * 8, shareable }
     )).collect();
-    emit_prepared(&arena, parsed.program, scopes, catalog, names, declarations, plans, &parsed.preparsed_scopes, accounting)
+    emit_prepared(&arena, parsed.program, scoping, catalog, names, declarations, plans, &parsed.preparsed_scopes, accounting)
 }
 
 fn emit_prepared<'a>(
     arena: &'a oxc_allocator::Allocator,
     mut program: Program<'a>,
-    scopes: &oxc_semantic::Scoping,
+    scoping: crate::preparation_memory::Scopes,
     mut catalog: FunctionCatalog,
     names: crate::function_catalog::StaticNames,
     declarations: HashSet<u32>,
@@ -433,7 +464,7 @@ fn emit_prepared<'a>(
     }
     let mut initializers = Initializers {
         params: &params,
-        scopes,
+        scopes: &scoping,
         catalog: &catalog,
         bodies: FastMap::with_capacity(catalog.field_initializers.len()),
         failed: Vec::new(),
@@ -448,9 +479,23 @@ fn emit_prepared<'a>(
             class = row.parent;
         }
     }
+    // Class initializers have finished mutating native ownership. The remaining
+    // emitter only borrows the catalog. Large direct scripts can now release
+    // the full semantic arena before allocating root/reachable bytecode.
+    let mut full = Some(scoping);
+    let mode = std::env::var_os("FERROSCRIPT_EMISSION_SCOPES");
+    let compact = if mode.as_ref().is_some_and(|v| v == "full")
+        || (program.source_text.len() < 128 * 1024 && mode.as_ref().is_none_or(|v| v != "compact")) {
+        None
+    } else {
+        Some(super::emission_scopes::CompactScopes::new(full.take().unwrap().into_inner()))
+    };
+    let scopes = if let Some(full) = &full { super::EmissionScopes::full(full, &catalog) }
+        else { super::EmissionScopes::compact(compact.as_ref().unwrap(), &catalog) };
+    let scopes = &scopes;
     let mut reason = "script root";
     let root = crate::timings::time("tier0 root emission", || {
-        super::emit_body(
+        super::emit_body_scoped(
             FunctionInput {
                 statements: None,
                 params: &params,
@@ -476,7 +521,7 @@ fn emit_prepared<'a>(
         if crate::lazy::stats() { eprintln!("ferroscript-direct-root-native: {reason}"); }
         // The script still validates in full. Only execution asks the native
         // compiler for an unsupported root; preparation retains no native AST.
-        super::emit_body(
+        super::emit_body_scoped(
             FunctionInput {
                 statements: None,
                 params: &params,
@@ -503,7 +548,7 @@ fn emit_prepared<'a>(
     // Only bodies reachable through interpreted creations need bytecode now.
     // Native parents own their descendants until the parent's first compile.
     struct Functions<'b, 's> {
-        scopes: &'s oxc_semantic::Scoping,
+        scopes: &'s super::EmissionScopes<'s>,
         catalog: &'b FunctionCatalog,
         wanted: HashSet<(u32, u32)>,
         bodies: Bodies,
@@ -515,9 +560,17 @@ fn emit_prepared<'a>(
     impl Functions<'_, '_> {
         fn retain(&mut self, id: u32, body: Option<PreparedBody>) -> bool {
             if let Some(body) = body.filter(|body| body.full().is_none_or(supported)) {
-                body.children(|start, end| { self.wanted.insert((start, end)); });
+                let mut descendants = false;
+                body.children(|start, end| {
+                    descendants = true;
+                    self.wanted.insert((start, end));
+                });
                 self.bodies.insert(id, body);
-                true
+                #[cfg(test)]
+                let descendants = descendants || FULL_DISCOVERY_ORACLE.with(|force| force.get());
+                // Retention is complete. Walk this syntax again only to find
+                // admitted children, never merely to rediscover a leaf body.
+                descendants
             } else {
                 false
             }
@@ -567,7 +620,7 @@ fn emit_prepared<'a>(
         fn visit_function(&mut self, f: &Function<'a>, flags: oxc_syntax::scope::ScopeFlags) {
             let id = self.catalog.scopes[f.scope_id.get().unwrap().index()].function;
             let facts = &self.catalog.functions[id as usize];
-            if !self.wanted.contains(&(facts.start.byte, facts.end.byte)) {
+            if !self.wanted.remove(&(facts.start.byte, facts.end.byte)) {
                 return;
             }
             let constructor = match facts.kind {
@@ -587,13 +640,13 @@ fn emit_prepared<'a>(
                 if body.statements.is_empty() { Some(PreparedBody::Leaf(leaf)) }
                 else {
                     let packet = &self.packets[self.packets.binary_search_by_key(&body.span.start, |p| p.span.start).expect("preparsed scope")];
-                    Some(PreparedBody::Plan(Box::new(super::deferred::CreationPlan::from_syntax(leaf, f.span, &f.params, Some(body), None,
+                    Some(PreparedBody::Plan(Box::new(super::deferred::CreationPlan::from_scopes(leaf, f.span, &f.params, Some(body), None,
                         f.scope_id.get().unwrap(), self.scopes, self.catalog, Some(packet)).expect("validated packed layout"))))
                 }
             } else if constructor == 0 && !contextual_key && !in_with {
-                super::deferred::function_plan(f, self.scopes, self.catalog, 0, false).ok()
+                super::deferred::function_plan_scoped(f, self.scopes, self.catalog, 0, false).ok()
             } else { None };
-            let body = deferred.map(Ok).unwrap_or_else(|| super::emit_function(
+            let body = deferred.map(Ok).unwrap_or_else(|| super::emit_function_scoped(
                 f,
                 f.r#type != FunctionType::FunctionDeclaration,
                 self.scopes,
@@ -637,12 +690,12 @@ fn emit_prepared<'a>(
                 if body.statements.is_empty() { PreparedBody::Leaf(leaf) }
                 else {
                     let packet = &self.packets[self.packets.binary_search_by_key(&body.span.start, |p| p.span.start).expect("preparsed scope")];
-                    PreparedBody::Plan(Box::new(super::deferred::CreationPlan::from_syntax(leaf, f.span, &f.params, Some(body), None,
+                    PreparedBody::Plan(Box::new(super::deferred::CreationPlan::from_scopes(leaf, f.span, &f.params, Some(body), None,
                         f.scope_id.get().unwrap(), self.scopes, self.catalog, Some(packet)).expect("validated packed layout")))
                 }
             })
-                .or_else(|| (!in_with).then(|| super::deferred::arrow_plan(f, self.scopes, self.catalog).ok()).flatten())
-                .or_else(|| super::emit_arrow(f, self.scopes, self.catalog, false).ok().map(PreparedBody::from));
+                .or_else(|| (!in_with).then(|| super::deferred::arrow_plan_scoped(f, self.scopes, self.catalog).ok()).flatten())
+                .or_else(|| super::emit_arrow_scoped(f, self.scopes, self.catalog, false).ok().map(PreparedBody::from));
             if self.retain(id, body) {
                 walk::walk_arrow_function_expression(self, f);
             }
@@ -1597,13 +1650,16 @@ mod tests {
             "class C { #x = 3; f() { return this.#x; } } var f = (a = 2) => new C().f() + a; f();",
             "function outer(x) { return function inner(y) { return x + y; }; } var f = outer(1); f(2);",
             include_str!("../../tests/js/tier0-named-site-closures.js"),
+            include_str!("../../tests/js/tier0-class-discovery.js"),
         ] {
             for (id_base, staged, compact) in [(0, false, false), (37, false, false), (0, true, false), (37, true, false), (0, true, true), (37, true, true)] {
                 let emit = |packed: bool| {
                     // Segments use the former full root walk; packed data uses
                     // the guarded root path. Compare addresses and all payloads.
                     let previous = super::super::DIRECT_ROOT_PLAN_ORACLE.with(|force| force.replace(!packed));
+                    let discovery = super::FULL_DISCOVERY_ORACLE.with(|force| force.replace(!packed));
                     let prepared = super::prepare(source, false).unwrap().expect("direct fixture");
+                    super::FULL_DISCOVERY_ORACLE.with(|force| force.set(discovery));
                     let mut module = tarnik_ast::WatModule::new();
                     module.unit_data_base = Some(module.data_offset);
                     module.unit_lazy_sites = Some(Vec::new());
