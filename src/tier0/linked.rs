@@ -197,11 +197,17 @@ fn encode_tokens(words: impl Iterator<Item = Result<(u32, u64)>>, mut emit: impl
 fn read_varint(bytes: &mut &[u8]) -> Result<u64> {
     let mut value = 0_u64;
     // Tokens need at most 36 bits; run counts at most 32. Six bytes suffice.
-    for shift in (0..42).step_by(7) {
-        let (&byte, rest) = bytes.split_first().context("truncated tier0 relocation varint")?;
-        *bytes = rest;
-        value |= u64::from(byte & 127) << shift;
-        if byte < 128 { return Ok(value); }
+    // Keep the input immutable while decoding. Rewriting the fat-pointer
+    // cursor at every byte makes the inlined reader spill and reload it.
+    let input = *bytes;
+    for offset in 0..6 {
+        ensure!(offset < input.len(), "truncated tier0 relocation varint");
+        let byte = input[offset];
+        value |= u64::from(byte & 127) << (offset * 7);
+        if byte < 128 {
+            *bytes = &input[offset + 1..];
+            return Ok(value);
+        }
     }
     anyhow::bail!("oversized tier0 relocation varint")
 }
