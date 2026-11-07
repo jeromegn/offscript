@@ -1941,10 +1941,10 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     let mut digest = sha2::Sha256::new();
     digest.update(format!("ferroscript lazy {VERSION} {} {:03x} {} {}", variant.name(), option_bits(options), lazy.batch_bytes, lazy.min_bytes));
     if let Some(threshold) = lazy.tier_threshold {
-        digest.update(b" tier0-preparse-arguments-bootstrap-text-full-check-eval-env-parenthesized-targets-v104\0");
+        digest.update(b" tier0-preparse-arguments-bootstrap-text-full-check-eval-env-sloppy-function-let-v105\0");
         digest.update(threshold.to_le_bytes());
     } else if crate::oxc_native::eager_enabled() {
-        digest.update(b" ordinary-lazy-oxc-full-check-parenthesized-v9\0");
+        digest.update(b" ordinary-lazy-oxc-full-check-function-let-v10\0");
     }
     if let crate::lazy::BatchPolicy::Adaptive { target_batches, max_bytes } = lazy.batch_policy {
         digest.update(b" adaptive-source-batches-v1\0");

@@ -9,4 +9,13 @@ if (typeof labelEval === 'function') {
         catch (labelError) { strictLabelRejected = labelError instanceof SyntaxError; }
         if (!strictLabelRejected) throw new Error('strict reserved label accepted');
     }
+    var letFunctionForms = ['function let() {}', 'async function let() {}', 'function* let() {}', 'async function* let() {}'];
+    for (var letFunctionIndex = 0; letFunctionIndex < letFunctionForms.length; letFunctionIndex++) {
+        var letFunction = labelEval('(' + letFunctionForms[letFunctionIndex] + ')');
+        if (letFunction.name !== 'let') throw new Error('sloppy function name');
+        var strictLetFunctionRejected = false;
+        try { labelEval("'use strict'; (" + letFunctionForms[letFunctionIndex] + ')'); }
+        catch (functionNameError) { strictLetFunctionRejected = functionNameError instanceof SyntaxError; }
+        if (!strictLetFunctionRejected) throw new Error('strict let function accepted');
+    }
 }
