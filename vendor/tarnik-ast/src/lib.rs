@@ -6,6 +6,8 @@ pub use overlay::OverlayMap;
 pub type Globals = OverlayMap<Global>;
 mod runtime_view;
 pub use runtime_view::RuntimeView;
+mod relocations;
+pub use relocations::DataRelocations;
 pub use shared::Shared;
 pub use name::{Name, NameText};
 use std::cell::RefCell;
@@ -1453,7 +1455,7 @@ pub struct WatModule {
     pub unit_table_base: Option<usize>,
     pub unit_initializers: Vec<WatInstruction>,
     /// Address words in raw unit data, with tag bits preserved during relocation.
-    pub unit_data_relocations: Vec<(usize, u32)>,
+    pub unit_data_relocations: DataRelocations,
     /// Extended source descriptor ID words, before namespace binding.
     pub unit_lazy_sites: Option<Vec<usize>>,
     /// Uses hidden in outlined records/bytecode: (virtual address, value only).
@@ -1519,7 +1521,7 @@ impl WatModule {
             data_hints: None,
             raw_hints: None,
             data_hints_taken: Default::default(),
-            unit_data_base: None, unit_table_base: None, unit_initializers: Vec::new(), unit_data_relocations: Vec::new(), unit_lazy_sites: None, unit_name_uses: Vec::new(),
+            unit_data_base: None, unit_table_base: None, unit_initializers: Vec::new(), unit_data_relocations: DataRelocations::default(), unit_lazy_sites: None, unit_name_uses: Vec::new(),
             function_keys: Default::default(),
             function_names: HashMap::default(),
             frozen_functions: None,
