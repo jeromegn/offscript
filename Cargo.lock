@@ -812,6 +812,7 @@ dependencies = [
  "bytes",
  "compact_str",
  "ferroscript-intl-host",
+ "ferroscript-preparation-buffer",
  "foldhash 0.2.0",
  "http-body-util",
  "hyper",
@@ -899,6 +900,10 @@ dependencies = [
  "zerotrie",
  "zerovec",
 ]
+
+[[package]]
+name = "ferroscript-preparation-buffer"
+version = "0.1.0"
 
 [[package]]
 name = "find-msvc-tools"
@@ -2138,10 +2143,9 @@ checksum = "7c87def4c32ab89d880effc9e097653c8da5d6ef28e6b539d313baaacfbafcbe"
 [[package]]
 name = "oxc_allocator"
 version = "0.157.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "10ec74ff7b9107ea8cfee79737b7eff78cc38aa8ba9866ba68ccec5fa1aff703"
 dependencies = [
  "allocator-api2",
+ "ferroscript-preparation-buffer",
  "hashbrown 0.17.1",
  "oxc_data_structures",
  "rustc-hash",
@@ -3348,6 +3352,7 @@ name = "tarnik-ast"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "ferroscript-preparation-buffer",
  "foldhash 0.2.0",
  "indexmap 2.14.2",
  "proc-macro2",

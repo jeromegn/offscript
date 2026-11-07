@@ -1609,7 +1609,18 @@ const TIERED_MAGIC: &[u8; 8] = b"FSLAZY04";
 /// A program's descriptors as bytes (`decode`), for the cache: everything
 /// but its scripts' text, which a visit registers itself.
 pub(crate) fn encode(program: &Program) -> Vec<u8> {
-    let mut out = Vec::with_capacity(64 + program.functions() * 40 + program.all_free().len() * 12);
+    encode_buffered(program, false)
+}
+
+/// Temporary serialization storage; the caller returns it after writing.
+pub(crate) fn encode_pooled(program: &Program) -> Vec<u8> {
+    encode_buffered(program, true)
+}
+
+fn encode_buffered(program: &Program, pooled: bool) -> Vec<u8> {
+    let capacity = 64 + program.functions() * 40 + program.all_free().len() * 12;
+    let mut out = if pooled { ferroscript_preparation_buffer::take(capacity) }
+        else { Vec::with_capacity(capacity) };
     let u32s = |out: &mut Vec<u8>, values: &[u32]| values.iter().for_each(|value| out.extend(value.to_le_bytes()));
     if program.tiered {
         debug_assert!(!program.coalesced);
