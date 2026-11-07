@@ -59,11 +59,24 @@ suppression. Destructured catches and intervening lexicals still suppress it.
 Scope-backed typeof uses the absence-tolerant lookup even when semantic
 resolution has a suppressed Annex B symbol; register locals retain direct loads.
 Focused encoded tier-2 corpus passes both optimization settings (2 cases,
-22 interpreter entries, 12 promotions, 5.79 seconds). Test262 rerun pending.
+22 interpreter entries, 12 promotions, 5.79 seconds). Annex B language rerun: 838/895 pass at both settings, improving 49
+variants; 56 global-declaration variants and one direct-eval case remain.
 Cost: one extra word per active simple catch in temporary compiler metadata;
 no new runtime allocations, retained caches, copied names, or representation.
 The typeof lookup has the same scope traversal as an ordinary resolved read.
 Runtime effect remains unmeasured; no performance gain is claimed.
+
+### Intrinsic dependency with independent optimizer settings
+
+The Math.imul intrinsic called `fs_number_to_int32` even with numeric locals
+disabled, but only that optimizer installed the helper. A first-parent source
+bisect of the missing dependency identifies `10ce99a657f9a413eabf9c46b35127a164bee221`.
+The intrinsic now installs its dependency once, only when emitting its fast path.
+Existing bitwise, runtime_fast_paths, bigint_addition, bigint_division, and
+constant_numbers targets pass (9 tests across mixed optimizer settings).
+New JS coverage: `intrinsic-imul-integer-conversion.js`. Evidence:
+`bisect-int32*.log`, `int32-tests.log`. No new per-call work or allocation;
+the helper is shared and dead-code elimination still removes unused paths.
 
 ## Outstanding
 
