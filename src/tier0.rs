@@ -407,7 +407,9 @@ struct Emitter<'a, 's> {
     field_captures: &'s islands::Captures,
     branches: Vec<Branch<'a>>,
     cleanups: Vec<Cleanup<'a>>,
-    catch_names: Vec<&'a str>,
+    // Simple catch parameters permit Annex B var copies. Retain their exact
+    // layout so an intervening ordinary lexical of the same name still wins.
+    catch_names: Vec<(&'a str, usize)>,
     declarations: FastSet<u32>,
     environments: Vec<usize>,
     declaration_ordinals: FastMap<u32, u32>,
@@ -666,7 +668,8 @@ impl<'a> Emitter<'a, '_> {
         if let Some(key) = self.name_indices.get(name) {
             let own_block = usize::from(self.declarations.contains(&(function.span.end | 0x8000_0000)));
             if self.environments.iter().take(self.environments.len().saturating_sub(own_block)).any(|&index| {
-                self.body.layouts[index].bindings.iter().any(|binding| binding.key == key && binding.flags & 3 != 0)
+                !self.catch_names.iter().any(|&(_, layout)| layout == index)
+                    && self.body.layouts[index].bindings.iter().any(|binding| binding.key == key && binding.flags & 3 != 0)
             }) { return None; }
         }
         let root = self.function_scope_id?;
@@ -788,7 +791,7 @@ impl<'a> Emitter<'a, '_> {
                 entered
             } else { false };
             let name = catch.param.as_ref().and_then(|p| if let BindingPattern::BindingIdentifier(id) = &p.pattern { Some(id.name.as_str()) } else { None });
-            if let Some(name) = name { self.catch_names.push(name); }
+            if let Some(name) = name { self.catch_names.push((name, *self.environments.last()?)); }
             self.block(&catch.body)?;
             if name.is_some() { self.catch_names.pop()?; }
             self.leave_block(entered)?;
@@ -1103,7 +1106,7 @@ impl<'a> Emitter<'a, '_> {
         Some(())
     }
     fn write_var(&mut self, id: &'a BindingIdentifier<'a>) -> Option<()> {
-        if self.catch_names.contains(&id.name.as_str()) {
+        if self.catch_names.iter().any(|&(name, _)| name == id.name.as_str()) {
             let mark = self.next;
             let value = self.temp()?; self.reg_op(Op::Store, value);
             let scope = self.temp()?; self.name(Op::Resolve, id.name.as_str()); self.reg_op(Op::Store, scope);
@@ -1126,7 +1129,7 @@ impl<'a> Emitter<'a, '_> {
             return Some(());
         }
         if !self.field_captures.direct && islands::variable_island(v) {
-            if v.kind == VariableDeclarationKind::Var && v.declarations.iter().any(|d| pattern_names(&d.id).iter().any(|id| self.catch_names.contains(&id.name.as_str()))) { return self.unsupported("class catch var context"); }
+            if v.kind == VariableDeclarationKind::Var && v.declarations.iter().any(|d| pattern_names(&d.id).iter().any(|id| self.catch_names.iter().any(|&(name, _)| name == id.name.as_str()))) { return self.unsupported("class catch var context"); }
             if !islands::safe_variable(v) { return self.unsupported("native island context"); }
             return self.island(v.span.start);
         }
@@ -1715,7 +1718,11 @@ impl<'a> Emitter<'a, '_> {
                     let mut argument = &u.argument;
                     while let Expression::ParenthesizedExpression(p) = argument { argument = &p.expression; }
                     if let Expression::Identifier(id) = argument {
-                        if self.local(id).is_none() {
+                        // Annex B can suppress a var binding that semantic
+                        // resolution still associates with this function.
+                        // Scope-backed typeof must tolerate its absence;
+                        // register locals retain their direct-load fast path.
+                        if self.body.own_scope || self.local(id).is_none() {
                             if (id.name == "arguments" && !self.body.own_scope && !self.body.arrow)
                                 || !self.field_captures.direct && Some(id.name.as_str()) == self.private_name
                             {

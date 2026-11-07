@@ -12,9 +12,9 @@ Evidence and scratch: `target/full-check/`; full Test262 reports under
 - Full tier 0 corpus at 2, `FERROSCRIPT_CHECK_ENCODE=1`: PASS, 976 cases,
   13,302 interpreter entries, 4,545 promotions, 576.85 seconds.
 - Full independent corpus at inf: PASS, 976 cases, zero regressions or
-  inherited failures, 67.32 seconds. JS regressions at both settings running.
+  inherited failures, 67.32 seconds. JS regressions at both settings PASS: 976 cases.
 - All integration targets compile after the repairs below (327 targets);
-  execution pending, explicitly authorized for this lane.
+  execution running, explicitly authorized for this lane.
 - Initial attempts lacked the pinned suite; fetched it with the wrapper.
   An initial corpus filter before `--` ran unrelated ignored tests; discarded
   that attempt and restarted with the exact filter after `--`.
@@ -47,7 +47,26 @@ all-integration `--no-run` build succeeds. Evidence: `bisect-request*.log`,
 `request-tests.log`, `request-delete-tests.log`, `integration-build.log`.
 No runtime path changed; no performance or memory effect expected.
 
+### Annex B simple catches and absent typeof bindings
+
+First-parent runtime bisect with a focused JS reproduction identified
+`c7ab404366f8f5d03cc823583b6d6cd9bddcddb6`; its parent passes.
+Evidence: `bisect-annexb*.log`. Library-only historical builds left the
+Test262 binary unchanged (SHA-256 checked). New regression:
+`tests/js/tier0-annexb-catch-and-typeof.js`.
+The emitter now excludes exact simple-catch layouts from Annex B lexical
+suppression. Destructured catches and intervening lexicals still suppress it.
+Scope-backed typeof uses the absence-tolerant lookup even when semantic
+resolution has a suppressed Annex B symbol; register locals retain direct loads.
+Focused encoded tier-2 corpus passes both optimization settings (2 cases,
+22 interpreter entries, 12 promotions, 5.79 seconds). Test262 rerun pending.
+Cost: one extra word per active simple catch in temporary compiler metadata;
+no new runtime allocations, retained caches, copied names, or representation.
+The typeof lookup has the same scope traversal as an ordinary resolved read.
+Runtime effect remains unmeasured; no performance gain is claimed.
+
 ## Outstanding
 
-Full runs are still active. Early tiered Annex B differences need diagnosis.
+Full runs are still active. Annex B directory validation is pending.
+All-integration execution has exposed additional runtime failures for triage.
 No performance claims are made.
