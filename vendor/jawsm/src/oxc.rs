@@ -1672,10 +1672,15 @@ impl WasmTranslator {
                 PropertyKey::PrivateIdentifier(id) => Some(id.name.as_str()),
                 _ => None,
             };
-            let public_name = field.key.static_name();
+            let numeric_name = if let PropertyKey::NumericLiteral(n) = &field.key {
+                use oxc_syntax::number::ToJsString;
+                Some(n.value.to_js_string())
+            } else { None };
+            let public_name = if numeric_name.is_none() { field.key.static_name() } else { None };
             let private_name = private.map(|s| format!("#{s}"));
             let name = private_name
                 .as_deref()
+                .or(numeric_name.as_deref())
                 .or_else(|| public_name.as_ref().and_then(|n| n.as_str()));
             code.push(W::local_get("$this"));
             if let Some(name) = private {
@@ -1689,7 +1694,7 @@ impl WasmTranslator {
                 let key = keys[keys.binary_search_by_key(&field.span.start, |(start, _)| *start).unwrap()].1;
                 code.extend([W::local_get("$parentScope"), self.module.data_address(key), W::call("$get_variable")]);
             } else {
-                let key = self.oxc_property_key(public_name.as_ref().unwrap());
+                let key = if let Some(name) = &numeric_name { self.oxc_key(name) } else { self.oxc_property_key(public_name.as_ref().unwrap()) };
                 code.push(self.module.data_address(key));
             }
             let previous = std::mem::replace(&mut self.in_field_initializer, true);
@@ -1713,7 +1718,7 @@ impl WasmTranslator {
                     // A lone surrogate is a valid property/function name. Keep
                     // its UTF-16 key through NamedEvaluation, before a class's
                     // static initializers can observe its name.
-                    let key = self.oxc_property_key(public_name.as_ref().unwrap());
+                    let key = if let Some(name) = &numeric_name { self.oxc_key(name) } else { self.oxc_property_key(public_name.as_ref().unwrap()) };
                     if let Expression::ClassExpression(class) = value.get_inner_expression() {
                         code.extend(self.oxc_class_with_key(class, None, Some(crate::oxc_classes::InferredKey::Static(key))));
                     } else {
@@ -1976,14 +1981,9 @@ impl WasmTranslator {
             PropertyKey::StaticIdentifier(_) | PropertyKey::StringLiteral(_) => {
                 Some(self.oxc_property_key(&key.static_name().unwrap()))
             }
-            // Exact small integer spellings agree with JS Number::toString.
-            // Unusual numeric keys retain the general runtime conversion.
-            PropertyKey::NumericLiteral(n)
-                if n.value >= 0.0
-                    && n.value <= 9_007_199_254_740_991.0
-                    && n.value.fract() == 0.0 =>
-            {
-                Some(self.oxc_key(&n.value.to_string()))
+            PropertyKey::NumericLiteral(n) => {
+                use oxc_syntax::number::ToJsString;
+                Some(self.oxc_key(&n.value.to_js_string()))
             }
             _ => None,
         }
