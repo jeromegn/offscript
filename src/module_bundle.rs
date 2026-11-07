@@ -4,16 +4,10 @@
 //! string-literal `import()` is read, checked and lowered at compile time,
 //! each as its unit would be; a loader table replaces the host loader.
 use anyhow::{Context, Result, bail, ensure};
-use boa_ast::{
-    Expression,
-    expression::literal::{Literal, PropertyDefinition},
-    property::PropertyName,
-    visitor::{VisitWith, Visitor},
-};
-use boa_interner::Interner;
+use oxc_ast::ast::*;
+use oxc_ast_visit::{Visit, walk};
 use std::{
     collections::{BTreeMap, VecDeque},
-    ops::ControlFlow,
     path::{Component, Path, PathBuf},
 };
 
@@ -46,57 +40,75 @@ pub(crate) fn relative(base: &Path, path: &Path) -> String {
     parts.join("/")
 }
 
-/// Static requests and string-literal `import()` calls with their type.
-fn requests(module: &boa_ast::Module, interner: &Interner) -> Vec<(String, u8)> {
-    let mut found: Vec<(String, u8)> = module
-        .items()
-        .requests()
-        .into_iter()
-        .map(|request| {
-            let kind = crate::module_units::attribute_flags(request.attributes(), interner);
-            (interner.resolve_expect(request.sym()).to_string(), if kind > 2 { 0 } else { kind })
-        })
-        .collect();
-    struct Imports<'a>(&'a Interner, Vec<(String, u8)>);
-    impl<'ast> Visitor<'ast> for Imports<'_> {
-        type BreakTy = ();
-        fn visit_expression(&mut self, node: &'ast Expression) -> ControlFlow<()> {
-            if let Expression::ImportCall(call) = node {
-                if let Expression::Literal(Literal::String(sym)) = call.argument() {
-                    let kind = call.options().map_or(0, |options| literal_type(options, self.0));
-                    self.1.push((self.0.resolve_expect(*sym).to_string(), kind));
-                }
-            }
-            node.visit_with(self)
-        }
-    }
-    let mut imports = Imports(interner, Vec::new());
-    let _ = module.visit_with(&mut imports);
-    found.extend(imports.1);
-    found
+/// Requests outlive the analysis arena; each specifier is copied once.
+#[derive(Debug, PartialEq, Eq)]
+struct Request {
+    specifier: String,
+    kind: u8,
+    static_import: bool,
 }
 
-/// The `type` of a literal `{ with: { type: "..." } }` options object.
-fn literal_type(options: &Expression, interner: &Interner) -> u8 {
-    let property = |object: &Expression, name: &str| -> Option<Expression> {
-        let Expression::ObjectLiteral(object) = object else { return None };
-        object.properties().iter().find_map(|property| match property {
-            PropertyDefinition::Property(PropertyName::Literal(key), value)
-                if interner.resolve_expect(*key).to_string() == name =>
-            {
-                Some(value.clone())
-            }
+fn specifier(source: &StringLiteral<'_>) -> String {
+    source.value.as_str().map(str::to_owned).unwrap_or_else(|| {
+        String::from_utf16_lossy(&source.value.encode_utf16().collect::<Vec<_>>())
+    })
+}
+
+/// Read literal options by reference. Computed keys and other expressions
+/// retain the runtime fallback, as before; never clone the options subtree.
+fn literal_type(options: &Expression<'_>) -> u8 {
+    fn property<'a, 'b>(expression: &'b Expression<'a>, name: &str) -> Option<&'b Expression<'a>> {
+        let Expression::ObjectExpression(object) = expression else { return None };
+        object.properties.iter().find_map(|property| match property {
+            ObjectPropertyKind::ObjectProperty(p) if !p.computed && !p.method
+                && p.kind == PropertyKind::Init && match &p.key {
+                    PropertyKey::StaticIdentifier(id) => id.name == name,
+                    PropertyKey::StringLiteral(s) => s.value.as_str() == Some(name),
+                    _ => false,
+                } => Some(&p.value),
             _ => None,
         })
-    };
+    }
     let Some(with) = property(options, "with") else { return 0 };
-    match property(&with, "type") {
-        Some(Expression::Literal(Literal::String(sym))) => match interner.resolve_expect(sym).to_string().as_str() {
-            "json" => 1,
-            "text" => 2,
+    match property(with, "type") {
+        Some(Expression::StringLiteral(s)) => match s.value.as_str() {
+            Some("json") => 1,
+            Some("text") => 2,
             _ => 0,
         },
         _ => 0,
+    }
+}
+
+struct Imports { requests: Vec<Request>, discover_requests: bool, async_iteration: bool, unsupported_phase: bool }
+impl<'a> Visit<'a> for Imports {
+    fn visit_import_expression(&mut self, call: &ImportExpression<'a>) {
+        self.unsupported_phase |= call.phase.is_some();
+        if let Expression::StringLiteral(source) = &call.source && self.discover_requests {
+            self.requests.push(Request {
+                specifier: specifier(source),
+                kind: call.options.as_ref().map_or(0, literal_type),
+                static_import: false,
+            });
+        }
+        walk::walk_import_expression(self, call);
+    }
+    fn visit_for_of_statement(&mut self, statement: &ForOfStatement<'a>) {
+        self.async_iteration |= statement.r#await;
+        walk::walk_for_of_statement(self, statement);
+    }
+}
+
+// Top-level suspension drives the module evaluator; nested async functions
+// do not require the module itself to run through the async driver.
+struct Await(bool);
+impl<'a> Visit<'a> for Await {
+    fn visit_function(&mut self, _: &Function<'a>, _: oxc_syntax::scope::ScopeFlags) {}
+    fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) {}
+    fn visit_await_expression(&mut self, _: &AwaitExpression<'a>) { self.0 = true; }
+    fn visit_for_of_statement(&mut self, statement: &ForOfStatement<'a>) {
+        self.0 |= statement.r#await;
+        walk::walk_for_of_statement(self, statement);
     }
 }
 
@@ -138,33 +150,65 @@ struct Needs {
 
 /// Parse and check one module, and record what it needs.
 /// `units`: the modules run as linked units, whose runtime compiles eval.
-fn analyze(source: &str, name: &str, units: bool, needs: &mut Needs) -> Result<(boa_ast::Module, Interner)> {
-    let mut interner = Interner::default();
-    let module = crate::script_frontend::parse_module(source, &mut interner)
-        .map_err(|error| anyhow::anyhow!("{name}: {error}"))?;
-    crate::syntax_support::check_module(&module, &interner, units).with_context(|| name.to_owned())?;
-    needs.asynchronous |= boa_ast::operations::contains(&module, boa_ast::operations::ContainsSymbol::AwaitExpression)
-        || crate::syntax_support::uses_async_iteration(&module);
-    let (meta, import) = crate::module_units::meta_and_import(&module);
-    needs.meta |= meta;
+fn analyze(source: &str, name: &str, units: bool, discover_requests: bool, needs: &mut Needs) -> Result<Vec<Request>> {
+    let arena = oxc_allocator::Allocator::default();
+    let context = crate::early_errors::Context::default();
+    let parsed = oxc_parser::Parser::new(&arena, source, oxc_span::SourceType::mjs())
+        .with_options(crate::early_errors::options(context)).parse();
+    if let Some(error) = parsed.diagnostics.first() {
+        bail!("{name}: {}", crate::early_errors::diagnostic(source, error));
+    }
+    let checked = crate::early_errors::semantics(context)
+        .with_stats(crate::early_errors::capacity_stats(source, &arena, parsed.semantic_identifiers)).build(&parsed.program);
+    if let Some(error) = checked.diagnostics.first() {
+        bail!("{name}: {}", crate::early_errors::diagnostic(source, error));
+    }
+    crate::syntax_support::check_module_oxc(&parsed.program, units).with_context(|| name.to_owned())?;
+    let mut requests = Vec::new();
+    let mut seen_requests = std::collections::HashSet::new();
+    for statement in &parsed.program.body {
+        let request = match statement {
+            Statement::ImportDeclaration(d) => {
+                ensure!(d.phase.is_none(), "{name}: unsupported import phase");
+                needs.namespace |= d.specifiers.as_ref().is_some_and(|specifiers| specifiers.iter()
+                    .any(|s| matches!(s, ImportDeclarationSpecifier::ImportNamespaceSpecifier(_))));
+                Some((&d.source, d.with_clause.as_deref()))
+            }
+            Statement::ExportFromDeclaration(d) => Some((&d.source, d.with_clause.as_deref())),
+            Statement::ExportAllDeclaration(d) => {
+                needs.namespace = true;
+                Some((&d.source, d.with_clause.as_deref()))
+            }
+            _ => None,
+        };
+        if let Some((source, clause)) = request && discover_requests {
+            let kind = crate::oxc_module::attributes(clause);
+            let kind = if kind > 2 { 0 } else { kind };
+            if seen_requests.insert((source.value, kind)) {
+                requests.push(Request { specifier: specifier(source), kind, static_import: true });
+            }
+        }
+    }
+    let mut imports = Imports { requests, discover_requests, async_iteration: false, unsupported_phase: false };
+    imports.visit_program(&parsed.program);
+    ensure!(!imports.unsupported_phase, "{name}: unsupported import phase");
+    let mut asynchronous = Await(false);
+    asynchronous.visit_program(&parsed.program);
+    needs.asynchronous |= asynchronous.0 || imports.async_iteration;
+    needs.meta |= !parsed.module_record.import_metas.is_empty();
+    let import = !parsed.module_record.dynamic_imports.is_empty();
     needs.import |= import;
-    needs.namespace |= import
-        || module.items().import_entries().iter().any(|entry| {
-            matches!(entry.import_name(), boa_ast::declaration::ImportName::Namespace)
-        })
-        || module.items().export_entries().iter().any(|entry| {
-            matches!(
-                entry,
-                boa_ast::declaration::ExportEntry::ReExport(e)
-                    if matches!(e.import_name(), boa_ast::declaration::ReExportImportName::Star)
-            )
-        });
-    use crate::feature_use::{Feature, may_use_in_module};
-    needs.regexp |= may_use_in_module(&module, &interner, Feature::RegExp);
-    needs.normalizer |= may_use_in_module(&module, &interner, Feature::Normalizer);
-    needs.temporal |= may_use_in_module(&module, &interner, Feature::Temporal);
-    needs.intl |= may_use_in_module(&module, &interner, Feature::Intl);
-    Ok((module, interner))
+    needs.namespace |= import;
+    // Linked graphs use the precompiled runtime; these flags only select the
+    // optional engines of a whole-module bundle.
+    if !units {
+        let [regexp, normalizer, temporal, intl] = crate::feature_use::oxc_features(&parsed.program, checked.semantic.scoping(), [needs.regexp, needs.normalizer, needs.temporal, needs.intl]);
+        needs.regexp |= regexp;
+        needs.normalizer |= normalizer;
+        needs.temporal |= temporal;
+        needs.intl |= intl;
+    }
+    Ok(imports.requests)
 }
 
 /// Read and check the graph; returns its modules (entry first), the loader
@@ -183,13 +227,13 @@ fn graph(entry: &Path, units: bool) -> Result<(Vec<Module>, BTreeMap<String, Str
         let key = typed_key(&relative(&base, &path), kind);
         let text = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
         let source = synthesized(kind, text, &path)?;
-        let (module, interner) = analyze(&source, &path.display().to_string(), units, &mut needs)?;
+        let requests = analyze(&source, &path.display().to_string(), units, true, &mut needs)?;
         if kind == 0 {
-            for (specifier, request_kind) in requests(&module, &interner) {
+            for Request { specifier, kind: request_kind, static_import } in requests {
                 let Some(target) = resolve(&path, &specifier) else {
                     // A static import must resolve; a literal import() that
                     // does not is left to reject at run time.
-                    if module.items().requests().iter().any(|r| interner.resolve_expect(r.sym()).to_string() == specifier) {
+                    if static_import {
                         bail!("{}: cannot resolve {specifier:?}", path.display());
                     }
                     continue;
@@ -331,7 +375,7 @@ impl Graph {
         let mut needs = Needs::default();
         let mut modules = Vec::new();
         for (key, source) in self.modules {
-            analyze(&source, &key, units, &mut needs)?;
+            analyze(&source, &key, units, false, &mut needs)?;
             modules.push(Module { key, source });
         }
         let table = self
@@ -403,6 +447,7 @@ fn compile_whole(
                             return;
                         }
                         let result = (|| -> Result<()> {
+                            if crate::oxc_module::translate(translator, &module.source, &module.key)? { return Ok(()); }
                             let parsed = crate::script_frontend::parse_module(module.source.as_str(), &mut translator.interner)
                                 .map_err(|error| anyhow::anyhow!("{}: {error}", module.key))?;
                             let script = crate::module_units::script(translator, &parsed, &module.key)?;
@@ -440,6 +485,54 @@ fn compile_whole(
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    #[test]
+    fn oxc_graph_requests_and_requirements() {
+        let mut needs = Needs::default();
+        let requests = analyze(r#"
+            import * as ns from './a.mjs';
+            import './a.mjs';
+            import data from './data.json' with { type: 'json' };
+            export { value } from './b.mjs';
+            export * from './c.mjs';
+            function nested() { return import('./text.txt', { with: { type: 'text' } }); }
+            async function iteration() { for await (const x of []) {} }
+            const path = './computed.mjs'; import(path);
+            import.meta.url;
+        "#, "requests.mjs", false, true, &mut needs).unwrap();
+        assert_eq!(requests, vec![
+            Request { specifier: "./a.mjs".into(), kind: 0, static_import: true },
+            Request { specifier: "./data.json".into(), kind: 1, static_import: true },
+            Request { specifier: "./b.mjs".into(), kind: 0, static_import: true },
+            Request { specifier: "./c.mjs".into(), kind: 0, static_import: true },
+            Request { specifier: "./text.txt".into(), kind: 2, static_import: false },
+        ]);
+        assert!(needs.meta && needs.import && needs.namespace && needs.asynchronous);
+        assert!(analyze("import './a.mjs'; import('./b.mjs');", "memory.mjs", false, false, &mut Needs::default()).unwrap().is_empty());
+        let mut linked = Needs::default();
+        analyze("RegExp; 'x'.normalize(); Temporal; Intl;", "linked.mjs", true, false, &mut linked).unwrap();
+        assert!(!linked.regexp && !linked.normalizer && !linked.temporal && !linked.intl);
+        let mut nested = Needs::default();
+        analyze("async function f() { await 1; }", "nested.mjs", false, false, &mut nested).unwrap();
+        assert!(!nested.asynchronous);
+        analyze("await 1;", "top.mjs", false, false, &mut nested).unwrap();
+        assert!(nested.asynchronous);
+        for source in ["return 1;", "const a;", "export {missing};", "export default 1; export default 2;", "const re = /[/;"] {
+            assert!(analyze(source, "bad.mjs", false, true, &mut Needs::default()).is_err(), "{source}");
+        }
+        assert!(analyze("eval('1');", "eval.mjs", false, false, &mut Needs::default()).is_err());
+        assert!(analyze("eval('1');", "eval.mjs", true, false, &mut Needs::default()).is_ok());
+    }
+
+    #[test]
+    fn oxc_graph_features_execute_as_a_whole_module() {
+        let source = include_str!("../tests/js/oxc-module-graph-features.js");
+        let graph = Graph { modules: vec![("main.mjs".into(), source.into())], edges: BTreeMap::new(), base: None };
+        let artifact = compile_graph(graph, Default::default()).unwrap();
+        let output = crate::run_program(&artifact.wasm, crate::RunOptions { stream_output: false, ..Default::default() }).unwrap();
+        assert_eq!(output, include_str!("../tests/js/oxc-module-graph-features.stdout"));
+    }
+
     /// Both bundle forms of a graph with non-ASCII paths, specifiers and
     /// strings; only the linked one, whose runtime compiles, accepts eval.
     #[test]
