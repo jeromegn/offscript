@@ -64,6 +64,12 @@ impl ArrayLiteral {
                 bindings.push(ArrayPatternElement::Elision);
                 continue;
             };
+            let expr = match expr.flatten() {
+                // Only simple references survive parenthesization in an
+                // assignment pattern; parenthesized patterns/defaults do not.
+                target @ (Expression::Identifier(_) | Expression::PropertyAccess(_)) => target,
+                _ => expr,
+            };
             match expr {
                 Expression::Identifier(ident) => {
                     if strict && *ident == Sym::ARGUMENTS {

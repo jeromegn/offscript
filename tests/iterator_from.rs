@@ -115,7 +115,7 @@ fn iterator_intrinsic_and_from_wrapper_follow_iterator_protocol() {
       check(Object.getPrototypeOf(Reflect.construct(Iterator, [], Alternate)) === alternatePrototype,
         'alternate newTarget prototype');
       var prototypeGets = 0;
-      var primitivePrototypeNewTarget = new Proxy(SubIterator, {
+      var primitivePrototypeNewTarget = new Proxy(function AlternateConstructor() {}, {
         get: function(target, key, receiver) {
           if (key === 'prototype') {
             prototypeGets++;

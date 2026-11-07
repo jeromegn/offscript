@@ -1,0 +1,42 @@
+{
+  "id": "625cde89167710566754736a73a172d27a3910a92887c1fd00ce1f32ca8227ae",
+  "label": "full-check tiered threshold 2 all scopes shipping",
+  "reference_only": false,
+  "source_revision": "a62aa58003374a01cb9a7db998ed7747ff417af2",
+  "recorded_utc": "2026-11-07T09:17:38.066331+00:00",
+  "series": {
+    "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+    "selection": "d3eb23ff70333583d5df95adc9d2b31902ce97337172c1d031ff529b5a6759e8",
+    "adapter": "e87bd64690d22de66eeeb2bea312426afcf27cf9c99fdfffad6c4fbc9c238614",
+    "protocol": "structured",
+    "timeout": 90.0,
+    "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+  },
+  "report": "target/test262-agent/20261107T080124.083182508Z",
+  "binary_sha256": "9229a7d7566a7b5d2749911aace570a5efe1b5dbcfe027afc63e651c3ddbdc29",
+  "result_integrity": "sha256",
+  "files": 53616,
+  "variants": 102994,
+  "statuses": {
+    "runtime-failure": 5651,
+    "pass": 96875,
+    "harness-blocked": 49,
+    "runtime-crash": 17,
+    "fail-async": 103,
+    "unsupported-compiler": 4,
+    "timeout": 4,
+    "compiler-failure": 290,
+    "fail-error-type": 1
+  },
+  "positive": {
+    "compiler-failure": 290,
+    "fail-async": 103,
+    "harness-blocked": 49,
+    "pass": 88117,
+    "runtime-crash": 17,
+    "runtime-failure": 5651,
+    "timeout": 4,
+    "unsupported-compiler": 4
+  },
+  "files_all_variants_pass": 50475
+}

@@ -88,7 +88,12 @@ impl ObjectLiteral {
                         default_init: None,
                     });
                 }
-                PropertyDefinition::Property(name, expr) => match (name, expr) {
+                PropertyDefinition::Property(name, expr) => match (name, match expr.flatten() {
+                    // Parentheses preserve simple assignment references, but
+                    // never turn a parenthesized pattern/default into one.
+                    target @ (Expression::Identifier(_) | Expression::PropertyAccess(_)) => target,
+                    _ => expr,
+                }) {
                     (PropertyName::Literal(name), Expression::Identifier(ident))
                         if *name == *ident =>
                     {

@@ -35,11 +35,10 @@ fn annex_b_html_close_comments_are_lexed_as_line_comments() {
     )
     .is_err());
 
-    // The targeted lexer feature must not enable unrelated Annex B parser
-    // extensions without matching AST scope-analysis support.
-    assert!(compile_javascript_with_options(
-        "if (true) function legacy() {}",
+    let artifact = compile_javascript_with_options(
+        "if (true) function legacy() { return 7; } print(legacy());",
         JavascriptOptions::default(),
     )
-    .is_err());
+    .expect("Annex B if-clause functions are supported");
+    assert_eq!(execute_javascript(&artifact.wasm).unwrap(), "7\n");
 }
