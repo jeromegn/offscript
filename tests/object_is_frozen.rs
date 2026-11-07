@@ -34,7 +34,7 @@ fn integrity_query_covers_descriptors_and_supported_exotics() {
       var rab=new ArrayBuffer(1,{maxByteLength:2}), track=new Uint8Array(rab);
       check(!method(track) && !Reflect.preventExtensions(track));
       function hardenNames(obj){
-        var names=Object.getOwnPropertyNames(obj);
+        var names=Reflect.ownKeys(obj);
         for(var i=0;i<names.length;i++){
           var descriptor=Object.getOwnPropertyDescriptor(obj,names[i]);
           if ('value' in descriptor) Object.defineProperty(obj,names[i],{writable:false,configurable:false});
@@ -45,8 +45,8 @@ fn integrity_query_covers_descriptors_and_supported_exotics() {
       args(1);
       function Lazy(a,b){} Object.preventExtensions(Lazy); check(!method(Lazy));
       hardenNames(Lazy); check(method(Lazy) && typeof Lazy.prototype==='object');
-      // The current Promise polyfill exposes its writable state as own keys.
-      var promise=Promise.resolve(1); Object.preventExtensions(promise); check(!method(promise));
+      // Native Promise state is internal and contributes no own properties.
+      var promise=Promise.resolve(1); Object.preventExtensions(promise); check(method(promise));
       hardenNames(promise); check(method(promise));
       function* gen(){yield 7;} var iterator=gen(); Object.preventExtensions(iterator);
       check(method(iterator) && iterator.next().value===7);
@@ -63,11 +63,11 @@ fn integrity_query_covers_descriptors_and_supported_exotics() {
 }
 
 #[test]
-fn array_prototype_missing_and_explicit_length() {
+fn array_prototype_default_and_explicit_length() {
     let template = r#"
       var p=Array.prototype;
       @DEFINE_LENGTH@
-      var names=Object.getOwnPropertyNames(p);
+      var names=Reflect.ownKeys(p);
       for(var i=0;i<names.length;i++){
         var descriptor=Object.getOwnPropertyDescriptor(p,names[i]);
         if ('value' in descriptor) Object.defineProperty(p,names[i],{writable:false,configurable:false});
@@ -79,7 +79,7 @@ fn array_prototype_missing_and_explicit_length() {
       print('array prototype integrity ok');
     "#;
     for (define, expected) in [
-        ("", "false"),
+        ("", "true"),
         ("Object.defineProperty(p,'length',{value:0,writable:false,configurable:false});", "true"),
     ] {
         let source = template.replace("@DEFINE_LENGTH@", define).replace("@EXPECTED@", expected);
