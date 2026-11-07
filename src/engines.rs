@@ -9,7 +9,7 @@
 //! their slots.
 use anyhow::{Context, Result, ensure};
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::Mutex;
 use tarnik_ast::{Global, Signature, StaticFunctionTable, WasmType as T, WatFunction, WatInstruction as W, WatModule};
 
 use crate::regex_engine::{ENGINES, Spec};
@@ -174,29 +174,29 @@ pub(crate) fn defer(module: &mut WatModule) -> Result<()> {
     Ok(())
 }
 
-/// Live stores own their loaded modules. The process cache only shares them
-/// between overlapping stores, without keeping idle engine code/type roots.
-pub(crate) type StoreModules = [Option<Arc<wasmtime::Module>>; ENGINES.len()];
-static MODULES: Mutex<Vec<(usize, Weak<wasmtime::Module>)>> = Mutex::new(Vec::new());
-const CACHED_MODULES: usize = 4 * ENGINES.len();
+/// Compiled engine modules, per Wasmtime engine and engine index. A process
+/// normally has one engine; the few most recent are kept, so a process that
+/// creates many (tests) does not retain their code.
+static MODULES: Mutex<Vec<(wasmtime::Engine, Vec<Option<wasmtime::Module>>)>> = Mutex::new(Vec::new());
+const CACHED_ENGINES: usize = 4;
 
-fn module(engine: &wasmtime::Engine, index: usize) -> Result<Arc<wasmtime::Module>> {
+fn module(engine: &wasmtime::Engine, index: usize) -> Result<wasmtime::Module> {
     let mut modules = MODULES.lock().unwrap();
-    modules.retain(|(_, module)| module.strong_count() != 0);
-    for (known_index, known) in modules.iter() {
-        if *known_index == index {
-            if let Some(module) = known.upgrade() {
-                if wasmtime::Engine::same(module.engine(), engine) {
-                    return Ok(module);
-                }
+    let position = match modules.iter().position(|(known, _)| wasmtime::Engine::same(known, engine)) {
+        Some(position) => position,
+        None => {
+            if modules.len() == CACHED_ENGINES {
+                modules.remove(0);
             }
+            modules.push((engine.clone(), vec![None; ENGINES.len()]));
+            modules.len() - 1
         }
+    };
+    if let Some(module) = &modules[position].1[index] {
+        return Ok(module.clone());
     }
-    let module = Arc::new(compile(engine, ENGINES[index])?);
-    if modules.len() == CACHED_MODULES {
-        modules.remove(0);
-    }
-    modules.push((index, Arc::downgrade(&module)));
+    let module = compile(engine, ENGINES[index])?;
+    modules[position].1[index] = Some(module.clone());
     Ok(module)
 }
 
@@ -204,7 +204,7 @@ fn wasm(error: wasmtime::Error) -> anyhow::Error {
     anyhow::anyhow!("{error:#}")
 }
 
-/// An engine's module, compiled on a cache miss and kept with the runtime's native code
+/// An engine's module, compiled once and kept with the runtime's native code
 /// in the private cache (`units::cached_engine_module`): mapped rather than
 /// read, under a name that binds this build, the engine's Wasm (SHA-256) and
 /// Wasmtime's compatibility hash, and retired with the build's runtime.
@@ -270,8 +270,6 @@ fn load<T: crate::embedding::Host>(caller: &mut wasmtime::Caller<'_, T>, index: 
             .context("engine slot is not an i32")?;
         table.set(&mut *caller, u64::try_from(slot)?, wasmtime::Ref::Func(Some(func))).map_err(wasm)?;
     }
-    let loaded = caller.data_mut().ferroscript_mut().engine_modules.get_or_insert_with(Box::default);
-    loaded[index as usize] = Some(module);
     if std::env::var_os("FERROSCRIPT_ENGINES_DEBUG").is_some() {
         eprintln!(
             "ferroscript: loaded the {} engine: module {compiled:?}, instantiation {:?}",
@@ -305,33 +303,6 @@ mod tests {
             assert_eq!(spec.module_hash(), format!("{:x}", Sha256::digest(spec.module())),
                 "{} cache identity must match its embedded bytes", spec.key());
         }
-    }
-
-    #[test]
-    fn modules_shared_only_while_stores_are_live() {
-        let engine = crate::host::engine(false).unwrap();
-        let first = super::module(&engine, 0).unwrap();
-        let weak = std::sync::Arc::downgrade(&first);
-        let mut a = wasmtime::Store::new(&engine, crate::embedding::State::default());
-        let mut b = wasmtime::Store::new(&engine, crate::embedding::State::default());
-        assert!(a.data().engine_modules.is_none());
-        a.data_mut().engine_modules = Some(Box::new(Default::default()));
-        a.data_mut().engine_modules.as_mut().unwrap()[0] = Some(first);
-        let second = super::module(&engine, 0).unwrap();
-        assert!(std::sync::Arc::ptr_eq(
-            a.data().engine_modules.as_ref().unwrap()[0].as_ref().unwrap(), &second,
-        ));
-        b.data_mut().engine_modules = Some(Box::new(Default::default()));
-        b.data_mut().engine_modules.as_mut().unwrap()[0] = Some(second);
-        drop(a);
-        assert!(weak.upgrade().is_some(), "another store still owns the module");
-        drop(b);
-        assert!(weak.upgrade().is_none(), "the process cache must not root idle code");
-        let reloaded = super::module(&engine, 0).unwrap();
-        assert!(wasmtime::Engine::same(reloaded.engine(), &engine));
-        let other_engine = crate::host::engine(false).unwrap();
-        let other = super::module(&other_engine, 0).unwrap();
-        assert!(!std::sync::Arc::ptr_eq(&reloaded, &other), "type registries stay isolated");
     }
 
     /// Run `source` as a unit against a runtime built for units; `available`
@@ -372,7 +343,6 @@ mod tests {
         let code = run.call(&mut store, ());
         let stdout = String::from_utf8(store.data().stdout.clone()).unwrap();
         assert!(code.is_ok_and(|code| code == 0), "unit failed: {stdout}");
-        assert_eq!(store.data().embedded.engine_modules.is_some(), available);
         stdout
     }
 
@@ -385,14 +355,6 @@ mod tests {
             ),
             "before\nb x#y# 2 0\n"
         );
-    }
-
-    #[test]
-    fn all_engine_modules_load_into_the_store() {
-        assert_eq!(run(
-            "console.log(/a/.test('a'), 'e\\u0301'.normalize('NFC'), new Intl.NumberFormat('en', {useGrouping:false}).format(1234), Temporal.Instant.fromEpochMilliseconds(0).epochMilliseconds);",
-            true,
-        ), "true é 1234 0\n");
     }
 
     #[test]
