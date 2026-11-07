@@ -13,6 +13,8 @@ use oxc_syntax::{reference::ReferenceId, scope::ScopeId, symbol::SymbolFlags};
 
 #[derive(Debug)]
 pub(super) struct Declaration {
+    /// Deterministic whole-list identity, assigned after the scan completes.
+    pub id: u32,
     pub span: Span,
     pub flags: SymbolFlags,
     pub captured: bool,
@@ -33,7 +35,8 @@ pub(super) struct List {
     pub strict: bool,
     pub declarations: HashMap<CompactString, Declaration>,
     uses: HashMap<CompactString, Use>,
-    arrow: bool,
+    pub arrow: bool,
+    pub replay_context: bool,
 }
 #[derive(Default, Debug)]
 pub(super) struct Summary {
@@ -61,7 +64,7 @@ impl Summary {
             prior.flags |= flags;
             if span.start < prior.span.start { prior.span = span; }
         } else {
-            self.lists[list].declarations.insert(name.into(), Declaration { span, flags, captured: false });
+            self.lists[list].declarations.insert(name.into(), Declaration { id: 0, span, flags, captured: false });
         }
         Ok(())
     }
@@ -73,6 +76,10 @@ impl Summary {
     }
     fn reference(&mut self, list: usize, root: ScopeId, scopes: &Scoping, name: &str, id: ReferenceId) {
         let reference = scopes.get_reference(id);
+        if name == "arguments" && reference.symbol_id().is_none()
+            && scopes.scope_ancestors(reference.scope_id()).take_while(|&scope| scope != root)
+                .any(|scope| { let flags = scopes.scope_flags(scope); flags.is_function() && !flags.is_arrow() })
+        { return; }
         let nested = scopes.scope_ancestors(reference.scope_id()).take_while(|&scope| scope != root)
             .any(|scope| scopes.scope_flags(scope).is_function());
         let usage = Use { nested, read: reference.is_read(), write: reference.is_write() };
@@ -97,29 +104,63 @@ impl Summary {
                 } else { self.lists[index].uses.insert(name, usage); }
             }
         }
+        // Hash iteration must not affect the replay ABI. IDs are grouped by
+        // list and then first declaration offset, with spelling as a tie break.
+        let mut next = 0;
+        for list in &mut self.lists {
+            let mut bindings: Vec<_> = list.declarations.iter_mut().collect();
+            bindings.sort_unstable_by(|(a, x), (b, y)| x.span.start.cmp(&y.span.start).then_with(|| a.cmp(b)));
+            for (_, binding) in bindings { binding.id = next; next += 1; }
+        }
         Ok(())
     }
+}
+
+pub(super) fn context_headers<'a>(source: &'a str, arena: &'a Allocator) -> Vec<Program<'a>> {
+    // Six tiny immutable headers per scan; their node/scope cells are reused
+    // only after the previous fragment's semantic result has been dropped.
+    ["", "'use strict';", "function __stream__(){}", "function __stream__(){'use strict';}", "()=>{};", "()=>{'use strict';};"]
+        .into_iter().map(|text| {
+            let mut program = Parser::new(arena, text, SourceType::script()).parse().program;
+            program.source_text = source;
+            program.span = Span::new(0, source.len() as u32);
+            if let Some(Statement::FunctionDeclaration(f)) = program.body.first_mut() {
+                // This is a context witness, not a real declaration. A named
+                // wrapper would incorrectly resolve free uses of that name.
+                f.id = None;
+                f.span = program.span;
+                f.body.as_mut().unwrap().span = Span::new(u32::MAX - 1, u32::MAX);
+            }
+            if let Some(Statement::ExpressionStatement(s)) = program.body.first_mut()
+                && let Expression::ArrowFunctionExpression(f) = &mut s.expression
+            {
+                f.span = program.span;
+                let ArrowFunctionBody::FunctionBody(body) = &mut f.body else { unreachable!() };
+                body.span = Span::new(u32::MAX - 1, u32::MAX);
+            }
+            program
+        }).collect()
+}
+
+pub(super) fn context_root(program: &Program<'_>, body: Option<u32>) -> ScopeId {
+    if body.is_some() {
+        match &program.body[0] {
+            Statement::FunctionDeclaration(f) => f.scope_id.get().unwrap(),
+            Statement::ExpressionStatement(s) => {
+                let Expression::ArrowFunctionExpression(f) = &s.expression else { unreachable!() };
+                f.scope_id.get().unwrap()
+            }
+            _ => unreachable!(),
+        }
+    } else { program.scope_id.get().unwrap() }
 }
 
 /// Still speculative. A caller must discard these facts on any fallback, and
 /// must not use them to bypass the production whole-file early-error checker.
 pub(super) fn scan(source: &str, bodies: &[u32]) -> Result<Summary, &'static str> {
     let stable = Allocator::new();
-    // Four tiny immutable headers per scan; their node/scope cells are reused
-    // only after the previous fragment's semantic result has been dropped.
     let header_arena = Allocator::new();
-    let headers: Vec<_> = ["", "'use strict';", "function __stream__(){}", "function __stream__(){'use strict';}"]
-        .into_iter().map(|text| {
-            let mut program = Parser::new(&header_arena, text, SourceType::script()).parse().program;
-            program.source_text = source;
-            if let Some(Statement::FunctionDeclaration(f)) = program.body.first_mut() {
-                // This is a context witness, not a real declaration. A named
-                // wrapper would incorrectly resolve free uses of that name.
-                f.id = None;
-                f.body.as_mut().unwrap().span = Span::new(u32::MAX - 1, u32::MAX);
-            }
-            program
-        }).collect();
+    let headers = context_headers(source, &header_arena);
     let mut summary = Summary::default();
     // Scan-local tables only; no names or AST roots survive clear_for_reuse.
     // Bound both flat table capacity and the reusable semantic arena.
@@ -154,10 +195,7 @@ pub(super) fn scan(source: &str, bodies: &[u32]) -> Result<Summary, &'static str
                     if !checked.diagnostics.is_empty() { failure = Some("statement early error or enclosing context"); }
                     else {
                         let scopes = checked.semantic.scoping();
-                        let root = if body.is_some() {
-                            let Statement::FunctionDeclaration(f) = &program.body[0] else { unreachable!() };
-                            f.scope_id.get().unwrap()
-                        } else { scopes.root_scope_id() };
+                        let root = context_root(program, body);
                         if let Err(reason) = collect(&mut summary, index, root, scopes, statement) { failure = Some(reason); }
                     }
                     if failure.is_none() {
@@ -202,16 +240,28 @@ fn collect(summary: &mut Summary, index: usize, root: ScopeId, scopes: &Scoping,
             }
             self.summary.lists[index].parent = Some(self.index);
             self.summary.lists[index].arrow = arrow;
+            self.summary.lists[index].replay_context = self.index == 0;
             if let Err(reason) = self.summary.bindings(index, scope, self.scopes) { self.failure = Some(reason); }
         }
     }
     impl<'a> Visit<'a> for Headers<'_> {
         fn visit_function(&mut self, f: &Function<'a>, flags: oxc_syntax::scope::ScopeFlags) {
-            if let Some(body) = &f.body { self.selected(body.span.start, f.scope_id.get().unwrap(), &f.params, false); }
+            if let Some(body) = &f.body {
+                self.selected(body.span.start, f.scope_id.get().unwrap(), &f.params, false);
+                if let Some(index) = self.summary.index(Some(body.span.start)) {
+                    // Replay currently uses an anonymous function witness.
+                    self.summary.lists[index].replay_context &= !f.r#async && !f.generator && f.id.is_none();
+                }
+            }
             walk::walk_function(self, f, flags);
         }
         fn visit_arrow_function_expression(&mut self, f: &ArrowFunctionExpression<'a>) {
-            if let ArrowFunctionBody::FunctionBody(body) = &f.body { self.selected(body.span.start, f.scope_id.get().unwrap(), &f.params, true); }
+            if let ArrowFunctionBody::FunctionBody(body) = &f.body {
+                self.selected(body.span.start, f.scope_id.get().unwrap(), &f.params, true);
+                if let Some(index) = self.summary.index(Some(body.span.start)) {
+                    self.summary.lists[index].replay_context &= !f.r#async;
+                }
+            }
             walk::walk_arrow_function_expression(self, f);
         }
         fn visit_with_statement(&mut self, _: &WithStatement<'a>) { self.failure = Some("dynamic with scope"); }
