@@ -25,7 +25,7 @@ use boa_ast::{
     operations::{bound_names, contains, lexically_declared_names, ContainsSymbol},
     Keyword, Punctuator,
 };
-use boa_interner::{Interner, Sym};
+use ferroscript_interner::{Interner, Sym};
 use boa_profiler::Profiler;
 
 /// Async Generator Expression Parsing

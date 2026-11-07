@@ -24,7 +24,7 @@ use boa_ast::{
     },
     Expression, Position, Punctuator,
 };
-use boa_interner::Interner;
+use ferroscript_interner::Interner;
 use boa_profiler::Profiler;
 
 /// Parses an update expression.

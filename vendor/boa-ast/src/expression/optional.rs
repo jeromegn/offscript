@@ -4,7 +4,7 @@ use crate::{
     join_nodes, try_break,
     visitor::{VisitWith, Visitor, VisitorMut},
 };
-use boa_interner::{Interner, ToInternedString};
+use ferroscript_interner::{Interner, ToInternedString};
 use core::ops::ControlFlow;
 
 /// List of valid operations in an [`Optional`] chain.

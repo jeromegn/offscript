@@ -43,7 +43,7 @@ use self::{
 };
 use crate::source::{ReadChar, UTF8Input};
 use boa_ast::{Position, Punctuator, Span};
-use boa_interner::Interner;
+use ferroscript_interner::Interner;
 use boa_profiler::Profiler;
 
 pub use self::{
@@ -90,16 +90,6 @@ impl<R> Lexer<R> {
     /// Sets the current strict mode.
     pub(super) fn set_strict(&mut self, strict: bool) {
         self.cursor.set_strict(strict);
-    }
-
-    /// Returns if module mode is currently active.
-    pub(super) const fn module(&self) -> bool {
-        self.cursor.module()
-    }
-
-    /// Signals that the goal symbol is a module
-    pub(super) fn set_module(&mut self, module: bool) {
-        self.cursor.set_module(module);
     }
 
     /// Creates a new lexer.
@@ -183,7 +173,7 @@ impl<R> Lexer<R> {
     where
         R: ReadChar,
     {
-        if cfg!(not(feature = "annex-b-html-comments")) || self.module() {
+        if cfg!(not(feature = "annex-b-html-comments")) {
             return Ok(());
         }
 
@@ -310,8 +300,7 @@ impl<R> Lexer<R> {
                 '/' => self.lex_slash_token(start, interner),
                 #[cfg(feature = "annex-b-html-comments")]
                 // <!--
-                '<' if !self.module()
-                    && self.cursor.peek_n(3)?[..3] == [Some(0x21), Some(0x2D), Some(0x2D)] =>
+                '<' if self.cursor.peek_n(3)?[..3] == [Some(0x21), Some(0x2D), Some(0x2D)] =>
                 {
                     let _next = self.cursor.next_char();
                     let _next = self.cursor.next_char();

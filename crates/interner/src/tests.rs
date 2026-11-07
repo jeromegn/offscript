@@ -1,5 +1,6 @@
 use crate::{Interner, Sym, COMMON_STRINGS_UTF16, COMMON_STRINGS_UTF8};
-use boa_macros::utf16;
+use alloc::vec::Vec;
+macro_rules! utf16 { ($text:literal) => { &const { crate::sym::ascii_units::<{ $text.len() }>($text) }[..] }; }
 
 #[track_caller]
 fn sym_from_usize(index: usize) -> Sym {
@@ -129,4 +130,60 @@ fn check_capacity() {
     let sym = sym_from_usize(123); // Choose an arbitrary symbol
 
     assert!(interner.resolve(sym).is_none());
+}
+
+#[test]
+fn symbol_layout_and_limits() {
+    assert_eq!(core::mem::size_of::<Sym>(), 4);
+    assert_eq!(core::mem::size_of::<Option<Sym>>(), 4);
+    assert!(Sym::new(0).is_none());
+    assert_eq!(Sym::new(u32::MAX as usize).unwrap().get(), u32::MAX as usize);
+    if usize::BITS > 32 { assert!(Sym::new(u32::MAX as usize + 1).is_none()); }
+}
+
+#[test]
+fn common_encodings_share_identity() {
+    let mut interner = Interner::default();
+    for (index, &text) in COMMON_STRINGS_UTF8.into_iter().enumerate() {
+        let units: Vec<_> = text.encode_utf16().collect();
+        let symbol = sym_from_usize(index + 1);
+        assert_eq!(interner.get(&*units), Some(symbol));
+        assert_eq!(interner.get_or_intern(&*units), symbol);
+        assert_eq!(interner.resolve_expect(symbol).utf16(), &*units);
+    }
+    assert_eq!(interner.len(), COMMON_STRINGS_UTF8.len());
+    assert_eq!(interner.get(&[0x100u16][..]), None);
+    assert_eq!(interner.get(&[0x61u16; 17][..]), None);
+}
+
+#[test]
+fn merge_growth_and_surrogates_preserve_identity() {
+    let mut first = Interner::new();
+    let mut second = Interner::with_capacity(1);
+    first.get_or_intern("already here");
+    second.get_or_intern("already here");
+    for n in 0..2048 { second.get_or_intern(alloc::format!("name{n}\u{1f642}").as_str()); }
+    second.get_or_intern(&[0xd800u16, 0x61, 0xdc00][..]);
+    second.get_or_intern(&[0xdc00u16][..]);
+    let remapping = first.merge_from(&second);
+    for index in 1..=second.len() {
+        assert_eq!(first.resolve_expect(remapping[index]), second.resolve_expect(sym_from_usize(index)));
+    }
+    assert_eq!(first.get_or_intern("name1\u{1f642}"), first.get_or_intern(&"name1\u{1f642}".encode_utf16().collect::<Vec<_>>()[..]));
+}
+
+#[test]
+fn static_strings_borrow_storage_and_reuse_dynamic_identity() {
+    let text = "engine-owned-static-symbol";
+    let units = utf16!("engine-owned-static-symbol");
+    let mut interner = Interner::new();
+    let symbol = interner.get_or_intern_static(text, units);
+    let value = interner.resolve_expect(symbol);
+    assert_eq!(value.utf8().unwrap().as_ptr(), text.as_ptr());
+    assert_eq!(value.utf16().as_ptr(), units.as_ptr());
+    assert_eq!(interner.get_or_intern(text), symbol);
+    assert_eq!(interner.get_or_intern(units), symbol);
+    let mut dynamic = Interner::new();
+    let original = dynamic.get_or_intern(text);
+    assert_eq!(dynamic.get_or_intern_static(text, units), original);
 }

@@ -7,19 +7,15 @@
 //! [mdn]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Statements#Declarations
 //! [spec]:https://tc39.es/ecma262/#sec-declarations-and-the-variable-statement
 
-mod export;
 mod hoistable;
-mod import;
 mod lexical;
 #[cfg(test)]
 mod tests;
 
 pub(in crate::parser) use self::{
-    export::ExportDeclaration,
     hoistable::{
-        class_decl::ClassTail, ClassDeclaration, FunctionDeclaration, HoistableDeclaration,
+        class_decl::ClassTail, FunctionDeclaration, HoistableDeclaration,
     },
-    import::ImportDeclaration,
     lexical::{allowed_token_after_let, LexicalDeclaration, UsingDeclaration},
 };
 use crate::{
@@ -29,7 +25,7 @@ use crate::{
     Error,
 };
 use boa_ast::{self as ast, Keyword};
-use boa_interner::{Interner, Sym};
+use ferroscript_interner::Interner;
 use boa_profiler::Profiler;
 
 /// Parses a declaration.
@@ -93,129 +89,4 @@ where
             )),
         }
     }
-}
-
-/// Parses a `from` clause.
-///
-/// More information:
-///  - [ECMAScript specification][spec]
-///
-/// [spec]: https://tc39.es/ecma262/#prod-FromClause
-#[derive(Debug, Clone, Copy)]
-struct FromClause {
-    context: &'static str,
-}
-
-impl FromClause {
-    /// Creates a new `from` clause parser
-    #[inline]
-    const fn new(context: &'static str) -> Self {
-        Self { context }
-    }
-}
-
-impl<R> TokenParser<R> for FromClause
-where
-    R: ReadChar,
-{
-    type Output = ast::declaration::ModuleSpecifier;
-
-    fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
-        let _timer = Profiler::global().start_event("FromClause", "Parsing");
-
-        cursor.expect(TokenKind::identifier(Sym::FROM), self.context, interner)?;
-
-        let tok = cursor.next(interner).or_abrupt()?;
-
-        let TokenKind::StringLiteral((from, _)) = tok.kind() else {
-            return Err(Error::expected(
-                ["string literal".to_owned()],
-                tok.to_string(interner),
-                tok.span(),
-                self.context,
-            ));
-        };
-        let specifier = ast::declaration::ModuleSpecifier::new(*from);
-
-        Ok(specifier.with_attributes(with_clause(cursor, interner, self.context)?))
-    }
-}
-
-/// Parses the optional `WithClause` after a module specifier:
-/// `with { AttributeKey: StringLiteral, ... }`. A line terminator may precede
-/// `with`. Keys are identifier names or string literals and must be unique.
-///
-/// [spec]: https://tc39.es/ecma262/#prod-WithClause
-pub(in crate::parser) fn with_clause<R: ReadChar>(
-    cursor: &mut Cursor<R>,
-    interner: &mut Interner,
-    context: &'static str,
-) -> ParseResult<ast::declaration::ImportAttributes> {
-    use ast::Punctuator;
-    let none = ast::declaration::ImportAttributes::NONE;
-    match cursor.peek(0, interner)? {
-        Some(token) if matches!(token.kind(), TokenKind::Keyword((Keyword::With, false))) => {}
-        _ => return Ok(none),
-    }
-    cursor.advance(interner);
-    cursor.expect(Punctuator::OpenBlock, context, interner)?;
-    let type_key = interner.get_or_intern("type");
-    let mut keys = Vec::new();
-    let mut module_type = None;
-    let mut unsupported = false;
-    loop {
-        let token = cursor.next(interner).or_abrupt()?;
-        let key = match token.kind() {
-            TokenKind::Punctuator(Punctuator::CloseBlock) => break,
-            TokenKind::StringLiteral((sym, _)) | TokenKind::IdentifierName((sym, _)) => *sym,
-            TokenKind::Keyword((keyword, _)) => keyword.to_sym(),
-            TokenKind::BooleanLiteral((true, _)) => interner.get_or_intern("true"),
-            TokenKind::BooleanLiteral((false, _)) => interner.get_or_intern("false"),
-            TokenKind::NullLiteral(_) => interner.get_or_intern("null"),
-            _ => {
-                return Err(Error::expected(
-                    ["attribute key".to_owned(), "}".to_owned()],
-                    token.to_string(interner),
-                    token.span(),
-                    context,
-                ))
-            }
-        };
-        if keys.contains(&key) {
-            return Err(Error::general(
-                "duplicate import attribute key",
-                token.span().start(),
-            ));
-        }
-        keys.push(key);
-        cursor.expect(Punctuator::Colon, context, interner)?;
-        let value = cursor.next(interner).or_abrupt()?;
-        let TokenKind::StringLiteral((value, _)) = value.kind() else {
-            return Err(Error::expected(
-                ["string literal".to_owned()],
-                value.to_string(interner),
-                value.span(),
-                context,
-            ));
-        };
-        if key == type_key {
-            module_type = Some(*value);
-        } else {
-            unsupported = true;
-        }
-        let next = cursor.next(interner).or_abrupt()?;
-        match next.kind() {
-            TokenKind::Punctuator(Punctuator::Comma) => {}
-            TokenKind::Punctuator(Punctuator::CloseBlock) => break,
-            _ => {
-                return Err(Error::expected(
-                    [",".to_owned(), "}".to_owned()],
-                    next.to_string(interner),
-                    next.span(),
-                    context,
-                ))
-            }
-        }
-    }
-    Ok(ast::declaration::ImportAttributes::new(module_type, unsupported))
 }

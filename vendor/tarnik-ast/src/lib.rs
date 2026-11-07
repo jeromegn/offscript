@@ -1459,7 +1459,7 @@ pub struct WatModule {
     /// Extended source descriptor ID words, before namespace binding.
     pub unit_lazy_sites: Option<Vec<usize>>,
     /// Uses hidden in outlined records/bytecode: (virtual address, value only).
-    pub unit_name_uses: Vec<(u32, bool)>,
+    pub unit_name_uses: ferroscript_preparation_buffer::Table<(u32, bool)>,
 }
 
 // SlotMap uses odd nonzero generations. Reserve the high generation bit for
@@ -1521,7 +1521,7 @@ impl WatModule {
             data_hints: None,
             raw_hints: None,
             data_hints_taken: Default::default(),
-            unit_data_base: None, unit_table_base: None, unit_initializers: Vec::new(), unit_data_relocations: DataRelocations::default(), unit_lazy_sites: None, unit_name_uses: Vec::new(),
+            unit_data_base: None, unit_table_base: None, unit_initializers: Vec::new(), unit_data_relocations: DataRelocations::default(), unit_lazy_sites: None, unit_name_uses: ferroscript_preparation_buffer::table(),
             function_keys: Default::default(),
             function_names: HashMap::default(),
             frozen_functions: None,

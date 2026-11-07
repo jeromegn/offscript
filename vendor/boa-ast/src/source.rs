@@ -1,6 +1,6 @@
 use std::ops::ControlFlow;
 
-use boa_interner::{Interner, ToIndentedString};
+use ferroscript_interner::{Interner, ToIndentedString};
 
 use crate::{
     expression::Identifier,

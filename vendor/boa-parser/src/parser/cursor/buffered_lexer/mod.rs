@@ -5,7 +5,7 @@ use crate::{
     Error,
 };
 use boa_ast::{Position, Span};
-use boa_interner::Interner;
+use ferroscript_interner::Interner;
 use boa_profiler::Profiler;
 
 #[cfg(test)]
@@ -123,14 +123,6 @@ where
 
     pub(super) fn set_strict(&mut self, strict: bool) {
         self.lexer.set_strict(strict);
-    }
-
-    pub(super) const fn module(&self) -> bool {
-        self.lexer.module()
-    }
-
-    pub(super) fn set_module(&mut self, module: bool) {
-        self.lexer.set_module(module);
     }
 
     /// Fills the peeking buffer with the next token.

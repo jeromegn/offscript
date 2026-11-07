@@ -15,7 +15,7 @@ use crate::{
     expression::Expression,
     visitor::{VisitWith, Visitor, VisitorMut},
 };
-use boa_interner::{Interner, ToInternedString};
+use ferroscript_interner::{Interner, ToInternedString};
 use core::ops::ControlFlow;
 
 pub use op::*;

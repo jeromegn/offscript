@@ -5,7 +5,7 @@
 use core::ops::ControlFlow;
 use std::convert::Infallible;
 
-use boa_interner::{Interner, Sym};
+use ferroscript_interner::{Interner, Sym};
 use rustc_hash::FxHashSet;
 
 use crate::{

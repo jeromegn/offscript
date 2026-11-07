@@ -14,7 +14,7 @@ use crate::{
     source::ReadChar,
 };
 use boa_ast::{expression::Yield, Expression, Keyword, Punctuator};
-use boa_interner::Interner;
+use ferroscript_interner::Interner;
 use boa_profiler::Profiler;
 
 /// `YieldExpression` parsing.

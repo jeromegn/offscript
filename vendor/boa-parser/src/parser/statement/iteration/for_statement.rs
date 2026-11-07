@@ -34,7 +34,7 @@ use boa_ast::{
     },
     Keyword, Position, Punctuator,
 };
-use boa_interner::{Interner, Sym};
+use ferroscript_interner::{Interner, Sym};
 use boa_profiler::Profiler;
 use rustc_hash::FxHashSet;
 

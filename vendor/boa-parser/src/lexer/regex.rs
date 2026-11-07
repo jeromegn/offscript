@@ -4,7 +4,7 @@ use crate::lexer::{Cursor, Error, Span, Token, TokenKind, Tokenizer};
 use crate::source::ReadChar;
 use bitflags::bitflags;
 use boa_ast::Position;
-use boa_interner::{Interner, Sym};
+use ferroscript_interner::{Interner, Sym};
 use boa_profiler::Profiler;
 use regress::{Flags, Regex};
 use std::fmt::{Display, Write};

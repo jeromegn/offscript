@@ -1,25 +1,6 @@
-//! Boa's **`boa_interner`** is a string interner for compiler performance.
-//!
-//! # Crate Overview
-//!
-//! The idea behind using a string interner is that in most of the code, strings such as
-//! identifiers and literals are often repeated. This causes extra burden when comparing them and
-//! storing them. A string interner stores a unique `usize` symbol for each string, making sure
-//! that there are no duplicates. This makes it much easier to compare, since it's just comparing
-//! to `usize`, and also it's easier to store, since instead of a heap-allocated string, you only
-//! need to store a `usize`. This reduces memory consumption and improves performance in the
-//! compiler.
-#![doc = include_str!("../ABOUT.md")]
-#![doc(
-    html_logo_url = "https://raw.githubusercontent.com/boa-dev/boa/main/assets/logo.svg",
-    html_favicon_url = "https://raw.githubusercontent.com/boa-dev/boa/main/assets/logo.svg"
-)]
-#![cfg_attr(not(test), forbid(clippy::unwrap_used))]
-#![allow(
-    clippy::redundant_pub_crate,
-    // TODO deny once false positive is fixed (https://github.com/rust-lang/rust-clippy/issues/9626).
-    clippy::trait_duplication_in_bounds
-)]
+//! Engine-owned compiler symbols and dual UTF-8/UTF-16 string storage.
+//! Derived from boa_interner 0.20.0; see the accompanying MIT/Unlicense files.
+//! Symbols retain their insertion order and common-string identities.
 #![cfg_attr(not(feature = "arbitrary"), no_std)]
 
 extern crate alloc;
@@ -164,7 +145,7 @@ impl core::fmt::Display for JSInternedStrRef<'_, '_> {
     }
 }
 
-/// The string interner for Boa.
+/// The compiler string interner.
 #[derive(Debug, Default)]
 pub struct Interner {
     utf8_interner: RawInterner<u8>,
@@ -213,8 +194,7 @@ impl Interner {
     #[inline]
     #[must_use]
     pub fn len(&self) -> usize {
-        // `utf16_interner.len()` == `utf8_interner.len()`,
-        // so we can use any of them.
+        // Both stores have the same insertion index, including surrogate sentinels.
         COMMON_STRINGS_UTF8.len() + self.utf16_interner.len()
     }
 
@@ -262,7 +242,7 @@ impl Interner {
             // `get_or_intern/get_or_intern_static` already have checks to avoid returning indices
             // that could cause overflows, meaning the indices returned by
             // `idx + 1 + COMMON_STRINGS_UTF8.len()` cannot cause overflows.
-            unsafe { index.map(|i| Sym::new_unchecked(i + 1 + COMMON_STRINGS_UTF8.len())) }
+            index.and_then(|i| Sym::new(i + 1 + COMMON_STRINGS_UTF8.len()))
         })
     }
 
@@ -328,10 +308,10 @@ impl Interner {
     pub fn get_or_intern_static(&mut self, utf8: &'static str, utf16: &'static [u16]) -> Sym {
         // Uses the utf8 because it's quicker to check inside `COMMON_STRINGS_UTF8`
         // (which is a perfect hash set) than to check inside `COMMON_STRINGS_UTF16`
-        // (which is a lazy static hash set).
+        // (which needs ASCII narrowing before the same lookup).
         self.get(utf8).unwrap_or_else(|| {
-            let index = self.utf8_interner.intern(utf8.as_bytes());
-            let utf16_index = self.utf16_interner.intern(utf16);
+            let index = self.utf8_interner.intern_static(utf8.as_bytes());
+            let utf16_index = self.utf16_interner.intern_static(utf16);
 
             // Just to check everything is okay
             debug_assert_eq!(index, utf16_index);
@@ -355,7 +335,7 @@ impl Interner {
 
         if let Some(utf8) = COMMON_STRINGS_UTF8.index(index).copied() {
             let utf16 = COMMON_STRINGS_UTF16
-                .get_index(index)
+                .get(index)
                 .copied()
                 .expect("The sizes of both statics must be equal");
             return Some(JSInternedStrRef {
@@ -407,12 +387,18 @@ impl Interner {
                 // assertion in place checking that `COMMON_STRINGS.len() < usize::MAX`.
                 unsafe { Sym::new_unchecked(idx + 1) }
             }),
-            JStrRef::Utf16(s) => COMMON_STRINGS_UTF16.get_index_of(&s).map(|idx| {
-                // SAFETY: `idx >= 0`, since it's an `usize`, and `idx + 1 > 0`.
-                // In this case, we don't need to worry about overflows because we have a static
-                // assertion in place checking that `COMMON_STRINGS.len() < usize::MAX`.
-                unsafe { Sym::new_unchecked(idx + 1) }
-            }),
+            JStrRef::Utf16(s) => {
+                // Every common spelling is ASCII and at most eleven bytes.
+                // Narrow on the stack rather than build a process-global map.
+                let mut bytes = [0; 16];
+                if s.len() > bytes.len() { return None; }
+                for (out, &unit) in bytes.iter_mut().zip(s) {
+                    if unit > 0x7f { return None; }
+                    *out = unit as u8;
+                }
+                let text = core::str::from_utf8(&bytes[..s.len()]).expect("ASCII");
+                Self::get_common(JStrRef::Utf8(text))
+            },
         }
     }
 }

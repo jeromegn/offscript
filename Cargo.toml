@@ -23,7 +23,8 @@ compact_str = "0.10"
 sha2 = "0.10"
 num-bigint = "0.4.8"
 rand = "0.8.5"
-# oxc validates source; tier 1 retains Boa for lowering.
+# Oxc owns native/script/module syntax; callable tiered eval still uses the
+# compatibility AST and parser until its creation outliner is ported.
 oxc_allocator = "=0.157.0"
 oxc_diagnostics = "=0.157.0"
 oxc_ast = "=0.157.0"
@@ -33,7 +34,7 @@ oxc_syntax = "=0.157.0"
 oxc_parser = { path = "vendor/oxc_parser" }
 oxc_span = "=0.157.0"
 boa_ast = "0.20"
-boa_interner = "0.20"
+ferroscript_interner = { package = "ferroscript-interner", path = "crates/interner" }
 boa_parser = { version = "0.20", features = ["annex-b"] }
 # Upstream provenance; the patch below selects our maintained in-tree fork.
 jawsm = { git = "https://github.com/drogus/jawsm.git", rev = "6b3dd22479e7bb3cec102b42d2c2c44b0a9b8666" }
@@ -139,7 +140,6 @@ oxc_ast_visit = { path = "vendor/oxc_ast_visit" }
 wast = { path = "vendor/wast" }
 boa_ast = { path = "vendor/boa-ast" }
 boa_parser = { path = "vendor/boa-parser" }
-boa_interner = { path = "vendor/boa-interner" }
 # The ECMAScript regex engine that validates literals and, compiled to Wasm,
 # runs in every program (crates/regex-engine).
 regress = { path = "vendor/regress" }

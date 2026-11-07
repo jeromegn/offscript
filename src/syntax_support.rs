@@ -12,7 +12,7 @@ use boa_ast::{
     try_break,
     visitor::{VisitWith, Visitor},
 };
-use boa_interner::{Interner, Sym, ToInternedString};
+use ferroscript_interner::{Interner, Sym, ToInternedString};
 use std::ops::ControlFlow;
 
 #[cfg(test)]
@@ -444,7 +444,7 @@ fn check_node<N: boa_ast::visitor::VisitWith>(
 mod tests {
     use super::check;
     use boa_ast::scope::Scope;
-    use boa_interner::Interner;
+    use ferroscript_interner::Interner;
     use boa_parser::{Parser, Source};
 
     fn parses(source: &str) -> bool {

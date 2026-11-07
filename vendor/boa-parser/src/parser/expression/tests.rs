@@ -16,7 +16,7 @@ use boa_ast::{
     function::{AsyncArrowFunction, FormalParameter, FormalParameterList, FunctionBody},
     Declaration, Expression, Statement,
 };
-use boa_interner::{Interner, Sym};
+use ferroscript_interner::{Interner, Sym};
 use boa_macros::utf16;
 
 /// Checks numeric operations

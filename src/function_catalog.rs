@@ -257,7 +257,7 @@ mod tests {
     fn native_adapter_matches_strictness_parameters_and_shared_ends() {
         let source = "/*😀*/ function outer() {'use strict'; function inner(a) {return a;} return a => b => a + b;} function shadow(arguments) {return arguments;} class C { method(a) {return a;} }";
         let catalog = FunctionCatalog::parse(source).unwrap();
-        let mut interner = boa_interner::Interner::default();
+        let mut interner = ferroscript_interner::Interner::default();
         let script = boa_parser::Parser::new(boa_parser::Source::from_bytes(source))
             .parse_script(&boa_ast::scope::Scope::default(), &mut interner)
             .unwrap();
@@ -363,7 +363,7 @@ mod tests {
                     _ => {}
                 }
             }
-            let mut interner = boa_interner::Interner::default();
+            let mut interner = ferroscript_interner::Interner::default();
             let Ok(script) = boa_parser::Parser::new(boa_parser::Source::from_bytes(&source))
                 .parse_script(&boa_ast::scope::Scope::default(), &mut interner)
             else {

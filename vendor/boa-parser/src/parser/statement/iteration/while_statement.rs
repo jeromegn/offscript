@@ -7,7 +7,7 @@ use crate::{
     Error,
 };
 use boa_ast::{statement::WhileLoop, Keyword, Punctuator};
-use boa_interner::Interner;
+use ferroscript_interner::Interner;
 use boa_profiler::Profiler;
 
 /// While statement parsing

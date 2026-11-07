@@ -7,7 +7,7 @@ use crate::lexer::{
 };
 use crate::source::ReadChar;
 use boa_ast::Keyword;
-use boa_interner::Sym;
+use ferroscript_interner::Sym;
 use boa_macros::utf16;
 use std::str;
 

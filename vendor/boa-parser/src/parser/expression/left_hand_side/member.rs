@@ -28,7 +28,7 @@ use boa_ast::{
     },
     Keyword, Punctuator,
 };
-use boa_interner::{Interner, Sym};
+use ferroscript_interner::{Interner, Sym};
 use boa_profiler::Profiler;
 
 /// Parses a member expression.
@@ -107,14 +107,10 @@ where
                     }
                 }
 
-                if !cursor.module() {
-                    return Err(Error::general(
-                        "invalid `import.meta` expression outside a module",
-                        position,
-                    ));
-                }
-
-                ast::Expression::ImportMeta
+                return Err(Error::general(
+                    "invalid `import.meta` expression outside a module",
+                    position,
+                ));
             }
             TokenKind::Keyword((Keyword::New, false)) => {
                 cursor.advance(interner);

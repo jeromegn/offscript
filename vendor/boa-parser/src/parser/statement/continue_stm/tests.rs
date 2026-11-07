@@ -4,7 +4,7 @@ use boa_ast::{
     statement::{Block, Continue, Labelled, LabelledItem, WhileLoop},
     Statement, StatementListItem,
 };
-use boa_interner::{Interner, Sym};
+use ferroscript_interner::{Interner, Sym};
 use boa_macros::utf16;
 
 #[test]

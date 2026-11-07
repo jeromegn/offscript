@@ -7,7 +7,7 @@ use boa_ast::{
     statement::{Block, Catch, ErrorHandler, Finally, Try},
     Statement, StatementListItem,
 };
-use boa_interner::Interner;
+use ferroscript_interner::Interner;
 use boa_macros::utf16;
 
 #[test]

@@ -38,7 +38,7 @@ use boa_ast::{
     statement::With,
     visitor::{VisitWith, Visitor},
 };
-use boa_interner::{Interner, Sym};
+use ferroscript_interner::{Interner, Sym};
 use jawsm::lazy::{LazyCandidate, LazyKind};
 use tarnik_ast::{WasmType as T, WatInstruction as W, WatModule};
 
@@ -3300,7 +3300,7 @@ mod tests {
     fn shared_lazy_source_sites_fall_back_at_the_address_limit() {
         fn translated() -> jawsm::WasmTranslator {
             let source = "function lazySourceBoundary() { return null; }";
-            let mut interner = boa_interner::Interner::default();
+            let mut interner = ferroscript_interner::Interner::default();
             let scripts: Vec<_> = (0..2).map(|_| {
                 boa_parser::Parser::new(boa_parser::Source::from_bytes(source))
                     .parse_script(&boa_ast::scope::Scope::default(), &mut interner).unwrap()

@@ -3,7 +3,7 @@ use crate::{
     try_break,
     visitor::{VisitWith, Visitor, VisitorMut},
 };
-use boa_interner::{Interner, ToInternedString};
+use ferroscript_interner::{Interner, ToInternedString};
 use core::ops::ControlFlow;
 
 /// The `conditional` (ternary) operation is the only ECMAScript operation that takes three

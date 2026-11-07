@@ -26,7 +26,7 @@ use boa_ast::{
     statement::{If, Return},
     Expression, Script, Statement, StatementList, StatementListItem,
 };
-use boa_interner::Interner;
+use ferroscript_interner::Interner;
 use boa_macros::utf16;
 
 /// Checks that the given JavaScript string gives the expected expression.
@@ -78,15 +78,6 @@ fn check_construct_call_precedence() {
         .into()],
         interner,
     );
-}
-
-#[test]
-#[cfg(feature = "annex-b-html-comments")]
-fn html_close_comment_is_not_enabled_for_modules() {
-    let mut parser = Parser::new(Source::from_bytes("--> module code\n;"));
-    assert!(parser
-        .parse_module(&Scope::new_global(), &mut Interner::default())
-        .is_err());
 }
 
 #[test]

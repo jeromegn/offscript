@@ -5,7 +5,7 @@
 //! callers must verify selection and stub emission, or retry the original source.
 use super::Body;
 use boa_ast::{Statement, StatementListItem, declaration::{LexicalDeclaration, VarDeclaration, Variable, VariableList}, expression::{Expression as E, Identifier}, function::FunctionBody, visitor::{VisitWith, VisitorMut}};
-use boa_interner::{Interner, Sym};
+use ferroscript_interner::{Interner, Sym};
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::Scoping;
@@ -544,7 +544,7 @@ mod tests {
             }
         }
         let source = include_str!("../../tests/js/tier0-lazy-context.js");
-        let original = [crate::script_frontend::parse(source, &mut boa_interner::Interner::default()).unwrap()];
+        let original = [crate::script_frontend::parse(source, &mut ferroscript_interner::Interner::default()).unwrap()];
         let mut catalogs = vec![crate::tier0::Catalog::prepare(source)];
         let options = crate::lazy::LazyOptions { tier_threshold: Some(2), batch_bytes: 1, ..Default::default() };
         let (prepared, _, omitted) = crate::script_frontend::parse_tiered_scripts(&[source], &mut catalogs, &options).unwrap();
@@ -636,12 +636,12 @@ mod tests {
             std::mem::size_of::<jawsm::WasmTranslator>());
         let source = include_str!("../../tests/js/tier0-lazy-parse.js");
         let options = crate::lazy::LazyOptions { tier_threshold: Some(2), batch_bytes: 1, ..Default::default() };
-        let mut original_names = boa_interner::Interner::default();
+        let mut original_names = ferroscript_interner::Interner::default();
         let original = [crate::script_frontend::parse(source, &mut original_names).unwrap()];
         let mut catalogs = vec![crate::tier0::Catalog::prepare(source)];
         let (scripts, interner, elided) = crate::script_frontend::parse_tiered_scripts(&[source], &mut catalogs, &options).unwrap();
         assert!(elided.len() >= 4, "exercise range parsing, not the eager fallback");
-        let nested_names = |script: &boa_ast::Script, interner: &boa_interner::Interner| {
+        let nested_names = |script: &boa_ast::Script, interner: &ferroscript_interner::Interner| {
             jawsm::global_names::nested_bindings(script).unwrap().into_iter()
                 .map(|sym| interner.resolve_expect(sym).to_string()).collect::<std::collections::BTreeSet<_>>()
         };

@@ -6,7 +6,7 @@ use crate::{
     expression::Expression,
     statement::{iteration::IterableLoopInitializer, Statement},
 };
-use boa_interner::{Interner, ToIndentedString, ToInternedString};
+use ferroscript_interner::{Interner, ToIndentedString, ToInternedString};
 use core::ops::ControlFlow;
 
 /// A `for...in` loop statement, as defined by the [spec].

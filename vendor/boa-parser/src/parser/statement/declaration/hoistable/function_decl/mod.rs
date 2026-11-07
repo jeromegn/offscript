@@ -9,7 +9,7 @@ use crate::{
     source::ReadChar,
 };
 use boa_ast::{function::FunctionDeclaration as FunctionDeclarationNode, Keyword};
-use boa_interner::Interner;
+use ferroscript_interner::Interner;
 
 /// Function declaration parsing.
 ///

@@ -19,7 +19,7 @@ use boa_ast::{
     expression::operator::{binary::ArithmeticOp, Binary},
     Expression, Keyword, Punctuator,
 };
-use boa_interner::Interner;
+use ferroscript_interner::Interner;
 use boa_profiler::Profiler;
 
 /// Parses an exponentiation expression.

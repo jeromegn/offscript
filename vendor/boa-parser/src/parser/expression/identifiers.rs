@@ -12,7 +12,7 @@ use crate::{
     Error,
 };
 use boa_ast::expression::Identifier as AstIdentifier;
-use boa_interner::{Interner, Sym};
+use ferroscript_interner::{Interner, Sym};
 use boa_profiler::Profiler;
 
 /// Identifier reference parsing.
@@ -183,14 +183,6 @@ where
                     .expect("keyword must always be utf-8"),
                 tok.span(),
                 "strict reserved word cannot be an identifier",
-            ));
-        }
-
-        if cursor.module() && ident == Sym::AWAIT {
-            return Err(Error::unexpected(
-                "await",
-                tok.span(),
-                "`await` cannot be used as an identifier in a module",
             ));
         }
 

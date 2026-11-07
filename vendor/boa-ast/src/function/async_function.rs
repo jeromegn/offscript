@@ -11,7 +11,7 @@ use crate::{
     visitor::{VisitWith, Visitor, VisitorMut},
     Declaration,
 };
-use boa_interner::{Interner, ToIndentedString};
+use ferroscript_interner::{Interner, ToIndentedString};
 use core::ops::ControlFlow;
 
 /// An async function declaration.
