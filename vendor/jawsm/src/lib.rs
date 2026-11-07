@@ -29,7 +29,6 @@ use boa_ast::{
     StatementListItem,
 };
 use boa_interner::{Interner, Sym, ToInternedString};
-use boa_parser::{Parser, Source};
 use rand::{distributions::Alphanumeric, Rng};
 use std::{
     collections::{hash_map::Entry, HashMap, HashSet},
@@ -4894,35 +4893,6 @@ impl WasmTranslator {
             instructions.extend(self.translate_direct_eval(call));
             if !will_use_return {
                 instructions.push(W::Drop);
-            }
-        } else if function_name == "eval" && new_target == W::ref_null_any() {
-            // `new eval(...)` (with constructor metadata) is an ordinary
-            // construction; only a call can be a direct eval.
-            if let Some(Expression::Literal(Literal::String(sym))) = call.args().first() {
-                let code = self.interner.resolve_expect(*sym).to_string();
-
-                let mut parser = Parser::new(Source::from_bytes(code.as_bytes()));
-                match parser.parse_script(&Scope::default(), &mut self.interner) {
-                    Ok(_ast) => todo!("eval is not implemented yet"),
-                    Err(e) => {
-                        // throw a syntax error
-                        let message = e.to_string();
-                        let message_data = self.insert_data_string(&message);
-                        let offset = self.insert_data_string("SyntaxError").0;
-                        instructions.append(&mut vec![
-                            self.module.data_address(offset),
-                            self.module.data_address(message_data.0),
-                            W::I32Const(message_data.1),
-                            W::call("$new_static_string"),
-                            W::call("$convert_static_string_to_string"),
-                            W::call("$create_error"),
-                            W::throw("$JSException"),
-                        ]);
-                    }
-                };
-            } else {
-                // TODO: throw a JS error
-                todo!("eval without arguments should throw an error");
             }
         } else {
             // Resolve the callee before evaluating any arguments. Method calls
