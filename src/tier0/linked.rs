@@ -533,7 +533,7 @@ fn legacy_append(wasm: &mut Vec<u8>, module: &WatModule, start: u32, names: &[(u
         ] {
             for uses in [vec![], vec![(104, true)], vec![(104, true), (100, false), (104, false), (120, true), (101, false), (108, true), (1000000, true), (u32::MAX - 3, false), (999, false)]] {
                 let mut module = WatModule::new();
-                module.unit_name_uses = uses;
+                module.unit_name_uses.extend(uses);
                 module.unit_data_relocations = vec![(100, 0), (132, 0x8000_0000), (148, 1), (164, 2)].into();
                 let mut actual = b"\0asm\x01\0\0\0".to_vec();
                 let mut expected = actual.clone();
