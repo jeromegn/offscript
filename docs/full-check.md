@@ -1,6 +1,7 @@
 # Full correctness sweep
 
-Starting commit: `41c09d51` (merged `test262/trunk` before testing).
+Full baseline: `41c09d51` (merged before testing). Later merged trunk
+`3b1c4b94`; class/arrow directories and function-probe checks queued.
 Evidence and scratch: `target/full-check/`; full Test262 reports under
 `target/test262-agent/`. Reference snapshot: `target/full-check/reference.json`
 (original `/data/ferro-agents/trunk-status.json`, same starting commit).

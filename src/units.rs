@@ -1061,6 +1061,17 @@ fn compile_unit(
     lazy: Option<&crate::lazy::LazyOptions>,
     minimal: bool,
 ) -> Result<crate::Artifact> {
+    // An internal empty page bootstrap must not overwrite the user's table.
+    if let Some(path) = std::env::var_os("FERROSCRIPT_PROBE_FUNCTIONS")
+        .filter(|_| !page || sources.len() > 1) {
+        // Preserve the descriptor contract without copying an unused profile
+        // or eager-function set: every function stays eager in probe mode.
+        let eager = lazy.map(|_| crate::lazy::LazyOptions {
+            eager_prefix: sources.len(), ..Default::default()
+        });
+        return compile_oxc_unit(runtime, sources, &mut hook, page, eager.as_ref(), Some(&path))?
+            .ok_or_else(|| anyhow::anyhow!("function probes require oxc-supported script syntax"));
+    }
     if let Some(policy) = lazy {
         if let Some(artifact) = compile_direct_program(runtime, sources, policy, page, &mut hook, minimal)? { return Ok(artifact); }
     }
@@ -1082,20 +1093,19 @@ fn compile_unit_inner(
         "stale runtime manifest"
     );
     if !lazy.is_some_and(|policy| policy.tier_threshold.is_some_and(|threshold| threshold != 0)) && crate::oxc_native::eager_enabled() {
-        if let Some(artifact) = compile_oxc_unit(runtime, sources, hook, page, lazy)? {
+        if let Some(artifact) = compile_oxc_unit(runtime, sources, hook, page, lazy, None)? {
             return Ok(artifact);
         }
     }
     let mut tier0_catalogs = if lazy.is_some_and(|options| options.tier_threshold.is_some_and(|threshold| threshold != 0)) {
         crate::timings::time("tier0 whole-script parse/scopes/emission", || sources.iter().map(|source| if shell { crate::tier0::Catalog::prepare(source) } else { crate::tier0::Catalog::parse(source) }).collect())
     } else { Vec::new() };
-    let (mut scripts, mut interner, elided) = if shell && !tier0_catalogs.is_empty() {
+    let (scripts, interner, elided) = if shell && !tier0_catalogs.is_empty() {
         crate::script_frontend::parse_tiered_scripts(sources, &mut tier0_catalogs, lazy.unwrap())?
     } else {
         let (scripts, interner) = crate::script_frontend::parse_scripts(sources)?;
         (scripts, interner, std::collections::HashSet::new())
     };
-    crate::function_probe::instrument(&mut scripts, &mut interner)?;
     crate::timings::time("syntax check", || {
         scripts
             .iter()
@@ -1205,12 +1215,15 @@ fn compile_unit_inner(
 /// Eager units need no compatibility AST. Retain checked oxc syntax only until
 /// lowering completes; layout collection borrows that same syntax first.
 fn compile_oxc_unit(runtime: &Runtime, sources: &[&str], hook: &mut impl FnMut(&mut WasmTranslator, usize),
-    page: bool, policy: Option<&crate::lazy::LazyOptions>) -> Result<Option<crate::Artifact>> {
+    page: bool, policy: Option<&crate::lazy::LazyOptions>, probe: Option<&std::ffi::OsStr>) -> Result<Option<crate::Artifact>> {
     let arena = oxc_allocator::Allocator::default();
     let mut scripts = Vec::with_capacity(sources.len());
     for source in sources {
         let Some(script) = crate::oxc_native::Script::prepare_tracked(&arena, source, policy.is_some())? else { return Ok(None) };
         scripts.push(script);
+    }
+    if let Some(path) = probe {
+        crate::function_probe::instrument(&mut scripts, &arena, path)?;
     }
     let mut translator = crate::timings::time("fork runtime view", || -> Result<_> {
         Ok(runtime.baseline()?.fork_unit(Interner::default()))
@@ -1928,7 +1941,7 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     let mut digest = sha2::Sha256::new();
     digest.update(format!("ferroscript lazy {VERSION} {} {:03x} {} {}", variant.name(), option_bits(options), lazy.batch_bytes, lazy.min_bytes));
     if let Some(threshold) = lazy.tier_threshold {
-        digest.update(b" tier0-preparse-arguments-bootstrap-text-full-check-top-level-syntax-v93\0");
+        digest.update(b" tier0-preparse-arguments-bootstrap-text-full-check-main-3b1c4b94-v94\0");
         digest.update(threshold.to_le_bytes());
     } else if crate::oxc_native::eager_enabled() {
         digest.update(b" ordinary-lazy-oxc-v3\0");
@@ -6186,6 +6199,35 @@ pub(crate) mod testing {
 mod tests {
     use crate::embedding::Host as _;
     use super::*;
+
+    #[test]
+    fn oxc_function_probes_preserve_output_source_and_captures() {
+        let path = std::path::PathBuf::from(format!("target/function-probes-{}.table", std::process::id()));
+        let artifact = on_compiler_thread(|| {
+            let runtime = runtime(Variant::Script, crate::JavascriptOptions::default())?;
+            compile_oxc_unit(&runtime, &[include_str!("../tests/js/oxc-function-probes.js"), "__fsDrain();"],
+                &mut |_, _| {}, false, None, Some(path.as_os_str()))?
+                .ok_or_else(|| anyhow::anyhow!("probe fixture rejected"))
+        }).unwrap();
+        let output = testing::try_run_unit(&artifact.wasm, None).unwrap();
+        let mut seen = std::collections::HashSet::new();
+        let mut ordinary = String::new();
+        for line in output.lines() {
+            if let Some(id) = line.strip_prefix("probe ") {
+                assert!(seen.insert(id.parse::<usize>().unwrap()), "duplicate probe: {line}");
+            } else {
+                ordinary.push_str(line);
+                ordinary.push('\n');
+            }
+        }
+        assert_eq!(ordinary, include_str!("../tests/js/oxc-function-probes.stdout"));
+        let table = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(table.lines().count(), 20);
+        assert_eq!(seen.len(), 19, "reflection-only function must remain uncalled");
+        assert!(seen.iter().all(|id| table.lines().any(|line| line.starts_with(&format!("{id} 0 ")))));
+        assert!(table.starts_with("0 0 3 3 3 37\n1 0 4 10 4 30\n2 0 2 1 5 2\n"));
+    }
 
     #[test]
     fn lazy_coalesce_cold_and_native_replay_keep_semantics_and_policy_identity() {
