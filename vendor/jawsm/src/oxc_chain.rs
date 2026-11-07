@@ -114,7 +114,12 @@ impl WasmTranslator {
                     code.push(W::local_get(receiver));
                     code.extend(self.oxc_units(m.property.name.as_str().encode_utf16()));
                     code.push(W::call("$fs_delete_property_value"));
-                } else { code.extend([W::local_get(receiver), self.module.data_address(key), W::call("$get_property_value")]); }
+                } else {
+                    // Only an optional link proves its receiver non-nullish.
+                    // A mandatory link after it can observe a nullish value.
+                    code.extend([W::local_get(receiver), self.module.data_address(key),
+                        W::call(if optional { "$get_property_value" } else { "$fs_read_named_property" })]);
+                }
             }
             Link::Computed(m) => {
                 let key = self.current_function().add_local("$chain_key", WasmType::Anyref);

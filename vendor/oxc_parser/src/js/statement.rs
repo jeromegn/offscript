@@ -1,6 +1,6 @@
 use std::num::NonZeroU32;
 
-use oxc_allocator::{ArenaBox, ArenaVec};
+use oxc_allocator::{ArenaBox, ArenaVec, GetAllocator};
 use oxc_ast::ast::*;
 use oxc_span::{GetSpan, Span};
 use oxc_str::Str;
@@ -37,7 +37,7 @@ impl<'a, C: Config> ParserImpl<'a, C> {
         in_ts_namespace_body: bool,
     ) -> (ArenaVec<'a, Directive<'a>>, ArenaVec<'a, Statement<'a>>) {
         let mut directives = ArenaVec::new_in(self);
-        let mut statements = ArenaVec::new_in(self);
+        let mut statements = crate::cursor::AstList::new(self.allocator());
 
         let is_top_level = self.ctx.has_top_level();
         let stmt_ctx =
@@ -125,7 +125,7 @@ impl<'a, C: Config> ParserImpl<'a, C> {
             statements.push(stmt);
         }
 
-        (directives, statements)
+        (directives, statements.into_arena())
     }
 
     /// `StatementListItem`[Yield, Await, Return] :

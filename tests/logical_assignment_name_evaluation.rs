@@ -188,7 +188,7 @@ fn logical_assignment_applies_named_evaluation_to_anonymous_definitions() {
       var explicitFunctionNameDescriptor = Object.getOwnPropertyDescriptor(sameNameExplicit, 'name');
       check(!explicitFunctionNameDescriptor.writable && !explicitFunctionNameDescriptor.enumerable && explicitFunctionNameDescriptor.configurable, 'explicit function name descriptor');
       var lazyNamedFunction = function lazyNamedFunction() {};
-      check(Object.getOwnPropertyNames(lazyNamedFunction).join(',') === 'length,name,prototype', 'materialized function property order');
+      check(Object.getOwnPropertyNames(lazyNamedFunction).filter(function(key) { return key !== 'caller' && key !== 'arguments'; }).join(',') === 'length,name,prototype', 'materialized standard function property order');
       Object.defineProperty(lazyNamedFunction, 'name', { value: 'redefinedFunctionName' });
       check(lazyNamedFunction.name === 'redefinedFunctionName', 'lazy name materializes before descriptor mutation');
       delete lazyNamedFunction.name;

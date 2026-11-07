@@ -40,7 +40,7 @@ fn delete_super_throws_without_reading_or_converting_the_property() {
 }
 
 #[test]
-fn delete_super_in_derived_constructor_is_rejected_until_this_binding_is_tracked() {
+fn delete_super_in_derived_constructor_compiles_with_tracked_this_binding() {
     for source in [
         r#"class Base {} class Derived extends Base { constructor() { delete super[(globalThis.sideEffect = 1)]; } }"#,
         r#"class Base {} class Derived extends Base { constructor() { let closure = () => delete super[(globalThis.sideEffect = 1)]; } }"#,
@@ -49,14 +49,7 @@ fn delete_super_in_derived_constructor_is_rejected_until_this_binding_is_tracked
         r#"class Base {} let Derived = class extends Base { constructor() { let closure = () => delete super[(globalThis.sideEffect = 1)]; } };"#,
         r#"class Base {} class Derived extends Base { constructor() { class Inner { [delete super[(globalThis.sideEffect = 1)]]() {} } } }"#,
     ] {
-        let error = match compile_javascript(source) {
-            Ok(_) => panic!("unsupported derived constructor delete unexpectedly compiled"),
-            Err(error) => error.to_string(),
-        };
-        assert!(
-            error.contains("delete super in derived constructors"),
-            "{error}"
-        );
+        compile_javascript(source).expect("derived constructors track lexical this");
     }
 }
 
