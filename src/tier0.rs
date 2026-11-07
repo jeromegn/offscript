@@ -2930,7 +2930,7 @@ fn emit_body_scoped<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>, f
                 if keys.insert(key) {
                     let captured = emitter.captured(symbol);
                     layout.captured |= captured;
-                    layout.bindings.push(LexicalBinding { key, flags: 4 | if (parameters.contains(&key) || Some(key) == implicit_arguments) { 256 } else { 0 }, release: !captured });
+                    layout.bindings.push(LexicalBinding { key, flags: 4 | if parameters.contains(&key) || Some(key) == implicit_arguments { 256 } else { 0 }, release: !captured });
                 }
             }
             emitter.body.scope_keys.truncate(parameter_bindings);

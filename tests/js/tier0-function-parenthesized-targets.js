@@ -1,5 +1,8 @@
 var parenthesizedTargetEval = globalThis.eval;
 if (typeof parenthesizedTargetEval === 'function') {
+    // No-return bodies exercise the native shell parser as well as bytecode.
+    Function('var a, b; [(a), b] = [1, 2];');
+    Function('var a, b; ({ a: (a), b } = { a: 1, b: 2 });');
     var parenthesizedTargetFunction = Function('var a, b; [(a), b] = [1, 2]; return a + b;');
     var parenthesizedObjectFunction = Function('var a, b; ({ a: (a), b } = { a: 1, b: 2 }); return a + b;');
     if (parenthesizedObjectFunction() !== 3) throw new Error('parenthesized object target');
