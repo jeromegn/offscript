@@ -54,16 +54,6 @@ where
         }
     }
 
-    /// Sets the goal symbol of the cursor to `Module`.
-    pub(super) fn set_module(&mut self) {
-        self.buffered_lexer.set_module(true);
-    }
-
-    /// Returns `true` if the cursor is currently parsing a `Module`.
-    pub(super) const fn module(&self) -> bool {
-        self.buffered_lexer.module()
-    }
-
     pub(super) fn set_goal(&mut self, elm: InputElement) {
         self.buffered_lexer.set_goal(elm);
     }
