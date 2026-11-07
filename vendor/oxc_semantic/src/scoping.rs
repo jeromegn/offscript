@@ -1003,6 +1003,18 @@ impl Scoping {
         });
     }
 
+    /// Remove references resolved by a fragment's external binding pass in
+    /// linear time. Repeated single-reference deletion scans wide use lists.
+    pub fn remove_resolved_root_references(&mut self) {
+        let references = &self.references;
+        self.cell.with_dependent_mut(|_, cell| {
+            cell.root_unresolved_references.retain(|_, ids| {
+                ids.retain(|id| references[*id].symbol_id().is_none());
+                !ids.is_empty()
+            });
+        });
+    }
+
     #[inline]
     /// Get scope flags for `scope_id`.
     pub fn scope_flags(&self, scope_id: ScopeId) -> ScopeFlags {

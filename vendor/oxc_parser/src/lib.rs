@@ -75,6 +75,10 @@ mod modifiers;
 mod module_record;
 mod state;
 mod preparse;
+mod statement_regions;
+mod streaming;
+pub use streaming::{StatementEvent, StatementParseReturn};
+pub use statement_regions::StatementRegions;
 pub use preparse::{FunctionBodySummary, SummaryChild, SummaryDeclaration, SummaryName, SummaryReference, SummaryScope};
 
 mod js;
@@ -342,6 +346,14 @@ pub struct Parser<'a, C: ParserConfig = NoTokensParserConfig> {
 }
 
 impl<'a> Parser<'a> {
+    /// Parse function-body statements into separately retireable regions.
+    pub fn parse_with_statement_regions(self, regions: &'a StatementRegions) -> ParserReturn<'a> {
+        let mut parser = ParserImpl::new(self.allocator, self.source_text, self.source_type,
+            self.options, self.config, parser_parse::UniquePromise::new());
+        parser.statement_regions = Some(regions);
+        parser.parse()
+    }
+
     /// Create a new [`Parser`]
     ///
     /// # Parameters
@@ -492,7 +504,10 @@ mod parser_parse {
     /// `Parser::parse` can create one, and it only calls `ParserImpl::new` once.
     /// The isolated `summarize_function` driver above also creates one while its
     /// parent is suspended. Only byte spans and independently cloned AST values
-    /// cross the boundary, never source cursor positions.
+    /// cross the boundary, never source cursor positions. The streaming driver
+    /// similarly suspends its parent during callbacks: events expose only AST
+    /// values and byte offsets, so a callback's nested parser cannot exchange
+    /// private source positions with its parent.
     ///
     /// `UniquePromise` is a zero-sized type and has no runtime cost. It's purely for the type-checker.
     ///
@@ -502,7 +517,7 @@ mod parser_parse {
 
     impl UniquePromise {
         #[inline]
-        fn new() -> Self {
+        pub(super) fn new() -> Self {
             Self(())
         }
 
@@ -790,6 +805,10 @@ struct ParserImpl<'a, C: ParserConfig> {
     // cannot be summarized must let the outer parser revisit its children.
     scratch_root: Option<u32>,
     scratch_nested: bool,
+    statement_regions: Option<&'a StatementRegions>,
+    streaming: Option<&'a streaming::Streaming<'a>>,
+    stable_allocator: &'a Allocator,
+    statement_depth: usize,
 
     pub(crate) lexer: Lexer<'a, C::LexerConfig>,
 
@@ -868,6 +887,10 @@ impl<'a, C: ParserConfig> ParserImpl<'a, C> {
             summary_cache: preparse::SummaryCache::default(),
             scratch_root: None,
             scratch_nested: false,
+            statement_regions: None,
+            streaming: None,
+            stable_allocator: allocator,
+            statement_depth: 0,
             lexer: Lexer::new(allocator, source_text, source_type, config.lexer_config(), unique),
             source_type,
             source_text,

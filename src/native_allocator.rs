@@ -1,6 +1,47 @@
 //! Native allocation backend used by the Ferroscript executables.
 //! The library leaves global allocator selection to its embedding application.
 
+/// Configure glibc for phase reuse during source-cold preparation. This favors
+/// the reusable heap for medium buffers, leaves trimming and top padding alone,
+/// and lets buffers above 4 MiB use mmap. It does not select a global allocator.
+/// Returns false on other platforms, if the host configures thresholds or malloc
+/// tunables through the environment, or if glibc rejects the setting. Prefixed
+/// jemalloc is unaffected.
+///
+/// This changes a process-wide policy and disables glibc's adaptive mmap
+/// threshold. Hosts should measure their own allocation patterns before use.
+///
+/// # Safety
+///
+/// Call during single-threaded process startup, before spawning any threads.
+/// glibc documents mallopt as MT-Unsafe; serializing Ferroscript initializers
+/// cannot protect unrelated host allocations or allocator-policy changes.
+pub unsafe fn configure_system_allocator_for_preparation() -> bool {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        // Preserve explicit glibc environment policies. Programmatic policies
+        // remain the host's responsibility; this function is strictly opt-in.
+        if std::env::var_os("MALLOC_MMAP_THRESHOLD_").is_some()
+            || std::env::var_os("MALLOC_TRIM_THRESHOLD_").is_some()
+            || std::env::var_os("GLIBC_TUNABLES").is_some_and(|value| {
+                value.as_encoded_bytes().split(|&byte| byte == b':').any(|setting| {
+                    setting.starts_with(b"glibc.malloc.")
+                })
+            })
+        {
+            return false;
+        }
+        unsafe extern "C" {
+            fn mallopt(parameter: std::ffi::c_int, value: std::ffi::c_int) -> std::ffi::c_int;
+        }
+        // SAFETY: the caller guarantees single-threaded startup. -3 is glibc's
+        // M_MMAP_THRESHOLD and 4 MiB is a valid positive threshold.
+        unsafe { mallopt(-3, 4 << 20) != 0 }
+    }
+    #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+    { false }
+}
+
 #[cfg(all(feature = "jemalloc", target_os = "linux"))]
 pub use tikv_jemallocator::Jemalloc as NativeAllocator;
 #[cfg(all(feature = "jemalloc", target_os = "linux"))]

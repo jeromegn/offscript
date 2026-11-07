@@ -30,3 +30,16 @@ Upgrade: carry the parser option and grammar arm, regenerate the AST machinery,
 and port the semantic context/target checks. Run the isolated source audit
 (`early_errors::tests`) as well as execution tests: the protected Test262
 adapter still has a separate Boa preflight which can mask oxc omissions.
+
+`parse_with_statement_regions` optionally places first-level function-body
+statements in separate arenas, leaving lexer spellings and parent vectors in
+stable storage. Consumers may retire regions only after all whole-AST analysis
+and each affected statement/descendant visit has finished; see the unsafe
+contract in `statement_regions.rs` and `docs/mem-prep.md`.
+
+`parse_statements` keeps general deferred-body preparsing enabled. Its statement
+callback borrows that statement's sorted scope packets, deferred function ranges
+and static names; the parser drops those buffers before resetting statement
+scratch. Selected lists (including selected descendants of a preparsable parent)
+remain eager. The callback must own any retained facts and discard speculative
+results after diagnostics, a rewind or a missing selected list.

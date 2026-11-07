@@ -22,6 +22,10 @@ impl<'a> ParserAstBuilder<'a> {
         Self { allocator, next_node_id: Cell::new(1), bindings: Cell::new(0), references: Cell::new(0) }
     }
 
+    pub(crate) fn set_allocator(&mut self, allocator: &'a Allocator) {
+        self.allocator = allocator;
+    }
+
     pub fn identifier_counts(&self) -> (u32, u32) {
         (self.bindings.get(), self.references.get())
     }

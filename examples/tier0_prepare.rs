@@ -1,4 +1,7 @@
 //! Source-cold independent-unit preparation, with fixed runtime/engines excluded.
+#[cfg(all(feature = "probe-native-allocator", not(feature = "probe-allocation-accounting")))]
+#[path = "../src/bin/shared/allocator.rs"]
+mod native_allocator;
 #[path = "../bench/tier0/counters.rs"]
 mod counters;
 #[cfg(feature = "probe-allocation-accounting")]
@@ -33,6 +36,9 @@ fn start(engine: &Engine, base: &Module, module: &Module) -> Result<(Store<Host>
     Ok((store, instance))
 }
 fn main() -> Result<()> {
+    #[cfg(all(feature = "probe-glibc-allocator", not(feature = "probe-native-allocator")))]
+    // SAFETY: this executable has not spawned its compiler worker yet.
+    unsafe { ferroscript::native_allocator::configure_system_allocator_for_preparation(); }
     allocation_accounting::enable();
     ferroscript::target::on_compiler_thread("tier0-prepare", |_| run())
 }
@@ -97,11 +103,18 @@ fn run() -> Result<()> {
         if name == p { c.lock().unwrap().set(true).unwrap(); a.lock().unwrap().push(Instant::now()); }
     })));
     let (c, a, p, s) = (counters, active, phase.clone(), samples.clone());
+    // Isolate a frontend phase's process high-water mark without letting later
+    // AST/catalog/emission work overwrite it. Seed runs have no matching phase.
+    let stop_after_phase = std::env::var_os("PROBE_STOP_AFTER_PHASE").is_some();
     timings::set_phase_completion_observer(Some(Arc::new(move |name| {
         allocation_accounting::checkpoint(name, false);
         if name == p {
             let elapsed = a.lock().unwrap().pop().unwrap().elapsed().as_secs_f64();
             c.lock().unwrap().set(false).unwrap(); s.lock().unwrap().push(elapsed);
+            if stop_after_phase {
+                println!("{}", serde_json::json!({"phase":p,"seconds":[elapsed],"partial":true}));
+                std::process::exit(0);
+            }
         }
     })));
     let repeats: usize = std::env::var("PROBE_REPEAT").ok().and_then(|s| s.parse().ok()).unwrap_or(1);

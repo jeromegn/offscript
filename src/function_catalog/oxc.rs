@@ -113,6 +113,7 @@ struct Build<'s, 'a> {
     static_names: Option<PreparationNames<'a>>,
     collect_declarations: bool,
     preparsed_scopes: &'a [oxc_ast::preparse::ScopeSummary<'a>],
+    streamed_statements: Option<(Option<u32>, &'a [Statement<'a>])>,
 }
 impl<'s, 'a: 's> Build<'s, 'a> {
     fn static_name(&mut self, name: &'a str) {
@@ -250,6 +251,20 @@ impl<'s, 'a: 's> Build<'s, 'a> {
     }
 }
 impl<'s, 'a: 's> Visit<'a> for Build<'s, 'a> {
+    fn visit_program(&mut self, program: &Program<'a>) {
+        if let Some((None, statements)) = self.streamed_statements {
+            debug_assert!(program.body.is_empty());
+            // Keep the ordinary scope/node hooks, including strictness and
+            // function ownership. Only replace the absent statement list.
+            let kind = AstKind::Program(self.alloc(program));
+            self.enter_node(kind);
+            self.enter_scope(self.semantic.root_scope_flags(), &program.scope_id);
+            self.visit_directives(&program.directives);
+            for statement in statements { self.visit_statement(statement); }
+            self.leave_scope();
+            self.leave_node(kind);
+        } else { walk::walk_program(self, program); }
+    }
     fn enter_scope(
         &mut self,
         _: oxc_syntax::scope::ScopeFlags,
@@ -450,6 +465,14 @@ impl<'s, 'a: 's> Visit<'a> for Build<'s, 'a> {
         walk::walk_property_key(self, key);
     }
     fn visit_function_body(&mut self, body: &FunctionBody<'a>) {
+        if let Some((Some(start), statements)) = self.streamed_statements
+            && start == body.span.start
+        {
+            debug_assert!(body.statements.is_empty());
+            self.visit_directives(&body.directives);
+            for statement in statements { self.visit_statement(statement); }
+            return;
+        }
         if let Ok(index) = self.preparsed_scopes.binary_search_by_key(&body.span.start, |s| s.span.start) {
             let packet = &self.preparsed_scopes[index];
             for (reference, _) in &packet.references { self.visit_identifier_reference(reference); }
@@ -685,23 +708,33 @@ impl FunctionCatalog {
         false
     }
     pub fn build<'a>(source: &str, program: &'a Program<'a>, semantic: &Scoping) -> Self {
-        Self::build_inner(source, program, semantic, None, false, &[]).0
+        Self::build_inner(source, program, semantic, None, false, &[], None).0
     }
     /// Preparation also needs names from cold bodies. Borrow and deduplicate
     /// their spellings during the catalog walk; no strings escape the arena.
     pub fn build_native_with_names<'a>(source: &str, program: &'a Program<'a>, semantic: &Scoping) -> (Self, PreparationNames<'a>) {
-        let (catalog, names) = Self::build_inner(source, program, semantic, Some(PreparationNames::default()), false, &[]);
+        let (catalog, names) = Self::build_inner(source, program, semantic, Some(PreparationNames::default()), false, &[], None);
         (catalog, names.unwrap())
     }
     pub fn build_with_names<'a>(source: &str, program: &'a Program<'a>, semantic: &Scoping) -> (Self, PreparationNames<'a>) {
-        let (catalog, names) = Self::build_inner(source, program, semantic, Some(PreparationNames::default()), true, &[]);
+        let (catalog, names) = Self::build_inner(source, program, semantic, Some(PreparationNames::default()), true, &[], None);
         (catalog, names.unwrap())
     }
     pub fn build_with_preparsed<'a>(source: &str, program: &'a Program<'a>, semantic: &Scoping, packets: &'a [oxc_ast::preparse::ScopeSummary<'a>]) -> (Self, PreparationNames<'a>) {
-        let (catalog, names) = Self::build_inner(source, program, semantic, Some(PreparationNames::default()), true, packets);
+        let (catalog, names) = Self::build_inner(source, program, semantic, Some(PreparationNames::default()), true, packets, None);
         (catalog, names.unwrap())
     }
-    fn build_inner<'a>(source: &str, program: &'a Program<'a>, semantic: &Scoping, static_names: Option<PreparationNames<'a>>, direct: bool, preparsed_scopes: &'a [oxc_ast::preparse::ScopeSummary<'a>]) -> (Self, Option<PreparationNames<'a>>) {
+    /// Catalog one borrowed statement of a source already checked as ASCII,
+    /// using the semantic fragment's header. IDs remain local until linked.
+    /// The caller checks ASCII once, rather than rescanning the entire source
+    /// for every statement. Unicode sources keep the whole-file path for now.
+    pub(crate) fn build_streamed<'a>(source: &str, program: &'a Program<'a>, semantic: &Scoping,
+        packets: &'a [oxc_ast::preparse::ScopeSummary<'a>], body: Option<u32>, statements: &'a [Statement<'a>],
+    ) -> (Self, PreparationNames<'a>) {
+        let (catalog, names) = Self::build_inner(source, program, semantic, Some(PreparationNames::default()), true, packets, Some((body, statements)));
+        (catalog, names.unwrap())
+    }
+    fn build_inner<'a>(source: &str, program: &'a Program<'a>, semantic: &Scoping, static_names: Option<PreparationNames<'a>>, direct: bool, preparsed_scopes: &'a [oxc_ast::preparse::ScopeSummary<'a>], streamed_statements: Option<(Option<u32>, &'a [Statement<'a>])>) -> (Self, Option<PreparationNames<'a>>) {
         #[cfg(test)]
         let check_legacy = std::env::var_os("FERROSCRIPT_CATALOG_CHECK_LEGACY").is_some();
         // Root bindings and unresolved spellings are distinct and disjoint.
@@ -725,6 +758,7 @@ impl FunctionCatalog {
             static_names,
             collect_declarations: direct,
             preparsed_scopes,
+            streamed_statements,
         };
         // One cross-closure capture record at most per semantic reference.
         // Bound the cold reservation; warm workers already have the exact
@@ -932,7 +966,7 @@ impl FunctionCatalog {
             f.captures = cursor..cursor + count;
             cursor += count;
         }
-        if direct && source.is_ascii() {
+        if direct && (streamed_statements.is_some() || source.is_ascii()) {
             // Direct bytecode recipes need UTF-16 offsets, never Boa's scalar
             // line/column coordinates. ASCII offsets are already code-unit
             // offsets: avoid a sorted endpoint list and rescanning every line.

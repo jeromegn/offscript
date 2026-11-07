@@ -115,7 +115,7 @@ impl Capture {
         Self { name, binding: binding.map_or(0, encode), scope: scope.map_or(0, encode) }
     }
     #[cfg(test)]
-    fn binding(self) -> Option<u32> { self.binding.checked_sub(1) }
+    pub(crate) fn binding(self) -> Option<u32> { self.binding.checked_sub(1) }
     pub fn scope(self) -> Option<u32> { self.scope.checked_sub(1) }
 }
 
