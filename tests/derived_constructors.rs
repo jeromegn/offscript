@@ -6,20 +6,7 @@ fn run(source: &str, options: JavascriptOptions) -> String {
 }
 
 fn unoptimized() -> JavascriptOptions {
-    JavascriptOptions {
-        optimize_bindings: false,
-        optimize_numbers: false,
-        optimize_additions: false,
-        optimize_lookups: false,
-        optimize_forwarding: false,
-        optimize_constants: false,
-        optimize_empty_arguments: false,
-        optimize_strings: false,
-        optimize_function_tables: false,
-        optimize_call_arguments: false,
-        optimize_properties: false,
-        ..Default::default()
-    }
+    JavascriptOptions::UNOPTIMIZED
 }
 
 fn both_modes(source: &str, expected: &str) {

@@ -95,20 +95,7 @@ fn array_from_constructs_results_and_observes_specified_order() {
         let options = if optimized {
             JavascriptOptions::default()
         } else {
-            JavascriptOptions {
-                optimize_bindings: false,
-                optimize_numbers: false,
-                optimize_additions: false,
-                optimize_lookups: false,
-                optimize_forwarding: false,
-                optimize_constants: false,
-                optimize_empty_arguments: false,
-                optimize_strings: false,
-                optimize_function_tables: false,
-                optimize_call_arguments: false,
-                optimize_properties: false,
-                ..Default::default()
-            }
+            JavascriptOptions::UNOPTIMIZED
         };
         let artifact = compile_javascript_with_options(source, options).unwrap();
         assert_eq!(execute_javascript(&artifact.wasm).unwrap(), "Array.from construct ok\n");

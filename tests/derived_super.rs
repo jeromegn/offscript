@@ -215,16 +215,10 @@ fn async_derived_arrows_retain_lexical_context_after_await() {
 }
 
 #[test]
-fn super_constructor_calls_inside_arrows_remain_explicitly_unsupported() {
-    let source = "class Base {} class Derived extends Base { constructor() { const call = () => super(); call(); } }";
-    let error = match compile_javascript(source) {
-        Ok(_) => panic!("super() inside an arrow unexpectedly compiled"),
-        Err(error) => error.to_string(),
-    };
-    assert!(
-        error.contains("super constructor calls outside supported derived constructors"),
-        "unexpected diagnostic: {error}"
-    );
+fn super_constructor_calls_inside_arrows_initialize_the_derived_receiver() {
+    let source = "class Base { constructor() { this.value = 23; } } class Derived extends Base { constructor() { const call = () => super(); call(); } } print(new Derived().value);";
+    let artifact = compile_javascript(source).unwrap();
+    assert_eq!(execute_javascript(&artifact.wasm).unwrap(), "23\n");
 }
 
 #[test]

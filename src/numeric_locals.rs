@@ -1734,7 +1734,7 @@ fn bitwise_helper(name: &str, mask: u8) -> WatFunction {
     function
 }
 
-fn integer_conversion_helper(module: &WatModule) -> Result<WatFunction> {
+pub(crate) fn integer_conversion_helper(module: &WatModule) -> Result<WatFunction> {
     let original = module.get_function("ToInt32").unwrap();
     let body = original.body.borrow();
     let prefix = [

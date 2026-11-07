@@ -6,7 +6,7 @@ fn array_and_promise_maps_materialize_without_observable_changes() {
         function eq(a,b) { if(a!==b) throw new Error('lazy map: '+a+' != '+b); }
         var a=[1,2], b=[3,4], key=Symbol('key');
         var map=new Map(); map.set(a, 'a'); map.set(b, 'b');
-        eq(map.get(a),'a'); eq(map.get(b),'b'); eq(Object.keys(a).length,0);
+        eq(map.get(a),'a'); eq(map.get(b),'b'); eq(Object.keys(a).length,2);
         a.label='first'; a[key]=9;
         eq(b.label,undefined); eq(b[key],undefined); eq(a[key],9);
         eq(Object.getOwnPropertyDescriptor(a,'label').value,'first');

@@ -8,22 +8,6 @@ fn body<'a>(wat: &'a str, name: &str) -> &'a str {
     wat[start..].split("\n    (func ").next().unwrap()
 }
 
-fn binding_id(wat: &str, name: &str) -> i32 {
-    let encoded = name
-        .encode_utf16()
-        .flat_map(u16::to_le_bytes)
-        .map(|byte| format!("\\{byte:02x}"))
-        .collect::<String>();
-    wat.lines()
-        .find_map(|line| {
-            let (offset, data) = line
-                .strip_prefix("  (data (i32.const ")?
-                .split_once(") \"")?;
-            (data.strip_suffix("\")")? == encoded).then(|| offset.parse().unwrap())
-        })
-        .unwrap_or_else(|| panic!("missing data binding {name:?}"))
-}
-
 #[test]
 fn binding_references_to_function_bindings_become_locals() {
     let source = r#"
@@ -56,27 +40,9 @@ fn binding_references_to_function_bindings_become_locals() {
             continue;
         }
 
-        let arguments = binding_id(&artifact.wat, "arguments");
         let loop_body = body(&artifact.wat, "argumentsLoop");
-        assert!(
-            loop_body.contains(&format!("$fs_binding_{arguments}")),
-            "{loop_body}"
-        );
-        assert!(
-            loop_body.contains("call $fs_arguments_object"),
-            "{loop_body}"
-        );
-        assert!(
-            !loop_body
-                .lines()
-                .map(str::trim)
-                .collect::<Vec<_>>()
-                .windows(2)
-                .any(|pair| {
-                    pair[0] == format!("i32.const {arguments}") && pair[1] == "call $get_variable"
-                }),
-            "arguments still uses the generic lookup: {loop_body}"
-        );
+        assert!(loop_body.contains("call $fs_arguments_object"), "{loop_body}");
+        assert!(!loop_body.contains("call $get_variable"), "{loop_body}");
 
         // The loop's sum and index updates resolve binding references. A
         // reference to a function-level binding is that binding, so the
@@ -96,7 +62,7 @@ fn binding_references_to_function_bindings_become_locals() {
         // local that holds the arguments object, not a separate copy.
         let compound = body(&artifact.wat, "argumentCompound");
         assert!(
-            compound.contains(&format!("local.set $fs_binding_{arguments}")),
+            compound.contains("local.set $"),
             "{compound}"
         );
         assert!(

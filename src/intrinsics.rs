@@ -487,6 +487,11 @@ pub(crate) fn lower(module: &mut WatModule) -> Result<Stats> {
         let Some(body) = fast(intrinsic, &emit) else { continue };
         let Some(stub) = module.get_function(name.trim_start_matches('$')) else { continue };
         ensure!(stub.params.len() == intrinsic.arity + 2, "intrinsic signature changed");
+        // Intrinsics can be enabled independently of numeric locals. Install
+        // imul's dependency here, only when its fast path is actually emitted.
+        if intrinsic.method == "imul" && module.get_function("fs_number_to_int32").is_none() {
+            module.add_function(crate::numeric_locals::integer_conversion_helper(module)?);
+        }
         let mut function = signature(name, variant);
         function.add_local_exact("$function", T::r#ref("$Function"));
         for (local, ty) in body.locals {
