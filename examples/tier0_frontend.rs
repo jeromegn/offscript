@@ -3,14 +3,9 @@
 #[path = "../bench/tier0/counters.rs"]
 mod counters;
 use anyhow::{Context, Result, ensure};
-use boa_ast::{
-    Script,
-    expression::Expression,
-    visitor::{VisitWith, Visitor},
-};
-use boa_interner::Interner;
-use boa_parser::{Parser, Source};
-use std::{ops::ControlFlow, time::Instant};
+use oxc_ast::ast::{Expression, FunctionBody};
+use oxc_ast_visit::{Visit, walk};
+use std::time::Instant;
 
 #[derive(Default)]
 struct Emitter {
@@ -19,38 +14,29 @@ struct Emitter {
     placeholders: usize,
     functions: usize,
 }
-impl<'a> Visitor<'a> for Emitter {
-    type BreakTy = ();
-    fn visit_expression(&mut self, expr: &'a Expression) -> ControlFlow<()> {
-        // Visit children first. A compact postorder stream contains an opcode
-        // and a u32 operand. Placeholder subtrees are still fully traversed.
-        expr.visit_with(self)?;
+impl<'a> Visit<'a> for Emitter {
+    fn visit_expression(&mut self, expr: &Expression<'a>) {
+        // Postorder sizing stream: placeholders still visit their subtrees.
+        walk::walk_expression(self, expr);
         let (op, operand) = match expr {
-            Expression::Identifier(id) => (1, id.sym().get() as u32),
-            Expression::Literal(_) => (2, 0),
-            Expression::PropertyAccess(_) => (3, 0),
-            Expression::Assign(_) => (4, 0),
-            Expression::Binary(_) => (5, 0),
-            Expression::Call(c) => (6, c.args().len() as u32),
-            _ => {
-                self.placeholders += 1;
-                (0, 0)
-            }
+            Expression::Identifier(id) => (1, id.reference_id.get().map_or(0, |id| id.index() as u32)),
+            expr if expr.is_literal() => (2, 0),
+            Expression::StaticMemberExpression(_) | Expression::ComputedMemberExpression(_)
+                | Expression::PrivateFieldExpression(_) => (3, 0),
+            Expression::AssignmentExpression(_) => (4, 0),
+            Expression::BinaryExpression(_) | Expression::LogicalExpression(_) => (5, 0),
+            Expression::CallExpression(call) => (6, call.arguments.len() as u32),
+            _ => { self.placeholders += 1; (0, 0) }
         };
         self.bytes.push(op);
         self.bytes.extend_from_slice(&operand.to_le_bytes());
         self.expressions += 1;
-        ControlFlow::Continue(())
     }
-    fn visit_function_body(
-        &mut self,
-        body: &'a boa_ast::function::FunctionBody,
-    ) -> ControlFlow<()> {
+    fn visit_function_body(&mut self, body: &FunctionBody<'a>) {
         self.functions += 1;
         self.bytes.push(7);
-        self.bytes
-            .extend_from_slice(&(self.bytes.len() as u32).to_le_bytes());
-        body.visit_with(self)
+        self.bytes.extend_from_slice(&(self.bytes.len() as u32).to_le_bytes());
+        walk::walk_function_body(self, body);
     }
 }
 fn main() -> Result<()> {
@@ -60,7 +46,7 @@ fn run() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let mode = args
         .first()
-        .context("usage: tier0_frontend boa|tsrs SOURCE.js ...")?;
+        .context("usage: tier0_frontend oxc|tsrs SOURCE.js ...")?;
     let sources: Vec<_> = args[1..]
         .iter()
         .map(std::fs::read_to_string)
@@ -96,24 +82,20 @@ fn run() -> Result<()> {
             serde_json::json!({"parser":"tsrs", "bytes":bytes, "parse_ms":elapsed.as_secs_f64()*1e3})
         );
     } else {
-        ensure!(mode == "boa", "unknown parser");
-        let mut interner = Interner::default();
-        let mut scripts: Vec<Script> = sources
-            .iter()
-            .map(|s| Parser::new(Source::from_bytes(s)).parse_script_syntax(&mut interner))
-            .collect::<std::result::Result<_, _>>()
-            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        ensure!(mode == "oxc", "unknown parser");
+        let arena = oxc_allocator::Allocator::default();
+        let scripts = sources.iter().map(|source| {
+            let parsed = oxc_parser::Parser::new(&arena, source, oxc_span::SourceType::script()).parse();
+            ensure!(parsed.diagnostics.is_empty(), "oxc parse diagnostics: {:?}", parsed.diagnostics);
+            Ok(parsed.program)
+        }).collect::<Result<Vec<_>>>()?;
         let parse = start.elapsed();
         counters.set(false)?;
         counters.set(phase == "scope")?;
         let start = Instant::now();
-        for script in &mut scripts {
-            boa_parser::parser::analyze_script_scope(
-                script,
-                &boa_ast::scope::Scope::default(),
-                &interner,
-            )
-            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        for script in &scripts {
+            let checked = oxc_semantic::SemanticBuilder::new().with_check_syntax_error(true).build(script);
+            ensure!(checked.diagnostics.is_empty(), "oxc scope diagnostics: {:?}", checked.diagnostics);
         }
         let scope = start.elapsed();
         counters.set(false)?;
@@ -126,13 +108,13 @@ fn run() -> Result<()> {
             ..Default::default()
         };
         for script in &scripts {
-            let _ = script.visit_with(&mut emitter);
+            emitter.visit_program(script);
         }
         let emit = start.elapsed();
         counters.set(false)?;
         println!(
             "{}",
-            serde_json::json!({"parser":"boa", "bytes":bytes, "parse_ms":parse.as_secs_f64()*1e3,
+            serde_json::json!({"parser":"oxc", "bytes":bytes, "parse_ms":parse.as_secs_f64()*1e3,
             "scope_ms":scope.as_secs_f64()*1e3, "emit_ms":emit.as_secs_f64()*1e3,
             "bytecode_bytes":emitter.bytes.len(), "capacity":emitter.bytes.capacity(),
             "expressions":emitter.expressions, "placeholders":emitter.placeholders, "functions":emitter.functions})

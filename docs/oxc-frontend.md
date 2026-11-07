@@ -1,110 +1,97 @@
 # Oxc frontend lane
 
-Branch `agent/oxc-frontend`; original implementation `9b1cd1da`.
-Merged `test262/trunk` at `38c6087a` in `f382322a` before this memory fix.
+Branch: `agent/oxc-frontend`. Session starts from the required merge of
+`test262/trunk`, fast-forwarding to `9ac4339f`.
 
-## Deliverable
+## Status
 
-Ordinary lazy script/page preparation, stub creation and first-use lowering
-use checked oxc syntax and the engine catalog. Unsupported/contextual bodies
-retain Boa fallbacks. Selection preserves mutable captures, global versus
-expression recursion, Annex B cells, computed-key ownership, reflection and
-strictness. Tier-0 retains its existing compact preparation path.
+**Boa deletion is incomplete.** This session migrates the REPL, feature
+selection diagnostics, and frontend sizing probe. The Boa vendor directories
+and Cargo dependencies remain necessary for compatibility consumers.
 
-The merge combines trunk's class-name binding evidence with this lane's
-ordinary global self-name proof. Tier-0 still avoids treating its weaker
-parent-based marker as that proof. No unit format or runtime ABI changed in
-this session; no additional cache identity bump is required for placement.
+Commit `cc3b55dd`: use oxc for REPL entry parsing and cell lowering.
+The second implementation commit moves feature diagnostics and the sizing probe.
+No unit format or runtime ABI changed; no lazy cache identity bump is needed.
 
-The remaining page RSS regression came from executable residency. With valid
-private cached runtimes, `/proc/PID/smaps` samples showed anonymous memory
-25,352 -> 25,344 KiB, executable RX residency 23,680 -> 25,792 KiB, and nearly
-identical readonly data. Total executable text grew only about 91 KiB relative
-to main. This points to text placement/fault-around rather than retained ASTs
-or per-stub source copies. These are attribution snapshots, not peak metrics.
-Initial diagnostics with incorrectly permissioned cache directories rebuilt
-the runtime; those samples were discarded.
+## Changes
 
-Refreshed `link/host-startup.ld` using the existing
-`bench/tier0/host-text-profile.py`, the exact release CLI, a source-cold
-cached-runtime page, and `perf record -e page-faults:u -c 1 -d`.
-398 additional placement hints keep observed compiler/host functions together.
-Unmatched symbols retain normal placement. This applies only to the existing
-optimized Linux x86-64 CLI layout; no allocator or embedding policy changed.
+- REPL entry parsing uses oxc for incomplete-input detection and expression
+  echoing. It slices the original expression span instead of printing another
+  AST, preserving literal spelling and excluding trailing comments/semicolons.
+  Multiline detection and echo preparation share one parse.
+- REPL cells and runtime preludes use checked oxc lowering. All sources are
+  validated before IR emission. Compile-local syntax/arenas are released before
+  finalization; source reflection and persistent cell identity stay intact.
+- The four `FERROSCRIPT_*_REASONS` flags no longer force Boa lowering.
+  Diagnostics use the same oxc feature proofs as ordinary engine selection.
+  Reasons distinguish reads, writes, reflection, dynamic code and trigger names.
+  Examples use original source text; traversal order/formatting can differ from
+  Boa's AST printer.
+- Boolean selection and diagnostic collection are separate constant-generic
+  instantiations. Ordinary selection retains short-circuiting and avoids reason
+  vectors/key copies. A compile-local `OnceCell` shares diagnostic analysis when
+  multiple reason flags are enabled. It retains no syntax or global roots.
+- Diagnostics retain at most 16 distinct key examples per feature across all
+  scripts, with at most 160 Unicode characters per example. Numeric-binding
+  proofs remain on demand. Compatibility lowering obtains feature flags from
+  oxc, with an extra cold parse; ordinary checked scripts reuse their AST.
+- Delete the Boa feature-analysis implementation and its two obsolete manual
+  measurement tests. Semantic fixtures now test the oxc diagnostics directly.
+  Per-script analysis conservatively includes engines for numeric keys whose
+  binding is declared only in a different script; this was already the ordinary
+  oxc selector's policy.
+- `examples/tier0_frontend.rs` accepts `oxc|tsrs`; its sizing stream now traverses
+  oxc syntax and scopes. `bench/tier0/frontend-measure.py` uses that mode; its
+  optional standalone parser comparison is labelled `oxc-parser`.
 
-## Measurements
+## Focused validation
 
-Receipts, profiles, and logs: `target/oxc-memory/`. Reference executables are
-`/data/ferro-agents/probes/{tier0_prepare,ferroscript}-main`, both `38c6087a`.
-Builds used `scripts/agent-cargo.sh rustc --release`. CPU 18, one compiler/Rayon
-thread, quick units, fixed runtime/engine caches seeded, source units cold.
-
-Seven interleaved process samples with `tools/rss-measure.py` (preparation,
-Bowser configuration) and an equivalent scratch wait4 harness for the CLI page:
-
-| Workload | Peak RSS KiB, main -> lane | Process faults | User ms | Sys ms |
-| --- | ---: | ---: | ---: | ---: |
-| base preparation | 79,936 -> 81,432 (+1.87%) | 19,209 -> 19,188 | 127.44 -> 122.63 | 39.80 -> 40.77 |
-| TypeScript preparation | 104,228 -> 106,108 (+1.80%) | 26,451 -> 26,466 | 206.61 -> 219.98 | 61.59 -> 53.55 |
-| CLI page | 68,088 -> 69,136 (+1.54%) | 17,195 -> 17,127 | 246.18 -> 236.88 | 61.09 -> 59.61 |
-
-Preparation RSS uses the supplied tool's minimum; faults and CPU use medians.
-The interleaved page row uses medians for every metric and verifies output.
-The standard e2e tool independently measured page RSS 68,496 -> 69,368 KiB
-(+1.27%, five samples). Before refreshing placement, lane page RSS was
-70,892 KiB (three-sample median). The different sample sets are not a precise
-causal speed comparison. CPU times were noisy; no runtime speedup is claimed.
-
-Seven-pair phase-window repeat with `bench/tier0/prepare-measure.py`,
-`--events instructions:u,cycles:u,page-faults --phases total --details`:
-
-| Workload/configuration | Window faults, main -> lane | Median cycles change |
-| --- | ---: | ---: |
-| base / CLI | 15,726 -> 15,675 (-0.32%) | +0.16% |
-| base / Bowser | 15,673 -> 15,671 (-0.01%) | -0.26% |
-| TypeScript / CLI | 19,938 -> 19,798 (-0.70%) | -0.10% |
-| TypeScript / Bowser | 19,651 -> 19,649 (-0.01%) | +2.19% |
-
-Instructions differ by less than 0.02%. An earlier three-pair TypeScript
-Bowser cycle median was +12.6%; the seven-pair repeat above was +2.2%
-(least +2.5%). Treat timing as noisy, not evidence of a speed improvement.
-Both repeated process and phase-window faults meet the requested margin.
-
-The placement update moves 1,818,198 bytes into the existing startup section:
-combined `.text*` is 48,994,762 -> 48,994,720 bytes (-42 bytes). It adds no
-runtime allocation, source copy, root, cache, host/Wasm crossing, or executable
-operation. The preparation probe receives no linker-layout change.
-
-## Correctness and cost audit
-
+- REPL integration target: 7/7 pass (state, closures, objects, templates, regex,
+  literals, constructors). CLI checked-TypeScript recovery case: pass.
+- CLI entry-boundary/expression-source unit test: pass.
+- Feature-analysis semantic tests: 23/23 pass. Additional diagnostic-bound test passes and
+  checks Unicode truncation, example count and boolean/report agreement.
 - Filtered encode-checked tier-0 corpus: `oxc-lazy-closures` and
-  `oxc-class-name-scope`, threshold 2, both optimization settings: four cases,
-  93 interpreter entries, 12 native compilations, zero failures.
-- `recovery_fixtures_match_eager_with_real_stubs`: passes all five fixtures,
-  both optimization settings and both batch sizes, including oxc closures.
-- Release CLI page outputs match main in all measured runs.
-- `scripts/agents.py check --path .` and `git diff --check` pass.
-- No runner, adapter, gate, campaign/progress file, or agent script changed.
+  `oxc-class-name-scope`, threshold 2, both compiler optimization settings: pass.
+- `tier0_frontend` example: `scripts/agent-cargo.sh check --example` passes.
+- Rebuilt CLI, whole-module diagnostic fixture, all four reason flags and
+  `FERROSCRIPT_OXC_NATIVE_STATS=assert`: output `true true`, expected reasons,
+  and native oxc lowering throughout.
+- Test262 `built-ins/Function` + `annexB/language/function-code`:
+  1,048/1,052 pass at both optimization settings. The four failing variants are
+  both modes of `internals/Construct/derived-return-val-realm.js` and
+  `derived-this-uninitialized-realm.js`. The supplied main binary reproduces all
+  four (8/12 pass in that directory); these are cross-realm constructor issues.
+- Test262 `language/expressions/function`: 484/484 pass at both optimization settings.
+- Logs and scratch: `target/oxc-*.log`, `target/oxc-frontend-diagnostic.*`, and
+  `target/test262-agent/`. No protected runner, adapter, gate or ledger changed.
 
-Oxc ASTs/semantic state remain compile-local. Ordinary full-script preparation
-can retain the parse arena during lowering; whole-unit preparation explicitly
-drops it before finishing. Candidate maps are consumed/released per script;
-source registration and compact lazy descriptors retain their existing
-ownership. Full parse/catalog construction, first-use reparsing and existing
-source/data buffers remain costs. No new long-lived memory was introduced.
+## Measurements and remaining cost
 
-## Integrator handoff
+No checkpoint measurements or release build were run, following the lane
+instructions. No measured RSS, fault, ELF-text or compile-time gain is claimed.
+The integrator must collect before/after release CLI and `tier0_prepare` ELF
+text size, print(0) RSS/faults for both binaries, page RSS and release compile
+time against `/data/ferro-agents/probes/{ferroscript,tier0_prepare}-main`
+(`9ac4339f`). Removing the feature walker should reduce linked code, but that
+expectation still needs measurement. The REPL avoids Boa AST/interner allocation
+and AST reprinting; retained Wasm cells remain bounded only by reset/exit, as
+before. Diagnostics intentionally pay for one extra checked oxc parse per user
+script when requested. Compatibility fallback additionally reparses for feature
+flags. Neither is an ordinary checked-script preparation cost.
 
-Run lane-check/merge gates; no full checkpoint gates were run here.
-Test262 directories for the original runtime change: `annexB/language`,
-`language/statements/try`, `language/eval-code`, `built-ins/Function`,
-`language/global-code`, `language/statements/function`,
-`language/expressions/function`; include `language/expressions/class` and
-`language/statements/class` for the merge's class-name evidence.
+## Next step and merge selections
 
-Risks: placement benefits depend on compiler/symbol layout and should be
-refreshed after major compiler changes. Small-script probe RSS remains about
-1.8 MiB higher than main (+5.4%); its process faults are lower. Large-script
-preparation and page RSS meet the requested 2% margin in these samples, but
-full gate confirmation belongs to the integrator. Ordinary non-tiered scripts
-still need full oxc ASTs; contextual/module compatibility consumers retain Boa.
+Run lane-check and merge gates, including full `--lib`; these checkpoint checks
+are reserved for the integrator. Test262 selections:
+`built-ins/Function`, `annexB/language/function-code`,
+`language/expressions/function`; expand to `language/` and `annexB/language`
+when deleting the compatibility fallback.
+
+Next remove/migrate `src/function_probe.rs` (its flag still disables ordinary
+oxc eager selection), Boa compatibility parsing in `src/script_frontend.rs`,
+backend/module/eval/lazy fallbacks and their AST visitors. JAWSM still exposes
+Boa AST helpers and uses Boa's `Interner`/`Sym` even from its oxc emitter; these
+shared types must be replaced before removing the dependencies. Remaining
+consumers also include catalog adapters, hint/syntax checks and compatibility
+AST tests. Do not remove `vendor/boa-*` until that inventory is empty.

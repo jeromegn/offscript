@@ -1,6 +1,7 @@
 //! Feature selection on the checked oxc AST. Names share the legacy
 //! policy; uncertain keys retain the engines rather than guessing at values.
-use super::{Class, Feature, Use, classify, dangerous_key, safe_prefix};
+use super::{Analysis, Class, Feature, Reason, Use, classify, dangerous_key, safe_prefix};
+use oxc_span::GetSpan;
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::Scoping;
@@ -18,14 +19,27 @@ pub(crate) fn features(program: &Program<'_>, scoping: &Scoping, found: [bool; 4
     if found.iter().all(|&flag| flag) {
         return found;
     }
-    let mut uses = Uses {
+    let mut uses = Uses::<false> {
         found,
         program,
         scoping,
         numeric: None,
+        reports: None,
+        write: false,
     };
     uses.visit_program(program);
     uses.found
+}
+
+/// Collect diagnostic reasons using the same proofs as the shipping selector.
+/// The boolean-only instantiation compiles out reason/key collection entirely.
+pub(crate) fn analyze(program: &Program<'_>, scoping: &Scoping) -> Box<[Analysis; 4]> {
+    let mut uses = Uses::<true> {
+        program, scoping, found: [false; 4], numeric: None, write: false,
+        reports: Some(Box::new(std::array::from_fn(|_| Analysis::default()))),
+    };
+    uses.visit_program(program);
+    uses.reports.unwrap()
 }
 
 // This graph is built only for an otherwise uncertain key. Constant numeric
@@ -238,13 +252,15 @@ fn reflect(expression: &Expression<'_>) -> bool {
     matches!(expression.without_parentheses(), Expression::Identifier(id) if id.name == "Reflect")
 }
 
-struct Uses<'s, 'a> {
+struct Uses<'s, 'a, const REPORT: bool> {
     program: &'s Program<'a>,
     found: [bool; 4],
     scoping: &'s Scoping,
     numeric: Option<HashSet<oxc_syntax::symbol::SymbolId>>,
+    reports: Option<Box<[Analysis; 4]>>,
+    write: bool,
 }
-impl<'a> Uses<'_, 'a> {
+impl<'a, const REPORT: bool> Uses<'_, 'a, REPORT> {
     fn numeric_bindings(&mut self) {
         if self.numeric.is_some() {
             return;
@@ -259,23 +275,34 @@ impl<'a> Uses<'_, 'a> {
         self.numeric = Some(numeric.finish());
     }
 
-    fn engines(&mut self) {
-        self.found[0] = true;
-        self.found[1] = true;
+    #[inline]
+    fn reason(&mut self, index: usize, reason: Reason) {
+        self.found[index] = true;
+        if REPORT {
+            let report = &mut self.reports.as_mut().unwrap()[index];
+            if !report.reasons.contains(&reason) { report.reasons.push(reason); }
+        }
     }
-    fn dynamic(&mut self) {
-        self.found = [true; 4];
+    fn engines(&mut self, reason: Reason) {
+        self.reason(0, reason);
+        self.reason(1, reason);
+    }
+    fn dynamic(&mut self, reason: &'static str) {
+        for index in 0..4 { self.reason(index, Reason::DynamicCode(reason)); }
     }
     fn name(&mut self, name: &str, usage: Use) {
         for (index, feature) in FEATURES.into_iter().enumerate() {
-            self.found[index] =
-                self.found[index] || matches!(classify(name, feature), Class::Trigger(_));
+            if REPORT || !self.found[index] {
+                if let Class::Trigger(name) = classify(name, feature) {
+                    self.reason(index, Reason::Name(name));
+                }
+            }
         }
         match (classify(name, Feature::RegExp), usage) {
-            (Class::Reflect | Class::GetOwnPropertyDescriptor | Class::Stringify, Use::Value) => {
-                self.engines()
-            }
-            (Class::Constructor, Use::Callee) => self.dynamic(),
+            (Class::Reflect, Use::Value) => self.engines(Reason::Reflection("Reflect")),
+            (Class::GetOwnPropertyDescriptor, Use::Value) => self.engines(Reason::Reflection("getOwnPropertyDescriptor")),
+            (Class::Stringify, Use::Value) => self.engines(Reason::Reflection("JSON.stringify")),
+            (Class::Constructor, Use::Callee) => self.dynamic("call of a constructor property"),
             _ => {}
         }
     }
@@ -324,9 +351,21 @@ impl<'a> Uses<'_, 'a> {
     }
     fn key(&mut self, key: &Expression<'_>) {
         for (index, feature) in FEATURES[..2].iter().copied().enumerate() {
-            if !self.found[index] && !self.harmless(key, feature, 0) {
+            if (REPORT || !self.found[index]) && !self.harmless(key, feature, 0) {
                 self.numeric_bindings();
-                self.found[index] |= !self.harmless(key, feature, 0);
+                if !self.harmless(key, feature, 0) {
+                    self.reason(index, if self.write { Reason::ComputedWrite } else { Reason::ComputedRead });
+                    if REPORT {
+                        let report = &mut self.reports.as_mut().unwrap()[index];
+                        // Bound both example count and copied text. These are
+                        // compile-local diagnostics, never retained syntax.
+                        if report.keys.len() < 16 {
+                            let span = key.span();
+                            let text: String = self.program.source_text[span.start as usize..span.end as usize].chars().take(160).collect();
+                            if !report.keys.contains(&text) { report.keys.push(text); }
+                        }
+                    }
+                }
             }
         }
     }
@@ -342,10 +381,12 @@ impl<'a> Uses<'_, 'a> {
             let name = name.unwrap();
             self.name(name, Use::Callee);
             if usage == Use::Value && matches!(name, "get" | "getOwnPropertyDescriptor") {
-                self.engines();
+                self.engines(Reason::Reflection("Reflect.get"));
             }
         } else {
+            let write = std::mem::replace(&mut self.write, false);
             self.visit_expression(object);
+            self.write = write;
             if let Some(name) = name {
                 self.name(name, usage);
             } else if let Some(key) = key {
@@ -353,7 +394,9 @@ impl<'a> Uses<'_, 'a> {
             }
         }
         if let Some(key) = key {
+            let write = std::mem::replace(&mut self.write, false);
             self.visit_expression(key);
+            self.write = write;
         }
     }
     fn invoke(&mut self, callee: &Expression<'a>, arguments: &[Argument<'a>], optional: bool) {
@@ -369,7 +412,7 @@ impl<'a> Uses<'_, 'a> {
             if matches!(name, "call" | "apply" | "bind")
                 && member(target).is_some_and(|(_, name)| name == "constructor")
             {
-                self.dynamic();
+                self.dynamic("call of a constructor property");
             }
         } else {
             self.visit_expression(callee);
@@ -384,7 +427,7 @@ impl<'a> Uses<'_, 'a> {
             .take(index + 1)
             .any(|a| matches!(a, Argument::SpreadElement(_)))
         {
-            self.engines();
+            self.engines(Reason::ComputedRead);
         } else if let Some(key) = arguments.get(index).and_then(Argument::as_expression) {
             self.key(key);
         }
@@ -395,7 +438,7 @@ impl<'a> Uses<'_, 'a> {
             .take(2)
             .any(|a| matches!(a, Argument::SpreadElement(_)))
         {
-            self.engines();
+            self.engines(Reason::Reflection("JSON.stringify property list"));
             return;
         }
         let Some(replacer) = arguments.get(1).and_then(Argument::as_expression) else {
@@ -420,13 +463,43 @@ impl<'a> Uses<'_, 'a> {
             _ => false,
         };
         if !harmless {
-            self.engines();
+            self.engines(Reason::Reflection("JSON.stringify property list"));
         }
     }
 }
-impl<'a> Visit<'a> for Uses<'_, 'a> {
+impl<'a, const REPORT: bool> Visit<'a> for Uses<'_, 'a, REPORT> {
+    fn visit_update_expression(&mut self, expression: &UpdateExpression<'a>) {
+        if REPORT {
+            walk::walk_simple_assignment_target(self, &expression.argument);
+        } else {
+            walk::walk_update_expression(self, expression);
+        }
+    }
+    fn visit_assignment_expression(&mut self, expression: &AssignmentExpression<'a>) {
+        if REPORT && expression.operator != AssignmentOperator::Assign {
+            // Compound assignments read the old value before writing it.
+            if let Some(target) = expression.left.as_simple_assignment_target() {
+                walk::walk_simple_assignment_target(self, target);
+            } else {
+                self.visit_assignment_target(&expression.left);
+            }
+            self.visit_expression(&expression.right);
+        } else {
+            walk::walk_assignment_expression(self, expression);
+        }
+    }
+    fn visit_simple_assignment_target(&mut self, target: &SimpleAssignmentTarget<'a>) {
+        let write = std::mem::replace(&mut self.write, true);
+        walk::walk_simple_assignment_target(self, target);
+        self.write = write;
+    }
+    fn visit_unary_expression(&mut self, expression: &UnaryExpression<'a>) {
+        let write = std::mem::replace(&mut self.write, expression.operator == UnaryOperator::Delete);
+        walk::walk_unary_expression(self, expression);
+        self.write = write;
+    }
     fn visit_expression(&mut self, expression: &Expression<'a>) {
-        if !self.found.iter().all(|&f| f) {
+        if REPORT || !self.found.iter().all(|&f| f) {
             walk::walk_expression(self, expression);
         }
     }
@@ -434,7 +507,7 @@ impl<'a> Visit<'a> for Uses<'_, 'a> {
         // Plain identifiers only treat Reflect as a conditional trigger.
         self.string(id.name.as_str());
         if id.name == "Reflect" {
-            self.engines();
+            self.engines(Reason::Reflection("Reflect"));
         }
     }
     fn visit_binding_identifier(&mut self, id: &BindingIdentifier<'a>) {
@@ -455,13 +528,13 @@ impl<'a> Visit<'a> for Uses<'_, 'a> {
         self.string(element.value.raw.as_str());
     }
     fn visit_reg_exp_literal(&mut self, _: &RegExpLiteral<'a>) {
-        self.found[0] = true;
+        self.reason(0, Reason::Literal);
     }
     fn visit_import_expression(&mut self, _: &ImportExpression<'a>) {
-        self.dynamic();
+        self.dynamic("import()");
     }
     fn visit_with_statement(&mut self, _: &WithStatement<'a>) {
-        self.dynamic();
+        self.dynamic("with");
     }
     fn visit_static_member_expression(&mut self, m: &StaticMemberExpression<'a>) {
         self.access(&m.object, Some(m.property.name.as_str()), None, Use::Value);
