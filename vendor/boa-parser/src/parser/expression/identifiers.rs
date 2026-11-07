@@ -186,14 +186,6 @@ where
             ));
         }
 
-        if cursor.module() && ident == Sym::AWAIT {
-            return Err(Error::unexpected(
-                "await",
-                tok.span(),
-                "`await` cannot be used as an identifier in a module",
-            ));
-        }
-
         if ident.is_reserved_identifier() {
             return Err(Error::unexpected(
                 interner

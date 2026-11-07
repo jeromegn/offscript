@@ -125,14 +125,6 @@ where
         self.lexer.set_strict(strict);
     }
 
-    pub(super) const fn module(&self) -> bool {
-        self.lexer.module()
-    }
-
-    pub(super) fn set_module(&mut self, module: bool) {
-        self.lexer.set_module(module);
-    }
-
     /// Fills the peeking buffer with the next token.
     ///
     /// It will not fill two line terminators one after the other.

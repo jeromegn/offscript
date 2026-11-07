@@ -1,5 +1,8 @@
 //! Boa's **`boa_parser`** crate is a parser targeting the latest [ECMAScript language specification][spec].
 //!
+//! Ferroscript retains this fork only for compatibility Script/Eval lowering.
+//! Module parsing and its lexer goal have been removed; modules use Oxc.
+//!
 //! # Crate Overview
 //!
 //! This crate contains implementations of a [`Lexer`] and a [`Parser`] for the **ECMAScript**
