@@ -1,25 +1,28 @@
-if (typeof globalThis.eval === 'function') {
-    function catchEvalDeclarations() {
-        try { throw 7; } catch (catchName) {
-            eval('var catchName;');
-            eval('function catchName() {}');
-            eval('function* catchName() {}');
-            eval('async function catchName() {}');
-            eval('async function* catchName() {}');
-            eval('for (var catchName; false;) {}');
-            eval('for (var catchName in []) {}');
-            eval('for (var catchName of []) {}');
-            if (catchName !== 7) throw new Error('eval changed catch parameter');
-        }
+var catchEvalRegression = globalThis.eval;
+if (typeof catchEvalRegression === 'function') {
+    catchEvalRegression(`
+function catchEvalDeclarations() {
+    try { throw 7; } catch (catchName) {
+        eval('var catchName;');
+        eval('function catchName() {}');
+        eval('function* catchName() {}');
+        eval('async function catchName() {}');
+        eval('async function* catchName() {}');
+        eval('for (var catchName; false;) {}');
+        eval('for (var catchName in []) {}');
+        eval('for (var catchName of []) {}');
+        if (catchName !== 7) throw new Error('eval changed catch parameter');
     }
-    for (var catchEvalIteration = 0; catchEvalIteration < 4; catchEvalIteration++) {
-        catchEvalDeclarations();
+}
+for (var catchEvalIteration = 0; catchEvalIteration < 4; catchEvalIteration++) {
+    catchEvalDeclarations();
+}
+var destructuredRejected = false;
+try { throw {blocked: 1}; } catch ({blocked}) {
+    try { eval('var blocked;'); } catch (error) {
+        destructuredRejected = error instanceof SyntaxError;
     }
-    var destructuredRejected = false;
-    try { throw {blocked: 1}; } catch ({blocked}) {
-        try { eval('var blocked;'); } catch (error) {
-            destructuredRejected = error instanceof SyntaxError;
-        }
-    }
-    if (!destructuredRejected) throw new Error('destructured catch must remain lexical');
+}
+if (!destructuredRejected) throw new Error('destructured catch must remain lexical');
+`);
 }
