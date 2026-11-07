@@ -1811,9 +1811,9 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     digest.update(format!("ferroscript lazy {VERSION} {} {:03x} {} {}", variant.name(), option_bits(options), lazy.batch_bytes, lazy.min_bytes));
     // Keep the frontend revision separate from shared policy revisions so
     // parallel lanes can invalidate their caches without replacing this tag.
-    digest.update(b" oxc-module-deferred-eager-eval-debugger-v2\0");
+    digest.update(b" oxc-module-deferred-eager-eval-debugger-v3\0");
     if let Some(threshold) = lazy.tier_threshold {
-        digest.update(b" tier0-landed-prep-wall-c44a7683-v107\0");
+        digest.update(b" tier0-compact-link-wire-lib-fix-v108\0");
         digest.update(threshold.to_le_bytes());
     } else {
         digest.update(b" ordinary-lazy-oxc-full-check-array-targets-v11\0");
@@ -4885,13 +4885,37 @@ fn unit_tokens() -> Option<(String, String)> {
     }
     let (owner, current) = build_tokens()?;
     let names = if crate::wasm_names::keep_all() { "-names" } else { "" };
-    let frontend = "-eager-oxc-v2";
+    let frontend = "-eager-oxc-v3";
     Some((owner, format!("{current}{names}{frontend}")))
 }
 
 /// `-p<path>-` and `-p<path>-b<build>` for this executable.
 fn build_tokens() -> Option<(String, String)> {
+    // Executable metadata is immutable for this process. Cache the two small
+    // tokens, rather than stat/format/hash the build on every native lookup.
+    static TOKENS: std::sync::OnceLock<Option<(String, String)>> = std::sync::OnceLock::new();
+    TOKENS.get_or_init(uncached_build_tokens).clone()
+}
+
+fn uncached_build_tokens() -> Option<(String, String)> {
     let executable = std::env::current_exe().ok()?;
+    #[cfg(target_os = "linux")]
+    let (executable, metadata) = {
+        use std::os::unix::{ffi::OsStrExt, fs::MetadataExt};
+        // Cargo may unlink/replace the pathname while this build is running.
+        // Read the running inode: a replacement's metadata is another build's
+        // identity, and a deleted pathname has no metadata at all.
+        let metadata = std::fs::metadata("/proc/self/exe").ok()?;
+        let bytes = executable.as_os_str().as_bytes();
+        let path = match bytes.strip_suffix(b" (deleted)") {
+            // A real executable filename can itself end in this suffix.
+            Some(path) if !std::fs::metadata(&executable).is_ok_and(|file|
+                file.dev() == metadata.dev() && file.ino() == metadata.ino()) => path,
+            _ => bytes,
+        };
+        (std::path::PathBuf::from(std::ffi::OsStr::from_bytes(path)), metadata)
+    };
+    #[cfg(not(target_os = "linux"))]
     let metadata = std::fs::metadata(&executable).ok()?;
     let modified = metadata
         .modified()
@@ -5756,6 +5780,15 @@ pub(crate) mod testing {
     use super::*;
     use std::sync::{Arc, Mutex, OnceLock};
 
+    /// Spawn the running test build even if another Cargo invocation replaced
+    /// its pathname. Linux resolves this link in the spawning process.
+    pub(crate) fn executable() -> std::path::PathBuf {
+        #[cfg(target_os = "linux")]
+        { "/proc/self/exe".into() }
+        #[cfg(not(target_os = "linux"))]
+        { std::env::current_exe().expect("test executable") }
+    }
+
     /// The engine of every test that links units: the CLI's configuration,
     /// without fuel.
     pub(crate) fn engine() -> &'static wasmtime::Engine {
@@ -5877,6 +5910,43 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg(target_os = "linux")]
+    fn executable_identity_and_self_spawn_survive_unlink() {
+        const CHILD: &str = "FERROSCRIPT_UNLINKED_EXECUTABLE_TEST";
+        const TEST: &str = "units::tests::executable_identity_and_self_spawn_survive_unlink";
+        if let Some(mode) = std::env::var_os(CHILD) {
+            if mode == "spawned" { return; }
+            let before = uncached_build_tokens().expect("identity before unlink");
+            let executable = std::env::current_exe().unwrap();
+            std::fs::remove_file(&executable).unwrap();
+            // Reproduce the original failure: current_exe now names an unlinked
+            // path, so both metadata and self-spawning through it fail.
+            let deleted = std::env::current_exe().unwrap();
+            assert!(std::fs::metadata(&deleted).is_err());
+            assert!(std::process::Command::new(&deleted).arg("--list").status().is_err());
+            assert_eq!(uncached_build_tokens().as_ref(), Some(&before), "running build retains its identity");
+            assert_eq!(build_tokens().as_ref(), Some(&before));
+            std::fs::write(&executable, b"replacement build").unwrap();
+            assert_eq!(uncached_build_tokens().as_ref(), Some(&before), "replacement pathname is another build");
+            let status = std::process::Command::new(testing::executable())
+                .args(["--exact", TEST]).env(CHILD, "spawned").status().unwrap();
+            assert!(status.success());
+            return;
+        }
+        let directory = std::path::PathBuf::from(format!("target/executable-identity-{}", std::process::id()));
+        std::fs::create_dir(&directory).unwrap();
+        let executable = directory.join("test (deleted)");
+        // Hard-linking preserves the running build without copying its bytes.
+        if std::fs::hard_link(std::env::current_exe().unwrap(), &executable).is_err() {
+            std::fs::copy(testing::executable(), &executable).unwrap();
+        }
+        let status = std::process::Command::new(&executable)
+            .args(["--exact", TEST, "--nocapture"]).env(CHILD, "unlink").status().unwrap();
+        std::fs::remove_dir_all(directory).unwrap();
+        assert!(status.success());
+    }
+
+    #[test]
     fn oxc_function_probes_preserve_output_source_and_captures() {
         let path = std::path::PathBuf::from(format!("target/function-probes-{}.table", std::process::id()));
         let artifact = on_compiler_thread(|| {
@@ -5909,7 +5979,7 @@ mod tests {
         const CHILD: &str = "FERROSCRIPT_COALESCE_RUN_CHILD";
         let Ok(mode) = std::env::var(CHILD) else {
             for enabled in [false, true] {
-                let status = std::process::Command::new(std::env::current_exe().unwrap())
+                let status = std::process::Command::new(testing::executable())
                     .args(["--exact", "units::tests::lazy_coalesce_cold_and_native_replay_keep_semantics_and_policy_identity", "--nocapture"])
                     .env(CHILD, if enabled { "on" } else { "off" })
                     .env("FERROSCRIPT_COALESCE_TEST_SOURCE", std::process::id().to_string())
@@ -6077,7 +6147,7 @@ mod tests {
             return Some(mode);
         }
         for mode in modes {
-            let status = std::process::Command::new(std::env::current_exe().unwrap())
+            let status = std::process::Command::new(testing::executable())
                 .args(["--exact", test, "--nocapture"])
                 .env(CHILD, mode)
                 .env("FERROSCRIPT_LAZY_TIER", if *mode == "full" { "full" } else { "quick" })
@@ -6170,7 +6240,7 @@ mod tests {
                     }
                     assert!(removed > 0, "force a real native-cache miss without removing descriptors/top/runtime");
                 }
-                let status = std::process::Command::new(std::env::current_exe().unwrap())
+                let status = std::process::Command::new(testing::executable())
                     .args(["--exact", "units::tests::cached_descriptor_views_compile_and_native_replay", "--nocapture", "--test-threads=1"])
                     .env(CHILD, stage).env(SOURCE, format!("{}-{variant}", std::process::id()))
                     .env("FERROSCRIPT_DESCRIPTOR_VIEW_TEST_OPTIONS", variant)

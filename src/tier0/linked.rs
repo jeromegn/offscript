@@ -28,14 +28,13 @@ fn section_header(wasm: &mut Vec<u8>, name: &str, payload: usize) -> Result<()> 
 
 pub(crate) fn append(wasm: &mut Vec<u8>, module: &WatModule, start: u32, names: &[(u32, Vec<u8>)], directory: Option<(usize, usize)>) -> Result<()> {
     let Some((directory, count)) = directory else { return Ok(()) };
-    // One table replaces the wanted set and the separately growing use map.
-    // 0 = unused, 1 = value only, 2/3 = at least one property/binding key use.
-    let mut flags: HashMap<u32, u8> = names.iter().map(|&(at, _)| (at, 0)).collect();
-    for &(at, value) in &module.unit_name_uses {
-        if let Some(flags) = flags.get_mut(&at) { *flags |= if value { 1 } else { 2 }; }
+    let uses = NameUses::new(names, &module.unit_name_uses);
+    if std::env::var_os("PROBE_ALLOCATIONS").is_some() {
+        match &uses {
+            NameUses::Dense { flags, tail, .. } => eprintln!("allocation-link-names: dense-bytes={}; sparse-tail={}; names={}; uses={}", flags.len(), tail.len(), names.len(), uses.len()),
+            NameUses::Sparse(_) => eprintln!("allocation-link-names: sparse; names={}; uses={}", names.len(), uses.len()),
+        }
     }
-    let mut uses: Vec<_> = flags.into_iter().filter(|(_, flags)| *flags != 0).collect();
-    uses.sort_unstable_by_key(|&(at, _)| at);
     // Emit once, reserving a five-byte section length slot in the output.
     // Compact that header with one bulk move afterward,
     // instead of traversing and encoding every relocation twice.
@@ -58,12 +57,83 @@ pub(crate) fn append(wasm: &mut Vec<u8>, module: &WatModule, start: u32, names: 
     wasm[header..header + size].copy_from_slice(&encoded[..size]);
     if !uses.is_empty() {
         section_header(wasm, NAMES_SECTION, uses.len() * 5)?;
-        for (at, flags) in uses { wasm.extend(at.to_le_bytes()); wasm.push(u8::from(flags == 1)); }
+        uses.emit(wasm);
     }
     // The immutable unit outlives preparation. Do not retain geometric growth
     // capacity just to avoid the encoder's second pass.
     wasm.shrink_to_fit();
     Ok(())
+}
+
+/// Canonical names normally occupy a compact aligned prefix. One byte per
+/// address word replaces its wanted hash table, output pairs and output sort.
+/// Late names outside the prefix keep a small sorted sparse tail.
+/// Sparse, unordered or unaligned callers retain the general representation.
+/// The scratch buffer dies with append and is bounded by 1 MiB and eight bytes
+/// per name, even for large gaps/addresses supplied by native units.
+enum NameUses {
+    Dense { base: u32, flags: Vec<u8>, tail: Vec<(u32, u8)>, count: usize },
+    Sparse(Vec<(u32, u8)>),
+}
+impl NameUses {
+    fn new(names: &[(u32, Vec<u8>)], uses: &[(u32, bool)]) -> Self {
+        if names.is_empty() || uses.is_empty() { return Self::Sparse(Vec::new()); }
+        if let Some(&(base, _)) = names.first() {
+            if names.iter().all(|(at, _)| at % 4 == 0)
+                && names.windows(2).all(|pair| pair[0].0 < pair[1].0)
+            {
+                let budget = (1024 * 1024).min(names.len().saturating_mul(8));
+                let prefix = names.partition_point(|(at, _)| ((at - base) / 4) < budget as u32);
+                // A few late literals need not force the compact static-name
+                // prefix into a hash map. Sparse native layouts still fall back.
+                if prefix >= names.len().div_ceil(2) {
+                    let slots = ((names[prefix - 1].0 - base) / 4) as usize + 1;
+                    let mut flags = vec![0_u8; slots];
+                    for &(at, _) in &names[..prefix] { flags[((at - base) / 4) as usize] = 4; }
+                    let mut tail: HashMap<u32, u8> = names[prefix..].iter().map(|&(at, _)| (at, 0)).collect();
+                    for &(at, value) in uses {
+                        if let Some(relative) = at.checked_sub(base).filter(|at| at % 4 == 0) {
+                            if let Some(flag) = flags.get_mut((relative / 4) as usize) {
+                                if *flag != 0 { *flag |= if value { 1 } else { 2 }; }
+                                continue;
+                            }
+                        }
+                        if let Some(flag) = tail.get_mut(&at) { *flag |= if value { 1 } else { 2 }; }
+                    }
+                    let mut tail: Vec<_> = tail.into_iter().filter(|(_, flag)| *flag != 0).collect();
+                    tail.sort_unstable_by_key(|&(at, _)| at);
+                    let count = flags.iter().filter(|&&flag| flag & 3 != 0).count() + tail.len();
+                    return Self::Dense { base, flags, tail, count };
+                }
+            }
+        }
+        let mut flags: HashMap<u32, u8> = names.iter().map(|&(at, _)| (at, 0)).collect();
+        for &(at, value) in uses {
+            if let Some(flag) = flags.get_mut(&at) { *flag |= if value { 1 } else { 2 }; }
+        }
+        let mut uses: Vec<_> = flags.into_iter().filter(|(_, flags)| *flags != 0).collect();
+        uses.sort_unstable_by_key(|&(at, _)| at);
+        Self::Sparse(uses)
+    }
+    fn len(&self) -> usize {
+        match self { Self::Dense { count, .. } => *count, Self::Sparse(uses) => uses.len() }
+    }
+    fn is_empty(&self) -> bool { self.len() == 0 }
+    fn emit(&self, wasm: &mut Vec<u8>) {
+        match self {
+            Self::Dense { base, flags, tail, .. } => {
+                for (slot, &flag) in flags.iter().enumerate() {
+                    if flag & 3 == 0 { continue; }
+                    wasm.extend((base + slot as u32 * 4).to_le_bytes());
+                    wasm.push(u8::from(flag & 3 == 1));
+                }
+                for &(at, flag) in tail { wasm.extend(at.to_le_bytes()); wasm.push(u8::from(flag == 1)); }
+            }
+            Self::Sparse(uses) => {
+                for &(at, flag) in uses { wasm.extend(at.to_le_bytes()); wasm.push(u8::from(flag == 1)); }
+            }
+        }
+    }
 }
 
 // Each token carries a signed byte-address delta (zigzag), two kind bits,
@@ -481,21 +551,38 @@ fn legacy_append(wasm: &mut Vec<u8>, module: &WatModule, start: u32, names: &[(u
 
     #[test]
     fn compact_sections_match_legacy_records() {
-        let names = vec![(140, vec![1, 0]), (100, vec![]), (180, vec![2, 0]), (120, vec![3, 0])];
-        for uses in [vec![], vec![(140, true)], vec![(140, true), (100, false), (140, false), (120, true), (999, false)]] {
-            let mut module = WatModule::new();
-            module.unit_name_uses = uses;
-            module.unit_data_relocations = vec![(100, 0), (132, 0x8000_0000), (148, 1), (164, 2)].into();
-            let mut actual = b"\0asm\x01\0\0\0".to_vec();
-            let mut expected = actual.clone();
-            append(&mut actual, &module, 100, &names, Some((200, 9))).unwrap();
-            legacy_append(&mut expected, &module, 100, &names, Some((200, 9))).unwrap();
-            let legacy = Data::read(&expected).unwrap().unwrap();
-            let compact = Data::read(&actual).unwrap().unwrap();
-            assert_eq!(compact.records(&actual).unwrap().collect::<Result<Vec<_>>>().unwrap(),
-                legacy.records(&expected).unwrap().collect::<Result<Vec<_>>>().unwrap());
-            let parsed = Data::read(&actual).unwrap().unwrap();
-            assert_eq!((parsed.directory, parsed.count), (100, 9));
+        for names in [
+            vec![(100, vec![]), (104, vec![1, 0]), (112, vec![2, 0]), (120, vec![3, 0])],
+            vec![(140, vec![1, 0]), (100, vec![]), (180, vec![2, 0]), (120, vec![3, 0])],
+            vec![(100, vec![]), (101, vec![1, 0]), (1000000, vec![2, 0])],
+            vec![(100, vec![]), (100, vec![1, 0])],
+            vec![(100, vec![]), (104, vec![]), (120, vec![]), (1000000, vec![])],
+            vec![(u32::MAX - 7, vec![]), (u32::MAX - 3, vec![])],
+        ] {
+            for uses in [vec![], vec![(104, true)], vec![(104, true), (100, false), (104, false), (120, true), (101, false), (108, true), (1000000, true), (u32::MAX - 3, false), (999, false)]] {
+                let mut module = WatModule::new();
+                module.unit_name_uses = uses;
+                module.unit_data_relocations = vec![(100, 0), (132, 0x8000_0000), (148, 1), (164, 2)].into();
+                let mut actual = b"\0asm\x01\0\0\0".to_vec();
+                let mut expected = actual.clone();
+                append(&mut actual, &module, 100, &names, Some((200, 9))).unwrap();
+                legacy_append(&mut expected, &module, 100, &names, Some((200, 9))).unwrap();
+                let name_section = |wasm: &[u8]| {
+                    wasmparser::Parser::new(0).parse_all(wasm).find_map(|payload| {
+                        if let wasmparser::Payload::CustomSection(section) = payload.unwrap() {
+                            if section.name() == NAMES_SECTION { return Some(section.data().to_vec()); }
+                        }
+                        None
+                    })
+                };
+                assert_eq!(name_section(&actual), name_section(&expected));
+                let legacy = Data::read(&expected).unwrap().unwrap();
+                let compact = Data::read(&actual).unwrap().unwrap();
+                assert_eq!(compact.records(&actual).unwrap().collect::<Result<Vec<_>>>().unwrap(),
+                    legacy.records(&expected).unwrap().collect::<Result<Vec<_>>>().unwrap());
+                let parsed = Data::read(&actual).unwrap().unwrap();
+                assert_eq!((parsed.directory, parsed.count), (100, 9));
+            }
         }
     }
 }
