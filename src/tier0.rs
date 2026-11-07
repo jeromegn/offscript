@@ -2907,6 +2907,9 @@ fn emit_body_scoped<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>, f
             // vars exist. Body vars/lexicals get a child environment; a var
             // redeclaring a parameter copies its initialized value once.
             let parameters: FastSet<_> = emitter.body.scope_keys[..parameter_bindings].iter().copied().collect();
+            // The implicit arguments binding is a parameter-environment cell
+            // too, although it has no explicit parameter symbol/slot here.
+            let implicit_arguments = if emitter.body.arguments { emitter.name_indices.get("arguments") } else { None };
             let mut layout = LexicalLayout { bindings: Vec::new(), captured: false };
             let mut keys = FastSet::new();
             for (slot, &key) in emitter.body.scope_keys.iter().enumerate().skip(parameter_bindings) {
@@ -2914,7 +2917,7 @@ fn emit_body_scoped<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>, f
                 let captured = emitter.captured(emitter.scope_bindings[slot]);
                 layout.captured |= captured;
                 let flags = emitter.body.binding_flags[slot];
-                layout.bindings.push(LexicalBinding { key, flags: flags | if flags & 3 == 0 && parameters.contains(&key) { 256 } else { 0 }, release: !captured });
+                layout.bindings.push(LexicalBinding { key, flags: flags | if flags & 3 == 0 && (parameters.contains(&key) || Some(key) == implicit_arguments) { 256 } else { 0 }, release: !captured });
             }
             let mut vars = vars;
             for statement in statements {
@@ -2927,7 +2930,7 @@ fn emit_body_scoped<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>, f
                 if keys.insert(key) {
                     let captured = emitter.captured(symbol);
                     layout.captured |= captured;
-                    layout.bindings.push(LexicalBinding { key, flags: 4 | if parameters.contains(&key) { 256 } else { 0 }, release: !captured });
+                    layout.bindings.push(LexicalBinding { key, flags: 4 | if (parameters.contains(&key) || Some(key) == implicit_arguments) { 256 } else { 0 }, release: !captured });
                 }
             }
             emitter.body.scope_keys.truncate(parameter_bindings);
