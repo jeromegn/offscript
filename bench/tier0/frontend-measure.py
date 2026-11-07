@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Record parser floors and Boa scope/placeholder-emission instruction counts."""
+"""Record parser floors and oxc scope/placeholder-emission instruction counts."""
 import argparse
 import importlib.util
 import json
@@ -18,8 +18,8 @@ p.add_argument('--output',type=Path,required=True)
 p.add_argument('sources',nargs='+',type=Path)
 a=p.parse_args()
 rows={}
-for parser,phase in [('boa','parse'),('boa','scope'),('boa','emit'),('tsrs','parse'),('oxc','parse')]:
-    command = [a.oxc.resolve()] if parser=='oxc' else [a.probe.resolve(),parser]
+for parser,phase in [('oxc','parse'),('oxc','scope'),('oxc','emit'),('tsrs','parse'),('oxc-parser','parse')]:
+    command = [a.oxc.resolve()] if parser=='oxc-parser' else [a.probe.resolve(),parser]
     command+=a.sources
     env=dict(os.environ,TIER0_PHASE=phase)
     counts=measure.count(command,env,a.cpu,a.repetitions)
