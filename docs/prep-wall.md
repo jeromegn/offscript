@@ -1,116 +1,113 @@
-# Preparation storage / default preparser reconciliation
+# Preparation storage: eager-compile RSS regression repair
 
-Branch `agent/prep-wall`, starting at merge `17500d75` (main `30302a5f`).
-This session fixes the merge's three type errors while retaining the default-on
-preparser, compact names, dense body slots, and earlier buffer release.
+Branch `agent/prep-wall`; resumed from `411f22cb` and merged trunk `6dafff16`
+in `ee6a6574`. Deliverable: repair batch 141's eager-compile RSS rejection
+without reverting compact body/name storage or early preparation releases.
 
-## Changes and cost model
+## Cause and fix
 
-- Preparser accounting reads `direct::Bodies` directly through its placement
-  lookup and value iterator. It does not reconstruct a hash map.
-- Creation plans materialize `body_names::Names`, reserving their known binding
-  count. Short ASCII names retain eight-byte entries; long/non-ASCII names move
-  their existing CompactString into the fallback table rather than copying it.
-  Names remain independently owned, with stable order and indices.
-- The creation-plan oracle compares decoded name sequences without requiring
-  representation equality or Debug on the compact storage.
-- The JS name-storage regression captures seven/eight-byte ASCII, Unicode and
-  heap-backed bindings through a returned closure.
-- No bytecode ABI, serialized unit format or cache identity change.
+The surviving edit marks `tarnik_ast::Name::from(&str)` `#[inline(never)]`.
+The shared TLS/cache lookup otherwise appears at thousands of literal-name
+construction sites in the generated native runtime builders. The rejected
+branch's ELF text was 79,297,111 bytes versus 71,803,123 on main 7df96858;
+this one annotation brings it to 71,797,747 bytes. Disassembly retained in
+`target/prep-fix/body-asm.txt` shows repeated TLS/cache sequences in builders.
+The change reduces executable residency, rather than retaining less heap.
 
-The conversion runs once per materialized creation plan. Reserving removes
-geometric entry growth; ownership transfer removes a long-name allocation/copy.
-No cache, retained root or additional representation survives the request.
-The previous lane's operand compaction, dense slots and early releases remain.
+This is the shared helper on the ordinary eager path; no eager-only capacity
+reservation or retained pool was added by sessions 13–15. The earlier session's
+controlled main rebuild reproduced the text difference in unchanged jawsm
+builder code. The precise optimizer decision that exposed the duplication is
+not established; suppressing expansion at the conversion boundary removes it.
 
-## Required checks
+Frequency: each literal name built for the native runtime. Lookup, canonical
+identity, cache bounds, ownership and release remain unchanged. The added
+function call replaces each duplicated lookup sequence. There are no new
+allocations, copies, conversions, queues, roots or cache entries.
 
-- `scripts/agent-cargo.sh test --lib`: **388 passed**, 20 ignored.
-- Exact linked corpus, threshold 2, `FERROSCRIPT_CHECK_ENCODE=1`: **926 cases**,
-  12,762 interpreter entries, 4,315 promotions, zero failures.
-- Exact independent corpus, threshold inf, encode checking: **926 cases**, zero
-  regressions and zero inherited failures; below-threshold native checks pass.
-- `FERROSCRIPT_PREPARSE_STATS=1` release-probe smoke on the name-storage fixture
-  exercises the changed accounting path successfully, including deferred bodies.
-- Single ordinary JS name-storage regression: **1 passed**, unoptimized.
-- `scripts/agents.py check --path .` and `git diff --check` pass.
+The merge retains trunk's `PlacementCatalog` retirement and this branch's
+borrowed placement keys/dense body table. No unit bytes or cache ABI changed.
 
-Use test filters **after `--`** with agent-cargo: its test execution forwards only
-those arguments. The initial disk-full build was retried after deleting only its
-failed incremental cache. An accidentally broad ignored-test run was stopped;
-the counts above come from the subsequent exact selections.
+## Measurements
 
+Release CLI, CPU 14, seven alternating samples, whole-process wait4 and separate
+perf runs. Values are medians; `faults` means process minor faults. Before/after
+here differ only by the annotation, on the pre-merge head `411f22cb`.
+Main is the controlled rebuild of 7df96858. Raw samples and binaries are in
+`target/prep-fix/cli-final-raw.json` and `ferroscript-{main-7df96858,before,after}`.
+
+| Eager compile | Main RSS KiB | Before | After | Before → after faults |
+| --- | ---: | ---: | ---: | ---: |
+| crypto | 124,248 | 126,524 | 120,420 | 22,723 → 22,626 |
+| splay | 112,888 | 115,024 | 109,204 | 19,871 → 19,777 |
+
+Crypto before → after: user/sys 452.8/66.3 → 463.3/68.5 ms;
+instructions 2.9617G → 2.9679G; cycles 2.269G → 2.341G.
+Splay: user/sys 381.1/49.8 → 375.7/50.5 ms;
+instructions 2.4410G → 2.4465G; cycles 1.801G → 1.793G.
+Wasm output is byte-identical for both programs across all three binaries.
+No compile speedup is claimed; RSS falls 4.8–5.1% against the rejected branch.
+
+After merging trunk, seven fresh alternating samples against the same main
+and before binaries (`cli-resumed-raw.json`) give:
+
+| Eager compile | Main RSS KiB | Before | Merged fix | Main → merged faults |
+| --- | ---: | ---: | ---: | ---: |
+| crypto | 122,784 | 126,456 | 120,688 | 22,603 → 22,441 |
+| splay | 111,384 | 114,828 | 111,688 | 19,754 → 20,264 |
+
+Crypto main → merged: user/sys 435.5/56.7 → 403.3/56.5 ms;
+instructions +0.83%, cycles +4.01%. Splay: 328.6/42.6 → 317.3/52.1 ms;
+instructions +0.86%, cycles −2.90%. Output remains byte-identical.
+This comparison includes trunk's allocator/parser changes; the controlled
+pre-merge comparison above isolates this fix. Shared-host timing is noisy.
+
+Base.js preparation, pre-merge controlled release probe, Bowser configuration,
+CPU 14, five alternating samples, cached runtime, cold script:
+
+| Whole process | Main | Before | After |
+| --- | ---: | ---: | ---: |
+| Peak RSS KiB | 88,124 | 86,368 | 84,464 / 84,624 |
+| Minor faults | 21,409 | 19,656 | 19,708 / 19,715 |
+| User ms | 137.7 | 109.5 | 135.7 / 113.0 |
+| System ms | 46.6 | 33.9 | 39.9 / 32.9 |
+
+After has two independent comparisons (main / before); don't combine their
+noisy timing samples. Relative to main, RSS −4.2%, process faults −7.9%.
+Preparation-window Bowser faults 17,970 → 17,105 (−4.8%);
+instructions 850.69M → 851.22M (+0.06%), cycles 561.33M → 559.17M.
+Isolating the annotation: window faults 17,099 → 17,102, instructions
+851.28M → 851.18M, cycles 487.40M → 491.35M. The tier0 wins survive.
+Receipts: `{main,fix}-{rss,window}-final*` under `target/prep-fix/`.
+
+## Validation and handoff
+
+Fresh merged-head base.js measurements (same CPU, five alternating samples):
+peak RSS 86,760 → 80,120 KiB (−7.7%), process faults 21,483 → 19,383 (−9.8%),
+user/sys 157.55/48.95 → 155.44/43.74 ms. Bowser total-window faults
+17,982 → 16,490 (−8.3%), instructions 850.57M → 862.16M (+1.36%), cycles
+564.44M → 556.53M (−1.4%). CLI-window faults 18,010 → 16,493, instructions
+850.61M → 862.21M, cycles 599.34M → 601.00M. This includes intervening trunk
+changes. Receipts: `resumed-base-{rss,window}*` in the same scratch directory.
+
+Merged-head encode-checked linked corpus at threshold 2: four cases,
+30 interpreter entries, six promotions, zero failures. Both release targets
+build. The vendor-only unit command was rejected by the wrapper's mandatory
+root-crate feature; it executed no tests. The encode-checked independent corpus
+at threshold infinity passes four cases with zero regressions and zero native
+contexts/bodies/promotions. The ordinary name-storage JS regression passes
+both default and unoptimized configurations (two cases). `git diff --check`
+and `scripts/agents.py check --path .` pass. No checkpoint, full corpus, Zoo
+gate or perf gate was run.
 Integrator Test262 directories: `language/expressions/function`,
 `language/statements/function`, `language/statements/block`,
-`language/literals/string`.
+`language/literals/string` (the prior storage changes remain in this branch).
 
-## Requested preparation measurements
-
-Receipts and immutable probe snapshots: `target/prep-reconcile/`.
-Reference copied from `/data/ferro-agents/probes/tier0_prepare-main`, identified
-by the user as main 30302a5f; SHA256s are in `probes.sha256`.
-Candidate snapshot: `tier0_prepare-final`. Release build, CPU 14, one compiler
-thread, cached fixed runtime, seven interleaved source-cold samples.
-`prepare-measure.py`: total only, instructions:u/cycles:u/page-faults.
-`rss-measure-median.py` is a local copy of the existing wait4 helper that retains
-raw samples and reports median RSS (the upstream helper reports minimum RSS).
-All work/cache paths are absolute and inside this worktree.
-
-| Workload | Median peak RSS KiB main -> branch | Median process minor faults |
-| --- | --- | --- |
-| print(0), fixed cost | 31,280 -> 31,484 (+0.7%) | 2,112 -> 2,100 (-0.6%) |
-| base.js | 97,688 -> 93,632 (-4.2%) | 24,502 -> 23,735 (-3.1%) |
-| TypeScript | 118,724 -> 116,044 (-2.3%) | 34,529 -> 33,641 (-2.6%) |
-
-| Workload/config | Preparation instructions | User cycles | Preparation faults |
-| --- | --- | --- | --- |
-| base / CLI | +0.76% | +1.34% | -3.72% |
-| base / Bowser | +0.77% | -3.98% | -4.84% |
-| TS / CLI | +0.34% | +2.01% | -3.14% |
-| TS / Bowser | +0.34% | -6.02% | -3.15% |
-
-Process system time: base 45.43 -> 43.81 ms; TS 64.78 -> 63.74 ms.
-Memory/fault savings survive the merge. Cycles are noisy across configurations;
-these samples do not establish a speedup. No checkpoint/Zoo/perf gates were run.
-
-## Optional page investigation and limits
-
-The page uses dom-shim + base + the page benchmark, tiered policy, with fixed
-engines cached (`--shared-engines`), nine runs per binary on CPU 14.
-The scratch e2e collector adds cycles, wait4 faults and user/system time.
-The supplied CLI reference and a controlled rebuild of main 30302a5f disagree:
-13,589 versus 13,528 deferred bodies. The controlled rebuild and this branch both
-have 13,528. All runs return the expected page output.
-
-Supplied CLI -> branch, repeated after local builds finished: median wall
-222 -> 258 ms, cycles 766M -> 894M, RSS 88,852 -> 112,348 KiB, faults
-25,723 -> 24,998. This comparison has an unresolved baseline discrepancy.
-Controlled main -> branch: wall 288 -> 268 ms, cycles 961M -> 942M, RSS
-118,360 -> 111,328 KiB, faults 26,246 -> 25,006. Sequential samples on a shared
-host are insufficient to attribute the wall/cycle difference.
-
-A temporary preparation probe added getrusage at selected phase boundaries;
-its source was restored exactly. Seven samples on the combined page:
-
-| Phase (inclusive where nested) | User cycles M | Faults | System ms |
-| --- | --- | --- | --- |
-| Total preparation | 855 | 20,349 | 38.1 |
-| Parse | 166 | 9,126 | 14.0 |
-| Scopes | 103 | 2,757 | 4.0 |
-| Catalog | 108 | 1,345 | 1.1 |
-| Reachable emission | 129 | 1,664 | 2.0 |
-| Direct setup | 53 | 3,798 | 5.0 |
-| Direct placement (within setup) | 24 | 2,897 | 2.1 |
-| Link | 10 | 1,360 | 1.9 |
-
-The largest measured system-time cost is parsing, owned by agent/mem-prep.
-No additional wall-time optimization was committed. Placement still copies body
-code into packed data and grows relocation/data buffers; avoiding those copies
-needs an output-sizing/direct-emission design and small/large payload checks.
-
-Host ELF text is also larger: supplied probe 52.08 -> branch 59.59 MB; CLI
-71.80 -> 79.27 MB. Most extra symbols are in unchanged jawsm generator code.
-Rebuilding jawsm did not remove it; the controlled main CLI has 71.77 MB text.
-This is a remaining code-size cost, separate from the measured live-data win.
-Next: establish CLI reference provenance and repeat the page with matched
-baselines; coordinate parse faults with mem-prep before broad placement work.
+Risk: disabling inlining adds a call to every name conversion; measured eager
+instructions rise about 0.2% against before. Native output is unchanged.
+Remaining costs: the packed payload and body placement still grow/copy.
+Read `/data/ferro-agents/agents/mem-retained/docs/fault-sites.md`: this lane owns
+placement growth (~934 window faults), packed append (~930), raw-data copying
+(~618), and the data map (~255). Next session should size/write packed output
+in final storage, with a general native fallback. No new optimization was
+started after repairing this rejection, in keeping with one deliverable.
