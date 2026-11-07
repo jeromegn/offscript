@@ -2464,6 +2464,15 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
 }
 
 fn emit_body_scoped<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>, fields: &islands::Captures, reason: &mut &'static str) -> Option<Body> {
+    emit_body_consuming(input, scopes, fields, reason, None, None)
+}
+
+// Whole-function analysis and hoisting run before the first callback. After a
+// callback, no visitor or emitter may read that statement's descendants again.
+fn emit_body_consuming<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>, fields: &islands::Captures, reason: &mut &'static str,
+    mut consumed: Option<&mut dyn FnMut(Option<&Statement<'a>>, &Body)>,
+    stable_source: Option<&'a str>,
+) -> Option<Body> {
     let FunctionInput { statements, params, body, expression, span, scope_id, private_name, arrow, suspension, constructor, completion, plan, script } = input;
     let statements = statements.or_else(|| body.map(|body| body.statements.as_slice()));
     // Three slots suffice for lexical this/new.target. Only an arrow that
@@ -2716,7 +2725,7 @@ fn emit_body_scoped<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>, f
         environments: Vec::new(),
         declaration_ordinals: std::mem::take(&mut island_plan.declarations),
         island_sites: island_plan.sites,
-        name_indices: name_indices::NameIndices::default(),
+        name_indices: stable_source.map_or_else(name_indices::NameIndices::default, name_indices::NameIndices::stable),
         next: 0,
         strict: scope_id.is_some_and(|id| scopes.scope_flags(id).is_strict_mode()),
         failure: None,
@@ -2918,10 +2927,18 @@ fn emit_body_scoped<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>, f
             }
             if suspension & 1 != 0 { emitter.op(Op::GeneratorStart); }
             let resources = emitter.begin_resources(statements.iter().filter_map(resources::declaration))?;
+            if let Some(consumed) = consumed.as_mut() { consumed(None, &emitter.body); }
             for statement in statements {
                 if emitter.statement(statement).is_none() {
                     *reason = emitter.failure.unwrap_or("parameters/binding");
                     return None;
+                }
+                if let Some(consumed) = consumed.as_mut() {
+                    debug_assert!(emitter.branches.is_empty() && emitter.catch_names.is_empty());
+                    // Resource cleanup can span statements, but its retained
+                    // entries contain registers, never AST pointers.
+                    debug_assert!(emitter.cleanups.iter().all(|c| !matches!(c.kind, CleanupKind::Finally(_))));
+                    consumed(Some(statement), &emitter.body);
                 }
             }
             emitter.end_resources(resources)?;

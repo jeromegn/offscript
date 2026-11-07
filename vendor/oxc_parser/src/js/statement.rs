@@ -1,6 +1,6 @@
 use std::num::NonZeroU32;
 
-use oxc_allocator::{ArenaBox, ArenaVec};
+use oxc_allocator::{ArenaBox, ArenaVec, GetAllocator};
 use oxc_ast::ast::*;
 use oxc_span::{GetSpan, Span};
 use oxc_str::Str;
@@ -36,6 +36,8 @@ impl<'a, C: Config> ParserImpl<'a, C> {
         &mut self,
         in_ts_namespace_body: bool,
     ) -> (ArenaVec<'a, Directive<'a>>, ArenaVec<'a, Statement<'a>>) {
+        self.statement_depth += 1;
+        let regions = (self.statement_depth == 2).then_some(self.statement_regions).flatten();
         let mut directives = ArenaVec::new_in(self);
         let mut statements = ArenaVec::new_in(self);
 
@@ -71,7 +73,16 @@ impl<'a, C: Config> ParserImpl<'a, C> {
                 None
             };
 
+            let parent_allocator = regions.map(|regions| {
+                let parent = self.ast.allocator();
+                self.ast.set_allocator(regions.statement(self.cur_start()));
+                parent
+            });
             let stmt = self.parse_statement_list_item(stmt_ctx);
+            if let Some(parent) = parent_allocator {
+                self.ast.set_allocator(parent);
+                regions.unwrap().finish(stmt.span().end);
+            }
 
             // Don't reparse a module declaration: `export` already committed to the
             // Module goal while parsing, so reparsing would record the export twice.
@@ -125,6 +136,7 @@ impl<'a, C: Config> ParserImpl<'a, C> {
             statements.push(stmt);
         }
 
+        self.statement_depth -= 1;
         (directives, statements)
     }
 

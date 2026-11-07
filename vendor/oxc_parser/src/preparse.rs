@@ -83,7 +83,7 @@ impl<'a, C: ParserConfig> ParserImpl<'a, C> {
         let decoded = decoded.unwrap_or(raw);
         match Some(raw) {
             Some(raw) if raw == decoded => Ident::from(raw),
-            _ => Ident::from_str_in(decoded, self),
+            _ => Ident::from_str_in(decoded, &self.stable_allocator),
         }
     }
 
@@ -177,7 +177,7 @@ impl<'a, C: ParserConfig> ParserImpl<'a, C> {
         });
         for name in summary.names {
             let name = match name.name {
-                Some(decoded) => self.allocator().alloc_str(&decoded),
+                Some(decoded) => self.stable_allocator.alloc_str(&decoded),
                 None => &self.source_text[name.span.start as usize..name.span.end as usize],
             };
             self.preparsed_names.push(name);
