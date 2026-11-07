@@ -754,7 +754,7 @@ pub(crate) fn emit(
     // Seed only small prefixes. Large scripts keep the bounded, on-demand
     // name cache rather than retaining every cold property spelling in it.
     let seed_names = prepared.names.len() <= 512;
-    if translator.module.packed_data().is_some() {
+    if translator.module.is_packed_data() {
         translator.module.data_offsets.reserve(prepared.names.len());
     }
     prepared.names.for_each(|units, short| {
@@ -863,11 +863,16 @@ pub(crate) fn emit(
                 continue;
             }
         }
-        let mut recipe = recipes::Direct::new(6);
         let named = !f.method
             && f.kind != Kind::Arrow
             && !is_declaration(&prepared.catalog, &prepared.declarations, record)
             && f.name.is_some();
+        // The recipe vocabulary uses five-byte immediate words and one-byte
+        // calls. All branches are fixed by this descriptor, including the
+        // terminator: retain its exact length while waiting for final packing.
+        let recipe_len = 25 + usize::from(named) * 32 + usize::from(f.name.is_some()) * 22
+            + usize::from(f.generator || f.asynchronous) + usize::from(f.kind == Kind::Arrow) * 9;
+        let mut recipe = recipes::Direct::with_capacity(6, recipe_len);
         recipe.local(0);
         if named {
             recipe.call("$new_scope");
@@ -910,6 +915,7 @@ pub(crate) fn emit(
             });
             recipe.call("$fs_nonconstructible_without_prototype");
         }
+        debug_assert_eq!(recipe.encoded_len(), recipe_len);
         recipes.insert(record, (Op::RecipeClosure, recipe.finish(&mut translator.module)?));
     }
     // Named declarations use the same factory plus two immutable name words.
@@ -1212,6 +1218,23 @@ pub(crate) fn emit(
         }
         patches.push((owner, site.at, at as u32));
     }
+    // Every deferred helper has a 20-byte descriptor and a 35-byte recipe,
+    // followed by one alignment byte. Keep one exact block rather than two
+    // owned allocations and two segment records per helper.
+    let helper_base = translator.module.data_offset.next_multiple_of(4);
+    let helper_bytes = deferred.len().checked_mul(56).context("deferred helper size overflow")?;
+    ensure!(helper_base.checked_add(helper_bytes).is_some_and(|end| end <= i32::MAX as usize),
+        "deferred helpers exceed address space");
+    let mut helper_data = Vec::with_capacity(helper_bytes);
+    functions.reserve_exact(deferred.len());
+    contexts.reserve_exact(deferred.len());
+    stubs.reserve_exact(deferred.len() + 1);
+    patches.reserve_exact(deferred.len());
+    translator.module.unit_lazy_sites.as_mut().unwrap().reserve_exact(deferred.len());
+    if translator.module.unit_data_base.is_some() {
+        translator.module.unit_data_relocations.reserve_exact(deferred.len());
+    }
+    translator.module.unit_name_uses.reserve_exact(deferred.len());
     for (owner, operand, tag, start, end, strict) in deferred {
         let id = id_base + functions.len() as u32;
         let start_unit = positions[&start];
@@ -1243,26 +1266,24 @@ pub(crate) fn emit(
                 })
                 .clone(),
         ));
-        translator.module.data_offset = (translator.module.data_offset + 3) & !3;
-        let site = translator.module.add_raw_data_with(20, |site| {
-            site[..4].copy_from_slice(&start_unit.to_le_bytes());
-            site[16..20].copy_from_slice(&id.to_le_bytes());
-        });
-        translator
-            .module
-            .unit_lazy_sites
-            .as_mut()
-            .unwrap()
-            .push(site + 16);
-        let mut recipe = recipes::Direct::new(4);
-        recipe.local(0);
-        recipe.local(1);
-        recipe.local(2);
-        recipe.local(3);
-        recipe.address(site as u32);
-        recipe.call("$fs_tier0_deferred");
-        patches.push((owner, operand, recipe.finish(&mut translator.module)?));
+        let site = helper_base + helper_data.len();
+        helper_data.extend(start_unit.to_le_bytes());
+        helper_data.extend([0; 12]);
+        helper_data.extend(id.to_le_bytes());
+        translator.module.unit_lazy_sites.as_mut().unwrap().push(site + 16);
+        let recipe = site + 20;
+        let relocation = recipes::Direct::append_deferred(site as u32, &mut helper_data);
+        helper_data.push(0); // recipe alignment
+        if translator.module.unit_data_base.is_some() {
+            translator.module.unit_data_relocations.push((helper_base + relocation, 0));
+        }
+        translator.module.unit_name_uses.push((site as u32, false));
+        patches.push((owner, operand, recipe as u32));
         stubs.push(stub(id, strict));
+    }
+    if !helper_data.is_empty() {
+        translator.module.data_offset = helper_base;
+        translator.module.add_raw_data(helper_data);
     }
     drop(active);
     drop(positions);
@@ -1290,8 +1311,28 @@ pub(crate) fn emit(
     root_body.scope_keys.clear();
     root_body.binding_flags.clear();
     root_body.release.clear();
+    let mut declarations = BTreeSet::new();
+    for (record, f) in prepared.catalog.functions.iter().enumerate().skip(1) {
+        let record = record as u32;
+        if !prepared.deferred_root
+            && f.parent == Some(0)
+            && is_declaration(&prepared.catalog, &prepared.declarations, record)
+        {
+            if let Some(name) = f.name {
+                declarations.insert(prepared.catalog.name(name));
+            }
+        }
+    }
+    let declarations: Vec<_> = declarations.into_iter()
+        .map(|name| name_keys.borrowed(&mut translator.module, name) as u32).collect();
+    // Account for every relocation appended after placement as well, so the
+    // last root recipe cannot grow the just-filled vector again.
+    let binding_count = root_bindings.len() + declarations.len();
+    let setup_relocations = if binding_count >= 8 { binding_count + 2 }
+        else { binding_count * 2 + 1 };
+    let relocation_tail = patches.len() + setup_relocations;
     let (directory, _, native_patches) =
-        crate::timings::time("tier0 direct placement", || super::place_direct(translator, &stubs, bodies, threshold, &mut name_keys))?
+        crate::timings::time("tier0 direct placement", || super::place_direct(translator, &stubs, bodies, threshold, &mut name_keys, (relocation_tail, setup_relocations)))?
             .context("direct bytecode directory missing")?;
     drop(stubs);
     ensure!(
@@ -1329,15 +1370,23 @@ pub(crate) fn emit(
             .chunks_exact(4)
             .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
             .collect();
-        // Index the data segments once: a linear search per patch was quadratic in
-        // the script's function count (about 40% of typescript.js preparation).
-        let mut segments = FastMap::with_capacity(translator.module.data.len());
-        for (index, (at, _)) in translator.module.data.iter().enumerate() {
-            segments.entry(*at).or_insert(index);
-        }
+        // Cache segment indices by consecutive descriptor ID. Direct segments
+        // are emitted in address order; find each patched body once instead of
+        // allocating a second address hash table or searching per operand.
+        // The general fallback also supports a caller with hinted segments.
+        let sorted = translator.module.data.windows(2).all(|pair| pair[0].0 < pair[1].0);
+        let find = |record: u32, data: &[(usize, Vec<u8>)]| {
+            if sorted { data.binary_search_by_key(&(record as usize), |(at, _)| *at).ok() }
+            else { data.iter().position(|(at, _)| *at == record as usize) }
+        };
+        let mut segments = vec![u32::MAX; records.len()];
         for (id, operand, recipe) in patches {
-            let record = records[(id - id_base) as usize];
-            let index = *segments.get(&(record as usize)).context("direct body")?;
+            let slot = (id - id_base) as usize;
+            let record = records[slot];
+            if segments[slot] == u32::MAX {
+                segments[slot] = u32::try_from(find(record, &translator.module.data).context("direct body")?)?;
+            }
+            let index = segments[slot] as usize;
             let data = &mut translator.module.data[index];
             data.1[operand..operand + 4].copy_from_slice(&recipe.to_le_bytes());
             translator
@@ -1346,29 +1395,15 @@ pub(crate) fn emit(
                 .push((record as usize + operand, 0));
         }
         root_record = records[(root_id - id_base) as usize];
-        let index = *segments
-            .get(&(root_record as usize))
-            .context("direct root")?;
+        let index = if segments[(root_id - id_base) as usize] != u32::MAX {
+            segments[(root_id - id_base) as usize] as usize
+        } else { find(root_record, &translator.module.data).context("direct root")? };
         let data = &mut translator.module.data[index];
         data.1[12..16].copy_from_slice(&u32::MAX.to_le_bytes());
     }
     let mut root = recipes::Direct::new(4);
     root.int(u32::from(prepared.catalog.functions[0].strict));
     root.global_set("$global_strict_mode");
-    let mut declarations = BTreeSet::new();
-    for (record, f) in prepared.catalog.functions.iter().enumerate().skip(1) {
-        let record = record as u32;
-        if !prepared.deferred_root
-            && f.parent == Some(0)
-            && is_declaration(&prepared.catalog, &prepared.declarations, record)
-        {
-            if let Some(name) = f.name {
-                declarations.insert(prepared.catalog.name(name));
-            }
-        }
-    }
-    let declarations: Vec<_> = declarations.into_iter()
-        .map(|name| name_keys.borrowed(&mut translator.module, name) as u32).collect();
     // A compact table avoids re-encoding the same binding keys in four
     // recipe passes. Small roots retain the existing general recipe.
     if root_bindings.len() + declarations.len() >= 8 {
@@ -1554,7 +1589,7 @@ mod tests {
             "function outer(x) { return function inner(y) { return x + y; }; } var f = outer(1); f(2);",
             include_str!("../../tests/js/tier0-named-site-closures.js"),
         ] {
-            for id_base in [0, 37] {
+            for (id_base, staged) in [(0, false), (37, false), (0, true), (37, true)] {
                 let emit = |packed: bool| {
                     // Segments use the former full root walk; packed data uses
                     // the guarded root path. Compare addresses and all payloads.
@@ -1563,7 +1598,9 @@ mod tests {
                     let mut module = tarnik_ast::WatModule::new();
                     module.unit_data_base = Some(module.data_offset);
                     module.unit_lazy_sites = Some(Vec::new());
-                    if packed { module.pack_data(); }
+                    if packed {
+                        if staged { module.stage_packed_data(); } else { module.pack_data(); }
+                    }
                     let mut translator = jawsm::WasmTranslator::new(boa_interner::Interner::default(), module);
                     let emitted = super::emit(prepared, &mut translator, source, (42, 7), 2, id_base, 0)
                         .unwrap().expect("emitted fixture");
@@ -1586,6 +1623,7 @@ mod tests {
                     if segments.is_name(*at) { names.push((*at, bytes.clone())); }
                 }
                 assert_eq!(packed.take_packed_data(), (expected, names), "{source}");
+                if staged { assert_eq!(packed.data.capacity(), 0, "release staged segment table"); }
                 assert_eq!(packed.data_offsets.capacity(), 0, "release completed name lookup buckets");
             }
         }

@@ -3723,7 +3723,7 @@ fn compile_direct_script(runtime: &Runtime, request: &DynamicRequest,
         translator.module.shared_data_offsets.insert(0, store_names(request.names_key, request_names));
     }
     translator.module.data_offset = start;
-    translator.module.pack_data();
+    translator.module.stage_packed_data();
     translator.module.unit_lazy_sites = Some(Vec::new());
     // Dependencies are drawn exclusively from the request's canonical names.
     // Independent units have none: tracking, hashing and sorting all of their

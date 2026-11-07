@@ -1,113 +1,130 @@
-# Preparation storage: eager-compile RSS regression repair
+# Preparation emission and placement storage
 
-Branch `agent/prep-wall`; resumed from `411f22cb` and merged trunk `6dafff16`
-in `ee6a6574`. Deliverable: repair batch 141's eager-compile RSS rejection
-without reverting compact body/name storage or early preparation releases.
+Branch `agent/prep-wall`, based on `4afda3b4`. This deliverable addresses the
+emission/placement rows in mem-retained's fault attribution, preserving the
+previous eager-compile name-cache repair.
 
-## Cause and fix
+## Implementation and cost model
 
-The surviving edit marks `tarnik_ast::Name::from(&str)` `#[inline(never)]`.
-The shared TLS/cache lookup otherwise appears at thousands of literal-name
-construction sites in the generated native runtime builders. The rejected
-branch's ELF text was 79,297,111 bytes versus 71,803,123 on main 7df96858;
-this one annotation brings it to 71,797,747 bytes. Disassembly retained in
-`target/prep-fix/body-asm.txt` shows repeated TLS/cache sequences in builders.
-The change reduces executable residency, rather than retaining less heap.
+Preparation runs once per script, with thousands of descriptors and recipes.
+The expensive work was growing/copying packed bytes and relocation vectors,
+plus retaining general 128-byte recipe buffers for much smaller records.
 
-This is the shared helper on the ordinary eager path; no eager-only capacity
-reservation or retained pool was added by sessions 13–15. The earlier session's
-controlled main rebuild reproduced the text difference in unchanged jawsm
-builder code. The precise optimizer decision that exposed the duplication is
-not established; suppressing expansion at the conversion boundary removes it.
+- Direct units stage owned raw segments and keep canonical name bytes solely
+  in the name map. Finalization releases the map buckets, sorts the required
+  name directory, and merges names/raw segments in address order into one
+  exactly reserved payload. Only alignment gaps are zero-filled. Each segment
+  is copied once; its allocation is released immediately after copying.
+- Closure recipe sizes follow descriptor flags and the fixed instruction
+  widths. Builders reserve their exact final length, including the terminator;
+  debug assertions check that the size model matches emitted code.
+- Deferred helpers use an exact 56-byte stride (20-byte descriptor, 35-byte
+  recipe, one padding byte) in one block. Their immutable recipe template is
+  constructed once with the general builder. Known helper counts also reserve
+  the function/context/stub/patch output vectors.
+- A direct-only prepass reserves relocation and name-use output, including
+  directory entries and the remaining root setup. Debug assertions check
+  placement counts. Native candidates can alias and retain incremental sizing.
+- Segment patches use a dense descriptor-indexed cache. Sorted direct segments
+  need one binary search per patched body; unsorted/hinted input has a correct
+  first-match fallback. The cache dies before final assembly.
 
-Frequency: each literal name built for the native runtime. Lookup, canonical
-identity, cache bounds, ownership and release remain unchanged. The added
-function call replaces each duplicated lookup sequence. There are no new
-allocations, copies, conversions, queues, roots or cache entries.
+The old u32-to-PreparedBody map row was already fixed by the dense body table
+at the starting head. Static-name map reservation was also already present;
+both are retained. Immediate packing and ordinary native segment placement
+remain available. No serialized format or cache identity changes.
 
-The merge retains trunk's `PlacementCatalog` retirement and this branch's
-borrowed placement keys/dense body table. No unit bytes or cache ABI changed.
+## Memory accounting
+
+Base.js: final payload 4,445,712 bytes. Staged raw length/capacity is
+3,874,095/4,004,958 bytes, versus 5,067,956 capacity before exact recipe sizing.
+The segment table has 15,174 entries, capacity 16,384 (32 bytes per entry).
+Relocations finish at 174,130 entries/capacity, versus capacity 266,720 before
+(16 bytes per entry). Name uses finish at 64,372/capacity 64,372, versus 65,536.
+Canonical name keys still own 516,478 bytes, plus their map/directory metadata.
+
+TypeScript: final payload 5,591,928 bytes. Raw length/capacity is
+3,705,009/3,805,696 bytes; 13,407 segments, capacity 16,384. Relocations finish
+at 225,396/capacity 225,396 versus 262,144 before; name uses at 69,619/capacity
+69,619 versus 131,072. Canonical name keys still own 1,826,706 bytes.
+The former packed buffer grew to capacity 8,388,608 before final trimming.
+
+These capacities are not summed as a resident-memory saving: their lifetimes
+and allocator reuse differ. Final assembly temporarily overlaps remaining raw
+segments, the final payload, and the owned name directory. Parsing can still
+set process peak RSS. All staging/index storage is request-scoped; the only
+new process-lifetime value is the bounded 35-byte recipe template and its
+operand offset. No new host/Wasm crossings or source copies are introduced.
 
 ## Measurements
 
-Release CLI, CPU 14, seven alternating samples, whole-process wait4 and separate
-perf runs. Values are medians; `faults` means process minor faults. Before/after
-here differ only by the annotation, on the pre-merge head `411f22cb`.
-Main is the controlled rebuild of 7df96858. Raw samples and binaries are in
-`target/prep-fix/cli-final-raw.json` and `ferroscript-{main-7df96858,before,after}`.
+Controlled release comparison against the starting head's saved probe, cached
+runtime and cold scripts, one compiler/Rayon thread. Final run: CPU 5, nine
+alternating samples per input/policy, medians. Whole-process wait4 values:
 
-| Eager compile | Main RSS KiB | Before | After | Before → after faults |
+| Script | RSS KiB before → after | Minor faults | User ms | System ms |
 | --- | ---: | ---: | ---: | ---: |
-| crypto | 124,248 | 126,524 | 120,420 | 22,723 → 22,626 |
-| splay | 112,888 | 115,024 | 109,204 | 19,871 → 19,777 |
+| base.js | 79,280 → 79,856 | 19,385 → 19,196 | 123.11 → 122.65 | 38.88 → 37.84 |
+| typescript.js | 108,376 → 108,496 | 29,162 → 28,397 | 187.50 → 193.08 | 56.60 → 53.69 |
 
-Crypto before → after: user/sys 452.8/66.3 → 463.3/68.5 ms;
-instructions 2.9617G → 2.9679G; cycles 2.269G → 2.341G.
-Splay: user/sys 381.1/49.8 → 375.7/50.5 ms;
-instructions 2.4410G → 2.4465G; cycles 1.801G → 1.793G.
-Wasm output is byte-identical for both programs across all three binaries.
-No compile speedup is claimed; RSS falls 4.8–5.1% against the rejected branch.
+Process faults fall 1.0% / 2.6%; RSS changes +0.7% / +0.1%. Warm one-line
+floor RSS is 31,528 → 31,684 KiB (+0.5%). RSS is effectively flat, rather
+than evidence of a resident-memory saving from lower buffer capacities.
 
-After merging trunk, seven fresh alternating samples against the same main
-and before binaries (`cli-resumed-raw.json`) give:
+Acknowledged preparation-window counters, separate processes from wait4:
 
-| Eager compile | Main RSS KiB | Before | Merged fix | Main → merged faults |
-| --- | ---: | ---: | ---: | ---: |
-| crypto | 122,784 | 126,456 | 120,688 | 22,603 → 22,441 |
-| splay | 111,384 | 114,828 | 111,688 | 19,754 → 20,264 |
-
-Crypto main → merged: user/sys 435.5/56.7 → 403.3/56.5 ms;
-instructions +0.83%, cycles +4.01%. Splay: 328.6/42.6 → 317.3/52.1 ms;
-instructions +0.86%, cycles −2.90%. Output remains byte-identical.
-This comparison includes trunk's allocator/parser changes; the controlled
-pre-merge comparison above isolates this fix. Shared-host timing is noisy.
-
-Base.js preparation, pre-merge controlled release probe, Bowser configuration,
-CPU 14, five alternating samples, cached runtime, cold script:
-
-| Whole process | Main | Before | After |
+| Script/configuration | Faults before → after | Instructions M | Cycles M |
 | --- | ---: | ---: | ---: |
-| Peak RSS KiB | 88,124 | 86,368 | 84,464 / 84,624 |
-| Minor faults | 21,409 | 19,656 | 19,708 / 19,715 |
-| User ms | 137.7 | 109.5 | 135.7 / 113.0 |
-| System ms | 46.6 | 33.9 | 39.9 / 32.9 |
+| base.js / CLI | 16,576 → 15,766 | 862.10 → 865.79 | 632.96 → 606.50 |
+| base.js / Bowser | 15,964 → 15,982 | 862.03 → 865.79 | 729.39 → 714.10 |
+| typescript.js / CLI | 22,633 → 21,869 | 1,347.45 → 1,348.12 | 1,175.27 → 1,128.06 |
+| typescript.js / Bowser | 22,639 → 21,869 | 1,347.51 → 1,348.09 | 1,582.35 → 1,600.98 |
 
-After has two independent comparisons (main / before); don't combine their
-noisy timing samples. Relative to main, RSS −4.2%, process faults −7.9%.
-Preparation-window Bowser faults 17,970 → 17,105 (−4.8%);
-instructions 850.69M → 851.22M (+0.06%), cycles 561.33M → 559.17M.
-Isolating the annotation: window faults 17,099 → 17,102, instructions
-851.28M → 851.18M, cycles 487.40M → 491.35M. The tier0 wins survive.
-Receipts: `{main,fix}-{rss,window}-final*` under `target/prep-fix/`.
+Instructions rise 0.44% on base and 0.04–0.05% on TypeScript. Bowser window
+faults are flat on base and down 3.4% on TypeScript; CLI faults fall 4.9% /
+3.4%. Final cycles range −4.2% to +1.2%; shared-host timings remain noisy.
+Earlier CPU 14 samples had a busy test process on SMT sibling CPU 30 and
+unstable cycles/RSS floor. Those receipts are retained, including a +6.7%
+aggregate Bowser-base cycle result across two seven-sample runs; CPU 5 is the
+final repeat, not a claim that every earlier timing improved. Base's old
+packed-growth faults are bimodal, so its window saving is configuration-
+and allocation-reuse-dependent. Receipts: `rss-quiet.json`, `window-quiet/`,
+`rss-exact*.json`, `window-exact*/` under the scratch directory.
+
+Release CLI `size -A`, same build command before/after:
+
+| Section | Before bytes | After bytes |
+| --- | ---: | ---: |
+| `.text` | 46,842,272 | 46,823,904 |
+| `.text.ferroscript_startup` | 1,553,450 | 1,555,930 |
+| Combined text | 48,395,722 | 48,379,834 |
+
+Text decreases 15,888 bytes. Probe text also decreases 10,176 bytes. Receipts
+and binaries are under `target/emission-faults/`; allocation diagnostics are
+separate from performance samples. Initial samples with a relative cache path
+were discarded because the runtime cache requires an absolute path.
 
 ## Validation and handoff
 
-Fresh merged-head base.js measurements (same CPU, five alternating samples):
-peak RSS 86,760 → 80,120 KiB (−7.7%), process faults 21,483 → 19,383 (−9.8%),
-user/sys 157.55/48.95 → 155.44/43.74 ms. Bowser total-window faults
-17,982 → 16,490 (−8.3%), instructions 850.57M → 862.16M (+1.36%), cycles
-564.44M → 556.53M (−1.4%). CLI-window faults 18,010 → 16,493, instructions
-850.61M → 862.21M, cycles 599.34M → 601.00M. This includes intervening trunk
-changes. Receipts: `resumed-base-{rss,window}*` in the same scratch directory.
+The packed/segmented byte oracle passes all 28 fixture/mode/id-base
+combinations, including immediate and staged packing, nonzero descriptor
+bases, Unicode/lone surrogates, captures, classes and named/async/generator
+functions. It compares payload bytes and all name, relocation and lazy-site
+metadata; staged finalization also releases its segment table.
 
-Merged-head encode-checked linked corpus at threshold 2: four cases,
-30 interpreter entries, six promotions, zero failures. Both release targets
-build. The vendor-only unit command was rejected by the wrapper's mandatory
-root-crate feature; it executed no tests. The encode-checked independent corpus
-at threshold infinity passes four cases with zero regressions and zero native
-contexts/bodies/promotions. The ordinary name-storage JS regression passes
-both default and unoptimized configurations (two cases). `git diff --check`
-and `scripts/agents.py check --path .` pass. No checkpoint, full corpus, Zoo
-gate or perf gate was run.
+Encode-checked linked corpus, threshold 2, filtered to
+`tier0-named-site-closures`, `tier0-class-body-context`, and
+`tier0-eval-expressions`: six cases (default/unoptimized), 193 interpreter
+entries, 63 compilations, zero failures. Exact sizing assertions pass.
+`git diff --check` and `scripts/agents.py check --path .` pass.
+No checkpoint, full corpus, Zoo, perf gate or Test262 run was performed here.
+
 Integrator Test262 directories: `language/expressions/function`,
-`language/statements/function`, `language/statements/block`,
-`language/literals/string` (the prior storage changes remain in this branch).
+`language/expressions/class`, `language/literals/string`.
 
-Risk: disabling inlining adds a call to every name conversion; measured eager
-instructions rise about 0.2% against before. Native output is unchanged.
-Remaining costs: the packed payload and body placement still grow/copy.
-Read `/data/ferro-agents/agents/mem-retained/docs/fault-sites.md`: this lane owns
-placement growth (~934 window faults), packed append (~930), raw-data copying
-(~618), and the data map (~255). Next session should size/write packed output
-in final storage, with a general native fallback. No new optimization was
-started after repairing this rejection, in keeping with one deliverable.
+Remaining costs: symbolic bodies still own emission buffers; final packing
+still copies raw bytes and names once; canonical-name hashing/ownership and
+link-time guest-memory copying remain. The count prepass adds a small operand
+walk. Unsorted hinted segments fall back to a search on first use per body.
+Next step is integrator lane-check and merge-queue validation, particularly
+small-script/eager RSS and the cycles gate under quiet conditions.

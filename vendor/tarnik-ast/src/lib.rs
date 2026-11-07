@@ -1400,8 +1400,11 @@ pub struct WatModule {
     pub exports: Vec<(String, String, Name)>,
     pub globals: Globals,
     pub data: Shared<Vec<(usize, Vec<u8>)>>,
-    // Data-only units write into their final payload; native modules keep segments.
+    // Data-only units return a packed payload; native modules keep segments.
     packed_data: Option<(usize, Vec<u8>)>,
+    // Direct preparation can retain owned segments until their final size is
+    // known, then copy each segment once into an exactly sized payload.
+    staged_packed_data: bool,
     inherited_data: Option<Shared<Vec<(usize, Vec<u8>)>>>,
     /// Offsets of the segments in `data` that hold bytes other than a
     /// string (`add_raw_data`): they are not names, so name tables and
@@ -1496,6 +1499,7 @@ impl WatModule {
             globals: Default::default(),
             data: Default::default(),
             packed_data: None,
+            staged_packed_data: false,
             inherited_data: None,
             raw_data: Default::default(),
             data_literal_keys: Vec::new(),
@@ -1723,7 +1727,20 @@ impl WatModule {
         self.packed_data = Some((self.data_offset, Vec::new()));
     }
 
+    /// Stage a data-only unit's owned segments until `take_packed_data` knows
+    /// the exact payload size. Raw segments remain in `data` for patching;
+    /// canonical names have their sole owner in `data_offsets`.
+    pub fn stage_packed_data(&mut self) {
+        self.pack_data();
+        self.staged_packed_data = true;
+    }
+
+    pub fn is_packed_data(&self) -> bool { self.packed_data.is_some() }
+
+    /// The contiguous payload, when this unit uses immediate packing.
+    /// Staged units expose their raw segments through `data` until finalization.
     pub fn packed_data(&self) -> Option<(usize, &[u8])> {
+        if self.staged_packed_data { return None; }
         self.packed_data.as_ref().map(|(base, bytes)| (*base, bytes.as_slice()))
     }
 
@@ -1733,6 +1750,7 @@ impl WatModule {
     }
 
     pub fn packed_data_mut(&mut self) -> Option<(usize, &mut [u8])> {
+        if self.staged_packed_data { return None; }
         self.packed_data.as_mut().map(|(base, bytes)| (*base, bytes.as_mut_slice()))
     }
 
@@ -1740,22 +1758,48 @@ impl WatModule {
     /// Names remain in address order, including empty names' unique addresses.
     pub fn take_packed_data(&mut self) -> (Vec<u8>, Vec<(usize, Vec<u8>)>) {
         if std::env::var_os("PROBE_ALLOCATIONS").is_some() {
+            if self.staged_packed_data {
+                eprintln!("allocation-staged: final-bytes={}; raw len={} cap={}; segment-table len={} cap={}",
+                    self.data_offset.next_multiple_of(4) - self.packed_data.as_ref().unwrap().0,
+                    self.data.iter().map(|(_, data)| data.len()).sum::<usize>(),
+                    self.data.iter().map(|(_, data)| data.capacity()).sum::<usize>(),
+                    self.data.len(), self.data.capacity());
+            }
             eprintln!("allocation-packed: {:?}; name-map len={} cap={}; name-bytes={}; relocations len={} cap={}; name-uses len={} cap={}",
                 self.packed_data_usage(), self.data_offsets.len(), self.data_offsets.capacity(),
                 self.data_offsets.keys().map(|name| name.capacity()).sum::<usize>(),
                 self.unit_data_relocations.len(), self.unit_data_relocations.capacity(),
                 self.unit_name_uses.len(), self.unit_name_uses.capacity());
         }
-        let (base, mut bytes) = self.packed_data.take().expect("packed data unit");
-        bytes.resize(self.data_offset.next_multiple_of(4) - base, 0);
-        // The unit may outlive this compiler request. Do not retain geometric
-        // growth capacity in every cached script payload.
-        bytes.shrink_to_fit();
-        // The lookup phase is complete. Release its buckets before link-record
-        // encoding builds its own temporary name-use table.
+        // Names are final. Release their lookup buckets before allocating the
+        // payload and reuse the required address ordering for sequential writes.
         let mut names: Vec<_> = std::mem::take(&mut self.data_offsets).into_iter()
             .map(|(bytes, at)| (at, bytes)).collect();
         names.sort_unstable_by_key(|(at, _)| *at);
+        let (base, mut bytes) = self.packed_data.take().expect("packed data unit");
+        let len = self.data_offset.next_multiple_of(4) - base;
+        if std::mem::take(&mut self.staged_packed_data) {
+            bytes.reserve_exact(len);
+            let mut append = |offset: usize, content: &[u8]| {
+                let at = offset.checked_sub(base).expect("packed address before base");
+                assert!(at >= bytes.len(), "overlapping staged data");
+                bytes.resize(at, 0);
+                bytes.extend_from_slice(content);
+            };
+            let mut pending_names = names.iter().peekable();
+            for (offset, content) in std::mem::take(&mut self.data) {
+                while pending_names.peek().is_some_and(|(at, _)| *at < offset) {
+                    let (at, name) = pending_names.next().unwrap();
+                    append(*at, name);
+                }
+                append(offset, &content);
+            }
+            for (at, name) in pending_names { append(*at, name); }
+        }
+        bytes.resize(len, 0);
+        // The unit may outlive this compiler request. Do not retain geometric
+        // growth capacity in every cached script payload.
+        bytes.shrink_to_fit();
         (bytes, names)
     }
 
@@ -1830,7 +1874,7 @@ impl WatModule {
     pub fn add_raw_data(&mut self, content: Vec<u8>) -> usize {
         let offset = self.data_offset;
         let len = content.len();
-        if self.packed_data.is_some() {
+        if self.packed_data.is_some() && !self.staged_packed_data {
             self.append_packed(offset, &content);
         } else {
             self.data.push((offset, content));
@@ -1845,7 +1889,7 @@ impl WatModule {
     /// bytes and must not change their length.
     pub fn add_raw_data_with(&mut self, len: usize, write: impl FnOnce(&mut [u8])) -> usize {
         let offset = self.data_offset;
-        if len > 4096 || self.packed_data.is_none() {
+        if len > 4096 || self.packed_data.is_none() || self.staged_packed_data {
             let mut content = vec![0; len];
             write(&mut content);
             return self.add_raw_data(content);
@@ -1887,7 +1931,7 @@ impl WatModule {
     pub fn _add_data_raw(&mut self, offset: usize, content: Vec<u8>) -> (usize, usize) {
         let len = content.len();
         if self.packed_data.is_some() {
-            self.append_packed(offset, &content);
+            if !self.staged_packed_data { self.append_packed(offset, &content); }
             self.data_offsets.insert(content, offset);
         } else {
             self.data_offsets.insert(content.clone(), offset);

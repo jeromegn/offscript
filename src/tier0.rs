@@ -3071,11 +3071,11 @@ pub(crate) fn place(
     bodies: HashMap<u32, Body>,
     threshold: u32,
 ) -> Result<Option<(usize, usize, Vec<(u32, String)>)>> {
-    place_inner(translator, stubs, bodies, threshold, false, jawsm::WasmTranslator::name_key)
+    place_inner(translator, stubs, bodies, threshold, false, jawsm::WasmTranslator::name_key, (0, 0))
 }
 
-fn place_direct(translator: &mut jawsm::WasmTranslator, stubs: &[direct::Stub], bodies: direct::Bodies, threshold: u32, names: &mut direct::NameKeys) -> Result<Option<(usize, usize, Vec<(u32, String)>)>> {
-    place_inner(translator, stubs, bodies, threshold, true, |translator, name| names.key(&mut translator.module, name))
+fn place_direct(translator: &mut jawsm::WasmTranslator, stubs: &[direct::Stub], bodies: direct::Bodies, threshold: u32, names: &mut direct::NameKeys, setup_counts: (usize, usize)) -> Result<Option<(usize, usize, Vec<(u32, String)>)>> {
+    place_inner(translator, stubs, bodies, threshold, true, |translator, name| names.key(&mut translator.module, name), setup_counts)
 }
 
 trait PlacementStub {
@@ -3100,9 +3100,27 @@ trait PlacementBody {
     const COMPACT_LEAVES: bool = false;
     fn leaf(&self) -> Option<deferred::Leaf> { None }
     fn into_body(self) -> Body;
+    fn placement_counts(&self, context: Option<&jawsm::lazy::BodyContext>) -> (usize, usize);
 }
 impl PlacementBody for Body {
     fn into_body(self) -> Body { self }
+    fn placement_counts(&self, context: Option<&jawsm::lazy::BodyContext>) -> (usize, usize) {
+        let private = if context.is_some_and(|c| c.private_names.iter().flatten().any(|name| !name.is_empty())) {
+            self.private_fixups.iter().filter(|(_, name)| name.is_empty()).count()
+        } else { 0 };
+        let relocations = self.fixups.len() + self.scope_keys.len() + self.layout_fixups.len() + self.jumps.len()
+            + self.layouts.iter().map(|layout| layout.bindings.len()).sum::<usize>()
+            + 1 // scope table pointer, including the empty table
+            + usize::from(self.deferred.is_some() && (!self.creations.is_empty() || self.deferred_creators))
+            + self.string_fixups.iter().filter(|&&offset| {
+                let (_, index) = Body::operand(&self.code, offset);
+                !self.strings[index].is_empty()
+            }).count()
+            + private;
+        let names = self.names.len() + self.strings.iter().filter(|text| !text.is_empty()).count()
+            + usize::from(private != 0);
+        (relocations, names)
+    }
 }
 impl PlacementBody for deferred::PreparedBody {
     const COMPACT_LEAVES: bool = true;
@@ -3110,6 +3128,13 @@ impl PlacementBody for deferred::PreparedBody {
         match self { Self::Leaf(leaf) => Some(*leaf), Self::Plan(_) | Self::Full(_) => None }
     }
     fn into_body(self) -> Body { self.into_body() }
+    fn placement_counts(&self, context: Option<&jawsm::lazy::BodyContext>) -> (usize, usize) {
+        match self {
+            Self::Leaf(_) => (1, 0),
+            Self::Full(body) => body.placement_counts(context),
+            Self::Plan(_) => unreachable!("direct creation plans expanded before placement"),
+        }
+    }
 }
 
 trait PlacementBodies<B> {
@@ -3123,7 +3148,7 @@ impl<B, S: std::hash::BuildHasher> PlacementBodies<B> for HashMap<u32, B, S> {
     fn remove(&mut self, id: &u32) -> Option<B> { self.remove(id) }
 }
 
-fn place_inner<B: PlacementBody, P: PlacementStub>(translator: &mut jawsm::WasmTranslator, stubs: &[P], mut bodies: impl PlacementBodies<B>, threshold: u32, native: bool, mut name_key: impl FnMut(&mut jawsm::WasmTranslator, &str) -> i32) -> Result<Option<(usize, usize, Vec<(u32, String)>)>> {
+fn place_inner<B: PlacementBody, P: PlacementStub>(translator: &mut jawsm::WasmTranslator, stubs: &[P], mut bodies: impl PlacementBodies<B>, threshold: u32, native: bool, mut name_key: impl FnMut(&mut jawsm::WasmTranslator, &str) -> i32, setup_counts: (usize, usize)) -> Result<Option<(usize, usize, Vec<(u32, String)>)>> {
     if stubs.is_empty() {
         // A script with no source functions can still have a data setup
         // program. Its empty directory reserves no guest bytes.
@@ -3139,6 +3164,27 @@ fn place_inner<B: PlacementBody, P: PlacementStub>(translator: &mut jawsm::WasmT
     let contextual_islands: std::collections::HashSet<_> = translator.tier0_creators.iter()
         .filter(|c| c.derived_context).filter_map(|c| c.island.map(|(kind, ordinal)| (c.owner, kind, ordinal))).collect();
     let patterns: HashMap<_, _> = translator.tier0_creators.iter().filter_map(|creator| creator.declaration.map(|ordinal| ((creator.owner, ordinal), creator.helper.clone()))).collect();
+    // Direct descriptors are unique and all bodies have finished emission.
+    // Reserve their relocation output once, rather than repeatedly copying a
+    // multi-megabyte vector as each body adds its operands. Native candidates
+    // may alias, so keep their existing incremental placement fallback.
+    let mut expected_relocations = None;
+    let mut expected_names = None;
+    if P::UNIQUE && translator.module.unit_data_base.is_some() {
+        let mut relocations = 0;
+        let mut names = 0;
+        for stub in stubs {
+            if let Some(body) = bodies.get(&stub.candidate()) {
+                let (body_relocations, body_names) = body.placement_counts(stub.context());
+                relocations += body_relocations + 1; // directory entry
+                names += body_names;
+            }
+        }
+        expected_relocations = Some(translator.module.unit_data_relocations.len() + relocations);
+        expected_names = Some(translator.module.unit_name_uses.len() + names);
+        translator.module.unit_data_relocations.reserve_exact(relocations + setup_counts.0);
+        translator.module.unit_name_uses.reserve_exact(names + setup_counts.1);
+    }
     let mut bytes = 0;
     let mut placed = foldhash::HashMap::<u32, u32>::with_capacity_and_hasher(if P::UNIQUE { 0 } else { bodies.len() }, Default::default());
     if B::COMPACT_LEAVES {
@@ -3257,7 +3303,7 @@ fn place_inner<B: PlacementBody, P: PlacementStub>(translator: &mut jawsm::WasmT
         // per-body vector and copying its records into the unit afterwards.
         let module = &mut translator.module;
         let at = (module.data_offset + 3) & !3;
-        if relocatable {
+        if relocatable && !P::UNIQUE {
             let count = body.string_fixups.len() + body.fixups.len() + body.scope_keys.len()
                 + body.layout_fixups.len() + body.jumps.len() + 2
                 + body.layouts.iter().map(|layout| layout.bindings.len()).sum::<usize>();
@@ -3375,6 +3421,10 @@ fn place_inner<B: PlacementBody, P: PlacementStub>(translator: &mut jawsm::WasmT
             .map(|(index, _)| (at + index * 4, 0)));
     }
     module.add_raw_data(directory);
+    debug_assert!(expected_relocations.is_none_or(|expected| expected == module.unit_data_relocations.len()),
+        "direct relocation sizing must match placement");
+    debug_assert!(expected_names.is_none_or(|expected| expected == module.unit_name_uses.len()),
+        "direct name-use sizing must match placement");
     if std::env::var_os("FERROSCRIPT_TIER_STATS").is_some() {
         eprintln!(
             "ferroscript-tier0: {} interpreted bodies, {bytes} header/bytecode bytes, {} directory bytes",
