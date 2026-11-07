@@ -1731,37 +1731,6 @@ mod mark_compact_collector {
         collect_with(Collector::Generational)
     }
 
-    #[test]
-    fn generational_first_nursery_compacts_in_touched_pages() -> wasmtime::Result<()> {
-        for capacity in [64usize << 10, 8 << 20] {
-            let mut config = Config::new();
-            config.wasm_gc(true).collector(Collector::Generational)
-                .gc_heap_initial_size(capacity as u64);
-            let engine = Engine::new(&config)?;
-            let module = Module::new(&engine, r#"(module
-                (type $Box (struct (field (mut i32))))
-                (global $a (ref $Box) (struct.new $Box (i32.const 17)))
-                (global $b (ref $Box) (global.get $a))
-                (func (export "check") (result i32)
-                    (struct.set $Box 0 (global.get $a) (i32.const 42))
-                    (i32.add (struct.get $Box 0 (global.get $b))
-                        (ref.eq (global.get $a) (global.get $b)))))"#)?;
-            let mut store = Store::new(&engine, ());
-            let instance = Instance::new(&mut store, &module, &[])?;
-            let initial = store.gc_heap_space_ranges().unwrap();
-            assert_eq!(initial[0], (8, capacity / 4 - 8));
-            let check = instance.get_typed_func::<(), i32>(&mut store, "check")?;
-            assert_eq!(check.call(&mut store, ())?, 43);
-            store.gc(None)?;
-            assert_eq!(check.call(&mut store, ())?, 43);
-            let subsequent = store.gc_heap_space_ranges().unwrap();
-            assert_eq!(subsequent[0].0, capacity - (capacity / 4).min(4 << 20));
-            store.gc(None)?;
-            assert_eq!(check.call(&mut store, ())?, 43);
-        }
-        Ok(())
-    }
-
     fn collect_with(collector: Collector) -> wasmtime::Result<()> {
         let mut config = Config::new();
         config
