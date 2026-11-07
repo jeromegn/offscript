@@ -6,6 +6,7 @@ default-run = "ferroscript"
 rust-version = "1.99"
 
 [dependencies]
+ferroscript-preparation-buffer = { path = "crates/preparation-buffer" }
 anyhow = "1"
 # Intl: payloads and locale services for the engine (docs/intl.md).
 ferroscript-intl-host = { path = "crates/intl-host" }
@@ -130,6 +131,7 @@ tarnik-ast = { path = "vendor/tarnik-ast" }
 tarnik = { path = "vendor/tarnik" }
 
 [patch.crates-io]
+oxc_allocator = { path = "vendor/oxc_allocator" }
 oxc_ast = { path = "vendor/oxc_ast" }
 oxc_ast_macros = { path = "vendor/oxc_ast_macros" }
 unicode-id-start = { path = "vendor/unicode-id-start" }
