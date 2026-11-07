@@ -211,7 +211,9 @@ fn prepare_with(source: &str, legacy_timers: bool, selected: &[u32], automatic: 
             }
             emitters[list].get_or_insert_with(|| ListEmitter::new(&summary.lists[list], source.len() as u32));
             if let Some(f) = catalog.functions.iter().take(1 + usize::from(list != 0)).find(|f| f.direct_eval || f.with || f.new_target || f.super_call || f.super_property) {
-                eprintln!("ferroscript-stream-context: list={list} span={:?} eval={} with={} new_target={} super_call={} super_property={}", statements[0].span(), f.direct_eval, f.with, f.new_target, f.super_call, f.super_property);
+                if super::stream_stats() {
+                    eprintln!("ferroscript-stream-context: list={list} span={:?} eval={} with={} new_target={} super_call={} super_property={}", statements[0].span(), f.direct_eval, f.with, f.new_target, f.super_call, f.super_property);
+                }
                 return Err("streamed contextual function environment");
             }
             if catalog.scopes.iter().any(|scope| scope.dynamic || scope.in_with) {
@@ -282,8 +284,10 @@ fn prepare_with(source: &str, legacy_timers: bool, selected: &[u32], automatic: 
             }
         }
     }
-    eprintln!("ferroscript-stream: lists={} statements={} fast={} passes=1 functions={} statement_bytes={} catalog_bytes={} fallback=none",
-        summary.lists.len(), replay.statements, summary.fast_statements, catalog.functions.len(), replay.peak_statement_bytes, replay.peak_catalog_bytes);
+    if super::stream_stats() {
+        eprintln!("ferroscript-stream: lists={} statements={} fast={} passes=1 functions={} statement_bytes={} catalog_bytes={} fallback=none",
+            summary.lists.len(), replay.statements, summary.fast_statements, catalog.functions.len(), replay.peak_statement_bytes, replay.peak_catalog_bytes);
+    }
     names.include_names(catalog.names.iter().map(|name| name.as_ref()));
     Ok(Prepared { catalog, root, bodies, names: names.finish(), declarations, deferred_root: false })
 }

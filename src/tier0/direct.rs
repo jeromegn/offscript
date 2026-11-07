@@ -158,6 +158,12 @@ impl<'a> NameKeys<'a> {
     }
 }
 
+/// Streaming diagnostics on stderr, only when `FERROSCRIPT_STREAM_STATS` is set (read once).
+pub(crate) fn stream_stats() -> bool {
+    static STATS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *STATS.get_or_init(|| std::env::var_os("FERROSCRIPT_STREAM_STATS").is_some_and(|value| value != "0"))
+}
+
 /// Validate every body with oxc. Unsupported bodies and script roots keep source
 /// ranges and compile on first use, without constructing a native AST here.
 pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepared>> {
@@ -172,7 +178,7 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
         };
         match prepared {
             Ok(prepared) => return Ok(Some(prepared)),
-            Err(reason) => eprintln!("ferroscript-stream: fallback={reason}"),
+            Err(reason) => if stream_stats() { eprintln!("ferroscript-stream: fallback={reason}") },
         }
     }
     prepare_with_regions(source, legacy_timers, std::env::var_os("FERROSCRIPT_STATEMENT_REGIONS").is_some_and(|value| value != "0"))
