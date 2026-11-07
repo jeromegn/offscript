@@ -93,12 +93,12 @@ pub(crate) fn with_module<T>(
     let mut parsed = oxc_parser::Parser::new(&arena, source, oxc_span::SourceType::mjs())
         .with_options(crate::early_errors::options(context))
         .parse();
-    if !parsed.diagnostics.is_empty() {
-        return Err(Syntax(format!("oxc module syntax: {:?}", parsed.diagnostics)).into());
+    if let Some(error) = parsed.diagnostics.first() {
+        return Err(Syntax(crate::early_errors::diagnostic(source, error)).into());
     }
     let checked = crate::early_errors::semantics(context).build(&parsed.program);
-    if !checked.diagnostics.is_empty() {
-        return Err(Syntax(format!("oxc module semantics: {:?}", checked.diagnostics)).into());
+    if let Some(error) = checked.diagnostics.first() {
+        return Err(Syntax(crate::early_errors::diagnostic(source, error)).into());
     }
     let catalog = crate::function_catalog::FunctionCatalog::build(
         source,

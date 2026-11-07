@@ -75,8 +75,8 @@ impl<'a> Script<'a> {
     fn prepare_context(arena: &'a oxc_allocator::Allocator, source: &'a str, track: bool, features: Option<[bool; 4]>, context: crate::early_errors::Context<'_>) -> Result<Option<Self>> {
         let parsed = oxc_parser::Parser::new(arena, source, oxc_span::SourceType::script())
             .with_options(crate::early_errors::options(context)).parse();
-        if !parsed.diagnostics.is_empty() {
-            return Err(Syntax(format!("oxc script syntax: {:?}", parsed.diagnostics)).into());
+        if let Some(error) = parsed.diagnostics.first() {
+            return Err(Syntax(crate::early_errors::diagnostic(source, error)).into());
         }
         if !jawsm::oxc::supports_script(&parsed.program) {
             anyhow::ensure!(!assert_no_boa(), "oxc eager script rejected syntax");
@@ -85,8 +85,8 @@ impl<'a> Script<'a> {
         }
         let checked = crate::early_errors::semantics(context)
             .with_stats(crate::early_errors::capacity_stats(source, arena, parsed.semantic_identifiers)).build(&parsed.program);
-        if !checked.diagnostics.is_empty() {
-            return Err(Syntax(format!("oxc eager script semantics: {:?}", checked.diagnostics)).into());
+        if let Some(error) = checked.diagnostics.first() {
+            return Err(Syntax(crate::early_errors::diagnostic(source, error)).into());
         }
         if let Some(error) = crate::early_errors::contextual_error(&parsed.program, checked.semantic.scoping(), context) {
             return Err(Syntax(error).into());
