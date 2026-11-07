@@ -31,38 +31,47 @@ impl StaticNames {
 /// UTF-16 ordering. All retained names belong to this preparation transaction.
 #[derive(Default)]
 pub(crate) struct StaticNameSet {
-    short: HashSet<compact_str::CompactString>,
+    tiny: u128,
+    ascii: HashSet<compact_str::CompactString>,
     wide: HashSet<Vec<u16>>,
 }
 impl StaticNameSet {
     fn units(&mut self, units: Vec<u16>) {
-        if units.len() <= 22 && units.iter().all(|&u| u < 128) {
-            let mut bytes = [0; 22];
-            for (byte, &unit) in bytes.iter_mut().zip(&units) { *byte = unit as u8; }
-            self.short.insert(std::str::from_utf8(&bytes[..units.len()]).unwrap().into());
+        if units.len() == 1 && units[0] < 128 { self.tiny |= 1 << units[0]; return; }
+        if units.iter().all(|&u| u < 128) {
+            let mut text = compact_str::CompactString::with_capacity(units.len());
+            for unit in units { text.push(char::from(unit as u8)); }
+            self.ascii.insert(text);
         } else { self.wide.insert(units); }
     }
-    pub(crate) fn include(&mut self, names: StaticNames) {
-        match names {
-            StaticNames::Ascii(names) => for name in names {
-                match name {
-                    StaticName::Short { bytes, len } => {
-                        self.short.insert(std::str::from_utf8(&bytes[..len as usize]).unwrap().into());
-                    }
-                    StaticName::Utf16(units) => self.units(units.into_vec()),
-                }
-            },
-            StaticNames::Utf16(names) => for units in names { self.units(units); },
+    fn insert(&mut self, name: &str) {
+        if name.is_ascii() {
+            // Minified locals dominate repeated spellings. A one-byte name
+            // needs neither hashing nor an owned key until final placement.
+            if name.len() == 1 { self.tiny |= 1 << name.as_bytes()[0]; return; }
+            // Long repeated spellings must not allocate an owned string just
+            // to discover that the transaction already retains this name.
+            if !self.ascii.contains(name) { self.ascii.insert(name.into()); }
         }
+        else { self.wide.insert(name.encode_utf16().collect()); }
     }
-    pub(crate) fn finish(self) -> StaticNames {
-        if self.wide.iter().all(|name| name.iter().all(|&unit| unit < 128)) {
-            let mut names: Vec<_> = self.short.into_iter().map(|name| StaticName::ascii(&name))
-                .chain(self.wide.into_iter().map(|units| StaticName::Utf16(units.into_boxed_slice()))).collect();
-            names.sort_unstable_by(|a, b| a.with_units(|a| b.with_units(|b| a.cmp(b))));
-            StaticNames::Ascii(names)
+    pub(crate) fn include_names<'a>(&mut self, names: impl IntoIterator<Item = &'a str>) {
+        for name in names { self.insert(name); }
+    }
+    pub(crate) fn finish(mut self) -> StaticNames {
+        while self.tiny != 0 {
+            let byte = [self.tiny.trailing_zeros() as u8];
+            self.tiny &= self.tiny - 1;
+            self.ascii.insert(std::str::from_utf8(&byte).unwrap().into());
+        }
+        if self.wide.is_empty() {
+            // Sort ASCII spellings directly. Do not decode both operands into
+            // temporary UTF-16 buffers on every comparison.
+            let mut names: Vec<_> = self.ascii.into_iter().collect();
+            names.sort_unstable();
+            StaticNames::Ascii(names.into_iter().map(|name| StaticName::ascii(&name)).collect())
         } else {
-            let mut names: Vec<_> = self.short.into_iter().map(|name| name.encode_utf16().collect())
+            let mut names: Vec<_> = self.ascii.into_iter().map(|name| name.encode_utf16().collect())
                 .chain(self.wide).collect();
             names.sort_unstable();
             StaticNames::Utf16(names)
@@ -107,6 +116,13 @@ pub(crate) struct PreparationNames<'a> {
     utf16: std::collections::BTreeSet<Vec<u16>>,
 }
 impl PreparationNames<'_> {
+    /// Whole-transaction union: retain each spelling once, with no per-
+    /// statement sort, descriptor vector or UTF-16 round trip.
+    pub fn into_stream_names(self, names: &mut StaticNameSet) -> HashSet<u32> {
+        for name in self.values { names.insert(name); }
+        for units in self.utf16 { names.units(units); }
+        self.declarations
+    }
     pub fn into_names(self, catalog: &FunctionCatalog) -> (StaticNames, HashSet<u32>) {
         // Deduplicate UTF-8 spellings before decoding: the catalog overlaps
         // names collected from syntax. Decode ASCII with an exact-size
@@ -153,11 +169,11 @@ struct Build<'s, 'a> {
     context_barriers: Vec<usize>,
     synthetic_scopes: Vec<u32>,
     // Captures are assembled once, then flattened without per-function maps.
-    buffers: crate::preparation_memory::Catalog,
+    buffers: &'s mut crate::preparation_memory::CatalogBuffers,
     static_names: Option<PreparationNames<'a>>,
     collect_declarations: bool,
     preparsed_scopes: &'a [oxc_ast::preparse::ScopeSummary<'a>],
-    streamed_statements: Option<(Option<u32>, &'a [Statement<'a>])>,
+    streamed_statements: Option<(Option<u32>, oxc_ast::preparse::Statements<'a>)>,
 }
 impl<'s, 'a: 's> Build<'s, 'a> {
     fn static_name(&mut self, name: &'a str) {
@@ -775,10 +791,25 @@ impl FunctionCatalog {
     pub(crate) fn build_streamed<'a>(source: &str, program: &'a Program<'a>, semantic: &Scoping,
         packets: &'a [oxc_ast::preparse::ScopeSummary<'a>], body: Option<u32>, statements: &'a [Statement<'a>],
     ) -> (Self, PreparationNames<'a>) {
-        let (catalog, names) = Self::build_inner(source, program, semantic, Some(PreparationNames::default()), true, packets, Some((body, statements)));
+        let (catalog, names) = Self::build_inner(source, program, semantic, Some(PreparationNames::default()), true, packets, Some((body, oxc_ast::preparse::Statements::Slice(statements))));
         (catalog, names.unwrap())
     }
-    fn build_inner<'a>(source: &str, program: &'a Program<'a>, semantic: &Scoping, static_names: Option<PreparationNames<'a>>, direct: bool, preparsed_scopes: &'a [oxc_ast::preparse::ScopeSummary<'a>], streamed_statements: Option<(Option<u32>, &'a [Statement<'a>])>) -> (Self, Option<PreparationNames<'a>>) {
+    fn build_inner<'a>(source: &str, program: &'a Program<'a>, semantic: &Scoping, static_names: Option<PreparationNames<'a>>, direct: bool, preparsed_scopes: &'a [oxc_ast::preparse::ScopeSummary<'a>], streamed_statements: Option<(Option<u32>, oxc_ast::preparse::Statements<'a>)>) -> (Self, Option<PreparationNames<'a>>) {
+        let mut buffers = crate::preparation_memory::Catalog::new();
+        Self::build_reusing(source, program, semantic, static_names, direct, preparsed_scopes, streamed_statements, Self::default(), &mut buffers)
+    }
+    pub(crate) fn build_streamed_reusing<'a>(source: &str, program: &'a Program<'a>, semantic: &Scoping,
+        packets: &'a [oxc_ast::preparse::ScopeSummary<'a>], body: Option<u32>, statements: &'a [&'a Statement<'a>],
+        catalog: Self, buffers: &mut crate::preparation_memory::CatalogBuffers,
+    ) -> (Self, PreparationNames<'a>) {
+        let (catalog, names) = Self::build_reusing(source, program, semantic, Some(PreparationNames::default()), true,
+            packets, Some((body, oxc_ast::preparse::Statements::Refs(statements))), catalog, buffers);
+        (catalog, names.unwrap())
+    }
+    fn build_reusing<'a>(source: &str, program: &'a Program<'a>, semantic: &Scoping, static_names: Option<PreparationNames<'a>>, direct: bool,
+        preparsed_scopes: &'a [oxc_ast::preparse::ScopeSummary<'a>], streamed_statements: Option<(Option<u32>, oxc_ast::preparse::Statements<'a>)>,
+        catalog: Self, buffers: &mut crate::preparation_memory::CatalogBuffers,
+    ) -> (Self, Option<PreparationNames<'a>>) {
         #[cfg(test)]
         let check_legacy = std::env::var_os("FERROSCRIPT_CATALOG_CHECK_LEGACY").is_some();
         // Root bindings and unresolved spellings are distinct and disjoint.
@@ -789,7 +820,7 @@ impl FunctionCatalog {
         let name_capacity = root_names.max((semantic.symbols_len() + unresolved).min(256));
         let mut build = Build {
             source,
-            catalog: Self::default(),
+            catalog,
             semantic,
             names: HashMap::with_capacity(name_capacity),
             scope_stack: Vec::new(),
@@ -798,7 +829,7 @@ impl FunctionCatalog {
             delayed: 0,
             context_barriers: Vec::new(),
             synthetic_scopes: Vec::new(),
-            buffers: crate::preparation_memory::Catalog::new(),
+            buffers,
             static_names,
             collect_declarations: direct,
             preparsed_scopes,

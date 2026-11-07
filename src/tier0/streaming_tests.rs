@@ -9,6 +9,10 @@ use oxc_span::{GetSpan, SourceType};
 type Lists = BTreeMap<Option<u32>, Vec<String>>;
 
 fn snapshots(source: &str, bodies: &[u32]) {
+    snapshots_group(source, bodies, 1);
+}
+
+fn snapshots_group(source: &str, bodies: &[u32], count: usize) {
     let arena = Allocator::new();
     let mut parsed = Parser::new(&arena, source, SourceType::script()).parse();
     assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
@@ -28,15 +32,16 @@ fn snapshots(source: &str, bodies: &[u32]) {
     let mut actual = Lists::new();
     let mut stack = Vec::new();
     let stream_arena = Allocator::new();
-    let result = Parser::new(&stream_arena, source, SourceType::script()).parse_statements(bodies, &mut |event| {
+    let result = Parser::new(&stream_arena, source, SourceType::script()).parse_statement_groups(bodies, false, count, &mut |event| {
         match event {
+            StatementEvent::Header { .. } => {}
             StatementEvent::Begin { body } => {
                 stack.push(body);
                 actual.insert(body, Vec::new());
             }
-            StatementEvent::Statement { body, statement, .. } => {
+            StatementEvent::Statement { body, group, .. } => {
                 assert_eq!(stack.last(), Some(&body));
-                actual.get_mut(&body).unwrap().push(format!("{statement:?}"));
+                actual.get_mut(&body).unwrap().extend(group.iter().map(|statement| format!("{statement:?}")));
             }
             StatementEvent::Directive { body, directive } => {
                 assert_eq!(stack.last(), Some(&body));
@@ -49,6 +54,23 @@ fn snapshots(source: &str, bodies: &[u32]) {
     assert!(!result.needs_full_parse, "unexpected rewind: {source}");
     assert!(stack.is_empty());
     assert_eq!(actual, oracle.lists, "streamed syntax differs");
+}
+
+#[test]
+fn streaming_groups_preserve_nested_lists_and_bound_storage() {
+    let source = include_str!("../../tests/js/tier0-stream-flat-objects.js");
+    for count in [2, 8, 32] { snapshots_group(source, &[source.find('{').unwrap() as u32], count); }
+    let source = "var a = {x: 1, y: [2,3]};\n".repeat(20_000);
+    let arena = Allocator::new();
+    let mut statements = 0;
+    let result = Parser::new(&arena, &source, SourceType::script())
+        .parse_statement_groups(&[], false, 32, &mut |event| {
+            if let StatementEvent::Statement { group, .. } = event { statements += group.len(); }
+        }).unwrap();
+    assert_eq!(statements, 20_000);
+    assert!(result.diagnostics.is_empty() && !result.needs_full_parse);
+    assert!(result.peak_statement_bytes < 80 << 10, "{}", result.peak_statement_bytes);
+    assert!(arena.used_bytes() < 8192, "stable arena grew: {}", arena.used_bytes());
 }
 
 #[test]

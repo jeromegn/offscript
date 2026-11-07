@@ -1,0 +1,29 @@
+{
+  "id": "0d10e035f540d6e69e9044f2c03404b3b179a36b17e35f367da031853c1936fe",
+  "label": "BigInt literal property and class keys; object, class and Annex B, optimized",
+  "reference_only": false,
+  "source_revision": "introducing-commit",
+  "recorded_utc": "2026-11-07T21:52:32.945978+00:00",
+  "series": {
+    "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+    "selection": "ea3f06aa82d5099b78f338193052091c9b8a7008e494f70a1ca5d347fa2dd77a",
+    "adapter": "e87bd64690d22de66eeeb2bea312426afcf27cf9c99fdfffad6c4fbc9c238614",
+    "protocol": "structured",
+    "timeout": 90.0,
+    "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+  },
+  "report": "target/test262-agent/20261107T213330.401502318Z",
+  "binary_sha256": "ebbfabb095a25d6a1506fc71eeacc18ab9026e97d7ebd3434d29424ec3b03dde",
+  "result_integrity": "sha256",
+  "files": 6279,
+  "variants": 11587,
+  "statuses": {
+    "pass": 11585,
+    "unsupported-compiler": 2
+  },
+  "positive": {
+    "pass": 10056,
+    "unsupported-compiler": 2
+  },
+  "files_all_variants_pass": 6278
+}

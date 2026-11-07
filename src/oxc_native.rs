@@ -25,6 +25,7 @@ pub(crate) struct Script<'a> {
     retain_source: bool,
     pub features: Option<[bool; 4]>,
     identity: Option<(u64, u32)>,
+    pub tiered_eval: Option<Vec<crate::tier0::LeafEvalBody>>,
 }
 
 impl<'a> Script<'a> {
@@ -48,11 +49,19 @@ impl<'a> Script<'a> {
     }
 
     pub fn prepare_eval(arena: &'a oxc_allocator::Allocator, source: &'a str, context: crate::early_errors::Context<'_>) -> Result<Option<Self>> {
+        Self::prepare_eval_mode(arena, source, context, false)
+    }
+
+    pub fn prepare_tiered_eval(arena: &'a oxc_allocator::Allocator, source: &'a str, context: crate::early_errors::Context<'_>) -> Result<Option<Self>> {
+        Self::prepare_eval_mode(arena, source, context, true)
+    }
+
+    fn prepare_eval_mode(arena: &'a oxc_allocator::Allocator, source: &'a str, context: crate::early_errors::Context<'_>, tiered: bool) -> Result<Option<Self>> {
         // Check without caller-private names first: string/comment tokens and
         // classes declaring their own names do not require a caller environment.
         // Only a failed cold parse needs to materialize the validation grant.
         let script = match Self::prepare_context(arena, source, false, None,
-            crate::early_errors::Context { private_names: &[], ..context }) {
+            crate::early_errors::Context { private_names: &[], ..context }, tiered) {
             Err(_) if !context.private_names.is_empty() && source.as_bytes().contains(&b'#') => {
                 crate::early_errors::validate(source, false, context).map_err(Syntax)?;
                 anyhow::bail!("oxc eval needs its caller's private environment");
@@ -69,10 +78,10 @@ impl<'a> Script<'a> {
     }
 
     fn prepare_mode(arena: &'a oxc_allocator::Allocator, source: &'a str, track: bool, features: Option<[bool; 4]>) -> Result<Option<Self>> {
-        Self::prepare_context(arena, source, track, features, Default::default())
+        Self::prepare_context(arena, source, track, features, Default::default(), false)
     }
 
-    fn prepare_context(arena: &'a oxc_allocator::Allocator, source: &'a str, track: bool, features: Option<[bool; 4]>, context: crate::early_errors::Context<'_>) -> Result<Option<Self>> {
+    fn prepare_context(arena: &'a oxc_allocator::Allocator, source: &'a str, track: bool, features: Option<[bool; 4]>, context: crate::early_errors::Context<'_>, tiered: bool) -> Result<Option<Self>> {
         let parsed = oxc_parser::Parser::new(arena, source, oxc_span::SourceType::script())
             .with_options(crate::early_errors::options(context)).parse();
         if let Some(error) = parsed.diagnostics.first() {
@@ -99,7 +108,13 @@ impl<'a> Script<'a> {
             (catalog, Some(names))
         } else { (FunctionCatalog::build(source, &parsed.program, checked.semantic.scoping()), None) };
         catalog.inherit_context(context);
-        Ok(Some(Self { program: parsed.program, catalog, source, static_names, retain_source: true, features, identity: None }))
+        let tiered_eval = if tiered {
+            // Reject before lowering any IR. The compatibility outliner still
+            // owns creation, pattern and native-island helpers.
+            let Some(bodies) = crate::tier0::leaf_eval_bodies(&parsed.program, checked.semantic.scoping(), &catalog) else { return Ok(None) };
+            Some(bodies)
+        } else { None };
+        Ok(Some(Self { program: parsed.program, catalog, source, static_names, retain_source: true, features, identity: None, tiered_eval }))
     }
 
     /// Probes introduce references that may capture an existing local binding.

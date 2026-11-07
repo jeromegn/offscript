@@ -321,6 +321,13 @@ impl<'a, C: ParserConfig> Syntax<'_, 'a, C> {
         if name == "eval" || Some(name) == self.private_name || (write && name == "arguments") {
             return None;
         }
+        // A function-root binding makes this an own-body local even when a
+        // nested lexical region shadows it. Such uses cannot become free:
+        // avoid retaining them only to resolve and discard them in finish.
+        // Forward declarations still resolve in finish, as do block locals.
+        if self.bindings.contains_key(name) {
+            return Some(());
+        }
         self.references
             .entry((name, self.block_scope))
             .and_modify(|(_, r, w, last)| {
