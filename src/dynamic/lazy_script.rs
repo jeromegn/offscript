@@ -56,6 +56,12 @@ impl LazyScriptSnapshot {
         script_index: usize, lazy: crate::lazy::LazyOptions) -> Self {
         Self { snapshot: ScriptSnapshot::independent(variant, options, source), lazy, script_index }
     }
+    pub(crate) fn source(&self) -> &str { &self.snapshot.request.body }
+    pub(crate) fn register_source(&self) {
+        crate::script_sources::with_snapshot_source(&self.snapshot.request, || {
+            crate::script_sources::register(self.source());
+        });
+    }
     pub fn encode(&self) -> Result<Vec<u8>> { Ok(postcard::to_allocvec(self)?) }
     pub fn decode(bytes: &[u8]) -> Result<Self> { Ok(postcard::from_bytes(bytes)?) }
     /// All executable inputs, without process-local memoization IDs. The host

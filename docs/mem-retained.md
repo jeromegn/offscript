@@ -1,91 +1,90 @@
-# Fault attribution and lazy-link metadata
+# Owned source transfer and remaining fault sites
 
-Branch: `agent/mem-retained`; resumed after the accidental interruption.
-Attribution commit: `8f5f9926`; latest trunk merged by `41f2d596`.
-See [fault-sites.md](fault-sites.md) for per-path ownership, counts and allocator
-selection. The full fault-path TSVs and raw captures remain in
-`target/fault-sites/` in this worktree for the other lanes.
+Branch: `agent/mem-retained`; parent `541552f9` (direct lazy metadata encoding).
+This session removes the CLI's large source snapshot copy. Full attribution:
+[fault-sites.md](fault-sites.md). No unit format or cache identity changed.
 
-## Cost and change
+## Cost and ownership
 
-The cold CLI page serializes a ScriptUnit into an intermediate Vec, then copies
-that byte string into outer LazyScriptUnit metadata. The outer Vec can also
-reallocate while appending descriptors. The fault trace attributes 1,106 faults
-to inner serialization and 1,236 to the outer bulk copy, plus 243 to outer
-serialization/growth. These are separate first-touch samples, not a prediction
-that all of those faults can disappear.
+The CLI already owns the file's String, but previously registered that buffer
+and copied it again into LazyScriptSnapshot. The page copies 2,668,373 bytes
+once per cold preparation. Program descriptors can already share a compact,
+source-only snapshot request with the bounded reflection registry.
 
-Lazy metadata now counts its nested fields with postcard's Size flavor, reserves
-one final Vec, and serializes the fields directly into it. Bulk data and encoded
-descriptors use serialize_bytes, so sizing reads lengths without walking their
-bytes. Names, dependencies and sites are visited twice; descriptor encoding and
-the one final payload copy remain. No cache, pool or retained capacity is added.
-The temporary nested unit Vec and final-buffer growth are removed.
+`run_lazy_program_owned_with_reclaimers` transfers large tier-0 inputs into that
+snapshot. A cached visit registers the shared request before descriptor decode;
+a rejected cache entry reuses the same snapshot for compilation. Borrowed APIs
+keep their copy-on-preparation behavior. Native-only and <64 KiB inputs retain
+the original registration/startup allocation order: small snapshots cannot use
+the existing request-sharing policy, and an initial small-script cycle check
+motivated this guard.
 
-The bytes remain identical to lazy-link-v1, including the nested byte-string
-length. ScriptUnit uses the same field tuple as before. No unit format or cache
-identity changes; old cache entries remain readable.
+The existing 64 MiB registry limit, request-capacity accounting and oversized
+capacity fallback remain in force. No queue, pool or new cache is introduced.
+The snapshot's immutable request is retained only through source owners; its
+LazyOptions and serialization scratch are not retained with the source.
 
-## Recovered measurements
+## Measurements
 
-These measurements survived the interrupted session: release before/metadata
-binaries, three alternating pairs, CPU 10, one compiler/Rayon thread, quick
-units, fixed runtime/engine caches warm and script cache cold. Exact stdout was
-checked. Evidence: `target/fault-sites/metadata-cli.json`, binaries `cli-before`
-and `cli-metadata`, fixture `page.js` matching e2e.py's concatenated page.
-The later trunk merge changes parser handling and was not remeasured here;
-these numbers isolate the metadata change on the earlier merged base.
+Release CLI, default jemalloc, CPU 10, one compiler/Rayon thread, quick units.
+Five alternating before/final pairs; fixed runtime/engine caches warm, script
+units cold. Fixture matches e2e.py's concatenated dom-shim/base/check page.
+Exact stdout was checked. Direct-child wait4 medians (KiB and milliseconds):
 
-Direct-child wait4 medians (RSS in KiB; CPU time in ms):
-
-| Workload | Process faults before -> after | Peak RSS before -> after | User before -> after | Sys before -> after |
+| Workload | Process minor faults | Peak RSS | User | Sys |
 | --- | ---: | ---: | ---: | ---: |
-| print(0), CLI | 1,557 -> 1,558 | 18,144 -> 18,152 | 3.637 -> 3.836 | 5.399 -> 4.771 |
-| page, CLI | 22,251 -> 21,052 | 83,196 -> 78,148 | 147.201 -> 141.738 | 45.987 -> 38.913 |
+| print(0), before -> final | 1,564 -> 1,565 | 18,168 -> 18,588 | 3.019 -> 4.157 | 5.972 -> 4.151 |
+| page, before -> final | 21,010 -> 19,981 | 78,004 -> 74,660 | 135.690 -> 138.670 | 54.818 -> 53.435 |
 
-Page process faults decrease 5.39%; peak decreases 6.07%. Small-script memory
-and faults are effectively flat. Timing is noisy on the shared host.
-Separate perf-stat runs (not wait4 totals including perf's own overhead):
+Page faults fall 4.90%; peak RSS falls 4.29%. Earlier independent three-pair
+runs on CPUs 10 and 11 also reduced page faults by roughly 1,000 and RSS by
+3.5–3.9 MiB. Sys/user timing is noisy; no runtime speedup is established.
+Separate perf-stat medians from the final five pairs:
 
-| Workload | Process faults before -> after | Instructions before -> after | Cycles before -> after |
+| Workload | User page faults | Instructions | User cycles |
 | --- | ---: | ---: | ---: |
-| print(0), CLI | 1,544 -> 1,543 | 46,085,793 -> 46,023,248 | 20,139,924 -> 20,060,228 |
-| page, CLI | 21,599 -> 20,405 | 1,171,165,783 -> 1,169,101,842 | 715,342,943 -> 720,002,181 |
+| print(0), before -> final | 1,546 -> 1,550 | 46,022,889 -> 46,085,144 | 19,199,691 -> 19,135,537 |
+| page, before -> final | 20,359 -> 19,313 | 1,169,136,624 -> 1,166,815,540 | 716,772,881 -> 726,053,222 |
 
-Page cycles +0.65%; no cycle improvement is established. ELF bytes decrease
-88,905,928 -> 88,903,560. The summary printer in measure-cli.py failed because
-perf named its event page-faults:u; all runs and the saved JSON completed, and
-the medians above were recovered from that JSON without rerunning workloads.
+Page cycles +1.29%, instructions -0.20%; print cycles -0.33%, instructions
++0.14%. ELF bytes: 88,903,560 -> 88,933,632. The probe's borrowed source
+path is unchanged: no base.js preparation
+window/process improvement is claimed. Bare base.js cannot execute without its
+DOM shim; the page supplies it.
 
-The unchanged tier0_prepare probe never calls link_metadata, so base.js process
-and windowed preparation improvements are **not expected or claimed** for this
-win. Its attribution baseline remains 20,795 process / 17,839 total-window
-fault samples (frame-pointer instrumented); do not compare those with unmodified
-release performance numbers. No new checkpoint measurements were run after
-resuming, per the lane instructions. The integrator should measure the merged
-head for base.js, print(0), and the page, including windowed counters.
+Evidence: `target/fault-next/final-cli.json`, `measure-final.log`, retained
+`cli-before`/`cli-final` binaries and fixture files. Prior noisy/unguarded runs
+are retained separately, not mixed into these medians. Redundant per-sample
+runtime caches were deleted to recover disk space; seeds and results remain.
 
-## Validation and handoff
+The paired LD_PRELOAD copy diagnostic (`copies2-{before,owned}.tsv`) confirms
+one 2,668,373-byte/652-fault source copy -> none. Diagnostic totals are not
+performance numbers: the interposer changes allocator reuse. Guest data still
+copies 4,459,228 bytes (1,089 diagnostic faults); final metadata still copies
+that payload plus 931,698 descriptor bytes (another 1,089 + 228). These explain
+remaining work, not the full process delta.
 
-The focused metadata regression checks byte-for-byte legacy encoding with
-nonempty names/dependencies and payload sizes 0, 127, 128, 16,383, 16,384 and
-1 MiB, exact requested capacity, and a real LazyScriptUnit restore/reencode.
-All four source-ownership/metadata tests pass. The restored namespace test
-passes across both optimization settings and independent/dependent units.
-`git diff --check` and `scripts/agents.py check --path .` pass. An initial
-misplaced test filter started the full library suite; that run was stopped
-and is not claimed as a completed check. No Test262 run was needed for this
-serialization-only change.
+## Validation and next step
 
-Test262 directories for lane-check: `built-ins/Function/prototype/toString` and
-`language/function-code`; serialization itself is covered by the Rust tests.
-No Test262 runner, adapter, agent scripts, gates or progress ledgers changed.
+The owned-source Rust regression checks original-buffer identity while retaining
+the prepared program (safe against unrelated registry eviction), independent
+realm execution, cached restore, Unicode reflection, threshold 2 promotion and
+threshold inf interpretation, plus native-only fallback. Existing four source
+ownership/metadata tests cover oversized capacity, error pin cleanup and exact
+legacy metadata bytes. Borrowed standalone shell checks cover the existing API.
+All seven focused Rust tests passed, as did `git diff --check` and
+`scripts/agents.py check --path .`.
+No Test262 semantics changed; lane-check selections:
+`built-ins/Function/prototype/toString`, `language/function-code`.
 
-The QuickJS-NG fault target is still unmet. This change removes CLI cache-write
-scratch; the required guest-memory copy (about 1,100 base/page faults), probe
-source/runtime copies, parse/semantic first touches and emitter allocations
-remain. mem-prep owns parse/semantic/catalog; prep-wall owns emitter, setup,
-placement and encoding. A guest zero-copy design requires different Wasm memory
-ownership and must preserve independent realms; it is not a local buffer fix.
-The gate uses System/glibc, matching the inspected Linux Bowser build. CLI
-jemalloc results cannot be transferred numerically to that probe configuration.
+An early test invocation put its filter before `--` and unintentionally started
+the full library suite; it was stopped. Its interrupted incremental artifacts
+caused a linker failure; the affected local incremental directory was removed
+and focused rebuilds passed. No full suite result is claimed.
+
+Next local candidate: stream final lazy cache metadata to the atomic cache
+writer, avoiding its final multi-megabyte serialization buffer while preserving
+the embedding Vec API. The trace directly supports its copy cost. Eliminating
+the guest copy instead needs mapping/ownership changes and must preserve
+per-realm relocation, mutation and isolation. GC first touches and ELF startup
+remain. Compiler pooling, gates, adapters and agent scripts were not changed.

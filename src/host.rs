@@ -265,15 +265,49 @@ pub fn run_lazy_program_with_reclaimers(
     release_compiler_memory: Option<fn() -> bool>,
     release_native_view_memory: Option<fn() -> bool>,
 ) -> anyhow::Result<String> {
+    run_lazy_source_with_reclaimers(std::borrow::Cow::Borrowed(source), lazy, options,
+        release_compiler_memory, release_native_view_memory)
+}
+
+/// Run an owned script, transferring its source buffer into tier-0 preparation.
+/// Cached scripts share their snapshot with the source registry; the native
+/// fallback transfers the source directly to that registry.
+pub fn run_lazy_program_owned_with_reclaimers(
+    source: String,
+    lazy: &crate::lazy::LazyOptions,
+    options: RunOptions,
+    release_compiler_memory: Option<fn() -> bool>,
+    release_native_view_memory: Option<fn() -> bool>,
+) -> anyhow::Result<String> {
+    // Small snapshot sources use compact owned registry text rather than
+    // sharing a request. Keep their existing startup allocation order, and
+    // transfer native-only inputs directly to the registry as before.
+    if source.len() < 64 << 10 || !lazy.tier_threshold.is_some_and(|threshold| threshold != 0) {
+        let source = crate::script_sources::register_owned(source);
+        return run_lazy_program_with_reclaimers(&source, lazy, options,
+            release_compiler_memory, release_native_view_memory);
+    }
+    run_lazy_source_with_reclaimers(std::borrow::Cow::Owned(source), lazy, options,
+        release_compiler_memory, release_native_view_memory)
+}
+
+fn run_lazy_source_with_reclaimers(
+    source: std::borrow::Cow<'_, str>,
+    lazy: &crate::lazy::LazyOptions,
+    options: RunOptions,
+    release_compiler_memory: Option<fn() -> bool>,
+    release_native_view_memory: Option<fn() -> bool>,
+) -> anyhow::Result<String> {
     (|| -> Result<String> {
         let js = crate::JavascriptOptions::default();
         let engine = run_engine(&options)?;
         if lazy.tier_threshold.is_some_and(|threshold| threshold != 0) {
             let shell = crate::units::tier0_program_shell(&engine, js)
                 .map_err(|error| wasmtime::format_err!("{error:#}"))?;
+            let source_len = source.len();
             let (unit, module, prepared) = crate::units::tier0_program_script(&engine, source, js, lazy)
                 .map_err(|error| wasmtime::format_err!("{error:#}"))?;
-            if prepared && source.len() >= 1 << 20
+            if prepared && source_len >= 1 << 20
                 && (release_compiler_memory.is_some() || release_native_view_memory.is_some()) {
                 crate::units::on_compiler_thread(|| {
                     // The unit owns its link inputs. The host may retain a
@@ -290,6 +324,14 @@ pub fn run_lazy_program_with_reclaimers(
             crate::load_timings::mark("program native");
             return run_module_with_script(&engine, &shell, options, Some((unit, module)));
         }
+        let registered;
+        let source = match source {
+            std::borrow::Cow::Borrowed(source) => source,
+            std::borrow::Cow::Owned(source) => {
+                registered = crate::script_sources::register_owned(source);
+                &registered
+            }
+        };
         let (module, _program, prepared) = match crate::units::cached_lazy_module(&engine, source, js, lazy) {
             Some((module, program)) => (module, program, false),
             None => {
@@ -1171,12 +1213,50 @@ mod host_entry_tests {
             let shell = crate::units::tier0_program_shell(&engine, options).unwrap();
             assert!(!engine.ferroscript_compiler_initialized(), "fixed shell cache miss");
             let (unit, module, _) = crate::units::tier0_program_script(
-                &engine, "function answer() { return 42; } print(answer());", options, &lazy,
+                &engine, "function answer() { return 42; } print(answer());".into(), options, &lazy,
             ).unwrap();
             assert!(!engine.ferroscript_compiler_initialized(), "fixed entry cache miss");
             let output = super::run_module_with_script(&engine, &shell, Default::default(), Some((unit, module))).unwrap();
             assert_eq!(output, "42\n");
             assert!(!engine.ferroscript_compiler_initialized());
+        });
+    }
+
+    #[test]
+    fn owned_lazy_source_survives_preparation_cache_and_promotion() {
+        run(|| {
+            for threshold in [2, u32::MAX] {
+                for value in ["owned-ascii", "owned-🙂"] {
+                    let lazy = crate::lazy::LazyOptions {
+                        tier_threshold: Some(threshold), batch_bytes: 1, ..Default::default()
+                    };
+                    let function = format!("function ownedSource() {{ return '{value}'; }}");
+                    let mut source = format!("{function}\nprint(ownedSource() + ' ' + ownedSource() + ' ' + ownedSource.toString());\n// {threshold} ");
+                    source.extend(std::iter::repeat_n('x', 70_000));
+                    source.shrink_to_fit();
+                    let address = source.as_ptr();
+                    let expected = format!("{value} {value} {function}\n");
+                    // Keep the prepared program while checking ownership:
+                    // unrelated tests may evict its registry entry meanwhile.
+                    let engine = super::run_engine(&Default::default()).unwrap();
+                    let shell = crate::units::tier0_program_shell(&engine, Default::default()).unwrap();
+                    let (unit, module, _) = crate::units::tier0_program_script(
+                        &engine, std::borrow::Cow::Owned(source), Default::default(), &lazy).unwrap();
+                    let retained = unit.program.scripts[0].text.clone();
+                    assert_eq!(retained.as_ptr(), address, "source buffer was copied");
+                    assert_eq!(super::run_module_with_script(&engine, &shell, Default::default(),
+                        Some((unit, module))).unwrap(), expected);
+                    // Restore the same source in another realm through the
+                    // public owned entry, preserving reflection and promotion.
+                    assert_eq!(super::run_lazy_program_owned_with_reclaimers(
+                        retained.to_string(), &lazy, Default::default(), None, None).unwrap(), expected);
+                    assert_eq!(retained.as_ptr(), address);
+                }
+            }
+            // The owned entry also preserves native-only lazy execution.
+            assert_eq!(super::run_lazy_program_owned_with_reclaimers(
+                "function ownedNative() { return 42; } print(ownedNative());".into(),
+                &Default::default(), Default::default(), None, None).unwrap(), "42\n");
         });
     }
 

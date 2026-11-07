@@ -148,3 +148,50 @@ peak RSS 83,196 -> 78,148 KiB; sys CPU 45.987 -> 38.913 ms. See
 [mem-retained.md](mem-retained.md) for methodology, unchanged probe coverage
 and remaining costs. The required guest data copy and public mutable runtime
 Vec remain; zero-copy guest linking needs a separate memory-ownership design.
+
+## Owned-source cut and fresh attribution
+
+After `541552f9`, the CLI now transfers its owned large tier-0 source into
+LazyScriptSnapshot; compact snapshots share their request with the reflection
+registry. Small/native-only scripts retain the previous startup registration
+order. Borrowed APIs, wire formats, registry bounds and oversized-capacity
+fallbacks are unchanged. See [mem-retained.md](mem-retained.md) for validation
+and measurements. No base.js probe-window improvement is claimed: that probe
+still supplies its source through the existing snapshot/borrowed path.
+
+Five alternating release CLI pairs, CPU 10, default jemalloc, fixed caches warm
+and script units cold: page process minor faults **21,010 -> 19,981**, peak RSS
+**78,004 -> 74,660 KiB**, user **135.690 -> 138.670 ms**, sys
+**54.818 -> 53.435 ms**. Print(0): faults **1,564 -> 1,565**, RSS
+**18,168 -> 18,588 KiB**, user **3.019 -> 4.157 ms**, sys
+**5.972 -> 4.151 ms**. Page user cycles +1.29%; print -0.33%; no speedup is
+established. Process and user-window fault counters are kept separate in the
+handoff. The page's process fault/RSS reductions repeat in earlier captures.
+
+A fresh final frame-pointer attribution has no lost records or empty stacks:
+`target/fault-sites/final-cli-{page,print}-process.{data,stacks,tsv}`.
+It uses the same command and ownership classifier as the original table;
+the final instrumented executable is `target/fault-next/cli-fp-final`.
+These totals include both this source cut and the preceding metadata cut;
+allocation reuse/code layout differ, so do not subtract them as performance
+measurements against the original instrumented build.
+
+| Final attribution | mem-prep | prep-wall | mem-retained | Total |
+| --- | ---: | ---: | ---: | ---: |
+| CLI page | 9,358 | 2,918 | 7,045 | 19,321 |
+| CLI print(0) | 17 | 18 | 1,514 | 1,549 |
+
+| Remaining page path | Fault samples |
+| --- | ---: |
+| memmove, guest-data copy at link | 1,299 |
+| memmove, final metadata unit payload | 1,111 |
+| guest GC minor collection | 560 |
+| ELF relocation | 352 |
+
+The paired copy interposer independently sees the source snapshot's
+**2,668,373-byte / 652-fault copy -> none**; the original guest-data and metadata
+copies remain. Its files are `target/fault-next/copies2-{before,owned}.tsv`;
+these diagnostic allocator-sensitive counts are not process measurements.
+The final cache serialization buffer is now the next tractable copy: stream
+it to the atomic cache writer while preserving the embedding Vec API. Mapping
+guest bytes instead needs independent-realm relocation/mutation isolation.
