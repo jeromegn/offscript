@@ -1817,8 +1817,10 @@ mod tests {
 
     #[test]
     fn packed_direct_data_matches_segments() {
-        let large = (0..80).map(|n| format!("function f{n}(x) {{ return x + {n} + '\\ud800🥚literal{}'; }}\n", n % 3)).collect::<String>();
+        let large = (0..160).map(|n| format!("function f{n}(x) {{ return x + {n} + '\\ud800🥚literal{}'; }}\n", n % 3)).collect::<String>();
+        let leaves = (0..400).map(|n| format!("function leaf{n}() {{ return {n}; }}\n")).collect::<String>();
         for source in [
+            leaves.as_str(),
             large.as_str(),
             "var empty = ''; function f(a) { return a + empty; } f(1);",
             "let x = 1; { let y = x; for (let i = 0; i < 2; i++) { let z = y + i; x += z; } } function f(a) { try { let b = a; return () => b; } catch (e) { return () => e; } } f(x)();",

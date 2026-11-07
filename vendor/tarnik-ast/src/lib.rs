@@ -1755,6 +1755,28 @@ impl WatModule {
 
     pub fn is_packed_data(&self) -> bool { self.packed_data.is_some() }
 
+    /// Once placement sizes are known, release staged raw segments and append
+    /// subsequent bodies directly to a single reserved payload. Names keep
+    /// their lookup owners until finalization. Ordinary modules are unchanged.
+    pub fn reserve_packed_placement(&mut self, additional: usize) {
+        if !self.staged_packed_data { return; }
+        let (base, bytes) = self.packed_data.as_mut().expect("staged packed unit");
+        let len = self.data_offset.next_multiple_of(4) - *base;
+        bytes.reserve_exact(len.checked_add(additional).expect("packed placement overflow"));
+        bytes.resize(len, 0);
+        let mut write = |offset: usize, content: &[u8]| {
+            let at = offset.checked_sub(*base).expect("packed address before base");
+            bytes[at..at + content.len()].copy_from_slice(content);
+        };
+        for (at, content) in std::mem::take(&mut self.data) { write(at, &content); }
+        if let Some(names) = &self.packed_name_offsets {
+            for (content, &at) in names { write(at, content); }
+        } else {
+            for (content, &at) in &self.data_offsets { write(at, content); }
+        }
+        self.staged_packed_data = false;
+    }
+
     /// The contiguous payload, when this unit uses immediate packing.
     /// Staged units expose their raw segments through `data` until finalization.
     pub fn packed_data(&self) -> Option<(usize, &[u8])> {
@@ -1911,12 +1933,12 @@ impl WatModule {
         offset
     }
 
-    /// Encode a small raw segment in final packed storage. Large and ordinary
+    /// Encode a raw segment in final packed storage. Ordinary and staged
     /// segments keep the established owned-buffer path. The writer sees zeroed
     /// bytes and must not change their length.
     pub fn add_raw_data_with(&mut self, len: usize, write: impl FnOnce(&mut [u8])) -> usize {
         let offset = self.data_offset;
-        if len > 4096 || self.packed_data.is_none() || self.staged_packed_data {
+        if self.packed_data.is_none() || self.staged_packed_data {
             let mut content = vec![0; len];
             write(&mut content);
             return self.add_raw_data(content);
