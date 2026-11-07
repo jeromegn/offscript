@@ -51,16 +51,16 @@ pub(crate) struct PlacementCatalog {
     global_names: bool,
 }
 impl PlacementCatalog {
-    fn new(catalog: FunctionCatalog, declarations: &HashSet<u32>, deferred_root: bool) -> Self {
+    fn new(catalog: FunctionCatalog, root: &FunctionBody<'_>, deferred_root: bool) -> Self {
         // Preserve only real top-level declarations before retiring scopes.
         // Block functions share the root's function parent, but applicable
         // Annex B var copies are already part of the emitted root bindings.
         let mut global_declarations: Vec<u32> = if deferred_root { Vec::new() } else {
-            catalog.functions.iter().skip(1).filter(|f| {
-                f.parent == Some(0)
-                    && catalog.scopes[f.scope as usize].parent == Some(catalog.functions[0].scope)
-                    && declarations.contains(&f.end.byte)
-            }).filter_map(|f| f.name).collect()
+            root.statements.iter().filter_map(|statement| {
+                let Statement::FunctionDeclaration(function) = statement else { return None };
+                let symbol = function.id.as_ref()?.symbol_id.get()?;
+                Some(catalog.bindings[symbol.index()].name)
+            }).collect()
         };
         global_declarations.sort_unstable_by(|&a, &b| catalog.name(a).cmp(catalog.name(b)));
         global_declarations.dedup();
@@ -702,7 +702,7 @@ fn emit_prepared<'a>(
     let bodies = functions.bodies;
     if let Some(accounting) = accounting { accounting.report(scopes, &catalog, &bodies, &root); }
     Ok(Some(Prepared {
-        catalog: PlacementCatalog::new(catalog, &declarations, deferred_root),
+        catalog: PlacementCatalog::new(catalog, &root_body, deferred_root),
         root,
         bodies,
         names,

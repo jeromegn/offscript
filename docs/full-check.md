@@ -107,6 +107,18 @@ Before: 2/2 focused cases fail. After: encoded catch/global selection passes
 6/6 cases, 42 interpreter entries, 16 promotions, 3.74 seconds, both settings.
 Evidence: `bisect-catch-eval*.log`, `catch-eval-{before,fixed}.log`.
 
+### If-clause declarations use syntactic top-level membership
+
+The Annex B directory rerun narrowed the remaining losses to five implicit
+if-clause block functions whose Oxc lexical parent is the script. Declaration
+classification now scans only the root statement list, using existing symbol
+name IDs, rather than inferring membership from scope ancestry. It retains the
+same compact sorted buffer and avoids scanning nested function records.
+New regression: `tier0-annexb-if-global-lexical.js`. Encoded combined selection
+passes 8/8 cases at both settings (46 interpreter entries, 16 promotions,
+3.68 seconds). Evidence: `global-if-fixed.log`. First bad merge is the same
+`c7ab4043` declaration-admission change. Cache identity refreshed to v93.
+
 ## Outstanding
 
 Full runs are still active. Annex B directory validation is pending.
