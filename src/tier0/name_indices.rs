@@ -5,6 +5,7 @@ use foldhash::{HashMap, HashMapExt};
 const INLINE: usize = 8;
 
 pub(super) enum NameIndices<'a> {
+    Owned(HashMap<compact_str::CompactString, u32>),
     Inline([Option<&'a str>; INLINE]),
     Map(HashMap<&'a str, u32>),
     Stable { source: &'a str, names: HashMap<std::borrow::Cow<'a, str>, u32> },
@@ -18,6 +19,7 @@ impl<'a> NameIndices<'a> {
     pub(super) fn stable(source: &'a str) -> Self { Self::Stable { source, names: HashMap::new() } }
     pub(super) fn get(&self, name: &str) -> Option<u32> {
         match self {
+            Self::Owned(names) => names.get(name).copied(),
             Self::Inline(names) => names.iter().position(|&key| key == Some(name)).map(|i| i as u32),
             Self::Map(names) => names.get(name).copied(),
             Self::Stable { names, .. } => names.get(name).copied(),
@@ -28,6 +30,10 @@ impl<'a> NameIndices<'a> {
     /// their original index, including when the representation changes.
     pub(super) fn insert(&mut self, name: &'a str, next: u32) -> u32 {
         match self {
+            Self::Owned(names) => {
+                if let Some(&id) = names.get(name) { id }
+                else { names.insert(name.into(), next); next }
+            }
             Self::Inline(names) => {
                 for (index, key) in names.iter_mut().enumerate() {
                     match key {

@@ -459,6 +459,14 @@ pub(super) fn summarize_function(program: &Program<'_>) -> Option<oxc_parser::Fu
 /// eager representation. These rare scripts retry before any scope/emission
 /// work; no skeletal body can reach that fallback's eager emitter.
 pub(super) fn contextual_summary<'a>(program: &'a Program<'a>, summaries: &[(Span, usize, bool)]) -> bool {
+    contextual_fragments(Some(program), None, summaries)
+}
+
+pub(super) fn contextual_statement<'a>(statement: &'a Statement<'a>, summaries: &[(Span, usize, bool)]) -> bool {
+    contextual_fragments(None, Some(statement), summaries)
+}
+
+fn contextual_fragments<'a>(program: Option<&'a Program<'a>>, statement: Option<&'a Statement<'a>>, summaries: &[(Span, usize, bool)]) -> bool {
     struct Keys<'s> { summaries: &'s [(Span, usize, bool)], contextual: bool }
     impl<'a> Visit<'a> for Keys<'_> {
         fn visit_with_statement(&mut self, statement: &WithStatement<'a>) {
@@ -486,7 +494,8 @@ pub(super) fn contextual_summary<'a>(program: &'a Program<'a>, summaries: &[(Spa
     }
     if summaries.is_empty() { return false; }
     let mut keys = Keys { summaries, contextual: false };
-    keys.visit_program(program);
+    if let Some(program) = program { keys.visit_program(program); }
+    if let Some(statement) = statement { keys.visit_statement(statement); }
     keys.contextual
 }
 

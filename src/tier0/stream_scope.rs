@@ -1,6 +1,6 @@
-//! Experimental whole-list binding pre-scan. Only owned facts survive a
-//! statement callback. This is not yet an executable or complete early-error
-//! summary: production keeps its whole-file validation/emission fallback.
+//! Whole-list facts for guarded streaming preparation. Only owned facts survive
+//! a statement callback. Unsupported contexts select the checked whole-file
+//! fallback before any executable output is published.
 use compact_str::CompactString;
 use foldhash::HashMap;
 use oxc_allocator::Allocator;
@@ -37,6 +37,10 @@ pub(super) struct List {
     uses: HashMap<CompactString, Use>,
     pub arrow: bool,
     pub replay_context: bool,
+    pub parameters: Vec<CompactString>,
+    pub hoists: Vec<(Span, CompactString)>,
+    pub arguments: bool,
+    pub captured_arguments: bool,
 }
 #[derive(Default, Debug)]
 pub(super) struct Summary {
@@ -82,6 +86,10 @@ impl Summary {
         { return; }
         let nested = scopes.scope_ancestors(reference.scope_id()).take_while(|&scope| scope != root)
             .any(|scope| scopes.scope_flags(scope).is_function());
+        if name == "arguments" {
+            self.lists[list].arguments = true;
+            self.lists[list].captured_arguments |= nested;
+        }
         let usage = Use { nested, read: reference.is_read(), write: reference.is_write() };
         if let Some(prior) = self.lists[list].uses.get_mut(name) { prior.include(usage); }
         else { self.lists[list].uses.insert(name.into(), usage); }
@@ -155,8 +163,9 @@ pub(super) fn context_root(program: &Program<'_>, body: Option<u32>) -> ScopeId 
     } else { program.scope_id.get().unwrap() }
 }
 
-/// Still speculative. A caller must discard these facts on any fallback, and
-/// must not use them to bypass the production whole-file early-error checker.
+/// Collect hoists and uses before emission. Callers must validate replayed
+/// fragments and their enclosing headers, and discard the entire transaction
+/// on unsupported contexts, parser rewinds or incomplete summaries.
 pub(super) fn scan(source: &str, bodies: &[u32]) -> Result<Summary, &'static str> {
     let stable = Allocator::new();
     let header_arena = Allocator::new();
@@ -220,6 +229,9 @@ pub(super) fn scan(source: &str, bodies: &[u32]) -> Result<Summary, &'static str
 }
 
 fn collect(summary: &mut Summary, index: usize, root: ScopeId, scopes: &Scoping, statement: &Statement<'_>) -> Result<(), &'static str> {
+    if let Statement::FunctionDeclaration(f) = statement {
+        if let Some(id) = &f.id { summary.lists[index].hoists.push((f.span, id.name.as_str().into())); }
+    }
     for &symbol in scopes.get_bindings(root).values() {
         summary.declare(index, scopes.symbol_name(symbol), scopes.symbol_span(symbol), scopes.symbol_flags(symbol))?;
         for &reference in scopes.get_resolved_reference_ids(symbol) {
@@ -240,6 +252,10 @@ fn collect(summary: &mut Summary, index: usize, root: ScopeId, scopes: &Scoping,
             }
             self.summary.lists[index].parent = Some(self.index);
             self.summary.lists[index].arrow = arrow;
+            self.summary.lists[index].parameters = params.items.iter().map(|p| {
+                let BindingPattern::BindingIdentifier(id) = &p.pattern else { unreachable!() };
+                id.name.as_str().into()
+            }).collect();
             self.summary.lists[index].replay_context = self.index == 0;
             if let Err(reason) = self.summary.bindings(index, scope, self.scopes) { self.failure = Some(reason); }
         }

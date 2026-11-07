@@ -17,6 +17,7 @@ mod catalog;
 mod prepare;
 mod stream_scope;
 mod stream_catalog;
+mod stream_emit;
 pub(crate) mod direct;
 mod direct_eval;
 mod census;
