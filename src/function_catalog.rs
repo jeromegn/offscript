@@ -1,6 +1,6 @@
 //! Engine-owned, arena-free script stencil. Parser-specific construction is in
 //! `oxc`; native AST compatibility is in `boa`. IDs are local to one script.
-//! No source copies, AST pointers, semantic stores, or interners escape construction.
+//! No source copies, AST pointers, semantic IDs, or interners escape construction.
 pub(crate) mod boa;
 mod oxc;
 pub(crate) use oxc::StaticNames;
@@ -104,10 +104,19 @@ pub(crate) struct Binding {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Capture {
     pub name: u32,
-    // These are script-local catalog indexes, matching the semantic tables.
-    // Non-max IDs retain the full valid index range with four-byte Options.
-    pub binding: Option<oxc_syntax::symbol::SymbolId>,
-    pub scope: Option<oxc_syntax::scope::ScopeId>,
+    // Zero is absent; present indexes are stored plus one. Derived ordering
+    // therefore preserves Option<u32> ordering with scalar comparisons.
+    binding: u32,
+    scope: u32,
+}
+impl Capture {
+    fn new(name: u32, binding: Option<u32>, scope: Option<u32>) -> Self {
+        let encode = |id: u32| id.checked_add(1).expect("catalog index overflow");
+        Self { name, binding: binding.map_or(0, encode), scope: scope.map_or(0, encode) }
+    }
+    #[cfg(test)]
+    fn binding(self) -> Option<u32> { self.binding.checked_sub(1) }
+    pub fn scope(self) -> Option<u32> { self.scope.checked_sub(1) }
 }
 
 const _: () = assert!(std::mem::size_of::<Capture>() == 12);
@@ -226,7 +235,7 @@ mod tests {
         assert!(
             catalog.captures[arrow.captures.start as usize..arrow.captures.end as usize]
                 .iter()
-                .any(|c| c.scope.map(|id| id.index() as u32) == Some(x.scope))
+                .any(|c| c.scope() == Some(x.scope))
         );
         let getter = catalog
             .functions
@@ -238,8 +247,8 @@ mod tests {
         assert!(
             catalog.captures[getter.captures.start as usize..getter.captures.end as usize]
                 .iter()
-                .any(|capture| capture.binding.is_none()
-                    && capture.scope.map(|id| id.index() as u32) == Some(catalog.classes[0].scope))
+                .any(|capture| capture.binding().is_none()
+                    && capture.scope() == Some(catalog.classes[0].scope))
         );
         assert_eq!(catalog.name(catalog.private_names[0]), "x");
     }
@@ -282,7 +291,7 @@ mod tests {
         assert!(
             alias.captures[captures.start as usize..captures.end as usize]
                 .iter()
-                .any(|c| c.binding.is_none() && c.scope.map(|id| id.index() as u32) == Some(alias.functions[1].scope))
+                .any(|c| c.binding().is_none() && c.scope() == Some(alias.functions[1].scope))
         );
     }
 

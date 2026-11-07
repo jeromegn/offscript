@@ -8,10 +8,12 @@ policy or generated Wasm changes.
 
 Capture records are written per cross-closure reference, sorted/deduplicated,
 expanded through enclosing functions, then copied into the final catalog.
-The two optional indexes previously used eight bytes each. Store the existing
-non-max semantic index types as script-local catalog indexes: `Capture` is
+The two optional indexes previously used eight bytes each. First use the existing
+non-max index types, then encode optional script-local indexes as scalars: `Capture` is
 20 -> 12 bytes; `(function, Capture)` is 24 -> 16. Compile-time layout checks
-hold those sizes. No AST/source pointer or semantic store is retained.
+hold those sizes. Zero encodes absence; index + 1 encodes presence, preserving Option ordering
+without optional-value comparisons in the sorts. No AST/source pointer or
+semantic store is retained.
 Scope ownership, unresolved names, synthetic arguments and class-self captures
 keep their existing values and ordering. Pool accounting already uses actual
 `size_of`, so retained capacity falls with the representation; the existing
@@ -37,6 +39,18 @@ cycles do not establish a speedup or recovery of session 13's cycle increase;
 the integrator must gate that risk. RSS benefits also vary with allocation
 layout. Dom-shim is effectively flat in instructions/faults; its small RSS
 varies. Exact emitted sizes are unchanged in the probe output.
+
+Seven CPU-7 pairs of scalar ordering versus non-max Options (same layout):
+base process/window faults 20306/16886 -> 20330/16884, RSS 84808 -> 84344 KiB,
+user/sys 122.01/39.00 -> 119.29/40.92 ms; instructions 851.817 -> 851.082 M,
+cycles 655.176 -> 648.128 M. TypeScript faults 28071/21602 -> 28087/21582,
+RSS 107908 -> 107840 KiB, user/sys 202.00/54.69 -> 195.54/58.71 ms;
+instructions 1328.107 -> 1326.662 M, cycles 968.465 -> 969.303 M.
+This establishes a small instruction reduction, not a further memory win.
+
+A bounded parser-local map-reuse experiment was also discarded: faults stayed
+flat and instructions rose ~0.2%. glibc already reuses much of this storage;
+clearing and traversing formerly larger hash tables offset allocator savings.
 
 The attempted packet-name filtering change was discarded: extra catalog
 lookups left faults effectively flat and increased base instructions by 0.28%.

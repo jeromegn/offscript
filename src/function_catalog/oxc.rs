@@ -535,11 +535,7 @@ impl<'s, 'a: 's> Visit<'a> for Build<'s, 'a> {
         if scope.is_none_or(|scope| self.catalog.scopes[scope as usize].function != current) {
             self.buffers.references.push((
                 current,
-                Capture {
-                    name,
-                    binding: binding.map(|id| oxc_syntax::symbol::SymbolId::new(id as usize)),
-                    scope: scope.map(|id| ScopeId::new(id as usize)),
-                },
+                Capture::new(name, binding, scope),
             ));
         }
         if implicit_arguments {
@@ -892,8 +888,8 @@ impl FunctionCatalog {
         buffers.captures.reserve(buffers.references.len());
         for (function, capture) in buffers.references.drain(..) {
             let owner = capture
-                .scope
-                .map(|id| build.catalog.scopes[id.index()].function);
+                .scope()
+                .map(|id| build.catalog.scopes[id as usize].function);
             let mut current = Some(function);
             while let Some(id) = current {
                 if Some(id) == owner {

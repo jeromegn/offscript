@@ -789,7 +789,7 @@ pub(crate) fn emit(
             for capture in
                 &prepared.catalog.captures[f.captures.start as usize..f.captures.end as usize]
             {
-                if capture.scope.is_some_and(|scope| scope.index() as u32 != root_scope) {
+                if capture.scope().is_some_and(|scope| scope != root_scope) {
                     let key = name_keys.key(&mut translator.module, prepared.catalog.name(capture.name));
                     free.push((key, crate::lazy::Placed::NONE));
                 }
