@@ -33,8 +33,6 @@ use boa_interner::Interner;
 use rustc_hash::FxHashSet;
 use std::path::Path;
 
-use self::statement::ModuleItemList;
-
 /// Complete binding and escape analysis after `Parser::parse_script_syntax`.
 /// Uses exactly the same validation and diagnostic as `Parser::parse_script`.
 pub fn analyze_script_scope(ast: &mut boa_ast::Script, scope: &Scope, interner: &Interner) -> ParseResult<()> {
@@ -186,38 +184,6 @@ impl<'a, R: ReadChar> Parser<'a, R> {
             ));
         }
         Ok(ast)
-    }
-
-    /// Parse the full input as an [ECMAScript Module][spec] into the boa AST representation.
-    /// The resulting `ModuleItemList` can be compiled into boa bytecode and executed in the boa vm.
-    ///
-    /// # Errors
-    ///
-    /// Will return `Err` on any parsing error, including invalid reads of the bytes being parsed.
-    ///
-    /// [spec]: https://tc39.es/ecma262/#prod-Module
-    pub fn parse_module(
-        &mut self,
-        scope: &Scope,
-        interner: &mut Interner,
-    ) -> ParseResult<boa_ast::Module>
-    where
-        R: ReadChar,
-    {
-        let mut module = self.parse_module_syntax(interner)?;
-        if !module.analyze_scope(scope, interner) {
-            return Err(Error::general(
-                "invalid scope analysis",
-                Position::new(1, 1),
-            ));
-        }
-        Ok(module)
-    }
-
-    /// Parse module syntax without constructing environments or deciding storage.
-    pub fn parse_module_syntax(&mut self, interner: &mut Interner) -> ParseResult<boa_ast::Module> {
-        self.cursor.set_goal(InputElement::HashbangOrRegExp);
-        ModuleParser.parse(&mut self.cursor, interner)
     }
 
     /// [`19.2.1.1 PerformEval ( x, strictCaller, direct )`][spec]
@@ -437,122 +403,6 @@ where
         }
 
         Ok(body)
-    }
-}
-
-/// Parses a full module.
-///
-/// More information:
-///  - [ECMAScript specification][spec]
-///
-/// [spec]: https://tc39.es/ecma262/#prod-Module
-#[derive(Debug, Clone, Copy)]
-struct ModuleParser;
-
-impl<R> TokenParser<R> for ModuleParser
-where
-    R: ReadChar,
-{
-    type Output = boa_ast::Module;
-
-    fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
-        cursor.set_module();
-
-        let module = boa_ast::Module::new(ModuleItemList.parse(cursor, interner)?);
-
-        // It is a Syntax Error if the LexicallyDeclaredNames of ModuleItemList contains any duplicate entries.
-        let mut bindings = FxHashSet::default();
-        for name in lexically_declared_names(&module) {
-            if !bindings.insert(name) {
-                return Err(Error::general(
-                    format!(
-                        "lexical name `{}` declared multiple times",
-                        interner.resolve_expect(name.sym())
-                    ),
-                    Position::new(1, 1),
-                ));
-            }
-        }
-
-        // It is a Syntax Error if any element of the LexicallyDeclaredNames of ModuleItemList also occurs in the
-        // VarDeclaredNames of ModuleItemList.
-        for name in var_declared_names(&module) {
-            if !bindings.insert(name) {
-                return Err(Error::general(
-                    format!(
-                        "lexical name `{}` declared multiple times",
-                        interner.resolve_expect(name.sym())
-                    ),
-                    Position::new(1, 1),
-                ));
-            }
-        }
-
-        // It is a Syntax Error if the ExportedNames of ModuleItemList contains any duplicate entries.
-        {
-            let mut exported_names = FxHashSet::default();
-            for name in module.items().exported_names() {
-                if !exported_names.insert(name) {
-                    return Err(Error::general(
-                        format!(
-                            "exported name `{}` declared multiple times",
-                            interner.resolve_expect(name)
-                        ),
-                        Position::new(1, 1),
-                    ));
-                }
-            }
-        }
-
-        // It is a Syntax Error if any element of the ExportedBindings of ModuleItemList does not also occur in either
-        // the VarDeclaredNames of ModuleItemList, or the LexicallyDeclaredNames of ModuleItemList.
-        for name in module.items().exported_bindings() {
-            if !bindings.contains(&name) {
-                return Err(Error::general(
-                    format!(
-                        "could not find the exported binding `{}` in the declared names of the module",
-                        interner.resolve_expect(name.sym())
-                    ),
-                    Position::new(1, 1),
-                ));
-            }
-        }
-
-        // It is a Syntax Error if ModuleItemList Contains super.
-        if contains(&module, ContainsSymbol::Super) {
-            return Err(Error::general(
-                "module cannot contain `super` on the top-level",
-                Position::new(1, 1),
-            ));
-        }
-
-        // It is a Syntax Error if ModuleItemList Contains NewTarget.
-        if contains(&module, ContainsSymbol::NewTarget) {
-            return Err(Error::general(
-                "module cannot contain `new.target` on the top-level",
-                Position::new(1, 1),
-            ));
-        }
-
-        // It is a Syntax Error if ContainsDuplicateLabels of ModuleItemList with argument « » is true.
-        // It is a Syntax Error if ContainsUndefinedBreakTarget of ModuleItemList with argument « » is true.
-        // It is a Syntax Error if ContainsUndefinedContinueTarget of ModuleItemList with arguments « » and « » is true.
-        check_labels(&module).map_err(|error| {
-            Error::lex(LexError::Syntax(
-                error.message(interner).into(),
-                Position::new(1, 1),
-            ))
-        })?;
-
-        // It is a Syntax Error if AllPrivateIdentifiersValid of ModuleItemList with argument « » is false.
-        if !all_private_identifiers_valid(&module, Vec::new()) {
-            return Err(Error::general(
-                "invalid private identifier usage",
-                Position::new(1, 1),
-            ));
-        }
-
-        Ok(module)
     }
 }
 

@@ -26,7 +26,7 @@ use self::{
     block::BlockStatement,
     break_stm::BreakStatement,
     continue_stm::ContinueStatement,
-    declaration::{allowed_token_after_let, Declaration, ExportDeclaration, ImportDeclaration, UsingDeclaration},
+    declaration::{allowed_token_after_let, Declaration, UsingDeclaration},
     expression::ExpressionStatement,
     if_stm::IfStatement,
     iteration::{DoWhileStatement, ForStatement, WhileStatement},
@@ -46,10 +46,6 @@ use crate::{
     },
     source::ReadChar,
     Error,
-};
-use ast::{
-    operations::{all_private_identifiers_valid, check_labels, contains_invalid_object_literal},
-    Position,
 };
 use boa_ast::{
     self as ast,
@@ -941,96 +937,6 @@ where
                     }
                 }
             }
-        }
-    }
-}
-
-/// Parses a module body
-///
-/// More information:
-///  - [ECMAScript specification][spec]
-///
-/// [spec]: https://tc39.es/ecma262/#prod-ModuleBody
-#[derive(Debug, Clone, Copy)]
-pub(super) struct ModuleItemList;
-
-impl<R> TokenParser<R> for ModuleItemList
-where
-    R: ReadChar,
-{
-    type Output = boa_ast::ModuleItemList;
-
-    fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
-        let mut list = Vec::new();
-        while cursor.peek(0, interner)?.is_some() {
-            let item = ModuleItem.parse(cursor, interner)?;
-
-            if let Err(error) = check_labels(&item) {
-                return Err(Error::lex(LexError::Syntax(
-                    error.message(interner).into(),
-                    Position::new(1, 1),
-                )));
-            }
-
-            if contains_invalid_object_literal(&item) {
-                return Err(Error::lex(LexError::Syntax(
-                    "invalid object literal in module item list".into(),
-                    Position::new(1, 1),
-                )));
-            }
-
-            list.push(item);
-        }
-
-        let list = list.into();
-
-        // It is a Syntax Error if AllPrivateIdentifiersValid of ModuleItemList with argument « » is false.
-        if !all_private_identifiers_valid(&list, Vec::new()) {
-            return Err(Error::general(
-                "invalid private identifier usage",
-                Position::new(1, 1),
-            ));
-        }
-
-        Ok(list)
-    }
-}
-
-/// Parses a module item.
-///
-/// More information:
-///  - [ECMAScript specification][spec]
-///
-/// [spec]: https://tc39.es/ecma262/#prod-ModuleItem
-struct ModuleItem;
-
-impl<R> TokenParser<R> for ModuleItem
-where
-    R: ReadChar,
-{
-    type Output = boa_ast::ModuleItem;
-
-    fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
-        let tok = cursor.peek(0, interner).or_abrupt()?;
-
-        match tok.kind() {
-            TokenKind::Keyword((Keyword::Export, false)) => ExportDeclaration
-                .parse(cursor, interner)
-                .map(Self::Output::ExportDeclaration),
-            TokenKind::Keyword((Keyword::Import, false)) => {
-                if ImportDeclaration::test(cursor, interner)? {
-                    ImportDeclaration
-                        .parse(cursor, interner)
-                        .map(Self::Output::ImportDeclaration)
-                } else {
-                    StatementListItem::new(false, true, false)
-                        .parse(cursor, interner)
-                        .map(Self::Output::StatementListItem)
-                }
-            }
-            _ => StatementListItem::new(false, true, false)
-                .parse(cursor, interner)
-                .map(Self::Output::StatementListItem),
         }
     }
 }
