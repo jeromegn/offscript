@@ -333,28 +333,43 @@ impl Data {
     }
 
     pub(crate) fn relocate(&self, wasm: &[u8], data: &mut [u8], start: u32, code_base: u32, physical_code_base: u32, namespace: u32, address: impl Fn(u32) -> Result<u32>) -> Result<()> {
-        for record in self.records(wasm)? {
-            let (at, mask) = record?;
+        let mut records = self.records(wasm)?;
+        while let Some((at, delta, mask, count)) = records.next_run()? {
             if !self.compact {
                 ensure!(mask == 0 || mask == 0x8000_0000 || mask == 1 || mask == 2, "invalid tier0 relocation tag");
             }
-            let word = data.get_mut(at as usize..at as usize + 4).context("tier0 relocation outside data")?;
-            let value = u32::from_le_bytes((&*word).try_into()?);
+            // Decode and dispatch once per arithmetic run. Its words still
+            // patch in order, including overlapping and repeated addresses.
+            let mut at = i64::from(at);
             if mask == 2 {
-                word.copy_from_slice(&namespace.to_le_bytes());
+                for _ in 0..count {
+                    let word = data.get_mut(at as usize..at as usize + 4).context("tier0 relocation outside data")?;
+                    word.copy_from_slice(&namespace.to_le_bytes());
+                    at += delta;
+                }
                 continue;
             }
             if mask == 1 {
-                let index = value.checked_sub(code_base).and_then(|index| physical_code_base.checked_add(index)).context("tier0 code relocation overflow")?;
-                word.copy_from_slice(&index.to_le_bytes());
+                for _ in 0..count {
+                    let word = data.get_mut(at as usize..at as usize + 4).context("tier0 relocation outside data")?;
+                    let value = u32::from_le_bytes((&*word).try_into()?);
+                    let index = value.checked_sub(code_base).and_then(|index| physical_code_base.checked_add(index)).context("tier0 code relocation overflow")?;
+                    word.copy_from_slice(&index.to_le_bytes());
+                    at += delta;
+                }
                 continue;
             }
             let tag = if mask == 0x8000_0000 { mask } else { 0 };
-            let pointer = value & !tag;
-            if pointer >= start {
-                let physical = address(pointer)?;
-                ensure!(physical < 0x8000_0000, "tier0 data relocation exceeds address space");
-                word.copy_from_slice(&(physical | (value & tag)).to_le_bytes());
+            for _ in 0..count {
+                let word = data.get_mut(at as usize..at as usize + 4).context("tier0 relocation outside data")?;
+                let value = u32::from_le_bytes((&*word).try_into()?);
+                let pointer = value & !tag;
+                if pointer >= start {
+                    let physical = address(pointer)?;
+                    ensure!(physical < 0x8000_0000, "tier0 data relocation exceeds address space");
+                    word.copy_from_slice(&(physical | (value & tag)).to_le_bytes());
+                }
+                at += delta;
             }
         }
         Ok(())
@@ -423,6 +438,34 @@ mod tests {
             parsed.bind_namespace(&wasm, &mut data, 42).unwrap();
             for (at, _) in records { assert_eq!(&data[at..at + 4], &42_u32.to_le_bytes()); }
             assert!(parsed.validate(&wasm, &[0; 4], 0).is_err());
+        }
+        // Run dispatch must preserve per-word order: repeated and overlapping
+        // words observe earlier writes, and descending runs retain their order.
+        for kind in [0, 0x8000_0000, 1, 2] {
+            for offsets in [[1, 1, 1, 1], [1, 2, 3, 4], [13, 9, 5, 1]] {
+                let mut module = WatModule::new();
+                module.unit_data_relocations = offsets.map(|at| (at, kind)).to_vec().into();
+                let mut compact = b"\0asm\x01\0\0\0".to_vec();
+                let mut legacy = compact.clone();
+                append(&mut compact, &module, 0, &[], Some((0, 0))).unwrap();
+                legacy_append(&mut legacy, &module, 0, &[], Some((0, 0))).unwrap();
+                let mut results = Vec::new();
+                for wasm in [compact, legacy] {
+                    let parsed = Data::read(&wasm).unwrap().unwrap();
+                    let mut data = [0; 17];
+                    let calls = std::cell::RefCell::new(Vec::new());
+                    parsed.validate(&wasm, &data, 0).unwrap();
+                    parsed.relocate(&wasm, &mut data, 0, 0, 1, 42, |value| {
+                        calls.borrow_mut().push(value);
+                        Ok(value + 1)
+                    }).unwrap();
+                    results.push((data, calls.into_inner()));
+                }
+                assert_eq!(results[0], results[1], "kind={kind}, offsets={offsets:?}");
+                if kind == 0 || kind == 0x8000_0000 {
+                    assert_eq!(results[0].1.len(), offsets.len());
+                }
+            }
         }
         let mut module = WatModule::new();
         module.unit_data_relocations = vec![(1, 0), (5, 0x8000_0000), (9, 1), (13, 2), (17, 0)].into();
