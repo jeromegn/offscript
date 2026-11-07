@@ -1,4 +1,7 @@
 //! Source-cold independent-unit preparation, with fixed runtime/engines excluded.
+#[cfg(all(feature = "probe-native-allocator", not(feature = "probe-allocation-accounting")))]
+#[path = "../src/bin/shared/allocator.rs"]
+mod native_allocator;
 #[path = "../bench/tier0/counters.rs"]
 mod counters;
 #[cfg(feature = "probe-allocation-accounting")]
@@ -33,6 +36,9 @@ fn start(engine: &Engine, base: &Module, module: &Module) -> Result<(Store<Host>
     Ok((store, instance))
 }
 fn main() -> Result<()> {
+    #[cfg(all(feature = "probe-glibc-allocator", not(feature = "probe-native-allocator")))]
+    // SAFETY: this executable has not spawned its compiler worker yet.
+    unsafe { ferroscript::native_allocator::configure_system_allocator_for_preparation(); }
     allocation_accounting::enable();
     ferroscript::target::on_compiler_thread("tier0-prepare", |_| run())
 }
