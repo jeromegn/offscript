@@ -11,23 +11,17 @@ use boa_ast::{
     function::ClassElement,
     try_break,
     visitor::{VisitWith, Visitor},
-    Script, Statement,
 };
 use boa_interner::{Interner, Sym, ToInternedString};
 use std::ops::ControlFlow;
 
-pub(crate) fn check(script: &Script, interner: &Interner) -> anyhow::Result<()> {
+#[cfg(test)]
+pub(crate) fn check(script: &boa_ast::Script, interner: &Interner) -> anyhow::Result<()> {
     check_with(script, interner, false)
 }
 
 /// `direct_eval`: the separately compiled runtime lowers direct `eval(...)`
 /// calls; whole modules reject them.
-/// A module: units lower direct eval too (`units`); a statically bundled
-/// whole module has no compiler, but lowers `import()` and `import.meta`.
-pub(crate) fn check_module(module: &boa_ast::Module, interner: &Interner, units: bool) -> anyhow::Result<()> {
-    check_node(module, interner, units, true)
-}
-
 pub(crate) fn check_with<N: boa_ast::visitor::VisitWith>(
     script: &N,
     interner: &Interner,
@@ -444,71 +438,6 @@ fn check_node<N: boa_ast::visitor::VisitWith>(
         anyhow::bail!("unsupported JavaScript lowering: {feature}");
     }
     Ok(())
-}
-
-/// Whether code may run with an object environment on its scope chain: it
-/// contains a `with` statement. Programs without one do not carry the
-/// object environment runtime (jawsm::object_environments).
-pub(crate) fn uses_with<N: boa_ast::visitor::VisitWith>(script: &N) -> bool {
-    struct Detect;
-    impl<'ast> Visitor<'ast> for Detect {
-        type BreakTy = ();
-        fn visit_statement(&mut self, value: &'ast Statement) -> ControlFlow<()> {
-            if matches!(value, Statement::With(_)) {
-                return ControlFlow::Break(());
-            }
-            value.visit_with(self)
-        }
-    }
-    script.visit_with(&mut Detect).is_break()
-}
-
-/// Whether a script contains an async generator function or method, or a
-/// `for await` loop. Only such programs compile the async generator driver.
-pub(crate) fn uses_async_iteration<N: boa_ast::visitor::VisitWith>(script: &N) -> bool {
-    struct Detect;
-    impl<'ast> Visitor<'ast> for Detect {
-        type BreakTy = ();
-        fn visit_async_generator_declaration(
-            &mut self,
-            _: &'ast boa_ast::function::AsyncGeneratorDeclaration,
-        ) -> ControlFlow<()> {
-            ControlFlow::Break(())
-        }
-        fn visit_async_generator_expression(
-            &mut self,
-            _: &'ast boa_ast::function::AsyncGeneratorExpression,
-        ) -> ControlFlow<()> {
-            ControlFlow::Break(())
-        }
-        fn visit_object_method_definition(
-            &mut self,
-            method: &'ast boa_ast::expression::literal::ObjectMethodDefinition,
-        ) -> ControlFlow<()> {
-            if method.kind() == boa_ast::property::MethodDefinitionKind::AsyncGenerator {
-                return ControlFlow::Break(());
-            }
-            method.visit_with(self)
-        }
-        fn visit_class_element(&mut self, element: &'ast ClassElement) -> ControlFlow<()> {
-            if let ClassElement::MethodDefinition(method) = element {
-                if method.kind() == boa_ast::property::MethodDefinitionKind::AsyncGenerator {
-                    return ControlFlow::Break(());
-                }
-            }
-            element.visit_with(self)
-        }
-        fn visit_for_of_loop(
-            &mut self,
-            value: &'ast boa_ast::statement::iteration::ForOfLoop,
-        ) -> ControlFlow<()> {
-            if value.r#await() {
-                return ControlFlow::Break(());
-            }
-            value.visit_with(self)
-        }
-    }
-    script.visit_with(&mut Detect).is_break()
 }
 
 #[cfg(test)]

@@ -446,17 +446,8 @@ fn compile_whole(
                         if failure.is_some() {
                             return;
                         }
-                        let result = (|| -> Result<()> {
-                            if crate::oxc_module::translate(translator, &module.source, &module.key)? { return Ok(()); }
-                            let parsed = crate::script_frontend::parse_module(module.source.as_str(), &mut translator.interner)
-                                .map_err(|error| anyhow::anyhow!("{}: {error}", module.key))?;
-                            let script = crate::module_units::script(translator, &parsed, &module.key)?;
-                            translator
-                                .translate_script(&script)
-                                .map_err(|error| anyhow::anyhow!("{}: JAWSM lowering: {error}", module.key))?;
-                            translator.module_code = false;
-                            Ok(())
-                        })();
+                        let result = crate::oxc_module::translate(translator, &module.source, &module.key)
+                            .map_err(|error| anyhow::anyhow!("{}: {error}", module.key));
                         if let Err(error) = result {
                             failure = Some(error);
                         }

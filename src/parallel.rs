@@ -209,15 +209,6 @@ pub(crate) fn map<T: Send, U: Send>(
     map_init(jobs, || (), |_, job| work(job))
 }
 
-/// Parsing needs the ordinary compiler thread's 16 MiB recursion budget;
-/// local IR passes retain their existing, smaller stack reservation.
-pub(crate) fn parse_map<T: Send, U: Send>(
-    jobs: Vec<T>,
-    work: impl Fn(T) -> U + Sync,
-) -> anyhow::Result<Vec<U>> {
-    map_init_stack(jobs, || (), |_, job| work(job), 16 * 1024 * 1024)
-}
-
 /// Worker state is constructed on the worker, so non-Send compiler views stay
 /// local. Only the immutable interface and detached jobs cross threads.
 pub(crate) fn map_init<T: Send, U: Send, S>(
