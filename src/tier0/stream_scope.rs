@@ -1,6 +1,6 @@
-//! Experimental whole-list binding pre-scan. Only owned facts survive a
-//! statement callback. This is not yet an executable or complete early-error
-//! summary: production keeps its whole-file validation/emission fallback.
+//! Whole-list facts for guarded streaming preparation. Only owned facts survive
+//! a statement callback. Unsupported contexts select the checked whole-file
+//! fallback before any executable output is published.
 use compact_str::CompactString;
 use foldhash::HashMap;
 use oxc_allocator::Allocator;
@@ -10,6 +10,7 @@ use oxc_parser::{Parser, StatementEvent};
 use oxc_semantic::Scoping;
 use oxc_span::{SourceType, Span};
 use oxc_syntax::{reference::ReferenceId, scope::ScopeId, symbol::SymbolFlags};
+mod fast;
 
 #[derive(Debug)]
 pub(super) struct Declaration {
@@ -20,12 +21,10 @@ pub(super) struct Declaration {
     pub captured: bool,
 }
 #[derive(Clone, Copy, Debug, Default)]
-struct Use { nested: bool, read: bool, write: bool }
+struct Use { nested: bool }
 impl Use {
     fn include(&mut self, other: Self) {
         self.nested |= other.nested;
-        self.read |= other.read;
-        self.write |= other.write;
     }
 }
 #[derive(Default, Debug)]
@@ -37,11 +36,16 @@ pub(super) struct List {
     uses: HashMap<CompactString, Use>,
     pub arrow: bool,
     pub replay_context: bool,
+    pub parameters: Vec<CompactString>,
+    pub hoists: Vec<(Span, CompactString)>,
+    pub arguments: bool,
+    pub captured_arguments: bool,
 }
 #[derive(Default, Debug)]
 pub(super) struct Summary {
     pub lists: Vec<List>,
     pub statements: usize,
+    pub fast_statements: usize,
     pub deferred: usize,
     pub peak_statement_bytes: usize,
     pub header_bytes: usize,
@@ -82,7 +86,13 @@ impl Summary {
         { return; }
         let nested = scopes.scope_ancestors(reference.scope_id()).take_while(|&scope| scope != root)
             .any(|scope| scopes.scope_flags(scope).is_function());
-        let usage = Use { nested, read: reference.is_read(), write: reference.is_write() };
+        self.usage(list, name, Use { nested });
+    }
+    fn usage(&mut self, list: usize, name: &str, usage: Use) {
+        if name == "arguments" {
+            self.lists[list].arguments = true;
+            self.lists[list].captured_arguments |= usage.nested;
+        }
         if let Some(prior) = self.lists[list].uses.get_mut(name) { prior.include(usage); }
         else { self.lists[list].uses.insert(name.into(), usage); }
     }
@@ -155,9 +165,14 @@ pub(super) fn context_root(program: &Program<'_>, body: Option<u32>) -> ScopeId 
     } else { program.scope_id.get().unwrap() }
 }
 
-/// Still speculative. A caller must discard these facts on any fallback, and
-/// must not use them to bypass the production whole-file early-error checker.
+/// Collect hoists and uses before emission. Callers must validate replayed
+/// fragments and their enclosing headers, and discard the entire transaction
+/// on unsupported contexts, parser rewinds or incomplete summaries.
 pub(super) fn scan(source: &str, bodies: &[u32]) -> Result<Summary, &'static str> {
+    scan_with(source, bodies, true)
+}
+
+fn scan_with(source: &str, bodies: &[u32], compact: bool) -> Result<Summary, &'static str> {
     let stable = Allocator::new();
     let header_arena = Allocator::new();
     let headers = context_headers(source, &header_arena);
@@ -186,6 +201,13 @@ pub(super) fn scan(source: &str, bodies: &[u32]) -> Result<Summary, &'static str
                 StatementEvent::End { .. } => { stack.pop(); }
                 StatementEvent::Statement { body, statement, scopes, .. } => {
                     let index = *stack.last().unwrap();
+                    if compact {
+                        match fast::collect(&mut summary, index, bodies, statement, scopes) {
+                            Ok(true) => { summary.fast_statements += 1; return; }
+                            Ok(false) => {}
+                            Err(reason) => { failure = Some(reason); return; }
+                        }
+                    }
                     let program = &headers[usize::from(body.is_some()) * 2 + usize::from(summary.lists[index].strict)];
                     let checked = crate::early_errors::semantics(Default::default())
                         .with_preparsed_scopes(scopes)
@@ -220,6 +242,9 @@ pub(super) fn scan(source: &str, bodies: &[u32]) -> Result<Summary, &'static str
 }
 
 fn collect(summary: &mut Summary, index: usize, root: ScopeId, scopes: &Scoping, statement: &Statement<'_>) -> Result<(), &'static str> {
+    if let Statement::FunctionDeclaration(f) = statement {
+        if let Some(id) = &f.id { summary.lists[index].hoists.push((f.span, id.name.as_str().into())); }
+    }
     for &symbol in scopes.get_bindings(root).values() {
         summary.declare(index, scopes.symbol_name(symbol), scopes.symbol_span(symbol), scopes.symbol_flags(symbol))?;
         for &reference in scopes.get_resolved_reference_ids(symbol) {
@@ -240,6 +265,10 @@ fn collect(summary: &mut Summary, index: usize, root: ScopeId, scopes: &Scoping,
             }
             self.summary.lists[index].parent = Some(self.index);
             self.summary.lists[index].arrow = arrow;
+            self.summary.lists[index].parameters = params.items.iter().map(|p| {
+                let BindingPattern::BindingIdentifier(id) = &p.pattern else { unreachable!() };
+                id.name.as_str().into()
+            }).collect();
             self.summary.lists[index].replay_context = self.index == 0;
             if let Err(reason) = self.summary.bindings(index, scope, self.scopes) { self.failure = Some(reason); }
         }
@@ -282,6 +311,16 @@ mod tests {
     type Bindings = BTreeMap<String, bool>;
     fn oracle(source: &str, bodies: &[u32]) {
         let actual = scan(source, bodies).unwrap_or_else(|why| panic!("{why}: {source}"));
+        let semantic = scan_with(source, bodies, false).unwrap();
+        assert_eq!(actual.lists.len(), semantic.lists.len());
+        for (a, b) in actual.lists.iter().zip(&semantic.lists) {
+            let bindings = |list: &List| -> BTreeMap<_, _> { list.declarations.iter()
+                .map(|(name, d)| (name.to_string(), (d.id, d.span, d.flags, d.captured))).collect() };
+            assert_eq!(bindings(a), bindings(b), "compact bindings: {source}");
+            assert_eq!((&a.parameters, &a.hoists, a.parent, a.arrow, a.replay_context, a.arguments, a.captured_arguments),
+                (&b.parameters, &b.hoists, b.parent, b.arrow, b.replay_context, b.arguments, b.captured_arguments),
+                "compact context: {source}");
+        }
         let arena = Allocator::new();
         let parsed = Parser::new(&arena, source, SourceType::script())
             .with_options(crate::early_errors::options(Default::default())).parse();
@@ -343,6 +382,7 @@ mod tests {
             let body = source.find('{').unwrap() as u32;
             oracle(source, &[body]);
         }
+        oracle(include_str!("../../tests/js/tier0-stream-packet-bindings.js"), &[22]);
         let source = "var outside; (function(){ var local; (function(){ function read(){return local + outside;} })(); })();";
         oracle(source, &source.match_indices('{').take(2).map(|(at, _)| at as u32).collect::<Vec<_>>());
     }

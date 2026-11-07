@@ -72,8 +72,18 @@ pub(super) fn replay(source: &str, bodies: &[u32], summary: &Summary) -> Result<
     replay_with(source, bodies, summary, &mut |_, _, _, _| {})
 }
 
-fn replay_with(source: &str, bodies: &[u32], summary: &Summary,
+pub(super) fn replay_with(source: &str, bodies: &[u32], summary: &Summary,
     observe: &mut dyn FnMut(usize, &FunctionCatalog, &Scoping, &[Option<u32>]),
+) -> Result<Replay, &'static str> {
+    replay_fragments(source, bodies, summary, false, &mut |list, catalog, scopes, canonical, _, _, _, _, _| {
+        observe(list, catalog, scopes, canonical); Ok(())
+    })
+}
+
+pub(super) fn replay_fragments(source: &str, bodies: &[u32], summary: &Summary, legacy_timers: bool,
+    consume: &mut dyn for<'a> FnMut(usize, &mut FunctionCatalog, &Scoping, &[Option<u32>], &'a oxc_ast::ast::Statement<'a>,
+        &'a [(oxc_span::Span, usize, bool)], &'a [oxc_ast::preparse::ScopeSummary<'a>],
+        crate::function_catalog::StaticNames, foldhash::HashSet<u32>) -> Result<(), &'static str>,
 ) -> Result<Replay, &'static str> {
     if !source.is_ascii() { return Err("Unicode replay needs a shared source-position index"); }
     if summary.lists.iter().skip(1).any(|list| !list.replay_context) {
@@ -95,7 +105,10 @@ fn replay_with(source: &str, bodies: &[u32], summary: &Summary,
         }).parse_statements(bodies, &mut |event| {
             if failure.is_some() { return; }
             if matches!(event, StatementEvent::Directive { .. }) { output.statements += 1; return; }
-            let StatementEvent::Statement { body, statement, scopes: packets, names: spellings, .. } = event else { return };
+            let StatementEvent::Statement { body, statement, scopes: packets, names: spellings, functions, .. } = event else { return };
+            if super::preparse::contextual_statement(statement, functions) {
+                failure = Some("contextual deferred-body packet"); return;
+            }
             let Ok(list) = summary.lists.binary_search_by_key(&body, |list| list.body) else {
                 failure = Some("replay list missing from summary"); return;
             };
@@ -114,6 +127,9 @@ fn replay_with(source: &str, bodies: &[u32], summary: &Summary,
             let (mut catalog, mut names) = FunctionCatalog::build_streamed(source, header, &scopes, packets,
                 body.map(|_| u32::MAX - 1), statements);
             names.include_preparsed(spellings.iter().copied());
+            catalog.direct = true;
+            catalog.legacy_timers = legacy_timers;
+            catalog.compact_creation_plans = true;
             // Canonical IDs cover whole-list bindings; lexical/child scopes
             // remain fragment-local. Keep their namespace explicitly absent.
             canonical.extend(scopes.symbol_ids().map(|symbol| {
@@ -131,11 +147,14 @@ fn replay_with(source: &str, bodies: &[u32], summary: &Summary,
             output.bindings += canonical.iter().filter(|id| id.is_some()).count();
             output.functions += catalog.functions.len() - 1 - usize::from(body.is_some());
             output.peak_catalog_bytes = output.peak_catalog_bytes.max(catalog.retained_bytes());
-            observe(list, &catalog, &scopes, &canonical);
+            let (names, mut declarations) = names.into_names(&catalog);
+            if body.is_some() { declarations.remove(&(source.len() as u32)); }
+            if let Err(reason) = consume(list, &mut catalog, &scopes, &canonical, statement, functions, packets, names, declarations) {
+                failure = Some(reason);
+            }
             retire(&mut canonical);
             // These own/borrow only this fragment. Retire them before the
             // parser resets the statement arena; no global catalog cache.
-            drop(names);
             drop(catalog);
             scopes.clear_for_reuse(2 << 20);
             if scopes.reusable_capacity_bytes() <= 2 << 20 { reusable = scopes; }

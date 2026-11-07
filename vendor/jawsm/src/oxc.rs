@@ -228,7 +228,7 @@ pub(crate) fn arrow_function<'a, 'b>(f: &'b ArrowFunctionExpression<'a>) -> Func
 }
 pub(crate) fn statement(s: &Statement<'_>) -> bool {
     match s {
-        Statement::EmptyStatement(_) => true,
+        Statement::EmptyStatement(_) | Statement::DebuggerStatement(_) => true,
         Statement::FunctionDeclaration(f) => ordinary_function(f),
         Statement::ExpressionStatement(s) => expression(&s.expression),
         Statement::ReturnStatement(s) => s.argument.as_ref().is_none_or(expression),
@@ -355,6 +355,11 @@ macro_rules! target {
 fn assignment_target<'a, 'b>(target: &'b AssignmentTarget<'a>) -> Option<Target<'a, 'b>> {
     target!(target, AssignmentTarget)
 }
+fn call_supported(call: &CallExpression<'_>) -> bool {
+    !call.optional
+        && (matches!(call.callee, Expression::Super(_)) || expression(&call.callee))
+        && call.arguments.iter().all(argument)
+}
 fn argument(a: &Argument<'_>) -> bool {
     match a { Argument::SpreadElement(a) => expression(&a.argument), a => a.as_expression().is_some_and(expression) }
 }
@@ -449,20 +454,14 @@ pub(crate) fn expression(e: &Expression<'_>) -> bool {
             expression(&e.callee)
                 && e.arguments.iter().all(argument)
         }
-        Expression::CallExpression(e) => {
-            !e.optional
-                && (matches!(e.callee, Expression::Super(_)) || expression(&e.callee))
-                && e.arguments
-                    .iter()
-                    .all(|a| match a {
-                        Argument::SpreadElement(a) => expression(&a.argument),
-                        a => a.as_expression().is_some_and(expression),
-                    })
-        }
-        Expression::UpdateExpression(e) => update_target(&e.argument).is_some(),
+        Expression::CallExpression(e) => call_supported(e),
+        Expression::UpdateExpression(e) => update_target(&e.argument).is_some()
+            || matches!(&e.argument, SimpleAssignmentTarget::CallExpression(call) if call_supported(call)),
         Expression::AssignmentExpression(e) => {
             (e.operator.is_assign() || e.operator.is_logical() || assignment(e.operator).is_some())
-                && (assignment_target(&e.left).is_some() || (e.operator.is_assign() && assign_pattern::supports(&e.left)))
+                && (assignment_target(&e.left).is_some()
+                    || matches!(&e.left, AssignmentTarget::CallExpression(call) if call_supported(call))
+                    || (e.operator.is_assign() && assign_pattern::supports(&e.left)))
                 && expression(&e.right)
         }
         _ => false,
@@ -692,6 +691,14 @@ impl WasmTranslator {
                 body.splice(at..at, hook);
             }
         }
+    }
+
+    /// Carry the caller's validation grant through nested eval. Direct accesses
+    /// still require runtime private environments and are rejected by the host.
+    pub fn inherit_eval_private_names<'s>(&mut self, names: impl Iterator<Item = &'s str>) {
+        let private: Vec<_> = names.enumerate().map(|(slot, name)|
+            (self.interner.get_or_intern(name), slot as i32, 0, 0)).collect();
+        if !private.is_empty() { self.private_name_environments.push(private); }
     }
 
     /// Lower a checked classic script directly into the existing initializer.
@@ -1198,6 +1205,27 @@ impl WasmTranslator {
         self.in_field_initializer = outer_field;
         self.strict = outer_strict;
         self.tier0_constructor_hooks = outer_hooks;
+        // Pattern helpers initialize cells selected by the interpreter. The
+        // declaration scope travels in meta; nested class static blocks own
+        // their declarations and must keep ordinary declaration semantics.
+        if matches!(env.preparation, Some(25..=28)) {
+            fn initialize(cursor: &mut tarnik_ast::cursor::InstructionsCursor<'_>) {
+                while let Some(instruction) = cursor.next() {
+                    if matches!(&instruction, W::Block { label, .. } if label == "$fs_static_block_boundary") { continue; }
+                    if instruction == W::call("$declare_variable") {
+                        cursor.replace_current(vec![W::local_get("$meta"), W::ref_cast(WasmType::r#ref("$Scope")), W::call("$fs_tier0_initialize_binding")]);
+                    }
+                    if instruction.is_block_type() {
+                        let mut arms = cursor.enter_block().unwrap();
+                        while arms.next(cursor) { initialize(cursor); }
+                        cursor.exit_block();
+                    }
+                }
+            }
+            let mut cursor = self.module.cursor();
+            cursor.set_current_function(&name).expect("deferred native helper");
+            initialize(&mut cursor);
+        }
         self.translated_functions.push(name.clone());
         name
     }
@@ -1672,10 +1700,15 @@ impl WasmTranslator {
                 PropertyKey::PrivateIdentifier(id) => Some(id.name.as_str()),
                 _ => None,
             };
-            let public_name = field.key.static_name();
+            let numeric_name = if let PropertyKey::NumericLiteral(n) = &field.key {
+                use oxc_syntax::number::ToJsString;
+                Some(n.value.to_js_string())
+            } else { None };
+            let public_name = if numeric_name.is_none() { field.key.static_name() } else { None };
             let private_name = private.map(|s| format!("#{s}"));
             let name = private_name
                 .as_deref()
+                .or(numeric_name.as_deref())
                 .or_else(|| public_name.as_ref().and_then(|n| n.as_str()));
             code.push(W::local_get("$this"));
             if let Some(name) = private {
@@ -1689,7 +1722,7 @@ impl WasmTranslator {
                 let key = keys[keys.binary_search_by_key(&field.span.start, |(start, _)| *start).unwrap()].1;
                 code.extend([W::local_get("$parentScope"), self.module.data_address(key), W::call("$get_variable")]);
             } else {
-                let key = self.oxc_property_key(public_name.as_ref().unwrap());
+                let key = if let Some(name) = &numeric_name { self.oxc_key(name) } else { self.oxc_property_key(public_name.as_ref().unwrap()) };
                 code.push(self.module.data_address(key));
             }
             let previous = std::mem::replace(&mut self.in_field_initializer, true);
@@ -1713,7 +1746,7 @@ impl WasmTranslator {
                     // A lone surrogate is a valid property/function name. Keep
                     // its UTF-16 key through NamedEvaluation, before a class's
                     // static initializers can observe its name.
-                    let key = self.oxc_property_key(public_name.as_ref().unwrap());
+                    let key = if let Some(name) = &numeric_name { self.oxc_key(name) } else { self.oxc_property_key(public_name.as_ref().unwrap()) };
                     if let Expression::ClassExpression(class) = value.get_inner_expression() {
                         code.extend(self.oxc_class_with_key(class, None, Some(crate::oxc_classes::InferredKey::Static(key))));
                     } else {
@@ -1976,14 +2009,9 @@ impl WasmTranslator {
             PropertyKey::StaticIdentifier(_) | PropertyKey::StringLiteral(_) => {
                 Some(self.oxc_property_key(&key.static_name().unwrap()))
             }
-            // Exact small integer spellings agree with JS Number::toString.
-            // Unusual numeric keys retain the general runtime conversion.
-            PropertyKey::NumericLiteral(n)
-                if n.value >= 0.0
-                    && n.value <= 9_007_199_254_740_991.0
-                    && n.value.fract() == 0.0 =>
-            {
-                Some(self.oxc_key(&n.value.to_string()))
+            PropertyKey::NumericLiteral(n) => {
+                use oxc_syntax::number::ToJsString;
+                Some(self.oxc_key(&n.value.to_js_string()))
             }
             _ => None,
         }
@@ -2214,7 +2242,7 @@ impl WasmTranslator {
     }
     fn oxc_statement_inner(&mut self, s: &Statement<'_>) -> InstructionsList {
         match s {
-            Statement::EmptyStatement(_) => vec![],
+            Statement::EmptyStatement(_) | Statement::DebuggerStatement(_) => vec![],
             Statement::ExpressionStatement(s) => self.oxc_discard(&s.expression),
             Statement::ReturnStatement(s) => s.argument.as_ref().map_or_else(
                 || vec![W::ref_null_any(), W::r#return()],
@@ -4454,7 +4482,15 @@ impl WasmTranslator {
         code.push(W::Drop);
         code
     }
+    fn oxc_invalid_call_target(&mut self, call: &CallExpression<'_>) -> InstructionsList {
+        let mut code = self.oxc_call(call, None);
+        code.extend([W::Drop, W::call("$fs_annexb_call_assignment_error"), W::throw("$JSException")]);
+        code
+    }
     fn oxc_update(&mut self, e: &UpdateExpression<'_>, used: bool) -> InstructionsList {
+        if let SimpleAssignmentTarget::CallExpression(call) = &e.argument {
+            return self.oxc_invalid_call_target(call);
+        }
         let old = (used && !e.prefix)
             .then(|| self.current_function().add_local("$old", WasmType::Anyref));
         let value = self
@@ -4835,6 +4871,9 @@ impl WasmTranslator {
             }
             Expression::UpdateExpression(e) => self.oxc_update(e, true),
             Expression::AssignmentExpression(e) => {
+                if let AssignmentTarget::CallExpression(call) = &e.left {
+                    return self.oxc_invalid_call_target(call);
+                }
                 if assignment_target(&e.left).is_none() {
                     let result = self.current_function().add_local("$assignment_source", WasmType::Anyref);
                     let mut code = self.oxc_expression(&e.right);

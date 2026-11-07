@@ -21,10 +21,14 @@ struct Scratch {
     arena: Option<Allocator>,
     scopes: Option<Scoping>,
     catalog: Option<CatalogBuffers>,
+    buffers: Arc<Mutex<ferroscript_preparation_buffer::Pool>>,
     returned: Option<Instant>,
 }
 impl Scratch {
     fn bytes(&self) -> usize {
+        self.typed_bytes() + self.buffers.lock().unwrap().bytes()
+    }
+    fn typed_bytes(&self) -> usize {
         self.arena.as_ref().map_or(0, arena_bytes)
             + self
                 .scopes
@@ -33,22 +37,29 @@ impl Scratch {
             + self.catalog.as_ref().map_or(0, CatalogBuffers::bytes)
     }
     fn trim(&mut self, now: Instant) {
-        // Favor the parse arena and flat tables. An oversized semantic arena
-        // must not evict all reusable reference/capture buffers.
-        if self.bytes() > LIMIT {
+        let mut retained = self.typed_bytes();
+        self.buffers.lock().unwrap().set_limit(LIMIT.saturating_sub(retained));
+        // Favor the parse arena and flat tables. The raw reserve has already
+        // yielded its budget, so ordinary checks need no further pool locks.
+        if retained > LIMIT {
             if let Some(scopes) = &mut self.scopes {
                 scopes.release_reusable_arena();
+                retained = self.typed_bytes();
             }
         }
-        if self.bytes() > LIMIT {
+        if retained > LIMIT {
             self.catalog = None;
+            retained = self.typed_bytes();
         }
-        if self.bytes() > LIMIT {
+        if retained > LIMIT {
             self.scopes = None;
+            retained = self.typed_bytes();
         }
-        if self.bytes() > LIMIT {
+        if retained > LIMIT {
             self.arena = None;
+            retained = self.typed_bytes();
         }
+        self.buffers.lock().unwrap().set_limit(LIMIT.saturating_sub(retained));
         self.returned = Some(now);
         crate::timings::size(
             "pooled parse arena",
@@ -64,6 +75,9 @@ impl Scratch {
             "pooled catalog buffers",
             self.catalog.as_ref().map_or(0, CatalogBuffers::bytes),
         );
+        if crate::timings::enabled() {
+            crate::timings::size("pooled phase buffers", self.buffers.lock().unwrap().bytes());
+        }
         debug_assert!(self.bytes() <= LIMIT);
     }
     fn expire(&mut self, now: Instant) {
@@ -95,7 +109,7 @@ thread_local! {
     static LOCAL: RefCell<Option<Arc<Mutex<Scratch>>>> = const { RefCell::new(None) };
 }
 fn local() -> Arc<Mutex<Scratch>> {
-    LOCAL.with(|local| {
+    let state = LOCAL.with(|local| {
         local
             .borrow_mut()
             .get_or_insert_with(|| {
@@ -112,7 +126,9 @@ fn local() -> Arc<Mutex<Scratch>> {
                 state
             })
             .clone()
-    })
+    });
+    ferroscript_preparation_buffer::attach(&state.lock().unwrap().buffers);
+    state
 }
 fn reap() {
     let registry = REGISTRY.get().unwrap();
@@ -171,16 +187,19 @@ pub(crate) fn release() {
 }
 
 pub(crate) struct Arena {
+    pause: Option<ferroscript_preparation_buffer::CachePause>,
     value: Option<Allocator>,
     state: Arc<Mutex<Scratch>>,
 }
 impl Arena {
     pub fn new() -> Self {
         let state = local();
+        let pause = Some(ferroscript_preparation_buffer::pause_returns());
         // Grow compactly on a cold parse. A large speculative first chunk
         // prevented the system allocator from reusing later phase buffers.
         let value = state.lock().unwrap().arena.take().unwrap_or_default();
         Self {
+            pause,
             value: Some(value),
             state,
         }
@@ -194,10 +213,15 @@ impl Deref for Arena {
 }
 impl Drop for Arena {
     fn drop(&mut self) {
+        // The AST is dead. Its released chunks can now supply setup buffers.
+        drop(self.pause.take());
         let mut arena = self.value.take().unwrap();
-        if arena.used_bytes() > RESIDENT_ARENA {
-            // Release all chunks. Keeping a small hot slice of a much larger
-            // allocation cost more faults elsewhere than it saved in parsing.
+        let used = arena.used_bytes();
+        if used > RESIDENT_ARENA {
+            // Lend dead chunks to later phases without retaining an AST.
+            drop(arena);
+            returned(&self.state, |_| {});
+            ferroscript_preparation_buffer::finished_large_parse();
             return;
         }
         arena.reset();
@@ -239,7 +263,7 @@ impl Drop for Scopes {
         let state = local();
         let budget = {
             let scratch = state.lock().unwrap();
-            LIMIT.saturating_sub(scratch.bytes())
+            LIMIT.saturating_sub(scratch.typed_bytes())
         };
         scopes.clear_for_reuse(budget);
         returned(&state, |scratch| {
@@ -322,6 +346,192 @@ mod tests {
     static POOL_TESTS: Mutex<()> = Mutex::new(());
 
     #[test]
+    fn chunks_lend_pages_to_bytes_and_preserve_alignment() {
+        std::thread::spawn(|| {
+            use ferroscript_preparation_buffer as buffers;
+            let pool = Arc::new(Mutex::new(buffers::Pool::default()));
+            buffers::attach(&pool);
+            for align in [1, 16, 4096, 262144] {
+                let layout = std::alloc::Layout::from_size_align(256 << 10, align).unwrap();
+                let (start, base, backing) = buffers::allocate_chunk(layout).unwrap();
+                assert_eq!(start.as_ptr().addr() % align, 0);
+                // Touch every byte; the prefix and trailing alignment slack
+                // remain uninitialized and must never be read on byte reuse.
+                unsafe { start.as_ptr().write_bytes(0xa5, layout.size()); }
+                let address = base.as_ptr();
+                unsafe { buffers::deallocate_chunk(base.as_ptr(), backing); }
+                if align > 16 {
+                    assert_eq!(backing, layout);
+                    continue;
+                }
+                assert!(pool.lock().unwrap().bytes() >= layout.size());
+                let mut bytes = buffers::take(backing.size());
+                assert!(bytes.is_empty());
+                assert_eq!(bytes.as_mut_ptr(), address);
+                bytes.resize(layout.size(), 0);
+                assert!(bytes.iter().all(|&byte| byte == 0));
+                buffers::recycle(bytes);
+                pool.lock().unwrap().set_limit(64 << 20);
+            }
+            pool.lock().unwrap().set_limit(0);
+            assert_eq!(pool.lock().unwrap().bytes(), 0);
+        }).join().unwrap();
+    }
+
+    #[test]
+    fn early_packed_placement_borrows_dead_pages_and_clears_padding() {
+        std::thread::spawn(|| {
+            use ferroscript_preparation_buffer as buffers;
+            for compact in [false, true] {
+                let pool = Arc::new(Mutex::new(buffers::Pool::default()));
+                buffers::attach(&pool);
+                // Fill the returned backing so a missed zero-fill is visible.
+                let mut backing = vec![0xa5; 512 << 10];
+                let address = backing.as_mut_ptr();
+                buffers::recycle(backing);
+                let mut module = tarnik_ast::WatModule::new();
+                let base = module.data_offset;
+                if compact { module.stage_compact_packed_data(); }
+                else { module.stage_packed_data(); }
+                let (name, _) = module.add_data(vec![1, 2, 3]);
+                let raw = module.add_raw_data(vec![7; (128 << 10) + 1]);
+                module.reserve_packed_placement(128 << 10);
+                let (_, bytes) = module.packed_data().unwrap();
+                assert_eq!(bytes.as_ptr(), address.cast_const());
+                assert_eq!(pool.lock().unwrap().bytes(), 0);
+                assert_eq!(&bytes[name - base..name - base + 4], &[1, 2, 3, 0]);
+                assert!(bytes[raw - base..raw - base + (128 << 10) + 1].iter().all(|&b| b == 7));
+                assert!(bytes[raw - base + (128 << 10) + 1..].iter().all(|&b| b == 0));
+                // Late placement must also initialize recycled storage before
+                // invoking a writer and keep canonical names at their addresses.
+                let tail = module.add_raw_data_with(9, |bytes| {
+                    assert_eq!(bytes, &[0; 9]);
+                    bytes[8] = 42;
+                });
+                assert_eq!(module.add_data(vec![1, 2, 3]), (name, 3));
+                let (bytes, names) = module.take_packed_data();
+                assert_eq!(names, vec![(name, vec![1, 2, 3])]);
+                assert_eq!(bytes[tail - base + 8], 42);
+                assert_eq!(&bytes[tail - base + 9..], &[0; 3]);
+                assert_eq!(bytes.capacity(), bytes.len());
+            }
+        }).join().unwrap();
+    }
+
+    #[test]
+    fn payload_sized_chunks_replace_smaller_early_returns() {
+        std::thread::spawn(|| {
+            use ferroscript_preparation_buffer as buffers;
+            let pool = Arc::new(Mutex::new(buffers::Pool::default()));
+            buffers::attach(&pool);
+            buffers::recycle(vec![1; 1 << 20]);
+            let mut large = vec![2; (8 << 20) - 1];
+            let address = large.as_mut_ptr();
+            buffers::recycle(large);
+            assert_eq!(pool.lock().unwrap().bytes(), (8 << 20) - 1);
+            // A smaller late return cannot displace the payload-sized chunk.
+            buffers::recycle(vec![3; 2 << 20]);
+            let mut payload = buffers::take(5 << 20);
+            assert_eq!(payload.as_mut_ptr(), address);
+            assert!(payload.is_empty());
+        }).join().unwrap();
+    }
+
+    #[test]
+    fn oversized_misses_release_an_unusable_reserve() {
+        std::thread::spawn(|| {
+            use ferroscript_preparation_buffer as buffers;
+            let pool = Arc::new(Mutex::new(buffers::Pool::default()));
+            buffers::attach(&pool);
+            buffers::recycle(vec![1; 4 << 20]);
+            let fresh = buffers::take(16 << 20);
+            assert!(fresh.is_empty());
+            assert_eq!(pool.lock().unwrap().bytes(), 0);
+        }).join().unwrap();
+    }
+
+    #[test]
+    fn live_ast_can_borrow_without_accumulating_dead_scratch() {
+        std::thread::spawn(|| {
+            use ferroscript_preparation_buffer as buffers;
+            let pool = Arc::new(Mutex::new(buffers::Pool::default()));
+            buffers::attach(&pool);
+            let mut existing = vec![1; 512 << 10];
+            let address = existing.as_mut_ptr();
+            buffers::recycle(existing);
+            let outer = buffers::pause_returns();
+            let inner = buffers::pause_returns();
+            let mut borrowed = buffers::take(512 << 10);
+            assert_eq!(borrowed.as_mut_ptr(), address);
+            buffers::recycle(borrowed);
+            assert_eq!(pool.lock().unwrap().bytes(), 0);
+            drop(inner);
+            buffers::recycle(vec![2; 512 << 10]);
+            assert_eq!(pool.lock().unwrap().bytes(), 0);
+            drop(outer);
+            buffers::recycle(vec![3; 512 << 10]);
+            assert_eq!(pool.lock().unwrap().bytes(), 512 << 10);
+        }).join().unwrap();
+    }
+
+    #[test]
+    fn warm_preparations_keep_the_native_allocation_layout() {
+        std::thread::spawn(|| {
+            use ferroscript_preparation_buffer as buffers;
+            let pool = Arc::new(Mutex::new(buffers::Pool::default()));
+            buffers::attach(&pool);
+            let layout = std::alloc::Layout::from_size_align(256 << 10, 16).unwrap();
+            let (_, base, backing) = buffers::allocate_chunk(layout).unwrap();
+            assert_eq!(backing.align(), 1);
+            unsafe { buffers::deallocate_chunk(base.as_ptr(), backing); }
+            buffers::finished_large_parse();
+            // Setup still consumes the dead cold parse's storage.
+            let setup = buffers::take(backing.size());
+            buffers::recycle(setup);
+            let _warm = buffers::pause_returns();
+            assert_eq!(pool.lock().unwrap().bytes(), 0);
+            let (start, base, backing) = buffers::allocate_chunk(layout).unwrap();
+            assert_eq!(backing, layout);
+            assert_eq!(start, base);
+            unsafe { buffers::deallocate_chunk(base.as_ptr(), backing); }
+            assert_eq!(pool.lock().unwrap().bytes(), 0);
+        }).join().unwrap();
+    }
+
+    #[test]
+    fn packing_misses_release_chunks_that_cannot_supply_the_payload() {
+        std::thread::spawn(|| {
+            use ferroscript_preparation_buffer as buffers;
+            let pool = Arc::new(Mutex::new(buffers::Pool::default()));
+            buffers::attach(&pool);
+            buffers::recycle(vec![1; 4 << 20]);
+            let payload = buffers::take_packed(512 << 10);
+            assert!(payload.is_empty());
+            assert_eq!(payload.capacity(), 512 << 10);
+            assert_eq!(pool.lock().unwrap().bytes(), 0);
+        }).join().unwrap();
+    }
+
+    #[test]
+    fn shared_budget_and_idle_release_include_dead_chunks() {
+        let mut scratch = Scratch::default();
+        scratch.buffers.lock().unwrap().set_limit(LIMIT);
+        ferroscript_preparation_buffer::attach(&scratch.buffers);
+        ferroscript_preparation_buffer::recycle(vec![7; 4 << 20]);
+        assert_eq!(scratch.bytes(), 4 << 20);
+        let now = Instant::now();
+        scratch.trim(now);
+        scratch.expire(now + IDLE);
+        assert_eq!(scratch.bytes(), 0);
+        ferroscript_preparation_buffer::attach(&scratch.buffers);
+        ferroscript_preparation_buffer::recycle(vec![7; 4 << 20]);
+        scratch.arena = Some(Allocator::with_capacity(LIMIT - (2 << 20)));
+        scratch.trim(now);
+        assert!(scratch.bytes() <= LIMIT);
+        assert_eq!(scratch.buffers.lock().unwrap().bytes(), 0);
+    }
+
+    #[test]
     fn capacity_is_bounded_after_every_return() {
         let mut scratch = Scratch::default();
         scratch.arena = Some(Allocator::with_capacity(40 << 20));
@@ -363,13 +573,14 @@ mod tests {
             let state = Arc::new(Mutex::new(Scratch::default()));
             let address = {
                 let arena = Arena {
+                    pause: None,
                     value: Some(Allocator::default()),
                     state: state.clone(),
                 };
                 arena.alloc(42u64) as *mut u64 as usize
             };
             let value = state.lock().unwrap().arena.take();
-            let arena = Arena { value, state };
+            let arena = Arena { pause: None, value, state };
             assert_eq!(arena.used_bytes(), 0);
             assert_eq!(arena.alloc(7u64) as *mut u64 as usize, address);
         })
@@ -403,6 +614,7 @@ mod tests {
         let state = Arc::new(Mutex::new(Scratch::default()));
         {
             let arena = Arena {
+                pause: None,
                 value: Some(Allocator::with_capacity(20 << 20)),
                 state: state.clone(),
             };

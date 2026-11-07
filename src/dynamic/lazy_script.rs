@@ -173,7 +173,7 @@ impl LazyScriptUnit {
         // without another multi-megabyte unit buffer or output reallocations.
         let unit = self.unit.metadata_fields();
         let unit_len = metadata_size(&unit)?;
-        let descriptors = crate::lazy::encode(&self.program);
+        let descriptors = crate::lazy::encode_pooled(&self.program);
         self.program.seed_native_digest(&descriptors);
         let head = (b"lazy-link-v1".as_slice(), unit_len);
         let tail = (MetadataBytes(&descriptors), self.program.native_digest(), &self.sites,
@@ -186,6 +186,7 @@ impl LazyScriptUnit {
         append_metadata(&mut out, &head)?;
         append_metadata(&mut out, &unit)?;
         append_metadata(&mut out, &tail)?;
+        ferroscript_preparation_buffer::recycle(descriptors);
         Ok(out)
     }
     pub fn restore(wasm: Vec<u8>, metadata: &[u8], source: &str) -> Result<Self> {

@@ -1,130 +1,115 @@
-# Streaming preparation: sparse catalog replay
+# Streaming preparation: compact first-pass ownership
 
-Branch `agent/mem-prep`; session starts at merge `9ef657ae`.
-This step adds **off-by-default semantic/catalog replay per streamed statement**.
-**Executable emission still uses the whole-file fallback. The end-to-end
-RSS/fault goal is not achieved; enabling replay adds CPU work.**
+Branch `agent/mem-prep`, based on required merge `52ed3104`.
+Streaming remains **off by default**. This session saves 2.5% of base.js
+streaming instructions and preserves its fault reduction. It does **not** meet
+the streaming-on budget; automatic selection and default enablement are deferred.
+No unit format or cache identity change.
 
-## Interface and ownership
+## Change and cost model
 
-Set `FERROSCRIPT_STREAM_SCOPE_BODIES=30` for base.js, `838` for TypeScript,
-and additionally `FERROSCRIPT_STREAM_SCOPE_REPLAY=1`. Empty bodies select only
-the script root. Page offset is `9426` after the measured DOM prefix. Offsets
-are explicit, sorted opening-brace positions, without source-name heuristics.
-Every attempt logs its fallback; successful replay logs `fallback=catalog-only`.
+Previously, both parser passes built semantic scope graphs for every statement.
+The first pass now collects borrowed declaration/use facts for flat statements
+and validated deferred scope packets, then commits owned whole-list facts.
+Parameters, named function expressions, implicit arguments and packet lexical
+bindings resolve references before capture summaries are committed. Unused
+read/write bits were removed from the ownership summary.
 
-The first pass retains owned whole-list binding/use facts. Bindings now receive
-deterministic IDs grouped by list, then declaration offset/spelling. Replaying
-fragments resolve their own scopes normally, then materialize only referenced
-sibling/outer bindings from the summaries. Cleanup removes resolved root-use
-lists in one linear pass, avoiding repeated per-reference list scans.
+Eager bodies, classes, complex parameters and unsupported lexical contexts retain
+the semantic collector. Linear name checks are limited to 32 declarations or
+parameters per scope. A rejected fast attempt discards its provisional facts;
+replay still performs semantic validation on every statement before publication.
+An executable failure retains the logged, checked whole-file fallback.
 
-The ordinary catalog visitor now accepts borrowed statement lists using the
-same context witnesses as semantics. Deferred-body packets and static spellings
-stay enabled. Canonical maps identify whole-list bindings; child/block symbols,
-scopes and catalog/function IDs remain local. Cross-statement captured flags and
-first-declaration spans come from the completed summary. The summary now stops
-implicit `arguments` uses at inner ordinary functions.
+The fast path covers **5,120/6,992** base statements and **4,524/5,326** TypeScript
+statements. Both large sources and the page finish with `fallback=none`.
+`fast_scan=` now reports admission counts. Captures, hoist order, binding spans,
+flags and canonical IDs agree with the semantic collector and whole-file oracle.
 
-No AST, borrowed name, or local semantic ID survives the statement callback.
-Scoping, pending-use and canonical-ID scratch are reused within the replay and
-each retained buffer is capped at 2 MiB; oversized live statements can exceed
-that limit before release. Catalogs/static-name sets die before arena reset.
-The existing preparation catalog pool still supplies visitor scratch; replay
-adds no global cache. Header witnesses are six small per-pass ASTs.
-ASCII is checked once per replay, avoiding a whole-source scan per statement.
+Facts borrow only the current callback's AST/packets and die before its arena
+resets. Name strings are copied only when whole-list ownership requires them.
+The local vectors allocate on demand and have statement lifetimes; there is no
+new cache or pool. Existing semantic reuse stays bounded at 2 MiB. Remaining
+memory includes runtime/code, source, summaries, final bytecode/catalogs, largest
+statement scratch and allocator capacity. Stage vectors remain an allocation
+cost; fewer scope graphs alone does not establish an RSS win.
 
-Unicode sources, nested selected contexts, named/async/generator selected
-functions and non-simple/lexically enclosed parameters keep the logged fallback.
-Selected parameter/implicit-environment header records, ordered function/var
-hoists, enclosing contextual errors, field callbacks and globally linked IDs
-are **not executable stencils yet**. Full validation always runs. No serialized
-unit format or cache identity changes.
+## Operation
+
+`FERROSCRIPT_STREAM_SCOPE_BODIES` still selects sorted opening-brace offsets:
+`30` for base.js, `838` for TypeScript, `9426` for the measured page;
+an empty value selects the script root. The two selected regressions use `22`.
+Unicode source, nested selected contexts, named/async/generator selected headers,
+non-simple or lexically enclosed parameters, dynamic scope, contextual packets,
+root resources and native helper ordinals keep their existing logged fallback.
 
 ## Measurements
 
-CPU 18, held `/data/ferro-agents/tools/.measure-cpu-18.lock`. Seven timing/RSS
-samples (median wall/faults, least RSS), three perf windows (median instructions).
-All runtime cache directories are absolute. Initial relative-cache RSS samples
-were invalid and excluded. Pinned supplied main probes resolve to `8d575829`,
-which is newer than this session's merge; default deltas include upstream
-version differences and cannot be attributed to replay.
+Authoritative receipts: `target/mem-prep-cheap/final15/`; frozen binary hashes:
+`target/mem-prep-cheap/binaries.sha256`. CPU 15 held its host-wide flock.
+Both builds use the same release-equivalent test262 overrides: opt-level 3,
+all packages including jawsm at 3, thin LTO, 16 codegen units, no incremental,
+debug assertions or overflow checks. Probe: system allocator; CLI: jemalloc.
+Saved main binaries were copied from the supplied probes (mtime 09:21 EST).
+All final cache paths are absolute; runtime cache directories are mode 0700.
+Earlier overlapping/relative-cache measurements were discarded.
 
-`tools/vs-quickjs.py`, first seven-run batch: wall / peak MiB / process faults. Opt-in uses
-a small shell dispatcher for per-source body offsets (included in its numbers).
-Runtime engines are seeded; page script units are cold.
+`prepare-measure.py`: medians of three acknowledged preparation windows.
+Billions of instructions, Bowser configuration:
 
-| Workload | Main | Default branch | Opt-in scan + replay + fallback | QuickJS |
-| --- | --- | --- | --- | --- |
-| base | 0.202s / 74.0 / 17,964 | 0.174s / 70.0 / 18,061 | 0.270s / 72.8 / 16,967 | 0.162s / 35.0 / 8,603 |
-| typescript | 0.306s / 98.9 / 25,120 | 0.262s / 94.8 / 25,230 | 0.415s / 98.8 / 24,910 | 0.240s / 66.2 / 16,638 |
-| page | 0.557s / 65.6 / 16,596 | 0.198s / 65.1 / 16,626 | 0.313s / 64.8 / 16,646 | 0.181s / 35.1 / 8,651 |
-
-Repeats were noisy: main page median 0.557s ->
-0.206s, branch page 0.198s -> 0.431s;
-branch TypeScript 0.262s -> 0.576s and QuickJS 0.240s -> 0.805s.
-Wall ratios are not stable evidence. Interleaved RSS harness main/branch peaks
-were 70.37/70.85 MiB for base and
-95.80/96.30 MiB for TypeScript.
-
-Default Bowser instructions main -> branch: base 0.872065
--> 0.875536G; TypeScript 1.323434
--> 1.327284G. Page process instructions main/default/
-replay: 1.181960 / 1.185616 / 2.220307G.
-Opt-in total instructions: base 1.925362G;
-TypeScript 2.795844G.
-No default memory win is established; small-script RSS varies by several MiB.
-
-The following are **different intermediate stages, not equivalent complete
-preparations**. Each terminates at its named phase. RSS/faults include bootstrap
-and earlier phases; milliseconds/instructions cover only the named window.
-Replay includes the binding scan's earlier high-water mark, but skips the full
-AST/catalog/emitter fallback that follows in a complete preparation.
-
-| Bowser phase | Peak MiB | Process faults | Window ms | G instructions |
+| Workload | Saved main | Prior streaming | New streaming | QuickJS-NG |
 | --- | ---: | ---: | ---: | ---: |
-| base full-catalog | 71.37 | 12,540 | 22.72 | 0.082278 |
-| base scan | 40.55 | 4,126 | 48.25 | 0.459722 |
-| base replay | 42.08 | 4,589 | 58.16 | 0.589293 |
-| typescript full-catalog | 95.63 | 18,832 | 33.98 | 0.169801 |
-| typescript scan | 60.16 | 9,480 | 76.29 | 0.640283 |
-| typescript replay | 63.86 | 11,670 | 93.63 | 0.814040 |
+| base.js | .872212 | 1.583506 | 1.543924 (-2.50%) | 1.587881 |
+| TypeScript | 1.323286 | 2.173105 | 2.131225 (-1.93%) | 2.250811 |
+| page, complete CLI process | 1.181998 | 1.900307 | 1.862909 (-1.97%) | 1.658122 |
 
-Base/TypeScript replay processes 6,992/5,326 statements and sparsely links
-30,623/44,078 references. Largest catalogs own 295,864/1,181,668 bytes, excluding
-semantic/name-set scratch; process peaks above include those costs.
-The 1,001-declaration stress case materializes 1,003 fragment bindings (two
-referenced siblings), with each catalog below 8 KiB, rather than copying the
-whole binding set into every fragment. Full-source oracles match non-selected
-function kinds, strictness, parameter counts and normalized captures for base
-and TypeScript. Selected headers are excluded until their transactions link.
+Base pre-scan: **.477190 -> .439161G**; replay: **.880796 -> .880467G**.
+Total-window cycles: **.868273 -> .856507G** base, **1.406203 -> 1.333134G**
+TypeScript. Page cycles: **1.093540 -> 1.066352G**. Cycles/timing depend on
+host conditions; instruction reductions are the stronger attributable evidence.
+Same candidate, streaming off: **.882019G** base; streaming still costs **75%**
+more. Removing the entire remaining pre-scan would leave 1.105G: replay and
+other work must save another .179G to reach the off +5% budget.
 
-CLI ELF text main -> branch: 71,920,621 -> 71,973,723 bytes
-(+0.07%), including upstream version differences.
-Resident costs still include fixed runtime/code, source/lexer storage, summary
-names/maps, the largest live statement, semantic/catalog scratch, final bytecode
-and allocator capacity. Repeated catalogs still allocate owned descriptors and
-hand scratch through the existing pool. Lower intermediate peaks do not prove
-lower complete-preparation RSS, especially with the warming fallback pass.
-Receipts: `target/mem-prep-replay/{rss,perf,vsq,vsq-main,vsq-replay,stages,page-perf}`.
+`vs-quickjs.py`, seven runs: median wall seconds / least peak MiB / median
+process minor faults. These include bootstrap, unlike preparation windows.
+
+| Workload | Saved main | Prior streaming | New streaming | QuickJS-NG |
+| --- | --- | --- | --- | --- |
+| base prepare | .176 / 72.7 / 18079 | .216 / 65.2 / 10623 | .211 / 68.1 / 10496 | .173 / 34.9 / 8606 |
+| TypeScript | .260 / 97.8 / 25125 | .334 / 94.6 / 18869 | .333 / 97.0 / 18764 | .252 / 66.1 / 16638 |
+| page | .190 / 65.1 / 16526 | .256 / 66.2 / 12019 | .253 / 66.3 / 11893 | .200 / 35.1 / 8654 |
+
+Interleaved `rss-measure.py`, five-run medians, prior -> new streaming:
+base **10675 -> 10539 faults**, **63.90 -> 65.92 MiB**;
+TypeScript **18925 -> 18807 faults**, **93.25 -> 95.00 MiB**.
+RSS differences are within the host's few-MiB noise: **no new RSS win claimed**.
+Interleaved saved main -> new: base 18044 -> 10533 faults, 69.77 -> 66.17 MiB;
+TypeScript 25199 -> 18795 faults, 94.57 -> 95.53 MiB.
+Small-script matched RSS differs by 1.7 MiB; no floor claim.
+CLI ELF text: **70,767,795 -> 70,773,371 bytes** (+5,576; +0.008%).
 
 ## Validation and next step
 
-Five focused summary/replay tests, eight parser tests, one general catalog
-Unicode/context test, two external catalog oracles and five early-error tests
-pass. The new JS regression passes default and unoptimized configurations.
-Encode-checked linked corpus: 40 selected cases at threshold 2, no failures.
-Independent corpus: 40 at `inf`, no regressions and zero native first-use/
-first-call compilations. Filter: `tier0-stream-catalog,tier0-stream-scope-summary,
-tier0-statement-regions,tier0-preparse`.
-Test262 **`language/arguments-object` and `annexB/language/statements/if`**:
-462/462 variants pass at both optimization settings with root replay requested.
-Agent path check and diff whitespace check pass. Full corpora, full `--lib`,
-full language/annexB and checkpoint/performance gates remain integrator checks.
+Final scope differential tests, selected regression scope oracle, base whole-file
+scope/catalog oracles and executable selected-header/child oracle pass.
+Both JS regressions pass whole-module compilation in both configurations (8
+variants). Their filtered encode-checked linked corpus passes at threshold 2;
+independent corpus passes at `inf`, in both configurations, asserting zero
+native compilations below threshold. New regression covers forward captures,
+packet lexical/parameter shadowing, named recursion and mapped/arrow arguments.
+An earlier ordinary `--lib` run passed 435 tests / 21 ignored before the final
+scope-size cap; final focused oracles check that cap. A mistakenly unfiltered
+ignored-probe run was stopped; its unrelated missing-input failures are discarded.
 
-Next: retain ordered hoist/header facts, assign canonical descendant scope and
-catalog/function IDs, and link the per-statement catalogs into one transaction.
-Then initialize one emitter from whole-list layouts, feed each live statement,
-and roll back on unsupported constructs before publishing executable output.
-Keep deferred-body preparsing and the checked fallback; do not enable replay by
-default until it replaces work and the complete-preparation measurements win.
+Test262 `language/statements/variable` and `language/arguments-object`:
+**769/769 variants pass at each optimization setting**. Full corpora,
+language/ and annexB/ were not run; checkpoint/merge gates belong to the integrator.
+Agent path and whitespace checks pass.
+
+Skipping common scope graphs removed .038G; .439G of pre-scan remains.
+A small exploratory sample put `Lexer::next_token` first (35% of 480 samples).
+Treat that sample as direction, not full attribution. Next, supply
+whole-list declaration/hoist/use packets without repeating full grammar work,
+and profile replay's semantic/catalog versus emit/link costs separately.
+Removing only pre-scan semantics will not reach the measured .926G target.
