@@ -2957,7 +2957,7 @@ mod tests {
             return;
         }
         for override_value in [None, Some("65536"), Some("262144")] {
-            let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+            let mut command = std::process::Command::new(crate::units::testing::executable());
             command.args(["--exact", "lazy::tests::lazy_coalesce_cli_explicit_batch_override", "--nocapture"])
                 .env("FERROSCRIPT_LAZY_COALESCE", "1").env("FERROSCRIPT_LAZY_TIER", "full")
                 .env_remove("FERROSCRIPT_LAZY_EAGER")
