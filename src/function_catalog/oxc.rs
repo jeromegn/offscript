@@ -689,9 +689,12 @@ impl FunctionCatalog {
     fn build_inner<'a>(source: &str, program: &'a Program<'a>, semantic: &Scoping, static_names: Option<PreparationNames<'a>>, direct: bool, preparsed_scopes: &'a [oxc_ast::preparse::ScopeSummary<'a>]) -> (Self, Option<PreparationNames<'a>>) {
         #[cfg(test)]
         let check_legacy = std::env::var_os("FERROSCRIPT_CATALOG_CHECK_LEGACY").is_some();
-        // These are distinct semantic names at most; cap the initial
-        // reservation so repeated bindings in huge scripts cannot over-size it.
-        let name_capacity = (semantic.symbols_len() + semantic.root_unresolved_references().len()).min(256);
+        // Root bindings and unresolved spellings are distinct and disjoint.
+        // Use that known lower bound instead of sizing for every repeated
+        // local binding. A small floor also covers ordinary nested locals.
+        let unresolved = semantic.root_unresolved_references().len();
+        let root_names = semantic.get_bindings(semantic.root_scope_id()).len() + unresolved;
+        let name_capacity = root_names.max((semantic.symbols_len() + unresolved).min(256));
         let mut build = Build {
             source,
             catalog: Self::default(),

@@ -263,6 +263,13 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
     let accounting = account.then(|| super::preparse::Accounting::new(
         &arena, &scoping, &catalog, &parsed.function_body_allocations, &parsed.program, &parsed.preparsed_scopes, parsed.preparsed_scopes.capacity(),
     ));
+    // Scope resolution and catalog capture analysis have consumed the packet
+    // references. Creation plans only need declarations from here on. Release
+    // these ordinary buffers before allocating reachable bytecode; keeping the
+    // AST arena alive does not require keeping this second reference mirror.
+    for packet in &mut parsed.preparsed_scopes {
+        drop(std::mem::take(&mut packet.references));
+    }
     if compact {
         use oxc_allocator::CloneIn;
         let plans = crate::timings::time("preparse leaf plans", ||

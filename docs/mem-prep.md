@@ -1,126 +1,142 @@
-# Preparation memory: bounded AST header lists
+# Preparation memory: avoid repeated table growth
 
-Branch `agent/mem-prep`; starting head `49f8546a` (session 11 `10148a0a`
-merged with main `edfcaee8`). Frozen reference probe:
-`/data/ferro-agents/probes/tier0_prepare-main-edfcaee8`.
-Receipts, diagnostic sources and rejected experiments: `target/mem-prep-session12/`.
-No runtime/unit format, setup, placement, encoding or cache identity change.
+Branch `agent/mem-prep`; reference `6dafff16` (trunk with the previous
+header-list win). Recovered changes were saved as `1c3fbed4`, then trunk
+merged as `73176feb`. Scratch receipts: `target/mem-prep-session13/`.
+No runtime/unit format, cache identity, pool policy or generated Wasm changes.
 
 ## Cost and implementation
 
-Parameter/declarator headers are inline elements of monotonic-arena vectors.
-Geometric growth retains their old buffers until the script completes. Many
-small lists therefore cost more than their final payload, even after function
-body summaries remove executable interiors.
+- Count binding/reference construction in the parser, including imported scope
+  packets and cloned fallback bodies. Feed those counts to compiler-mode
+  semantic reservations instead of guessing symbols/references from bytes.
+  This adds constant work per identifier and avoids a second AST counting walk.
+  Speculative parsing and aliases can over-count; capacities remain hints and
+  stores grow normally. Scope capacity retains its bounded source/arena hint.
+- Reserve declaration maps when importing validated scope packets. Reserve
+  catalog names from the known distinct, disjoint root bindings/unresolved
+  spellings, with the existing small-script allowance for nested locals.
+- Reserve summary tables before filling large scripts: source bytes / 128,
+  capped at 32,768 initial entries per table. Ordinary and scratch parses keep
+  empty tables allocation-free. The cap bounds the initial reservation, not
+  valid script size; normal vector growth remains the fallback.
+- Materialize summary directive/child/scope statement lists at their known
+  final sizes. Old arena-vector buffers cannot be freed until arena reset;
+  exact construction avoids touching both abandoned and final buffers.
+- Import static names one at a time. `HashSet::extend` used the packet name
+  count as a capacity hint even though many thousands of names repeat.
+  The set now grows only for distinct spellings.
+- After catalog capture analysis, drop summary reference vectors before
+  reachable emission. Semantic IDs/captures already own their results;
+  creation plans consume only packet declarations. No borrowed reference node
+  is used after this boundary. This releases a second reference representation
+  while the eager AST remains alive. The allocator may retain freed pages.
 
-`AstList` collects at most 16 headers in an ordinary temporary vector, then
-moves them into one exact-size arena allocation. On the seventeenth header it
-switches to the existing arena-growth path; finishing a long list never makes
-a source-sized temporary copy. Formal-parameter and ordinary variable-declaration
-lists use it. Child-summary parameter lists reserve their already-known length.
-Parsing order, name/scope analysis and AST traversal remain unchanged.
+Ownership stays script-local. No source, AST node, extra cache or reusable
+capacity enters the warm pool. Counts and capacity metadata do not change
+parse order, symbol assignment, property order, reflection or aliasing.
+Generated AST builder hooks count only parser construction; ordinary AST
+builders retain their existing node-ID behavior.
 
-Temporary capacity is bounded to 16 items per active list (1,152 bytes for
-formal parameters, 896 for declarators, excluding allocator rounding). Nested
-initializers can have several active lists. Temporaries die as each list is
-finished; no pool, cache or source root is added. Each helper adds 32 stack
-bytes above the old arena-vector header. For short lists there is one
-extra bulk header move and temporary allocator traffic; emitted payloads are
-moved, not cloned. Long lists preserve the general fallback.
+## Attribution and remaining copies
 
-## Attribution
+Read `/data/ferro-agents/agents/mem-retained/docs/fault-sites.md` and its
+per-path tables. The acknowledged base window assigns 9,668 faults to this
+lane. Important paths: materialize_summary 595; its scope-vector growth 221;
+FunctionCatalog::build_inner 575; catalog function construction 300;
+static-name set reserve/rehash 254; semantic name binding 206;
+parse_statement_list_item memmove 241 and parse_function memmove 220.
+These are faulting paths, not exclusive allocation sizes or savings estimates.
 
-Decimal MB, actual arena use; diagnostic visitors are absent from shipping code.
+`parser_parse::summarize_function` clones parameter syntax into a bounded
+scratch arena for full-grammar validation. If a validated body cannot be
+summarized, its AST is cloned into the main arena; this includes generated
+Expression/MemberExpression clone_in paths. The scratch arena is reset for
+**each** body and retained only up to 2 MiB during this script. Unsupported
+nested parents already reparse through the outer parser so eligible children
+still receive summaries. Replacing every clone with eager reparsing would add
+another grammar pass and can reintroduce growing AST lists; no win is claimed.
 
-| Structure | Session start | Final |
-| --- | ---: | ---: |
-| Base AST arena used | 22.400 | 21.293 |
-| Base deferred-body AST unions | 3.845 | 3.822 |
-| Base other AST/headers/growth residual | 18.555 | 17.471 |
-| TypeScript AST arena used | 22.312 | 20.803 |
-| TypeScript deferred-body AST unions | 5.153 | 5.082 |
+## Focused evidence
 
-A scratch-only visitor unions node/list address ranges, avoiding double-counting
-inline children. Starting base: 19.505 MB reachable nodes/list capacity,
-including 0.685 MB spare list capacity. The remaining 2.895 MB of its 22.400 MB
-arena use includes abandoned buffers, decoded strings, alignment and parser
-temporaries; it is not all growth waste. Live list capacity totals 3.802 MB.
-Largest reachable categories: static member expressions 2.610 MB, identifier
-references 1.513 MB, parameter lists 1.472 MB (0.182 MB spare), function headers
-1.214 MB and call expressions 1.075 MB. These overlap deferred-body attribution.
+Matched release probes against `6dafff16`, CPU 11, one compiler/Rayon thread,
+System/glibc, Bowser configuration and seeded fixed-runtime caches. Counts are
+acknowledged preparation windows; process faults/RSS and user/sys time are
+wait4 medians. Builds/tests were stopped for the experiments. Shared-host
+cycles/time remain noisy. These are focused experiments, not checkpoint gates.
 
-The final cut removes 1.107 MB from base and 1.509 MB from TypeScript, chiefly
-outside deferred interiors. Semantic layouts and the 64 MiB warm-pool/idle/host
-release policy remain unchanged. Unit bytes stay 1,474,461 / 1,936,529;
-shared native entry remains 4,096 bytes. Probe ELF text grows 19,444 bytes
-(+0.037%); this is fixed native compiler code, not per-script Wasm output.
+| Workload | Window faults | Process faults | Peak RSS KiB | User/sys ms |
+| --- | ---: | ---: | ---: | --- |
+| Cold base, 7 pairs | 17,483 -> 17,060 | 20,927 -> 20,493 | 84,192 -> 83,972 | 177.71/55.83 -> 168.94/47.64 |
+| Cold TS, 7 pairs | 23,455 -> 22,053 | 29,968 -> 28,477 | 112,288 -> 108,644 | 211.27/61.47 -> 205.53/61.58 |
+| Twice base, 5 pairs | 21,743 -> 21,803 | 25,361 -> 25,341 | 96,184 -> 94,504 | 443.99/69.57 -> 471.99/61.76 |
+| Twice TS, 5 pairs | 30,834 -> 29,912 | 37,644 -> 36,692 | 137,684 -> 133,184 | 694.53/109.81 -> 695.07/121.89 |
 
-## Measurements
+Cold preparation instructions: base 853.597 -> 855.141 M (+0.18%), TS
+1338.022 -> 1338.507 M (+0.04%). Cycles: base 662.857 -> 685.120 M (+3.36%),
+TS 1424.348 -> 1176.234 M (-17.42%, noisy). Twice-script cycles rose
+4.22%/3.35%; this is a remaining gate risk, not a CPU speedup claim.
+A separate five-pair cold run shows base/TS process faults
+20,928 -> 20,413 / 29,944 -> 28,478, RSS
+87,468 -> 85,512 / 115,332 -> 110,036 KiB, cycles +3.61%/-1.51%.
+Base cold RSS benefit varies; its warm fault count is effectively flat.
 
-Release probes, CPU 11, one compiler thread, separately seeded runtime caches,
-five interleaved processes. Preparation counts are total-window instructions
-and cycles; RSS/faults are whole-process wait4 medians. Warm means
-`PROBE_REPEAT=2`, fresh realm per iteration. Own builds/tests were stopped for
-measurements. Shared-host cycles and wall time remain noisy.
+Phase samples explain part of the win: TypeScript semantic-window faults
+4,196 -> 3,704. Base parse faults 6,534 -> 6,478 but semantic faults
+2,101 -> 2,147; catalog windows are flat. Other gains occur after catalog
+(name import and buffer release). These windows are separate processes and
+must not be added to estimate a peak. Small dom-shim instructions rise 0.26%;
+faults fall in both cold series, while cold RSS varies in direction. No
+small-script RSS win is claimed. Probe ELF text shrinks 2,056 bytes; emitted
+unit/entry sizes are unchanged. Page-load results remain for the integrator.
 
-| Reference / workload | Instructions M before → after | Cycles M before → after | Faults before → after | RSS KiB before → after |
-| --- | ---: | ---: | ---: | ---: |
-| main / cold base | 889.751 → 856.985 | 634.853 → 589.245 | 22,440 → 21,136 | 90,340 → 86,152 |
-| main / cold TS | 1364.908 → 1344.221 | 961.804 → 939.512 | 33,574 → 32,470 | 118,004 → 117,580 |
-| main / twice base | 1778.183 → 1712.559 | 1113.490 → 1016.986 | 28,429 → 25,921 | 101,944 → 94,876 |
-| main / twice TS | 2737.717 → 2697.750 | 1766.320 → 1705.272 | 41,535 → 39,777 | 141,844 → 137,024 |
-| head / cold base | 850.568 → 856.943 | 505.617 → 503.868 | 21,499 → 21,205 | 85,448 → 84,472 |
-| head / cold TS | 1334.546 → 1344.150 | 838.192 → 843.264 | 32,916 → 32,530 | 115,696 → 115,668 |
-| head / twice base | 1699.947 → 1712.615 | 1015.247 → 1000.696 | 26,994 → 26,025 | 96,716 → 94,280 |
-| head / twice TS | 2678.360 → 2697.628 | 1693.152 → 1682.974 | 40,571 → 39,772 | 137,148 → 135,436 |
+## Streaming top-level design
 
-Against session head, instructions cost +0.75% base / +0.72% TypeScript.
-Warm faults fall 3.59% / 1.97%, RSS 2.52% / 1.25%; cycles show no slowdown
-in these pairs. A separate nine-process warm RSS repeat gives base
-96,036 → 94,220 KiB (-1.89%) and TypeScript 136,652 → 135,692 (-0.70%);
-faults 26,840 → 25,896 and 40,516 → 39,751. Cold TypeScript RSS is flat.
-Dom-shim cold/warm instructions rise 1.35%/1.51% against head, cycles
-1.91%/0.31%, and RSS 1.05%/0.86%; no small-script memory win is claimed.
+The eager top-level AST is already released when `direct::prepare` returns,
+**before setup and placement**. It remains live during reachable emission;
+base's arena was about 21 MB before this patch. The new reference-buffer
+release is a safe first lifetime cut at that emission boundary.
 
-One separately seeded cached TypeScript phase diagnostic shows first emission
-peak 110 → 108 MiB and second setup RSS 127 → 124 MiB. Warm setup still
-exceeds emission RSS; AST residency is not the only remaining peak cost.
+A full streaming design needs a declaration/fact pass followed by bounded
+statement-range parsing/emission. The first pass must validate the whole
+script and fix hoisting, scopes, captures, declaration conflicts, static names,
+class/private environments and deferred-function spans. The second pass can
+parse a top-level range in a scratch arena, emit owned bytecode/creation plans,
+then reset it. Root emitter state and fixups survive between ranges; AST and
+local semantic IDs must map to stable catalog identities. A later syntax error
+must still reject the script before any execution.
 
-## TypeScript RSS investigation
+Simply resetting today's main arena after a statement is invalid: the parser,
+root body, later semantic traversal and reachable-function visitors still
+borrow its nodes/lists. Root lexical declarations affect earlier statements;
+functions/classes/default parameter expressions carry nested scopes and
+context. Implement an explicit range-emitter/catalog-ID interface first,
+with the current whole-AST path as the general fallback. Compare actual
+peak RSS/faults as well as live bytes: allocator dirty-page retention can
+hide a reduction in AST payload. Per-body scratch reset is already present;
+per-body arena ownership transfer would need a separate lifetime/ownership
+change and can retain excessive minimum arena chunks.
 
-The historical repeated-worker +3.9% RSS observation had lower live heap and
-retained capacity already. It does not reproduce against merged main in the
-starting-head five-run pair: 142,836 -> 140,168 KiB (-1.9%). That comparison
-includes main's new purge boundaries; it does not isolate the old cause.
+## Correctness and handoff
 
-TypeScript reserves 32,768 symbol headers and needs 52,257; bump growth retains
-1.311 MB of old headers. Moving their outer stores to reusable ordinary vectors
-reduced semantic reserved capacity 23.933 -> 13.963 MB cold and 17.637 -> 13.963 MB
-warm, but cold RSS rose 1–3% in isolated pairs. Dropped that experiment: lower
-live/reserved capacity did not establish a resident-memory win. A summary-only
-reservation floor was also dropped: packets retain only 4,596 declarations on
-TypeScript, insufficient to estimate its eager/header bindings. No new guessed
-semantic reservation multiplier is shipped.
-
-## Correctness and next step
-
-- New header-list regression passes in both whole-module configurations.
-- Independently linked header-list corpus: two optimization variants at inf,
-  zero failures, heat promotions, first-use contexts or native bodies.
-- Test262 threshold 2, both optimization settings: 930 variants each, 928 pass.
-  Two existing sloppy failures also fail frozen main at threshold 2:
-  arrow-function/eval-var-scope-syntax-err.js and scope-body-lex-distinct.js.
-  Final reports: `20261106T233204.597730128Z` /
-  `20261106T233215.859811019Z` under `target/test262-agent/`.
+- Pool/semantic reuse: eight focused Rust tests pass.
+- Syntax-only summary test passes without constructing scratch AST/semantics.
+- New `tier0-preparse-scope-capacity` regression covers many declarations,
+  duplicate var aliases, mutable captures, shadowed lexical bindings,
+  receiver/arguments capture and lexical new.target.
+- Independent inf-threshold corpus: new regression and header-list regression,
+  both optimization settings pass. No native compilation below threshold.
+- Linked threshold-2 encode-checked selection: both regressions and both
+  optimization settings pass. Both whole-module variants of the new test pass.
+- Test262 threshold 2, both optimization settings: 928/930. The same two
+  known failures: arrow-function/eval-var-scope-syntax-err.js and
+  arrow-function/scope-body-lex-distinct.js. Reports `20261107T001700.253351768Z`
+  and `20261107T002258.475723779Z` under `target/test262-agent/`.
 - Integrator directories: `language/statements/let` and
   `language/expressions/arrow-function`.
-- `scripts/agents.py check --path .` and `git diff --check` pass.
 
-
-Next: attribute setup/allocator dirty-page retention alongside abandoned
-statement/argument list buffers, separately from strings
-and padding. Static-member header compaction would touch shared oxc layouts and
-generated visitors; benchmark that broader change before proposing it. The
-remaining 17.471 MB base residual includes necessary eager nodes and headers.
-Allocator dirty-page retention still limits how much AST savings reduce RSS.
-No protected ledgers, runner, adapter, gate or agent scripts changed; no push.
+`scripts/agents.py check --path .` and `git diff --check` pass.
+Integrator runs checkpoint measurements and the page; no checkpoint gate or
+full corpus was run here. Next step: assess this patch's fault/RSS effects,
+then implement the range-emitter interface if eager AST residency remains
+material. No claim of beating QuickJS-NG's page faults is made.
