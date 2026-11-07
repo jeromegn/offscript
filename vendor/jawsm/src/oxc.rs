@@ -32,6 +32,24 @@ pub struct Function<'a, 'b> {
     pub suspension: u8,
 }
 
+// Spread lowering contains opaque control flow. Keep it outside the canonical
+// declaration arguments so the hoisting pass can still extract the binding.
+fn initializer_contains_spread(expression: &Expression<'_>) -> bool {
+    use oxc_ast_visit::{Visit, walk};
+    struct Find(bool);
+    impl<'a> Visit<'a> for Find {
+        fn visit_spread_element(&mut self, _: &SpreadElement<'a>) { self.0 = true; }
+        fn visit_expression(&mut self, expression: &Expression<'a>) {
+            if !self.0 { walk::walk_expression(self, expression); }
+        }
+        fn visit_function(&mut self, _: &oxc_ast::ast::Function<'a>, _: oxc_syntax::scope::ScopeFlags) {}
+        fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) {}
+    }
+    let mut find = Find(false);
+    find.visit_expression(expression);
+    find.0
+}
+
 pub fn supports_script(program: &Program<'_>) -> bool {
     program.body.iter().all(|s| match s {
         Statement::FunctionDeclaration(f) => ordinary_function(f),
@@ -3264,7 +3282,7 @@ impl WasmTranslator {
                     || vec![W::ref_null_any()],
                     |e| self.oxc_named_expression(e, Some(id.name.as_str())),
                 );
-                let saved = if self.oxc_suspends() && d.init.is_some() {
+                let saved = if d.init.as_ref().is_some_and(|init| self.oxc_suspends() || initializer_contains_spread(init)) {
                     let saved = self
                         .current_function()
                         .add_local("$declaration_value", WasmType::Anyref);

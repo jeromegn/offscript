@@ -3,7 +3,7 @@ use ferroscript::{compile_javascript, execute_javascript};
 #[test]
 fn optional_chains_preserve_receivers_and_short_circuit_side_effects() {
     let source = r#"
-      function check(ok){if(!ok)throw new Error('optional chain');}
+      var optionalChecks=0; function check(ok){optionalChecks++;if(!ok)throw new Error('optional chain '+optionalChecks);}
       var keys=0, args=0, getters=0;
       var object={x:7, method:function(v){return this.x+v;}};
       function key(){keys++;return 'method';}
@@ -40,8 +40,8 @@ fn optional_chains_preserve_receivers_and_short_circuit_side_effects() {
 }
 
 #[test]
-fn unsupported_private_optional_access_fails_without_compiler_panic() {
-    let source = "class A { #x; read(o) { return o?.#x; } }";
-    let error = compile_javascript(source).err().expect("private optional access is not yet implemented");
-    assert!(format!("{error:#}").contains("unsupported JavaScript lowering: optional private or super references"));
+fn private_optional_access_preserves_nullish_short_circuiting_and_brand_checks() {
+    let source = "class A { #x = 7; read(o) { return o?.#x; } } var a = new A(); if(a.read(a)!==7 || a.read(null)!==undefined) throw 1; var threw=false; try { a.read({}); } catch(e) { threw=e instanceof TypeError; } if(!threw) throw 2;";
+    let artifact = compile_javascript(source).unwrap();
+    assert_eq!(execute_javascript(&artifact.wasm).unwrap(), "");
 }
