@@ -4,12 +4,14 @@ use anyhow::{Context, Result, ensure};
 use tarnik_ast::WatModule;
 use foldhash::HashMap;
 pub(crate) const NAMES_SECTION: &str = "ferroscript.tier0.names.v1";
-const SECTION: &str = "ferroscript.tier0.link.v1";
+const LEGACY_SECTION: &str = "ferroscript.tier0.link.v1";
+const SECTION: &str = "ferroscript.tier0.link.v2";
 
 pub(crate) struct Data {
     pub directory: u32,
     pub count: u32,
     relocations: std::ops::Range<usize>,
+    compact: bool,
 }
 
 /// The two fixed section names fit a one-byte string length. Stream payloads
@@ -34,15 +36,15 @@ pub(crate) fn append(wasm: &mut Vec<u8>, module: &WatModule, start: u32, names: 
     }
     let mut uses: Vec<_> = flags.into_iter().filter(|(_, flags)| *flags != 0).collect();
     uses.sort_unstable_by_key(|&(at, _)| at);
-    let payload = 8 + module.unit_data_relocations.len() * 8;
+    // Count before emission so the final Vec is reserved exactly once. Neither
+    // pass materializes records or an intermediate encoded byte buffer.
+    let mut payload = 8;
+    encode_relocations(module, start, |_| payload += 1)?;
     wasm.reserve(payload + uses.len() * 5 + SECTION.len() + NAMES_SECTION.len() + 14);
     section_header(wasm, SECTION, payload)?;
     wasm.extend(u32::try_from(directory)?.checked_sub(start).context("tier0 directory precedes data")?.to_le_bytes());
     wasm.extend(u32::try_from(count)?.to_le_bytes());
-    for (at, mask) in module.unit_data_relocations.iter() {
-        wasm.extend(u32::try_from(at)?.checked_sub(start).context("tier0 relocation precedes data")?.to_le_bytes());
-        wasm.extend(mask.to_le_bytes());
-    }
+    encode_relocations(module, start, |byte| wasm.push(byte))?;
     if !uses.is_empty() {
         section_header(wasm, NAMES_SECTION, uses.len() * 5)?;
         for (at, flags) in uses { wasm.extend(at.to_le_bytes()); wasm.push(u8::from(flags == 1)); }
@@ -50,36 +52,132 @@ pub(crate) fn append(wasm: &mut Vec<u8>, module: &WatModule, start: u32, names: 
     Ok(())
 }
 
+// Each token carries a signed byte-address delta (zigzag), two kind bits,
+// and a run flag. A flagged token is followed by run length minus three.
+// Keeping byte deltas preserves unaligned operands and arbitrary record order.
+#[inline(always)]
+fn varint(mut value: u64, emit: &mut impl FnMut(u8)) {
+    while value >= 128 { emit(value as u8 | 128); value >>= 7; }
+    emit(value as u8);
+}
+
+#[inline(always)]
+fn emit_run(token: u64, count: u32, emit: &mut impl FnMut(u8)) {
+    varint(token | u64::from(count >= 3), emit);
+    if count >= 3 { varint(u64::from(count - 3), emit); }
+    else if count == 2 { varint(token, emit); }
+}
+
+fn encode_relocations(module: &WatModule, start: u32, mut emit: impl FnMut(u8)) -> Result<()> {
+    let mut previous = 0_i64;
+    let mut pending = None;
+    let mut count = 0_u32;
+    for (at, mask) in module.unit_data_relocations.iter() {
+        let at = u32::try_from(at)?.checked_sub(start).context("tier0 relocation precedes data")?;
+        let kind = match mask {
+            0 => 0, 0x8000_0000 => 1, 1 => 2, 2 => 3,
+            _ => anyhow::bail!("invalid tier0 relocation kind"),
+        };
+        let delta = i64::from(at) - previous;
+        previous = i64::from(at);
+        let token = (((delta << 1) ^ (delta >> 63)) as u64) << 3 | kind << 1;
+        if pending == Some(token) && count < u32::MAX { count += 1; }
+        else {
+            if let Some(token) = pending { emit_run(token, count, &mut emit); }
+            pending = Some(token);
+            count = 1;
+        }
+    }
+    if let Some(token) = pending { emit_run(token, count, &mut emit); }
+    Ok(())
+}
+
+#[inline(always)]
+fn read_varint(bytes: &mut &[u8]) -> Result<u64> {
+    let mut value = 0_u64;
+    // Tokens need at most 36 bits; run counts at most 32. Six bytes suffice.
+    for shift in (0..42).step_by(7) {
+        let (&byte, rest) = bytes.split_first().context("truncated tier0 relocation varint")?;
+        *bytes = rest;
+        value |= u64::from(byte & 127) << shift;
+        if byte < 128 { return Ok(value); }
+    }
+    anyhow::bail!("oversized tier0 relocation varint")
+}
+
+struct Records<'a> {
+    bytes: &'a [u8],
+    compact: bool,
+    at: u32,
+    delta: i64,
+    kind: u32,
+    remaining: u32,
+}
+
+impl Records<'_> {
+    #[inline(always)]
+    fn read(&mut self) -> Result<(u32, u32)> {
+        if !self.compact {
+            let (record, rest) = self.bytes.split_at(8);
+            self.bytes = rest;
+            return Ok((u32::from_le_bytes(record[..4].try_into()?), u32::from_le_bytes(record[4..].try_into()?)));
+        }
+        if self.remaining == 0 {
+            let token = read_varint(&mut self.bytes)?;
+            let zigzag = token >> 3;
+            ensure!(zigzag <= u64::from(u32::MAX) * 2, "tier0 relocation delta overflow");
+            self.delta = (zigzag >> 1) as i64 ^ -((zigzag & 1) as i64);
+            self.kind = [0, 0x8000_0000, 1, 2][((token >> 1) & 3) as usize];
+            self.remaining = if token & 1 == 0 { 1 } else {
+                u32::try_from(read_varint(&mut self.bytes)?)?.checked_add(3).context("tier0 relocation run overflow")?
+            };
+        }
+        self.at = u32::try_from(i64::from(self.at) + self.delta).context("tier0 relocation address overflow")?;
+        self.remaining -= 1;
+        Ok((self.at, self.kind))
+    }
+}
+
+impl Iterator for Records<'_> {
+    type Item = Result<(u32, u32)>;
+    #[inline(always)]
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.bytes.is_empty() && self.remaining == 0 { return None; }
+        let result = self.read();
+        if result.is_err() { self.bytes = &[]; self.remaining = 0; }
+        Some(result)
+    }
+}
+
 impl Data {
     pub(crate) fn read(wasm: &[u8]) -> Result<Option<Self>> {
         let mut found = None;
         for payload in wasmparser::Parser::new(0).parse_all(wasm) {
             if let wasmparser::Payload::CustomSection(section) = payload? {
-                if section.name() != SECTION { continue; }
+                if section.name() != SECTION && section.name() != LEGACY_SECTION { continue; }
+                let compact = section.name() == SECTION;
                 ensure!(found.is_none(), "duplicate tier0 link section");
                 let bytes = section.data();
-                ensure!(bytes.len() >= 8 && bytes.len() % 8 == 0, "invalid tier0 link section");
+                ensure!(bytes.len() >= 8 && (compact || bytes.len() % 8 == 0), "invalid tier0 link section");
                 let word = |at| u32::from_le_bytes(bytes[at..at+4].try_into().unwrap());
                 let start = usize::try_from(section.data_offset())?;
                 let relocations = start + 8..start + bytes.len();
-                found = Some(Self { directory: word(0), count: word(4), relocations });
+                found = Some(Self { directory: word(0), count: word(4), relocations, compact });
             }
         }
         Ok(found)
     }
 
-    fn records<'a>(&self, wasm: &'a [u8]) -> Result<impl Iterator<Item = (u32, u32)> + 'a> {
+    fn records<'a>(&self, wasm: &'a [u8]) -> Result<Records<'a>> {
         let bytes = wasm.get(self.relocations.clone()).context("tier0 relocation section missing")?;
-        Ok(bytes.chunks_exact(8).map(|record| (
-            u32::from_le_bytes(record[..4].try_into().unwrap()),
-            u32::from_le_bytes(record[4..].try_into().unwrap()),
-        )))
+        Ok(Records { bytes, compact: self.compact, at: 0, delta: 0, kind: 0, remaining: 0 })
     }
 
     pub(crate) fn validate(&self, wasm: &[u8], data: &[u8], functions: usize) -> Result<()> {
         ensure!(self.count as usize == functions, "tier0 directory/descriptor count mismatch");
         ensure!((self.directory as usize).checked_add(self.count as usize * 4).is_some_and(|end| end <= data.len()), "tier0 directory outside data");
-        for (at, mask) in self.records(wasm)? {
+        for record in self.records(wasm)? {
+            let (at, mask) = record?;
             ensure!(mask == 0 || mask == 0x8000_0000 || mask == 1 || mask == 2, "invalid tier0 relocation kind");
             ensure!((at as usize).checked_add(4).is_some_and(|end| end <= data.len()), "tier0 relocation outside data");
         }
@@ -87,7 +185,8 @@ impl Data {
     }
 
     pub(crate) fn bind_namespace(&self, wasm: &[u8], data: &mut [u8], namespace: u32) -> Result<()> {
-        for (at, kind) in self.records(wasm)? {
+        for record in self.records(wasm)? {
+            let (at, kind) = record?;
             if kind == 2 {
                 data.get_mut(at as usize..at as usize + 4).context("tier0 namespace outside data")?.copy_from_slice(&namespace.to_le_bytes());
             }
@@ -96,7 +195,8 @@ impl Data {
     }
 
     pub(crate) fn relocate(&self, wasm: &[u8], data: &mut [u8], start: u32, code_base: u32, physical_code_base: u32, namespace: u32, address: impl Fn(u32) -> Result<u32>) -> Result<()> {
-        for (at, mask) in self.records(wasm)? {
+        for record in self.records(wasm)? {
+            let (at, mask) = record?;
             ensure!(mask == 0 || mask == 0x8000_0000 || mask == 1 || mask == 2, "invalid tier0 relocation tag");
             let word = data.get_mut(at as usize..at as usize + 4).context("tier0 relocation outside data")?;
             let value = u32::from_le_bytes((&*word).try_into()?);
@@ -124,6 +224,68 @@ impl Data {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn wire(records: &[(usize, u32)]) -> Vec<u8> {
+        let mut module = WatModule::new();
+        module.unit_data_relocations = records.to_vec().into();
+        let mut wasm = b"\0asm\x01\0\0\0".to_vec();
+        append(&mut wasm, &module, 0, &[], Some((0, 0))).unwrap();
+        wasm
+    }
+
+    #[test]
+    fn compact_wire_runs_full_width_and_unordered_addresses() {
+        let mut records = vec![(u32::MAX as usize, 0), (0, 2), (3, 1), (3, 0x8000_0000)];
+        records.extend((1..10001).map(|i| (3 + i * 4, 0)));
+        records.extend([(7, 2), (7, 2), (7, 2), (7, 2), (2, 1), (1, 1)]);
+        let wasm = wire(&records);
+        assert!(wasm.len() < 100, "regular strides should encode as runs");
+        let parsed = Data::read(&wasm).unwrap().unwrap();
+        let decoded = parsed.records(&wasm).unwrap().collect::<Result<Vec<_>>>().unwrap();
+        assert_eq!(decoded, records.iter().map(|&(at, kind)| (at as u32, kind)).collect::<Vec<_>>());
+        assert!(parsed.validate(&wasm, &[0; 16], 0).is_err());
+    }
+
+    #[test]
+    fn compact_wire_linking_matches_legacy() {
+        let mut module = WatModule::new();
+        module.unit_data_relocations = vec![(1, 0), (5, 0x8000_0000), (9, 1), (13, 2), (17, 0)].into();
+        let mut data = vec![0; 24];
+        for (at, value) in [(1, 104_u32), (5, 0x8000_0068), (9, 22), (13, 0), (17, 4)] {
+            data[at..at+4].copy_from_slice(&value.to_le_bytes());
+        }
+        let mut compact = b"\0asm\x01\0\0\0".to_vec();
+        let mut legacy = compact.clone();
+        append(&mut compact, &module, 0, &[], Some((0, 0))).unwrap();
+        legacy_append(&mut legacy, &module, 0, &[], Some((0, 0))).unwrap();
+        let mut results = Vec::new();
+        for wasm in [compact, legacy] {
+            let parsed = Data::read(&wasm).unwrap().unwrap();
+            parsed.validate(&wasm, &data, 0).unwrap();
+            let mut bound = data.clone();
+            parsed.bind_namespace(&wasm, &mut bound, 42).unwrap();
+            assert_eq!(u32::from_le_bytes(bound[13..17].try_into().unwrap()), 42);
+            parsed.relocate(&wasm, &mut bound, 100, 20, 50, 42, |value| Ok(value + 1000)).unwrap();
+            results.push(bound);
+        }
+        assert_eq!(results[0], results[1]);
+        for (at, expected) in [(1, 1104_u32), (5, 0x8000_0450), (9, 52), (13, 42), (17, 4)] {
+            assert_eq!(u32::from_le_bytes(results[0][at..at+4].try_into().unwrap()), expected);
+        }
+    }
+
+    #[test]
+    fn compact_wire_rejects_malformed_records() {
+        for bytes in [vec![128], vec![255; 6], vec![1], vec![1, 255, 255, 255, 255, 31], vec![8]] {
+            let mut records = Records { bytes: &bytes, compact: true, at: 0, delta: 0, kind: 0, remaining: 0 };
+            assert!(records.next().unwrap().is_err(), "{bytes:?}");
+            assert!(records.next().is_none());
+        }
+        let mut wasm = wire(&[]);
+        let duplicate = wire(&[]);
+        wasm.extend_from_slice(&duplicate[8..]);
+        assert!(Data::read(&wasm).is_err());
+    }
 
     #[test]
     fn compact_relocations_preserve_addresses_kinds_and_encoding() {
@@ -181,7 +343,7 @@ fn legacy_append(wasm: &mut Vec<u8>, module: &WatModule, start: u32, names: &[(u
         if wanted.contains(&at) { uses.entry(at).and_modify(|only_value| *only_value &= value).or_insert(value); }
     }
     wasm.push(0);
-    wasm_encoder::CustomSection { name: SECTION.into(), data: bytes.into() }.encode(wasm);
+    wasm_encoder::CustomSection { name: LEGACY_SECTION.into(), data: bytes.into() }.encode(wasm);
     if !uses.is_empty() {
         let mut uses: Vec<_> = uses.into_iter().collect();
         uses.sort_unstable_by_key(|&(at, _)| at);
@@ -194,7 +356,7 @@ fn legacy_append(wasm: &mut Vec<u8>, module: &WatModule, start: u32, names: &[(u
 }
 
     #[test]
-    fn streamed_sections_match_legacy_bytes() {
+    fn compact_sections_match_legacy_records() {
         let names = vec![(140, vec![1, 0]), (100, vec![]), (180, vec![2, 0]), (120, vec![3, 0])];
         for uses in [vec![], vec![(140, true)], vec![(140, true), (100, false), (140, false), (120, true), (999, false)]] {
             let mut module = WatModule::new();
@@ -204,7 +366,10 @@ fn legacy_append(wasm: &mut Vec<u8>, module: &WatModule, start: u32, names: &[(u
             let mut expected = actual.clone();
             append(&mut actual, &module, 100, &names, Some((200, 9))).unwrap();
             legacy_append(&mut expected, &module, 100, &names, Some((200, 9))).unwrap();
-            assert_eq!(actual, expected);
+            let legacy = Data::read(&expected).unwrap().unwrap();
+            let compact = Data::read(&actual).unwrap().unwrap();
+            assert_eq!(compact.records(&actual).unwrap().collect::<Result<Vec<_>>>().unwrap(),
+                legacy.records(&expected).unwrap().collect::<Result<Vec<_>>>().unwrap());
             let parsed = Data::read(&actual).unwrap().unwrap();
             assert_eq!((parsed.directory, parsed.count), (100, 9));
         }
