@@ -113,19 +113,24 @@ measurements, not a broad performance-gate claim.
 
 ## Unchanged-trunk verification
 
-A fresh session merged `test262/trunk`: already up to date at `3b1c4b94`.
-No source changed since the checked runtime `a62aa580`. Recomputed both full
-report comparisons against the current trunk-status: zero reference-pass
-losses, with the same 102,994 variants and pass totals above. The preserved
-`deliverable-ferroscript` hash matches the recorded executable. Final encoded,
-independent, clean all-tests and binding-check exit files are zero; the older
-`integration.exit` belongs to the initial failing run. Evidence summary:
-`target/full-check/recheck/evidence.json`. No test rerun was needed for this
-unchanged source; the results table records the earlier executions.
+Merged current `test262/trunk` at `90b5bdd8` in `6e667503`. The merge has
+an identical tree to its first parent: trunk incorporated this lane's existing
+repairs and evidence. Runtime sources (`src`, `vendor`, Cargo manifests) are
+unchanged from checked runtime `a62aa580`; the later binding integration test
+repair is included in the clean all-tests run.
+
+Recomputed both complete full-report comparisons against current trunk-status:
+91,698 reference variants, no status changes, zero reference-pass losses.
+Full reports retain 102,994 variants and the pass totals above. The preserved
+`deliverable-ferroscript` SHA-256 matches the recorded executable. Encoded,
+independent, clean all-tests and binding-check exit files are zero. The older
+`integration.exit` and `final-all-tests.exit` belong to superseded failing runs.
+Evidence: `target/full-check/recheck/current-evidence.json`. No test rerun was
+needed for the identical source/tree; the results table records prior executions.
 
 ## Remaining / handoff
 
-All requested runs are complete. Trunk rechecked at `3b1c4b94`; no newer merges.
+All requested runs are complete. Trunk rechecked at `90b5bdd8`; no new code.
 `agents.py check --path .` and `git diff --check` pass. Integrator runs the
 checkpoint/performance gates; none were run in this lane. Existing Test262
 failures remain (6,122 unoptimized / 6,119 shipping), with no lost passing
