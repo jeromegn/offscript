@@ -1813,7 +1813,7 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     digest.update(format!("ferroscript lazy {VERSION} {} {:03x} {} {}", variant.name(), option_bits(options), lazy.batch_bytes, lazy.min_bytes));
     // Keep the frontend revision separate from shared policy revisions so
     // parallel lanes can invalidate their caches without replacing this tag.
-    digest.update(b" tier0-landed-full-check-2bee724e-v7\0");
+    digest.update(b" tier0-landed-oxc-frontend-51b5413f-v8\0");
     if let Some(threshold) = lazy.tier_threshold {
         digest.update(b" tier0-fused-link-wire-v109\0");
         digest.update(threshold.to_le_bytes());
@@ -3534,13 +3534,13 @@ impl Runtime {
         if shell && request.kind == DynamicKind::Script && lazy.is_some_and(|policy| policy.tier_threshold.is_some_and(|t| t != 0)) {
             return Err(DynamicError::Unsupported("tiered script preparation attempted native frontend".into()));
         }
-        // Leaf evals have no lazy child selection or creation helpers. A cheap
-        // source filter skips common factory syntax before doing semantic work;
-        // the checked catalog also excludes shorthand methods and accessors.
-        // Comments/strings may conservatively keep the existing general path.
+        // Oxc owns leaf evals and callable evals without outliner helpers.
+        // Factories, class/arrow syntax and callable evals inside with keep
+        // their general outliner and dynamic creation environment.
         if matches!(request.kind, DynamicKind::Eval | DynamicKind::DirectEval)
             && lazy.is_some_and(|policy| policy.tier_threshold.is_some_and(|t| t != 0))
-            && !request.body.contains("function") && !request.body.contains("class")
+            && request.body.split_once("function").is_none_or(|(_, tail)| !request.in_with && !tail.contains("function"))
+            && !request.body.contains("class")
             && !request.body.contains("=>")
         {
             let private_names: Vec<_> = request.parameters.split('\n').filter(|name| !name.is_empty()).collect();
@@ -3554,8 +3554,8 @@ impl Runtime {
                 no_arguments: request.in_field_initializer,
             } } else { Default::default() };
             let arena = crate::preparation_memory::Arena::new();
-            match crate::oxc_native::Script::prepare_eval(&arena, &request.body, context) {
-                Ok(Some(script)) if script.catalog.functions.len() == 1 && script.catalog.classes.is_empty() => {
+            match crate::oxc_native::Script::prepare_tiered_eval(&arena, &request.body, context) {
+                Ok(Some(script)) => {
                     let text = Text { parsed: &request.body, shown: None };
                     return compile_dynamic_unit(self, request, Unit::OxcScript(script, &arena), text,
                         Interner::default(), track, relocatable, lazy).map_err(unsupported);
@@ -3967,7 +3967,17 @@ fn compile_dynamic_unit(
         if let Some((script, _)) = &mut native_script {
             let mut identity = None;
             let mut selection = crate::lazy::Selection::default();
-            if matches!(request.kind, DynamicKind::Eval | DynamicKind::DirectEval | DynamicKind::ScopedFunction) {
+            if let Some(bodies) = script.tiered_eval.take() {
+                if bodies.is_empty() {
+                    selection.nested.push(false);
+                } else {
+                    if crate::oxc_native::stats() { eprintln!("ferroscript-oxc-native: tiered-eval=oxc bodies={}", bodies.len()); }
+                    let source_identity = script.source_identity();
+                    identity = Some(source_identity);
+                    translator.oxc_lazy_candidates = time("eval lazy selection", || crate::lazy::oxc::select_leaf_eval(
+                        &script.catalog, bodies, text.parsed, source_identity, options, &mut translator.interner, &mut selection));
+                }
+            } else if matches!(request.kind, DynamicKind::Eval | DynamicKind::DirectEval | DynamicKind::ScopedFunction) {
                 // Ordinary lazy batches cannot reconstruct an eval/with
                 // caller's dynamic scope. The compatibility lowerer kept
                 // these bodies eager too.
