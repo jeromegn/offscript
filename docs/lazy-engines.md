@@ -23,8 +23,9 @@ against.
 
 ## Shape
 
-Each engine becomes its own Wasm module, with a cached native artifact like
-its runtime, and is instantiated into a program's store only on first use.
+Each engine becomes its own Wasm module, compiled and cached once like the
+runtime, and instantiated into a program's store only when the program first
+enters it.
 
 ```
  runtime instance                                  engine instance (on first use)
@@ -53,7 +54,7 @@ its runtime, and is instantiated into a program's store only on first use.
   module's placeholder memory, as it maps Temporal's host imports to the
   runtime's own imports today, and gives the placeholder the import's limits.
 - An engine's Wasm is embedded in the executable (as today). The host
-  shares its compiled module between active stores and caches native code
+  compiles it at most once per `wasmtime::Engine` and caches the native code
   next to the runtime's in the private cache (`src/runtime_cache.rs`,
   `runtime-engine-<name>-p<path>-b<build>-<SHA-256 of its Wasm>-<engine
   compatibility hash>.cwasm`, `units::cached_engine_module`), so it shares
@@ -103,11 +104,8 @@ builtins through their imports.
 
 1. Look up the engine by index in `regex_engine::ENGINES`. A host built
    without it returns 0: the runtime throws the TypeError above.
-2. Get the compiled module: a live module in the per-engine in-process cache,
-   then the file cache, then compilation (and a cache write). Reloadable modules
-   have weak cache references: the last store releases their code and metadata.
-   Without a usable disk artifact, keep the bounded strong cache to avoid
-   recompiling optional engines for every sequential realm.
+2. Get the compiled module: the per-engine in-process cache, then the file
+   cache, then compilation (and a cache write).
 3. From the calling instance (always the runtime, because only its
    trampolines call the import): the engine's memory export, the table and
    the slot globals.
@@ -172,9 +170,7 @@ the host loads it with `engines::link_host`, and its native code is cached as
   (address space only).
 - Per store on first use: instantiating a cached module (memory growth and
   data-segment copy: about 85 KB for RegExp) and filling its slots.
-- With overlapping stores: one shared native module per engine.
-- After the last store releases a reloadable module: a later store maps and
-  decodes its native artifact again. Cacheless modules retain bounded reuse.
+- Per process: deserializing (or mapping) the engine's native code once.
 
 ## Measurements
 
@@ -206,11 +202,9 @@ First use of an engine in a process (`run` of a script that calls it once,
 | Normalizer (123 KB Wasm) | 43 ms | 0.32–0.41 ms | 69–89 µs |
 | Temporal (295 KB Wasm) | 413 ms | 0.93–0.96 ms | 46–49 µs |
 
-These historical numbers predate mapped native loading and weak module
-caching. A current later store shares a module while another store owns it;
-otherwise it maps the verified native artifact again. This trades a native
-reload on sequential realms for releasing idle code and metadata. See
-[mem-retained.md](mem-retained.md) for current measurements.
+Within a process (a Test262 batch), a later store pays only the
+instantiation. Loading native code copies the file today; the runtime-split
+lane's mapped loading will remove most of that.
 
 Zoo workloads in deterministic mode (fixed iterations), `run` with units,
 instructions (measured on da60ece3 with RegExp and the normalizer deferred;
