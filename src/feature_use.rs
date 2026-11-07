@@ -37,43 +37,7 @@
 mod oxc;
 pub(crate) use oxc::features as oxc_features;
 
-use boa_ast::{
-    declaration::{Binding, LexicalDeclaration, VarDeclaration, Variable},
-    expression::{
-        access::{PropertyAccess, PropertyAccessField},
-        literal::{Literal, TemplateElement, TemplateLiteral},
-        operator::{
-            assign::{AssignOp, AssignTarget},
-            binary::{ArithmeticOp, BinaryOp, LogicalOp},
-            unary::UnaryOp,
-            update::UpdateTarget,
-            Assign, Unary, Update,
-        },
-        Call, Expression, Identifier, ImportCall, Optional, OptionalOperationKind, RegExpLiteral,
-        TaggedTemplate,
-    },
-    function::{
-        ArrowFunction, AsyncArrowFunction, AsyncFunctionDeclaration, AsyncFunctionExpression,
-        AsyncGeneratorDeclaration, AsyncGeneratorExpression, ClassDeclaration, ClassElement,
-        ClassElementName, ClassExpression, FormalParameterList, FunctionBody, FunctionDeclaration,
-        FunctionExpression, GeneratorDeclaration, GeneratorExpression,
-    },
-    operations::bound_names,
-    pattern::{ArrayPatternElement, ObjectPatternElement},
-    property::PropertyName,
-    statement::{
-        iteration::IterableLoopInitializer, Block, Catch, ForInLoop, ForLoop, ForOfLoop, Switch,
-    },
-    try_break,
-    visitor::{VisitWith, Visitor},
-    Script, Statement,
-};
-use boa_ast::expression::literal::ObjectMethodDefinition;
-use boa_interner::{Interner, Sym};
-use std::borrow::Cow;
-use std::collections::HashSet;
 use std::fmt;
-use std::ops::ControlFlow;
 
 /// What a program might reach.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,11 +77,6 @@ impl Feature {
             Self::Temporal => &["Temporal", "toTemporalInstant"],
             Self::Intl => &["Intl", "toLocaleString", "toLocaleDateString", "toLocaleTimeString", "localeCompare"],
         }
-    }
-
-    /// Whether a regular expression literal reaches the feature.
-    fn literal(self) -> bool {
-        self == Self::RegExp
     }
 
     fn triggers(self) -> impl Iterator<Item = &'static str> {
@@ -192,32 +151,52 @@ impl fmt::Display for Reason {
     }
 }
 
-/// Whether `scripts`, the program's own scripts without the runtime
-/// preludes, may create or run a RegExp. Stops at the first reason.
-pub(crate) fn may_use_regexp(scripts: &[&Script], interner: &Interner) -> bool {
-    may_use(scripts, interner, Feature::RegExp)
-}
-
-/// Whether the scripts may call `normalize` or `localeCompare`.
-pub(crate) fn may_use_normalizer(scripts: &[&Script], interner: &Interner) -> bool {
-    may_use(scripts, interner, Feature::Normalizer)
-}
-
-pub(crate) fn may_use(scripts: &[&Script], interner: &Interner, feature: Feature) -> bool {
-    !Analyzer::run(scripts, interner, false, feature).reasons.is_empty()
-}
-
-/// The full analysis of `scripts` for `feature`, for diagnostics.
-pub(crate) fn analyze(scripts: &[&Script], interner: &Interner, feature: Feature) -> Analysis {
-    Analyzer::run(scripts, interner, true, feature)
-}
-
+#[derive(Default)]
 pub(crate) struct Analysis {
-    /// Every distinct reason why the program may use the feature; empty if
-    /// it cannot.
     pub reasons: Vec<Reason>,
-    /// Source text of some rejected property keys.
     pub keys: Vec<String>,
+}
+
+impl Feature {
+    pub fn index(self) -> usize {
+        match self { Self::RegExp => 0, Self::Normalizer => 1, Self::Temporal => 2, Self::Intl => 3 }
+    }
+}
+
+/// Compatibility lowering still needs feature selection when native lowering
+/// rejects a syntax shape. This is cold; ordinary checked scripts reuse their
+/// existing oxc program and scoping without parsing again.
+#[cold]
+pub(crate) fn source_features(source: &str) -> anyhow::Result<[bool; 4]> {
+    with_source(source, |program, scoping| oxc_features(program, scoping, [false; 4]))
+}
+
+/// Diagnostic-only parsing: flags never select a different lowerer or policy.
+#[cold]
+pub(crate) fn analyze_sources(sources: &[&str]) -> anyhow::Result<Box<[Analysis; 4]>> {
+    let mut result = Box::new(std::array::from_fn(|_| Analysis::default()));
+    for source in sources {
+        let analyses = with_source(source, oxc::analyze)?;
+        for (result, report) in result.iter_mut().zip(*analyses) {
+            for reason in report.reasons {
+                if !result.reasons.contains(&reason) { result.reasons.push(reason); }
+            }
+            for key in report.keys {
+                if result.keys.len() < 16 && !result.keys.contains(&key) { result.keys.push(key); }
+            }
+        }
+    }
+    Ok(result)
+}
+
+fn with_source<T>(source: &str, work: impl FnOnce(&oxc_ast::ast::Program<'_>, &oxc_semantic::Scoping) -> T) -> anyhow::Result<T> {
+    let arena = oxc_allocator::Allocator::default();
+    let parsed = oxc_parser::Parser::new(&arena, source, oxc_span::SourceType::script())
+        .with_options(crate::early_errors::options(Default::default())).parse();
+    anyhow::ensure!(parsed.diagnostics.is_empty(), "oxc feature syntax: {:?}", parsed.diagnostics);
+    let checked = crate::early_errors::semantics(Default::default()).build(&parsed.program);
+    anyhow::ensure!(checked.diagnostics.is_empty(), "oxc feature semantics: {:?}", checked.diagnostics);
+    Ok(work(&parsed.program, checked.semantic.scoping()))
 }
 
 /// How a name is treated.
@@ -278,1122 +257,11 @@ enum Use {
     Definition,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Mode {
-    Read,
-    Write,
-}
-
-/// The bindings a value depends on, each with the scope it is resolved
-/// from: a value is a non-string primitive if every dependency resolves to
-/// a declared binding that only ever holds non-string primitives.
-type Deps = Vec<(Sym, usize)>;
-
-/// A declared binding: its scope and name.
-type BindingId = (usize, Sym);
-
-/// Recursion bound for the value predicates on deeply nested expressions.
-const DEPTH: usize = 64;
-
-
-struct Analyzer<'i> {
-    interner: &'i Interner,
-    feature: Feature,
-    collect_all: bool,
-    reasons: Vec<Reason>,
-    /// The parent of each scope; scope 0, the script scope shared by all
-    /// scripts, is its own parent.
-    parents: Vec<usize>,
-    current: usize,
-    /// Nearest enclosing function (or script) scope of each open function.
-    functions: Vec<usize>,
-    declared: HashSet<BindingId>,
-    /// Bindings whose declaration may hold a string or object: parameters,
-    /// functions, classes, catch and iteration bindings, patterns, and
-    /// script-level vars, which are global object properties.
-    unsafe_bindings: Vec<BindingId>,
-    /// Writes by name and scope, resolved once every declaration is known:
-    /// `None` may store a string or object; otherwise the value is a
-    /// non-string primitive if its deps are.
-    writes: Vec<(Sym, usize, Option<Deps>)>,
-    /// Keys that are harmless if all deps of any one alternative are
-    /// non-string primitives, with their source text when reasons are
-    /// collected.
-    keys: Vec<(Vec<Deps>, Mode, String)>,
-    /// `arguments`, never a primitive.
-    arguments: Option<Sym>,
-    /// Source text of rejected keys when reasons are collected (bounded).
-    examples: Vec<String>,
-}
-
-impl<'i> Analyzer<'i> {
-    fn run<N: VisitWith>(scripts: &[&N], interner: &'i Interner, collect_all: bool, feature: Feature) -> Analysis {
-        let mut analyzer = Self {
-            interner,
-            feature,
-            collect_all,
-            reasons: Vec::new(),
-            parents: vec![0],
-            current: 0,
-            functions: vec![0],
-            declared: HashSet::new(),
-            unsafe_bindings: Vec::new(),
-            writes: Vec::new(),
-            keys: Vec::new(),
-            arguments: interner.get("arguments"),
-            examples: Vec::new(),
-        };
-        for script in scripts {
-            if script.visit_with(&mut analyzer).is_break() {
-                break;
-            }
-        }
-        if analyzer.reasons.is_empty() || collect_all {
-            analyzer.finish();
-        }
-        Analysis { reasons: analyzer.reasons, keys: analyzer.examples }
-    }
-
-    fn text(&self, sym: Sym) -> Cow<'i, str> {
-        let text = self.interner.resolve_expect(sym);
-        match text.utf8() {
-            Some(text) => Cow::Borrowed(text),
-            // Lone surrogates become U+FFFD, which no ASCII name contains.
-            None => Cow::Owned(String::from_utf16_lossy(text.utf16())),
-        }
-    }
-
-    fn class(&self, sym: Sym) -> Class {
-        classify(&self.text(sym), self.feature)
-    }
-
-    fn reason(&mut self, reason: Reason) -> ControlFlow<()> {
-        if matches!(self.feature, Feature::Temporal | Feature::Intl)
-            && matches!(reason, Reason::ComputedRead | Reason::ComputedWrite | Reason::Reflection(_))
-        {
-            return ControlFlow::Continue(());
-        }
-        if !self.reasons.contains(&reason) {
-            self.reasons.push(reason);
-        }
-        if self.collect_all {
-            ControlFlow::Continue(())
-        } else {
-            ControlFlow::Break(())
-        }
-    }
-
-    /// A name used as a property name or string.
-    fn name(&mut self, sym: Sym, usage: Use) -> ControlFlow<()> {
-        match (self.class(sym), usage) {
-            (Class::Trigger(name), _) => self.reason(Reason::Name(name)),
-            (Class::Reflect, Use::Value) => self.reason(Reason::Reflection("Reflect")),
-            (Class::GetOwnPropertyDescriptor, Use::Value) => {
-                self.reason(Reason::Reflection("getOwnPropertyDescriptor"))
-            }
-            (Class::Stringify, Use::Value) => self.reason(Reason::Reflection("JSON.stringify")),
-            (Class::Constructor, Use::Callee) => {
-                self.reason(Reason::DynamicCode("call of a constructor property"))
-            }
-            _ => ControlFlow::Continue(()),
-        }
-    }
-
-    /// A string value: only unconditional triggers matter, because every
-    /// consumer of a string as a key checks it again.
-    fn string(&mut self, sym: Sym) -> ControlFlow<()> {
-        match self.class(sym) {
-            Class::Trigger(name) => self.reason(Reason::Name(name)),
-            _ => ControlFlow::Continue(()),
-        }
-    }
-
-    fn declare(&mut self, scope: usize, sym: Sym) {
-        self.declared.insert((scope, sym));
-    }
-
-    /// A binding that may hold a string or object from its declaration on.
-    fn unsafe_binding(&mut self, scope: usize, sym: Sym) {
-        self.declare(scope, sym);
-        self.unsafe_bindings.push((scope, sym));
-    }
-
-    fn function_scope(&self) -> usize {
-        *self.functions.last().unwrap()
-    }
-
-    fn push_scope(&mut self) -> usize {
-        let parent = self.current;
-        self.parents.push(parent);
-        self.current = self.parents.len() - 1;
-        parent
-    }
-
-    /// A write to the binding `sym` resolves to from the current scope.
-    fn write(&mut self, sym: Sym, deps: Option<Deps>) {
-        if !deps.as_ref().is_some_and(Vec::is_empty) {
-            self.writes.push((sym, self.current, deps));
-        }
-    }
-
-    /// The names a node binds, declared in `scope`, or else assigned.
-    fn write_unsafe_names<'a, N>(&mut self, node: &'a N, declare: Option<usize>)
-    where
-        &'a N: Into<boa_ast::visitor::NodeRef<'a>>,
-    {
-        for name in bound_names(node) {
-            match declare {
-                Some(scope) => self.unsafe_binding(scope, name.sym()),
-                None => self.write(name.sym(), None),
-            }
-        }
-    }
-
-    /// The deps of a value that is never a string or object, or `None`.
-    fn primitive(&self, expression: &Expression) -> Option<Deps> {
-        self.primitive_at(expression, 0)
-    }
-
-    fn primitive_at(&self, expression: &Expression, depth: usize) -> Option<Deps> {
-        if depth > DEPTH {
-            return None;
-        }
-        let both = |a: &Expression, b: &Expression| {
-            let mut deps = self.primitive_at(a, depth + 1)?;
-            deps.extend(self.primitive_at(b, depth + 1)?);
-            Some(deps)
-        };
-        match expression {
-            Expression::Literal(Literal::String(_)) => None,
-            Expression::Literal(_) => Some(Vec::new()),
-            Expression::Identifier(identifier) => Some(vec![(identifier.sym(), self.current)]),
-            Expression::Parenthesized(inner) => self.primitive_at(inner.expression(), depth + 1),
-            // -, +, ~ give a Number or BigInt, ! and delete a Boolean, void undefined.
-            Expression::Unary(unary) => (unary.op() != UnaryOp::TypeOf).then(Vec::new),
-            Expression::Update(_) => Some(Vec::new()),
-            Expression::Binary(binary) => match binary.op() {
-                // Primitives that are not strings add numerically; a logical
-                // operator yields one of its operands.
-                BinaryOp::Arithmetic(ArithmeticOp::Add) | BinaryOp::Logical(_) => {
-                    both(binary.lhs(), binary.rhs())
-                }
-                BinaryOp::Comma => self.primitive_at(binary.rhs(), depth + 1),
-                // Other arithmetic and bitwise operators give a Number or
-                // BigInt; relational ones a Boolean.
-                _ => Some(Vec::new()),
-            },
-            Expression::Conditional(conditional) => {
-                both(conditional.if_true(), conditional.if_false())
-            }
-            Expression::Assign(assign) => match assign.op() {
-                AssignOp::Assign => self.primitive_at(assign.rhs(), depth + 1),
-                AssignOp::Add | AssignOp::BoolAnd | AssignOp::BoolOr | AssignOp::Coalesce => {
-                    let AssignTarget::Identifier(target) = assign.lhs() else {
-                        return None;
-                    };
-                    let mut deps = self.primitive_at(assign.rhs(), depth + 1)?;
-                    deps.push((target.sym(), self.current));
-                    Some(deps)
-                }
-                _ => Some(Vec::new()),
-            },
-            _ => None,
-        }
-    }
-
-    /// The alternative deps of a harmless property key (it is harmless if
-    /// the deps of any one alternative are), or `None`. Besides non-string
-    /// primitives and constants that are not trigger names, a concatenation
-    /// is harmless if it must start with a safe prefix, or start or end with
-    /// the string of a non-string primitive: those strings ("undefined",
-    /// "null", "true", "false", "NaN", "Infinity" and numerals) are never a
-    /// prefix or suffix of a trigger name (checked by a test).
-    fn key(&self, expression: &Expression) -> Option<Vec<Deps>> {
-        self.key_at(expression, 0)
-    }
-
-    fn key_at(&self, expression: &Expression, depth: usize) -> Option<Vec<Deps>> {
-        if depth > DEPTH {
-            return None;
-        }
-        let both = |a: &Expression, b: &Expression| {
-            let (a, b) = (self.key_at(a, depth + 1)?, self.key_at(b, depth + 1)?);
-            // Keep a few combinations; dropping alternatives is conservative.
-            let mut combined = Vec::new();
-            for x in &a {
-                for y in &b {
-                    if combined.len() < 8 {
-                        combined.push(x.iter().chain(y).copied().collect());
-                    }
-                }
-            }
-            Some(combined)
-        };
-        match expression {
-            Expression::Binary(binary) => match binary.op() {
-                BinaryOp::Arithmetic(ArithmeticOp::Add) => {
-                    if self.literal_prefix(binary.lhs(), depth).is_some_and(|p| safe_prefix(&p, self.feature)) {
-                        return Some(vec![Vec::new()]);
-                    }
-                    let sides: Vec<Deps> = [binary.lhs(), binary.rhs()]
-                        .into_iter()
-                        .filter_map(|side| self.primitive_at(side, depth + 1))
-                        .collect();
-                    (!sides.is_empty()).then_some(sides)
-                }
-                // `a && b` is b or a falsy value: "", 0, NaN, 0n, false,
-                // null or undefined, none of them a trigger name.
-                BinaryOp::Logical(LogicalOp::And) => self.key_at(binary.rhs(), depth + 1),
-                BinaryOp::Logical(_) => both(binary.lhs(), binary.rhs()),
-                BinaryOp::Comma => self.key_at(binary.rhs(), depth + 1),
-                _ => self.primitive_at(expression, depth).map(|deps| vec![deps]),
-            },
-            Expression::Conditional(conditional) => {
-                both(conditional.if_true(), conditional.if_false())
-            }
-            Expression::Parenthesized(inner) => self.key_at(inner.expression(), depth + 1),
-            Expression::Assign(assign) if assign.op() == AssignOp::Assign => {
-                self.key_at(assign.rhs(), depth + 1)
-            }
-            Expression::Literal(Literal::String(sym)) => {
-                (!dangerous_key(&self.text(*sym), self.feature)).then(|| vec![Vec::new()])
-            }
-            Expression::TemplateLiteral(template) => {
-                self.template_key(template, depth).map(|deps| vec![deps])
-            }
-            // typeof gives one of eight fixed type names.
-            Expression::Unary(unary) if unary.op() == UnaryOp::TypeOf => Some(vec![Vec::new()]),
-            _ => self.primitive_at(expression, depth).map(|deps| vec![deps]),
-        }
-    }
-
-    fn template_key(&self, template: &TemplateLiteral, depth: usize) -> Option<Deps> {
-        let mut first = None;
-        for element in template.elements() {
-            match element {
-                TemplateElement::String(sym) if self.text(*sym).is_empty() => {}
-                element => {
-                    first = Some(element);
-                    break;
-                }
-            }
-        }
-        match first {
-            None => Some(Vec::new()),
-            Some(TemplateElement::String(sym)) => {
-                let text = self.text(*sym);
-                if template.elements().len() == 1 {
-                    (!dangerous_key(&text, self.feature)).then(Vec::new)
-                } else {
-                    safe_prefix(&text, self.feature).then(Vec::new)
-                }
-            }
-            Some(TemplateElement::Expr(expression)) => self.primitive_at(expression, depth + 1),
-        }
-    }
-
-    /// The constant text a string concatenation must start with.
-    fn literal_prefix(&self, expression: &Expression, depth: usize) -> Option<Cow<'i, str>> {
-        if depth > DEPTH {
-            return None;
-        }
-        match expression {
-            Expression::Literal(Literal::String(sym)) => Some(self.text(*sym)),
-            Expression::Parenthesized(inner) => self.literal_prefix(inner.expression(), depth + 1),
-            Expression::Binary(binary) if binary.op() == BinaryOp::Arithmetic(ArithmeticOp::Add) => {
-                self.literal_prefix(binary.lhs(), depth + 1)
-            }
-            Expression::TemplateLiteral(template) => match template.elements().first() {
-                Some(TemplateElement::String(sym)) => Some(self.text(*sym)),
-                _ => None,
-            },
-            _ => None,
-        }
-    }
-
-    fn check_key(&mut self, expression: &Expression, mode: Mode) -> ControlFlow<()> {
-        let text = || {
-            use boa_interner::ToInternedString;
-            expression.to_interned_string(self.interner)
-        };
-        match self.key(expression) {
-            None => {
-                if self.collect_all {
-                    self.example(text());
-                }
-                self.reason(computed(mode))
-            }
-            Some(alternatives) => {
-                if !alternatives.iter().any(Vec::is_empty) {
-                    let text = if self.collect_all { text() } else { String::new() };
-                    self.keys.push((alternatives, mode, text));
-                }
-                ControlFlow::Continue(())
-            }
-        }
-    }
-
-    fn example(&mut self, text: String) {
-        if self.examples.len() < 16 && !self.examples.contains(&text) {
-            self.examples.push(text);
-        }
-    }
-
-    /// The key argument of `Reflect.get(target, key)` and similar calls.
-    fn check_key_argument(&mut self, arguments: &[Expression], index: usize) -> ControlFlow<()> {
-        if arguments.iter().take(index + 1).any(|argument| matches!(argument, Expression::Spread(_))) {
-            return self.reason(Reason::ComputedRead);
-        }
-        match arguments.get(index) {
-            Some(key) => self.check_key(key, Mode::Read),
-            None => ControlFlow::Continue(()),
-        }
-    }
-
-    /// `JSON.stringify(value, replacer)`: a property list reads any property
-    /// it names, including non-enumerable ones, and passes the values to
-    /// `toJSON` hooks; only a literal list of harmless constants is allowed.
-    fn check_stringify(&mut self, arguments: &[Expression]) -> ControlFlow<()> {
-        if arguments.iter().take(2).any(|argument| matches!(argument, Expression::Spread(_))) {
-            return self.reason(Reason::Reflection("JSON.stringify property list"));
-        }
-        let Some(replacer) = arguments.get(1) else {
-            return ControlFlow::Continue(());
-        };
-        let replacer = strip(replacer);
-        let harmless = match replacer {
-            Expression::Literal(Literal::Null | Literal::Undefined) => true,
-            Expression::FunctionExpression(_)
-            | Expression::ArrowFunction(_)
-            | Expression::AsyncArrowFunction(_)
-            | Expression::AsyncFunctionExpression(_)
-            | Expression::GeneratorExpression(_)
-            | Expression::AsyncGeneratorExpression(_) => true,
-            Expression::ArrayLiteral(list) => list.as_ref().iter().all(|element| match element {
-                Some(Expression::Literal(Literal::String(sym))) => !dangerous_key(&self.text(*sym), self.feature),
-                Some(Expression::Literal(Literal::Num(_) | Literal::Int(_))) => true,
-                _ => false,
-            }),
-            _ => false,
-        };
-        if harmless {
-            ControlFlow::Continue(())
-        } else {
-            self.reason(Reason::Reflection("JSON.stringify property list"))
-        }
-    }
-
-    /// A constant property name of an access field.
-    fn constant_field(&self, field: &PropertyAccessField) -> Option<Sym> {
-        match field {
-            PropertyAccessField::Const(sym) => Some(*sym),
-            PropertyAccessField::Expr(expression) => constant_string(expression),
-        }
-    }
-
-    fn field(&mut self, field: &PropertyAccessField, mode: Mode, usage: Use) -> ControlFlow<()> {
-        match self.constant_field(field) {
-            Some(sym) => self.name(sym, usage),
-            None => {
-                let PropertyAccessField::Expr(key) = field else { unreachable!() };
-                try_break!(self.check_key(key, mode));
-                self.visit_expression(key)
-            }
-        }
-    }
-
-    fn access(&mut self, access: &PropertyAccess, mode: Mode, usage: Use) -> ControlFlow<()> {
-        match access {
-            PropertyAccess::Simple(simple) => {
-                if self.is_reflect(simple.target()) {
-                    if let Some(method) = self.constant_field(simple.field()) {
-                        return self.reflect_method(method);
-                    }
-                }
-                try_break!(self.visit_expression(simple.target()));
-                self.field(simple.field(), mode, usage)
-            }
-            PropertyAccess::Super(access) => self.field(access.field(), mode, usage),
-            PropertyAccess::Private(access) => self.visit_expression(access.target()),
-        }
-    }
-
-    fn is_reflect(&self, expression: &Expression) -> bool {
-        matches!(strip(expression), Expression::Identifier(identifier)
-            if self.class(identifier.sym()) == Class::Reflect)
-    }
-
-    /// `Reflect.method` other than as the callee of a call: only the methods
-    /// that read a property by key are dangerous as values.
-    fn reflect_method(&mut self, method: Sym) -> ControlFlow<()> {
-        try_break!(self.name(method, Use::Callee));
-        match &*self.text(method) {
-            "get" | "getOwnPropertyDescriptor" => self.reason(Reason::Reflection("Reflect.get")),
-            _ => ControlFlow::Continue(()),
-        }
-    }
-
-    fn iterable_initializer(&mut self, initializer: &IterableLoopInitializer) -> ControlFlow<()> {
-        match initializer {
-            IterableLoopInitializer::Identifier(identifier) => {
-                self.write(identifier.sym(), None);
-                self.visit_identifier(identifier)
-            }
-            IterableLoopInitializer::Access(access) => self.access(access, Mode::Write, Use::Value),
-            IterableLoopInitializer::AnnexBCall(expression) => self.visit_expression(expression),
-            IterableLoopInitializer::Var(variable) => {
-                let scope = self.function_scope();
-                self.write_unsafe_names(variable, Some(scope));
-                self.visit_variable(variable)
-            }
-            IterableLoopInitializer::Let(binding)
-            | IterableLoopInitializer::Const(binding)
-            | IterableLoopInitializer::Using(binding)
-            | IterableLoopInitializer::AwaitUsing(binding) => {
-                self.write_unsafe_names(binding, Some(self.current));
-                self.visit_binding(binding)
-            }
-            IterableLoopInitializer::Pattern(pattern) => {
-                self.write_unsafe_names(pattern, None);
-                self.visit_pattern(pattern)
-            }
-        }
-    }
-
-    fn variable(&mut self, variable: &Variable, scope: usize, primitive_init: bool) -> ControlFlow<()> {
-        match variable.binding() {
-            Binding::Identifier(identifier) if primitive_init => {
-                self.declare(scope, identifier.sym());
-                if let Some(init) = variable.init() {
-                    let deps = self.primitive(init);
-                    self.write(identifier.sym(), deps);
-                }
-            }
-            Binding::Identifier(identifier) => self.unsafe_binding(scope, identifier.sym()),
-            Binding::Pattern(pattern) => self.write_unsafe_names(pattern, Some(scope)),
-        }
-        self.visit_variable(variable)
-    }
-
-    /// A function's own scope: its parameters, its body, and for a named
-    /// function expression its own name.
-    fn function(
-        &mut self,
-        own_name: Option<Identifier>,
-        parameters: &FormalParameterList,
-        body: &FunctionBody,
-    ) -> ControlFlow<()> {
-        let parent = self.push_scope();
-        self.functions.push(self.current);
-        let result = (|| {
-            if let Some(name) = own_name {
-                self.unsafe_binding(self.current, name.sym());
-                try_break!(self.visit_identifier(&name));
-            }
-            try_break!(self.visit_formal_parameter_list(parameters));
-            self.visit_function_body(body)
-        })();
-        self.functions.pop();
-        self.current = parent;
-        result
-    }
-
-    /// A declared function's name is a binding of the enclosing scope and,
-    /// in a block, also of the function's (Annex B.3.2).
-    fn declared_function(
-        &mut self,
-        name: Identifier,
-        parameters: &FormalParameterList,
-        body: &FunctionBody,
-    ) -> ControlFlow<()> {
-        self.unsafe_binding(self.current, name.sym());
-        self.unsafe_binding(self.function_scope(), name.sym());
-        try_break!(self.visit_identifier(&name));
-        self.function(None, parameters, body)
-    }
-
-    fn class_body(
-        &mut self,
-        name: Option<Identifier>,
-        heritage: Option<&Expression>,
-        constructor: Option<&FunctionExpression>,
-        elements: &[ClassElement],
-    ) -> ControlFlow<()> {
-        let parent = self.push_scope();
-        let result = (|| {
-            if let Some(name) = name {
-                self.unsafe_binding(self.current, name.sym());
-                try_break!(self.visit_identifier(&name));
-            }
-            if let Some(heritage) = heritage {
-                try_break!(self.visit_expression(heritage));
-            }
-            if let Some(constructor) = constructor {
-                try_break!(self.visit_function_expression(constructor));
-            }
-            for element in elements {
-                try_break!(self.visit_class_element(element));
-            }
-            ControlFlow::Continue(())
-        })();
-        self.current = parent;
-        result
-    }
-
-    fn scoped(&mut self, body: impl FnOnce(&mut Self) -> ControlFlow<()>) -> ControlFlow<()> {
-        let parent = self.push_scope();
-        let result = body(self);
-        self.current = parent;
-        result
-    }
-
-    /// The binding `sym` refers to from `scope`, if declared.
-    fn binding(&self, sym: Sym, mut scope: usize) -> Option<BindingId> {
-        loop {
-            if self.declared.contains(&(scope, sym)) {
-                return Some((scope, sym));
-            }
-            if scope == 0 {
-                return None;
-            }
-            scope = self.parents[scope];
-        }
-    }
-
-    /// The bindings of `deps`; `None` if one is undeclared (a global object
-    /// property) or `arguments`.
-    fn bindings(&self, deps: &Deps) -> Option<Vec<BindingId>> {
-        deps.iter()
-            .map(|(sym, scope)| {
-                if Some(*sym) == self.arguments {
-                    None
-                } else {
-                    self.binding(*sym, *scope)
-                }
-            })
-            .collect()
-    }
-
-    /// Decide the pending keys: a binding holds only non-string primitives
-    /// unless its declaration or some write may store something else
-    /// (greatest fixpoint over bindings).
-    fn finish(&mut self) {
-        let mut unsafe_bindings: HashSet<BindingId> = self.unsafe_bindings.drain(..).collect();
-        let mut pending = Vec::new();
-        for (sym, scope, deps) in std::mem::take(&mut self.writes) {
-            // A write to an undeclared name changes a global object property,
-            // which no harmless key reads.
-            let Some(target) = self.binding(sym, scope) else { continue };
-            match deps.and_then(|deps| self.bindings(&deps)) {
-                Some(deps) => pending.push((target, deps)),
-                None => {
-                    unsafe_bindings.insert(target);
-                }
-            }
-        }
-        loop {
-            let mut changed = false;
-            for (target, deps) in &pending {
-                if !unsafe_bindings.contains(target)
-                    && deps.iter().any(|dep| unsafe_bindings.contains(dep))
-                {
-                    unsafe_bindings.insert(*target);
-                    changed = true;
-                }
-            }
-            if !changed {
-                break;
-            }
-        }
-        for (alternatives, mode, text) in std::mem::take(&mut self.keys) {
-            let harmless = alternatives.iter().any(|deps| {
-                self.bindings(deps)
-                    .is_some_and(|deps| deps.iter().all(|dep| !unsafe_bindings.contains(dep)))
-            });
-            if !harmless {
-                if self.collect_all {
-                    self.example(text);
-                }
-                let _ = self.reason(computed(mode));
-            }
-        }
-    }
-}
-
-fn computed(mode: Mode) -> Reason {
-    match mode {
-        Mode::Read => Reason::ComputedRead,
-        Mode::Write => Reason::ComputedWrite,
-    }
-}
-
-fn strip(mut expression: &Expression) -> &Expression {
-    while let Expression::Parenthesized(inner) = expression {
-        expression = inner.expression();
-    }
-    expression
-}
-
-/// The text of a constant string key: `"name"` or `` `name` ``.
-fn constant_string(expression: &Expression) -> Option<Sym> {
-    match strip(expression) {
-        Expression::Literal(Literal::String(sym)) => Some(*sym),
-        Expression::TemplateLiteral(template) => match template.elements() {
-            [TemplateElement::String(sym)] => Some(*sym),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
-/// `target.name` with a constant name, as `(target, name)`.
-fn static_member(expression: &Expression) -> Option<(&Expression, Sym)> {
-    let Expression::PropertyAccess(PropertyAccess::Simple(access)) = strip(expression) else {
-        return None;
-    };
-    let name = match access.field() {
-        PropertyAccessField::Const(sym) => *sym,
-        PropertyAccessField::Expr(expression) => constant_string(expression)?,
-    };
-    Some((access.target(), name))
-}
-
-impl<'ast> Visitor<'ast> for Analyzer<'_> {
-    type BreakTy = ();
-
-    fn visit_reg_exp_literal(&mut self, _: &'ast RegExpLiteral) -> ControlFlow<()> {
-        if self.feature.literal() {
-            return self.reason(Reason::Literal);
-        }
-        ControlFlow::Continue(())
-    }
-
-    fn visit_identifier(&mut self, identifier: &'ast Identifier) -> ControlFlow<()> {
-        match self.class(identifier.sym()) {
-            Class::Trigger(name) => self.reason(Reason::Name(name)),
-            Class::Reflect => self.reason(Reason::Reflection("Reflect")),
-            _ => ControlFlow::Continue(()),
-        }
-    }
-
-    fn visit_literal(&mut self, literal: &'ast Literal) -> ControlFlow<()> {
-        match literal {
-            Literal::String(sym) => self.string(*sym),
-            _ => ControlFlow::Continue(()),
-        }
-    }
-
-    fn visit_template_literal(&mut self, template: &'ast TemplateLiteral) -> ControlFlow<()> {
-        for element in template.elements() {
-            match element {
-                TemplateElement::String(sym) => try_break!(self.string(*sym)),
-                TemplateElement::Expr(expression) => try_break!(self.visit_expression(expression)),
-            }
-        }
-        ControlFlow::Continue(())
-    }
-
-    fn visit_tagged_template(&mut self, template: &'ast TaggedTemplate) -> ControlFlow<()> {
-        try_break!(self.visit_expression(template.tag()));
-        for sym in template.raws().iter().chain(template.cookeds().iter().flatten()) {
-            try_break!(self.string(*sym));
-        }
-        for expression in template.exprs() {
-            try_break!(self.visit_expression(expression));
-        }
-        ControlFlow::Continue(())
-    }
-
-    fn visit_property_access(&mut self, access: &'ast PropertyAccess) -> ControlFlow<()> {
-        self.access(access, Mode::Read, Use::Value)
-    }
-
-    fn visit_property_name(&mut self, name: &'ast PropertyName) -> ControlFlow<()> {
-        // Object literal and class member names define properties.
-        match name {
-            PropertyName::Literal(sym) => self.name(*sym, Use::Definition),
-            PropertyName::Computed(expression) => self.visit_expression(expression),
-        }
-    }
-
-    fn visit_call(&mut self, call: &'ast Call) -> ControlFlow<()> {
-        let arguments = call.args();
-        // `target.method(...)` or `super.method(...)` with a constant name.
-        let member = match strip(call.function()) {
-            Expression::PropertyAccess(PropertyAccess::Simple(access)) => self
-                .constant_field(access.field())
-                .map(|method| (Some(access.target()), method)),
-            Expression::PropertyAccess(PropertyAccess::Super(access)) => {
-                self.constant_field(access.field()).map(|method| (None, method))
-            }
-            _ => None,
-        };
-        let Some((target, method)) = member else {
-            try_break!(self.visit_expression(call.function()));
-            for argument in arguments {
-                try_break!(self.visit_expression(argument));
-            }
-            return ControlFlow::Continue(());
-        };
-        let reflect = target.is_some_and(|target| self.is_reflect(target));
-        // Reflect.m(...) is the one permitted use of Reflect; its target
-        // is not visited as a value.
-        if let Some(target) = target.filter(|_| !reflect) {
-            try_break!(self.visit_expression(target));
-        }
-        try_break!(self.name(method, Use::Callee));
-        match self.class(method) {
-            Class::GetOwnPropertyDescriptor => try_break!(self.check_key_argument(arguments, 1)),
-            Class::Stringify => try_break!(self.check_stringify(arguments)),
-            _ => {}
-        }
-        let text = self.text(method);
-        if reflect && text == "get" {
-            try_break!(self.check_key_argument(arguments, 1));
-        }
-        if !reflect
-            && matches!(&*text, "call" | "apply" | "bind")
-            && target
-                .and_then(static_member)
-                .is_some_and(|(_, name)| self.class(name) == Class::Constructor)
-        {
-            try_break!(self.reason(Reason::DynamicCode("call of a constructor property")));
-        }
-        for argument in arguments {
-            try_break!(self.visit_expression(argument));
-        }
-        ControlFlow::Continue(())
-    }
-
-    fn visit_optional(&mut self, optional: &'ast Optional) -> ControlFlow<()> {
-        try_break!(self.visit_expression(optional.target()));
-        let chain = optional.chain();
-        for (index, operation) in chain.iter().enumerate() {
-            match operation.kind() {
-                OptionalOperationKind::SimplePropertyAccess { field } => {
-                    let called = matches!(
-                        chain.get(index + 1).map(|next| next.kind()),
-                        Some(OptionalOperationKind::Call { .. })
-                    );
-                    if let Some(sym) = self.constant_field(field) {
-                        // Reflective calls are not recognized inside chains.
-                        match self.class(sym) {
-                            Class::Constructor if called => {
-                                try_break!(self.name(sym, Use::Callee))
-                            }
-                            Class::Constructor => {}
-                            _ => try_break!(self.name(sym, Use::Value)),
-                        }
-                    } else {
-                        try_break!(self.field(field, Mode::Read, Use::Value));
-                    }
-                }
-                OptionalOperationKind::PrivatePropertyAccess { .. } => {}
-                OptionalOperationKind::Call { args } => {
-                    for argument in args {
-                        try_break!(self.visit_expression(argument));
-                    }
-                }
-            }
-        }
-        ControlFlow::Continue(())
-    }
-
-    fn visit_import_call(&mut self, call: &'ast ImportCall) -> ControlFlow<()> {
-        try_break!(self.reason(Reason::DynamicCode("import()")));
-        call.visit_with(self)
-    }
-
-    fn visit_assign(&mut self, assign: &'ast Assign) -> ControlFlow<()> {
-        match assign.lhs() {
-            AssignTarget::Identifier(identifier) => {
-                try_break!(self.visit_identifier(identifier));
-                let deps = match assign.op() {
-                    AssignOp::Assign => self.primitive(assign.rhs()),
-                    AssignOp::Add | AssignOp::BoolAnd | AssignOp::BoolOr | AssignOp::Coalesce => {
-                        self.primitive(assign.rhs()).map(|mut deps| {
-                            deps.push((identifier.sym(), self.current));
-                            deps
-                        })
-                    }
-                    // The other compound operators give a Number or BigInt.
-                    _ => Some(Vec::new()),
-                };
-                self.write(identifier.sym(), deps);
-            }
-            AssignTarget::Access(access) => {
-                let mode = if assign.op() == AssignOp::Assign { Mode::Write } else { Mode::Read };
-                try_break!(self.access(access, mode, Use::Value));
-            }
-            AssignTarget::Pattern(pattern) => {
-                self.write_unsafe_names(pattern, None);
-                try_break!(self.visit_pattern(pattern));
-            }
-            AssignTarget::AnnexBCall(expression) => try_break!(self.visit_expression(expression)),
-        }
-        self.visit_expression(assign.rhs())
-    }
-
-    fn visit_update(&mut self, update: &'ast Update) -> ControlFlow<()> {
-        // ++ and -- store a Number or BigInt; on a property they also read.
-        match update.target() {
-            UpdateTarget::Identifier(identifier) => self.visit_identifier(identifier),
-            UpdateTarget::PropertyAccess(access) => self.access(access, Mode::Read, Use::Value),
-            UpdateTarget::AnnexBCall(expression) => self.visit_expression(expression),
-        }
-    }
-
-    fn visit_unary(&mut self, unary: &'ast Unary) -> ControlFlow<()> {
-        if unary.op() == UnaryOp::Delete {
-            if let Expression::PropertyAccess(access) = strip(unary.target()) {
-                return self.access(access, Mode::Write, Use::Value);
-            }
-        }
-        unary.visit_with(self)
-    }
-
-    fn visit_statement(&mut self, statement: &'ast Statement) -> ControlFlow<()> {
-        if let Statement::With(_) = statement {
-            try_break!(self.reason(Reason::DynamicCode("with")));
-        }
-        statement.visit_with(self)
-    }
-
-    fn visit_object_pattern_element(
-        &mut self,
-        element: &'ast ObjectPatternElement,
-    ) -> ControlFlow<()> {
-        // A destructuring key reads the property it names.
-        let key = |this: &mut Self, name: &PropertyName| match name {
-            PropertyName::Literal(sym) => this.name(*sym, Use::Value),
-            PropertyName::Computed(expression) => match constant_string(expression) {
-                Some(sym) => this.name(sym, Use::Value),
-                None => {
-                    try_break!(this.check_key(expression, Mode::Read));
-                    this.visit_expression(expression)
-                }
-            },
-        };
-        match element {
-            ObjectPatternElement::SingleName { name, ident, default_init } => {
-                try_break!(key(self, name));
-                try_break!(self.visit_identifier(ident));
-                if let Some(init) = default_init {
-                    try_break!(self.visit_expression(init));
-                }
-                ControlFlow::Continue(())
-            }
-            ObjectPatternElement::RestProperty { ident } => self.visit_identifier(ident),
-            ObjectPatternElement::AssignmentPropertyAccess { name, access, default_init } => {
-                try_break!(key(self, name));
-                try_break!(self.access(access, Mode::Write, Use::Value));
-                if let Some(init) = default_init {
-                    try_break!(self.visit_expression(init));
-                }
-                ControlFlow::Continue(())
-            }
-            ObjectPatternElement::AssignmentRestPropertyAccess { access } => {
-                self.access(access, Mode::Write, Use::Value)
-            }
-            ObjectPatternElement::Pattern { name, pattern, default_init } => {
-                try_break!(key(self, name));
-                try_break!(self.visit_pattern(pattern));
-                if let Some(init) = default_init {
-                    try_break!(self.visit_expression(init));
-                }
-                ControlFlow::Continue(())
-            }
-        }
-    }
-
-    fn visit_array_pattern_element(&mut self, element: &'ast ArrayPatternElement) -> ControlFlow<()> {
-        match element {
-            ArrayPatternElement::PropertyAccess { access, default_init } => {
-                try_break!(self.access(access, Mode::Write, Use::Value));
-                if let Some(init) = default_init {
-                    try_break!(self.visit_expression(init));
-                }
-                ControlFlow::Continue(())
-            }
-            ArrayPatternElement::PropertyAccessRest { access } => {
-                self.access(access, Mode::Write, Use::Value)
-            }
-            element => element.visit_with(self),
-        }
-    }
-
-    fn visit_var_declaration(&mut self, declaration: &'ast VarDeclaration) -> ControlFlow<()> {
-        // A script-level var is a property of the global object, which bulk
-        // writes such as Object.assign(globalThis, data) can change.
-        let scope = self.function_scope();
-        for variable in declaration.0.as_ref() {
-            try_break!(self.variable(variable, scope, scope != 0));
-        }
-        ControlFlow::Continue(())
-    }
-
-    fn visit_lexical_declaration(&mut self, declaration: &'ast LexicalDeclaration) -> ControlFlow<()> {
-        let primitive = matches!(declaration, LexicalDeclaration::Const(_) | LexicalDeclaration::Let(_));
-        for variable in declaration.variable_list().as_ref() {
-            try_break!(self.variable(variable, self.current, primitive));
-        }
-        ControlFlow::Continue(())
-    }
-
-    fn visit_formal_parameter_list(&mut self, parameters: &'ast FormalParameterList) -> ControlFlow<()> {
-        self.write_unsafe_names(parameters, Some(self.current));
-        parameters.visit_with(self)
-    }
-
-    fn visit_catch(&mut self, catch: &'ast Catch) -> ControlFlow<()> {
-        self.scoped(|this| {
-            if let Some(parameter) = catch.parameter() {
-                this.write_unsafe_names(parameter, Some(this.current));
-                try_break!(this.visit_binding(parameter));
-            }
-            this.visit_block(catch.block())
-        })
-    }
-
-    fn visit_block(&mut self, block: &'ast Block) -> ControlFlow<()> {
-        self.scoped(|this| block.visit_with(this))
-    }
-
-    fn visit_switch(&mut self, switch: &'ast Switch) -> ControlFlow<()> {
-        try_break!(self.visit_expression(switch.val()));
-        self.scoped(|this| {
-            for case in switch.cases() {
-                try_break!(this.visit_case(case));
-            }
-            ControlFlow::Continue(())
-        })
-    }
-
-    fn visit_for_loop(&mut self, for_loop: &'ast ForLoop) -> ControlFlow<()> {
-        self.scoped(|this| for_loop.visit_with(this))
-    }
-
-    fn visit_for_in_loop(&mut self, for_in: &'ast ForInLoop) -> ControlFlow<()> {
-        self.scoped(|this| {
-            try_break!(this.iterable_initializer(for_in.initializer()));
-            try_break!(this.visit_expression(for_in.target()));
-            this.visit_statement(for_in.body())
-        })
-    }
-
-    fn visit_for_of_loop(&mut self, for_of: &'ast ForOfLoop) -> ControlFlow<()> {
-        self.scoped(|this| {
-            try_break!(this.iterable_initializer(for_of.initializer()));
-            try_break!(this.visit_expression(for_of.iterable()));
-            this.visit_statement(for_of.body())
-        })
-    }
-
-    fn visit_function_declaration(&mut self, f: &'ast FunctionDeclaration) -> ControlFlow<()> {
-        self.declared_function(f.name(), f.parameters(), f.body())
-    }
-
-    fn visit_generator_declaration(&mut self, f: &'ast GeneratorDeclaration) -> ControlFlow<()> {
-        self.declared_function(f.name(), f.parameters(), f.body())
-    }
-
-    fn visit_async_function_declaration(
-        &mut self,
-        f: &'ast AsyncFunctionDeclaration,
-    ) -> ControlFlow<()> {
-        self.declared_function(f.name(), f.parameters(), f.body())
-    }
-
-    fn visit_async_generator_declaration(
-        &mut self,
-        f: &'ast AsyncGeneratorDeclaration,
-    ) -> ControlFlow<()> {
-        self.declared_function(f.name(), f.parameters(), f.body())
-    }
-
-    fn visit_function_expression(&mut self, f: &'ast FunctionExpression) -> ControlFlow<()> {
-        let name = f.name().filter(|_| f.has_binding_identifier());
-        self.function(name, f.parameters(), f.body())
-    }
-
-    fn visit_generator_expression(&mut self, f: &'ast GeneratorExpression) -> ControlFlow<()> {
-        let name = f.name().filter(|_| f.has_binding_identifier());
-        self.function(name, f.parameters(), f.body())
-    }
-
-    fn visit_async_function_expression(
-        &mut self,
-        f: &'ast AsyncFunctionExpression,
-    ) -> ControlFlow<()> {
-        let name = f.name().filter(|_| f.has_binding_identifier());
-        self.function(name, f.parameters(), f.body())
-    }
-
-    fn visit_async_generator_expression(
-        &mut self,
-        f: &'ast AsyncGeneratorExpression,
-    ) -> ControlFlow<()> {
-        let name = f.name().filter(|_| f.has_binding_identifier());
-        self.function(name, f.parameters(), f.body())
-    }
-
-    fn visit_arrow_function(&mut self, f: &'ast ArrowFunction) -> ControlFlow<()> {
-        self.function(None, f.parameters(), f.body())
-    }
-
-    fn visit_async_arrow_function(&mut self, f: &'ast AsyncArrowFunction) -> ControlFlow<()> {
-        self.function(None, f.parameters(), f.body())
-    }
-
-    fn visit_object_method_definition(&mut self, m: &'ast ObjectMethodDefinition) -> ControlFlow<()> {
-        try_break!(self.visit_property_name(m.name()));
-        self.function(None, m.parameters(), m.body())
-    }
-
-    fn visit_class_declaration(&mut self, class: &'ast ClassDeclaration) -> ControlFlow<()> {
-        self.unsafe_binding(self.current, class.name().sym());
-        self.class_body(Some(class.name()), class.super_ref(), class.constructor(), class.elements())
-    }
-
-    fn visit_class_expression(&mut self, class: &'ast ClassExpression) -> ControlFlow<()> {
-        self.class_body(class.name(), class.super_ref(), class.constructor(), class.elements())
-    }
-
-    fn visit_class_element(&mut self, element: &'ast ClassElement) -> ControlFlow<()> {
-        match element {
-            ClassElement::MethodDefinition(method) => {
-                if let ClassElementName::PropertyName(name) = method.name() {
-                    try_break!(self.visit_property_name(name));
-                }
-                self.function(None, method.parameters(), method.body())
-            }
-            ClassElement::StaticBlock(block) => self.scoped(|this| {
-                this.functions.push(this.current);
-                let result = this.visit_function_body(block.statements());
-                this.functions.pop();
-                result
-            }),
-            element => element.visit_with(self),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use boa_parser::{Parser, Source};
-
-    fn parse(sources: &[&str]) -> (Vec<Script>, Interner) {
-        let mut interner = Interner::default();
-        let scripts = sources
-            .iter()
-            .map(|source| {
-                Parser::new(Source::from_bytes(source))
-                    .parse_script(&boa_ast::scope::Scope::default(), &mut interner)
-                    .unwrap_or_else(|error| panic!("{source}: {error}"))
-            })
-            .collect();
-        (scripts, interner)
+    fn analyze_sources(sources: &[&str], feature: Feature) -> anyhow::Result<Analysis> {
+        Ok(std::mem::take(&mut super::analyze_sources(sources)?[feature.index()]))
     }
 
     fn reasons(source: &str) -> Vec<Reason> {
@@ -1401,22 +269,17 @@ mod tests {
     }
 
     fn feature_reasons(source: &str, feature: Feature) -> Vec<Reason> {
-        let (scripts, interner) = parse(&[source]);
-        let scripts: Vec<&Script> = scripts.iter().collect();
-        let all = analyze(&scripts, &interner, feature).reasons;
-        // Both frontends must make the same inclusion decision on these
-        // semantic fixtures; reason text remains independently checked below.
-        let arena = oxc_allocator::Allocator::default();
-        let parsed = oxc_parser::Parser::new(&arena, source, oxc_span::SourceType::script())
-            .with_options(crate::early_errors::options(Default::default())).parse();
-        assert!(parsed.diagnostics.is_empty(), "{source}: {:?}", parsed.diagnostics);
-        let checked = crate::early_errors::semantics(Default::default()).build(&parsed.program);
-        assert!(checked.diagnostics.is_empty(), "{source}: {:?}", checked.diagnostics);
-        let index = match feature { Feature::RegExp => 0, Feature::Normalizer => 1, Feature::Temporal => 2, Feature::Intl => 3 };
-        let native = oxc_features(&parsed.program, checked.semantic.scoping(), [false; 4]);
-        assert_eq!(native[index], !all.is_empty(), "oxc inclusion: {source}");
-        assert_eq!(may_use(&scripts, &interner, feature), !all.is_empty(), "{source}");
-        all
+        let report = analyze_sources(&[source], feature).unwrap();
+        let flags = source_features(source).unwrap();
+        assert_eq!(flags[feature.index()], !report.reasons.is_empty(), "{source}");
+        report.reasons
+    }
+
+    fn may_use_regexp(sources: &[&str]) -> bool {
+        !analyze_sources(sources, Feature::RegExp).unwrap().reasons.is_empty()
+    }
+    fn may_use_normalizer(sources: &[&str]) -> bool {
+        !analyze_sources(sources, Feature::Normalizer).unwrap().reasons.is_empty()
     }
 
     #[track_caller]
@@ -1429,6 +292,21 @@ mod tests {
     fn included(source: &str, reason: Reason) {
         let found = reasons(source);
         assert!(found.contains(&reason), "expected {reason:?} in {source:?}, found {found:?}");
+    }
+
+    #[test]
+    fn diagnostic_examples_are_bounded() {
+        let padding = "é".repeat(500);
+        let keys = (0..40).map(|i| format!("o[key + '{i}{padding}']")).collect::<Vec<_>>().join(",");
+        let source = format!("function f(o, key) {{ return [{keys}]; }}");
+        let reports = super::analyze_sources(&[&source]).unwrap();
+        let flags = source_features(&source).unwrap();
+        for (index, report) in reports.iter().enumerate() {
+            assert_eq!(flags[index], !report.reasons.is_empty());
+            assert!(report.keys.len() <= 16);
+            assert!(report.keys.iter().all(|key| key.chars().count() <= 160));
+        }
+        assert_eq!(reports[Feature::RegExp.index()].keys.len(), 16);
     }
 
     #[test]
@@ -1622,14 +500,12 @@ mod tests {
 
     #[test]
     fn every_script_of_the_program_counts() {
-        let (scripts, interner) = parse(&["var harness = 1;", "harness.search;"]);
-        let scripts: Vec<&Script> = scripts.iter().collect();
-        assert!(may_use_regexp(&scripts, &interner));
-        // Script-level lexical bindings are shared, and not global object
-        // properties.
-        let (scripts, interner) = parse(&["let i = 0;", "a[i];"]);
-        let scripts: Vec<&Script> = scripts.iter().collect();
-        assert!(!may_use_regexp(&scripts, &interner));
+        let scripts = ["var harness = 1;", "harness.search;"];
+        assert!(may_use_regexp(&scripts));
+        // Each script is checked independently: an earlier script's lexical
+        // binding does not prove a later computed key is numeric.
+        let scripts = ["let i = 0;", "a[i];"];
+        assert!(may_use_regexp(&scripts));
     }
 
     /// The concatenation rule relies on no trigger name (or prelude global)
@@ -1644,14 +520,11 @@ mod tests {
             .chain(CONDITIONAL.iter().copied())
             .map(|s| s.to_string())
             .collect();
-        let (scripts, interner) = parse(crate::backend::RUNTIME_SOURCES);
-        for script in &scripts {
-            for name in boa_ast::operations::var_declared_names(script)
-                .into_iter()
-                .chain(boa_ast::operations::lexically_declared_names(script))
-            {
-                names.push(interner.resolve_expect(name.sym()).to_string());
-            }
+        for source in crate::backend::RUNTIME_SOURCES {
+            names.extend(with_source(source, |_, scoping| {
+                scoping.iter_bindings_in(scoping.root_scope_id())
+                    .map(|symbol| scoping.symbol_name(symbol).to_owned()).collect::<Vec<_>>()
+            }).unwrap());
         }
         for name in names.iter().filter(|name| {
             [Feature::RegExp, Feature::Normalizer].into_iter().any(|feature| dangerous_key(name, feature))
@@ -1760,90 +633,14 @@ mod tests {
         }
     }
 
-    /// Measurement over Test262 cases: JSON lines of `{path, harness, source,
-    /// variants}` in FERROSCRIPT_REGEXP_CASES (docs/regexp-elision.md).
-    #[test]
-    #[ignore = "manual measurement; set FERROSCRIPT_REGEXP_CASES"]
-    fn measure_test262_cases() {
-        use std::collections::BTreeMap;
-        let path = std::env::var("FERROSCRIPT_REGEXP_CASES").expect("FERROSCRIPT_REGEXP_CASES");
-        let text = std::fs::read_to_string(path).unwrap();
-        let (mut files, mut variants, mut omitted_files, mut omitted_variants, mut unparsed) = (0, 0, 0, 0, 0);
-        let mut reasons: BTreeMap<String, usize> = BTreeMap::new();
-        let mut only: BTreeMap<String, usize> = BTreeMap::new();
-        let mut elapsed = std::time::Duration::ZERO;
-        for line in text.lines() {
-            let case: serde_json::Value = serde_json::from_str(line).unwrap();
-            let count = case["variants"].as_u64().unwrap() as usize;
-            let mut interner = Interner::default();
-            let mut scripts = Vec::new();
-            let mut parsed = true;
-            for part in ["harness", "source"] {
-                let source = case[part].as_str().unwrap();
-                if source.is_empty() {
-                    continue;
-                }
-                // The parser's regex validation panics on a few patterns.
-                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    Parser::new(Source::from_bytes(source))
-                        .parse_script(&boa_ast::scope::Scope::default(), &mut interner)
-                }));
-                match result {
-                    Ok(Ok(script)) => scripts.push(script),
-                    _ => parsed = false,
-                }
-            }
-            if !parsed {
-                unparsed += 1;
-                continue;
-            }
-            files += 1;
-            variants += count;
-            let scripts: Vec<&Script> = scripts.iter().collect();
-            let start = std::time::Instant::now();
-            let found = analyze(&scripts, &interner, Feature::RegExp).reasons;
-            elapsed += start.elapsed();
-            if found.is_empty() {
-                omitted_files += 1;
-                omitted_variants += count;
-            }
-            let kind = |reason: &Reason| match reason {
-                Reason::Name(_) | Reason::Reflection(_) | Reason::DynamicCode(_) => reason.to_string(),
-                _ => format!("{reason}"),
-            };
-            for reason in &found {
-                *reasons.entry(kind(reason)).or_default() += 1;
-            }
-            if let [reason] = found.as_slice() {
-                *only.entry(kind(reason)).or_default() += 1;
-            }
-            if found.iter().all(|r| matches!(r, Reason::ComputedRead | Reason::ComputedWrite))
-                && !found.is_empty()
-            {
-                *only.entry("computed keys only".into()).or_default() += 1;
-            }
-        }
-        println!("files {files} (unparsed {unparsed}), variants {variants}");
-        println!("omitted: {omitted_files} files, {omitted_variants} variants");
-        println!("analysis time: {elapsed:?}");
-        for (reason, count) in &reasons {
-            println!("  reason {count:6}  {reason}");
-        }
-        for (reason, count) in &only {
-            println!("  sole   {count:6}  {reason}");
-        }
-    }
-
-    /// The preludes are trusted: they never name an engine entry point.
-    /// Intl's layer has the string "search" only as a Collator usage value,
+    /// Runtime preludes must not name RegExp entry points in ordinary code,
     /// which it compares and never uses as a key.
     #[test]
     fn runtime_preludes_never_name_the_regexp_entry_points() {
         for source in crate::backend::RUNTIME_SOURCES {
-            let (scripts, interner) = parse(&[source]);
-            let scripts: Vec<&Script> = scripts.iter().collect();
+            let scripts = [*source];
             let intl = *source == crate::intl::SOURCE;
-            let found: Vec<_> = analyze(&scripts, &interner, Feature::RegExp)
+            let found: Vec<_> = analyze_sources(&scripts, Feature::RegExp).unwrap()
                 .reasons
                 .into_iter()
                 .filter(|reason| {
@@ -1998,18 +795,15 @@ mod tests {
     /// entry points.
     #[test]
     fn features_are_decided_independently() {
-        let (scripts, interner) = parse(&["'abc'.search('b');", "print('x'.normalize());"]);
-        let scripts: Vec<&Script> = scripts.iter().collect();
-        assert!(may_use_regexp(&scripts, &interner));
-        assert!(may_use_normalizer(&scripts, &interner));
-        let (scripts, interner) = parse(&["'abc'.search('b');"]);
-        let scripts: Vec<&Script> = scripts.iter().collect();
-        assert!(may_use_regexp(&scripts, &interner));
-        assert!(!may_use_normalizer(&scripts, &interner));
-        let (scripts, interner) = parse(&["print('x'.localeCompare('y'));"]);
-        let scripts: Vec<&Script> = scripts.iter().collect();
-        assert!(!may_use_regexp(&scripts, &interner));
-        assert!(may_use_normalizer(&scripts, &interner));
+        let scripts = ["'abc'.search('b');", "print('x'.normalize());"];
+        assert!(may_use_regexp(&scripts));
+        assert!(may_use_normalizer(&scripts));
+        let scripts = ["'abc'.search('b');"];
+        assert!(may_use_regexp(&scripts));
+        assert!(!may_use_normalizer(&scripts));
+        let scripts = ["print('x'.localeCompare('y'));"];
+        assert!(!may_use_regexp(&scripts));
+        assert!(may_use_normalizer(&scripts));
     }
 
     /// The preludes and the runtime's globals never call the normalizer's
@@ -2019,10 +813,9 @@ mod tests {
     #[test]
     fn runtime_preludes_never_name_the_normalizer_entry_points() {
         for source in crate::backend::RUNTIME_SOURCES {
-            let (scripts, interner) = parse(&[source]);
-            let scripts: Vec<&Script> = scripts.iter().collect();
+            let scripts = [*source];
             let intl = *source == crate::intl::SOURCE;
-            let found: Vec<_> = analyze(&scripts, &interner, Feature::Normalizer)
+            let found: Vec<_> = analyze_sources(&scripts, Feature::Normalizer).unwrap()
                 .reasons
                 .into_iter()
                 .filter(|reason| {
@@ -2085,55 +878,4 @@ mod tests {
         );
     }
 
-    /// The same measurement for both features at once, over the cases of
-    /// FERROSCRIPT_REGEXP_CASES: how many files need each engine and how many
-    /// the normalizer needs only because of the shared triggers.
-    #[test]
-    #[ignore = "manual measurement; set FERROSCRIPT_REGEXP_CASES"]
-    fn measure_test262_features() {
-        let path = std::env::var("FERROSCRIPT_REGEXP_CASES").expect("FERROSCRIPT_REGEXP_CASES");
-        let text = std::fs::read_to_string(path).unwrap();
-        // [files, variants] that need neither, only the RegExp engine, only the
-        // normalizer, or both.
-        let mut counts = [[0usize; 2]; 4];
-        let mut parsed_cases = 0;
-        for line in text.lines() {
-            let case: serde_json::Value = serde_json::from_str(line).unwrap();
-            let variants = case["variants"].as_u64().unwrap() as usize;
-            let mut interner = Interner::default();
-            let mut scripts = Vec::new();
-            let mut parsed = true;
-            for part in ["harness", "source"] {
-                let source = case[part].as_str().unwrap();
-                if source.is_empty() {
-                    continue;
-                }
-                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    Parser::new(Source::from_bytes(source))
-                        .parse_script(&boa_ast::scope::Scope::default(), &mut interner)
-                }));
-                match result {
-                    Ok(Ok(script)) => scripts.push(script),
-                    _ => parsed = false,
-                }
-            }
-            if !parsed {
-                continue;
-            }
-            parsed_cases += 1;
-            let scripts: Vec<&Script> = scripts.iter().collect();
-            let class = match (may_use_regexp(&scripts, &interner), may_use_normalizer(&scripts, &interner)) {
-                (false, false) => 0,
-                (true, false) => 1,
-                (false, true) => 2,
-                (true, true) => 3,
-            };
-            counts[class][0] += 1;
-            counts[class][1] += variants;
-        }
-        println!("parsed files {parsed_cases}");
-        for (name, [files, variants]) in ["neither", "RegExp only", "normalizer only", "both"].iter().zip(counts) {
-            println!("  {name:16} {files:6} files {variants:6} variants");
-        }
-    }
 }
