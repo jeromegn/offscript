@@ -45,6 +45,7 @@ use tarnik_ast::{WasmType as T, WatInstruction as W, WatModule};
 use crate::environments::OuterBinding;
 
 mod profile;
+pub(crate) mod oxc;
 pub use profile::EagerProfile;
 
 /// The dynamic compile kind of a batch request (`units::DynamicKind::Lazy`).
@@ -3389,8 +3390,13 @@ mod tests {
                 entry.call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]).unwrap();
                 assert_eq!(store.data().stdout, if reverse { b"42\n41\n6\n6\n" } else { b"41\n42\n6\n6\n" });
                 let state = store.data().embedded.dynamic.as_ref().unwrap();
-                assert_eq!(state.lazy_native_hits, if learned { 2 } else { 0 }, "reverse={reverse}, learned={learned}");
-                assert_eq!(state.lazy_translation_attempts, if learned { 0 } else { 2 }, "reverse={reverse}, learned={learned}");
+                // A smaller front end can give both first-use orders the same
+                // exact name/data state. That permits replay on the first
+                // reverse visit too; repeated visits must always reuse it.
+                if learned || !reverse {
+                    assert_eq!(state.lazy_native_hits, if learned { 2 } else { 0 }, "reverse={reverse}, learned={learned}");
+                }
+                assert_eq!(state.lazy_translation_attempts + state.lazy_native_hits, 2);
             }
         }
     }
@@ -3458,6 +3464,7 @@ mod tests {
     fn recovery_fixtures_match_eager_with_real_stubs() {
         let fixtures = [
             ("closures", include_str!("../tests/js/lazy-recovery-closures.js")),
+            ("oxc closures", include_str!("../tests/js/oxc-lazy-closures.js")),
             ("protocol", include_str!("../tests/js/lazy-recovery-protocol.js")),
             ("reflection", include_str!("../tests/js/lazy-recovery-reflection.js")),
             ("fallback", include_str!("../tests/js/lazy-recovery-fallback.js")),

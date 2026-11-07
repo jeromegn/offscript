@@ -32,11 +32,12 @@ impl std::error::Error for Syntax {}
 /// Preparing every script before lowering preserves the all-or-fallback boundary.
 pub(crate) struct Script<'a> {
     pub program: Program<'a>,
-    catalog: FunctionCatalog,
+    pub(super) catalog: FunctionCatalog,
     source: &'a str,
     pub static_names: Option<crate::function_catalog::StaticNames>,
     retain_source: bool,
     pub features: Option<[bool; 4]>,
+    identity: Option<(u64, u32)>,
 }
 
 impl<'a> Script<'a> {
@@ -105,10 +106,14 @@ impl<'a> Script<'a> {
             (catalog, Some(names))
         } else { (FunctionCatalog::build(source, &parsed.program, checked.semantic.scoping()), None) };
         catalog.inherit_context(context);
-        Ok(Some(Self { program: parsed.program, catalog, source, static_names, retain_source: true, features }))
+        Ok(Some(Self { program: parsed.program, catalog, source, static_names, retain_source: true, features, identity: None }))
     }
 
     pub fn uses_with(&self) -> bool { self.catalog.scopes.iter().any(|scope| scope.in_with) }
+
+    pub fn source_identity(&mut self) -> (u64, u32) {
+        *self.identity.get_or_insert_with(|| jawsm::script_identity(self.source))
+    }
 
     pub fn translate(&mut self, translator: &mut jawsm::WasmTranslator, arena: &'a oxc_allocator::Allocator) -> Result<()> {
         self.translate_showing(translator, arena, None)
@@ -117,10 +122,12 @@ impl<'a> Script<'a> {
     pub fn translate_showing(&mut self, translator: &mut jawsm::WasmTranslator, arena: &'a oxc_allocator::Allocator, shown: Option<jawsm::ShownSource<'_>>) -> Result<()> {
         let source = self.source;
         let display = shown.map_or(source, |shown| shown.text);
-        let catalog = &self.catalog;
-        let source_sites = self.retain_source && (catalog.functions.len() > 1 || !catalog.classes.is_empty());
+        let source_sites = self.retain_source && (self.catalog.functions.len() > 1 || !self.catalog.classes.is_empty());
         // Data-only scripts have no source descriptors: avoid hashing their bytes.
-        let identity = if source_sites { jawsm::script_identity(display) } else { (0, 0) };
+        let identity = if source_sites {
+            if shown.is_some() { jawsm::script_identity(display) } else { self.source_identity() }
+        } else { (0, 0) };
+        let catalog = &self.catalog;
         let source_info = jawsm::lazy::LazySource { text: source, identity, base_unit: 0, prefix_units: 0 };
         if !catalog.classes.is_empty() { eager_class_defaults(&mut translator.module); }
         let metadata = metadata(translator, source_info, catalog, 0, None, Some(&self.program), self.retain_source, shown.map(|shown| (shown.at, shown.inserted)));
@@ -185,10 +192,16 @@ pub(crate) fn translate(
             // Materialize the global-resolution set only after the entire native
             // guard succeeds. Missing store names keep the correct by-name path.
             let outer = (!catalog.scopes.iter().any(|scope| scope.dynamic)).then(outer_names).flatten();
+            // Ordinary selection proves this against lexical block/if names.
+            // Tier-0's older parent-based marker is not that proof: Annex B
+            // declarations can have the script as their catalog parent.
+            let global_name = function.candidate.global_name
+                && translator.tier0_template_context.is_none();
             let non_global = outer.as_ref().map(|outer| {
                 catalog
                     .non_global_names()
-                    .chain(environment.name)
+                    .filter(|name| !(global_name && environment.name == Some(*name)))
+                    .chain(environment.name.filter(|_| !global_name))
                     .chain(outer.iter().map(String::as_str))
                     .collect()
             });
@@ -275,21 +288,41 @@ pub(crate) fn metadata(
     let mut templates = Vec::new();
     if source.text.as_bytes().contains(&b'`') {
         use oxc_ast_visit::Visit;
-        struct Templates(Vec<u32>);
-        impl<'a> Visit<'a> for Templates {
+        struct Templates<'s> {
+            sites: Vec<u32>,
+            catalog: &'s FunctionCatalog,
+            deferred: &'s std::collections::HashMap<u32, jawsm::lazy::OxcLazyCandidate>,
+        }
+        impl Templates<'_> {
+            fn deferred(&self, scope: oxc_syntax::scope::ScopeId) -> bool {
+                let function = self.catalog.scopes[scope.index()].function as usize;
+                self.deferred.contains_key(&self.catalog.functions[function].start.byte)
+            }
+        }
+        impl<'a> Visit<'a> for Templates<'_> {
+            fn visit_function(&mut self, f: &oxc_ast::ast::Function<'a>, flags: oxc_syntax::scope::ScopeFlags) {
+                if !self.deferred(f.scope_id.get().unwrap()) {
+                    oxc_ast_visit::walk::walk_function(self, f, flags);
+                }
+            }
+            fn visit_arrow_function_expression(&mut self, f: &ArrowFunctionExpression<'a>) {
+                if !self.deferred(f.scope_id.get().unwrap()) {
+                    oxc_ast_visit::walk::walk_arrow_function_expression(self, f);
+                }
+            }
             fn visit_tagged_template_expression(&mut self, t: &TaggedTemplateExpression<'a>) {
-                self.0.push(t.quasi.span.start);
+                self.sites.push(t.quasi.span.start);
                 oxc_ast_visit::walk::walk_tagged_template_expression(self, t);
             }
         }
-        let mut sites = Templates(Vec::new());
+        let mut sites = Templates { sites: Vec::new(), catalog, deferred: &translator.oxc_lazy_candidates };
         if let Some(native) = native {
             sites.visit_formal_parameters(native.params);
             if let Some(body) = native.body { sites.visit_function_body(body); }
             if let Some(expression) = native.expression { sites.visit_expression(expression); }
         }
         if let Some(program) = program { sites.visit_program(program); }
-        templates = sites.0;
+        templates = sites.sites;
         templates.sort_unstable();
         templates.dedup();
         endpoints.extend(templates.iter().copied());
@@ -336,12 +369,26 @@ pub(crate) fn metadata(
         }
     }
     let dynamic = eval_contexts(catalog);
+    let mut deferred = if translator.oxc_lazy_candidates.is_empty() {
+        Vec::new()
+    } else { vec![false; catalog.functions.len()] };
     let mut plans: Vec<_> = catalog
         .functions
         .iter()
         .enumerate()
         .skip(root + 1)
-        .map(|(index, f)| {
+        .filter_map(|(index, f)| {
+            // Deferred owners do not emit their children in this unit. Avoid
+            // allocating plans and guest source descriptors for those bodies.
+            let lazy = translator.oxc_lazy_candidates.contains_key(&f.start.byte);
+            if !deferred.is_empty() {
+                // A computed key executes outside its method's body, even
+                // though their source ranges overlap. Catalog ancestry, not
+                // byte containment, determines which owner emits a closure.
+                let hidden = f.parent.is_some_and(|parent| deferred[parent as usize]);
+                deferred[index] = hidden || lazy;
+                if hidden { return None; }
+            }
             let constructor =
                 matches!(f.kind, Kind::BaseConstructor | Kind::DerivedConstructor);
             let (start, end) = if constructor && retain_source {
@@ -351,7 +398,7 @@ pub(crate) fn metadata(
                 (f.start.utf16, f.end.utf16)
             };
             let dynamic = dynamic.as_ref().is_some_and(|functions| functions[index]);
-            jawsm::oxc::Plan {
+            Some(jawsm::oxc::Plan {
                 start: f.start.byte,
                 constructor,
                 derived: f.kind == Kind::DerivedConstructor,
@@ -367,10 +414,10 @@ pub(crate) fn metadata(
                 name: f
                     .name
                     .map(|name| translator.interner.get_or_intern(catalog.name(name))),
-                site: if retain_source { translator.source_table.oxc_site(
+                site: if retain_source && !lazy { translator.source_table.oxc_site(
                     source.identity, at(start), at(end), f.length as i32,
                 ) } else { f.length as i32 },
-            }
+            })
         })
         .collect();
     plans.sort_unstable_by_key(|p| p.start);

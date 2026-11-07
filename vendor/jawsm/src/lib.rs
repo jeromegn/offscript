@@ -1667,6 +1667,8 @@ pub struct WasmTranslator {
     pub source_table: SourceTable,
     /// Functions to defer, keyed by script and original source range.
     pub lazy_candidates: HashMap<lazy::BodyKey, lazy::LazyCandidate>,
+    /// Ordinary oxc lazy candidates, indexed by byte start in the current script.
+    pub oxc_lazy_candidates: HashMap<u32, lazy::OxcLazyCandidate>,
     pub lazy_script: u32,
     pub lazy_stubs: Vec<lazy::LazyStub>,
     pub tier0_creators: Vec<lazy::Tier0Creator>,
@@ -1795,6 +1797,7 @@ impl WasmTranslator {
             source_override: None,
             source_table,
             lazy_candidates: HashMap::new(),
+            oxc_lazy_candidates: HashMap::new(),
             lazy_script: 0,
             lazy_stubs: Vec::new(),
             tier0_creators: Vec::new(),
