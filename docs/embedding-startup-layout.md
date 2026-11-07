@@ -56,5 +56,6 @@ and `--existing link/host-startup.ld`. Check both startup and large-script
 preparation after changing placement; section size is not resident memory.
 
 Embedding probe measurements with these options assume that Bowser adopts the
-corresponding final-link flags above. See `docs/mem-retained.md` for measured effects
-and remaining costs; they are not an automatic library startup improvement.
+corresponding final-link flags above. See `docs/mem-retained.md` for the current
+floor measurements and remaining costs. These flags do not automatically change
+an embedding application's final link.
