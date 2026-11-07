@@ -98,7 +98,8 @@ fn compile(snapshot: &LazyScriptSnapshot) -> Result<LazyScriptUnit> {
     options.eager_scripts = None;
     options.eager_profile = options.eager_profile.as_ref().map(|profile| Arc::new(profile.at_script(index, 0)));
     options.batch_profile = options.batch_profile.as_ref().map(|profile| Arc::new(profile.at_script(index, 0)));
-    let compiled = runtime.compile_lazy_script(request, snapshot.snapshot.position_independent, &options)
+    let compiled = crate::script_sources::with_snapshot_source(request, ||
+        runtime.compile_lazy_script(request, snapshot.snapshot.position_independent, &options))
         .map_err(|error| match error {
             DynamicError::Syntax(message) => anyhow::anyhow!("SyntaxError: {message}"),
             DynamicError::Unsupported(message) => anyhow::anyhow!("unsupported: {message}"),
@@ -250,4 +251,57 @@ pub(super) fn register_tier0_data<T: crate::embedding::Host>(
     runtime.get_global(&mut *store, "global/fs_tier0_count").context("tier0 count")?
         .set(&mut *store, wasmtime::Val::I32(count as i32)).map_err(|e| anyhow::anyhow!("{e:#}"))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod source_ownership_tests {
+    use super::*;
+
+    #[test]
+    fn large_snapshot_source_is_shared_through_program_lifetime() {
+        let mut source = format!("/*{}*/function snapshotSourceOwner() {{ return '💡'; }}", "共享".repeat(12_000));
+        source.shrink_to_fit();
+        let mut snapshot = LazyScriptSnapshot::independent(Variant::Script, Default::default(), source,
+            0, crate::lazy::LazyOptions { tier_threshold: Some(u32::MAX), ..Default::default() });
+        let encoded = snapshot.encode().unwrap();
+        assert_eq!(encoded, LazyScriptSnapshot::decode(&encoded).unwrap().encode().unwrap());
+        let address = snapshot.snapshot.request.body.as_ptr();
+        let unit = compile_lazy_script_snapshot(&snapshot).unwrap();
+        assert_eq!(unit.program.scripts[0].text.as_ptr(), address);
+        // Mutation of an internal snapshot must copy before changing text that
+        // an already prepared unit still owns. Decoded worker snapshots keep
+        // the same wire representation and remain independent as before.
+        Arc::make_mut(&mut snapshot.snapshot.request).body.push(' ');
+        assert_ne!(snapshot.snapshot.request.body.as_ptr(), address);
+        drop(snapshot);
+        assert_eq!(unit.program.scripts[0].text.as_ptr(), address);
+        assert!(unit.program.scripts[0].text.ends_with("return '💡'; }"));
+    }
+
+    #[test]
+    fn oversized_snapshot_capacity_is_not_retained_by_the_program() {
+        let mut source = String::with_capacity(2 << 20);
+        source.push_str(&format!("/*{}*/function snapshotCapacityFallback() {{ return 1; }}", "x".repeat(70_000)));
+        let snapshot = LazyScriptSnapshot::independent(Variant::Script, Default::default(), source, 0,
+            crate::lazy::LazyOptions { tier_threshold: Some(u32::MAX), ..Default::default() });
+        let weak = Arc::downgrade(&snapshot.snapshot.request);
+        let address = snapshot.snapshot.request.body.as_ptr();
+        let unit = compile_lazy_script_snapshot(&snapshot).unwrap();
+        assert_ne!(unit.program.scripts[0].text.as_ptr(), address);
+        drop(snapshot);
+        assert!(weak.upgrade().is_none());
+        assert!(unit.program.scripts[0].text.ends_with("return 1; }"));
+    }
+
+    #[test]
+    fn rejected_snapshot_releases_its_source_pin() {
+        let mut source = format!("/*{}*/function broken( {{", "padding".repeat(10_000));
+        source.shrink_to_fit();
+        let snapshot = LazyScriptSnapshot::independent(Variant::Script, Default::default(), source, 0,
+            crate::lazy::LazyOptions { tier_threshold: Some(u32::MAX), ..Default::default() });
+        let weak = Arc::downgrade(&snapshot.snapshot.request);
+        assert!(compile_lazy_script_snapshot(&snapshot).is_err());
+        drop(snapshot);
+        assert!(weak.upgrade().is_none());
+    }
 }

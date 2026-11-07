@@ -25,7 +25,7 @@ mod configuration {
     // buffers above 4 KiB in idle thread caches through a small script's peak.
     // Live compiler scratch still follows its separate bounded warm policy.
     //
-    // Keep multi-megabyte preparation buffers out of the small-allocation
+    // Keep preparation buffers above 512 KiB out of the small-allocation
     // arenas. Jemalloc's oversize arena releases these extents independently,
     // reducing both fragmentation and resident capacity after a cold script;
     // ordinary arenas retain one second of dirty-page reuse. Keep jemalloc's
@@ -34,7 +34,7 @@ mod configuration {
     #[used]
     #[unsafe(export_name = "_rjem_malloc_conf")]
     static CONFIG: Config = Config(
-        c"background_thread:true,dirty_decay_ms:1000,tcache_max:4096,oversize_threshold:4194304"
+        c"background_thread:true,dirty_decay_ms:1000,tcache_max:4096,oversize_threshold:524288"
             .as_ptr(),
     );
 }

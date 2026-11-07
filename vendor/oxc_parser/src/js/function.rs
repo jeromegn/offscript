@@ -123,16 +123,16 @@ impl<'a, C: Config> ParserImpl<'a, C> {
         func_kind: FunctionKind,
         opening_span: Span,
     ) -> (ArenaVec<'a, FormalParameter<'a>>, Option<ArenaBox<'a, FormalParameterRest<'a>>>) {
-        let mut list = ArenaVec::new_in(self);
+        let mut list = crate::cursor::AstList::new(self.allocator());
         let rest = self.parse_formal_parameters_list_into(&mut list, func_kind, opening_span);
-        (list, rest)
+        (list.into_arena(), rest)
     }
 
     #[expect(clippy::inline_always)]
     #[inline(always)]
     fn parse_formal_parameters_list_into(
         &mut self,
-        list: &mut ArenaVec<'a, FormalParameter<'a>>,
+        list: &mut crate::cursor::AstList<'a, FormalParameter<'a>>,
         func_kind: FunctionKind,
         opening_span: Span,
     ) -> Option<ArenaBox<'a, FormalParameterRest<'a>>> {

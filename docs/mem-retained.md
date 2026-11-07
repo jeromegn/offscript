@@ -1,135 +1,135 @@
-# Page preparation retention
+# Preparation pages reused without duplicate source
 
-Branch `agent/mem-retained`, based on `02e591da`. First win: `f15b7b33`;
-following commit reclaims the oversize arena. Evidence is under
-`target/mem-retained/session12/` (uncommitted). Unit/runtime formats unchanged.
+Branch `agent/mem-retained`, merged `30302a5f`. Commits `225c48e4` (startup
+reserve), `23d9792f` (catalog lifetime), and the following source-sharing commit.
+Evidence: `target/mem-retained/session13/` (uncommitted). No unit/runtime or
+snapshot wire-format change; no lazy cache identity bump is needed.
 
 ## Cost and changes
 
-A large tier 0 CLI preparation deferred its allocator release until the first
-native compiler view. Freed preparation pages therefore overlapped runtime
-startup and that view's construction (the page reaches it through Function).
-The callback also purged only the current thread's ordinary jemalloc arena.
-The separate oversize arena retained 68 MiB of dirty capacity after execution.
-This was bounded allocator decay, not live JavaScript data or an unbounded leak.
+Session 12 purged every jemalloc arena after large preparation. Startup then
+faulted freed pages back in. The CLI now routes buffers above 512 KiB rather
+than 4 MiB to the oversize arena. At preparation completion it purges other
+arenas and keeps the compiler thread's ordinary dirty pages for startup reuse.
+The reserve is capped at 64 MiB, measured with basic jemalloc counters (no
+optional stats feature). Failed accounting or an oversized reserve falls back
+to full purge. The existing post-native-view callback still purges every arena.
+The CLI's one-second background decay and scratch's independent 64 MiB cap,
+two-second expiry and explicit release remain. Scratch is released before the
+allocator reserve is kept. Live allocations are never purged.
 
-For an uncached tier 0 source of at least 1 MiB with a host release callback:
-release idle scratch and call the callback once the unit owns its link data,
-then preserve the existing callback after native-view construction. The CLI
-now supplies `native_allocator::release_all_unused_memory`, using jemalloc's
-public all-arena purge sentinel, including oversize extents. Existing
-`release_unused_memory` keeps its thread-only semantics. Other embedders must
-explicitly choose the process-wide API; library allocation policy is unchanged.
-Small scripts and cache hits keep their paths. Live scratch, source, metadata,
-GC objects and buffers on other threads are not freed by a purge.
+`run_lazy_program_with_reclaimers` accepts separate startup/native-view
+callbacks. The existing single-callback API passes its callback to both and
+preserves its behavior. Other embedders retain their allocator policy.
 
-There are no additional allocations or representations on the execution path;
-the all-arena control uses a constant C string. Source/descriptors remain
-shared/owned as before. Transport is already dropped after linking and before
-guest execution. GC policy is unchanged: it is a small part of this workload.
-Existing 64 MiB scratch caps, two-second expiry and explicit release remain.
+Direct emission moves only functions, captures, classes, private names and
+names into `PlacementCatalog`, plus one dynamic/with summary. Binding and scope
+tables and construction indexes die before setup allocates output. There is
+no copied table or new cache. The separate type prevents later accidental
+reads of retired binding tables; deferred plans already own their layouts.
 
-## Focused measurements
+Allocation traces found another full-source copy in `script_sources::insert`:
+TypeScript's snapshot and source registry independently owned 8,927,529 bytes.
+A snapshot now owns its request through Arc. During lazy compilation a scoped,
+nestable pin lets registration share that immutable request's source. Only
+sources >=64 KiB qualify, with zero-capacity name and parameter buffers.
+Source slack must be <=min(length/8, 64 KiB); otherwise registration keeps the
+owned-copy fallback. This prevents a small view from keeping a large backing
+buffer or realm name maps alive. Registry accounting includes retained source
+capacity, request/empty-name-vector storage and their Arc headers. Small text
+keeps its compact owned representation. Snapshot request Arc ownership adds
+one small allocation; the source registry also has a representation tag.
 
-Release CLI, CPU 9, one compiler/Rayon thread, fixed runtime/engine artifacts
-cached, script units cold. Same concatenated dom + base + check fixture as
-`bench/tier0/e2e.py`; this is one prepared script, not Bowser's independent
-per-script worker lifecycle. Exact output checked on every measured run.
-Seven alternating triples, direct-child wait4 medians:
+The compiler pin is restored on success, errors and unwinding. A successful
+program owns the source for its existing lifetime; a failed compilation keeps
+no new root. Private snapshot mutation uses Arc::make_mut, preserving an
+already prepared program's text. Arc serialization is transparent: decoded
+snapshots and cache identities retain the previous encoding.
 
-| Workload | Peak RSS KiB baseline / early / final | Minor faults baseline / early / final |
+132 placement hints were refreshed from print/dom fault and instruction
+samples, including renamed/introduced source and placement helpers. Loader
+relocation bounds are preserved. The preparation example does not use these
+CLI-only hints or relocation-page discard.
+
+## Page and small-script measurements
+
+Release CLI, CPU 10, one compiler/Rayon thread, fixed runtime/engines cached,
+script units cold. Same concatenated dom/base/check fixture as e2e.py; exact
+output checked each run. Seven alternating pairs, direct-child wait4 medians:
+
+| Workload | Session 12 peak -> final peak KiB | Minor faults before -> final |
 | --- | ---: | ---: |
-| print(0) | 18,616 / 18,552 / 18,652 | 1,567 / 1,569 / 1,570 |
-| dom-shim.js | 19,636 / 19,804 / 19,744 | 1,650 / 1,653 / 1,651 |
-| dom + base page | 115,432 / 105,052 / 93,108 | 24,776 / 25,438 / 25,429 |
+| print(0) | 18,604 -> 18,224 | 1,571 -> 1,556 |
+| dom-shim.js | 19,792 -> 19,200 | 1,650 -> 1,634 |
+| page | 93,884 -> 90,028 | 25,645 -> 24,105 |
 
-Final page peak is **19.34% lower**, direct-child faults **2.64% higher**.
-Perf medians, baseline -> final: instructions 1,249,880,223 -> 1,247,113,929
-(-0.22%); cycles 905,428,710 -> 867,405,021 (-4.2%, shared-host noise applies);
-user faults 24,097 -> 24,764 (+2.77%). A previous five-pair comparison gave
-115,152 -> 92,928 KiB, faults 24,787 -> 25,510, instructions unchanged and
-cycles +0.94%. Thus no precise cycle improvement is claimed.
+Page peak -4.11%, faults -6.01%. Final peak is below cb0b9963's recorded
+93,108 KiB, and faults below the pre-purge 24,776. Earlier seven-pair reserve
+alone: peak 92,724 -> 90,968, faults 25,421 -> 24,291. Retiring catalog tables
+then recovered about 180 more page faults. Small fixed-cost increases during
+those intermediate changes were recovered by the final placement refresh.
 
-The first commit's five-pair result: page 115,604 -> 104,644 KiB; faults
-24,760 -> 25,440; instructions unchanged. Its print/dom peaks were
-18,308/19,584 -> 18,408/19,488 KiB, faults 1,569/1,648 -> 1,565/1,646.
+Final page instructions 1,247,277,789 -> 1,246,987,008 (-0.023%); cycles
+944,847,465 -> 932,479,428. No precise cycle improvement is claimed on the
+shared host. Final ELF 88,890,224 bytes versus 88,917,944 (-0.031%).
+A separate three-pair destructor/smaps diagnostic gives post-run RSS
+48,792 -> 49,576 KiB, anonymous 17,784 -> 17,832 KiB: the small increase is
+mostly file residency. Session 12's large post-run anonymous reduction remains.
 
-Uninstrumented final binary: 88,917,944 bytes vs baseline 88,833,192 (+0.095%).
-The default release executable was restored after diagnostic builds and is
-byte-identical to the measured `cli-final` (SHA256 starts c7efcf0fb27e7e8ce230).
+## TypeScript bisect and final measurements
 
-## Physical attribution and lifetime
+The CLI placement hints/relocation discard cannot explain tier0_prepare.
+Reverting compact Wasmtime indexes did not fix its regression. Reverting only
+mapped manifest loading did. A diagnostic fixed 1 MiB glibc mmap threshold
+also removed it; allocation traces showed equivalent preparation requests.
+The mapped loader avoided a large temporary allocation, changing subsequent
+glibc reuse. No allocator priming or glibc policy change is shipped.
 
-Normal-build smaps at final guest completion, Store/modules still live:
+Five quiet alternating pairs, matched-length binary paths, source-cold release
+probe, whole-process wait4/perf. Before = merged main; final includes guards:
 
-| Group | Resident KiB |
-| --- | ---: |
-| Host executable text, rodata, RELRO and BSS | 27,552 |
-| Wasm native code/module mappings, including 8 KiB dynamic code | 9,504 |
-| Shared runtime manifest | 1,024 |
-| Unique exported linear memories | 6,444 |
-| Wasm GC heap | 4,096 |
-| Other native allocations, system libraries, stacks and bookkeeping | 18,496 |
-| Total | 67,116 |
+| Config | Peak RSS KiB before -> final | Minor faults before -> final |
+| --- | ---: | ---: |
+| CLI | 124,256 -> 124,084 | 36,403 -> 33,142 |
+| Bowser | 118,828 -> 118,792 | 36,139 -> 32,872 |
 
-Baseline guest completion was ~103 MiB (64 MiB anon + 39 MiB file); final is
-~65.5 MiB (27 MiB anon + 38 MiB file). Final after Store teardown but before
-caller module handles drop: ~55.5 MiB. A diagnostic destructor captures both
-binaries after the run returns, before exit: three alternating pairs give
-87,164 -> 49,104 KiB RSS and 56,084 -> 17,816 KiB Anonymous. The same tiny
-preload captures both; these are separate diagnostics, not benchmark results.
+Faults improve about 9%; peak is flat in this repeat. Instructions are
+1,482,323,962 -> 1,480,775,882 (CLI), 1,468,610,558 -> 1,467,265,559 (Bowser).
+Cycles change -1.35%/+0.83%. Earlier three-pair RSS results varied up to +4.9%
+for Bowser; the quiet repeat did not reproduce that increase. Keep the RSS
+check in integration rather than inferring it from lower allocation traffic.
 
-Final peak (~91 MiB) occurs before execution, during preparation; native-view
-construction and execution stay below it. Preparation internals remain with
-mem-prep/prep-wall. GC is 4 MiB resident / 3.28 MiB allocated, with four minor
-collections and no heap growth. Exported table slots total 4,514 (includes
-aliases); table storage is not the multi-megabyte gap. Module mappings are
-mostly the fixed shared runtime/engines, not script-specific native code.
+Windowed Bowser total (three pairs): a71575b5 / merged main / final faults
+26,380 / 28,074 / 24,770. Final recovers the whole regression and improves
+on the earlier baseline by 6.10%; instructions 1,377,869,365 -> 1,376,697,539
+versus merged main. Whole-process faults also beat a71575b5 (35,575 CLI /
+34,952 Bowser in that comparison). The peak remains in preparation; reducing
+post-emission copies does not establish a lower preparation peak.
 
-Before linking: transport has 1,585,035 Wasm bytes, 4,702,928 data bytes and
-538,840 name bytes. Source + compact descriptors account for ~4.1 MB; shared
-context-map overhead is excluded. Transport drops before execution; source
-is required for lazy emission, promotion and reflection. No catalog/AST is
-owned by the built unit. Cached compiler views and bounded source/program
-registries survive the page; they are distinct from idle parse scratch.
+## Validation, rejected experiments and next step
 
-## Heap accounting and diagnostic limits
+Three new ownership tests cover Unicode sharing after snapshot release,
+copy-on-write mutation, excessive-capacity fallback, error cleanup and snapshot
+roundtrip. The large later-script/finalization roundtrip, three source-registry
+tests, and five direct-placement tests pass. New JS regression checks sibling
+captures, shadowing, shared mutation and independent invocations; ordinary
+whole-module and independently linked runs pass. Filtered independent corpus
+(arrows/class context/new capture case) passes at inf, both optimization modes;
+the capture case also passes with promotion at 2. Encode-checked linked/name
+fixtures and >1 MiB Unicode/reflection fixture pass at thresholds 2 and inf.
 
-Opt-in load timings now report jemalloc allocated/active/resident/metadata
-when built with `--features tikv-jemalloc-sys/stats`. Normal builds have no
-allocator counters. Instrumented binaries are not used for performance data.
-At guest completion both builds have ~15 MB live jemalloc allocations; after
-Store/caller teardown both have ~10.1 MB live and ~11.6 MB active. Live data
-is essentially unchanged. Post-teardown oversize dirty capacity falls from
-17,408 pages (68 MiB) to zero. Total allocator mapped + retained virtual
-capacity stays exactly 132,644,864 bytes; purge moves extents to decommitted
-retention, rather than unmapping address space. It does not bound virtual
-address reservations or reclaim live caches.
+Test262: built-ins/Function/prototype/toString and language/function-code,
+441/441 variants at threshold 2, both default and optimized runner settings.
+No runner, adapter, gates, agent scripts or campaign ledgers changed.
+Whitespace and agents.py check pass.
 
-Smaps is the physical RSS authority; allocator resident/dirty estimates can
-include untouched pages. Load diagnostics now sum all VMAs within a memory's
-range and avoid duplicate memory exports: the old base-VMA lookup reported
-under 1 MiB linear residency, missing grown anonymous segments. A partially
-overlapping resident VMA reports unknown, rather than counting neighbors.
-FERROSCRIPT_LOAD_SMAPS_DIR also captures native-view/reclamation boundaries
-and Store teardown. Diagnostics do not run in performance measurements.
+Rejected: delaying full purge until after linking raised page peak to 103 MiB.
+A capture-propagation dedup experiment saved ~0.2% faults for more instructions;
+it is not retained. A first ownership test used excess-capacity text and
+correctly selected fallback; its compact-sharing fixture was corrected.
 
-## Validation and next step
-
-Focused linked tier 0 corpus: tier0-linked-units and
-tier0-deferred-name-integrity at threshold 2, both optimization settings pass.
-Encode-checked final CLI runs of those fixtures and lazy-recovery-reflection
-pass at thresholds 2 and inf. Reflection is padded beyond 1 MiB to exercise
-the actual callback while checking Unicode source, aliases and promotion.
-An initial misplaced filter ran unrelated ignored probes: six lacked their
-required env inputs and one requires a dynamic compiler. The corrected
-focused invocation passes. Whitespace and `agents.py check --path .` pass.
-
-Integrator Test262 selections: built-ins/Function/prototype/toString and
-language/function-code. No runner, adapter, gates or agent scripts changed.
-Risk: a process-wide purge can increase future allocation faults on other
-threads; the CLI chooses it at completed large preparations, while embedders
-retain an explicit choice. Local fault increases remain below 5%.
-Next: reduce preparation peak in its owning lanes; Boa removal can reduce
-host text/native metadata. Do not tighten the GC heap to target allocator
-retention. Independent-script worker idle release needs its own host evidence.
+Remaining costs: original input ownership, parsed/scoping data, cold descriptors,
+fixed runtime/native compiler text and allocator reservations. Hosts that own
+source should prefer the consuming independent constructor to avoid their own
+borrowed-input copy. Further peak work belongs in preparation's live working
+set; source sharing removes a later duplicate, not the earlier parse peak.
