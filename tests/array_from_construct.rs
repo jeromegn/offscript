@@ -107,6 +107,7 @@ fn array_from_constructs_results_and_observes_specified_order() {
                 optimize_function_tables: false,
                 optimize_call_arguments: false,
                 optimize_properties: false,
+                ..Default::default()
             }
         };
         let artifact = compile_javascript_with_options(source, options).unwrap();

@@ -31,6 +31,8 @@ fn debugger_is_not_an_expression() {
             harness: String::new(),
             strict: false,
             raw: false,
+            module: false,
+            path: String::new(),
         };
         let outcome = conformance::compile(&request).unwrap().err().unwrap();
         assert_eq!(outcome.phase, "parse", "source: {source}");

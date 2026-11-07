@@ -18,6 +18,7 @@ fn unoptimized() -> JavascriptOptions {
         optimize_function_tables: false,
         optimize_call_arguments: false,
         optimize_properties: false,
+        ..Default::default()
     }
 }
 
