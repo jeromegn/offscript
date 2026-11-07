@@ -1,114 +1,136 @@
-# Bowser floor: idle engine roots
+# Startup: precompute embedded engine identities
 
-Branch `agent/mem-retained`, based on merge `71bf9e51` of `test262/trunk`
-(`9ac4339f`). One deliverable: make loaded engine-module ownership follow
-live stores, and attribute the remaining fixed floor.
+Branch `agent/mem-retained`, based on `8719edc2`; opening merge of
+`test262/trunk` was already up to date. One deliverable: native engine cache
+hits no longer scan the embedded Wasm images. The parked nursery change stays
+reverted. The preceding store-owned module lifetime change remains intact.
+
+## Cost and change
+
+`engines::compile` previously passed each immutable embedded image through
+`sha256` before trying its native cache entry. The preparation probe's fixed
+seed uses RegExp, Intl and Temporal even for print(0), scanning 991,508 bytes
+per process. Sequential stores that reload an expired weak module repeat this
+work. The ASCII normalization seed does not load the normalizer.
+
+`build.rs` now computes all four SHA-256 strings from the exact input files,
+with Cargo change tracking for each image. Each private engine Spec carries
+its generated identity. Cache lookup uses that string; only a cache miss
+passes the embedded image to Wasmtime. Filenames still bind the executable,
+exact Wasm SHA-256 and Wasmtime configuration. No artifact format, public API,
+unit identity, runtime behavior or guest code changed.
+
+Runtime fixed cost: four 16-byte string fields and 256 digest characters,
+plus alignment. Three warm seed loads avoid three temporary 64-byte digest
+Strings as well as the scans; cache-name allocation remains. The build script
+reads one image at a time (largest 350,163 bytes). There is no runtime cache,
+new root, queue, copied image, host/Wasm crossing or environment branch.
 
 ## Attribution
 
-The preparation probe deliberately runs a seed using RegExp, Intl, Temporal
-and normalization before measuring its input. The CLI's print(0) does not.
-The seed's ASCII normalization takes the fast path: its warmed native modules
-are RegExp, Intl and Temporal. Do not remove this seed or change the probe.
+Fresh release snapshots at the first stdout write, Bowser configuration,
+fixed caches warm. An LD_PRELOAD diagnostic saves smaps and present executable
+file pages from pagemap. These snapshots are live residency, not peak RSS.
+The same hook was used for both binaries. Fault addresses were recorded with
+`perf record -e page-faults:u -c 1 -d --call-graph fp --user-callchains`.
+Release callchains are partial; addresses independently identify the exact
+embedded blobs and the SHA-256 digest leaf. See the earlier frame-pointer
+allocation attribution in [fault-sites.md](fault-sites.md).
 
-Release main binaries, fixed caches warm, input units cold, one compiler/Rayon
-thread and quick units. Diagnostic snapshots at the first stdout write:
+| Host image region | Before / after resident KiB |
+| --- | ---: |
+| Text | 11,719.9 / 11,699.7 |
+| Read-only data | 3,146.1 / 2,262.5 |
+| Dynamic relocation records | 839.3 / 839.5 |
+| Relocated read-only data | 517.7 / 517.8 |
 
-| Mapping group | Probe Rss / Private_Dirty KiB | CLI Rss / Private_Dirty KiB |
+Embedded regex/Temporal/Intl images have 16 directly attributed faults before,
+zero after. Their resident bytes fall from 991,508 to 134,015; neighboring
+accesses still bring in parts of those images. Whole host read-only residency
+falls 904,832 bytes (883.6 KiB). This establishes avoided host data touches.
+
+The remaining text floor spans Ferroscript (2.48 MB), core (1.79 MB), alloc
+(1.00 MB), Wast (0.67 MB), Wasmtime (0.62 MB), hashbrown (0.50 MB), parsers
+and other crates. Present bytes include cold neighbors from fault-around.
+Before-change fault leaves include memmove 452, sysmalloc 251, malloc 101,
+loader relocation 167, first minor GC 82 and funcref initialization 58.
+These are sample counts, not unique pages, allocation sizes or RSS.
+
+The public runtime image copy, module/type decoding, function references,
+manifest index and runtime instantiation remain. The ELF placement experiment
+is retained only in scratch; no placement annotations ship in this change.
+A DWARF attempt lost samples and found no usable hash stacks; it is excluded.
+
+## Measurements
+
+Release executables built through `scripts/agent-cargo.sh rustc --release`.
+One compiler/Rayon thread, quick units, CPU 18 or 19 under the host measurement
+flock. Source-cold inputs and warm fixed runtimes. Timings were noisy; no wall
+or CPU speedup is claimed. Scratch receipts and helpers: `target/host-floor/`.
+
+Nine interleaved preparation pairs from `tools/rss-measure.py`: least peak RSS
+and median process minor faults. Reference is the supplied main probe
+(`9ac4339f`); page is nine interleaved release CLI pairs, copied runtime-only
+caches and identical checked output.
+
+| Workload | Main / lane peak KiB | Main / lane faults |
 | --- | ---: | ---: |
-| Host executable code | 12,076 / 0 | 7,260 / 0 |
-| Host executable data | 4,592 / 592 | 3,080 / 1,280 |
-| Runtime and entry native artifacts | 6,012 / 6,012 | 3,932 / 3,932 |
-| RegExp / Intl / Temporal artifacts | 2,344 / 2,344 | 0 / 0 |
-| Manifest | 1,080 / 1,080 | 356 / 356 |
-| Anonymous mappings and stack | 4,840 / 4,824 | 3,692 / 3,676 |
-| Other files | 2,236 / 72 | 2,384 / 60 |
+| print(0) preparation | 34,300 / 34,968 | 2,170 / 2,115 |
+| dom-shim preparation | 34,944 / 34,840 | 2,244 / 2,168 |
+| base preparation | 80,564 / 78,620 | 19,142 / 19,013 |
+| page | 65,200 / 66,308 | 17,093 / 17,098 |
 
-These are **live mapping attribution**, not peak-RSS or checkpoint results.
-The small LD_PRELOAD stdout hook adds diagnostic code/data. Cached files were
-newly written; file-backed Private_Dirty includes dirty page-cache pages and
-must not be mistaken for heap allocations or proof of relocation/COW writes.
-The hook snapshots before and after glibc malloc_trim(0) in the probe: no
-resident pages are released. Glibc arena trimming does not explain this gap.
-Jemalloc is selected only by the CLI executable, not by a library feature.
+Peak RSS is mixed against main. Independent seeds varied by several MiB;
+the page and print rows above must not be described as peak-memory wins.
+An isolated nine-pair comparison against this session's pre-change binary
+removes the preceding module-lifetime change:
 
-An agent-profile counting-allocator diagnostic separately finds 3.6 MiB of
-requested live Rust heap, 4.7 MiB anonymous Rss and 23.7 MiB executable Rss at
-fixed-runtime-ready. Do not compare that profile's RSS to release gate values.
-The public mutable Runtime.wasm Vec is still required by the public API;
-the CLI uses a metadata-only runtime view. The probe retains both its public
-runtime and fixed seed/empty artifacts. No second Wasmtime Engine is created.
+| Preparation | Before / after peak KiB | Before / after faults |
+| --- | ---: | ---: |
+| print(0) | 32,516 / 31,260 | 2,182 / 2,176 |
+| dom-shim | 32,252 / 31,536 | 2,224 / 2,228 |
+| base | 76,372 / 74,996 | 19,058 / 19,066 |
 
-Fresh release-main perf capture: 2,125 process user faults, with 411 memmove
-leaf samples, 162 loader-relocation samples, 82 first minor-GC samples and
-57 function-reference initialization samples. Release unwind paths are partial;
-use the frame-pointer capture in [fault-sites.md](fault-sites.md) for reliable
-callers: runtime image copy, Module::from_parts, type registration and engine
-instantiation. Do not interpret faults times 4 KiB as allocation sizes/RSS.
+Whole-process perf stat, interleaved on CPU 18, seven pairs for small inputs
+and three for base (startup is included):
 
-Evidence and reproduction helpers are in `target/bowser-floor`: snapshot.c,
-groups.py, probe-main/{live,trimmed}.smaps, cli-main/live.smaps,
-probe-main/faults.{data,stacks,tsv}, and before/after counting-allocator logs.
-Compile the diagnostic hook with `cc -shared -fPIC -O2`; preload snapshot.so
-with FLOOR_SNAPSHOT_DIR pointing to an existing directory. FLOOR_TRIM=1 adds
-the trim experiment. Use absolute FERROSCRIPT_CACHE_DIR paths with 0700 cache
-directories and 0600 files. Copy only runtime-* files for a source-cold run.
-All scratch is under this worktree's target directory.
+| Preparation | Main / pre-change / lane instructions, millions |
+| --- | ---: |
+| print(0) | 78.589 / 79.068 / 76.515 |
+| dom-shim | 81.550 / 82.036 / 79.491 |
+| base | 932.096 / 935.195 / 932.598 |
 
-## Change and costs
+Print instructions improve 3.23% against the pre-change binary, 2.64% against
+main. The host-data and instruction reductions are the established wins.
+The standard vs-QuickJS run still trails QuickJS's small-script floor; its
+complete table is in `vsq-hashes.log` and `vsq-hashes/vs-quickjs.json`.
+Preparation-window measurements are recorded separately; they exclude the
+fixed seed and therefore are not the measurement of this startup saving.
+Three-pair base total windows: CLI 845.680 -> 848.426 million instructions,
+Bowser 845.724 -> 848.443 million (+0.32% against main, including the preceding
+module-lifetime change). Window faults: CLI 15,609 -> 15,642; Bowser
+15,655 -> 15,639. Print Bowser window instructions: 137,758 -> 138,006.
 
-Previously a global cache strongly retained all loaded modules for four
-Wasmtime engines, even after their last store was destroyed. The probe's seed
-therefore left three engine modules mapped through every later preparation.
+ELF size audit, pre-change -> lane probe: file 64,513,984 -> 64,515,832 bytes;
+executable sections 37,425,880 -> 37,425,752; rodata 9,783,424 -> 9,783,808.
+Reduced resident data is not reduced executable file size.
 
-Now each embedding State allocates its four module slots only after first
-successful engine loading. A bounded process cache holds at most 16 weak
-module entries, prunes expired entries at lookup and checks exact Wasmtime
-Engine identity before sharing. Overlapping stores share modules. The final
-store owner's destruction drops the extra code/type roots. Guest instances
-still retain Wasmtime's own module references for their lifetime.
+## Correctness and handoff
 
-Per store: an eight-byte optional owner field, a 32-byte slot allocation when
-an engine loads, and one Arc wrapper per shared live module. No guest data,
-wire format, lazy cache identity or script source ownership changes. No new
-background worker, timer, guest crossing or hot guest-call branch is added.
-The process index retains at most 16 weak wrappers and 16 index entries
-(under 1 KiB of payload on x86_64, excluding allocator overhead). Expired
-wrappers contain no live Module or Engine. Guest code bytes are unchanged.
+- All five `engines::tests` pass: generated hashes match the embedded bytes,
+  overlapping-store ownership/reload, first use, all engines and missing host.
+- `check --lib --no-default-features` passes for the embedding configuration.
+- Filtered `tier0-eval-expressions` corpus passes at threshold 2, both compiler
+  optimization settings, with `FERROSCRIPT_CHECK_ENCODE=1`.
+- `scripts/agents.py check --path .` and `git diff --check` pass.
 
-Sequential stores with no overlap now reload native modules from the existing
-private cache. If that cache is unavailable, they recompile. This is the main
-performance risk; active-store sharing and disk-cache compatibility remain.
-An engine module itself can stay alive through a Wasmtime instance even if
-host State is extracted; the weak sharing index may then miss it, safely.
+Integrator Test262 selections: `built-ins/RegExp/prototype/test`,
+`intl402/NumberFormat`, `built-ins/Temporal/Instant`,
+`built-ins/String/prototype/normalize`. No checkpoint gates or Test262 run here.
 
-## Validation and handoff
-
-Agent-profile attribution after the change: warmed engine-artifact Rss at
-fixed-runtime-ready is 2,240 -> 0 KiB. Requested live Rust heap is
-3,776,097 -> 3,660,314 bytes (-113 KiB). This confirms removal of the roots;
-it is not evidence of lower release peak RSS. Executable residency also varies
-with layout between these diagnostic binaries, so total RSS is not attributed
-solely to this change. Raw smaps are in smaps-{before,after}-warm/000.smaps.
-
-Focused Rust checks cover overlapping store owners, last-owner destruction,
-reload, distinct Engine registries, actual first-use module installation,
-all four engines and unavailable-host behavior. See test-engines.log.
-An initial filter placed before `--` started an unfiltered lib run; it was
-terminated and replaced with focused invocations. No checkpoint suite passed
-or is claimed here. Run the integrator's normal lane-check after this commit.
-
-Integrator Test262 directories: `built-ins/RegExp/prototype/test`,
-`built-ins/String/prototype/normalize`, `intl402/NumberFormat`,
-`built-ins/Temporal/Instant` (choose the lane-check selections as appropriate).
-No Test262 runner, adapter, gate, agent script or progress ledger was edited.
-
-The <=20 MB preparation peak target is **not established**. Dropping idle
-roots reduces retained mappings, but cannot erase the seed's earlier high-water
-mark. The remaining large difference is executable code and runtime/entry
-artifacts, rather than allocator slack. A broader code-locality/shared-entry
-change needs release mapping and instruction evidence; extending a CLI-only
-linker hint to the probe would not improve Bowser's embedded library.
-
-Leave print(0), dom-shim, base and page peak/fault/instruction measurements to
-the integrator, as requested. No four-workload improvement is claimed.
+Risk: a missing build-input dependency could stale a generated digest; all
+four inputs are explicitly tracked and the hash/content test checks them.
+Cache misses still compile the full embedded bytes. CLI print without engines
+has no expected algorithmic improvement. Broader code locality and bootstrap
+encoding work needs execution profiles; residency alone includes cold code.
+Next: integrator gates, then investigate the remaining host text floor.

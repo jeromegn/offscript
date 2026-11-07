@@ -209,7 +209,7 @@ fn wasm(error: wasmtime::Error) -> anyhow::Error {
 /// read, under a name that binds this build, the engine's Wasm (SHA-256) and
 /// Wasmtime's compatibility hash, and retired with the build's runtime.
 fn compile(engine: &wasmtime::Engine, spec: &Spec) -> Result<wasmtime::Module> {
-    crate::units::cached_engine_module(engine, spec.key(), spec.module())
+    crate::units::cached_engine_module(engine, spec)
 }
 
 /// Instantiate engine `index` into the calling runtime's store and fill its
@@ -297,6 +297,15 @@ pub(crate) fn link_host<T: crate::embedding::Host>(linker: &mut wasmtime::Linker
 #[cfg(test)]
 mod tests {
     use crate::units::{Runtime, Variant, instantiate, runtime_module};
+
+    #[test]
+    fn embedded_engine_hashes_match_content() {
+        use sha2::{Digest, Sha256};
+        for spec in crate::regex_engine::ENGINES {
+            assert_eq!(spec.module_hash(), format!("{:x}", Sha256::digest(spec.module())),
+                "{} cache identity must match its embedded bytes", spec.key());
+        }
+    }
 
     #[test]
     fn modules_shared_only_while_stores_are_live() {
