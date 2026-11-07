@@ -454,6 +454,32 @@ mod tests {
     }
 
     #[test]
+    fn compact_validation_checks_stride_endpoints() {
+        for addresses in [vec![0, 4, 8, 12], vec![12, 8, 4, 0], vec![3; 100]] {
+            let records: Vec<_> = addresses.into_iter().map(|at| (at, 0)).collect();
+            let wasm = wire(&records);
+            let parsed = Data::read(&wasm).unwrap().unwrap();
+            parsed.validate(&wasm, &[0; 16], 0).unwrap();
+            assert!(parsed.validate(&wasm, &[0; 6], 0).is_err());
+        }
+        // Positive/negative endpoint overflow, including a product beyond i64.
+        for (delta, count) in [(4_i64, u32::MAX), (-4, 3), (i64::from(u32::MAX), u32::MAX)] {
+            let mut wasm = wire(&[]);
+            let mut encoded = Vec::new();
+            let token = (((delta << 1) ^ (delta >> 63)) as u64) << 3;
+            emit_run(token, count, &mut encoded);
+            let start = wasm.len();
+            wasm.extend_from_slice(&encoded);
+            let parsed = Data { directory: 0, count: 0, relocations: start..wasm.len(), compact: true };
+            assert!(parsed.validate(&wasm, &[0; 16], 0).is_err());
+        }
+        // Descending compact records still reject an address before data_start.
+        let mut module = WatModule::new();
+        module.unit_data_relocations = vec![(112, 0), (108, 0), (104, 0), (100, 0), (96, 0)].into();
+        assert!(append(&mut Vec::new(), &module, 100, &[], Some((100, 0))).is_err());
+    }
+
+    #[test]
     fn compact_wire_linking_matches_legacy() {
         for records in [vec![(1, 2); 4], vec![(1, 2), (5, 2), (9, 2), (13, 2)],
             vec![(13, 2), (9, 2), (5, 2), (1, 2)]] {
