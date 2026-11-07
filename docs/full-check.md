@@ -111,6 +111,18 @@ shared runtime +179 bytes (1,560,682 -> 1,560,861). Function counts unchanged.
 `scope-measure.json` and `code-size.json` contain measurements. These are focused
 measurements, not a broad performance-gate claim.
 
+## Unchanged-trunk verification
+
+A fresh session merged `test262/trunk`: already up to date at `3b1c4b94`.
+No source changed since the checked runtime `a62aa580`. Recomputed both full
+report comparisons against the current trunk-status: zero reference-pass
+losses, with the same 102,994 variants and pass totals above. The preserved
+`deliverable-ferroscript` hash matches the recorded executable. Final encoded,
+independent, clean all-tests and binding-check exit files are zero; the older
+`integration.exit` belongs to the initial failing run. Evidence summary:
+`target/full-check/recheck/evidence.json`. No test rerun was needed for this
+unchanged source; the results table records the earlier executions.
+
 ## Remaining / handoff
 
 All requested runs are complete. Trunk rechecked at `3b1c4b94`; no newer merges.
