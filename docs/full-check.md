@@ -119,6 +119,20 @@ passes 8/8 cases at both settings (46 interpreter entries, 16 promotions,
 3.68 seconds). Evidence: `global-if-fixed.log`. First bad merge is the same
 `c7ab4043` declaration-admission change. Cache identity refreshed to v93.
 
+### Integration expectation maintenance
+
+The broad run exposed stale rejection checks for now-supported syntax, a
+frontend-specific diagnostic prefix, legacy sloppy-function reflection
+assumptions, exact floating approximations, and obsolete regex fallback limits.
+Updated checks validate supported execution and retain invalid-syntax cases.
+String.replace coercion expectations follow receiver/search/replacement order
+([ECMA-262](https://tc39.es/ecma262/2025/multipage/text-processing.html#sec-string.prototype.replace));
+hypot uses a four-epsilon tolerance for implementation-approximated results.
+Focused reruns: 63 passing tests; one genuine optional-chain failure remains.
+New supported-syntax and argument-generic JS cases pass both native settings.
+Evidence: `stale-tests.log`, `stale-followup.log`, `supported-syntax-native.log`.
+These are test repairs; runtime defects are tracked separately.
+
 ## Outstanding
 
 Full runs are still active. Annex B directory validation is pending.
