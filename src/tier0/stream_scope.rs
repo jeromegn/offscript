@@ -10,6 +10,7 @@ use oxc_parser::{Parser, StatementEvent};
 use oxc_semantic::Scoping;
 use oxc_span::{SourceType, Span};
 use oxc_syntax::{reference::ReferenceId, scope::ScopeId, symbol::SymbolFlags};
+mod fast;
 
 #[derive(Debug)]
 pub(super) struct Declaration {
@@ -20,12 +21,10 @@ pub(super) struct Declaration {
     pub captured: bool,
 }
 #[derive(Clone, Copy, Debug, Default)]
-struct Use { nested: bool, read: bool, write: bool }
+struct Use { nested: bool }
 impl Use {
     fn include(&mut self, other: Self) {
         self.nested |= other.nested;
-        self.read |= other.read;
-        self.write |= other.write;
     }
 }
 #[derive(Default, Debug)]
@@ -46,6 +45,7 @@ pub(super) struct List {
 pub(super) struct Summary {
     pub lists: Vec<List>,
     pub statements: usize,
+    pub fast_statements: usize,
     pub deferred: usize,
     pub peak_statement_bytes: usize,
     pub header_bytes: usize,
@@ -86,11 +86,13 @@ impl Summary {
         { return; }
         let nested = scopes.scope_ancestors(reference.scope_id()).take_while(|&scope| scope != root)
             .any(|scope| scopes.scope_flags(scope).is_function());
+        self.usage(list, name, Use { nested });
+    }
+    fn usage(&mut self, list: usize, name: &str, usage: Use) {
         if name == "arguments" {
             self.lists[list].arguments = true;
-            self.lists[list].captured_arguments |= nested;
+            self.lists[list].captured_arguments |= usage.nested;
         }
-        let usage = Use { nested, read: reference.is_read(), write: reference.is_write() };
         if let Some(prior) = self.lists[list].uses.get_mut(name) { prior.include(usage); }
         else { self.lists[list].uses.insert(name.into(), usage); }
     }
@@ -167,6 +169,10 @@ pub(super) fn context_root(program: &Program<'_>, body: Option<u32>) -> ScopeId 
 /// fragments and their enclosing headers, and discard the entire transaction
 /// on unsupported contexts, parser rewinds or incomplete summaries.
 pub(super) fn scan(source: &str, bodies: &[u32]) -> Result<Summary, &'static str> {
+    scan_with(source, bodies, true)
+}
+
+fn scan_with(source: &str, bodies: &[u32], compact: bool) -> Result<Summary, &'static str> {
     let stable = Allocator::new();
     let header_arena = Allocator::new();
     let headers = context_headers(source, &header_arena);
@@ -195,6 +201,13 @@ pub(super) fn scan(source: &str, bodies: &[u32]) -> Result<Summary, &'static str
                 StatementEvent::End { .. } => { stack.pop(); }
                 StatementEvent::Statement { body, statement, scopes, .. } => {
                     let index = *stack.last().unwrap();
+                    if compact {
+                        match fast::collect(&mut summary, index, bodies, statement, scopes) {
+                            Ok(true) => { summary.fast_statements += 1; return; }
+                            Ok(false) => {}
+                            Err(reason) => { failure = Some(reason); return; }
+                        }
+                    }
                     let program = &headers[usize::from(body.is_some()) * 2 + usize::from(summary.lists[index].strict)];
                     let checked = crate::early_errors::semantics(Default::default())
                         .with_preparsed_scopes(scopes)
@@ -298,6 +311,16 @@ mod tests {
     type Bindings = BTreeMap<String, bool>;
     fn oracle(source: &str, bodies: &[u32]) {
         let actual = scan(source, bodies).unwrap_or_else(|why| panic!("{why}: {source}"));
+        let semantic = scan_with(source, bodies, false).unwrap();
+        assert_eq!(actual.lists.len(), semantic.lists.len());
+        for (a, b) in actual.lists.iter().zip(&semantic.lists) {
+            let bindings = |list: &List| -> BTreeMap<_, _> { list.declarations.iter()
+                .map(|(name, d)| (name.to_string(), (d.id, d.span, d.flags, d.captured))).collect() };
+            assert_eq!(bindings(a), bindings(b), "compact bindings: {source}");
+            assert_eq!((&a.parameters, &a.hoists, a.parent, a.arrow, a.replay_context, a.arguments, a.captured_arguments),
+                (&b.parameters, &b.hoists, b.parent, b.arrow, b.replay_context, b.arguments, b.captured_arguments),
+                "compact context: {source}");
+        }
         let arena = Allocator::new();
         let parsed = Parser::new(&arena, source, SourceType::script())
             .with_options(crate::early_errors::options(Default::default())).parse();
@@ -359,6 +382,7 @@ mod tests {
             let body = source.find('{').unwrap() as u32;
             oracle(source, &[body]);
         }
+        oracle(include_str!("../../tests/js/tier0-stream-packet-bindings.js"), &[22]);
         let source = "var outside; (function(){ var local; (function(){ function read(){return local + outside;} })(); })();";
         oracle(source, &source.match_indices('{').take(2).map(|(at, _)| at as u32).collect::<Vec<_>>());
     }
