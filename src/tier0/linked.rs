@@ -35,15 +35,25 @@ pub(crate) fn append(wasm: &mut Vec<u8>, module: &WatModule, start: u32, names: 
             NameUses::Sparse(_) => eprintln!("allocation-link-names: sparse; names={}; uses={}", names.len(), uses.len()),
         }
     }
-    // Count before emission so the final Vec is reserved exactly once. Neither
-    // pass materializes records or an intermediate encoded byte buffer.
-    let mut payload = 8;
-    encode_relocations(module, start, |_| payload += 1)?;
-    wasm.reserve(payload + uses.len() * 5 + SECTION.len() + NAMES_SECTION.len() + 14);
-    section_header(wasm, SECTION, payload)?;
+    // Reserve a one-byte-per-record forecast, not the uncompressed upper bound.
+    // Unusual large deltas retain Vec's normal growth. The section length uses
+    // valid five-byte Wasm LEB padding so emission needs neither a sizing pass
+    // nor a move of the encoded payload.
+    use wasm_encoder::Encode;
+    wasm.reserve(8 + module.unit_data_relocations.len() + uses.len() * 5
+        + SECTION.len() + NAMES_SECTION.len() + 18);
+    wasm.push(0);
+    let length_at = wasm.len();
+    wasm.extend_from_slice(&[0; 5]);
+    SECTION.encode(wasm);
     wasm.extend(u32::try_from(directory)?.checked_sub(start).context("tier0 directory precedes data")?.to_le_bytes());
     wasm.extend(u32::try_from(count)?.to_le_bytes());
-    encode_relocations(module, start, |byte| wasm.push(byte))?;
+    encode_relocations(module, start, wasm)?;
+    let length = u32::try_from(wasm.len() - length_at - 5)?;
+    for index in 0..5 {
+        wasm[length_at + index] = ((length >> (index * 7)) as u8 & 127)
+            | if index < 4 { 128 } else { 0 };
+    }
     if !uses.is_empty() {
         section_header(wasm, NAMES_SECTION, uses.len() * 5)?;
         uses.emit(wasm);
@@ -126,39 +136,67 @@ impl NameUses {
 // and a run flag. A flagged token is followed by run length minus three.
 // Keeping byte deltas preserves unaligned operands and arbitrary record order.
 #[inline(always)]
-fn varint(mut value: u64, emit: &mut impl FnMut(u8)) {
-    while value >= 128 { emit(value as u8 | 128); value >>= 7; }
-    emit(value as u8);
+fn varint(mut value: u64, wasm: &mut Vec<u8>) {
+    if value < 128 { wasm.push(value as u8); }
+    else if value < 16384 {
+        wasm.extend_from_slice(&[value as u8 | 128, (value >> 7) as u8]);
+    } else {
+        // Address tokens need at most 36 bits, run lengths at most 32.
+        let mut bytes = [0; 6];
+        let mut len = 0;
+        while value >= 128 {
+            bytes[len] = value as u8 | 128;
+            value >>= 7;
+            len += 1;
+        }
+        bytes[len] = value as u8;
+        wasm.extend_from_slice(&bytes[..len + 1]);
+    }
 }
 
 #[inline(always)]
-fn emit_run(token: u64, count: u32, emit: &mut impl FnMut(u8)) {
-    varint(token | u64::from(count >= 3), emit);
-    if count >= 3 { varint(u64::from(count - 3), emit); }
-    else if count == 2 { varint(token, emit); }
+fn emit_run(token: u64, count: u32, wasm: &mut Vec<u8>) {
+    varint(token | u64::from(count >= 3), wasm);
+    if count >= 3 { varint(u64::from(count - 3), wasm); }
+    else if count == 2 { varint(token, wasm); }
 }
 
-fn encode_relocations(module: &WatModule, start: u32, mut emit: impl FnMut(u8)) -> Result<()> {
+fn encode_relocations(module: &WatModule, start: u32, wasm: &mut Vec<u8>) -> Result<()> {
+    use tarnik_ast::DataRelocations;
+    match &module.unit_data_relocations {
+        // Preserve the packed kind bits: unpacking to masks only to map back to
+        // the same two-bit kind costs work on every ordinary relocation.
+        DataRelocations::Compact(words) => encode_records(words.iter().map(|&word|
+            Ok((word & 0x3fff_ffff, u64::from(word >> 30)))), start, wasm),
+        DataRelocations::Wide(words) => encode_records(words.iter().map(|&(at, mask)| {
+            let kind = match mask {
+                0 => 0, 0x8000_0000 => 1, 1 => 2, 2 => 3,
+                _ => anyhow::bail!("invalid tier0 relocation kind"),
+            };
+            Ok((u32::try_from(at)?, kind))
+        }), start, wasm),
+    }
+}
+
+#[inline]
+fn encode_records(records: impl Iterator<Item = Result<(u32, u64)>>, start: u32, wasm: &mut Vec<u8>) -> Result<()> {
     let mut previous = 0_i64;
     let mut pending = None;
     let mut count = 0_u32;
-    for (at, mask) in module.unit_data_relocations.iter() {
-        let at = u32::try_from(at)?.checked_sub(start).context("tier0 relocation precedes data")?;
-        let kind = match mask {
-            0 => 0, 0x8000_0000 => 1, 1 => 2, 2 => 3,
-            _ => anyhow::bail!("invalid tier0 relocation kind"),
-        };
+    for record in records {
+        let (at, kind) = record?;
+        let at = at.checked_sub(start).context("tier0 relocation precedes data")?;
         let delta = i64::from(at) - previous;
         previous = i64::from(at);
         let token = (((delta << 1) ^ (delta >> 63)) as u64) << 3 | kind << 1;
         if pending == Some(token) && count < u32::MAX { count += 1; }
         else {
-            if let Some(token) = pending { emit_run(token, count, &mut emit); }
+            if let Some(token) = pending { emit_run(token, count, wasm); }
             pending = Some(token);
             count = 1;
         }
     }
-    if let Some(token) = pending { emit_run(token, count, &mut emit); }
+    if let Some(token) = pending { emit_run(token, count, wasm); }
     Ok(())
 }
 
@@ -301,6 +339,25 @@ mod tests {
         let mut wasm = b"\0asm\x01\0\0\0".to_vec();
         append(&mut wasm, &module, 0, &[], Some((0, 0))).unwrap();
         wasm
+    }
+
+    #[test]
+    fn relocation_varints_match_wasm_encoder_at_boundaries() {
+        use wasm_encoder::Encode;
+        for shift in [0, 7, 14, 21, 28, 35] {
+            for value in [(1_u64 << shift) - 1, 1_u64 << shift, (1_u64 << shift) + 1] {
+                let mut expected = Vec::new();
+                value.encode(&mut expected);
+                let mut actual = Vec::new();
+                varint(value, &mut actual);
+                assert_eq!(actual, expected, "{value}");
+                assert_eq!(read_varint(&mut actual.as_slice()).unwrap(), value);
+            }
+        }
+        // Wasm permits padded section lengths, including empty relocation sets.
+        for records in [vec![], vec![(0, 0)], (0..10000).map(|i| (i * 4, 0)).collect()] {
+            for payload in wasmparser::Parser::new(0).parse_all(&wire(&records)) { payload.unwrap(); }
+        }
     }
 
     #[test]
