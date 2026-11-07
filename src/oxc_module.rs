@@ -1,5 +1,5 @@
 //! Module wrappers from checked oxc syntax, using the existing linker protocol.
-use anyhow::Result;
+use anyhow::{Result, bail};
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
 use oxc_span::{GetSpan, SPAN};
@@ -61,18 +61,17 @@ impl<'a> Visit<'a> for Await {
     }
 }
 
-/// Rejection occurs before any translator mutation. The parse arena and catalog
-/// remain compile-local; fallback callers can still use the original source.
+/// Validate and lower a module before mutating the translator. The syntax arena
+/// and catalog remain compile-local; there is no secondary frontend.
 pub(crate) fn translate(
     translator: &mut jawsm::WasmTranslator,
     source: &str,
     key: &str,
-) -> Result<bool> {
+) -> Result<()> {
     with_module(source, key, |emit, _| {
         emit(translator)?;
         Ok(())
     })
-    .map(|result| result.is_some())
 }
 
 #[derive(Debug)]
@@ -88,7 +87,7 @@ pub(crate) fn with_module<T>(
     source: &str,
     key: &str,
     emit: impl FnOnce(&dyn Fn(&mut jawsm::WasmTranslator) -> Result<()>, Option<crate::layout::SourceFingerprints>) -> Result<T>,
-) -> Result<Option<T>> {
+) -> Result<T> {
     let arena = oxc_allocator::Allocator::default();
     let context = crate::early_errors::Context::default();
     let mut parsed = oxc_parser::Parser::new(&arena, source, oxc_span::SourceType::mjs())
@@ -122,14 +121,14 @@ pub(crate) fn with_module<T>(
             Statement::ImportDeclaration(d) if d.phase.is_none() => {
                 Some((&d.source, d.with_clause.as_deref()))
             }
-            Statement::ImportDeclaration(_) => return Ok(None),
+            Statement::ImportDeclaration(_) => bail!("unsupported module import phase"),
             Statement::ExportFromDeclaration(d) => Some((&d.source, d.with_clause.as_deref())),
             Statement::ExportAllDeclaration(d) => Some((&d.source, d.with_clause.as_deref())),
             _ => None,
         };
         if let Some((source, clause)) = request {
             let Some(name) = source.value.as_str() else {
-                return Ok(None);
+                bail!("module specifier contains an unpaired surrogate");
             };
             let item = (name, attributes(clause));
             let index = *request_indices.entry(item).or_insert_with(|| {
@@ -181,7 +180,7 @@ pub(crate) fn with_module<T>(
                 }
                 d => {
                     let Ok(expression) = Expression::try_from(d) else {
-                        return Ok(None);
+                        bail!("unsupported module default declaration");
                     };
                     statements.push(binding(&builder, "default", Some(expression)));
                 }
@@ -213,7 +212,7 @@ pub(crate) fn with_module<T>(
         suspension: if tla.0 { 3 } else { 1 },
     };
     if !jawsm::oxc::supports(&function) {
-        return Ok(None);
+        bail!("unsupported module lowering: {}", jawsm::oxc::rejection(&function));
     }
     let record = &parsed.module_record;
     let native = |translator: &mut jawsm::WasmTranslator| -> Result<()> {
@@ -335,5 +334,116 @@ pub(crate) fn with_module<T>(
         }
         Ok(())
     };
-    emit(&native, fingerprints).map(Some)
+    emit(&native, fingerprints)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::conformance::{Request, compile, execute};
+
+    fn run(directory: &std::path::Path, files: &[(&str, &str)]) -> crate::conformance::Outcome {
+        for (name, source) in files {
+            std::fs::write(directory.join(name), source).unwrap();
+        }
+        let path = directory.join(files[0].0);
+        let request = Request {
+            source: files[0].1.into(),
+            module: true,
+            path: path.to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        match compile(&request).unwrap() {
+            Ok(artifact) => execute(&artifact.wasm).unwrap(),
+            Err(outcome) => outcome,
+        }
+    }
+
+    #[test]
+    fn modules_link_live_bindings_cycles_namespaces_and_top_level_await() {
+        let directory = std::env::temp_dir().join(format!("ferroscript-modules-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let outcome = run(&directory, &[
+            ("main.js", r#"
+                import def, { counter, bump, later as renamed, readMain } from "./dep.js";
+                import * as ns from "./dep.js";
+                export var fromMain = "main";
+                const before = counter;
+                bump();
+                let assigned = "no";
+                try { counter = 5; } catch (e) { assigned = e.constructor.name; }
+                const awaited = await Promise.resolve("tla");
+                // Not dep.js: it shares main's cycle, whose evaluation is
+                // still waiting here, so its import() would wait for itself.
+                const dynamic = await import("./leaf.js");
+                print([before, counter, def(), def.name, renamed, readMain(), assigned,
+                       Object.keys(ns).join("|"), ns[Symbol.toStringTag], Object.isExtensible(ns),
+                       awaited, dynamic.leaf, typeof import.meta].join());
+            "#),
+            ("leaf.js", "export const leaf = 'leaf';"),
+            ("dep.js", r#"
+                export let counter = 1;
+                export function bump() { counter++; }
+                export default function () { return "anon"; }
+                export const later = "late";
+                import { fromMain } from "./main.js";
+                export function readMain() { return fromMain; }
+            "#),
+        ]);
+        assert_eq!((outcome.status.as_str(), outcome.stdout.as_str()), (
+            "pass",
+            "1,2,anon,default,late,main,TypeError,bump|counter|default|later|readMain,Module,false,tla,leaf,object\n",
+        ));
+        let missing = run(&directory, &[("missing.js", "import { nothing } from './dep.js';")]);
+        assert_eq!(
+            (missing.phase.as_str(), missing.error_type.as_deref()),
+            ("resolution", Some("SyntaxError"))
+        );
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn import_attributes_await_regexps_reexported_namespaces_and_import_jobs() {
+        let directory =
+            std::env::temp_dir().join(format!("ferroscript-module-tail-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let outcome = run(&directory, &[
+            ("main.js", r#"
+                import data from './data.json'
+                with { type: 'json', };
+                import { e } from './both.js';
+                const regexp = await /a+/g;
+                const again = (await import('./data.json', { with: { type: 'json' } })).default;
+                const late = import('./late.js');
+                const order = globalThis.lateRan === true;
+                await late;
+                const first = await import('./bad.js').catch(error => error);
+                const second = await import('./bad.js').catch(error => error);
+                let unsupported;
+                try { await import('./unsupported.js'); } catch (error) { unsupported = error.constructor.name; }
+                print([data.x, typeof e, regexp.source, again === data, order, globalThis.lateRan,
+                       first === second, first.message, unsupported].join());
+            "#),
+            ("data.json", r#"{ "x": 1 }"#),
+            ("empty.js", ""),
+            ("a.js", "import * as e from './empty.js'; export { e };"),
+            ("b.js", "import * as e from './empty.js'; export { e };"),
+            ("both.js", "export * from './a.js'; export * from './b.js';"),
+            ("late.js", "globalThis.lateRan = true;"),
+            ("bad.js", "throw new Error('bad');"),
+            ("unsupported.js", "import './empty.js' with { unknown: 'x' };"),
+        ]);
+        assert_eq!(
+            (outcome.status.as_str(), outcome.stdout.as_str()),
+            ("pass", "1,object,a+,true,false,true,true,bad,SyntaxError\n")
+        );
+        let duplicate = run(&directory, &[(
+            "duplicate.js",
+            "import './empty.js' with { type: 'json', 'type': 'json' };",
+        )]);
+        assert_eq!(
+            (duplicate.phase.as_str(), duplicate.error_type.as_deref()),
+            ("parse", Some("SyntaxError"))
+        );
+        let _ = std::fs::remove_dir_all(&directory);
+    }
 }

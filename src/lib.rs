@@ -30,7 +30,6 @@ mod constant_numbers;
 mod constant_strings;
 mod deno;
 mod dynamic;
-mod module_units;
 pub mod module_bundle;
 mod ecmascript;
 pub mod embedding;

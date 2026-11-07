@@ -22,12 +22,6 @@ pub(crate) fn check(script: &boa_ast::Script, interner: &Interner) -> anyhow::Re
 
 /// `direct_eval`: the separately compiled runtime lowers direct `eval(...)`
 /// calls; whole modules reject them.
-/// A module: units lower direct eval too (`units`); a statically bundled
-/// whole module has no compiler, but lowers `import()` and `import.meta`.
-pub(crate) fn check_module(module: &boa_ast::Module, interner: &Interner, units: bool) -> anyhow::Result<()> {
-    check_node(module, interner, units, true)
-}
-
 pub(crate) fn check_with<N: boa_ast::visitor::VisitWith>(
     script: &N,
     interner: &Interner,

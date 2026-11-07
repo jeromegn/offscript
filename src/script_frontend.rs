@@ -15,23 +15,6 @@ pub(crate) fn parse_catalog(source: &str, interner: &mut Interner, catalog: &cra
     Ok(script)
 }
 
-pub(crate) fn parse_module(source: &str, interner: &mut Interner) -> Result<boa_ast::Module> {
-    let catalog = crate::function_catalog::FunctionCatalog::parse_context(source, true, Default::default())?;
-    parse_module_catalog(source, interner, &catalog)
-}
-
-pub(crate) fn parse_module_catalog(source: &str, interner: &mut Interner, catalog: &crate::function_catalog::FunctionCatalog) -> Result<boa_ast::Module> {
-    let mut module = Parser::new(Source::from_bytes(source)).parse_module_syntax(interner)
-        .map_err(|error| anyhow!("Boa lowering: {error}"))?;
-    if !module.collect_scope_bindings(&Scope::default(), interner) {
-        return Err(anyhow!("Boa lowering: invalid native module environments"));
-    }
-    module.scope().import_binding_layout(|_| Some(catalog.native_synthetic_local(0, crate::function_catalog::SyntheticBinding::Global)));
-    crate::function_catalog::boa::adapt(catalog, &module, false);
-    module.finish_scope_layouts();
-    Ok(module)
-}
-
 fn parse_syntax(source: &str, interner: &mut Interner) -> Result<Script> {
     crate::timings::time("parse syntax", || {
         Parser::new(Source::from_bytes(source)).parse_script_syntax(interner)
@@ -95,18 +78,6 @@ pub(crate) fn materialize_scopes(script: &mut Script, interner: &Interner, catal
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
-    #[test]
-    fn module_catalog_constructs_default_exports_and_captured_cells() {
-        let source = "export default 7; export function make() { let x = 3; return () => x; }";
-        let mut interner = Interner::default();
-        let actual = parse_module(source, &mut interner).unwrap();
-        let expected = Parser::new(Source::from_bytes(source))
-            .parse_module(&Scope::default(), &mut interner).unwrap();
-        assert_eq!(actual, expected);
-    }
-
     #[test]
     fn page_bytes_match_at_every_worker_count() {
         let mut source = format!("/*{}*/\n", "padding".repeat(19000));

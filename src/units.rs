@@ -3610,23 +3610,15 @@ impl Runtime {
             return compile_dynamic_unit(self, request, unit, text, interner, track, relocatable, lazy).map_err(unsupported);
         }
         if request.kind == DynamicKind::Module {
-            if lazy.is_none() {
-                let text = Text { parsed: &request.body, shown: None };
-                let native = crate::oxc_module::with_module(&request.body, &request.parameters, |emit, fingerprints| {
-                    compile_dynamic_unit(self, request, Unit::OxcModule(emit, fingerprints), text, Interner::default(), track, relocatable, None)
-                }).map_err(|error| if error.downcast_ref::<crate::oxc_module::Syntax>().is_some() {
-                    DynamicError::Syntax(error.to_string())
-                } else { unsupported(error) })?;
-                if let Some(unit) = native { return Ok(unit); }
-            }
-            let mut interner = Interner::default();
-            let catalog = crate::function_catalog::FunctionCatalog::parse_context(&request.body, true, Default::default())
-                .map_err(|error| DynamicError::Syntax(error.to_string()))?;
-            let module = crate::script_frontend::parse_module_catalog(&request.body, &mut interner, &catalog)
-                .map_err(|error| DynamicError::Unsupported(format!("Boa lowering: {error}")))?;
-            crate::syntax_support::check_module(&module, &interner, true).map_err(unsupported)?;
             let text = Text { parsed: &request.body, shown: None };
-            return compile_dynamic_unit(self, request, Unit::Module(&module), text, interner, track, relocatable, lazy).map_err(unsupported);
+            // The loader compiles modules eagerly; tier policies apply to
+            // scripts, eval and dynamic function constructors.
+            return crate::oxc_module::with_module(&request.body, &request.parameters, |emit, fingerprints| {
+                compile_dynamic_unit(self, request, Unit::OxcModule(emit, fingerprints), text,
+                    Interner::default(), track, relocatable, None)
+            }).map_err(|error| if error.is::<crate::oxc_module::Syntax>() {
+                DynamicError::Syntax(error.to_string())
+            } else { unsupported(error) });
         }
         let prepare = shell && matches!(request.kind, DynamicKind::Script | DynamicKind::Eval | DynamicKind::Function | DynamicKind::Generator | DynamicKind::AsyncFunction | DynamicKind::AsyncGenerator)
             && lazy.is_some_and(|options| options.tier_threshold.is_some_and(|threshold| threshold != 0));
@@ -3808,7 +3800,6 @@ enum Unit<'a> {
     OxcScript(crate::oxc_native::Script<'a>, &'a oxc_allocator::Allocator),
     Script(&'a boa_ast::Script),
     PreparedScript(&'a boa_ast::Script, Vec<crate::tier0::Catalog>, std::collections::HashSet<jawsm::lazy::BodyKey>),
-    Module(&'a boa_ast::Module),
     OxcModule(&'a dyn Fn(&mut jawsm::WasmTranslator) -> Result<()>, Option<crate::layout::SourceFingerprints>),
 }
 
@@ -3888,7 +3879,6 @@ fn compile_dynamic_unit(
     }
     // A module's names are data of this unit too, so lower it once the
     // unit's data region and the canonical names are known.
-    let lowered;
     let mut catalogs = None;
     let mut elided = std::collections::HashSet::new();
     let mut native_module = None;
@@ -3914,10 +3904,6 @@ fn compile_dynamic_unit(
             fingerprints = renames;
             native_module = Some(emit);
             None
-        }
-        Unit::Module(module) => {
-            lowered = crate::module_units::script(&mut translator, module, &request.parameters)?;
-            Some(&lowered)
         }
     };
     let layout = crate::layout::active();
