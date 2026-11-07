@@ -444,18 +444,31 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
     // Lexical layouts are immutable linear-memory records. Slot zero holds
     // their address. Key zero is reserved: module string data starts at 100,
     // so no static identifier can shadow this internal entry.
+    // Validated lexical layouts have unique keys. Fill one exact-size array
+    // instead of growing it and repeating name lookups for each declaration.
+    // Scope's optional lookup index remains lazy.
     crate::ecmascript::raw(module, "fs_tier0_enter_scope",
         &[("$parent", T::r#ref("$Scope")), ("$layout", T::I32)], Some(T::r#ref("$Scope")),
-        &[("$scope", T::r#ref("$Scope")), ("$i", T::I32), ("$entry", T::I32)],
+        &[("$scope", T::r#ref("$Scope")), ("$i", T::I32), ("$entry", T::I32),
+          ("$count", T::I32), ("$entries", T::r#ref("$EntriesArray"))],
         "local.get $parent call $new_scope local.set $scope
-         local.get $scope i32.const 0 local.get $layout ref.i31 i32.const 4 call $declare_variable
+         local.get $layout i32.load local.set $count
+         ref.null any local.get $count i32.const 1 i32.add i32.const 1 i32.shl array.new $EntriesArray local.set $entries
+         local.get $entries i32.const 0 i32.const 0 i32.const 4 call $fs_binding_metadata array.set $EntriesArray
+         local.get $entries i32.const 1 local.get $layout ref.i31 array.set $EntriesArray
          block $done loop $init
-           local.get $i local.get $layout i32.load i32.ge_u br_if $done
+           local.get $i local.get $count i32.ge_u br_if $done
            local.get $layout i32.const 4 i32.add local.get $i i32.const 3 i32.shl i32.add local.set $entry
-           local.get $scope local.get $entry i32.load i32.const 2147483647 i32.and
-           local.get $entry i32.load offset=4 call $fs_predeclare_lexical
+           local.get $entries local.get $i i32.const 1 i32.add i32.const 1 i32.shl
+           local.get $entry i32.load i32.const 2147483647 i32.and
+           local.get $entry i32.load offset=4 call $fs_binding_metadata array.set $EntriesArray
+           local.get $entries local.get $i i32.const 1 i32.add i32.const 1 i32.shl i32.const 1 i32.add
+           i32.const 4 ref.i31 array.set $EntriesArray
            local.get $i i32.const 1 i32.add local.set $i br $init
-         end end local.get $scope");
+         end end
+         local.get $scope local.get $entries struct.set $Scope $entries
+         local.get $scope local.get $count i32.const 1 i32.add struct.set $Scope $size
+         local.get $scope");
     crate::ecmascript::raw(module, "fs_tier0_parameter_body_scope",
         &[("$parent", T::r#ref("$Scope")), ("$layout", T::I32)], Some(T::r#ref("$Scope")),
         &[("$scope", T::r#ref("$Scope")), ("$i", T::I32), ("$entry", T::I32), ("$key", T::I32), ("$flags", T::I32)],

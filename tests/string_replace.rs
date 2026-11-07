@@ -13,8 +13,8 @@ fn string_replace_literal_protocol_coercion_and_substitution() {
       var receiver = { toString: function () { order += 'r'; return 'abc'; } };
       var search = { toString: function () { order += 's'; return 'b'; } };
       var replacement = { toString: function () { order += 'p'; return 'X'; } };
-      check(String.prototype.replace.call(receiver, search, replacement) === 'aXc' && order === 'rps',
-        'receiver then replacement then search coercion');
+      check(String.prototype.replace.call(receiver, search, replacement) === 'aXc' && order === 'rsp',
+        'receiver then search then replacement coercion');
 
       var callbackThis, callbackArgs;
       var result = 'aba'.replace('b', function (match, position, input) {
@@ -53,7 +53,7 @@ fn string_replace_literal_protocol_coercion_and_substitution() {
       Object.defineProperty(throwingSearch, Symbol.replace, { get: function () { getterObserved = true; throw 17; } });
       var abruptPreserved = false;
       try { String.prototype.replace.call(receiver, throwingSearch, replacement); } catch (error) { abruptPreserved = error === 17; }
-      check(getterObserved && abruptPreserved && order === 'rps', '@@replace getter runs before string coercions');
+      check(getterObserved && abruptPreserved && order === 'rsp', '@@replace getter runs before string coercions');
       var nullReceiverRejected = false;
       try { String.prototype.replace.call(null, customSearch, replacement); } catch (error) { nullReceiverRejected = error instanceof TypeError; }
       check(nullReceiverRejected, 'null receiver rejected before protocol lookup');

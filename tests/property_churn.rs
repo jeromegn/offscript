@@ -60,11 +60,11 @@ fn deleting_dynamic_properties_bounds_name_storage_and_preserves_live_keys() {
         let body = &artifact.wat[start..end];
         assert!(body.contains("return"));
         let check = r#"
-            local.get $map struct.get $PropertyMap $interner ref.is_null i32.eqz
+            local.get $map ref.cast (ref $PropertyMap) struct.get $PropertyMap $interner ref.is_null i32.eqz
             if
-                local.get $map struct.get $PropertyMap $interner ref.as_non_null
+                local.get $map ref.cast (ref $PropertyMap) struct.get $PropertyMap $interner ref.cast (ref $Interner)
                 struct.get $Interner $length
-                local.get $map struct.get $PropertyMap $size i32.gt_u
+                local.get $map ref.cast (ref $PropertyMap) struct.get $PropertyMap $size i32.gt_u
                 if unreachable end
             end
             return

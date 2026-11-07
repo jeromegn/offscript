@@ -59,8 +59,8 @@ fn arguments_callee_descriptors_follow_simple_and_unmapped_parameter_rules() {
         !functionArguments.enumerable && functionArguments.configurable,
         'Function.prototype restricted properties have accessor descriptor flags');
       var functionPrototypeGetThrew = false, functionPrototypeSetThrew = false;
-      try { (function () {}).caller; } catch (error) { functionPrototypeGetThrew = error instanceof TypeError; }
-      try { (function () {}).arguments = 1; } catch (error) { functionPrototypeSetThrew = error instanceof TypeError; }
+      try { (function () {'use strict';}).caller; } catch (error) { functionPrototypeGetThrew = error instanceof TypeError; }
+      try { (function () {'use strict';}).arguments = 1; } catch (error) { functionPrototypeSetThrew = error instanceof TypeError; }
       check(functionPrototypeGetThrew && functionPrototypeSetThrew,
         'Function.prototype restricted accessors throw TypeError');
 

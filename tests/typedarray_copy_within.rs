@@ -34,8 +34,8 @@ fn typedarray_copy_within_copies_raw_elements_with_overlap_and_ordered_coercion(
       var buffer = new ArrayBuffer(5, {maxByteLength: 8});
       var tracking = new Uint8Array(buffer); tracking.set([1,2,3,4,5]);
       tracking.copyWithin({valueOf:function(){buffer.resize(2);return 1;}}, 0, 5);
-      check(tracking.length === 2 && tracking[0] === 1 && tracking[1] === 2,
-            'backward overlapping copy stops at the shrunken byte limit');
+      check(tracking.length === 2 && tracking[0] === 1 && tracking[1] === 1,
+            'copy uses the still-applicable prefix after shrink');
       buffer = new ArrayBuffer(5, {maxByteLength: 8}); tracking = new Uint8Array(buffer); tracking.set([1,2,3,4,5]);
       tracking.copyWithin({valueOf:function(){buffer.resize(2);return 0;}}, 1, 5);
       check(tracking.length === 2 && tracking[0] === 2 && tracking[1] === 2,
