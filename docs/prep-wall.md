@@ -1,97 +1,113 @@
-# Packed placement after compact wire
+# Single-pass compact relocation emission
 
-Branch: `agent/prep-wall`. Session baseline: `8d575829`, merged from
-`test262/trunk` before work. The compact v2 relocation wire is already on
-trunk. This session changes payload construction, with identical unit bytes
-and the existing `tier0-compact-link-wire-lib-fix-v108` cache identity.
+Branch: `agent/prep-wall`; session base `aa2ba761` after merging
+`test262/trunk`. This session recovers preparation work introduced by the v2
+relocation encoding. The sys-time target is not yet achieved.
 
 ## Change and cost model
 
-Large direct units previously retained thousands of owned raw segments,
-then copied every segment into the final contiguous payload. Leaf headers
-also needed an intermediate allocation. Base's baseline diagnostic reports
-15,174 raw segments, 3,874,095 raw bytes, and a 16,384-entry segment capacity.
+The v2 writer encoded every relocation twice: a counting pass, then emission.
+Both passes unpacked compact kinds into masks and mapped them back to kinds.
+Each emitted varint also checked Vec capacity once per output byte.
 
-At 128 descriptors or more, placement now reserves its final payload after
-body sizes are known, flushes existing staged segments, and places subsequent
-bodies directly. Leaf headers are written into final storage without a
-separate block. Packed addresses also allow direct root/operand patching.
-Smaller scripts and native/general placement retain their existing paths.
+The writer now encodes once directly into the final unit Vec. A valid padded
+five-byte Wasm section length is patched after emission, avoiding both a
+relocation-sized temporary buffer and a final encoded-payload move. Compact
+records preserve their existing kind bits; wide records retain address and
+mask validation. One- and two-byte varints have direct write paths; longer
+values use a six-byte stack buffer and one bulk append. Delta/stride runs,
+record order, unaligned operands, all four kinds and the legacy decoder stay
+unchanged. Cache identity: `tier0-fused-link-wire-v109`.
 
-The forecast includes aligned bytecode, the directory, distinct late literals,
-and a setup allowance derived from binding counts. Literal sizing borrows
-code units and resolves each distinct spelling once. This temporary set dies
-before payload allocation; no new cache or process-lifetime retention exists.
-Unexpected late/private-eval data retains ordinary growable storage. Final
-payload capacity is trimmed, and immutable unit ownership remains unchanged.
-The guest still needs its independent mutable data copy.
+The initial output reservation forecasts one byte per input record plus names.
+Vec growth handles unusually large deltas; output can retain spare capacity.
+No new cache or long-lived side table exists. The original relocation table
+still lives until module emission finishes; the guest still requires mutable
+independent payload storage. Decoder loops and guest-data copies remain.
 
 ## Measurements
 
-Release builds through `agent-cargo.sh rustc --profile release`. Baselines are
-local copies of the supplied main probe/CLI at `8d575829`; candidate binaries
-and final measurements are under `target/prep-pack-next/`. CPU 19, shared
-measurement flock, one compiler/Rayon thread. Earlier experiments and strict
-quiet samples remain under `target/prep-pack/`.
+Release probe/CLI builds use `scripts/agent-cargo.sh rustc --profile release`.
+Artifacts and scripts are under `target/prep-fused/`. The supplied main probe
+and CLI resolve to `8d575829`; a second probe built from session base
+`aa2ba761` isolates this change from intervening trunk work.
 
-Five preparation-window medians, main -> final, Bowser configuration:
+Five quiet preparation-window medians, matched trunk -> candidate, Bowser:
 
-| Source | Unit Wasm bytes | Instructions | Window faults |
-| --- | ---: | ---: | ---: |
-| base.js | 285,280 -> 285,280 | 872,088,852 -> 874,930,162 (+0.33%) | 14,532 -> 14,403 (-129) |
-| typescript.js | 355,897 -> 355,897 | 1,323,222,716 -> 1,327,014,493 (+0.29%) | 18,699 -> 18,723 (+24) |
-
-Seven-pair `rss-measure.py` results, main -> final:
-
-| Source | Least RSS KiB | Median process faults |
-| --- | ---: | ---: |
-| base.js | 75,456 -> 74,812 | 17,953 -> 17,865 |
-| typescript.js | 100,884 -> 100,728 | 25,096 -> 25,144 |
-
-No resident-memory win is claimed: RSS differences are below host noise.
-The preceding sizing variant also reduced base preparation-window faults
-(14,557 -> 14,405), with TypeScript approximately neutral. Instruction cost
-increases slightly because the forecast adds a distinct-literal pass.
-
-Seven-run `vs-quickjs.py`, final / QuickJS-NG; **timings are contaminated**:
-
-| Case | Least RSS KiB | Faults | User ms | Sys ms |
+| Source | Instructions | Cycles | Window faults | Unit Wasm bytes |
 | --- | ---: | ---: | ---: | ---: |
-| base.js | 74,972 / 35,740 | 17,866 / 8,602 | 128.38 / 141.65 | 39.53 / 19.92 |
-| typescript.js | 100,440 / 67,736 | 25,140 / 16,640 | 205.58 / 206.29 | 47.72 / 33.77 |
-| page | 66,320 / 35,964 | 16,484 / 8,651 | 149.06 / 151.65 | 44.54 / 17.90 |
+| base.js | 873,928,153 -> 863,302,032 (-1.22%) | 592,285,583 -> 572,342,483 | 14,464 -> 14,437 | 285,280 -> 285,282 |
+| typescript.js | 1,325,110,295 -> 1,311,924,396 (-1.00%) | 923,759,959 -> 923,369,530 | 18,684 -> 18,692 | 355,897 -> 355,899 |
 
-Mean sibling activity during preparation/RSS/head-to-head was 14.6%/11.7%/
-11.4%. A strict quiet retry stopped after 73 attempted processes with an
-incomplete cohort (no accepted base samples); discard it for timing claims.
-The sys-time target is **not achieved**, and no CPU/wall speedup is claimed.
+Against the supplied main probe, instruction medians are 872,141,369 ->
+863,363,710 (-1.01%) and 1,323,330,750 -> 1,311,978,288 (-0.86%). This
+comparison also includes intervening trunk changes; its timings are discarded.
+The reported ~2% v2 regression is only partly recovered.
 
-Probe `.text + .rodata`: 47,336,368 -> 47,357,552 bytes (+0.045%);
-CLI: 60,451,808 -> 60,460,128 (+0.014%). Payload data remains 4,445,732
-bytes for base and 5,591,928 bytes for TypeScript, separate from unit Wasm.
+Seven quiet interleaved `rss-measure.py` pairs, matched trunk -> candidate:
+
+| Source | Least peak RSS KiB | Process faults | User ms | Sys ms |
+| --- | ---: | ---: | ---: | ---: |
+| print(0) | 31,972 -> 34,860 | 2,170 -> 2,153 | 8.17 -> 7.58 | 5.85 -> 5.88 |
+| base.js | 71,860 -> 74,420 | 17,932 -> 17,891 | 116.65 -> 112.99 | 31.71 -> 32.82 |
+| typescript.js | 97,336 -> 99,764 | 25,212 -> 25,196 | 172.09 -> 170.47 | 45.18 -> 40.79 |
+
+RSS differences are within the host's documented ~3 MiB noise; no memory win
+or sys-time speedup is claimed. The stable instruction reduction is the win.
+Probe `.text + .rodata`: 47,385,840 -> 47,394,672 bytes (+0.019%).
+
+Seven accepted cold head-to-head samples per case, candidate / QuickJS-NG:
+
+| Source | Wall ms | Least RSS KiB | Process faults | User ms | Sys ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| base.js | 140.89 / 146.29 | 73,652 / 35,736 | 17,856 / 8,603 | 111.82 / 128.59 | 28.77 / 14.93 |
+| typescript.js | 210.86 / 211.05 | 99,080 / 67,720 | 25,198 / 16,638 | 161.84 / 180.29 | 47.81 / 29.02 |
+| page | 157.06 / 148.51 | 65,752 / 36,064 | 16,497 / 8,652 | 125.08 / 132.22 | 31.84 / 15.86 |
+
+The supplied main CLI page, in a separate quiet seven-sample cohort, measures
+176.56 ms wall, 66,444 KiB least RSS, 16,619 faults, 137.19 ms user and
+36.69 ms sys. Candidate values are 157.06 ms, 65,752 KiB, 16,497 faults,
+125.08 ms user and 31.84 ms sys. These cohorts are not interleaved, their
+QuickJS controls differ (154.00 vs 148.51 ms), and trunk changes intervene;
+do not attribute that whole delta to the writer. The main page-only receipt
+is `vsq-main-page-quiet/`; an earlier full main retry was stopped while waiting
+for quiet preparation samples.
+
+Quiet timings use CPU 18 with the shared measurement flock and single compiler
+and Rayon threads. A scratch wrapper calls the original measurement functions,
+accepting only samples with <=5% sibling CPU activity and waiting for both
+cores to be quiet before starting. Rejected CLI page samples restore the
+original cold cache file set before retrying. Raw receipts retain the harness
+metrics. Earlier CPU-19 runs had substantial sibling activity and establish
+no timing result. The first quiet page retry omitted cold-cache restoration;
+its page results are discarded (`vsq-quiet/`).
 
 ## Validation and next step
 
-- Final library suite: 423 passed, 0 failed, 20 ignored (128.23 s).
-- Encode-checked filtered corpus, threshold 2: 12 variants, 416 interpreter
-  entries, 2 compilations, zero failures; both optimization variants.
-- Independent filtered corpus, infinity: 12 variants, zero regressions and
-  no below-threshold native compilation.
-- Focused whole-module JS regressions: 6 passed across default/unoptimized.
-- Packed-data byte oracle includes 400 leaf bodies and 160 Unicode/surrogate
-  bodies, comparing bytes, names, relocations, sites and nonzero descriptor IDs.
+- Final clean library rebuild: 427 passed, zero failures, 21 ignored.
+- Encode-checked filtered corpus at threshold 2: ten variants, 92 interpreter entries, 42 compilations, zero failures.
+- Independent filtered corpus at infinity: ten variants, zero regressions;
+  no heat promotions, first-use native contexts or first-call native bodies.
+- Varints match wasm-encoder at every seven-bit boundary through bit 35;
+  empty and populated padded sections parse successfully. Existing tests cover
+  full-width/unaligned/unordered addresses, runs, kinds, wide fallback, malformed
+  records, legacy equality and immutable linking.
 - `git diff --check` and `scripts/agents.py check --path .` pass.
-- No checkpoint gates, full corpora or Test262 were run in this lane.
+- Filter: `tier0-linked-units,tier0-packed-placement,tier0-name-indices,`
+  `tier0-direct-regexp-literals,tier0-direct-tagged-templates`.
 
-Corpus filters: `tier0-packed-placement,tier0-packed-leaf-headers,`
-`tier0-name-indices,tier0-linked-units.js,tier0-direct-tagged-templates.js,`
-`tier0-direct-regexp-literals.js`.
+An overlapping local rebuild left an undefined-symbol incremental artifact;
+its caches were moved under `target/prep-fused/old-incremental/`. A clean
+rebuild and all final checks above passed.
+
+An initial ignored-test invocation put its filter before `--`, which the agent
+wrapper does not forward to the test executable. It ran unrelated ignored
+oracles and reported failures; subsequent commands use explicit executable
+filters after `--`. No checkpoint gates or full Test262 were run.
+
 Integrator Test262 directories: `language/expressions/function`,
 `language/statements/class`, `language/expressions/template-literal`.
 
-This is a small base fault reduction, with a measured instruction tradeoff;
-TypeScript is essentially neutral on faults. Refresh fault attribution before
-further packing changes: removing this copy eliminated only 129 window faults,
-while guest payload copies, canonical-name ownership and fixed runtime costs
-remain. There is no evidence that additional wire compression closes the
-remaining roughly 20 ms base / 27 ms page observed sys gap to QuickJS.
+Keep instruction recovery separate from the sys-time goal. Fresh attribution
+is needed for the remaining guest-data/metadata copies and page faults;
+further wire compression alone has no demonstrated path to closing that gap.
