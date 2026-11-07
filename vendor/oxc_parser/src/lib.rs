@@ -307,6 +307,7 @@ pub struct ParseOptions {
     pub preparse_function_body: Option<fn(&oxc_ast::ast::Program<'_>) -> Option<FunctionBodySummary>>,
 
     /// Engine-only syntax handler for a conservative, AST-free subtree grammar.
+    /// Unsupported bodies use the enclosing full parser and semantic checker.
     /// Requires consuming scope packets exactly as for `preparse_function_body`.
     pub preparse_syntax_only: bool,
 }
@@ -416,7 +417,6 @@ mod parser_parse {
         parser.summary_cache = std::mem::take(cache);
         let result = (|| {
         if options.preparse_syntax_only {
-            let checkpoint = parser.checkpoint();
             let errors = parser.errors_count();
             let rejection = std::cell::Cell::new("token");
             if let Some(summary) = parser.syntax_only_summary(start, params, id, kind, arrow, &rejection)
@@ -427,13 +427,11 @@ mod parser_parse {
             if profile {
                 eprintln!("preparse syntax fallback start={start} offset={} token={:?} reason={}", parser.cur_start(), parser.cur_kind(), rejection.get());
             }
-            // A failed parent must be retried by the enclosing full parser.
-            // Reuse the validated children there instead of building a scratch
-            // tree which would immediately be discarded with its parent.
-            if parser.summary_cache.has_child_in(body_start, parser.cur_start()) {
-                return None;
-            }
-            parser.rewind(checkpoint);
+            // Unsupported syntax stays in the enclosing parser, whose final
+            // semantic pass validates it in its actual lexical context. Avoid
+            // parsing a second AST here and cloning it into the main arena.
+            // Validated children remain cached for the eager parent to visit.
+            return None;
         }
         let id = id.map(|id| id.clone_in(allocator));
         let params = oxc_allocator::ArenaBox::new_in(params.clone_in(allocator), &parser);

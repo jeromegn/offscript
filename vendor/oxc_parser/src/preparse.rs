@@ -69,9 +69,6 @@ pub(crate) struct SummaryCache {
     end: u32,
 }
 impl SummaryCache {
-    pub(crate) fn has_child_in(&self, start: u32, end: u32) -> bool {
-        self.children.values().any(|child| child.span.start >= start && child.span.end <= end)
-    }
     fn take(&mut self, body: u32, start: u32, arrow: bool) -> Option<FunctionBodySummary> {
         let child = self.children.remove(&body)?;
         (child.span.start == start && child.arrow == arrow).then_some(child.body)
