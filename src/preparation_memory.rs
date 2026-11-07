@@ -283,6 +283,13 @@ pub(crate) struct CatalogBuffers {
     pub positions: Vec<(u32, u32, bool)>,
 }
 impl CatalogBuffers {
+    /// A streaming preparation owns one lease, rather than returning it to the
+    /// worker pool after every statement. Retire oversized local capacity now.
+    pub(crate) fn clear_streamed(&mut self) {
+        self.clear();
+        if self.bytes() > 2 << 20 { *self = Self::default(); }
+    }
+
     fn clear(&mut self) {
         self.methods.clear();
         self.references.clear();

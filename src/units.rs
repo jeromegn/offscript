@@ -1815,7 +1815,7 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     // parallel lanes can invalidate their caches without replacing this tag.
     digest.update(b" tier0-landed-oxc-frontend-51b5413f-v8\0");
     if let Some(threshold) = lazy.tier_threshold {
-        digest.update(b" tier0-fused-link-wire-v109\0");
+        digest.update(b" tier0-stream-packet-facts-v110\0");
         digest.update(threshold.to_le_bytes());
     } else {
         digest.update(b" ordinary-lazy-oxc-full-check-array-targets-v11\0");

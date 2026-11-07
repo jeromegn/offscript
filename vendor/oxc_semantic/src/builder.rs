@@ -106,7 +106,7 @@ pub struct SemanticBuilder<'a> {
     jsdoc: JSDocBuilder<'a>,
     stats: Option<Stats>,
     preparsed_scopes: &'a [oxc_ast::preparse::ScopeSummary<'a>],
-    streamed_statements: Option<(Option<u32>, &'a [Statement<'a>])>,
+    streamed_statements: Option<(Option<u32>, oxc_ast::preparse::Statements<'a>)>,
     excess_capacity: f64,
 
     /// Should enum member values be evaluated?
@@ -207,7 +207,15 @@ impl<'a> SemanticBuilder<'a> {
     /// This is a fragment analysis, not whole-list early-error validation.
     /// Explicit capacity stats override the small, growing fragment defaults.
     pub fn with_streamed_statements(mut self, body: Option<u32>, statements: &'a [Statement<'a>]) -> Self {
-        self.streamed_statements = Some((body, statements));
+        self.streamed_statements = Some((body, oxc_ast::preparse::Statements::Slice(statements)));
+        self.stats.get_or_insert(Stats::new(0, 16, 32, 64));
+        self
+    }
+
+    /// Analyze a sparse fragment while its validated closed statements use
+    /// their existing facts. References must belong to this AST session.
+    pub fn with_streamed_statement_refs(mut self, body: Option<u32>, statements: &'a [&'a Statement<'a>]) -> Self {
+        self.streamed_statements = Some((body, oxc_ast::preparse::Statements::Refs(statements)));
         self.stats.get_or_insert(Stats::new(0, 16, 32, 64));
         self
     }

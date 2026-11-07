@@ -8,14 +8,22 @@ use oxc_span::Span;
 
 use crate::{Parser, ParserImpl, diagnostics, parser_parse::UniquePromise};
 
+pub const MAX_AUTOMATIC_STREAM_BODIES: usize = 16;
+
 /// The root list is `None`; function lists are identified by their opening `{`.
 /// Selected function bodies are empty in their enclosing statement event.
 pub enum StatementEvent<'s> {
+    /// A simple selected header, before its body begins. The enclosing
+    /// statement still validates the complete header after the list ends.
+    Header { body: u32, arrow: bool },
     Begin { body: Option<u32> },
     Directive { body: Option<u32>, directive: &'s Directive<'s> },
     Statement {
         body: Option<u32>,
         statement: &'s Statement<'s>,
+        /// Complete bounded group, beginning with `statement`. Ordinary
+        /// statement APIs always publish a one-element group.
+        group: &'s [Statement<'s>],
         /// Sorted scope packets belonging to this statement, including children.
         scopes: &'s [ScopeSummary<'s>],
         /// Deferred function ranges, node estimates and sharing eligibility.
@@ -40,7 +48,10 @@ pub struct StatementParseReturn {
 }
 
 pub(super) struct Streaming<'a> {
+    pub(super) group: usize,
     bodies: &'a [u32],
+    automatic: bool,
+    automatic_bodies: RefCell<Vec<u32>>,
     callback: RefCell<&'a mut dyn for<'s> FnMut(StatementEvent<'s>)>,
     visited: Cell<usize>,
     last_end: Cell<u32>,
@@ -53,13 +64,24 @@ pub(super) struct Streaming<'a> {
 
 impl Streaming<'_> {
     pub(super) fn selects(&self, body: Option<u32>) -> bool {
-        body.is_none_or(|start| self.bodies.binary_search(&start).is_ok())
+        body.is_none_or(|start| self.bodies.binary_search(&start).is_ok()
+            || self.automatic_bodies.borrow().contains(&start))
+    }
+
+    pub(super) fn select_automatic(&self, start: u32) -> bool {
+        if !self.automatic { return false; }
+        let mut bodies = self.automatic_bodies.borrow_mut();
+        if bodies.contains(&start) { return true; }
+        if bodies.len() == MAX_AUTOMATIC_STREAM_BODIES { return false; }
+        bodies.push(start);
+        true
     }
 
     /// A selected list must remain eager, even inside a preparsable ancestor.
     pub(super) fn intersects(&self, span: Span) -> bool {
         let at = self.bodies.partition_point(|&start| start < span.start);
         self.bodies.get(at).is_some_and(|&start| start < span.end)
+            || self.automatic_bodies.borrow().iter().any(|&start| span.start <= start && start < span.end)
     }
 
     pub(super) fn event(&self, event: StatementEvent<'_>) {
@@ -89,6 +111,7 @@ pub(super) struct StatementArena {
 }
 
 impl StatementArena {
+    pub(super) fn full(&self) -> bool { self.arena.used_bytes() >= 128 * 1024 }
     pub(super) fn new() -> Self {
         Self { arena: Box::new(Allocator::new()) }
     }
@@ -129,12 +152,43 @@ impl Parser<'_> {
         body_starts: &[u32],
         callback: &mut dyn for<'s> FnMut(StatementEvent<'s>),
     ) -> Option<StatementParseReturn> {
+        self.parse_statements_impl(body_starts, false, 1, callback)
+    }
+
+    /// Stream large simple anonymous functions directly owned by the script.
+    /// Discovery reuses a failed bounded preparser window; it never scans the
+    /// whole source ahead of emission. At most sixteen bodies are selected.
+    pub fn parse_statements_automatically(
+        self,
+        callback: &mut dyn for<'s> FnMut(StatementEvent<'s>),
+    ) -> Option<StatementParseReturn> {
+        self.parse_statements_impl(&[], true, 1, callback)
+    }
+
+    /// Publish bounded groups to amortize a consumer's semantic setup. The
+    /// group ends after at most `count` statements or 128 KiB of live syntax;
+    /// a single oversized statement retains the ordinary large-statement bound.
+    pub fn parse_statement_groups(self, body_starts: &[u32], automatic: bool, count: usize,
+        callback: &mut dyn for<'s> FnMut(StatementEvent<'s>),
+    ) -> Option<StatementParseReturn> {
+        self.parse_statements_impl(body_starts, automatic, count.clamp(1, 32), callback)
+    }
+
+    fn parse_statements_impl(
+        self,
+        body_starts: &[u32],
+        automatic: bool,
+        group: usize,
+        callback: &mut dyn for<'s> FnMut(StatementEvent<'s>),
+    ) -> Option<StatementParseReturn> {
         if !self.source_type.is_script() || self.source_type.is_typescript()
             || body_starts.windows(2).any(|pair| pair[0] >= pair[1])
             || body_starts.iter().any(|&start| self.source_text.as_bytes().get(start as usize) != Some(&b'{'))
         { return None; }
         let stream = Streaming {
+            group,
             bodies: body_starts, callback: RefCell::new(callback), visited: Cell::new(0),
+            automatic, automatic_bodies: RefCell::new(Vec::new()),
             last_end: Cell::new(0), rewound: Cell::new(false), statements: Cell::new(0),
             peak_bytes: Cell::new(0), peak_capacity: Cell::new(0),
             preparsed: Cell::new(0),
@@ -148,7 +202,7 @@ impl Parser<'_> {
         let parsed = parser.parse();
         Some(StatementParseReturn {
             diagnostics: parsed.diagnostics,
-            needs_full_parse: stream.rewound.get() || stream.visited.get() != body_starts.len(),
+            needs_full_parse: stream.rewound.get() || stream.visited.get() != body_starts.len() + stream.automatic_bodies.borrow().len(),
             statements: stream.statements.get(), peak_statement_bytes: stream.peak_bytes.get(),
             peak_statement_capacity: stream.peak_capacity.get(),
             preparsed_functions: stream.preparsed.get(),
@@ -157,11 +211,12 @@ impl Parser<'_> {
 }
 
 impl<'a, C: crate::ParserConfig> ParserImpl<'a, C> {
-    pub(super) fn publish_streamed_statement(&mut self, body: Option<u32>, statement: &Statement<'a>, marks: (usize, usize, usize)) {
+    pub(super) fn publish_streamed_statement(&mut self, body: Option<u32>, group: &[Statement<'a>], marks: (usize, usize, usize)) {
         let stream = self.streaming.unwrap();
         let (scopes, functions, names) = marks;
         self.preparsed_scopes[scopes..].sort_unstable_by_key(|packet| packet.span.start);
-        stream.event(StatementEvent::Statement { body, statement,
+        self.preparsed_functions[functions..].sort_unstable_by_key(|(span, ..)| span.start);
+        stream.event(StatementEvent::Statement { body, statement: &group[0], group,
             scopes: &self.preparsed_scopes[scopes..],
             functions: &self.preparsed_functions[functions..],
             names: &self.preparsed_names[names..],

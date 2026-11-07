@@ -1,115 +1,127 @@
-# Streaming preparation: compact first-pass ownership
+# Streaming preparation: BigInt key correction
 
-Branch `agent/mem-prep`, based on required merge `52ed3104`.
-Streaming remains **off by default**. This session saves 2.5% of base.js
-streaming instructions and preserves its fault reduction. It does **not** meet
-the streaming-on budget; automatic selection and default enablement are deferred.
-No unit format or cache identity change.
+Branch `agent/mem-prep`, merged with `test262/trunk` at `1cebd2ca`.
+The diagnostics gate from `0774f3dd` is preserved. Streaming remains automatic
+for scripts of at least 64 KiB; `FERROSCRIPT_STREAM_STATS` enables diagnostics.
+The wire format is unchanged, so the lazy cache identity remains v110.
 
-## Change and cost model
+## Correction and cost
 
-Previously, both parser passes built semantic scope graphs for every statement.
-The first pass now collects borrowed declaration/use facts for flat statements
-and validated deferred scope packets, then commits owned whole-list facts.
-Parameters, named function expressions, implicit arguments and packet lexical
-bindings resolve references before capture summaries are committed. Unused
-read/write bits were removed from the ownership summary.
+The rejected Test262 object case was an eager-compiler eligibility failure:
+`oxc_classes::static_key` admitted Number literals but rejected BigInt literals.
+The class method planner already obtains the exact normalized decimal key from
+Oxc. Admit BigInt literal keys through the same class guard, including fields,
+methods and accessors. No plain-object streaming eligibility change is needed.
 
-Eager bodies, classes, complex parameters and unsupported lexical contexts retain
-the semantic collector. Linear name checks are limited to 32 declarations or
-parameters per scope. A rejected fast attempt discards its provisional facts;
-replay still performs semantic validation on every statement before publication.
-An executable failure retains the logged, checked whole-file fallback.
+The shared native static-key helper now borrows Oxc's normalized decimal digits
+for literal BigInt keys. It interns that name during compilation, avoiding a
+guest digit array, BigInt allocation and ToPropertyKey conversion per executed
+literal definition. Radices and separators retain exact decimal spelling,
+including values above the Number safe-integer limit. Computed keys keep their
+existing runtime evaluation and conversion. There are no new caches, retained
+roots, source copies or per-statement metadata. Class method names retain the
+existing owned UTF-16 descriptor representation.
 
-The fast path covers **5,120/6,992** base statements and **4,524/5,326** TypeScript
-statements. Both large sources and the page finish with `fallback=none`.
-`fast_scan=` now reports admission counts. Captures, hoist order, binding spans,
-flags and canonical IDs agree with the semantic collector and whole-file oracle.
+Earlier streaming work remains: one parser pass, bounded statement groups,
+sparse semantic analysis, source-order linking and reusable catalogs/scratch.
+The default group is 32 statements with a 128 KiB live-AST flush limit; one
+oversized statement can exceed it. Reused catalog and scratch capacities clear
+all statement state and discard capacities above 2 MiB independently.
 
-Facts borrow only the current callback's AST/packets and die before its arena
-resets. Name strings are copied only when whole-list ownership requires them.
-The local vectors allocate on demand and have statement lifetimes; there is no
-new cache or pool. Existing semantic reuse stays bounded at 2 MiB. Remaining
-memory includes runtime/code, source, summaries, final bytecode/catalogs, largest
-statement scratch and allocator capacity. Stage vectors remain an allocation
-cost; fewer scope graphs alone does not establish an RSS win.
+## Correctness
 
-## Operation
+Before the fix, `language/expressions/object` had 2250 passing variants and two
+unsupported variants: `literal-property-name-bigint.js`, sloppy and strict.
+After the fix, both optimization settings of the combined selection pass
+**11585/11587** variants:
 
-`FERROSCRIPT_STREAM_SCOPE_BODIES` still selects sorted opening-brace offsets:
-`30` for base.js, `838` for TypeScript, `9426` for the measured page;
-an empty value selects the script root. The two selected regressions use `22`.
-Unicode source, nested selected contexts, named/async/generator selected headers,
-non-simple or lexically enclosed parameters, dynamic scope, contextual packets,
-root resources and native helper ordinals keep their existing logged fallback.
+- `language/expressions/object`
+- `language/expressions/class`
+- `annexB`
+
+The only unsupported variants are sloppy/strict
+`class/elements/fields-run-once-on-double-super.js`. The unchanged pre-fix CLI
+also reports both unsupported. The fixed BigInt case passes at both settings.
+
+`tests/js/bigint-literal-property-keys.js` passes ordinary whole-module execution
+in both compiler configurations. It covers literal/computed keys, large exact
+values, radices, separators, Number exponent spelling, duplicate canonical keys,
+property order, inferred names, methods/accessors, fields and destructuring.
+
+The same fixture passes encode-checked linked tiered execution at threshold 2
+(2 cases, 2 native compilations on a fresh cache), and independent linking at
+inf (2 cases, zero native compilation). Forced streaming reports `fallback=none`.
+Only the corrected focused corpus runs are authoritative; an earlier misplaced
+filter briefly ran unrelated ignored probes and was discarded. No full corpus
+or checkpoint gate was run.
 
 ## Measurements
 
-Authoritative receipts: `target/mem-prep-cheap/final15/`; frozen binary hashes:
-`target/mem-prep-cheap/binaries.sha256`. CPU 15 held its host-wide flock.
-Both builds use the same release-equivalent test262 overrides: opt-level 3,
-all packages including jawsm at 3, thin LTO, 16 codegen units, no incremental,
-debug assertions or overflow checks. Probe: system allocator; CLI: jemalloc.
-Saved main binaries were copied from the supplied probes (mtime 09:21 EST).
-All final cache paths are absolute; runtime cache directories are mode 0700.
-Earlier overlapping/relative-cache measurements were discarded.
+Final artifacts/receipts: `target/mem-prep/{cli,probe}-final`,
+`binaries.sha256`, `instructions/results.json`, `rss.json`,
+`vsq{,-repeat}/vs-quickjs.json`, `key-cost/results.json` and
+`page-final/results.json`. Frozen main references match versioned `1cebd2ca`
+probes. CPU 15 held its prescribed lock throughout each measurement batch;
+other lanes delayed acquisition. Our builds/tests finished before measurement.
 
-`prepare-measure.py`: medians of three acknowledged preparation windows.
-Billions of instructions, Bowser configuration:
+The agent wrapper used release-equivalent overrides: opt-level 3 throughout,
+thin LTO, 16 codegen units, disabled debug assertions/overflow checks, with its
+required test262-cache feature. Probe uses the system allocator; CLI jemalloc.
+Runtime caches were seeded and script units cold. Compilation memory is excluded
+from process RSS. These receipts describe these binaries; do not infer a change
+from the previous session's differently built .916G receipt.
 
-| Workload | Saved main | Prior streaming | New streaming | QuickJS-NG |
-| --- | ---: | ---: | ---: | ---: |
-| base.js | .872212 | 1.583506 | 1.543924 (-2.50%) | 1.587881 |
-| TypeScript | 1.323286 | 2.173105 | 2.131225 (-1.93%) | 2.250811 |
-| page, complete CLI process | 1.181998 | 1.900307 | 1.862909 (-1.97%) | 1.658122 |
+Three-run median acknowledged Bowser preparation instructions, billions:
 
-Base pre-scan: **.477190 -> .439161G**; replay: **.880796 -> .880467G**.
-Total-window cycles: **.868273 -> .856507G** base, **1.406203 -> 1.333134G**
-TypeScript. Page cycles: **1.093540 -> 1.066352G**. Cycles/timing depend on
-host conditions; instruction reductions are the stronger attributable evidence.
-Same candidate, streaming off: **.882019G** base; streaming still costs **75%**
-more. Removing the entire remaining pre-scan would leave 1.105G: replay and
-other work must save another .179G to reach the off +5% budget.
+| Workload | Main | Branch | QuickJS-NG |
+| --- | ---: | ---: | ---: |
+| base.js | .861234 | .930995 | 1.587877 |
+| TypeScript | 1.301978 | 1.398875 | 2.250811 |
 
-`vs-quickjs.py`, seven runs: median wall seconds / least peak MiB / median
-process minor faults. These include bootstrap, unlike preparation windows.
+Base is **+8.10%**, TypeScript **+7.44%** versus main: the instruction premium
+is still open. Base remains below the <=1.0G / <=11k faults target. Median
+base cycles .598891 -> .528639G; TypeScript .983254 -> .917240G.
 
-| Workload | Saved main | Prior streaming | New streaming | QuickJS-NG |
-| --- | --- | --- | --- | --- |
-| base prepare | .176 / 72.7 / 18079 | .216 / 65.2 / 10623 | .211 / 68.1 / 10496 | .173 / 34.9 / 8606 |
-| TypeScript | .260 / 97.8 / 25125 | .334 / 94.6 / 18869 | .333 / 97.0 / 18764 | .252 / 66.1 / 16638 |
-| page | .190 / 65.1 / 16526 | .256 / 66.2 / 12019 | .253 / 66.3 / 11893 | .200 / 35.1 / 8654 |
+Five-run interleaved process RSS/faults, main -> branch:
 
-Interleaved `rss-measure.py`, five-run medians, prior -> new streaming:
-base **10675 -> 10539 faults**, **63.90 -> 65.92 MiB**;
-TypeScript **18925 -> 18807 faults**, **93.25 -> 95.00 MiB**.
-RSS differences are within the host's few-MiB noise: **no new RSS win claimed**.
-Interleaved saved main -> new: base 18044 -> 10533 faults, 69.77 -> 66.17 MiB;
-TypeScript 25199 -> 18795 faults, 94.57 -> 95.53 MiB.
-Small-script matched RSS differs by 1.7 MiB; no floor claim.
-CLI ELF text: **70,767,795 -> 70,773,371 bytes** (+5,576; +0.008%).
+| Workload | Least peak MiB | Median minor faults |
+| --- | ---: | ---: |
+| print(0) | 30.98 -> 31.91 | 2182 -> 2138 |
+| dom-shim | 31.71 -> 32.47 | 2255 -> 2210 |
+| base.js | 69.91 -> 60.79 | 16540 -> 10812 (-34.6%) |
+| TypeScript | 94.67 -> 84.50 | 23743 -> 18825 (-20.7%) |
 
-## Validation and next step
+Latest seven-run head-to-head (median wall seconds / least peak MiB / median
+process faults), branch versus QuickJS-NG:
 
-Final scope differential tests, selected regression scope oracle, base whole-file
-scope/catalog oracles and executable selected-header/child oracle pass.
-Both JS regressions pass whole-module compilation in both configurations (8
-variants). Their filtered encode-checked linked corpus passes at threshold 2;
-independent corpus passes at `inf`, in both configurations, asserting zero
-native compilations below threshold. New regression covers forward captures,
-packet lexical/parameter shadowing, named recursion and mapped/arrow arguments.
-An earlier ordinary `--lib` run passed 435 tests / 21 ignored before the final
-scope-size cap; final focused oracles check that cap. A mistakenly unfiltered
-ignored-probe run was stopped; its unrelated missing-input failures are discarded.
+| Workload | Branch | QuickJS-NG |
+| --- | --- | --- |
+| print(0) | .015 / 35.1 / 2076 | .002 / 15.8 / 232 |
+| dom-shim | .015 / 35.6 / 2152 | .002 / 15.8 / 267 |
+| base prepare | .145 / 63.9 / 10620 | .167 / 35.0 / 8603 |
+| TypeScript | .246 / 87.6 / 18759 | .245 / 66.2 / 16638 |
+| page | .179 / 64.6 / 11736 | .177 / 35.0 / 8652 |
 
-Test262 `language/statements/variable` and `language/arguments-object`:
-**769/769 variants pass at each optimization setting**. Full corpora,
-language/ and annexB/ were not run; checkpoint/merge gates belong to the integrator.
-Agent path and whitespace checks pass.
+An earlier seven-run batch measured base .153/.169s, TypeScript .244/.251s,
+and page .210/.183s. Page timing therefore has no demonstrated QuickJS win.
+RSS varies by several MiB; no small-script RSS benefit is claimed. Faults and
+RSS remain above QuickJS. Three-run whole-page instructions: main **1.168920G**,
+branch **1.253115G (+7.20%)**, QuickJS **1.656023G**. Main and branch produce
+identical page output. User-space cycles: 1.014083 -> .711330G; QuickJS .768913G.
 
-Skipping common scope graphs removed .038G; .439G of pre-scan remains.
-A small exploratory sample put `Lexer::next_token` first (35% of 480 samples).
-Treat that sample as direction, not full attribution. Next, supply
-whole-list declaration/hoist/use packets without repeating full grammar work,
-and profile replay's semantic/catalog versus emit/link costs separately.
-Removing only pre-scan semantics will not reach the measured .926G target.
+The focused warmed native benchmark creates 20,000 objects with an exact large
+BigInt literal key. Five interleaved runs against main: **224.998M -> 75.312M
+instructions (-66.5%)**, cycles 60.492M -> 25.623M. Both print 199990000. Its
+linked Wasm shrinks **7697 -> 7436 bytes**. This supports the literal-key cost
+reduction; it is not a large-source preparation win or a resident-memory claim.
+CLI ELF text is 70,592,873 -> 69,078,347 bytes; that whole-branch/build-layout
+difference is not attributed to this narrow fix. No unit-format change occurs.
+
+## Handoff
+
+Run lane-check and merge-queue checks with the three Test262 paths above.
+Next priorities remain preparation instructions back to main, Unicode replay's
+shared source-position index, cross-statement lexical redeclaration and other
+statement fallbacks. RSS/faults still exceed QuickJS on large sources. The
+largest-statement AST, retained output/catalogs, symbolic linking and fixed
+runtime/code memory remain costs.
