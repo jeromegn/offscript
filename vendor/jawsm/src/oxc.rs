@@ -503,6 +503,26 @@ fn function_facts(f: &Function<'_, '_>) -> (bool, bool) {
 
 fn has_direct_eval(f: &Function<'_, '_>) -> bool { function_facts(f).0 }
 
+fn body_lexical_arguments(body: Option<&FunctionBody<'_>>) -> bool {
+    use oxc_ast_visit::Visit;
+    struct Binding(bool);
+    impl<'a> Visit<'a> for Binding {
+        fn visit_binding_identifier(&mut self, id: &BindingIdentifier<'a>) { self.0 |= id.name == "arguments"; }
+        fn visit_expression(&mut self, _: &Expression<'a>) {}
+    }
+    let mut binding = Binding(false);
+    if let Some(body) = body {
+        for statement in &body.statements {
+            if let Statement::VariableDeclaration(v) = statement {
+                if v.kind != VariableDeclarationKind::Var {
+                    for declaration in &v.declarations { binding.visit_binding_pattern(&declaration.id); }
+                }
+            }
+        }
+    }
+    binding.0
+}
+
 // Leaf bodies have no child functions or eval. An arguments reference can
 // therefore be classified without constructing scopes: parameters shadow the
 // implicit binding, and a body lexical binding needs the object only when a
@@ -518,16 +538,7 @@ fn leaf_own_arguments(f: &oxc_ast::ast::Function<'_>, referenced: bool) -> bool 
     for param in &f.params.items { binding.visit_binding_pattern(&param.pattern); }
     if let Some(rest) = &f.params.rest { binding.visit_binding_pattern(&rest.rest.argument); }
     if binding.0 { return false; }
-    if let Some(body) = &f.body {
-        for statement in &body.statements {
-            if let Statement::VariableDeclaration(v) = statement {
-                if v.kind != VariableDeclarationKind::Var {
-                    for declaration in &v.declarations { binding.visit_binding_pattern(&declaration.id); }
-                }
-            }
-        }
-    }
-    if !binding.0 { return true; }
+    if !body_lexical_arguments(f.body.as_deref()) { return true; }
     struct Reference(bool);
     impl<'a> Visit<'a> for Reference {
         fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) { self.0 |= id.name == "arguments"; }
@@ -963,7 +974,10 @@ impl WasmTranslator {
             .rest
             .as_ref()
             .is_none_or(|r| matches!(r.rest.argument, BindingPattern::BindingIdentifier(_)));
-        let parameter_scope = !literal_defaults
+        // A materialized implicit arguments binding must stay outside body
+        // lexicals even when literal defaults otherwise permit one frame.
+        let parameter_scope = (!literal_defaults
+            || (env.own_arguments && non_simple && body_lexical_arguments(f.body)))
             && (f
                 .params
                 .items
@@ -1868,7 +1882,9 @@ impl WasmTranslator {
         } else {
             vec![]
         };
-        let body = self.oxc_body(
+        let (body, site) = if let Some(candidate) = self.oxc_lazy_candidates.remove(&start) {
+            self.oxc_lazy_stub(candidate, name.as_deref(), plan.strict, plan.site)
+        } else { (self.oxc_body(
             f,
             Environment {
                 preparation: None,
@@ -1884,7 +1900,7 @@ impl WasmTranslator {
                 non_global: None,
                 undefined_constant: false,
             },
-        );
+        ), plan.site) };
         if plan.constructor {
             self.finish_oxc_constructor(&body, false, plan.derived);
         }
@@ -1893,7 +1909,7 @@ impl WasmTranslator {
             W::local_get("$scope"), W::ref_func(format!("${body}")),
             W::ref_null_any(), W::call("$new_function"),
         ]);
-        self.oxc_source_metadata(&mut code, Some(&body), plan.strict, plan.site);
+        self.oxc_source_metadata(&mut code, Some(&body), plan.strict, site);
         match f.suspension {
             1 => code.push(W::call("$fs_generator_function")),
             2 => code.push(W::call("$fs_async_function")),
