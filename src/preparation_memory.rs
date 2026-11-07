@@ -379,6 +379,46 @@ mod tests {
     }
 
     #[test]
+    fn early_packed_placement_borrows_dead_pages_and_clears_padding() {
+        std::thread::spawn(|| {
+            use ferroscript_preparation_buffer as buffers;
+            for compact in [false, true] {
+                let pool = Arc::new(Mutex::new(buffers::Pool::default()));
+                buffers::attach(&pool);
+                // Fill the returned backing so a missed zero-fill is visible.
+                let mut backing = vec![0xa5; 512 << 10];
+                let address = backing.as_mut_ptr();
+                buffers::recycle(backing);
+                let mut module = tarnik_ast::WatModule::new();
+                let base = module.data_offset;
+                if compact { module.stage_compact_packed_data(); }
+                else { module.stage_packed_data(); }
+                let (name, _) = module.add_data(vec![1, 2, 3]);
+                let raw = module.add_raw_data(vec![7; (128 << 10) + 1]);
+                module.reserve_packed_placement(128 << 10);
+                let (_, bytes) = module.packed_data().unwrap();
+                assert_eq!(bytes.as_ptr(), address.cast_const());
+                assert_eq!(pool.lock().unwrap().bytes(), 0);
+                assert_eq!(&bytes[name - base..name - base + 4], &[1, 2, 3, 0]);
+                assert!(bytes[raw - base..raw - base + (128 << 10) + 1].iter().all(|&b| b == 7));
+                assert!(bytes[raw - base + (128 << 10) + 1..].iter().all(|&b| b == 0));
+                // Late placement must also initialize recycled storage before
+                // invoking a writer and keep canonical names at their addresses.
+                let tail = module.add_raw_data_with(9, |bytes| {
+                    assert_eq!(bytes, &[0; 9]);
+                    bytes[8] = 42;
+                });
+                assert_eq!(module.add_data(vec![1, 2, 3]), (name, 3));
+                let (bytes, names) = module.take_packed_data();
+                assert_eq!(names, vec![(name, vec![1, 2, 3])]);
+                assert_eq!(bytes[tail - base + 8], 42);
+                assert_eq!(&bytes[tail - base + 9..], &[0; 3]);
+                assert_eq!(bytes.capacity(), bytes.len());
+            }
+        }).join().unwrap();
+    }
+
+    #[test]
     fn payload_sized_chunks_replace_smaller_early_returns() {
         std::thread::spawn(|| {
             use ferroscript_preparation_buffer as buffers;
