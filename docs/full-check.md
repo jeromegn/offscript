@@ -92,3 +92,12 @@ are real whole-module runtime defects (spread hoisting, Promise metadata, etc.).
 Finish merged-directory checks at shipping settings and validate new class/probe
 JS cases. Rerun affected checks after repairs and run `scripts/agents.py check
 --path .`. Main moves require only relevant directory rechecks.
+
+Eval environments: first bad `c7ab4043`; `bisect-eval-env*.log`.
+Final reference-loss selection: 148/148 shipping passes; unoptimized 135/148
+(the remaining 13 also fail non-tiered). Focused encoded/inf: 10/10 each.
+Bulk lexical layout initialization avoids repeated declaration lookup/growth.
+Quiet CPU 18, one warmup + three interleaved repetitions, inf runtime:
+4 bindings: median 64 -> 56 ms; 64 bindings: 109 -> 77 ms. Process peak RSS
+54,516 -> 50,136 KiB and 54,832 -> 50,432 KiB respectively; includes fixed
+engine/code and retained capacity, not live data alone. `scope-measure.json`.

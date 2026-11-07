@@ -1537,7 +1537,9 @@ impl<'a> Emitter<'a, '_> {
         Some(())
     }
     fn eval_context(&mut self) {
-        let flags = self.eval_flags | if self.in_parameters { 4 | 512 } else { 0 };
+        let flags = self.eval_flags | if self.in_parameters {
+            512 | if self.body.arrow { 0 } else { 4 }
+        } else { 0 };
         self.body.code.extend(flags.to_le_bytes());
         // Empty private-fixup names identify an entire eval name list. Reuse
         // this sparse context vector instead of adding storage to every Body.
@@ -2732,7 +2734,10 @@ fn emit_body_scoped<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>, f
         dynamic_bindings: dynamic.0,
         completion_register: None,
         eval_flags: u16::from(scope_id.is_some_and(|id| scopes.scope_flags(id).is_strict_mode()))
-            | if eval_function { 2 | 32 } else { 0 }
+            // Arrows have their own variable environment, independently of
+            // the inherited this/new.target environment.
+            | if !script { 2 } else { 0 }
+            | if eval_function { 32 } else { 0 }
             | if eval_derived { 8 } else { 0 }
             | if initializer { 16 | 32 } else { 0 }
             | if with_bindings { 256 } else { 0 },
@@ -2852,8 +2857,7 @@ fn emit_body_scoped<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>, f
     let vars = std::mem::take(&mut hoist.vars);
     drop(hoist);
     if let Some(statements) = statements {
-        // Function-body lexicals can share the function environment: simple
-        // parameters cannot redeclare them, and eval/with remain native.
+        // Without dynamic lookup, body lexicals can share the var environment.
         for statement in statements {
             if let Statement::ClassDeclaration(c) = statement {
                 emitter.binding(c.id.as_ref()?)?;
@@ -2873,6 +2877,28 @@ fn emit_body_scoped<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>, f
                     }
                 }
             }
+        }
+        // EvalDeclarationInstantiation must walk body lexicals before reaching
+        // the variable environment. Compact its root slots in place; only the
+        // dynamic subset needs a separate lexical layout.
+        let mut eval_lexicals = LexicalLayout { bindings: Vec::new(), captured: true };
+        if dynamic.0 && !script {
+            let mut write = parameter_bindings;
+            for read in parameter_bindings..emitter.body.scope_keys.len() {
+                let key = emitter.body.scope_keys[read];
+                let flags = emitter.body.binding_flags[read];
+                if flags & 3 != 0 {
+                    eval_lexicals.bindings.push(LexicalBinding { key, flags, release: false });
+                } else {
+                    emitter.body.scope_keys[write] = key;
+                    emitter.body.binding_flags[write] = flags;
+                    emitter.scope_bindings[write] = emitter.scope_bindings[read];
+                    write += 1;
+                }
+            }
+            emitter.body.scope_keys.truncate(write);
+            emitter.body.binding_flags.truncate(write);
+            emitter.scope_bindings.truncate(write);
         }
         if non_simple && (dynamic.0 || emitter.body.scope_keys[parameter_bindings..].iter().any(|key| parameter_reads.contains(key))
             || (parameter_closures && (emitter.body.scope_keys.len() > parameter_bindings || !emitter.declaration_ordinals.is_empty()
@@ -2910,6 +2936,7 @@ fn emit_body_scoped<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>, f
             let at = emitter.body.code.len();
             if emitter.enter_layout(layout)? { emitter.body.code[at] = Op::ParameterBodyScope as u8; }
         }
+        if !eval_lexicals.bindings.is_empty() { emitter.enter_layout(eval_lexicals)?; }
         if !plan {
             for statement in statements {
                 if let Statement::FunctionDeclaration(f) = statement {
