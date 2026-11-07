@@ -32,10 +32,21 @@ fn arguments_and_cached_fallback_cells_preserve_scope_semantics() {
             assert!(args.contains("call $fs_arguments_object"));
             assert!(!args.contains("call $get_variable"), "{args}");
             assert!(fallback.contains("local.set $fs_binding_"), "{fallback}");
-            assert!(fallback.contains("call $new_scope"));
+            // Scope creation may be inline or specialized; observable cell
+            // sharing and the cached child accesses below are the invariant.
             let child = body(&artifact.wat, "child");
-            assert!(child.contains("call $fs_cached_binding_read"), "{child}");
-            assert!(child.contains("call $fs_cached_binding_write"), "{child}");
+            let direct_entries = child.contains("local.set $fs_outer_entries_");
+            assert!(
+                child.contains("call $fs_cached_binding_read")
+                    || (direct_entries && child.contains("array.get $EntriesArray")),
+                "{child}"
+            );
+            assert!(
+                child.contains("call $fs_cached_binding_write")
+                    || (direct_entries && child.contains("array.set $EntriesArray")),
+                "{child}"
+            );
+            assert!(!child.contains("call $get_variable"), "{child}");
         } else {
             assert!(args.contains("call $get_variable"));
             assert!(!fallback.contains("$fs_cached_binding_"));

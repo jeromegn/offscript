@@ -1941,10 +1941,10 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     let mut digest = sha2::Sha256::new();
     digest.update(format!("ferroscript lazy {VERSION} {} {:03x} {} {}", variant.name(), option_bits(options), lazy.batch_bytes, lazy.min_bytes));
     if let Some(threshold) = lazy.tier_threshold {
-        digest.update(b" tier0-compact-link-wire-oxc-v91\0");
+        digest.update(b" tier0-landed-prep-wall-c44a7683-v107\0");
         digest.update(threshold.to_le_bytes());
     } else if crate::oxc_native::eager_enabled() {
-        digest.update(b" ordinary-lazy-oxc-v3\0");
+        digest.update(b" ordinary-lazy-oxc-full-check-array-targets-v11\0");
     }
     if let crate::lazy::BatchPolicy::Adaptive { target_batches, max_bytes } = lazy.batch_policy {
         digest.update(b" adaptive-source-batches-v1\0");
@@ -3689,7 +3689,7 @@ impl Runtime {
                 private_names: &private_names,
                 forbid_arguments_var: request.in_parameters,
                 strict: request.strict_caller,
-                new_target: request.in_function || request.has_new_target,
+                new_target: request.has_new_target,
                 super_property: request.in_method,
                 super_call: request.in_derived_constructor,
                 no_arguments: request.in_field_initializer,

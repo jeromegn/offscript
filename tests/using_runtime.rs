@@ -80,20 +80,24 @@ fn using_disposal_preserves_return_break_continue_and_suppresses_body_errors() {
 }
 
 #[test]
-fn unsupported_using_contexts_fail_compilation() {
+fn using_contexts_validate_unsupported_syntax_and_compile_supported_loops() {
     for source in [
         "using x = null;",
         "function f(){ await using x = null; }",
         "switch (0) { case 0: using x = null; }",
-        "for (using x = null; false;) {}",
         "function f(){ for (await using x of []) {} }",
-        "async function f(){ for await (await using x of []) {} }",
-        "async function f(){ for await (using x of []) {} }",
     ] {
         assert!(
             compile_javascript(source).is_err(),
             "accepted unsupported source: {source}"
         );
+    }
+    for source in [
+        "for (using x = null; false;) {}",
+        "async function f(){ for await (await using x of []) {} }",
+        "async function f(){ for await (using x of []) {} }",
+    ] {
+        compile_javascript(source).expect("resource-management loops are supported");
     }
 }
 

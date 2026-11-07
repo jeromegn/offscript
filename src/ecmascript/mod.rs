@@ -512,16 +512,29 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
         function.add_instruction(W::Identifier(body.into()));
         m.add_function(function);
         let (key, _) = m.add_data(name.encode_utf16().flat_map(u16::to_le_bytes).collect());
-        setup.add_instructions(vec![
+        let public_builtin = name == "promise_then";
+        let mut property = Vec::with_capacity(if public_builtin { 14 } else { 8 });
+        property.extend([
             W::local_get("$object"),
             W::i32_const(key as i32),
             W::global_get("$global_scope"),
             W::ref_cast(scope.clone()),
             W::ref_func(format!("$fs_es_{name}")),
             W::ref_null_any(),
-            W::call("$create_property_function"),
-            W::call("$set_property"),
         ]);
+        if public_builtin {
+            // This function becomes Promise.prototype.then. Install lazy
+            // length/name metadata together, before either key materializes.
+            property.extend([
+                W::call("$new_function"),
+                W::i32_const(key as i32),
+                W::i32_const(parameters.len() as i32),
+                W::call("$fs_named_builtin"),
+                W::i32_const(5), W::i32_const(0), W::struct_new("$Property"),
+            ]);
+        } else { property.push(W::call("$create_property_function")); }
+        property.push(W::call("$set_property"));
+        setup.add_instructions(property);
     }
     // `__es.invoke(f, receiver, ...args)`: a built-in, so that its calls take
     // the scalar entry (src/call_arguments.rs, fs_scalar_invoke).
