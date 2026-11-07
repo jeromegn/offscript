@@ -6,6 +6,8 @@ fn run(source: &str, harness: &str) -> conformance::Outcome {
         harness: harness.into(),
         strict: false,
         raw: false,
+        module: false,
+        path: String::new(),
     };
     match conformance::compile(&request).unwrap() {
         Ok(artifact) => conformance::execute(&artifact.wasm).unwrap(),
@@ -80,6 +82,8 @@ fn missing_test262_error_capture_does_not_match_null_prototype_thrown_values() {
         harness: String::new(),
         strict: false,
         raw: true,
+        module: false,
+        path: String::new(),
     };
     let result = match conformance::compile(&request).unwrap() {
         Ok(artifact) => conformance::execute(&artifact.wasm).unwrap(),
@@ -274,6 +278,8 @@ fn raw_syntax_errors_are_observed_without_prefixes() {
         harness: String::new(),
         strict: false,
         raw: true,
+        module: false,
+        path: String::new(),
     };
     let result = conformance::compile(&request).unwrap().err().unwrap();
     assert_eq!(result.phase, "parse");

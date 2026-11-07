@@ -762,7 +762,7 @@ pub(crate) fn emit(
     // name cache rather than retaining every cold property spelling in it.
     let seed_names = prepared.names.len() <= 512;
     if translator.module.is_packed_data() {
-        translator.module.data_offsets.reserve(prepared.names.len());
+        translator.module.reserve_data_names(prepared.names.len());
     }
     prepared.names.for_each(|units, short| {
         let offset = {
@@ -1587,7 +1587,9 @@ mod tests {
 
     #[test]
     fn packed_direct_data_matches_segments() {
+        let large = (0..80).map(|n| format!("function f{n}(x) {{ return x + {n} + '\\ud800🥚literal{}'; }}\n", n % 3)).collect::<String>();
         for source in [
+            large.as_str(),
             "var empty = ''; function f(a) { return a + empty; } f(1);",
             "let x = 1; { let y = x; for (let i = 0; i < 2; i++) { let z = y + i; x += z; } } function f(a) { try { let b = a; return () => b; } catch (e) { return () => e; } } f(x)();",
             "var leaves = [function() { return 1; }, function() { return 2; }, function() { return 1; }]; leaves[0]();",
@@ -1596,7 +1598,7 @@ mod tests {
             "function outer(x) { return function inner(y) { return x + y; }; } var f = outer(1); f(2);",
             include_str!("../../tests/js/tier0-named-site-closures.js"),
         ] {
-            for (id_base, staged) in [(0, false), (37, false), (0, true), (37, true)] {
+            for (id_base, staged, compact) in [(0, false, false), (37, false, false), (0, true, false), (37, true, false), (0, true, true), (37, true, true)] {
                 let emit = |packed: bool| {
                     // Segments use the former full root walk; packed data uses
                     // the guarded root path. Compare addresses and all payloads.
@@ -1606,7 +1608,8 @@ mod tests {
                     module.unit_data_base = Some(module.data_offset);
                     module.unit_lazy_sites = Some(Vec::new());
                     if packed {
-                        if staged { module.stage_packed_data(); } else { module.pack_data(); }
+                        if compact { module.stage_compact_packed_data(); }
+                        else if staged { module.stage_packed_data(); } else { module.pack_data(); }
                     }
                     let mut translator = jawsm::WasmTranslator::new(boa_interner::Interner::default(), module);
                     let emitted = super::emit(prepared, &mut translator, source, (42, 7), 2, id_base, 0)
@@ -1621,7 +1624,8 @@ mod tests {
                 assert_eq!(segments.unit_data_relocations, packed.unit_data_relocations);
                 assert_eq!(segments.unit_name_uses, packed.unit_name_uses);
                 assert_eq!(segments.unit_lazy_sites, packed.unit_lazy_sites);
-                assert_eq!(segments.data_offsets, packed.data_offsets);
+                if !compact { assert_eq!(segments.data_offsets, packed.data_offsets); }
+                else { assert!(packed.data_offsets.is_empty(), "compact names stay in their private index"); }
                 let start = 100;
                 let mut expected = vec![0; segments.data_offset.next_multiple_of(4) - start];
                 let mut names = Vec::new();

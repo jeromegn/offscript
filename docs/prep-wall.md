@@ -1,130 +1,98 @@
-# Preparation emission and placement storage
+# Compact canonical-name placement keys
 
-Branch `agent/prep-wall`, based on `4afda3b4`. This deliverable addresses the
-emission/placement rows in mem-retained's fault attribution, preserving the
-previous eager-compile name-cache repair.
+Branch `agent/prep-wall`, based on landed `38c6087a`.
 
-## Implementation and cost model
+## Deliverables and cost model
 
-Preparation runs once per script, with thousands of descriptors and recipes.
-The expensive work was growing/copying packed bytes and relocation vectors,
-plus retaining general 128-byte recipe buffers for much smaller records.
+`db8180e3` initializes the new classic-script Request fields in script_units.
+All three tests pass. `6961db60` repairs the three equivalent constructors in
+`tests/conformance.rs`; its structured-error test passes (other cases filtered).
 
-- Direct units stage owned raw segments and keep canonical name bytes solely
-  in the name map. Finalization releases the map buckets, sorts the required
-  name directory, and merges names/raw segments in address order into one
-  exactly reserved payload. Only alignment gaps are zero-filled. Each segment
-  is copied once; its allocation is released immediately after copying.
-- Closure recipe sizes follow descriptor flags and the fixed instruction
-  widths. Builders reserve their exact final length, including the terminator;
-  debug assertions check that the size model matches emitted code.
-- Deferred helpers use an exact 56-byte stride (20-byte descriptor, 35-byte
-  recipe, one padding byte) in one block. Their immutable recipe template is
-  constructed once with the general builder. Known helper counts also reserve
-  the function/context/stub/patch output vectors.
-- A direct-only prepass reserves relocation and name-use output, including
-  directory entries and the remaining root setup. Debug assertions check
-  placement counts. Native candidates can alias and retain incremental sizing.
-- Segment patches use a dense descriptor-indexed cache. Sorted direct segments
-  need one binary search per patched body; unsorted/hinted input has a correct
-  first-match fallback. The cache dies before final assembly.
+Direct data-only preparation now opts into a private boxed-slice name index.
+Its entries occupy 24 bytes instead of the general Vec-keyed map's 32 bytes on
+64-bit hosts. Names already arrive with exact-size byte allocations; boxing
+transfers ownership. Finalization converts boxes back into the existing Vec
+name directory without copying their bytes. Ordering, duplicate lookup, empty
+names, literal bytes, offsets, relocations, wire format and cache identity stay
+unchanged. The general/native map and existing staged/immediate APIs remain.
 
-The old u32-to-PreparedBody map row was already fixed by the dense body table
-at the starting head. Static-name map reservation was also already present;
-both are retained. Immediate packing and ordinary native segment placement
-remain available. No serialized format or cache identity changes.
+The map lives for one preparation and is consumed at final packing. There is
+no new cache, source copy, conversion buffer or host/Wasm crossing. Compact
+lookup adds a predictable optional-index branch; ordinary/native modules keep
+the previous map. An explicitly supplied oversized Vec may shrink when boxed;
+the direct emitter uses exact-size borrowed-byte insertion.
 
-## Memory accounting
-
-Base.js: final payload 4,445,712 bytes. Staged raw length/capacity is
-3,874,095/4,004,958 bytes, versus 5,067,956 capacity before exact recipe sizing.
-The segment table has 15,174 entries, capacity 16,384 (32 bytes per entry).
-Relocations finish at 174,130 entries/capacity, versus capacity 266,720 before
-(16 bytes per entry). Name uses finish at 64,372/capacity 64,372, versus 65,536.
-Canonical name keys still own 516,478 bytes, plus their map/directory metadata.
-
-TypeScript: final payload 5,591,928 bytes. Raw length/capacity is
-3,705,009/3,805,696 bytes; 13,407 segments, capacity 16,384. Relocations finish
-at 225,396/capacity 225,396 versus 262,144 before; name uses at 69,619/capacity
-69,619 versus 131,072. Canonical name keys still own 1,826,706 bytes.
-The former packed buffer grew to capacity 8,388,608 before final trimming.
-
-These capacities are not summed as a resident-memory saving: their lifetimes
-and allocator reuse differ. Final assembly temporarily overlaps remaining raw
-segments, the final payload, and the owned name directory. Parsing can still
-set process peak RSS. All staging/index storage is request-scoped; the only
-new process-lifetime value is the bounded 35-byte recipe template and its
-operand offset. No new host/Wasm crossings or source copies are introduced.
+Base.js has 19,232 name entries at capacity 28,672 (32,768 allocated buckets):
+the bucket payload falls by 262,144 bytes. TypeScript has 31,862 entries at
+capacity 57,344 (65,536 buckets), saving 524,288 bucket bytes. Name allocations,
+control bytes, and final directory/payload allocations remain. These layout
+savings are not claims of equal RSS reductions.
 
 ## Measurements
 
-Controlled release comparison against the starting head's saved probe, cached
-runtime and cold scripts, one compiler/Rayon thread. Final run: CPU 5, nine
-alternating samples per input/policy, medians. Whole-process wait4 values:
+Release comparisons against `/data/ferro-agents/probes/tier0_prepare-main`
+(`38c6087a`), CPU 9, runtime caches warm, scripts cold, one compiler/Rayon
+thread. Receipts: `target/packing-frontier/compact-{rss,window}*`. Process wait4
+and acknowledged preparation windows are separate runs. Other lanes were active;
+instruction counts are stable, but no CPU speedup is established.
 
-| Script | RSS KiB before → after | Minor faults | User ms | System ms |
+Nine alternating process pairs: minimum peak RSS; other columns are medians.
+
+| Script | RSS KiB before → after | Minor faults | User ms | Sys ms |
 | --- | ---: | ---: | ---: | ---: |
-| base.js | 79,280 → 79,856 | 19,385 → 19,196 | 123.11 → 122.65 | 38.88 → 37.84 |
-| typescript.js | 108,376 → 108,496 | 29,162 → 28,397 | 187.50 → 193.08 | 56.60 → 53.69 |
+| print(0) | 35,324 → 35,540 | 2,159 → 2,145 | 7.223 → 6.976 | 6.853 → 6.969 |
+| base.js | 81,436 → 81,628 | 19,184 → 19,096 | 125.839 → 123.506 | 38.625 → 37.756 |
+| TypeScript | 105,884 → 106,288 | 26,408 → 26,376 | 185.091 → 186.408 | 50.700 → 48.781 |
 
-Process faults fall 1.0% / 2.6%; RSS changes +0.7% / +0.1%. Warm one-line
-floor RSS is 31,528 → 31,684 KiB (+0.5%). RSS is effectively flat, rather
-than evidence of a resident-memory saving from lower buffer capacities.
+Seven alternating preparation-window pairs, medians:
 
-Acknowledged preparation-window counters, separate processes from wait4:
-
-| Script/configuration | Faults before → after | Instructions M | Cycles M |
+| Script/config | Faults before → after | Instructions M | Cycles M |
 | --- | ---: | ---: | ---: |
-| base.js / CLI | 16,576 → 15,766 | 862.10 → 865.79 | 632.96 → 606.50 |
-| base.js / Bowser | 15,964 → 15,982 | 862.03 → 865.79 | 729.39 → 714.10 |
-| typescript.js / CLI | 22,633 → 21,869 | 1,347.45 → 1,348.12 | 1,175.27 → 1,128.06 |
-| typescript.js / Bowser | 22,639 → 21,869 | 1,347.51 → 1,348.09 | 1,582.35 → 1,600.98 |
+| base / CLI | 15,676 → 15,659 | 845.806 → 845.705 | 574.558 → 575.553 |
+| base / Bowser | 15,721 → 15,610 | 845.709 → 845.688 | 563.238 → 568.213 |
+| TypeScript / CLI | 19,948 → 19,892 | 1,293.422 → 1,293.265 | 887.988 → 886.195 |
+| TypeScript / Bowser | 19,940 → 19,886 | 1,293.475 → 1,293.257 | 895.273 → 889.531 |
 
-Instructions rise 0.44% on base and 0.04–0.05% on TypeScript. Bowser window
-faults are flat on base and down 3.4% on TypeScript; CLI faults fall 4.9% /
-3.4%. Final cycles range −4.2% to +1.2%; shared-host timings remain noisy.
-Earlier CPU 14 samples had a busy test process on SMT sibling CPU 30 and
-unstable cycles/RSS floor. Those receipts are retained, including a +6.7%
-aggregate Bowser-base cycle result across two seven-sample runs; CPU 5 is the
-final repeat, not a claim that every earlier timing improved. Base's old
-packed-growth faults are bimodal, so its window saving is configuration-
-and allocation-reuse-dependent. Receipts: `rss-quiet.json`, `window-quiet/`,
-`rss-exact*.json`, `window-exact*/` under the scratch directory.
+RSS is effectively flat (+0.2%/+0.4%). Large-input instructions change less
+than 0.02%; final cycles range −0.6% to +0.9%. Warm one-line window faults are
+3 → 3 in both configurations. The first seven-pair process series had base
+faults 19,165 → 19,095 but TypeScript 26,297 → 26,376; its five-pair window
+faults fell for both inputs/configurations. The small process saving is
+allocator-sensitive, not evidence of a broad RSS or speed improvement.
 
-Release CLI `size -A`, same build command before/after:
+Release probe `.text`: 37,318,832 → 37,356,336 bytes (+37,504, +0.10%), reflecting
+the additional map specialization. The module also carries optional-index
+metadata. Actual diagnostics confirm 24-byte bucket entries and unchanged
+name-byte ownership: 516,498 bytes on base, 1,826,706 on TypeScript.
 
-| Section | Before bytes | After bytes |
-| --- | ---: | ---: |
-| `.text` | 46,842,272 | 46,823,904 |
-| `.text.ferroscript_startup` | 1,553,450 | 1,555,930 |
-| Combined text | 48,395,722 | 48,379,834 |
-
-Text decreases 15,888 bytes. Probe text also decreases 10,176 bytes. Receipts
-and binaries are under `target/emission-faults/`; allocation diagnostics are
-separate from performance samples. Initial samples with a relative cache path
-were discarded because the runtime cache requires an absolute path.
+An earlier exact-size early-packing prototype was rejected and removed. Its
+five-pair CPU 9 run raised instructions about 2.0%/1.6% on base/TypeScript;
+Bowser window faults changed 15,673 -> 15,495 / 19,672 -> 20,321. RSS did not
+improve. It is retained only as `early-pack-rejected.patch` and the initial
+`rss.json`/`window/` receipts. No benefit is claimed for that prototype.
 
 ## Validation and handoff
 
-The packed/segmented byte oracle passes all 28 fixture/mode/id-base
-combinations, including immediate and staged packing, nonzero descriptor
-bases, Unicode/lone surrogates, captures, classes and named/async/generator
-functions. It compares payload bytes and all name, relocation and lazy-site
-metadata; staged finalization also releases its segment table.
+The packed/segmented oracle passes 48 fixture/mode/id-base combinations,
+including both compact and general name indexes, large repeated literal/name
+sets, Unicode/lone surrogates, empty names, captures, classes, and named/async/
+generator functions. It compares payload bytes, final name directories,
+relocations, lazy sites and addresses. General modes also compare public maps;
+the opt-in compact API returns names through finalization.
 
-Encode-checked linked corpus, threshold 2, filtered to
-`tier0-named-site-closures`, `tier0-class-body-context`, and
-`tier0-eval-expressions`: six cases (default/unoptimized), 193 interpreter
-entries, 63 compilations, zero failures. Exact sizing assertions pass.
-`git diff --check` and `scripts/agents.py check --path .` pass.
-No checkpoint, full corpus, Zoo, perf gate or Test262 run was performed here.
+`tests/js/tier0-packed-placement.js` covers more than 64 descriptors, captures,
+string coercion and lone-surrogate strings; repeated closure calls exercise
+promotion in the encoded tier-0 corpus. The filtered threshold-2 encoded corpus
+passes both default/unoptimized cases: 20 interpreter entries, two compilations,
+zero failures. The ordinary whole-module regression also passes. `git diff
+--check` and `scripts/agents.py check --path .` pass.
+No checkpoint, full corpus, Zoo, perf gate or Test262 is run here.
 
 Integrator Test262 directories: `language/expressions/function`,
 `language/expressions/class`, `language/literals/string`.
 
-Remaining costs: symbolic bodies still own emission buffers; final packing
-still copies raw bytes and names once; canonical-name hashing/ownership and
-link-time guest-memory copying remain. The count prepass adds a small operand
-walk. Unsorted hinted segments fall back to a search on first use per body.
-Next step is integrator lane-check and merge-queue validation, particularly
-small-script/eager RSS and the cycles gate under quiet conditions.
+Remaining costs: individual canonical-name allocations and allocator overhead,
+final packed byte copying, staged raw buffers, and guest-memory linking.
+Eliminating the individual allocations would require an arena/index design and
+on-demand owned name materialization; this small change does not establish its
+broader performance tradeoffs. Next step: integrator lane-check and merge queue.
