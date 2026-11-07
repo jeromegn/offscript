@@ -14,7 +14,7 @@
 //! time zones of the system's IANA database.
 
 use icu_locale::{LocaleCanonicalizer, LocaleExpander};
-use icu_locale_core::{LanguageIdentifier, Locale};
+use icu_locale_core::Locale;
 use icu_locale_fallback::LocaleFallbacker;
 use icu_provider::fallback::{LocaleFallbackConfig, LocaleFallbackPriority};
 use icu_provider::prelude::*;
@@ -23,6 +23,7 @@ use std::sync::OnceLock;
 
 /// The exported payloads (build.rs).
 static BLOB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/intl-data.bin"));
+static CANONICAL: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/intl-canonical.bin"));
 
 fn u32_at(at: usize) -> u32 {
     u32::from_le_bytes(BLOB[at..at + 4].try_into().unwrap())
@@ -169,7 +170,10 @@ fn lookup(hash: u32, id: &str, prefix: bool) -> Result<Payload, i32> {
         }
         key
     };
-    if let Some(entry) = find(&marker, with(locale).as_bytes(), prefix) {
+    // The request already owns the exact key. Strip an empty attribute
+    // separator as before, but allocate a key only for fallback locales.
+    let requested = if attributes.is_empty() { locale } else { id };
+    if let Some(entry) = find(&marker, requested.as_bytes(), prefix) {
         return Ok(payload(entry));
     }
     let locale: DataLocale = locale.parse().map_err(|_| NOT_FOUND)?;
@@ -232,6 +236,13 @@ fn structurally_valid(tag: &str) -> bool {
 
 /// CanonicalizeUnicodeLocaleId of a structurally valid tag, or `None`.
 pub fn canonicalize(tag: &str) -> Option<String> {
+    // Exact, build-validated canonical tags need neither parsing nor ICU alias
+    // data. Other spellings, extensions and invalid input take the full path.
+    if let Some(index) = available_index(tag) {
+        if CANONICAL[index / 8] & (1 << (index % 8)) != 0 {
+            return Some(tag.to_owned());
+        }
+    }
     if !tag.is_ascii() || !structurally_valid(tag) {
         return None;
     }
@@ -245,51 +256,28 @@ pub fn canonicalize(tag: &str) -> Option<String> {
 /// locale whose data equals its parent's), and a locale with a script that
 /// its language does not default to also under its region alone (`zh-Hant`
 /// as `zh-TW`).
-fn available() -> &'static BTreeSet<String> {
-    static AVAILABLE: OnceLock<BTreeSet<String>> = OnceLock::new();
-    AVAILABLE.get_or_init(|| {
-        let t = tables();
-        let mut set = BTreeSet::new();
-        for index in 0..t.available_count {
-            let at = t.available + index * 8;
-            let offset = u32_at(at) as usize;
-            let tag = &BLOB[offset..offset + u32_at(at + 4) as usize];
-            set.insert(String::from_utf8_lossy(tag).into_owned());
+fn available_index(tag: &str) -> Option<usize> {
+    let t = tables();
+    let (mut low, mut high) = (0, t.available_count);
+    while low < high {
+        let mid = (low + high) / 2;
+        let at = t.available + mid * 8;
+        let offset = u32_at(at) as usize;
+        let found = &BLOB[offset..offset + u32_at(at + 4) as usize];
+        match found.cmp(tag.as_bytes()) {
+            std::cmp::Ordering::Equal => return Some(mid),
+            std::cmp::Ordering::Less => low = mid + 1,
+            std::cmp::Ordering::Greater => high = mid,
         }
-        let mut more = Vec::new();
-        for tag in &set {
-            let Ok(id) = LanguageIdentifier::try_from_str(tag) else { continue };
-            if !id.variants.is_empty() {
-                continue;
-            }
-            let mut max = id.clone();
-            expander().maximize(&mut max);
-            let Some(region) = max.region else { continue };
-            if id.region.is_none() {
-                let mut with_region = id.clone();
-                with_region.region = Some(region);
-                more.push(with_region.to_string());
-            }
-            if let Some(script) = id.script {
-                let mut regional = LanguageIdentifier::from((id.language, None, Some(region)));
-                let alone = regional.clone();
-                expander().maximize(&mut regional);
-                if regional.script == Some(script) {
-                    more.push(alone.to_string());
-                }
-            }
-        }
-        set.extend(more);
-        set
-    })
+    }
+    None
 }
 
 /// BestAvailableLocale (ECMA-402 9.2.2) for a locale without extensions.
 pub fn best_available(tag: &str) -> Option<String> {
-    let available = available();
     let mut candidate = tag;
     loop {
-        if available.contains(candidate) {
+        if available_index(candidate).is_some() {
             return Some(candidate.to_string());
         }
         let mut pos = candidate.rfind('-')?;
@@ -330,7 +318,7 @@ pub fn default_locale() -> &'static str {
 
 /// Whether `tag` (canonical, without extensions) is available.
 pub fn is_available(tag: &str) -> bool {
-    available().contains(tag)
+    available_index(tag).is_some()
 }
 
 /// Add likely subtags (Intl.Locale.prototype.maximize).
