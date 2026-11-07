@@ -4,7 +4,7 @@ use boa_ast::{
     operations::bound_names,
     statement::Block, Script, Statement, StatementList, StatementListItem,
 };
-use boa_interner::{Interner, ToInternedString};
+use ferroscript_interner::{Interner, ToInternedString};
 
 fn script_with(declaration: LexicalDeclaration) -> Script {
     Script::new(StatementList::new(

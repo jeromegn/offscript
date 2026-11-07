@@ -9,7 +9,7 @@ use boa_ast::{
     property::{MethodDefinitionKind, PropertyName},
     Declaration,
 };
-use boa_interner::{Interner, Sym};
+use ferroscript_interner::{Interner, Sym};
 use boa_macros::utf16;
 
 /// Checks object literal parsing.

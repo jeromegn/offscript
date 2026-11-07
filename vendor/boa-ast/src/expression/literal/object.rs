@@ -15,7 +15,7 @@ use crate::{
     try_break,
     visitor::{VisitWith, Visitor, VisitorMut},
 };
-use boa_interner::{Interner, Sym, ToIndentedString, ToInternedString};
+use ferroscript_interner::{Interner, Sym, ToIndentedString, ToInternedString};
 use core::ops::ControlFlow;
 
 /// Objects in ECMAScript may be defined as an unordered collection of related data, of

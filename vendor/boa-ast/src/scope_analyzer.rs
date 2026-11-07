@@ -30,7 +30,7 @@ use crate::{
     visitor::{NodeRef, NodeRefMut, VisitorMut},
     Declaration, Module, Script, StatementListItem, ToJsString,
 };
-use boa_interner::{Interner, Sym};
+use ferroscript_interner::{Interner, Sym};
 use rustc_hash::FxHashMap;
 use std::ops::ControlFlow;
 

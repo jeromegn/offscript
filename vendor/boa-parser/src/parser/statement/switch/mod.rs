@@ -12,7 +12,7 @@ use crate::{
 };
 use ast::operations::{lexically_declared_names_legacy, var_declared_names};
 use boa_ast::{self as ast, statement, statement::Switch, Keyword, Punctuator};
-use boa_interner::Interner;
+use ferroscript_interner::Interner;
 use boa_profiler::Profiler;
 use rustc_hash::FxHashMap;
 

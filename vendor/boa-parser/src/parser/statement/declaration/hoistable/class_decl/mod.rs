@@ -33,7 +33,7 @@ use boa_ast::{
     operations::{contains, contains_arguments, ContainsSymbol},
     Expression, Keyword, Punctuator,
 };
-use boa_interner::{Interner, Sym};
+use ferroscript_interner::{Interner, Sym};
 use boa_macros::utf16;
 use rustc_hash::{FxHashMap, FxHashSet};
 

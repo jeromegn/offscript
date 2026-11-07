@@ -17,7 +17,7 @@ use boa_ast::{
     expression::literal::{self, TemplateElement},
     Position, Punctuator,
 };
-use boa_interner::{Interner, Sym};
+use ferroscript_interner::{Interner, Sym};
 use boa_profiler::Profiler;
 
 /// Parses a template literal.

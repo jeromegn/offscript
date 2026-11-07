@@ -30,7 +30,7 @@ use boa_ast::{
     function::{FormalParameterList, FormalParameterListFlags},
     Punctuator,
 };
-use boa_interner::{Interner, Sym};
+use ferroscript_interner::{Interner, Sym};
 use boa_profiler::Profiler;
 
 /// Formal parameters parsing.

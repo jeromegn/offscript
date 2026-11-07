@@ -16,7 +16,7 @@ use boa_ast::{
     statement::{ErrorHandler, Try},
     Keyword,
 };
-use boa_interner::Interner;
+use ferroscript_interner::Interner;
 use boa_profiler::Profiler;
 
 /// Try...catch statement parsing

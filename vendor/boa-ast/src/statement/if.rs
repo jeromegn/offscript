@@ -6,7 +6,7 @@ use crate::{
     try_break,
     visitor::{VisitWith, Visitor, VisitorMut},
 };
-use boa_interner::{Interner, ToIndentedString, ToInternedString};
+use ferroscript_interner::{Interner, ToIndentedString, ToInternedString};
 use core::ops::ControlFlow;
 
 /// The `if` statement executes a statement if a specified condition is [`truthy`][truthy]. If

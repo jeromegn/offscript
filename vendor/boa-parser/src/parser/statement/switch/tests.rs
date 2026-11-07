@@ -5,7 +5,7 @@ use boa_ast::{
     statement::{Break, Case, Switch},
     Declaration, Expression, Statement,
 };
-use boa_interner::Interner;
+use ferroscript_interner::Interner;
 use boa_macros::utf16;
 
 /// Checks parsing malformed switch with no closeblock.

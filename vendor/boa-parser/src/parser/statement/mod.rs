@@ -52,7 +52,7 @@ use boa_ast::{
     pattern::{ArrayPattern, ArrayPatternElement, ObjectPatternElement},
     Keyword, Punctuator,
 };
-use boa_interner::Interner;
+use ferroscript_interner::Interner;
 use boa_macros::utf16;
 use boa_profiler::Profiler;
 

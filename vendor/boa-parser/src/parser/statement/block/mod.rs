@@ -23,7 +23,7 @@ use boa_ast::{
     operations::{lexically_declared_names_legacy, var_declared_names},
     statement, Punctuator,
 };
-use boa_interner::Interner;
+use ferroscript_interner::Interner;
 use boa_profiler::Profiler;
 use rustc_hash::FxHashMap;
 

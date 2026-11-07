@@ -12,7 +12,7 @@ use crate::{
     Error,
 };
 use boa_ast::expression::Identifier as AstIdentifier;
-use boa_interner::{Interner, Sym};
+use ferroscript_interner::{Interner, Sym};
 use boa_profiler::Profiler;
 
 /// Identifier reference parsing.

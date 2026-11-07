@@ -8,7 +8,7 @@ use crate::{
     Error,
 };
 use boa_ast::{Position, Punctuator, Span};
-use boa_interner::Interner;
+use ferroscript_interner::Interner;
 use buffered_lexer::BufferedLexer;
 
 /// The result of a peek for a semicolon.

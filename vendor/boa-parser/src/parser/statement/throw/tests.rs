@@ -1,6 +1,6 @@
 use crate::parser::tests::{check_invalid_script, check_script_parser};
 use boa_ast::{expression::literal::Literal, statement::Throw, Statement};
-use boa_interner::Interner;
+use ferroscript_interner::Interner;
 use boa_macros::utf16;
 
 #[test]

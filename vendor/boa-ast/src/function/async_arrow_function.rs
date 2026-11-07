@@ -9,7 +9,7 @@ use crate::{
     expression::{Expression, Identifier},
     join_nodes,
 };
-use boa_interner::{Interner, ToIndentedString};
+use ferroscript_interner::{Interner, ToIndentedString};
 
 /// An async arrow function expression, as defined by the [spec].
 ///

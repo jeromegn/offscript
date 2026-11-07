@@ -7,7 +7,7 @@ use crate::{
     Error,
 };
 use boa_ast::{Keyword, Punctuator, Statement};
-use boa_interner::Interner;
+use ferroscript_interner::Interner;
 use boa_profiler::Profiler;
 
 /// Expression statement parsing.

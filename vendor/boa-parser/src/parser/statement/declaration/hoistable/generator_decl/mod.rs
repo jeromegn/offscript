@@ -9,7 +9,7 @@ use crate::{
     source::ReadChar,
 };
 use boa_ast::{function::GeneratorDeclaration as GeneratorDeclarationNode, Keyword, Punctuator};
-use boa_interner::Interner;
+use ferroscript_interner::Interner;
 
 /// Generator declaration parsing.
 ///

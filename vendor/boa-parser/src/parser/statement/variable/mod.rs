@@ -14,7 +14,7 @@ use boa_ast::{
     declaration::{VarDeclaration, Variable},
     Keyword, Punctuator,
 };
-use boa_interner::Interner;
+use ferroscript_interner::Interner;
 use boa_profiler::Profiler;
 use std::convert::TryInto;
 

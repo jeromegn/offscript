@@ -51,8 +51,9 @@ optional = true
 [dependencies.bitflags]
 version = "2.5.0"
 
-[dependencies.boa_interner]
-version = "~0.20.0"
+[dependencies.ferroscript_interner]
+package = "ferroscript-interner"
+path = "../../crates/interner"
 
 [dependencies.boa_macros]
 version = "~0.20.0"
@@ -81,12 +82,12 @@ optional = true
 annex-b = []
 arbitrary = [
     "dep:arbitrary",
-    "boa_interner/arbitrary",
+    "ferroscript_interner/arbitrary",
     "num-bigint/arbitrary",
 ]
 serde = [
     "dep:serde",
-    "boa_interner/serde",
+    "ferroscript_interner/serde",
     "bitflags/serde",
     "num-bigint/serde",
 ]

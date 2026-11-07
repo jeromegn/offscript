@@ -7,7 +7,7 @@ use crate::{
     source::ReadChar,
 };
 use boa_ast::{function::ClassExpression as ClassExpressionNode, Keyword};
-use boa_interner::Interner;
+use ferroscript_interner::Interner;
 use boa_profiler::Profiler;
 
 /// Class expression parsing.

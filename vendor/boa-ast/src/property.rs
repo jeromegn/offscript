@@ -2,7 +2,7 @@
 
 use super::{expression::literal::Literal, Expression};
 use crate::visitor::{VisitWith, Visitor, VisitorMut};
-use boa_interner::{Interner, Sym, ToInternedString};
+use ferroscript_interner::{Interner, Sym, ToInternedString};
 use core::ops::ControlFlow;
 
 /// `PropertyName` can be either a literal or computed.

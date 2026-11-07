@@ -49,8 +49,9 @@ version = "2.5.0"
 [dependencies.boa_ast]
 version = "~0.20.0"
 
-[dependencies.boa_interner]
-version = "~0.20.0"
+[dependencies.ferroscript_interner]
+package = "ferroscript-interner"
+path = "../../crates/interner"
 
 [dependencies.boa_macros]
 version = "~0.20.0"
