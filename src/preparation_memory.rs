@@ -431,7 +431,7 @@ mod tests {
                 oxc_parser::Parser::new(&arena, &source, oxc_span::SourceType::script()).parse();
             let checked = crate::early_errors::semantics(Default::default())
                 .with_reusable_scoping(scopes)
-                .with_stats(crate::early_errors::capacity_stats(&source, &arena))
+                .with_stats(crate::early_errors::capacity_stats(&source, &arena, parsed.semantic_identifiers))
                 .build(&parsed.program);
             assert!(checked.diagnostics.is_empty());
             scopes = checked.semantic.into_scoping();
