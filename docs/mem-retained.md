@@ -1,87 +1,114 @@
-# First nursery in already touched pages
+# Bowser floor: idle engine roots
 
-Branch: `agent/mem-retained`; parent `38c6087a` (merged `test262/trunk`).
-One deliverable: reduce the generational collector's first promotion faults.
+Branch `agent/mem-retained`, based on merge `71bf9e51` of `test262/trunk`
+(`9ac4339f`). One deliverable: make loaded engine-module ownership follow
+live stores, and attribute the remaining fixed floor.
 
-## Change and cost
+## Attribution
 
-An empty heap now starts its first nursery at `ALIGN`, using the existing
-nursery-size limit. Previously it started at the top of the heap, and its
-first minor collection copied survivors into fresh pages below it.
+The preparation probe deliberately runs a seed using RegExp, Intl, Temporal
+and normalization before measuring its input. The CLI's print(0) does not.
+The seed's ASCII normalization takes the fast path: its warmed native modules
+are RegExp, Intl and Temporal. Do not remove this seed or change the probe.
 
-With no old objects or promotion room below the initial nursery, the existing
-full collector handles its first collection. It compacts survivors into pages
-already touched, reclaims dead objects, updates roots and aliases, handles
-externref sentinels and rebuilds the crossing map. Subsequent nurseries use the
-original placement and minor/full selection. Heap growth while that initial
-nursery contains objects still follows the existing growth fallback. Detach
-resets the bump pointer, so a reused empty heap gets the same initial placement.
+Release main binaries, fixed caches warm, input units cold, one compiler/Rayon
+thread and quick units. Diagnostic snapshots at the first stdout write:
 
-There is one placement branch per nursery reset, no new pool, cache, guest
-layout or wire format. Small scripts that never collect allocate no new side
-tables. The first full collection does allocate/retain its ordinary live bitmap
-and forwarding table (about 24 KiB for a full 1 MiB initial nursery), and does
-more metadata work than a minor collection. Old-space large allocations fall
-back to the initial nursery until the first collection. GC scheduling changes;
-subsequent collection policy constants are unchanged.
+| Mapping group | Probe Rss / Private_Dirty KiB | CLI Rss / Private_Dirty KiB |
+| --- | ---: | ---: |
+| Host executable code | 12,076 / 0 | 7,260 / 0 |
+| Host executable data | 4,592 / 592 | 3,080 / 1,280 |
+| Runtime and entry native artifacts | 6,012 / 6,012 | 3,932 / 3,932 |
+| RegExp / Intl / Temporal artifacts | 2,344 / 2,344 | 0 / 0 |
+| Manifest | 1,080 / 1,080 | 356 / 356 |
+| Anonymous mappings and stack | 4,840 / 4,824 | 3,692 / 3,676 |
+| Other files | 2,236 / 72 | 2,384 / 60 |
 
-## Focused checks
+These are **live mapping attribution**, not peak-RSS or checkpoint results.
+The small LD_PRELOAD stdout hook adds diagnostic code/data. Cached files were
+newly written; file-backed Private_Dirty includes dirty page-cache pages and
+must not be mistaken for heap allocations or proof of relocation/COW writes.
+The hook snapshots before and after glibc malloc_trim(0) in the probe: no
+resident pages are released. Glibc arena trimming does not explain this gap.
+Jemalloc is selected only by the CLI executable, not by a library feature.
 
-- New Rust unit: `host::mark_compact_collector::generational_first_nursery_compacts_in_touched_pages`:
-  64 KiB / 8 MiB heaps, initial and later placement, mutation and aliases across
-  repeated collections.
-- Existing `generational_keeps_young_objects_stored_into_old_ones` passed:
-  automatic collections, heap growth, structs/arrays, old-to-young barriers,
-  large arrays, roots and externref destruction.
-- Existing `tests/js/gc-compaction.js` passed with both unoptimized and default
-  compiler options: interleaved garbage, cycles, Map/WeakMap keys and WeakRefs.
-- `git diff --check` and `scripts/agents.py check --path .` passed.
+An agent-profile counting-allocator diagnostic separately finds 3.6 MiB of
+requested live Rust heap, 4.7 MiB anonymous Rss and 23.7 MiB executable Rss at
+fixed-runtime-ready. Do not compare that profile's RSS to release gate values.
+The public mutable Runtime.wasm Vec is still required by the public API;
+the CLI uses a metadata-only runtime view. The probe retains both its public
+runtime and fixed seed/empty artifacts. No second Wasmtime Engine is created.
 
-Integrator Test262 selections: `built-ins/WeakRef`,
-`built-ins/FinalizationRegistry`. No Test262 run or checkpoint gate was run here.
+Fresh release-main perf capture: 2,125 process user faults, with 411 memmove
+leaf samples, 162 loader-relocation samples, 82 first minor-GC samples and
+57 function-reference initialization samples. Release unwind paths are partial;
+use the frame-pointer capture in [fault-sites.md](fault-sites.md) for reliable
+callers: runtime image copy, Module::from_parts, type registration and engine
+instantiation. Do not interpret faults times 4 KiB as allocation sizes/RSS.
 
-## Measurements and limits
+Evidence and reproduction helpers are in `target/bowser-floor`: snapshot.c,
+groups.py, probe-main/{live,trimmed}.smaps, cli-main/live.smaps,
+probe-main/faults.{data,stacks,tsv}, and before/after counting-allocator logs.
+Compile the diagnostic hook with `cc -shared -fPIC -O2`; preload snapshot.so
+with FLOOR_SNAPSHOT_DIR pointing to an existing directory. FLOOR_TRIM=1 adds
+the trim experiment. Use absolute FERROSCRIPT_CACHE_DIR paths with 0700 cache
+directories and 0600 files. Copy only runtime-* files for a source-cold run.
+All scratch is under this worktree's target directory.
 
-25 alternating pairs, CPU 5, agent `test262` profile, default jemalloc,
-main `38c6087a` versus the change. One compiler/Rayon thread, quick units,
-fixed runtime/engine caches warm and script units cold. Page fixture is the
-YouTube dom-shim/base/check concatenation. Every stdout is checked.
-Direct-child wait4 medians; RSS in KiB and times in milliseconds:
+## Change and costs
 
-| Workload | Process minor faults | Peak RSS | User | Sys |
-| --- | ---: | ---: | ---: | ---: |
-| print(0), before -> after | 2,018 -> 2,021 | 32,876 -> 32,884 | 5.575 -> 5.661 | 5.774 -> 5.810 |
-| page, before -> after | 17,524 -> 17,560 | 78,896 -> 78,584 | 173.911 -> 176.253 | 35.896 -> 40.949 |
+Previously a global cache strongly retained all loaded modules for four
+Wasmtime engines, even after their last store was destroyed. The probe's seed
+therefore left three engine modules mapped through every later preparation.
 
-Separate perf-stat process medians: page user-mode faults **16,990 -> 16,905**
-(-0.50%), instructions **1,846,617,265 -> 1,851,839,395** (+0.28%), user cycles
-**903,670,375 -> 905,974,117** (+0.25%). Print user-mode faults 2,003 -> 2,006;
-instructions -0.003%, cycles -0.065%. ELF bytes 116,223,192 -> 116,223,768
-(+576). No generated guest layout/code change is expected.
+Now each embedding State allocates its four module slots only after first
+successful engine loading. A bounded process cache holds at most 16 weak
+module entries, prunes expired entries at lookup and checks exact Wasmtime
+Engine identity before sharing. Overlapping stores share modules. The final
+store owner's destruction drops the extra code/type roots. Guest instances
+still retain Wasmtime's own module references for their lifetime.
 
-The runtime-path reduction is established; a whole-process fault or speed win
-is not. Process fault ranges overlap (page 17,509–17,799 before,
-17,414–17,758 after). Sys medians are higher, with overlapping ranges
-27.929–44.805 / 27.844–53.643 ms. An earlier seven-pair run also had overlapping
-process results and noisier cycles; retain the 25-pair result without claiming
-quiet-host timing precision. These are not release-profile gate measurements.
+Per store: an eight-byte optional owner field, a 32-byte slot allocation when
+an engine loads, and one Arc wrapper per shared live module. No guest data,
+wire format, lazy cache identity or script source ownership changes. No new
+background worker, timer, guest crossing or hot guest-call branch is added.
+The process index retains at most 16 weak wrappers and 16 index entries
+(under 1 KiB of payload on x86_64, excluding allocator overhead). Expired
+wrappers contain no live Module or Engine. Guest code bytes are unchanged.
 
-Fresh leaf-symbol attribution (`perf record -e page-faults:u -c 1`, zero lost
-samples): page GC faults **563 -> 371**, all page faults **17,011 -> 16,923**.
-This avoids relying on unavailable frame-pointer call stacks in the ordinary
-agent build. A separate diagnostic trace reports first-collection promoted
-bytes **760,424 -> 0**, final GC residency **4,194,304 -> 3,842,048 bytes**,
-with four collections in both cases (four minors -> one full plus three minors).
-Traced live occupancy is identical after each corresponding collection.
+Sequential stores with no overlap now reload native modules from the existing
+private cache. If that cache is unavailable, they recompile. This is the main
+performance risk; active-store sharing and disk-cache compatibility remain.
+An engine module itself can stay alive through a Wasmtime instance even if
+host State is extracted; the weak sharing index may then miss it, safely.
 
-Evidence: `target/fault-bootstrap/{repeat25-cli.json,measure25.log,measure.py}`,
-`attribute-{before,final}-{page,print}.{data,txt}`, `trace-{before,final}.log`,
-focused test logs, and retained `cli-before` / `cli-final`. Measurements use
-wait4 as the RSS tool does; the preparation-only probe is unaffected by this
-execution change and was not measured.
+## Validation and handoff
 
-Remaining costs: later nursery promotion, newly allocated guest objects, guest
-unit data copies and preparation allocations. Guest-data mapping needs a
-supported engine image API with COW, alignment, lifetime and per-realm mutation
-isolation; raw MAP_FIXED replacement would violate memory ownership. Broader
-nursery sizing/placement changes require workload evidence beyond this session.
+Agent-profile attribution after the change: warmed engine-artifact Rss at
+fixed-runtime-ready is 2,240 -> 0 KiB. Requested live Rust heap is
+3,776,097 -> 3,660,314 bytes (-113 KiB). This confirms removal of the roots;
+it is not evidence of lower release peak RSS. Executable residency also varies
+with layout between these diagnostic binaries, so total RSS is not attributed
+solely to this change. Raw smaps are in smaps-{before,after}-warm/000.smaps.
+
+Focused Rust checks cover overlapping store owners, last-owner destruction,
+reload, distinct Engine registries, actual first-use module installation,
+all four engines and unavailable-host behavior. See test-engines.log.
+An initial filter placed before `--` started an unfiltered lib run; it was
+terminated and replaced with focused invocations. No checkpoint suite passed
+or is claimed here. Run the integrator's normal lane-check after this commit.
+
+Integrator Test262 directories: `built-ins/RegExp/prototype/test`,
+`built-ins/String/prototype/normalize`, `intl402/NumberFormat`,
+`built-ins/Temporal/Instant` (choose the lane-check selections as appropriate).
+No Test262 runner, adapter, gate, agent script or progress ledger was edited.
+
+The <=20 MB preparation peak target is **not established**. Dropping idle
+roots reduces retained mappings, but cannot erase the seed's earlier high-water
+mark. The remaining large difference is executable code and runtime/entry
+artifacts, rather than allocator slack. A broader code-locality/shared-entry
+change needs release mapping and instruction evidence; extending a CLI-only
+linker hint to the probe would not improve Bowser's embedded library.
+
+Leave print(0), dom-shim, base and page peak/fault/instruction measurements to
+the integrator, as requested. No four-workload improvement is claimed.

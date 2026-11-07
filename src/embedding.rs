@@ -6,6 +6,7 @@ pub struct State {
     pub(crate) temporal: Option<Box<crate::temporal::Zones>>,
     pub(crate) weak_limit: usize,
     pub(crate) intl_payload: Option<ferroscript_intl_host::Payload>,
+    pub(crate) engine_modules: Option<Box<crate::engines::StoreModules>>,
     pub(crate) lazy_profiles: Option<Vec<LazyCompilation>>,
     pub(crate) lazy_totals: LazyTotals,
     lazy_promotion: Option<Vec<u64>>,
@@ -50,7 +51,7 @@ impl Default for State {
 }
 impl State {
     pub fn with_weak_limit(limit: usize) -> Self {
-        Self { dynamic: None, weak: Default::default(), temporal: None, intl_payload: None, weak_limit: limit, lazy_profiles: None, lazy_totals: LazyTotals::default(), lazy_promotion: None }
+        Self { dynamic: None, weak: Default::default(), temporal: None, intl_payload: None, engine_modules: None, weak_limit: limit, lazy_profiles: None, lazy_totals: LazyTotals::default(), lazy_promotion: None }
     }
 
     /// Disabled by default. At most 128 compilations and 256 phases per
