@@ -1,97 +1,135 @@
-# Preparation: retire semantic tables before bytecode emission
+# Streaming preparation: binding pre-scan
 
-Branch `agent/mem-prep`, merged `test262/trunk` at session start. This is the
-first semantic-lifetime step toward streaming preparation. It does **not**
-stream or release the whole-script AST, and the 60 MB / 14k-fault target is
-not established.
+Branch `agent/mem-prep`; session merge `42406ff0` brought in `910c4b9f`.
+`acb0f56b` preserves production deferred-body packets while streaming. This
+session also wires an **off-by-default binding pre-scan** into preparation.
+**Catalog construction and bytecode emission still use the whole-file fallback.
+The end-to-end RSS/fault goal is not achieved.**
 
-## Change and ownership
+## Interface, ownership and current scope
 
-After full parsing, early-error checking, capture/catalog construction and class
-initializer emission, direct preparation of scripts >=128 KiB transfers its
-reference vector into compact emission metadata and destroys the full oxc
-`Scoping`. The semantic arena, symbol tables, resolved-use lists, unresolved-name
-maps and per-scope hash maps no longer overlap root/reachable-body emission.
-The large-script semantic tables are not returned to the preparation pool.
+Set `FERROSCRIPT_STREAM_SCOPE_BODIES=30` for base.js or `838` for TypeScript;
+values are sorted opening-brace byte offsets. An empty value scans only the
+script root. Offset selection remains explicit, not a source-name heuristic.
+Every opt-in attempt logs a fallback reason; successful scans log
+`fallback=summary-only` and their statement/deferred/binding counts.
 
-Emission borrows names, scope ancestry, binding ownership and capture flags from
-the existing immutable function catalog. It retains two dense flags vectors and
-a lazy source-independent binding index. Scopes with at most eight bindings
-scan the existing catalog slice. A first wider lookup copies the flat `u32`
-index and allocates one sorted-state byte per scope; each queried wide slice is
-sorted once for binary search. This does not reorder catalog bindings or static
-names. Reference IDs and the original vector allocation remain unchanged.
-No AST/source copy, persistent cache, host/Wasm crossing or serialized-format
-change is introduced. The lazy cache identity therefore does not need a bump.
+`Parser::parse_statements` now keeps general deferred-body preparsing enabled.
+A statement callback borrows its sorted scope packets, function ranges and
+static names. Those buffers are truncated before the statement arena resets;
+live parent prefixes remain intact. Index buffers above 2 MiB shrink after use.
+Selected lists and preparsable ancestors containing them remain eager. Literal-
+only preparsing and allocation profiling remain disabled on this API.
 
-Small scripts keep their existing semantic lease and pool behavior. Both paths
-use the same emitter through a private scope-facts adapter. For comparison,
-`FERROSCRIPT_EMISSION_SCOPES=full` keeps the full tables;
-`FERROSCRIPT_EMISSION_SCOPES=compact` forces retirement even on small scripts.
-These switches do not change bytecode layout or runtime policy.
+The pre-scan runs ordinary semantic analysis per statement through
+`SemanticBuilder::with_streamed_statements`. Four small context headers borrow
+the live statement: no AST clone, expression copy or complete-list AST remains.
+Anonymous headers introduce no fake global binding. Scan-local semantic tables
+are cleared between statements and retained only while total capacity <=2 MiB;
+there is no new thread-local cache. Oversized live statements may exceed that
+limit, then release their reusable capacity.
 
-Diagnostic accounting snapshots per-scope payload attribution before retirement.
-`FERROSCRIPT_PREPARSE_STATS=1` now includes
-`emission_semantic_capacity_bytes`, alongside the original pre-emission semantic
-capacity. Diagnostics do not keep the retired tables alive.
+For base, 6,992 statements retain 6,548 list bindings while 11,531 functions
+remain deferred; TypeScript has 5,326 statements, 5,173 bindings and 14,084
+deferred functions. Largest live statement storage is 367,840 / 2,857,360 bytes;
+the four headers use 768 bytes. Each statement still creates fresh semantic
+builder ancestry/unresolved scratch; only the scoping tables are pooled.
 
-## Cost model and remaining work
+Owned list facts contain decoded names, declaration spans/flags and grouped
+read/write uses. Selected headers supply parameters/self names. Resolution runs
+only after all sibling declarations arrive, marking nested-function captures
+and propagating unresolved uses to the parent list. Cross-statement lexical
+conflicts, dynamic with/eval, selected lexical/non-simple parameter contexts,
+parser diagnostics, rewinds and missing bodies take the general fallback.
 
-The previous lane accounting attributed ~8.6 MB of semantic capacity and ~6.2 MB
-of full-body bytecode capacity to base.js. This change shortens their overlap;
-these historical counts are not new measurements. The reference buffer is
-transferred, flags are copied once, and the name index materializes only on a
-wide lookup. Sorting visits only queried scopes. Everything dies at the compilation boundary.
+These facts are **not a complete early-error or capture/catalog stencil**.
+Enclosing contextual checks, implicit arguments/this/super/private environments,
+field initializer callbacks, ordered function hoists and canonical semantic/
+catalog IDs still need integration. No summary enters executable emission or
+replaces complete source validation. No unit format/cache identity changes.
 
-Expected benefit: less live semantic storage while bytecode grows. Peak RSS and
-process/windowed faults may behave differently because allocator reuse and
-mapping release matter. Warm large-script preparation loses semantic-table
-reuse, and sorting adds preparation instructions. Measure both cold and warm
-preparation, small/large payloads and relevant concurrency before asserting a win.
+## Measurements
 
-Base.js is dominated by one large IIFE. Splitting only the outer script's two
-statements will not release its main AST. The next structural step must handle
-statement lifetimes inside that eager function body, preserve forward binding
-resolution and Annex B hoisting, and avoid parsing executable syntax twice.
-The whole-script parse/semantic peak still exists in this commit.
+CPU 18 under `/data/ferro-agents/tools/.measure-cpu-18.lock`. Seven RSS/timing
+runs (least peak, median process faults/timing), three acknowledged perf windows
+(median instructions). Runtime caches use absolute directories. Both sources
+keep production deferred-body preparsing on. `PROBE_STOP_AFTER_PHASE=1` in
+`examples/tier0_prepare` terminates at the requested completed phase, before
+later allocations overwrite its process high-water mark.
 
-## Validation
+The scope scan performs semantic binding work as well as parsing; the parse
+row alone does not. These are different intermediate stages, **not equivalent
+complete preparations**. Runtime setup/source and earlier phases contribute to
+RSS/process faults; instructions and milliseconds cover only the named window.
 
-Focused scope-transfer oracles passed with base.js and typescript.js as extra
-inputs. They compare every scope's lookup/count/parent/flags, every symbol's
-name/owner/flags, and every reference's resolved symbol/scope against the full
-semantic tables. The transferred reference buffer keeps its address. Diagnostic
-payload snapshots also match the original attribution.
+| Bowser phase | Peak MiB | Process faults | Window ms | G instructions |
+| --- | ---: | ---: | ---: | ---: |
+| base parse | 58.53 | 9,424 | 45.44 | 0.334205 |
+| base scopes | 65.57 | 11,553 | 26.52 | 0.080249 |
+| base catalog | 69.98 | 12,693 | 26.02 | 0.084829 |
+| base scan | 37.88 | 4,189 | 61.09 | 0.458264 |
+| typescript parse | 72.05 | 12,860 | 72.31 | 0.492428 |
+| typescript scopes | 86.29 | 16,539 | 26.73 | 0.101312 |
+| typescript catalog | 93.25 | 18,931 | 39.52 | 0.173956 |
+| typescript scan | 57.64 | 9,499 | 104.08 | 0.641670 |
 
-The packed creation-plan oracle passed. Forced-compact filtered corpora with
-`FERROSCRIPT_CHECK_ENCODE=1` passed in both compiler configurations:
+Real preparation still performs the scan **plus** the general compiler when
+opted in; it is a CPU regression and must stay disabled. Its resident-memory
+numbers include allocator warming from the extra pass, not just AST lifetime.
 
-- linked threshold 2: 44 cases, 740 interpreter entries, 218 compilations;
-- independent `inf`: 44 cases, zero regressions, zero native heat promotions or
-  first-use contexts.
+| Bowser preparation | Default G instructions | Opt-in G instructions | Opt-in MiB | Opt-in process faults |
+| --- | ---: | ---: | ---: | ---: |
+| base | 0.851054 | 1.310106 | 70.61 | 17,483 |
+| typescript | 1.300484 | 1.945054 | 96.00 | 25,079 |
 
-Filter: `tier0-emission-scopes,tier0-preparse,tier0-annex,tier0-arguments,`
-`tier0-class-context,tier0-class-field-captures`.
-The new `tests/js/tier0-emission-scopes.js` also passed as an ordinary whole
-module with default and unoptimized compilation. It covers forward/shared
-captures, lexical shadowing, Annex B copies, mapped arguments, class self/private
-captures and iteration bindings.
+Pinned supplied main binaries resolve to `41c09d51`, not the brief's old
+`9ac4339f`. The branch contains other upstream changes; default-path deltas
+cannot be attributed to enabling streaming. Small-script RSS varies by several
+MiB on this host; do not treat those deltas as wins.
 
-Local Test262: `language/expressions/class` and `annexB/language`, default and
-optimized: 8,903 / 8,905 variants pass in each; two unsupported compiler variants.
-No runtime failures. Full corpora and completed full `--lib` remain integrator
-checks. A misplaced filter initially started full `--lib`; that run was stopped
-and is not counted as validation.
+`tools/vs-quickjs.py`, seven runs: wall is median, RSS least, faults median.
+Repeated wall measurements were noisy (including substantial descheduling);
+no end-to-end speed win is established by the main/branch wall differences.
 
-## Integrator handoff
+| Workload | Main wall / MiB / faults | Branch wall / MiB / faults | QuickJS wall / MiB / faults |
+| --- | --- | --- | --- |
+| base | 0.408s / 71.4 / 19,177 | 0.191s / 70.1 / 18,633 | 0.229s / 35.0 / 8,604 |
+| typescript | 0.996s / 96.2 / 26,384 | 0.402s / 94.8 / 25,978 | 0.371s / 66.2 / 16,638 |
+| page | 0.307s / 63.8 / 16,938 | 0.270s / 65.0 / 16,560 | 0.245s / 35.0 / 8,653 |
 
-Run lane-check measurements against main for base.js and typescript.js: process
-and windowed faults, peak RSS, user/sys time and instructions. No performance
-measurements or checkpoint gates were run in this session, per the lane contract.
-No improvement to those metrics is claimed yet.
+Default Bowser instructions main -> branch: base 0.853199 -> 0.851054G; TypeScript 1.296987 -> 1.300484G.
+Page main: 1.165584G instructions. Page candidate: 1.158620G instructions. Page candidate-scan: 1.611605G instructions.
+Opt-in page: 0.262s, 64.74 MiB, 16,353 faults; check output `object,object,object,undefined`.
 
-Merge-queue Test262 directories: `language/statements`,
-`language/expressions/class`, `annexB/language`, at both settings.
-Use the forced-compact switch when exercising the compact path on small inputs.
-Logs are under `target/mem-prep-stream/`. No gate, runner, adapter or progress
-ledger was modified.
+Receipts: `target/mem-prep-summary/{rss,perf,vsq,vsq-main,scan,page-perf}`.
+CLI ELF text main -> branch: 71,684,999 -> 71,831,557 bytes (+0.21%);
+data +1,416, bss +3,448 bytes, including upstream merges. Default/opt-in fixture
+unit sizes match (base 1,474,466, TypeScript 1,936,529 bytes; native text 4,096).
+Fixed runtime/code, source/lexer storage, largest live statement, semantic and
+catalog data, emitted buffers and allocator capacity remain material costs.
+
+## Validation and next step
+
+Ten focused parser/summary tests pass, including deferred packet lifetime,
+10,000 deferred statements with bounded storage, nested selected lists, rewinds,
+lexical conflicts, hoists, named functions and artificial-wrapper-name collisions.
+External full-AST oracles for base and TypeScript match selected-list binding
+sets and nested-function capture marks. Five isolated early-error tests pass.
+The new JS regression passes both compiler configurations. Encode-checked linked
+corpus: 38 selected cases at threshold 2; independent corpus: 38 at `inf`, zero
+regressions/native compilations. Filter: `tier0-stream-scope-summary,tier0-statement-regions,tier0-preparse`.
+Test262 `language/statements/block` and `annexB/language/statements/if`: 42/42
+variants pass in default and optimized settings. `scripts/agents.py check --path .`
+passes. The earlier unmerged statement-region experiment remains disabled
+(`FERROSCRIPT_STATEMENT_REGIONS`); retain its integrator selections
+`language/statements/try` and `language/expressions/class/elements` (not rerun here).
+Full `--lib`, full corpora, language/annexB and performance gates remain
+integrator checks; they were not run as lane checkpoints.
+
+Next: preserve ordered hoist/header and enclosing-context facts, assign stable
+scope/binding/catalog IDs from the summaries, and feed streamed statements to
+catalog/emission with transaction rollback. Per-statement semantic IDs currently
+die with their statements; grouped list binding facts alone cannot replace the
+emitter's scope layout. Keep deferred-body preparsing and the checked fallback.
+The measured intermediate peak/fault reduction supports that work, but does not
+establish the final preparation peak or a QuickJS memory win.

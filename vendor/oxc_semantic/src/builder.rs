@@ -106,6 +106,7 @@ pub struct SemanticBuilder<'a> {
     jsdoc: JSDocBuilder<'a>,
     stats: Option<Stats>,
     preparsed_scopes: &'a [oxc_ast::preparse::ScopeSummary<'a>],
+    streamed_statements: Option<(Option<u32>, &'a [Statement<'a>])>,
     excess_capacity: f64,
 
     /// Should enum member values be evaluated?
@@ -172,6 +173,7 @@ impl<'a> SemanticBuilder<'a> {
             jsdoc: JSDocBuilder::default(),
             stats: None,
             preparsed_scopes: &[],
+            streamed_statements: None,
             excess_capacity: 0.0,
             enum_eval: false,
             check_syntax_error: false,
@@ -195,6 +197,18 @@ impl<'a> SemanticBuilder<'a> {
     #[must_use]
     pub fn with_preparsed_scopes(mut self, scopes: &'a [oxc_ast::preparse::ScopeSummary<'a>]) -> Self {
         self.preparsed_scopes = scopes;
+        self
+    }
+
+    /// Visit a borrowed statement list in place of an empty program/body header.
+    /// The header supplies source, directives, parameters and enclosing context;
+    /// all AST borrows have the same lifetime as an ordinary `build` call.
+    /// `None` selects the program; `Some(start)` selects a function body span.
+    /// This is a fragment analysis, not whole-list early-error validation.
+    /// Explicit capacity stats override the small, growing fragment defaults.
+    pub fn with_streamed_statements(mut self, body: Option<u32>, statements: &'a [Statement<'a>]) -> Self {
+        self.streamed_statements = Some((body, statements));
+        self.stats.get_or_insert(Stats::new(0, 16, 32, 64));
         self
     }
 
@@ -1051,7 +1065,10 @@ impl<'a> Visit<'a> for SemanticBuilder<'a> {
             self.visit_directive(directive);
         }
 
-        self.visit_statements(&program.body);
+        if let Some((None, statements)) = self.streamed_statements {
+            debug_assert!(program.body.is_empty());
+            for statement in statements { self.visit_statement(statement); }
+        } else { self.visit_statements(&program.body); }
 
         /* cfg */
         control_flow!(self, |cfg| cfg.release_error_harness(error_harness));
@@ -2156,6 +2173,17 @@ impl<'a> Visit<'a> for SemanticBuilder<'a> {
     }
 
     fn visit_function_body(&mut self, body: &FunctionBody<'a>) {
+        if let Some((Some(start), statements)) = self.streamed_statements
+            && start == body.span.start
+        {
+            debug_assert!(body.statements.is_empty());
+            let kind = AstKind::FunctionBody(self.alloc(body));
+            self.enter_node(kind);
+            self.visit_directives(&body.directives);
+            for statement in statements { self.visit_statement(statement); }
+            self.leave_node(kind);
+            return;
+        }
         if let Ok(index) = self.preparsed_scopes.binary_search_by_key(&body.span.start, |s| s.span.start) {
             let packet = &self.preparsed_scopes[index];
             self.scoping.reserve_bindings(self.current_scope_id, packet.declarations.len());

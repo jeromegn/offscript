@@ -38,8 +38,11 @@ pub(crate) fn semantics(context: Context<'_>) -> oxc_semantic::SemanticBuilder<'
 /// come from parser construction, including scope packets and cloned bodies.
 /// Scope counts still use the bounded source/arena hint; growth stays valid.
 pub(crate) fn capacity_stats(source: &str, arena: &oxc_allocator::Allocator, identifiers: (u32, u32)) -> oxc_semantic::Stats {
-    let ast_bytes = arena.used_bytes();
-    let bytes = source.len().min(ast_bytes);
+    capacity_stats_bytes(source.len(), arena.used_bytes(), identifiers)
+}
+
+pub(crate) fn capacity_stats_bytes(source_bytes: usize, ast_bytes: usize, identifiers: (u32, u32)) -> oxc_semantic::Stats {
+    let bytes = source_bytes.min(ast_bytes);
     let scopes = (bytes / 64).min(ast_bytes / 1024).max(16);
     let scopes = if bytes >= 128 << 10 { scopes.next_power_of_two() } else { scopes };
     oxc_semantic::Stats::new(0, scopes as u32, identifiers.0, identifiers.1)

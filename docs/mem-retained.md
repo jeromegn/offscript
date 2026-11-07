@@ -1,136 +1,129 @@
-# Startup: precompute embedded engine identities
+# Startup floor: allocator policy and rejected packed names
 
-Branch `agent/mem-retained`, based on `8719edc2`; opening merge of
-`test262/trunk` was already up to date. One deliverable: native engine cache
-hits no longer scan the embedded Wasm images. The parked nursery change stays
-reverted. The preceding store-owned module lifetime change remains intact.
+Branch `agent/mem-retained`; trunk merged at `6fc84d2c`.
+Retains `0b07942e` (owned runtime-cache reads) and `cc2d21d8`
+(opt-in glibc preparation profile). This session adds a decoding regression and
+records a rejected optimization; it makes no production runtime change.
 
-## Cost and change
+## Floor attribution
 
-`engines::compile` previously passed each immutable embedded image through
-`sha256` before trying its native cache entry. The preparation probe's fixed
-seed uses RegExp, Intl and Temporal even for print(0), scanning 991,508 bytes
-per process. Sequential stores that reload an expired weak module repeat this
-work. The ASCII normalization seed does not load the normalizer.
+Original matching-build, first-stdout smaps at `9ac4339f` are retained in
+`target/bowser-floor/{probe-main,cli-main}/live.smaps`.
+Resident KiB, Bowser probe / tiered CLI:
 
-`build.rs` now computes all four SHA-256 strings from the exact input files,
-with Cargo change tracking for each image. Each private engine Spec carries
-its generated identity. Cache lookup uses that string; only a cache miss
-passes the embedded image to Wasmtime. Filenames still bind the executable,
-exact Wasm SHA-256 and Wasmtime configuration. No artifact format, public API,
-unit identity, runtime behavior or guest code changed.
+| Group | Probe | CLI | Difference |
+| --- | ---: | ---: | ---: |
+| Host executable code | 12,076 | 7,260 | 4,816 |
+| Host executable data | 4,592 | 3,080 | 1,512 |
+| Native artifacts | 8,356 | 3,932 | 4,424 |
+| Runtime manifest | 1,080 | 356 | 724 |
+| Anonymous | 4,788 | 3,640 | 1,148 |
+| Other | 2,288 | 2,436 | -148 |
 
-Runtime fixed cost: four 16-byte string fields and 256 digest characters,
-plus alignment. Three warm seed loads avoid three temporary 64-byte digest
-Strings as well as the scans; cache-name allocation remains. The build script
-reads one image at a time (largest 350,163 bytes). There is no runtime cache,
-new root, queue, copied image, host/Wasm crossing or environment branch.
+The snapshot gap is 12,476 KiB; the historical ~15 MB peak gap includes
+layout/timing noise. The probe warms Temporal (796 KiB resident artifact),
+Intl (888 KiB), and regex (660 KiB), retains public runtime Wasm bytes and a
+larger manifest view, and creates another Store. CLI print uses metadata-only
+views and no optional engines. `docs/fault-sites.md` has call-path attribution:
+runtime-byte copy 366 pages (already improved), module decode 61, type
+registration 50, function references 55, and guest collection 84.
 
-## Attribution
+## Allocator result retained from the prior session
 
-Fresh release snapshots at the first stdout write, Bowser configuration,
-fixed caches warm. An LD_PRELOAD diagnostic saves smaps and present executable
-file pages from pagemap. These snapshots are live residency, not peak RSS.
-The same hook was used for both binaries. Fault addresses were recorded with
-`perf record -e page-faults:u -c 1 -d --call-graph fp --user-callchains`.
-Release callchains are partial; addresses independently identify the exact
-embedded blobs and the SHA-256 digest leaf. See the earlier frame-pointer
-allocation attribution in [fault-sites.md](fault-sites.md).
+`native_allocator::configure_system_allocator_for_preparation()` applies
+`mallopt(M_MMAP_THRESHOLD, 4 MiB)`, keeping trimming/top padding unchanged.
+It is unsafe and opt-in: glibc documents mallopt as MT-Unsafe, so call only
+in single-threaded startup before other threads. A library initializer cannot
+safely impose this process-wide policy in a multithreaded embedding.
+Explicit glibc environment settings suppress it; other platforms return false.
+`probe-glibc-allocator` enables it in the probe before spawning its worker.
 
-| Host image region | Before / after resident KiB |
-| --- | ---: |
-| Text | 11,719.9 / 11,699.7 |
-| Read-only data | 3,146.1 / 2,262.5 |
-| Dynamic relocation records | 839.3 / 839.5 |
-| Relocated read-only data | 517.7 / 517.8 |
+Prior isolated nine-pair cold base/TS results: faults 19,093 -> 17,428 and
+26,215 -> 24,035; least peak KiB 75,884 -> 71,156 and 101,020 -> 99,684.
+Embedding page faults 22,027 -> 20,434, sys 47.8 -> 43.8 ms.
+Warm repeated preparation increased faults while lowering retention.
+Jemalloc saved more cold faults but raised base/TS peak RSS by 12-16 MiB;
+512 KiB/1 MiB oversize settings still raised RSS by 14-18 MiB.
+Neither policy warrants becoming an unconditional embedding default.
+Raw prior evidence: `target/allocator-floor/`.
 
-Embedded regex/Temporal/Intl images have 16 directly attributed faults before,
-zero after. Their resident bytes fall from 991,508 to 134,015; neighboring
-accesses still bring in parts of those images. Whole host read-only residency
-falls 904,832 bytes (883.6 KiB). This establishes avoided host data touches.
+## Rejected decoding experiment
 
-The remaining text floor spans Ferroscript (2.48 MB), core (1.79 MB), alloc
-(1.00 MB), Wast (0.67 MB), Wasmtime (0.62 MB), hashbrown (0.50 MB), parsers
-and other crates. Present bytes include cold neighbors from fault-around.
-Before-change fault leaves include memmove 452, sysmalloc 251, malloc 101,
-loader relocation 167, first minor GC 82 and funcref initialization 58.
-These are sample counts, not unique pages, allocation sizes or RSS.
+Decoded StringPool names previously each owned a Box<str>. The candidate
+copies decoder string views into one immutable UTF-8 buffer plus usize ends,
+keeping the compact sorted atom index. Serialized bytes and atom indices are
+unchanged. Inserting a missing name materializes the established mutable pool;
+clones own their strings independently. No cross-engine cache or extra root.
+Type canonicalization and Wasm/unit formats are unchanged; no identity bump.
 
-The public runtime image copy, module/type decoding, function references,
-manifest index and runtime instantiation remain. The ELF placement experiment
-is retained only in scratch; no placement annotations ship in this change.
-A DWARF attempt lost samples and found no usable hash stacks; it is excluded.
+The actual cached runtime has 5,590 names / 150,826 UTF-8 bytes. On this 64-bit
+glibc layout, individual string chunks plus fat pointers occupy approximately
+329,856 bytes versus 195,546 packed bytes plus ends (both exclude the unchanged
+22,360-byte sorted index). This is a layout estimate, not an RSS measurement.
+Decoder allocation traffic drops from thousands of individual allocations to
+bounded geometric buffer growth. The final exact-size string can realloc;
+mutable fallback temporarily owns both representations. No new retention pool.
 
-## Measurements
+Scratch, frozen binaries/hashes, raw samples, logs and pool-size parser:
+`target/startup-decode/`. Current main references resolve to `41c09d51`.
+Measurements use CPU 18 under `/data/ferro-agents/tools/.measure-cpu-18.lock`,
+one compiler/Rayon thread, no concurrent builds/tests of this lane.
 
-Release executables built through `scripts/agent-cargo.sh rustc --release`.
-One compiler/Rayon thread, quick units, CPU 18 or 19 under the host measurement
-flock. Source-cold inputs and warm fixed runtimes. Timings were noisy; no wall
-or CPU speedup is claimed. Scratch receipts and helpers: `target/host-floor/`.
+First isolated nine-pair results (before / packed):
 
-Nine interleaved preparation pairs from `tools/rss-measure.py`: least peak RSS
-and median process minor faults. Reference is the supplied main probe
-(`9ac4339f`); page is nine interleaved release CLI pairs, copied runtime-only
-caches and identical checked output.
+| Workload | Faults | Least peak KiB | Sys ms |
+| --- | ---: | ---: | ---: |
+| print | 1,969 / 1,978 | 40,228 / 39,644 | 4.84 / 4.81 |
+| base | 18,481 / 18,403 | 69,012 / 79,404 | 35.90 / 33.91 |
+| TS | 25,824 / 25,743 | 101,736 / 103,892 | 47.76 / 46.75 |
 
-| Workload | Main / lane peak KiB | Main / lane faults |
-| --- | ---: | ---: |
-| print(0) preparation | 34,300 / 34,968 | 2,170 / 2,115 |
-| dom-shim preparation | 34,944 / 34,840 | 2,244 / 2,168 |
-| base preparation | 80,564 / 78,620 | 19,142 / 19,013 |
-| page | 65,200 / 66,308 | 17,093 / 17,098 |
+A reversed-order, 21-pair repeat (before / packed):
 
-Peak RSS is mixed against main. Independent seeds varied by several MiB;
-the page and print rows above must not be described as peak-memory wins.
-An isolated nine-pair comparison against this session's pre-change binary
-removes the preceding module-lifetime change:
+| Workload | Faults | Least peak KiB | User + sys ms |
+| --- | ---: | ---: | ---: |
+| print | 2,172 / 2,143 | 31,964 / 32,068 | 14.73 / 14.00 |
+| base | 18,603 / 18,570 | 71,820 / 71,704 | 167.89 / 167.86 |
+| TS | 25,938 / 25,901 | 97,256 / 97,316 | 252.52 / 252.08 |
 
-| Preparation | Before / after peak KiB | Before / after faults |
-| --- | ---: | ---: |
-| print(0) | 32,516 / 31,260 | 2,182 / 2,176 |
-| dom-shim | 32,252 / 31,536 | 2,224 / 2,228 |
-| base | 76,372 / 74,996 | 19,058 / 19,066 |
+The first base RSS gap did not repeat. The repeat's base/TS fault cuts are only
+0.18% / 0.14%; RSS and total CPU are effectively unchanged. Preparation
+instructions (three pairs, Bowser): base 841.455M -> 845.373M (+0.47%), TS
+1,285.426M -> 1,292.327M (+0.54%). These windows exclude startup decoding.
+Reduced allocation calls alone do not justify extra representation state and
+lookup branches. The candidate was reverted; its patch is retained as
+`target/startup-decode/packed-names.patch`. A preliminary relative-work-path
+repeat missed all disk caches and was terminated/discarded. Only the absolute
+`rss-reversed-fixed.json` repeat above is valid.
 
-Whole-process perf stat, interleaved on CPU 18, seven pairs for small inputs
-and three for base (startup is included):
+Seven-run `vs-quickjs.py` **rejected candidate** / main / QuickJS:
 
-| Preparation | Main / pre-change / lane instructions, millions |
-| --- | ---: |
-| print(0) | 78.589 / 79.068 / 76.515 |
-| dom-shim | 81.550 / 82.036 / 79.491 |
-| base | 932.096 / 935.195 / 932.598 |
+| Workload | Wall s | Peak MiB | Faults |
+| --- | --- | --- | --- |
+| print | .014 / .011 / .002 | 34.2 / 34.5 / 15.3 | 2,101 / 2,119 / 233 |
+| base | .173 / .147 / .164 | 72.9 / 75.4 / 34.9 | 18,530 / 19,073 / 8,603 |
+| TS | .226 / .217 / .221 | 98.1 / 97.7 / 66.2 | 25,862 / 26,386 / 16,638 |
+| CLI page | .163 / .161 / .153 | 65.1 / 66.5 / 35.1 | 16,595 / 17,112 / 8,652 |
 
-Print instructions improve 3.23% against the pre-change binary, 2.64% against
-main. The host-data and instruction reductions are the established wins.
-The standard vs-QuickJS run still trails QuickJS's small-script floor; its
-complete table is in `vsq-hashes.log` and `vsq-hashes/vs-quickjs.json`.
-Preparation-window measurements are recorded separately; they exclude the
-fixed seed and therefore are not the measurement of this startup saving.
-Three-pair base total windows: CLI 845.680 -> 848.426 million instructions,
-Bowser 845.724 -> 848.443 million (+0.32% against main, including the preceding
-module-lifetime change). Window faults: CLI 15,609 -> 15,642; Bowser
-15,655 -> 15,639. Print Bowser window instructions: 137,758 -> 138,006.
+QuickJS columns come from the candidate run. Host conditions differed between
+runs: main's QuickJS base was .145 s. Main comparisons include merged trunk,
+so their reductions cannot be attributed wholly to this decoding experiment.
+No broad wall-time or RSS win is established.
 
-ELF size audit, pre-change -> lane probe: file 64,513,984 -> 64,515,832 bytes;
-executable sections 37,425,880 -> 37,425,752; rodata 9,783,424 -> 9,783,808.
-Reduced resident data is not reduced executable file size.
+## Checks and next target
 
-## Correctness and handoff
+Focused string-pool regression covers Unicode/empty strings, duplicate
+interning, stable atoms, cloning after original drop, mutation and exact wire
+roundtrip. Wasmtime quick serialize/link/run and every supported collector's
+non-collecting-import checks pass on the candidate. Test262 `language/statements/debugger`
+passes 4/4 both normal and optimized on the candidate. The restored production
+code also passes the focused regression (1/1) and optimized debugger (4/4).
+Agent check and diff check pass.
+An accidentally unfiltered lib run was terminated; no full gate was completed.
 
-- All five `engines::tests` pass: generated hashes match the embedded bytes,
-  overlapping-store ownership/reload, first use, all engines and missing host.
-- `check --lib --no-default-features` passes for the embedding configuration.
-- Filtered `tier0-eval-expressions` corpus passes at threshold 2, both compiler
-  optimization settings, with `FERROSCRIPT_CHECK_ENCODE=1`.
-- `scripts/agents.py check --path .` and `git diff --check` pass.
+No new runtime win is claimed. Do not enable the packed decoder or treat its
+main-relative results as this branch's shipped behavior. The old startup
+allocator profile remains opt-in, with the previous tradeoffs above.
 
-Integrator Test262 selections: `built-ins/RegExp/prototype/test`,
-`intl402/NumberFormat`, `built-ins/Temporal/Instant`,
-`built-ins/String/prototype/normalize`. No checkpoint gates or Test262 run here.
-
-Risk: a missing build-input dependency could stale a generated digest; all
-four inputs are explicitly tracked and the hash/content test checks them.
-Cache misses still compile the full embedded bytes. CLI print without engines
-has no expected algorithmic improvement. Broader code locality and bootstrap
-encoding work needs execution profiles; residency alone includes cold code.
-Next: integrator gates, then investigate the remaining host text floor.
+Most of the floor is host/native code, not decoded names. Any broader decoded
+metadata sharing must preserve engine-specific canonicalized type identities.
+Do not count fewer allocation calls as proof of lower resident memory.

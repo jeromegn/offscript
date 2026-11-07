@@ -239,17 +239,26 @@ impl StoredBytes {
     }
 
     pub(crate) fn read(&self) -> Option<Vec<u8>> {
-        // Mapping can fail under address-space pressure. Positional I/O keeps
-        // the general fallback independent of other threads' file cursors.
-        match self.map() {
-            Some(mapping) => Some(mapping.as_ref().to_vec()),
-            None => {
-                use std::os::unix::fs::FileExt;
-                let mut bytes = vec![0; self.len];
-                self.file.read_exact_at(&mut bytes, 0).ok()?;
-                Some(bytes)
-            }
+        // An owned caller needs independent bytes, not a transient second
+        // resident copy in a file mapping. Positional I/O also keeps reads
+        // independent of other threads' file cursors.
+        let mut bytes = Vec::<u8>::with_capacity(self.len);
+        while bytes.len() < self.len {
+            let offset = bytes.len();
+            let remaining = self.len - offset;
+            let count = match rustix::io::pread(
+                &self.file, &mut bytes.spare_capacity_mut()[..remaining], offset as u64,
+            ) {
+                Ok((initialized, _)) => initialized.len(),
+                Err(rustix::io::Errno::INTR) => continue,
+                Err(_) => return None,
+            };
+            if count == 0 { return None; }
+            // pread initialized exactly this prefix of the spare capacity.
+            // Errors/EOF leave only the previously initialized prefix live.
+            unsafe { bytes.set_len(offset + count); }
         }
+        Some(bytes)
     }
 }
 
@@ -311,6 +320,32 @@ mod tests {
             }
         });
         drop(bytes);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn owned_reads_fill_spare_capacity_and_reject_truncation() {
+        let root = std::env::current_dir().unwrap().join("target")
+            .join(format!("runtime-owned-read-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let store = FileStore::in_root(&root).unwrap();
+        let name = "runtime-owned-read.wasm";
+        for length in [1, 4097, 1 << 20] {
+            let expected: Vec<u8> = (0..length).map(|i| (i % 251) as u8).collect();
+            store.write(name, &expected).unwrap();
+            let bytes = store.bytes(name, 2 << 20).unwrap();
+            let mut first = bytes.read().unwrap();
+            assert_eq!(first, expected);
+            first[0] ^= 0xff;
+            assert_eq!(bytes.read().unwrap(), expected);
+            // Simulate a corrupt cache file after the descriptor's length
+            // was recorded. A partial read must not publish spare capacity.
+            std::fs::OpenOptions::new().write(true)
+                .open(root.join("runtimes").join(name)).unwrap()
+                .set_len((length / 2) as u64).unwrap();
+            assert!(bytes.read().is_none());
+        }
+        drop(store);
         std::fs::remove_dir_all(root).unwrap();
     }
 
