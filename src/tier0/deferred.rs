@@ -674,6 +674,7 @@ pub(crate) fn place(
     let lexical = u32::from_le_bytes(header[20..24].try_into()?) & (1 << 12) != 0;
     if lexical {
         for &at in &body.context_ops {
+            let at = at as usize;
             code[at] = match code[at] {
                 n if n == Op::This as u8 => Op::DerivedThis,
                 n if n == Op::NewTarget as u8 => Op::LexicalNewTarget,
@@ -772,10 +773,12 @@ pub(crate) fn place(
             Ok(at)
         })
         .collect::<Result<Vec<_>>>()?;
-    for &(at, index) in &body.fixups {
+    for &offset in &body.fixups {
+        let (at, index) = Body::operand(&body.code, offset);
         code[at..at + 4].copy_from_slice(&keys[index as usize].to_le_bytes());
     }
-    for &(at, index) in &body.string_fixups {
+    for &offset in &body.string_fixups {
+        let (at, index) = Body::operand(&body.code, offset);
         code[at..at + 4].copy_from_slice(&literals[index].to_le_bytes());
     }
     let binding = |code: &mut [u8], at: usize, index: u32, flags: u32, release: bool| {
@@ -803,10 +806,12 @@ pub(crate) fn place(
             );
         }
     }
-    for &(at, layout) in &body.layout_fixups {
+    for &offset in &body.layout_fixups {
+        let (at, layout) = Body::operand(&body.code, offset);
         code[at..at + 4].copy_from_slice(&(start + layouts[layout] as u32).to_le_bytes());
     }
     for &at in &body.jumps {
+        let at = at as usize;
         let target = u32::from_le_bytes(code[at..at + 4].try_into()?);
         code[at..at + 4].copy_from_slice(
             &target
@@ -849,23 +854,22 @@ fn retained(body: &Body) -> usize {
             .iter()
             .map(|c| c.environments.capacity() * size_of::<usize>())
             .sum::<usize>()
-        + body.context_ops.capacity() * size_of::<usize>()
+        + body.context_ops.capacity() * size_of::<u32>()
         + body.layouts.capacity() * size_of::<LexicalLayout>()
         + body
             .layouts
             .iter()
             .map(|l| l.bindings.capacity() * size_of::<LexicalBinding>())
             .sum::<usize>()
-        + body.layout_fixups.capacity() * size_of::<(usize, usize)>()
-        + body.names.capacity() * size_of::<compact_str::CompactString>()
-        + body.names.iter().filter(|name| name.is_heap_allocated()).map(|name| name.capacity()).sum::<usize>()
-        + body.fixups.capacity() * size_of::<(usize, u32)>()
+        + body.layout_fixups.capacity() * size_of::<u32>()
+        + body.names.retained_bytes()
+        + body.fixups.capacity() * size_of::<u32>()
         + (body.scope_keys.capacity() + body.binding_flags.capacity()) * size_of::<u32>()
         + body.release.capacity()
         + body.strings.capacity() * size_of::<Vec<u16>>()
         + body.strings.iter().map(|s| s.capacity() * 2).sum::<usize>()
-        + body.string_fixups.capacity() * size_of::<(usize, usize)>()
-        + body.jumps.capacity() * size_of::<usize>()
+        + body.string_fixups.capacity() * size_of::<u32>()
+        + body.jumps.capacity() * size_of::<u32>()
 }
 
 pub(crate) fn cached(source: &str, kind: LazyKind, strict: bool) -> Option<std::sync::Arc<Body>> {
@@ -924,8 +928,7 @@ mod tests {
             let layout = |body: &Body| {
                 body.scope_keys
                     .iter()
-                    .map(|&key| &body.names[key as usize])
-                    .cloned()
+                    .map(|&key| body.names[key as usize].to_owned())
                     .collect::<Vec<_>>()
             };
             assert_eq!(layout(&plan), layout(&body));

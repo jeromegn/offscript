@@ -3822,7 +3822,7 @@ fn compile_direct_script(runtime: &Runtime, request: &DynamicRequest,
         translator.module.shared_data_offsets.insert(0, store_names(request.names_key, request_names));
     }
     translator.module.data_offset = start;
-    translator.module.pack_data();
+    translator.module.stage_packed_data();
     translator.module.unit_lazy_sites = Some(Vec::new());
     // Dependencies are drawn exclusively from the request's canonical names.
     // Independent units have none: tracking, hashing and sorting all of their
@@ -3839,6 +3839,15 @@ fn compile_direct_script(runtime: &Runtime, request: &DynamicRequest,
     });
     let identity = lazy_identity(runtime.variant, &[&request.body], runtime.options, policy);
     let batches = crate::lazy::preparation_batches(&mut emitted.functions, &emitted.contexts, policy, &[&request.body]);
+    if std::env::var_os("PROBE_ALLOCATIONS").is_some() {
+        eprintln!("allocation-program: functions len={} cap={} element={}; free len={} cap={} element={}; batches len={} cap={} members-cap={}",
+            emitted.functions.len(), emitted.functions.capacity(), std::mem::size_of::<crate::lazy::Function>(),
+            emitted.free.len(), emitted.free.capacity(), std::mem::size_of::<(i32, crate::lazy::Placed)>(),
+            batches.len(), batches.capacity(), batches.iter().map(|batch| batch.capacity() * 4).sum::<usize>());
+    }
+    // The descriptor's ranges refer to element indices, not this buffer's
+    // address. Release geometric capture capacity before sharing the Program.
+    emitted.free.shrink_to_fit();
     let program = std::sync::Arc::new(crate::lazy::Program {
         key: identity.key() as u64,
         scripts: vec![crate::lazy::ProgramScript { text: script?, identity: source_identity,
@@ -3852,11 +3861,13 @@ fn compile_direct_script(runtime: &Runtime, request: &DynamicRequest,
     let lazy_sites = module.unit_lazy_sites.as_ref().unwrap().iter().map(|&site|
         u32::try_from(site)?.checked_sub(data_start).context("direct lazy site precedes data"))
         .collect::<Result<Vec<_>>>()?;
-    let (data, names) = module.take_packed_data();
+    drop(module.unit_lazy_sites.take());
+    let (data, names) = time("tier0 pack final data", || module.take_packed_data());
+    module.raw_data.clear();
     let names = names.into_iter().map(|(at, bytes)| Ok((u32::try_from(at)?, bytes)))
         .collect::<Result<Vec<_>>>()?;
     let mut wasm = script_record::template(runtime, emitted.root, policy.tier_threshold.unwrap())?;
-    crate::tier0::linked::append(&mut wasm, module, data_start, &names, Some((emitted.directory, emitted.count)))?;
+    time("tier0 encode link records", || crate::tier0::linked::append(&mut wasm, module, data_start, &names, Some((emitted.directory, emitted.count))))?;
     let dependencies = lookups.map(|lookups| {
         let mut offsets: Vec<_> = lookups.borrow().iter().copied().collect(); offsets.sort_unstable();
         offsets.into_iter().filter_map(|offset| {

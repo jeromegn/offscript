@@ -137,15 +137,18 @@ pub(crate) fn place(mut body: Body, module: &mut WatModule, start: u32,
             module.add_raw_data(units.into_iter().flat_map(u16::to_le_bytes).collect()) as i32
         }
     }).collect();
-    for (at, index) in body.string_fixups {
+    for offset in body.string_fixups {
+        let (at, index) = Body::operand(&body.code, offset);
         body.code[at..at + 4].copy_from_slice(&literals[index].to_le_bytes());
     }
-    for (at, index) in body.fixups {
+    for offset in body.fixups {
+        let (at, index) = Body::operand(&body.code, offset);
         body.code[at..at + 4].copy_from_slice(&keys[index as usize].to_le_bytes());
     }
     body.code[..4].copy_from_slice(&u32::from(body.registers).to_le_bytes());
     body.code[12..16].copy_from_slice(&u32::MAX.to_le_bytes());
     for at in body.jumps {
+        let at = at as usize;
         let target = u32::from_le_bytes(body.code[at..at + 4].try_into()?);
         body.code[at..at + 4].copy_from_slice(&target.checked_add(record).context("eval jump overflow")?.to_le_bytes());
     }

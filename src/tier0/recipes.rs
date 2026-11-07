@@ -1452,12 +1452,31 @@ pub(super) struct Direct {
     relocations: Vec<usize>,
 }
 impl Direct {
-    pub fn new(locals: u32) -> Self {
-        let mut code = Vec::with_capacity(128);
+    pub fn new(locals: u32) -> Self { Self::with_capacity(locals, 128) }
+    pub fn with_capacity(locals: u32, capacity: usize) -> Self {
+        let mut code = Vec::with_capacity(capacity);
         code.extend(locals.to_le_bytes());
         code.extend((locals + 16).to_le_bytes());
         Self { code, relocations: Vec::new() }
     }
+    /// Append the fixed deferred creator without a per-helper builder buffer.
+    /// One immutable template has the same ABI as the general recipe builder.
+    pub fn append_deferred(site: u32, code: &mut Vec<u8>) -> usize {
+        static TEMPLATE: std::sync::LazyLock<([u8; 35], usize)> = std::sync::LazyLock::new(|| {
+            let mut recipe = Direct::with_capacity(4, 35);
+            for slot in 0..4 { recipe.local(slot); }
+            recipe.address(0);
+            recipe.call("$fs_tier0_deferred");
+            recipe.code.push(0);
+            (recipe.code.try_into().expect("deferred recipe ABI size"), recipe.relocations[0])
+        });
+        let start = code.len();
+        code.extend_from_slice(&TEMPLATE.0);
+        let operand = start + TEMPLATE.1;
+        code[operand..operand + 4].copy_from_slice(&site.to_le_bytes());
+        operand
+    }
+    pub fn encoded_len(&self) -> usize { self.code.len() + 1 }
     fn word(&mut self, op: u8, value: u32) { self.code.push(op); self.code.extend(value.to_le_bytes()); }
     pub fn int(&mut self, value: u32) { self.word(1, value); }
     pub fn address(&mut self, value: u32) { self.relocations.push(self.code.len() + 1); self.int(value); }

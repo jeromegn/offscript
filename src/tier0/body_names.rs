@@ -1,0 +1,55 @@
+//! Per-body names usually contain short minified identifiers. Keep up to seven
+//! ASCII bytes in an eight-byte entry; longer/non-ASCII spellings use the
+//! existing owned string representation. Indices and insertion order are stable.
+#[derive(Default)]
+pub(super) struct Names {
+    pub(super) words: Vec<[u8; 8]>,
+    pub(super) heap: Vec<compact_str::CompactString>,
+}
+impl Names {
+    pub(super) fn with_capacity(capacity: usize) -> Self {
+        Self { words: Vec::with_capacity(capacity), heap: Vec::new() }
+    }
+    // Creation plans already own their names. Transfer fallback strings instead
+    // of allocating and copying them again during materialization.
+    pub(super) fn push_owned(&mut self, text: compact_str::CompactString) {
+        if text.len() <= 7 && text.is_ascii() {
+            self.push(&text);
+        } else {
+            let mut word = [0; 8];
+            word[..4].copy_from_slice(&(self.heap.len() as u32).to_le_bytes());
+            self.heap.push(text);
+            self.words.push(word);
+        }
+    }
+    pub(super) fn len(&self) -> usize { self.words.len() }
+    pub(super) fn push(&mut self, text: &str) {
+        let mut word = [0; 8];
+        if text.len() <= 7 && text.is_ascii() {
+            word[..text.len()].copy_from_slice(text.as_bytes());
+            word[7] = 128 | text.len() as u8;
+        } else {
+            word[..4].copy_from_slice(&(self.heap.len() as u32).to_le_bytes());
+            self.heap.push(text.into());
+        }
+        self.words.push(word);
+    }
+    fn text<'a>(&'a self, word: &'a [u8; 8]) -> &'a str {
+        if word[7] & 128 != 0 {
+            std::str::from_utf8(&word[..usize::from(word[7] & 127)]).unwrap()
+        } else {
+            self.heap[u32::from_le_bytes(word[..4].try_into().unwrap()) as usize].as_str()
+        }
+    }
+    pub(super) fn iter(&self) -> impl ExactSizeIterator<Item = &str> {
+        self.words.iter().map(|word| self.text(word))
+    }
+    pub(super) fn retained_bytes(&self) -> usize {
+        self.words.capacity() * 8 + self.heap.capacity() * std::mem::size_of::<compact_str::CompactString>()
+            + self.heap.iter().filter(|name| name.is_heap_allocated()).map(|name| name.capacity()).sum::<usize>()
+    }
+}
+impl std::ops::Index<usize> for Names {
+    type Output = str;
+    fn index(&self, index: usize) -> &str { self.text(&self.words[index]) }
+}
