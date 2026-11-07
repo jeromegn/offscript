@@ -9,63 +9,93 @@ pub(super) struct ListEmitter {
     names: FastMap<CompactString, u32>,
     script: bool,
     strict: bool,
+    captures: FastSet<CompactString>,
 }
 
 impl ListEmitter {
     pub fn new(facts: &stream_scope::List, source_end: u32) -> Self {
         let script = facts.body.is_none();
-        let arguments = !script && !facts.arrow && facts.arguments
-            && !facts.parameters.iter().any(|name| name == "arguments")
-            && !facts.hoists.iter().any(|(_, name)| name == "arguments")
-            && !facts.declarations.get("arguments").is_some_and(|d| d.flags.intersects(oxc_syntax::symbol::SymbolFlags::BlockScoped));
         let mut code = vec![0; 36];
         code[32..36].fill(255);
         if script {
             code.extend([Op::Undefined as u8, Op::Store as u8, 0, 0]);
         }
-        let mut this = Self {
+        Self {
             body: Some(Body { code, source_end, own_scope: true, arrow: script || facts.arrow,
-                arguments, parameters: facts.parameters.len() as u32, registers: u16::from(script),
+                registers: u16::from(script),
                 ..Body::default() }),
-            names: FastMap::default(), script, strict: facts.strict,
-        };
+            names: FastMap::default(), script, strict: facts.strict, captures: FastSet::default(),
+        }
+    }
+
+    pub fn resolve(&mut self, facts: &stream_scope::List) {
+        let script = self.script;
+        let arguments = facts.needs_arguments();
+        let body = self.body.as_mut().unwrap();
+        body.arguments = arguments;
+        body.parameters = facts.parameters.len() as u32;
+        body.arrow = script || facts.arrow;
+        body.scope_keys.clear();
+        body.binding_flags.clear();
+        let mut slots = Vec::new();
         // Preserve the ordinary emitter's parameter/function/var/lexical order.
         // Hash order must never determine global property insertion order.
         for (index, name) in facts.parameters.iter().enumerate() {
-            this.binding(name, 8 | index as u32 * 512);
+            self.binding(name, 8 | index as u32 * 512, &mut slots);
         }
-        for (_, name) in &facts.hoists { this.binding(name, 4); }
+        for (_, name) in &facts.hoists { self.binding(name, 4, &mut slots); }
         let mut declarations: Vec<_> = facts.declarations.iter().collect();
         declarations.sort_unstable_by_key(|(_, d)| d.span.start);
         for lexical in [false, true] {
             for (name, declaration) in &declarations {
                 if declaration.flags.intersects(oxc_syntax::symbol::SymbolFlags::BlockScoped) != lexical { continue; }
                 let flags = if declaration.flags.is_const_variable() { 1 } else if lexical { 2 } else { 4 };
-                this.binding(name, flags);
+                self.binding(name, flags, &mut slots);
             }
         }
         {
-            let body = this.body.as_mut().unwrap();
+            let body = self.body.as_mut().unwrap();
             body.release = body.scope_keys.iter().zip(&body.binding_flags).map(|(&key, &flags)| {
                 if body.arguments && flags & 8 != 0 { return false; }
                 !facts.declarations.get(&body.names[key as usize]).is_some_and(|d| d.captured)
+                    && !self.captures.contains(&body.names[key as usize])
             }).collect();
             body.release_arguments = body.arguments && !facts.captured_arguments
                 && !facts.declarations.contains_key("arguments");
         }
-        // Closures are linked by source span after all fragment catalogs land.
-        for (span, name) in &facts.hoists {
-            let key = this.name(name);
-            let body = this.body.as_mut().unwrap();
-            body.code.push(Op::Closure as u8);
-            body.creations.push(Creation { at: body.code.len(), start: span.start, end: span.end, environments: Vec::new() });
-            body.code.extend([0; 4]);
-            body.code.push(Op::WriteVar as u8);
-            body.fixups.push(body.code.len() as u32);
-            body.code.extend(key.to_le_bytes());
+        // Open one prologue gap in place. All old operands/targets move by the
+        // same amount; source offsets and name/table indexes stay unchanged.
+        let start = 36 + usize::from(script) * 4;
+        let delta = facts.hoists.len() * 10;
+        if delta == 0 { return; }
+        let body = self.body.as_mut().unwrap();
+        let end = body.code.len();
+        body.code.resize(end + delta, 0);
+        body.code.copy_within(start..end, start + delta);
+        for offset in body.fixups.iter_mut().chain(&mut body.context_ops).chain(&mut body.layout_fixups).chain(&mut body.string_fixups) { *offset += delta as u32; }
+        for jump in &mut body.jumps {
+            *jump += delta as u32;
+            let (at, target) = Body::operand(&body.code, *jump);
+            body.code[at..at + 4].copy_from_slice(&((target + delta) as u32).to_le_bytes());
         }
-        this
+        for creation in &mut body.creations { creation.at += delta; }
+        for site in &mut body.regexps { site.at += delta; }
+        for site in &mut body.templates { site.at += delta; }
+        for site in &mut body.class_sources { site.0 += delta; }
+        for fixup in &mut body.private_fixups { fixup.0 += delta; }
+        for (index, (span, name)) in facts.hoists.iter().enumerate() {
+            let key = self.name(name);
+            let body = self.body.as_mut().unwrap();
+            let at = start + index * 10;
+            body.code[at] = Op::Closure as u8;
+            body.creations.push(Creation { at: at + 1, start: span.start, end: span.end, environments: Vec::new() });
+            body.code[at + 1..at + 5].fill(0);
+            body.code[at + 5] = Op::WriteVar as u8;
+            body.fixups.push((at + 6) as u32);
+            body.code[at + 6..at + 10].copy_from_slice(&key.to_le_bytes());
+        }
     }
+
 
     fn name(&mut self, name: &str) -> u32 {
         if let Some(&key) = self.names.get(name) { return key; }
@@ -76,13 +106,15 @@ impl ListEmitter {
         key
     }
 
-    fn binding(&mut self, name: &str, flags: u32) {
+    fn binding(&mut self, name: &str, flags: u32, slots: &mut Vec<u32>) {
         let key = self.name(name);
         let body = self.body.as_mut().unwrap();
-        if (key as usize) < body.scope_keys.len() {
-            let slot = key as usize;
-            if flags & 8 != 0 { body.binding_flags[slot] = flags; }
+        slots.resize(body.names.len(), u32::MAX);
+        let slot = &mut slots[key as usize];
+        if *slot != u32::MAX {
+            if flags & 8 != 0 { body.binding_flags[*slot as usize] = flags; }
         } else {
+            *slot = body.scope_keys.len() as u32;
             body.scope_keys.push(key);
             body.binding_flags.push(flags);
         }
@@ -91,12 +123,9 @@ impl ListEmitter {
     pub fn retain_captures(&mut self, catalog: &FunctionCatalog, root: oxc_syntax::scope::ScopeId) {
         // Delayed class initializers are not ordinary function scopes in oxc.
         // The catalog recognizes their captures after the scope pre-scan.
-        let body = self.body.as_mut().unwrap();
         for binding in &catalog.bindings {
             if binding.scope == root.index() as u32 && binding.captured {
-                if let Some(&key) = self.names.get(catalog.name(binding.name)) {
-                    if let Some(release) = body.release.get_mut(key as usize) { *release = false; }
-                }
+                self.captures.insert(catalog.name(binding.name).into());
             }
         }
     }
