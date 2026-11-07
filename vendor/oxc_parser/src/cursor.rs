@@ -410,6 +410,7 @@ impl<'a, C: Config> ParserImpl<'a, C> {
         let ParserCheckpoint { lexer, cur_token, prev_token_end, errors_pos, preparsed_functions_len, preparsed_syntax_only, preparsed_names_len, preparsed_scopes_len, fatal_error } =
             checkpoint;
 
+        if let Some(stream) = self.streaming { stream.rewind(cur_token.start()); }
         self.lexer.rewind(lexer);
         self.token = cur_token;
         self.prev_token_end = prev_token_end;

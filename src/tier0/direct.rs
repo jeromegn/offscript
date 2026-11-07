@@ -160,33 +160,68 @@ impl<'a> NameKeys<'a> {
 /// Validate every body with oxc. Unsupported bodies and script roots keep source
 /// ranges and compile on first use, without constructing a native AST here.
 pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepared>> {
+    // Experimental metadata-only integration. No partial summary can reach
+    // emission; keep the checked whole-file fallback until replay is wired.
+    if let Some(selection) = std::env::var_os("FERROSCRIPT_STREAM_SCOPE_BODIES") {
+        let bodies = selection.to_string_lossy().split(',').filter(|s| !s.is_empty())
+            .map(str::parse::<u32>).collect::<std::result::Result<Vec<_>, _>>();
+        let result = bodies.map_err(|_| "invalid body offsets").and_then(|bodies|
+            crate::timings::time("stream scope pre-scan", || super::stream_scope::scan(source, &bodies)));
+        match result {
+            Ok(summary) => {
+                let (bindings, captured, external) = summary.counts();
+                eprintln!("ferroscript-stream-scope: lists={} statements={} deferred={} bindings={bindings} captured={captured} external={external} statement_bytes={} header_bytes={} fallback=summary-only",
+                    summary.lists.len(), summary.statements, summary.deferred, summary.peak_statement_bytes, summary.header_bytes);
+            }
+            Err(reason) => eprintln!("ferroscript-stream-scope: fallback={reason}"),
+        }
+    }
+    prepare_with_regions(source, legacy_timers, std::env::var_os("FERROSCRIPT_STATEMENT_REGIONS").is_some_and(|value| value != "0"))
+}
+
+fn prepare_with_regions(source: &str, legacy_timers: bool, statement_regions: bool) -> Result<Option<Prepared>> {
     let account = std::env::var_os("FERROSCRIPT_PREPARSE_STATS").is_some();
     let compact = std::env::var_os("FERROSCRIPT_PREPARSE_COMPACT").is_some();
     let trivial = !compact && std::env::var_os("FERROSCRIPT_PREPARSE_TRIVIAL").is_some();
     let scratch = !compact && std::env::var_os("FERROSCRIPT_PREPARSE_SCRATCH").is_none_or(|value| value != "0");
+    // Keep the region owner outside every AST borrow. The opt-in path finishes
+    // semantic/catalog visitors before retiring any statement storage.
+    let regions = statement_regions.then(|| {
+        match std::env::var("FERROSCRIPT_STATEMENT_REGION_KIB").ok().and_then(|n| n.parse::<usize>().ok()) {
+            Some(kib) => oxc_parser::StatementRegions::with_capacity(kib.clamp(64, 16 * 1024) * 1024),
+            None => oxc_parser::StatementRegions::default(),
+        }
+    });
     // Return the parse arena first, so semantic reuse sees its capacity budget.
     let scoping;
     let arena = crate::preparation_memory::Arena::new();
     let parse = |scratch: bool| crate::timings::time("oxc parse", || {
-        oxc_parser::Parser::new(&arena, source, oxc_span::SourceType::script())
+        let parser = oxc_parser::Parser::new(&arena, source, oxc_span::SourceType::script())
             .with_options(oxc_parser::ParseOptions {
                 measure_function_bodies: account,
                 preparse_literal_functions: trivial,
                 preparse_function_body: scratch.then_some(super::preparse::summarize_function),
                 preparse_syntax_only: scratch && std::env::var_os("FERROSCRIPT_PREPARSE_AST").is_none(),
                 ..crate::early_errors::options(Default::default())
-            })
-            .parse()
+            });
+        if let Some(regions) = regions.as_ref().filter(|_| scratch) { parser.parse_with_statement_regions(regions) }
+        else { parser.parse() }
     });
     let mut parsed = parse(scratch);
+    let mut consume_regions = scratch;
     if scratch && super::preparse::contextual_summary(&parsed.program, &parsed.preparsed_functions) {
+        drop(parsed);
+        // SAFETY: the failed speculative AST and its packet/name lists have
+        // been dropped. The replacement parser does not use statement regions.
+        if let Some(regions) = &regions { unsafe { regions.retire(oxc_span::Span::new(0, u32::MAX)); } }
         parsed = parse(false);
+        consume_regions = false;
     }
     if let Some(error) = parsed.diagnostics.first() {
         return Err(Syntax(crate::early_errors::diagnostic(source, error)).into());
     }
     let semantic = crate::timings::time("oxc scopes", || {
-        crate::early_errors::semantics(Default::default()).with_preparsed_scopes(&parsed.preparsed_scopes).with_reusable_scoping(crate::preparation_memory::scoping(source.len())).with_stats(crate::early_errors::capacity_stats(source, &arena, parsed.semantic_identifiers)).build(&parsed.program)
+        crate::early_errors::semantics(Default::default()).with_preparsed_scopes(&parsed.preparsed_scopes).with_reusable_scoping(crate::preparation_memory::scoping(source.len())).with_stats(crate::early_errors::capacity_stats_bytes(source.len(), arena.used_bytes() + regions.as_ref().map_or(0, |r| r.memory().0), parsed.semantic_identifiers)).build(&parsed.program)
     });
     if let Some(error) = semantic.diagnostics.first() {
         return Err(Syntax(crate::early_errors::diagnostic(source, error)).into());
@@ -309,9 +344,17 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
 
     // Sort by UTF-16 exactly as before, but decode only distinct spellings.
     let (names, declarations) = crate::timings::time("static name prefix", || names.into_names(&catalog));
-    let accounting = account.then(|| super::preparse::Accounting::new(
-        &arena, &scoping, &catalog, &parsed.function_body_allocations, &parsed.program, &parsed.preparsed_scopes, parsed.preparsed_scopes.capacity(),
-    ));
+    let accounting = account.then(|| {
+        let mut accounting = super::preparse::Accounting::new(
+            &arena, &scoping, &catalog, &parsed.function_body_allocations, &parsed.program, &parsed.preparsed_scopes, parsed.preparsed_scopes.capacity(),
+        );
+        if let Some(regions) = &regions {
+            let (used, capacity) = regions.memory();
+            accounting.include_regions(used, capacity);
+            eprintln!("ferroscript-statement-regions-before: used={used} capacity={capacity}");
+        }
+        accounting
+    });
     // Scope resolution and catalog capture analysis have consumed the packet
     // references. Creation plans only need declarations from here on. Release
     // these ordinary buffers before allocating reachable bytecode; keeping the
@@ -337,7 +380,7 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
         }
         drop(parsed);
         drop(arena);
-        return emit_prepared(&compact_arena, program, scoping, catalog, names, declarations, plans, &[], accounting);
+        return emit_prepared(&compact_arena, program, scoping, catalog, names, declarations, plans, &[], accounting, None);
     }
     if account && (trivial || scratch) {
         // Summaries are source ordered, with each parent before its children.
@@ -350,7 +393,7 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
     let plans = parsed.preparsed_functions.into_iter().map(|(span, nodes, shareable)| (span.start,
         super::deferred::Leaf { arrow: false, suspension: 0, constructor: 0, estimated: nodes * 8, shareable }
     )).collect();
-    emit_prepared(&arena, parsed.program, scoping, catalog, names, declarations, plans, &parsed.preparsed_scopes, accounting)
+    emit_prepared(&arena, parsed.program, scoping, catalog, names, declarations, plans, &parsed.preparsed_scopes, accounting, regions.as_ref().filter(|_| consume_regions))
 }
 
 fn emit_prepared<'a>(
@@ -363,6 +406,7 @@ fn emit_prepared<'a>(
     plans: FastMap<u32, super::deferred::Leaf>,
     packets: &[oxc_ast::preparse::ScopeSummary<'_>],
     accounting: Option<super::preparse::Accounting>,
+    regions: Option<&oxc_parser::StatementRegions>,
 ) -> Result<Option<Prepared>> {
     // Borrow existing statements in a synthetic root body; moving the arena
     // vectors does not copy any AST nodes or source bytes.
@@ -559,7 +603,8 @@ fn emit_prepared<'a>(
     };
     // Only bodies reachable through interpreted creations need bytecode now.
     // Native parents own their descendants until the parent's first compile.
-    struct Functions<'b, 's> {
+    struct Functions<'a, 'b, 's> {
+        source: &'a str,
         scopes: &'s super::EmissionScopes<'s>,
         catalog: &'b FunctionCatalog,
         wanted: HashSet<(u32, u32)>,
@@ -568,27 +613,29 @@ fn emit_prepared<'a>(
         contextual_key: Option<u32>,
         plans: FastMap<u32, super::deferred::Leaf>,
         packets: &'s [oxc_ast::preparse::ScopeSummary<'s>],
+        regions: Option<&'s oxc_parser::StatementRegions>,
+        transactions: usize,
+        admitted: Vec<u32>,
     }
-    impl Functions<'_, '_> {
-        fn retain(&mut self, id: u32, body: Option<PreparedBody>) -> bool {
+    impl Functions<'_, '_, '_> {
+        fn retain(&mut self, id: u32, body: Option<PreparedBody>, children: bool) -> bool {
             if let Some(body) = body.filter(|body| body.full().is_none_or(supported)) {
                 let mut descendants = false;
-                body.children(|start, end| {
+                if children { body.children(|start, end| {
                     descendants = true;
                     self.wanted.insert((start, end));
-                });
+                }); }
                 self.bodies.insert(id, body);
+                if self.transactions != 0 { self.admitted.push(id); }
                 #[cfg(test)]
                 let descendants = descendants || FULL_DISCOVERY_ORACLE.with(|force| force.get());
-                // Retention is complete. Walk this syntax again only to find
-                // admitted children, never merely to rediscover a leaf body.
                 descendants
             } else {
                 false
             }
         }
     }
-    impl<'a> Visit<'a> for Functions<'_, '_> {
+    impl<'a> Visit<'a> for Functions<'a, '_, '_> {
         fn visit_method_definition(&mut self, method: &MethodDefinition<'a>) {
             let previous = self.contextual_key;
             self.contextual_key = (method.computed
@@ -630,6 +677,7 @@ fn emit_prepared<'a>(
             walk::walk_property_definition(self, p);
         }
         fn visit_function(&mut self, f: &Function<'a>, flags: oxc_syntax::scope::ScopeFlags) {
+            let f = self.alloc(f);
             let id = self.catalog.scopes[f.scope_id.get().unwrap().index()].function;
             let facts = &self.catalog.functions[id as usize];
             if !self.wanted.remove(&(facts.start.byte, facts.end.byte)) {
@@ -658,14 +706,55 @@ fn emit_prepared<'a>(
             } else if constructor == 0 && !contextual_key && !in_with {
                 super::deferred::function_plan_scoped(f, self.scopes, self.catalog, 0, false).ok()
             } else { None };
-            let body = deferred.map(Ok).unwrap_or_else(|| super::emit_function_scoped(
-                f,
-                f.r#type != FunctionType::FunctionDeclaration,
-                self.scopes,
-                self.catalog,
-                constructor,
-                false,
-            ).map(PreparedBody::from));
+            let consuming = deferred.is_none() && self.regions.is_some_and(|regions| regions.contains(f.span));
+            let checkpoint = self.admitted.len();
+            self.transactions += usize::from(consuming);
+            let body = if let Some(body) = deferred { Ok(body) }
+                else if consuming {
+                    let scopes = self.scopes;
+                    let catalog = self.catalog;
+                    let program_source = self.source;
+                    let mut count = 0;
+                    let mut consumed = |statement: Option<&Statement<'a>>, body: &Body| {
+                        self.wanted.extend(body.creations[count..].iter().map(|c| (c.start, c.end)));
+                        count = body.creations.len();
+                        if let Some(statement) = statement {
+                            let span = statement.span();
+                            self.visit_statement(statement);
+                            // SAFETY: all whole-AST analysis has completed. The
+                            // emitter owns its name index and has finished the
+                            // statement, and this visit consumed its descendants.
+                            // No later visitor walks this function's body again.
+                            unsafe { self.regions.unwrap().retire(span); }
+                        } else { self.visit_formal_parameters(&f.params); }
+                    };
+                    let mut reason = "parameters/binding";
+                    super::emit_body_consuming(FunctionInput {
+                        statements: None, params: &f.params, body: f.body.as_deref(), expression: None,
+                        span: f.span, scope_id: f.scope_id.get(),
+                        private_name: if f.r#type != FunctionType::FunctionDeclaration { f.id.as_ref().map(|id| id.name.as_str()) } else { None },
+                        arrow: false, suspension: u8::from(f.generator) | (u8::from(f.r#async) << 1), constructor,
+                        completion: false, plan: false, script: false,
+                    }, scopes, catalog, &mut reason, Some(&mut consumed), Some(program_source)).ok_or(reason).map(PreparedBody::from)
+                } else {
+                    super::emit_function_scoped(f, f.r#type != FunctionType::FunctionDeclaration,
+                        self.scopes, self.catalog, constructor, false).map(PreparedBody::from)
+                };
+            if consuming {
+                self.transactions -= 1;
+                let admitted = body.as_ref().is_ok_and(|body| body.full().is_none_or(|body|
+                    supported(body) && (!facts.new_target || !body.islands.iter().any(|site| matches!(site.1, 11 | 12)))));
+                if !admitted {
+                    // A later unsupported statement gives the entire function
+                    // back to its native owner. Discard speculative descendants
+                    // just as the non-consuming traversal would have skipped them.
+                    for id in self.admitted.drain(checkpoint..) {
+                        self.bodies.entries[(id - self.bodies.base) as usize] = None;
+                    }
+                    self.wanted.retain(|&(start, end)| start < f.span.start || end > f.span.end);
+                }
+                if self.transactions == 0 { self.admitted.clear(); }
+            }
             if let Err(reason) = &body {
                 if crate::lazy::stats() {
                     eprintln!(
@@ -684,8 +773,9 @@ fn emit_prepared<'a>(
                     !self.catalog.functions[id as usize].new_target
                         || body.full().is_none_or(|body| !body.islands.iter().any(|site| matches!(site.1, 11 | 12)))
                 }),
+                !consuming,
             ) {
-                walk::walk_function(self, f, flags);
+                if !consuming { walk::walk_function(self, f, flags); }
             }
         }
         fn visit_arrow_function_expression(&mut self, f: &ArrowFunctionExpression<'a>) {
@@ -708,7 +798,7 @@ fn emit_prepared<'a>(
             })
                 .or_else(|| (!in_with).then(|| super::deferred::arrow_plan_scoped(f, self.scopes, self.catalog).ok()).flatten())
                 .or_else(|| super::emit_arrow_scoped(f, self.scopes, self.catalog, false).ok().map(PreparedBody::from));
-            if self.retain(id, body) {
+            if self.retain(id, body, true) {
                 walk::walk_arrow_function_expression(self, f);
             }
         }
@@ -725,6 +815,7 @@ fn emit_prepared<'a>(
         .filter(|(_, f)| f.kind == Kind::Arrow)
         .map(|(i, f)| ((f.start.byte, f.end.byte), i as u32)));
     let mut functions = Functions {
+        source: program.source_text,
         scopes,
         catalog: &catalog,
         wanted: root.creations.iter().map(|c| (c.start, c.end)).collect(),
@@ -733,12 +824,30 @@ fn emit_prepared<'a>(
         by_span,
         plans,
         packets,
+        regions,
+        transactions: 0,
+        admitted: Vec::new(),
     };
     crate::timings::time("tier0 reachable emission", || {
-        functions.visit_function_body(&root_body)
+        for statement in &root_body.statements {
+            let span = statement.span();
+            functions.visit_statement(statement);
+            // SAFETY: the root has already emitted; this is its last descendant
+            // walk. No analysis or emission reads this subtree again.
+            if let Some(regions) = regions { unsafe { regions.retire(oxc_span::Span::new(0, span.end)); } }
+        }
     });
     let bodies = functions.bodies;
-    if let Some(accounting) = accounting { accounting.report(scopes, &catalog, &bodies, &root); }
+    // Adjacent small function bodies may share the final region. Once the
+    // entire root walk has finished, no remaining AST node is read again.
+    if let Some(regions) = regions { unsafe { regions.retire(program.span); } }
+    if let Some(accounting) = accounting {
+        if let Some(regions) = regions {
+            let (used, capacity) = regions.memory();
+            eprintln!("ferroscript-statement-regions-after: used={used} capacity={capacity}");
+        }
+        accounting.report(scopes, &catalog, &bodies, &root);
+    }
     Ok(Some(Prepared {
         catalog: PlacementCatalog::new(catalog, &root_body, deferred_root),
         root,
@@ -1610,6 +1719,63 @@ mod tests {
         lazy::LazyOptions,
         units::{self, Variant, testing},
     };
+
+    #[test]
+    fn statement_regions_rewinds_keep_regions_until_ast_destruction() {
+        let arena = oxc_allocator::Allocator::default();
+        let regions = oxc_parser::StatementRegions::default();
+        let source = "function f() { return external + 1; }";
+        let parse = || oxc_parser::Parser::new(&arena, source, oxc_span::SourceType::script())
+            .parse_with_statement_regions(&regions);
+        let first = parse();
+        assert!(first.diagnostics.is_empty());
+        assert!(regions.contains(first.program.span));
+        // Reusing this owner deliberately repeats an earlier source interval,
+        // just as a grammar rewind can do. Never retire ambiguous regions.
+        let second = parse();
+        assert!(second.diagnostics.is_empty());
+        assert!(!regions.contains(second.program.span));
+        let bytes = regions.memory();
+        drop(first);
+        drop(second);
+        // SAFETY: neither AST nor any visitor borrow survives.
+        unsafe { regions.retire(oxc_span::Span::new(0, u32::MAX)); }
+        assert_eq!(regions.memory(), bytes, "rewind fallback keeps its regions until owner drop");
+    }
+
+    #[test]
+    fn statement_regions_preserve_prepared_bytes() {
+        let mut sources = vec![
+            include_str!("../../tests/js/tier0-emission-scopes.js").to_owned(),
+            include_str!("../../tests/js/tier0-statement-regions.js").to_owned(),
+            include_str!("../../tests/js/tier0-preparse-eager-fallback.js").to_owned(),
+            include_str!("../../tests/js/tier0-named-site-closures.js").to_owned(),
+        ];
+        // Multiple eager regions, forward captures, long/escaped spellings,
+        // hoisted children, Annex B and cleanups which reread finally ASTs.
+        let statements = (0..1400).map(|i| format!("value += {i}; if (value < 0) value = 1;\n")).collect::<String>();
+        sources.push(format!("(function(seed) {{ var value = seed; function read() {{ return value; }} {statements} try {{ value++; }} finally {{ value++; }} return [read(), function() {{ return value; }}]; }})(1);"));
+        let arguments = vec!["0"; 260].join(",");
+        sources.push(format!("(function(seed) {{ var value = seed; var read = function() {{ return value; }}; {statements} return Math.max({arguments}); }})(1);"));
+        if let Ok(paths) = std::env::var("FERROSCRIPT_REGION_ORACLE_SOURCES") {
+            for path in paths.split(':') { sources.push(std::fs::read_to_string(path).unwrap()); }
+        }
+        for source in sources {
+            let emit = |regions| {
+                let prepared = super::prepare_with_regions(&source, false, regions).unwrap().unwrap();
+                let mut module = tarnik_ast::WatModule::new();
+                module.unit_data_base = Some(module.data_offset);
+                module.unit_lazy_sites = Some(Vec::new());
+                module.pack_data();
+                let mut translator = jawsm::WasmTranslator::new(boa_interner::Interner::default(), module);
+                let emitted = super::emit(prepared, &mut translator, &source, (42, 7), 2, 0, 0).unwrap().unwrap();
+                (emitted.root, emitted.directory, emitted.count, translator.module.take_packed_data())
+            };
+            let regions = emit(true);
+            let full = emit(false);
+            assert!(regions == full, "statement-region bytes differ for {} byte source ({} vs {} packed bytes)", source.len(), regions.3.0.len(), full.3.0.len());
+        }
+    }
 
     #[test]
     fn name_keys_borrow_stable_spellings_and_bound_conversion_scratch() {

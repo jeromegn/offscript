@@ -598,6 +598,11 @@ impl Accounting {
                 + p.references.capacity() * size_of::<(IdentifierReference<'_>, oxc_syntax::reference::ReferenceFlags)>()).sum::<usize>();
         Self { arena: arena.used_bytes(), arena_capacity: arena.capacity(), source_bytes: program.source_text.len(), semantic: scopes.capacity_bytes(), semantic_arena: scopes.arena_bytes(), scope_payloads: scopes.scope_payload_sizes(), packed_scopes, allocations, references: refs.counts }
     }
+    pub(super) fn include_regions(&mut self, used: usize, capacity: usize) {
+        self.arena += used;
+        self.arena_capacity += capacity;
+    }
+
     pub fn report(&self, scoping: &super::EmissionScopes<'_>, catalog: &FunctionCatalog, bodies: &super::direct::Bodies, root: &super::Body) {
         let deferred: Vec<_> = catalog.functions.iter().enumerate().map(|(i, _)|
             i != 0 && bodies.get(&(i as u32)).is_none_or(PreparedBody::deferred)).collect();

@@ -83,7 +83,7 @@ impl<'a, C: ParserConfig> ParserImpl<'a, C> {
         let decoded = decoded.unwrap_or(raw);
         match Some(raw) {
             Some(raw) if raw == decoded => Ident::from(raw),
-            _ => Ident::from_str_in(decoded, self),
+            _ => Ident::from_str_in(decoded, &self.stable_allocator),
         }
     }
 
@@ -97,6 +97,7 @@ impl<'a, C: ParserConfig> ParserImpl<'a, C> {
         arrow: bool,
     ) -> Option<ArenaBox<'a, FunctionBody<'a>>> {
         let callback = self.options.preparse_function_body?;
+        if self.streaming.is_some_and(|stream| stream.selects(Some(self.cur_start()))) { return None; }
         // A prefix, not a copied substring: all spans retain original offsets.
         // EOF within a token/production fails speculation and uses eager parsing.
         let limit = self.source_text.floor_char_boundary((start as usize).saturating_add(32 * 1024).min(self.source_text.len()));
@@ -106,6 +107,7 @@ impl<'a, C: ParserConfig> ParserImpl<'a, C> {
             self.summary_cache.end = limit as u32;
         }
         if let Some(summary) = self.summary_cache.take(self.cur_start(), start, arrow) {
+            if self.streaming.is_some_and(|stream| stream.intersects(summary.span)) { return None; }
             self.seek_summary_end(summary.span.end);
             let before = self.preparsed_functions.len();
             let body = self.materialize_summary(Span::new(start, summary.span.end), summary);
@@ -127,6 +129,7 @@ impl<'a, C: ParserConfig> ParserImpl<'a, C> {
         // timers: this arena dies with ParserImpl at the end of the script.
         if scratch.capacity() <= 2 * 1024 * 1024 { self.function_scratch = Some(scratch); }
         let (span, summary, syntax_only) = summary?;
+        if self.streaming.is_some_and(|stream| stream.intersects(span)) { return None; }
         // Leave outside-body lexing to the main lexer: the next token can own
         // an escaped spelling which must live in the main allocator.
         self.seek_summary_end(span.end);
@@ -177,7 +180,7 @@ impl<'a, C: ParserConfig> ParserImpl<'a, C> {
         });
         for name in summary.names {
             let name = match name.name {
-                Some(decoded) => self.allocator().alloc_str(&decoded),
+                Some(decoded) => self.stable_allocator.alloc_str(&decoded),
                 None => &self.source_text[name.span.start as usize..name.span.end as usize],
             };
             self.preparsed_names.push(name);
