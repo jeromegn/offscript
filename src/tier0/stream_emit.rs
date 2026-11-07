@@ -1,0 +1,159 @@
+//! A statement transaction retains only owned bytecode and name keys. Local
+//! semantic IDs, cleanup ASTs and borrowed spellings die before the next event.
+use super::*;
+use compact_str::CompactString;
+use crate::function_catalog::FunctionCatalog;
+
+pub(super) struct ListEmitter {
+    body: Option<Body>,
+    names: FastMap<CompactString, u32>,
+    script: bool,
+    strict: bool,
+}
+
+impl ListEmitter {
+    pub fn new(facts: &stream_scope::List, source_end: u32) -> Self {
+        let script = facts.body.is_none();
+        let arguments = !script && !facts.arrow && facts.arguments
+            && !facts.parameters.iter().any(|name| name == "arguments")
+            && !facts.hoists.iter().any(|(_, name)| name == "arguments")
+            && !facts.declarations.get("arguments").is_some_and(|d| d.flags.intersects(oxc_syntax::symbol::SymbolFlags::BlockScoped));
+        let mut code = vec![0; 36];
+        code[32..36].fill(255);
+        if script {
+            code.extend([Op::Undefined as u8, Op::Store as u8, 0, 0]);
+        }
+        let mut this = Self {
+            body: Some(Body { code, source_end, own_scope: true, arrow: script || facts.arrow,
+                arguments, parameters: facts.parameters.len() as u32, registers: u16::from(script),
+                ..Body::default() }),
+            names: FastMap::default(), script, strict: facts.strict,
+        };
+        // Preserve the ordinary emitter's parameter/function/var/lexical order.
+        // Hash order must never determine global property insertion order.
+        for (index, name) in facts.parameters.iter().enumerate() {
+            this.binding(name, 8 | index as u32 * 512);
+        }
+        for (_, name) in &facts.hoists { this.binding(name, 4); }
+        let mut declarations: Vec<_> = facts.declarations.iter().collect();
+        declarations.sort_unstable_by_key(|(_, d)| d.span.start);
+        for lexical in [false, true] {
+            for (name, declaration) in &declarations {
+                if declaration.flags.intersects(oxc_syntax::symbol::SymbolFlags::BlockScoped) != lexical { continue; }
+                let flags = if declaration.flags.is_const_variable() { 1 } else if lexical { 2 } else { 4 };
+                this.binding(name, flags);
+            }
+        }
+        {
+            let body = this.body.as_mut().unwrap();
+            body.release = body.scope_keys.iter().zip(&body.binding_flags).map(|(&key, &flags)| {
+                if body.arguments && flags & 8 != 0 { return false; }
+                !facts.declarations.get(&body.names[key as usize]).is_some_and(|d| d.captured)
+            }).collect();
+            body.release_arguments = body.arguments && !facts.captured_arguments
+                && !facts.declarations.contains_key("arguments");
+        }
+        // Closures are linked by source span after all fragment catalogs land.
+        for (span, name) in &facts.hoists {
+            let key = this.name(name);
+            let body = this.body.as_mut().unwrap();
+            body.code.push(Op::Closure as u8);
+            body.creations.push(Creation { at: body.code.len(), start: span.start, end: span.end, environments: Vec::new() });
+            body.code.extend([0; 4]);
+            body.code.push(Op::WriteVar as u8);
+            body.fixups.push(body.code.len() as u32);
+            body.code.extend(key.to_le_bytes());
+        }
+        this
+    }
+
+    fn name(&mut self, name: &str) -> u32 {
+        if let Some(&key) = self.names.get(name) { return key; }
+        let body = self.body.as_mut().unwrap();
+        let key = body.names.len() as u32;
+        body.names.push(name);
+        self.names.insert(name.into(), key);
+        key
+    }
+
+    fn binding(&mut self, name: &str, flags: u32) {
+        let key = self.name(name);
+        let body = self.body.as_mut().unwrap();
+        if (key as usize) < body.scope_keys.len() {
+            let slot = key as usize;
+            if flags & 8 != 0 { body.binding_flags[slot] = flags; }
+        } else {
+            body.scope_keys.push(key);
+            body.binding_flags.push(flags);
+        }
+    }
+
+    pub fn retain_captures(&mut self, catalog: &FunctionCatalog, root: oxc_syntax::scope::ScopeId) {
+        // Delayed class initializers are not ordinary function scopes in oxc.
+        // The catalog recognizes their captures after the scope pre-scan.
+        let body = self.body.as_mut().unwrap();
+        for binding in &catalog.bindings {
+            if binding.scope == root.index() as u32 && binding.captured {
+                if let Some(&key) = self.names.get(catalog.name(binding.name)) {
+                    if let Some(release) = body.release.get_mut(key as usize) { *release = false; }
+                }
+            }
+        }
+    }
+
+    pub fn statement<'a>(&mut self, statement: &'a Statement<'a>, scopes: &EmissionScopes<'_>,
+        catalog: &FunctionCatalog, root: oxc_syntax::scope::ScopeId, function_ids: &[u32],
+    ) -> Result<Vec<(u32, u32)>, &'static str> {
+        if let Statement::FunctionDeclaration(f) = statement { return Ok(vec![(f.span.start, f.span.end)]); }
+        if matches!(statement, Statement::VariableDeclaration(v) if matches!(v.kind,
+            VariableDeclarationKind::Using | VariableDeclarationKind::AwaitUsing)) {
+            return Err("streamed root resource lifetime");
+        }
+        let mut plan = islands::Plan::new();
+        plan.direct = true;
+        oxc_ast_visit::Visit::visit_statement(&mut plan, statement);
+        let mut emitter = Emitter {
+            body: self.body.take().unwrap(), bindings: FastMap::default(), scope_bindings: Vec::new(),
+            scopes, field_captures: catalog, branches: Vec::new(), cleanups: Vec::new(),
+            catch_names: Vec::new(), declarations: FastSet::default(), environments: Vec::new(),
+            declaration_ordinals: plan.declarations, island_sites: plan.sites,
+            name_indices: name_indices::NameIndices::Owned(std::mem::take(&mut self.names)),
+            next: u16::from(self.script), strict: self.strict, private_name: None, failure: None,
+            last_call: None, dynamic_bindings: false, completion_register: self.script.then_some(0),
+            eval_flags: u16::from(self.strict) | if self.script { 0 } else { 2 | if !catalog.functions[catalog.scopes[root.index()].function as usize].kind.eq(&crate::function_catalog::Kind::Arrow) { 32 } else { 0 } },
+            in_parameters: false, with_bindings: false, function_scope_id: Some(root),
+        };
+        let start = emitter.body.creations.len();
+        let classes = emitter.body.class_sources.len();
+        let emitted = emitter.statement(statement);
+        if emitted.is_none() { return Err(emitter.failure.unwrap_or("streamed statement emission")); }
+        if !emitter.body.islands.is_empty() || !emitter.body.patterns.is_empty() {
+            return Err("streamed native helper ordinal");
+        }
+        if !emitter.branches.is_empty() || !emitter.cleanups.is_empty() || !emitter.environments.is_empty() {
+            return Err("streamed cleanup crosses statement");
+        }
+        for source in &mut emitter.body.class_sources[classes..] { source.3 = source.3.map(|id| function_ids[id as usize]); }
+        let wanted = emitter.body.creations[start..].iter().map(|c| (c.start, c.end)).collect();
+        let name_indices::NameIndices::Owned(names) = emitter.name_indices else { unreachable!() };
+        self.names = names;
+        self.body = Some(emitter.body);
+        Ok(wanted)
+    }
+
+    pub fn finish(mut self) -> Result<Body, &'static str> {
+        let mut body = self.body.take().ok_or("failed streamed emitter")?;
+        if self.script { body.code.extend([Op::Load as u8, 0, 0]); }
+        else { body.code.push(Op::Undefined as u8); }
+        body.code.push(Op::Return as u8);
+        if !body.layouts.is_empty() {
+            body.registers = body.registers.checked_add(1).ok_or("streamed registers")?;
+            if body.registers > 512 { return Err("streamed register limit"); }
+        }
+        if body.code.len() > i32::MAX as usize { return Err("streamed bytecode address space"); }
+        // Scope cleanup comes from whole-list captures, including uses in
+        // sibling statements. There is no global pool or retained AST root.
+        body.compact();
+        Ok(body)
+    }
+}
