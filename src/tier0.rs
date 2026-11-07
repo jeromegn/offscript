@@ -16,6 +16,7 @@ use tarnik_ast::{WatModule, WatFunction, WatInstruction as W, WasmType as T};
 mod catalog;
 mod prepare;
 mod stream_scope;
+mod stream_catalog;
 pub(crate) mod direct;
 mod direct_eval;
 mod census;
@@ -3171,9 +3172,13 @@ trait PlacementBody {
     fn leaf(&self) -> Option<deferred::Leaf> { None }
     fn into_body(self) -> Body;
     fn placement_counts(&self, context: Option<&jawsm::lazy::BodyContext>) -> (usize, usize);
+    fn placement_bytes(&self) -> usize;
+    fn placement_strings(&self) -> &[Vec<u16>];
 }
 impl PlacementBody for Body {
     fn into_body(self) -> Body { self }
+    fn placement_bytes(&self) -> usize { self.placed_code_len().next_multiple_of(4) }
+    fn placement_strings(&self) -> &[Vec<u16>] { &self.strings }
     fn placement_counts(&self, context: Option<&jawsm::lazy::BodyContext>) -> (usize, usize) {
         let private = if context.is_some_and(|c| c.private_names.iter().flatten().any(|name| !name.is_empty())) {
             self.private_fixups.iter().filter(|(_, name)| name.is_empty()).count()
@@ -3198,6 +3203,20 @@ impl PlacementBody for deferred::PreparedBody {
         match self { Self::Leaf(leaf) => Some(*leaf), Self::Plan(_) | Self::Full(_) => None }
     }
     fn into_body(self) -> Body { self.into_body() }
+    fn placement_bytes(&self) -> usize {
+        match self {
+            Self::Leaf(_) => 36,
+            Self::Full(body) => body.placement_bytes(),
+            Self::Plan(_) => unreachable!("direct creation plans expanded before placement"),
+        }
+    }
+    fn placement_strings(&self) -> &[Vec<u16>] {
+        match self {
+            Self::Full(body) => body.placement_strings(),
+            Self::Leaf(_) => &[],
+            Self::Plan(_) => unreachable!("direct creation plans expanded before placement"),
+        }
+    }
     fn placement_counts(&self, context: Option<&jawsm::lazy::BodyContext>) -> (usize, usize) {
         match self {
             Self::Leaf(_) => (1, 0),
@@ -3243,17 +3262,40 @@ fn place_inner<B: PlacementBody, P: PlacementStub>(translator: &mut jawsm::WasmT
     if P::UNIQUE && translator.module.unit_data_base.is_some() {
         let mut relocations = 0;
         let mut names = 0;
+        let mut placement_bytes = stubs.len() * 4;
+        // Borrow distinct literals only for this sizing pass. Resolve each
+        // spelling against the module/runtime once, including repeated hits.
+        let mut late_names = FastSet::default();
         for stub in stubs {
             if let Some(body) = bodies.get(&stub.candidate()) {
                 let (body_relocations, body_names) = body.placement_counts(stub.context());
                 relocations += body_relocations + 1; // directory entry
                 names += body_names;
+                placement_bytes += body.placement_bytes();
+                if stubs.len() >= 128 {
+                    for units in body.placement_strings().iter().filter(|units| !units.is_empty()) {
+                        // SAFETY: u16 has no padding or uninitialized bytes;
+                        // this shared byte view has the owner's lifetime. It
+                        // matches WasmTranslator::insert_data's native view.
+                        let bytes = unsafe { std::slice::from_raw_parts(units.as_ptr().cast::<u8>(), units.len() * 2) };
+                        if late_names.insert(units.as_slice()) && translator.module.data_offset_of(bytes).is_none() {
+                            placement_bytes += bytes.len().next_multiple_of(4);
+                        }
+                    }
+                }
             }
         }
+        drop(late_names);
         expected_relocations = Some(translator.module.unit_data_relocations.len() + relocations);
         expected_names = Some(translator.module.unit_name_uses.len() + names);
         translator.module.unit_data_relocations.reserve_exact(relocations + setup_counts.0);
         translator.module.unit_name_uses.reserve_exact(names + setup_counts.1);
+        // Static names and helper records are already staged. Body sizes are
+        // final; leave a small setup allowance, with ordinary growth handling
+        // any late names or unusual private-eval payloads.
+        if stubs.len() >= 128 {
+            translator.module.reserve_packed_placement(placement_bytes + setup_counts.0 * 8 + 4096);
+        }
     }
     let mut bytes = 0;
     let mut placed = foldhash::HashMap::<u32, u32>::with_capacity_and_hasher(if P::UNIQUE { 0 } else { bodies.len() }, Default::default());
@@ -3265,29 +3307,51 @@ fn place_inner<B: PlacementBody, P: PlacementStub>(translator: &mut jawsm::WasmT
         let at = (module.data_offset + 3) & !3;
         let capacity = bodies.len().checked_mul(36).context("tier0 header size overflow")?;
         ensure!(at.checked_add(capacity).is_some_and(|end| end <= i32::MAX as usize), "tier0 bytecode exceeds address space");
-        let mut code = Vec::new();
-        for (index, stub) in stubs.iter().enumerate() {
-            let Some(leaf) = bodies.get(&stub.candidate()).and_then(PlacementBody::leaf) else { continue; };
-            let mut write = || {
-                if code.is_empty() { code.reserve(capacity); }
-                let start = code.len();
-                let offset = at + start;
-                code.resize(start + 36, 0);
-                leaf.write(&mut code[start..], stub.candidate(), threshold, offset,
-                    stub.context().is_some_and(|c| c.lexical_cell));
-                if module.unit_data_base.is_some() { module.unit_data_relocations.push((offset + 24, 0)); }
-                bytes += 36;
-                offset as u32
-            };
-            if P::UNIQUE {
-                directory[index * 4..index * 4 + 4].copy_from_slice(&write().to_le_bytes());
-            } else {
-                placed.entry(stub.candidate()).or_insert_with(write);
+        if P::UNIQUE && module.packed_data().is_some() {
+            let count = stubs.iter().filter(|stub| bodies.get(&stub.candidate()).and_then(PlacementBody::leaf).is_some()).count();
+            if count != 0 {
+                module.data_offset = at;
+                module.add_raw_data_with(count * 36, |code| {
+                    let mut start = 0;
+                    for (index, stub) in stubs.iter().enumerate() {
+                        let Some(leaf) = bodies.get(&stub.candidate()).and_then(PlacementBody::leaf) else { continue; };
+                        let offset = at + start;
+                        leaf.write(&mut code[start..start + 36], stub.candidate(), threshold, offset,
+                            stub.context().is_some_and(|c| c.lexical_cell));
+                        directory[index * 4..index * 4 + 4].copy_from_slice(&(offset as u32).to_le_bytes());
+                        start += 36;
+                    }
+                });
+                if module.unit_data_base.is_some() {
+                    module.unit_data_relocations.extend((0..count).map(|index| (at + index * 36 + 24, 0)));
+                }
+                bytes += count * 36;
             }
-        }
-        if !code.is_empty() {
-            module.data_offset = at;
-            module.add_raw_data(code);
+        } else {
+            let mut code = Vec::new();
+            for (index, stub) in stubs.iter().enumerate() {
+                let Some(leaf) = bodies.get(&stub.candidate()).and_then(PlacementBody::leaf) else { continue; };
+                let mut write = || {
+                    if code.is_empty() { code.reserve(capacity); }
+                    let start = code.len();
+                    let offset = at + start;
+                    code.resize(start + 36, 0);
+                    leaf.write(&mut code[start..], stub.candidate(), threshold, offset,
+                        stub.context().is_some_and(|c| c.lexical_cell));
+                    if module.unit_data_base.is_some() { module.unit_data_relocations.push((offset + 24, 0)); }
+                    bytes += 36;
+                    offset as u32
+                };
+                if P::UNIQUE {
+                    directory[index * 4..index * 4 + 4].copy_from_slice(&write().to_le_bytes());
+                } else {
+                    placed.entry(stub.candidate()).or_insert_with(write);
+                }
+            }
+            if !code.is_empty() {
+                module.data_offset = at;
+                module.add_raw_data(code);
+            }
         }
     }
     // Reuse small operand tables across bodies in this placement request.

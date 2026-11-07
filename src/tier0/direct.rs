@@ -165,13 +165,20 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
     if let Some(selection) = std::env::var_os("FERROSCRIPT_STREAM_SCOPE_BODIES") {
         let bodies = selection.to_string_lossy().split(',').filter(|s| !s.is_empty())
             .map(str::parse::<u32>).collect::<std::result::Result<Vec<_>, _>>();
-        let result = bodies.map_err(|_| "invalid body offsets").and_then(|bodies|
+        let result = bodies.as_ref().map_err(|_| "invalid body offsets").and_then(|bodies|
             crate::timings::time("stream scope pre-scan", || super::stream_scope::scan(source, &bodies)));
         match result {
             Ok(summary) => {
                 let (bindings, captured, external) = summary.counts();
                 eprintln!("ferroscript-stream-scope: lists={} statements={} deferred={} bindings={bindings} captured={captured} external={external} statement_bytes={} header_bytes={} fallback=summary-only",
                     summary.lists.len(), summary.statements, summary.deferred, summary.peak_statement_bytes, summary.header_bytes);
+                if std::env::var_os("FERROSCRIPT_STREAM_SCOPE_REPLAY").is_some_and(|value| value != "0") {
+                    match crate::timings::time("stream catalog replay", || super::stream_catalog::replay(source, bodies.as_ref().unwrap(), &summary)) {
+                        Ok(replay) => eprintln!("ferroscript-stream-catalog: statements={} linked_references={} bindings={} functions={} catalog_bytes={} statement_bytes={} fallback=catalog-only",
+                            replay.statements, replay.references, replay.bindings, replay.functions, replay.peak_catalog_bytes, replay.peak_statement_bytes),
+                        Err(reason) => eprintln!("ferroscript-stream-catalog: fallback={reason}"),
+                    }
+                }
             }
             Err(reason) => eprintln!("ferroscript-stream-scope: fallback={reason}"),
         }
@@ -1810,8 +1817,10 @@ mod tests {
 
     #[test]
     fn packed_direct_data_matches_segments() {
-        let large = (0..80).map(|n| format!("function f{n}(x) {{ return x + {n} + '\\ud800🥚literal{}'; }}\n", n % 3)).collect::<String>();
+        let large = (0..160).map(|n| format!("function f{n}(x) {{ return x + {n} + '\\ud800🥚literal{}'; }}\n", n % 3)).collect::<String>();
+        let leaves = (0..400).map(|n| format!("function leaf{n}() {{ return {n}; }}\n")).collect::<String>();
         for source in [
+            leaves.as_str(),
             large.as_str(),
             "var empty = ''; function f(a) { return a + empty; } f(1);",
             "let x = 1; { let y = x; for (let i = 0; i < 2; i++) { let z = y + i; x += z; } } function f(a) { try { let b = a; return () => b; } catch (e) { return () => e; } } f(x)();",
