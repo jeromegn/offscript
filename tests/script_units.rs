@@ -1,7 +1,7 @@
 use ferroscript::conformance::{self, Outcome, Request};
 
 fn run(source: &str, harness: &str, strict: bool) -> Outcome {
-    let request = Request { source: source.into(), harness: harness.into(), strict, raw: false };
+    let request = Request { source: source.into(), harness: harness.into(), strict, raw: false, module: false, path: String::new() };
     match conformance::compile(&request).unwrap() {
         Ok(artifact) => conformance::execute(&artifact.wasm).unwrap(),
         Err(outcome) => outcome,
