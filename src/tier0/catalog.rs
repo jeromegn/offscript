@@ -263,7 +263,6 @@ impl Catalog {
     pub fn prepare_shell(&mut self, source: &str, options: &crate::lazy::LazyOptions, script: usize) -> Option<super::prepare::Shell> {
         if script < options.eager_prefix || options.eager_scripts.as_ref().is_some_and(|set| set.contains(&script))
             || options.eager.is_some() || options.eager_profile.is_some()
-            || std::env::var_os("FERROSCRIPT_PROBE_FUNCTIONS").is_some()
         { self.summaries = Vec::new(); }
         self.summaries.retain(|summary| (summary.end - summary.start) as usize >= options.min_bytes);
         let interpreted = self.summaries.iter().map(super::prepare::Summary::scope).collect();
