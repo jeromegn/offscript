@@ -93,6 +93,7 @@ fn deleting_a_global_var_backed_by_a_configurable_property_updates_bindings() {
         "#.into(),
         strict: false,
         raw: false,
+        ..Default::default()
     };
     let artifact = ferroscript::conformance::compile(&request)
         .unwrap()

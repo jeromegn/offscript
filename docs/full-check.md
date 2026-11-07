@@ -9,9 +9,12 @@ Evidence and scratch: `target/full-check/`; full Test262 reports under
 
 - All 102,994 Test262 variants, all scopes: tier threshold 2, with and without
   optional optimization passes; matching non-tiered runs at both settings.
-- Full tier 0 corpus at 2, `FERROSCRIPT_CHECK_ENCODE=1`.
-- Full independent corpus at inf; JS regressions at both optimization settings.
-- All integration targets, explicitly authorized for this lane.
+- Full tier 0 corpus at 2, `FERROSCRIPT_CHECK_ENCODE=1`: PASS, 976 cases,
+  13,302 interpreter entries, 4,545 promotions, 576.85 seconds.
+- Full independent corpus at inf: PASS, 976 cases, zero regressions or
+  inherited failures, 67.32 seconds. JS regressions at both settings running.
+- All integration targets compile after the repairs below (327 targets);
+  execution pending, explicitly authorized for this lane.
 - Initial attempts lacked the pinned suite; fetched it with the wrapper.
   An initial corpus filter before `--` ran unrelated ignored tests; discarded
   that attempt and restarted with the exact filter after `--`.
@@ -32,8 +35,19 @@ derived_constructors integration targets all pass (one test each).
 This is a test-build repair; no runtime allocation, code size, or execution
 cost changes. A JS regression cannot detect a Rust initializer compile error.
 
+### Stale conformance request literals
+
+The all-integration build also found E0063 in three `Request` literals missing
+`module` and `path`. Source-level first-parent `git bisect --no-checkout`
+identified `3e3b4916dd42b9a09913fdef40b132be89e2b523` (modules merge).
+The debugger_statement, object_extensibility, and delete_identifier tests now
+fill future optional fields with `Default`, retaining script-mode behavior.
+All three integration targets pass (2, 2, and 3 tests respectively), and the
+all-integration `--no-run` build succeeds. Evidence: `bisect-request*.log`,
+`request-tests.log`, `request-delete-tests.log`, `integration-build.log`.
+No runtime path changed; no performance or memory effect expected.
+
 ## Outstanding
 
 Full runs are still active. Early tiered Annex B differences need diagnosis.
-The next all-integration compile exposed an independently stale `Request`
-literal; repair and bisect pending. No performance claims are made.
+No performance claims are made.
