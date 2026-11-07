@@ -1,89 +1,97 @@
-# Preparation memory: class-name scope repair
+# Preparation: retire semantic tables before bytecode emission
 
-Branch `agent/mem-prep`; session starts at `7f55fc52` and merges
-`land/mem-prep-558bcebc` as `f42570b6` (includes eager oxc and the two
-`capacity_stats` call-site fixes).
+Branch `agent/mem-prep`, merged `test262/trunk` at session start. This is the
+first semantic-lifetime step toward streaming preparation. It does **not**
+stream or release the whole-script AST, and the 60 MB / 14k-fault target is
+not established.
 
-## Interrupted work
+## Change and ownership
 
-The four uncommitted session-14 edits were saved to
-`target/s14-wip.patch` and removed before merging. They are not part of this
-repair. Earlier compact-capture and unsupported-body fallback commits remain.
+After full parsing, early-error checking, capture/catalog construction and class
+initializer emission, direct preparation of scripts >=128 KiB transfers its
+reference vector into compact emission metadata and destroys the full oxc
+`Scoping`. The semantic arena, symbol tables, resolved-use lists, unresolved-name
+maps and per-scope hash maps no longer overlap root/reachable-body emission.
+The large-script semantic tables are not returned to the preparation pool.
 
-## Cause and repair
+Emission borrows names, scope ancestry, binding ownership and capture flags from
+the existing immutable function catalog. It retains two dense flags vectors and
+a lazy source-independent binding index. Scopes with at most eight bindings
+scan the existing catalog slice. A first wider lookup copies the flat `u32`
+index and allocates one sorted-state byte per scope; each queried wide slice is
+sorted once for binary search. This does not reorder catalog bindings or static
+names. Reference IDs and the original vector allocation remain unchanged.
+No AST/source copy, persistent cache, host/Wasm crossing or serialized-format
+change is introduced. The lazy cache identity therefore does not need a bump.
 
-The rebuilt merged CLI reproduces exactly ten formerly passing variants in
-`language/statements/class`: both modes of the three `scope-name-lex-*`
-cases, `static-init-scope-lex-derived`, and `static-init-scope-private`.
-The Boa switch passes the six focused name-scope variants.
+Small scripts keep their existing semantic lease and pool behavior. Both paths
+use the same emitter through a private scope-facts adapter. For comparison,
+`FERROSCRIPT_EMISSION_SCOPES=full` keeps the full tables;
+`FERROSCRIPT_EMISSION_SCOPES=compact` forces retirement even on small scripts.
+These switches do not change bytecode layout or runtime policy.
 
-Oxc represents a class declaration with its outer lexical symbol. The catalog
-already records the distinct immutable class-side binding in `class_symbols`
-and uses it for capture ownership. Eager lowering's global-name proof used
-only bindings whose semantic scope was non-root. It therefore classified a
-root class name as global even inside methods, heritage-created closures and
-static initializers. Reads/writes bypassed the inner binding; static reads
-could reach the still-uninitialized outer binding.
+Diagnostic accounting snapshots per-scope payload attribution before retirement.
+`FERROSCRIPT_PREPARSE_STATS=1` now includes
+`emission_semantic_capacity_bytes`, alongside the original pre-emission semantic
+capacity. Diagnostics do not keep the retired tables alive.
 
-`FunctionCatalog::non_global_names` now also yields root declaration names
-from that existing class-symbol table. Eager scripts and promoted native bodies
-use the same proof. Non-root class declarations are already covered by the
-ordinary binding walk and are not added twice. The correct general scope
-lookup handles both reads and writes. No semantic-reference release or parser
-capacity changes are needed for this repair.
+## Cost model and remaining work
 
-The JS regression covers independent mutable outer and immutable inner names,
-heritage closures, block declarations, named expressions, static blocks and
-private static access. No new Rust integration target is added.
+The previous lane accounting attributed ~8.6 MB of semantic capacity and ~6.2 MB
+of full-body bytecode capacity to base.js. This change shortens their overlap;
+these historical counts are not new measurements. The reference buffer is
+transferred, flags are copied once, and the name index materializes only on a
+wide lookup. Sorting visits only queried scopes. Everything dies at the compilation boundary.
 
-## Cost and lifetime
+Expected benefit: less live semantic storage while bytecode grows. Peak RSS and
+process/windowed faults may behave differently because allocator reuse and
+mapping release matter. Warm large-script preparation loses semantic-table
+reuse, and sorting adds preparation instructions. Measure both cold and warm
+preparation, small/large payloads and relevant concurrency before asserting a win.
 
-Existing work is one binding traversal plus interning into a compile-local
-name set. The added work is one traversal of the existing class-symbol table,
-with borrowed string views and entries only for root class declarations.
-The iterator allocates nothing and retains no AST/source roots. The existing
-name set can grow by the number of distinct root class names; its lifetime
-and invalidation remain the current compile boundary. Other global names keep
-their shortcut. References sharing these class names now take ordinary scope
-lookup, which is required to preserve semantics.
-
-No runtime/unit format, cache identity, pool policy or vendored parser changes.
-No checkpoint or performance measurements were run in this session. Expected
-preparation overhead is O(class declarations), rather than O(references);
-performance, RSS, page faults and generated-size effects remain for the
-integrator's lane check.
+Base.js is dominated by one large IIFE. Splitting only the outer script's two
+statements will not release its main AST. The next structural step must handle
+statement lifetimes inside that eager function body, preserve forward binding
+resolution and Annex B hoisting, and avoid parsing executable syntax twice.
+The whole-script parse/semantic peak still exists in this commit.
 
 ## Validation
 
-Before repair: the rebuilt default statements/class run has 8,599/8,635 pass,
-with exactly ten regressions against `/data/ferro-agents/trunk-status.json`.
-The new whole-module regression fails in both configurations before the fix
-and passes in both after it. Initial Test262 runs before rebuilding used a
-stale CLI and are excluded from these conclusions.
+Focused scope-transfer oracles passed with base.js and typescript.js as extra
+inputs. They compare every scope's lookup/count/parent/flags, every symbol's
+name/owner/flags, and every reference's resolved symbol/scope against the full
+semantic tables. The transferred reference buffer keeps its address. Diagnostic
+payload snapshots also match the original attribution.
 
-Stable-executable validation:
-- All four requested Test262 directories: 17,799/17,827 pass in both default
-  and optimized settings; zero regressions against trunk (24 existing runtime
-  failures and four unsupported variants).
-- Independent corpus, threshold `inf`: 962 cases, zero regressions.
-- Whole-module JS regression: both default and unoptimized pass.
-- Encode-checked linked corpus at threshold 2: 962 cases, 13,115 interpreter
-  entries, 4,471 compilations, zero failures.
-- `--lib`: 397 passed, zero failures, 20 ignored.
-- Agent path check and whitespace check pass.
+The packed creation-plan oracle passed. Forced-compact filtered corpora with
+`FERROSCRIPT_CHECK_ENCODE=1` passed in both compiler configurations:
 
-Scratch logs are `target/mem-prep-{default,optimized,independent,linked,lib}-final.log`.
-Earlier validation attempts replaced running executables and are excluded;
-final runs use stable binaries.
-Integrator Test262 directories:
-- `language/statements/class`
-- `language/expressions/class`
-- `annexB/language`
-- `language/statements/let`
+- linked threshold 2: 44 cases, 740 interpreter entries, 218 compilations;
+- independent `inf`: 44 cases, zero regressions, zero native heat promotions or
+  first-use contexts.
 
-## Next step
+Filter: `tier0-emission-scopes,tier0-preparse,tier0-annex,tier0-arguments,`
+`tier0-class-context,tier0-class-field-captures`.
+The new `tests/js/tier0-emission-scopes.js` also passed as an ordinary whole
+module with default and unoptimized compilation. It covers forward/shared
+captures, lexical shadowing, Annex B copies, mapped arguments, class self/private
+captures and iteration bindings.
 
-Run lane-check and merge-queue gates on this repair. Resume the saved
-session-14 preparation work separately after correctness is restored. Larger
-preparation-memory claims still need matched integrator measurements; this
-repair makes no speedup or memory-reduction claim.
+Local Test262: `language/expressions/class` and `annexB/language`, default and
+optimized: 8,903 / 8,905 variants pass in each; two unsupported compiler variants.
+No runtime failures. Full corpora and completed full `--lib` remain integrator
+checks. A misplaced filter initially started full `--lib`; that run was stopped
+and is not counted as validation.
+
+## Integrator handoff
+
+Run lane-check measurements against main for base.js and typescript.js: process
+and windowed faults, peak RSS, user/sys time and instructions. No performance
+measurements or checkpoint gates were run in this session, per the lane contract.
+No improvement to those metrics is claimed yet.
+
+Merge-queue Test262 directories: `language/statements`,
+`language/expressions/class`, `annexB/language`, at both settings.
+Use the forced-compact switch when exercising the compact path on small inputs.
+Logs are under `target/mem-prep-stream/`. No gate, runner, adapter or progress
+ledger was modified.

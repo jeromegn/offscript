@@ -94,6 +94,9 @@ mod scratch_tests {
                 return [value, 'field' in table, this.offset, typeof missing, arguments[0]];
             }
             const arrow = (a) => { var x = a; shared = x; return shared; };
+            // Unsupported bodies keep full grammar and context validation.
+            function fallbackRegex(input) { return /a+/.test(input); }
+            function fallbackTarget() { return new.target; }
             const anonymous = function () { return 42; };
             function factory(seed) {
                 let local = seed;
@@ -557,6 +560,7 @@ pub(super) struct Accounting {
     source_bytes: usize,
     semantic: usize,
     semantic_arena: (usize, usize),
+    scope_payloads: Vec<usize>,
     packed_scopes: usize,
     allocations: Vec<(Span, usize)>,
     references: Vec<usize>,
@@ -592,9 +596,9 @@ impl Accounting {
         let packed_scopes = packet_capacity * size_of::<oxc_ast::preparse::ScopeSummary<'_>>()
             + packets.iter().map(|p| p.declarations.capacity() * p.declarations.first().map_or(0, std::mem::size_of_val)
                 + p.references.capacity() * size_of::<(IdentifierReference<'_>, oxc_syntax::reference::ReferenceFlags)>()).sum::<usize>();
-        Self { arena: arena.used_bytes(), arena_capacity: arena.capacity(), source_bytes: program.source_text.len(), semantic: scopes.capacity_bytes(), semantic_arena: scopes.arena_bytes(), packed_scopes, allocations, references: refs.counts }
+        Self { arena: arena.used_bytes(), arena_capacity: arena.capacity(), source_bytes: program.source_text.len(), semantic: scopes.capacity_bytes(), semantic_arena: scopes.arena_bytes(), scope_payloads: scopes.scope_payload_sizes(), packed_scopes, allocations, references: refs.counts }
     }
-    pub fn report(&self, scoping: &oxc_semantic::Scoping, catalog: &FunctionCatalog, bodies: &super::direct::Bodies, root: &super::Body) {
+    pub fn report(&self, scoping: &super::EmissionScopes<'_>, catalog: &FunctionCatalog, bodies: &super::direct::Bodies, root: &super::Body) {
         let deferred: Vec<_> = catalog.functions.iter().enumerate().map(|(i, _)|
             i != 0 && bodies.get(&(i as u32)).is_none_or(PreparedBody::deferred)).collect();
         let mut ranges: Vec<_> = catalog.functions.iter().enumerate().filter(|(i, _)| deferred[*i])
@@ -626,8 +630,8 @@ impl Accounting {
             full_bodies += 1;
         }
         let included: Vec<_> = catalog.scopes.iter().map(|s| deferred[s.function as usize]).collect();
-        let semantic_payload = scoping.scope_payload_bytes(&included);
-        let total_semantic_payload = scoping.scope_payload_bytes(&vec![true; included.len()]);
+        let semantic_payload: usize = self.scope_payloads.iter().zip(&included).filter(|(_, include)| **include).map(|(bytes, _)| bytes).sum();
+        let total_semantic_payload: usize = self.scope_payloads.iter().sum();
         let references: usize = self.references.iter().enumerate().filter(|(i, _)| deferred[*i]).map(|(_, n)| n).sum();
         let scopes = catalog.scopes.iter().filter(|s| deferred[s.function as usize]).count();
         let bindings = catalog.bindings.iter().filter(|b| deferred[catalog.scopes[b.scope as usize].function as usize]).count();
@@ -653,6 +657,7 @@ impl Accounting {
             "borrowed_source_bytes": self.source_bytes, "full_body_capacity_bytes": body_bytes,
             "full_bodies": full_bodies, "largest_deferred_body_allocations": largest, "deferred_body_arena_bytes": bytes,
             "semantic_capacity_bytes": self.semantic,
+            "emission_semantic_capacity_bytes": scoping.capacity_bytes(),
             "semantic_arena_used_bytes": self.semantic_arena.0,
             "semantic_arena_capacity_bytes": self.semantic_arena.1,
             "semantic_flat_capacity_bytes": self.semantic - self.semantic_arena.1,
