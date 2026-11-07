@@ -27,6 +27,9 @@
     var proto = {inherited: 12};
     var general = {__proto__: proto, get value() { return outside; }};
     if (general.inherited !== 12 || general.value !== 10) throw new Error('general object');
+    var control = {'\u0000': 1, '\u007f': 2, '\uD800': 3, '\u00E9': 4, a: 5};
+    if (control['\u0000'] !== 1 || control['\u007f'] !== 2 || control['\uD800'] !== 3
+        || control['\u00E9'] !== 4 || control.a !== 5) throw new Error('compact name union');
     class First { #value = outside; read() { return this.#value; } }
     class Second { static value = outside + 1; read() { return outside + 2; } }
     if (new First().read() !== 10 || Second.value !== 11 || new Second().read() !== 12)

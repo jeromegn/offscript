@@ -6,6 +6,7 @@ use oxc_allocator::Allocator;
 use oxc_parser::{Parser, StatementEvent};
 use oxc_semantic::Scoping;
 use oxc_span::SourceType;
+use oxc_span::GetSpan;
 use oxc_syntax::{node::NodeId, scope::ScopeId};
 use oxc_syntax::reference::ReferenceId;
 
@@ -41,7 +42,7 @@ pub(super) fn lookup<'s>(summary: &'s Summary, mut list: usize, name: &str) -> O
 pub(super) fn prepare_fragments(source: &str, bodies: &[u32], automatic: bool, legacy_timers: bool,
     names_union: &mut crate::function_catalog::StaticNameSet,
     consume: &mut dyn for<'a> FnMut(usize, &Summary, &mut FunctionCatalog, &Scoping,
-        &'a oxc_ast::ast::Statement<'a>, &'a [(oxc_span::Span, usize, bool)],
+        &'a [oxc_ast::ast::Statement<'a>], &'a [(oxc_span::Span, usize, bool)],
         &'a [oxc_ast::preparse::ScopeSummary<'a>], foldhash::HashSet<u32>) -> Result<(), &'static str>,
 ) -> Result<(Summary, Replay), &'static str> {
     let stable = Allocator::new();
@@ -77,7 +78,7 @@ pub(super) fn prepare_fragments(source: &str, bodies: &[u32], automatic: bool, l
     let mut failure = None;
     let mut callback = |event: StatementEvent<'_>| {
         if failure.is_some() { return; }
-        let (body, statement, packets, spellings, functions) = match event {
+        let (body, statements, packets, spellings, functions) = match event {
             StatementEvent::Header { body, arrow } => {
                 let index = if automatic {
                     summary.lists.iter().position(|list| list.body == Some(body))
@@ -105,17 +106,17 @@ pub(super) fn prepare_fragments(source: &str, bodies: &[u32], automatic: bool, l
                 output.statements += 1;
                 return;
             }
-            StatementEvent::Statement { body, statement, scopes, names, functions } => (body, statement, scopes, names, functions),
+            StatementEvent::Statement { body, group, scopes, names, functions, .. } => (body, group, scopes, names, functions),
         };
-        if super::preparse::contextual_statement(statement, functions) {
+        if statements.iter().any(|statement| super::preparse::contextual_statement(statement, functions)) {
             failure = Some("contextual deferred-body packet"); return;
         }
         let list = *stack.last().unwrap();
         let facts = &summary.lists[list];
         let header_index = if body.is_none() { 0 } else if facts.arrow { 4 } else { 2 } + usize::from(facts.strict);
         let header = &headers[header_index];
-        let statements = std::slice::from_ref(statement);
-        match stream_scope::flat::leaf_declaration(&mut summary, list, source, statement, packets, functions, names_union) {
+        let statement = &statements[0];
+        match if statements.len() == 1 { stream_scope::flat::leaf_declaration(&mut summary, list, source, statement, packets, functions, names_union) } else { Ok(None) } {
             Ok(Some((function, packet, references))) => {
                 let context = usize::from(body.is_some());
                 let prefix = context + 1;
@@ -166,7 +167,7 @@ pub(super) fn prepare_fragments(source: &str, bodies: &[u32], automatic: bool, l
                 output.statements += 1;
                 output.functions += 1;
                 summary.fast_statements += 1;
-                if let Err(reason) = consume(list, &summary, catalog, scopes, statement, functions, packets, Default::default()) {
+                if let Err(reason) = consume(list, &summary, catalog, scopes, statements, functions, packets, Default::default()) {
                     failure = Some(reason);
                 }
                 catalog.functions.truncate(prefix);
@@ -178,7 +179,7 @@ pub(super) fn prepare_fragments(source: &str, bodies: &[u32], automatic: bool, l
             Ok(None) => {}
             Err(reason) => { failure = Some(reason); return; }
         }
-        if functions.is_empty() && packets.is_empty() {
+        if statements.len() == 1 && functions.is_empty() && packets.is_empty() {
             match stream_scope::flat::collect(&mut summary, list, source, statement, names_union) {
                 Ok(Some(references)) => {
                     let (catalog, scopes) = &mut empty[header_index];
@@ -194,7 +195,7 @@ pub(super) fn prepare_fragments(source: &str, bodies: &[u32], automatic: bool, l
                     output.peak_catalog_bytes = output.peak_catalog_bytes.max(catalog.retained_bytes());
                     output.statements += 1;
                     summary.fast_statements += 1;
-                    if let Err(reason) = consume(list, &summary, catalog, scopes, statement, functions, packets, Default::default()) {
+                    if let Err(reason) = consume(list, &summary, catalog, scopes, statements, functions, packets, Default::default()) {
                         failure = Some(reason);
                     }
                     catalog.names.clear();
@@ -207,9 +208,30 @@ pub(super) fn prepare_fragments(source: &str, bodies: &[u32], automatic: bool, l
                 Err(reason) => { failure = Some(reason); return; }
             }
         }
+        let mut closed = Vec::with_capacity(statements.len());
+        let mut ordinary = Vec::new();
+        let mut pieces = Vec::with_capacity(statements.len());
+        let (mut function_at, mut packet_at) = (0, 0);
+        for statement in statements {
+            let span = statement.span();
+            // Source-ordered statements and packets share one forward cursor;
+            // do not binary-search four times for every statement in a group.
+            while function_at < functions.len() && functions[function_at].0.start < span.start { function_at += 1; }
+            let a = function_at;
+            while function_at < functions.len() && functions[function_at].0.start < span.end { function_at += 1; }
+            let b = function_at;
+            while packet_at < packets.len() && packets[packet_at].span.start < span.start { packet_at += 1; }
+            let c = packet_at;
+            while packet_at < packets.len() && packets[packet_at].span.start < span.end { packet_at += 1; }
+            let d = packet_at;
+            let fast = stream_scope::flat::eligible(source, statement, &packets[c..d], &functions[a..b]);
+            closed.push(fast);
+            pieces.push((a..b, c..d));
+            if !fast { ordinary.push(statement); }
+        }
         let checked = crate::early_errors::semantics(Default::default())
             .with_preparsed_scopes(packets)
-            .with_streamed_statements(body.map(|_| u32::MAX - 1), statements)
+            .with_streamed_statement_refs(body.map(|_| u32::MAX - 1), &ordinary)
             .with_reusable_scoping(std::mem::take(&mut reusable))
             .with_stats(oxc_semantic::Stats::new(0, 16, 32, 64)).build(header);
         if !checked.diagnostics.is_empty() { failure = Some("stream statement early error"); return; }
@@ -217,20 +239,79 @@ pub(super) fn prepare_fragments(source: &str, bodies: &[u32], automatic: bool, l
         let root = stream_scope::context_root(header, body);
         let scratch = catalog_scratch.get_or_insert_with(crate::preparation_memory::Catalog::new);
         let (mut catalog, mut names) = FunctionCatalog::build_streamed_reusing(source, header, &scopes, packets,
-            body.map(|_| u32::MAX - 1), statements, std::mem::take(&mut reusable_catalog), scratch);
-        if let Err(reason) = stream_scope::collect_catalog(&mut summary, list, root, &scopes, statement, &catalog) {
+            body.map(|_| u32::MAX - 1), &ordinary, std::mem::take(&mut reusable_catalog), scratch);
+        if !ordinary.is_empty() && let Err(reason) = stream_scope::collect_catalog_group(&mut summary, list, root, &scopes, &ordinary, &catalog) {
             failure = Some(reason); return;
+        }
+        let mut extra = Vec::new();
+        for ((statement, fast), (functions_at, packets_at)) in statements.iter().zip(closed).zip(pieces) {
+            if !fast { continue; }
+            let functions = &functions[functions_at];
+            let packets = &packets[packets_at];
+            let references = match stream_scope::flat::leaf_declaration(&mut summary, list, source, statement, packets, functions, names_union) {
+                Ok(Some((function, packet, references))) => {
+                    let strict = summary.lists[list].strict || function.has_use_strict_directive();
+                    let flags = oxc_syntax::scope::ScopeFlags::Function
+                        | if strict { oxc_syntax::scope::ScopeFlags::StrictMode } else { oxc_syntax::scope::ScopeFlags::empty() };
+                    let child = scopes.add_scope(Some(root), NodeId::DUMMY, flags);
+                    function.scope_id.set(Some(child));
+                    let mut record = empty[header_index].0.functions[usize::from(body.is_some())].clone();
+                    record.kind = crate::function_catalog::Kind::Function;
+                    record.scope = child.index() as u32;
+                    record.parent = Some(usize::from(body.is_some()) as u32);
+                    record.name = function.id.as_ref().map(|id| {
+                        let name = catalog.names.len() as u32; catalog.names.push(id.name.as_str().into()); name
+                    });
+                    let start = catalog.captures.len() as u32;
+                    for (reference, _) in &packet.references {
+                        let name = catalog.names.len() as u32;
+                        catalog.names.push(reference.name.as_str().into());
+                        let capture = crate::function_catalog::Capture::new(name, None, None);
+                        catalog.captures.push(capture); extra.push(capture);
+                    }
+                    record.captures = start..catalog.captures.len() as u32;
+                    record.start.byte = function.span.start; record.start.utf16 = function.span.start;
+                    record.end.byte = function.span.end; record.end.utf16 = function.span.end;
+                    record.parameters = function.params.items.len() as u32; record.length = record.parameters;
+                    record.strict = strict; record.own_strict = function.has_use_strict_directive();
+                    record.implicit_arguments = true; record.mapped_arguments = !strict; record.needs_this = packet.this;
+                    let id = catalog.functions.len() as u32;
+                    catalog.functions.push(record);
+                    catalog.scopes.push(crate::function_catalog::Scope { parent: Some(root.index() as u32), function: id,
+                        strict, dynamic: false, in_with: false, bindings: 0..0 });
+                    references
+                }
+                Ok(None) => match stream_scope::flat::collect(&mut summary, list, source, statement, names_union) {
+                    Ok(Some(references)) => references,
+                    _ => { failure = Some("closed statement changed eligibility"); return; }
+                },
+                Err(reason) => { failure = Some(reason); return; }
+            };
+            for reference in references {
+                let name = catalog.names.len() as u32; catalog.names.push(reference.into());
+                extra.push(crate::function_catalog::Capture::new(name, None, None));
+            }
+            summary.fast_statements += 1;
+        }
+        if !extra.is_empty() {
+            for context in 0..1 + usize::from(body.is_some()) {
+                let prior = catalog.functions[context].captures.clone();
+                let start = catalog.captures.len() as u32;
+                catalog.captures.extend_from_within(prior.start as usize..prior.end as usize);
+                catalog.captures.extend_from_slice(&extra);
+                catalog.functions[context].captures = start..catalog.captures.len() as u32;
+            }
         }
         names_union.include_names(spellings.iter().copied());
         catalog.direct = true;
         catalog.legacy_timers = legacy_timers;
         catalog.compact_creation_plans = true;
-        output.statements += 1;
+        output.statements += statements.len();
         output.functions += catalog.functions.len() - 1 - usize::from(body.is_some());
         output.peak_catalog_bytes = output.peak_catalog_bytes.max(catalog.retained_bytes());
         let mut declarations = names.into_stream_names(names_union);
         if body.is_some() { declarations.remove(&(source.len() as u32)); }
-        if let Err(reason) = consume(list, &summary, &mut catalog, &scopes, statement, functions, packets, declarations) {
+        if let Err(reason) = consume(list, &summary, &mut catalog, &scopes, statements, functions, packets, declarations) {
             failure = Some(reason);
         }
         reusable_catalog = catalog.recycle_streamed();
@@ -244,8 +325,8 @@ pub(super) fn prepare_fragments(source: &str, bodies: &[u32], automatic: bool, l
             preparse_syntax_only: true,
             ..crate::early_errors::options(Default::default())
         });
-    let parsed = if automatic { parser.parse_statements_automatically(&mut callback) }
-        else { parser.parse_statements(bodies, &mut callback) }.ok_or("unsupported streaming parser goal")?;
+    let group = std::env::var("FERROSCRIPT_STREAM_GROUP").ok().and_then(|s| s.parse().ok()).unwrap_or(32);
+    let parsed = parser.parse_statement_groups(bodies, automatic, group, &mut callback).ok_or("unsupported streaming parser goal")?;
     if automatic { summary.lists.truncate(summary.lists.partition_point(|list| list.body != Some(u32::MAX))); }
 
     if let Some(reason) = failure { return Err(reason); }

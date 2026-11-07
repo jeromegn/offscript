@@ -2,7 +2,7 @@
 //! They emit name-based operations; parser diagnostics still abort publication.
 use super::*;
 
-struct Facts<'a> {
+struct Facts<'a, const RECORD: bool> {
     source: &'a str,
     names: Vec<&'a str>,
     declarations: Vec<(&'a str, Span, SymbolFlags)>,
@@ -10,17 +10,16 @@ struct Facts<'a> {
     leaf: Option<Span>,
     function: Option<&'a Function<'a>>,
 }
-impl<'a> Facts<'a> {
+impl<'a, const RECORD: bool> Facts<'a, RECORD> {
     fn identifier(&mut self, name: &'a str, span: Span, reference: bool) -> bool {
         if matches!(name, "arguments" | "eval" | "let" | "yield" | "await" | "implements" | "interface"
             | "package" | "private" | "protected" | "public" | "static" | "enum")
             || self.source[span.start as usize..span.end as usize].contains('\\') { return false; }
-        self.names.push(name);
-        if reference { self.uses.push(name); }
+        if RECORD { self.names.push(name); if reference { self.uses.push(name); } }
         true
     }
     fn static_member(&mut self, member: &'a StaticMemberExpression<'a>) -> bool {
-        self.names.push(member.property.name.as_str());
+        if RECORD { self.names.push(member.property.name.as_str()); }
         self.expression(&member.object)
     }
     fn computed_member(&mut self, member: &'a ComputedMemberExpression<'a>) -> bool {
@@ -53,7 +52,7 @@ impl<'a> Facts<'a> {
             Expression::BinaryExpression(binary) => {
                 if binary.operator == oxc_syntax::operator::BinaryOperator::In
                     && let Expression::StringLiteral(string) = &binary.left
-                    && let Some(name) = string.value.as_str() { self.names.push(name); }
+                    && let Some(name) = string.value.as_str() && RECORD { self.names.push(name); }
                 self.expression(&binary.left) && self.expression(&binary.right)
             }
             Expression::LogicalExpression(logical) => self.expression(&logical.left) && self.expression(&logical.right),
@@ -79,12 +78,12 @@ impl<'a> Facts<'a> {
                             // Proto setters and duplicate-proto early errors
                             // retain the complete semantic validation path.
                             if id.name == "__proto__" { return false; }
-                            self.names.push(id.name.as_str());
+                            if RECORD { self.names.push(id.name.as_str()); }
                         }
                         PropertyKey::StringLiteral(string) => {
                             let Some(name) = string.value.as_str() else { return false; };
                             if name == "__proto__" || self.source[string.span.start as usize..string.span.end as usize].contains('\\') { return false; }
-                            self.names.push(name);
+                            if RECORD { self.names.push(name); }
                         }
                         key => if !key.as_expression().is_some_and(|e| self.expression(e)) { return false; },
                     }
@@ -111,7 +110,7 @@ impl<'a> Facts<'a> {
                     let BindingPattern::BindingIdentifier(id) = &d.id else { return false; };
                     if id.symbol_id.get().is_some() { return false; }
                     if !self.identifier(id.name.as_str(), id.span, false) { return false; }
-                    self.declarations.push((id.name.as_str(), id.span, flags));
+                    if RECORD { self.declarations.push((id.name.as_str(), id.span, flags)); }
                     d.init.as_ref().is_none_or(|e| self.expression(e))
                 })
             }
@@ -123,7 +122,7 @@ impl<'a> Facts<'a> {
 pub(in crate::tier0) fn collect<'a>(summary: &mut Summary, index: usize, source: &'a str, statement: &'a Statement<'a>,
     names: &mut crate::function_catalog::StaticNameSet,
 ) -> Result<Option<Vec<&'a str>>, &'static str> {
-    let mut facts = Facts { source, names: Vec::new(), declarations: Vec::new(), uses: Vec::new(), leaf: None, function: None };
+    let mut facts = Facts::<true> { source, names: Vec::new(), declarations: Vec::new(), uses: Vec::new(), leaf: None, function: None };
     if !facts.statement(statement) { return Ok(None); }
     for (name, span, flags) in facts.declarations { summary.declare(index, name, span, flags)?; }
     for &name in &facts.uses { summary.usage(index, name, Use { nested: false }); }
@@ -137,42 +136,58 @@ pub(in crate::tier0) fn leaf_declaration<'a>(summary: &mut Summary, index: usize
     statement: &'a Statement<'a>, packets: &'a [oxc_ast::preparse::ScopeSummary<'a>],
     functions: &[(Span, usize, bool)], names: &mut crate::function_catalog::StaticNameSet,
 ) -> Result<Option<(&'a Function<'a>, &'a oxc_ast::preparse::ScopeSummary<'a>, Vec<&'a str>)>, &'static str> {
-    if functions.len() != 1 || packets.len() != 1 { return Ok(None); }
-    let mut facts = Facts { source, names: Vec::new(), declarations: Vec::new(), uses: Vec::new(),
+    let Some((facts, f, packet)) = leaf_facts::<true>(source, statement, packets, functions) else { return Ok(None); };
+    for (name, span, flags) in facts.declarations { summary.declare(index, name, span, flags)?; }
+    for &name in &facts.uses { summary.usage(index, name, Use { nested: false }); }
+    if f.is_declaration() { summary.lists[index].hoists.push((f.span, f.id.as_ref().unwrap().name.as_str().into())); }
+    for (reference, _) in &packet.references {
+        summary.usage(index, reference.name.as_str(), Use { nested: true });
+    }
+    names.include_names(facts.names);
+    Ok(Some((f, packet, facts.uses)))
+}
+
+/// Allocation-free eligibility check before sparse semantic analysis.
+pub(in crate::tier0) fn eligible<'a>(source: &'a str, statement: &'a Statement<'a>,
+    packets: &'a [oxc_ast::preparse::ScopeSummary<'a>], functions: &[(Span, usize, bool)],
+) -> bool {
+    if packets.is_empty() && functions.is_empty() {
+        return Facts::<false> { source, names: Vec::new(), declarations: Vec::new(), uses: Vec::new(), leaf: None, function: None }.statement(statement);
+    }
+    leaf_facts::<false>(source, statement, packets, functions).is_some()
+}
+
+fn leaf_facts<'a, const RECORD: bool>(source: &'a str, statement: &'a Statement<'a>,
+    packets: &'a [oxc_ast::preparse::ScopeSummary<'a>], functions: &[(Span, usize, bool)],
+) -> Option<(Facts<'a, RECORD>, &'a Function<'a>, &'a oxc_ast::preparse::ScopeSummary<'a>)> {
+    if functions.len() != 1 || packets.len() != 1 { return None; }
+    let mut facts = Facts::<RECORD> { source, names: Vec::new(), declarations: Vec::new(), uses: Vec::new(),
         leaf: Some(functions[0].0), function: None };
     let function = if let Statement::FunctionDeclaration(function) = statement {
-        let Some(id) = &function.id else { return Ok(None); };
-        if !facts.identifier(id.name.as_str(), id.span, false) { return Ok(None); }
-        facts.declarations.push((id.name.as_str(), id.span, SymbolFlags::Function));
+        let id = function.id.as_ref()?;
+        if !facts.identifier(id.name.as_str(), id.span, false) { return None; }
+        if RECORD { facts.declarations.push((id.name.as_str(), id.span, SymbolFlags::Function)); }
         function.as_ref()
     } else {
-        if !facts.statement(statement) { return Ok(None); }
-        let Some(function) = facts.function.take() else { return Ok(None); };
-        function
+        if !facts.statement(statement) { return None; }
+        facts.function.take()?
     };
     let f = function;
-    let Some(body) = &f.body else { return Ok(None); };
+    let body = f.body.as_ref()?;
     if f.r#async || f.generator || f.scope_id.get().is_some() || f.params.rest.is_some()
         || f.params.items.len() > 32 || !body.statements.is_empty() || packets.len() != 1 || functions.len() != 1
         || functions[0].0 != f.span || packets[0].span != body.span || packets[0].new_target
         || !packets[0].declarations.is_empty()
         || packets[0].references.iter().any(|(id, _)| matches!(id.name.as_str(), "arguments" | "eval"))
-    { return Ok(None); }
+    { return None; }
     for (index, param) in f.params.items.iter().enumerate() {
-        let BindingPattern::BindingIdentifier(id) = &param.pattern else { return Ok(None); };
+        let BindingPattern::BindingIdentifier(id) = &param.pattern else { return None; };
         if param.initializer.is_some() || !facts.identifier(id.name.as_str(), id.span, false)
             || f.params.items[..index].iter().any(|p| matches!(&p.pattern, BindingPattern::BindingIdentifier(prior) if prior.name == id.name))
-        { return Ok(None); }
+        { return None; }
     }
     if packets[0].references.iter().any(|(reference, _)| f.params.items.iter().any(|param|
         matches!(&param.pattern, BindingPattern::BindingIdentifier(id) if id.name == reference.name)))
-    { return Ok(None); }
-    for (name, span, flags) in facts.declarations { summary.declare(index, name, span, flags)?; }
-    for &name in &facts.uses { summary.usage(index, name, Use { nested: false }); }
-    if f.is_declaration() { summary.lists[index].hoists.push((f.span, f.id.as_ref().unwrap().name.as_str().into())); }
-    for (reference, _) in &packets[0].references {
-        summary.usage(index, reference.name.as_str(), Use { nested: true });
-    }
-    names.include_names(facts.names);
-    Ok(Some((f, &packets[0], facts.uses)))
+    { return None; }
+    Some((facts, f, &packets[0]))
 }

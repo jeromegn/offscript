@@ -68,6 +68,7 @@ impl Linker {
         }
         let mut ids = scratch(&mut self.function_ids);
         ids.resize(local.functions.len(), 0);
+        let mut next_function = self.catalog.functions.len() as u32;
         for (id, f) in local.functions.iter().enumerate().skip(1) {
             if list != 0 && id == 1 { ids[id] = list as u32; continue; }
             let selected = if f.parent == Some(0) && list == 0 {
@@ -75,8 +76,9 @@ impl Linker {
                 summary.lists.get(at).and_then(|facts| facts.body.filter(|&body| body < f.end.byte).map(|_| at))
             } else { None };
             ids[id] = selected.map_or_else(|| {
-                let next = self.catalog.functions.len() as u32;
-                self.catalog.functions.push(f.clone()); next
+                let next = next_function;
+                next_function += 1;
+                next
             }, |id| id as u32);
         }
         for (id, f) in local.functions.iter().enumerate() {
@@ -113,7 +115,8 @@ impl Linker {
                 self.capture_lists.resize(self.catalog.captures.len(), list);
                 record.captures = start..self.catalog.captures.len() as u32;
             }
-            self.catalog.functions[global] = record;
+            if global == self.catalog.functions.len() { self.catalog.functions.push(record); }
+            else { self.catalog.functions[global] = record; }
         }
         self.local_names = names;
         self.scope_ids = scope_ids;
@@ -202,36 +205,41 @@ fn prepare_with(source: &str, legacy_timers: bool, selected: &[u32], automatic: 
     let mut declarations = HashSet::default();
     let mut names = StaticNameSet::default();
     let (summary, replay) = crate::timings::time("stream executable pass", || stream_catalog::prepare_fragments(source, selected, automatic, legacy_timers, &mut names,
-        &mut |list, summary, catalog, scopes, statement, functions, packets, declared| {
-            if let Statement::FunctionDeclaration(function) = statement { declarations.insert(function.span.end); }
+        &mut |list, summary, catalog, scopes, statements, functions, packets, declared| {
+            for statement in statements {
+                if let Statement::FunctionDeclaration(function) = statement { declarations.insert(function.span.end); }
+            }
             emitters[list].get_or_insert_with(|| ListEmitter::new(&summary.lists[list], source.len() as u32));
             if let Some(f) = catalog.functions.iter().take(1 + usize::from(list != 0)).find(|f| f.direct_eval || f.with || f.new_target || f.super_call || f.super_property) {
-                eprintln!("ferroscript-stream-context: list={list} span={:?} eval={} with={} new_target={} super_call={} super_property={}", statement.span(), f.direct_eval, f.with, f.new_target, f.super_call, f.super_property);
+                eprintln!("ferroscript-stream-context: list={list} span={:?} eval={} with={} new_target={} super_call={} super_property={}", statements[0].span(), f.direct_eval, f.with, f.new_target, f.super_call, f.super_property);
                 return Err("streamed contextual function environment");
             }
             if catalog.scopes.iter().any(|scope| scope.dynamic || scope.in_with) {
                 return Err("streamed dynamic scope needs whole-list liveness");
             }
-            discover_fields(catalog, std::slice::from_ref(statement));
+            discover_fields(catalog, statements);
             let initializers = if catalog.field_initializers.is_empty() { FastMap::default() } else {
                 let arena = oxc_allocator::Allocator::new();
                 let builder = oxc_ast::builder::AstBuilder::new(&arena);
                 let params = FormalParameters::boxed(Default::default(), FormalParameterKind::FormalParameter,
                     oxc_allocator::Vec::new_in(&builder), None, &builder);
-                emit_initializers(&params, std::slice::from_ref(statement), scopes, catalog)
+                emit_initializers(&params, statements, scopes, catalog)
             };
             let root = if list == 0 { scopes.root_scope_id() } else {
                 ScopeId::from_usize(catalog.functions[1].scope as usize)
             };
             let ids = linker.import(list, catalog, root, summary);
             emitters[list].as_mut().unwrap().retain_captures(catalog, root);
-            let wanted = emitters[list].as_mut().unwrap().statement(statement, &super::super::EmissionScopes::full(scopes, catalog), catalog, root, ids)?;
+            let mut wanted = Vec::new();
+            for statement in statements {
+                wanted.extend(emitters[list].as_mut().unwrap().statement(statement, &super::super::EmissionScopes::full(scopes, catalog), catalog, root, ids)?);
+            }
             // Hoist closures are inserted after the list ends. Prepare their
             // children now, while this statement's AST and packets are live.
             let plans = LeafPlans::from_entries(functions.iter().map(|(span, nodes, shareable)| (span.start,
                 super::super::deferred::Leaf { arrow: false, suspension: 0, constructor: 0, estimated: nodes * 8, shareable: *shareable })));
             let local_bodies = if wanted.is_empty() && initializers.is_empty() { Bodies::default() } else {
-                emit_reachable(source, std::slice::from_ref(statement), &super::super::EmissionScopes::full(scopes, catalog), catalog,
+                emit_reachable(source, statements, &super::super::EmissionScopes::full(scopes, catalog), catalog,
                     Wanted::from_vec(wanted), plans, packets, None, initializers, false)
             };
             for (id, body) in local_bodies.entries.into_iter().enumerate() {

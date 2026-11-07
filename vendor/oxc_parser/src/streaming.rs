@@ -21,6 +21,9 @@ pub enum StatementEvent<'s> {
     Statement {
         body: Option<u32>,
         statement: &'s Statement<'s>,
+        /// Complete bounded group, beginning with `statement`. Ordinary
+        /// statement APIs always publish a one-element group.
+        group: &'s [Statement<'s>],
         /// Sorted scope packets belonging to this statement, including children.
         scopes: &'s [ScopeSummary<'s>],
         /// Deferred function ranges, node estimates and sharing eligibility.
@@ -45,6 +48,7 @@ pub struct StatementParseReturn {
 }
 
 pub(super) struct Streaming<'a> {
+    pub(super) group: usize,
     bodies: &'a [u32],
     automatic: bool,
     automatic_bodies: RefCell<Vec<u32>>,
@@ -107,6 +111,7 @@ pub(super) struct StatementArena {
 }
 
 impl StatementArena {
+    pub(super) fn full(&self) -> bool { self.arena.used_bytes() >= 128 * 1024 }
     pub(super) fn new() -> Self {
         Self { arena: Box::new(Allocator::new()) }
     }
@@ -147,7 +152,7 @@ impl Parser<'_> {
         body_starts: &[u32],
         callback: &mut dyn for<'s> FnMut(StatementEvent<'s>),
     ) -> Option<StatementParseReturn> {
-        self.parse_statements_impl(body_starts, false, callback)
+        self.parse_statements_impl(body_starts, false, 1, callback)
     }
 
     /// Stream large simple anonymous functions directly owned by the script.
@@ -157,13 +162,23 @@ impl Parser<'_> {
         self,
         callback: &mut dyn for<'s> FnMut(StatementEvent<'s>),
     ) -> Option<StatementParseReturn> {
-        self.parse_statements_impl(&[], true, callback)
+        self.parse_statements_impl(&[], true, 1, callback)
+    }
+
+    /// Publish bounded groups to amortize a consumer's semantic setup. The
+    /// group ends after at most `count` statements or 128 KiB of live syntax;
+    /// a single oversized statement retains the ordinary large-statement bound.
+    pub fn parse_statement_groups(self, body_starts: &[u32], automatic: bool, count: usize,
+        callback: &mut dyn for<'s> FnMut(StatementEvent<'s>),
+    ) -> Option<StatementParseReturn> {
+        self.parse_statements_impl(body_starts, automatic, count.clamp(1, 32), callback)
     }
 
     fn parse_statements_impl(
         self,
         body_starts: &[u32],
         automatic: bool,
+        group: usize,
         callback: &mut dyn for<'s> FnMut(StatementEvent<'s>),
     ) -> Option<StatementParseReturn> {
         if !self.source_type.is_script() || self.source_type.is_typescript()
@@ -171,6 +186,7 @@ impl Parser<'_> {
             || body_starts.iter().any(|&start| self.source_text.as_bytes().get(start as usize) != Some(&b'{'))
         { return None; }
         let stream = Streaming {
+            group,
             bodies: body_starts, callback: RefCell::new(callback), visited: Cell::new(0),
             automatic, automatic_bodies: RefCell::new(Vec::new()),
             last_end: Cell::new(0), rewound: Cell::new(false), statements: Cell::new(0),
@@ -195,11 +211,12 @@ impl Parser<'_> {
 }
 
 impl<'a, C: crate::ParserConfig> ParserImpl<'a, C> {
-    pub(super) fn publish_streamed_statement(&mut self, body: Option<u32>, statement: &Statement<'a>, marks: (usize, usize, usize)) {
+    pub(super) fn publish_streamed_statement(&mut self, body: Option<u32>, group: &[Statement<'a>], marks: (usize, usize, usize)) {
         let stream = self.streaming.unwrap();
         let (scopes, functions, names) = marks;
         self.preparsed_scopes[scopes..].sort_unstable_by_key(|packet| packet.span.start);
-        stream.event(StatementEvent::Statement { body, statement,
+        self.preparsed_functions[functions..].sort_unstable_by_key(|(span, ..)| span.start);
+        stream.event(StatementEvent::Statement { body, statement: &group[0], group,
             scopes: &self.preparsed_scopes[scopes..],
             functions: &self.preparsed_functions[functions..],
             names: &self.preparsed_names[names..],

@@ -107,6 +107,7 @@ impl Summary {
         else { self.lists[list].uses.insert(name.into(), usage); }
     }
     pub(super) fn resolve(&mut self) -> Result<(), &'static str> {
+        for list in &mut self.lists { list.hoists.sort_unstable_by_key(|(span, _)| span.start); }
         // Lists begin before descendants; headers attach their final parent
         // later. Resolve only after every sibling declaration has been seen.
         for index in (0..self.lists.len()).rev() {
@@ -257,11 +258,11 @@ fn scan_with(source: &str, bodies: &[u32], compact: bool) -> Result<Summary, &'s
 
 /// The catalog has already reduced references to distinct closure captures.
 /// Reuse those facts rather than walking every reference and AST a second time.
-pub(super) fn collect_catalog(summary: &mut Summary, index: usize, root: ScopeId, scopes: &Scoping,
-    statement: &Statement<'_>, catalog: &crate::function_catalog::FunctionCatalog,
+pub(super) fn collect_catalog_group(summary: &mut Summary, index: usize, root: ScopeId, scopes: &Scoping,
+    statements: &[&Statement<'_>], catalog: &crate::function_catalog::FunctionCatalog,
 ) -> Result<(), &'static str> {
     use oxc_span::GetSpan;
-    let span = statement.span();
+    let span = Span::new(statements.first().unwrap().span().start, statements.last().unwrap().span().end);
     let selected = summary.lists.partition_point(|list| list.body.is_none_or(|body| body < span.start));
     let context = usize::from(index != 0);
     let contextual_header = summary.lists.get(selected).is_some_and(|list| list.body.is_some_and(|body| body < span.end));
@@ -272,10 +273,12 @@ pub(super) fn collect_catalog(summary: &mut Summary, index: usize, root: ScopeId
             })
     });
     if contextual_header || !catalog.classes.is_empty() || block_function {
-        return collect(summary, index, root, scopes, statement, true);
+        return collect_group(summary, index, root, scopes, statements, true);
     }
-    if let Statement::FunctionDeclaration(f) = statement {
-        if let Some(id) = &f.id { summary.lists[index].hoists.push((f.span, id.name.as_str().into())); }
+    for statement in statements {
+        if let Statement::FunctionDeclaration(f) = statement {
+            if let Some(id) = &f.id { summary.lists[index].hoists.push((f.span, id.name.as_str().into())); }
+        }
     }
     for &symbol in scopes.get_bindings(root).values() {
         let name = scopes.symbol_name(symbol);
@@ -298,8 +301,14 @@ pub(super) fn collect_catalog(summary: &mut Summary, index: usize, root: ScopeId
 }
 
 pub(super) fn collect(summary: &mut Summary, index: usize, root: ScopeId, scopes: &Scoping, statement: &Statement<'_>, deferred: bool) -> Result<(), &'static str> {
-    if let Statement::FunctionDeclaration(f) = statement {
-        if let Some(id) = &f.id { summary.lists[index].hoists.push((f.span, id.name.as_str().into())); }
+    collect_group(summary, index, root, scopes, &[statement], deferred)
+}
+
+fn collect_group(summary: &mut Summary, index: usize, root: ScopeId, scopes: &Scoping, statements: &[&Statement<'_>], deferred: bool) -> Result<(), &'static str> {
+    for statement in statements {
+        if let Statement::FunctionDeclaration(f) = statement {
+            if let Some(id) = &f.id { summary.lists[index].hoists.push((f.span, id.name.as_str().into())); }
+        }
     }
     for &symbol in scopes.get_bindings(root).values() {
         summary.declare(index, scopes.symbol_name(symbol), scopes.symbol_span(symbol), scopes.symbol_flags(symbol))?;
@@ -382,7 +391,7 @@ pub(super) fn collect(summary: &mut Summary, index: usize, root: ScopeId, scopes
         }
     }
     let mut headers = Headers { summary, index, root, scopes, failure: None, delayed: false, deferred };
-    headers.visit_statement(statement);
+    for statement in statements { headers.visit_statement(statement); }
     headers.failure.map_or(Ok(()), Err)
 }
 

@@ -31,11 +31,13 @@ impl StaticNames {
 /// UTF-16 ordering. All retained names belong to this preparation transaction.
 #[derive(Default)]
 pub(crate) struct StaticNameSet {
+    tiny: u128,
     ascii: HashSet<compact_str::CompactString>,
     wide: HashSet<Vec<u16>>,
 }
 impl StaticNameSet {
     fn units(&mut self, units: Vec<u16>) {
+        if units.len() == 1 && units[0] < 128 { self.tiny |= 1 << units[0]; return; }
         if units.iter().all(|&u| u < 128) {
             let mut text = compact_str::CompactString::with_capacity(units.len());
             for unit in units { text.push(char::from(unit as u8)); }
@@ -44,16 +46,24 @@ impl StaticNameSet {
     }
     fn insert(&mut self, name: &str) {
         if name.is_ascii() {
+            // Minified locals dominate repeated spellings. A one-byte name
+            // needs neither hashing nor an owned key until final placement.
+            if name.len() == 1 { self.tiny |= 1 << name.as_bytes()[0]; return; }
             // Long repeated spellings must not allocate an owned string just
             // to discover that the transaction already retains this name.
-            if name.len() <= 24 || !self.ascii.contains(name) { self.ascii.insert(name.into()); }
+            if !self.ascii.contains(name) { self.ascii.insert(name.into()); }
         }
         else { self.wide.insert(name.encode_utf16().collect()); }
     }
     pub(crate) fn include_names<'a>(&mut self, names: impl IntoIterator<Item = &'a str>) {
         for name in names { self.insert(name); }
     }
-    pub(crate) fn finish(self) -> StaticNames {
+    pub(crate) fn finish(mut self) -> StaticNames {
+        while self.tiny != 0 {
+            let byte = [self.tiny.trailing_zeros() as u8];
+            self.tiny &= self.tiny - 1;
+            self.ascii.insert(std::str::from_utf8(&byte).unwrap().into());
+        }
         if self.wide.is_empty() {
             // Sort ASCII spellings directly. Do not decode both operands into
             // temporary UTF-16 buffers on every comparison.
@@ -163,7 +173,7 @@ struct Build<'s, 'a> {
     static_names: Option<PreparationNames<'a>>,
     collect_declarations: bool,
     preparsed_scopes: &'a [oxc_ast::preparse::ScopeSummary<'a>],
-    streamed_statements: Option<(Option<u32>, &'a [Statement<'a>])>,
+    streamed_statements: Option<(Option<u32>, oxc_ast::preparse::Statements<'a>)>,
 }
 impl<'s, 'a: 's> Build<'s, 'a> {
     fn static_name(&mut self, name: &'a str) {
@@ -781,23 +791,23 @@ impl FunctionCatalog {
     pub(crate) fn build_streamed<'a>(source: &str, program: &'a Program<'a>, semantic: &Scoping,
         packets: &'a [oxc_ast::preparse::ScopeSummary<'a>], body: Option<u32>, statements: &'a [Statement<'a>],
     ) -> (Self, PreparationNames<'a>) {
-        let (catalog, names) = Self::build_inner(source, program, semantic, Some(PreparationNames::default()), true, packets, Some((body, statements)));
+        let (catalog, names) = Self::build_inner(source, program, semantic, Some(PreparationNames::default()), true, packets, Some((body, oxc_ast::preparse::Statements::Slice(statements))));
         (catalog, names.unwrap())
     }
-    fn build_inner<'a>(source: &str, program: &'a Program<'a>, semantic: &Scoping, static_names: Option<PreparationNames<'a>>, direct: bool, preparsed_scopes: &'a [oxc_ast::preparse::ScopeSummary<'a>], streamed_statements: Option<(Option<u32>, &'a [Statement<'a>])>) -> (Self, Option<PreparationNames<'a>>) {
+    fn build_inner<'a>(source: &str, program: &'a Program<'a>, semantic: &Scoping, static_names: Option<PreparationNames<'a>>, direct: bool, preparsed_scopes: &'a [oxc_ast::preparse::ScopeSummary<'a>], streamed_statements: Option<(Option<u32>, oxc_ast::preparse::Statements<'a>)>) -> (Self, Option<PreparationNames<'a>>) {
         let mut buffers = crate::preparation_memory::Catalog::new();
         Self::build_reusing(source, program, semantic, static_names, direct, preparsed_scopes, streamed_statements, Self::default(), &mut buffers)
     }
     pub(crate) fn build_streamed_reusing<'a>(source: &str, program: &'a Program<'a>, semantic: &Scoping,
-        packets: &'a [oxc_ast::preparse::ScopeSummary<'a>], body: Option<u32>, statements: &'a [Statement<'a>],
+        packets: &'a [oxc_ast::preparse::ScopeSummary<'a>], body: Option<u32>, statements: &'a [&'a Statement<'a>],
         catalog: Self, buffers: &mut crate::preparation_memory::CatalogBuffers,
     ) -> (Self, PreparationNames<'a>) {
         let (catalog, names) = Self::build_reusing(source, program, semantic, Some(PreparationNames::default()), true,
-            packets, Some((body, statements)), catalog, buffers);
+            packets, Some((body, oxc_ast::preparse::Statements::Refs(statements))), catalog, buffers);
         (catalog, names.unwrap())
     }
     fn build_reusing<'a>(source: &str, program: &'a Program<'a>, semantic: &Scoping, static_names: Option<PreparationNames<'a>>, direct: bool,
-        preparsed_scopes: &'a [oxc_ast::preparse::ScopeSummary<'a>], streamed_statements: Option<(Option<u32>, &'a [Statement<'a>])>,
+        preparsed_scopes: &'a [oxc_ast::preparse::ScopeSummary<'a>], streamed_statements: Option<(Option<u32>, oxc_ast::preparse::Statements<'a>)>,
         catalog: Self, buffers: &mut crate::preparation_memory::CatalogBuffers,
     ) -> (Self, Option<PreparationNames<'a>>) {
         #[cfg(test)]
