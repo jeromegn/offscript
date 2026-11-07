@@ -1809,11 +1809,14 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     use sha2::Digest;
     let mut digest = sha2::Sha256::new();
     digest.update(format!("ferroscript lazy {VERSION} {} {:03x} {} {}", variant.name(), option_bits(options), lazy.batch_bytes, lazy.min_bytes));
+    // Keep the frontend revision separate from shared policy revisions so
+    // parallel lanes can invalidate their caches without replacing this tag.
+    digest.update(b" oxc-module-deferred-eager-eval-v1\0");
     if let Some(threshold) = lazy.tier_threshold {
-        digest.update(b" tier0-prep-wall-oxc-deferred-v108\0");
+        digest.update(b" tier0-landed-prep-wall-c44a7683-v107\0");
         digest.update(threshold.to_le_bytes());
     } else {
-        digest.update(b" ordinary-lazy-oxc-deferred-native-v13\0");
+        digest.update(b" ordinary-lazy-oxc-full-check-array-targets-v11\0");
     }
     if let crate::lazy::BatchPolicy::Adaptive { target_batches, max_bytes } = lazy.batch_policy {
         digest.update(b" adaptive-source-batches-v1\0");
@@ -3465,16 +3468,6 @@ pub enum DynamicError {
     Unsupported(String),
 }
 
-fn parse_source(
-    source: &str,
-    interner: &mut Interner,
-) -> std::result::Result<boa_ast::Script, DynamicError> {
-    let catalog = crate::function_catalog::FunctionCatalog::parse(source)
-        .map_err(|error| DynamicError::Syntax(error.to_string()))?;
-    crate::script_frontend::parse_catalog(source, interner, &catalog)
-        .map_err(|error| DynamicError::Unsupported(error.to_string()))
-}
-
 /// CreateDynamicFunction parses the parameters and the body on their own,
 /// so neither can close the other's syntax early: each must form exactly one
 /// function expression of the requested kind.
@@ -3539,18 +3532,6 @@ impl Runtime {
         if shell && request.kind == DynamicKind::Script && lazy.is_some_and(|policy| policy.tier_threshold.is_some_and(|t| t != 0)) {
             return Err(DynamicError::Unsupported("tiered script preparation attempted native frontend".into()));
         }
-        if request.kind == DynamicKind::Script && lazy.is_none() {
-            let arena = oxc_allocator::Allocator::default();
-            let native = crate::oxc_native::Script::prepare_tracked(&arena, &request.body, track)
-                .map_err(|error| if error.is::<crate::oxc_native::Syntax>() {
-                    DynamicError::Syntax(error.to_string())
-                } else { unsupported(error) })?;
-            if let Some(script) = native {
-                let text = Text { parsed: &request.body, shown: None };
-                return compile_dynamic_unit(self, request, Unit::OxcScript(script, &arena), text,
-                    Interner::default(), track, relocatable, None).map_err(unsupported);
-            }
-        }
         if request.kind == DynamicKind::DirectEval {
             use boa_ast::operations::{ContainsSymbol, all_private_identifiers_valid, contains};
             let private_names: Vec<_> = request.parameters.split('\n').filter(|name| !name.is_empty()).collect();
@@ -3564,25 +3545,22 @@ impl Runtime {
                 no_arguments: request.in_field_initializer,
                 ..Default::default()
             };
-            if lazy.is_none() {
+            if lazy.is_none() || lazy.is_some_and(|policy| policy.tier_threshold == Some(0)) {
                 let arena = oxc_allocator::Allocator::default();
                 if let Some(script) = crate::oxc_native::Script::prepare_eval(&arena, &request.body, context)
                     .map_err(|error| if error.is::<crate::oxc_native::Syntax>() { DynamicError::Syntax(error.to_string()) } else { unsupported(error) })? {
                     let text = Text { parsed: &request.body, shown: None };
                     return compile_dynamic_unit(self, request, Unit::OxcScript(script, &arena), text,
-                        Interner::default(), track, relocatable, None).map_err(unsupported);
+                        Interner::default(), track, relocatable, lazy).map_err(unsupported);
                 }
+                // Unsupported caller contexts still need complete contextual
+                // validation before reporting a lowering limitation.
+                crate::early_errors::validate(&request.body, false, context)
+                    .map_err(DynamicError::Syntax)?;
+                return Err(DynamicError::Unsupported("oxc eval needs more of its caller's context".into()));
             }
-            let mut native_eval_catalog = None;
-            let eval_catalog = if lazy.is_some() {
-                let catalog = crate::tier0::Catalog::direct_eval(&request.body, context);
-                catalog.validate().map_err(|error| DynamicError::Syntax(error.to_string()))?;
-                Some(catalog)
-            } else {
-                native_eval_catalog = Some(crate::function_catalog::FunctionCatalog::parse_context(&request.body, false, context)
-                    .map_err(|error| DynamicError::Syntax(error.to_string()))?);
-                None
-            };
+            let eval_catalog = crate::tier0::Catalog::direct_eval(&request.body, context);
+            eval_catalog.validate().map_err(|error| DynamicError::Syntax(error.to_string()))?;
             let mut interner = Interner::default();
             let mut parser = Parser::new(Source::from_bytes(&request.body));
             if request.strict_caller {
@@ -3599,14 +3577,10 @@ impl Runtime {
             {
                 return Err(DynamicError::Unsupported("eval code needs more of its caller's context".into()));
             }
-            let catalog = eval_catalog.as_ref().map(|catalog| &catalog.functions)
-                .or(native_eval_catalog.as_ref()).expect("eval has a checked catalog");
-            crate::script_frontend::materialize_scopes(&mut script, &interner, catalog).map_err(unsupported)?;
+            crate::script_frontend::materialize_scopes(&mut script, &interner, &eval_catalog.functions).map_err(unsupported)?;
             crate::syntax_support::check_with(&script, &interner, true).map_err(unsupported)?;
             let text = Text { parsed: &request.body, shown: None };
-            let unit = if let Some(catalog) = eval_catalog {
-                Unit::PreparedScript(&script, vec![catalog], Default::default())
-            } else { Unit::Script(&script) };
+            let unit = Unit::PreparedScript(&script, vec![eval_catalog], Default::default());
             return compile_dynamic_unit(self, request, unit, text, interner, track, relocatable, lazy).map_err(unsupported);
         }
         if request.kind == DynamicKind::Module {
@@ -3620,7 +3594,7 @@ impl Runtime {
                 DynamicError::Syntax(error.to_string())
             } else { unsupported(error) });
         }
-        let prepare = shell && matches!(request.kind, DynamicKind::Script | DynamicKind::Eval | DynamicKind::Function | DynamicKind::Generator | DynamicKind::AsyncFunction | DynamicKind::AsyncGenerator)
+        let prepare = matches!(request.kind, DynamicKind::Script | DynamicKind::Eval | DynamicKind::Function | DynamicKind::Generator | DynamicKind::AsyncFunction | DynamicKind::AsyncGenerator)
             && lazy.is_some_and(|options| options.tier_threshold.is_some_and(|threshold| threshold != 0));
         let source: std::borrow::Cow<'_, str> = match request.kind {
             DynamicKind::Eval | DynamicKind::Script => request.body.as_str().into(),
@@ -3636,8 +3610,7 @@ impl Runtime {
                 source.into()
             }
         };
-        if lazy.is_none() || (request.kind == DynamicKind::Script
-            && !lazy.is_some_and(|policy| policy.tier_threshold.is_some_and(|threshold| threshold != 0))) {
+        if !prepare {
             let arena = oxc_allocator::Allocator::default();
             if let Some(script) = crate::oxc_native::Script::prepare_tracked(&arena, &source, track || lazy.is_some())
                 .map_err(|error| if error.is::<crate::oxc_native::Syntax>() { DynamicError::Syntax(error.to_string()) } else { unsupported(error) })? {
@@ -3651,19 +3624,20 @@ impl Runtime {
                 return compile_dynamic_unit(self, request, Unit::OxcScript(script, &arena), text,
                     Interner::default(), track, relocatable, lazy).map_err(unsupported);
             }
+            crate::early_errors::validate(&source, false, Default::default())
+                .map_err(DynamicError::Syntax)?;
+            return Err(DynamicError::Unsupported("oxc dynamic unit rejected syntax".into()));
         }
-        let prepared = if prepare {
-            let mut catalogs = crate::timings::time("tier0 whole-script parse/scopes/emission", || vec![crate::tier0::Catalog::prepare(&source)]);
+        let prepared = {
+            let mut catalogs = crate::timings::time("tier0 whole-script parse/scopes/emission", || vec![
+                if shell { crate::tier0::Catalog::prepare(&source) } else { crate::tier0::Catalog::parse(&source) }
+            ]);
             catalogs[0].validate().map_err(|error| DynamicError::Syntax(error.to_string()))?;
             let (mut scripts, interner, elided) = crate::script_frontend::parse_tiered_scripts(&[&source], &mut catalogs, lazy.unwrap())
                 .map_err(|error| DynamicError::Unsupported(error.to_string()))?;
-            Some((scripts.remove(0), interner, catalogs, elided))
-        } else { None };
-        let (script, interner, catalogs, elided) = if let Some(prepared) = prepared { prepared } else {
-            let mut interner = Interner::default();
-            let script = crate::timings::time("parse source", || parse_source(&source, &mut interner))?;
-            (script, interner, Vec::new(), Default::default())
+            (scripts.remove(0), interner, catalogs, elided)
         };
+        let (script, interner, catalogs, elided) = prepared;
         crate::timings::time("syntax support", || crate::syntax_support::check_with(&script, &interner, true)).map_err(unsupported)?;
         // CreateDynamicFunction's source text names the function
         // `anonymous`, but the parsed function must not bind that name.
@@ -3683,7 +3657,7 @@ impl Runtime {
                 inserted: "anonymous".len() as u32,
             }),
         };
-        let unit = if catalogs.is_empty() { Unit::Script(&script) } else { Unit::PreparedScript(&script, catalogs, elided) };
+        let unit = Unit::PreparedScript(&script, catalogs, elided);
         let result = compile_dynamic_unit(self, request, unit, text, interner, track, relocatable, lazy);
         crate::timings::time("drop parsed source", || drop(script));
         match result {
@@ -3798,7 +3772,6 @@ const EVAL_ENVIRONMENT: [&str; 4] =
 /// What a dynamic unit lowers: a script, or a module that becomes one.
 enum Unit<'a> {
     OxcScript(crate::oxc_native::Script<'a>, &'a oxc_allocator::Allocator),
-    Script(&'a boa_ast::Script),
     PreparedScript(&'a boa_ast::Script, Vec<crate::tier0::Catalog>, std::collections::HashSet<jawsm::lazy::BodyKey>),
     OxcModule(&'a dyn Fn(&mut jawsm::WasmTranslator) -> Result<()>, Option<crate::layout::SourceFingerprints>),
 }
@@ -3885,8 +3858,11 @@ fn compile_dynamic_unit(
     let mut native_script = None;
     let mut native_names = None;
     let mut fingerprints = None;
+    let caller_private = request.kind == DynamicKind::DirectEval && !request.parameters.is_empty();
+    let mut inherit_private = false;
     let script = match unit {
         Unit::OxcScript(mut script, arena) => {
+            inherit_private = caller_private && script.catalog.functions.iter().any(|function| function.direct_eval);
             if crate::layout::active() {
                 fingerprints = Some(crate::layout::source_fingerprints([(text.parsed, &script.program)]));
             }
@@ -3894,8 +3870,9 @@ fn compile_dynamic_unit(
             native_script = Some((script, arena));
             None
         }
-        Unit::Script(script) => Some(script),
         Unit::PreparedScript(script, prepared, omitted) => {
+            inherit_private = caller_private && prepared.iter().any(|catalog|
+                catalog.functions.functions.iter().any(|function| function.direct_eval));
             catalogs = Some(prepared);
             elided = omitted;
             Some(script)
@@ -3906,6 +3883,9 @@ fn compile_dynamic_unit(
             None
         }
     };
+    if inherit_private {
+        translator.inherit_eval_private_names(request.parameters.split('\n').filter(|name| !name.is_empty()));
+    }
     let layout = crate::layout::active();
     if layout {
         // Keep eager standalone/initial records outside this numbering domain.
@@ -3945,12 +3925,21 @@ fn compile_dynamic_unit(
     if lazy.is_some() { translator.module.unit_lazy_sites = Some(Vec::new()); }
     let mut lazy = lazy.map(|options| {
         if let Some((script, _)) = &mut native_script {
-            let identity = script.source_identity();
+            let mut identity = None;
             let mut selection = crate::lazy::Selection::default();
-            translator.oxc_lazy_candidates = time("lazy selection", || crate::lazy::oxc::select(
-                &script.program, &script.catalog, text.parsed, 0, identity, options, &mut translator.interner, &mut selection));
+            if matches!(request.kind, DynamicKind::Eval | DynamicKind::DirectEval | DynamicKind::ScopedFunction) {
+                // Ordinary lazy batches cannot reconstruct an eval/with
+                // caller's dynamic scope. The compatibility lowerer kept
+                // these bodies eager too.
+                selection.nested.push(false);
+            } else {
+                let source_identity = script.source_identity();
+                identity = Some(source_identity);
+                translator.oxc_lazy_candidates = time("lazy selection", || crate::lazy::oxc::select(
+                    &script.program, &script.catalog, text.parsed, 0, source_identity, options, &mut translator.interner, &mut selection));
+            }
             let facts = (selection.nested[0] && !script.catalog.bindings.iter().any(|binding| script.catalog.name(binding.name) == "undefined"), selection.nested[0]);
-            return LazyUnit { selection, scripts: vec![facts], options, identities: vec![Some(identity)] };
+            return LazyUnit { selection, scripts: vec![facts], options, identities: vec![identity] };
         }
         let script = script.expect("lazy selection uses the script frontend");
         let mut selection = time("lazy selection", || match catalogs.take() {

@@ -48,19 +48,22 @@ impl<'a> Script<'a> {
     }
 
     pub fn prepare_eval(arena: &'a oxc_allocator::Allocator, source: &'a str, context: crate::early_errors::Context<'_>) -> Result<Option<Self>> {
-        // These caller-private/super-call contexts still use the compatibility
-        // lowerer's established rejection/fallback, before any IR mutation.
-        if (!context.private_names.is_empty() && source.as_bytes().contains(&b'#'))
-            || (context.super_call && source.contains("super")) { return Ok(None); }
-        // An eligible caller-private eval contains no private token. Do not
-        // seed or copy its caller's potentially large unused private-name list.
-        let caller_private = !context.private_names.is_empty();
-        let context = crate::early_errors::Context { private_names: &[], ..context };
-        let script = Self::prepare_context(arena, source, false, None, context)?;
-        // Nested direct eval can generate a private token later. Preserve the
-        // established caller-context fallback rather than dropping that grant.
-        if caller_private && script.as_ref().is_some_and(|script| script.catalog.functions.iter().any(|function| function.direct_eval)) {
-            return Ok(None);
+        // Check without caller-private names first: string/comment tokens and
+        // classes declaring their own names do not require a caller environment.
+        // Only a failed cold parse needs to materialize the validation grant.
+        let script = match Self::prepare_context(arena, source, false, None,
+            crate::early_errors::Context { private_names: &[], ..context }) {
+            Err(_) if !context.private_names.is_empty() && source.as_bytes().contains(&b'#') => {
+                crate::early_errors::validate(source, false, context).map_err(Syntax)?;
+                anyhow::bail!("oxc eval needs its caller's private environment");
+            }
+            result => result?,
+        };
+        if let Some(script) = &script {
+            // Catalog lexical facts include arrows, but exclude nested classes'
+            // own constructors. Strings spelling "super" remain ordinary data.
+            anyhow::ensure!(!(context.super_call && script.catalog.functions[0].super_call),
+                "oxc eval needs its caller's super-call context");
         }
         Ok(script)
     }

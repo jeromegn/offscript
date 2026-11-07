@@ -8,6 +8,7 @@ fn maybe<'a, 'b>(p: &'b AssignmentTargetMaybeDefault<'a>) -> (&'b AssignmentTarg
 pub(super) fn supports(p: &AssignmentTarget<'_>) -> bool {
     if assignment_target(p).is_some() { return true; }
     match p {
+        AssignmentTarget::CallExpression(call) => call_supported(call),
         AssignmentTarget::ArrayAssignmentTarget(p) => p.elements.iter().flatten().all(|p| { let (p, d) = maybe(p); supports(p) && d.is_none_or(expression) }) && p.rest.as_ref().is_none_or(|r| supports(&r.target)),
         AssignmentTarget::ObjectAssignmentTarget(p) => p.properties.iter().all(|p| match p {
             AssignmentTargetProperty::AssignmentTargetPropertyIdentifier(p) => p.init.as_ref().is_none_or(expression),
@@ -65,6 +66,9 @@ impl WasmTranslator {
         code
     }
     pub(super) fn oxc_assignment_pattern(&mut self, target: &AssignmentTarget<'_>, value: InstructionsList) -> InstructionsList {
+        if let AssignmentTarget::CallExpression(call) = target {
+            return self.oxc_invalid_call_target(call);
+        }
         if let Some(place) = assignment_target(target) { return self.oxc_assign_leaf(place, None, value); }
         match target {
             AssignmentTarget::ObjectAssignmentTarget(p) => {

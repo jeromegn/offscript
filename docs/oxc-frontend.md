@@ -1,114 +1,129 @@
 # Oxc frontend lane
 
-Branch: `agent/oxc-frontend`. This session merged trunk `910c4b9f` in
-`93cbf079`; the cache-identity conflict keeps a fresh combined identity.
+Branch: `agent/oxc-frontend`.
 
-## Deliverable
+## Session deliverable
 
-Remove Boa from deferred native promotion, including preparation helpers.
-Module compatibility removal from `1c041472` remains on this branch, as does the
-ordinary-script removal from `925f99f8` (neither is yet in trunk).
+Batch 166 rejected `da8eff53` for a merge conflict, before running gates.
+Merged `test262/trunk` in `98c8d21f`; resolved the single cache-identity conflict
+with a fresh combined identity. Earlier module and deferred-body removals remain
+on this branch.
 
-- `compile_lazy_unit` uses checked oxc translation exclusively. Delete the Boa
-  wrapper extractor, parse/scope adaptation, second lowering loop, and parsed
-  body retention. Unsupported native wrappers now report explicitly.
-- Enable all valid preparation-helper tags in the oxc boundary. Pattern helpers
-  preserve the interpreter-selected declaration scope via `meta`; skip nested
-  class static-block declarations, as the compatibility implementation did.
-- Delete JAWSM's unused `translate_lazy_body` and
-  `translate_preparation_helper` compatibility entry points. Existing eager
-  outlining consumers remain separate.
-- Refresh both ordinary-lazy and tiered cache identities.
-- `ff65e568` repairs eight pre-existing losses from removing the ordinary Boa
-  fallback: fractional class accessor keys now use oxc's JavaScript number
-  formatter. Numeric field names and inferred function names use the same
-  canonical spelling, including exponent thresholds. Reuse each field's
-  formatted name instead of formatting twice.
-- Add `oxc-deferred-native-helpers` and `oxc-numeric-class-keys` regressions.
+Remove eager dynamic-unit retries through Boa:
 
-## Correctness
+- Eager scripts, indirect/direct eval and function constructors use checked oxc
+  lowering. Delete `parse_source`, the unprepared `Unit::Script` variant, and
+  the duplicate eager script preparation branch.
+- Unsupported caller-private access and super-call contexts remain explicit
+  lowering errors. Validate contextual syntax before reporting Unsupported.
+  Strings containing `#`/`super` and eval-local private classes remain valid.
+- Carry caller-private validation names through nested eval at the shared unit
+  boundary, including the retained tiered path. Seed names only when nested
+  direct eval can use them; ordinary eval does not materialize the grant.
+- Add native Annex B call targets for assignment, update and for-in/of heads.
+  Reuse the existing runtime ReferenceError helper; evaluate the call once,
+  throw before the RHS, and preserve the loop's iterator-close handling.
+  Logical call assignments remain syntax errors.
+- Keep ordinary lazy eval/with bodies eager, matching the compatibility guard.
+  Keep tiered retry preparation on the bytecode catalog path, without summaries
+  on retry; do not turn a tiered retry into ordinary native lazy selection.
+- Refresh both lazy cache identities with a separate frontend revision. Keep
+  trunk's shared policy tags, avoiding another conflict on the batch-166 line.
+  No serialized layout change.
+- Add `tests/js/oxc-eager-dynamic-boundary.js` with dynamic feature detection.
 
-- Final `--lib`: 402 passed, 18 ignored.
-- New JS regressions: four whole-module cases pass at both optimizer settings.
-- Fresh-cache, encode-checked tier 0, threshold 2: 142 selected cases pass,
-  2,633 interpreter entries and 1,218 native compilations.
-- Same independent selection at infinity: 142 cases, zero regressions and zero
-  heat promotions, first-use native contexts or first-call native bodies.
-- Filter: `oxc-native,oxc-deferred,oxc-numeric-class-keys,tier0-class,`
-  `tier0-native-islands,tier0-data-islands,tier0-pattern-bindings,`
-  `tier0-statement-islands,tier0-deferred,tier0-template-context`.
-- Test262 directories for the integrator: `language/statements/class` and
-  `language/expressions/tagged-template`. Also retain the previous module
-  selection: `language/module-code`, `language/expressions/dynamic-import`.
-- Full selected syntax: 8,683 variants at each optimizer setting. Initial
-  candidate: 8,647 passes; supplied main: 8,655 passes. Rerunning the five
-  unsupported files after the numeric-key fix restores eight variants at both
-  settings; the remaining two unsupported variants also fail on main. Combining
-  full runs with these focused reruns gives 8,655 passes and zero main-pass
-  losses at each setting. The other 26 failures are unchanged runtime failures.
-- `scripts/agents.py check --path .` and `git diff --check` pass. No checkpoint
-  gate or full corpus was run.
+## Cost model
 
-## Cost model and measurements
+The common eager path already used oxc. This removes its compatibility retry,
+not the linked Boa parser or AST code. No general preparation-memory win is
+expected. A rejected contextual eval avoids the former native catalog and Boa
+parse/scope construction. A failed private-free parse is revalidated with the
+caller grant only on the cold private-token path; do not confuse this temporary
+second parse with a retained representation.
 
-Ordinary preparation already uses oxc. This deletion removes promotion's
-fallback parser/scope work and its vector retaining parsed fallback bodies.
-Successful native translations now place install/name metadata immediately.
-A single function's wrapper string, oxc arena and catalog die before the next
-iteration. No new cache, runtime root or unbounded retention is introduced.
-The pattern rewrite runs only for borrowed initialization helpers. Numeric
-keys are formatted at compile time; ordinary nonnumeric fields add no strings.
+Nested eval interns the caller names directly from the existing request. Its
+frame and parser/catalog metadata die with this compilation; no cache or root
+is added. The empty iterator allocates no vector. Eval/with selection does not hash source
+when no native lazy batch can be created. Call-target lowering adds no
+normal-operation wrapper or try region, and reuses the runtime's error helper.
+Source wrappers and tiered preparation's Boa AST/scope mirror remain costs.
 
-Matched release CLI `size -A`, merged parent / final, in bytes:
+## Correctness and measurements
 
-| Section | Before | After |
+- Whole-module regressions: four cases pass across both optimizer settings.
+- `--lib`: 406 passed, 18 ignored. The focused cache replay/identity test also
+  passes after the final cache revision and source-hash change.
+- Fresh-cache, encode-checked selection: 10 variants each at thresholds 0 and
+  2; threshold 2 records 135 interpreter entries and 25 native compilations.
+- Independent selection at infinity: 10 variants, zero regressions, zero heat
+  promotions, first-use native contexts or first-call native bodies.
+- Filter: `oxc-eager-dynamic-boundary,oxc-early-errors,tier0-eval-expressions,`
+  `tier0-eval-functions,tier0-eval-closures,tier0-eval-completion,`
+  `tier0-function-constructor`.
+- Test262 at both optimizer settings: Function/eval 909/913, Annex B call
+  targets 7/7. Frozen supplied main has identical results; zero main-pass
+  losses. The four failures are unchanged cross-realm error constructors.
+- `scripts/agents.py check --path .` and `git diff --check` pass.
+
+CPU 18 under the shared measurement lock; frozen supplied main versus final
+release CLI/probe, seven interleaved RSS runs and three instruction runs:
+
+| Bowser preparation | Peak KiB, main / candidate | Faults, main / candidate |
 | --- | ---: | ---: |
-| `.text` | 44,437,280 | 44,370,656 |
-| `.text.ferroscript_startup` | 3,272,624 | 3,294,432 |
-| Combined | 47,709,904 | 47,665,088 |
+| print(0) | 32,272 / 34,260 | 2,193 / 2,178 |
+| base.js | 73,720 / 73,800 | 19,159 / 18,163 |
+| TypeScript | 99,260 / 99,128 | 26,351 / 25,237 |
 
-Net executable-text reduction: 44,816 bytes. Final preparation-probe `.text`:
-37,027,056 bytes. The saved before probe predates the trunk merge, so its size
-is not a matched deletion comparison.
+RSS is essentially unchanged; small-process variation below 3 MiB is noise.
+Bowser instructions: base 853,238,328 / 875,429,963 (+2.60%); TypeScript
+1,297,158,163 / 1,326,919,428 (+2.29%). These are whole-branch comparisons,
+including earlier unlanded removals and merged trunk changes. The changed eager
+fallback is not entered by positive-threshold direct script preparation. Do not
+attribute either the reduced faults or increased instructions to this step.
 
-CPU 19, shared measurement lock, seven process-memory runs and three instruction
-runs against the supplied `tier0_prepare-main` / `ferroscript-main` binaries:
+`size -A` release CLI: `.text` 44,464,608 bytes and startup text 3,273,408;
+combined 47,738,016, versus supplied main's 48,156,000 (417,984 fewer bytes).
+This is a whole-branch executable-size comparison, not resident-memory evidence.
 
-| Bowser preparation | Main peak KiB / candidate | Main faults / candidate |
-| --- | ---: | ---: |
-| print(0), interleaved RSS harness | 34,648 / 34,648 | 2,134 / 2,115 |
-| base.js | 76,784 / 74,580 | 19,099 / 18,545 |
-| TypeScript | 101,864 / 100,112 | 26,276 / 25,878 |
+Final reverse-order `vs-quickjs.py` repeat, seven runs, candidate / QuickJS:
 
-Bowser total instructions: base 853,203,876 / 841,394,489; TypeScript
-1,297,455,850 / 1,285,489,807. These comparisons include merged trunk work;
-this deletion does not establish a preparation-memory or speed improvement.
-
-The reported page gate failure is not reproduced on this merged branch.
-Seven-run exact `e2e.py --shared-engines --policies tiered` medians, main /
-candidate: peak RSS 68,548 / 66,876 KiB, instructions 1,165,855,511 /
-1,151,630,947, wall 0.2072 / 0.1846 s. Both return the expected page result.
-This is a focused measurement, not a checkpoint gate result.
-
-Final `vs-quickjs.py`, candidate / QuickJS-NG:
-
-| Workload | Wall s | Peak MiB | Minor faults |
+| Workload | Wall s | Peak MiB | Faults |
 | --- | ---: | ---: | ---: |
-| print(0) preparation | .016 / .003 | 34.7 / 15.8 | 2,093 / 233 |
-| base preparation | .178 / .166 | 70.7 / 35.0 | 18,613 / 8,603 |
-| TypeScript preparation | .293 / .258 | 95.4 / 66.2 | 25,948 / 16,638 |
-| Page | .203 / .175 | 65.0 / 35.1 | 16,501 / 8,651 |
+| print(0) preparation | .014 / .002 | 33.8 / 15.7 | 2,124 / 232 |
+| base preparation | .166 / .159 | 72.9 / 35.0 | 17,994 / 8,603 |
+| TypeScript preparation | .257 / .241 | 97.0 / 66.2 | 25,132 / 16,638 |
+| Page | .196 / .179 | 64.8 / 35.1 | 16,621 / 8,654 |
 
-Small-process RSS disagrees between harness runs; no small-script memory win
-is claimed. QuickJS's memory/fault and wall-time gaps remain. All exact
-binaries, logs, size output and measurement JSON are in `target/oxc-session35/`.
+Timing is noisy: candidate/QuickJS page medians were .268/.247 s in the first
+pair and .196/.179 s in the reversed repeat. No wall-time win is claimed.
+QuickJS's memory/fault advantage remains. Print(0) peak RSS differences between
+binaries vary with order; do not infer a small-script memory change.
 
-## Remaining work
+The broader development filter found an existing threshold-zero failure in
+`tier0-eval-function-environments.js`: top-level arrow eval accepts `new.target`
+instead of reporting SyntaxError. The saved pre-session CLI reproduces it.
+The final focused selection excludes this unrelated case; no gate was changed.
 
-Contextual eval and tiered dynamic-function preparation still consume the Boa
-script frontend in `src/units.rs`, `src/script_frontend.rs`, and `src/lazy.rs`.
-Preserve caller private-name/super/new-target grants and no-native-below-threshold
-behavior when migrating them. Then remove the engine's Boa scope adapter,
-migrate shared JAWSM AST/interner consumers, and delete Boa Cargo/vendor entries.
-Deferred rejection now has no compatibility retry; broader syntax gates remain
-with the integrator. Wrapper copies and per-promotion catalogs still cost memory.
+Test262 selections for the integrator:
+
+- `built-ins/eval`
+- `built-ins/Function`
+- `annexB/language/expressions/assignmenttargettype`
+- Keep earlier selections `language/statements/class`,
+  `language/expressions/tagged-template`, `language/module-code`, and
+  `language/expressions/dynamic-import` for the earlier commits on this branch.
+
+## Remaining Boa deletion
+
+1. Tiered contextual eval and dynamic-function preparation still parse a Boa
+   shell in `src/units.rs` / `src/script_frontend.rs`. Their selection and native
+   creation/island outlining still use `src/lazy.rs` and JAWSM's compatibility
+   AST. Port that outlining to oxc while retaining bytecode below the threshold,
+   lexical/class grants, helper scope selection and iterator semantics.
+2. Remove the engine's Boa scope adapter and migrate shared JAWSM AST/interner
+   types. Ordinary eager syntax, modules and deferred promotion already use oxc.
+3. Remove `vendor/boa-*` and Cargo dependencies, then measure matched ELF text
+   and process faults. Boa has **not** been deleted by this session.
+
+All scratch, frozen binaries, logs and measurement JSON are under
+`target/oxc-session36/`. No checkpoint gate or full corpus was run; nothing pushed.

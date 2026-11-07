@@ -355,6 +355,11 @@ macro_rules! target {
 fn assignment_target<'a, 'b>(target: &'b AssignmentTarget<'a>) -> Option<Target<'a, 'b>> {
     target!(target, AssignmentTarget)
 }
+fn call_supported(call: &CallExpression<'_>) -> bool {
+    !call.optional
+        && (matches!(call.callee, Expression::Super(_)) || expression(&call.callee))
+        && call.arguments.iter().all(argument)
+}
 fn argument(a: &Argument<'_>) -> bool {
     match a { Argument::SpreadElement(a) => expression(&a.argument), a => a.as_expression().is_some_and(expression) }
 }
@@ -449,20 +454,14 @@ pub(crate) fn expression(e: &Expression<'_>) -> bool {
             expression(&e.callee)
                 && e.arguments.iter().all(argument)
         }
-        Expression::CallExpression(e) => {
-            !e.optional
-                && (matches!(e.callee, Expression::Super(_)) || expression(&e.callee))
-                && e.arguments
-                    .iter()
-                    .all(|a| match a {
-                        Argument::SpreadElement(a) => expression(&a.argument),
-                        a => a.as_expression().is_some_and(expression),
-                    })
-        }
-        Expression::UpdateExpression(e) => update_target(&e.argument).is_some(),
+        Expression::CallExpression(e) => call_supported(e),
+        Expression::UpdateExpression(e) => update_target(&e.argument).is_some()
+            || matches!(&e.argument, SimpleAssignmentTarget::CallExpression(call) if call_supported(call)),
         Expression::AssignmentExpression(e) => {
             (e.operator.is_assign() || e.operator.is_logical() || assignment(e.operator).is_some())
-                && (assignment_target(&e.left).is_some() || (e.operator.is_assign() && assign_pattern::supports(&e.left)))
+                && (assignment_target(&e.left).is_some()
+                    || matches!(&e.left, AssignmentTarget::CallExpression(call) if call_supported(call))
+                    || (e.operator.is_assign() && assign_pattern::supports(&e.left)))
                 && expression(&e.right)
         }
         _ => false,
@@ -692,6 +691,14 @@ impl WasmTranslator {
                 body.splice(at..at, hook);
             }
         }
+    }
+
+    /// Carry the caller's validation grant through nested eval. Direct accesses
+    /// still require runtime private environments and are rejected by the host.
+    pub fn inherit_eval_private_names<'s>(&mut self, names: impl Iterator<Item = &'s str>) {
+        let private: Vec<_> = names.enumerate().map(|(slot, name)|
+            (self.interner.get_or_intern(name), slot as i32, 0, 0)).collect();
+        if !private.is_empty() { self.private_name_environments.push(private); }
     }
 
     /// Lower a checked classic script directly into the existing initializer.
@@ -4475,7 +4482,15 @@ impl WasmTranslator {
         code.push(W::Drop);
         code
     }
+    fn oxc_invalid_call_target(&mut self, call: &CallExpression<'_>) -> InstructionsList {
+        let mut code = self.oxc_call(call, None);
+        code.extend([W::Drop, W::call("$fs_annexb_call_assignment_error"), W::throw("$JSException")]);
+        code
+    }
     fn oxc_update(&mut self, e: &UpdateExpression<'_>, used: bool) -> InstructionsList {
+        if let SimpleAssignmentTarget::CallExpression(call) = &e.argument {
+            return self.oxc_invalid_call_target(call);
+        }
         let old = (used && !e.prefix)
             .then(|| self.current_function().add_local("$old", WasmType::Anyref));
         let value = self
@@ -4856,6 +4871,9 @@ impl WasmTranslator {
             }
             Expression::UpdateExpression(e) => self.oxc_update(e, true),
             Expression::AssignmentExpression(e) => {
+                if let AssignmentTarget::CallExpression(call) = &e.left {
+                    return self.oxc_invalid_call_target(call);
+                }
                 if assignment_target(&e.left).is_none() {
                     let result = self.current_function().add_local("$assignment_source", WasmType::Anyref);
                     let mut code = self.oxc_expression(&e.right);
