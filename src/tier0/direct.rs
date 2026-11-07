@@ -4,6 +4,7 @@ use super::deferred::PreparedBody;
 use crate::function_catalog::{FunctionCatalog, Kind};
 use oxc_ast_visit::{Visit, walk};
 use oxc_span::GetSpan;
+mod stream;
 
 #[cfg(test)]
 thread_local! {
@@ -160,27 +161,12 @@ impl<'a> NameKeys<'a> {
 /// Validate every body with oxc. Unsupported bodies and script roots keep source
 /// ranges and compile on first use, without constructing a native AST here.
 pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepared>> {
-    // Experimental metadata-only integration. No partial summary can reach
-    // emission; keep the checked whole-file fallback until replay is wired.
     if let Some(selection) = std::env::var_os("FERROSCRIPT_STREAM_SCOPE_BODIES") {
         let bodies = selection.to_string_lossy().split(',').filter(|s| !s.is_empty())
             .map(str::parse::<u32>).collect::<std::result::Result<Vec<_>, _>>();
-        let result = bodies.as_ref().map_err(|_| "invalid body offsets").and_then(|bodies|
-            crate::timings::time("stream scope pre-scan", || super::stream_scope::scan(source, &bodies)));
-        match result {
-            Ok(summary) => {
-                let (bindings, captured, external) = summary.counts();
-                eprintln!("ferroscript-stream-scope: lists={} statements={} deferred={} bindings={bindings} captured={captured} external={external} statement_bytes={} header_bytes={} fallback=summary-only",
-                    summary.lists.len(), summary.statements, summary.deferred, summary.peak_statement_bytes, summary.header_bytes);
-                if std::env::var_os("FERROSCRIPT_STREAM_SCOPE_REPLAY").is_some_and(|value| value != "0") {
-                    match crate::timings::time("stream catalog replay", || super::stream_catalog::replay(source, bodies.as_ref().unwrap(), &summary)) {
-                        Ok(replay) => eprintln!("ferroscript-stream-catalog: statements={} linked_references={} bindings={} functions={} catalog_bytes={} statement_bytes={} fallback=catalog-only",
-                            replay.statements, replay.references, replay.bindings, replay.functions, replay.peak_catalog_bytes, replay.peak_statement_bytes),
-                        Err(reason) => eprintln!("ferroscript-stream-catalog: fallback={reason}"),
-                    }
-                }
-            }
-            Err(reason) => eprintln!("ferroscript-stream-scope: fallback={reason}"),
+        match bodies.map_err(|_| "invalid body offsets").and_then(|bodies| stream::prepare(source, legacy_timers, &bodies)) {
+            Ok(prepared) => return Ok(Some(prepared)),
+            Err(reason) => eprintln!("ferroscript-stream: fallback={reason}"),
         }
     }
     prepare_with_regions(source, legacy_timers, std::env::var_os("FERROSCRIPT_STATEMENT_REGIONS").is_some_and(|value| value != "0"))
@@ -252,102 +238,7 @@ fn prepare_with_regions(source: &str, legacy_timers: bool, statement_regions: bo
     catalog.legacy_timers = legacy_timers;
     catalog.direct = true;
     catalog.compact_creation_plans = scratch;
-    // Field initializers are internal, strictly interpreted callbacks. Their
-    // source ranges identify data bodies; they are never heat-promoted.
-    struct Fields<'b> {
-        catalog: &'b mut FunctionCatalog,
-        classes: FastMap<u32, u32>,
-        current: Option<u32>,
-        starts: Vec<u32>,
-    }
-    impl Fields<'_> {
-        fn contains_class(&self, span: oxc_span::Span) -> bool {
-            #[cfg(test)]
-            if FULL_DISCOVERY_ORACLE.with(|force| force.get()) { return true; }
-            let index = self.starts.partition_point(|&start| start < span.start);
-            self.starts.get(index).is_some_and(|&start| start < span.end)
-        }
-    }
-    impl<'a> Visit<'a> for Fields<'_> {
-        // Only class elements create field/static-block descriptors. The
-        // catalog already records every class start, including nested classes
-        // in parameters, computed keys and heritage. Preserve the original
-        // walk order while skipping subtrees that cannot add a descriptor.
-        fn visit_statement(&mut self, statement: &Statement<'a>) {
-            if self.contains_class(statement.span()) { walk::walk_statement(self, statement); }
-        }
-        fn visit_function(&mut self, function: &Function<'a>, flags: oxc_syntax::scope::ScopeFlags) {
-            if self.contains_class(function.span) { walk::walk_function(self, function, flags); }
-        }
-        fn visit_arrow_function_expression(&mut self, function: &ArrowFunctionExpression<'a>) {
-            if self.contains_class(function.span) { walk::walk_arrow_function_expression(self, function); }
-        }
-        fn visit_class(&mut self, c: &Class<'a>) {
-            let previous = self.current.replace(self.classes[&c.span.start]);
-            walk::walk_class(self, c);
-            self.current = previous;
-        }
-        fn visit_static_block(&mut self, block: &StaticBlock<'a>) {
-            let mut record = self.catalog.functions[0].clone();
-            record.start.byte = block.span.start;
-            record.end.byte = block.span.end;
-            record.class = self.current;
-            record.kind = Kind::Function;
-            record.name = None;
-            record.strict = true;
-            record.parameters = 0;
-            record.length = 0;
-            record.captures = 0..0;
-            let id = self.catalog.functions.len() as u32;
-            self.catalog.functions.push(record);
-            self.catalog
-                .field_initializers
-                .insert((block.span.start, block.span.end), id);
-            walk::walk_static_block(self, block);
-        }
-        fn visit_property_definition(&mut self, p: &PropertyDefinition<'a>) {
-            if p.value.is_some() {
-                let mut record = self.catalog.functions[0].clone();
-                record.start.byte = p.span.start;
-                record.end.byte = p.span.end;
-                record.class = self.current;
-                record.kind = Kind::Function;
-                record.name = None;
-                record.strict = true;
-                record.parameters = 0;
-                record.length = 0;
-                record.captures = 0..0;
-                let id = self.catalog.functions.len() as u32;
-                self.catalog.functions.push(record);
-                self.catalog
-                    .field_initializers
-                    .insert((p.span.start, p.span.end), id);
-                if p.value.as_ref().is_some_and(|value| {
-                        Emitter::anonymous(value) || islands::anonymous_class(value)
-                    })
-                {
-                    self.catalog.initializer_names.insert(p.span.start);
-                }
-            }
-            walk::walk_property_definition(self, p);
-        }
-    }
-    let classes = catalog
-        .classes
-        .iter()
-        .enumerate()
-        .map(|(id, c)| (c.start, id as u32))
-        .collect();
-    let mut starts: Vec<_> = catalog.classes.iter().map(|class| class.start).collect();
-    starts.sort_unstable();
-    let mut fields = Fields {
-        catalog: &mut catalog,
-        classes,
-        current: None,
-        starts,
-    };
-    if !fields.catalog.classes.is_empty() { fields.visit_program(&parsed.program); }
-    drop(fields);
+    discover_fields(&mut catalog, &parsed.program.body);
 
     // Sort by UTF-16 exactly as before, but decode only distinct spellings.
     let (names, declarations) = crate::timings::time("static name prefix", || names.into_names(&catalog));
@@ -437,6 +328,194 @@ fn emit_prepared<'a>(
         None,
         &builder,
     );
+    let initializer_bodies = emit_initializers(&params, &root_body.statements, &scoping, &mut catalog);
+    // Class initializers have finished mutating native ownership. The remaining
+    // emitter only borrows the catalog. Large direct scripts can now release
+    // the full semantic arena before allocating root/reachable bytecode.
+    let mut full = Some(scoping);
+    let mode = std::env::var_os("FERROSCRIPT_EMISSION_SCOPES");
+    let compact = if mode.as_ref().is_some_and(|v| v == "full")
+        || (program.source_text.len() < 128 * 1024 && mode.as_ref().is_none_or(|v| v != "compact")) {
+        None
+    } else {
+        Some(super::emission_scopes::CompactScopes::new(full.take().unwrap().into_inner()))
+    };
+    let scopes = if let Some(full) = &full { super::EmissionScopes::full(full, &catalog) }
+        else { super::EmissionScopes::compact(compact.as_ref().unwrap(), &catalog) };
+    let scopes = &scopes;
+    let mut reason = "script root";
+    let root = crate::timings::time("tier0 root emission", || {
+        super::emit_body_scoped(
+            FunctionInput {
+                statements: None,
+                params: &params,
+                body: Some(&root_body),
+                expression: None,
+                span: root_body.span,
+                scope_id: Some(scopes.root_scope_id()),
+                private_name: None,
+                arrow: true,
+                suspension: 0,
+                constructor: 0,
+                completion: false,
+                script: true,
+                plan: false,
+            },
+            scopes,
+            &catalog,
+            &mut reason,
+        )
+    });
+    let deferred_root = root.as_ref().is_none_or(|body| !supported(body));
+    let root = if deferred_root {
+        if crate::lazy::stats() { eprintln!("ferroscript-direct-root-native: {reason}"); }
+        // The script still validates in full. Only execution asks the native
+        // compiler for an unsupported root; preparation retains no native AST.
+        super::emit_body_scoped(
+            FunctionInput {
+                statements: None,
+                params: &params,
+                body: None,
+                expression: None,
+                span: root_body.span,
+                scope_id: Some(scopes.root_scope_id()),
+                private_name: None,
+                arrow: true,
+                suspension: 0,
+                constructor: 0,
+                completion: false,
+                script: true,
+                plan: false,
+            },
+            scopes,
+            &catalog,
+            &mut reason,
+        )
+        .expect("empty script bytecode")
+    } else {
+        root.unwrap()
+    };
+    let bodies = emit_reachable(program.source_text, &root_body.statements, scopes, &catalog,
+        root.creations.iter().map(|c| (c.start, c.end)).collect(), plans, packets, regions, initializer_bodies, true);
+    if let Some(accounting) = accounting {
+        if let Some(regions) = regions {
+            let (used, capacity) = regions.memory();
+            eprintln!("ferroscript-statement-regions-after: used={used} capacity={capacity}");
+        }
+        accounting.report(scopes, &catalog, &bodies, &root);
+    }
+    Ok(Some(Prepared {
+        catalog: PlacementCatalog::new(catalog, &root_body, deferred_root),
+        root,
+        bodies,
+        names,
+        declarations,
+        deferred_root,
+    }))
+}
+
+
+fn discover_fields<'a>(catalog: &mut FunctionCatalog, statements: &'a [Statement<'a>]) {
+    // Field initializers are internal, strictly interpreted callbacks. Their
+    // source ranges identify data bodies; they are never heat-promoted.
+    struct Fields<'b> {
+        catalog: &'b mut FunctionCatalog,
+        classes: FastMap<u32, u32>,
+        current: Option<u32>,
+        starts: Vec<u32>,
+    }
+    impl Fields<'_> {
+        fn contains_class(&self, span: oxc_span::Span) -> bool {
+            #[cfg(test)]
+            if FULL_DISCOVERY_ORACLE.with(|force| force.get()) { return true; }
+            let index = self.starts.partition_point(|&start| start < span.start);
+            self.starts.get(index).is_some_and(|&start| start < span.end)
+        }
+    }
+    impl<'a> Visit<'a> for Fields<'_> {
+        // Only class elements create field/static-block descriptors. The
+        // catalog already records every class start, including nested classes
+        // in parameters, computed keys and heritage. Preserve the original
+        // walk order while skipping subtrees that cannot add a descriptor.
+        fn visit_statement(&mut self, statement: &Statement<'a>) {
+            if self.contains_class(statement.span()) { walk::walk_statement(self, statement); }
+        }
+        fn visit_function(&mut self, function: &Function<'a>, flags: oxc_syntax::scope::ScopeFlags) {
+            if self.contains_class(function.span) { walk::walk_function(self, function, flags); }
+        }
+        fn visit_arrow_function_expression(&mut self, function: &ArrowFunctionExpression<'a>) {
+            if self.contains_class(function.span) { walk::walk_arrow_function_expression(self, function); }
+        }
+        fn visit_class(&mut self, c: &Class<'a>) {
+            let previous = self.current.replace(self.classes[&c.span.start]);
+            walk::walk_class(self, c);
+            self.current = previous;
+        }
+        fn visit_static_block(&mut self, block: &StaticBlock<'a>) {
+            let mut record = self.catalog.functions[0].clone();
+            record.start.byte = block.span.start;
+            record.end.byte = block.span.end;
+            record.class = self.current;
+            record.kind = Kind::Function;
+            record.name = None;
+            record.strict = true;
+            record.parameters = 0;
+            record.length = 0;
+            record.captures = 0..0;
+            let id = self.catalog.functions.len() as u32;
+            self.catalog.functions.push(record);
+            self.catalog
+                .field_initializers
+                .insert((block.span.start, block.span.end), id);
+            walk::walk_static_block(self, block);
+        }
+        fn visit_property_definition(&mut self, p: &PropertyDefinition<'a>) {
+            if p.value.is_some() {
+                let mut record = self.catalog.functions[0].clone();
+                record.start.byte = p.span.start;
+                record.end.byte = p.span.end;
+                record.class = self.current;
+                record.kind = Kind::Function;
+                record.name = None;
+                record.strict = true;
+                record.parameters = 0;
+                record.length = 0;
+                record.captures = 0..0;
+                let id = self.catalog.functions.len() as u32;
+                self.catalog.functions.push(record);
+                self.catalog
+                    .field_initializers
+                    .insert((p.span.start, p.span.end), id);
+                if p.value.as_ref().is_some_and(|value| {
+                        Emitter::anonymous(value) || islands::anonymous_class(value)
+                    })
+                {
+                    self.catalog.initializer_names.insert(p.span.start);
+                }
+            }
+            walk::walk_property_definition(self, p);
+        }
+    }
+    let classes = catalog
+        .classes
+        .iter()
+        .enumerate()
+        .map(|(id, c)| (c.start, id as u32))
+        .collect();
+    let mut starts: Vec<_> = catalog.classes.iter().map(|class| class.start).collect();
+    starts.sort_unstable();
+    let mut fields = Fields {
+        catalog,
+        classes,
+        current: None,
+        starts,
+    };
+    if !fields.catalog.classes.is_empty() { for statement in statements { fields.visit_statement(statement); } }
+    drop(fields);
+
+}
+
+fn emit_initializers<'a>(params: &'a FormalParameters<'a>, statements: &'a [Statement<'a>], scopes: &oxc_semantic::Scoping, catalog: &mut FunctionCatalog) -> FastMap<u32, PreparedBody> {
     struct Initializers<'a, 's> {
         params: &'a FormalParameters<'a>,
         scopes: &'s oxc_semantic::Scoping,
@@ -526,13 +605,13 @@ fn emit_prepared<'a>(
         }
     }
     let mut initializers = Initializers {
-        params: &params,
-        scopes: &scoping,
-        catalog: &catalog,
+        params,
+        scopes,
+        catalog,
         bodies: FastMap::with_capacity(catalog.field_initializers.len()),
         failed: Vec::new(),
     };
-    if !catalog.field_initializers.is_empty() { initializers.visit_function_body(&root_body); }
+    if !catalog.field_initializers.is_empty() { for statement in statements { initializers.visit_statement(statement); } }
     let initializer_bodies = initializers.bodies;
     for id in initializers.failed {
         let mut class = Some(id);
@@ -542,72 +621,14 @@ fn emit_prepared<'a>(
             class = row.parent;
         }
     }
-    // Class initializers have finished mutating native ownership. The remaining
-    // emitter only borrows the catalog. Large direct scripts can now release
-    // the full semantic arena before allocating root/reachable bytecode.
-    let mut full = Some(scoping);
-    let mode = std::env::var_os("FERROSCRIPT_EMISSION_SCOPES");
-    let compact = if mode.as_ref().is_some_and(|v| v == "full")
-        || (program.source_text.len() < 128 * 1024 && mode.as_ref().is_none_or(|v| v != "compact")) {
-        None
-    } else {
-        Some(super::emission_scopes::CompactScopes::new(full.take().unwrap().into_inner()))
-    };
-    let scopes = if let Some(full) = &full { super::EmissionScopes::full(full, &catalog) }
-        else { super::EmissionScopes::compact(compact.as_ref().unwrap(), &catalog) };
-    let scopes = &scopes;
-    let mut reason = "script root";
-    let root = crate::timings::time("tier0 root emission", || {
-        super::emit_body_scoped(
-            FunctionInput {
-                statements: None,
-                params: &params,
-                body: Some(&root_body),
-                expression: None,
-                span: root_body.span,
-                scope_id: Some(scopes.root_scope_id()),
-                private_name: None,
-                arrow: true,
-                suspension: 0,
-                constructor: 0,
-                completion: false,
-                script: true,
-                plan: false,
-            },
-            scopes,
-            &catalog,
-            &mut reason,
-        )
-    });
-    let deferred_root = root.as_ref().is_none_or(|body| !supported(body));
-    let root = if deferred_root {
-        if crate::lazy::stats() { eprintln!("ferroscript-direct-root-native: {reason}"); }
-        // The script still validates in full. Only execution asks the native
-        // compiler for an unsupported root; preparation retains no native AST.
-        super::emit_body_scoped(
-            FunctionInput {
-                statements: None,
-                params: &params,
-                body: None,
-                expression: None,
-                span: root_body.span,
-                scope_id: Some(scopes.root_scope_id()),
-                private_name: None,
-                arrow: true,
-                suspension: 0,
-                constructor: 0,
-                completion: false,
-                script: true,
-                plan: false,
-            },
-            scopes,
-            &catalog,
-            &mut reason,
-        )
-        .expect("empty script bytecode")
-    } else {
-        root.unwrap()
-    };
+    initializer_bodies
+}
+
+fn emit_reachable<'a>(source: &'a str, statements: &'a [Statement<'a>], scopes: &super::EmissionScopes<'_>,
+    catalog: &FunctionCatalog, wanted: HashSet<(u32, u32)>, plans: FastMap<u32, super::deferred::Leaf>,
+    packets: &[oxc_ast::preparse::ScopeSummary<'a>], regions: Option<&oxc_parser::StatementRegions>,
+    initializer_bodies: FastMap<u32, PreparedBody>, timed: bool,
+) -> Bodies {
     // Only bodies reachable through interpreted creations need bytecode now.
     // Native parents own their descendants until the parent's first compile.
     struct Functions<'a, 'b, 's> {
@@ -822,10 +843,10 @@ fn emit_prepared<'a>(
         .filter(|(_, f)| f.kind == Kind::Arrow)
         .map(|(i, f)| ((f.start.byte, f.end.byte), i as u32)));
     let mut functions = Functions {
-        source: program.source_text,
+        source,
         scopes,
         catalog: &catalog,
-        wanted: root.creations.iter().map(|c| (c.start, c.end)).collect(),
+        wanted,
         bodies,
         contextual_key: None,
         by_span,
@@ -835,34 +856,21 @@ fn emit_prepared<'a>(
         transactions: 0,
         admitted: Vec::new(),
     };
-    crate::timings::time("tier0 reachable emission", || {
-        for statement in &root_body.statements {
+    let mut visit = || {
+        for statement in statements {
             let span = statement.span();
             functions.visit_statement(statement);
             // SAFETY: the root has already emitted; this is its last descendant
             // walk. No analysis or emission reads this subtree again.
             if let Some(regions) = regions { unsafe { regions.retire(oxc_span::Span::new(0, span.end)); } }
         }
-    });
+    };
+    if timed { crate::timings::time("tier0 reachable emission", visit); } else { visit(); }
     let bodies = functions.bodies;
     // Adjacent small function bodies may share the final region. Once the
     // entire root walk has finished, no remaining AST node is read again.
-    if let Some(regions) = regions { unsafe { regions.retire(program.span); } }
-    if let Some(accounting) = accounting {
-        if let Some(regions) = regions {
-            let (used, capacity) = regions.memory();
-            eprintln!("ferroscript-statement-regions-after: used={used} capacity={capacity}");
-        }
-        accounting.report(scopes, &catalog, &bodies, &root);
-    }
-    Ok(Some(Prepared {
-        catalog: PlacementCatalog::new(catalog, &root_body, deferred_root),
-        root,
-        bodies,
-        names,
-        declarations,
-        deferred_root,
-    }))
+    if let Some(regions) = regions { unsafe { regions.retire(oxc_span::Span::new(0, source.len() as u32)); } }
+    bodies
 }
 
 fn supported(body: &Body) -> bool {

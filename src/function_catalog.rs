@@ -3,7 +3,7 @@
 //! No source copies, AST pointers, semantic IDs, or interners escape construction.
 pub(crate) mod boa;
 mod oxc;
-pub(crate) use oxc::StaticNames;
+pub(crate) use oxc::{StaticNames, StaticNameSet};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Position {
@@ -110,7 +110,7 @@ pub(crate) struct Capture {
     scope: u32,
 }
 impl Capture {
-    fn new(name: u32, binding: Option<u32>, scope: Option<u32>) -> Self {
+    pub(crate) fn new(name: u32, binding: Option<u32>, scope: Option<u32>) -> Self {
         let encode = |id: u32| id.checked_add(1).expect("catalog index overflow");
         Self { name, binding: binding.map_or(0, encode), scope: scope.map_or(0, encode) }
     }

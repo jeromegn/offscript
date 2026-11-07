@@ -26,6 +26,50 @@ impl StaticNames {
     }
 }
 
+/// Union statement-local prefixes without allocating a UTF-16 buffer for every
+/// repeated short spelling. The final ordering is still the placement ABI's
+/// UTF-16 ordering. All retained names belong to this preparation transaction.
+#[derive(Default)]
+pub(crate) struct StaticNameSet {
+    short: HashSet<compact_str::CompactString>,
+    wide: HashSet<Vec<u16>>,
+}
+impl StaticNameSet {
+    fn units(&mut self, units: Vec<u16>) {
+        if units.len() <= 22 && units.iter().all(|&u| u < 128) {
+            let mut bytes = [0; 22];
+            for (byte, &unit) in bytes.iter_mut().zip(&units) { *byte = unit as u8; }
+            self.short.insert(std::str::from_utf8(&bytes[..units.len()]).unwrap().into());
+        } else { self.wide.insert(units); }
+    }
+    pub(crate) fn include(&mut self, names: StaticNames) {
+        match names {
+            StaticNames::Ascii(names) => for name in names {
+                match name {
+                    StaticName::Short { bytes, len } => {
+                        self.short.insert(std::str::from_utf8(&bytes[..len as usize]).unwrap().into());
+                    }
+                    StaticName::Utf16(units) => self.units(units.into_vec()),
+                }
+            },
+            StaticNames::Utf16(names) => for units in names { self.units(units); },
+        }
+    }
+    pub(crate) fn finish(self) -> StaticNames {
+        if self.wide.iter().all(|name| name.iter().all(|&unit| unit < 128)) {
+            let mut names: Vec<_> = self.short.into_iter().map(|name| StaticName::ascii(&name))
+                .chain(self.wide.into_iter().map(|units| StaticName::Utf16(units.into_boxed_slice()))).collect();
+            names.sort_unstable_by(|a, b| a.with_units(|a| b.with_units(|b| a.cmp(b))));
+            StaticNames::Ascii(names)
+        } else {
+            let mut names: Vec<_> = self.short.into_iter().map(|name| name.encode_utf16().collect())
+                .chain(self.wide).collect();
+            names.sort_unstable();
+            StaticNames::Utf16(names)
+        }
+    }
+}
+
 // Short ASCII spellings are common in stubs. Keep them inline until data
 // placement; long names and exact UTF-16 (including lone surrogates) keep the
 // general representation. Both variants fit in 24 bytes on 64-bit hosts.
