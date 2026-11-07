@@ -3,7 +3,7 @@ use boa_ast::{
     function::{FormalParameterList, FunctionBody, FunctionDeclaration},
     Declaration,
 };
-use boa_interner::Interner;
+use ferroscript_interner::Interner;
 use boa_macros::utf16;
 
 /// Function declaration parsing.

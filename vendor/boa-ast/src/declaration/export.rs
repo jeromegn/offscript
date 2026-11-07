@@ -20,7 +20,7 @@ use crate::{
     visitor::{VisitWith, Visitor, VisitorMut},
     Declaration, Expression,
 };
-use boa_interner::Sym;
+use ferroscript_interner::Sym;
 use std::ops::ControlFlow;
 
 /// The kind of re-export in an [`ExportDeclaration`].

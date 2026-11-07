@@ -12,11 +12,11 @@ rust-version.workspace = true
 
 [features]
 annex-b = []
-serde = ["dep:serde", "boa_interner/serde", "bitflags/serde", "num-bigint/serde"]
-arbitrary = ["dep:arbitrary", "boa_interner/arbitrary", "num-bigint/arbitrary"]
+serde = ["dep:serde", "ferroscript_interner/serde", "bitflags/serde", "num-bigint/serde"]
+arbitrary = ["dep:arbitrary", "ferroscript_interner/arbitrary", "num-bigint/arbitrary"]
 
 [dependencies]
-boa_interner.workspace = true
+ferroscript_interner = { package = "ferroscript-interner", path = "../../crates/interner" }
 boa_macros.workspace = true
 boa_string.workspace = true
 rustc-hash = { workspace = true, features = ["std"] }

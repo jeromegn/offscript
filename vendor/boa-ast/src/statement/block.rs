@@ -6,7 +6,7 @@ use crate::{
     visitor::{VisitWith, Visitor, VisitorMut},
     Statement, StatementList,
 };
-use boa_interner::{Interner, ToIndentedString};
+use ferroscript_interner::{Interner, ToIndentedString};
 use core::ops::ControlFlow;
 
 /// A `block` statement (or compound statement in other languages) is used to group zero or

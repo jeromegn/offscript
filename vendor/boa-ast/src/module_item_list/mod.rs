@@ -17,7 +17,7 @@ use crate::{
     visitor::{VisitWith, Visitor, VisitorMut},
     StatementListItem,
 };
-use boa_interner::Sym;
+use ferroscript_interner::Sym;
 use indexmap::IndexSet;
 use rustc_hash::{FxHashSet, FxHasher};
 use std::{convert::Infallible, hash::BuildHasherDefault, ops::ControlFlow};

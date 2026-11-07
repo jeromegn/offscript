@@ -9,7 +9,7 @@ use crate::{
     visitor::{VisitWith, Visitor, VisitorMut},
     Statement,
 };
-use boa_interner::{Interner, ToInternedString};
+use ferroscript_interner::{Interner, ToInternedString};
 use core::{convert::TryFrom, ops::ControlFlow};
 
 /// A [`var`][var] statement, also called [`VariableStatement`][varstmt] in the spec.
@@ -195,7 +195,7 @@ impl VisitWith for LexicalDeclaration {
 mod tests {
     use super::{LexicalDeclaration, Variable, VariableList};
     use crate::{expression::Identifier, operations::bound_names};
-    use boa_interner::Interner;
+    use ferroscript_interner::Interner;
 
     fn declaration(interner: &mut Interner) -> VariableList {
         let name = Identifier::new(interner.get_or_intern("resource"));

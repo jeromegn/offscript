@@ -9,7 +9,7 @@ use crate::{
     source::ReadChar,
 };
 use boa_ast::{function::AsyncFunctionDeclaration as AsyncFunctionDeclarationNode, Keyword};
-use boa_interner::Interner;
+use ferroscript_interner::Interner;
 
 /// Async Function declaration parsing.
 ///

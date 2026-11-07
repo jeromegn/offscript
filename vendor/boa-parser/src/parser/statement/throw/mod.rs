@@ -6,7 +6,7 @@ use crate::{
     source::ReadChar,
 };
 use boa_ast::{statement::Throw, Keyword};
-use boa_interner::Interner;
+use ferroscript_interner::Interner;
 use boa_profiler::Profiler;
 
 /// For statement parsing

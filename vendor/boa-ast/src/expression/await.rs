@@ -4,7 +4,7 @@ use core::ops::ControlFlow;
 
 use super::Expression;
 use crate::visitor::{VisitWith, Visitor, VisitorMut};
-use boa_interner::{Interner, ToIndentedString, ToInternedString};
+use ferroscript_interner::{Interner, ToIndentedString, ToInternedString};
 
 /// An await expression is used within an async function to pause execution and wait for a
 /// promise to resolve.

@@ -9,7 +9,7 @@
 
 use std::ops::ControlFlow;
 
-use boa_interner::{Interner, Sym, ToInternedString};
+use ferroscript_interner::{Interner, Sym, ToInternedString};
 
 use crate::{
     try_break,

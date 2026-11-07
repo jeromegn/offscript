@@ -43,7 +43,7 @@ use self::{
 };
 use crate::source::{ReadChar, UTF8Input};
 use boa_ast::{Position, Punctuator, Span};
-use boa_interner::Interner;
+use ferroscript_interner::Interner;
 use boa_profiler::Profiler;
 
 pub use self::{

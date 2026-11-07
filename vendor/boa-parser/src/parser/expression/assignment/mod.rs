@@ -51,7 +51,7 @@ use boa_ast::{
     visitor::{VisitWith, Visitor},
     Expression, Keyword, Punctuator, Span,
 };
-use boa_interner::{Interner, Sym};
+use ferroscript_interner::{Interner, Sym};
 use boa_profiler::Profiler;
 
 pub(super) use exponentiation::ExponentiationExpression;

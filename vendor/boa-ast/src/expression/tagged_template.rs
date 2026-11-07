@@ -1,4 +1,4 @@
-use boa_interner::{Interner, Sym, ToInternedString};
+use ferroscript_interner::{Interner, Sym, ToInternedString};
 use core::ops::ControlFlow;
 
 use crate::try_break;

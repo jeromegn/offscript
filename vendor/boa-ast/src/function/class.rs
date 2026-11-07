@@ -10,7 +10,7 @@ use crate::{
     visitor::{VisitWith, Visitor, VisitorMut},
     Declaration, SourceSpan, Span,
 };
-use boa_interner::{Interner, Sym, ToIndentedString, ToInternedString};
+use ferroscript_interner::{Interner, Sym, ToIndentedString, ToInternedString};
 use core::ops::ControlFlow;
 use std::hash::Hash;
 

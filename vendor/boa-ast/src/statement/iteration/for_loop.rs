@@ -7,7 +7,7 @@ use crate::{
     statement::Statement,
     Expression,
 };
-use boa_interner::{Interner, ToIndentedString, ToInternedString};
+use ferroscript_interner::{Interner, ToIndentedString, ToInternedString};
 use core::ops::ControlFlow;
 
 /// The `for` statement creates a loop that consists of three optional expressions.

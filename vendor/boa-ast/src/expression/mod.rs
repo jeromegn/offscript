@@ -22,7 +22,7 @@ use super::{
     function::{AsyncArrowFunction, FormalParameterList},
     Statement,
 };
-use boa_interner::{Interner, ToIndentedString, ToInternedString};
+use ferroscript_interner::{Interner, ToIndentedString, ToInternedString};
 use core::ops::ControlFlow;
 
 mod r#await;

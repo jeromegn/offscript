@@ -5,7 +5,7 @@ use crate::lexer::{
 };
 use crate::source::ReadChar;
 use boa_ast::{Keyword, Position, Span};
-use boa_interner::Interner;
+use ferroscript_interner::Interner;
 use boa_profiler::Profiler;
 
 /// Identifier lexing.

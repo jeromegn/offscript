@@ -12,7 +12,7 @@ pub(crate) struct Catalog {
     by_end: HashMap<u32, Vec<usize>>,
     pub coverage: Coverage,
     summaries: Vec<super::prepare::Summary>,
-    pub predeclared: Vec<boa_interner::Sym>,
+    pub predeclared: Vec<ferroscript_interner::Sym>,
     #[cfg(test)]
     pub retain_witnesses: bool,
     pub source_index: Option<crate::lazy::SourceIndex>,
@@ -304,7 +304,7 @@ impl Catalog {
         self.coverage.boa_elided_source_bytes = 0;
         self.coverage.boa_elided_functions = 0;
     }
-    pub fn restore_shell(&mut self, script: &mut boa_ast::Script, index: Option<crate::lazy::SourceIndex>, interner: &mut boa_interner::Interner, script_index: u32) -> HashSet<jawsm::lazy::BodyKey> {
+    pub fn restore_shell(&mut self, script: &mut boa_ast::Script, index: Option<crate::lazy::SourceIndex>, interner: &mut ferroscript_interner::Interner, script_index: u32) -> HashSet<jawsm::lazy::BodyKey> {
         if self.summaries.is_empty() { return HashSet::new(); }
         let summaries: Vec<_> = self.summaries.iter().collect();
         let compact = true;

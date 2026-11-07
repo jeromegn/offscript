@@ -3,7 +3,7 @@ use boa_ast::{
     function::{AsyncFunctionDeclaration, FormalParameterList, FunctionBody},
     Declaration,
 };
-use boa_interner::{Interner, Sym};
+use ferroscript_interner::{Interner, Sym};
 use boa_macros::utf16;
 
 /// Async function declaration parsing.
