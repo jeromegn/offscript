@@ -228,7 +228,7 @@ pub(crate) fn arrow_function<'a, 'b>(f: &'b ArrowFunctionExpression<'a>) -> Func
 }
 pub(crate) fn statement(s: &Statement<'_>) -> bool {
     match s {
-        Statement::EmptyStatement(_) => true,
+        Statement::EmptyStatement(_) | Statement::DebuggerStatement(_) => true,
         Statement::FunctionDeclaration(f) => ordinary_function(f),
         Statement::ExpressionStatement(s) => expression(&s.expression),
         Statement::ReturnStatement(s) => s.argument.as_ref().is_none_or(expression),
@@ -2242,7 +2242,7 @@ impl WasmTranslator {
     }
     fn oxc_statement_inner(&mut self, s: &Statement<'_>) -> InstructionsList {
         match s {
-            Statement::EmptyStatement(_) => vec![],
+            Statement::EmptyStatement(_) | Statement::DebuggerStatement(_) => vec![],
             Statement::ExpressionStatement(s) => self.oxc_discard(&s.expression),
             Statement::ReturnStatement(s) => s.argument.as_ref().map_or_else(
                 || vec![W::ref_null_any(), W::r#return()],
