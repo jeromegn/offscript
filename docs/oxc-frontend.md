@@ -1,111 +1,114 @@
 # Oxc frontend lane
 
-Branch: `agent/oxc-frontend`. Session baseline `2c6f6587`, after the required
-merge of `test262/trunk` (`3b1c4b94`).
+Branch: `agent/oxc-frontend`. This session merged trunk `910c4b9f` in
+`93cbf079`; the cache-identity conflict keeps a fresh combined identity.
 
 ## Deliverable
 
-Remove the module compatibility frontend. Ordinary/backend scripts were migrated
-in the preceding session; contextual eval and deferred bodies remain separate
-follow-up work. No unit format, runtime ABI or cache identity changed.
+Remove Boa from deferred native promotion, including preparation helpers.
+Module compatibility removal from `1c041472` remains on this branch, as does the
+ordinary-script removal from `925f99f8` (neither is yet in trunk).
 
-- Dynamic module units and whole-module bundles use checked oxc syntax directly.
-  Remove the retry through Boa parsing, scope adaptation and module-to-script AST
-  construction, and delete `src/module_units.rs`.
-- Make the oxc module API return a result directly. Unsupported import phases,
-  unpaired-surrogate specifiers and unsupported lowering return explicit errors
-  before translator mutation. Parser/semantic failures retain `Syntax` categorization.
-- Remove the Boa module variant from dynamic units and the unused module syntax
-  support entry point. Engine source no longer consumes `boa_ast::Module` or
-  invokes the Boa module parser.
-- Move the two existing runtime module regressions to `src/oxc_module.rs`. They
-  cover live imports, cycles, namespaces, default function names, top-level await,
-  import attributes, dynamic import jobs and failures. Remove the obsolete Boa
-  AST-equality test.
-- Runtime module requests remain eager: the loader only supplies tier thresholds
-  for eval and dynamic function constructors, not module requests.
+- `compile_lazy_unit` uses checked oxc translation exclusively. Delete the Boa
+  wrapper extractor, parse/scope adaptation, second lowering loop, and parsed
+  body retention. Unsupported native wrappers now report explicitly.
+- Enable all valid preparation-helper tags in the oxc boundary. Pattern helpers
+  preserve the interpreter-selected declaration scope via `meta`; skip nested
+  class static-block declarations, as the compatibility implementation did.
+- Delete JAWSM's unused `translate_lazy_body` and
+  `translate_preparation_helper` compatibility entry points. Existing eager
+  outlining consumers remain separate.
+- Refresh both ordinary-lazy and tiered cache identities.
+- `ff65e568` repairs eight pre-existing losses from removing the ordinary Boa
+  fallback: fractional class accessor keys now use oxc's JavaScript number
+  formatter. Numeric field names and inferred function names use the same
+  canonical spelling, including exponent thresholds. Reuse each field's
+  formatted name instead of formatting twice.
+- Add `oxc-deferred-native-helpers` and `oxc-numeric-class-keys` regressions.
 
-## Checks
+## Correctness
 
-- Test262 merge-queue directories: `language/module-code` and
-  `language/expressions/dynamic-import`.
-- Baseline and candidate each pass all 1,762 selected variants at both JavaScript
-  optimization settings; zero passing-variant regressions.
-- Library: 402 passed, 18 ignored; includes the relocated runtime regressions.
-- Filtered tier-0 corpus, threshold 2 with a fresh local cache: 10 cases,
-  124 interpreter entries, 76 native compilations, zero failures; both optimization
-  settings. Independently linked corpus at infinity: 10 cases, zero regressions;
-  it retains the assertion of no native compilation below the threshold.
-- Corpus filter: `oxc-module-graph-features,oxc-native-script-abi,oxc-native-patterns,oxc-runtime-preludes,oxc-strict-script`.
-- `scripts/agents.py check --path .` and `git diff --check` pass.
+- Final `--lib`: 402 passed, 18 ignored.
+- New JS regressions: four whole-module cases pass at both optimizer settings.
+- Fresh-cache, encode-checked tier 0, threshold 2: 142 selected cases pass,
+  2,633 interpreter entries and 1,218 native compilations.
+- Same independent selection at infinity: 142 cases, zero regressions and zero
+  heat promotions, first-use native contexts or first-call native bodies.
+- Filter: `oxc-native,oxc-deferred,oxc-numeric-class-keys,tier0-class,`
+  `tier0-native-islands,tier0-data-islands,tier0-pattern-bindings,`
+  `tier0-statement-islands,tier0-deferred,tier0-template-context`.
+- Test262 directories for the integrator: `language/statements/class` and
+  `language/expressions/tagged-template`. Also retain the previous module
+  selection: `language/module-code`, `language/expressions/dynamic-import`.
+- Full selected syntax: 8,683 variants at each optimizer setting. Initial
+  candidate: 8,647 passes; supplied main: 8,655 passes. Rerunning the five
+  unsupported files after the numeric-key fix restores eight variants at both
+  settings; the remaining two unsupported variants also fail on main. Combining
+  full runs with these focused reruns gives 8,655 passes and zero main-pass
+  losses at each setting. The other 26 failures are unchanged runtime failures.
+- `scripts/agents.py check --path .` and `git diff --check` pass. No checkpoint
+  gate or full corpus was run.
 
 ## Cost model and measurements
 
-Accepted modules already used oxc. The deletion removes a second parser, AST,
-module-wrapper builder and scope/lowering pipeline from the executable; ordinary
-script preparation should do effectively the same work. No new cache, runtime
-root, allocation, copy or retained capacity was introduced. Syntax arenas and
-catalogs remain compile-local. The surviving module linker still materializes
-request maps, import/export metadata and its registration JSON once per module.
+Ordinary preparation already uses oxc. This deletion removes promotion's
+fallback parser/scope work and its vector retaining parsed fallback bodies.
+Successful native translations now place install/name metadata immediately.
+A single function's wrapper string, oxc arena and catalog die before the next
+iteration. No new cache, runtime root or unbounded retention is introduced.
+The pattern rewrite runs only for borrowed initialization helpers. Numeric
+keys are formatted at compile time; ordinary nonnumeric fields add no strings.
 
-Matched before/after `.text` bytes (`size -A`, default wrapper host profile):
+Matched release CLI `size -A`, merged parent / final, in bytes:
 
-| Binary | Before | After | Reduction |
-| --- | ---: | ---: | ---: |
-| CLI | 58,254,336 | 58,090,160 | 164,176 (0.28%) |
-| Preparation probe | 47,548,752 | 47,385,216 | 163,536 (0.34%) |
-
-These are the `test262` Rust profile, not release. Matched Bowser preparation
-instructions (three repetitions, CPU 18 under the shared measurement lock):
-base.js 1,421,618,362 / 1,421,944,586; TypeScript
-2,241,908,380 / 2,241,786,685. Changes (+0.023% / -0.005%) establish no meaningful
-change in preparation work. The wrapper profile has extra host overhead and
-must not be compared with release main for performance conclusions.
-
-Final release `.text`: CLI 44,414,944 bytes; preparation probe 37,055,856 bytes.
-Release comparisons below include merged trunk work and must not be attributed
-to this deletion. CPU 18, shared measurement lock; seven RSS/head-to-head runs
-and three instruction-counter runs.
-
-Interleaved `rss-measure.py`, supplied main / candidate:
-
-| Preparation | Peak KiB | Minor faults |
+| Section | Before | After |
 | --- | ---: | ---: |
-| print(0) | 35,696 / 34,592 | 2,100 / 2,122 |
-| base.js | 77,628 / 76,568 | 19,063 / 19,081 |
-| TypeScript | 102,812 / 101,772 | 26,339 / 26,218 |
+| `.text` | 44,437,280 | 44,370,656 |
+| `.text.ferroscript_startup` | 3,272,624 | 3,294,432 |
+| Combined | 47,709,904 | 47,665,088 |
 
-The roughly 1-MiB peak differences are below the host's noise floor. Release
-Bowser total instructions, main / candidate: base.js 853,203,013 / 840,313,862;
-TypeScript 1,297,232,069 / 1,283,708,244. The matched-profile experiment above
-shows this module deletion does not explain those preparation differences.
+Net executable-text reduction: 44,816 bytes. Final preparation-probe `.text`:
+37,027,056 bytes. The saved before probe predates the trunk merge, so its size
+is not a matched deletion comparison.
 
-Final `vs-quickjs.py`, Ferroscript / QuickJS-NG:
+CPU 19, shared measurement lock, seven process-memory runs and three instruction
+runs against the supplied `tier0_prepare-main` / `ferroscript-main` binaries:
+
+| Bowser preparation | Main peak KiB / candidate | Main faults / candidate |
+| --- | ---: | ---: |
+| print(0), interleaved RSS harness | 34,648 / 34,648 | 2,134 / 2,115 |
+| base.js | 76,784 / 74,580 | 19,099 / 18,545 |
+| TypeScript | 101,864 / 100,112 | 26,276 / 25,878 |
+
+Bowser total instructions: base 853,203,876 / 841,394,489; TypeScript
+1,297,455,850 / 1,285,489,807. These comparisons include merged trunk work;
+this deletion does not establish a preparation-memory or speed improvement.
+
+The reported page gate failure is not reproduced on this merged branch.
+Seven-run exact `e2e.py --shared-engines --policies tiered` medians, main /
+candidate: peak RSS 68,548 / 66,876 KiB, instructions 1,165,855,511 /
+1,151,630,947, wall 0.2072 / 0.1846 s. Both return the expected page result.
+This is a focused measurement, not a checkpoint gate result.
+
+Final `vs-quickjs.py`, candidate / QuickJS-NG:
 
 | Workload | Wall s | Peak MiB | Minor faults |
 | --- | ---: | ---: | ---: |
-| print(0) preparation | .010 / .001 | 33.9 / 15.1 | 2,125 / 234 |
-| base.js preparation | .148 / .162 | 74.7 / 35.0 | 19,082 / 8,604 |
-| TypeScript preparation | .246 / .231 | 99.3 / 66.2 | 26,227 / 16,638 |
-| Page | .206 / .173 | 64.6 / 35.1 | 17,085 / 8,651 |
+| print(0) preparation | .016 / .003 | 34.7 / 15.8 | 2,093 / 233 |
+| base preparation | .178 / .166 | 70.7 / 35.0 | 18,613 / 8,603 |
+| TypeScript preparation | .293 / .258 | 95.4 / 66.2 | 25,948 / 16,638 |
+| Page | .203 / .175 | 65.0 / 35.1 | 16,501 / 8,651 |
 
-Wall/CPU times varied substantially on the busy host; no speed improvement is
-claimed for this step. QuickJS memory and fault gaps remain.
+Small-process RSS disagrees between harness runs; no small-script memory win
+is claimed. QuickJS's memory/fault and wall-time gaps remain. All exact
+binaries, logs, size output and measurement JSON are in `target/oxc-session35/`.
 
-Exact binaries, full `size -A` output, logs and JSON remain under
-`target/oxc-session34/`. Scratch and temporary files remain inside the worktree.
-Release builds use `agent-cargo.sh rustc --release` through its passthrough, under
-one of the same host-wide `build.N` locks, CPU mask and 4-GiB build scope; the
-normal wrapper's build command fixes its profile to `test262`.
+## Remaining work
 
-## Remaining work and risks
-
-Unsupported module lowering now reports directly instead of trying Boa. The
-selected module/import syntax has no regressions; broader gates belong to the
-integrator. This session does not establish a resident-memory improvement.
-
-Next remove contextual eval and deferred-body compatibility consumers in
-`src/units.rs`, `src/lazy.rs` and `src/script_frontend.rs`. Preserve private-name,
-super, new-target, lazy-selection and unsupported-context behavior. Then retire
-the engine's Boa scope adapter, migrate shared JAWSM AST/interner types, and only
-after the consumer inventory is empty remove Cargo entries and `vendor/boa-*`.
+Contextual eval and tiered dynamic-function preparation still consume the Boa
+script frontend in `src/units.rs`, `src/script_frontend.rs`, and `src/lazy.rs`.
+Preserve caller private-name/super/new-target grants and no-native-below-threshold
+behavior when migrating them. Then remove the engine's Boa scope adapter,
+migrate shared JAWSM AST/interner consumers, and delete Boa Cargo/vendor entries.
+Deferred rejection now has no compatibility retry; broader syntax gates remain
+with the integrator. Wrapper copies and per-promotion catalogs still cost memory.

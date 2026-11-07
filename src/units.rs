@@ -1810,10 +1810,10 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     let mut digest = sha2::Sha256::new();
     digest.update(format!("ferroscript lazy {VERSION} {} {:03x} {} {}", variant.name(), option_bits(options), lazy.batch_bytes, lazy.min_bytes));
     if let Some(threshold) = lazy.tier_threshold {
-        digest.update(b" tier0-preparse-arguments-bootstrap-text-full-check-eval-env-array-targets-v106\0");
+        digest.update(b" tier0-preparse-arguments-bootstrap-text-oxc-deferred-v107\0");
         digest.update(threshold.to_le_bytes());
     } else {
-        digest.update(b" ordinary-lazy-oxc-full-check-array-targets-v12\0");
+        digest.update(b" ordinary-lazy-oxc-deferred-native-v13\0");
     }
     if let crate::lazy::BatchPolicy::Adaptive { target_batches, max_bytes } = lazy.batch_policy {
         digest.update(b" adaptive-source-batches-v1\0");
@@ -4274,72 +4274,6 @@ pub(crate) struct CompiledLazyUnit {
     pub eval_root: Option<u32>,
 }
 
-/// A deferred function's parameters, body and scopes in its batch's parse
-/// of its text, and the name its creation passed.
-fn lazy_function(
-    script: &boa_ast::Script,
-    kind: jawsm::lazy::LazyKind,
-    context_layers: usize,
-) -> Result<(
-    u8,
-    Option<boa_ast::expression::Identifier>,
-    &boa_ast::function::FormalParameterList,
-    &boa_ast::function::FunctionBody,
-    &boa_ast::scope::FunctionScopes,
-)> {
-    use boa_ast::{Expression as E, StatementListItem, statement::Statement};
-    use jawsm::lazy::LazyKind;
-    let [StatementListItem::Statement(Statement::Expression(E::Parenthesized(parenthesized)))] =
-        script.statements().statements()
-    else {
-        bail!("lazy function text is not one expression");
-    };
-    let mut expression = parenthesized.expression();
-    for _ in 0..context_layers {
-        let E::ClassExpression(class) = expression else { bail!("lazy context class missing") };
-        let constructor = class.constructor().context("lazy context constructor missing")?;
-        let [StatementListItem::Statement(Statement::Return(ret))] = constructor.body().statements() else { bail!("lazy context return missing") };
-        let E::Parenthesized(inner) = ret.target().context("lazy context value missing")? else { bail!("lazy context expression missing") };
-        expression = inner.expression();
-    }
-    Ok(match (kind, expression) {
-        (LazyKind::Declaration | LazyKind::Expression, E::FunctionExpression(function)) => {
-            (0, function.name(), function.parameters(), function.body(), function.scopes())
-        }
-        (LazyKind::Arrow, E::ArrowFunction(function)) => {
-            (0, function.name(), function.parameters(), function.body(), function.scopes())
-        }
-        (LazyKind::Declaration | LazyKind::Expression, E::GeneratorExpression(function)) => {
-            (1, function.name(), function.parameters(), function.body(), function.scopes())
-        }
-        (LazyKind::Declaration | LazyKind::Expression, E::AsyncFunctionExpression(function)) => {
-            (2, function.name(), function.parameters(), function.body(), function.scopes())
-        }
-        (LazyKind::Declaration | LazyKind::Expression, E::AsyncGeneratorExpression(function)) => {
-            (3, function.name(), function.parameters(), function.body(), function.scopes())
-        }
-        (LazyKind::Arrow, E::AsyncArrowFunction(function)) => {
-            (2, function.name(), function.parameters(), function.body(), function.scopes())
-        }
-        (LazyKind::Method | LazyKind::BaseConstructor, E::ObjectLiteral(object)) => match object.properties() {
-            [boa_ast::expression::literal::PropertyDefinition::MethodDefinition(method)] => {
-                (match method.kind() {
-                    boa_ast::property::MethodDefinitionKind::Generator => 1,
-                    boa_ast::property::MethodDefinitionKind::Async => 2,
-                    boa_ast::property::MethodDefinitionKind::AsyncGenerator => 3,
-                    _ => 0,
-                }, None, method.parameters(), method.body(), method.scopes())
-            }
-            _ => bail!("lazy method text is not one method"),
-        },
-        (LazyKind::DerivedConstructor, E::ClassExpression(class)) => {
-            let constructor = class.constructor().context("lazy constructor missing")?;
-            (0, None, constructor.parameters(), constructor.body(), constructor.scopes())
-        }
-        _ => bail!("lazy function text is not a function of its kind"),
-    })
-}
-
 /// The text of the store's canonical name at `offset` (names are ordered by
 /// offset).
 fn store_name(names: &[(u32, Vec<u8>)], offset: i32) -> Option<String> {
@@ -4432,9 +4366,9 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
     }
     translator.direct_eval = true;
     translator.oxc_eager_metadata = Some(crate::oxc_native::eager_metadata);
-    let mut direct = Vec::new();
-    let mut parsed = Vec::new();
-    let parsing = crate::timings::phase("lazy parse");
+    let mut installs = Vec::with_capacity(ids.len());
+    let mut outer = BTreeMap::new();
+    let parsing = crate::timings::phase("lazy parse and lower");
     for id in ids.iter() {
         let function = program.function(id as usize).context("lazy function")?;
         let script = &program.scripts[function.candidate.script as usize];
@@ -4485,7 +4419,7 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
             let outer_names = || script.nested.then(|| program.free(id).iter()
                 .map(|(key, _)| store_name(&request.names, key))
                 .collect::<Option<Vec<_>>>()).flatten();
-            if let Some(wat) = crate::oxc_native::translate(
+            let wat = crate::oxc_native::translate(
                 &mut translator,
                 jawsm::lazy::LazySource {
                     text: &wrapped, prefix_units: prefix,
@@ -4493,120 +4427,18 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
                 },
                 &function, program.contexts.get(&id).map(|context| &**context),
                 script.undefined_constant, outer_names,
-            )? {
-                direct.push((id, wat));
-                continue;
-            }
+            )?.with_context(|| format!("oxc deferred function {id} (bytes {}..{}, preparation={preparation:?}) is unsupported",
+                function.candidate.start, function.candidate.end))?;
+            let table = program.free(id).iter()
+                .filter_map(|(key, placed)| placed.get(key).map(|binding| (key, binding))).collect();
+            outer.insert(wat.clone(), table);
+            installs.push((id, wat, function.strict, function.expected_arguments));
         }
-        if crate::oxc_native::stats() {
-            eprintln!(
-                "ferroscript-oxc-native: fallback=body id={id} script={} bytes={}..{} kind={:?} preparation={preparation:?}",
-                function.candidate.script, function.candidate.start, function.candidate.end,
-                function.candidate.kind,
-            );
-            ensure!(
-                !crate::oxc_native::assert_no_boa(),
-                "oxc native counter assertion: Boa body fallback for function {id}",
-            );
-        }
-        let mut parser = Parser::new(Source::from_bytes(wrapped.as_str()));
-        if function.enclosing_strict {
-            parser.set_strict();
-        }
-        let mut script = parser.parse_script_syntax(&mut translator.interner).map_err(|error| {
-            let head: String = text.chars().take(80).collect();
-            let tail: String = text.chars().rev().take(80).collect::<Vec<_>>().into_iter().rev().collect();
-            anyhow::anyhow!("lazy function {id} (bytes {}..{}): {error}: {head:?} ... {tail:?}", function.candidate.start, function.candidate.end)
-        })?;
-        let catalog = crate::function_catalog::FunctionCatalog::parse_context(&wrapped, false, crate::early_errors::Context { strict: function.enclosing_strict, ..Default::default() })?;
-        crate::script_frontend::materialize_scopes(&mut script, &translator.interner, &catalog)?;
-        parsed.push((id, wrapped, prefix, script));
     }
     drop(parsing);
-
-    let lowering = crate::timings::phase("lazy lower");
-    let mut installs = Vec::with_capacity(ids.len());
-    let mut outer = BTreeMap::new();
-    for (id, wrapped, prefix, script) in &parsed {
-        let function = program.function(*id as usize).context("lazy function")?;
-        let info = &program.scripts[function.candidate.script as usize];
-        let kind = function.candidate.kind;
-        if let Some(tag) = program.contexts.get(id).and_then(|c| c.preparation) {
-            let parts = if tag == 0 { None } else { Some(lazy_function(script, jawsm::lazy::LazyKind::Expression, 0)?) };
-            if tag == 0 {
-                translator.completion = Some(COMPLETION.into());
-            }
-            translator.tier0_template_context = Some((function.candidate.script, Some(request.id_base)));
-            let wat = translator.translate_preparation_helper(script, parts.as_ref().map(|p| p.2), parts.as_ref().map(|p| p.3), function.strict, tag,
-                jawsm::lazy::LazySource { text: wrapped, prefix_units: *prefix, base_unit: function.candidate.start_unit, identity: info.identity }).map_err(anyhow::Error::msg)?;
-            translator.completion = None;
-            outer.insert(wat.clone(), BTreeMap::new());
-            installs.push((*id, wat, function.strict, function.expected_arguments));
-            continue;
-        }
-        let (suspension, name, params, body, scopes) = lazy_function(script, kind, program.contexts.get(id).map_or(0, |c| c.private_names.len().max(1)))?;
-        // The names that do not resolve globally from the body: its own and
-        // those of its free names the script binds below its top level; a
-        // declaration's own name is the script's when declared at its top.
-        let free = program.free(*id);
-        let nested = if info.nested && let Some(mut nested) = jawsm::global_names::nested_bindings(script) {
-            if let (Some(name), true) = (name, function.candidate.global_name) {
-                nested.remove(&name.sym());
-            }
-            for (key, _) in free.iter() {
-                // A unit's name, or a canonical name in the shared runtime view.
-                let name = store_name(&request.names, key)
-                    .or_else(|| {
-                        let bytes = &baseline.module.data.iter().find(|(offset, _)| *offset as i64 == i64::from(key))?.1;
-                        let units: Vec<u16> = bytes.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect();
-                        String::from_utf16(&units).ok()
-                    })
-                    .context("lazy free name")?;
-                nested.insert(translator.interner.get_or_intern(name.as_str()));
-            }
-            Some(nested)
-        } else {
-            None
-        };
-        let source = jawsm::lazy::LazySource {
-            text: wrapped,
-            prefix_units: *prefix,
-            base_unit: function.candidate.start_unit,
-            identity: info.identity,
-        };
-        translator.tier0_template_context = program.tiered.then_some((function.candidate.script, Some(request.id_base)));
-        let wat = translator.translate_lazy_body(
-            kind,
-            suspension,
-            name,
-            params,
-            body,
-            scopes,
-            function.enclosing_strict,
-            function.candidate.initializers,
-            program.contexts.get(id).map(|c| &**c),
-            nested,
-            info.undefined_constant,
-            source,
-        );
-        // The keys are canonical names of the store, which this unit's
-        // names resolve to as well.
-        let table: BTreeMap<i32, crate::environments::OuterBinding> =
-            free.iter().filter_map(|(key, placed)| placed.get(key).map(|binding| (key, binding))).collect();
-        outer.insert(wat.clone(), table);
-        installs.push((*id, wat, function.strict, function.expected_arguments));
-    }
     if crate::oxc_native::stats() {
-        eprintln!("ferroscript-oxc-native: tierups={} oxc={} boa={}", direct.len() + parsed.len(), direct.len(), parsed.len());
+        eprintln!("ferroscript-oxc-native: tierups={} oxc={} boa=0", installs.len(), installs.len());
     }
-    for (id, wat) in direct {
-        let function = program.function(id as usize).context("oxc lazy function")?;
-        let table = program.free(id).iter().filter_map(|(key, placed)| placed.get(key).map(|binding| (key, binding))).collect();
-        outer.insert(wat.clone(), table);
-        installs.push((id, wat, function.strict, function.expected_arguments));
-    }
-    drop(lowering);
-    drop(parsed);
     // The unit's top level installs each body: a Function whose code it is,
     // created as a closure would be, so the call protocol pass marks it plain
     // when its body is (the stub's closures then take the mark too).

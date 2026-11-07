@@ -471,7 +471,7 @@ fn with_function<T>(
         usize,
     ) -> T,
 ) -> Result<Option<T>> {
-    if preparation.is_some_and(|tag| !matches!(tag, 0 | 1 | 16 | 17 | 18 | 22 | 29)) {
+    if preparation.is_some_and(|tag| !(tag == 0 || tag == 1 || (16..=30).contains(&tag))) {
         return rejected("borrowed-island");
     }
     let arena = oxc_allocator::Allocator::default();
@@ -486,7 +486,7 @@ fn with_function<T>(
     let mut parsed = oxc_parser::Parser::new(&arena, source, oxc_span::SourceType::script())
         .with_options(crate::early_errors::options(context))
         .parse();
-    // Wrappers needing class/private/constructor context use the general path.
+    // Reject invalid wrappers before mutating native IR.
     if !parsed.diagnostics.is_empty() {
         if stats() { eprintln!("ferroscript-oxc-native: rejection=parse"); }
         return Ok(None);

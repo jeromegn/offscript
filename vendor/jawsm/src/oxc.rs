@@ -1198,6 +1198,27 @@ impl WasmTranslator {
         self.in_field_initializer = outer_field;
         self.strict = outer_strict;
         self.tier0_constructor_hooks = outer_hooks;
+        // Pattern helpers initialize cells selected by the interpreter. The
+        // declaration scope travels in meta; nested class static blocks own
+        // their declarations and must keep ordinary declaration semantics.
+        if matches!(env.preparation, Some(25..=28)) {
+            fn initialize(cursor: &mut tarnik_ast::cursor::InstructionsCursor<'_>) {
+                while let Some(instruction) = cursor.next() {
+                    if matches!(&instruction, W::Block { label, .. } if label == "$fs_static_block_boundary") { continue; }
+                    if instruction == W::call("$declare_variable") {
+                        cursor.replace_current(vec![W::local_get("$meta"), W::ref_cast(WasmType::r#ref("$Scope")), W::call("$fs_tier0_initialize_binding")]);
+                    }
+                    if instruction.is_block_type() {
+                        let mut arms = cursor.enter_block().unwrap();
+                        while arms.next(cursor) { initialize(cursor); }
+                        cursor.exit_block();
+                    }
+                }
+            }
+            let mut cursor = self.module.cursor();
+            cursor.set_current_function(&name).expect("deferred native helper");
+            initialize(&mut cursor);
+        }
         self.translated_functions.push(name.clone());
         name
     }
