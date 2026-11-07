@@ -407,9 +407,7 @@ struct Emitter<'a, 's> {
     field_captures: &'s islands::Captures,
     branches: Vec<Branch<'a>>,
     cleanups: Vec<Cleanup<'a>>,
-    // Simple catch parameters permit Annex B var copies. Retain their exact
-    // layout so an intervening ordinary lexical of the same name still wins.
-    catch_names: Vec<(&'a str, usize)>,
+    catch_names: Vec<&'a str>,
     declarations: FastSet<u32>,
     environments: Vec<usize>,
     declaration_ordinals: FastMap<u32, u32>,
@@ -609,7 +607,7 @@ impl<'a> Emitter<'a, '_> {
         }
         Some(layout)
     }
-    fn enter_pattern_scope(&mut self, pattern: &'a BindingPattern<'a>) -> Option<bool> {
+    fn enter_pattern_scope(&mut self, pattern: &'a BindingPattern<'a>, flags: u32) -> Option<bool> {
         let mut layout = LexicalLayout { bindings: Vec::new(), captured: false };
         for id in pattern_names(pattern) {
             let symbol = id.symbol_id.get()?;
@@ -617,7 +615,7 @@ impl<'a> Emitter<'a, '_> {
             let captured = self.captured(symbol);
             layout.captured |= captured;
             let key = self.name_index(id.name.as_str());
-            layout.bindings.push(LexicalBinding { key, flags: 2, release: !captured });
+            layout.bindings.push(LexicalBinding { key, flags, release: !captured });
         }
         self.enter_layout(layout)
     }
@@ -668,8 +666,7 @@ impl<'a> Emitter<'a, '_> {
         if let Some(key) = self.name_indices.get(name) {
             let own_block = usize::from(self.declarations.contains(&(function.span.end | 0x8000_0000)));
             if self.environments.iter().take(self.environments.len().saturating_sub(own_block)).any(|&index| {
-                !self.catch_names.iter().any(|&(_, layout)| layout == index)
-                    && self.body.layouts[index].bindings.iter().any(|binding| binding.key == key && binding.flags & 3 != 0)
+                self.body.layouts[index].bindings.iter().any(|binding| binding.key == key && binding.flags & 3 != 0)
             }) { return None; }
         }
         let root = self.function_scope_id?;
@@ -786,12 +783,16 @@ impl<'a> Emitter<'a, '_> {
             self.end_handler(slot);
             let catch = statement.handler.as_ref()?;
             let entered = if let Some(param) = &catch.param {
-                let entered = self.enter_pattern_scope(&param.pattern)?;
-                self.target(Target::Binding(&param.pattern, 2))?;
+                // Annex B permits sloppy eval declarations across a simple
+                // catch parameter, just as the native compiler's Param flag
+                // does. Destructured catch bindings remain lexical.
+                let flags = if matches!(param.pattern, BindingPattern::BindingIdentifier(_)) { 8 } else { 2 };
+                let entered = self.enter_pattern_scope(&param.pattern, flags)?;
+                self.target(Target::Binding(&param.pattern, flags as u8))?;
                 entered
             } else { false };
             let name = catch.param.as_ref().and_then(|p| if let BindingPattern::BindingIdentifier(id) = &p.pattern { Some(id.name.as_str()) } else { None });
-            if let Some(name) = name { self.catch_names.push((name, *self.environments.last()?)); }
+            if let Some(name) = name { self.catch_names.push(name); }
             self.block(&catch.body)?;
             if name.is_some() { self.catch_names.pop()?; }
             self.leave_block(entered)?;
@@ -1106,7 +1107,7 @@ impl<'a> Emitter<'a, '_> {
         Some(())
     }
     fn write_var(&mut self, id: &'a BindingIdentifier<'a>) -> Option<()> {
-        if self.catch_names.iter().any(|&(name, _)| name == id.name.as_str()) {
+        if self.catch_names.contains(&id.name.as_str()) {
             let mark = self.next;
             let value = self.temp()?; self.reg_op(Op::Store, value);
             let scope = self.temp()?; self.name(Op::Resolve, id.name.as_str()); self.reg_op(Op::Store, scope);
@@ -1129,7 +1130,7 @@ impl<'a> Emitter<'a, '_> {
             return Some(());
         }
         if !self.field_captures.direct && islands::variable_island(v) {
-            if v.kind == VariableDeclarationKind::Var && v.declarations.iter().any(|d| pattern_names(&d.id).iter().any(|id| self.catch_names.iter().any(|&(name, _)| name == id.name.as_str()))) { return self.unsupported("class catch var context"); }
+            if v.kind == VariableDeclarationKind::Var && v.declarations.iter().any(|d| pattern_names(&d.id).iter().any(|id| self.catch_names.contains(&id.name.as_str()))) { return self.unsupported("class catch var context"); }
             if !islands::safe_variable(v) { return self.unsupported("native island context"); }
             return self.island(v.span.start);
         }

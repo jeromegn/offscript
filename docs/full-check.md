@@ -93,6 +93,20 @@ settings (2 cases, 14 interpreter entries, 2 promotions, 3.30 seconds).
 Evidence: `bisect-global*.log`, `global-fixed.log`. Cache identity refreshed.
 Performance/RSS effects are not measured; no gain is claimed.
 
+### Direct eval across simple catch parameters
+
+The tiered catch emitter used lexical flags for simple catch parameters;
+sloppy eval therefore rejected permitted var/function declarations. A source
+bisect identifies the same `c7ab4043` merge. Catch layouts and initialization
+now use Param flags for simple names, retaining lexical flags for patterns.
+The generic runtime already supports these flags; no runtime helper changed.
+This removes the earlier extra catch-layout word and scan. Cache identity v92
+separates old serialized catch metadata. New guarded JS regression exercises
+all declaration forms and rejection across destructured catches.
+Before: 2/2 focused cases fail. After: encoded catch/global selection passes
+6/6 cases, 42 interpreter entries, 16 promotions, 3.74 seconds, both settings.
+Evidence: `bisect-catch-eval*.log`, `catch-eval-{before,fixed}.log`.
+
 ## Outstanding
 
 Full runs are still active. Annex B directory validation is pending.
