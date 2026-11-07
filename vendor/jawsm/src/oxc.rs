@@ -2021,6 +2021,9 @@ impl WasmTranslator {
                 use oxc_syntax::number::ToJsString;
                 Some(self.oxc_key(&n.value.to_js_string()))
             }
+            // Oxc already canonicalizes radix and separators to exact decimal
+            // digits. Literal names need no guest BigInt or ToPropertyKey call.
+            PropertyKey::BigIntLiteral(n) => Some(self.oxc_key(n.value.as_str())),
             _ => None,
         }
     }
