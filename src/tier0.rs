@@ -4,6 +4,7 @@ mod allocation_stats;
 mod body_names;
 mod emission_scopes;
 use emission_scopes::EmissionScopes;
+mod name_indices;
 use anyhow::{Context, Result, ensure};
 use oxc_ast::ast::*;
 use std::collections::HashMap;
@@ -411,7 +412,7 @@ struct Emitter<'a, 's> {
     environments: Vec<usize>,
     declaration_ordinals: FastMap<u32, u32>,
     island_sites: FastMap<u32, (u8, u32, u32)>,
-    name_indices: FastMap<&'a str, u32>,
+    name_indices: name_indices::NameIndices<'a>,
     next: u16,
     strict: bool,
     // Named expressions have a private self-binding that the enclosing Scope
@@ -451,11 +452,10 @@ impl<'a> Emitter<'a, '_> {
         self.word(register);
     }
     fn name_index(&mut self, name: &'a str) -> u32 {
-        *self.name_indices.entry(name).or_insert_with(|| {
-            let index = self.body.names.len() as u32;
-            self.body.names.push(name);
-            index
-        })
+        let next = self.body.names.len() as u32;
+        let index = self.name_indices.insert(name, next);
+        if index == next { self.body.names.push(name); }
+        index
     }
     fn name(&mut self, op: Op, name: &'a str) {
         self.op(op);
@@ -663,7 +663,7 @@ impl<'a> Emitter<'a, '_> {
         if self.body.scope_keys.iter().enumerate().any(|(slot, &key)| {
             self.body.binding_flags[slot] & 8 != 0 && &self.body.names[key as usize] == name
         }) { return None; }
-        if let Some(&key) = self.name_indices.get(name) {
+        if let Some(key) = self.name_indices.get(name) {
             let own_block = usize::from(self.declarations.contains(&(function.span.end | 0x8000_0000)));
             if self.environments.iter().take(self.environments.len().saturating_sub(own_block)).any(|&index| {
                 self.body.layouts[index].bindings.iter().any(|binding| binding.key == key && binding.flags & 3 != 0)
@@ -2716,7 +2716,7 @@ fn emit_body_scoped<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>, f
         environments: Vec::new(),
         declaration_ordinals: std::mem::take(&mut island_plan.declarations),
         island_sites: island_plan.sites,
-        name_indices: FastMap::new(),
+        name_indices: name_indices::NameIndices::default(),
         next: 0,
         strict: scope_id.is_some_and(|id| scopes.scope_flags(id).is_strict_mode()),
         failure: None,
@@ -2824,7 +2824,7 @@ fn emit_body_scoped<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>, f
                 for id in pattern_names(&d.id) {
                     self.failed |= self.emitter.binding(id).is_none();
                     if self.track_vars {
-                        if let Some(symbol) = id.symbol_id.get() { self.vars.push((self.emitter.name_indices[id.name.as_str()], symbol)); }
+                        if let Some(symbol) = id.symbol_id.get() { self.vars.push((self.emitter.name_indices.get(id.name.as_str()).unwrap(), symbol)); }
                     }
                 }
             }
@@ -2886,7 +2886,7 @@ fn emit_body_scoped<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>, f
             for statement in statements {
                 if let Statement::FunctionDeclaration(f) = statement {
                     let id = f.id.as_ref()?;
-                    vars.push((emitter.name_indices[id.name.as_str()], id.symbol_id.get()?));
+                    vars.push((emitter.name_indices.get(id.name.as_str()).unwrap(), id.symbol_id.get()?));
                 }
             }
             for (key, symbol) in vars {
