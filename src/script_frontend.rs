@@ -1,4 +1,4 @@
-//! Compatibility syntax for contextual eval and deferred native bodies.
+//! Compatibility syntax for tiered direct and indirect eval.
 use anyhow::{Result, anyhow};
 use boa_ast::{Script, scope::Scope};
 use boa_interner::Interner;

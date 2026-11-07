@@ -1811,7 +1811,7 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     digest.update(format!("ferroscript lazy {VERSION} {} {:03x} {} {}", variant.name(), option_bits(options), lazy.batch_bytes, lazy.min_bytes));
     // Keep the frontend revision separate from shared policy revisions so
     // parallel lanes can invalidate their caches without replacing this tag.
-    digest.update(b" oxc-module-deferred-eager-eval-debugger-v3\0");
+    digest.update(b" oxc-tiered-constructors-v4\0");
     if let Some(threshold) = lazy.tier_threshold {
         digest.update(b" tier0-fused-link-wire-v109\0");
         digest.update(threshold.to_le_bytes());
@@ -3610,6 +3610,16 @@ impl Runtime {
                 source.into()
             }
         };
+        if prepare && matches!(request.kind, DynamicKind::Function | DynamicKind::Generator | DynamicKind::AsyncFunction | DynamicKind::AsyncGenerator) {
+            let prefix = request.kind.prefix();
+            let shown = format!("({prefix} anonymous({}\n) {{\n{}\n}})", request.parameters, request.body);
+            return compile_direct_source(self, request, lazy.unwrap(), track, relocatable, &source,
+                Some(jawsm::ShownSource { text: &shown, at: (2 + prefix.len()) as u32, inserted: 9 }))
+                .map_err(|error| if let Some(syntax) = error.downcast_ref::<crate::tier0::direct::Syntax>() {
+                    DynamicError::Syntax(syntax.to_string())
+                } else { unsupported(error) })?
+                .ok_or_else(|| DynamicError::Unsupported("oxc dynamic constructor preparation rejected syntax".into()));
+        }
         if !prepare {
             let arena = oxc_allocator::Allocator::default();
             if let Some(script) = crate::oxc_native::Script::prepare_tracked(&arena, &source, track || lazy.is_some())
@@ -3639,24 +3649,10 @@ impl Runtime {
         };
         let (script, interner, catalogs, elided) = prepared;
         crate::timings::time("syntax support", || crate::syntax_support::check_with(&script, &interner, true)).map_err(unsupported)?;
-        // CreateDynamicFunction's source text names the function
-        // `anonymous`, but the parsed function must not bind that name.
-        let shown = match request.kind {
-            DynamicKind::Eval | DynamicKind::Script | DynamicKind::ScopedFunction => None,
-            kind => {
-                let prefix = kind.prefix();
-                Some(format!("({prefix} anonymous({}\n) {{\n{}\n}})", request.parameters, request.body))
-                    .map(|text| (text, 2 + prefix.len()))
-            }
-        };
-        let text = Text {
-            parsed: &source,
-            shown: shown.as_ref().map(|(text, at)| jawsm::ShownSource {
-                text,
-                at: *at as u32,
-                inserted: "anonymous".len() as u32,
-            }),
-        };
+        // Only indirect eval still uses the compatibility shell. Dynamic
+        // constructors prepare their expression and child plans directly above.
+        debug_assert_eq!(request.kind, DynamicKind::Eval);
+        let text = Text { parsed: &source, shown: None };
         let unit = Unit::PreparedScript(&script, catalogs, elided);
         let result = compile_dynamic_unit(self, request, unit, text, interner, track, relocatable, lazy);
         crate::timings::time("drop parsed source", || drop(script));
@@ -3672,13 +3668,22 @@ impl Runtime {
 fn compile_direct_script(runtime: &Runtime, request: &DynamicRequest,
     policy: &crate::lazy::LazyOptions, track: bool, relocatable: bool,
 ) -> Result<Option<CompiledLazyUnit>> {
+    compile_direct_source(runtime, request, policy, track, relocatable, &request.body, None)
+}
+
+/// Dynamic constructors use the same data-only frontend as classic scripts.
+/// Borrow the synthesized expression rather than cloning a complete request.
+fn compile_direct_source(runtime: &Runtime, request: &DynamicRequest,
+    policy: &crate::lazy::LazyOptions, track: bool, relocatable: bool,
+    source: &str, shown: Option<jawsm::ShownSource<'_>>,
+) -> Result<Option<CompiledLazyUnit>> {
     use crate::timings::time;
     // Independent snapshots carry source only. Rebase borrowed input without
     // cloning the full source String or retaining the realm's canonical names.
     let (data_start, table_length) = if relocatable { runtime.independent_layout() }
         else { (request.data_start, request.table_length) };
     let request_names = if relocatable { &[][..] } else { request.names.as_slice() };
-    let prepared = time("tier0 direct preparation", || crate::tier0::direct::prepare(&request.body, runtime.variant != Variant::Browser))?;
+    let prepared = time("tier0 direct preparation", || crate::tier0::direct::prepare(source, runtime.variant != Variant::Browser))?;
     let Some(prepared) = prepared else { return Ok(None) };
     // Direct setup only places data and fixed-ABI recipes. It does not inspect
     // runtime IR, types, globals, or function-name counters. Keep canonical
@@ -3706,16 +3711,17 @@ fn compile_direct_script(runtime: &Runtime, request: &DynamicRequest,
     // own/runtime name hits cannot produce a dependency.
     let lookups = (track && !request_names.is_empty())
         .then(|| translator.module.track_data_lookups());
-    let source_identity = jawsm::script_identity(&request.body);
-    let emitted = time("tier0 direct setup", || crate::tier0::direct::emit(prepared, &mut translator,
-        &request.body, source_identity, policy.tier_threshold.unwrap(), 0, 0))?;
-    let Some(mut emitted) = emitted else { return Ok(None) };
-    let (script, sources) = crate::script_sources::transient(|| {
-        crate::script_sources::register_identified(source_identity, &request.body);
-        crate::script_sources::retain(source_identity).context("direct source text")
+    let source_identity = jawsm::script_identity(source);
+    let (prepared, sources) = crate::script_sources::transient(|| -> Result<_> {
+        let emitted = time("tier0 direct setup", || crate::tier0::direct::emit_showing(prepared, &mut translator,
+            source, source_identity, policy.tier_threshold.unwrap(), 0, 0, shown))?;
+        crate::script_sources::register_identified(source_identity, source);
+        Ok((emitted, crate::script_sources::retain(source_identity).context("direct source text")?))
     });
-    let identity = lazy_identity(runtime.variant, &[&request.body], runtime.options, policy);
-    let batches = crate::lazy::preparation_batches(&mut emitted.functions, &emitted.contexts, policy, &[&request.body]);
+    let (emitted, script) = prepared?;
+    let Some(mut emitted) = emitted else { return Ok(None) };
+    let identity = lazy_identity(runtime.variant, &[source], runtime.options, policy);
+    let batches = crate::lazy::preparation_batches(&mut emitted.functions, &emitted.contexts, policy, &[source]);
     if std::env::var_os("PROBE_ALLOCATIONS").is_some() {
         eprintln!("allocation-program: functions len={} cap={} element={}; free len={} cap={} element={}; batches len={} cap={} members-cap={}",
             emitted.functions.len(), emitted.functions.capacity(), std::mem::size_of::<crate::lazy::Function>(),
@@ -3727,13 +3733,13 @@ fn compile_direct_script(runtime: &Runtime, request: &DynamicRequest,
     emitted.free.shrink_to_fit();
     let program = std::sync::Arc::new(crate::lazy::Program {
         key: identity.key() as u64,
-        scripts: vec![crate::lazy::ProgramScript { text: script?, identity: source_identity,
+        scripts: vec![crate::lazy::ProgramScript { text: script, identity: source_identity,
             undefined_constant: false, nested: emitted.global_names }],
         tables: crate::lazy::Tables::Owned(crate::lazy::OwnedTables::new(emitted.functions, emitted.free, batches)),
         contexts: emitted.contexts.into_iter().collect(), coalesced: false, tiered: true,
         input_identity: Some(identity), native_digest: Default::default(),
     });
-    ensure!(program.matches_sources(&[&request.body]), "direct source identity collision");
+    ensure!(program.matches_sources(&[source]), "direct source identity collision");
     let module = &mut translator.module;
     let lazy_sites = module.unit_lazy_sites.as_ref().unwrap().iter().map(|&site|
         u32::try_from(site)?.checked_sub(data_start).context("direct lazy site precedes data"))
@@ -3754,7 +3760,7 @@ fn compile_direct_script(runtime: &Runtime, request: &DynamicRequest,
         }).collect()
     }).unwrap_or_default();
     Ok(Some(CompiledLazyUnit { unit: DynamicUnit { wasm, data, names, sources },
-        dependencies, lazy_program: Some(program), lazy_sites, eval_root: None }))
+        dependencies, lazy_program: Some(program), lazy_sites, eval_root: (request.kind != DynamicKind::Script).then_some(emitted.root) }))
 }
 
 /// The text a dynamic unit's functions report from `toString`: the source it
