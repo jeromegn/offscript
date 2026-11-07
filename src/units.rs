@@ -1811,7 +1811,7 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     digest.update(format!("ferroscript lazy {VERSION} {} {:03x} {} {}", variant.name(), option_bits(options), lazy.batch_bytes, lazy.min_bytes));
     // Keep the frontend revision separate from shared policy revisions so
     // parallel lanes can invalidate their caches without replacing this tag.
-    digest.update(b" oxc-tiered-constructors-v4\0");
+    digest.update(b" oxc-tiered-leaf-eval-v5\0");
     if let Some(threshold) = lazy.tier_threshold {
         digest.update(b" tier0-fused-link-wire-v109\0");
         digest.update(threshold.to_le_bytes());
@@ -3531,6 +3531,38 @@ impl Runtime {
         }
         if shell && request.kind == DynamicKind::Script && lazy.is_some_and(|policy| policy.tier_threshold.is_some_and(|t| t != 0)) {
             return Err(DynamicError::Unsupported("tiered script preparation attempted native frontend".into()));
+        }
+        // Leaf evals have no lazy child selection or creation helpers. A cheap
+        // source filter skips common factory syntax before doing semantic work;
+        // the checked catalog also excludes shorthand methods and accessors.
+        // Comments/strings may conservatively keep the existing general path.
+        if matches!(request.kind, DynamicKind::Eval | DynamicKind::DirectEval)
+            && lazy.is_some_and(|policy| policy.tier_threshold.is_some_and(|t| t != 0))
+            && !request.body.contains("function") && !request.body.contains("class")
+            && !request.body.contains("=>")
+        {
+            let private_names: Vec<_> = request.parameters.split('\n').filter(|name| !name.is_empty()).collect();
+            let context = if request.kind == DynamicKind::DirectEval { crate::early_errors::Context {
+                private_names: &private_names,
+                forbid_arguments_var: request.in_parameters,
+                strict: request.strict_caller,
+                new_target: request.has_new_target,
+                super_property: request.in_method,
+                super_call: request.in_derived_constructor,
+                no_arguments: request.in_field_initializer,
+            } } else { Default::default() };
+            let arena = crate::preparation_memory::Arena::new();
+            match crate::oxc_native::Script::prepare_eval(&arena, &request.body, context) {
+                Ok(Some(script)) if script.catalog.functions.len() == 1 && script.catalog.classes.is_empty() => {
+                    let text = Text { parsed: &request.body, shown: None };
+                    return compile_dynamic_unit(self, request, Unit::OxcScript(script, &arena), text,
+                        Interner::default(), track, relocatable, lazy).map_err(unsupported);
+                }
+                Err(error) if error.is::<crate::oxc_native::Syntax>() => return Err(DynamicError::Syntax(error.to_string())),
+                // Callable syntax and unsupported caller contexts keep their
+                // existing catalog/outliner, including complete validation.
+                _ => {}
+            }
         }
         if request.kind == DynamicKind::DirectEval {
             use boa_ast::operations::{ContainsSymbol, all_private_identifiers_valid, contains};

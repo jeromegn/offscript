@@ -1,121 +1,115 @@
 # Oxc frontend lane
 
 Branch: `agent/oxc-frontend`; nothing pushed. Session starts with merge
-`640380b1` of `test262/trunk` (`9366f408`). Its fused relocation encoder wins
-conflict resolution: preserve packed kinds and five-byte padded section lengths,
-without a second encoding pass or an encoded-payload move.
+`b3650827` of `test262/trunk` (`93b7f68d`). Preserve the lane's compact
+relocation decoder and run-based validation alongside trunk's fused encoder.
 
 ## Deliverable
 
-Tiered Function, GeneratorFunction, AsyncFunction and AsyncGeneratorFunction
-constructors now use the existing Oxc data-preparation/placement frontend.
-They no longer build Boa native shells, restore shell positions/binding
-summaries, materialize Boa scopes, select compatibility AST bodies, or lower a
-native unit. Separate parameter/body validation remains in place.
+Tiered direct and indirect eval roots without functions or classes now use
+Oxc's checked declaration/completion lowerer. They skip the compatibility
+catalog's body emission, Boa parsing, interning and scope construction. The
+existing eval recipe/data entry still handles execution, caller environments,
+configurable declarations, strictness, completion and release bookkeeping.
+Threshold zero and ordinary eager eval retain their existing paths. The frontend
+cache tag is `oxc-tiered-leaf-eval-v5`; the shared wire tag remains trunk's v109.
 
-The synthesized expression stays anonymous for binding and promotion purposes.
-Source descriptors use the required displayed `anonymous` insertion, with
-UTF-16 ranges adjusted once during descriptor emission. Original source and
-promotion ranges remain unchanged. Original and displayed source registrations
-belong to the dynamic unit's existing source lifetime; no new cache is added.
-Constructor roots use the shared data entry, including active-root bookkeeping
-and namespace/source release. Positive/infinite policies retain bytecode;
-threshold zero keeps the existing eager Oxc frontend. The frontend cache tag is
-`oxc-tiered-constructors-v4`.
+The source filter skips common factory syntax without allocating or parsing it.
+Comments/strings can conservatively fall back. The checked catalog also excludes
+shorthand methods/accessors; these may incur a speculative Oxc parse before the
+existing general path. Native syntax limitations retain that fallback. Early
+syntax errors remain SyntaxErrors. The new path uses the existing bounded
+preparation arena pool and introduces no cache, source copy or persistent root.
 
-The direct setup borrows synthesized source and canonical names. It needs the
-compact runtime name table, rather than the native compiler's complete IR view.
-It keeps child recipes, private/lexical context, suspension, and native helper
-fallbacks in the existing direct-preparation representation. Required isolated
-parameter/body parses and the two source representations remain costs.
+This is a partial contextual-eval migration. Boa is still linked, and the shared
+JAWSM AST/interner and vendor crates remain. Evals containing callables still
+need the compatibility creation outliner and its native-helper/context setup.
+Existing value/expression eval fast paths continue to precede unit compilation.
+The common native unit passes remain a substantial cost for small cold evals.
+
+The branch also carries the earlier Oxc dynamic-constructor migration
+`d8dd4932` and relocation recovery commits, which remain outside current trunk.
 
 ## Validation
 
-- Library after restoring the decoder: 432 passed, 21 ignored, no failures.
-- Existing namespace/release test passes with the final shared constructor entry.
-- `oxc-tiered-constructors`: default and unoptimized whole-module variants pass.
-- Encode-checked linked corpus, threshold 2: 8 variants, 135 interpreter entries,
-  15 compilations, zero failures.
-- Independent corpus, infinity: 8 variants, zero regressions, heat promotions,
-  first-use native contexts, or first-call native bodies.
-- Corpus filter: `oxc-tiered-constructors,tier0-function-constructors,`
-  `tier0-eval-expressions,tier0-reloc`. Covers source display before/after promotion,
-  global-only constructor scope, nested closures, astral identifiers/strings,
-  eval, classes, defaults/destructuring/duplicates, generators and async kinds.
-- Test262 `built-ins/Function` and `built-ins/GeneratorFunction`: 935/939 at
-  each optimizer setting. The four failures are both variants of
-  `internals/Construct/{derived-return-val-realm,derived-this-uninitialized-realm}.js`;
-  all four reproduce on the supplied main CLI (cross-realm error identity).
-- Protected-path check and `git diff --check` pass. No checkpoint gate, full
-  corpus, full Test262 or Zoo gate run.
+- Library: 434 passed, 21 ignored, zero failures.
+- `oxc-tiered-leaf-eval`: both ordinary whole-module variants pass.
+- Encode-checked linked corpus, threshold 2: eight variants, 109 interpreter
+  entries, 15 compilations, zero failures.
+- Independent corpus, infinity: eight variants, zero regressions, heat
+  promotions, first-use native contexts or first-call native bodies.
+- Corpus filter: `oxc-tiered-leaf-eval,tier0-eval-expressions,tier0-direct-eval`.
+  It also includes `tier0-direct-eval-retention` through substring matching.
+- New coverage includes strict/sloppy declarations, configurability, lexical
+  conflicts/privacy, arguments, caller mutation, `with`, exceptions, completion,
+  nested eval, `new.target`, super properties and callable fallback syntax.
+- Test262 `built-ins/eval` and `annexB/language/eval-code`: 490/490 at each
+  optimizer setting, with `FERROSCRIPT_TIER_THRESHOLD=2`.
+- Protected-path check and `git diff --check` pass. An initially misplaced test
+  filter started other ignored tests; it was stopped and excluded. Only the
+  exact filtered corpus reruns above are validation receipts.
 
 ## Measurements
 
-Supplied main binaries match `8d575829`. Measurements use the shared CPU 15
-lock, three interleaved instruction/cycle samples and seven preparation memory
-samples. Release compilation uses `scripts/agent-cargo.sh rustc --release`,
-explicitly under the host-wide build-slot lock and memory/CPU limits. Valid
-receipts: `perf-restored-{main,isolated}`, `rss-restored`, `construct-final`,
-`vsq-final`, and `size-final.txt` under `target/oxc-session39/`.
+Receipts are under `target/oxc-session40/`. All measurements use the shared CPU
+15 lock; three interleaved instruction samples and seven preparation memory
+samples. Release builds use `scripts/agent-cargo.sh rustc --release` under an
+explicit host build-slot lock and memory/CPU limits. Supplied `*-main` probes
+still resolve to `8d575829`, rather than the newer main named in the brief.
 
-| Bowser preparation | Instructions main / lane | Peak KiB main / lane | Faults main / lane |
+The final preparation comparison confirms the original +2.60%/+2.29% regression
+remains recovered. These whole-branch deltas include intervening trunk changes;
+leaf eval does not run during these preparation workloads.
+
+| Bowser preparation | Instructions main / lane | Least peak KiB main / lane | Faults main / lane |
 | --- | ---: | ---: | ---: |
-| print(0) | — | 32,412 / 32,252 | 2,168 / 2,150 |
-| base.js | 872.17M / 863.07M (-1.04%) | 72,080 / 74,956 | 18,144 / 17,881 |
-| TypeScript | 1,323.27M / 1,313.41M (-0.75%) | 97,940 / 98,032 | 25,204 / 25,203 |
+| print(0) | — | 31,844 / 35,128 | 2,166 / 2,132 |
+| base.js | 872.14M / 860.82M (-1.30%) | 71,492 / 74,880 | 18,031 / 17,904 |
+| TypeScript | 1,323.17M / 1,308.93M (-1.08%) | 97,420 / 98,248 | 25,201 / 25,210 |
 
-This confirms recovery of the original +2.60%/+2.29% preparation regression.
-Recovery belongs to relocation encoding/validation, rather than replacement
-Oxc lowering. Comparisons include intervening trunk changes. RSS differences
-are within the host's ~3 MiB noise band; no startup/preparation RSS win is
-claimed. Whole-preparation cycle samples were noisy; no total CPU gain is claimed.
+Use the `rss-verified` receipt. The discarded `rss-final` invocation used a
+relative work/cache path and rebuilt the runtime; `rss-measure.py` needs an
+absolute `--work`. No startup/preparation RSS improvement is claimed.
 
-Merge `640380b1` initially dropped the lane decoder when resolving the encoder
-conflict. `65b2869c` restores it while preserving trunk's encoder. Isolated
-against that intermediate decoder, Bowser link instructions fall 33.14M ->
-27.50M (-17.04%) for base and 50.87M -> 42.89M (-15.69%) for TypeScript;
-total preparation falls 0.65% / 0.55%. All six focused relocation tests pass.
+Isolated against `b3650827`, including identical compiler configuration and
+cold script/dynamic units with warm runtime caches:
 
-Constructor measurements use cold script/dynamic units and warm runtime caches,
-three interleaved CLI process samples on CPU 15. Each constructor body is unique.
-Results include the whole branch versus supplied main, not just this commit.
+| Eval workload | Instructions before / after | Median faults before / after |
+| --- | ---: | ---: |
+| indirect, 256 declarations | 129.81M / 124.95M (-3.74%) | 3,140 / 3,102 |
+| indirect, 2,048 declarations | 280.57M / 241.17M (-14.04%) | 5,101 / 4,825 |
+| direct, 256 declarations | 132.16M / 127.28M (-3.69%) | 3,162 / 3,104 |
+| direct, 2,048 declarations | 295.30M / 255.36M (-13.53%) | 5,781 / 5,537 |
 
-| Constructor workload | Instructions main / lane | Median peak KiB main / lane | Faults main / lane |
-| --- | ---: | ---: | ---: |
-| 120 small constructors | 2,059.17M / 77.97M (-96.21%) | 37,200 / 22,980 | 3,084 / 1,755 |
-| 12 factories, 200 children each | 725.67M / 148.34M (-79.56%) | 41,372 / 25,228 | 3,958 / 2,204 |
+The 160-small-eval workloads change instructions by -0.10% (indirect) and
+-0.14% (direct). Method/factory fallback workloads change by +0.07%/+0.04%.
+Large-eval median RSS falls 1.4–1.8 MiB, inside host noise; no RSS win is claimed.
+Whole-process CPU/cycle samples were noisy, so no small-eval CPU gain is claimed.
+CLI `.text*` totals 47,947,328 bytes: +11,424 versus the isolated merged baseline,
+-404,736 versus supplied main. This is a migration step, not a vendor deletion.
 
-These workload RSS gains exceed the noise floor. They do not describe print(0).
-CLI `.text*` totals 47,840,752 bytes: +31,472 versus the saved prior lane CLI,
--511,312 versus supplied main. These are whole-branch comparisons. This step
-removes a constructor compatibility path, not the linked Boa libraries.
-
-Final `vs-quickjs.py` comparison (seven runs, CPU 15; least RSS, median faults):
+Final `vs-quickjs.py`, seven runs, CPU 15 (least RSS, median faults):
 
 | Workload | Wall s lane / QJS | Peak MiB lane / QJS | Faults lane / QJS |
 | --- | ---: | ---: | ---: |
-| print(0) preparation | .014 / .002 | 33.2 / 15.7 | 2,102 / 233 |
-| base preparation | .169 / .165 | 74.9 / 34.9 | 17,838 / 8,603 |
-| TypeScript preparation | .263 / .247 | 97.8 / 66.2 | 25,147 / 16,637 |
-| page | .213 / .187 | 64.6 / 35.1 | 16,229 / 8,652 |
-
-QuickJS still wins wall time, RSS and faults in this cohort.
+| print(0) preparation | .015 / .002 | 31.6 / 15.6 | 2,160 / 232 |
+| base preparation | .173 / .167 | 72.7 / 35.0 | 17,900 / 8,604 |
+| TypeScript preparation | .264 / .246 | 96.0 / 66.2 | 25,212 / 16,637 |
+| page | .194 / .182 | 64.5 / 35.1 | 16,279 / 8,651 |
 
 ## Integration and next step
 
-Use Test262 selections `built-ins/Function` and `built-ins/GeneratorFunction`
-for this constructor change. Earlier unlanded frontend commits additionally
-need `language/statements/debugger`, `built-ins/eval`,
-`annexB/language/expressions/assignmenttargettype`, `language/statements/class`,
-`language/expressions/tagged-template`, `language/module-code`, and
-`language/expressions/dynamic-import`.
+For this step select Test262 `built-ins/eval` and `annexB/language/eval-code`.
+The inherited constructor step additionally needs `built-ins/Function` and
+`built-ins/GeneratorFunction`. Earlier frontend commits also need
+`language/statements/debugger`, `annexB/language/expressions/assignmenttargettype`,
+`language/statements/class`, `language/expressions/tagged-template`,
+`language/module-code` and `language/expressions/dynamic-import`.
 
-Boa is still linked. Production Boa parsing now remains for tiered direct and
-indirect eval. Port their root environment/declaration setup while preserving
-caller grants, configurable eval declarations, lexical scope and threshold
-semantics. Routing eval through eager `Unit::OxcScript` would violate infinity.
-Then remove the scope/shell adapter, migrate shared JAWSM AST/interner types,
-and delete Boa vendor crates/Cargo entries. No vendor deletion is claimed here.
-
-The pre-existing threshold-zero top-level arrow eval `new.target` issue in
-`tier0-eval-function-environments.js` remains outside this change.
+Next port callable eval's creation outliner/native helpers and contextual lazy
+selection, retaining interpreter-only behavior at infinity. Then remove the
+scope/shell adapter, migrate shared JAWSM AST/interner types and delete Boa's
+vendor crates/Cargo entries. Routing callable eval through eager Oxc would
+violate the threshold contract. The pre-existing threshold-zero top-level arrow
+`new.target` issue in `tier0-eval-function-environments.js` remains outside this
+step.
