@@ -1,149 +1,124 @@
-# Preparation: consume eager AST statement regions
+# Incremental eager statement parsing
 
-Branch `agent/mem-prep`; session started by merging `test262/trunk` (merge
-`c43b3c31`). This extends the semantic-table retirement in `b90f7c70`.
-The 60 MB / 14k process-fault target is not yet established.
+Branch `agent/mem-prep`; merged `test262/trunk` in `7a978b4b`.
+This session delivers the parser API and its ownership/grammar tests.
+**Preparation does not use it yet. The 55 MiB / 13k-fault target is unmet.**
+The earlier statement-region experiment remains opt-in and disabled by default.
 
-## Ownership and cost
+## Interface and ownership
 
-The optional oxc `parse_with_statement_regions` entry point allocates direct
-statements in first-level function bodies separately from the main AST arena.
-That includes the large IIFE dominating base.js; splitting outer script
-statements alone does not help it. Nested nodes stay with their enclosing
-statement. The parent statement vector, function headers, lexer-decoded
-spellings and decoded scope-packet names remain in stable storage. The change
-adds no parsing pass, source copy, whole-AST clone or serialized intermediate.
+`oxc_parser::Parser::parse_statements(body_starts, callback)` streams the script
+root and selected function bodies. `body_starts` contains sorted, unique source
+offsets of opening braces, supplied by the consumer's future pre-scan. This
+covers base.js's ordinary IIFE (byte 30) and TypeScript's arrow IIFE (byte 838).
+Other function bodies remain ordinary, indivisible AST subtrees of a statement.
 
-Whole-script parsing, early errors, scope resolution, capture/catalog building,
-static-name sorting and class-initializer emission finish before retirement.
-Whole-function argument/layout analysis and var/function hoisting also precede
-the first destructive callback. Each completed statement then emits its
-reachable child functions before retiring its allocation region. The function
-is never walked again. Deferred/native subtrees retire after their final owner
-visit. Contextual-summary retries discard the first regions before reparsing.
+Callbacks receive list begin/end events, directives, and direct statements.
+A higher-ranked callback lifetime prevents borrowed AST nodes or spellings from
+escaping. Consumers can retain owned facts or speculative emitted bytecode.
+The result contains diagnostics and `needs_full_parse`, never a partial Program
+that could accidentally be passed to whole-program semantic analysis.
 
-Only eager functions that contain independently allocated regions use the
-consuming emitter. Its name index borrows caller-owned source spellings and
-owns decoded/scratch-cloned fallback strings; small nested emitters keep the
-existing inline/borrowed-name fast path. Branch/catch/finally AST references cannot
-span a retirement callback; resource cleanup records contain registers only.
-A parse-local admission journal rolls back speculative descendants if a later
-statement rejects its native owner. Completed creation admissions are removed
-rather than reinserted into the pending set.
+Each active selected list owns one boxed scratch allocator. Statements parse
+into it; the parser restores the parent allocator before the callback, removes
+completed parser-owned roots, then resets scratch before the next statement.
+Nested selected bodies have separate scratch, preserving their parent's live
+headers and expressions. Normal chunks are reused. Capacity above 2 MiB after
+reset is discarded, bounding idle capacity rather than pooling large buffers.
+There is no global cache, persistent pool, source copy or AST clone.
+Each direct statement incurs one callback/reset; list selection binary-searches
+the borrowed offset slice once per function body. Ordinary parsing adds only
+optional-state checks and one optional reference to parser state.
 
-Adjacent small function bodies share regions. Root visits retire the completed
-source prefix; large eager bodies retire completed statement groups. Grammar
-rewinds that make allocation order ambiguous retain all regions until AST
-owner destruction and use the ordinary traversal.
+Directive headers move into the parent list: their raw text borrows source and
+their decoded strings belong to the stable lexer allocator. Node IDs remain
+monotonic. Cover-initializer roots are diagnosed and removed at complete
+statement boundaries, preserving outer covers around a selected body. Error
+payloads become owned diagnostics before scratch retirement. These conversions
+occur only on error paths. Lexer spellings, comments and parent headers remain
+stable for the parse; TypeScript retains about 3.15 MB used in this allocator.
 
-Region arenas and their source-ordered index live only for this preparation;
-there is no new global cache, worker root, or pool. A region closes at the next
-statement after 3 MiB used, with a 4 MiB initial allocation and room for the
-last statement. A single larger statement uses ordinary arena growth. The
-index and admission journal are bounded by this parse's regions/functions;
-completed prefix entries are skipped with an amortized cursor.
-Output formats and static-name ordering are unchanged; no cache identity bump.
+The parser cannot publish callbacks transactionally across arbitrary grammar
+rewinds. A rewind crossing an event, including an empty body's begin event,
+sets `needs_full_parse`. Missing requested bodies also require fallback. The
+consumer must discard speculative output and re-run the ordinary parser in
+these cases or on diagnostics. Non-script/TypeScript goals and malformed
+selection lists return `None` without callbacks. Body preparse options are
+explicitly disabled until their packet ownership protocol is integrated.
 
-`StatementRegions::retire` is an unsafe internal ownership boundary: the caller
-must finish every AST visitor and retained spelling use for the retired nodes.
-The arena boxes have no destructors and do not dereference retired nodes when
-dropped. Retirement is confined to the consuming callback, completed root prefixes/
-traversal, and discard of an already dropped speculative AST.
-
-The public environment override `FERROSCRIPT_STATEMENT_REGIONS=1` forces the
-experiment; absent/zero keeps it disabled because measurements have not
-established a standalone RSS/fault win. `FERROSCRIPT_STATEMENT_REGION_KIB`
-allows bounded diagnostic sizing (64–16384 KiB). The baseline path
-retains its ordinary whole-AST traversal. `FERROSCRIPT_PREPARSE_STATS=1` counts
-all region arena bytes in AST totals and reports before/after region capacity.
-Legacy per-body allocation attribution remains main-arena based; use the total
-arena counters for regional memory, rather than deferred-subtree attribution.
+Whole-list hoisting, scope resolution, strict/contextual early errors and
+catalog construction remain the consumer's responsibility. No runtime path
+bypasses the existing complete analysis. No unit format/cache identity changes.
 
 ## Measurements
 
-All valid runs use an absolute cache/work path, CPU 18 or 19 under the shared
-measurement flock. Main comparisons used the supplied `9ac4339f` probes;
-parent comparisons use the merged `c43b3c31` probe. An initial
-relative-path RSS run disabled the runtime cache and is discarded.
+CPU 18 under `/data/ferro-agents/tools/.measure-cpu-18.lock`; seven interleaved
+RSS runs (least peak, median process faults), three perf runs (median parser
+window instructions). `examples/tier0_stream_parse.rs` compares the same
+executable/allocator, with input reading outside the acknowledged parse window.
+These are **parser-only** measurements without runtime, scopes, catalog or
+emission. Normal nested bodies are fully parsed in both modes; deferred-body
+preparsing is disabled. They do not establish preparation RSS or CPU savings.
 
-The initial 64 KiB-region trial released 21.1 MB of AST allocations before
-placement and preserved packed output, but increased base.js RSS despite
-reducing process faults by roughly 700. A capacity-sizing fix must count all
-regions when reserving semantic scope tables. Even after that fix, small
-freed heap regions can remain resident while bytecode storage grows; reduced
-live allocation traffic alone was not a resident-memory win. The larger-region
-trial tests allocations that can be returned independently by the host allocator.
+| Source / parser | Peak MiB | Process faults | G instructions | AST storage |
+| --- | ---: | ---: | ---: | --- |
+| base / whole | 47.28 | 11434 | 0.214102 | 43.49 MB used |
+| base / root only | 47.21 | 11432 | 0.214178 | 43.47 MB largest statement |
+| base / root + IIFE | 20.24 | 1231 | 0.215390 | 1.05 MB largest statement |
+| typescript / whole | 61.01 | 14953 | 0.297087 | 52.34 MB used |
+| typescript / root only | 61.00 | 14963 | 0.297166 | 49.19 MB largest statement |
+| typescript / root + IIFE | 23.59 | 6604 | 0.298056 | 10.84 MB largest statement |
 
-Final measurements: CPU 18, RSS seven interleaved runs (least RSS, median
-faults/user/sys), perf three interleaved runs (medians), Bowser probe configuration.
-Wall below is the acknowledged preparation window; user/sys are whole-process
-CPU from the separate RSS batch. Reference main was `9ac4339f`; its probe symlink
-advanced to `41c09d51`; final reruns pin the `9ac4339f` executable.
+Root-only streaming confirms that the single outer IIFE remains indivisible.
+Streaming its body reduces faults substantially while instructions rise 0.60%
+for base and 0.33% for TypeScript. Remaining peaks include source, stable lexer
+storage, parent headers, largest statement/chunk capacity and allocator retention.
+In the final repeat, base user/sys CPU changed 22.34/18.73 → 18.92/2.96 ms;
+TypeScript 29.80/26.82 → 27.29/12.79 ms. Wall timings on this host remain noisy.
 
-| Script / policy | Peak MiB | Process faults | Window faults | Wall ms | User ms | Sys ms | G instructions |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| base / main | 76.19 | 19166 | 15605 | 162.13 | 146.81 | 47.55 | 0.845705 |
-| base / regions | 75.52 | 19171 | 15674 | 160.99 | 167.72 | 37.92 | 0.851688 |
-| typescript / main | 100.07 | 26448 | 19889 | 235.76 | 222.22 | 54.49 | 1.293064 |
-| typescript / regions | 100.29 | 26235 | 19942 | 233.88 | 215.47 | 55.55 | 1.289649 |
+Full preparation, compared to pinned supplied main `9ac4339f`, still uses the
+whole-file path. Results include upstream changes brought in by the merge;
+none of these deltas can be attributed to enabling streaming.
 
-Those main comparisons include session 17's semantic retirement. Against this
-session's parent probe (`c43b3c31`), the standalone region step was **not a
-resident-memory win** in the seven-run repeat:
+| Bowser preparation | Peak MiB main → branch | Faults | G instructions |
+| --- | ---: | ---: | ---: |
+| base | 78.79 → 75.38 | 19095 → 19084 | 0.845752 → 0.841642 |
+| typescript | 102.84 → 100.04 | 26378 → 26218 | 1.293260 → 1.283905 |
 
-| Script | Peak MiB parent → regions | Process faults | Window faults | Wall ms | User ms | Sys ms | G instructions |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| base | 73.57 → 74.97 | 19117 → 19154 | 15607 → 15673 | 161.72 → 164.78 | 125.42 → 124.42 | 41.79 → 40.76 | 0.851175 → 0.851697 |
-| typescript | 98.40 → 99.64 | 26399 → 26327 | 19885 → 19753 | 260.42 → 248.49 | 198.56 → 202.98 | 57.55 → 55.70 | 1.294396 → 1.289623 |
-
-The 1/4/16 MiB region sweep likewise did not establish a standalone RSS win.
-Fixed small-script RSS varied by roughly 3 MiB between batches. With regions
-disabled, instructions improved versus the parent: base 0.851090 → 0.849567 G,
-typescript 1.294418 → 1.289480 G; no resident-memory win is claimed. Completed
-ordinary-function admissions now retire from the pending set on this path too.
-
-`vs-quickjs.py`, five runs, F/Q wall: base 0.181/0.163 s, typescript 0.279/0.260 s,
-page 0.246/0.185 s. F/Q RSS: 74.7/35.0, 99.2/66.2, 66.2/35.1 MiB respectively;
-process faults: 19207/8602, 26489/16638, 18223/8650. No page-speed win is claimed.
-ELF `size` versus parent: text +25,900 B (+0.049%), data +280 B, bss +2,344 B.
-Packed unit output is byte-identical. Final diagnostics release all regional
-AST storage: base 21,093,104 B and typescript 19,724,368 B used, then zero.
-Receipts: `target/mem-prep-whole/final/{prep,own-prep,off-prep,vsq}/`, plus
-`final-{rss,own-rss,off-rss}.json`. **Keep regions disabled; 60 MiB / 14k is unmet.**
+`vs-quickjs.py`, CPU 18, seven runs, F/Q: base wall 0.309/0.438 s,
+RSS 75.4/35.0 MiB, faults 19089/8603; TypeScript 0.547/0.517 s,
+100.0/66.2 MiB, 26215/16636; page 0.188/0.171 s, 67.5/35.1 MiB,
+16907/8652. These noisy walls establish no page-speed win.
+ELF text main → branch: 72,603,939 → 71,770,843 B; data −6,792 B,
+bss +136 B, including upstream merge changes. Unit formats are unchanged.
+Receipts: `target/mem-prep-stream/{parser-measure,prep-perf,prep-rss,vsq}`.
 
 ## Correctness and handoff
 
-The focused oracle compares complete packed output (including metadata) with
-and without regions. It covers base.js, typescript.js, forward captures,
-hoisting, Annex B, class/private context, finally rereads, many regions and
-late admission failure. It also runs with glibc freed-memory perturbation.
+Five focused parser protocol tests pass: exact AST snapshots (including node
+IDs), nested selected lists, reentrant parser callbacks, directives, syntax
+error parity, real cover-grammar rewind fallback, and 20,000 statements whose
+scratch/stable used storage each stays below 8 KiB. External complete-AST
+oracles pass for base.js and TypeScript, with `MALLOC_PERTURB_=165`.
+An accidentally unfiltered library run was stopped; it is not validation.
 
-Forced-region encode-checked filtered corpora passed:
+Selected Test262 directories: `language/statements/block` and
+`annexB/language/statements/if`: 42/42 variants pass in both default and
+optimized configurations. These validate the unchanged whole-file compiler
+path; they do not substitute for semantic/emission tests of future integration.
+Filtered encode-checked corpora pass: 36 linked cases at threshold 2 (445
+interpreter entries, 138 compilations), and 36 independent cases at `inf`,
+zero regressions. Filter: `tier0-statement-regions,tier0-preparse,tier0-annex`.
+For the earlier unmerged regional ownership work, retain integrator selections
+`language/statements/try` and `language/expressions/class/elements`; those were
+covered in the prior session, not rerun here. Full language/annexB suites, full
+corpora and full `--lib` remain integrator work.
 
-- linked threshold 2: 46 cases, 769 interpreter entries, 224 compilations;
-- independently linked `inf`: 46 cases, no regressions, no native heat
-  promotions, first-use native contexts or first-call native bodies.
-
-Filter: `tier0-statement-regions,tier0-emission-scopes,tier0-preparse,`
-`tier0-annex,tier0-arguments,tier0-class-context,tier0-class-field-captures`.
-The new JS regression also passes as an ordinary whole module in both compiler
-configurations.
-A misplaced filter started full `--lib`; it was stopped and is not counted.
-
-Completed Test262 runs precede the final cursor-only optimization. Its fresh
-repeat waited >10 minutes for host slots and was stopped; rerun in lane-check.
-Test262 selections: `language/statements/try` and
-`annexB/language/statements/if`, default and optimized: 388/390 pass in each.
-The two `language/statements/try/completion-values.js` failures reproduce
-without regions with the same 39-versus-undefined result; they are unchanged.
-The final tiered (`inf`) `language/expressions/class/elements` selection also
-passed 2837/2839 in both settings; two unsupported compiler variants, no runtime
-failures. Queue those three directories for context coverage. Full corpora, full `--lib` and checkpoint gates belong to the integrator.
-
-Remaining cost: semantic checking and capture analysis still need the complete
-AST before emission, and each single statement remains indivisible. Releasing
-21 MB later cannot undo its initial page writes. The unchanged parent RSS
-motivates profiling the pre-emission parse/scopes/catalog peak before further
-emission changes; it does not prove which phase sets that peak. A compact
-first-pass representation is the next architectural question. This commit
-provides opt-in ownership machinery and negative evidence, not the target win.
+Next: add whole-list eager scope summaries without retaining a complete AST,
+then adapt the consuming emitter to request streamed statements and attach their
+semantic IDs from those summaries. The current preparser's 32 KiB speculation
+window cannot summarize these large eager IIFEs. Preserve its general grammar
+fallback; do not pass emptied streamed bodies to the existing semantic/catalog
+pipeline. Admission failures and rewinds must roll back all emitted descendants.
+The measured 43.49 → 1.05 MB base AST storage supports this integration; it does
+not prove a 55 MiB compiler peak until those stages run together.

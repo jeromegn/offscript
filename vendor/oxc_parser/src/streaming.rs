@@ -1,0 +1,166 @@
+//! Statement-at-a-time parsing for consumers with a separate whole-list scope pass.
+use std::cell::{Cell, RefCell};
+
+use oxc_allocator::Allocator;
+use oxc_ast::ast::{Directive, Statement};
+use oxc_diagnostics::Diagnostics;
+use oxc_span::Span;
+
+use crate::{Parser, ParserImpl, diagnostics, parser_parse::UniquePromise};
+
+/// The root list is `None`; function lists are identified by their opening `{`.
+/// Selected function bodies are empty in their enclosing statement event.
+pub enum StatementEvent<'s> {
+    Begin { body: Option<u32> },
+    Directive { body: Option<u32>, directive: &'s Directive<'s> },
+    Statement { body: Option<u32>, statement: &'s Statement<'s> },
+    End { body: Option<u32> },
+}
+
+/// No AST escapes the callback. Successful parsing still requires a consumer's
+/// whole-list binding/early-error pass before emitted output can be published.
+pub struct StatementParseReturn {
+    pub diagnostics: Diagnostics,
+    /// A grammar rewind crossed an event, or a requested body was not visited.
+    /// Discard callback output and use the ordinary whole-file parser.
+    pub needs_full_parse: bool,
+    pub statements: usize,
+    pub peak_statement_bytes: usize,
+    pub peak_statement_capacity: usize,
+}
+
+pub(super) struct Streaming<'a> {
+    bodies: &'a [u32],
+    callback: RefCell<&'a mut dyn for<'s> FnMut(StatementEvent<'s>)>,
+    visited: Cell<usize>,
+    last_end: Cell<u32>,
+    rewound: Cell<bool>,
+    statements: Cell<usize>,
+    peak_bytes: Cell<usize>,
+    peak_capacity: Cell<usize>,
+}
+
+impl Streaming<'_> {
+    pub(super) fn selects(&self, body: Option<u32>) -> bool {
+        body.is_none_or(|start| self.bodies.binary_search(&start).is_ok())
+    }
+
+    pub(super) fn event(&self, event: StatementEvent<'_>) {
+        (self.callback.borrow_mut())(event);
+    }
+
+    pub(super) fn begin(&self, body: Option<u32>) {
+        if let Some(start) = body {
+            self.visited.set(self.visited.get() + 1);
+            // Even an empty list produces events. A rewind across its begin
+            // must invalidate speculative consumer state.
+            self.last_end.set(self.last_end.get().max(start + 1));
+        }
+        self.event(StatementEvent::Begin { body });
+    }
+
+    pub(super) fn rewind(&self, position: u32) {
+        if position < self.last_end.get() { self.rewound.set(true); }
+    }
+}
+
+// Each active selected list has one scratch arena. Nested selected bodies do
+// not reset their parent's still-live header/expressions. Normal-sized chunks
+// are reused; an oversized statement cannot pin capacity for the rest of a file.
+pub(super) struct StatementArena {
+    arena: Box<Allocator>,
+}
+
+impl StatementArena {
+    pub(super) fn new() -> Self {
+        Self { arena: Box::new(Allocator::new()) }
+    }
+
+    /// The caller restores its AST allocator and removes all parser-owned
+    /// references to the completed statement before reset or owner destruction.
+    pub(super) unsafe fn allocator<'a>(&self) -> &'a Allocator {
+        unsafe { &*(&*self.arena as *const Allocator) }
+    }
+
+    pub(super) fn reset(&mut self, stream: &Streaming<'_>, end: u32) {
+        stream.last_end.set(stream.last_end.get().max(end));
+        stream.peak_bytes.set(stream.peak_bytes.get().max(self.arena.used_bytes()));
+        stream.peak_capacity.set(stream.peak_capacity.get().max(self.arena.capacity()));
+        self.arena.reset();
+        if self.arena.capacity() > 2 * 1024 * 1024 { self.arena = Box::new(Allocator::new()); }
+    }
+}
+
+impl Parser<'_> {
+    /// Parse the script root and selected function bodies one statement at a
+    /// time, resetting scratch storage before parsing the next statement.
+    ///
+    /// `body_starts` is a sorted, unique list of opening-brace offsets supplied
+    /// by the consumer's pre-scan. Other function bodies use the normal parser.
+    /// The callback may collect owned facts or emit speculative bytecode; it
+    /// must discard these if diagnostics or `needs_full_parse` are returned.
+    /// Whole-list hoisting and semantic early errors are the consumer's job.
+    /// This API deliberately returns no partial Program suitable for semantic
+    /// checking. The callback's higher-ranked lifetime prevents retaining ASTs.
+    ///
+    /// Returns `None` without callbacks for non-JavaScript-script goals or
+    /// unsorted/duplicate/out-of-range body offsets. Body preparse options are
+    /// disabled because their arena-backed packets need a separate protocol.
+    pub fn parse_statements(
+        self,
+        body_starts: &[u32],
+        callback: &mut dyn for<'s> FnMut(StatementEvent<'s>),
+    ) -> Option<StatementParseReturn> {
+        if !self.source_type.is_script() || self.source_type.is_typescript()
+            || body_starts.windows(2).any(|pair| pair[0] >= pair[1])
+            || body_starts.iter().any(|&start| self.source_text.as_bytes().get(start as usize) != Some(&b'{'))
+        { return None; }
+        let stream = Streaming {
+            bodies: body_starts, callback: RefCell::new(callback), visited: Cell::new(0),
+            last_end: Cell::new(0), rewound: Cell::new(false), statements: Cell::new(0),
+            peak_bytes: Cell::new(0), peak_capacity: Cell::new(0),
+        };
+        let mut options = self.options;
+        options.preparse_function_body = None;
+        options.preparse_literal_functions = false;
+        options.preparse_syntax_only = false;
+        options.measure_function_bodies = false;
+        let mut parser = ParserImpl::new(self.allocator, self.source_text, self.source_type,
+            options, self.config, UniquePromise::new());
+        parser.streaming = Some(&stream);
+        let parsed = parser.parse();
+        Some(StatementParseReturn {
+            diagnostics: parsed.diagnostics,
+            needs_full_parse: stream.rewound.get() || stream.visited.get() != body_starts.len(),
+            statements: stream.statements.get(), peak_statement_bytes: stream.peak_bytes.get(),
+            peak_statement_capacity: stream.peak_capacity.get(),
+        })
+    }
+}
+
+impl<'a, C: crate::ParserConfig> ParserImpl<'a, C> {
+    pub(super) fn finish_streamed_statement(&mut self, span: Span) {
+        let stream = self.streaming.unwrap();
+        stream.statements.set(stream.statements.get() + 1);
+        // Cover initializers are the only parser-state AST roots. At a complete
+        // statement boundary they cannot become assignment patterns anymore.
+        // Preserve any outer cover still being parsed around a selected body.
+        self.state.cover_initialized_name.retain(|&start, cover| {
+            if span.start <= start && start < span.end {
+                self.errors.push(diagnostics::cover_initialized_name(cover.span));
+                false
+            } else { true }
+        });
+        // Error payloads can borrow statement-created strings (e.g. templates).
+        // Own them on the cold error path before releasing the region.
+        for error in self.errors.iter_mut().chain(self.deferred_script_errors.iter_mut()) {
+            if !matches!(error, diagnostics::ParserDiagnostic::Eager(_)) {
+                *error = diagnostics::ParserDiagnostic::Eager(Box::new(error.clone().into_diagnostic()));
+            }
+        }
+        if let Some(fatal) = &mut self.fatal_error {
+            fatal.error = diagnostics::ParserDiagnostic::Eager(Box::new(fatal.error.clone().into_diagnostic()));
+        }
+    }
+
+}

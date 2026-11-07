@@ -76,6 +76,8 @@ mod module_record;
 mod state;
 mod preparse;
 mod statement_regions;
+mod streaming;
+pub use streaming::{StatementEvent, StatementParseReturn};
 pub use statement_regions::StatementRegions;
 pub use preparse::{FunctionBodySummary, SummaryChild, SummaryDeclaration, SummaryName, SummaryReference, SummaryScope};
 
@@ -502,7 +504,10 @@ mod parser_parse {
     /// `Parser::parse` can create one, and it only calls `ParserImpl::new` once.
     /// The isolated `summarize_function` driver above also creates one while its
     /// parent is suspended. Only byte spans and independently cloned AST values
-    /// cross the boundary, never source cursor positions.
+    /// cross the boundary, never source cursor positions. The streaming driver
+    /// similarly suspends its parent during callbacks: events expose only AST
+    /// values and byte offsets, so a callback's nested parser cannot exchange
+    /// private source positions with its parent.
     ///
     /// `UniquePromise` is a zero-sized type and has no runtime cost. It's purely for the type-checker.
     ///
@@ -801,6 +806,7 @@ struct ParserImpl<'a, C: ParserConfig> {
     scratch_root: Option<u32>,
     scratch_nested: bool,
     statement_regions: Option<&'a StatementRegions>,
+    streaming: Option<&'a streaming::Streaming<'a>>,
     stable_allocator: &'a Allocator,
     statement_depth: usize,
 
@@ -882,6 +888,7 @@ impl<'a, C: ParserConfig> ParserImpl<'a, C> {
             scratch_root: None,
             scratch_nested: false,
             statement_regions: None,
+            streaming: None,
             stable_allocator: allocator,
             statement_depth: 0,
             lexer: Lexer::new(allocator, source_text, source_type, config.lexer_config(), unique),

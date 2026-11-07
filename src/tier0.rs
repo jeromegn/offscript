@@ -1,6 +1,8 @@
 //! Opt-in bytecode execution. Oxc prepares supported script roots and function
 //! bodies as data; unrepresented contexts retain the native compiler fallback.
 mod allocation_stats;
+#[cfg(test)]
+mod streaming_tests;
 mod body_names;
 mod emission_scopes;
 use emission_scopes::EmissionScopes;
