@@ -2,6 +2,25 @@
 use super::*;
 use std::sync::Arc;
 
+fn metadata_size(value: &impl serde::Serialize) -> Result<usize> {
+    Ok(postcard::serialize_with_flavor(value, postcard::ser_flavors::Size::default())?)
+}
+
+struct MetadataBuffer<'a, W>(&'a mut W);
+impl<W: std::io::Write> postcard::ser_flavors::Flavor for MetadataBuffer<'_, W> {
+    type Output = ();
+    fn try_push(&mut self, byte: u8) -> postcard::Result<()> {
+        self.try_extend(&[byte])
+    }
+    fn try_extend(&mut self, bytes: &[u8]) -> postcard::Result<()> {
+        self.0.write_all(bytes).map_err(|_| postcard::Error::SerializeBufferFull)
+    }
+    fn finalize(self) -> postcard::Result<()> { Ok(()) }
+}
+fn append_metadata(out: &mut impl std::io::Write, value: &impl serde::Serialize) -> Result<()> {
+    Ok(postcard::serialize_with_flavor(value, MetadataBuffer(out))?)
+}
+
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct LazyScriptSnapshot {
     snapshot: ScriptSnapshot,
@@ -34,6 +53,12 @@ impl LazyScriptSnapshot {
     pub fn independent(variant: Variant, options: crate::JavascriptOptions, source: String,
         script_index: usize, lazy: crate::lazy::LazyOptions) -> Self {
         Self { snapshot: ScriptSnapshot::independent(variant, options, source), lazy, script_index }
+    }
+    pub(crate) fn source(&self) -> &str { &self.snapshot.request.body }
+    pub(crate) fn register_source(&self) {
+        crate::script_sources::with_snapshot_source(&self.snapshot.request, || {
+            crate::script_sources::register(self.source());
+        });
     }
     pub fn encode(&self) -> Result<Vec<u8>> { Ok(postcard::to_allocvec(self)?) }
     pub fn decode(bytes: &[u8]) -> Result<Self> { Ok(postcard::from_bytes(bytes)?) }
@@ -98,7 +123,8 @@ fn compile(snapshot: &LazyScriptSnapshot) -> Result<LazyScriptUnit> {
     options.eager_scripts = None;
     options.eager_profile = options.eager_profile.as_ref().map(|profile| Arc::new(profile.at_script(index, 0)));
     options.batch_profile = options.batch_profile.as_ref().map(|profile| Arc::new(profile.at_script(index, 0)));
-    let compiled = runtime.compile_lazy_script(request, snapshot.snapshot.position_independent, &options)
+    let compiled = crate::script_sources::with_snapshot_source(request, ||
+        runtime.compile_lazy_script(request, snapshot.snapshot.position_independent, &options))
         .map_err(|error| match error {
             DynamicError::Syntax(message) => anyhow::anyhow!("SyntaxError: {message}"),
             DynamicError::Unsupported(message) => anyhow::anyhow!("unsupported: {message}"),
@@ -125,17 +151,42 @@ impl LazyScriptUnit {
     }
 
     pub fn link_metadata(&self) -> Result<Vec<u8>> {
-        let unit = self.unit.link_metadata()?;
+        self.encode_link_metadata(|len| Ok(Vec::with_capacity(len)))
+    }
+
+    /// Stream the unchanged link record without a second bulk data buffer.
+    /// Count before writing so oversized records never reach the cache file.
+    pub(crate) fn write_link_metadata(&self, writer: &mut std::fs::File, limit: u64) -> Result<()> {
+        use std::io::Write;
+        let mut out = self.encode_link_metadata(|len| {
+            ensure!(len as u64 <= limit, "lazy script metadata too large");
+            Ok(std::io::BufWriter::new(writer))
+        })?;
+        out.flush()?;
+        Ok(())
+    }
+
+    fn encode_link_metadata<W: std::io::Write>(&self, output: impl FnOnce(usize) -> Result<W>) -> Result<W> {
+        // The nested byte string is a length followed by the unit's postcard
+        // fields. Count without touching the bulk data, then serialize those
+        // fields directly into the destination. Keep the existing wire format
+        // without another multi-megabyte unit buffer or output reallocations.
+        let unit = self.unit.metadata_fields();
+        let unit_len = metadata_size(&unit)?;
         let descriptors = crate::lazy::encode(&self.program);
         self.program.seed_native_digest(&descriptors);
-        #[cfg(test)] {
-            let legacy = postcard::to_allocvec(&(&self.unit.data, &self.unit.names, self.unit.data_start,
-                self.unit.table_length, self.unit.names_digest, &self.unit.dependencies, self.unit.position_independent))?;
-            ensure!(unit == legacy, "script metadata wire changed");
-        }
-        Ok(postcard::to_allocvec(&(b"lazy-link-v1".as_slice(), MetadataBytes(&unit),
-            MetadataBytes(&descriptors), self.program.native_digest(), &self.sites, self.script_index,
-            &self.runtime_id, self.variant, self.options))?)
+        let head = (b"lazy-link-v1".as_slice(), unit_len);
+        let tail = (MetadataBytes(&descriptors), self.program.native_digest(), &self.sites,
+            self.script_index, &self.runtime_id, self.variant, self.options);
+        let tail_len = metadata_size(&tail)?;
+        let len = metadata_size(&head)?.checked_add(unit_len)
+            .and_then(|len| len.checked_add(tail_len))
+            .context("lazy script metadata too large")?;
+        let mut out = output(len)?;
+        append_metadata(&mut out, &head)?;
+        append_metadata(&mut out, &unit)?;
+        append_metadata(&mut out, &tail)?;
+        Ok(out)
     }
     pub fn restore(wasm: Vec<u8>, metadata: &[u8], source: &str) -> Result<Self> {
         let (magic, unit, descriptors, digest, sites, script_index, runtime_id, variant, options):
@@ -250,4 +301,111 @@ pub(super) fn register_tier0_data<T: crate::embedding::Host>(
     runtime.get_global(&mut *store, "global/fs_tier0_count").context("tier0 count")?
         .set(&mut *store, wasmtime::Val::I32(count as i32)).map_err(|e| anyhow::anyhow!("{e:#}"))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod source_ownership_tests {
+    use super::*;
+
+    #[test]
+    fn lazy_link_metadata_matches_nested_wire_format() {
+        let source = "function metadataWire() { return 'wire'; }";
+        let snapshot = LazyScriptSnapshot::independent(Variant::Script, Default::default(),
+            source.into(), 0, crate::lazy::LazyOptions {
+                tier_threshold: Some(u32::MAX), ..Default::default()
+            });
+        let mut unit = compile_lazy_script_snapshot(&snapshot).unwrap();
+        let metadata = unit.link_metadata().unwrap();
+        let restored = LazyScriptUnit::restore(unit.unit.wasm.clone(), &metadata, source).unwrap();
+        assert_eq!(restored.unit.data, unit.unit.data);
+        assert_eq!(restored.link_metadata().unwrap(), metadata);
+        // Cross both byte-string length varint boundaries, including a large
+        // bulk data payload. Names, dependencies and policy remain nonempty.
+        unit.unit.names.push((127, vec![0x80, 0xff, 0]));
+        unit.unit.dependencies.push((128, vec![0, 0xff]));
+        unit.script_index = 128;
+        let root = std::env::current_dir().unwrap().join("target")
+            .join(format!("stream-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let files = crate::runtime_cache::FileStore::for_test(&root).unwrap();
+        let name = "unit-stream-link.lazy-link";
+        for len in [0, 127, 128, 16_383, 16_384, 1 << 20] {
+            unit.unit.data.resize(len, 0x83);
+            let legacy_unit = postcard::to_allocvec(&(&unit.unit.data, &unit.unit.names,
+                unit.unit.data_start, unit.unit.table_length, unit.unit.names_digest,
+                &unit.unit.dependencies, unit.unit.position_independent)).unwrap();
+            assert_eq!(unit.unit.link_metadata().unwrap(), legacy_unit);
+            let descriptors = crate::lazy::encode(&unit.program);
+            let legacy = postcard::to_allocvec(&(b"lazy-link-v1".as_slice(),
+                MetadataBytes(&legacy_unit), MetadataBytes(&descriptors),
+                unit.program.native_digest(), &unit.sites, unit.script_index,
+                &unit.runtime_id, unit.variant, unit.options)).unwrap();
+            let encoded = unit.link_metadata().unwrap();
+            assert_eq!(encoded, legacy, "data length {len}");
+            assert_eq!(encoded.capacity(), encoded.len());
+            files.write_with(name, |file| unit.write_link_metadata(file, encoded.len() as u64)).unwrap();
+            assert_eq!(files.read(name, u64::MAX).unwrap(), encoded);
+            assert!(files.write_with(name, |file|
+                unit.write_link_metadata(file, encoded.len() as u64 - 1)).is_err());
+            assert_eq!(files.read(name, u64::MAX).unwrap(), encoded);
+            // A failed producer must discard partial bytes and keep the old entry.
+            assert!(files.write_with(name, |file| {
+                use std::io::Write;
+                file.write_all(b"partial")?;
+                anyhow::bail!("injected producer failure")
+            }).is_err());
+            assert_eq!(files.read(name, u64::MAX).unwrap(), encoded);
+            files.write_with(name, |file| unit.write_link_metadata(file, u64::MAX)).unwrap();
+        }
+        drop(files);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn large_snapshot_source_is_shared_through_program_lifetime() {
+        let mut source = format!("/*{}*/function snapshotSourceOwner() {{ return '💡'; }}", "共享".repeat(12_000));
+        source.shrink_to_fit();
+        let mut snapshot = LazyScriptSnapshot::independent(Variant::Script, Default::default(), source,
+            0, crate::lazy::LazyOptions { tier_threshold: Some(u32::MAX), ..Default::default() });
+        let encoded = snapshot.encode().unwrap();
+        assert_eq!(encoded, LazyScriptSnapshot::decode(&encoded).unwrap().encode().unwrap());
+        let address = snapshot.snapshot.request.body.as_ptr();
+        let unit = compile_lazy_script_snapshot(&snapshot).unwrap();
+        assert_eq!(unit.program.scripts[0].text.as_ptr(), address);
+        // Mutation of an internal snapshot must copy before changing text that
+        // an already prepared unit still owns. Decoded worker snapshots keep
+        // the same wire representation and remain independent as before.
+        Arc::make_mut(&mut snapshot.snapshot.request).body.push(' ');
+        assert_ne!(snapshot.snapshot.request.body.as_ptr(), address);
+        drop(snapshot);
+        assert_eq!(unit.program.scripts[0].text.as_ptr(), address);
+        assert!(unit.program.scripts[0].text.ends_with("return '💡'; }"));
+    }
+
+    #[test]
+    fn oversized_snapshot_capacity_is_not_retained_by_the_program() {
+        let mut source = String::with_capacity(2 << 20);
+        source.push_str(&format!("/*{}*/function snapshotCapacityFallback() {{ return 1; }}", "x".repeat(70_000)));
+        let snapshot = LazyScriptSnapshot::independent(Variant::Script, Default::default(), source, 0,
+            crate::lazy::LazyOptions { tier_threshold: Some(u32::MAX), ..Default::default() });
+        let weak = Arc::downgrade(&snapshot.snapshot.request);
+        let address = snapshot.snapshot.request.body.as_ptr();
+        let unit = compile_lazy_script_snapshot(&snapshot).unwrap();
+        assert_ne!(unit.program.scripts[0].text.as_ptr(), address);
+        drop(snapshot);
+        assert!(weak.upgrade().is_none());
+        assert!(unit.program.scripts[0].text.ends_with("return 1; }"));
+    }
+
+    #[test]
+    fn rejected_snapshot_releases_its_source_pin() {
+        let mut source = format!("/*{}*/function broken( {{", "padding".repeat(10_000));
+        source.shrink_to_fit();
+        let snapshot = LazyScriptSnapshot::independent(Variant::Script, Default::default(), source, 0,
+            crate::lazy::LazyOptions { tier_threshold: Some(u32::MAX), ..Default::default() });
+        let weak = Arc::downgrade(&snapshot.snapshot.request);
+        assert!(compile_lazy_script_snapshot(&snapshot).is_err());
+        drop(snapshot);
+        assert!(weak.upgrade().is_none());
+    }
 }

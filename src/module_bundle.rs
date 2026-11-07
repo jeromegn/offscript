@@ -159,7 +159,7 @@ fn analyze(source: &str, name: &str, units: bool, discover_requests: bool, needs
         bail!("{name}: {}", crate::early_errors::diagnostic(source, error));
     }
     let checked = crate::early_errors::semantics(context)
-        .with_stats(crate::early_errors::capacity_stats(source, &arena)).build(&parsed.program);
+        .with_stats(crate::early_errors::capacity_stats(source, &arena, parsed.semantic_identifiers)).build(&parsed.program);
     if let Some(error) = checked.diagnostics.first() {
         bail!("{name}: {}", crate::early_errors::diagnostic(source, error));
     }

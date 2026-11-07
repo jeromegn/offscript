@@ -16,7 +16,7 @@ pub(crate) fn emit(source: &str) -> Option<Body> {
     let mut statements = parsed.program.body.iter().filter(|s| !matches!(s, Statement::EmptyStatement(_)));
     let Statement::ExpressionStatement(statement) = statements.next()? else { return None; };
     if statements.next().is_some() { return None; }
-    let semantic = oxc_semantic::SemanticBuilder::new_compiler().with_stats(crate::early_errors::capacity_stats(source, &arena)).build(&parsed.program);
+    let semantic = oxc_semantic::SemanticBuilder::new_compiler().with_stats(crate::early_errors::capacity_stats(source, &arena, parsed.semantic_identifiers)).build(&parsed.program);
     if !semantic.diagnostics.is_empty() { return None; }
     let scopes = semantic.semantic.scoping();
     // Successful expression units have no declarations or closure/native
@@ -137,15 +137,18 @@ pub(crate) fn place(mut body: Body, module: &mut WatModule, start: u32,
             module.add_raw_data(units.into_iter().flat_map(u16::to_le_bytes).collect()) as i32
         }
     }).collect();
-    for (at, index) in body.string_fixups {
+    for offset in body.string_fixups {
+        let (at, index) = Body::operand(&body.code, offset);
         body.code[at..at + 4].copy_from_slice(&literals[index].to_le_bytes());
     }
-    for (at, index) in body.fixups {
+    for offset in body.fixups {
+        let (at, index) = Body::operand(&body.code, offset);
         body.code[at..at + 4].copy_from_slice(&keys[index as usize].to_le_bytes());
     }
     body.code[..4].copy_from_slice(&u32::from(body.registers).to_le_bytes());
     body.code[12..16].copy_from_slice(&u32::MAX.to_le_bytes());
     for at in body.jumps {
+        let at = at as usize;
         let target = u32::from_le_bytes(body.code[at..at + 4].try_into()?);
         body.code[at..at + 4].copy_from_slice(&target.checked_add(record).context("eval jump overflow")?.to_le_bytes());
     }

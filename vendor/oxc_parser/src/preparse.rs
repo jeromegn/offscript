@@ -69,9 +69,6 @@ pub(crate) struct SummaryCache {
     end: u32,
 }
 impl SummaryCache {
-    pub(crate) fn has_child_in(&self, start: u32, end: u32) -> bool {
-        self.children.values().any(|child| child.span.start >= start && child.span.end <= end)
-    }
     fn take(&mut self, body: u32, start: u32, arrow: bool) -> Option<FunctionBodySummary> {
         let child = self.children.remove(&body)?;
         (child.span.start == start && child.arrow == arrow).then_some(child.body)
@@ -123,7 +120,7 @@ impl<'a, C: ParserConfig> ParserImpl<'a, C> {
         }
         let main_allocated = self.options.measure_function_bodies.then(|| self.allocator().used_bytes());
         let mut scratch = self.function_scratch.take().unwrap_or_default();
-        let summary = crate::parser_parse::summarize_function(&scratch, self.allocator(), &self.source_text[..limit],
+        let summary = crate::parser_parse::summarize_function(&scratch, &self.ast, &self.source_text[..limit],
             self.source_type, self.options, context, start, self.cur_start(), params, id, kind, arrow, callback, &mut self.summary_cache);
         scratch.reset();
         // Script-local reuse only. No additional thread-local roots or idle
@@ -159,7 +156,7 @@ impl<'a, C: ParserConfig> ParserImpl<'a, C> {
 
     fn materialize_summary(&mut self, function_span: Span, summary: FunctionBodySummary) -> ArenaBox<'a, FunctionBody<'a>> {
         let span = summary.span;
-        let mut directives = ArenaVec::new_in(self);
+        let mut directives = ArenaVec::with_capacity_in(usize::from(summary.strict.is_some()), self);
         if let Some(span) = summary.strict {
             directives.push(Directive::new(span, StringLiteral::new(span, "use strict", None, self), "use strict", self));
         }
@@ -186,12 +183,25 @@ impl<'a, C: ParserConfig> ParserImpl<'a, C> {
             self.preparsed_names.push(name);
         }
         self.preparsed_functions.push((function_span, summary.nodes, summary.shareable));
-        let mut statements = ArenaVec::new_in(self);
-        let mut scope_statements: Vec<_> = (0..summary.scopes.len()).map(|_| ArenaVec::new_in(self)).collect();
+        // The summary already knows every retained child and scope boundary.
+        // Allocate each arena list once: geometric growth cannot reclaim old
+        // statement buffers until the whole script arena is released.
+        let mut counts = Vec::new();
+        let root_count = if summary.scopes.is_empty() {
+            summary.children.len()
+        } else {
+            counts.resize(summary.scopes.len() + 1, 0);
+            for child in &summary.children { counts[child.scope as usize] += 1; }
+            for scope in &summary.scopes { counts[scope.parent as usize] += 1; }
+            counts[0]
+        };
+        let mut statements = ArenaVec::with_capacity_in(root_count, self);
+        let mut scope_statements: Vec<_> = counts.iter().skip(1)
+            .map(|&count| ArenaVec::with_capacity_in(count, self)).collect();
         for child in summary.children {
             let scope = child.scope as usize;
             let body = self.materialize_summary(child.span, child.body);
-            let mut parameters = ArenaVec::new_in(self);
+            let mut parameters = ArenaVec::with_capacity_in(child.params.len(), self);
             for param in child.params {
                 let name = self.summary_ident(param.span, param.name.as_deref());
                 let id = BindingIdentifier::boxed(param.span, name, self);

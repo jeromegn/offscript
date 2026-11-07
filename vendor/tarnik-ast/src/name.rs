@@ -202,6 +202,10 @@ impl Default for Name {
     }
 }
 impl From<&str> for Name {
+    // Runtime builders contain thousands of literal names. Keep the TLS/cache
+    // lookup shared: inlining it at each site adds megabytes of executable
+    // pages that eager compilation must touch just to construct the runtime.
+    #[inline(never)]
     fn from(s: &str) -> Self {
         CACHE.with(|cache| cache.borrow_mut().intern(s))
     }

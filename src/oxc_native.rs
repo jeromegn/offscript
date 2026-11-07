@@ -91,7 +91,7 @@ impl<'a> Script<'a> {
             return Ok(None);
         }
         let checked = crate::early_errors::semantics(context)
-            .with_stats(crate::early_errors::capacity_stats(source, arena)).build(&parsed.program);
+            .with_stats(crate::early_errors::capacity_stats(source, arena, parsed.semantic_identifiers)).build(&parsed.program);
         if !checked.diagnostics.is_empty() {
             return Err(Syntax(format!("oxc eager script semantics: {:?}", checked.diagnostics)).into());
         }
@@ -132,8 +132,8 @@ impl<'a> Script<'a> {
         if !catalog.classes.is_empty() { eager_class_defaults(&mut translator.module); }
         let metadata = metadata(translator, source_info, catalog, 0, None, Some(&self.program), self.retain_source, shown.map(|shown| (shown.at, shown.inserted)));
         let dynamic = catalog.scopes.iter().any(|s| s.dynamic);
-        let non_global = (!dynamic && !translator.eval_code).then(|| catalog.bindings.iter().filter(|b| b.scope != 0)
-            .map(|b| translator.interner.get_or_intern(catalog.name(b.name))).collect());
+        let non_global = (!dynamic && !translator.eval_code).then(|| catalog.non_global_names()
+            .map(|name| translator.interner.get_or_intern(name)).collect());
         let undefined_constant = !dynamic && !translator.eval_code && !catalog.bindings.iter().any(|b| catalog.name(b.name) == "undefined");
         let builder = oxc_ast::builder::AstBuilder::new(arena);
         let body = FunctionBody::new(self.program.span,
@@ -199,12 +199,8 @@ pub(crate) fn translate(
                 && translator.tier0_template_context.is_none();
             let non_global = outer.as_ref().map(|outer| {
                 catalog
-                    .bindings
-                    .iter()
-                    .filter(|binding| binding.scope != 0
-                        && !(global_name
-                            && environment.name == Some(catalog.name(binding.name))))
-                    .map(|binding| catalog.name(binding.name))
+                    .non_global_names()
+                    .filter(|name| !(global_name && environment.name == Some(*name)))
                     .chain(environment.name.filter(|_| !global_name))
                     .chain(outer.iter().map(String::as_str))
                     .collect()

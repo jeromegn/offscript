@@ -1,96 +1,130 @@
-# Preparation wall: bounded scratch and setup lifetimes
+# Preparation emission and placement storage
 
-Branch `agent/prep-wall`, based on `3daa572e`. Current main (`3be10d8c`),
-including requested `cdc7c22e`, is already an ancestor; merging main is a no-op.
+Branch `agent/prep-wall`, based on `4afda3b4`. This deliverable addresses the
+emission/placement rows in mem-retained's fault attribution, preserving the
+previous eager-compile name-cache repair.
 
-## Change and cost
+## Implementation and cost model
 
-Placement previously allocated name, literal and layout address vectors for each
-full body. Reuse those vectors within one placement request. Each vector drops
-its allocation after a body if capacity exceeds 1024 entries. On 64-bit hosts,
-at most 16 KiB of scratch capacity survives between bodies; nothing survives
-placement. Large outliers remain temporary. Names, descriptors, ordering and
-aliasing use the same placement logic; there is no format or runtime ABI change.
+Preparation runs once per script, with thousands of descriptors and recipes.
+The expensive work was growing/copying packed bytes and relocation vectors,
+plus retaining general 128-byte recipe buffers for much smaller records.
+
+- Direct units stage owned raw segments and keep canonical name bytes solely
+  in the name map. Finalization releases the map buckets, sorts the required
+  name directory, and merges names/raw segments in address order into one
+  exactly reserved payload. Only alignment gaps are zero-filled. Each segment
+  is copied once; its allocation is released immediately after copying.
+- Closure recipe sizes follow descriptor flags and the fixed instruction
+  widths. Builders reserve their exact final length, including the terminator;
+  debug assertions check that the size model matches emitted code.
+- Deferred helpers use an exact 56-byte stride (20-byte descriptor, 35-byte
+  recipe, one padding byte) in one block. Their immutable recipe template is
+  constructed once with the general builder. Known helper counts also reserve
+  the function/context/stub/patch output vectors.
+- A direct-only prepass reserves relocation and name-use output, including
+  directory entries and the remaining root setup. Debug assertions check
+  placement counts. Native candidates can alias and retain incremental sizing.
+- Segment patches use a dense descriptor-indexed cache. Sorted direct segments
+  need one binary search per patched body; unsorted/hinted input has a correct
+  first-match fallback. The cache dies before final assembly.
+
+The old u32-to-PreparedBody map row was already fixed by the dense body table
+at the starting head. Static-name map reservation was also already present;
+both are retained. Immediate packing and ordinary native segment placement
+remain available. No serialized format or cache identity changes.
+
+## Memory accounting
+
+Base.js: final payload 4,445,712 bytes. Staged raw length/capacity is
+3,874,095/4,004,958 bytes, versus 5,067,956 capacity before exact recipe sizing.
+The segment table has 15,174 entries, capacity 16,384 (32 bytes per entry).
+Relocations finish at 174,130 entries/capacity, versus capacity 266,720 before
+(16 bytes per entry). Name uses finish at 64,372/capacity 64,372, versus 65,536.
+Canonical name keys still own 516,478 bytes, plus their map/directory metadata.
+
+TypeScript: final payload 5,591,928 bytes. Raw length/capacity is
+3,705,009/3,805,696 bytes; 13,407 segments, capacity 16,384. Relocations finish
+at 225,396/capacity 225,396 versus 262,144 before; name uses at 69,619/capacity
+69,619 versus 131,072. Canonical name keys still own 1,826,706 bytes.
+The former packed buffer grew to capacity 8,388,608 before final trimming.
+
+These capacities are not summed as a resident-memory saving: their lifetimes
+and allocator reuse differ. Final assembly temporarily overlaps remaining raw
+segments, the final payload, and the owned name directory. Parsing can still
+set process peak RSS. All staging/index storage is request-scoped; the only
+new process-lifetime value is the bounded 35-byte recipe template and its
+operand offset. No new host/Wasm crossings or source copies are introduced.
 
 ## Measurements
 
-Five alternating before/after samples on CPU 12, one compiler thread, fresh
-per-script caches and Stores, fixed runtimes cached. Tool:
-`bench/tier0/prepare-measure.py --events instructions:u,cycles:u,page-faults`.
-Sources: YouTube base/dom-shim and `bench/large/typescript.js` under the agent
-benchmark directory. Receipts: `target/prep-wall/s12/operands/results.json`.
-Probes: `s12/baseline-probe` (3daa572e) and `s12/operands-probe` (scratch only).
+Controlled release comparison against the starting head's saved probe, cached
+runtime and cold scripts, one compiler/Rayon thread. Final run: CPU 5, nine
+alternating samples per input/policy, medians. Whole-process wait4 values:
 
-These use the required wrapper's standard **test262 profile**, which leaves
-JAWSM unoptimized. They are not comparable to the preceding release receipts.
-The wrapper rejects both release/profile overrides. No build or test from this
-lane overlaps the samples; the host is shared and not demonstrably quiet.
+| Script | RSS KiB before → after | Minor faults | User ms | System ms |
+| --- | ---: | ---: | ---: | ---: |
+| base.js | 79,280 → 79,856 | 19,385 → 19,196 | 123.11 → 122.65 | 38.88 → 37.84 |
+| typescript.js | 108,376 → 108,496 | 29,162 → 28,397 | 187.50 → 193.08 | 56.60 → 53.69 |
 
-Direct setup, before -> after; least / median; instructions and cycles in millions:
+Process faults fall 1.0% / 2.6%; RSS changes +0.7% / +0.1%. Warm one-line
+floor RSS is 31,528 → 31,684 KiB (+0.5%). RSS is effectively flat, rather
+than evidence of a resident-memory saving from lower buffer capacities.
 
-| Source/config | M instructions | M cycles | Page faults |
-| --- | --- | --- | --- |
-| base/cli | 128.495/128.525 -> 127.688/127.711 | 87.234/129.447 -> 78.358/120.719 | 3798/3798 -> 3797/3799 |
-| base/bowser | 128.517/128.556 -> 127.676/127.720 | 90.810/119.486 -> 119.681/125.711 | 3791/3801 -> 3800/3802 |
-| typescript/cli | 202.281/202.293 -> 201.574/201.628 | 241.972/261.469 -> 189.607/210.310 | 6329/6330 -> 6330/6331 |
-| typescript/bowser | 202.265/202.331 -> 201.620/201.639 | 174.842/242.955 -> 233.110/261.872 | 6329/6332 -> 6332/6332 |
-| dom-shim/cli | 0.762/0.765 -> 0.760/0.763 | 0.667/0.699 -> 0.645/0.691 | 10/13 -> 12/14 |
-| dom-shim/bowser | 0.761/0.764 -> 0.761/0.762 | 0.682/0.751 -> 0.531/0.661 | 8/13 -> 16/17 |
+Acknowledged preparation-window counters, separate processes from wait4:
 
-Setup median instructions fall 0.63–0.65% for base and 0.33–0.34% for TypeScript.
-Whole preparation median instructions fall 0.04–0.07% on those sources.
-Cycles vary in direction with large spreads; no consistent cycle improvement
-is established. Page faults are essentially unchanged. RSS was not measured;
-reduced allocation traffic does not establish lower resident memory.
+| Script/configuration | Faults before → after | Instructions M | Cycles M |
+| --- | ---: | ---: | ---: |
+| base.js / CLI | 16,576 → 15,766 | 862.10 → 865.79 | 632.96 → 606.50 |
+| base.js / Bowser | 15,964 → 15,982 | 862.03 → 865.79 | 729.39 → 714.10 |
+| typescript.js / CLI | 22,633 → 21,869 | 1,347.45 → 1,348.12 | 1,175.27 → 1,128.06 |
+| typescript.js / Bowser | 22,639 → 21,869 | 1,347.51 → 1,348.09 | 1,582.35 → 1,600.98 |
 
-## Release finished setup storage
+Instructions rise 0.44% on base and 0.04–0.05% on TypeScript. Bowser window
+faults are flat on base and down 3.4% on TypeScript; CLI faults fall 4.9% /
+3.4%. Final cycles range −4.2% to +1.2%; shared-host timings remain noisy.
+Earlier CPU 14 samples had a busy test process on SMT sibling CPU 30 and
+unstable cycles/RSS floor. Those receipts are retained, including a +6.7%
+aggregate Bowser-base cycle result across two seven-sample runs; CPU 5 is the
+final repeat, not a claim that every earlier timing improved. Base's old
+packed-growth faults are bimodal, so its window saving is configuration-
+and allocation-reuse-dependent. Receipts: `rss-quiet.json`, `window-quiet/`,
+`rss-exact*.json`, `window-exact*/` under the scratch directory.
 
-After their last use, drop the leaf-sharing table, old body-map buckets and
-unreachable initializers, contextual-layout cache references, span index and
-creation-recipe index. Live bodies and shared context Arcs retain their existing
-owners. These request-local maps no longer overlap final bytecode placement.
-Once descriptor IDs are final, reserve precisely for helper holes and the root
-instead of doubling the indexed body vector for a few extra slots. Each slot
-remains 16 bytes on this host; this changes capacity, not the representation.
+Release CLI `size -A`, same build command before/after:
 
-Receipt: `target/prep-wall/s12/lifetimes/results.json`, comparing scratch-only
-`s12/operands-probe` against `s12/lifetimes-probe`, with the same five-sample
-protocol/profile above. Direct setup, least / median:
+| Section | Before bytes | After bytes |
+| --- | ---: | ---: |
+| `.text` | 46,842,272 | 46,823,904 |
+| `.text.ferroscript_startup` | 1,553,450 | 1,555,930 |
+| Combined text | 48,395,722 | 48,379,834 |
 
-| Source/config | M instructions | M cycles | Page faults |
-| --- | --- | --- | --- |
-| base/cli | 127.692/127.728 -> 127.581/127.594 | 77.063/90.482 -> 79.185/83.152 | 3799/3801 -> 3364/3364 |
-| base/bowser | 127.693/127.702 -> 127.552/127.572 | 74.571/106.985 -> 74.501/82.387 | 3790/3801 -> 3364/3367 |
-| typescript/cli | 201.570/201.608 -> 201.462/201.523 | 110.813/131.330 -> 111.751/120.738 | 6328/6332 -> 5850/5851 |
-| typescript/bowser | 201.591/201.665 -> 201.469/201.511 | 126.789/131.780 -> 129.149/131.402 | 6330/6331 -> 5848/5851 |
-| dom-shim/cli | 0.761/0.764 -> 0.762/0.764 | 0.408/0.419 -> 0.397/0.411 | 11/16 -> 8/11 |
-| dom-shim/bowser | 0.762/0.763 -> 0.762/0.763 | 0.400/0.430 -> 0.418/0.426 | 12/17 -> 10/12 |
-
-Setup median faults fall 11.4–11.5% on base and 7.6% on TypeScript. Whole
-preparation median faults fall about 2.1% and 1.0–1.1%, respectively. Small-script
-setup faults fall by five; its instruction change is under 0.1%. Setup median
-instructions fall 0.10% on base and 0.04–0.08% on TypeScript. Setup cycle medians
-improve in this run, but least values and whole-preparation cycles remain mixed;
-there is no reliable whole-preparation cycle claim. No RSS measurement.
+Text decreases 15,888 bytes. Probe text also decreases 10,176 bytes. Receipts
+and binaries are under `target/emission-faults/`; allocation diagnostics are
+separate from performance samples. Initial samples with a relative cache path
+were discarded because the runtime cache requires an absolute path.
 
 ## Validation and handoff
 
-Both experiments preserve Wasm byte length and native text length for every
-source/configuration. Host-probe text grows by 2104 bytes across both changes
-(under 0.004%); ELF data+BSS is effectively unchanged.
-`scripts/agents.py check --path .` passes.
+The packed/segmented byte oracle passes all 28 fixture/mode/id-base
+combinations, including immediate and staged packing, nonzero descriptor
+bases, Unicode/lone surrogates, captures, classes and named/async/generator
+functions. It compares payload bytes and all name, relocation and lazy-site
+metadata; staged finalization also releases its segment table.
 
-Both changes: five focused `tier0::direct::tests` pass, including packed/segmented output,
-nonzero descriptor bases (37), literal-leaf sharing and promotion.
-The threshold-2 corpus passes in both compiler configurations, filtered to
-`tier0-lexical`, `tier0-direct-preparation`, `tier0-named-site-closures`,
-`tier0-direct-class-evaluation`, `tier0-direct-tagged-templates` and
-`tier0-direct-regexp-literals`. The same six-case independently linked corpus
-passes in both configurations at inf, including the no-native-compilation check.
+Encode-checked linked corpus, threshold 2, filtered to
+`tier0-named-site-closures`, `tier0-class-body-context`, and
+`tier0-eval-expressions`: six cases (default/unoptimized), 193 interpreter
+entries, 63 compilations, zero failures. Exact sizing assertions pass.
+`git diff --check` and `scripts/agents.py check --path .` pass.
+No checkpoint, full corpus, Zoo, perf gate or Test262 run was performed here.
 
-Integrator Test262 directories: `language/statements/block`,
-`language/expressions/function`, `language/expressions/class`,
-`language/literals/string`. No checkpoint gate or Test262 run in this lane.
-Remaining costs include per-body symbolic storage, name conversion/lookups,
-and copying code into packed unit data. Next: release-profile lane-check,
-including measurements and independent-unit inf coverage.
+Integrator Test262 directories: `language/expressions/function`,
+`language/expressions/class`, `language/literals/string`.
+
+Remaining costs: symbolic bodies still own emission buffers; final packing
+still copies raw bytes and names once; canonical-name hashing/ownership and
+link-time guest-memory copying remain. The count prepass adds a small operand
+walk. Unsorted hinted segments fall back to a search on first use per body.
+Next step is integrator lane-check and merge-queue validation, particularly
+small-script/eager RSS and the cycles gate under quiet conditions.

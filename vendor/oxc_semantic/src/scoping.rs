@@ -1113,6 +1113,14 @@ impl Scoping {
         scope_id
     }
 
+    /// Reserve known declarations before importing a validated body summary.
+    /// These arena tables retain every superseded buffer until emission ends.
+    pub(crate) fn reserve_bindings(&mut self, scope_id: ScopeId, additional: usize) {
+        self.cell.with_dependent_mut(|_allocator, cell| {
+            cell.bindings[scope_id].reserve(additional);
+        });
+    }
+
     /// Add a binding to a scope.
     pub fn add_binding(&mut self, scope_id: ScopeId, name: Ident<'_>, symbol_id: SymbolId) {
         self.cell.with_dependent_mut(|allocator, cell| {

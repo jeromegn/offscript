@@ -763,13 +763,13 @@ pub fn run() -> Result<()> {
             // its text and the lazy configuration.
             if options.lazy && options.cacheable_script_lazy()? {
                 let text = fs::read_to_string(options.input.as_ref().unwrap())?;
-                let source = ferroscript::script_sources::register_owned(text);
                 let mut lazy = ferroscript::lazy::LazyOptions::from_env()?;
                 if options.tiered {
                     lazy.tier_threshold = Some(lazy.tier_threshold.unwrap_or(1000));
                     lazy.batch_bytes = 1;
                 }
-                ferroscript::run_lazy_program_with_reclaimer(&source, &lazy, run_options(),
+                ferroscript::run_lazy_program_owned_with_reclaimers(text, &lazy, run_options(),
+                    Some(ferroscript::native_allocator::release_unused_memory_for_startup),
                     Some(ferroscript::native_allocator::release_all_unused_memory))?;
                 return Ok(());
             }

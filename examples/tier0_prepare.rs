@@ -1,6 +1,15 @@
 //! Source-cold independent-unit preparation, with fixed runtime/engines excluded.
 #[path = "../bench/tier0/counters.rs"]
 mod counters;
+#[cfg(feature = "probe-allocation-accounting")]
+#[path = "tier0/allocation_accounting.rs"]
+mod allocation_accounting;
+#[cfg(not(feature = "probe-allocation-accounting"))]
+mod allocation_accounting {
+    pub fn enable() {}
+    pub fn checkpoint(_: &'static str, _: bool) {}
+    pub fn report() -> serde_json::Value { serde_json::Value::Null }
+}
 #[path = "tier0/support.rs"]
 mod support;
 #[path = "tier0/entry_template.rs"]
@@ -24,6 +33,7 @@ fn start(engine: &Engine, base: &Module, module: &Module) -> Result<(Store<Host>
     Ok((store, instance))
 }
 fn main() -> Result<()> {
+    allocation_accounting::enable();
     ferroscript::target::on_compiler_thread("tier0-prepare", |_| run())
 }
 fn run() -> Result<()> {
@@ -80,12 +90,15 @@ fn run() -> Result<()> {
     let counters = Arc::new(Mutex::new(counters::Counters::open()?));
     let samples = Arc::new(Mutex::new(Vec::new()));
     let active = Arc::new(Mutex::new(Vec::new()));
+    allocation_accounting::checkpoint("measurement", true);
     let (c, a, p) = (counters.clone(), active.clone(), phase.clone());
     timings::set_phase_observer(Some(Arc::new(move |name| {
+        allocation_accounting::checkpoint(name, true);
         if name == p { c.lock().unwrap().set(true).unwrap(); a.lock().unwrap().push(Instant::now()); }
     })));
     let (c, a, p, s) = (counters, active, phase.clone(), samples.clone());
     timings::set_phase_completion_observer(Some(Arc::new(move |name| {
+        allocation_accounting::checkpoint(name, false);
         if name == p {
             let elapsed = a.lock().unwrap().pop().unwrap().elapsed().as_secs_f64();
             c.lock().unwrap().set(false).unwrap(); s.lock().unwrap().push(elapsed);
@@ -135,6 +148,6 @@ fn run() -> Result<()> {
     let _ = entry;
     println!("{}", serde_json::json!({"phase":phase, "configuration":if quick {"bowser"} else {"cli"}, "source_bytes":source_bytes,
         "seconds":*samples.lock().unwrap(), "compile_only":template.is_none(), "shared_entry":unit.uses_shared_entry()?, "template":template, "wasm_bytes":unit.unit.wasm.len(), "native_text_bytes":module.text().len(),
-        "frontend":frontend.iter().map(|r|serde_json::json!({"name":r.name,"ms":r.duration_ms,"depth":r.depth})).collect::<Vec<_>>()}));
+        "allocations":allocation_accounting::report(), "frontend":frontend.iter().map(|r|serde_json::json!({"name":r.name,"ms":r.duration_ms,"depth":r.depth})).collect::<Vec<_>>()}));
     Ok(())
 }

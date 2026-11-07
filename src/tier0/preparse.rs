@@ -1,7 +1,9 @@
 //! Opt-in body summaries. The syntax-only handler emits flat scope facts for
-//! its closed grammar; other bodies retain bounded scratch AST validation.
+//! its closed grammar; unsupported bodies use the enclosing full parser.
+//! The explicit AST-summary mode retains bounded scratch validation.
 //! Deferred interiors are evicted before reachable emission.
 use super::deferred::{Leaf, PreparedBody};
+use super::PlacementBodies;
 use crate::function_catalog::{FunctionCatalog, Kind};
 use foldhash::HashMap as FastMap;
 use oxc_ast::ast::*;
@@ -592,7 +594,7 @@ impl Accounting {
                 + p.references.capacity() * size_of::<(IdentifierReference<'_>, oxc_syntax::reference::ReferenceFlags)>()).sum::<usize>();
         Self { arena: arena.used_bytes(), arena_capacity: arena.capacity(), source_bytes: program.source_text.len(), semantic: scopes.capacity_bytes(), semantic_arena: scopes.arena_bytes(), packed_scopes, allocations, references: refs.counts }
     }
-    pub fn report(&self, scoping: &oxc_semantic::Scoping, catalog: &FunctionCatalog, bodies: &FastMap<u32, PreparedBody>, root: &super::Body) {
+    pub fn report(&self, scoping: &oxc_semantic::Scoping, catalog: &FunctionCatalog, bodies: &super::direct::Bodies, root: &super::Body) {
         let deferred: Vec<_> = catalog.functions.iter().enumerate().map(|(i, _)|
             i != 0 && bodies.get(&(i as u32)).is_none_or(PreparedBody::deferred)).collect();
         let mut ranges: Vec<_> = catalog.functions.iter().enumerate().filter(|(i, _)| deferred[*i])
@@ -677,7 +679,7 @@ fn body_capacity(body: &super::Body) -> usize {
         + vec(&body.layouts) + body.layouts.iter().map(|l| vec(&l.bindings)).sum::<usize>()
         + vec(&body.layout_fixups) + vec(&body.patterns) + vec(&body.islands)
         + body.islands.iter().map(|s| vec(&s.3)).sum::<usize>()
-        + vec(&body.names) + body.names.iter().filter(|n| n.is_heap_allocated()).map(|n| n.capacity()).sum::<usize>()
+        + body.names.retained_bytes()
         + vec(&body.fixups) + vec(&body.scope_keys) + vec(&body.binding_flags)
         + vec(&body.release) + vec(&body.strings)
         + body.strings.iter().map(vec).sum::<usize>() + vec(&body.string_fixups) + vec(&body.jumps)
