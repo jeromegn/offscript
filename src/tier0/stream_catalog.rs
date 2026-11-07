@@ -26,7 +26,7 @@ pub(super) struct Replay {
     pub peak_statement_bytes: usize,
 }
 
-fn lookup<'s>(summary: &'s Summary, mut list: usize, name: &str) -> Option<(usize, &'s str, &'s Declaration)> {
+pub(super) fn lookup<'s>(summary: &'s Summary, mut list: usize, name: &str) -> Option<(usize, &'s str, &'s Declaration)> {
     loop {
         if let Some((name, declaration)) = summary.lists[list].declarations.get_key_value(name) {
             return Some((list, name, declaration));
@@ -34,6 +34,228 @@ fn lookup<'s>(summary: &'s Summary, mut list: usize, name: &str) -> Option<(usiz
         if name == "arguments" && list != 0 && !summary.lists[list].arrow { return None; }
         list = summary.lists[list].parent?;
     }
+}
+
+/// Parse, validate and consume each statement once. Sibling bindings remain
+/// symbolic until all lists have ended; no fragment AST or semantic ID escapes.
+pub(super) fn prepare_fragments(source: &str, bodies: &[u32], automatic: bool, legacy_timers: bool,
+    names_union: &mut crate::function_catalog::StaticNameSet,
+    consume: &mut dyn for<'a> FnMut(usize, &Summary, &mut FunctionCatalog, &Scoping,
+        &'a oxc_ast::ast::Statement<'a>, &'a [(oxc_span::Span, usize, bool)],
+        &'a [oxc_ast::preparse::ScopeSummary<'a>], foldhash::HashSet<u32>) -> Result<(), &'static str>,
+) -> Result<(Summary, Replay), &'static str> {
+    let stable = Allocator::new();
+    let header_arena = Allocator::new();
+    let headers = stream_scope::context_headers(source, &header_arena);
+    let mut empty: Vec<_> = stream_scope::CONTEXT_HEADERS.into_iter().enumerate().map(|(index, text)| {
+        // Empty witnesses validate against their own source. Their strict
+        // directive spans must never index a shorter application source.
+        let header = stream_scope::context_header(text, text, &header_arena);
+        let body = (index >= 2).then_some(u32::MAX - 1);
+        let checked = crate::early_errors::semantics(Default::default()).build(&header);
+        let scopes = checked.semantic.into_scoping();
+        let (mut catalog, _) = FunctionCatalog::build_streamed(source, &header, &scopes, &[], body, &[]);
+        for f in &mut catalog.functions { f.end.byte = source.len() as u32; f.end.utf16 = source.len() as u32; }
+        catalog.direct = true;
+        catalog.legacy_timers = legacy_timers;
+        catalog.compact_creation_plans = true;
+        (catalog, scopes)
+    }).collect();
+    let mut summary = Summary::default();
+    summary.lists.push(stream_scope::List::default());
+    let slots = if automatic { oxc_parser::MAX_AUTOMATIC_STREAM_BODIES } else { bodies.len() };
+    summary.lists.extend((0..slots).map(|index| {
+        let mut list = stream_scope::List::default();
+        list.body = Some(if automatic { u32::MAX } else { bodies[index] });
+        list
+    }));
+    let mut reusable = Scoping::default();
+    let mut output = Replay::default();
+    let mut stack = Vec::new();
+    let mut failure = None;
+    let mut callback = |event: StatementEvent<'_>| {
+        if failure.is_some() { return; }
+        let (body, statement, packets, spellings, functions) = match event {
+            StatementEvent::Header { body, arrow } => {
+                let index = if automatic {
+                    summary.lists.iter().position(|list| list.body == Some(body))
+                        .or_else(|| summary.lists.iter().position(|list| list.body == Some(u32::MAX)))
+                } else { bodies.binary_search(&body).ok().map(|index| index + 1) };
+                if let Some(index) = index {
+                    summary.lists[index].body = Some(body);
+                    summary.lists[index].arrow = arrow;
+                    summary.lists[index].replay_context = true;
+                }
+                return;
+            }
+            StatementEvent::Begin { body } => {
+                let list = summary.lists.binary_search_by_key(&body, |list| list.body).unwrap();
+                if list != 0 && !summary.lists[list].replay_context {
+                    failure = Some("selected list requires a simple function header"); return;
+                }
+                summary.lists[list].strict = stack.last().is_some_and(|&parent: &usize| summary.lists[parent].strict);
+                stack.push(list);
+                return;
+            }
+            StatementEvent::End { .. } => { stack.pop(); return; }
+            StatementEvent::Directive { directive, .. } => {
+                if directive.directive == "use strict" { summary.lists[*stack.last().unwrap()].strict = true; }
+                output.statements += 1;
+                return;
+            }
+            StatementEvent::Statement { body, statement, scopes, names, functions } => (body, statement, scopes, names, functions),
+        };
+        if super::preparse::contextual_statement(statement, functions) {
+            failure = Some("contextual deferred-body packet"); return;
+        }
+        let list = *stack.last().unwrap();
+        let facts = &summary.lists[list];
+        let header_index = if body.is_none() { 0 } else if facts.arrow { 4 } else { 2 } + usize::from(facts.strict);
+        let header = &headers[header_index];
+        let statements = std::slice::from_ref(statement);
+        match stream_scope::flat::leaf_declaration(&mut summary, list, source, statement, packets, functions, names_union) {
+            Ok(Some((function, packet, references))) => {
+                let context = usize::from(body.is_some());
+                let prefix = context + 1;
+                let (catalog, scopes) = &mut empty[header_index];
+                let root = ScopeId::from_usize(context);
+                let strict = summary.lists[list].strict || function.has_use_strict_directive();
+                let flags = oxc_syntax::scope::ScopeFlags::Function
+                    | if strict { oxc_syntax::scope::ScopeFlags::StrictMode } else { oxc_syntax::scope::ScopeFlags::empty() };
+                let child = ScopeId::from_usize(prefix);
+                if scopes.scopes_len() == prefix { scopes.add_scope(Some(root), NodeId::DUMMY, flags); }
+                else { *scopes.scope_flags_mut(child) = flags; }
+                function.scope_id.set(Some(child));
+                catalog.names.clear();
+                catalog.captures.clear();
+                if let Some(id) = &function.id { catalog.names.push(id.name.as_str().into()); }
+                for reference in references {
+                    let name = catalog.names.len() as u32;
+                    catalog.names.push(reference.into());
+                    catalog.captures.push(crate::function_catalog::Capture::new(name, None, None));
+                }
+                let child_captures = catalog.captures.len() as u32;
+                for (reference, _) in &packet.references {
+                    let name = catalog.names.len() as u32;
+                    catalog.names.push(reference.name.as_str().into());
+                    catalog.captures.push(crate::function_catalog::Capture::new(name, None, None));
+                }
+                for f in &mut catalog.functions { f.captures = 0..catalog.captures.len() as u32; }
+                let mut record = catalog.functions[context].clone();
+                record.kind = crate::function_catalog::Kind::Function;
+                record.scope = prefix as u32;
+                record.parent = Some(context as u32);
+                record.name = function.id.as_ref().map(|_| 0);
+                record.captures = child_captures..catalog.captures.len() as u32;
+                record.start.byte = function.span.start; record.start.utf16 = function.span.start;
+                record.end.byte = function.span.end; record.end.utf16 = function.span.end;
+                record.parameters = function.params.items.len() as u32;
+                record.length = record.parameters;
+                record.strict = strict;
+                record.own_strict = function.has_use_strict_directive();
+                record.implicit_arguments = true;
+                record.mapped_arguments = !strict;
+                record.needs_this = packet.this;
+                catalog.functions.push(record);
+                catalog.scopes.push(crate::function_catalog::Scope { parent: Some(context as u32),
+                    function: prefix as u32, strict, dynamic: false, in_with: false, bindings: 0..0 });
+                output.peak_catalog_bytes = output.peak_catalog_bytes.max(catalog.retained_bytes());
+                names_union.include_names(spellings.iter().copied());
+                output.statements += 1;
+                output.functions += 1;
+                summary.fast_statements += 1;
+                if let Err(reason) = consume(list, &summary, catalog, scopes, statement, functions, packets, Default::default()) {
+                    failure = Some(reason);
+                }
+                catalog.functions.truncate(prefix);
+                catalog.scopes.truncate(prefix);
+                catalog.names.clear();
+                catalog.captures.clear();
+                return;
+            }
+            Ok(None) => {}
+            Err(reason) => { failure = Some(reason); return; }
+        }
+        if functions.is_empty() && packets.is_empty() {
+            match stream_scope::flat::collect(&mut summary, list, source, statement, names_union) {
+                Ok(Some(references)) => {
+                    let (catalog, scopes) = &mut empty[header_index];
+                    // Only symbolic free uses are needed by placement. Their
+                    // ownership is resolved once, after all sibling bindings.
+                    catalog.names.clear();
+                    catalog.captures.clear();
+                    for (index, name) in references.into_iter().enumerate() {
+                        catalog.names.push(name.into());
+                        catalog.captures.push(crate::function_catalog::Capture::new(index as u32, None, None));
+                    }
+                    for f in &mut catalog.functions { f.captures = 0..catalog.captures.len() as u32; }
+                    output.peak_catalog_bytes = output.peak_catalog_bytes.max(catalog.retained_bytes());
+                    output.statements += 1;
+                    summary.fast_statements += 1;
+                    if let Err(reason) = consume(list, &summary, catalog, scopes, statement, functions, packets, Default::default()) {
+                        failure = Some(reason);
+                    }
+                    catalog.names.clear();
+                    catalog.captures.clear();
+                    if catalog.names.capacity() * std::mem::size_of::<compact_str::CompactString>() > 2 << 20 { catalog.names = Vec::new(); }
+                    if catalog.captures.capacity() * std::mem::size_of::<crate::function_catalog::Capture>() > 2 << 20 { catalog.captures = Vec::new(); }
+                    return;
+                }
+                Ok(None) => {}
+                Err(reason) => { failure = Some(reason); return; }
+            }
+        }
+        let checked = crate::early_errors::semantics(Default::default())
+            .with_preparsed_scopes(packets)
+            .with_streamed_statements(body.map(|_| u32::MAX - 1), statements)
+            .with_reusable_scoping(std::mem::take(&mut reusable))
+            .with_stats(oxc_semantic::Stats::new(0, 16, 32, 64)).build(header);
+        if !checked.diagnostics.is_empty() { failure = Some("stream statement early error"); return; }
+        let mut scopes = checked.semantic.into_scoping();
+        let root = stream_scope::context_root(header, body);
+        let (mut catalog, mut names) = FunctionCatalog::build_streamed(source, header, &scopes, packets,
+            body.map(|_| u32::MAX - 1), statements);
+        if let Err(reason) = stream_scope::collect_catalog(&mut summary, list, root, &scopes, statement, &catalog) {
+            failure = Some(reason); return;
+        }
+        names_union.include_names(spellings.iter().copied());
+        catalog.direct = true;
+        catalog.legacy_timers = legacy_timers;
+        catalog.compact_creation_plans = true;
+        output.statements += 1;
+        output.functions += catalog.functions.len() - 1 - usize::from(body.is_some());
+        output.peak_catalog_bytes = output.peak_catalog_bytes.max(catalog.retained_bytes());
+        let mut declarations = names.into_stream_names(names_union);
+        if body.is_some() { declarations.remove(&(source.len() as u32)); }
+        if let Err(reason) = consume(list, &summary, &mut catalog, &scopes, statement, functions, packets, declarations) {
+            failure = Some(reason);
+        }
+        drop(catalog);
+        scopes.clear_for_reuse(2 << 20);
+        if scopes.reusable_capacity_bytes() <= 2 << 20 { reusable = scopes; }
+    };
+    let parser = Parser::new(&stable, source, SourceType::script())
+        .with_options(oxc_parser::ParseOptions {
+            preparse_function_body: Some(super::preparse::summarize_function),
+            preparse_syntax_only: true,
+            ..crate::early_errors::options(Default::default())
+        });
+    let parsed = if automatic { parser.parse_statements_automatically(&mut callback) }
+        else { parser.parse_statements(bodies, &mut callback) }.ok_or("unsupported streaming parser goal")?;
+    if automatic { summary.lists.truncate(summary.lists.partition_point(|list| list.body != Some(u32::MAX))); }
+
+    if let Some(reason) = failure { return Err(reason); }
+    if !parsed.diagnostics.is_empty() || parsed.needs_full_parse { return Err("stream parser diagnostics or rewind"); }
+    if summary.lists.iter().skip(1).any(|list| !list.replay_context) {
+        return Err("stream requires direct anonymous simple function/arrow lists");
+    }
+    summary.resolve()?;
+    summary.statements = parsed.statements;
+    summary.deferred = parsed.preparsed_functions;
+    summary.header_bytes = header_arena.used_bytes();
+    summary.peak_statement_bytes = parsed.peak_statement_bytes;
+    output.peak_statement_bytes = parsed.peak_statement_bytes;
+    Ok((summary, output))
 }
 
 /// Resolve siblings on demand, after the fragment's own scopes have resolved.

@@ -1,4 +1,4 @@
-//! Speculative executable preparation. Publish only after both parser passes
+//! Speculative executable preparation. Publish only after parsing, validation
 //! and whole-list linking succeed; a failure drops all owned output first.
 use super::*;
 use crate::function_catalog::{Capture, StaticNameSet};
@@ -8,13 +8,18 @@ use oxc_syntax::scope::ScopeId;
 struct Linker {
     catalog: PlacementCatalog,
     names: FastMap<compact_str::CompactString, u32>,
-    contexts: Vec<HashSet<(u32, Option<u32>)>>,
+    contexts: Vec<HashSet<(u32, Option<u32>, usize)>>,
+    capture_lists: Vec<usize>,
+    local_names: Vec<u32>,
+    scope_ids: Vec<u32>,
+    function_ids: Vec<u32>,
     scopes: u32,
 }
 impl Linker {
     fn new(count: usize) -> Self {
         Self { catalog: PlacementCatalog { functions: Vec::new(), captures: Vec::new(), classes: Vec::new(),
             private_names: Vec::new(), names: Vec::new(), global_declarations: Vec::new(), global_names: true },
+            capture_lists: Vec::new(), local_names: Vec::new(), scope_ids: Vec::new(), function_ids: Vec::new(),
             names: FastMap::default(), contexts: (0..count).map(|_| HashSet::default()).collect(), scopes: count as u32 }
     }
     fn name(&mut self, name: &str) -> u32 {
@@ -24,7 +29,13 @@ impl Linker {
         self.names.insert(name.into(), id);
         id
     }
-    fn import(&mut self, list: usize, local: &FunctionCatalog, root: ScopeId, summary: &stream_scope::Summary) -> Vec<u32> {
+    fn import(&mut self, list: usize, local: &FunctionCatalog, root: ScopeId, summary: &stream_scope::Summary) -> &[u32] {
+        fn scratch(buffer: &mut Vec<u32>) -> Vec<u32> {
+            let mut result = std::mem::take(buffer);
+            result.clear();
+            if result.capacity() * 4 > 2 << 20 { result = Vec::new(); }
+            result
+        }
         if self.catalog.functions.is_empty() {
             self.catalog.functions.resize(summary.lists.len(), local.functions[0].clone());
             for (id, f) in self.catalog.functions.iter_mut().enumerate() {
@@ -36,8 +47,10 @@ impl Linker {
                 }
             }
         }
-        let names: Vec<_> = local.names.iter().map(|name| self.name(name)).collect();
-        let mut scope_ids = Vec::with_capacity(local.scopes.len());
+        let mut names = scratch(&mut self.local_names);
+        names.extend(local.names.iter().map(|name| self.name(name)));
+        let mut scope_ids = scratch(&mut self.scope_ids);
+        scope_ids.reserve(local.scopes.len());
         for id in 0..local.scopes.len() {
             scope_ids.push(if id == 0 { 0 } else if id == root.index() { list as u32 }
                 else { let next = self.scopes; self.scopes += 1; next });
@@ -53,7 +66,8 @@ impl Linker {
                 private_names: start..self.catalog.private_names.len() as u32,
             });
         }
-        let mut ids = vec![0; local.functions.len()];
+        let mut ids = scratch(&mut self.function_ids);
+        ids.resize(local.functions.len(), 0);
         for (id, f) in local.functions.iter().enumerate().skip(1) {
             if list != 0 && id == 1 { ids[id] = list as u32; continue; }
             let selected = if f.parent == Some(0) && list == 0 {
@@ -76,7 +90,7 @@ impl Linker {
             let captures = &local.captures[f.captures.start as usize..f.captures.end as usize];
             if context || global < summary.lists.len() {
                 for capture in captures {
-                    self.contexts[global].insert((names[capture.name as usize], capture.scope().map(|id| scope_ids[id as usize])));
+                    self.contexts[global].insert((names[capture.name as usize], capture.scope().map(|id| scope_ids[id as usize]), list));
                 }
                 let prior = &self.catalog.functions[global];
                 macro_rules! merge { ($($field:ident),*) => { $(record.$field |= prior.$field;)* }; }
@@ -96,19 +110,73 @@ impl Linker {
                 let start = self.catalog.captures.len() as u32;
                 self.catalog.captures.extend(captures.iter().map(|capture| Capture::new(names[capture.name as usize], None,
                     capture.scope().map(|id| scope_ids[id as usize]))));
+                self.capture_lists.resize(self.catalog.captures.len(), list);
                 record.captures = start..self.catalog.captures.len() as u32;
             }
             self.catalog.functions[global] = record;
         }
-        ids
+        self.local_names = names;
+        self.scope_ids = scope_ids;
+        self.function_ids = ids;
+        &self.function_ids
     }
     fn finish(mut self, summary: &stream_scope::Summary) -> PlacementCatalog {
         for (id, captures) in self.contexts.into_iter().enumerate() {
             let start = self.catalog.captures.len() as u32;
             let mut captures: Vec<_> = captures.into_iter().collect();
             captures.sort_unstable();
-            self.catalog.captures.extend(captures.into_iter().map(|(name, scope)| Capture::new(name, None, scope)));
+            self.catalog.captures.extend(captures.into_iter().map(|(name, scope, list)| {
+                self.capture_lists.push(list); Capture::new(name, None, scope)
+            }));
             self.catalog.functions[id].captures = start..self.catalog.captures.len() as u32;
+        }
+        // Only symbolic free names need whole-list resolution. Context
+        // witnesses propagated them farther than real declarations would;
+        // remove captures owned by that context or one of its descendants.
+        let old = std::mem::take(&mut self.catalog.captures);
+        let mut resolved = Vec::with_capacity(old.len());
+        let mut pending = Vec::new();
+        for (id, function) in self.catalog.functions.iter_mut().enumerate() {
+            let start = resolved.len() as u32;
+            for index in function.captures.clone() {
+                let capture = old[index as usize];
+                let scope = capture.scope().or_else(|| stream_catalog::lookup(summary, self.capture_lists[index as usize],
+                    &self.catalog.names[capture.name as usize]).map(|(list, _, _)| list as u32));
+                if id < summary.lists.len() && scope.is_some_and(|scope| {
+                    if scope as usize >= summary.lists.len() { return false; }
+                    let mut parent = summary.lists[id].parent;
+                    while let Some(ancestor) = parent {
+                        if ancestor == scope as usize { return false; }
+                        parent = summary.lists[ancestor].parent;
+                    }
+                    true
+                }) { continue; }
+                pending.push(Capture::new(capture.name, None, scope));
+            }
+            pending.sort_unstable();
+            pending.dedup();
+            resolved.extend(pending.drain(..));
+            function.captures = start..resolved.len() as u32;
+        }
+        self.catalog.captures = resolved;
+        for (function, list) in self.catalog.functions.iter_mut().zip(&summary.lists).skip(1) {
+            if !list.arrow {
+                function.implicit_arguments = list.implicit_arguments();
+                function.mapped_arguments = function.implicit_arguments && !function.strict && function.simple_parameters;
+                function.needs_arguments = list.needs_arguments();
+                function.captured_arguments = function.needs_arguments && list.captured_arguments;
+            }
+        }
+        for id in 0..self.catalog.functions.len() {
+            if self.catalog.functions[id].kind != Kind::Arrow || !self.catalog.functions[id].needs_arguments { continue; }
+            let mut owner = self.catalog.functions[id].parent;
+            while let Some(parent) = owner {
+                if self.catalog.functions[parent as usize].kind != Kind::Arrow { break; }
+                owner = self.catalog.functions[parent as usize].parent;
+            }
+            if owner.is_some_and(|owner| owner != 0 && (owner as usize) < summary.lists.len()
+                && !summary.lists[owner as usize].needs_arguments())
+            { self.catalog.functions[id].needs_arguments = false; }
         }
         self.catalog.global_declarations = summary.lists[0].hoists.iter().map(|(_, name)| self.names[name]).collect();
         self.catalog.global_declarations.sort_unstable_by(|&a, &b| self.catalog.names[a as usize].cmp(&self.catalog.names[b as usize]));
@@ -118,15 +186,25 @@ impl Linker {
 }
 
 pub(super) fn prepare(source: &str, legacy_timers: bool, selected: &[u32]) -> std::result::Result<Prepared, &'static str> {
+    prepare_with(source, legacy_timers, selected, false)
+}
+
+pub(super) fn prepare_automatically(source: &str, legacy_timers: bool) -> std::result::Result<Prepared, &'static str> {
+    prepare_with(source, legacy_timers, &[], true)
+}
+
+fn prepare_with(source: &str, legacy_timers: bool, selected: &[u32], automatic: bool) -> std::result::Result<Prepared, &'static str> {
     if !source.is_ascii() { return Err("Unicode replay needs a shared source-position index"); }
-    let summary = crate::timings::time("stream scope pre-scan", || stream_scope::scan(source, selected))?;
-    let mut emitters: Vec<_> = summary.lists.iter().map(|list| Some(ListEmitter::new(list, source.len() as u32))).collect();
-    let mut linker = Linker::new(summary.lists.len());
+    let reserved = 1 + if automatic { oxc_parser::MAX_AUTOMATIC_STREAM_BODIES } else { selected.len() };
+    let mut emitters: Vec<Option<ListEmitter>> = (0..reserved).map(|_| None).collect();
+    let mut linker = Linker::new(emitters.len());
     let mut bodies = Bodies::default();
     let mut declarations = HashSet::default();
     let mut names = StaticNameSet::default();
-    let replay = crate::timings::time("stream executable replay", || stream_catalog::replay_fragments(source, selected, &summary, legacy_timers,
-        &mut |list, catalog, scopes, _, statement, functions, packets, static_names, declared| {
+    let (summary, replay) = crate::timings::time("stream executable pass", || stream_catalog::prepare_fragments(source, selected, automatic, legacy_timers, &mut names,
+        &mut |list, summary, catalog, scopes, statement, functions, packets, declared| {
+            if let Statement::FunctionDeclaration(function) = statement { declarations.insert(function.span.end); }
+            emitters[list].get_or_insert_with(|| ListEmitter::new(&summary.lists[list], source.len() as u32));
             if let Some(f) = catalog.functions.iter().take(1 + usize::from(list != 0)).find(|f| f.direct_eval || f.with || f.new_target || f.super_call || f.super_property) {
                 eprintln!("ferroscript-stream-context: list={list} span={:?} eval={} with={} new_target={} super_call={} super_property={}", statement.span(), f.direct_eval, f.with, f.new_target, f.super_call, f.super_property);
                 return Err("streamed contextual function environment");
@@ -145,16 +223,17 @@ pub(super) fn prepare(source: &str, legacy_timers: bool, selected: &[u32]) -> st
             let root = if list == 0 { scopes.root_scope_id() } else {
                 ScopeId::from_usize(catalog.functions[1].scope as usize)
             };
-            let ids = linker.import(list, catalog, root, &summary);
+            let ids = linker.import(list, catalog, root, summary);
             emitters[list].as_mut().unwrap().retain_captures(catalog, root);
-            let mut wanted = emitters[list].as_mut().unwrap().statement(statement, &super::super::EmissionScopes::full(scopes, catalog), catalog, root, &ids)?;
-            // Hoists were emitted before the first statement, including their
-            // bytecode children. Only this statement's descendants are live now.
-            if let Statement::FunctionDeclaration(f) = statement { wanted.push((f.span.start, f.span.end)); }
-            let plans = functions.iter().map(|(span, nodes, shareable)| (span.start,
-                super::super::deferred::Leaf { arrow: false, suspension: 0, constructor: 0, estimated: nodes * 8, shareable: *shareable })).collect();
-            let local_bodies = emit_reachable(source, std::slice::from_ref(statement), &super::super::EmissionScopes::full(scopes, catalog), catalog,
-                wanted.into_iter().collect(), plans, packets, None, initializers, false);
+            let wanted = emitters[list].as_mut().unwrap().statement(statement, &super::super::EmissionScopes::full(scopes, catalog), catalog, root, ids)?;
+            // Hoist closures are inserted after the list ends. Prepare their
+            // children now, while this statement's AST and packets are live.
+            let plans = LeafPlans::from_entries(functions.iter().map(|(span, nodes, shareable)| (span.start,
+                super::super::deferred::Leaf { arrow: false, suspension: 0, constructor: 0, estimated: nodes * 8, shareable: *shareable })));
+            let local_bodies = if wanted.is_empty() && initializers.is_empty() { Bodies::default() } else {
+                emit_reachable(source, std::slice::from_ref(statement), &super::super::EmissionScopes::full(scopes, catalog), catalog,
+                    Wanted::from_vec(wanted), plans, packets, None, initializers, false)
+            };
             for (id, body) in local_bodies.entries.into_iter().enumerate() {
                 if let Some(mut body) = body {
                     if let Some(body) = body.full_mut() {
@@ -163,20 +242,41 @@ pub(super) fn prepare(source: &str, legacy_timers: bool, selected: &[u32]) -> st
                     bodies.insert(ids[id], body);
                 }
             }
-            names.include(static_names);
             declarations.extend(declared);
             Ok(())
         }))?;
     if linker.catalog.functions.is_empty() { return Err("empty streamed catalog"); }
+    emitters.truncate(summary.lists.len());
+    for (id, emitter) in emitters.iter_mut().enumerate() {
+        emitter.get_or_insert_with(|| ListEmitter::new(&summary.lists[id], source.len() as u32)).resolve(&summary.lists[id]);
+    }
     for id in 1..emitters.len() {
         let mut body = emitters[id].take().unwrap().finish()?;
         body.source_end = linker.catalog.functions[id].end.byte;
         bodies.insert(id as u32, body.into());
     }
-    let root = emitters[0].take().unwrap().finish()?;
-    let catalog = linker.finish(&summary);
-    eprintln!("ferroscript-stream: lists={} statements={} fast_scan={} functions={} statement_bytes={} catalog_bytes={} fallback=none",
+    let mut root = emitters[0].take().unwrap().finish()?;
+    let mut catalog = linker.finish(&summary);
+    // Automatic discovery reserves a fixed, small function-ID prefix. Remove
+    // its unused tail once every actual header has landed. Scope IDs remain
+    // independent and need no renumbering.
+    let used = summary.lists.len();
+    if used < reserved {
+        let removed = (reserved - used) as u32;
+        catalog.functions.drain(used..reserved);
+        for f in &mut catalog.functions {
+            if let Some(parent) = &mut f.parent { if *parent >= reserved as u32 { *parent -= removed; } }
+        }
+        bodies.entries.drain(used.min(bodies.entries.len())..reserved.min(bodies.entries.len()));
+        for body in std::iter::once(&mut root).chain(bodies.entries.iter_mut().flatten().filter_map(|body| body.full_mut())) {
+            for source in &mut body.class_sources {
+                if let Some(id) = &mut source.3 { if *id >= reserved as u32 { *id -= removed; } }
+            }
+        }
+    }
+    eprintln!("ferroscript-stream: lists={} statements={} fast={} passes=1 functions={} statement_bytes={} catalog_bytes={} fallback=none",
         summary.lists.len(), replay.statements, summary.fast_statements, catalog.functions.len(), replay.peak_statement_bytes, replay.peak_catalog_bytes);
+    names.include_names(catalog.names.iter().map(|name| name.as_ref()));
     Ok(Prepared { catalog, root, bodies, names: names.finish(), declarations, deferred_root: false })
 }
 
@@ -185,16 +285,66 @@ mod tests {
     use super::*;
 
     #[test]
+    fn streamed_flat_statements_preserve_early_errors() {
+        for source in [
+            "'use strict'; var value = 010;",
+            "'use strict'; var value = '\\1';",
+            "'use strict'; implements = 1;",
+            "'use strict'; var \\u0069mplements = 1;",
+            "'use strict'; eval = 1;",
+            "'use strict'; arguments = 1;",
+            "'use strict'; delete missing;",
+            "let value; var value;",
+            "const value = 1; let value;",
+            "const value;",
+            "function f(a, a){ 'use strict'; }",
+            "'use strict'; function f(eval){}",
+            "({__proto__: null, __proto__: null});",
+            "new.target;",
+        ] {
+            assert!(prepare(source, false, &[]).is_err(), "{source}");
+            assert!(super::super::prepare_with_regions(source, false, false).is_err(), "oracle: {source}");
+        }
+    }
+
+    #[test]
+    fn automatic_streaming_removes_unused_function_slots() {
+        let original = include_str!("../../../tests/js/tier0-stream-finalize.js");
+        let source = original.replacen('{', &format!("{{/*{}*/", "padding ".repeat(5000)), 1);
+        for (source, selected) in [
+            (source, vec![original.find('{').unwrap() as u32]),
+            ("var n = 1; function f(){ return n; } print(f());".to_owned(), vec![]),
+        ] {
+            let automatic = prepare_automatically(&source, false).unwrap();
+            let explicit = prepare(&source, false, &selected).unwrap();
+            assert_eq!(automatic.catalog.functions.len(), explicit.catalog.functions.len());
+            assert_eq!(automatic.root.code, explicit.root.code);
+            assert_eq!(automatic.bodies.entries.len(), explicit.bodies.entries.len());
+            for (a, b) in automatic.bodies.entries.iter().zip(&explicit.bodies.entries) {
+                if let (Some(a), Some(b)) = (a.as_ref().and_then(|b| b.full()), b.as_ref().and_then(|b| b.full())) {
+                    assert_eq!(a.code, b.code);
+                    assert_eq!(a.class_sources, b.class_sources);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn streamed_executable_links_selected_headers_and_children() {
         let mut sources = vec![
             include_str!("../../../tests/js/tier0-stream-emission.js").to_owned(),
             include_str!("../../../tests/js/tier0-stream-packet-bindings.js").to_owned(),
+            include_str!("../../../tests/js/tier0-stream-finalize.js").to_owned(),
+            "var outside; ((arg)=>{ 'use strict'; var later = arg; function read(){ return later + outside + arg; } var arrow = () => arguments; return read(); })(3);".to_owned(),
+            "(function(arguments){ var read = () => arguments; return read(); })(9);".to_owned(),
+            "(function(){ let arguments = 9; var read = () => arguments; return read(); })();".to_owned(),
+            "(function(){ var read = () => arguments; var arguments; return read(); })(9);".to_owned(),
         ];
         if let Ok(path) = std::env::var("FERROSCRIPT_STREAM_EMISSION_ORACLE") {
             sources.push(std::fs::read_to_string(path).unwrap());
         }
         for source in sources {
-            let start = source.find("(function").unwrap();
+            let start = source.find("(function").or_else(|| source.find("((arg)")).unwrap();
             let selected = [(start + source[start..].find('{').unwrap()) as u32];
             let streamed = prepare(&source, false, &selected).unwrap();
             let whole = super::super::prepare_with_regions(&source, false, false).unwrap().unwrap();
@@ -204,6 +354,8 @@ mod tests {
                 let actual = streamed.catalog.functions.iter().find(|g| g.start.byte == f.start.byte && g.end.byte == f.end.byte).unwrap();
                 assert_eq!((actual.kind, actual.strict, actual.parameters, actual.length, actual.simple_parameters),
                     (f.kind, f.strict, f.parameters, f.length, f.simple_parameters), "function {}..{}", f.start.byte, f.end.byte);
+                assert_eq!((actual.needs_arguments, actual.captured_arguments, actual.needs_this, actual.implicit_arguments, actual.mapped_arguments),
+                    (f.needs_arguments, f.captured_arguments, f.needs_this, f.implicit_arguments, f.mapped_arguments), "context {}..{}", f.start.byte, f.end.byte);
                 let captures = |catalog: &PlacementCatalog, f: &crate::function_catalog::Function| {
                     let mut result: Vec<_> = catalog.captures[f.captures.start as usize..f.captures.end as usize].iter()
                         .map(|c| (catalog.name(c.name).to_owned(), c.scope().is_some_and(|s| s != catalog.functions[0].scope))).collect();
@@ -212,6 +364,12 @@ mod tests {
                 assert_eq!(captures(&streamed.catalog, actual), captures(&whole.catalog, f), "captures {}..{}", f.start.byte, f.end.byte);
             }
             assert!(streamed.bodies.get(&1).unwrap().full().unwrap().code.len() > 36);
+            let names = |prefix: crate::function_catalog::StaticNames| {
+                let mut result = Vec::new();
+                prefix.for_each(|units, _| result.push(units.to_vec()));
+                result
+            };
+            assert_eq!(names(streamed.names), names(whole.names), "static-name ABI");
         }
     }
 }

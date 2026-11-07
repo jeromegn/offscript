@@ -30,6 +30,7 @@ fn snapshots(source: &str, bodies: &[u32]) {
     let stream_arena = Allocator::new();
     let result = Parser::new(&stream_arena, source, SourceType::script()).parse_statements(bodies, &mut |event| {
         match event {
+            StatementEvent::Header { .. } => {}
             StatementEvent::Begin { body } => {
                 stack.push(body);
                 actual.insert(body, Vec::new());
