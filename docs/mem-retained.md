@@ -1,136 +1,136 @@
-# Startup: precompute embedded engine identities
+# Startup: read owned runtime bytes without a mapping copy
 
-Branch `agent/mem-retained`, based on `8719edc2`; opening merge of
-`test262/trunk` was already up to date. One deliverable: native engine cache
-hits no longer scan the embedded Wasm images. The parked nursery change stays
-reverted. The preceding store-owned module lifetime change remains intact.
+Branch `agent/mem-retained`. Opened with merge `4a3c6dce` from
+`test262/trunk`; precomputed engine hashes remain intact, and the parked
+idle engine-root release stays reverted.
 
-## Cost and change
+## Changes
 
-`engines::compile` previously passed each immutable embedded image through
-`sha256` before trying its native cache entry. The preparation probe's fixed
-seed uses RegExp, Intl and Temporal even for print(0), scanning 991,508 bytes
-per process. Sequential stores that reload an expired weak module repeat this
-work. The ASCII normalization seed does not load the normalizer.
+`670ed752` repairs stale integration-test initializers. Requests in debugger,
+delete-identifier and object-extensibility tests now provide `module: false`
+and an empty path. Four unoptimized-options fixtures inherit new engine fields
+from `Default`. `scripts/agent-cargo.sh check --tests` passes.
 
-`build.rs` now computes all four SHA-256 strings from the exact input files,
-with Cargo change tracking for each image. Each private engine Spec carries
-its generated identity. Cache lookup uses that string; only a cache miss
-passes the embedded image to Wasmtime. Filenames still bind the executable,
-exact Wasm SHA-256 and Wasmtime configuration. No artifact format, public API,
-unit identity, runtime behavior or guest code changed.
+The startup change addresses `RuntimeImage::read(keep = true)`. The public
+runtime API requires an independent mutable Wasm Vec, but previously verified
+a read-only mapping and then copied it into that Vec. The 1,502,770-byte
+runtime therefore temporarily occupied both file-backed and owned resident
+pages. Earlier attribution counted 366 destination-copy faults and 27 faults
+in the mapped checksum scan; see [fault-sites.md](fault-sites.md).
 
-Runtime fixed cost: four 16-byte string fields and 256 digest characters,
-plus alignment. Three warm seed loads avoid three temporary 64-byte digest
-Strings as well as the scans; cache-name allocation remains. The build script
-reads one image at a time (largest 350,163 bytes). There is no runtime cache,
-new root, queue, copied image, host/Wasm crossing or environment branch.
+Owned reads now use positional I/O directly into spare Vec capacity, then
+verify the existing checksum. Interrupted reads retry, partial reads advance
+only over initialized bytes, and EOF/errors drop the partial buffer. There is
+no preclear or second user-space copy. Metadata-only reads retain the mapped
+checksum path and allocate no runtime Wasm Vec. Native cache misses and
+non-Unix behavior are unchanged. No serialized format or cache identity changes.
 
-## Attribution
-
-Fresh release snapshots at the first stdout write, Bowser configuration,
-fixed caches warm. An LD_PRELOAD diagnostic saves smaps and present executable
-file pages from pagemap. These snapshots are live residency, not peak RSS.
-The same hook was used for both binaries. Fault addresses were recorded with
-`perf record -e page-faults:u -c 1 -d --call-graph fp --user-callchains`.
-Release callchains are partial; addresses independently identify the exact
-embedded blobs and the SHA-256 digest leaf. See the earlier frame-pointer
-allocation attribution in [fault-sites.md](fault-sites.md).
-
-| Host image region | Before / after resident KiB |
-| --- | ---: |
-| Text | 11,719.9 / 11,699.7 |
-| Read-only data | 3,146.1 / 2,262.5 |
-| Dynamic relocation records | 839.3 / 839.5 |
-| Relocated read-only data | 517.7 / 517.8 |
-
-Embedded regex/Temporal/Intl images have 16 directly attributed faults before,
-zero after. Their resident bytes fall from 991,508 to 134,015; neighboring
-accesses still bring in parts of those images. Whole host read-only residency
-falls 904,832 bytes (883.6 KiB). This establishes avoided host data touches.
-
-The remaining text floor spans Ferroscript (2.48 MB), core (1.79 MB), alloc
-(1.00 MB), Wast (0.67 MB), Wasmtime (0.62 MB), hashbrown (0.50 MB), parsers
-and other crates. Present bytes include cold neighbors from fault-around.
-Before-change fault leaves include memmove 452, sysmalloc 251, malloc 101,
-loader relocation 167, first minor GC 82 and funcref initialization 58.
-These are sample counts, not unique pages, allocation sizes or RSS.
-
-The public runtime image copy, module/type decoding, function references,
-manifest index and runtime instantiation remain. The ELF placement experiment
-is retained only in scratch; no placement annotations ship in this change.
-A DWARF attempt lost samples and found no usable hash stacks; it is excluded.
+Cost: one allocation of the recorded file length, one ordinary pread when the
+file is read in full, and one checksum scan of owned bytes. Multiple preads
+occur only for partial reads or interruption. Kernel copying into the required
+owned buffer remains. No new cache, retained root, queue, host/Wasm crossing,
+or allocator policy is introduced. Existing descriptors remain independent
+of replacement/eviction and concurrent file cursors.
 
 ## Measurements
 
-Release executables built through `scripts/agent-cargo.sh rustc --release`.
-One compiler/Rayon thread, quick units, CPU 18 or 19 under the host measurement
-flock. Source-cold inputs and warm fixed runtimes. Timings were noisy; no wall
-or CPU speedup is claimed. Scratch receipts and helpers: `target/host-floor/`.
+Release builds through `scripts/agent-cargo.sh rustc --release`. Warm fixed
+runtime/engine caches, source-cold preparation, one compiler/Rayon thread.
+Measurement receipts and scripts are in `target/runtime-read/`. Initial
+relative-cache-path runs were discarded; all reported runs use absolute work
+paths. Main reference resolves to the supplied `9ac4339f` binaries. An isolated
+baseline was rebuilt after the opening merge and initializer fixes, before the
+runtime read change. Both comparisons use identical probe source/configuration.
 
-Nine interleaved preparation pairs from `tools/rss-measure.py`: least peak RSS
-and median process minor faults. Reference is the supplied main probe
-(`9ac4339f`); page is nine interleaved release CLI pairs, copied runtime-only
-caches and identical checked output.
+Nine interleaved pairs on CPU 18 under the host measurement flock. Peak RSS
+is the least sample; faults are process `wait4` minor-fault medians:
 
-| Workload | Main / lane peak KiB | Main / lane faults |
+| Preparation | Main / lane peak KiB | Main / lane faults |
 | --- | ---: | ---: |
-| print(0) preparation | 34,300 / 34,968 | 2,170 / 2,115 |
-| dom-shim preparation | 34,944 / 34,840 | 2,244 / 2,168 |
-| base preparation | 80,564 / 78,620 | 19,142 / 19,013 |
-| page | 65,200 / 66,308 | 17,093 / 17,098 |
+| print(0) | 32,164 / 31,852 | 2,196 / 2,143 |
+| base | 78,512 / 77,716 | 19,180 / 19,120 |
+| TypeScript | 103,040 / 102,704 | 26,470 / 26,406 |
 
-Peak RSS is mixed against main. Independent seeds varied by several MiB;
-the page and print rows above must not be described as peak-memory wins.
-An isolated nine-pair comparison against this session's pre-change binary
-removes the preceding module-lifetime change:
+The isolated comparison measures today's change rather than earlier hashes
+and the opening trunk merge:
 
 | Preparation | Before / after peak KiB | Before / after faults |
 | --- | ---: | ---: |
-| print(0) | 32,516 / 31,260 | 2,182 / 2,176 |
-| dom-shim | 32,252 / 31,536 | 2,224 / 2,228 |
-| base | 76,372 / 74,996 | 19,058 / 19,066 |
+| print(0) | 32,324 / 32,468 | 2,167 / 2,137 |
+| base | 78,388 / 78,284 | 19,134 / 19,108 |
 
-Whole-process perf stat, interleaved on CPU 18, seven pairs for small inputs
-and three for base (startup is included):
+Process-fault savings are modest (30 for print, 26 for base); isolated RSS is
+mixed, so there is no established peak-memory win. Whole-process instructions
+on CPU 19, nine print pairs and three base pairs, main / before / after:
+print 78.598 / 76.027 / 75.961 million; base 931.999 / 928.623 / 928.607 million.
+Today's isolated print reduction is only 0.087%; do not attribute the larger
+main difference to this patch. Cycles and timings were noisy; no speedup is
+claimed. User-only perf faults fall about 400, but most destination faults
+moved into kernel I/O. Only the process counts above establish fewer faults.
 
-| Preparation | Main / pre-change / lane instructions, millions |
-| --- | ---: |
-| print(0) | 78.589 / 79.068 / 76.515 |
-| dom-shim | 81.550 / 82.036 / 79.491 |
-| base | 932.096 / 935.195 / 932.598 |
+`prepare-measure.py`, three pairs, includes instructions, cycles and faults.
+Bowser base total-window instructions main -> lane: 845.659 -> 844.874 million;
+print: 139,131 -> 136,705. Runtime loading is outside that window, so those
+changes reflect the other commits, not this read optimization.
 
-Print instructions improve 3.23% against the pre-change binary, 2.64% against
-main. The host-data and instruction reductions are the established wins.
-The standard vs-QuickJS run still trails QuickJS's small-script floor; its
-complete table is in `vsq-hashes.log` and `vsq-hashes/vs-quickjs.json`.
-Preparation-window measurements are recorded separately; they exclude the
-fixed seed and therefore are not the measurement of this startup saving.
-Three-pair base total windows: CLI 845.680 -> 848.426 million instructions,
-Bowser 845.724 -> 848.443 million (+0.32% against main, including the preceding
-module-lifetime change). Window faults: CLI 15,609 -> 15,642; Bowser
-15,655 -> 15,639. Print Bowser window instructions: 137,758 -> 138,006.
+ELF audit before -> after: file 64,482,544 -> 64,484,008 bytes; text
+37,407,216 -> 37,405,808; rodata unchanged at 9,781,248. The host image does
+not gain a large code/data section. A second nine-pair isolated run on CPU 19 found print faults 2,197 -> 2,125
+and base 19,144 -> 19,134. Least peak KiB: print 31,900 -> 34,488, base
+78,028 -> 74,984. This confirms the modest fault direction while showing why
+an RSS claim is unsupported.
 
-ELF size audit, pre-change -> lane probe: file 64,513,984 -> 64,515,832 bytes;
-executable sections 37,425,880 -> 37,425,752; rodata 9,783,424 -> 9,783,808.
-Reduced resident data is not reduced executable file size.
+`vs-quickjs.py`, CPU 19, seven runs; wall medians, least RSS:
+
+| Workload | F / Q wall s | F / Q RSS MiB | F / Q process faults |
+| --- | ---: | ---: | ---: |
+| print preparation | .014 / .002 | 31.5 / 15.6 | 2,149 / 232 |
+| dom-shim preparation | .015 / .002 | 32.3 / 15.6 | 2,220 / 268 |
+| base preparation | .176 / .157 | 76.5 / 34.9 | 19,117 / 8,605 |
+| TypeScript preparation | .248 / .228 | 100.4 / 66.3 | 26,353 / 16,638 |
+| page | .278 / .247 | 64.9 / 35.1 | 17,092 / 8,653 |
+
+The small fault reduction does not close the QuickJS gap. One prior harness
+CLI seed failed with stderr suppressed; its standalone retry and the complete
+fresh harness rerun succeeded. The original cause is unresolved; both logs
+remain in the scratch receipts. No page improvement is attributed to this
+change: ordinary metadata-only CLI startup retains its existing read path.
+
+The expected physical saving is the transient runtime-file mapping, not the
+required mutable Vec. Whole-process peak RSS can occur later, after this
+mapping would already have been dropped. Do not describe avoided copying or
+lower fault counts as a demonstrated peak-RSS win without paired evidence.
 
 ## Correctness and handoff
 
-- All five `engines::tests` pass: generated hashes match the embedded bytes,
-  overlapping-store ownership/reload, first use, all engines and missing host.
+- `check --tests` passes after the separate initializer repair.
+- Concurrent owned reads preserve mutation independence after replacement and
+  unlink/eviction (`stored_bytes_survive_replacement_and_eviction`).
+- New focused owned-read unit coverage checks 1-byte, 4,097-byte and 1 MiB
+  patterned buffers, independent mutation, and truncation after recording length.
+- Public-first and metadata-first runtime requests preserve public Wasm bytes,
+  shared metadata/lookups, and byte-identical compiled units.
+- Filtered `tier0-runtime-metadata` corpus passes at threshold 2 with
+  `FERROSCRIPT_CHECK_ENCODE=1`.
+- `git diff --check` and `scripts/agents.py check --path .` pass.
+
 - `check --lib --no-default-features` passes for the embedding configuration.
-- Filtered `tier0-eval-expressions` corpus passes at threshold 2, both compiler
-  optimization settings, with `FERROSCRIPT_CHECK_ENCODE=1`.
-- `scripts/agents.py check --path .` and `git diff --check` pass.
+- Test262 `language/statements/debugger`: 4/4 variants pass in both the default
+  and `FERROSCRIPT_AGENT_TEST_OPTIMIZED=1` settings.
 
-Integrator Test262 selections: `built-ins/RegExp/prototype/test`,
-`intl402/NumberFormat`, `built-ins/Temporal/Instant`,
-`built-ins/String/prototype/normalize`. No checkpoint gates or Test262 run here.
+Integrator selection: `language/statements/debugger` and
+`language/expressions/delete` exercise the initializer repair. Every cached
+runtime load exercises the I/O path; there is no new JavaScript behavior.
 
-Risk: a missing build-input dependency could stale a generated digest; all
-four inputs are explicitly tracked and the hash/content test checks them.
-Cache misses still compile the full embedded bytes. CLI print without engines
-has no expected algorithmic improvement. Broader code locality and bootstrap
-encoding work needs execution profiles; residency alone includes cold code.
-Next: integrator gates, then investigate the remaining host text floor.
+Risk is confined to owned cached-file reads. The unsafe Vec length update is
+bounded by spare capacity and the initialized prefix returned by rustix. A
+truncated file is rejected rather than exposing partially initialized bytes.
+Checksum validation still follows every successful read. Cold runtime builds
+continue owning their original Vec; public API mutability remains unchanged.
+
+Remaining startup costs: the public mutable runtime Vec, module/type decoding,
+function-reference initialization, guest bootstrap and GC, and the host text
+floor. The prior floor attribution assigns module decoding 61 faulting malloc
+pages plus string/table growth, type registration 50 pages, and funcref
+initialization 55 pages. Compact immutable module metadata deserves a separate
+measured experiment; this change makes no claim to remove those costs.

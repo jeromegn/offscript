@@ -4995,14 +4995,19 @@ impl RuntimeImage {
         match self {
             #[cfg(unix)]
             Self::File(file) => {
+                if keep {
+                    let bytes = file.read().context("reading stored runtime")?;
+                    ensure!(wasm_check(&bytes) == check, "stored runtime changed");
+                    return Ok(bytes);
+                }
                 if let Some(mapping) = file.map() {
                     let bytes = mapping.as_ref();
                     ensure!(wasm_check(bytes) == check, "stored runtime changed");
-                    return Ok(if keep { bytes.to_vec() } else { Vec::new() });
+                    return Ok(Vec::new());
                 }
                 let bytes = file.read().context("reading stored runtime")?;
                 ensure!(wasm_check(&bytes) == check, "stored runtime changed");
-                Ok(if keep { bytes } else { Vec::new() })
+                Ok(Vec::new())
             }
             Self::Owned(bytes) => {
                 ensure!(wasm_check(bytes) == check, "stored runtime changed");
