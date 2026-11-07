@@ -175,8 +175,8 @@ pub(super) fn prepare(source: &str, legacy_timers: bool, selected: &[u32]) -> st
     }
     let root = emitters[0].take().unwrap().finish()?;
     let catalog = linker.finish(&summary);
-    eprintln!("ferroscript-stream: lists={} statements={} functions={} statement_bytes={} catalog_bytes={} fallback=none",
-        summary.lists.len(), replay.statements, catalog.functions.len(), replay.peak_statement_bytes, replay.peak_catalog_bytes);
+    eprintln!("ferroscript-stream: lists={} statements={} fast_scan={} functions={} statement_bytes={} catalog_bytes={} fallback=none",
+        summary.lists.len(), replay.statements, summary.fast_statements, catalog.functions.len(), replay.peak_statement_bytes, replay.peak_catalog_bytes);
     Ok(Prepared { catalog, root, bodies, names: names.finish(), declarations, deferred_root: false })
 }
 
@@ -186,7 +186,10 @@ mod tests {
 
     #[test]
     fn streamed_executable_links_selected_headers_and_children() {
-        let mut sources = vec![include_str!("../../../tests/js/tier0-stream-emission.js").to_owned()];
+        let mut sources = vec![
+            include_str!("../../../tests/js/tier0-stream-emission.js").to_owned(),
+            include_str!("../../../tests/js/tier0-stream-packet-bindings.js").to_owned(),
+        ];
         if let Ok(path) = std::env::var("FERROSCRIPT_STREAM_EMISSION_ORACLE") {
             sources.push(std::fs::read_to_string(path).unwrap());
         }
