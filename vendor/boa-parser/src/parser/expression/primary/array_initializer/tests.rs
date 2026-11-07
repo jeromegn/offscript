@@ -5,7 +5,7 @@ use boa_ast::{
     expression::literal::{ArrayLiteral, Literal},
     Expression, Statement,
 };
-use boa_interner::{Interner, Sym};
+use ferroscript_interner::{Interner, Sym};
 use boa_macros::utf16;
 
 /// Checks an empty array.

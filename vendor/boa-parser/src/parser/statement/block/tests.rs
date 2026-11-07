@@ -16,7 +16,7 @@ use boa_ast::{
     statement::{Block, Return},
     Declaration, Expression, Statement, StatementListItem,
 };
-use boa_interner::Interner;
+use ferroscript_interner::Interner;
 use boa_macros::utf16;
 
 /// Helper function to check a block.

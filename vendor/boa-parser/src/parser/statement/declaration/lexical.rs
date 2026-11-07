@@ -20,7 +20,7 @@ use crate::{
 };
 use ast::operations::bound_names;
 use boa_ast::{self as ast, declaration::Variable, pattern::Pattern, Keyword, Punctuator};
-use boa_interner::{Interner, Sym};
+use ferroscript_interner::{Interner, Sym};
 use boa_profiler::Profiler;
 use rustc_hash::FxHashSet;
 

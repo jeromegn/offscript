@@ -4,7 +4,7 @@ use crate::{
     try_break,
     visitor::{VisitWith, Visitor, VisitorMut},
 };
-use boa_interner::{Interner, ToIndentedString, ToInternedString};
+use ferroscript_interner::{Interner, ToIndentedString, ToInternedString};
 use core::ops::ControlFlow;
 
 /// The `do...while` statement creates a loop that executes a specified statement until the

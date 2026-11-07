@@ -18,7 +18,7 @@ fn test_formatting(source: &'static str) {
 
     use crate::{Parser, Source};
     use boa_ast::scope::Scope;
-    use boa_interner::{Interner, ToInternedString};
+    use ferroscript_interner::{Interner, ToInternedString};
     let source = &source[1..];
 
     // Find out how much the code is indented

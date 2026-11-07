@@ -8,7 +8,7 @@ use crate::{
     source::ReadChar,
 };
 use boa_ast::{statement::Return, Keyword, Punctuator};
-use boa_interner::Interner;
+use ferroscript_interner::Interner;
 use boa_profiler::Profiler;
 
 /// Return statement parsing

@@ -5,7 +5,7 @@ use crate::{
     try_break,
     visitor::{VisitWith, Visitor, VisitorMut},
 };
-use boa_interner::{Interner, Sym, ToInternedString};
+use ferroscript_interner::{Interner, Sym, ToInternedString};
 use core::ops::ControlFlow;
 
 /// Template literals are string literals allowing embedded expressions.

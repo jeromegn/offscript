@@ -26,7 +26,7 @@ use boa_ast::{
     statement::{If, Return},
     Expression, Script, Statement, StatementList, StatementListItem,
 };
-use boa_interner::Interner;
+use ferroscript_interner::Interner;
 use boa_macros::utf16;
 
 /// Checks that the given JavaScript string gives the expected expression.

@@ -29,7 +29,7 @@ use boa_ast::{
     scope::Scope,
     Position, StatementList,
 };
-use boa_interner::Interner;
+use ferroscript_interner::Interner;
 use rustc_hash::FxHashSet;
 use std::path::Path;
 

@@ -8,7 +8,7 @@ use crate::{
     expression::{Expression, Identifier},
     join_nodes, Declaration,
 };
-use boa_interner::{Interner, ToIndentedString};
+use ferroscript_interner::{Interner, ToIndentedString};
 use core::ops::ControlFlow;
 
 use super::{FormalParameterList, FunctionBody};

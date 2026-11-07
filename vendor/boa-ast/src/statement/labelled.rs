@@ -4,7 +4,7 @@ use crate::{
     visitor::{VisitWith, Visitor, VisitorMut},
     Statement,
 };
-use boa_interner::{Interner, Sym, ToIndentedString, ToInternedString};
+use ferroscript_interner::{Interner, Sym, ToIndentedString, ToInternedString};
 use core::ops::ControlFlow;
 
 /// The set of Parse Nodes that can be preceded by a label, as defined by the [spec].

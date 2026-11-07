@@ -18,7 +18,7 @@ use crate::expression::Expression;
 use crate::function::PrivateName;
 use crate::try_break;
 use crate::visitor::{VisitWith, Visitor, VisitorMut};
-use boa_interner::{Interner, Sym, ToInternedString};
+use ferroscript_interner::{Interner, Sym, ToInternedString};
 use core::ops::ControlFlow;
 
 /// A property access field.

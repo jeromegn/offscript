@@ -1,7 +1,7 @@
 //! Compatibility syntax for tiered direct and indirect eval.
 use anyhow::{Result, anyhow};
 use boa_ast::{Script, scope::Scope};
-use boa_interner::Interner;
+use ferroscript_interner::Interner;
 use boa_parser::{Parser, Source};
 
 pub(crate) fn parse(source: &str, interner: &mut Interner) -> Result<Script> {

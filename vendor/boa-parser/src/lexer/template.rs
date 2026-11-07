@@ -5,7 +5,7 @@ use crate::{
     source::ReadChar,
 };
 use boa_ast::{Position, Span};
-use boa_interner::{Interner, Sym};
+use ferroscript_interner::{Interner, Sym};
 use boa_profiler::Profiler;
 use std::io::{self, ErrorKind};
 

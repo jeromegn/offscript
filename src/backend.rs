@@ -406,7 +406,7 @@ fn start_scripts_options(
     if !runtime && !scripts.iter().any(frontend::Script::uses_with) {
         jawsm::object_environments::strip(&mut module);
     }
-    let mut translator = WasmTranslator::new(boa_interner::Interner::default(), module);
+    let mut translator = WasmTranslator::new(ferroscript_interner::Interner::default(), module);
     translator.may_use_regexp = may_use_regexp;
     translator.may_use_normalizer = may_use_normalizer;
     translator.may_use_temporal = may_use_temporal;

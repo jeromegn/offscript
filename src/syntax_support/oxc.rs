@@ -234,7 +234,7 @@ mod tests {
             let arena = oxc_allocator::Allocator::default();
             let program =
                 crate::early_errors::checked(&arena, source, false, Default::default()).unwrap();
-            let mut interner = boa_interner::Interner::default();
+            let mut interner = ferroscript_interner::Interner::default();
             let script = boa_parser::Parser::new(boa_parser::Source::from_bytes(source))
                 .parse_script(&boa_ast::scope::Scope::default(), &mut interner)
                 .unwrap();

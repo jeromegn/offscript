@@ -15,7 +15,7 @@ use boa_ast::{
     function::{FormalParameterList, FunctionBody},
     Script,
 };
-use boa_interner::{Interner, Sym, ToInternedString};
+use ferroscript_interner::{Interner, Sym, ToInternedString};
 use tarnik_ast::{WasmType, WatFunction, WatInstruction as W};
 
 use crate::{function_source::FunctionSources, Identifier, Nullable, WasmTranslator};

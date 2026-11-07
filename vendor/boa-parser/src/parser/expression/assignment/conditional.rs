@@ -16,7 +16,7 @@ use crate::{
     source::ReadChar,
 };
 use boa_ast::{expression::operator::Conditional, Expression, Punctuator};
-use boa_interner::Interner;
+use ferroscript_interner::Interner;
 use boa_profiler::Profiler;
 
 /// Conditional expression parsing.

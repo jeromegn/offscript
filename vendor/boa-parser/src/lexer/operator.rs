@@ -3,7 +3,7 @@
 use crate::lexer::{Cursor, Error, Token, TokenKind, Tokenizer};
 use crate::source::ReadChar;
 use boa_ast::{Position, Punctuator, Span};
-use boa_interner::Interner;
+use ferroscript_interner::Interner;
 use boa_profiler::Profiler;
 
 /// `vop` tests the next token to see if we're on an assign operation of just a plain binary operation.

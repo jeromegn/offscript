@@ -8,7 +8,7 @@ use crate::{
     visitor::{VisitWith, Visitor, VisitorMut},
     StatementList,
 };
-use boa_interner::{Interner, ToIndentedString, ToInternedString};
+use ferroscript_interner::{Interner, ToIndentedString, ToInternedString};
 use core::ops::ControlFlow;
 
 /// A case clause inside a [`Switch`] statement, as defined by the [spec].

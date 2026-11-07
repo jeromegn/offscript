@@ -1029,7 +1029,7 @@ mod tests {
     /// The names a script binds below its top level, sorted, or None for a
     /// script with `with` or direct eval (vendor/jawsm/src/global_names.rs).
     fn nested(source: &str) -> Option<Vec<String>> {
-        let mut interner = boa_interner::Interner::default();
+        let mut interner = ferroscript_interner::Interner::default();
         let script = boa_parser::Parser::new(boa_parser::Source::from_bytes(source))
             .parse_script(&boa_ast::scope::Scope::new_global(), &mut interner)
             .unwrap();

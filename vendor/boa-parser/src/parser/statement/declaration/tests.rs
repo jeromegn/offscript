@@ -4,7 +4,7 @@ use boa_ast::{
     expression::literal::Literal,
     statement::Block, Declaration, Statement,
 };
-use boa_interner::{Interner, Sym};
+use ferroscript_interner::{Interner, Sym};
 use boa_macros::utf16;
 
 /// Checks `var` declaration parsing.

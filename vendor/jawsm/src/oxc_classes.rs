@@ -42,7 +42,7 @@ pub(crate) struct Class {
     instance_slots: i32,
 }
 impl Class {
-    pub(crate) fn private_layout(&self, translator: &mut WasmTranslator) -> Vec<(boa_interner::Sym, i32, i32, i32)> {
+    pub(crate) fn private_layout(&self, translator: &mut WasmTranslator) -> Vec<(ferroscript_interner::Sym, i32, i32, i32)> {
         self.private.iter().enumerate().map(|(slot, (key, kind, storage))| {
             (translator.interner.get_or_intern(key.as_slice()), slot as i32, *kind, *storage)
         }).collect()

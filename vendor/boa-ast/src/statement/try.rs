@@ -8,7 +8,7 @@ use crate::{
     declaration::Binding,
     statement::{Block, Statement},
 };
-use boa_interner::{Interner, ToIndentedString, ToInternedString};
+use ferroscript_interner::{Interner, ToIndentedString, ToInternedString};
 use core::ops::ControlFlow;
 
 /// The `try...catch` statement marks a block of statements to try and specifies a response

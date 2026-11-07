@@ -1801,7 +1801,7 @@ mod tests {
                 module.unit_data_base = Some(module.data_offset);
                 module.unit_lazy_sites = Some(Vec::new());
                 module.pack_data();
-                let mut translator = jawsm::WasmTranslator::new(boa_interner::Interner::default(), module);
+                let mut translator = jawsm::WasmTranslator::new(ferroscript_interner::Interner::default(), module);
                 let emitted = super::emit(prepared, &mut translator, &source, (42, 7), 2, 0, 0).unwrap().unwrap();
                 (emitted.root, emitted.directory, emitted.count, translator.module.take_packed_data())
             };
@@ -1873,7 +1873,7 @@ mod tests {
                         if compact { module.stage_compact_packed_data(); }
                         else if staged { module.stage_packed_data(); } else { module.pack_data(); }
                     }
-                    let mut translator = jawsm::WasmTranslator::new(boa_interner::Interner::default(), module);
+                    let mut translator = jawsm::WasmTranslator::new(ferroscript_interner::Interner::default(), module);
                     let emitted = super::emit(prepared, &mut translator, source, (42, 7), 2, id_base, 0)
                         .unwrap().expect("emitted fixture");
                     super::super::DIRECT_ROOT_PLAN_ORACLE.with(|force| force.set(previous));

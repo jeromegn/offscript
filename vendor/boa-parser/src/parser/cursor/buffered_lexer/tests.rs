@@ -2,7 +2,7 @@ use crate::{
     lexer::{Token, TokenKind},
     parser::cursor::BufferedLexer,
 };
-use boa_interner::Interner;
+use ferroscript_interner::Interner;
 use boa_macros::utf16;
 
 #[test]

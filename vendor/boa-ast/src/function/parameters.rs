@@ -6,7 +6,7 @@ use crate::{
     visitor::{VisitWith, Visitor, VisitorMut},
 };
 use bitflags::bitflags;
-use boa_interner::{Interner, Sym, ToInternedString};
+use ferroscript_interner::{Interner, Sym, ToInternedString};
 use core::ops::ControlFlow;
 use rustc_hash::FxHashSet;
 

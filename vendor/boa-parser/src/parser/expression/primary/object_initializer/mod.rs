@@ -41,7 +41,7 @@ use boa_ast::{
     property::{MethodDefinitionKind, PropertyName as PropertyNameNode},
     Expression, Keyword, Punctuator,
 };
-use boa_interner::{Interner, Sym};
+use ferroscript_interner::{Interner, Sym};
 use boa_profiler::Profiler;
 
 /// Parses an object literal.

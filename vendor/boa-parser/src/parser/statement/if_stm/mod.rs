@@ -15,7 +15,7 @@ use boa_ast::{
     statement::{Block, If},
     Declaration, Keyword, Punctuator, StatementListItem,
 };
-use boa_interner::Interner;
+use ferroscript_interner::Interner;
 use boa_profiler::Profiler;
 
 /// If statement parsing.
