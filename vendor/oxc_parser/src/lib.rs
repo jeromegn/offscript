@@ -232,6 +232,11 @@ pub struct ParserReturn<'a> {
     /// Validated body facts, consumed by engine-only scope/catalog adapters.
     /// Sorted by body start; no scratch arena reference survives here.
     pub preparsed_scopes: Vec<oxc_ast::preparse::ScopeSummary<'a>>,
+
+    /// Binding/reference construction counts for semantic capacity hints.
+    /// Include validated packets and cloned fallback bodies. Speculative nodes
+    /// and duplicate declarations can over-count; these are not semantic IDs.
+    pub semantic_identifiers: (u32, u32),
 }
 
 /// Parse options
@@ -302,6 +307,7 @@ pub struct ParseOptions {
     pub preparse_function_body: Option<fn(&oxc_ast::ast::Program<'_>) -> Option<FunctionBodySummary>>,
 
     /// Engine-only syntax handler for a conservative, AST-free subtree grammar.
+    /// Unsupported bodies use the enclosing full parser and semantic checker.
     /// Requires consuming scope packets exactly as for `preparse_function_body`.
     pub preparse_syntax_only: bool,
 }
@@ -382,7 +388,7 @@ mod parser_parse {
     /// UniquePromise's normal single-parser rule).
     pub(super) fn summarize_function<'main>(
         allocator: &Allocator,
-        target: &'main Allocator,
+        target_ast: &ParserAstBuilder<'main>,
         source: &str,
         source_type: SourceType,
         mut options: ParseOptions,
@@ -398,6 +404,7 @@ mod parser_parse {
     ) -> Option<(Span, Result<FunctionBodySummary, oxc_allocator::ArenaBox<'main, oxc_ast::ast::FunctionBody<'main>>>, bool)> {
         use oxc_allocator::{ArenaVec, CloneIn};
         use oxc_ast::ast::*;
+        let target = target_ast.allocator();
         let profile = options.measure_function_bodies;
         options.preparse_function_body = None;
         options.preparse_literal_functions = false;
@@ -410,7 +417,6 @@ mod parser_parse {
         parser.summary_cache = std::mem::take(cache);
         let result = (|| {
         if options.preparse_syntax_only {
-            let checkpoint = parser.checkpoint();
             let errors = parser.errors_count();
             let rejection = std::cell::Cell::new("token");
             if let Some(summary) = parser.syntax_only_summary(start, params, id, kind, arrow, &rejection)
@@ -421,13 +427,11 @@ mod parser_parse {
             if profile {
                 eprintln!("preparse syntax fallback start={start} offset={} token={:?} reason={}", parser.cur_start(), parser.cur_kind(), rejection.get());
             }
-            // A failed parent must be retried by the enclosing full parser.
-            // Reuse the validated children there instead of building a scratch
-            // tree which would immediately be discarded with its parent.
-            if parser.summary_cache.has_child_in(body_start, parser.cur_start()) {
-                return None;
-            }
-            parser.rewind(checkpoint);
+            // Unsupported syntax stays in the enclosing parser, whose final
+            // semantic pass validates it in its actual lexical context. Avoid
+            // parsing a second AST here and cloning it into the main arena.
+            // Validated children remain cached for the eager parent to visit.
+            return None;
         }
         let id = id.map(|id| id.clone_in(allocator));
         let params = oxc_allocator::ArenaBox::new_in(params.clone_in(allocator), &parser);
@@ -467,6 +471,8 @@ mod parser_parse {
                     },
                     _ => unreachable!(),
                 };
+                let (bindings, references) = parser.ast.identifier_counts();
+                target_ast.include_identifiers(bindings, references);
                 Err(body.clone_in(target))
             }
         };
@@ -845,13 +851,19 @@ impl<'a, C: ParserConfig> ParserImpl<'a, C> {
         config: C,
         unique: UniquePromise,
     ) -> Self {
+        // Bounded, uninitialized capacity for data-only body packets. Reserving
+        // before filling avoids copying a source-sized table at growth points.
+        // Scratch and ordinary parses retain their allocation-free empty lists.
+        let summary_capacity = if options.preparse_function_body.is_some() && source_text.len() >= 128 * 1024 {
+            (source_text.len() / 128).min(32_768)
+        } else { 0 };
         Self {
             options,
             function_body_allocations: Vec::new(),
-            preparsed_functions: Vec::new(),
+            preparsed_functions: Vec::with_capacity(summary_capacity),
             preparsed_syntax_only: 0,
             preparsed_names: Vec::new(),
-            preparsed_scopes: Vec::new(),
+            preparsed_scopes: Vec::with_capacity(summary_capacity),
             function_scratch: None,
             summary_cache: preparse::SummaryCache::default(),
             scratch_root: None,
@@ -957,7 +969,12 @@ impl<'a, C: ParserConfig> ParserImpl<'a, C> {
         // child headers. Consumers address both kinds by source-start search.
         self.preparsed_scopes.sort_unstable_by_key(|packet| packet.span.start);
 
+        let (mut bindings, references) = self.ast.identifier_counts();
+        for packet in &self.preparsed_scopes {
+            bindings = bindings.saturating_add(packet.declarations.len() as u32);
+        }
         ParserReturn {
+            semantic_identifiers: (bindings, references),
             program,
             module_record,
             diagnostics: errors,
