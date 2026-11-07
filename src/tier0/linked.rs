@@ -36,19 +36,33 @@ pub(crate) fn append(wasm: &mut Vec<u8>, module: &WatModule, start: u32, names: 
     }
     let mut uses: Vec<_> = flags.into_iter().filter(|(_, flags)| *flags != 0).collect();
     uses.sort_unstable_by_key(|&(at, _)| at);
-    // Count before emission so the final Vec is reserved exactly once. Neither
-    // pass materializes records or an intermediate encoded byte buffer.
-    let mut payload = 8;
-    encode_relocations(module, start, |_| payload += 1)?;
-    wasm.reserve(payload + uses.len() * 5 + SECTION.len() + NAMES_SECTION.len() + 14);
-    section_header(wasm, SECTION, payload)?;
+    // Emit once, reserving a five-byte section length slot in the output.
+    // Compact that header with one bulk move afterward,
+    // instead of traversing and encoding every relocation twice.
+    use wasm_encoder::Encode;
+    wasm.reserve(module.unit_data_relocations.len() + uses.len() * 5 + SECTION.len() + NAMES_SECTION.len() + 22);
+    wasm.push(0);
+    let header = wasm.len();
+    wasm.extend([0; 5]);
+    let payload = wasm.len();
+    SECTION.encode(wasm);
     wasm.extend(u32::try_from(directory)?.checked_sub(start).context("tier0 directory precedes data")?.to_le_bytes());
     wasm.extend(u32::try_from(count)?.to_le_bytes());
     encode_relocations(module, start, |byte| wasm.push(byte))?;
+    let length = u32::try_from(wasm.len() - payload)?;
+    let mut encoded = [0; 5];
+    let mut size = 0;
+    varint(u64::from(length), &mut |byte| { encoded[size] = byte; size += 1; });
+    wasm.copy_within(payload.., header + size);
+    wasm.truncate(wasm.len() - (5 - size));
+    wasm[header..header + size].copy_from_slice(&encoded[..size]);
     if !uses.is_empty() {
         section_header(wasm, NAMES_SECTION, uses.len() * 5)?;
         for (at, flags) in uses { wasm.extend(at.to_le_bytes()); wasm.push(u8::from(flags == 1)); }
     }
+    // The immutable unit outlives preparation. Do not retain geometric growth
+    // capacity just to avoid the encoder's second pass.
+    wasm.shrink_to_fit();
     Ok(())
 }
 
@@ -69,15 +83,32 @@ fn emit_run(token: u64, count: u32, emit: &mut impl FnMut(u8)) {
 }
 
 fn encode_relocations(module: &WatModule, start: u32, mut emit: impl FnMut(u8)) -> Result<()> {
+    // Dispatch once, keeping the packed kind in its original two-bit form.
+    // The general iterator expands it to a mask, which this encoder would
+    // immediately convert back for every operand in both passes.
+    match &module.unit_data_relocations {
+        tarnik_ast::DataRelocations::Compact(words) => encode_tokens(words.iter().map(|&word| {
+            let at = (word & 0x3fff_ffff).checked_sub(start).context("tier0 relocation precedes data")?;
+            Ok((at, u64::from(word >> 30)))
+        }), &mut emit),
+        tarnik_ast::DataRelocations::Wide(words) => encode_tokens(words.iter().map(|&(at, mask)| {
+            let at = u32::try_from(at)?.checked_sub(start).context("tier0 relocation precedes data")?;
+            let kind = match mask {
+                0 => 0, 0x8000_0000 => 1, 1 => 2, 2 => 3,
+                _ => anyhow::bail!("invalid tier0 relocation kind"),
+            };
+            Ok((at, kind))
+        }), &mut emit),
+    }
+}
+
+#[inline]
+fn encode_tokens(words: impl Iterator<Item = Result<(u32, u64)>>, mut emit: impl FnMut(u8)) -> Result<()> {
     let mut previous = 0_i64;
     let mut pending = None;
     let mut count = 0_u32;
-    for (at, mask) in module.unit_data_relocations.iter() {
-        let at = u32::try_from(at)?.checked_sub(start).context("tier0 relocation precedes data")?;
-        let kind = match mask {
-            0 => 0, 0x8000_0000 => 1, 1 => 2, 2 => 3,
-            _ => anyhow::bail!("invalid tier0 relocation kind"),
-        };
+    for word in words {
+        let (at, kind) = word?;
         let delta = i64::from(at) - previous;
         previous = i64::from(at);
         let token = (((delta << 1) ^ (delta >> 63)) as u64) << 3 | kind << 1;
@@ -115,6 +146,26 @@ struct Records<'a> {
 }
 
 impl Records<'_> {
+    // Validate an entire arithmetic run by its endpoints. In particular,
+    // namespace binding need not expand runs of ordinary data addresses.
+    #[inline(always)]
+    fn next_run(&mut self) -> Result<Option<(u32, i64, u32, u32)>> {
+        if self.bytes.is_empty() && self.remaining == 0 { return Ok(None); }
+        let (at, kind) = self.read()?;
+        if self.remaining == 0 {
+            self.at = at;
+            return Ok(Some((at, 0, kind, 1)));
+        }
+        let count = self.remaining + 1;
+        let delta = if self.compact { self.delta } else { 0 };
+        let end = delta.checked_mul(i64::from(self.remaining))
+            .and_then(|distance| i64::from(at).checked_add(distance))
+            .context("tier0 relocation address overflow")?;
+        self.at = u32::try_from(end).context("tier0 relocation address overflow")?;
+        self.remaining = 0;
+        Ok(Some((at, delta, kind, count)))
+    }
+
     #[inline(always)]
     fn read(&mut self) -> Result<(u32, u32)> {
         if !self.compact {
@@ -125,14 +176,18 @@ impl Records<'_> {
         if self.remaining == 0 {
             let token = read_varint(&mut self.bytes)?;
             let zigzag = token >> 3;
-            ensure!(zigzag <= u64::from(u32::MAX) * 2, "tier0 relocation delta overflow");
             self.delta = (zigzag >> 1) as i64 ^ -((zigzag & 1) as i64);
             self.kind = [0, 0x8000_0000, 1, 2][((token >> 1) & 3) as usize];
             self.remaining = if token & 1 == 0 { 1 } else {
                 u32::try_from(read_varint(&mut self.bytes)?)?.checked_add(3).context("tier0 relocation run overflow")?
             };
         }
-        self.at = u32::try_from(i64::from(self.at) + self.delta).context("tier0 relocation address overflow")?;
+        // A delta wider than u32 cannot produce a valid u32 address. Keep
+        // its diagnostic on the cold conversion-error path.
+        self.at = u32::try_from(i64::from(self.at) + self.delta).with_context(|| {
+            if self.delta.unsigned_abs() > u64::from(u32::MAX) { "tier0 relocation delta overflow" }
+            else { "tier0 relocation address overflow" }
+        })?;
         self.remaining -= 1;
         Ok((self.at, self.kind))
     }
@@ -176,19 +231,26 @@ impl Data {
     pub(crate) fn validate(&self, wasm: &[u8], data: &[u8], functions: usize) -> Result<()> {
         ensure!(self.count as usize == functions, "tier0 directory/descriptor count mismatch");
         ensure!((self.directory as usize).checked_add(self.count as usize * 4).is_some_and(|end| end <= data.len()), "tier0 directory outside data");
-        for record in self.records(wasm)? {
-            let (at, mask) = record?;
+        if self.compact {
+            return validate_compact(wasm.get(self.relocations.clone()).context("tier0 relocation section missing")?, data.len());
+        }
+        let mut records = self.records(wasm)?;
+        while let Some((at, _, mask, _)) = records.next_run()? {
             ensure!(mask == 0 || mask == 0x8000_0000 || mask == 1 || mask == 2, "invalid tier0 relocation kind");
-            ensure!((at as usize).checked_add(4).is_some_and(|end| end <= data.len()), "tier0 relocation outside data");
+            let last = at.max(records.at) as usize;
+            ensure!(last.checked_add(4).is_some_and(|end| end <= data.len()), "tier0 relocation outside data");
         }
         Ok(())
     }
 
     pub(crate) fn bind_namespace(&self, wasm: &[u8], data: &mut [u8], namespace: u32) -> Result<()> {
-        for record in self.records(wasm)? {
-            let (at, kind) = record?;
+        let mut records = self.records(wasm)?;
+        while let Some((at, delta, kind, count)) = records.next_run()? {
             if kind == 2 {
-                data.get_mut(at as usize..at as usize + 4).context("tier0 namespace outside data")?.copy_from_slice(&namespace.to_le_bytes());
+                for index in 0..count {
+                    let at = (i64::from(at) + delta * i64::from(index)) as usize;
+                    data.get_mut(at..at + 4).context("tier0 namespace outside data")?.copy_from_slice(&namespace.to_le_bytes());
+                }
             }
         }
         Ok(())
@@ -197,7 +259,9 @@ impl Data {
     pub(crate) fn relocate(&self, wasm: &[u8], data: &mut [u8], start: u32, code_base: u32, physical_code_base: u32, namespace: u32, address: impl Fn(u32) -> Result<u32>) -> Result<()> {
         for record in self.records(wasm)? {
             let (at, mask) = record?;
-            ensure!(mask == 0 || mask == 0x8000_0000 || mask == 1 || mask == 2, "invalid tier0 relocation tag");
+            if !self.compact {
+                ensure!(mask == 0 || mask == 0x8000_0000 || mask == 1 || mask == 2, "invalid tier0 relocation tag");
+            }
             let word = data.get_mut(at as usize..at as usize + 4).context("tier0 relocation outside data")?;
             let value = u32::from_le_bytes((&*word).try_into()?);
             if mask == 2 {
@@ -219,6 +283,32 @@ impl Data {
         }
         Ok(())
     }
+}
+
+// Validation consumes only addresses: do not expand kinds, iterator results,
+// or individual elements of a run just to check the immutable section.
+fn validate_compact(mut bytes: &[u8], data_len: usize) -> Result<()> {
+    if bytes.is_empty() { return Ok(()); }
+    let limit = data_len.checked_sub(4).context("tier0 relocation outside data")?
+        .min(u32::MAX as usize) as i64;
+    let mut at = 0_i64;
+    while !bytes.is_empty() {
+        let token = read_varint(&mut bytes)?;
+        let zigzag = token >> 3;
+        let delta = (zigzag >> 1) as i64 ^ -((zigzag & 1) as i64);
+        // Varints are at most 42 bits, so adding a delta to a previously
+        // checked u32 address cannot overflow i64.
+        at += delta;
+        ensure!(at >= 0 && at <= limit, "tier0 relocation outside data");
+        if token & 1 != 0 {
+            let count = u32::try_from(read_varint(&mut bytes)?)?.checked_add(3)
+                .context("tier0 relocation run overflow")?;
+            at = delta.checked_mul(i64::from(count - 1)).and_then(|distance| at.checked_add(distance))
+                .context("tier0 relocation address overflow")?;
+            ensure!(at >= 0 && at <= limit, "tier0 relocation outside data");
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -248,6 +338,16 @@ mod tests {
 
     #[test]
     fn compact_wire_linking_matches_legacy() {
+        for records in [vec![(1, 2); 4], vec![(1, 2), (5, 2), (9, 2), (13, 2)],
+            vec![(13, 2), (9, 2), (5, 2), (1, 2)]] {
+            let wasm = wire(&records);
+            let parsed = Data::read(&wasm).unwrap().unwrap();
+            let mut data = [0; 17];
+            parsed.validate(&wasm, &data, 0).unwrap();
+            parsed.bind_namespace(&wasm, &mut data, 42).unwrap();
+            for (at, _) in records { assert_eq!(&data[at..at + 4], &42_u32.to_le_bytes()); }
+            assert!(parsed.validate(&wasm, &[0; 4], 0).is_err());
+        }
         let mut module = WatModule::new();
         module.unit_data_relocations = vec![(1, 0), (5, 0x8000_0000), (9, 1), (13, 2), (17, 0)].into();
         let mut data = vec![0; 24];
@@ -280,7 +380,22 @@ mod tests {
             let mut records = Records { bytes: &bytes, compact: true, at: 0, delta: 0, kind: 0, remaining: 0 };
             assert!(records.next().unwrap().is_err(), "{bytes:?}");
             assert!(records.next().is_none());
+            assert!(validate_compact(&bytes, 64).is_err());
         }
+        // Valid first operands cannot hide a later run address overflow.
+        for (token, count) in [(32, u32::MAX), (24, 3)] {
+            let mut bytes = Vec::new();
+            emit_run(token, count, &mut |byte| bytes.push(byte));
+            let mut records = Records { bytes: &bytes, compact: true, at: 0, delta: 0, kind: 0, remaining: 0 };
+            assert!(records.next_run().is_err());
+            assert!(validate_compact(&bytes, 64).is_err());
+        }
+        let mut bytes = vec![64]; // first address 4
+        emit_run(8, 6, &mut |byte| bytes.push(byte)); // descending through zero
+        let mut records = Records { bytes: &bytes, compact: true, at: 0, delta: 0, kind: 0, remaining: 0 };
+        assert!(records.next_run().unwrap().is_some());
+        assert!(records.next_run().is_err());
+        assert!(validate_compact(&bytes, 64).is_err());
         let mut wasm = wire(&[]);
         let duplicate = wire(&[]);
         wasm.extend_from_slice(&duplicate[8..]);
@@ -306,6 +421,15 @@ mod tests {
         module.unit_data_relocations = compact.clone();
         let mut actual = Vec::new();
         append(&mut actual, &module, 100, &[], Some((200, 0))).unwrap();
+        // Header compaction must retain the previous canonical wire bytes.
+        let mut payload = 8;
+        encode_relocations(&module, 100, |_| payload += 1).unwrap();
+        let mut counted = Vec::new();
+        section_header(&mut counted, SECTION, payload).unwrap();
+        counted.extend(100_u32.to_le_bytes());
+        counted.extend(0_u32.to_le_bytes());
+        encode_relocations(&module, 100, |byte| counted.push(byte)).unwrap();
+        assert_eq!(actual, counted);
         module.unit_data_relocations = DataRelocations::Wide(expected.clone());
         let mut wide_bytes = Vec::new();
         append(&mut wide_bytes, &module, 100, &[], Some((200, 0))).unwrap();
