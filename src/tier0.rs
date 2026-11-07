@@ -15,6 +15,7 @@ use tarnik_ast::{WatModule, WatFunction, WatInstruction as W, WasmType as T};
 
 mod catalog;
 mod prepare;
+mod stream_scope;
 pub(crate) mod direct;
 mod direct_eval;
 mod census;

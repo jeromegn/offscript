@@ -1,124 +1,135 @@
-# Incremental eager statement parsing
+# Streaming preparation: binding pre-scan
 
-Branch `agent/mem-prep`; merged `test262/trunk` in `7a978b4b`.
-This session delivers the parser API and its ownership/grammar tests.
-**Preparation does not use it yet. The 55 MiB / 13k-fault target is unmet.**
-The earlier statement-region experiment remains opt-in and disabled by default.
+Branch `agent/mem-prep`; session merge `42406ff0` brought in `910c4b9f`.
+`acb0f56b` preserves production deferred-body packets while streaming. This
+session also wires an **off-by-default binding pre-scan** into preparation.
+**Catalog construction and bytecode emission still use the whole-file fallback.
+The end-to-end RSS/fault goal is not achieved.**
 
-## Interface and ownership
+## Interface, ownership and current scope
 
-`oxc_parser::Parser::parse_statements(body_starts, callback)` streams the script
-root and selected function bodies. `body_starts` contains sorted, unique source
-offsets of opening braces, supplied by the consumer's future pre-scan. This
-covers base.js's ordinary IIFE (byte 30) and TypeScript's arrow IIFE (byte 838).
-Other function bodies remain ordinary, indivisible AST subtrees of a statement.
+Set `FERROSCRIPT_STREAM_SCOPE_BODIES=30` for base.js or `838` for TypeScript;
+values are sorted opening-brace byte offsets. An empty value scans only the
+script root. Offset selection remains explicit, not a source-name heuristic.
+Every opt-in attempt logs a fallback reason; successful scans log
+`fallback=summary-only` and their statement/deferred/binding counts.
 
-Callbacks receive list begin/end events, directives, and direct statements.
-A higher-ranked callback lifetime prevents borrowed AST nodes or spellings from
-escaping. Consumers can retain owned facts or speculative emitted bytecode.
-The result contains diagnostics and `needs_full_parse`, never a partial Program
-that could accidentally be passed to whole-program semantic analysis.
+`Parser::parse_statements` now keeps general deferred-body preparsing enabled.
+A statement callback borrows its sorted scope packets, function ranges and
+static names. Those buffers are truncated before the statement arena resets;
+live parent prefixes remain intact. Index buffers above 2 MiB shrink after use.
+Selected lists and preparsable ancestors containing them remain eager. Literal-
+only preparsing and allocation profiling remain disabled on this API.
 
-Each active selected list owns one boxed scratch allocator. Statements parse
-into it; the parser restores the parent allocator before the callback, removes
-completed parser-owned roots, then resets scratch before the next statement.
-Nested selected bodies have separate scratch, preserving their parent's live
-headers and expressions. Normal chunks are reused. Capacity above 2 MiB after
-reset is discarded, bounding idle capacity rather than pooling large buffers.
-There is no global cache, persistent pool, source copy or AST clone.
-Each direct statement incurs one callback/reset; list selection binary-searches
-the borrowed offset slice once per function body. Ordinary parsing adds only
-optional-state checks and one optional reference to parser state.
+The pre-scan runs ordinary semantic analysis per statement through
+`SemanticBuilder::with_streamed_statements`. Four small context headers borrow
+the live statement: no AST clone, expression copy or complete-list AST remains.
+Anonymous headers introduce no fake global binding. Scan-local semantic tables
+are cleared between statements and retained only while total capacity <=2 MiB;
+there is no new thread-local cache. Oversized live statements may exceed that
+limit, then release their reusable capacity.
 
-Directive headers move into the parent list: their raw text borrows source and
-their decoded strings belong to the stable lexer allocator. Node IDs remain
-monotonic. Cover-initializer roots are diagnosed and removed at complete
-statement boundaries, preserving outer covers around a selected body. Error
-payloads become owned diagnostics before scratch retirement. These conversions
-occur only on error paths. Lexer spellings, comments and parent headers remain
-stable for the parse; TypeScript retains about 3.15 MB used in this allocator.
+For base, 6,992 statements retain 6,548 list bindings while 11,531 functions
+remain deferred; TypeScript has 5,326 statements, 5,173 bindings and 14,084
+deferred functions. Largest live statement storage is 367,840 / 2,857,360 bytes;
+the four headers use 768 bytes. Each statement still creates fresh semantic
+builder ancestry/unresolved scratch; only the scoping tables are pooled.
 
-The parser cannot publish callbacks transactionally across arbitrary grammar
-rewinds. A rewind crossing an event, including an empty body's begin event,
-sets `needs_full_parse`. Missing requested bodies also require fallback. The
-consumer must discard speculative output and re-run the ordinary parser in
-these cases or on diagnostics. Non-script/TypeScript goals and malformed
-selection lists return `None` without callbacks. Body preparse options are
-explicitly disabled until their packet ownership protocol is integrated.
+Owned list facts contain decoded names, declaration spans/flags and grouped
+read/write uses. Selected headers supply parameters/self names. Resolution runs
+only after all sibling declarations arrive, marking nested-function captures
+and propagating unresolved uses to the parent list. Cross-statement lexical
+conflicts, dynamic with/eval, selected lexical/non-simple parameter contexts,
+parser diagnostics, rewinds and missing bodies take the general fallback.
 
-Whole-list hoisting, scope resolution, strict/contextual early errors and
-catalog construction remain the consumer's responsibility. No runtime path
-bypasses the existing complete analysis. No unit format/cache identity changes.
+These facts are **not a complete early-error or capture/catalog stencil**.
+Enclosing contextual checks, implicit arguments/this/super/private environments,
+field initializer callbacks, ordered function hoists and canonical semantic/
+catalog IDs still need integration. No summary enters executable emission or
+replaces complete source validation. No unit format/cache identity changes.
 
 ## Measurements
 
-CPU 18 under `/data/ferro-agents/tools/.measure-cpu-18.lock`; seven interleaved
-RSS runs (least peak, median process faults), three perf runs (median parser
-window instructions). `examples/tier0_stream_parse.rs` compares the same
-executable/allocator, with input reading outside the acknowledged parse window.
-These are **parser-only** measurements without runtime, scopes, catalog or
-emission. Normal nested bodies are fully parsed in both modes; deferred-body
-preparsing is disabled. They do not establish preparation RSS or CPU savings.
+CPU 18 under `/data/ferro-agents/tools/.measure-cpu-18.lock`. Seven RSS/timing
+runs (least peak, median process faults/timing), three acknowledged perf windows
+(median instructions). Runtime caches use absolute directories. Both sources
+keep production deferred-body preparsing on. `PROBE_STOP_AFTER_PHASE=1` in
+`examples/tier0_prepare` terminates at the requested completed phase, before
+later allocations overwrite its process high-water mark.
 
-| Source / parser | Peak MiB | Process faults | G instructions | AST storage |
-| --- | ---: | ---: | ---: | --- |
-| base / whole | 47.28 | 11434 | 0.214102 | 43.49 MB used |
-| base / root only | 47.21 | 11432 | 0.214178 | 43.47 MB largest statement |
-| base / root + IIFE | 20.24 | 1231 | 0.215390 | 1.05 MB largest statement |
-| typescript / whole | 61.01 | 14953 | 0.297087 | 52.34 MB used |
-| typescript / root only | 61.00 | 14963 | 0.297166 | 49.19 MB largest statement |
-| typescript / root + IIFE | 23.59 | 6604 | 0.298056 | 10.84 MB largest statement |
+The scope scan performs semantic binding work as well as parsing; the parse
+row alone does not. These are different intermediate stages, **not equivalent
+complete preparations**. Runtime setup/source and earlier phases contribute to
+RSS/process faults; instructions and milliseconds cover only the named window.
 
-Root-only streaming confirms that the single outer IIFE remains indivisible.
-Streaming its body reduces faults substantially while instructions rise 0.60%
-for base and 0.33% for TypeScript. Remaining peaks include source, stable lexer
-storage, parent headers, largest statement/chunk capacity and allocator retention.
-In the final repeat, base user/sys CPU changed 22.34/18.73 → 18.92/2.96 ms;
-TypeScript 29.80/26.82 → 27.29/12.79 ms. Wall timings on this host remain noisy.
+| Bowser phase | Peak MiB | Process faults | Window ms | G instructions |
+| --- | ---: | ---: | ---: | ---: |
+| base parse | 58.53 | 9,424 | 45.44 | 0.334205 |
+| base scopes | 65.57 | 11,553 | 26.52 | 0.080249 |
+| base catalog | 69.98 | 12,693 | 26.02 | 0.084829 |
+| base scan | 37.88 | 4,189 | 61.09 | 0.458264 |
+| typescript parse | 72.05 | 12,860 | 72.31 | 0.492428 |
+| typescript scopes | 86.29 | 16,539 | 26.73 | 0.101312 |
+| typescript catalog | 93.25 | 18,931 | 39.52 | 0.173956 |
+| typescript scan | 57.64 | 9,499 | 104.08 | 0.641670 |
 
-Full preparation, compared to pinned supplied main `9ac4339f`, still uses the
-whole-file path. Results include upstream changes brought in by the merge;
-none of these deltas can be attributed to enabling streaming.
+Real preparation still performs the scan **plus** the general compiler when
+opted in; it is a CPU regression and must stay disabled. Its resident-memory
+numbers include allocator warming from the extra pass, not just AST lifetime.
 
-| Bowser preparation | Peak MiB main → branch | Faults | G instructions |
-| --- | ---: | ---: | ---: |
-| base | 78.79 → 75.38 | 19095 → 19084 | 0.845752 → 0.841642 |
-| typescript | 102.84 → 100.04 | 26378 → 26218 | 1.293260 → 1.283905 |
+| Bowser preparation | Default G instructions | Opt-in G instructions | Opt-in MiB | Opt-in process faults |
+| --- | ---: | ---: | ---: | ---: |
+| base | 0.851054 | 1.310106 | 70.61 | 17,483 |
+| typescript | 1.300484 | 1.945054 | 96.00 | 25,079 |
 
-`vs-quickjs.py`, CPU 18, seven runs, F/Q: base wall 0.309/0.438 s,
-RSS 75.4/35.0 MiB, faults 19089/8603; TypeScript 0.547/0.517 s,
-100.0/66.2 MiB, 26215/16636; page 0.188/0.171 s, 67.5/35.1 MiB,
-16907/8652. These noisy walls establish no page-speed win.
-ELF text main → branch: 72,603,939 → 71,770,843 B; data −6,792 B,
-bss +136 B, including upstream merge changes. Unit formats are unchanged.
-Receipts: `target/mem-prep-stream/{parser-measure,prep-perf,prep-rss,vsq}`.
+Pinned supplied main binaries resolve to `41c09d51`, not the brief's old
+`9ac4339f`. The branch contains other upstream changes; default-path deltas
+cannot be attributed to enabling streaming. Small-script RSS varies by several
+MiB on this host; do not treat those deltas as wins.
 
-## Correctness and handoff
+`tools/vs-quickjs.py`, seven runs: wall is median, RSS least, faults median.
+Repeated wall measurements were noisy (including substantial descheduling);
+no end-to-end speed win is established by the main/branch wall differences.
 
-Five focused parser protocol tests pass: exact AST snapshots (including node
-IDs), nested selected lists, reentrant parser callbacks, directives, syntax
-error parity, real cover-grammar rewind fallback, and 20,000 statements whose
-scratch/stable used storage each stays below 8 KiB. External complete-AST
-oracles pass for base.js and TypeScript, with `MALLOC_PERTURB_=165`.
-An accidentally unfiltered library run was stopped; it is not validation.
+| Workload | Main wall / MiB / faults | Branch wall / MiB / faults | QuickJS wall / MiB / faults |
+| --- | --- | --- | --- |
+| base | 0.408s / 71.4 / 19,177 | 0.191s / 70.1 / 18,633 | 0.229s / 35.0 / 8,604 |
+| typescript | 0.996s / 96.2 / 26,384 | 0.402s / 94.8 / 25,978 | 0.371s / 66.2 / 16,638 |
+| page | 0.307s / 63.8 / 16,938 | 0.270s / 65.0 / 16,560 | 0.245s / 35.0 / 8,653 |
 
-Selected Test262 directories: `language/statements/block` and
-`annexB/language/statements/if`: 42/42 variants pass in both default and
-optimized configurations. These validate the unchanged whole-file compiler
-path; they do not substitute for semantic/emission tests of future integration.
-Filtered encode-checked corpora pass: 36 linked cases at threshold 2 (445
-interpreter entries, 138 compilations), and 36 independent cases at `inf`,
-zero regressions. Filter: `tier0-statement-regions,tier0-preparse,tier0-annex`.
-For the earlier unmerged regional ownership work, retain integrator selections
-`language/statements/try` and `language/expressions/class/elements`; those were
-covered in the prior session, not rerun here. Full language/annexB suites, full
-corpora and full `--lib` remain integrator work.
+Default Bowser instructions main -> branch: base 0.853199 -> 0.851054G; TypeScript 1.296987 -> 1.300484G.
+Page main: 1.165584G instructions. Page candidate: 1.158620G instructions. Page candidate-scan: 1.611605G instructions.
+Opt-in page: 0.262s, 64.74 MiB, 16,353 faults; check output `object,object,object,undefined`.
 
-Next: add whole-list eager scope summaries without retaining a complete AST,
-then adapt the consuming emitter to request streamed statements and attach their
-semantic IDs from those summaries. The current preparser's 32 KiB speculation
-window cannot summarize these large eager IIFEs. Preserve its general grammar
-fallback; do not pass emptied streamed bodies to the existing semantic/catalog
-pipeline. Admission failures and rewinds must roll back all emitted descendants.
-The measured 43.49 → 1.05 MB base AST storage supports this integration; it does
-not prove a 55 MiB compiler peak until those stages run together.
+Receipts: `target/mem-prep-summary/{rss,perf,vsq,vsq-main,scan,page-perf}`.
+CLI ELF text main -> branch: 71,684,999 -> 71,831,557 bytes (+0.21%);
+data +1,416, bss +3,448 bytes, including upstream merges. Default/opt-in fixture
+unit sizes match (base 1,474,466, TypeScript 1,936,529 bytes; native text 4,096).
+Fixed runtime/code, source/lexer storage, largest live statement, semantic and
+catalog data, emitted buffers and allocator capacity remain material costs.
+
+## Validation and next step
+
+Ten focused parser/summary tests pass, including deferred packet lifetime,
+10,000 deferred statements with bounded storage, nested selected lists, rewinds,
+lexical conflicts, hoists, named functions and artificial-wrapper-name collisions.
+External full-AST oracles for base and TypeScript match selected-list binding
+sets and nested-function capture marks. Five isolated early-error tests pass.
+The new JS regression passes both compiler configurations. Encode-checked linked
+corpus: 38 selected cases at threshold 2; independent corpus: 38 at `inf`, zero
+regressions/native compilations. Filter: `tier0-stream-scope-summary,tier0-statement-regions,tier0-preparse`.
+Test262 `language/statements/block` and `annexB/language/statements/if`: 42/42
+variants pass in default and optimized settings. `scripts/agents.py check --path .`
+passes. The earlier unmerged statement-region experiment remains disabled
+(`FERROSCRIPT_STATEMENT_REGIONS`); retain its integrator selections
+`language/statements/try` and `language/expressions/class/elements` (not rerun here).
+Full `--lib`, full corpora, language/annexB and performance gates remain
+integrator checks; they were not run as lane checkpoints.
+
+Next: preserve ordered hoist/header and enclosing-context facts, assign stable
+scope/binding/catalog IDs from the summaries, and feed streamed statements to
+catalog/emission with transaction rollback. Per-statement semantic IDs currently
+die with their statements; grouped list binding facts alone cannot replace the
+emitter's scope layout. Keep deferred-body preparsing and the checked fallback.
+The measured intermediate peak/fault reduction supports that work, but does not
+establish the final preparation peak or a QuickJS memory win.

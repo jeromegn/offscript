@@ -172,6 +172,11 @@ impl<'a, C: crate::ParserConfig> ParserImpl<'a, C> {
         self.preparsed_scopes.truncate(scopes);
         self.preparsed_functions.truncate(functions);
         self.preparsed_names.truncate(names);
+        // A single large statement must not pin oversized packet index buffers
+        // for the rest of the script. Never remove the live parent prefix.
+        if self.preparsed_scopes.capacity() > (2 << 20) / std::mem::size_of::<ScopeSummary<'_>>() { self.preparsed_scopes.shrink_to_fit(); }
+        if self.preparsed_functions.capacity() > (2 << 20) / std::mem::size_of::<(Span, usize, bool)>() { self.preparsed_functions.shrink_to_fit(); }
+        if self.preparsed_names.capacity() > (2 << 20) / std::mem::size_of::<&str>() { self.preparsed_names.shrink_to_fit(); }
     }
 
     pub(super) fn finish_streamed_statement(&mut self, span: Span) {

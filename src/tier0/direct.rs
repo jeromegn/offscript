@@ -160,6 +160,22 @@ impl<'a> NameKeys<'a> {
 /// Validate every body with oxc. Unsupported bodies and script roots keep source
 /// ranges and compile on first use, without constructing a native AST here.
 pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepared>> {
+    // Experimental metadata-only integration. No partial summary can reach
+    // emission; keep the checked whole-file fallback until replay is wired.
+    if let Some(selection) = std::env::var_os("FERROSCRIPT_STREAM_SCOPE_BODIES") {
+        let bodies = selection.to_string_lossy().split(',').filter(|s| !s.is_empty())
+            .map(str::parse::<u32>).collect::<std::result::Result<Vec<_>, _>>();
+        let result = bodies.map_err(|_| "invalid body offsets").and_then(|bodies|
+            crate::timings::time("stream scope pre-scan", || super::stream_scope::scan(source, &bodies)));
+        match result {
+            Ok(summary) => {
+                let (bindings, captured, external) = summary.counts();
+                eprintln!("ferroscript-stream-scope: lists={} statements={} deferred={} bindings={bindings} captured={captured} external={external} statement_bytes={} header_bytes={} fallback=summary-only",
+                    summary.lists.len(), summary.statements, summary.deferred, summary.peak_statement_bytes, summary.header_bytes);
+            }
+            Err(reason) => eprintln!("ferroscript-stream-scope: fallback={reason}"),
+        }
+    }
     prepare_with_regions(source, legacy_timers, std::env::var_os("FERROSCRIPT_STATEMENT_REGIONS").is_some_and(|value| value != "0"))
 }
 
