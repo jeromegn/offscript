@@ -2869,8 +2869,12 @@ impl serde::Serialize for MetadataBytes<'_> {
 }
 
 impl ScriptUnit {
+    fn metadata_fields(&self) -> impl serde::Serialize + '_ {
+        (MetadataBytes(&self.data), &self.names, self.data_start, self.table_length,
+            self.names_digest, &self.dependencies, self.position_independent)
+    }
     pub fn link_metadata(&self) -> Result<Vec<u8>> {
-        Ok(postcard::to_allocvec(&(MetadataBytes(&self.data), &self.names, self.data_start, self.table_length, self.names_digest,&self.dependencies,self.position_independent))?)
+        Ok(postcard::to_allocvec(&self.metadata_fields())?)
     }
     pub fn restore(wasm: Vec<u8>, metadata: &[u8]) -> Result<Self> {
         let (data, names, data_start, table_length, names_digest, dependencies, position_independent):

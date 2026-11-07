@@ -5678,27 +5678,46 @@ pub(crate) fn tier0_program_shell(engine: &wasmtime::Engine, options: crate::Jav
 /// outside the shared entry's native key, and leave memory after linking.
 /// The flag reports source preparation, for the host's allocator reclaimer.
 pub(crate) fn tier0_program_script(
-    engine: &wasmtime::Engine, source: &str, options: crate::JavascriptOptions, lazy: &crate::lazy::LazyOptions,
+    engine: &wasmtime::Engine, source: std::borrow::Cow<'_, str>, options: crate::JavascriptOptions,
+    lazy: &crate::lazy::LazyOptions,
 ) -> Result<(crate::embedding::LazyScriptUnit, wasmtime::Module, bool)> {
     use crate::embedding::{LazyScriptSnapshot, LazyScriptUnit};
+    // Keep the owned buffer in a snapshot on both cold and cached visits.
+    // The registry can share its immutable request before decoding descriptors.
+    let (snapshot, borrowed) = match source {
+        std::borrow::Cow::Borrowed(source) => (None, source),
+        std::borrow::Cow::Owned(source) => (Some(LazyScriptSnapshot::independent(
+            Variant::Script, options, source, 0, lazy.clone())), ""),
+    };
+    let source = snapshot.as_ref().map_or(borrowed, LazyScriptSnapshot::source);
     let files = FileStore::open();
     let stem = unit_tokens().map(|(_, current)| format!("unit-v{VERSION}{current}-independent-{}", sha256(&lazy_identity(Variant::Script, &[source], options, lazy).bytes())));
     let names = stem.as_ref().map(|stem| (format!("{stem}.wasm"), format!("{stem}.lazy-link")));
     let cached = match (&files, &names) {
         (Some(files), Some((wasm, link))) => files.read(wasm, NATIVE_LIMIT).zip(files.read(link, LAZY_DESCRIPTOR_LIMIT))
-            .and_then(|(wasm, link)| LazyScriptUnit::restore(wasm, &link, source).ok()),
+            .and_then(|(wasm, link)| {
+                if let Some(snapshot) = &snapshot { snapshot.register_source(); }
+                LazyScriptUnit::restore(wasm, &link, source).ok()
+            }),
         _ => None,
     };
     let prepared = cached.is_none();
     let unit = if let Some(unit) = cached { unit } else {
-        let snapshot = LazyScriptSnapshot::independent(Variant::Script, options, source.to_owned(), 0, lazy.clone());
+        let snapshot = snapshot.unwrap_or_else(|| LazyScriptSnapshot::independent(
+            Variant::Script, options, borrowed.to_owned(), 0, lazy.clone()));
         let unit = crate::timings::time("compile", || crate::embedding::compile_lazy_script_snapshot(&snapshot))?;
         if let (Some(files), Some((wasm, link))) = (&files, &names)
             && unit.unit.data.len() as u64 <= LAZY_DESCRIPTOR_LIMIT {
-            if let Ok(metadata) = unit.link_metadata() {
-                if metadata.len() as u64 <= LAZY_DESCRIPTOR_LIMIT && files.write(wasm, &unit.unit.wasm).is_ok() {
-                    let _ = files.write(link, &metadata);
+            // Keep tiny scripts' allocation/write order: their final record
+            // costs less than adding a streaming buffer and another write.
+            if unit.unit.data.len() < 64 << 10 {
+                if let Ok(metadata) = unit.link_metadata() {
+                    if metadata.len() as u64 <= LAZY_DESCRIPTOR_LIMIT && files.write(wasm, &unit.unit.wasm).is_ok() {
+                        let _ = files.write(link, &metadata);
+                    }
                 }
+            } else if files.write(wasm, &unit.unit.wasm).is_ok() {
+                let _ = files.write_with(link, |file| unit.write_link_metadata(file, LAZY_DESCRIPTOR_LIMIT));
             }
         }
         unit

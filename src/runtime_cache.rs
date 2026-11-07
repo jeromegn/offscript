@@ -136,6 +136,11 @@ impl FileStore {
     }
 
     pub(crate) fn write(&self, name: &str, bytes: &[u8]) -> Result<()> {
+        self.write_with(name, |file| Ok(file.write_all(bytes)?))
+    }
+
+    /// Publish only after the complete record is written successfully.
+    pub(crate) fn write_with(&self, name: &str, write: impl FnOnce(&mut File) -> Result<()>) -> Result<()> {
         ensure!(stored(name), "invalid stored name");
         let temporary = format!(".{name}.{}.tmp", std::process::id());
         let fd = openat(
@@ -145,13 +150,13 @@ impl FileStore {
             Mode::RUSR | Mode::WUSR,
         )
         .context("create stored runtime file")?;
-        let renamed = File::from(fd)
-            .write_all(bytes)
-            .map_err(anyhow::Error::from)
-            .and_then(|()| {
-                rustix::fs::renameat(&self.directory, &temporary, &self.directory, name)
-                    .map_err(anyhow::Error::from)
-            });
+        let mut file = File::from(fd);
+        let written = write(&mut file);
+        drop(file);
+        let renamed = written.and_then(|()| {
+            rustix::fs::renameat(&self.directory, &temporary, &self.directory, name)
+                .map_err(anyhow::Error::from)
+        });
         if renamed.is_err() {
             let _ = rustix::fs::unlinkat(&self.directory, &temporary, AtFlags::empty());
         }
