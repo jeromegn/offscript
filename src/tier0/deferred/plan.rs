@@ -29,10 +29,10 @@ impl CreationPlan {
     }
     /// The syntax adapter is temporary: packed preparser summaries can supply
     /// these same ordered layout entries and explicit children directly.
-    pub(crate) fn from_syntax<'a>(
+    pub(in crate::tier0) fn from_scopes<'a>(
         leaf: Leaf, span: Span, params: &'a FormalParameters<'a>,
         body: Option<&'a FunctionBody<'a>>, expression: Option<&'a Expression<'a>>,
-        root: ScopeId, scopes: &oxc_semantic::Scoping, fields: &islands::Captures,
+        root: ScopeId, scopes: &super::super::EmissionScopes<'_>, fields: &islands::Captures,
         packet: Option<&oxc_ast::preparse::ScopeSummary<'_>>,
     ) -> Option<Self> {
         struct Layout {
@@ -48,10 +48,10 @@ impl CreationPlan {
                 Some(())
             }
             fn packet(&mut self, packet: &oxc_ast::preparse::ScopeSummary<'_>, lexical: bool,
-                root: ScopeId, scopes: &oxc_semantic::Scoping) -> Option<()> {
+                root: ScopeId, scopes: &super::super::EmissionScopes<'_>) -> Option<()> {
                 for &(_, name, flags) in &packet.declarations {
                     if flags.is_block_scoped() != lexical { continue; }
-                    let symbol = *scopes.get_bindings(root).get(name.as_str())?;
+                    let symbol = scopes.binding(root, name.as_str())?;
                     let flags = if !lexical { 4 } else if flags.is_const_variable() { 1 } else { 2 };
                     if self.seen.insert(symbol) { self.symbols.push((symbol, flags)); }
                 }
@@ -113,7 +113,7 @@ impl CreationPlan {
         let parameters = params.items.len() as u32;
         let bindings = layout.symbols.into_iter().enumerate().map(|(slot, (symbol, flags))| Binding {
             name: scopes.symbol_name(symbol).into(), flags,
-            release: !(arguments && slot < parameters as usize) && !fields.captured(symbol, scopes),
+            release: !(arguments && slot < parameters as usize) && !scopes.captured(symbol),
         }).collect();
         Some(Self { leaf, end: span.end, parameters, arguments,
             release_arguments: arguments && !function.captured_arguments,

@@ -1,97 +1,97 @@
-# Preparation memory: reference compaction rejected
+# Preparation: retire semantic tables before bytecode emission
 
-Branch `agent/mem-prep`, fast-forwarded from `e2364fd3` to trunk `38c6087a`.
-This session lands regression coverage and the investigation below, **no
-runtime memory optimization**. The attempted compaction was removed because
-repeated resident-memory measurements regressed. No gate or runner changed.
+Branch `agent/mem-prep`, merged `test262/trunk` at session start. This is the
+first semantic-lifetime step toward streaming preparation. It does **not**
+stream or release the whole-script AST, and the 60 MB / 14k-fault target is
+not established.
 
-## Landed coverage
+## Change and ownership
 
-Reapplied the sound session-14 oracle cases for unsupported regex and
-`new.target` bodies. Added `tier0-preparse-compact-references.js`, covering
-free reads/writes, mutable nested captures, escaped `arguments`, Unicode
-spellings/source offsets, class-method arrows and class-context early errors.
-Dynamic eval is feature guarded for ordinary whole-module execution.
-The capture-layout reversal in `target/s14-wip.patch` was not reapplied:
-it increases capture records and its earlier cycle measurements were mixed.
+After full parsing, early-error checking, capture/catalog construction and class
+initializer emission, direct preparation of scripts >=128 KiB transfers its
+reference vector into compact emission metadata and destroys the full oxc
+`Scoping`. The semantic arena, symbol tables, resolved-use lists, unresolved-name
+maps and per-scope hash maps no longer overlap root/reachable-body emission.
+The large-script semantic tables are not returned to the preparation pool.
 
-## Rejected experiment and cost model
+Emission borrows names, scope ancestry, binding ownership and capture flags from
+the existing immutable function catalog. It retains two dense flags vectors and
+a lazy source-independent binding index. Scopes with at most eight bindings
+scan the existing catalog slice. A first wider lookup copies the flat `u32`
+index and allocates one sorted-state byte per scope; each queried wide slice is
+sorted once for binary search. This does not reorder catalog bindings or static
+names. Reference IDs and the original vector allocation remain unchanged.
+No AST/source copy, persistent cache, host/Wasm crossing or serialized-format
+change is introduced. The lazy cache identity therefore does not need a bump.
 
-`materialize_summary` is attributed 595 base preparation-window faults in
-`docs/fault-sites.md`. Ordinary packet references only need the name, flags
-and resolved reference ID; their 40-byte tuple also retains an AST span and
-node ID. The experiment used 32-byte records, preserving full arena-owned
-nodes only for `arguments` ancestry/early-error checks. Parser reference
-counts were preserved for semantic reservations, and catalog analysis used
-one shared implementation for full AST and packet references.
+Small scripts keep their existing semantic lease and pool behavior. Both paths
+use the same emitter through a private scope-facts adapter. For comparison,
+`FERROSCRIPT_EMISSION_SCOPES=full` keeps the full tables;
+`FERROSCRIPT_EMISSION_SCOPES=compact` forces retirement even on small scripts.
+These switches do not change bytecode layout or runtime policy.
 
-The first two trials compacted only the output and measured essentially flat
-faults/RSS. Allocation accounting exposed why: in-place `Vec::collect`
-retains the input allocation. Its 40-byte `SummaryReference` input therefore
-kept the old capacity. Changing its immutable decoded spelling from
-`Option<String>` to `Option<Box<str>>` also made the input 32 bytes. This
-reduced actual packet capacity without a shrink/reallocation/copy afterward:
+Diagnostic accounting snapshots per-scope payload attribution before retirement.
+`FERROSCRIPT_PREPARSE_STATS=1` now includes
+`emission_semantic_capacity_bytes`, alongside the original pre-emission semantic
+capacity. Diagnostics do not keep the retired tables alive.
 
-| Script | Packet capacity before → after | Extra arena bytes |
-| --- | ---: | ---: |
-| base.js | 2,875,424 → 2,588,832 B | 800 |
-| typescript.js | 5,997,472 → 5,287,776 B | 64 |
+## Cost model and remaining work
 
-Semantic and catalog capacity were unchanged. Names still borrowed source or
-the parse arena; packet buffers still died before emission. The extra arena
-nodes lived until the existing arena release/pool boundary. No new cache,
-source owner, host/Wasm crossing, serialized format or cache identity existed.
+The previous lane accounting attributed ~8.6 MB of semantic capacity and ~6.2 MB
+of full-body bytecode capacity to base.js. This change shortens their overlap;
+these historical counts are not new measurements. The reference buffer is
+transferred, flags are copied once, and the name index materializes only on a
+wide lookup. Sorting visits only queried scopes. Everything dies at the compilation boundary.
 
-## Measurements of the rejected candidate
+Expected benefit: less live semantic storage while bytecode grows. Peak RSS and
+process/windowed faults may behave differently because allocator reuse and
+mapping release matter. Warm large-script preparation loses semantic-table
+reuse, and sorting adds preparation instructions. Measure both cold and warm
+preparation, small/large payloads and relevant concurrency before asserting a win.
 
-Pinned reference `/data/ferro-agents/probes/tier0_prepare-main-38c6087a`;
-release probes, CPU 11, Bowser configuration, one compiler/Rayon thread.
-Two serial epochs, each five interleaved samples, after this lane's tests
-finished. Other agents share the host. `prepare-measure.py` used
-`instructions:u,cycles:u,page-faults`; `rss-measure.py` measured the process.
-The table is epoch two, main → candidate. Faults and CPU times are medians;
-RSS is the minimum of five process peaks; cycles show least/median.
+Base.js is dominated by one large IIFE. Splitting only the outer script's two
+statements will not release its main AST. The next structural step must handle
+statement lifetimes inside that eager function body, preserve forward binding
+resolution and Annex B hoisting, and avoid parsing executable syntax twice.
+The whole-script parse/semantic peak still exists in this commit.
 
-| Metric | base.js | typescript.js |
-| --- | ---: | ---: |
-| Window instructions M | 845.756 → 845.363 | 1293.444 → 1292.038 |
-| Window cycles M, least/median | 492.941/543.299 → 484.919/529.870 | 800.329/805.497 → 805.767/839.084 |
-| Window faults | 15,670 → 15,676 | 19,944 → 20,154 |
-| Process minor faults | 19,258 → 19,215 | 26,528 → 26,529 |
-| Process user ms | 112.542 → 112.828 | 167.618 → 172.426 |
-| Process sys ms | 33.884 → 33.802 | 51.681 → 46.888 |
-| Peak RSS KiB | 78,576 → 80,952 | 103,004 → 104,544 |
+## Validation
 
-Epoch one also raised RSS: 78,828 → 80,988 KiB for base and
-103,320 → 104,976 KiB for TypeScript. Thus smaller live packet capacity did
-not lower resident memory. Cycles/times varied; no speedup is established.
-Generated Wasm stayed exactly 1,474,466 B and 1,936,529 B respectively in
-both configurations and epochs. The experiment is not included in the commit.
+Focused scope-transfer oracles passed with base.js and typescript.js as extra
+inputs. They compare every scope's lookup/count/parent/flags, every symbol's
+name/owner/flags, and every reference's resolved symbol/scope against the full
+semantic tables. The transferred reference buffer keeps its address. Diagnostic
+payload snapshots also match the original attribution.
 
-## Validation and next step
+The packed creation-plan oracle passed. Forced-compact filtered corpora with
+`FERROSCRIPT_CHECK_ENCODE=1` passed in both compiler configurations:
 
-The experimental full class runs, default and optimized, each had
-16,617/16,645 passing variants, 24 existing runtime failures, four unsupported
-variants and zero regressions against trunk's passing results. After the
-input-stride correction, all 234 focused class/`arguments` variants passed
-again in both configurations.
+- linked threshold 2: 44 cases, 740 interpreter entries, 218 compilations;
+- independent `inf`: 44 cases, zero regressions, zero native heat promotions or
+  first-use contexts.
 
-The experimental final build also passed seven summary/oracle tests, both
-whole-module regression configurations, and the encode-checked filtered
-corpora: threshold 2 linked, 54 cases/1,034 entries/382 compilations; independent
-`inf`, 54 cases/no native promotions or first-use contexts. Filter:
-`tier0-preparse,tier0-class,oxc-class-name`. Three catalog tests passed earlier.
-After dropping the runtime edits, the landed coverage reruns the summary
-oracles and whole-module regression. Full corpora, full `--lib` and checkpoint
-gates remain the integrator's checks, as instructed.
+Filter: `tier0-emission-scopes,tier0-preparse,tier0-annex,tier0-arguments,`
+`tier0-class-context,tier0-class-field-captures`.
+The new `tests/js/tier0-emission-scopes.js` also passed as an ordinary whole
+module with default and unoptimized compilation. It covers forward/shared
+captures, lexical shadowing, Annex B copies, mapped arguments, class self/private
+captures and iteration bindings.
 
-Integrator Test262 directories: `language/statements/class` and
-`language/expressions/class`.
+Local Test262: `language/expressions/class` and `annexB/language`, default and
+optimized: 8,903 / 8,905 variants pass in each; two unsupported compiler variants.
+No runtime failures. Full corpora and completed full `--lib` remain integrator
+checks. A misplaced filter initially started full `--lib`; that run was stopped
+and is not counted as validation.
 
-Do not revive this compaction based on record size alone. Profile allocation
-placement and overlapping lifetimes before changing these buffers again.
-Catalog initialization (575 attributed faults) and scope-summary growth (221)
-remain candidates from the existing profile; no reduction is claimed here.
-Raw logs and the rejected patch are in `target/mem-prep-session15/`, including
-`perf-compact-first.json`, `rss-compact-first.json`, `final-perf/results.json`,
-`final-rss.json` and `rejected-compaction.patch`. Keep session-14 scratch separate.
+## Integrator handoff
+
+Run lane-check measurements against main for base.js and typescript.js: process
+and windowed faults, peak RSS, user/sys time and instructions. No performance
+measurements or checkpoint gates were run in this session, per the lane contract.
+No improvement to those metrics is claimed yet.
+
+Merge-queue Test262 directories: `language/statements`,
+`language/expressions/class`, `annexB/language`, at both settings.
+Use the forced-compact switch when exercising the compact path on small inputs.
+Logs are under `target/mem-prep-stream/`. No gate, runner, adapter or progress
+ledger was modified.
