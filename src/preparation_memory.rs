@@ -222,6 +222,10 @@ impl Scopes {
     pub fn new(scopes: Scoping) -> Self {
         Self(Some(scopes))
     }
+    /// Transfer ownership without returning these buffers to the idle pool.
+    pub fn into_inner(mut self) -> Scoping {
+        self.0.take().unwrap()
+    }
 }
 impl Deref for Scopes {
     type Target = Scoping;
@@ -231,7 +235,7 @@ impl Deref for Scopes {
 }
 impl Drop for Scopes {
     fn drop(&mut self) {
-        let mut scopes = self.0.take().unwrap();
+        let Some(mut scopes) = self.0.take() else { return; };
         let state = local();
         let budget = {
             let scratch = state.lock().unwrap();

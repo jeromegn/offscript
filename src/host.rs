@@ -301,7 +301,8 @@ fn run_lazy_source_with_reclaimers(
     (|| -> Result<String> {
         let js = crate::JavascriptOptions::default();
         let engine = run_engine(&options)?;
-        if lazy.tier_threshold.is_some_and(|threshold| threshold != 0) {
+        if lazy.tier_threshold.is_some_and(|threshold| threshold != 0)
+            && std::env::var_os("FERROSCRIPT_PROBE_FUNCTIONS").is_none() {
             let shell = crate::units::tier0_program_shell(&engine, js)
                 .map_err(|error| wasmtime::format_err!("{error:#}"))?;
             let source_len = source.len();
