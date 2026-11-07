@@ -1,3 +1,5 @@
+mod frontend;
+
 use anyhow::{Context, Result, anyhow, ensure};
 use jawsm::{
     WasmTranslator, async_functions_transformer::AsyncFunctionsTransformer,
@@ -322,18 +324,19 @@ fn start_scripts_options(
 ) -> Result<WasmTranslator> {
     let texts: Vec<_> = std::iter::once(include_str!("../vendor/jawsm/prepend.js"))
         .chain(sources.iter().copied()).collect();
-    let (scripts, mut interner) = crate::script_frontend::parse_scripts(&texts)?;
+    let arena = oxc_allocator::Allocator::default();
+    let (scripts, mut interner) = frontend::scripts(&arena, &texts, runtime)?;
     crate::timings::time("syntax check", || {
-        scripts.iter().try_for_each(|script| crate::syntax_support::check(script, &interner))
+        scripts.iter().filter_map(frontend::Script::boa).try_for_each(|script| crate::syntax_support::check(script, &interner))
     })?;
     let analysis = crate::timings::phase("feature analysis");
     // The async generator driver is runtime code only scripts with async
     // iteration need. Lower it right after prepend.js, before any caller
     // script, without renumbering the caller's script indices.
-    let async_iteration = (async_iteration
-        || scripts.iter().any(crate::syntax_support::uses_async_iteration))
+    let mut async_iteration = (async_iteration
+        || scripts.iter().any(frontend::Script::uses_async_iteration))
         .then(|| {
-            crate::script_frontend::parse(crate::ecmascript::ASYNC_ITERATION_SOURCE, &mut interner)
+            frontend::runtime(&arena, crate::ecmascript::ASYNC_ITERATION_SOURCE, &mut interner)
                 .map_err(|e| anyhow!("JAWSM parse: {e}"))
         })
         .transpose()?;
@@ -341,13 +344,18 @@ fn start_scripts_options(
         .chain(sources.iter().copied())
         .zip(&scripts)
         .filter(|(source, _)| !is_runtime_source(source))
-        .map(|(_, script)| script)
+        .filter_map(|(_, script)| script.boa())
         .collect();
     // FERROSCRIPT_REGEXP_REASONS=1 and FERROSCRIPT_NORMALIZER_REASONS=1 report
     // why an engine is needed.
     let decide = |feature: crate::feature_use::Feature, variable: &str, label: &str| {
         if std::env::var_os(variable).is_none() {
-            return crate::feature_use::may_use(&program, &interner, feature);
+            let index = match feature {
+                crate::feature_use::Feature::RegExp => 0, crate::feature_use::Feature::Normalizer => 1,
+                crate::feature_use::Feature::Temporal => 2, crate::feature_use::Feature::Intl => 3,
+            };
+            return scripts.iter().any(|script| script.features()[index])
+                || (!program.is_empty() && crate::feature_use::may_use(&program, &interner, feature));
         }
         let analysis = crate::feature_use::analyze(&program, &interner, feature);
         let reasons: Vec<String> = analysis.reasons.iter().map(ToString::to_string).collect();
@@ -358,8 +366,8 @@ fn start_scripts_options(
         );
         !reasons.is_empty()
     };
-    let may_use_regexp = decide(crate::feature_use::Feature::RegExp, "FERROSCRIPT_REGEXP_REASONS", "RegExp");
-    let may_use_normalizer = decide(
+    let may_use_regexp = runtime || decide(crate::feature_use::Feature::RegExp, "FERROSCRIPT_REGEXP_REASONS", "RegExp");
+    let may_use_normalizer = runtime || decide(
         crate::feature_use::Feature::Normalizer,
         "FERROSCRIPT_NORMALIZER_REASONS",
         "normalizer",
@@ -372,9 +380,9 @@ fn start_scripts_options(
     });
     let may_use_intl = intl
         .unwrap_or_else(|| runtime || decide(crate::feature_use::Feature::Intl, "FERROSCRIPT_INTL_REASONS", "Intl"));
-    let temporal_prelude = may_use_temporal
+    let mut temporal_prelude = may_use_temporal
         .then(|| {
-            crate::script_frontend::parse(crate::temporal::SOURCE, &mut interner)
+            frontend::runtime(&arena, crate::temporal::SOURCE, &mut interner)
                 .map_err(|e| anyhow!("JAWSM parse: {e}"))
         })
         .transpose()?;
@@ -382,9 +390,9 @@ fn start_scripts_options(
     // it, and always into a runtime for script units (docs/intl.md). It runs
     // after the other preludes, whose methods it replaces, and before the
     // program, so that realms (src/realms.rs) get it too.
-    let intl_prelude = may_use_intl
+    let mut intl_prelude = may_use_intl
         .then(|| {
-            crate::script_frontend::parse(crate::intl::SOURCE, &mut interner)
+            frontend::runtime(&arena, crate::intl::SOURCE, &mut interner)
                 .map_err(|e| anyhow!("JAWSM parse: {e}"))
         })
         .transpose()?;
@@ -399,7 +407,7 @@ fn start_scripts_options(
     let mut module = crate::timings::time("generate runtime", jawsm::wasm::generate_module);
     // Name resolution through object environments is code only `with`
     // needs; without it the module is exactly as before that runtime existed.
-    if !runtime && !scripts.iter().any(crate::syntax_support::uses_with) {
+    if !runtime && !scripts.iter().any(frontend::Script::uses_with) {
         jawsm::object_environments::strip(&mut module);
     }
     let mut translator = WasmTranslator::new(interner, module);
@@ -433,16 +441,12 @@ fn start_scripts_options(
         .find(|(_, text)| !is_runtime_source(text))
         .map_or(texts.len(), |(index, _)| index);
     let script_count = scripts.len();
-    let late_preludes: Vec<&boa_ast::Script> = temporal_prelude.iter().chain(&intl_prelude).collect();
+    let mut late_preludes: Vec<_> = temporal_prelude.iter_mut().chain(&mut intl_prelude).collect();
     let _lowering = crate::timings::phase("lower");
     translator.prelude = true;
-    for (index, script) in scripts.into_iter().enumerate() {
+    for (index, mut script) in scripts.into_iter().enumerate() {
         if index == temporal_index {
-            for prelude in &late_preludes {
-                translator
-                    .translate_script(prelude)
-                    .map_err(|error| anyhow!("JAWSM lowering: {error}"))?;
-            }
+            for prelude in &mut late_preludes { prelude.translate(&mut translator, &arena, false)?; }
             // The program's own scripts follow the preludes.
             translator.program_functions = Some(translator.translated_functions.len());
             translator.prelude = false;
@@ -456,24 +460,16 @@ fn start_scripts_options(
         if let Some((_, hints)) = hints.filter(|&(target, _)| target == index) {
             // Keyed by body address: attach to `script` where it is translated.
             translator.function_hints =
-                crate::type_hints::attach(&script, &translator.interner, hints);
+                script.attach_hints(&translator.interner, hints);
         }
-        translate_script(&mut translator, &script, texts[index], retained[index])?;
+        script.translate(&mut translator, &arena, !runtime && retained[index])?;
         translator.function_hints.clear();
         if index == 0 {
-            if let Some(prelude) = &async_iteration {
-                translator
-                    .translate_script(prelude)
-                    .map_err(|error| anyhow!("JAWSM lowering: {error}"))?;
-            }
+            if let Some(prelude) = &mut async_iteration { prelude.translate(&mut translator, &arena, false)?; }
         }
     }
     if temporal_index == script_count {
-        for prelude in &late_preludes {
-            translator
-                .translate_script(prelude)
-                .map_err(|error| anyhow!("JAWSM lowering: {error}"))?;
-        }
+        for prelude in &mut late_preludes { prelude.translate(&mut translator, &arena, false)?; }
     }
     translator.prelude = false;
     Ok(translator)

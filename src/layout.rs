@@ -35,6 +35,7 @@ use tarnik_ast::{WatFunction, WatInstruction as W, WatModule};
 pub const VERSION: u32 = 3;
 
 mod rename;
+pub(crate) use rename::{Evidence as SourceFingerprints, collect as source_fingerprints};
 /// The share of a numbering space that may be holes left by items of
 /// earlier versions before a record is no longer followed.
 pub const MAX_WASTE: f64 = 0.5;
@@ -186,9 +187,20 @@ pub(crate) struct DataHints {
 /// Start a unit's layout, before it is lowered: the runtime it links against
 /// decides whether the previous record applies, and the share of holes in
 /// its memory whether its placements in memory do.
-pub(crate) fn begin_unit(runtime: &str, options: u32, table_base: usize, data_start: usize, scripts: &[boa_ast::Script], sources: &[&str]) -> Option<DataHints> {
+pub(crate) fn begin_unit(runtime: &str, options: u32, table_base: usize, data_start: usize, sources: &[&str]) -> Option<DataHints> {
+    begin_unit_with(runtime, options, table_base, data_start, || rename::collect_sources(sources))
+}
+
+/// The native oxc path reuses its checked syntax for layout fingerprints.
+pub(crate) fn begin_oxc_unit<'a: 'p, 'p>(runtime: &str, options: u32, table_base: usize, data_start: usize,
+    scripts: impl IntoIterator<Item = (&'a str, &'p oxc_ast::ast::Program<'a>)>) -> Option<DataHints> {
+    begin_unit_with(runtime, options, table_base, data_start, || rename::collect(scripts))
+}
+
+pub(crate) fn begin_unit_with(runtime: &str, options: u32, table_base: usize, data_start: usize,
+    renames: impl FnOnce() -> rename::Evidence) -> Option<DataHints> {
     with(|session| {
-        session.record.renames = crate::timings::time("layout source fingerprints", || rename::collect(scripts, sources));
+        session.record.renames = crate::timings::time("layout source fingerprints", renames);
         session.record.runtime = runtime.to_string();
         session.record.options = options;
         session.record.table_base = table_base as u32;
@@ -820,7 +832,7 @@ mod tests {
     fn old_formats_start_a_fresh_layout() {
         let old = LayoutRecord::decode(&postcard::to_allocvec(&2u32).unwrap()).unwrap();
         assert_eq!(old.version, 2);
-        let ((), record) = session(Some(old), || { begin_unit("runtime", 0, 0, 0, &[], &[]); Ok(()) }).unwrap();
+        let ((), record) = session(Some(old), || { begin_unit("runtime", 0, 0, 0, &[]); Ok(()) }).unwrap();
         assert_eq!(record.version, VERSION);
         assert!(LayoutRecord::decode(&[]).is_err());
     }
@@ -835,12 +847,12 @@ mod tests {
             module
         };
         let (_, first) = session(None, || {
-            begin_unit("", 0, 0, 0, &[], &[]);
+            begin_unit("", 0, 0, 0, &[]);
             identify(&make(&[1, 2]), &HashSet::new());
             Ok(())
         }).unwrap();
         let (_, second) = session(Some(first.clone()), || {
-            begin_unit("", 0, 0, 0, &[], &[]);
+            begin_unit("", 0, 0, 0, &[]);
             identify(&make(&[9, 1]), &HashSet::new());
             Ok(())
         }).unwrap();
@@ -854,7 +866,7 @@ mod tests {
     fn orders_follow_the_previous_version_and_fill_holes() {
         let record = LayoutRecord { version: VERSION, globals: vec!["$a".into(), "$b".into(), "$c".into()], ..Default::default() };
         let ((), _) = session(Some(record), || {
-            begin_unit("", 0, 0, 0, &[], &[]);
+            begin_unit("", 0, 0, 0, &[]);
             let items = vec![("$c".to_string(), "c"), ("$d".to_string(), "d"), ("$a".to_string(), "a")];
             let ordered = order(Space::Globals, items);
             let names: Vec<_> = ordered.iter().map(|item| item.as_ref().map(|(name, _)| name.as_str())).collect();

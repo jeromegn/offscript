@@ -1,15 +1,11 @@
 //! Bounded source fingerprints used only to choose a valid memory layout.
 //! Parsing and code generation always use the new source, including on a false
 //! fingerprint match. No old executable code or semantic facts are reused.
-use boa_ast::{
-    Script,
-    function::FunctionBody,
-    visitor::{VisitWith, Visitor},
-};
+use oxc_ast::ast::{FunctionBody, Program};
+use oxc_ast_visit::{Visit, walk};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::hash::{BuildHasher, Hasher};
-use std::ops::ControlFlow;
 
 const MAX_NAMES: usize = 65_536;
 const MAX_FUNCTIONS: usize = 65_536;
@@ -24,90 +20,60 @@ pub struct Evidence {
     pub functions: Vec<(u64, Vec<u32>)>,
 }
 
-struct Bodies(Vec<boa_ast::Span>);
-impl<'ast> Visitor<'ast> for Bodies {
-    type BreakTy = ();
-    fn visit_function_body(&mut self, body: &'ast FunctionBody) -> ControlFlow<()> {
-        if self.0.len() >= MAX_FUNCTIONS {
-            return ControlFlow::Break(());
+struct Bodies(Vec<(usize, usize)>);
+impl<'a> Visit<'a> for Bodies {
+    fn visit_function_body(&mut self, body: &FunctionBody<'a>) {
+        if self.0.len() < MAX_FUNCTIONS {
+            self.0.push((body.span.start as usize, body.span.end as usize));
+            walk::walk_function_body(self, body);
         }
-        if let Some(span) = body.source_span() {
-            self.0.push(span);
-        }
-        body.visit_with(self)
     }
 }
 
-/// Source spans come from the real parser. Only the fingerprint tokenizer is
-/// heuristic: uncertain syntax can reduce matching, never change compilation.
-pub fn collect(scripts: &[Script], sources: &[&str]) -> Evidence {
+/// Borrow already parsed syntax when available. Only the fingerprint tokenizer
+/// is heuristic: uncertain syntax can reduce matching, never change compilation.
+pub fn collect<'a: 'p, 'p>(scripts: impl IntoIterator<Item = (&'a str, &'p Program<'a>)>) -> Evidence {
+    let mut bytes = 0;
+    collect_spans(scripts.into_iter().take_while(|(source, _)| {
+        bytes += source.len();
+        bytes <= MAX_SOURCE
+    }).map(|(source, program)| (source, spans(program))))
+}
+
+/// Compatibility callers have no oxc tree to borrow. Parse one bounded source
+/// at a time and release its arena before processing the next source.
+pub fn collect_sources(sources: &[&str]) -> Evidence {
+    let mut bytes = 0;
+    collect_spans(sources.iter().copied().take_while(|source| {
+        bytes += source.len();
+        bytes <= MAX_SOURCE
+    }).map(|source| {
+        let arena = oxc_allocator::Allocator::default();
+        let parsed = oxc_parser::Parser::new(&arena, source, oxc_span::SourceType::unambiguous()).parse();
+        (source, spans(&parsed.program))
+    }))
+}
+
+fn spans(program: &Program<'_>) -> Vec<(usize, usize)> {
+    let mut bodies = Bodies(Vec::new());
+    bodies.visit_program(program);
+    // Oxc supplies UTF-8 spans directly; no line/scalar correction tables.
+    bodies.0
+}
+
+fn collect_spans<'a>(scripts: impl IntoIterator<Item = (&'a str, Vec<(usize, usize)>)>) -> Evidence {
     let mut out = Evidence::default();
     let mut dictionary = HashMap::<&str, u32>::new();
     let mut references = 0;
     let mut name_bytes = 0;
     let mut source_bytes = 0;
-    for (script, source) in scripts.iter().zip(sources) {
+    let mut scripts = scripts.into_iter();
+    while out.functions.len() < MAX_FUNCTIONS && references < MAX_REFERENCES {
+        let Some((source, mut spans)) = scripts.next() else { break };
         source_bytes += source.len();
         if source_bytes > MAX_SOURCE {
             break;
         }
-        let mut bodies = Bodies(Vec::new());
-        let _ = script.visit_with(&mut bodies);
-        // Boa's positions count Unicode scalar values, not UTF-8 bytes.
-        let mut lines = vec![0];
-        let mut chars = source.char_indices().peekable();
-        while let Some((at, c)) = chars.next() {
-            match c {
-                '\r' => {
-                    let end = if chars.peek().is_some_and(|(_, c)| *c == '\n') {
-                        chars.next().unwrap().0 + 1
-                    } else {
-                        at + 1
-                    };
-                    lines.push(end);
-                }
-                '\n' | '\u{2028}' | '\u{2029}' => lines.push(at + c.len_utf8()),
-                _ => {}
-            }
-        }
-        // Sparse UTF-8 corrections: minified files are mostly ASCII even
-        // when they contain a few Unicode literals. A full character-offset
-        // table would temporarily retain eight bytes per source character.
-        let mut unicode = Vec::new();
-        let mut scalar = 0;
-        for (byte, c) in source.char_indices() {
-            if c.len_utf8() != 1 {
-                unicode.push((scalar, byte, c.len_utf8() - 1));
-            }
-            scalar += 1;
-        }
-        let offset = |p: boa_ast::Position| {
-            let start = *lines
-                .get(p.line_number() as usize - 1)
-                .unwrap_or(&source.len());
-            let column = p.column_number() as usize - 1;
-            let before_line = unicode.partition_point(|&(_, byte, _)| byte < start);
-            let extra = if before_line == 0 {
-                0
-            } else {
-                let (scalar, byte, width) = unicode[before_line - 1];
-                byte + width - scalar
-            };
-            let target = start - extra + column;
-            let before_target = unicode.partition_point(|&(scalar, _, _)| scalar < target);
-            let extra = if before_target == 0 {
-                0
-            } else {
-                let (scalar, byte, width) = unicode[before_target - 1];
-                byte + width - scalar
-            };
-            (target + extra).min(source.len())
-        };
-        let mut spans: Vec<_> = bodies
-            .0
-            .into_iter()
-            .map(|s| (offset(s.start()), offset(s.end())))
-            .collect();
         spans.sort_unstable_by_key(|&(start, end)| (start, std::cmp::Reverse(end)));
         spans.dedup();
         // Build immediate-child lists once: deeply nested input must not
@@ -369,13 +335,10 @@ pub fn infer(old: &Evidence, new: &Evidence) -> Vec<(usize, usize)> {
 mod tests {
     use super::*;
     fn evidence(source: &str) -> Evidence {
-        let script = boa_parser::Parser::new(boa_parser::Source::from_bytes(source))
-            .parse_script(
-                &boa_ast::scope::Scope::default(),
-                &mut boa_interner::Interner::default(),
-            )
-            .unwrap();
-        collect(&[script], &[source])
+        let arena = oxc_allocator::Allocator::default();
+        let parsed = oxc_parser::Parser::new(&arena, source, oxc_span::SourceType::script()).parse();
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        collect([(source, &parsed.program)])
     }
     #[test]
     fn consistent_cycles_and_ambiguous_groups() {

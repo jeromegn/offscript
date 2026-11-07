@@ -280,26 +280,56 @@ pub(crate) fn attach(
     interner: &Interner,
     hints: &TypeHints,
 ) -> HashMap<usize, FunctionHint> {
-    let mut queues: HashMap<&[Option<String>], VecDeque<&FunctionHint>> = HashMap::new();
-    for hint in &hints.functions {
-        queues.entry(&hint.parameters).or_default().push_back(hint);
-    }
-    let mut bodies = Bodies {
-        interner,
-        parameters: Vec::new(),
-        bodies: Vec::new(),
-    };
+    let mut bodies = Bodies { interner, parameters: Vec::new(), bodies: Vec::new() };
     let _ = bodies.visit_script(script);
+    attach_bodies(bodies.bodies, hints)
+}
+
+/// Match the same parameter queues on checked oxc syntax. Body pointers stay
+/// compile-local; expression-bodied arrows use their expression's address.
+pub(crate) fn attach_oxc(program: &oxc_ast::ast::Program<'_>, hints: &TypeHints) -> HashMap<usize, FunctionHint> {
+    use oxc_ast::ast as o;
+    use oxc_ast_visit::{Visit, walk};
+    struct Bodies(Vec<(usize, Vec<Option<String>>)>);
+    fn names(parameters: &o::FormalParameters<'_>) -> Vec<Option<String>> {
+        let mut names: Vec<_> = parameters.items.iter().map(|p|
+            p.pattern.get_binding_identifier().map(|id| id.name.to_string())).collect();
+        if let Some(rest) = &parameters.rest {
+            names.push(rest.rest.argument.get_binding_identifier().map(|id| id.name.to_string()));
+        }
+        names
+    }
+    impl<'a> Visit<'a> for Bodies {
+        fn visit_function(&mut self, function: &o::Function<'a>, _: oxc_syntax::scope::ScopeFlags) {
+            // Nested parameter-default functions precede their owner's body,
+            // matching the compatibility visitor's parameter/body ordering.
+            self.visit_formal_parameters(&function.params);
+            if let Some(body) = &function.body {
+                self.0.push((body.as_ref() as *const o::FunctionBody<'_> as usize, names(&function.params)));
+                self.visit_function_body(body);
+            }
+        }
+        fn visit_arrow_function_expression(&mut self, function: &o::ArrowFunctionExpression<'a>) {
+            self.visit_formal_parameters(&function.params);
+            let key = match &function.body {
+                o::ArrowFunctionBody::FunctionBody(body) => body.as_ref() as *const o::FunctionBody<'_> as usize,
+                body => body.as_expression().unwrap() as *const o::Expression<'_> as usize,
+            };
+            self.0.push((key, names(&function.params)));
+            walk::walk_arrow_function_body(self, &function.body);
+        }
+    }
+    let mut bodies = Bodies(Vec::new());
+    bodies.visit_program(program);
+    attach_bodies(bodies.0, hints)
+}
+
+fn attach_bodies(bodies: Vec<(usize, Vec<Option<String>>)>, hints: &TypeHints) -> HashMap<usize, FunctionHint> {
+    let mut queues: HashMap<&[Option<String>], VecDeque<&FunctionHint>> = HashMap::new();
+    for hint in &hints.functions { queues.entry(&hint.parameters).or_default().push_back(hint); }
     let mut attached = HashMap::new();
-    for (body, parameters) in bodies.bodies {
-        let Some(hint) = queues
-            .get_mut(parameters.as_slice())
-            .and_then(VecDeque::pop_front)
-        else {
-            continue;
-        };
-        // Every matched function is recorded: typed calls also need to know
-        // which callers are (strict) TypeScript code.
+    for (body, parameters) in bodies {
+        let Some(hint) = queues.get_mut(parameters.as_slice()).and_then(VecDeque::pop_front) else { continue };
         attached.insert(body, hint.clone());
     }
     attached

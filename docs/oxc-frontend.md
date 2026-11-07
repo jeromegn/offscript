@@ -1,112 +1,91 @@
-# Oxc native tier-up closure
+# Oxc frontend lane
 
-Branch `agent/oxc-frontend`, based on `60f99dba` (session 19).
-Preparation recipes, tier-0 bytecode emission, runtime helpers and unit formats
-are unchanged. This closes native lowering paths; it does not delete Boa from
-preparation or from the ordinary eager compiler.
+Branch `agent/oxc-frontend`; starting head `2a813d7d`.
 
-## Changes
+## Annex B global block bindings
 
-- `167d6c0c`: eager non-leaf functions/arrows share the owner's oxc catalog
-  plans, capture positions and source sites. Leaf-only owners keep their old
-  seam. The callback is installed for initial/dynamic units and promotions.
-- `b48eb3d1`: direct eval uses the existing runtime ABI, including variable
-  environments, parameter contexts, argument mapping and lexical new.target.
-  Dynamic scopes suppress global/undefined shortcuts and retain captured cells.
-- `58589e99`: native synchronous/asynchronous for-of uses the fused iterator
-  step and existing close helpers. Preserve head TDZ, per-iteration captures,
-  labelled exits and throw precedence; clear completed iterator/value roots.
-- `3e6ba514`: block functions initialize at lexical block entry; eligible
-  Annex B copies occur at their declaration. Preserve duplicate declarations,
-  parameter/arguments conflicts and enclosing lexical conflicts. Script vars
-  instantiate at the root before nested lexical blocks execute.
-- `bd509ed5`: with uses existing object-environment rewriting and receiver
-  helpers. Computed destructuring keys precede target lookup; array targets
-  resolve before iterator stepping. Retain references across default evaluation.
-- Final closure: spread calls/new, private/super optional chains, optional
-  deletion, destructuring assignments, and three-clause using/await-using heads.
-  Preserve grouped receivers, property-key order, original assignment results,
-  initializer names before static execution, resource disposal and iterator close.
-  Spread self-tail calls retain the identity guard; direct-eval tail positions
-  return. Private writes discard the helper's otherwise stray result.
+Batch 144 rejected eight sloppy global-code variants, all passing in
+`/data/ferro-agents/trunk-status.json`. Reproduced before the fix:
 
-## Cost and ownership
+- `block-decl-global-block-scoping.js`
+- `if-decl-else-decl-a-global-block-scoping.js`
+- `if-decl-else-decl-b-global-block-scoping.js`
+- `if-decl-else-stmt-global-block-scoping.js`
+- `if-decl-no-else-global-block-scoping.js`
+- `if-stmt-else-decl-global-block-scoping.js`
+- `switch-case-global-block-scoping.js`
+- `switch-dflt-global-block-scoping.js`
 
-Native metadata, syntax and declaration sets die with a compilation. There are
-no new runtime caches, queues or retained request roots. The metadata callback
-adds one function pointer to translators. It reuses the outliner's parsed owner;
-semantic/catalog work is materialized only for children needing the general seam.
-Unused owner source plans and repeated owner placeholders are avoided.
+All are in `annexB/language/global-code`. Baseline: 145/153 pass.
+Oxc can merge the block declaration into a root var symbol. The eager
+compiler's non-global name proof then mistakes references to the block's
+lexical cell for global references, including references in captured closures.
 
-Direct-eval and Annex B detection share one scan. Eval context flags propagate
-only through arrows: an ordinary nested eval does not force its creator to
-allocate mapped arguments or a lexical this/new.target cell. Outer bindings
-still keep the Scope storage needed for dynamic lookup. Ordinary loop heads retain
-simple reference lowering, scalar calls retain their existing path, and ordinary
-for loops gain no resource stack or protected region. Captured lexical heads
-allocate the required environments. Iterator/resource protection is confined to
-operations whose abrupt completions require cleanup. Object-rest exclusion arrays
-are created only for rest patterns. Computed class property names use the existing
-key local, without creating another Scope. Completed argument, iterator, key and
-pattern roots are cleared; exceptional straight-line pattern locals remain bounded
-by their function frame, as in the existing binding-pattern emitter.
+Eager script lowering now adds Annex B declaration names to the existing
+non-global exclusion set, using the existing Annex B plan. Reads and writes
+then use ordinary scope resolution for those names. Initialization and
+copying keep the existing block-entry/declaration-site implementation.
+This also preserves the lexical cell after the block exits.
 
-Expected benefit: fewer Boa lowerings and no duplicate frontend work per eager
-child subtree. No speedup or resident-memory reduction is inferred from counters.
-Zoo, release compilation/output size and page preparation measurements belong to
-lane-check; no checkpoint gate or Zoo measurements were run in this session.
-The requested absolute diagnostics use the wrapper's **test262 profile** (host
-opt-level 2, jawsm opt-level 0), not release: `.text` **57,746,192 bytes**;
-GNU size's text total **86,152,114 bytes**. Cached tiered `print(0)` peak RSS is
-**33,256 KiB median**, range **32,792–33,292 KiB** over three new processes,
-with both runtime and unit caches warm under `target/oxc-close/runtime-cache`.
-These include process/runtime live memory but exclude cold runtime compilation;
-there is no matched-baseline reduction claim (`binary-*.log`, `print0-head-*`).
+`tests/js/oxc-global-block-functions.js` covers entry initialization, var
+undefined before declaration evaluation, assignment before and after the copy,
+closures that read/write the retained lexical binding, if and switch forms,
+and skipped declarations.
+
+## Cost and lifetime audit
+
+One compile-time iteration over the existing Annex B plan extends an existing
+name set; neither a new syntax walk nor a new retained table is required.
+Only affected names lose the direct global lookup shortcut. Other identifiers
+keep their existing fast path and lookup count. The set and plan are released
+at the script boundary. No new guest allocation, host/Wasm crossing, source
+copy, cache, runtime ABI or unit format change.
+
+Expected cost is proportional to Annex B declarations during preparation and
+ordinary scope-chain depth for affected identifier accesses at runtime.
+Instructions, wall time, RSS, Zoo and output-size effects are unmeasured;
+checkpoint measurements and gates belong to the integrator.
 
 ## Validation
 
-Logs are under `target/oxc-close/` and are not committed. All Rust builds/tests
-and Test262 runs use the agent wrappers.
+Logs and comparison evidence are under `target/oxc-annex/`.
 
-- Final full threshold-2 native assertion corpus: **886 variants, 4405 oxc /
-  0 Boa native requests, 9 oxc / 0 Boa eager children and 91 oxc / 0 Boa
-  islands**, no failures (`final4-assert.log`). Both default and unoptimized
-  configurations pass. Earlier complete runs also passed before the lifetime
-  and eval-context cost audit.
-- Actual binary/text encoding comparison plus `STATS=assert`, threshold 2:
-  **42 variants, 256 oxc / 0 Boa promotions, 7 oxc / 0 Boa eager children**,
-  no failures (`checked-selection.log`). Includes all changed paths and the
-  former native-islands/statement-islands output mismatches.
-- Checked independent corpus at threshold inf: **12 variants, no regressions**;
-  6 first-use native context requests and 1 eager child, all oxc. The test's
-  no-native-body-compilation-below-threshold invariant passes
-  (`checked-independent.log`).
-- Final destructuring-reference lifetime cleanup, actual encoding comparison:
-  **12 variants, 101 oxc / 0 Boa native requests and 1 oxc / 0 Boa eager child**,
-  no failures (`checked-assignment-final.log`). Precise eval-context flags:
-  **24 variants, 52 oxc / 0 Boa requests**, actual encoder comparison and no
-  failures (`checked-eval-final.log`).
-- New ordinary whole-module fixtures: 10/10 initial passing variants plus the
-  corrected direct-eval fixture 2/2 (`ordinary-new.log`, `ordinary-eval-final.log`).
-  Raw direct-eval syntax is inside a guarded source string.
-- Final Test262 direct eval + for-of: **1775/1778** at both settings
-  (`final-test262.log`, `final-test262-optimized.log`). Both `new.target-arrow.js`
-  variants reproduce on the starting binary (direct directory **334/336**).
-  The await-using module fresh-binding case fails during module resolution and
-  also reproduces at threshold 0 (`using-module-threshold0.log`).
-- Early commands accidentally set an unused encode-check variable. Their
-  statistics are valid, but their commit-message encoding labels are superseded
-  by the actual `FERROSCRIPT_CHECK_ENCODE=1` receipts above.
-- `git diff --check` and `scripts/agents.py check --path .` pass.
+- Final Test262: **2695/2705** at each optimization setting, **zero regressions**
+  against recorded main; global-code Annex B **153/153** at each setting.
+- Ten remaining variants also fail on recorded main: both modes of
+  Function's derived-return-val-realm and derived-this-uninitialized-realm,
+  eval direct/new.target-arrow and direct/super-call-arrow, and try's
+  completion-values.
+- New JS regression: **2/2**, default and unoptimized.
+- Two stable library runs: each **394 passed, 0 failed, 20 ignored**. The
+  library tests exercise both compiler option sets internally.
+- Whitespace check and `agents.py check --path . --base 2a813d7d` pass.
+  The required default `agents.py check --path .` reports only the inherited
+  integrator-owned `src/conformance.rs` difference; this fix does not edit it.
 
-## Integrator selection and remaining work
+An earlier overlapping rebuild replaced a running library binary and caused
+six subprocess/cache-test failures. The stable run above supersedes it.
 
-Test262 directories: `language/eval-code/direct`, `language/statements/for-of`,
-`annexB/language/function-code`, `annexB/language/statements/if`,
-`language/statements/with`, `language/expressions/optional-chaining`.
+Test262 directories for lane-check:
 
-Run lane-check, particularly Zoo (splay/raytrace/richards/deltablue), preparation
-and output size. General native guards and the ordinary Boa compiler still exist;
-zero executed corpus fallbacks do not establish conformance for every syntax form.
-Preparation still has transitional Boa syntax/scopes. Broader deletion belongs to
-the preparation/front-end migration, not this native-emission lane.
+- `annexB/language`
+- `language/statements/try`
+- `language/eval-code`
+- `built-ins/Function`
+- `language/global-code`
+
+
+
+## Stage 4 and next step
+
+Interrupted stage 4 edits were not validated enough to commit as sound WIP.
+Tracked edits are saved in `target/stage4-wip.patch`; untracked files are in
+`target/stage4-untracked.tar`. Both remain local, outside the fix commit.
+The archive includes `src/lazy/oxc.rs` and the lazy-closure JS regression.
+Restoration: apply the patch and extract the archive, then validate lazy
+selection/lowering and the independently linked path before committing.
+
+Boa removal still has actual consumers: lazy selection/lowering, module lazy
+fallback, detailed feature diagnostics, function probes, unsupported syntax,
+caller-context fallbacks and interner/type APIs. Preserve these compatibility
+paths until their replacements are proven.
