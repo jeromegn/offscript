@@ -90,7 +90,7 @@ impl<'a> Script<'a> {
             return Ok(None);
         }
         let checked = crate::early_errors::semantics(context)
-            .with_stats(crate::early_errors::capacity_stats(source, arena)).build(&parsed.program);
+            .with_stats(crate::early_errors::capacity_stats(source, arena, parsed.semantic_identifiers)).build(&parsed.program);
         if !checked.diagnostics.is_empty() {
             return Err(Syntax(format!("oxc eager script semantics: {:?}", checked.diagnostics)).into());
         }
