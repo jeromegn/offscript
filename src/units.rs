@@ -5566,10 +5566,16 @@ pub(crate) fn tier0_program_script(
         let unit = crate::timings::time("compile", || crate::embedding::compile_lazy_script_snapshot(&snapshot))?;
         if let (Some(files), Some((wasm, link))) = (&files, &names)
             && unit.unit.data.len() as u64 <= LAZY_DESCRIPTOR_LIMIT {
-            if let Ok(metadata) = unit.link_metadata() {
-                if metadata.len() as u64 <= LAZY_DESCRIPTOR_LIMIT && files.write(wasm, &unit.unit.wasm).is_ok() {
-                    let _ = files.write(link, &metadata);
+            // Keep tiny scripts' allocation/write order: their final record
+            // costs less than adding a streaming buffer and another write.
+            if unit.unit.data.len() < 64 << 10 {
+                if let Ok(metadata) = unit.link_metadata() {
+                    if metadata.len() as u64 <= LAZY_DESCRIPTOR_LIMIT && files.write(wasm, &unit.unit.wasm).is_ok() {
+                        let _ = files.write(link, &metadata);
+                    }
                 }
+            } else if files.write(wasm, &unit.unit.wasm).is_ok() {
+                let _ = files.write_with(link, |file| unit.write_link_metadata(file, LAZY_DESCRIPTOR_LIMIT));
             }
         }
         unit

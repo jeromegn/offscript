@@ -6,20 +6,18 @@ fn metadata_size(value: &impl serde::Serialize) -> Result<usize> {
     Ok(postcard::serialize_with_flavor(value, postcard::ser_flavors::Size::default())?)
 }
 
-struct MetadataBuffer<'a>(&'a mut Vec<u8>);
-impl postcard::ser_flavors::Flavor for MetadataBuffer<'_> {
+struct MetadataBuffer<'a, W>(&'a mut W);
+impl<W: std::io::Write> postcard::ser_flavors::Flavor for MetadataBuffer<'_, W> {
     type Output = ();
     fn try_push(&mut self, byte: u8) -> postcard::Result<()> {
-        self.0.push(byte);
-        Ok(())
+        self.try_extend(&[byte])
     }
     fn try_extend(&mut self, bytes: &[u8]) -> postcard::Result<()> {
-        self.0.extend_from_slice(bytes);
-        Ok(())
+        self.0.write_all(bytes).map_err(|_| postcard::Error::SerializeBufferFull)
     }
     fn finalize(self) -> postcard::Result<()> { Ok(()) }
 }
-fn append_metadata(out: &mut Vec<u8>, value: &impl serde::Serialize) -> Result<()> {
+fn append_metadata(out: &mut impl std::io::Write, value: &impl serde::Serialize) -> Result<()> {
     Ok(postcard::serialize_with_flavor(value, MetadataBuffer(out))?)
 }
 
@@ -153,9 +151,25 @@ impl LazyScriptUnit {
     }
 
     pub fn link_metadata(&self) -> Result<Vec<u8>> {
+        self.encode_link_metadata(|len| Ok(Vec::with_capacity(len)))
+    }
+
+    /// Stream the unchanged link record without a second bulk data buffer.
+    /// Count before writing so oversized records never reach the cache file.
+    pub(crate) fn write_link_metadata(&self, writer: &mut std::fs::File, limit: u64) -> Result<()> {
+        use std::io::Write;
+        let mut out = self.encode_link_metadata(|len| {
+            ensure!(len as u64 <= limit, "lazy script metadata too large");
+            Ok(std::io::BufWriter::new(writer))
+        })?;
+        out.flush()?;
+        Ok(())
+    }
+
+    fn encode_link_metadata<W: std::io::Write>(&self, output: impl FnOnce(usize) -> Result<W>) -> Result<W> {
         // The nested byte string is a length followed by the unit's postcard
         // fields. Count without touching the bulk data, then serialize those
-        // fields directly into the final buffer. Keep the existing wire format
+        // fields directly into the destination. Keep the existing wire format
         // without another multi-megabyte unit buffer or output reallocations.
         let unit = self.unit.metadata_fields();
         let unit_len = metadata_size(&unit)?;
@@ -168,11 +182,10 @@ impl LazyScriptUnit {
         let len = metadata_size(&head)?.checked_add(unit_len)
             .and_then(|len| len.checked_add(tail_len))
             .context("lazy script metadata too large")?;
-        let mut out = Vec::with_capacity(len);
+        let mut out = output(len)?;
         append_metadata(&mut out, &head)?;
         append_metadata(&mut out, &unit)?;
         append_metadata(&mut out, &tail)?;
-        debug_assert_eq!(out.len(), len);
         Ok(out)
     }
     pub fn restore(wasm: Vec<u8>, metadata: &[u8], source: &str) -> Result<Self> {
@@ -311,6 +324,11 @@ mod source_ownership_tests {
         unit.unit.names.push((127, vec![0x80, 0xff, 0]));
         unit.unit.dependencies.push((128, vec![0, 0xff]));
         unit.script_index = 128;
+        let root = std::env::current_dir().unwrap().join("target")
+            .join(format!("stream-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let files = crate::runtime_cache::FileStore::for_test(&root).unwrap();
+        let name = "unit-stream-link.lazy-link";
         for len in [0, 127, 128, 16_383, 16_384, 1 << 20] {
             unit.unit.data.resize(len, 0x83);
             let legacy_unit = postcard::to_allocvec(&(&unit.unit.data, &unit.unit.names,
@@ -325,7 +343,22 @@ mod source_ownership_tests {
             let encoded = unit.link_metadata().unwrap();
             assert_eq!(encoded, legacy, "data length {len}");
             assert_eq!(encoded.capacity(), encoded.len());
+            files.write_with(name, |file| unit.write_link_metadata(file, encoded.len() as u64)).unwrap();
+            assert_eq!(files.read(name, u64::MAX).unwrap(), encoded);
+            assert!(files.write_with(name, |file|
+                unit.write_link_metadata(file, encoded.len() as u64 - 1)).is_err());
+            assert_eq!(files.read(name, u64::MAX).unwrap(), encoded);
+            // A failed producer must discard partial bytes and keep the old entry.
+            assert!(files.write_with(name, |file| {
+                use std::io::Write;
+                file.write_all(b"partial")?;
+                anyhow::bail!("injected producer failure")
+            }).is_err());
+            assert_eq!(files.read(name, u64::MAX).unwrap(), encoded);
+            files.write_with(name, |file| unit.write_link_metadata(file, u64::MAX)).unwrap();
         }
+        drop(files);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
