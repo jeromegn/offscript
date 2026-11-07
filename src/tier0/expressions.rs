@@ -16,7 +16,7 @@ pub(crate) fn emit(source: &str) -> Option<Body> {
     let mut statements = parsed.program.body.iter().filter(|s| !matches!(s, Statement::EmptyStatement(_)));
     let Statement::ExpressionStatement(statement) = statements.next()? else { return None; };
     if statements.next().is_some() { return None; }
-    let semantic = oxc_semantic::SemanticBuilder::new_compiler().with_stats(crate::early_errors::capacity_stats(source, &arena)).build(&parsed.program);
+    let semantic = oxc_semantic::SemanticBuilder::new_compiler().with_stats(crate::early_errors::capacity_stats(source, &arena, parsed.semantic_identifiers)).build(&parsed.program);
     if !semantic.diagnostics.is_empty() { return None; }
     let scopes = semantic.semantic.scoping();
     // Successful expression units have no declarations or closure/native

@@ -1,5 +1,6 @@
 //! Opt-in body summaries. The syntax-only handler emits flat scope facts for
-//! its closed grammar; other bodies retain bounded scratch AST validation.
+//! its closed grammar; unsupported bodies use the enclosing full parser.
+//! The explicit AST-summary mode retains bounded scratch validation.
 //! Deferred interiors are evicted before reachable emission.
 use super::deferred::{Leaf, PreparedBody};
 use super::PlacementBodies;

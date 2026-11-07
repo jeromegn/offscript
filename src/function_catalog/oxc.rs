@@ -88,7 +88,10 @@ impl PreparationNames<'_> {
 
 impl<'a> PreparationNames<'a> {
     pub(crate) fn include_preparsed(&mut self, names: impl IntoIterator<Item = &'a str>) {
-        self.values.extend(names);
+        // HashSet::extend reserves from the iterator's length, but body
+        // packets repeat the same short spellings many thousands of times.
+        // Grow only for distinct names instead of touching a mostly empty set.
+        for name in names { self.values.insert(name); }
     }
 }
 
@@ -533,11 +536,7 @@ impl<'s, 'a: 's> Visit<'a> for Build<'s, 'a> {
         if scope.is_none_or(|scope| self.catalog.scopes[scope as usize].function != current) {
             self.buffers.references.push((
                 current,
-                Capture {
-                    name,
-                    binding,
-                    scope,
-                },
+                Capture::new(name, binding, scope),
             ));
         }
         if implicit_arguments {
@@ -576,6 +575,20 @@ impl<'s, 'a: 's> Visit<'a> for Build<'s, 'a> {
 }
 
 impl FunctionCatalog {
+    /// Names which may resolve below the script's global environment.
+    pub fn non_global_names(&self) -> impl Iterator<Item = &str> {
+        self.bindings.iter().filter(|binding| binding.scope != 0)
+            .map(|binding| self.name(binding.name))
+            // Oxc reuses a class declaration's outer symbol for its inner
+            // immutable name. That inner binding is absent from `bindings`.
+            // Visit the small class-symbol table, not every reference, to
+            // keep global-read and global-write proofs conservative.
+            .chain(self.class_symbols.keys().filter_map(|&symbol| {
+                let binding = &self.bindings[symbol as usize];
+                (binding.scope == 0).then(|| self.name(binding.name))
+            }))
+    }
+
     pub fn inherit_context(&mut self, context: crate::early_errors::Context<'_>) {
         let start = self.private_names.len() as u32;
         for name in context.private_names {
@@ -625,7 +638,7 @@ impl FunctionCatalog {
             );
         }
         let semantic = crate::timings::time("oxc scopes", || {
-            crate::early_errors::semantics(context).with_stats(crate::early_errors::capacity_stats(source, &allocator)).build(&parsed.program)
+            crate::early_errors::semantics(context).with_stats(crate::early_errors::capacity_stats(source, &allocator, parsed.semantic_identifiers)).build(&parsed.program)
         });
         if let Some(error) = semantic.diagnostics.first() {
             anyhow::bail!(
@@ -691,9 +704,12 @@ impl FunctionCatalog {
     fn build_inner<'a>(source: &str, program: &'a Program<'a>, semantic: &Scoping, static_names: Option<PreparationNames<'a>>, direct: bool, preparsed_scopes: &'a [oxc_ast::preparse::ScopeSummary<'a>]) -> (Self, Option<PreparationNames<'a>>) {
         #[cfg(test)]
         let check_legacy = std::env::var_os("FERROSCRIPT_CATALOG_CHECK_LEGACY").is_some();
-        // These are distinct semantic names at most; cap the initial
-        // reservation so repeated bindings in huge scripts cannot over-size it.
-        let name_capacity = (semantic.symbols_len() + semantic.root_unresolved_references().len()).min(256);
+        // Root bindings and unresolved spellings are distinct and disjoint.
+        // Use that known lower bound instead of sizing for every repeated
+        // local binding. A small floor also covers ordinary nested locals.
+        let unresolved = semantic.root_unresolved_references().len();
+        let root_names = semantic.get_bindings(semantic.root_scope_id()).len() + unresolved;
+        let name_capacity = root_names.max((semantic.symbols_len() + unresolved).min(256));
         let mut build = Build {
             source,
             catalog: Self::default(),
@@ -892,7 +908,7 @@ impl FunctionCatalog {
         buffers.captures.reserve(buffers.references.len());
         for (function, capture) in buffers.references.drain(..) {
             let owner = capture
-                .scope
+                .scope()
                 .map(|id| build.catalog.scopes[id as usize].function);
             let mut current = Some(function);
             while let Some(id) = current {

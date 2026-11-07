@@ -167,7 +167,7 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
         return Err(Syntax(crate::early_errors::diagnostic(source, error)).into());
     }
     let semantic = crate::timings::time("oxc scopes", || {
-        crate::early_errors::semantics(Default::default()).with_preparsed_scopes(&parsed.preparsed_scopes).with_reusable_scoping(crate::preparation_memory::scoping(source.len())).with_stats(crate::early_errors::capacity_stats(source, &arena)).build(&parsed.program)
+        crate::early_errors::semantics(Default::default()).with_preparsed_scopes(&parsed.preparsed_scopes).with_reusable_scoping(crate::preparation_memory::scoping(source.len())).with_stats(crate::early_errors::capacity_stats(source, &arena, parsed.semantic_identifiers)).build(&parsed.program)
     });
     if let Some(error) = semantic.diagnostics.first() {
         return Err(Syntax(crate::early_errors::diagnostic(source, error)).into());
@@ -269,6 +269,13 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
     let accounting = account.then(|| super::preparse::Accounting::new(
         &arena, &scoping, &catalog, &parsed.function_body_allocations, &parsed.program, &parsed.preparsed_scopes, parsed.preparsed_scopes.capacity(),
     ));
+    // Scope resolution and catalog capture analysis have consumed the packet
+    // references. Creation plans only need declarations from here on. Release
+    // these ordinary buffers before allocating reachable bytecode; keeping the
+    // AST arena alive does not require keeping this second reference mirror.
+    for packet in &mut parsed.preparsed_scopes {
+        drop(std::mem::take(&mut packet.references));
+    }
     if compact {
         use oxc_allocator::CloneIn;
         let plans = crate::timings::time("preparse leaf plans", ||
@@ -798,7 +805,7 @@ pub(crate) fn emit(
             for capture in
                 &prepared.catalog.captures[f.captures.start as usize..f.captures.end as usize]
             {
-                if capture.scope.is_some_and(|scope| scope != root_scope) {
+                if capture.scope().is_some_and(|scope| scope != root_scope) {
                     let key = name_keys.borrowed(&mut translator.module, prepared.catalog.name(capture.name));
                     free.push((key, crate::lazy::Placed::NONE));
                 }

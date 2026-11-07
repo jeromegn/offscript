@@ -34,26 +34,15 @@ pub(crate) fn semantics(context: Context<'_>) -> oxc_semantic::SemanticBuilder<'
 }
 
 /// Initial capacities, not semantic counts: all stores still grow as needed.
-/// Compiler mode has no node mirror, so counting every AST node just to reserve
-/// its other tables costs an unnecessary full walk. Limit the source estimate
-/// by actual arena use so large comments/string literals do not over-reserve.
-pub(crate) fn capacity_stats(source: &str, arena: &oxc_allocator::Allocator) -> oxc_semantic::Stats {
+/// Compiler mode needs no node mirror or counting walk. Identifier counts
+/// come from parser construction, including scope packets and cloned bodies.
+/// Scope counts still use the bounded source/arena hint; growth stays valid.
+pub(crate) fn capacity_stats(source: &str, arena: &oxc_allocator::Allocator, identifiers: (u32, u32)) -> oxc_semantic::Stats {
     let ast_bytes = arena.used_bytes();
     let bytes = source.len().min(ast_bytes);
-    // A near miss doubles the symbol-name and resolved-reference vectors in
-    // a monotonic arena, retaining their old buffers until emission finishes.
-    // Round large estimates to stable growth boundaries; this keeps small AST
-    // changes from suddenly doubling those allocations. Counts remain hints.
-    let reserve = |count: usize, minimum| {
-        let count = count.max(minimum);
-        (if bytes >= 128 << 10 { count.next_power_of_two() } else { count }) as u32
-    };
-    oxc_semantic::Stats::new(
-        0,
-        reserve((bytes / 64).min(ast_bytes / 1024), 16),
-        reserve((bytes / 64).min(ast_bytes / 768), 32),
-        reserve((bytes / 16).min(ast_bytes / 192), 64),
-    )
+    let scopes = (bytes / 64).min(ast_bytes / 1024).max(16);
+    let scopes = if bytes >= 128 << 10 { scopes.next_power_of_two() } else { scopes };
+    oxc_semantic::Stats::new(0, scopes as u32, identifiers.0, identifiers.1)
 }
 
 pub(crate) fn diagnostic(source: &str, error: &oxc_diagnostics::OxcDiagnostic) -> String {
@@ -100,7 +89,7 @@ pub(crate) fn checked<'a>(
     if let Some(error) = parsed.diagnostics.first() {
         return Err(diagnostic(source, error));
     }
-    let checked = semantics(context).with_stats(capacity_stats(source, allocator)).build(&parsed.program);
+    let checked = semantics(context).with_stats(capacity_stats(source, allocator, parsed.semantic_identifiers)).build(&parsed.program);
     if let Some(error) = checked.diagnostics.first() {
         return Err(diagnostic(source, error));
     }
