@@ -39,7 +39,7 @@ pub(crate) fn append(wasm: &mut Vec<u8>, module: &WatModule, start: u32, names: 
     section_header(wasm, SECTION, payload)?;
     wasm.extend(u32::try_from(directory)?.checked_sub(start).context("tier0 directory precedes data")?.to_le_bytes());
     wasm.extend(u32::try_from(count)?.to_le_bytes());
-    for &(at, mask) in &module.unit_data_relocations {
+    for (at, mask) in module.unit_data_relocations.iter() {
         wasm.extend(u32::try_from(at)?.checked_sub(start).context("tier0 relocation precedes data")?.to_le_bytes());
         wasm.extend(mask.to_le_bytes());
     }
@@ -125,6 +125,45 @@ impl Data {
 mod tests {
     use super::*;
 
+    #[test]
+    fn compact_relocations_preserve_addresses_kinds_and_encoding() {
+        use tarnik_ast::DataRelocations;
+        let masks = [0, 0x8000_0000, 1, 2];
+        let records: Vec<_> = (0..4097).map(|i| (100 + i * 7, masks[i % 4])).collect();
+        let mut compact = DataRelocations::default();
+        compact.reserve_exact(records.len() + 2);
+        compact.extend(records.iter().copied());
+        compact.push(((1 << 30) - 1, 2));
+        let mut expected = records;
+        expected.push(((1 << 30) - 1, 2));
+        assert!(matches!(compact, DataRelocations::Compact(_)));
+        assert_eq!(compact.iter().len(), expected.len());
+        assert_eq!(compact.iter().collect::<Vec<_>>(), expected);
+        assert_eq!(compact, DataRelocations::Wide(expected.clone()));
+        let mut module = WatModule::new();
+        module.unit_data_relocations = compact.clone();
+        let mut actual = Vec::new();
+        append(&mut actual, &module, 100, &[], Some((200, 0))).unwrap();
+        module.unit_data_relocations = DataRelocations::Wide(expected.clone());
+        let mut wide_bytes = Vec::new();
+        append(&mut wide_bytes, &module, 100, &[], Some((200, 0))).unwrap();
+        assert_eq!(actual, wide_bytes);
+        // Promotion preserves preceding compact words and never truncates a
+        // large address or a mask the encoder still needs to reject.
+        for record in [(1 << 30, 0), (100, 3), (usize::MAX, 1)] {
+            let mut promoted = compact.clone();
+            promoted.push(record);
+            assert!(matches!(promoted, DataRelocations::Wide(_)));
+            let mut expected = expected.clone();
+            expected.push(record);
+            assert_eq!(promoted.iter().collect::<Vec<_>>(), expected);
+        }
+        if usize::BITS > 32 {
+            module.unit_data_relocations.push((usize::MAX, 0));
+            assert!(append(&mut Vec::new(), &module, 100, &[], Some((200, 0))).is_err());
+        }
+    }
+
 fn legacy_append(wasm: &mut Vec<u8>, module: &WatModule, start: u32, names: &[(u32, Vec<u8>)], directory: Option<(usize, usize)>) -> Result<()> {
     let Some((directory, count)) = directory else { return Ok(()) };
     use wasm_encoder::Encode;
@@ -132,7 +171,7 @@ fn legacy_append(wasm: &mut Vec<u8>, module: &WatModule, start: u32, names: &[(u
     let mut bytes = Vec::with_capacity(8 + module.unit_data_relocations.len() * 8);
     bytes.extend(u32::try_from(directory)?.checked_sub(start).context("tier0 directory precedes data")?.to_le_bytes());
     bytes.extend(u32::try_from(count)?.to_le_bytes());
-    for &(at, mask) in &module.unit_data_relocations {
+    for (at, mask) in module.unit_data_relocations.iter() {
         bytes.extend(u32::try_from(at)?.checked_sub(start).context("tier0 relocation precedes data")?.to_le_bytes());
         bytes.extend(mask.to_le_bytes());
     }
@@ -160,7 +199,7 @@ fn legacy_append(wasm: &mut Vec<u8>, module: &WatModule, start: u32, names: &[(u
         for uses in [vec![], vec![(140, true)], vec![(140, true), (100, false), (140, false), (120, true), (999, false)]] {
             let mut module = WatModule::new();
             module.unit_name_uses = uses;
-            module.unit_data_relocations = vec![(100, 0), (132, 0x8000_0000), (148, 1), (164, 2)];
+            module.unit_data_relocations = vec![(100, 0), (132, 0x8000_0000), (148, 1), (164, 2)].into();
             let mut actual = b"\0asm\x01\0\0\0".to_vec();
             let mut expected = actual.clone();
             append(&mut actual, &module, 100, &names, Some((200, 9))).unwrap();

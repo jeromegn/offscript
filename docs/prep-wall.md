@@ -1,106 +1,143 @@
-# Preparation walks: measured instruction win, wall target open
+# Compact preparation relocations
 
-Branch `agent/prep-wall`; parent `61542720`, main reference `9ac4339f`.
-The initial `git merge test262/trunk` was already up to date.
-**The base.js and page wall-time target was not achieved.**
+Branch `agent/prep-wall`; session parent `6c431a53` (merged `test262/trunk`
+first), including the independently gated `93ed78a2` discovery-walk change.
+Main measurement reference: supplied `9ac4339f` probe and CLI, copied from
+`/data/ferro-agents/probes/{tier0_prepare,ferroscript}-main` before measurement.
 
-## Change and cost model
+## Cost and implementation
 
-Class-field discovery used to walk all syntax whenever a script contained a
-class. It now sorts the catalog's class starts once and skips statements,
-functions and arrows containing no class. Discovery order is preserved,
-including parameter defaults, heritage, computed keys, fields and static blocks.
-The extra allocation is four bytes per class, released before body emission;
-class-free input allocates nothing extra. No source bytes are copied.
+Fresh frame-pointer library/probe attribution on the session parent, CPU 19,
+`perf record -e page-faults:u -c 1 --call-graph fp --user-callchains`:
+15,658 acknowledged preparation-window faults; no lost samples. Placement
+itself accounted for 694 leaf faults. Disassembly of the largest placement
+sites identifies writes to 16-byte `(usize, u32)` relocation records. The
+required guest data copy accounted for another 1,129 faults. Dependency frames
+are incomplete in this library-only frame-pointer build; the raw stacks and
+summary preserve unattributed copies rather than assigning them speculatively.
+Artifacts: `target/sys-fault/current-base-{window,process}.{data,stacks,tsv}`.
 
-Descendant discovery now revisits an emitted function's syntax only when its
-retained body admitted children. Completed ordinary-function admission entries
-are removed, as arrow entries already were. Hash capacity still lives until
-preparation completes; removing entries does not shrink it.
+`DataRelocations` now stores ordinary records in one `u32`: the low 30 bits
+hold the byte address and the high two bits select masks 0, 0x80000000, 1 or 2.
+Addresses at/above 1 GiB and unknown masks promote once to the original
+`Vec<(usize, u32)>`. Wide values remain intact for existing encoder errors.
+Iteration decodes by value without allocating a wide copy; equality compares
+logical records. Existing exact reservations and record ordering are preserved.
 
-Deferred-plan eligibility stops walking after rejection, including immediately
-on a suspending child. The first rejection reason is unchanged; rejected scans
-never return partial facts. Accepted scans pay predictable checks at expression,
-statement and function boundaries. No caches, retained roots or host/Wasm calls
-were added. Unit format and cache identity are unchanged.
+Base.js has 174,130 records, with capacity exactly equal to length. On this
+64-bit host their storage falls 2,786,080 -> 696,520 bytes (minus 2,089,560).
+The wrapper adds eight fixed bytes per module. There are no per-record
+allocations, new caches, source copies, roots, host/Wasm crossings, or retained
+compiler tables. Promotion briefly overlaps old/new storage once in a large
+or unsupported-mask request; the compact allocation is then dropped.
 
-## Profile and measurements
+The link/cache format is byte-identical, so its identity does not change.
+Base output remains 1,474,466 Wasm bytes and 4,096 native-text bytes. The
+vendored compiler IR field changes from a Vec to DataRelocations; embedding
+and JavaScript APIs are unchanged. Out-of-tree direct users of that IR field
+would need its value iterator or `.into()` for Vec assignment.
 
-A release library/probe with frame pointers recorded 30 acknowledged base.js
-`total` windows with `perf record --user-callchains`, CPU 18, one compiler
-thread. No lost samples. Field discovery accounted for about 3.9% of user
-cycles and deferred eligibility scanning about 2.7%. Kernel recording is denied
-by this host's `perf_event_paranoid=2`; sys CPU is measured via wait4 instead.
-Artifacts: `target/prep-profile/{window.data,window-inclusive.report}`.
+## Measurements
 
-Five interleaved Bowser preparation windows, final candidate against main:
+Final measurements: `target/sys-fault/clean/`. Earlier local comparisons
+outside that directory retained frame-pointer attributes in the baseline and
+are discarded. Both final release probes use matching ordinary prologues.
+CPU 19, shared flock, one compiler/Rayon thread. Every phase began after three
+low-load seconds on CPU 19 and sibling 3, but sibling activity returned during
+runs (phase means 8–19%, maxima 19–35%). **Timing is noisy; no latency win is
+established.** Rust compilation is outside all measurement windows.
 
-| Workload | Instructions main / final | Cycles main / final | Faults main / final |
+Five interleaved Bowser preparation-window medians, isolated against the
+session parent (instructions add 0.085% / 0.080%):
+
+| Source | Instructions before / final | Cycles before / final | Faults before / final |
 | --- | ---: | ---: | ---: |
-| base.js | 845,721,793 / 833,943,218 | 1.051G / 1.041G | 15,670 / 15,669 |
-| typescript.js | 1,293,196,708 / 1,282,691,817 | 1.617G / 1.565G | 19,894 / 19,775 |
+| base.js | 837,443,687 / 838,155,253 | 696,519,641 / 747,002,559 | 15,607 / 14,975 |
+| typescript.js | 1,289,440,465 / 1,290,472,655 | 959,558,704 / 950,139,364 | 19,863 / 19,157 |
 
-Instructions fall 1.4% and 0.8%. These include the inherited small-name-set
-commit. Cycles and elapsed time in this run were contended, so they do not
-establish a latency win. Results: `target/prep-final-fallback/results.json`.
+Against supplied main, Bowser instructions are 845,686,093 -> 838,218,266 and
+1,293,088,013 -> 1,290,397,203; faults 15,609 -> 14,975 and 19,883 -> 19,159.
+These totals include inherited discovery/trunk changes. CLI-config preparation
+also reduces faults (base 15,611 -> 15,025; TypeScript 19,814 -> 19,162).
+Wasm lengths stay 1,474,466 / 1,936,529; native text stays 4 KiB.
 
-The isolated traversal change against `61542720` reduced base instructions
-844.930M -> 834.948M and TypeScript 1293.199M -> 1282.208M. Five interleaved
-window medians were 156.24 -> 148.22 ms and 225.75 -> 223.04 ms; treat elapsed
-results cautiously under host activity (`target/prep-delta/results.json`).
-The additional rejection checks saved another 1.1M base instructions; TypeScript
-was essentially neutral (+0.01%). Their elapsed/cycle benefit is unproven
-(`target/prep-scan-fallback/results.json`).
+Nine interleaved whole-process probe samples (RSS is the least, CPU/faults
+medians). Requested-byte savings do **not** produce a lower process RSS peak:
 
-Final same-harness QuickJS comparison: release probe and CLI, CPU 18 under the
-shared flock, one compiler/Rayon thread, 11 repetitions. Acquisition required
-three low-load seconds on both physical siblings; sibling CPU 2 averaged 4.15%
-busy during the harness (brief maximum 46.15%). F / Q below; wall/user/sys are
-medians, RSS is the least sample, as defined by `vs-quickjs.py`.
+| Source | RSS KiB before / final | Faults before / final | User ms before / final | Sys ms before / final |
+| --- | ---: | ---: | ---: | ---: |
+| print(0) | 34,360 / 34,936 | 2,193 / 2,175 | 9.94 / 9.61 | 8.80 / 7.27 |
+| base.js | 80,456 / 80,772 | 19,161 / 18,509 | 150.71 / 150.03 | 40.81 / 42.96 |
+| typescript.js | 105,352 / 105,408 | 26,316 / 25,782 | 251.97 / 243.68 | 63.73 / 64.75 |
 
-| Workload | Wall ms F / Q | User ms F / Q | Sys ms F / Q | RSS MiB F / Q | Faults F / Q |
+Same-harness `vs-quickjs.py`, 11 samples, candidate / QuickJS-NG:
+
+| Source | Wall ms | User ms | Sys ms | RSS MiB | Faults |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| base.js | 154.60 / 149.12 | 118.33 / 130.60 | 38.03 / 17.89 | 76.50 / 34.96 | 19178 / 8603 |
-| typescript.js | 232.58 / 224.31 | 181.58 / 192.20 | 49.83 / 32.80 | 100.71 / 66.18 | 26338 / 16638 |
-| page | 183.07 / 167.49 | 140.87 / 149.24 | 37.84 / 18.82 | 65.21 / 35.05 | 17103 / 8651 |
+| base.js | 173.19 / 167.70 | 129.86 / 143.84 | 38.96 / 19.90 | 79.91 / 34.96 | 18,461 / 8,603 |
+| typescript.js | 261.54 / 249.09 | 203.71 / 212.48 | 55.79 / 37.77 | 103.97 / 66.19 | 25,745 / 16,639 |
+| page | 200.89 / 177.56 | 159.86 / 158.51 | 41.76 / 18.80 | 64.85 / 35.05 | 17,202 / 8,652 |
 
-Results: `target/vsq-accept/vs-quickjs.json`, `target/vsq-accept.log`.
-Earlier runs were heavily contended and are not used for the wall conclusion.
-Wasm sizes remain exactly 1,474,466 bytes for base.js and 1,936,529 bytes for
-TypeScript, with 4 KiB native text, matching main and the traversal-only build.
+Eleven alternating parent/final page samples: faults 17,108 -> 17,183 (+0.44%);
+RSS 66,644 -> 65,400 KiB; user 170.57 -> 167.60 ms; sys 40.55 -> 40.79 ms;
+wall 212.59 -> 221.76 ms (sibling mean 15.3%). Thus the glibc probe fault win
+does not generalize to fewer jemalloc CLI page faults. The sys-time target
+(QuickJS-NG plus 5 ms) is **not achieved**.
 
-Seven interleaved whole-process RSS samples against main, with absolute seeded
-cache paths (`target/prep-wall-rss-final.json`):
+A final targeted run accepts only whole processes with sibling activity <=5.1%
+(and low CPU/sibling activity before launch), seven accepted samples per cell.
+Base attempts parent/final/Q: 65/56/66; page: 18/26/35. Raw samples and loads:
+`clean/quiet-target/results.json`. Parent / final / QuickJS-NG medians:
 
-- base.js: RSS 80,160 -> 80,420 KiB; faults 19,131 -> 19,157.
-- typescript.js: RSS 104,348 -> 104,696 KiB; faults 26,350 -> 26,310.
+| Case | Wall ms | User ms | Sys ms | RSS KiB | Faults |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| base | 182.97 / 178.43 / 165.03 | 137.68 / 135.79 / 146.19 | 42.75 / 39.95 / 17.95 | 80,984 / 78,704 / 35,792 | 19,157 / 18,558 / 8,603 |
+| page | 199.34 / 199.20 / 180.20 | 156.95 / 157.41 / 160.79 | 39.81 / 36.85 / 22.84 | 66,764 / 65,752 / 35,892 | 17,123 / 17,193 / 8,652 |
 
-These are whole-process peaks, including fixed runtime, live data, retained
-capacity and temporary copies. No component-wise or RSS reduction is claimed.
+This supports a roughly 3 ms sys reduction, below the requested target. RSS
+varies across protocols: the quiet subset improves base/page peaks, while the
+nine-pair probe run does not. Do not claim a general resident-memory reduction.
 
-## Correctness and handoff
+## Validation and remaining costs
 
-- Six focused `tier0::deferred::tests` pass.
-- `packed_direct_data_matches_segments` compares full discovery against pruning:
-  payloads, addresses, names, relocations and lazy sites match across packed,
-  staged, compact and nonzero-ID-base variants, including the new fixture.
-- Final encode-checked threshold-2 corpus: eight cases, 140 interpreter entries,
-  36 native compilations, no failures; `FERROSCRIPT_AGENT_TEST_OPTIMIZED=1`.
-- Independent-unit corpus at infinity: eight cases, no regressions, no heat
-  promotions, first-use native contexts or first-call native bodies.
-- Ordinary `js_regressions -- tier0-class-discovery`: one passed.
-- Filters: `tier0-class-discovery,tier0-named-site-closures,tier0-name-indices,`
-  `tier0-suspension.js`. Logs: `target/prep-wall-scan-{tests,corpus-final,`
-  `oracle-final,independent-final,js}.log`.
+- Two focused relocation tests pass: all kinds, unaligned words, the 1 GiB
+  boundary, logical equality, wide promotion, unknown masks, oversized-address
+  errors, and identical compact/wide/legacy section bytes.
+- `packed_direct_data_matches_segments` passes across immediate/staged/compact
+  packing, nonzero descriptor bases and the full discovery oracle.
+- Encode-checked threshold-2 corpus: eight cases, 140 interpreter entries,
+  36 native compilations, no failures. Independent infinity corpus: eight cases,
+  no regressions. Both shipping/default and unoptimized options are exercised.
+  Filters: `tier0-name-indices,tier0-class-discovery,`
+  `tier0-named-site-closures,tier0-suspension.js`.
+- The first lib invocation misplaced its filter before `--`; its unintended
+  concurrent broad run had six cache-test failures, four ENOENT while spawning
+  the rebuilding test executable. All six pass in isolated focused reruns after
+  builds finish. Corrected focused filters appear after `--`. Logs are under
+  `target/sys-fault/test-*.log` and `recheck-*.log`.
 - `git diff --check` and `scripts/agents.py check --path .` pass.
 
-Integrator Test262 directories: `language/statements/class` and
-`language/expressions/arrow-function`. No local Test262 or checkpoint gates.
+Clean baseline/candidate builds use identical release settings. Earlier local
+comparisons retained frame-pointer code in the baseline and are discarded.
+Final measurements live only under `target/sys-fault/clean/`.
+Promotion is outlined cold so ordinary per-record insertion fully inlines.
+The final probe has no out-of-line `push` symbol. Probe text/readonly sections
+are 52,951,284 -> 52,977,272 bytes (+0.049%); CLI 71,681,283 -> 71,714,083
+(+0.046%). Generated script output is unchanged.
 
-Risk: missing descendants/discovery order, covered by the oracle and regressions;
-extra eligibility checks on accepted scans, with essentially neutral TypeScript
-instructions in the incremental comparison. Fixed runtime/startup remains.
-The remaining CPU gap is dominated by sys time: base 38 vs 18 ms and page 38 vs
-19 ms. Next focus should be allocation/copy-driven faults in setup, placement
-and linking, coordinated with the memory lanes. Do not claim the wall target
-from this change; the integrator still needs to gate the branch.
+Packed raw data still totals 3,874,095 bytes before final assembly into the
+4,445,732-byte payload. The 19,232 canonical-name allocations and the guest
+payload copy remain. This change targets transient compiler-table pages;
+allocation-byte savings alone do not establish a lower process peak or sys CPU.
+The base/page sys-time target remains open; the quiet sys improvement does not close the gap.
+
+Integrator Test262 directories: `language/expressions/function` and
+`language/statements/class`. No checkpoint gates, full corpora or full Test262
+were run by this lane.
+
+Next candidate: the existing wire relocation payload is 174,130 * 8 = 1,393,040
+bytes, 94.5% of base.js's 1,474,466-byte Wasm. Investigate a compact versioned
+wire section with a full-width fallback; that would require a fresh lazy-cache
+identity and old-section decoder coverage. The current change deliberately
+keeps the wire format. Rebuild tarnik-ast with frame pointers before assigning
+the remaining 1,825 unattributed memmove faults to particular staging copies.
