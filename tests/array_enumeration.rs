@@ -121,10 +121,10 @@ fn ordinary_object_key_order_allocates_scratch_only_when_reordering() {
         }
         assert!(inserted_global && found_order);
         let instrumented = wat::parse_str(wat).unwrap();
-        assert_eq!(
-            execute_javascript(&instrumented).unwrap(),
-            expected,
-            "{object}"
-        );
+        let output = execute_javascript(&instrumented).unwrap();
+        let bootstrap = output.strip_suffix(expected).unwrap_or_else(|| panic!("{object}: {output:?}, expected suffix {expected:?}"));
+        // Runtime setup may enumerate additional ordinary objects. Their
+        // zero readings must leave the measured allocation budget unchanged.
+        assert!(bootstrap.lines().all(|line| line == "0"), "{object}: {output:?}");
     }
 }

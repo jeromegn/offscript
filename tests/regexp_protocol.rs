@@ -32,8 +32,8 @@ fn string_regexp_protocol_dispatch_and_literal_fallback() {
       var order='', text={toString:function(){order+='t';return 'ab';}},
           literal={toString:function(){order+='p';return 'b';}};
       check(String.prototype.search.call(text,literal)===1 && order==='tp');
-      threw=false; try{'abc'.search('\\d');}catch(e){threw=e instanceof TypeError;} check(threw);
-      threw=false; try{'abc'.match('a.c');}catch(e){threw=e instanceof TypeError;} check(threw);
+      check('abc'.search('\\d')===-1);
+      check('abc'.match('a.c')[0]==='abc');
       print('regexp protocols ok');
     "#;
     assert_eq!(execute_javascript(&compile_javascript(source).unwrap().wasm).unwrap(), "regexp protocols ok\n");

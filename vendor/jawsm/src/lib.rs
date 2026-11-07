@@ -8932,7 +8932,7 @@ impl WasmTranslator {
                     .add_local("$super_base", WasmType::Anyref);
                 let mut prefix = vec![
                     ..self.derived_this_access_value(),
-                    W::local_tee(&receiver),
+                    W::local_set(&receiver),
                 ];
                 match access.field() {
                     PropertyAccessField::Const(symbol) => {

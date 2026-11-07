@@ -987,7 +987,8 @@ impl<'a, C: ParserConfig> ParserImpl<'a, C> {
             self.lexer.finalize_tokens()
         };
 
-        program.comments = self.lexer.trivia_builder.comments;
+        // Comment indexes and flags are finalized; retain only their live storage.
+        program.comments = cursor::finish_list(self.lexer.trivia_builder.comments, self.ast.allocator());
         // Scope packets include compact lexical regions emitted after their
         // child headers. Consumers address both kinds by source-start search.
         self.preparsed_scopes.sort_unstable_by_key(|packet| packet.span.start);

@@ -30938,6 +30938,17 @@ pub fn generate_module() -> WatModule {
                 }
             }
 
+            // Materializing arguments can register the previously dynamic
+            // lookup name while installing its index properties. Resolve it
+            // again before consulting the resulting map's canonical keys.
+            if name == 0 && ref_test!(target, ArgumentsObject) {
+                let args: ArgumentsObject = target as ArgumentsObject;
+                if ref_test!(args.properties, null) {
+                    let materialized_arguments: PropertyMap = fs_arguments_properties(args);
+                    name = get_data_offset_str(current_string_lookup as String);
+                    return propertymap_peek(materialized_arguments, name);
+                }
+            }
             let properties: Nullable<PropertyMap> = get_propertymap(target);
             if !ref_test!(properties, null) {
                 result = propertymap_peek(properties as PropertyMap, name);

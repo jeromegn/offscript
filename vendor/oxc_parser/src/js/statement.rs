@@ -39,7 +39,7 @@ impl<'a, C: Config> ParserImpl<'a, C> {
         self.statement_depth += 1;
         let regions = (self.statement_depth == 2).then_some(self.statement_regions).flatten();
         let mut directives = ArenaVec::new_in(self);
-        let mut statements = ArenaVec::new_in(self);
+        let mut statements = crate::cursor::AstList::new(self.allocator());
 
         let is_top_level = self.ctx.has_top_level();
         let body_start = (!is_top_level).then(|| self.prev_token_end - 1);
@@ -168,7 +168,7 @@ impl<'a, C: Config> ParserImpl<'a, C> {
 
         if let Some(stream) = stream { stream.event(crate::StatementEvent::End { body: body_start }); }
         self.statement_depth -= 1;
-        (directives, statements)
+        (directives, statements.into_arena())
     }
 
     /// `StatementListItem`[Yield, Await, Return] :

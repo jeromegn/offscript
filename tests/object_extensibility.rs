@@ -104,6 +104,7 @@ fn global_declarations_respect_nonextensibility_at_script_boundaries() {
             harness: harness.into(),
             strict: false,
             raw: false,
+            ..Default::default()
         };
         match conformance::compile(&request).unwrap() {
             Ok(artifact) => conformance::execute(&artifact.wasm).unwrap(),

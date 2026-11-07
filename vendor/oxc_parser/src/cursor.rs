@@ -1,6 +1,6 @@
 //! Code related to navigating `Token`s from the lexer
 
-use oxc_allocator::{Allocator, ArenaBox, ArenaVec};
+use oxc_allocator::{Allocator, ArenaBox, ArenaVec, GetAllocator};
 use oxc_ast::ast::{BindingRestElement, RegExpFlags};
 use oxc_span::{GetSpan, Span};
 use oxc_str::JSStr;
@@ -12,37 +12,65 @@ use crate::{
     lexer::{Kind, LexerCheckpoint, Token, cold_branch},
 };
 
-// Small header lists should not retain every geometric growth buffer in the
-// AST arena. Bound temporary storage to sixteen entries, then use ordinary
-// arena growth for long lists without a source-sized temporary copy at finish.
+// Parser lists own their movable scratch until their final length is known.
+// Four entries stay inline; larger buffers are freed after one exact-size copy
+// into the AST arena, rather than retaining each geometric growth allocation.
 pub(crate) struct AstList<'a, T: 'a> {
     allocator: &'a Allocator,
-    temporary: Option<Vec<T>>,
-    arena: ArenaVec<'a, T>,
+    items: smallvec::SmallVec<[T; 4]>,
 }
 
 impl<'a, T: 'a> AstList<'a, T> {
     pub(crate) fn new(allocator: &'a Allocator) -> Self {
-        Self { allocator, temporary: Some(Vec::new()), arena: ArenaVec::new_in(&allocator) }
+        Self { allocator, items: smallvec::SmallVec::new() }
     }
 
     pub(crate) fn push(&mut self, value: T) {
-        if let Some(items) = &mut self.temporary {
-            if items.len() < 16 {
-                items.push(value);
-                return;
-            }
-            let items = self.temporary.take().unwrap();
-            self.arena = ArenaVec::from_iter_in(items, &self.allocator);
-        }
-        self.arena.push(value);
+        self.items.push(value);
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.items.len()
     }
 
     pub(crate) fn into_arena(self) -> ArenaVec<'a, T> {
-        match self.temporary {
-            Some(items) => ArenaVec::from_iter_in(items, &self.allocator),
-            None => self.arena,
-        }
+        finish_list(self.items, self.allocator)
+    }
+}
+
+/// Move a contiguous parser scratch buffer into exact-size arena storage.
+pub(crate) fn finish_list<'a, T: 'a>(
+    mut items: smallvec::SmallVec<[T; 4]>,
+    allocator: &'a Allocator,
+) -> ArenaVec<'a, T> {
+    let len = items.len();
+    let mut result = ArenaVec::with_capacity_in(len, &allocator);
+    // SAFETY: `items` has `len` initialized elements, and `result` has space for
+    // all of them in a distinct, correctly aligned arena allocation. Move the
+    // elements in bulk, then clear the source length so only its backing buffer
+    // is released. No user code or fallible operation occurs during the move.
+    // ArenaVec's constructor statically rejects types requiring Drop.
+    unsafe {
+        std::ptr::copy_nonoverlapping(items.as_ptr(), result.as_mut_ptr(), len);
+        items.set_len(0);
+        result.set_len(len);
+    }
+    result
+}
+
+trait ListPush<T> {
+    fn push_item(&mut self, value: T);
+}
+
+impl<T> ListPush<T> for ArenaVec<'_, T> {
+    fn push_item(&mut self, value: T) {
+        self.push(value);
+    }
+}
+
+impl<T> ListPush<T> for AstList<'_, T> {
+    fn push_item(&mut self, value: T) {
+        AstList::push(self, value);
     }
 }
 
@@ -451,10 +479,13 @@ impl<'a, C: Config> ParserImpl<'a, C> {
     {
         let opening_span = self.cur_token().span();
         self.expect(open);
-        let mut list = ArenaVec::new_in(self);
-        self.parse_normal_list_into(&mut list, close, f);
+        let mut list = AstList::new(self.allocator());
+        let mut f = f;
+        while !self.at(close) && !self.has_fatal_error() {
+            list.push(f(self));
+        }
         self.expect_closing(close, opening_span);
-        list
+        list.into_arena()
     }
 
     #[expect(clippy::inline_always)]
@@ -534,16 +565,16 @@ impl<'a, C: Config> ParserImpl<'a, C> {
             list.push(first);
             return (list, None);
         }
-        let mut list = ArenaVec::with_capacity_in(2, self);
+        let mut list = AstList::new(self.allocator());
         list.push(first);
-        let trailing_separator = self.parse_delimited_list_rest(
+        let trailing_separator = self.parse_delimited_list_rest_impl(
             &mut list,
             close,
             separator,
             opening_span,
             parse_element,
         );
-        (list, trailing_separator)
+        (list.into_arena(), trailing_separator)
     }
 
     #[expect(clippy::inline_always)]
@@ -570,6 +601,20 @@ impl<'a, C: Config> ParserImpl<'a, C> {
     pub(crate) fn parse_delimited_list_rest<F, T>(
         &mut self,
         list: &mut ArenaVec<'a, T>,
+        close: Kind,
+        separator: Kind,
+        opening_span: Span,
+        parse_element: F,
+    ) -> Option<u32>
+    where
+        F: FnMut(&mut Self) -> T,
+    {
+        self.parse_delimited_list_rest_impl(list, close, separator, opening_span, parse_element)
+    }
+
+    fn parse_delimited_list_rest_impl<F, T>(
+        &mut self,
+        list: &mut impl ListPush<T>,
         close: Kind,
         separator: Kind,
         opening_span: Span,
@@ -603,7 +648,7 @@ impl<'a, C: Config> ParserImpl<'a, C> {
                 return None;
             }
             let element = parse_element(self);
-            list.push(element);
+            list.push_item(element);
         }
     }
 

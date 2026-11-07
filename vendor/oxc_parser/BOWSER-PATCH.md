@@ -16,6 +16,13 @@ Base: oxc_parser 0.157.0, Oxc commit
   and logical assignments. Ordinary sloppy assignment/update/for-in/of keeps
   the Annex B runtime ReferenceError behavior through native lowering.
 
+Parser list construction uses movable `SmallVec` scratch (four inline entries)
+and one exact-size arena allocation when each list finishes. Empty/singleton
+delimited fast paths stay direct. Comments remain movable until token attachment
+and annotation flags are final, then transfer to the program arena. Returned AST
+field types and comment ordering are unchanged; see `docs/oxc-arena.md` in the
+repository root for measurements and remaining costs.
+
 Ferroscript enables `parse_regular_expression` and semantic syntax checking at
 all production oxc entry points. Upstream defaults remain unchanged.
 
