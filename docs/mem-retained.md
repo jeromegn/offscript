@@ -1,97 +1,87 @@
-# Stream cold lazy-link cache metadata
+# First nursery in already touched pages
 
-Branch: `agent/mem-retained`; parent `b836ff46` (owned source transfer).
-One deliverable: remove the final large lazy-link serialization buffer.
-Wire format and unit cache identity are unchanged.
+Branch: `agent/mem-retained`; parent `38c6087a` (merged `test262/trunk`).
+One deliverable: reduce the generational collector's first promotion faults.
 
-## Cost and ownership
+## Change and cost
 
-Cold independent script caching previously allocated one exact-size Vec and
-copied guest data plus lazy descriptors into it before writing the cache file.
-The page's two bulk copies were 4,459,228 and 931,698 bytes. They coexist with
-the original unit and descriptors, and touch fresh destination pages.
+An empty heap now starts its first nursery at `ALIGN`, using the existing
+nursery-size limit. Previously it started at the top of the heap, and its
+first minor collection copied survivors into fresh pages below it.
 
-The large-unit path now serializes directly into FileStore's atomic temporary
-file through an 8 KiB BufWriter. Size counting skips bulk byte contents, and
-the existing descriptor limit is checked before encoding into the file. Flush
-must succeed before rename. Producer/write/flush errors leave the previous
-entry intact and unlink the temporary file. File permissions, eviction and
-cache limits retain their existing behavior. No retained buffer or pool is
-introduced. Descriptors still have one temporary encoded Vec.
+With no old objects or promotion room below the initial nursery, the existing
+full collector handles its first collection. It compacts survivors into pages
+already touched, reclaims dead objects, updates roots and aliases, handles
+externref sentinels and rebuilds the crossing map. Subsequent nurseries use the
+original placement and minor/full selection. Heap growth while that initial
+nursery contains objects still follows the existing growth fallback. Detach
+resets the bump pointer, so a reused empty heap gets the same initial placement.
 
-Units with <64 KiB of guest data keep the previous Vec/write sequence, including
-allocation order: the streaming buffer is not useful for small records. The
-public embedding Vec API remains available and shares the same serializer.
-Unit format and descriptor bytes are identical, so no identity bump is needed.
+There is one placement branch per nursery reset, no new pool, cache, guest
+layout or wire format. Small scripts that never collect allocate no new side
+tables. The first full collection does allocate/retain its ordinary live bitmap
+and forwarding table (about 24 KiB for a full 1 MiB initial nursery), and does
+more metadata work than a minor collection. Old-space large allocations fall
+back to the initial nursery until the first collection. GC scheduling changes;
+subsequent collection policy constants are unchanged.
 
-## Measurements
+## Focused checks
 
-25 alternating before/final pairs, CPU 5 (less busy than CPUs 10/11).
-Direct-child wait4 medians; RSS in KiB, time in milliseconds:
+- New Rust unit: `host::mark_compact_collector::generational_first_nursery_compacts_in_touched_pages`:
+  64 KiB / 8 MiB heaps, initial and later placement, mutation and aliases across
+  repeated collections.
+- Existing `generational_keeps_young_objects_stored_into_old_ones` passed:
+  automatic collections, heap growth, structs/arrays, old-to-young barriers,
+  large arrays, roots and externref destruction.
+- Existing `tests/js/gc-compaction.js` passed with both unoptimized and default
+  compiler options: interleaved garbage, cycles, Map/WeakMap keys and WeakRefs.
+- `git diff --check` and `scripts/agents.py check --path .` passed.
 
-| Workload | Minor faults | Peak RSS | User | Sys |
+Integrator Test262 selections: `built-ins/WeakRef`,
+`built-ins/FinalizationRegistry`. No Test262 run or checkpoint gate was run here.
+
+## Measurements and limits
+
+25 alternating pairs, CPU 5, agent `test262` profile, default jemalloc,
+main `38c6087a` versus the change. One compiler/Rayon thread, quick units,
+fixed runtime/engine caches warm and script units cold. Page fixture is the
+YouTube dom-shim/base/check concatenation. Every stdout is checked.
+Direct-child wait4 medians; RSS in KiB and times in milliseconds:
+
+| Workload | Process minor faults | Peak RSS | User | Sys |
 | --- | ---: | ---: | ---: | ---: |
-| print(0), before -> final | 1,568 -> 1,566 | 18,536 -> 18,816 | 4.190 -> 4.772 | 4.572 -> 4.474 |
-| page, before -> final | 19,993 -> 18,502 | 74,428 -> 68,552 | 152.133 -> 144.618 | 44.935 -> 41.684 |
+| print(0), before -> after | 2,018 -> 2,021 | 32,876 -> 32,884 | 5.575 -> 5.661 | 5.774 -> 5.810 |
+| page, before -> after | 17,524 -> 17,560 | 78,896 -> 78,584 | 173.911 -> 176.253 | 35.896 -> 40.949 |
 
-Page faults -7.46%, peak RSS -7.90%, sys time -7.23%. Small-script RSS +1.51%
-while faults are flat; short process user/sys timings remain noisy. Separate
-perf-stat medians from the same alternating sequence:
+Separate perf-stat process medians: page user-mode faults **16,990 -> 16,905**
+(-0.50%), instructions **1,846,617,265 -> 1,851,839,395** (+0.28%), user cycles
+**903,670,375 -> 905,974,117** (+0.25%). Print user-mode faults 2,003 -> 2,006;
+instructions -0.003%, cycles -0.065%. ELF bytes 116,223,192 -> 116,223,768
+(+576). No generated guest layout/code change is expected.
 
-| Workload | User page faults | Instructions | User cycles |
-| --- | ---: | ---: | ---: |
-| print(0), before -> final | 1,550 -> 1,551 | 46,082,160 -> 46,021,398 | 20,747,515 -> 20,647,200 |
-| page, before -> final | 19,317 -> 17,857 | 1,166,868,428 -> 1,170,574,419 | 762,381,393 -> 765,545,117 |
+The runtime-path reduction is established; a whole-process fault or speed win
+is not. Process fault ranges overlap (page 17,509–17,799 before,
+17,414–17,758 after). Sys medians are higher, with overlapping ranges
+27.929–44.805 / 27.844–53.643 ms. An earlier seven-pair run also had overlapping
+process results and noisier cycles; retain the 25-pair result without claiming
+quiet-host timing precision. These are not release-profile gate measurements.
 
-Page cycles +0.42%, instructions +0.32%; print cycles -0.48%, instructions
--0.13%. ELF bytes 88,933,632 -> 88,892,040 (-0.05%). No speedup is established.
-Evidence: `target/fault-stream/guarded25-cli.json`, `guarded25.log`,
-`measure25.py`, retained `cli-before`/`cli-final`, and `summary-final.log`.
-Per-sample runtime caches were removed after collection to bound scratch space;
-seed caches and raw resource/perf results remain.
+Fresh leaf-symbol attribution (`perf record -e page-faults:u -c 1`, zero lost
+samples): page GC faults **563 -> 371**, all page faults **17,011 -> 16,923**.
+This avoids relying on unavailable frame-pointer call stacks in the ordinary
+agent build. A separate diagnostic trace reports first-collection promoted
+bytes **760,424 -> 0**, final GC residency **4,194,304 -> 3,842,048 bytes**,
+with four collections in both cases (four minors -> one full plus three minors).
+Traced live occupancy is identical after each corresponding collection.
 
-Release CLI, default jemalloc, one compiler/Rayon thread, quick units. Fixed
-runtime/engine caches warm; script units cold. The page fixture concatenates
-YouTube dom-shim/base/check exactly as e2e.py does. Every stdout is checked.
-Measured with direct-child wait4 and separate perf stat processes; CPU affinity
-and alternating before/final order are recorded in the local scripts.
+Evidence: `target/fault-bootstrap/{repeat25-cli.json,measure25.log,measure.py}`,
+`attribute-{before,final}-{page,print}.{data,txt}`, `trace-{before,final}.log`,
+focused test logs, and retained `cli-before` / `cli-final`. Measurements use
+wait4 as the RSS tool does; the preparation-only probe is unaffected by this
+execution change and was not measured.
 
-Earlier samples on CPUs 10 and 11 overlapped heavy shared-host activity; the
-first diagnostic also overlapped one exploratory sample. These are retained
-separately and do not establish a cycle regression or improvement. An initial
-unguarded implementation allocated a streaming buffer even for print(0);
-that version is also retained separately from the final guarded build.
-
-The paired LD_PRELOAD copy diagnostic confirms both bulk metadata copies are
-removed (1,088 + 227 observed faults before, zero afterward). Its allocator perturbation makes diagnostic totals unsuitable as
-performance measurements. The remaining runtime-side bulk copy is guest data
-through Memory::write: 4,459,228 bytes / 1,089 diagnostic faults. Cached restore
-also still copies the data out of its serialized record; this change concerns
-cold cache writes. Streaming does
-not affect the tier0_prepare probe, which does not write link metadata; no
-preparation-window improvement is claimed.
-
-## Correctness and next step
-
-The release build and focused legacy-wire/stream/atomic-failure regression
-passed. All four focused source-ownership tests passed as a group. Final guarded CLI smoke checks
-passed at both thresholds; `git diff --check` and
-`scripts/agents.py check --path .` passed.
-
-The extended existing Rust wire regression compares stream bytes against both
-the embedding Vec API and legacy nested postcard encoding at 0, 127, 128,
-16,383, 16,384 and 1 MiB data lengths. It checks exact limit acceptance,
-one-byte-too-small rejection, partial producer failure, prior-entry preservation
-and a subsequent successful write. Cold/cached CLI checks cover print and the
-page at thresholds inf and 2. No Test262 semantics were changed; lane-check
-selections: `built-ins/Function/prototype/toString`, `language/function-code`.
-
-Next candidate is guest-data mapping at link. The independent linker mutates
-this payload for per-realm addresses, canonical names and lazy namespaces;
-sharing ordinary mutable memory is incorrect. Wasmtime's public Memory API has
-no file-image replacement operation: use a supported engine mapping extension
-with correct COW/alignment/lifetime semantics, or a different immutable-data
-layout. Do not bypass its memory ownership via a raw MAP_FIXED replacement.
-GC first touches still require separate attribution; its initial heap capacity
-is demand committed, so lowering reserved size alone does not prove savings.
-No compiler pool, GC policy, runner, gate, adapter or agent scripts changed.
+Remaining costs: later nursery promotion, newly allocated guest objects, guest
+unit data copies and preparation allocations. Guest-data mapping needs a
+supported engine image API with COW, alignment, lifetime and per-realm mutation
+isolation; raw MAP_FIXED replacement would violate memory ownership. Broader
+nursery sizing/placement changes require workload evidence beyond this session.

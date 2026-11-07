@@ -215,7 +215,10 @@ impl CardTable {
 /// (`Collector::Generational`). The old space is `ALIGN .. old_end`, dense
 /// (allocated in address order by promotion, large-object allocation and the
 /// mark-compact slide); the nursery is `start .. capacity` at the top of the
-/// heap, and the JIT-visible bump pointer allocates there.
+/// heap, and the JIT-visible bump pointer allocates there. On a fresh heap,
+/// the first nursery starts at `ALIGN` instead, so its first full collection
+/// compacts survivors within already touched pages rather than promoting
+/// them into fresh pages below a nursery at the top.
 struct Nursery {
     /// The start of the nursery.
     start: u32,
@@ -464,11 +467,26 @@ impl MarkCompactHeap {
     /// Put an empty nursery at the top of the heap: `NURSERY_BYTES`, or a
     /// quarter of a smaller heap, and never over the old space (where the
     /// old space has grown into its place, the nursery is smaller, down to
-    /// nothing, and allocation fails until the heap grows).
+    /// nothing, and allocation fails until the heap grows). A fresh heap starts
+    /// its first nursery at the bottom to compact survivors in touched pages.
     fn place_nursery(&mut self) {
         let capacity = self.capacity();
+        let initial = self.bump_ptr() == 0 && capacity >= ALIGN;
         let n = self.nursery.as_deref_mut().unwrap();
         let size = (capacity / 4).min(NURSERY_BYTES) & !(CARD_SIZE - 1);
+        if initial {
+            // No old objects exist yet. Allocate the first nursery at the
+            // bottom, so its first collection can compact in place. There is
+            // no promotion room below it, so minor_collection_suffices selects
+            // the general full collector, which also rebuilds the crossing map.
+            // Subsequent nurseries use the ordinary placement below.
+            debug_assert_eq!(n.old_end, ALIGN);
+            n.start = ALIGN;
+            n.crossing.resize((capacity >> CARD_SHIFT) as usize + 1, 0);
+            self.vmctx_data.set_active_space_end(size.max(ALIGN));
+            self.set_bump_ptr(ALIGN);
+            return;
+        }
         let floor = n.old_end.checked_next_multiple_of(CARD_SIZE).unwrap_or(capacity);
         let start = if n.pretenure {
             floor.min(capacity)

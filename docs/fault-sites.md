@@ -195,3 +195,35 @@ these diagnostic allocator-sensitive counts are not process measurements.
 The final cache serialization buffer is now the next tractable copy: stream
 it to the atomic cache writer while preserving the embedding Vec API. Mapping
 guest bytes instead needs independent-realm relocation/mutation isolation.
+
+## First-nursery placement (parent 38c6087a)
+
+The first nursery now starts at the bottom of an empty generational heap.
+Its first collection uses the existing full collector to compact survivors
+within touched pages; later nurseries retain their original placement.
+See [mem-retained.md](mem-retained.md) for ownership, checks and limitations.
+
+Fresh ordinary-agent-build leaf attribution, zero lost samples:
+
+| Page user-mode fault site | Before | After |
+| --- | ---: | ---: |
+| All mark-compact collector leaf symbols | 563 | 371 |
+| Promoter reference-slot visitor | 470 | 329 |
+| MinorCollection::collect_increment | 90 | 41 |
+| memmove (all callers; leaf attribution) | 3,820 | 3,799 |
+| Entire page | 17,011 | 16,923 |
+
+This is leaf attribution, not the earlier frame-pointer ownership classifier.
+Evidence: `target/fault-bootstrap/attribute-{before,final}-page.{data,txt}`.
+A diagnostic GC trace confirms the first collection's 760,424-byte promotion
+is removed; final GC residency is 4,194,304 -> 3,842,048 bytes, with identical
+post-collection occupancy and four collections in each run.
+
+25 paired agent-profile runs: page user-mode faults 16,990 -> 16,905,
+process minor faults 17,524 -> 17,560, peak RSS 78,896 -> 78,584 KiB,
+user 173.911 -> 176.253 ms, sys 35.896 -> 40.949 ms. Print process faults
+2,018 -> 2,021, RSS 32,876 -> 32,884 KiB, user 5.575 -> 5.661 ms,
+sys 5.774 -> 5.810 ms. Page instructions +0.28%, cycles +0.25%.
+The GC-path cut is measurable, but process faults overlap and the higher sys
+median prevents a speedup claim. The first full collection adds ordinary
+bitmap/forwarding metadata; later promotion and the guest-data copy remain.
