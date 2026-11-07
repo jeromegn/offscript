@@ -168,6 +168,10 @@ fn prepare_entry(source: &str) -> Result<Option<String>> {
         if parsed.diagnostics.iter().all(|error| {
             error.message == "Unexpected end of file"
                 || error.message.ends_with("but found `EOF`")
+                || (error.message == "Missing catch or finally clause"
+                    && parsed.program.body.last().is_some_and(|statement| {
+                        error.labels.iter().any(|label| label.offset() >= statement.span().end)
+                    }))
                 || (!error.labels.is_empty() && error.labels.iter().all(|label| label.offset() as usize >= source.len()))
         }) {
             return Ok(None);
@@ -195,10 +199,13 @@ mod tests {
 
     #[test]
     fn entry_boundaries_and_expression_source() {
-        for source in ["function f() {", "(1 +", "let x =", "({a:"] {
+        for source in ["function f() {", "function f(", "(1 +", "let x =", "({a:",
+            "try {}\n", "try {} // next line can catch\n", "if (true) try {}\n"] {
             assert!(prepare_entry(source).unwrap().is_none(), "{source}");
         }
         assert!(prepare_entry("let = ;").is_err());
+        assert!(prepare_entry("function f() { try {} }").is_err());
+        assert!(prepare_entry("try {}; x;").is_err());
         for (source, expected) in [
             ("value; // trailing comment", "console.log(value);"),
             ("'hello';", "console.log('hello');"),
