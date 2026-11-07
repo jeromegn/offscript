@@ -1141,6 +1141,7 @@ impl<'a> Visit<'a> for SemanticBuilder<'a> {
         let parent_scope_id = self.current_scope_id;
         self.enter_scope(ScopeFlags::empty(), &it.scope_id);
         if let Ok(index) = self.preparsed_scopes.binary_search_by_key(&it.span.start, |s| s.span.start) {
+            self.scoping.reserve_bindings(self.current_scope_id, self.preparsed_scopes[index].declarations.len());
             for &(span, name, flags) in &self.preparsed_scopes[index].declarations {
                 self.declare_symbol(span, name, flags, SymbolFlags::empty());
             }
@@ -2157,6 +2158,7 @@ impl<'a> Visit<'a> for SemanticBuilder<'a> {
     fn visit_function_body(&mut self, body: &FunctionBody<'a>) {
         if let Ok(index) = self.preparsed_scopes.binary_search_by_key(&body.span.start, |s| s.span.start) {
             let packet = &self.preparsed_scopes[index];
+            self.scoping.reserve_bindings(self.current_scope_id, packet.declarations.len());
             for &(span, name, flags) in &packet.declarations {
                 // Internal conflicts were checked before eviction. Parameter
                 // aliases still merge with the header's symbols here.

@@ -88,7 +88,10 @@ impl PreparationNames<'_> {
 
 impl<'a> PreparationNames<'a> {
     pub(crate) fn include_preparsed(&mut self, names: impl IntoIterator<Item = &'a str>) {
-        self.values.extend(names);
+        // HashSet::extend reserves from the iterator's length, but body
+        // packets repeat the same short spellings many thousands of times.
+        // Grow only for distinct names instead of touching a mostly empty set.
+        for name in names { self.values.insert(name); }
     }
 }
 
@@ -624,7 +627,7 @@ impl FunctionCatalog {
             );
         }
         let semantic = crate::timings::time("oxc scopes", || {
-            crate::early_errors::semantics(context).with_stats(crate::early_errors::capacity_stats(source, &allocator)).build(&parsed.program)
+            crate::early_errors::semantics(context).with_stats(crate::early_errors::capacity_stats(source, &allocator, parsed.semantic_identifiers)).build(&parsed.program)
         });
         if let Some(error) = semantic.diagnostics.first() {
             anyhow::bail!(

@@ -232,6 +232,11 @@ pub struct ParserReturn<'a> {
     /// Validated body facts, consumed by engine-only scope/catalog adapters.
     /// Sorted by body start; no scratch arena reference survives here.
     pub preparsed_scopes: Vec<oxc_ast::preparse::ScopeSummary<'a>>,
+
+    /// Binding/reference construction counts for semantic capacity hints.
+    /// Include validated packets and cloned fallback bodies. Speculative nodes
+    /// and duplicate declarations can over-count; these are not semantic IDs.
+    pub semantic_identifiers: (u32, u32),
 }
 
 /// Parse options
@@ -382,7 +387,7 @@ mod parser_parse {
     /// UniquePromise's normal single-parser rule).
     pub(super) fn summarize_function<'main>(
         allocator: &Allocator,
-        target: &'main Allocator,
+        target_ast: &ParserAstBuilder<'main>,
         source: &str,
         source_type: SourceType,
         mut options: ParseOptions,
@@ -398,6 +403,7 @@ mod parser_parse {
     ) -> Option<(Span, Result<FunctionBodySummary, oxc_allocator::ArenaBox<'main, oxc_ast::ast::FunctionBody<'main>>>, bool)> {
         use oxc_allocator::{ArenaVec, CloneIn};
         use oxc_ast::ast::*;
+        let target = target_ast.allocator();
         let profile = options.measure_function_bodies;
         options.preparse_function_body = None;
         options.preparse_literal_functions = false;
@@ -467,6 +473,8 @@ mod parser_parse {
                     },
                     _ => unreachable!(),
                 };
+                let (bindings, references) = parser.ast.identifier_counts();
+                target_ast.include_identifiers(bindings, references);
                 Err(body.clone_in(target))
             }
         };
@@ -845,13 +853,19 @@ impl<'a, C: ParserConfig> ParserImpl<'a, C> {
         config: C,
         unique: UniquePromise,
     ) -> Self {
+        // Bounded, uninitialized capacity for data-only body packets. Reserving
+        // before filling avoids copying a source-sized table at growth points.
+        // Scratch and ordinary parses retain their allocation-free empty lists.
+        let summary_capacity = if options.preparse_function_body.is_some() && source_text.len() >= 128 * 1024 {
+            (source_text.len() / 128).min(32_768)
+        } else { 0 };
         Self {
             options,
             function_body_allocations: Vec::new(),
-            preparsed_functions: Vec::new(),
+            preparsed_functions: Vec::with_capacity(summary_capacity),
             preparsed_syntax_only: 0,
             preparsed_names: Vec::new(),
-            preparsed_scopes: Vec::new(),
+            preparsed_scopes: Vec::with_capacity(summary_capacity),
             function_scratch: None,
             summary_cache: preparse::SummaryCache::default(),
             scratch_root: None,
@@ -957,7 +971,12 @@ impl<'a, C: ParserConfig> ParserImpl<'a, C> {
         // child headers. Consumers address both kinds by source-start search.
         self.preparsed_scopes.sort_unstable_by_key(|packet| packet.span.start);
 
+        let (mut bindings, references) = self.ast.identifier_counts();
+        for packet in &self.preparsed_scopes {
+            bindings = bindings.saturating_add(packet.declarations.len() as u32);
+        }
         ParserReturn {
+            semantic_identifiers: (bindings, references),
             program,
             module_record,
             diagnostics: errors,
