@@ -8,7 +8,7 @@ use foldhash::{HashMap as FastMap, HashMapExt, HashSet};
 
 // Plain `this` arrows in derived constructors share the TDZ binding too.
 // Stop at the first non-arrow: ordinary nested functions own their receiver.
-fn lexical_cell(catalog: &FunctionCatalog, f: &crate::function_catalog::Function) -> bool {
+fn lexical_cell(catalog: &PlacementCatalog, f: &crate::function_catalog::Function) -> bool {
     if f.kind != Kind::Arrow { return false; }
     if f.direct_eval || f.new_target || f.super_property || f.super_call { return true; }
     if !f.needs_this { return false; }
@@ -31,12 +31,39 @@ impl std::fmt::Display for Syntax {
 impl std::error::Error for Syntax {}
 
 pub(crate) struct Prepared {
-    pub catalog: FunctionCatalog,
+    pub catalog: PlacementCatalog,
     pub root: Body,
     pub bodies: FastMap<u32, PreparedBody>,
     pub names: crate::function_catalog::StaticNames,
     declarations: HashSet<u32>,
     deferred_root: bool,
+}
+
+/// Bytecode and deferred plans own their binding layouts after emission.
+/// Placement needs only these immutable descriptor/name records. Retire the
+/// scope/binding tables before setup starts allocating its output buffers.
+pub(crate) struct PlacementCatalog {
+    functions: Vec<crate::function_catalog::Function>,
+    captures: Vec<crate::function_catalog::Capture>,
+    classes: Vec<crate::function_catalog::Class>,
+    private_names: Vec<u32>,
+    names: Vec<compact_str::CompactString>,
+    global_names: bool,
+}
+impl From<FunctionCatalog> for PlacementCatalog {
+    fn from(catalog: FunctionCatalog) -> Self {
+        Self {
+            global_names: !catalog.scopes.iter().any(|s| s.dynamic || s.in_with),
+            functions: catalog.functions,
+            captures: catalog.captures,
+            classes: catalog.classes,
+            private_names: catalog.private_names,
+            names: catalog.names,
+        }
+    }
+}
+impl PlacementCatalog {
+    fn name(&self, id: u32) -> &str { &self.names[id as usize] }
 }
 
 /// Direct data placement has no native symbols to intern. Remember only the
@@ -633,7 +660,7 @@ fn emit_prepared<'a>(
     let bodies = functions.bodies;
     if let Some(accounting) = accounting { accounting.report(scopes, &catalog, &bodies, &root); }
     Ok(Some(Prepared {
-        catalog,
+        catalog: catalog.into(),
         root,
         bodies,
         names,
@@ -731,11 +758,7 @@ pub(crate) fn emit(
     // Global-only names can start at the global environment after promotion.
     // Dynamic environments retain the complete by-name fallback. Store only
     // non-global captures, not one NONE placement for every identifier.
-    let global_names = !prepared
-        .catalog
-        .scopes
-        .iter()
-        .any(|s| s.dynamic || s.in_with);
+    let global_names = prepared.catalog.global_names;
     let root_scope = prepared.catalog.functions[0].scope;
     let mut free = Vec::new();
 
@@ -1450,7 +1473,7 @@ pub(super) struct Stub {
 }
 fn stub(id: u32, strict: bool) -> Stub { Stub { id, strict, context: None } }
 
-fn is_declaration(catalog: &FunctionCatalog, declarations: &HashSet<u32>, id: u32) -> bool {
+fn is_declaration(catalog: &PlacementCatalog, declarations: &HashSet<u32>, id: u32) -> bool {
     // The catalog preserves syntax kind separately from constructibility.
     declarations.contains(&catalog.functions[id as usize].end.byte)
 }

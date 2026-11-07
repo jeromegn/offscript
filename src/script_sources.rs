@@ -42,8 +42,33 @@ pub fn set_embedding(enabled: bool) {
     EMBED.store(enabled, Ordering::Relaxed);
 }
 
+enum ScriptText {
+    Owned(Box<str>),
+    Snapshot(Arc<crate::units::DynamicRequest>),
+}
+impl std::ops::Deref for ScriptText {
+    type Target = str;
+    fn deref(&self) -> &str {
+        match self { Self::Owned(text) => text, Self::Snapshot(request) => &request.body }
+    }
+}
+impl AsRef<str> for ScriptText {
+    fn as_ref(&self) -> &str { self }
+}
+impl ScriptText {
+    fn retained_bytes(&self) -> usize {
+        match self {
+            Self::Owned(text) => text.len(),
+            Self::Snapshot(request) => request.body.capacity()
+                + std::mem::size_of::<crate::units::DynamicRequest>()
+                + std::mem::size_of_val(request.names.as_ref())
+                + 4 * std::mem::size_of::<usize>(),
+        }
+    }
+}
+
 struct Script {
-    text: Box<str>,
+    text: ScriptText,
     ascii: bool,
     /// Built on first use by the first fetch of a script with non-ASCII text.
     utf16: OnceLock<Box<[u16]>>,
@@ -58,7 +83,7 @@ struct Script {
 
 impl Script {
     fn weight(&self) -> usize {
-        self.text.len() + if self.ascii { 0 } else { 2 * self.units as usize }
+        self.text.retained_bytes() + if self.ascii { 0 } else { 2 * self.units as usize }
     }
 }
 
@@ -79,7 +104,28 @@ struct Registry {
 
 thread_local! {
     /// The scripts registered inside `transient` on this thread, held.
+    static SNAPSHOT_SOURCE: std::cell::RefCell<Option<Arc<crate::units::DynamicRequest>>> = const { std::cell::RefCell::new(None) };
     static TRANSIENT: std::cell::RefCell<Option<Vec<HeldScript>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Make a large source-only snapshot available to registrations made during
+/// compilation. Share its immutable request rather than copying the source.
+/// Realm name maps, parameter buffers and oversized backing capacity must not
+/// be retained just to keep text alive. Tiny scripts keep owned text. Nested
+/// and error paths restore the pin. Slack is at most 1/8 of the text or
+/// 64 KiB, whichever is smaller; registry accounting includes that capacity.
+pub(crate) fn with_snapshot_source<R>(request: &Arc<crate::units::DynamicRequest>, f: impl FnOnce() -> R) -> R {
+    if request.body.len() < 64 << 10 || request.names.capacity() != 0
+        || request.parameters.capacity() != 0
+        || request.body.capacity() - request.body.len() > (request.body.len() / 8).min(64 << 10) {
+        return f();
+    }
+    struct Restore(Option<Arc<crate::units::DynamicRequest>>);
+    impl Drop for Restore {
+        fn drop(&mut self) { SNAPSHOT_SOURCE.with(|slot| { *slot.borrow_mut() = self.0.take(); }); }
+    }
+    let _restore = Restore(SNAPSHOT_SOURCE.with(|slot| slot.borrow_mut().replace(request.clone())));
+    f()
 }
 
 /// Run `f`, registering the scripts it registers as text that a dynamic unit
@@ -274,7 +320,14 @@ fn insert(identity: (u64, u32), text: &str) {
             return;
         }
     }
-    insert_script(identity, text.into());
+    let owner = SNAPSHOT_SOURCE.with(|slot| slot.borrow().as_ref()
+        .filter(|request| std::ptr::eq(request.body.as_str(), text)).cloned());
+    if let Some(owner) = owner {
+        let mut registry = registry().lock().unwrap_or_else(|e| e.into_inner());
+        insert_text_into(&mut registry, identity, ScriptText::Snapshot(owner));
+    } else {
+        insert_script(identity, text.into());
+    }
 }
 
 fn insert_script(identity: (u64, u32), text: Box<str>) -> Arc<Script> {
@@ -283,6 +336,10 @@ fn insert_script(identity: (u64, u32), text: Box<str>) -> Arc<Script> {
 }
 
 fn insert_into(registry: &mut Registry, identity: (u64, u32), text: Box<str>) -> Arc<Script> {
+    insert_text_into(registry, identity, ScriptText::Owned(text))
+}
+
+fn insert_text_into(registry: &mut Registry, identity: (u64, u32), text: ScriptText) -> Arc<Script> {
     registry.clock += 1;
     let clock = registry.clock;
     if let Some(script) = registry.scripts.get(&identity) {
