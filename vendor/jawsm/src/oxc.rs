@@ -744,7 +744,10 @@ impl WasmTranslator {
         }
         if direct_eval || !self.oxc_annex.is_empty() {
             self.current_function().add_local_exact("$annex_b_var_scope", WasmType::r#ref("$Scope"));
-            self.current_function().add_instructions(vec![W::local_get("$scope"), W::local_set("$annex_b_var_scope")]);
+            // Eval installs its declaration environment in oxc_eval_declarations.
+            if !self.eval_code {
+                self.current_function().add_instructions(vec![W::local_get("$scope"), W::local_set("$annex_b_var_scope")]);
+            }
         }
         let completion = self.completion_target();
         if completion.is_some() {
@@ -1354,8 +1357,13 @@ impl WasmTranslator {
                 W::i32_const(crate::VAR_WITHOUT_INITIALIZER), W::call("$declare_variable")]);
         }
         code.push(W::call("$fs_script_lexicals_instantiated"));
+        // Nested direct eval declares into this eval's variable environment:
+        // the strict eval's new scope, or the sloppy eval's caller var scope.
+        // Save it before creating the sloppy eval's separate lexical scope.
+        if self.current_function().locals.contains_key(tarnik_ast::NameText::new("$annex_b_var_scope")) {
+            code.extend([W::local_get("$scope"), W::local_set("$annex_b_var_scope")]);
+        }
         if !strict {
-            if !self.oxc_annex.is_empty() { code.extend([W::local_get("$scope"), W::local_set("$annex_b_var_scope")]); }
             self.current_function().add_local_exact("$fs_eval_var_environment", WasmType::r#ref("$Scope"));
             self.current_function().add_local_exact("$fs_eval_lexical_scope", WasmType::r#ref("$Scope"));
             code.extend([W::local_get("$scope"), W::local_set("$fs_eval_var_environment")]);

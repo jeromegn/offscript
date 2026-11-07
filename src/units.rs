@@ -1813,7 +1813,7 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     digest.update(format!("ferroscript lazy {VERSION} {} {:03x} {} {}", variant.name(), option_bits(options), lazy.batch_bytes, lazy.min_bytes));
     // Keep the frontend revision separate from shared policy revisions so
     // parallel lanes can invalidate their caches without replacing this tag.
-    digest.update(b" oxc-engine-interner-u32-v6\0");
+    digest.update(b" tier0-landed-full-check-2bee724e-v7\0");
     if let Some(threshold) = lazy.tier_threshold {
         digest.update(b" tier0-fused-link-wire-v109\0");
         digest.update(threshold.to_le_bytes());
