@@ -1,91 +1,110 @@
 # Oxc frontend lane
 
-Branch `agent/oxc-frontend`; starting head `2a813d7d`.
+Branch `agent/oxc-frontend`; stage 4 starts at `0808908b`.
 
-## Annex B global block bindings
+## Ordinary lazy lowering on oxc
 
-Batch 144 rejected eight sloppy global-code variants, all passing in
-`/data/ferro-agents/trunk-status.json`. Reproduced before the fix:
+Restored session 27's saved patch and completed ordinary lazy script/page and
+independently linked script preparation. Checked oxc syntax and the engine
+catalog now drive selection and native closure/stub creation. First-use bodies
+also try oxc before the compatibility frontend. Tier-0 preparation remains on
+its existing path; eager and threshold-zero scripts share the oxc unit path.
 
-- `block-decl-global-block-scoping.js`
-- `if-decl-else-decl-a-global-block-scoping.js`
-- `if-decl-else-decl-b-global-block-scoping.js`
-- `if-decl-else-stmt-global-block-scoping.js`
-- `if-decl-no-else-global-block-scoping.js`
-- `if-stmt-else-decl-global-block-scoping.js`
-- `switch-case-global-block-scoping.js`
-- `switch-dflt-global-block-scoping.js`
+Selection preserves eager prefixes/profiles, immediately invoked functions,
+minimum sizes and the existing runtime protocol. Direct eval, with, class-side
+state, suspension and contextual arrows retain eager/general handling.
+Unsupported whole scripts and contextual bodies retain Boa fallbacks.
 
-All are in `annexB/language/global-code`. Baseline: 145/153 pass.
-Oxc can merge the block declaration into a root var symbol. The eager
-compiler's non-global name proof then mistakes references to the block's
-lexical cell for global references, including references in captured closures.
+Global block/if declarations need extra care: oxc can merge their symbols into
+root vars while their closures still resolve separate lexical cells. Selection
+adds these names to its non-global evidence with a top-level statement walk
+that skips expressions, classes and function bodies. Ordinary global declarations keep
+global recursion; parameters and named expressions keep their own bindings.
 
-Eager script lowering now adds Annex B declaration names to the existing
-non-global exclusion set, using the existing Annex B plan. Reads and writes
-then use ordinary scope resolution for those names. Initialization and
-copying keep the existing block-entry/declaration-site implementation.
-This also preserves the lexical cell after the block exits.
+Deferred metadata follows catalog ancestry rather than source containment.
+Computed method keys execute in their enclosing scope and can create deferred
+closures even when their ranges overlap a deferred method. Child plans and
+source descriptors are omitted only for actual deferred descendants. Tagged
+template collection also skips deferred function bodies.
 
-`tests/js/oxc-global-block-functions.js` covers entry initialization, var
-undefined before declaration evaluation, assignment before and after the copy,
-closures that read/write the retained lexical binding, if and switch forms,
-and skipped declarations.
+`tests/js/oxc-lazy-closures.js` covers mutable/independent captures, accessors,
+arrows, arguments/this, declaration versus expression recursion, parameter
+shadowing, Annex B retained cells, computed-key overlap, Unicode source spans,
+strictness, template identity, length, names and constructibility. The existing
+recovery matrix runs it at both optimization settings and both batch sizes.
+Existing cache tests exercise real free records and both frontends' selection.
+
+Literal defaults retain separate parameter/body scopes when an implicit
+arguments binding would collide with a body lexical declaration. Existing
+implicit-binding and Annex B rules are preserved.
+The full ordinary corpus exposed this unoptimized shadowing case.
+Whole-unit lazy preparation retains its existing boundary against following
+eager memory-layout hints after its canonical-name prefix is placed. The
+layout regression now reuses eager records while running ordinary lazy units.
+
+Lazy cache identities changed for ordinary oxc preparation and threshold modes.
+No runtime ABI or unit serialization layout changed. Tier-0 retains its
+existing self-name resolution: its parent-based global-name marker is not the
+stronger proof produced by ordinary selection.
 
 ## Cost and lifetime audit
 
-One compile-time iteration over the existing Annex B plan extends an existing
-name set; neither a new syntax walk nor a new retained table is required.
-Only affected names lose the direct global lookup shortcut. Other identifiers
-keep their existing fast path and lookup count. The set and plan are released
-at the script boundary. No new guest allocation, host/Wasm crossing, source
-copy, cache, runtime ABI or unit format change.
+For supported ordinary scripts, preparation avoids the Boa AST, compatibility
+scope graph, source-position rescans and native lowering of deferred bodies.
+Source hashes
+are shared between selection and reflection. Eager-policy scripts avoid the
+selection name set and statement walk. Selection sets/maps and catalog/arena
+storage die at the compile boundary; consumed candidate maps are released after
+each script, rather than retained by the runtime view.
 
-Expected cost is proportional to Annex B declarations during preparation and
-ordinary scope-chain depth for affected identifier accesses at runtime.
-Instructions, wall time, RSS, Zoo and output-size effects are unmeasured;
-checkpoint measurements and gates belong to the integrator.
+Selection keeps one temporary Boolean per function for subtree guards.
+Metadata pruning uses one temporary byte per catalog function only when there
+are deferred candidates. The translator gains an empty candidate-map field;
+it has no backing allocation outside preparation. Capture vectors compact
+disproportionate spare capacity. Stub creation retains the existing guest
+Function allocation, first-use protocol and install path. The arguments guard
+adds a body scope per affected activation; ordinary literal defaults keep
+their single-frame fast path. No new host/Wasm crossings are introduced.
+No new runtime cache, pool or unbounded queue was added.
+
+Remaining costs include the full checked oxc parse/catalog, compile-local
+capture evidence, static-name canonicalization, the native passes, and parsing
+bodies again when first called. Class-side/contextual scripts may lower more
+bodies eagerly than the compatibility selector. Preparation/runtime speed,
+RSS, faults, output size and build time are expectations awaiting the
+integrator's checkpoint measurements, not measured claims from this session.
 
 ## Validation
 
-Logs and comparison evidence are under `target/oxc-annex/`.
+Logs and comparisons are under `target/stage4/`.
 
-- Final Test262: **2695/2705** at each optimization setting, **zero regressions**
-  against recorded main; global-code Annex B **153/153** at each setting.
-- Ten remaining variants also fail on recorded main: both modes of
-  Function's derived-return-val-realm and derived-this-uninitialized-realm,
-  eval direct/new.target-arrow and direct/super-call-arrow, and try's
-  completion-values.
-- New JS regression: **2/2**, default and unoptimized.
-- Two stable library runs: each **394 passed, 0 failed, 20 ignored**. The
-  library tests exercise both compiler option sets internally.
-- Whitespace check and `agents.py check --path . --base 2a813d7d` pass.
-  The required default `agents.py check --path .` reports only the inherited
-  integrator-owned `src/conformance.rs` difference; this fix does not edit it.
+- Test262: 3962/3972 at each optimization setting; zero regressions against
+  recorded main `6dafff16` across the seven requested directories.
+- The ten failures are the existing Function realm, direct eval new.target/
+  super-arrow and try completion-value variants.
+- Recovery matrix passes at both optimization settings and both batch sizes.
+- Final library: 394 passed, zero failures, 20 ignored.
+- New whole-module JS regression: 2/2. Cold-cache strict oxc diagnostics:
+  38/38 native requests used oxc, zero Boa fallbacks.
+- Full encode-checked threshold-2 corpus: 954 cases, 13050 interpreter
+  entries, 4930 native compilations, zero failures.
+- Full independently linked `inf` corpus: 954 cases, zero failures;
+  assertions verify zero native compilation below the threshold.
+- Full ordinary lazy corpus: 954 cases, 950 passed. The four failures in
+  `with-statement{,-proxy}.js` match the Boa compatibility path exactly; zero
+  new failures. The corpus test itself returns failure for those known cases.
+- Default and `--base 0808908b` repository checks pass; staged whitespace
+  check passes. No protected runner, adapter, gate or progress file changed.
 
-An earlier overlapping rebuild replaced a running library binary and caused
-six subprocess/cache-test failures. The stable run above supersedes it.
+Test262 directories for lane-check: `annexB/language`,
+`language/statements/try`, `language/eval-code`, `built-ins/Function`,
+`language/global-code`, `language/statements/function`,
+`language/expressions/function`.
 
-Test262 directories for lane-check:
+## Next step and risks
 
-- `annexB/language`
-- `language/statements/try`
-- `language/eval-code`
-- `built-ins/Function`
-- `language/global-code`
-
-
-
-## Stage 4 and next step
-
-Interrupted stage 4 edits were not validated enough to commit as sound WIP.
-Tracked edits are saved in `target/stage4-wip.patch`; untracked files are in
-`target/stage4-untracked.tar`. Both remain local, outside the fix commit.
-The archive includes `src/lazy/oxc.rs` and the lazy-closure JS regression.
-Restoration: apply the patch and extract the archive, then validate lazy
-selection/lowering and the independently linked path before committing.
-
-Boa removal still has actual consumers: lazy selection/lowering, module lazy
-fallback, detailed feature diagnostics, function probes, unsupported syntax,
-caller-context fallbacks and interner/type APIs. Preserve these compatibility
-paths until their replacements are proven.
+Migrate diagnostics, function probes, unsupported-syntax visitors and remaining
+compatibility consumers, including module lazy and contextual fallback paths.
+Boa dependencies remain referenced and were not deleted. Remove vendor/boa-*
+only after the remaining interner/type and lowering consumers are gone; record
+binary text size, print(0) RSS/faults and build time before/after that deletion.
