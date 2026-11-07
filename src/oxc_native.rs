@@ -8,18 +8,6 @@ use anyhow::Result;
 use oxc_ast::ast::*;
 use oxc_span::GetSpan;
 
-/// A/B switch for native lowering while compatibility consumers are migrated.
-pub(crate) fn eager_enabled() -> bool {
-    std::env::var_os("FERROSCRIPT_EAGER_FRONTEND").is_none_or(|v| v == "oxc")
-}
-
-pub(crate) fn translate_script(translator: &mut jawsm::WasmTranslator, source: &str) -> Result<bool> {
-    let arena = oxc_allocator::Allocator::default();
-    let Some(mut prepared) = Script::prepare(&arena, source)? else { return Ok(false) };
-    prepared.translate(translator, &arena)?;
-    Ok(true)
-}
-
 #[derive(Debug)]
 pub(crate) struct Syntax(String);
 impl std::fmt::Display for Syntax {
@@ -84,7 +72,10 @@ impl<'a> Script<'a> {
     fn prepare_context(arena: &'a oxc_allocator::Allocator, source: &'a str, track: bool, features: Option<[bool; 4]>, context: crate::early_errors::Context<'_>) -> Result<Option<Self>> {
         let parsed = oxc_parser::Parser::new(arena, source, oxc_span::SourceType::script())
             .with_options(crate::early_errors::options(context)).parse();
-        if !parsed.diagnostics.is_empty() || !jawsm::oxc::supports_script(&parsed.program) {
+        if !parsed.diagnostics.is_empty() {
+            return Err(Syntax(format!("oxc script syntax: {:?}", parsed.diagnostics)).into());
+        }
+        if !jawsm::oxc::supports_script(&parsed.program) {
             anyhow::ensure!(!assert_no_boa(), "oxc eager script rejected syntax");
             if stats() { eprintln!("ferroscript-oxc-native: eager-script=boa syntax"); }
             return Ok(None);

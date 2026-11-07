@@ -89,9 +89,6 @@ pub(crate) fn with_module<T>(
     key: &str,
     emit: impl FnOnce(&dyn Fn(&mut jawsm::WasmTranslator) -> Result<()>, Option<crate::layout::SourceFingerprints>) -> Result<T>,
 ) -> Result<Option<T>> {
-    if !crate::oxc_native::eager_enabled() {
-        return Ok(None);
-    }
     let arena = oxc_allocator::Allocator::default();
     let context = crate::early_errors::Context::default();
     let mut parsed = oxc_parser::Parser::new(&arena, source, oxc_span::SourceType::mjs())
