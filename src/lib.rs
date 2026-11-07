@@ -6,6 +6,7 @@ mod array_storage;
 mod arrays;
 mod backend;
 mod oxc_native;
+mod oxc_module;
 pub mod browser;
 mod benchmark;
 mod binding_report;
