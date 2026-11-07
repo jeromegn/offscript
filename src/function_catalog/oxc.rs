@@ -537,8 +537,8 @@ impl<'s, 'a: 's> Visit<'a> for Build<'s, 'a> {
                 current,
                 Capture {
                     name,
-                    binding,
-                    scope,
+                    binding: binding.map(|id| oxc_syntax::symbol::SymbolId::new(id as usize)),
+                    scope: scope.map(|id| ScopeId::new(id as usize)),
                 },
             ));
         }
@@ -893,7 +893,7 @@ impl FunctionCatalog {
         for (function, capture) in buffers.references.drain(..) {
             let owner = capture
                 .scope
-                .map(|id| build.catalog.scopes[id as usize].function);
+                .map(|id| build.catalog.scopes[id.index()].function);
             let mut current = Some(function);
             while let Some(id) = current {
                 if Some(id) == owner {
