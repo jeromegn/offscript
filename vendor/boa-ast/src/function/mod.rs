@@ -38,7 +38,7 @@ pub use arrow_function::ArrowFunction;
 pub use async_arrow_function::AsyncArrowFunction;
 pub use async_function::{AsyncFunctionDeclaration, AsyncFunctionExpression};
 pub use async_generator::{AsyncGeneratorDeclaration, AsyncGeneratorExpression};
-use boa_interner::{Interner, ToIndentedString};
+use ferroscript_interner::{Interner, ToIndentedString};
 pub use class::{
     ClassDeclaration, ClassElement, ClassElementName, ClassExpression, ClassFieldDefinition,
     ClassMethodDefinition, PrivateFieldDefinition, PrivateName, StaticBlockBody,

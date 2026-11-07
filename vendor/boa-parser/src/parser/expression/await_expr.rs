@@ -14,7 +14,7 @@ use crate::{
     source::ReadChar,
 };
 use boa_ast::{expression::Await, Keyword};
-use boa_interner::Interner;
+use ferroscript_interner::Interner;
 
 /// Parses an await expression.
 ///

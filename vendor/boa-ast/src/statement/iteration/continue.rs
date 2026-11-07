@@ -1,6 +1,6 @@
 use crate::statement::Statement;
 use crate::visitor::{VisitWith, Visitor, VisitorMut};
-use boa_interner::{Interner, Sym, ToInternedString};
+use ferroscript_interner::{Interner, Sym, ToInternedString};
 use core::ops::ControlFlow;
 
 /// The `continue` statement terminates execution of the statements in the current iteration of

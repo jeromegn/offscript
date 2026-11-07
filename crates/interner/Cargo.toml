@@ -1,0 +1,23 @@
+[package]
+name = "ferroscript-interner"
+version = "0.1.0"
+edition = "2024"
+license = "Unlicense OR MIT"
+
+[dependencies]
+hashbrown = "0.15.2"
+phf = { version = "0.11.2", features = ["macros"] }
+rustc-hash = { version = "2.1.0", default-features = false }
+serde = { version = "1", features = ["derive"], optional = true }
+arbitrary = { version = "=1.4.2", features = ["derive"], optional = true }
+
+[features]
+# The shared agent wrapper selects this feature for every tested package.
+test262-cache = []
+serde = ["dep:serde"]
+arbitrary = ["dep:arbitrary"]
+
+[profile.test262]
+inherits = "dev"
+opt-level = 2
+debug = 0

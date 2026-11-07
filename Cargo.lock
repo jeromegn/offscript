@@ -137,37 +137,12 @@ name = "boa_ast"
 version = "0.20.0"
 dependencies = [
  "bitflags 2.13.2",
- "boa_interner",
  "boa_macros",
  "boa_string",
+ "ferroscript-interner",
  "indexmap 2.14.2",
  "num-bigint 0.4.8",
  "rustc-hash",
-]
-
-[[package]]
-name = "boa_gc"
-version = "0.20.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2425c0b7720d42d73eaa6a883fbb77a5c920da8694964a3d79a67597ac55cce2"
-dependencies = [
- "boa_macros",
- "boa_profiler",
- "hashbrown 0.15.5",
-]
-
-[[package]]
-name = "boa_interner"
-version = "0.20.0"
-dependencies = [
- "boa_gc",
- "boa_macros",
- "hashbrown 0.15.5",
- "indexmap 2.14.2",
- "once_cell",
- "phf 0.11.3",
- "rustc-hash",
- "static_assertions",
 ]
 
 [[package]]
@@ -188,10 +163,10 @@ version = "0.20.0"
 dependencies = [
  "bitflags 2.13.2",
  "boa_ast",
- "boa_interner",
  "boa_macros",
  "boa_profiler",
  "fast-float2",
+ "ferroscript-interner",
  "icu_properties",
  "num-bigint 0.4.8",
  "num-traits",
@@ -807,10 +782,10 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "boa_ast",
- "boa_interner",
  "boa_parser",
  "bytes",
  "compact_str",
+ "ferroscript-interner",
  "ferroscript-intl-host",
  "ferroscript-preparation-buffer",
  "foldhash 0.2.0",
@@ -856,6 +831,15 @@ dependencies = [
  "wasmtime-environ",
  "wast 262.0.0",
  "wat",
+]
+
+[[package]]
+name = "ferroscript-interner"
+version = "0.1.0"
+dependencies = [
+ "hashbrown 0.15.5",
+ "phf 0.11.3",
+ "rustc-hash",
 ]
 
 [[package]]
@@ -1842,8 +1826,8 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "boa_ast",
- "boa_interner",
  "bytemuck",
+ "ferroscript-interner",
  "lazy_static",
  "num-bigint 0.4.8",
  "oxc_allocator",

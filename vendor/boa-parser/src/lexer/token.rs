@@ -8,7 +8,7 @@
 use crate::lexer::template::TemplateString;
 use bitflags::bitflags;
 use boa_ast::{Keyword, Punctuator, Span};
-use boa_interner::{Interner, Sym};
+use ferroscript_interner::{Interner, Sym};
 use num_bigint::BigInt;
 
 /// This represents the smallest individual words, phrases, or characters that JavaScript can understand.

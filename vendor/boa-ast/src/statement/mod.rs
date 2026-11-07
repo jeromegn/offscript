@@ -32,7 +32,7 @@ pub use self::{
 use core::ops::ControlFlow;
 
 use crate::visitor::{VisitWith, Visitor, VisitorMut};
-use boa_interner::{Interner, ToIndentedString, ToInternedString};
+use ferroscript_interner::{Interner, ToIndentedString, ToInternedString};
 
 use super::{declaration::VarDeclaration, expression::Expression};
 

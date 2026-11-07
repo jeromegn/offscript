@@ -636,7 +636,7 @@ pub struct Plan {
     pub captures_lexical: bool,
     pub new_target: bool,
     pub super_cell: bool,
-    pub name: Option<boa_interner::Sym>,
+    pub name: Option<ferroscript_interner::Sym>,
     /// Negative source descriptor placeholder, or native-code arity.
     pub site: i32,
     pub constructor: bool,
@@ -708,7 +708,7 @@ impl WasmTranslator {
         body: &FunctionBody<'_>,
         strict: bool,
         metadata: Metadata,
-        non_global: Option<std::collections::HashSet<boa_interner::Sym>>,
+        non_global: Option<std::collections::HashSet<ferroscript_interner::Sym>>,
         undefined_constant: bool,
     ) {
         self.strict = strict;
@@ -744,7 +744,10 @@ impl WasmTranslator {
         }
         if direct_eval || !self.oxc_annex.is_empty() {
             self.current_function().add_local_exact("$annex_b_var_scope", WasmType::r#ref("$Scope"));
-            self.current_function().add_instructions(vec![W::local_get("$scope"), W::local_set("$annex_b_var_scope")]);
+            // Eval installs its declaration environment in oxc_eval_declarations.
+            if !self.eval_code {
+                self.current_function().add_instructions(vec![W::local_get("$scope"), W::local_set("$annex_b_var_scope")]);
+            }
         }
         let completion = self.completion_target();
         if completion.is_some() {
@@ -1233,7 +1236,7 @@ impl WasmTranslator {
         use oxc_ast_visit::Visit;
         // Script vars include nested statement lists, but never child functions
         // or classes. Deduplicate once rather than repeating runtime checks.
-        struct Vars<'a, 'b>(Vec<&'a str>, &'b std::collections::HashMap<u32, boa_interner::Sym>);
+        struct Vars<'a, 'b>(Vec<&'a str>, &'b std::collections::HashMap<u32, ferroscript_interner::Sym>);
         impl<'a> Visit<'a> for Vars<'a, '_> {
             fn visit_variable_declaration(&mut self, v: &VariableDeclaration<'a>) {
                 if v.kind == VariableDeclarationKind::Var {
@@ -1354,8 +1357,13 @@ impl WasmTranslator {
                 W::i32_const(crate::VAR_WITHOUT_INITIALIZER), W::call("$declare_variable")]);
         }
         code.push(W::call("$fs_script_lexicals_instantiated"));
+        // Nested direct eval declares into this eval's variable environment:
+        // the strict eval's new scope, or the sloppy eval's caller var scope.
+        // Save it before creating the sloppy eval's separate lexical scope.
+        if self.current_function().locals.contains_key(tarnik_ast::NameText::new("$annex_b_var_scope")) {
+            code.extend([W::local_get("$scope"), W::local_set("$annex_b_var_scope")]);
+        }
         if !strict {
-            if !self.oxc_annex.is_empty() { code.extend([W::local_get("$scope"), W::local_set("$annex_b_var_scope")]); }
             self.current_function().add_local_exact("$fs_eval_var_environment", WasmType::r#ref("$Scope"));
             self.current_function().add_local_exact("$fs_eval_lexical_scope", WasmType::r#ref("$Scope"));
             code.extend([W::local_get("$scope"), W::local_set("$fs_eval_var_environment")]);
@@ -2144,7 +2152,7 @@ impl WasmTranslator {
                 .last()
                 .is_some_and(|f| f.allow_renames)
             && names.iter().zip(&declared).all(|(name, (id, _))| {
-                name.sym() != boa_interner::Sym::ARGUMENTS
+                name.sym() != ferroscript_interner::Sym::ARGUMENTS
                     && !self.oxc_captured.contains(&id.span.start)
                     && self.add_symbol(name.sym()) <= crate::RENAMED_ORIGINAL_MASK
                     && self
@@ -2205,7 +2213,7 @@ impl WasmTranslator {
         let key = self.oxc_binding_key(name);
         if !typeof_
             && self.with_depth == 0
-            && sym != boa_interner::Sym::ARGUMENTS
+            && sym != ferroscript_interner::Sym::ARGUMENTS
             && self
                 .nested_names
                 .as_ref()
@@ -3383,7 +3391,7 @@ impl WasmTranslator {
         match target {
             Target::Identifier(name) => {
                 let sym = self.interner.get_or_intern(name);
-                let global = self.with_depth == 0 && sym != boa_interner::Sym::ARGUMENTS
+                let global = self.with_depth == 0 && sym != ferroscript_interner::Sym::ARGUMENTS
                     && self
                         .nested_names
                         .as_ref()

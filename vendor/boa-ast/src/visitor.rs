@@ -46,7 +46,7 @@ use crate::{
     },
     Module, ModuleItem, ModuleItemList, Script, StatementList, StatementListItem,
 };
-use boa_interner::Sym;
+use ferroscript_interner::Sym;
 
 /// `Try`-like conditional unwrapping of `ControlFlow`.
 #[macro_export]

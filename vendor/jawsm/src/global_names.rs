@@ -34,7 +34,7 @@ use boa_ast::{
     visitor::{VisitWith, Visitor},
     Script,
 };
-use boa_interner::Sym;
+use ferroscript_interner::Sym;
 
 /// The names some declaration of `script` binds below its top level, or None
 /// when the script has `with` or a direct eval call.

@@ -16,7 +16,7 @@ use crate::{
     try_break,
     visitor::{VisitWith, Visitor, VisitorMut},
 };
-use boa_interner::Sym;
+use ferroscript_interner::Sym;
 
 use super::ModuleSpecifier;
 

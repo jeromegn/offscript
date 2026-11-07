@@ -14,7 +14,7 @@ oxc_parser = { path = "../oxc_parser" }
 oxc_syntax = { version = "=0.157.0", features = ["to_js_string"] }
 boa_ast = "0.20"
 walrus = "0.22"
-boa_interner = "0.20"
+ferroscript_interner = { package = "ferroscript-interner", path = "../../crates/interner" }
 rand = "0.8.5"
 tinytemplate = "1.1"
 serde = { version = "1.0", features = ["derive"] }

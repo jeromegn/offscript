@@ -42,7 +42,7 @@ pub mod scope_analyzer;
 pub mod statement;
 pub mod visitor;
 
-use boa_interner::{Interner, Sym, ToIndentedString, ToInternedString};
+use ferroscript_interner::{Interner, Sym, ToIndentedString, ToInternedString};
 use boa_string::{JsStr, JsString};
 use expression::Identifier;
 

@@ -3,7 +3,7 @@ use crate::{
     statement::Statement,
     visitor::{VisitWith, Visitor, VisitorMut},
 };
-use boa_interner::{Interner, ToInternedString};
+use ferroscript_interner::{Interner, ToInternedString};
 use core::ops::ControlFlow;
 
 /// The `return` statement ends function execution and specifies a value to be returned to the

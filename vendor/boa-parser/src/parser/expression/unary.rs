@@ -23,7 +23,7 @@ use boa_ast::{
     },
     Expression, Keyword, Punctuator,
 };
-use boa_interner::Interner;
+use ferroscript_interner::Interner;
 use boa_profiler::Profiler;
 
 /// Parses a unary expression.

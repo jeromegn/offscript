@@ -56,7 +56,7 @@ use boa_ast::{
     pattern::{ArrayPatternElement, ObjectPatternElement, Pattern},
     Keyword, Punctuator, Span,
 };
-use boa_interner::{Interner, Sym};
+use ferroscript_interner::{Interner, Sym};
 use boa_profiler::Profiler;
 
 pub(in crate::parser) use object_initializer::Initializer;

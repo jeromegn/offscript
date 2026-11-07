@@ -4,7 +4,7 @@ use boa_ast::{
     statement::{Block, If},
     Statement,
 };
-use boa_interner::Interner;
+use ferroscript_interner::Interner;
 
 #[test]
 fn if_without_else_block() {

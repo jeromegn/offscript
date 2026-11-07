@@ -12,7 +12,7 @@ use boa_ast::{
     operations::{bound_names, lexically_declared_names, var_declared_names},
     statement, Keyword, Punctuator,
 };
-use boa_interner::Interner;
+use ferroscript_interner::Interner;
 use boa_profiler::Profiler;
 use rustc_hash::FxHashSet;
 

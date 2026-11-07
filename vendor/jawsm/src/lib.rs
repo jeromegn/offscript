@@ -28,7 +28,7 @@ use boa_ast::{
     visitor::{Visitor, VisitWith},
     StatementListItem,
 };
-use boa_interner::{Interner, Sym, ToInternedString};
+use ferroscript_interner::{Interner, Sym, ToInternedString};
 use rand::{distributions::Alphanumeric, Rng};
 use std::{
     collections::{hash_map::Entry, HashMap, HashSet},
@@ -1018,7 +1018,7 @@ mod resource_declaration_tests {
         expression::Identifier,
         Script, StatementList, StatementListItem,
     };
-    use boa_interner::Interner;
+    use ferroscript_interner::Interner;
 
     fn script_with(declaration: LexicalDeclaration) -> Script {
         Script::new(StatementList::new(

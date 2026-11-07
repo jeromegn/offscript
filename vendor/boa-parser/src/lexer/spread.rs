@@ -3,7 +3,7 @@
 use crate::lexer::{Cursor, Error, Token, Tokenizer};
 use crate::source::ReadChar;
 use boa_ast::{Position, Punctuator, Span};
-use boa_interner::Interner;
+use ferroscript_interner::Interner;
 use boa_profiler::Profiler;
 
 /// Spread literal lexing.

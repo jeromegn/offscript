@@ -12,7 +12,7 @@ use boa_ast::{
     property::PropertyName,
     Expression, Statement,
 };
-use boa_interner::{Interner, Sym};
+use ferroscript_interner::{Interner, Sym};
 use boa_macros::utf16;
 
 #[test]

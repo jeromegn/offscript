@@ -28,7 +28,7 @@ use boa_ast::{
     statement::Return,
     Expression, Punctuator,
 };
-use boa_interner::Interner;
+use ferroscript_interner::Interner;
 use boa_profiler::Profiler;
 
 /// Arrow function parsing.

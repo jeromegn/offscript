@@ -25,7 +25,7 @@ pub use self::{
     while_loop::WhileLoop,
 };
 use crate::visitor::{VisitWith, Visitor, VisitorMut};
-use boa_interner::{Interner, ToInternedString};
+use ferroscript_interner::{Interner, ToInternedString};
 
 /// A `for-in`, `for-of` and `for-await-of` loop initializer.
 ///

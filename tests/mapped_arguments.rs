@@ -3,7 +3,7 @@ use ferroscript::{compile_javascript, execute_javascript};
 #[test]
 fn mapped_arguments_analysis_finds_eval_in_computed_method_names() {
     use boa_ast::scope::Scope;
-    use boa_interner::Interner;
+    use ferroscript_interner::Interner;
     use boa_parser::{Parser, Source};
     use jawsm::contains_eval_identifier_for_arguments_mapping;
 

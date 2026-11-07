@@ -79,7 +79,7 @@ impl<'a> Visit<'a> for Collect<'a> {
     }
 }
 
-pub(super) fn plan(translator: &mut WasmTranslator, f: &Function<'_, '_>, strict: bool, arguments: bool, block_functions: bool) -> HashMap<u32, boa_interner::Sym> {
+pub(super) fn plan(translator: &mut WasmTranslator, f: &Function<'_, '_>, strict: bool, arguments: bool, block_functions: bool) -> HashMap<u32, ferroscript_interner::Sym> {
     if strict || !block_functions { return HashMap::new(); }
     let Some(body) = f.body else { return HashMap::new(); };
     let mut root = lexical_names(body.statements.iter(), false);

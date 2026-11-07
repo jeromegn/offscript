@@ -28,7 +28,7 @@ use boa_ast::{
     },
     Keyword, Punctuator,
 };
-use boa_interner::{Interner, Sym};
+use ferroscript_interner::{Interner, Sym};
 use boa_profiler::Profiler;
 
 /// Parses a member expression.

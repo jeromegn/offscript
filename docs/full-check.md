@@ -1,111 +1,108 @@
-# Full correctness sweep
+# Full correctness sweep and nested-eval repair
 
-Checked source: `dde3f82d3a339ed108eb067b4c90b0350b5d2157`, after the required
-`git merge test262/trunk` fast-forward from `7390cc92`.
-Previous checked source: `3df85674`. Incoming changes include OXC statement
-regions, scoped statement streaming and catalog replay, sparse scope facts,
-compact unit relocation encoding, and native cache identity handling. Front-end
-and emission changes require all Test262 scopes at both optimizer settings.
-This session found no regression requiring a runtime repair.
+Merged `test262/trunk` by fast-forward to `6379ad90ccbb109cbf6323ec14f51afa019f1ccc`.
+Previous checked source: `dde3f82d`. Incoming changes include streamed emission,
+compact relocation linking, arena reuse, sparse scope facts, OXC constructors,
+leaf eval, and removal of the standalone Boa frontend. Front-end/emission
+changes required all Test262 scopes at both optimizer settings.
 
-Frozen reference: trunk status at `dde3f82d`, 91,698 variants / 91,595 passes.
-Previous full reports: `20261107T141730.154075363Z` (unoptimized) and
-`20261107T141729.136533997Z` (shipping). Both comparison sources are preserved;
-no reference or previous passing variant stopped passing in either setting.
+## Regression and repair
 
-CLI SHA-256:
-`5b148933f46f497af55b5e67fb86bcd40d59a73028885135a3e0d09f45e7423b`.
-Scratch, frozen reference, exact commands, logs, comparisons and audits live in
-`target/full-check/stream-sweep/`. `correctness.json`, `comparison.json`,
-`status-changes.json`, `audit.json`, `fallback-audit.json`, and `final-audit.json`
-record the checks. All requested commands exit zero.
+The full shipping sweep lost both variants of
+`staging/sm/strict/eval-variable-environment.js`. The previous unoptimized
+sweep already failed those variants. A focused reproduction failed in both
+settings on the merged source.
 
-## Results
+A first-parent bisect identifies `9dc1de08` (landing `860e3292`, OXC leaf eval)
+as the first bad shipping merge. `93b7f68d` and `7f881188` pass;
+`9dc1de08` and `d4a54355` fail. Exact commands and results are in
+`target/full-check/oxc-sweep/bisect{,-history}.log` and `bisect-*.log`.
+
+OXC script entry saved the nested direct-eval variable environment before eval
+installed its declaration scope. Nested sloppy eval could consequently declare
+into the global placeholder instead of its caller's variable environment.
+Save that environment after choosing the strict eval's fresh scope or the
+sloppy eval's caller var scope, before creating a separate lexical scope.
+The obsolete entry store is omitted for eval code.
+
+`tests/js/nested-eval-variable-scope.js` covers sloppy and strict nested eval,
+strict-root reads, lexical shadowing, repeated calls, and absence of global
+leaks. Dynamic syntax stays in strings behind feature detection for whole-module
+execution. The fixture fails on the preserved merged CLI and passes after the
+repair. The lazy frontend identity advances to
+`oxc-tiered-leaf-eval-var-scope-v6`.
+
+## Full sweep on merged source, before repair
+
+Frozen reference: `trunk-status.json` copied at `6379ad90`, with 91,698 variants.
+Previous full reports: `20261107T165417.519284983Z` (unoptimized) and
+`20261107T165417.516812413Z` (shipping).
 
 | Check | Result |
 | --- | --- |
 | Full tiered Test262, threshold 2, unoptimized | 102,994 variants; 96,872 pass; zero reference/prior pass losses |
-| Full tiered Test262, threshold 2, shipping | 102,994 variants; 96,875 pass; zero reference/prior pass losses |
+| Full tiered Test262, threshold 2, shipping | 102,994 variants; 96,873 pass; zero reference losses; two prior pass losses repaired below |
 | Historical repaired variants | 154/154 pass in both full reports |
-| Encode-checked tier 0 corpus, threshold 2 | 1,024 cases; zero failures; 14,052 interpreter entries / 5,101 compilations |
-| Independent corpus, inf | 1,024 cases; zero inherited failures or regressions; native promotion forbidden |
-| Native JS, both compiler settings | 1,024 cases pass from 512 scripts |
-| All integration targets, including lib | `test --tests` exits 0; 333 binaries; zero failures; native JS passes again |
-| Focused tiered fallback coverage, both settings | 84/84 pass per setting; batches 2, 4 or 8; zero eager fallbacks |
+| Encode-checked corpus, threshold 2 | 1,040 cases; zero failures; 14,370 interpreter entries / 5,142 compilations |
+| Independent corpus, inf | 1,040 cases; zero unchanged off failures or regressions; native promotion forbidden |
+| Native JS, both compiler settings | 1,040 cases pass from 520 scripts |
+| All integration targets, including lib | `test --tests` exits 0; 333 binaries; zero failures |
 
-Both final full reports are complete and contain exactly the same variant set
-as the previous full reports. All scopes are selected: core, annexB, proposals,
-intl402, staging, and harness; 53,616 files / 102,994 variants. Existing module,
-import, and parse-preflight limitations remain represented in the raw results.
-The 154 historical repaired variants are listed in
-`docs/full-check-variants.tsv`.
+Full reports: `20261107T184449.344830938Z` (unoptimized) and
+`20261107T184449.345855680Z` (shipping). Both are complete, without resumption,
+and contain exactly the previous full variant set: 53,616 files / 102,994
+variants, selecting core, annexB, proposals, intl402, staging and harness.
+Runs use eight workers, batches of 32, a 300-second timeout, and threshold 2.
+The raw results remain unchanged. Besides the two shipping pass losses,
+290 existing failures change classification from `compiler-failure` to
+`unsupported-compiler` in each setting. No other previously passing variant
+stops passing.
 
-## Full-run provenance and fallback coverage
+## Verification on the final repaired binary
 
-Initial reports under `target/test262-agent/`:
-`20261107T155520.770559155Z` (unoptimized) and
-`20261107T155520.771203458Z` (shipping). These used eight workers, batches of
-eight, a 300-second process timeout, and threshold 2. They were deliberately
-interrupted to increase batch size after approximately 40,000 variants; their
-logs and exit 143 receipts are retained as `*-initial.*`.
+| Check | Result per setting, where applicable |
+| --- | --- |
+| `language/eval-code` and `staging/sm/strict`, threshold 2 | 549/549 pass, both settings; no eager fallback |
+| All files with a passing full-run eager fallback | 50/50 pass, both settings; genuine batches of 2 or 8; zero fallback |
+| Encode-checked corpus filtered to `eval`, threshold 2 | 38 cases; zero failures; 1,036 interpreter entries / 256 compilations |
+| Independent corpus filtered to `eval`, inf | 38 cases; zero unchanged off failures or regressions |
+| New native JS regression, both settings | 2/2 pass |
+| Library unit selection `eval` | 13/13 pass |
 
-Final resumed reports:
-`20261107T165417.519284983Z` (unoptimized) and
-`20261107T165417.516812413Z` (shipping). These use batches of 32 with the same
-eight workers, timeout, threshold, executable, optimizer setting, adapter and
-suite. The runner verifies checkpoint provenance: 40,600 unoptimized and
-40,950 shipping rows are reused with SHA-256 integrity. Results beyond each
-verified checkpoint are rerun. No report rows or runner code were edited.
-Final result checksums and the unchanged CLI hash pass the audit.
+Final eval-directory reports: `20261107T205331.525454190Z` (unoptimized) /
+`20261107T205331.522699115Z` (shipping). Final fallback reports:
+`20261107T205331.523787718Z` / `20261107T205348.642675105Z`.
+Every one of the 33 unoptimized / 15 shipping passing full-run fallback rows
+has passing genuine tiered coverage on this binary. Both prior shipping pass
+losses are covered and pass. These focused results supplement the raw full
+reports; a complete sweep and all-integration run were not repeated after repair.
 
-Passing full-run eager fallback rows number 32 unoptimized / 39 shipping.
-Every one has a passing genuine multi-case tiered rerun. Four focused selections
-at both settings cover 84 distinct variants, with no fallback:
+Final CLI SHA-256:
+`9a8a4130c452e9057ac85822b5f83b6ce070033b68c9a6e4cd53a053c0fcb442`.
+`target/full-check/oxc-sweep/` preserves the frozen reference, merged CLI,
+commands, logs, comparison, bisect, status changes, and audits.
+`final-audit.json` verifies complete identical full selections, historical
+repairs, final focused CLI/result hashes, recovered losses, and zero uncovered
+fallbacks. `correctness.json` records command exits.
 
-| Selection | Variants per setting | Unoptimized / shipping report IDs |
-| --- | --- | --- |
-| Annex B try statements | 10 | `20261107T171043.442904906Z` / `20261107T171043.443675614Z` |
-| Block-scope redeclaration | 2 | `20261107T173340.954912522Z` / `20261107T173340.952878504Z` |
-| Subsequent uncovered files | 20 | `20261107T174101.253304675Z` / `20261107T174101.253914033Z` |
-| Final uncovered files | 52 | `20261107T180356.050971814Z` / `20261107T180356.051961842Z` |
+Reproduce with `run-test262.sh`, `run-corpora.sh`, `run-eval-directories.sh`,
+`run-final-fallback.sh`, and `run-fixed-corpora.sh` in that scratch directory.
+All builds use `scripts/agent-cargo.sh`; Test262 uses `scripts/agent-test262.sh`
+and repeats shipping with `FERROSCRIPT_AGENT_TEST_OPTIMIZED=1`.
+`TMPDIR` stays inside this worktree. The explicitly requested all-integration
+exception uses `FERROSCRIPT_AGENT_ALL_TESTS=1`, with both JS variants.
 
-Focused runs use batches of eight and a 300-second timeout, with smaller final
-batches as needed. Their exact file selections are recorded in `run-fallback*.sh`,
-`fallback3.paths`, and `fallback-final.paths`. Final uncovered fallback count is
-zero in both settings. The last selection includes class private getters,
-identifier/line-terminator cases, and staging DataView/Date tests.
+## Cost and handoff
 
-## Status changes and boundaries
+The runtime change moves an existing scope save rather than adding a second
+save. Ordinary non-eval scripts keep their existing emission. By inspection,
+there is no additional runtime allocation, copy, conversion, host crossing,
+cache, or root; lowering performs one borrowed-name local lookup per eval
+script. Preventing accidental global declarations also prevents their erroneous
+retention. No RSS, CPU, or performance improvement is claimed or benchmarked.
 
-Against the previous reports, unoptimized changes only the two variants of
-`built-ins/Atomics/waitAsync/bigint/true-for-timeout.js` from `fail-async` to pass.
-These were the previously documented one-second deadline discrepancies; this
-session establishes no semantic fix. Shipping changes four existing failures
-(`language/comments/S7.4_A5.js` and `S7.4_A6.js`, both modes) from process timeout
-to runtime failure. There are no passing-to-failing changes. Preserve these raw
-results rather than replacing them with focused outcomes.
-
-Reproduce full selections with `scripts/agent-test262.sh --scopes core annexB
-proposals intl402 staging harness --jobs 8 --batch-size 32 --timeout 300`,
-`FERROSCRIPT_TIER_THRESHOLD=2`, and `FERROSCRIPT_AGENT_TEST_OPTIMIZED=1` for
-shipping. Resume only with matching verified provenance. Keep `TMPDIR` inside
-this worktree. Exact initial, resumed, focused and corpus commands are in the
-scratch scripts.
-
-The encoded corpus selects ignored lib test `tier0::tests::tier0_js_corpus`,
-with `FERROSCRIPT_CHECK_ENCODE=1` and threshold 2. The independent corpus selects
-`embedding::independent_tests::tier0_independent_js_corpus` at inf. Native JS
-uses `--test js_regressions` and `FERROSCRIPT_JS_VARIANTS=default,unoptimized`.
-The explicitly requested all-integration exception uses
-`FERROSCRIPT_AGENT_ALL_TESTS=1 scripts/agent-cargo.sh test --tests`, with both JS
-variants. All builds use `scripts/agent-cargo.sh`.
-
-This documentation-only verification adds no runtime allocation, copy,
-conversion, cache, root, or retention cost. No performance improvement is
-claimed; correctness timing on this shared host is not a performance benchmark.
-No protected runner, adapter, gate, agent script, campaign or progress ledger
-was changed. No checkpoint/performance gate, stash, or push was run.
-
-`scripts/agents.py check --path .` and `git diff --check` pass.
-Integrator owns the gates. The next session starts with a fresh trunk merge;
-subsequent front-end or emission changes require a new full selection.
+`scripts/agents.py check --path .` and `git diff --check` pass. No protected
+runner, adapter, gate, agent script, campaign or progress ledger was changed;
+no checkpoint/performance gate, stash, or push was run.
+Integrator selection: `language/eval-code` and `staging/sm/strict`.
+Next session: merge trunk again and select scopes from subsequent changes.

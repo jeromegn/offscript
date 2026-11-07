@@ -16,7 +16,7 @@ use boa_ast::{
     expression::{access::PropertyAccessField, Optional, OptionalOperation, OptionalOperationKind},
     Punctuator,
 };
-use boa_interner::{Interner, Sym};
+use ferroscript_interner::{Interner, Sym};
 use boa_profiler::Profiler;
 
 /// Parses an optional expression.

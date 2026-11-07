@@ -16,7 +16,7 @@ use crate::{
 use boa_ast::{
     function::AsyncGeneratorDeclaration as AsyncGeneratorDeclarationNode, Keyword, Punctuator,
 };
-use boa_interner::Interner;
+use ferroscript_interner::Interner;
 
 /// Async Generator Declaration Parser
 ///
