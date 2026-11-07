@@ -325,10 +325,7 @@ fn start_scripts_options(
     let texts: Vec<_> = std::iter::once(include_str!("../vendor/jawsm/prepend.js"))
         .chain(sources.iter().copied()).collect();
     let arena = oxc_allocator::Allocator::default();
-    let (scripts, mut interner) = frontend::scripts(&arena, &texts, runtime)?;
-    crate::timings::time("syntax check", || {
-        scripts.iter().filter_map(frontend::Script::boa).try_for_each(|script| crate::syntax_support::check(script, &interner))
-    })?;
+    let scripts = frontend::scripts(&arena, &texts, runtime)?;
     let analysis = crate::timings::phase("feature analysis");
     // The async generator driver is runtime code only scripts with async
     // iteration need. Lower it right after prepend.js, before any caller
@@ -336,7 +333,7 @@ fn start_scripts_options(
     let mut async_iteration = (async_iteration
         || scripts.iter().any(frontend::Script::uses_async_iteration))
         .then(|| {
-            frontend::runtime(&arena, crate::ecmascript::ASYNC_ITERATION_SOURCE, &mut interner)
+            frontend::runtime(&arena, crate::ecmascript::ASYNC_ITERATION_SOURCE)
                 .map_err(|e| anyhow!("JAWSM parse: {e}"))
         })
         .transpose()?;
@@ -381,7 +378,7 @@ fn start_scripts_options(
     drop(diagnostics);
     let mut temporal_prelude = may_use_temporal
         .then(|| {
-            frontend::runtime(&arena, crate::temporal::SOURCE, &mut interner)
+            frontend::runtime(&arena, crate::temporal::SOURCE)
                 .map_err(|e| anyhow!("JAWSM parse: {e}"))
         })
         .transpose()?;
@@ -391,7 +388,7 @@ fn start_scripts_options(
     // program, so that realms (src/realms.rs) get it too.
     let mut intl_prelude = may_use_intl
         .then(|| {
-            frontend::runtime(&arena, crate::intl::SOURCE, &mut interner)
+            frontend::runtime(&arena, crate::intl::SOURCE)
                 .map_err(|e| anyhow!("JAWSM parse: {e}"))
         })
         .transpose()?;
@@ -409,7 +406,7 @@ fn start_scripts_options(
     if !runtime && !scripts.iter().any(frontend::Script::uses_with) {
         jawsm::object_environments::strip(&mut module);
     }
-    let mut translator = WasmTranslator::new(interner, module);
+    let mut translator = WasmTranslator::new(boa_interner::Interner::default(), module);
     translator.may_use_regexp = may_use_regexp;
     translator.may_use_normalizer = may_use_normalizer;
     translator.may_use_temporal = may_use_temporal;
@@ -426,11 +423,6 @@ fn start_scripts_options(
         crate::intrinsics::install_stubs(&mut translator.module);
     }
     translator.legacy_timers = legacy_timers;
-    // Index zero is the backend's prelude. Every other script that is not a
-    // runtime source reports its own text from Function.prototype.toString.
-    let retained: Vec<bool> = std::iter::once(false)
-        .chain(sources.iter().map(|source| !is_runtime_source(source) && !(runtime && crate::browser::page::binding_source(source))))
-        .collect();
     // Before the first script that is not a runtime prelude, or at the end:
     // Temporal's layer, then Intl's, which replaces Date's locale methods.
     let temporal_index = texts
@@ -445,7 +437,7 @@ fn start_scripts_options(
     translator.prelude = true;
     for (index, mut script) in scripts.into_iter().enumerate() {
         if index == temporal_index {
-            for prelude in &mut late_preludes { prelude.translate(&mut translator, &arena, false)?; }
+            for prelude in &mut late_preludes { prelude.translate(&mut translator, &arena)?; }
             // The program's own scripts follow the preludes.
             translator.program_functions = Some(translator.translated_functions.len());
             translator.prelude = false;
@@ -459,51 +451,19 @@ fn start_scripts_options(
         if let Some((_, hints)) = hints.filter(|&(target, _)| target == index) {
             // Keyed by body address: attach to `script` where it is translated.
             translator.function_hints =
-                script.attach_hints(&translator.interner, hints);
+                script.attach_hints(hints);
         }
-        script.translate(&mut translator, &arena, !runtime && retained[index])?;
+        script.translate(&mut translator, &arena)?;
         translator.function_hints.clear();
         if index == 0 {
-            if let Some(prelude) = &mut async_iteration { prelude.translate(&mut translator, &arena, false)?; }
+            if let Some(prelude) = &mut async_iteration { prelude.translate(&mut translator, &arena)?; }
         }
     }
     if temporal_index == script_count {
-        for prelude in &mut late_preludes { prelude.translate(&mut translator, &arena, false)?; }
+        for prelude in &mut late_preludes { prelude.translate(&mut translator, &arena)?; }
     }
     translator.prelude = false;
     Ok(translator)
-}
-
-/// Lower one parsed script. A script with functions that is not a runtime
-/// source also registers its text for the `script_source` host import.
-pub(crate) fn translate_script(
-    translator: &mut WasmTranslator,
-    script: &boa_ast::Script,
-    source: &str,
-    user: bool,
-) -> Result<()> {
-    if !user {
-        return translator
-            .translate_script(script)
-            .map_err(|error| anyhow!("JAWSM lowering: {error}"));
-    }
-    translate_script_showing(translator, script, source, None)
-}
-
-/// `translate_script` for a program's own script, returning its identity
-/// when a function of it needs its text (`jawsm::script_identity`).
-pub(crate) fn translate_user_script(
-    translator: &mut WasmTranslator,
-    script: &boa_ast::Script,
-    source: &str,
-) -> Result<Option<(u64, u32)>> {
-    let identity = translator
-        .translate_script_showing(script, source, None)
-        .map_err(|error| anyhow!("JAWSM lowering: {error}"))?;
-    if let Some(identity) = identity {
-        crate::script_sources::register_identified(identity, source);
-    }
-    Ok(identity)
 }
 
 /// `translate_script` for a program's own script whose functions report

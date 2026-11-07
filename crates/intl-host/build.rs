@@ -231,6 +231,36 @@ fn write(blob: &Blob, available: &BTreeSet<String>, out: &mut Vec<u8>) {
     }
 }
 
+/// Expand the immutable supported-locale aliases once per build, using the
+/// same baked likely-subtag data as the runtime's Intl.Locale operations.
+fn expand_available(set: &mut BTreeSet<String>) {
+    let expander = icu_locale::LocaleExpander::new_extended();
+    let mut more = Vec::new();
+    for tag in &*set {
+        let Ok(id) = icu_locale_core::LanguageIdentifier::try_from_str(tag) else { continue };
+        if !id.variants.is_empty() {
+            continue;
+        }
+        let mut max = id.clone();
+        expander.maximize(&mut max);
+        let Some(region) = max.region else { continue };
+        if id.region.is_none() {
+            let mut with_region = id.clone();
+            with_region.region = Some(region);
+            more.push(with_region.to_string());
+        }
+        if let Some(script) = id.script {
+            let mut regional = icu_locale_core::LanguageIdentifier::from((id.language, None, Some(region)));
+            let alone = regional.clone();
+            expander.maximize(&mut regional);
+            if regional.script == Some(script) {
+                more.push(alone.to_string());
+            }
+        }
+    }
+    set.extend(more);
+}
+
 fn main() {
     // The blob depends on nothing else in the environment, so the binary is
     // the same whatever the build machine's locale.
@@ -291,6 +321,8 @@ fn main() {
         available.extend(keep.iter().cloned());
     }
 
+    expand_available(&mut available);
+
     // Bytes per marker (each payload counted where it is first used), for
     // docs/intl.md.
     let mut seen = vec![false; blob.payloads.len()];
@@ -313,6 +345,21 @@ fn main() {
     let report: String = sizes.iter().map(|(bytes, name)| format!("{bytes}\t{name}\n")).collect();
     let out_dir = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap());
     std::fs::write(out_dir.join("intl-data-sizes.txt"), report).unwrap();
+
+    // One bit per sorted available tag: only identities established by ICU
+    // may bypass the general runtime parser/canonicalizer. No locale names
+    // or alias output strings are duplicated.
+    let canonicalizer = icu_locale::LocaleCanonicalizer::new_extended();
+    let mut canonical = vec![0u8; available.len().div_ceil(8)];
+    for (index, tag) in available.iter().enumerate() {
+        if let Ok(mut locale) = icu_locale_core::Locale::try_from_str(tag) {
+            canonicalizer.canonicalize(&mut locale);
+            if locale.to_string() == *tag {
+                canonical[index / 8] |= 1 << (index % 8);
+            }
+        }
+    }
+    std::fs::write(out_dir.join("intl-canonical.bin"), canonical).unwrap();
 
     let mut out = Vec::new();
     write(&blob, &available, &mut out);

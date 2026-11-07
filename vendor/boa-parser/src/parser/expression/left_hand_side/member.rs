@@ -107,14 +107,10 @@ where
                     }
                 }
 
-                if !cursor.module() {
-                    return Err(Error::general(
-                        "invalid `import.meta` expression outside a module",
-                        position,
-                    ));
-                }
-
-                ast::Expression::ImportMeta
+                return Err(Error::general(
+                    "invalid `import.meta` expression outside a module",
+                    position,
+                ));
             }
             TokenKind::Keyword((Keyword::New, false)) => {
                 cursor.advance(interner);

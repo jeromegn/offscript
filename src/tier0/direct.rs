@@ -962,6 +962,20 @@ pub(crate) struct Emitted {
 /// use the general by-name path, so native cold bodies cannot assume a different
 /// register/slot assignment for an already running interpreted parent.
 pub(crate) fn emit(
+    prepared: Prepared,
+    translator: &mut jawsm::WasmTranslator,
+    source: &str,
+    identity: (u64, u32),
+    threshold: u32,
+    id_base: u32,
+    script_index: u32,
+) -> Result<Option<Emitted>> {
+    emit_showing(prepared, translator, source, identity, threshold, id_base, script_index, None)
+}
+
+/// Source descriptors can show CreateDynamicFunction's inserted name while
+/// bytecode and promotion ranges continue to address the unbound expression.
+pub(crate) fn emit_showing(
     mut prepared: Prepared,
     translator: &mut jawsm::WasmTranslator,
     source: &str,
@@ -969,6 +983,7 @@ pub(crate) fn emit(
     threshold: u32,
     id_base: u32,
     script_index: u32,
+    shown: Option<jawsm::ShownSource<'_>>,
 ) -> Result<Option<Emitted>> {
     if std::env::var_os("PROBE_ALLOCATIONS").is_some() {
         let mut stats = super::allocation_stats::Bodies::default();
@@ -1046,17 +1061,21 @@ pub(crate) fn emit(
     let root_scope = prepared.catalog.functions[0].scope;
     let mut free = Vec::new();
 
+    let display_identity = shown.map_or(identity, |shown| jawsm::script_identity(shown.text));
+    let display_position = |position: u32| shown.map_or(position, |shown|
+        position + if position >= shown.at { shown.inserted } else { 0 });
+    if let Some(shown) = shown { crate::script_sources::register_identified(display_identity, shown.text); }
     let mut blob = Vec::with_capacity(16 + active.len() * 24);
-    blob.extend((identity.0 as u32).to_le_bytes());
-    blob.extend(((identity.0 >> 32) as u32).to_le_bytes());
-    blob.extend(identity.1.to_le_bytes());
+    blob.extend((display_identity.0 as u32).to_le_bytes());
+    blob.extend(((display_identity.0 >> 32) as u32).to_le_bytes());
+    blob.extend(display_identity.1.to_le_bytes());
     blob.extend(0u32.to_le_bytes());
     for (index, &record) in active.iter().enumerate() {
         let f = &prepared.catalog.functions[record as usize];
         let id = index as u32 + id_base;
         let offset = blob.len();
-        blob.extend(f.start.utf16.to_le_bytes());
-        blob.extend(f.end.utf16.to_le_bytes());
+        blob.extend(display_position(f.start.utf16).to_le_bytes());
+        blob.extend(display_position(f.end.utf16).to_le_bytes());
         blob.extend((offset as u32).to_le_bytes());
         blob.extend(f.length.to_le_bytes());
         blob.extend(id.to_le_bytes());

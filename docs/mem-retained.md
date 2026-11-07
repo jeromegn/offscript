@@ -1,95 +1,109 @@
-# Reuse dead arena pages at early packed placement
+# Bowser floor: precompute immutable Intl locale work
 
-Branch `agent/mem-retained`, starting from `9366f408` after merging
-`test262/trunk`. This session closes a pool bypass introduced by early
-placement reservation. **Preparation faults improve; the 15% target and a page
-benefit remain unmet.** No allocator tunables are enabled.
+Branch `agent/mem-retained`, local control `a996821e` after the required
+`test262/trunk` merge. **The 24 MiB / 1.2k-fault target remains unmet.**
+This is a small startup instruction/allocation reduction, not an RSS win.
 
-## Change and cost model
+## Cost and change
 
-`WatModule::reserve_packed_placement` previously allocated its contiguous
-payload with `Vec::reserve_exact`. That switches off staged packing, so the
-finalizer never reached its existing buffer-pool acquisition. A dead arena
-chunk stayed cached while placement faulted fresh payload pages.
+The probe explicitly executes RegExp, Intl, Temporal and normalization in a
+throwaway Store before measuring. Library engine loading is already lazy;
+removing that warm-up would change the workload. Native modules already use
+`Module::deserialize_open_file`, not a native-code Vec copy. The public
+mutable `Runtime.wasm` Vec remains required by this embedding API.
 
-Acquire through the existing `take_packed` at this earlier reservation point.
-Base reserves 4,586,172 bytes, finishes at 4,445,732 bytes, and can consume the
-available 8,388,607-byte arena chunk within the existing two-times size rule.
-TypeScript finishes at 5,591,928 bytes. The expected benefit is about one
-payload's fresh pages per preparation, with one pool lookup per large unit.
+The first Intl lookup previously parsed the entire supported-locale list,
+expanded likely-region/script aliases and retained a `BTreeSet<String>` for
+the process lifetime. The same immutable ICU data and locale selection are
+available to `crates/intl-host/build.rs`. It now performs that exact one-pass
+expansion at build time. Runtime membership uses a binary search of the blob;
+no decoded list, tree, cache invalidation or extra lifetime is needed.
 
-No new pool, cache capacity, unsafe code, representation, copy, unit format,
-or cache identity is introduced. The byte reserve remains capped at 8 MiB
-within the 64 MiB per-thread scratch budget, with two-second idle expiry.
-An incompatible reserve is released before ordinary allocation. Existing
-zero-filling, name ordering, addresses, and exact-size final shrinking remain.
-The existing warm guard disables byte caching after a previous large parse;
-this session does not change that guard or claim an across-script byte-pool win.
+A bit per sorted tag records whether ICU canonicalizes that exact tag to
+itself. Only those exact identities bypass runtime parsing/canonicalization.
+Other casing, extensions, aliases, invalid strings and unlisted tags use the
+existing general path. Returned strings retain independent ownership.
+Exact payload requests also search the borrowed request key directly;
+fallback keys still allocate when a locale changes. Host/Wasm crossings,
+payload ownership, checksums, locale selection and observable order are unchanged.
+
+Default data expands 132 tags to 171. The blob grows **522 bytes** and the
+canonical bitset is **22 bytes**, replacing the tree and its owned strings.
+The private generated data layout changes with the build; no public Wasm,
+unit serialization or lazy-cache identity changes. Non-default locale builds
+use the same generation algorithm, but were not built in this session.
 
 ## Measurements
 
-CPU 15 under `/data/ferro-agents/tools/.measure-cpu-15.lock`, one compiler and
-Rayon thread, fixed runtimes warm and script units cold. Builds use only
-`agent-cargo.sh`, with release-equivalent overrides of its test262 profile
-(including disabling inherited debug/overflow checks), and `test262-cache`.
-The embedding probe uses System/glibc; the CLI uses normal jemalloc.
-Build work is excluded from measurements. Source, binaries, exact build flags,
-JSON samples and commands are in `target/reuse-placement/`.
+Scratch, frozen binaries/hashes, scripts and full samples are under
+`target/bowser-floor-current/`. Builds use `agent-cargo.sh` with release-equivalent
+profile overrides. Measurements use CPU 14 under its host measurement lock,
+one compiler/Rayon thread, fixed caches warm and script units cold. Build work
+is excluded. Supplied main was frozen from the probe/CLI symlinks at `9dc1de08`;
+main-relative changes include merged work and are not this patch's effects.
 
-Eleven interleaved `tools/rss-measure.py` process samples, local baseline versus
-candidate; least RSS, median faults:
+Eleven interleaved process samples using `tools/rss-measure.py`:
 
-| Workload | Faults before → after | Peak KiB before → after |
+| Source | Control → candidate faults | Least peak KiB control → candidate |
 | --- | ---: | ---: |
-| print(0) | 2,214 → 2,115 | 32,596 → 35,268 |
-| base.js | 17,948 → 16,766 (-6.6%) | 75,216 → 75,236 |
-| typescript.js | 25,252 → 23,792 (-5.8%) | 98,236 → 100,492 |
+| print(0) | 2,146 → 2,116 | 32,832 → 34,872 |
+| base.js | 16,504 → 16,468 | 72,736 → 74,624 |
+| typescript.js | 23,706 → 23,517 | 98,328 → 100,380 |
 
-Base RSS is flat. TypeScript's +2.2 MiB is below the observed +2.6 MiB
-small-script floor shift and the integrator's approximately 3 MiB noise band.
-Neither an RSS win nor a statistically established RSS regression is claimed.
+An earlier nine-pair run gave faults 2,063 → 2,029; 16,409 → 16,395;
+23,617 → 23,654. Its initial samples overlapped a correctness process and
+are secondary evidence. Larger-script fault deltas are inconsistent.
+Small-process RSS varies by 2–3 MiB on this host; **no RSS reduction is shown**.
 
-Three interleaved `bench/tier0/prepare-measure.py` Bowser-config total windows:
+Seven interleaved whole-process print perf samples: median instructions
+**78,463,773 → 78,158,486 (-0.39%)**, cycles 34,739,887 → 34,495,871,
+user faults 1,749 → 1,716. User-window faults differ from wait4 process faults.
 
-| Source | Instructions before → after | User faults before → after | Cycles before → after |
-| --- | ---: | ---: | ---: |
-| base.js | 882,149,177 → 882,085,782 | 14,377 → 13,288 | 621.2M → 614.3M |
-| typescript.js | 1,340,761,630 → 1,340,707,974 | 18,720 → 17,352 | 974.3M → 985.0M |
+Seven-run `tools/vs-quickjs.py`, faults / least peak MiB:
 
-Instructions are effectively unchanged; cycles move about ±1%. The removed
-phase faults match approximately one payload's pages. No CPU-time win is claimed.
-Generated Wasm stays at 285,282 / 355,899 bytes, with 4,096-byte native entry
-text for each. CLI ELF size grows 2,920 bytes; the probe shrinks 24 bytes.
-These file sizes are not resident-code measurements.
-
-Seven-run `tools/vs-quickjs.py`, cells are process faults / least peak MiB.
-Frozen main resolves to `8d575829`; main-relative differences include other
-merged changes and are not attributable solely to this patch.
-
-| Workload | Frozen main | Local before | Candidate | QuickJS-NG (candidate batch) |
+| Workload | Supplied main | Local control | Candidate | QuickJS-NG |
 | --- | ---: | ---: | ---: | ---: |
-| base.js prepare | 18,002 / 72.1 | 17,864 / 75.6 | 16,784 / 74.0 | 8,604 / 35.0 |
-| typescript.js prepare | 25,151 / 97.8 | 25,175 / 98.5 | 23,885 / 95.1 | 16,637 / 66.2 |
-| page | 16,600 / 63.3 | 16,638 / 66.1 | 16,386 / 65.5 | 8,665 / 35.1 |
+| print preparation | 2,157 / 33.3 | 2,120 / 34.3 | 2,116 / 34.1 | 231 / 15.6 |
+| base preparation | 16,803 / 72.5 | 16,476 / 73.3 | 16,474 / 72.9 | 8,602 / 34.9 |
+| TS preparation | 23,830 / 97.4 | 23,679 / 98.2 | 23,673 / 97.9 | 16,638 / 66.2 |
+| CLI page | 16,393 / 64.8 | 16,418 / 66.0 | 16,399 / 65.7 | 8,652 / 35.0 |
 
-Eleven additional alternating-order page pairs establish a flat result:
-faults 16,420 → 16,381; peak KiB 67,368 → 67,064; median user+sys
-205.3 → 206.1 ms; wall 205.0 → 210.4 ms. Sequential scoreboard timings vary
-substantially with host activity and do not establish a speed change.
+Control → candidate wall seconds: print .014 → .015, base .171 → .171,
+TS .264 → .263, page .199 → .201. No broad speedup is established.
 
-## Validation and next step
+Three Bowser `prepare-measure.py` total windows (startup excluded):
 
-Test262 `language/statements/block`: 40/40 normal and 40/40 optimized passes.
-All 16 focused memory tests and the packed-data equivalence test pass.
-`tests/js/tier0-direct-lazy-emission.js` passes in both default and unoptimized
-variants (2/2). Agent and diff checks pass. An initial unfiltered library run
-was stopped; no full checkpoint completed.
-The new pointer-reuse regression fills returned pages with nonzero bytes and
-checks existing raw/name content, padding, late-writer zero initialization,
-duplicate names, and final capacity with ordinary and compact name indexes.
+| Source | Instructions before → after | User faults before → after |
+| --- | ---: | ---: |
+| base | 878,369,407 → 878,336,934 | 12,997 → 13,045 |
+| TS | 1,334,935,901 → 1,335,195,559 | 17,079 → 17,241 |
 
-The page still pays allocator-specific shrinking and guest-memory writes;
-ordinary preparation tables and the runtime floor remain. Re-profile those
-remaining owners using `docs/fault-sites.md` before widening the pool. Existing
-warm guards, per-thread limits (not a process-wide bound), and idle release
-remain relevant for multi-worker hosts. Integrator checkpoint gates are pending.
+Generated Wasm stays 285,282 / 355,899 bytes, entry text 4,096 bytes.
+CLI ELF shrinks 6,408 bytes; startup text shrinks 2,496 bytes and ordinary
+text 1,600 bytes; rodata grows 640 bytes. Those are file/section sizes, not RSS.
+
+## Correctness and next step
+
+A control/candidate tiered CLI comparison over every one of the 171 generated
+tags produces byte-identical canonicalization, uppercase spelling, supported
+lookup and Unicode-extension results. The new locale regression and existing
+Intl number-format regression pass through the tiered CLI.
+
+`agent-cargo.sh test --test js_regressions -- intl-build-locales` passes both
+`default` and `unoptimized` variants (2/2). Test262 selections for lane-check:
+`intl402/Intl/getCanonicalLocales` and
+`intl402/NumberFormat/supportedLocalesOf` (use `--scopes intl402`). Both normal
+and `FERROSCRIPT_AGENT_TEST_OPTIMIZED=1` runs pass 70/88 variants. All 18 failed
+path/mode pairs also fail on the frozen local control; no passing variant was
+lost. These are existing Intl.Locale/canonicalization gaps, not new failures.
+`agents.py check --path .` and `git diff --check` pass. No checkpoint gate or
+full corpus was run.
+
+The remaining floor is principally the explicitly requested optional-engine
+work, host/native code, runtime image and Store setup; this patch does not
+remove those owners. Inspect the imported-memory engine data initialization
+next: Wasmtime's documented COW initialization excludes imported memories,
+which these lazy engines use. Any remapping design must preserve the runtime's
+memory identity and avoid changing bytes the runtime has already written;
+measure source/destination faults and resident sections before changing it.
+No broader allocator policy, cache eviction or unsafe remapping is introduced.

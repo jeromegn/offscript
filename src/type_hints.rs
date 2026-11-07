@@ -7,14 +7,8 @@
 //! guards. A hint never needs to be right: see docs/typescript-hints.md.
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
-use std::ops::ControlFlow;
 use std::rc::Rc;
 
-use boa_ast::{
-    function::{ClassElement, FormalParameterList, FunctionBody},
-    visitor::{VisitWith, Visitor},
-};
-use boa_interner::{Interner, ToInternedString};
 pub(crate) use jawsm::type_hints::{Fact, FunctionHint};
 use tarnik_ast::{
     InstructionsList, InstructionsListWrapped, WasmType, WatFunction, WatInstruction as W,
@@ -219,70 +213,6 @@ pub(crate) fn collect(file: P<SourceFile>, checker: &mut Checker) -> TypeHints {
     let mut functions = Vec::new();
     walk(file.as_node(), checker, &mut functions);
     TypeHints { functions }
-}
-
-/// Every function body of a parsed script, in visiting order, with its
-/// parameter names. Each function visits its parameter list immediately
-/// before its body; class static blocks have a body only.
-struct Bodies<'a> {
-    interner: &'a Interner,
-    parameters: Vec<Vec<Option<String>>>,
-    bodies: Vec<(usize, Vec<Option<String>>)>,
-}
-
-impl<'ast> Visitor<'ast> for Bodies<'_> {
-    type BreakTy = ();
-
-    fn visit_formal_parameter_list(
-        &mut self,
-        node: &'ast FormalParameterList,
-    ) -> ControlFlow<Self::BreakTy> {
-        let names = node
-            .as_ref()
-            .iter()
-            .map(|parameter| match parameter.variable().binding() {
-                boa_ast::declaration::Binding::Identifier(identifier) => {
-                    Some(identifier.to_interned_string(self.interner))
-                }
-                boa_ast::declaration::Binding::Pattern(_) => None,
-            })
-            .collect();
-        self.parameters.push(names);
-        node.visit_with(self)
-    }
-
-    fn visit_class_element(&mut self, node: &'ast ClassElement) -> ControlFlow<Self::BreakTy> {
-        if matches!(node, ClassElement::StaticBlock(_)) {
-            self.parameters.push(vec![Some(String::new())]);
-        }
-        node.visit_with(self)
-    }
-
-    fn visit_function_body(&mut self, node: &'ast FunctionBody) -> ControlFlow<Self::BreakTy> {
-        // An empty name matches no TypeScript parameter list.
-        let parameters = self
-            .parameters
-            .pop()
-            .unwrap_or_else(|| vec![Some(String::new())]);
-        self.bodies
-            .push((node as *const FunctionBody as usize, parameters));
-        node.visit_with(self)
-    }
-}
-
-/// Match hints to the function bodies of the script compiled from the same
-/// TypeScript, by parameter names and order. Emitted JavaScript keeps each
-/// function's parameters and source order; functions the emitter adds (enum
-/// and namespace wrappers) take no hint, and an unmatched name sequence
-/// only loses its hints. The result is keyed by body address.
-pub(crate) fn attach(
-    script: &boa_ast::Script,
-    interner: &Interner,
-    hints: &TypeHints,
-) -> HashMap<usize, FunctionHint> {
-    let mut bodies = Bodies { interner, parameters: Vec::new(), bodies: Vec::new() };
-    let _ = bodies.visit_script(script);
-    attach_bodies(bodies.bodies, hints)
 }
 
 /// Match the same parameter queues on checked oxc syntax. Body pointers stay

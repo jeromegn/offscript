@@ -10,7 +10,6 @@ use std::io::{self, Error, ErrorKind};
 pub(super) struct Cursor<R> {
     iter: R,
     pos: Position,
-    module: bool,
     strict: bool,
     peeked: [Option<u32>; 4],
 }
@@ -43,17 +42,6 @@ impl<R> Cursor<R> {
     pub(super) fn set_strict(&mut self, strict: bool) {
         self.strict = strict;
     }
-
-    /// Returns if the module mode is currently active.
-    pub(super) const fn module(&self) -> bool {
-        self.module
-    }
-
-    /// Sets the current goal symbol to module.
-    pub(super) fn set_module(&mut self, module: bool) {
-        self.module = module;
-        self.strict = module;
-    }
 }
 
 impl<R: ReadChar> Cursor<R> {
@@ -63,7 +51,6 @@ impl<R: ReadChar> Cursor<R> {
             iter: inner,
             pos: Position::new(1, 1),
             strict: false,
-            module: false,
             peeked: [None; 4],
         }
     }

@@ -904,6 +904,9 @@ dependencies = [
 [[package]]
 name = "ferroscript-preparation-buffer"
 version = "0.1.0"
+dependencies = [
+ "allocator-api2",
+]
 
 [[package]]
 name = "find-msvc-tools"
@@ -1840,7 +1843,6 @@ dependencies = [
  "anyhow",
  "boa_ast",
  "boa_interner",
- "boa_parser",
  "bytemuck",
  "lazy_static",
  "num-bigint 0.4.8",

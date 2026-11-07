@@ -23,7 +23,8 @@ compact_str = "0.10"
 sha2 = "0.10"
 num-bigint = "0.4.8"
 rand = "0.8.5"
-# oxc validates source; tier 1 retains Boa for lowering.
+# Oxc owns native/script/module syntax; callable tiered eval still uses the
+# compatibility AST and parser until its creation outliner is ported.
 oxc_allocator = "=0.157.0"
 oxc_diagnostics = "=0.157.0"
 oxc_ast = "=0.157.0"

@@ -8,18 +8,6 @@ use anyhow::Result;
 use oxc_ast::ast::*;
 use oxc_span::GetSpan;
 
-/// A/B switch for native lowering while compatibility consumers are migrated.
-pub(crate) fn eager_enabled() -> bool {
-    std::env::var_os("FERROSCRIPT_EAGER_FRONTEND").is_none_or(|v| v == "oxc")
-}
-
-pub(crate) fn translate_script(translator: &mut jawsm::WasmTranslator, source: &str) -> Result<bool> {
-    let arena = oxc_allocator::Allocator::default();
-    let Some(mut prepared) = Script::prepare(&arena, source)? else { return Ok(false) };
-    prepared.translate(translator, &arena)?;
-    Ok(true)
-}
-
 #[derive(Debug)]
 pub(crate) struct Syntax(String);
 impl std::fmt::Display for Syntax {
@@ -60,19 +48,22 @@ impl<'a> Script<'a> {
     }
 
     pub fn prepare_eval(arena: &'a oxc_allocator::Allocator, source: &'a str, context: crate::early_errors::Context<'_>) -> Result<Option<Self>> {
-        // These caller-private/super-call contexts still use the compatibility
-        // lowerer's established rejection/fallback, before any IR mutation.
-        if (!context.private_names.is_empty() && source.as_bytes().contains(&b'#'))
-            || (context.super_call && source.contains("super")) { return Ok(None); }
-        // An eligible caller-private eval contains no private token. Do not
-        // seed or copy its caller's potentially large unused private-name list.
-        let caller_private = !context.private_names.is_empty();
-        let context = crate::early_errors::Context { private_names: &[], ..context };
-        let script = Self::prepare_context(arena, source, false, None, context)?;
-        // Nested direct eval can generate a private token later. Preserve the
-        // established caller-context fallback rather than dropping that grant.
-        if caller_private && script.as_ref().is_some_and(|script| script.catalog.functions.iter().any(|function| function.direct_eval)) {
-            return Ok(None);
+        // Check without caller-private names first: string/comment tokens and
+        // classes declaring their own names do not require a caller environment.
+        // Only a failed cold parse needs to materialize the validation grant.
+        let script = match Self::prepare_context(arena, source, false, None,
+            crate::early_errors::Context { private_names: &[], ..context }) {
+            Err(_) if !context.private_names.is_empty() && source.as_bytes().contains(&b'#') => {
+                crate::early_errors::validate(source, false, context).map_err(Syntax)?;
+                anyhow::bail!("oxc eval needs its caller's private environment");
+            }
+            result => result?,
+        };
+        if let Some(script) = &script {
+            // Catalog lexical facts include arrows, but exclude nested classes'
+            // own constructors. Strings spelling "super" remain ordinary data.
+            anyhow::ensure!(!(context.super_call && script.catalog.functions[0].super_call),
+                "oxc eval needs its caller's super-call context");
         }
         Ok(script)
     }
@@ -84,15 +75,18 @@ impl<'a> Script<'a> {
     fn prepare_context(arena: &'a oxc_allocator::Allocator, source: &'a str, track: bool, features: Option<[bool; 4]>, context: crate::early_errors::Context<'_>) -> Result<Option<Self>> {
         let parsed = oxc_parser::Parser::new(arena, source, oxc_span::SourceType::script())
             .with_options(crate::early_errors::options(context)).parse();
-        if !parsed.diagnostics.is_empty() || !jawsm::oxc::supports_script(&parsed.program) {
+        if let Some(error) = parsed.diagnostics.first() {
+            return Err(Syntax(crate::early_errors::diagnostic(source, error)).into());
+        }
+        if !jawsm::oxc::supports_script(&parsed.program) {
             anyhow::ensure!(!assert_no_boa(), "oxc eager script rejected syntax");
             if stats() { eprintln!("ferroscript-oxc-native: eager-script=boa syntax"); }
             return Ok(None);
         }
         let checked = crate::early_errors::semantics(context)
             .with_stats(crate::early_errors::capacity_stats(source, arena, parsed.semantic_identifiers)).build(&parsed.program);
-        if !checked.diagnostics.is_empty() {
-            return Err(Syntax(format!("oxc eager script semantics: {:?}", checked.diagnostics)).into());
+        if let Some(error) = checked.diagnostics.first() {
+            return Err(Syntax(crate::early_errors::diagnostic(source, error)).into());
         }
         if let Some(error) = crate::early_errors::contextual_error(&parsed.program, checked.semantic.scoping(), context) {
             return Err(Syntax(error).into());
@@ -480,7 +474,7 @@ fn with_function<T>(
         usize,
     ) -> T,
 ) -> Result<Option<T>> {
-    if preparation.is_some_and(|tag| !matches!(tag, 0 | 1 | 16 | 17 | 18 | 22 | 29)) {
+    if preparation.is_some_and(|tag| !(tag == 0 || tag == 1 || (16..=30).contains(&tag))) {
         return rejected("borrowed-island");
     }
     let arena = oxc_allocator::Allocator::default();
@@ -495,7 +489,7 @@ fn with_function<T>(
     let mut parsed = oxc_parser::Parser::new(&arena, source, oxc_span::SourceType::script())
         .with_options(crate::early_errors::options(context))
         .parse();
-    // Wrappers needing class/private/constructor context use the general path.
+    // Reject invalid wrappers before mutating native IR.
     if !parsed.diagnostics.is_empty() {
         if stats() { eprintln!("ferroscript-oxc-native: rejection=parse"); }
         return Ok(None);
