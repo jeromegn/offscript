@@ -1,125 +1,124 @@
 # Oxc frontend lane
 
-Branch: `agent/oxc-frontend`; session starts at `47998e8a` after the required
-`git merge test262/trunk` (already up to date).
+Branch: `agent/oxc-frontend`; nothing pushed. Session starts with fast-forward
+merge of `test262/trunk` at `9dc1de08`.
 
 ## Deliverable
 
-Migrate `FERROSCRIPT_PROBE_FUNCTIONS` from Boa to checked oxc syntax.
-Boa deletion remains incomplete; the next step is compatibility parsing/lowering.
-No unit format, runtime ABI, or lazy cache identity changed.
+Remove the obsolete JAWSM compile-time literal-eval parser, its standalone
+upstream CLI, its stale standalone lockfile, and JAWSM's `boa_parser` dependency.
+The maintained fork is now a library; use the repository-root Ferroscript CLI.
+Repository scripts and benchmarks have no callers of the removed binary.
 
-- Delete the Boa probe visitor/parser/interner consumer. Build the small probe
-  directly in the oxc arena; no per-function parse or whole-body deep clone.
-- Keep the original source and catalog coordinates, including method starts,
-  Unicode scalar columns and concise-arrow spans. IDs remain postorder; computed-name traversal can change numeric IDs.
-  Directives retain their position/strictness. Concise arrows become AST block
-  bodies with an explicit return; their original source reflection stays exact.
-- Rebuild semantic scopes/captures after injecting references. This is necessary
-  when probes capture a local `print` or `globalThis` from an enclosing function.
-  Release the original catalog before constructing its replacement.
-- Probe runs compile eagerly, including CLI `--lazy` and `--tiered`; preserve
-  the lazy artifact descriptor contract while selecting no deferred functions.
-  Construct minimal eager options instead of copying an unused profile/eager set.
-  Independent dynamic-script embedding requests remain outside this unit probe.
-- The flag no longer disables ordinary oxc eager lowering. An internal empty
-  page bootstrap cannot overwrite the user's probe table. Unsupported oxc unit
-  syntax reports an error instead of entering a Boa instrumentation fallback.
-- Remove the obsolete probe guard from Boa tier-0 shell preparation. Normal
-  compilation performs no AST instrumentation or scope rebuild.
+The removed eval branch ran only with `translator.direct_eval == false`.
+It parsed string arguments before resolving their callee, panicked for valid
+source, and emitted a static SyntaxError for invalid source. Without runtime
+direct-eval support, calls now use ordinary callee/argument evaluation, including
+shadowed `eval`. Ferroscript's classic, dynamic and deferred compilers all enable
+runtime direct eval, whose identity-guarded path is unchanged.
 
-## Correctness
-
-- New `tests/js/oxc-function-probes.js` covers nested captured bindings, repeated
-  calls, strict directives, methods/accessors, generators, derived constructors,
-  private fields/super, expression/nested/async arrows, async functions and exact
-  function source reflection. It has an exact `.stdout` fixture.
-- Focused unit test compiles that fixture with probes and executes it, checks
-  application output, unique first-call IDs and original profile coordinates.
-- CLI probe verification compares the table byte-for-byte with the pre-change
-  release CLI and checks exact application output at eager/lazy/tiered settings,
-  with `FERROSCRIPT_OXC_NATIVE_STATS=assert`.
-- Additional CLI comparison checks astral Unicode, CRLF, U+2028 and U+2029.
-- Real base.js probe-enabled eager compilation succeeds: all 15,451 source
-  coordinate rows match Boa's set. Table IDs differ with visitor ordering;
-  use the table emitted by the same run, as the profile tooling already does.
-- Whole-module regression and filtered encode-checked tier-0 corpus at threshold
-  2 pass at both compiler optimization settings. The filtered independent corpus
-  passes at threshold infinity and checks that no native compilation occurs.
-- Test262 `language/expressions/arrow-function`: 643/643 pass at each optimization
-  setting. This is the merge-queue selection for this change.
-- Library run: 401 passed, 18 ignored (before the final probe-specific test was
-  added). The integrator should rerun full `--lib` on the committed head.
+This is a bounded parser-dependency deletion, not completion of the Boa removal.
+Callable tiered eval still requires the compatibility catalog/shell/outliner.
+Modules already enter through Oxc. The shared JAWSM AST/interner and root
+`boa_parser` dependency remain; no `vendor/boa-*` crate is deleted in this step.
+No unit format or runtime ABI changes, so no cache revision is needed.
 
 ## Cost model and measurements
 
-Measurement-only work was one Boa parse plus a deep clone of every visited
-function body, potentially cloning nested functions repeatedly. The replacement
-allocates a fixed-size probe AST per function, shifts each body's statement
-handles once, and wraps concise expression arrows without copying their syntax.
-One extra semantic/catalog pass is needed only for measurement runs. All arenas,
-scopes and the table string die with that compile; the JS seen-array deliberately
-lives for the measured realm. Vec growth can retain old arena capacity until
-compile completion. No new process-global cache or unbounded native root exists.
+The disabled legacy branch kept Boa's full-script parser/lowering specialization
+reachable from JAWSM's general call translator. Removing it also removes its
+source String conversion, parser/AST/interner work and compile-time panic path.
+Those operations do not execute in ordinary Ferroscript preparation, so no
+preparation CPU or RSS win is expected from their removal. No new allocations,
+cache, copies, host/Wasm crossings or retained roots are introduced.
 
-Release `size -A`, same build commands, exact pre-change head versus this step:
+Release CLI `.text*`, measured with `size -A`:
 
-| ELF text bytes | Before | After | Change |
-| --- | ---: | ---: | ---: |
-| CLI (`.text` + `.text.ferroscript_startup`) | 48,147,936 | 48,185,872 | +37,936 (+0.079%) |
-| `tier0_prepare` (`.text`) | 37,408,112 | 37,396,272 | -11,840 (-0.032%) |
+| Binary | Bytes |
+| --- | ---: |
+| Supplied current main / isolated merged before | 47,941,344 |
+| After deletion | 47,409,536 |
+| Reduction | 531,808 (1.109%) |
 
-CPU 18 under the shared measurement lock; default flags, no function probes.
-`vs-quickjs.py`, final 7 repetitions: print(0) preparation is 35.8 MiB / 2,163
-minor faults versus QuickJS-NG 14.4 MiB / 232. Base is 80.9 / 35.0 MiB,
-19,121 / 8,603 faults. TypeScript is 104.6 / 66.2 MiB. Page is 67.0 / 35.1 MiB.
-Timing is noisy: final base F/Q wall is 168/157 ms and page 316/304 ms;
-an earlier run was 154/148 ms and 170/155 ms. Host load exceeded 47. No
-ordinary wall-time or RSS win is claimed.
+Defined text symbols classified with `nm -S -C` shrink by 371,916 bytes for
+`boa_parser` and 104,340 for `boa_ast`; these are symbol-name buckets, not a
+complete attribution of the ELF delta. Remaining parser symbols still serve
+contextual tiered eval. The standalone lockfile deletion is repository cleanup,
+not executable savings.
+Receipts and frozen before/after binaries: `target/oxc-session41/`.
+Builds use `scripts/agent-cargo.sh rustc --release` and the wrapper's build limits.
 
-`rss-measure.py`, final 7 interleaved repetitions against the supplied main:
+The integrator's historical +2.60%/+2.29% preparation regression was recovered
+in earlier lane commits already present in trunk. Phase attribution in
+`9e435c1e` found direct Oxc preparation improved (684.69M -> 677.70M), while
+relocation encoding grew (11.83M -> 26.89M); compact run encoding/decoding fixes
+recovered that cost. This session does not claim a new recovery.
 
-| Preparation | Main / candidate peak KiB | Main / candidate faults |
+Pre-deletion verification against supplied current main (`9dc1de08`), median of
+three locked CPU-15 instruction samples with `prepare-measure.py`:
+
+| Bowser preparation | Main / isolated before |
+| --- | ---: |
+| base.js | 859.840M / 859.821M |
+| TypeScript | 1,306.948M / 1,306.848M |
+
+Final preparation verification against the same main, three samples on locked
+CPU 14 (main / lane): base.js 859.715M / 859.857M (+0.017%); TypeScript
+1,306.878M / 1,306.674M (-0.016%). These are effectively unchanged.
+
+Final interleaved `rss-measure.py`, seven samples, locked CPU 14 (least RSS,
+median faults; main / lane):
+
+| Preparation | Peak KiB | Minor faults |
 | --- | ---: | ---: |
-| print(0) | 31,676 / 36,288 | 2,197 / 2,129 |
-| base.js | 76,648 / 81,416 | 19,177 / 19,151 |
-| typescript.js | 102,232 / 105,828 | 26,445 / 26,435 |
+| print(0) | 32,416 / 31,952 | 2,168 / 2,170 |
+| base.js | 72,280 / 71,988 | 16,819 / 16,835 |
+| TypeScript | 97,924 / 97,308 | 23,846 / 23,867 |
 
-`prepare-measure.py`, 3 repetitions, Bowser total instructions: base
-845,713,106 / 845,730,646 (main/candidate); TypeScript
-1,293,247,203 / 1,293,399,210. Ordinary preparation work is effectively unchanged.
-Main comparisons include the earlier lane commits too.
+All RSS differences are inside host noise; no resident-memory or fault gain is
+claimed. ELF size falls 764,560 bytes; rodata falls 34,688 bytes and unwind tables
+46,184 bytes. File size includes nonresident metadata and is not process RSS.
 
-Exact pre-step RSS comparison, repeated 21 times before cold annotations:
-print(0) 32,440 / 34,836 KiB; base 78,480 / 80,832 KiB. The final 7-repeat
-comparison still has higher RSS (print 31,792/37,188; base 78,244/80,592 KiB),
-with fewer faults. Cold/out-of-line annotations did not resolve the difference.
-Sampling `/proc/PID/smaps` puts much of the gap in cached runtime native-image
-mappings: 4,784 / 7,452 KiB resident for byte-identical 9,509,032-byte `.cwasm`
-files. Sampled anonymous RSS differs by 768 KiB; executable RSS by 756 KiB.
-This supports a mapping/residency contribution, not a proven live-allocation
-regression or a memory win. Preserve this caveat when evaluating the branch.
+Repeated head-to-head `vs-quickjs.py`, seven runs on locked CPU 14, lane / QJS:
 
-Probe-enabled runtime-linked compile, 1,000 outer + 1,000 inner functions,
-identical profile tables, final 7 interleaved repetitions: CPU user+sys
-323.4 / 278.3 ms (-13.9%), faults 18,401 / 17,319 (-5.9%), peak RSS
-91,684 / 90,784 KiB. Earlier paired runs also reduced CPU/faults but had mixed
-RSS results (including 89,452/89,996 KiB). Reduced work/faults did not establish
-a reliable RSS reduction.
+| Workload | Wall s | Peak MiB | Faults |
+| --- | ---: | ---: | ---: |
+| print(0) preparation | .010 / .001 | 32.1 / 15.4 | 2,147 / 232 |
+| base preparation | .130 / .145 | 70.9 / 34.9 | 16,801 / 8,602 |
+| TypeScript preparation | .203 / .212 | 95.7 / 66.2 | 23,817 / 16,638 |
+| page | .148 / .150 | 64.9 / 35.0 | 16,532 / 8,652 |
 
-Logs, exact before/after binaries, perf JSON and probe comparison scripts stay
-in `target/oxc-session32/`.
+The first run had much slower wall/CPU samples (print .040s, base .262s,
+page .180s); these timings are host-sensitive. No wall-time improvement from
+this deletion is claimed. Use `vsq-repeat` for the repeated receipt.
 
-## Next step and risks
+## Correctness
 
-Remove Boa compatibility parsing from `src/script_frontend.rs`, then backend,
-module/eval/lazy fallbacks and their visitors. Shared JAWSM `Interner`/`Sym` and
-AST helpers still block deleting `vendor/boa-*` and their Cargo entries.
-Do not delete those dependencies until the consumer inventory is empty.
+- Library: 435 passed, 21 ignored, zero failures.
+- Whole-module `tier0-direct-eval` and `tier0-direct-eval-retention`: both pass.
+- Encode-checked linked corpus at threshold 2: eight variants, 109 interpreter
+  entries, 13 compilations, zero failures.
+- Encode-checked independent corpus at infinity: eight variants, zero
+  regressions, heat promotions, first-use native contexts or native bodies.
+- Corpus filter: `oxc-tiered-leaf-eval,tier0-eval-expressions,tier0-direct-eval`.
+- Test262 `built-ins/eval` and `annexB/language/eval-code`: 490/490 variants
+  pass at each optimizer setting, with tier threshold 2.
+- Protected-path check and `git diff --check` pass.
 
-Probe mode intentionally changes execution/output, forces eager compilation and
-rejects unsupported oxc syntax. It is for first-call measurement, not tiered
-performance measurement. No ordinary-path RSS win is claimed from this step;
-most Boa code is still linked. Check the fixed-RSS increase during merge
-measurements; cold-code placement is a hypothesis, not an established cause.
-Broader gates remain the integrator's job.
+A misplaced filter initially started unrelated ignored tests, including external
+oracles without their required environment. Those runs were stopped; only
+`corpus-linked-verified.log` and `corpus-independent-verified.log` are corpus
+validation receipts.
+
+## Integration and next step
+
+Select Test262 `built-ins/eval` and `annexB/language/eval-code` for this deletion.
+The only removed user entrypoint is the unused vendored standalone CLI; the root
+CLI and runtime-backed eval keep their existing behavior. Do not infer a memory
+win from reduced text without the process measurements.
+
+Next port callable eval's creation outliner/native helpers and contextual lazy
+selection, preserving interpreter-only behavior at infinity. Then remove the
+scope/shell adapter, migrate shared JAWSM AST/interner types and delete the
+remaining root Boa dependency and vendor crates. Eagerly lowering callable eval
+would violate the threshold contract and is not a substitute for that port.

@@ -163,10 +163,8 @@ impl Feature {
     }
 }
 
-/// Compatibility lowering still needs feature selection when native lowering
-/// rejects a syntax shape. This is cold; ordinary checked scripts reuse their
-/// existing oxc program and scoping without parsing again.
-#[cold]
+/// Independent parsing used by analysis consistency tests only.
+#[cfg(test)]
 pub(crate) fn source_features(source: &str) -> anyhow::Result<[bool; 4]> {
     with_source(source, |program, scoping| oxc_features(program, scoping, [false; 4]))
 }

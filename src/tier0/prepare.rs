@@ -544,7 +544,7 @@ mod tests {
             }
         }
         let source = include_str!("../../tests/js/tier0-lazy-context.js");
-        let (original, _) = crate::script_frontend::parse_scripts(&[source]).unwrap();
+        let original = [crate::script_frontend::parse(source, &mut boa_interner::Interner::default()).unwrap()];
         let mut catalogs = vec![crate::tier0::Catalog::prepare(source)];
         let options = crate::lazy::LazyOptions { tier_threshold: Some(2), batch_bytes: 1, ..Default::default() };
         let (prepared, _, omitted) = crate::script_frontend::parse_tiered_scripts(&[source], &mut catalogs, &options).unwrap();
@@ -636,7 +636,8 @@ mod tests {
             std::mem::size_of::<jawsm::WasmTranslator>());
         let source = include_str!("../../tests/js/tier0-lazy-parse.js");
         let options = crate::lazy::LazyOptions { tier_threshold: Some(2), batch_bytes: 1, ..Default::default() };
-        let (original, original_names) = crate::script_frontend::parse_scripts(&[source]).unwrap();
+        let mut original_names = boa_interner::Interner::default();
+        let original = [crate::script_frontend::parse(source, &mut original_names).unwrap()];
         let mut catalogs = vec![crate::tier0::Catalog::prepare(source)];
         let (scripts, interner, elided) = crate::script_frontend::parse_tiered_scripts(&[source], &mut catalogs, &options).unwrap();
         assert!(elided.len() >= 4, "exercise range parsing, not the eager fallback");

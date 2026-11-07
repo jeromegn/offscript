@@ -11,6 +11,7 @@ use boa_ast::{
     Expression,
 };
 use oxc_ast::ast as o;
+use oxc_syntax::number::ToJsString;
 use oxc_ast_visit::{walk, Visit};
 use std::collections::HashMap;
 use tarnik_ast::{InstructionsList, WasmType as T, WatInstruction as W};
@@ -54,11 +55,7 @@ type Arrows<'a> = HashMap<(u32, u32), &'a o::ArrowFunctionExpression<'a>>;
 fn static_key(key: &o::PropertyKey<'_>) -> bool {
     match key {
         o::PropertyKey::StaticIdentifier(_) | o::PropertyKey::StringLiteral(_) => true,
-        // Match the exact integer spelling used by the ordinary oxc emitter.
-        // Rust's floating formatting and raw BigInt text are not JS key conversion.
-        o::PropertyKey::NumericLiteral(n) => {
-            n.value >= 0.0 && n.value <= 9_007_199_254_740_991.0 && n.value.fract() == 0.0
-        }
+        o::PropertyKey::NumericLiteral(_) => true,
         _ => false,
     }
 }
@@ -178,7 +175,11 @@ fn build_plan(class: &o::Class<'_>) -> Option<Class> {
         let key = if m.computed || private_name.is_some() {
             Vec::new()
         } else {
-            m.key.static_name()?.as_js_str().encode_utf16().collect()
+            if let o::PropertyKey::NumericLiteral(n) = &m.key {
+                n.value.to_js_string().encode_utf16().collect()
+            } else {
+                m.key.static_name()?.as_js_str().encode_utf16().collect()
+            }
         };
         let kind = match m.kind {
             o::MethodDefinitionKind::Get => 1,
