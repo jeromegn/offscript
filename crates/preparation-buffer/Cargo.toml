@@ -3,3 +3,6 @@ name = "ferroscript-preparation-buffer"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
+
+[dependencies]
+allocator-api2 = "=0.2.21"
