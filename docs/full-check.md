@@ -78,6 +78,21 @@ New JS coverage: `intrinsic-imul-integer-conversion.js`. Evidence:
 `bisect-int32*.log`, `int32-tests.log`. No new per-call work or allocation;
 the helper is shared and dead-code elimination still removes unused paths.
 
+### Global Annex B declaration classification
+
+Runtime first-parent bisect of a separate global-scope reproduction also
+identified `c7ab404366f8f5d03cc823583b6d6cd9bddcddb6`; its parent passes.
+Only declarations whose lexical parent is the script are classified as global
+function declarations. Applicable block-function var copies use root bindings.
+A sorted name-id vector replaces the later BTreeSet and transfers its buffer
+in place to relocated keys, preserving the previous validation ordering.
+Full scope tables still retire before placement; no names are copied, and
+metadata is bounded by this program's declarations.
+New test: `tier0-annexb-global-shadow.js`; encoded tier-2 check passes both
+settings (2 cases, 14 interpreter entries, 2 promotions, 3.30 seconds).
+Evidence: `bisect-global*.log`, `global-fixed.log`. Cache identity refreshed.
+Performance/RSS effects are not measured; no gain is claimed.
+
 ## Outstanding
 
 Full runs are still active. Annex B directory validation is pending.

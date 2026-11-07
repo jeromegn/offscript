@@ -3,7 +3,6 @@ use super::*;
 use super::deferred::PreparedBody;
 use crate::function_catalog::{FunctionCatalog, Kind};
 use oxc_ast_visit::{Visit, walk};
-use std::collections::BTreeSet;
 use foldhash::{HashMap as FastMap, HashMapExt, HashSet};
 
 // Plain `this` arrows in derived constructors share the TDZ binding too.
@@ -48,10 +47,23 @@ pub(crate) struct PlacementCatalog {
     classes: Vec<crate::function_catalog::Class>,
     private_names: Vec<u32>,
     names: Vec<compact_str::CompactString>,
+    global_declarations: Vec<u32>,
     global_names: bool,
 }
-impl From<FunctionCatalog> for PlacementCatalog {
-    fn from(catalog: FunctionCatalog) -> Self {
+impl PlacementCatalog {
+    fn new(catalog: FunctionCatalog, declarations: &HashSet<u32>, deferred_root: bool) -> Self {
+        // Preserve only real top-level declarations before retiring scopes.
+        // Block functions share the root's function parent, but applicable
+        // Annex B var copies are already part of the emitted root bindings.
+        let mut global_declarations: Vec<u32> = if deferred_root { Vec::new() } else {
+            catalog.functions.iter().skip(1).filter(|f| {
+                f.parent == Some(0)
+                    && catalog.scopes[f.scope as usize].parent == Some(catalog.functions[0].scope)
+                    && declarations.contains(&f.end.byte)
+            }).filter_map(|f| f.name).collect()
+        };
+        global_declarations.sort_unstable_by(|&a, &b| catalog.name(a).cmp(catalog.name(b)));
+        global_declarations.dedup();
         Self {
             global_names: !catalog.scopes.iter().any(|s| s.dynamic || s.in_with),
             functions: catalog.functions,
@@ -59,6 +71,7 @@ impl From<FunctionCatalog> for PlacementCatalog {
             classes: catalog.classes,
             private_names: catalog.private_names,
             names: catalog.names,
+            global_declarations,
         }
     }
 }
@@ -689,7 +702,7 @@ fn emit_prepared<'a>(
     let bodies = functions.bodies;
     if let Some(accounting) = accounting { accounting.report(scopes, &catalog, &bodies, &root); }
     Ok(Some(Prepared {
-        catalog: catalog.into(),
+        catalog: PlacementCatalog::new(catalog, &declarations, deferred_root),
         root,
         bodies,
         names,
@@ -732,6 +745,7 @@ pub(crate) fn emit(
     }
     // A bounded initial reservation covers small units without sizing a
     // lookup cache for every cold name in a large script.
+    let mut declarations = std::mem::take(&mut prepared.catalog.global_declarations);
     let mut name_keys = NameKeys(FastMap::with_capacity(prepared.names.len().min(256)), Vec::new());
     // Exact-source sharing is restricted to anonymous, parameterless leaves
     // that only return primitive literals. There are no outer captures, lexical
@@ -1332,20 +1346,11 @@ pub(crate) fn emit(
     root_body.scope_keys.clear();
     root_body.binding_flags.clear();
     root_body.release.clear();
-    let mut declarations = BTreeSet::new();
-    for (record, f) in prepared.catalog.functions.iter().enumerate().skip(1) {
-        let record = record as u32;
-        if !prepared.deferred_root
-            && f.parent == Some(0)
-            && is_declaration(&prepared.catalog, &prepared.declarations, record)
-        {
-            if let Some(name) = f.name {
-                declarations.insert(prepared.catalog.name(name));
-            }
-        }
+    // Reuse the compact name-id buffer for relocated keys; no second set or
+    // descriptor representation survives into setup.
+    for key in &mut declarations {
+        *key = name_keys.borrowed(&mut translator.module, prepared.catalog.name(*key)) as u32;
     }
-    let declarations: Vec<_> = declarations.into_iter()
-        .map(|name| name_keys.borrowed(&mut translator.module, name) as u32).collect();
     // Account for every relocation appended after placement as well, so the
     // last root recipe cannot grow the just-filled vector again.
     let binding_count = root_bindings.len() + declarations.len();
