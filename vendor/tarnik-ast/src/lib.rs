@@ -1828,7 +1828,7 @@ impl WatModule {
         let (base, mut bytes) = self.packed_data.take().expect("packed data unit");
         let len = self.data_offset.next_multiple_of(4) - base;
         if std::mem::take(&mut self.staged_packed_data) {
-            bytes.reserve_exact(len);
+            bytes = ferroscript_preparation_buffer::take_packed(len);
             let mut append = |offset: usize, content: &[u8]| {
                 let at = offset.checked_sub(base).expect("packed address before base");
                 assert!(at >= bytes.len(), "overlapping staged data");
