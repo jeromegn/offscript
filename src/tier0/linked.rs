@@ -284,10 +284,23 @@ impl Data {
     pub(crate) fn validate(&self, wasm: &[u8], data: &[u8], functions: usize) -> Result<()> {
         ensure!(self.count as usize == functions, "tier0 directory/descriptor count mismatch");
         ensure!((self.directory as usize).checked_add(self.count as usize * 4).is_some_and(|end| end <= data.len()), "tier0 directory outside data");
-        for record in self.records(wasm)? {
-            let (at, mask) = record?;
+        let mut records = self.records(wasm)?;
+        while let Some(record) = records.next() {
+            let (first, mask) = record?;
             ensure!(mask == 0 || mask == 0x8000_0000 || mask == 1 || mask == 2, "invalid tier0 relocation kind");
-            ensure!((at as usize).checked_add(4).is_some_and(|end| end <= data.len()), "tier0 relocation outside data");
+            // A constant-stride run is monotone. Checking both endpoints proves
+            // every operand is in bounds without expanding the run. Malformed
+            // runs can overflow even i64, so check the endpoint arithmetic.
+            let last = if records.remaining == 0 { first } else {
+                let last = records.delta.checked_mul(i64::from(records.remaining))
+                    .and_then(|offset| i64::from(first).checked_add(offset))
+                    .context("tier0 relocation address overflow")?;
+                let last = u32::try_from(last).context("tier0 relocation address overflow")?;
+                records.at = last;
+                records.remaining = 0;
+                last
+            };
+            ensure!((first.max(last) as usize).checked_add(4).is_some_and(|end| end <= data.len()), "tier0 relocation outside data");
         }
         Ok(())
     }
@@ -371,6 +384,32 @@ mod tests {
         let decoded = parsed.records(&wasm).unwrap().collect::<Result<Vec<_>>>().unwrap();
         assert_eq!(decoded, records.iter().map(|&(at, kind)| (at as u32, kind)).collect::<Vec<_>>());
         assert!(parsed.validate(&wasm, &[0; 16], 0).is_err());
+    }
+
+    #[test]
+    fn compact_validation_checks_stride_endpoints() {
+        for addresses in [vec![0, 4, 8, 12], vec![12, 8, 4, 0], vec![3; 100]] {
+            let records: Vec<_> = addresses.into_iter().map(|at| (at, 0)).collect();
+            let wasm = wire(&records);
+            let parsed = Data::read(&wasm).unwrap().unwrap();
+            parsed.validate(&wasm, &[0; 16], 0).unwrap();
+            assert!(parsed.validate(&wasm, &[0; 6], 0).is_err());
+        }
+        // Positive/negative endpoint overflow, including a product beyond i64.
+        for (delta, count) in [(4_i64, u32::MAX), (-4, 3), (i64::from(u32::MAX), u32::MAX)] {
+            let mut wasm = wire(&[]);
+            let mut encoded = Vec::new();
+            let token = (((delta << 1) ^ (delta >> 63)) as u64) << 3;
+            emit_run(token, count, &mut encoded);
+            let start = wasm.len();
+            wasm.extend_from_slice(&encoded);
+            let parsed = Data { directory: 0, count: 0, relocations: start..wasm.len(), compact: true };
+            assert!(parsed.validate(&wasm, &[0; 16], 0).is_err());
+        }
+        // Descending compact records still reject an address before data_start.
+        let mut module = WatModule::new();
+        module.unit_data_relocations = vec![(112, 0), (108, 0), (104, 0), (100, 0), (96, 0)].into();
+        assert!(append(&mut Vec::new(), &module, 100, &[], Some((100, 0))).is_err());
     }
 
     #[test]
