@@ -1,103 +1,130 @@
 # Overnight correctness sweep
 
-Full baseline: `41c09d51`, merged from trunk before testing. Later merged
-`3b1c4b94` (class discovery and function probes) in `8025cc2c`.
-Reference frozen in `target/full-check/reference.json` from
-`/data/ferro-agents/trunk-status.json`: 91,698 variants, 91,595 passes.
-All scratch/evidence is under `target/full-check/`; Test262 report directories
-are printed in the corresponding logs under `target/test262-agent/`.
+Started at `41c09d51`; frozen trunk-status reference has 91,698 variants /
+91,595 passes. Merged subsequent trunk `3b1c4b94` in `8025cc2c` and reran its
+class/arrow/Annex B directories at both optimizer settings (10,173 variants).
+Current trunk-status at `3b1c4b94` has identical statuses to the frozen reference.
+Final runtime source: `a62aa580`; executable SHA-256
+`9229a7d7566a7b5d2749911aace570a5efe1b5dbcfe027afc63e651c3ddbdc29`.
+No protected ledgers, runners, gates, adapters or agent scripts changed.
 
-## Checks
+## Results
 
-| Selection | Result |
+| Check | Result |
 | --- | --- |
-| All Test262 scopes, tier threshold 2, both optimizer settings | In progress against frozen original executable |
-| All Test262 scopes, non-tiered, unoptimized | 102,994 variants; 96,830 passes; 13 reference differences |
-| All Test262 scopes, non-tiered, shipping | 102,994 variants; 96,845 passes; **zero lost reference passes** |
-| Encoded full tier 0 corpus at 2 | 976 cases pass; 13,302 interpreter entries; 4,545 promotions; 576.85 s |
-| Independent full corpus at inf | 976 cases pass; zero inherited failures/regressions; 67.32 s |
-| Native JS regressions, both settings | 976 pass, zero failures |
-| All integration targets compile | Pass after initializer repairs |
-| All integration targets execute | Completed; 31 failing targets, being repaired |
-| Annex B language after catch/global fixes | 890/895 pass, both settings; five if-clause cases subsequently fixed |
-| Merged class/arrow/Annex B directories | 10,173 variants; default complete, shipping in progress; two tier-specific arrow eval losses |
+| Initial full Test262, threshold 2, unoptimized | 102,994 variants; 96,724 pass; 139 reference-pass losses |
+| Initial full Test262, threshold 2, shipping | 102,994 variants; 96,734 pass; 126 reference-pass losses |
+| Baseline full non-tiered, unoptimized | 102,994 variants; 96,830 pass; 13 reference differences |
+| Baseline full non-tiered, shipping | 102,994 variants; 96,845 pass; zero reference losses |
+| Final full tiered, unoptimized | 102,994 variants; **96,872 pass; zero reference/native-pass losses** |
+| Final full tiered, shipping | 102,994 variants; **96,875 pass; zero reference/native-pass losses** |
+| Final reference-loss file selection | 148/148 pass at both settings, genuinely tiered |
+| Additional staging selection | 15/15 pass in a genuine shipping tiered batch |
+| Final encoded tier 0, threshold 2 | 1,012 cases pass; 13,603 interpreter entries / 5,044 compilations |
+| Final independent corpus, inf | 1,012 cases; zero inherited failures or regressions; zero native promotion |
+| Full native JS, both settings | 1,012 cases pass from 506 scripts |
+| All integration targets | Clean `test --tests` exits 0; 333 binaries, zero failures (includes native JS above) |
 
-Commands use `scripts/agent-cargo.sh` and `scripts/agent-test262.sh` only.
-Full Test262 selection adds `--scopes core annexB proposals intl402 staging
-harness`; native JS uses `FERROSCRIPT_JS_VARIANTS=default,unoptimized`.
-Full integration run explicitly used `FERROSCRIPT_AGENT_ALL_TESTS=1`.
-Corpus filters must follow `--` in the Cargo wrapper. The initial misplaced
-filter ran unrelated ignored tests; that attempt was discarded. The pinned
-suite was fetched through the Test262 wrapper before the actual runs.
+Every full Test262 run includes core, annexB, proposals, intl402, staging and
+harness. Reports, full comparisons, runtime witnesses and first-parent bisect
+logs are under `target/full-check/`; log headers identify report directories.
+`docs/full-check-variants.tsv` records every initial reference-pass loss plus
+optimizer-matched native-pass/tiered-fail variant: **154/154 pass in both final
+tiered runs**. Every reference passing variant is present in the selection.
+Final reports: `target/test262-agent/20261107T080124.085628882Z` (unoptimized)
+and `20261107T080124.083182508Z` (shipping); both finished in 4,548 seconds.
+The shipping report was recorded with `scripts/test262-progress.py record` in
+`tests/test262-progress/625cde89167710566754736a73a172d27a3910a92887c1fd00ce1f32ca8227ae.json`.
 
-Long Test262 runs use validated `--reuse-results` checkpoints and frozen copies
-of the original executable. Tiered runs resumed with eight workers. The final
-44 non-tiered unoptimized variants resumed individually to avoid one long
-batch. `compare.py` lists every reference-pass/current-fail variant and every
-matching-setting non-tiered-pass/tiered-fail variant, without truncation, in
-`*-reference-regressions.json` and `*-non-tiered-regressions.json`.
+Important validation correction: Test262 batch size 1 invokes the eager CLI
+path even with threshold 2. Earlier single-case staging passes did not test
+tiering. The 15 staging gaps were reproduced in genuine multi-file tiered
+batches and repaired; they are not dismissed as batch accounting artifacts.
 
-## Fixes and evidence
+Commands use `scripts/agent-test262.sh --scopes core annexB proposals intl402
+staging harness --jobs 8`, threshold 2, and optionally
+`FERROSCRIPT_AGENT_TEST_OPTIMIZED=1`. Full corpus tests select ignored lib tests
+`tier0::tests::tier0_js_corpus` with `FERROSCRIPT_CHECK_ENCODE=1`, and
+`embedding::independent_tests::tier0_independent_js_corpus` at inf. Cargo test
+filters go after `--`. All integration targets use the explicit exception
+`FERROSCRIPT_AGENT_ALL_TESTS=1 ... test --tests`, with
+`FERROSCRIPT_JS_VARIANTS=default,unoptimized`. Scratch/TMPDIR stay in this
+worktree. No push or checkpoint gate was run.
 
-| Change | First bad first-parent merge | Evidence / validation |
-| --- | --- | --- |
-| Four stale `JavascriptOptions` literals use `UNOPTIMIZED` | `10238939` (source bisect) | `bisect-options*.log`; four integration targets pass |
-| Three stale conformance `Request` literals use defaults | `3e3b4916` (source bisect) | `bisect-request*.log`; three targets pass; all targets compile |
-| Annex B catch copies and suppressed-binding typeof | `c7ab4043` (runtime bisect) | `bisect-annexb*.log`; encoded focused tests pass both settings |
-| Math.imul installs its int32 dependency independently | `10ce99a6` (source bisect) | `bisect-int32*.log`; five targets / nine mixed-option tests pass |
-| Correct global function classification | `c7ab4043` (runtime bisect) | `bisect-global*.log`; global-shadow encoded selection passes |
-| Simple catch metadata uses Param flags for direct eval | `c7ab4043` (source bisect) | `catch-eval-{before,fixed}.log`; 6/6 combined cases pass |
-| Classify top-level declarations from root syntax, not Oxc scope ancestry | Same declaration admission | `global-if-fixed.log`; 8/8 cases pass, 46 entries, 16 promotions |
-| Mandatory optional-chain links use checked named reads | `3f712167` (runtime bisect) | `bisect-optional*.log`; Rust optional target 2/2 and native JS 2/2 pass |
+## Repairs and attribution
 
-Each runtime fix has `tests/js/` coverage. Runtime bisections restored only
-compiler sources and built library/selected integration targets; source tests
-and running frozen Test262 binaries stayed stable. New cache identities prevent
-reuse of stale tiered/native descriptors.
+Each runtime repair has a tests/js regression and a separate fix commit.
+Cache identities were bumped for tiered/native descriptor behavior.
 
-Integration expectation maintenance is separate from runtime repairs. Old
-checks rejected now-supported syntax, required a particular parser's diagnostic
-prefix, omitted permitted sloppy-function legacy properties, demanded exact
-floating approximations, or rejected supported regexp syntax. Updated checks
-execute supported cases and preserve invalid-syntax rejection. Reruns have 63
-passing tests; the remaining optional-chain failure is now fixed separately.
-`native-supported-syntax.js` passes both native settings.
-[String.replace coercion order](https://tc39.es/ecma262/2025/multipage/text-processing.html#sec-string.prototype.replace),
-[Math.hypot approximation](https://tc39.es/ecma262/2025/multipage/numbers-and-dates.html#sec-math.hypot),
-and [forbidden function extensions](https://tc39.es/ecma262/2024/#sec-forbidden-extensions)
-are the normative basis for those test corrections.
+| Repair | First-parent introduction / evidence |
+| --- | --- |
+| Stale JavascriptOptions / Request integration initializers | Source bisects `10238939` / `3e3b4916`; all targets compile |
+| Annex B catch copies, suppressed typeof, catch Param flags, root declaration membership | Runtime bisect `c7ab4043`; official losses and encoded regressions pass |
+| Missing Math.imul int32 dependency | Source bisect `10ce99a6`; mixed-option integer/BigInt targets pass |
+| Mandatory optional-chain receiver checks | Runtime bisect `3f712167`, parent `6dafff16` passes |
+| Arrow var environment, parameter arguments restrictions, body lexical eval separation | Runtime bisect `c7ab4043`; original eval losses and new arrow cases pass |
+| Spread initializer spills preserve var hoisting | Runtime bisect `3f712167`; parent `6dafff16` passes; both spread targets pass |
+| Promise.then length/name metadata and order | Mixed source/runtime bisect `25c3652f`; paired runtime edge confirms parent passes / merge fails; 11 tests pass |
+| Dynamic argument index re-resolved after map materialization | Source bisect `fd4ce150`, paired runtime edge: parent 22/22, merge 9/22, repaired 22/22 |
+| Non-simple body var arguments copies parameter-environment value | Source bisect `044d8664`; encoded and inf regressions pass |
+| Computed class field NamedEvaluation | Source bisect `8dff3543`; official four variants and string/numeric/Symbol regressions pass |
+| Eval super assignment/update leaves no extra receiver on Wasm stack | Source bisect `9c45b6b3`; Wasm witness, encoded and inf regressions pass |
+| Captured-cell structural integration checks accept direct entries access | Source bisect `60e0f4c6`; runtime aliasing and focused target pass |
+| Boa sloppy let labels/named functions and parenthesized simple pattern targets | Pre-existing parser gaps exposed by native/tiered parser split; focused and official staging cases pass |
+
+Source bisects identify code introduction; only entries explicitly marked
+runtime or paired runtime claim an executed historical pass/fail boundary.
+Direct-eval regressions use guarded `(eval)(...)`, preserving direct eval and
+the original script context while allowing the ordinary module test path.
+
+Integration maintenance retains semantic assertions while updating supported
+syntax/regexp syntax, parser diagnostics, permitted sloppy function properties,
+Math.hypot tolerance, String.replace coercion order, Promise internal state,
+symbol integrity checks, post-shrink typed-array copy prefixes, Proxy invariants,
+and structural compiler instrumentation. Cached captured cells may use helpers
+or direct entries-array reads/writes; runtime aliasing assertions remain exact.
 
 ## Cost review
 
-- Catch metadata now uses existing Param flags; temporary catch-layout tracking
-  was removed. No extra runtime object or copy is introduced.
-- Global declaration classification scans root statements once. A compact,
-  sorted name-ID vector replaces the BTreeSet and is converted to relocated
-  keys in place. Scope tables still retire before placement; no name copies or
-  new caches. Metadata lifetime is this program's preparation/placement.
-- The int32 helper installs once only when an imul fast path is emitted. No new
-  per-call work; dead-code elimination removes unused paths.
-- Optional links retain the known-non-null fast read. Mandatory links use the
-  existing checked/cache-aware reader with the same call count and no new
-  allocations. Broader performance/RSS effects are not measured; no gain claimed.
+Catch flags reuse metadata. Global declarations use a compact sorted name-ID
+vector, relocated in place. Optional reads keep their non-null fast path.
+Spread spills apply only to opaque spread/suspension initializers and release
+the temporary root. Promise metadata uses existing lazy slots. Computed names
+reuse the evaluated field key; super assignment removes an unnecessary stack
+value. Argument-key repair adds one lookup only during lazy materialization.
+No new pool, cache, host crossing or unbounded retention was introduced.
 
-## Remaining work
+Lexical scope creation runs per activation: bulk-fill one exact-size entries
+array instead of growing it and repeating declaration lookups. Scope layout is
+unchanged; keys come from unique immutable compiler metadata, and lookup indexes
+remain lazy. Quiet CPU 18, one warmup and three interleaved inf runs, reference
+`8025cc2c` versus the scope/eval repair: 4-binding median runtime **64 -> 56 ms**;
+64-binding **109 -> 77 ms**. Peak process RSS **54,516 -> 50,136 KiB** /
+**54,832 -> 50,432 KiB**; minor faults **3,457 -> 3,446** / **3,584 -> 3,484**.
+JS timing excludes preparation; process RSS includes fixed runtime/code, live
+data, retained capacity and temporaries, not just live heap. General parameter
+scope declarations and required reflection materialization remain costs.
 
-Finish both frozen tiered sweeps and publish complete variant comparisons.
-Repair the two arrow direct-eval environment losses, the 13 optimizer-specific
-argument/generic-array differences, and remaining integration failures.
-Current integration diagnostics: `integration-diagnostics.json` and
-`integration.log`. Some failures are additional stale test assumptions; others
-are real whole-module runtime defects (spread hoisting, Promise metadata, etc.).
-Finish merged-directory checks at shipping settings and validate new class/probe
-JS cases. Rerun affected checks after repairs and run `scripts/agents.py check
---path .`. Main moves require only relevant directory rechecks.
+Final versus original baseline generated Wasm: whole modules +94 bytes on both
+4/64-binding workloads (under 0.01%); lazy modules unchanged at 4,182/8,888 bytes;
+shared runtime +179 bytes (1,560,682 -> 1,560,861). Function counts unchanged.
+`scope-measure.json` and `code-size.json` contain measurements. These are focused
+measurements, not a broad performance-gate claim.
 
-Eval environments: first bad `c7ab4043`; `bisect-eval-env*.log`.
-Final reference-loss selection: 148/148 shipping passes; unoptimized 135/148
-(the remaining 13 also fail non-tiered). Focused encoded/inf: 10/10 each.
-Bulk lexical layout initialization avoids repeated declaration lookup/growth.
-Quiet CPU 18, one warmup + three interleaved repetitions, inf runtime:
-4 bindings: median 64 -> 56 ms; 64 bindings: 109 -> 77 ms. Process peak RSS
-54,516 -> 50,136 KiB and 54,832 -> 50,432 KiB respectively; includes fixed
-engine/code and retained capacity, not live data alone. `scope-measure.json`.
+## Remaining / handoff
+
+All requested runs are complete. Trunk rechecked at `3b1c4b94`; no newer merges.
+`agents.py check --path .` and `git diff --check` pass. Integrator runs the
+checkpoint/performance gates; none were run in this lane. Existing Test262
+failures remain (6,122 unoptimized / 6,119 shipping), with no lost passing
+variant. Known outside-reference issue:
+script-level arrow new.target through opaque indirect eval is accepted on both
+the original baseline and repaired native executable; witness logs are
+`indirect-eval-baseline-witness.log` / `indirect-eval-native-witness.log`.
+This is pre-existing and remains outside this regression sweep's fixes.
+
+Merge-queue directories: `annexB/language`; `language/eval-code`,
+`language/global-code`, `language/statements/switch`, `language/statements/class`,
+`language/expressions/{optional-chaining,class,array,object,arrow-function,async-arrow-function}`;
+`built-ins/Array/prototype/{every,filter,map,reduce,reduceRight,some}`,
+`built-ins/Promise/prototype/then`, `built-ins/Math/imul`; `staging/sm`.
