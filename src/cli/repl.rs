@@ -1,8 +1,7 @@
 use super::{Language, Mode, Options};
 use anyhow::{Result, ensure};
-use boa_ast::{Statement, StatementListItem};
-use boa_interner::{Interner, ToInternedString};
-use boa_parser::{Parser, Source};
+use oxc_ast::ast::Statement;
+use oxc_span::GetSpan;
 use ferroscript::repl::Repl;
 use std::io::{BufRead, IsTerminal, Write};
 
@@ -110,16 +109,15 @@ pub(super) fn run(options: Options) -> Result<()> {
         if buffer.trim().is_empty() {
             continue;
         }
-        if language == Language::Js {
-            let mut interner = Interner::default();
-            if matches!(
-                Parser::new(Source::from_bytes(&buffer))
-                    .parse_script_syntax(&mut interner),
-                Err(boa_parser::Error::AbruptEnd)
-            ) {
-                continue;
+        // Parse once for multiline detection and expression echoing. The
+        // checked TypeScript emitter supplies complete entries below.
+        let javascript = if language == Language::Js {
+            match prepare_entry(&buffer) {
+                Ok(Some(cell)) => Some(Ok(cell)),
+                Ok(None) => continue,
+                Err(error) => Some(Err(error)),
             }
-        }
+        } else { None };
         let result = (|| -> Result<String> {
             if language == Language::Ts {
                 let combined = format!("{history}\n{buffer}\n");
@@ -138,7 +136,7 @@ pub(super) fn run(options: Options) -> Result<()> {
                 }
                 result
             } else {
-                repl.evaluate(&echo_expression(&buffer)?)
+                repl.evaluate(&javascript.expect("JavaScript entry")?)
             }
         })();
         buffer.clear();
@@ -158,20 +156,57 @@ pub(super) fn run(options: Options) -> Result<()> {
 }
 
 fn echo_expression(source: &str) -> Result<String> {
-    let mut interner = Interner::default();
-    let script = Parser::new(Source::from_bytes(source))
-        .parse_script_syntax(&mut interner)
-        .map_err(|e| anyhow::anyhow!("JavaScript parse: {e}"))?;
-    if let [StatementListItem::Statement(Statement::Expression(expression))] =
-        script.statements().statements()
-    {
-        // Re-render the parsed expression, so a trailing semicolon/comment does
-        // not become part of a console.log argument or execute it twice.
-        Ok(format!(
-            "console.log({});",
-            expression.to_interned_string(&interner)
-        ))
+    prepare_entry(source)?.ok_or_else(|| anyhow::anyhow!("JavaScript parse: unfinished entry"))
+}
+
+/// None means that more input can complete the entry. Other parse errors are
+/// reported immediately, allowing the following cell to recover.
+fn prepare_entry(source: &str) -> Result<Option<String>> {
+    let arena = oxc_allocator::Allocator::default();
+    let parsed = oxc_parser::Parser::new(&arena, source, oxc_span::SourceType::script()).parse();
+    if !parsed.diagnostics.is_empty() {
+        if parsed.diagnostics.iter().all(|error| {
+            error.message == "Unexpected end of file"
+                || error.message.ends_with("but found `EOF`")
+                || (!error.labels.is_empty() && error.labels.iter().all(|label| label.offset() as usize >= source.len()))
+        }) {
+            return Ok(None);
+        }
+        anyhow::bail!("JavaScript parse: {}", parsed.diagnostics[0]);
+    }
+    let program = parsed.program;
+    let span = match (program.directives.as_slice(), program.body.as_slice()) {
+        ([], [Statement::ExpressionStatement(statement)]) => Some(statement.expression.span()),
+        ([directive], []) => Some(directive.expression.span),
+        _ => None,
+    };
+    Ok(Some(if let Some(span) = span {
+        // Slice the parsed expression instead of printing a second AST. This
+        // preserves literal spelling and excludes trailing semicolons/comments.
+        format!("console.log({});", &source[span.start as usize..span.end as usize])
     } else {
-        Ok(source.to_owned())
+        source.to_owned()
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn entry_boundaries_and_expression_source() {
+        for source in ["function f() {", "(1 +", "let x =", "({a:"] {
+            assert!(prepare_entry(source).unwrap().is_none(), "{source}");
+        }
+        assert!(prepare_entry("let = ;").is_err());
+        for (source, expected) in [
+            ("value; // trailing comment", "console.log(value);"),
+            ("'hello';", "console.log('hello');"),
+            ("(1, 2);", "console.log((1, 2));"),
+            ("`a${1}b`", "console.log(`a${1}b`);"),
+            ("let x = 1; x;", "let x = 1; x;"),
+        ] {
+            assert_eq!(prepare_entry(source).unwrap().unwrap(), expected);
+        }
     }
 }
