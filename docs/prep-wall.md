@@ -1,98 +1,69 @@
-# Compact canonical-name placement keys
+# Inline symbolic-name indices during emission
 
-Branch `agent/prep-wall`, based on landed `38c6087a`.
+Branch `agent/prep-wall`, based on `9ac4339f` after merging `test262/trunk`.
 
-## Deliverables and cost model
+## Change and cost model
 
-`db8180e3` initializes the new classic-script Request fields in script_units.
-All three tests pass. `6961db60` repairs the three equivalent constructors in
-`tests/conformance.rs`; its structured-error test passes (other cases filtered).
+`Emitter::name_index` previously allocated a hash table for every nonempty
+body, hashed even the first spelling, and grew the table as names accumulated.
+The fault-site report attributes 89 base.js faults to name-index hash capacity
+in its older diagnostic capture; that is attribution, not a projected saving.
 
-Direct data-only preparation now opts into a private boxed-slice name index.
-Its entries occupy 24 bytes instead of the general Vec-keyed map's 32 bytes on
-64-bit hosts. Names already arrive with exact-size byte allocations; boxing
-transfers ownership. Finalization converts boxes back into the existing Vec
-name directory without copying their bytes. Ordering, duplicate lookup, empty
-names, literal bytes, offsets, relocations, wire format and cache identity stay
-unchanged. The general/native map and existing staged/immediate APIs remain.
+The emitter now borrows its first eight distinct spellings in inline slots.
+Lookup preserves the original insertion-order operand indices. A ninth distinct
+name materializes the existing foldhash map, reserves for all nine names, and
+seeds it once. Subsequent operations use the normal map path. Annex B checks
+and non-simple parameter/body binding lookups use the same index abstraction.
 
-The map lives for one preparation and is consumed at final packing. There is
-no new cache, source copy, conversion buffer or host/Wasm crossing. Compact
-lookup adds a predictable optional-index branch; ordinary/native modules keep
-the previous map. An explicitly supplied oversized Vec may shrink when boxed;
-the direct emitter uses exact-size borrowed-byte insertion.
+This removes hash-table allocations for bodies with one through eight names
+and the early table growth for larger bodies. Inline lookup compares at most
+eight strings. The tradeoff is 128 bytes of borrowed inline slots plus enum
+metadata per live emitter and bounded linear comparisons before promotion.
+There are no new owned name strings, source copies, caches or host/Wasm calls.
+All borrowed roots and map capacity die with the emitter. The body's existing
+owned names, fixups, bytecode and their insertion order remain unchanged.
+Unit format, payload bytes and cache identity are unchanged.
 
-Base.js has 19,232 name entries at capacity 28,672 (32,768 allocated buckets):
-the bucket payload falls by 262,144 bytes. TypeScript has 31,862 entries at
-capacity 57,344 (65,536 buckets), saving 524,288 bucket bytes. Name allocations,
-control bytes, and final directory/payload allocations remain. These layout
-savings are not claims of equal RSS reductions.
+## Validation
 
-## Measurements
+- Filtered threshold-2 corpus, `FERROSCRIPT_CHECK_ENCODE=1`: eight cases,
+  68 interpreter entries, 38 native compilations, zero failures. Filters:
+  `tier0-name-indices,tier0-block-functions,tier0-duplicate-parameters,`
+  `tier0-parameter-tdz`. Both default and unoptimized cases run in this corpus.
+- Final selection with `FERROSCRIPT_AGENT_TEST_OPTIMIZED=1`: eight cases,
+  70 interpreter entries, ten native compilations, zero failures (after adding
+  the exact-eight-name boundary case).
+- Ordinary whole-module `js_regressions -- tier0-name-indices`: one passed.
+- New regression repeats properties before/after the inline threshold, includes
+  Unicode names and block shadowing, and checks non-simple parameters with a
+  body function and captured variable.
 
-Release comparisons against `/data/ferro-agents/probes/tier0_prepare-main`
-(`38c6087a`), CPU 9, runtime caches warm, scripts cold, one compiler/Rayon
-thread. Receipts: `target/packing-frontier/compact-{rss,window}*`. Process wait4
-and acknowledged preparation windows are separate runs. Other lanes were active;
-instruction counts are stable, but no CPU speedup is established.
+Logs: `target/prep-wall-name-focused.log`, `target/prep-wall-name-final.log`,
+`target/prep-wall-name-js-final.log`.
+`git diff --check` and `scripts/agents.py check --path .` pass.
+An initial command placed the filter before `--`; the wrapper started the full
+library suite. That process was stopped and is not counted as validation.
 
-Nine alternating process pairs: minimum peak RSS; other columns are medians.
+## Measurement and handoff
 
-| Script | RSS KiB before → after | Minor faults | User ms | Sys ms |
-| --- | ---: | ---: | ---: | ---: |
-| print(0) | 35,324 → 35,540 | 2,159 → 2,145 | 7.223 → 6.976 | 6.853 → 6.969 |
-| base.js | 81,436 → 81,628 | 19,184 → 19,096 | 125.839 → 123.506 | 38.625 → 37.756 |
-| TypeScript | 105,884 → 106,288 | 26,408 → 26,376 | 185.091 → 186.408 | 50.700 → 48.781 |
+No checkpoint measurements or gates were run, following the lane instructions.
+The sub-0.13-second base.js target is **not established** by this change.
+Expected benefit is fewer allocation/growth operations during reachable emission;
+wall time, user/sys, process faults, peak RSS and generated code size need the
+integrator's measurements. Compare main and candidate, then QuickJS-NG's
+compile-only probe, with nine alternating runs for base.js and typescript.js.
+The lane-check measurements should decide whether the inline threshold pays
+for its extra comparisons and stack storage on ordinary workloads.
 
-Seven alternating preparation-window pairs, medians:
+Integrator Test262 directories: `language/expressions/property-accessors` and
+`language/statements/block`. Focused regressions also cover parameter bindings.
 
-| Script/config | Faults before → after | Instructions M | Cycles M |
-| --- | ---: | ---: | ---: |
-| base / CLI | 15,676 → 15,659 | 845.806 → 845.705 | 574.558 → 575.553 |
-| base / Bowser | 15,721 → 15,610 | 845.709 → 845.688 | 563.238 → 568.213 |
-| TypeScript / CLI | 19,948 → 19,892 | 1,293.422 → 1,293.265 | 887.988 → 886.195 |
-| TypeScript / Bowser | 19,940 → 19,886 | 1,293.475 → 1,293.257 | 895.273 → 889.531 |
-
-RSS is effectively flat (+0.2%/+0.4%). Large-input instructions change less
-than 0.02%; final cycles range −0.6% to +0.9%. Warm one-line window faults are
-3 → 3 in both configurations. The first seven-pair process series had base
-faults 19,165 → 19,095 but TypeScript 26,297 → 26,376; its five-pair window
-faults fell for both inputs/configurations. The small process saving is
-allocator-sensitive, not evidence of a broad RSS or speed improvement.
-
-Release probe `.text`: 37,318,832 → 37,356,336 bytes (+37,504, +0.10%), reflecting
-the additional map specialization. The module also carries optional-index
-metadata. Actual diagnostics confirm 24-byte bucket entries and unchanged
-name-byte ownership: 516,498 bytes on base, 1,826,706 on TypeScript.
-
-An earlier exact-size early-packing prototype was rejected and removed. Its
-five-pair CPU 9 run raised instructions about 2.0%/1.6% on base/TypeScript;
-Bowser window faults changed 15,673 -> 15,495 / 19,672 -> 20,321. RSS did not
-improve. It is retained only as `early-pack-rejected.patch` and the initial
-`rss.json`/`window/` receipts. No benefit is claimed for that prototype.
-
-## Validation and handoff
-
-The packed/segmented oracle passes 48 fixture/mode/id-base combinations,
-including both compact and general name indexes, large repeated literal/name
-sets, Unicode/lone surrogates, empty names, captures, classes, and named/async/
-generator functions. It compares payload bytes, final name directories,
-relocations, lazy sites and addresses. General modes also compare public maps;
-the opt-in compact API returns names through finalization.
-
-`tests/js/tier0-packed-placement.js` covers more than 64 descriptors, captures,
-string coercion and lone-surrogate strings; repeated closure calls exercise
-promotion in the encoded tier-0 corpus. The filtered threshold-2 encoded corpus
-passes both default/unoptimized cases: 20 interpreter entries, two compilations,
-zero failures. The ordinary whole-module regression also passes. `git diff
---check` and `scripts/agents.py check --path .` pass.
-No checkpoint, full corpus, Zoo, perf gate or Test262 is run here.
-
-Integrator Test262 directories: `language/expressions/function`,
-`language/expressions/class`, `language/literals/string`.
-
-Remaining costs: individual canonical-name allocations and allocator overhead,
-final packed byte copying, staged raw buffers, and guest-memory linking.
-Eliminating the individual allocations would require an arena/index design and
-on-demand owned name materialization; this small change does not establish its
-broader performance tradeoffs. Next step: integrator lane-check and merge queue.
+Remaining fault paths: individually allocated canonical UTF-16 placement names,
+final staged-to-packed payload copy, raw segment buffers, and guest-memory
+linking. Emission's owned long body names and bytecode growth also remain.
+The final public name directory still requires independent owned byte vectors;
+removing their allocations needs a broader ownership/API change. An earlier
+exact-size early-packing prototype increased instructions and did not improve
+RSS (recorded in the preceding lane session); it was not reintroduced here.
+Next step: integrator lane-check, including the requested timing/RSS/fault
+comparison, then merge queue if the candidate is a measured win.
