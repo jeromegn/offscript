@@ -419,7 +419,7 @@ mod tests {
     }
 
     #[test]
-    fn payload_sized_chunks_replace_smaller_early_returns() {
+    fn payload_sized_chunks_coexist_with_smaller_table_reserves() {
         std::thread::spawn(|| {
             use ferroscript_preparation_buffer as buffers;
             let pool = Arc::new(Mutex::new(buffers::Pool::default()));
@@ -428,12 +428,13 @@ mod tests {
             let mut large = vec![2; (8 << 20) - 1];
             let address = large.as_mut_ptr();
             buffers::recycle(large);
-            assert_eq!(pool.lock().unwrap().bytes(), (8 << 20) - 1);
+            assert_eq!(pool.lock().unwrap().bytes(), (9 << 20) - 1);
             // A smaller late return cannot displace the payload-sized chunk.
             buffers::recycle(vec![3; 2 << 20]);
-            let mut payload = buffers::take(5 << 20);
+            let mut payload = buffers::take_packed(5 << 20);
             assert_eq!(payload.as_mut_ptr(), address);
             assert!(payload.is_empty());
+            assert_eq!(pool.lock().unwrap().bytes(), 0);
         }).join().unwrap();
     }
 
@@ -444,7 +445,7 @@ mod tests {
             let pool = Arc::new(Mutex::new(buffers::Pool::default()));
             buffers::attach(&pool);
             buffers::recycle(vec![1; 4 << 20]);
-            let fresh = buffers::take(16 << 20);
+            let fresh = buffers::take(9 << 20);
             assert!(fresh.is_empty());
             assert_eq!(pool.lock().unwrap().bytes(), 0);
         }).join().unwrap();
@@ -699,5 +700,92 @@ mod tests {
         })
         .join()
         .unwrap();
+    }
+}
+
+#[cfg(test)]
+mod table_tests {
+    use super::*;
+    use ferroscript_preparation_buffer::{Pool, attach, recycle, take, table};
+    #[test]
+    fn typed_tables_borrow_byte_pages_and_return_the_true_layout() {
+        std::thread::spawn(|| {
+            let pool = Arc::new(Mutex::new(Pool::default()));
+            attach(&pool);
+            let mut bytes = vec![0xa5; 512 << 10];
+            let base = bytes.as_mut_ptr().addr();
+            recycle(bytes);
+            let mut words = table::<u64>();
+            words.reserve_exact(40_000);
+            assert!(words.is_empty());
+            assert!(words.as_ptr().addr() >= base && words.as_ptr().addr() < base + 64);
+            assert_eq!(words.as_ptr().addr() % 8, 0);
+            words.extend(0..40_000);
+            assert_eq!(words.iter().copied().sum::<u64>(), 799_980_000);
+            drop(words);
+            assert_eq!(pool.lock().unwrap().bytes(), 512 << 10);
+            let bytes = take(512 << 10);
+            assert!(bytes.is_empty());
+            assert_eq!(bytes.as_ptr().addr(), base);
+        }).join().unwrap();
+    }
+    #[test]
+    fn typed_growth_shrink_clone_and_cross_thread_drop_preserve_values() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        #[derive(Clone)]
+        struct Count(Arc<AtomicUsize>, u64);
+        impl Drop for Count { fn drop(&mut self) { self.0.fetch_add(1, Ordering::Relaxed); } }
+        std::thread::spawn(|| {
+            let pool = Arc::new(Mutex::new(Pool::default()));
+            attach(&pool);
+            recycle(vec![0xa5; 1 << 20]);
+            let drops = Arc::new(AtomicUsize::new(0));
+            let mut values = table();
+            for i in 0..40_000 { values.push(Count(drops.clone(), i)); }
+            assert_eq!(values.iter().map(|v| v.1).sum::<u64>(), 799_980_000);
+            let clone = values.clone();
+            values.truncate(10);
+            values.shrink_to_fit();
+            assert_eq!(values.iter().map(|v| v.1).sum::<u64>(), 45);
+            pool.lock().unwrap().set_limit(0);
+            drop(values);
+            std::thread::spawn(move || drop(clone)).join().unwrap();
+            assert_eq!(drops.load(Ordering::Relaxed), 80_000);
+        }).join().unwrap();
+    }
+    #[test]
+    fn highly_aligned_tables_keep_the_native_path() {
+        #[repr(align(4096))]
+        #[derive(Clone)]
+        struct Aligned(u8);
+        let mut values = table();
+        values.resize(64, Aligned(17));
+        assert_eq!(values.as_ptr().addr() % 4096, 0);
+        assert!(values.iter().all(|v| v.0 == 17));
+        values.truncate(1);
+        values.shrink_to_fit();
+        assert_eq!(values[0].0, 17);
+    }
+}
+
+#[cfg(test)]
+mod native_table_tests {
+    #[test]
+    fn native_tables_leave_the_pool_and_allocation_layout_alone() {
+        std::thread::spawn(|| {
+            use ferroscript_preparation_buffer as buffers;
+            let pool = std::sync::Arc::new(std::sync::Mutex::new(buffers::Pool::default()));
+            buffers::attach(&pool);
+            buffers::recycle(vec![0xa5; 1 << 20]);
+            let mut values = buffers::Table::native();
+            values.reserve_exact(40_000);
+            values.extend(0_u64..40_000);
+            assert_eq!(values.iter().copied().sum::<u64>(), 799_980_000);
+            assert_eq!(pool.lock().unwrap().bytes(), 1 << 20);
+            values.truncate(10);
+            values.shrink_to_fit();
+            std::thread::spawn(move || drop(values)).join().unwrap();
+            assert_eq!(pool.lock().unwrap().bytes(), 1 << 20);
+        }).join().unwrap();
     }
 }
