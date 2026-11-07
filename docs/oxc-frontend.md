@@ -1,110 +1,110 @@
 # Oxc frontend lane
 
-Branch `agent/oxc-frontend`; stage 4 starts at `0808908b`.
+Branch `agent/oxc-frontend`; original implementation `9b1cd1da`.
+Merged `test262/trunk` at `38c6087a` in `f382322a` before this memory fix.
 
-## Ordinary lazy lowering on oxc
+## Deliverable
 
-Restored session 27's saved patch and completed ordinary lazy script/page and
-independently linked script preparation. Checked oxc syntax and the engine
-catalog now drive selection and native closure/stub creation. First-use bodies
-also try oxc before the compatibility frontend. Tier-0 preparation remains on
-its existing path; eager and threshold-zero scripts share the oxc unit path.
+Ordinary lazy script/page preparation, stub creation and first-use lowering
+use checked oxc syntax and the engine catalog. Unsupported/contextual bodies
+retain Boa fallbacks. Selection preserves mutable captures, global versus
+expression recursion, Annex B cells, computed-key ownership, reflection and
+strictness. Tier-0 retains its existing compact preparation path.
 
-Selection preserves eager prefixes/profiles, immediately invoked functions,
-minimum sizes and the existing runtime protocol. Direct eval, with, class-side
-state, suspension and contextual arrows retain eager/general handling.
-Unsupported whole scripts and contextual bodies retain Boa fallbacks.
+The merge combines trunk's class-name binding evidence with this lane's
+ordinary global self-name proof. Tier-0 still avoids treating its weaker
+parent-based marker as that proof. No unit format or runtime ABI changed in
+this session; no additional cache identity bump is required for placement.
 
-Global block/if declarations need extra care: oxc can merge their symbols into
-root vars while their closures still resolve separate lexical cells. Selection
-adds these names to its non-global evidence with a top-level statement walk
-that skips expressions, classes and function bodies. Ordinary global declarations keep
-global recursion; parameters and named expressions keep their own bindings.
+The remaining page RSS regression came from executable residency. With valid
+private cached runtimes, `/proc/PID/smaps` samples showed anonymous memory
+25,352 -> 25,344 KiB, executable RX residency 23,680 -> 25,792 KiB, and nearly
+identical readonly data. Total executable text grew only about 91 KiB relative
+to main. This points to text placement/fault-around rather than retained ASTs
+or per-stub source copies. These are attribution snapshots, not peak metrics.
+Initial diagnostics with incorrectly permissioned cache directories rebuilt
+the runtime; those samples were discarded.
 
-Deferred metadata follows catalog ancestry rather than source containment.
-Computed method keys execute in their enclosing scope and can create deferred
-closures even when their ranges overlap a deferred method. Child plans and
-source descriptors are omitted only for actual deferred descendants. Tagged
-template collection also skips deferred function bodies.
+Refreshed `link/host-startup.ld` using the existing
+`bench/tier0/host-text-profile.py`, the exact release CLI, a source-cold
+cached-runtime page, and `perf record -e page-faults:u -c 1 -d`.
+398 additional placement hints keep observed compiler/host functions together.
+Unmatched symbols retain normal placement. This applies only to the existing
+optimized Linux x86-64 CLI layout; no allocator or embedding policy changed.
 
-`tests/js/oxc-lazy-closures.js` covers mutable/independent captures, accessors,
-arrows, arguments/this, declaration versus expression recursion, parameter
-shadowing, Annex B retained cells, computed-key overlap, Unicode source spans,
-strictness, template identity, length, names and constructibility. The existing
-recovery matrix runs it at both optimization settings and both batch sizes.
-Existing cache tests exercise real free records and both frontends' selection.
+## Measurements
 
-Literal defaults retain separate parameter/body scopes when an implicit
-arguments binding would collide with a body lexical declaration. Existing
-implicit-binding and Annex B rules are preserved.
-The full ordinary corpus exposed this unoptimized shadowing case.
-Whole-unit lazy preparation retains its existing boundary against following
-eager memory-layout hints after its canonical-name prefix is placed. The
-layout regression now reuses eager records while running ordinary lazy units.
+Receipts, profiles, and logs: `target/oxc-memory/`. Reference executables are
+`/data/ferro-agents/probes/{tier0_prepare,ferroscript}-main`, both `38c6087a`.
+Builds used `scripts/agent-cargo.sh rustc --release`. CPU 18, one compiler/Rayon
+thread, quick units, fixed runtime/engine caches seeded, source units cold.
 
-Lazy cache identities changed for ordinary oxc preparation and threshold modes.
-No runtime ABI or unit serialization layout changed. Tier-0 retains its
-existing self-name resolution: its parent-based global-name marker is not the
-stronger proof produced by ordinary selection.
+Seven interleaved process samples with `tools/rss-measure.py` (preparation,
+Bowser configuration) and an equivalent scratch wait4 harness for the CLI page:
 
-## Cost and lifetime audit
+| Workload | Peak RSS KiB, main -> lane | Process faults | User ms | Sys ms |
+| --- | ---: | ---: | ---: | ---: |
+| base preparation | 79,936 -> 81,432 (+1.87%) | 19,209 -> 19,188 | 127.44 -> 122.63 | 39.80 -> 40.77 |
+| TypeScript preparation | 104,228 -> 106,108 (+1.80%) | 26,451 -> 26,466 | 206.61 -> 219.98 | 61.59 -> 53.55 |
+| CLI page | 68,088 -> 69,136 (+1.54%) | 17,195 -> 17,127 | 246.18 -> 236.88 | 61.09 -> 59.61 |
 
-For supported ordinary scripts, preparation avoids the Boa AST, compatibility
-scope graph, source-position rescans and native lowering of deferred bodies.
-Source hashes
-are shared between selection and reflection. Eager-policy scripts avoid the
-selection name set and statement walk. Selection sets/maps and catalog/arena
-storage die at the compile boundary; consumed candidate maps are released after
-each script, rather than retained by the runtime view.
+Preparation RSS uses the supplied tool's minimum; faults and CPU use medians.
+The interleaved page row uses medians for every metric and verifies output.
+The standard e2e tool independently measured page RSS 68,496 -> 69,368 KiB
+(+1.27%, five samples). Before refreshing placement, lane page RSS was
+70,892 KiB (three-sample median). The different sample sets are not a precise
+causal speed comparison. CPU times were noisy; no runtime speedup is claimed.
 
-Selection keeps one temporary Boolean per function for subtree guards.
-Metadata pruning uses one temporary byte per catalog function only when there
-are deferred candidates. The translator gains an empty candidate-map field;
-it has no backing allocation outside preparation. Capture vectors compact
-disproportionate spare capacity. Stub creation retains the existing guest
-Function allocation, first-use protocol and install path. The arguments guard
-adds a body scope per affected activation; ordinary literal defaults keep
-their single-frame fast path. No new host/Wasm crossings are introduced.
-No new runtime cache, pool or unbounded queue was added.
+Seven-pair phase-window repeat with `bench/tier0/prepare-measure.py`,
+`--events instructions:u,cycles:u,page-faults --phases total --details`:
 
-Remaining costs include the full checked oxc parse/catalog, compile-local
-capture evidence, static-name canonicalization, the native passes, and parsing
-bodies again when first called. Class-side/contextual scripts may lower more
-bodies eagerly than the compatibility selector. Preparation/runtime speed,
-RSS, faults, output size and build time are expectations awaiting the
-integrator's checkpoint measurements, not measured claims from this session.
+| Workload/configuration | Window faults, main -> lane | Median cycles change |
+| --- | ---: | ---: |
+| base / CLI | 15,726 -> 15,675 (-0.32%) | +0.16% |
+| base / Bowser | 15,673 -> 15,671 (-0.01%) | -0.26% |
+| TypeScript / CLI | 19,938 -> 19,798 (-0.70%) | -0.10% |
+| TypeScript / Bowser | 19,651 -> 19,649 (-0.01%) | +2.19% |
 
-## Validation
+Instructions differ by less than 0.02%. An earlier three-pair TypeScript
+Bowser cycle median was +12.6%; the seven-pair repeat above was +2.2%
+(least +2.5%). Treat timing as noisy, not evidence of a speed improvement.
+Both repeated process and phase-window faults meet the requested margin.
 
-Logs and comparisons are under `target/stage4/`.
+The placement update moves 1,818,198 bytes into the existing startup section:
+combined `.text*` is 48,994,762 -> 48,994,720 bytes (-42 bytes). It adds no
+runtime allocation, source copy, root, cache, host/Wasm crossing, or executable
+operation. The preparation probe receives no linker-layout change.
 
-- Test262: 3962/3972 at each optimization setting; zero regressions against
-  recorded main `6dafff16` across the seven requested directories.
-- The ten failures are the existing Function realm, direct eval new.target/
-  super-arrow and try completion-value variants.
-- Recovery matrix passes at both optimization settings and both batch sizes.
-- Final library: 394 passed, zero failures, 20 ignored.
-- New whole-module JS regression: 2/2. Cold-cache strict oxc diagnostics:
-  38/38 native requests used oxc, zero Boa fallbacks.
-- Full encode-checked threshold-2 corpus: 954 cases, 13050 interpreter
-  entries, 4930 native compilations, zero failures.
-- Full independently linked `inf` corpus: 954 cases, zero failures;
-  assertions verify zero native compilation below the threshold.
-- Full ordinary lazy corpus: 954 cases, 950 passed. The four failures in
-  `with-statement{,-proxy}.js` match the Boa compatibility path exactly; zero
-  new failures. The corpus test itself returns failure for those known cases.
-- Default and `--base 0808908b` repository checks pass; staged whitespace
-  check passes. No protected runner, adapter, gate or progress file changed.
+## Correctness and cost audit
 
-Test262 directories for lane-check: `annexB/language`,
+- Filtered encode-checked tier-0 corpus: `oxc-lazy-closures` and
+  `oxc-class-name-scope`, threshold 2, both optimization settings: four cases,
+  93 interpreter entries, 12 native compilations, zero failures.
+- `recovery_fixtures_match_eager_with_real_stubs`: passes all five fixtures,
+  both optimization settings and both batch sizes, including oxc closures.
+- Release CLI page outputs match main in all measured runs.
+- `scripts/agents.py check --path .` and `git diff --check` pass.
+- No runner, adapter, gate, campaign/progress file, or agent script changed.
+
+Oxc ASTs/semantic state remain compile-local. Ordinary full-script preparation
+can retain the parse arena during lowering; whole-unit preparation explicitly
+drops it before finishing. Candidate maps are consumed/released per script;
+source registration and compact lazy descriptors retain their existing
+ownership. Full parse/catalog construction, first-use reparsing and existing
+source/data buffers remain costs. No new long-lived memory was introduced.
+
+## Integrator handoff
+
+Run lane-check/merge gates; no full checkpoint gates were run here.
+Test262 directories for the original runtime change: `annexB/language`,
 `language/statements/try`, `language/eval-code`, `built-ins/Function`,
 `language/global-code`, `language/statements/function`,
-`language/expressions/function`.
+`language/expressions/function`; include `language/expressions/class` and
+`language/statements/class` for the merge's class-name evidence.
 
-## Next step and risks
-
-Migrate diagnostics, function probes, unsupported-syntax visitors and remaining
-compatibility consumers, including module lazy and contextual fallback paths.
-Boa dependencies remain referenced and were not deleted. Remove vendor/boa-*
-only after the remaining interner/type and lowering consumers are gone; record
-binary text size, print(0) RSS/faults and build time before/after that deletion.
+Risks: placement benefits depend on compiler/symbol layout and should be
+refreshed after major compiler changes. Small-script probe RSS remains about
+1.8 MiB higher than main (+5.4%); its process faults are lower. Large-script
+preparation and page RSS meet the requested 2% margin in these samples, but
+full gate confirmation belongs to the integrator. Ordinary non-tiered scripts
+still need full oxc ASTs; contextual/module compatibility consumers retain Boa.
