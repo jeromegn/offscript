@@ -41,10 +41,10 @@ and increment/boxing fast paths, function representation hooks, symbol/property
 identity, inherited setters, object prototype bootstrap, BigInt literals, and
 Infinity. These are covered by the root project's correctness and HTTP tests.
 
-The prelude is copied because upstream only embeds it in its CLI binary, not its
-library API. Both comparison paths use this local copy. "JAWSM baseline" in the
-benchmark tools means this corrected runtime with the selected optimization
-passes disabled, unless a report explicitly identifies an original upstream run.
+This fork is a library used by the Ferroscript CLI at the repository root.
+The unused upstream standalone CLI and its Boa parser dependency have been
+removed; benchmark tools use Ferroscript with selected optimization passes
+disabled for the "JAWSM baseline". The copied prelude remains part of that path.
 
 Ferroscript's root `src/` owns TypeScript checking and native lowering, most
 optimization passes, exception modernization, Wasmtime embedding, HTTP/async
