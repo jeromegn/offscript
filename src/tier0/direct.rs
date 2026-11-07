@@ -280,8 +280,7 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
                 self.catalog
                     .field_initializers
                     .insert((p.span.start, p.span.end), id);
-                if !p.computed
-                    && p.value.as_ref().is_some_and(|value| {
+                if p.value.as_ref().is_some_and(|value| {
                         Emitter::anonymous(value) || islands::anonymous_class(value)
                     })
                 {
