@@ -33,11 +33,16 @@ use wasm_encoder::reencode::{self, Reencode};
 use wasm_encoder::{Encode, Function, Instruction};
 use wasmparser::{ExternalKind, Parser, Payload, TypeRef};
 
+mod module_hashes {
+    include!(concat!(env!("OUT_DIR"), "/engine_hashes.rs"));
+}
+
 /// One engine: its module, and the names under which a runtime declares its
 /// placeholder memory and call stubs.
 pub(crate) struct Spec {
     name: &'static str,
     module: &'static [u8],
+    module_hash: &'static str,
     pub(crate) memory_export: &'static str,
     /// The placeholder memory's name in the runtime's WAT, without `$`.
     pub(crate) memory_name: &'static str,
@@ -53,6 +58,7 @@ pub(crate) struct Spec {
 pub(crate) static REGEX: Spec = Spec {
     name: "regex",
     module: include_bytes!("regex_engine.wasm"),
+    module_hash: module_hashes::REGEX,
     memory_export: "fs-regex:memory",
     memory_name: "fs_regex_memory",
     function_prefix: "fs-regex:",
@@ -63,6 +69,7 @@ pub(crate) static REGEX: Spec = Spec {
 pub(crate) static NORMALIZER: Spec = Spec {
     name: "normalizer",
     module: include_bytes!("normalizer.wasm"),
+    module_hash: module_hashes::NORMALIZER,
     memory_export: "fs-norm:memory",
     memory_name: "fs_norm_memory",
     function_prefix: "fs-norm:",
@@ -75,6 +82,7 @@ pub(crate) static NORMALIZER: Spec = Spec {
 pub(crate) static TEMPORAL: Spec = Spec {
     name: "Temporal",
     module: include_bytes!("temporal.wasm"),
+    module_hash: module_hashes::TEMPORAL,
     memory_export: "fs-temporal:memory",
     memory_name: "fs_temporal_memory",
     function_prefix: "fs-temporal:",
@@ -87,6 +95,7 @@ pub(crate) static TEMPORAL: Spec = Spec {
 pub(crate) static INTL: Spec = Spec {
     name: "Intl",
     module: include_bytes!("intl.wasm"),
+    module_hash: module_hashes::INTL,
     memory_export: "fs-intl:memory",
     memory_name: "fs_intl_memory",
     function_prefix: "fs-intl:",
@@ -102,6 +111,11 @@ impl Spec {
 
     pub(crate) fn module(&self) -> &'static [u8] {
         self.module
+    }
+
+    /// SHA-256 of the exact embedded bytes, generated when those bytes change.
+    pub(crate) fn module_hash(&self) -> &'static str {
+        self.module_hash
     }
 }
 

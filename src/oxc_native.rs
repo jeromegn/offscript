@@ -11,7 +11,6 @@ use oxc_span::GetSpan;
 /// A/B switch for native lowering while compatibility consumers are migrated.
 pub(crate) fn eager_enabled() -> bool {
     std::env::var_os("FERROSCRIPT_EAGER_FRONTEND").is_none_or(|v| v == "oxc")
-        && std::env::var_os("FERROSCRIPT_PROBE_FUNCTIONS").is_none()
 }
 
 pub(crate) fn translate_script(translator: &mut jawsm::WasmTranslator, source: &str) -> Result<bool> {
@@ -107,6 +106,18 @@ impl<'a> Script<'a> {
         } else { (FunctionCatalog::build(source, &parsed.program, checked.semantic.scoping()), None) };
         catalog.inherit_context(context);
         Ok(Some(Self { program: parsed.program, catalog, source, static_names, retain_source: true, features, identity: None }))
+    }
+
+    /// Probes introduce references that may capture an existing local binding.
+    /// Recompute scopes/captures before optimizers consume the modified syntax.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn refresh_after_probe(&mut self) -> Result<()> {
+        self.catalog = FunctionCatalog::default();
+        let checked = crate::early_errors::semantics(Default::default()).build(&self.program);
+        anyhow::ensure!(checked.diagnostics.is_empty(), "function probe semantics: {:?}", checked.diagnostics);
+        self.catalog = FunctionCatalog::build(self.source, &self.program, checked.semantic.scoping());
+        Ok(())
     }
 
     pub fn uses_with(&self) -> bool { self.catalog.scopes.iter().any(|scope| scope.in_with) }

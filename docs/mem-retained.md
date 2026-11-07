@@ -1,97 +1,136 @@
-# Stream cold lazy-link cache metadata
+# Startup: precompute embedded engine identities
 
-Branch: `agent/mem-retained`; parent `b836ff46` (owned source transfer).
-One deliverable: remove the final large lazy-link serialization buffer.
-Wire format and unit cache identity are unchanged.
+Branch `agent/mem-retained`, based on `8719edc2`; opening merge of
+`test262/trunk` was already up to date. One deliverable: native engine cache
+hits no longer scan the embedded Wasm images. The parked nursery change stays
+reverted. The preceding store-owned module lifetime change remains intact.
 
-## Cost and ownership
+## Cost and change
 
-Cold independent script caching previously allocated one exact-size Vec and
-copied guest data plus lazy descriptors into it before writing the cache file.
-The page's two bulk copies were 4,459,228 and 931,698 bytes. They coexist with
-the original unit and descriptors, and touch fresh destination pages.
+`engines::compile` previously passed each immutable embedded image through
+`sha256` before trying its native cache entry. The preparation probe's fixed
+seed uses RegExp, Intl and Temporal even for print(0), scanning 991,508 bytes
+per process. Sequential stores that reload an expired weak module repeat this
+work. The ASCII normalization seed does not load the normalizer.
 
-The large-unit path now serializes directly into FileStore's atomic temporary
-file through an 8 KiB BufWriter. Size counting skips bulk byte contents, and
-the existing descriptor limit is checked before encoding into the file. Flush
-must succeed before rename. Producer/write/flush errors leave the previous
-entry intact and unlink the temporary file. File permissions, eviction and
-cache limits retain their existing behavior. No retained buffer or pool is
-introduced. Descriptors still have one temporary encoded Vec.
+`build.rs` now computes all four SHA-256 strings from the exact input files,
+with Cargo change tracking for each image. Each private engine Spec carries
+its generated identity. Cache lookup uses that string; only a cache miss
+passes the embedded image to Wasmtime. Filenames still bind the executable,
+exact Wasm SHA-256 and Wasmtime configuration. No artifact format, public API,
+unit identity, runtime behavior or guest code changed.
 
-Units with <64 KiB of guest data keep the previous Vec/write sequence, including
-allocation order: the streaming buffer is not useful for small records. The
-public embedding Vec API remains available and shares the same serializer.
-Unit format and descriptor bytes are identical, so no identity bump is needed.
+Runtime fixed cost: four 16-byte string fields and 256 digest characters,
+plus alignment. Three warm seed loads avoid three temporary 64-byte digest
+Strings as well as the scans; cache-name allocation remains. The build script
+reads one image at a time (largest 350,163 bytes). There is no runtime cache,
+new root, queue, copied image, host/Wasm crossing or environment branch.
+
+## Attribution
+
+Fresh release snapshots at the first stdout write, Bowser configuration,
+fixed caches warm. An LD_PRELOAD diagnostic saves smaps and present executable
+file pages from pagemap. These snapshots are live residency, not peak RSS.
+The same hook was used for both binaries. Fault addresses were recorded with
+`perf record -e page-faults:u -c 1 -d --call-graph fp --user-callchains`.
+Release callchains are partial; addresses independently identify the exact
+embedded blobs and the SHA-256 digest leaf. See the earlier frame-pointer
+allocation attribution in [fault-sites.md](fault-sites.md).
+
+| Host image region | Before / after resident KiB |
+| --- | ---: |
+| Text | 11,719.9 / 11,699.7 |
+| Read-only data | 3,146.1 / 2,262.5 |
+| Dynamic relocation records | 839.3 / 839.5 |
+| Relocated read-only data | 517.7 / 517.8 |
+
+Embedded regex/Temporal/Intl images have 16 directly attributed faults before,
+zero after. Their resident bytes fall from 991,508 to 134,015; neighboring
+accesses still bring in parts of those images. Whole host read-only residency
+falls 904,832 bytes (883.6 KiB). This establishes avoided host data touches.
+
+The remaining text floor spans Ferroscript (2.48 MB), core (1.79 MB), alloc
+(1.00 MB), Wast (0.67 MB), Wasmtime (0.62 MB), hashbrown (0.50 MB), parsers
+and other crates. Present bytes include cold neighbors from fault-around.
+Before-change fault leaves include memmove 452, sysmalloc 251, malloc 101,
+loader relocation 167, first minor GC 82 and funcref initialization 58.
+These are sample counts, not unique pages, allocation sizes or RSS.
+
+The public runtime image copy, module/type decoding, function references,
+manifest index and runtime instantiation remain. The ELF placement experiment
+is retained only in scratch; no placement annotations ship in this change.
+A DWARF attempt lost samples and found no usable hash stacks; it is excluded.
 
 ## Measurements
 
-25 alternating before/final pairs, CPU 5 (less busy than CPUs 10/11).
-Direct-child wait4 medians; RSS in KiB, time in milliseconds:
+Release executables built through `scripts/agent-cargo.sh rustc --release`.
+One compiler/Rayon thread, quick units, CPU 18 or 19 under the host measurement
+flock. Source-cold inputs and warm fixed runtimes. Timings were noisy; no wall
+or CPU speedup is claimed. Scratch receipts and helpers: `target/host-floor/`.
 
-| Workload | Minor faults | Peak RSS | User | Sys |
-| --- | ---: | ---: | ---: | ---: |
-| print(0), before -> final | 1,568 -> 1,566 | 18,536 -> 18,816 | 4.190 -> 4.772 | 4.572 -> 4.474 |
-| page, before -> final | 19,993 -> 18,502 | 74,428 -> 68,552 | 152.133 -> 144.618 | 44.935 -> 41.684 |
+Nine interleaved preparation pairs from `tools/rss-measure.py`: least peak RSS
+and median process minor faults. Reference is the supplied main probe
+(`9ac4339f`); page is nine interleaved release CLI pairs, copied runtime-only
+caches and identical checked output.
 
-Page faults -7.46%, peak RSS -7.90%, sys time -7.23%. Small-script RSS +1.51%
-while faults are flat; short process user/sys timings remain noisy. Separate
-perf-stat medians from the same alternating sequence:
+| Workload | Main / lane peak KiB | Main / lane faults |
+| --- | ---: | ---: |
+| print(0) preparation | 34,300 / 34,968 | 2,170 / 2,115 |
+| dom-shim preparation | 34,944 / 34,840 | 2,244 / 2,168 |
+| base preparation | 80,564 / 78,620 | 19,142 / 19,013 |
+| page | 65,200 / 66,308 | 17,093 / 17,098 |
 
-| Workload | User page faults | Instructions | User cycles |
-| --- | ---: | ---: | ---: |
-| print(0), before -> final | 1,550 -> 1,551 | 46,082,160 -> 46,021,398 | 20,747,515 -> 20,647,200 |
-| page, before -> final | 19,317 -> 17,857 | 1,166,868,428 -> 1,170,574,419 | 762,381,393 -> 765,545,117 |
+Peak RSS is mixed against main. Independent seeds varied by several MiB;
+the page and print rows above must not be described as peak-memory wins.
+An isolated nine-pair comparison against this session's pre-change binary
+removes the preceding module-lifetime change:
 
-Page cycles +0.42%, instructions +0.32%; print cycles -0.48%, instructions
--0.13%. ELF bytes 88,933,632 -> 88,892,040 (-0.05%). No speedup is established.
-Evidence: `target/fault-stream/guarded25-cli.json`, `guarded25.log`,
-`measure25.py`, retained `cli-before`/`cli-final`, and `summary-final.log`.
-Per-sample runtime caches were removed after collection to bound scratch space;
-seed caches and raw resource/perf results remain.
+| Preparation | Before / after peak KiB | Before / after faults |
+| --- | ---: | ---: |
+| print(0) | 32,516 / 31,260 | 2,182 / 2,176 |
+| dom-shim | 32,252 / 31,536 | 2,224 / 2,228 |
+| base | 76,372 / 74,996 | 19,058 / 19,066 |
 
-Release CLI, default jemalloc, one compiler/Rayon thread, quick units. Fixed
-runtime/engine caches warm; script units cold. The page fixture concatenates
-YouTube dom-shim/base/check exactly as e2e.py does. Every stdout is checked.
-Measured with direct-child wait4 and separate perf stat processes; CPU affinity
-and alternating before/final order are recorded in the local scripts.
+Whole-process perf stat, interleaved on CPU 18, seven pairs for small inputs
+and three for base (startup is included):
 
-Earlier samples on CPUs 10 and 11 overlapped heavy shared-host activity; the
-first diagnostic also overlapped one exploratory sample. These are retained
-separately and do not establish a cycle regression or improvement. An initial
-unguarded implementation allocated a streaming buffer even for print(0);
-that version is also retained separately from the final guarded build.
+| Preparation | Main / pre-change / lane instructions, millions |
+| --- | ---: |
+| print(0) | 78.589 / 79.068 / 76.515 |
+| dom-shim | 81.550 / 82.036 / 79.491 |
+| base | 932.096 / 935.195 / 932.598 |
 
-The paired LD_PRELOAD copy diagnostic confirms both bulk metadata copies are
-removed (1,088 + 227 observed faults before, zero afterward). Its allocator perturbation makes diagnostic totals unsuitable as
-performance measurements. The remaining runtime-side bulk copy is guest data
-through Memory::write: 4,459,228 bytes / 1,089 diagnostic faults. Cached restore
-also still copies the data out of its serialized record; this change concerns
-cold cache writes. Streaming does
-not affect the tier0_prepare probe, which does not write link metadata; no
-preparation-window improvement is claimed.
+Print instructions improve 3.23% against the pre-change binary, 2.64% against
+main. The host-data and instruction reductions are the established wins.
+The standard vs-QuickJS run still trails QuickJS's small-script floor; its
+complete table is in `vsq-hashes.log` and `vsq-hashes/vs-quickjs.json`.
+Preparation-window measurements are recorded separately; they exclude the
+fixed seed and therefore are not the measurement of this startup saving.
+Three-pair base total windows: CLI 845.680 -> 848.426 million instructions,
+Bowser 845.724 -> 848.443 million (+0.32% against main, including the preceding
+module-lifetime change). Window faults: CLI 15,609 -> 15,642; Bowser
+15,655 -> 15,639. Print Bowser window instructions: 137,758 -> 138,006.
 
-## Correctness and next step
+ELF size audit, pre-change -> lane probe: file 64,513,984 -> 64,515,832 bytes;
+executable sections 37,425,880 -> 37,425,752; rodata 9,783,424 -> 9,783,808.
+Reduced resident data is not reduced executable file size.
 
-The release build and focused legacy-wire/stream/atomic-failure regression
-passed. All four focused source-ownership tests passed as a group. Final guarded CLI smoke checks
-passed at both thresholds; `git diff --check` and
-`scripts/agents.py check --path .` passed.
+## Correctness and handoff
 
-The extended existing Rust wire regression compares stream bytes against both
-the embedding Vec API and legacy nested postcard encoding at 0, 127, 128,
-16,383, 16,384 and 1 MiB data lengths. It checks exact limit acceptance,
-one-byte-too-small rejection, partial producer failure, prior-entry preservation
-and a subsequent successful write. Cold/cached CLI checks cover print and the
-page at thresholds inf and 2. No Test262 semantics were changed; lane-check
-selections: `built-ins/Function/prototype/toString`, `language/function-code`.
+- All five `engines::tests` pass: generated hashes match the embedded bytes,
+  overlapping-store ownership/reload, first use, all engines and missing host.
+- `check --lib --no-default-features` passes for the embedding configuration.
+- Filtered `tier0-eval-expressions` corpus passes at threshold 2, both compiler
+  optimization settings, with `FERROSCRIPT_CHECK_ENCODE=1`.
+- `scripts/agents.py check --path .` and `git diff --check` pass.
 
-Next candidate is guest-data mapping at link. The independent linker mutates
-this payload for per-realm addresses, canonical names and lazy namespaces;
-sharing ordinary mutable memory is incorrect. Wasmtime's public Memory API has
-no file-image replacement operation: use a supported engine mapping extension
-with correct COW/alignment/lifetime semantics, or a different immutable-data
-layout. Do not bypass its memory ownership via a raw MAP_FIXED replacement.
-GC first touches still require separate attribution; its initial heap capacity
-is demand committed, so lowering reserved size alone does not prove savings.
-No compiler pool, GC policy, runner, gate, adapter or agent scripts changed.
+Integrator Test262 selections: `built-ins/RegExp/prototype/test`,
+`intl402/NumberFormat`, `built-ins/Temporal/Instant`,
+`built-ins/String/prototype/normalize`. No checkpoint gates or Test262 run here.
+
+Risk: a missing build-input dependency could stale a generated digest; all
+four inputs are explicitly tracked and the hash/content test checks them.
+Cache misses still compile the full embedded bytes. CLI print without engines
+has no expected algorithmic improvement. Broader code locality and bootstrap
+encoding work needs execution profiles; residency alone includes cold code.
+Next: integrator gates, then investigate the remaining host text floor.

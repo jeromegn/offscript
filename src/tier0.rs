@@ -2,6 +2,8 @@
 //! bodies as data; unrepresented contexts retain the native compiler fallback.
 mod allocation_stats;
 mod body_names;
+mod emission_scopes;
+use emission_scopes::EmissionScopes;
 mod name_indices;
 use anyhow::{Context, Result, ensure};
 use oxc_ast::ast::*;
@@ -401,7 +403,7 @@ struct Emitter<'a, 's> {
     body: Body,
     bindings: FastMap<oxc_syntax::symbol::SymbolId, u16>,
     scope_bindings: Vec<oxc_syntax::symbol::SymbolId>,
-    scopes: &'s oxc_semantic::Scoping,
+    scopes: &'s EmissionScopes<'s>,
     field_captures: &'s islands::Captures,
     branches: Vec<Branch<'a>>,
     cleanups: Vec<Cleanup<'a>>,
@@ -573,7 +575,7 @@ impl<'a> Emitter<'a, '_> {
         Some(())
     }
     fn captured(&self, symbol: oxc_syntax::symbol::SymbolId) -> bool {
-        self.dynamic_bindings || self.field_captures.captured(symbol, self.scopes)
+        self.dynamic_bindings || self.scopes.captured(symbol)
     }
     fn enter_lexicals(&mut self, declarations: impl IntoIterator<Item = &'a VariableDeclaration<'a>>, classes: impl IntoIterator<Item = &'a Class<'a>>) -> Option<bool> {
         let layout = self.lexical_layout(declarations, classes)?;
@@ -668,11 +670,11 @@ impl<'a> Emitter<'a, '_> {
             }) { return None; }
         }
         let root = self.function_scope_id?;
-        let symbol = *self.scopes.get_bindings(root).get(name)?;
+        let symbol = self.scopes.binding(root, name)?;
         if self.scopes.symbol_flags(symbol).is_block_scoped() { return None; }
         let block = self.scopes.scope_parent_id(function.scope_id.get()?)?;
         for scope in self.scopes.scope_ancestors(block).skip(1).take_while(|&scope| scope != root) {
-            if self.scopes.get_bindings(scope).get(name).is_some_and(|&id| self.scopes.symbol_flags(id).is_block_scoped()) { return None; }
+            if self.scopes.binding(scope, name).is_some_and(|id| self.scopes.symbol_flags(id).is_block_scoped()) { return None; }
         }
         Some(symbol)
     }
@@ -2426,21 +2428,27 @@ struct FunctionInput<'a> {
     script: bool,
 }
 fn emit_function<'a>(f: &'a Function<'a>, expression: bool, scopes: &oxc_semantic::Scoping, fields: &islands::Captures, constructor: u8, plan: bool) -> std::result::Result<Body, &'static str> {
+    emit_function_scoped(f, expression, &EmissionScopes::full(scopes, fields), fields, constructor, plan)
+}
+fn emit_arrow<'a>(f: &'a ArrowFunctionExpression<'a>, scopes: &oxc_semantic::Scoping, fields: &islands::Captures, plan: bool) -> std::result::Result<Body, &'static str> {
+    emit_arrow_scoped(f, &EmissionScopes::full(scopes, fields), fields, plan)
+}
+fn emit_function_scoped<'a>(f: &'a Function<'a>, expression: bool, scopes: &EmissionScopes<'_>, fields: &islands::Captures, constructor: u8, plan: bool) -> std::result::Result<Body, &'static str> {
     let mut reason = "parameters/binding";
-    emit_body(FunctionInput { statements: None,
+    emit_body_scoped(FunctionInput { statements: None,
         params: &f.params, body: f.body.as_deref(), expression: None,
         span: f.span, scope_id: f.scope_id.get(),
         private_name: if expression { f.id.as_ref().map(|id| id.name.as_str()) } else { None },
         arrow: false, suspension: u8::from(f.generator) | (u8::from(f.r#async) << 1), constructor, completion: false, plan, script: false,
     }, scopes, fields, &mut reason).ok_or(reason)
 }
-fn emit_arrow<'a>(f: &'a ArrowFunctionExpression<'a>, scopes: &oxc_semantic::Scoping, fields: &islands::Captures, plan: bool) -> std::result::Result<Body, &'static str> {
+fn emit_arrow_scoped<'a>(f: &'a ArrowFunctionExpression<'a>, scopes: &EmissionScopes<'_>, fields: &islands::Captures, plan: bool) -> std::result::Result<Body, &'static str> {
     let mut reason = "parameters/binding";
     let (body, expression) = match &f.body {
         ArrowFunctionBody::FunctionBody(body) => (Some(body.as_ref()), None),
         body => (None, body.as_expression()),
     };
-    emit_body(FunctionInput { statements: None,
+    emit_body_scoped(FunctionInput { statements: None,
         params: &f.params, body, expression, span: f.span, scope_id: f.scope_id.get(),
         private_name: None, arrow: true, suspension: u8::from(f.r#async) << 1, constructor: 0, completion: false, plan, script: false,
     }, scopes, fields, &mut reason).ok_or(reason)
@@ -2452,6 +2460,10 @@ thread_local! {
 }
 
 fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, fields: &islands::Captures, reason: &mut &'static str) -> Option<Body> {
+    emit_body_scoped(input, &EmissionScopes::full(scopes, fields), fields, reason)
+}
+
+fn emit_body_scoped<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>, fields: &islands::Captures, reason: &mut &'static str) -> Option<Body> {
     let FunctionInput { statements, params, body, expression, span, scope_id, private_name, arrow, suspension, constructor, completion, plan, script } = input;
     let statements = statements.or_else(|| body.map(|body| body.statements.as_slice()));
     // Three slots suffice for lexical this/new.target. Only an arrow that
@@ -2513,7 +2525,7 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
     // functions retain registers unless their binding count exceeds 512.
     use oxc_ast_visit::Visit;
     struct Arguments<'s> {
-        scopes: &'s oxc_semantic::Scoping,
+        scopes: &'s EmissionScopes<'s>,
         root: Option<oxc_syntax::scope::ScopeId>,
         arrows: usize,
         observed: bool,
@@ -2680,7 +2692,7 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
             release: Vec::new(),
             release_arguments: false,
             dynamic_bindings: dynamic.0,
-            own_scope: script || dynamic.0 || non_simple || has_islands || island_plan.closures || island_plan.lexical || (!arrow && arguments.observed) || scope_id.is_some_and(|id| scopes.get_bindings(id).len() > 512),
+            own_scope: script || dynamic.0 || non_simple || has_islands || island_plan.closures || island_plan.lexical || (!arrow && arguments.observed) || scope_id.is_some_and(|id| scopes.binding_count(id) > 512),
             arguments: !initializer && !arrow && (arguments.observed || dynamic.0),
             arrow,
             non_simple,
@@ -2980,7 +2992,7 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
             // Their parameter aliases keep the same cells after this return.
             if emitter.body.arguments && slot < parameter_bindings { return false; }
             if scope_id.is_none() { return false; }
-            !dynamic.0 && !fields.captured(symbol, scopes)
+            !dynamic.0 && !scopes.captured(symbol)
         }).collect();
     }
     if !emitter.body.layouts.is_empty() {

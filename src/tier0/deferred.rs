@@ -360,9 +360,12 @@ pub(super) fn arrow<'a>(
 ) -> std::result::Result<Body, &'static str> {
     arrow_plan(f, scopes, fields).map(PreparedBody::into_body)
 }
-pub(super) fn function_plan<'a>(
+pub(super) fn function_plan<'a>(f: &'a Function<'a>, scopes: &oxc_semantic::Scoping, fields: &islands::Captures, constructor: u8, constructor_fields: bool) -> std::result::Result<PreparedBody, &'static str> {
+    function_plan_scoped(f, &super::EmissionScopes::full(scopes, fields), fields, constructor, constructor_fields)
+}
+pub(super) fn function_plan_scoped<'a>(
     f: &'a Function<'a>,
-    scopes: &oxc_semantic::Scoping,
+    scopes: &super::EmissionScopes<'_>,
     fields: &islands::Captures,
     constructor: u8,
     constructor_fields: bool,
@@ -380,12 +383,12 @@ pub(super) fn function_plan<'a>(
         if estimated.complex_layout { return Err("nested lexical/pattern layout"); }
         if non_simple(&f.params) { return Err("nested non-simple parameters"); }
         if !fields.compact_creation_plans {
-            let mut body = emit_function(f, !f.is_declaration(), scopes, fields, constructor, true)
+            let mut body = super::emit_function_scoped(f, !f.is_declaration(), scopes, fields, constructor, true)
                 .map_err(|_| "native creation plan")?;
             body.deferred = Some(estimated.nodes * 8);
             return Ok(body.into());
         }
-        let plan = CreationPlan::from_syntax(leaf, f.span, &f.params, f.body.as_deref(), None,
+        let plan = CreationPlan::from_scopes(leaf, f.span, &f.params, f.body.as_deref(), None,
             f.scope_id.get().ok_or("missing function scope")?, scopes, fields, None).ok_or("native creation plan")?;
         return Ok(PreparedBody::Plan(Box::new(plan)));
     }
@@ -518,9 +521,12 @@ fn shareable_leaf(f: &Function<'_>, constructor: u8) -> bool {
             _ => false,
         }))
 }
-pub(super) fn arrow_plan<'a>(
+pub(super) fn arrow_plan<'a>(f: &'a ArrowFunctionExpression<'a>, scopes: &oxc_semantic::Scoping, fields: &islands::Captures) -> std::result::Result<PreparedBody, &'static str> {
+    arrow_plan_scoped(f, &super::EmissionScopes::full(scopes, fields), fields)
+}
+pub(super) fn arrow_plan_scoped<'a>(
     f: &'a ArrowFunctionExpression<'a>,
-    scopes: &oxc_semantic::Scoping,
+    scopes: &super::EmissionScopes<'_>,
     fields: &islands::Captures,
 ) -> std::result::Result<PreparedBody, &'static str> {
     let (body, expression) = match &f.body {
@@ -533,11 +539,11 @@ pub(super) fn arrow_plan<'a>(
         if estimated.complex_layout { return Err("nested lexical/pattern layout"); }
         if non_simple(&f.params) { return Err("nested non-simple parameters"); }
         if !fields.compact_creation_plans {
-            let mut body = emit_arrow(f, scopes, fields, true).map_err(|_| "native creation plan")?;
+            let mut body = super::emit_arrow_scoped(f, scopes, fields, true).map_err(|_| "native creation plan")?;
             body.deferred = Some(estimated.nodes * 8);
             return Ok(body.into());
         }
-        let plan = CreationPlan::from_syntax(leaf, f.span, &f.params, body, expression,
+        let plan = CreationPlan::from_scopes(leaf, f.span, &f.params, body, expression,
             f.scope_id.get().ok_or("missing arrow scope")?, scopes, fields, None).ok_or("native creation plan")?;
         return Ok(PreparedBody::Plan(Box::new(plan)));
     }

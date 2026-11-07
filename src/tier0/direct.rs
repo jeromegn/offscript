@@ -325,7 +325,7 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
         }
         drop(parsed);
         drop(arena);
-        return emit_prepared(&compact_arena, program, scopes, catalog, names, declarations, plans, &[], accounting);
+        return emit_prepared(&compact_arena, program, scoping, catalog, names, declarations, plans, &[], accounting);
     }
     if account && (trivial || scratch) {
         // Summaries are source ordered, with each parent before its children.
@@ -338,13 +338,13 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
     let plans = parsed.preparsed_functions.into_iter().map(|(span, nodes, shareable)| (span.start,
         super::deferred::Leaf { arrow: false, suspension: 0, constructor: 0, estimated: nodes * 8, shareable }
     )).collect();
-    emit_prepared(&arena, parsed.program, scopes, catalog, names, declarations, plans, &parsed.preparsed_scopes, accounting)
+    emit_prepared(&arena, parsed.program, scoping, catalog, names, declarations, plans, &parsed.preparsed_scopes, accounting)
 }
 
 fn emit_prepared<'a>(
     arena: &'a oxc_allocator::Allocator,
     mut program: Program<'a>,
-    scopes: &oxc_semantic::Scoping,
+    scoping: crate::preparation_memory::Scopes,
     mut catalog: FunctionCatalog,
     names: crate::function_catalog::StaticNames,
     declarations: HashSet<u32>,
@@ -464,7 +464,7 @@ fn emit_prepared<'a>(
     }
     let mut initializers = Initializers {
         params: &params,
-        scopes,
+        scopes: &scoping,
         catalog: &catalog,
         bodies: FastMap::with_capacity(catalog.field_initializers.len()),
         failed: Vec::new(),
@@ -479,9 +479,23 @@ fn emit_prepared<'a>(
             class = row.parent;
         }
     }
+    // Class initializers have finished mutating native ownership. The remaining
+    // emitter only borrows the catalog. Large direct scripts can now release
+    // the full semantic arena before allocating root/reachable bytecode.
+    let mut full = Some(scoping);
+    let mode = std::env::var_os("FERROSCRIPT_EMISSION_SCOPES");
+    let compact = if mode.as_ref().is_some_and(|v| v == "full")
+        || (program.source_text.len() < 128 * 1024 && mode.as_ref().is_none_or(|v| v != "compact")) {
+        None
+    } else {
+        Some(super::emission_scopes::CompactScopes::new(full.take().unwrap().into_inner()))
+    };
+    let scopes = if let Some(full) = &full { super::EmissionScopes::full(full, &catalog) }
+        else { super::EmissionScopes::compact(compact.as_ref().unwrap(), &catalog) };
+    let scopes = &scopes;
     let mut reason = "script root";
     let root = crate::timings::time("tier0 root emission", || {
-        super::emit_body(
+        super::emit_body_scoped(
             FunctionInput {
                 statements: None,
                 params: &params,
@@ -507,7 +521,7 @@ fn emit_prepared<'a>(
         if crate::lazy::stats() { eprintln!("ferroscript-direct-root-native: {reason}"); }
         // The script still validates in full. Only execution asks the native
         // compiler for an unsupported root; preparation retains no native AST.
-        super::emit_body(
+        super::emit_body_scoped(
             FunctionInput {
                 statements: None,
                 params: &params,
@@ -534,7 +548,7 @@ fn emit_prepared<'a>(
     // Only bodies reachable through interpreted creations need bytecode now.
     // Native parents own their descendants until the parent's first compile.
     struct Functions<'b, 's> {
-        scopes: &'s oxc_semantic::Scoping,
+        scopes: &'s super::EmissionScopes<'s>,
         catalog: &'b FunctionCatalog,
         wanted: HashSet<(u32, u32)>,
         bodies: Bodies,
@@ -626,13 +640,13 @@ fn emit_prepared<'a>(
                 if body.statements.is_empty() { Some(PreparedBody::Leaf(leaf)) }
                 else {
                     let packet = &self.packets[self.packets.binary_search_by_key(&body.span.start, |p| p.span.start).expect("preparsed scope")];
-                    Some(PreparedBody::Plan(Box::new(super::deferred::CreationPlan::from_syntax(leaf, f.span, &f.params, Some(body), None,
+                    Some(PreparedBody::Plan(Box::new(super::deferred::CreationPlan::from_scopes(leaf, f.span, &f.params, Some(body), None,
                         f.scope_id.get().unwrap(), self.scopes, self.catalog, Some(packet)).expect("validated packed layout"))))
                 }
             } else if constructor == 0 && !contextual_key && !in_with {
-                super::deferred::function_plan(f, self.scopes, self.catalog, 0, false).ok()
+                super::deferred::function_plan_scoped(f, self.scopes, self.catalog, 0, false).ok()
             } else { None };
-            let body = deferred.map(Ok).unwrap_or_else(|| super::emit_function(
+            let body = deferred.map(Ok).unwrap_or_else(|| super::emit_function_scoped(
                 f,
                 f.r#type != FunctionType::FunctionDeclaration,
                 self.scopes,
@@ -676,12 +690,12 @@ fn emit_prepared<'a>(
                 if body.statements.is_empty() { PreparedBody::Leaf(leaf) }
                 else {
                     let packet = &self.packets[self.packets.binary_search_by_key(&body.span.start, |p| p.span.start).expect("preparsed scope")];
-                    PreparedBody::Plan(Box::new(super::deferred::CreationPlan::from_syntax(leaf, f.span, &f.params, Some(body), None,
+                    PreparedBody::Plan(Box::new(super::deferred::CreationPlan::from_scopes(leaf, f.span, &f.params, Some(body), None,
                         f.scope_id.get().unwrap(), self.scopes, self.catalog, Some(packet)).expect("validated packed layout")))
                 }
             })
-                .or_else(|| (!in_with).then(|| super::deferred::arrow_plan(f, self.scopes, self.catalog).ok()).flatten())
-                .or_else(|| super::emit_arrow(f, self.scopes, self.catalog, false).ok().map(PreparedBody::from));
+                .or_else(|| (!in_with).then(|| super::deferred::arrow_plan_scoped(f, self.scopes, self.catalog).ok()).flatten())
+                .or_else(|| super::emit_arrow_scoped(f, self.scopes, self.catalog, false).ok().map(PreparedBody::from));
             if self.retain(id, body) {
                 walk::walk_arrow_function_expression(self, f);
             }

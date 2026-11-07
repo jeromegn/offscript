@@ -95,6 +95,9 @@ intl-all-locales = ["ferroscript-intl-host/all-locales"]
 # Carry Intl.Segmenter's word dictionaries and LSTM models (4 MB).
 intl-segmenter-dictionaries = ["ferroscript-intl-host/segmenter-dictionaries"]
 
+[build-dependencies]
+sha2 = "0.10"
+
 [[bin]]
 name = "ferroscript-http"
 path = "src/bin/http.rs"
