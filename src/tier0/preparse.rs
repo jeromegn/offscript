@@ -94,6 +94,9 @@ mod scratch_tests {
                 return [value, 'field' in table, this.offset, typeof missing, arguments[0]];
             }
             const arrow = (a) => { var x = a; shared = x; return shared; };
+            // Unsupported bodies keep full grammar and context validation.
+            function fallbackRegex(input) { return /a+/.test(input); }
+            function fallbackTarget() { return new.target; }
             const anonymous = function () { return 42; };
             function factory(seed) {
                 let local = seed;
