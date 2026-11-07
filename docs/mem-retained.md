@@ -1,49 +1,17 @@
-# Embedding allocator policy and startup floor
+# Startup floor: allocator policy and rejected packed names
 
-Branch `agent/mem-retained`; trunk merged at `226dd17a`.
-The branch retains `0b07942e` (owned runtime-cache reads).
-## Cost model and change
-
-Source-cold preparation allocates and frees medium multi-megabyte buffers in
-successive parse, emission and linking phases. glibc's mmap/free cycle obtains
-fresh zeroed pages instead of reusing the preceding phase's heap pages.
-A very high mmap threshold with a large retained top chunk saves faults but
-increases peak RSS. The opt-in GNU/Linux startup profile applies
-`mallopt(M_MMAP_THRESHOLD, 4 MiB)`; trim threshold and top padding are unchanged.
-Buffers above the threshold still use mmap. There is no new pool, retained
-root, per-allocation dispatch or per-request bookkeeping.
-
-Embedders call
-`unsafe { native_allocator::configure_system_allocator_for_preparation() }`
-**during single-threaded process startup, before spawning threads**. This is
-not called automatically from runtime_config: glibc documents mallopt as
-MT-Unsafe (`init const:mallopt`), so a library-local Once cannot make a default
-runtime initialization safe with unrelated host threads allocating. Reference:
-https://sourceware.org/glibc/manual/2.31/html_node/Malloc-Tunable-Parameters.html
-
-This is a process-wide glibc policy, not a library-selected global allocator.
-It affects glibc allocations made by other components. Prefixed jemalloc is
-independent. Hosts using `MALLOC_MMAP_THRESHOLD_`, `MALLOC_TRIM_THRESHOLD_`, or
-any `glibc.malloc.*` `GLIBC_TUNABLES` retain their settings. Programmatic policies
-remain the host's responsibility. The function returns false if overridden,
-unsupported or rejected. Other platforms are unchanged. The host owns whether
-this measured startup profile suits its other allocation patterns.
-
-The opt-in `probe-glibc-allocator` Cargo feature applies this profile from the
-probe main before its compiler worker starts. `probe-native-allocator` instead
-installs the shared executable allocator in `tier0_prepare` for comparison.
-The default probe stays on System/glibc with its unmodified adaptive policy.
-Lane-check must enable `probe-glibc-allocator` to measure this opt-in profile.
-Allocation-accounting builds retain their diagnostic allocator.
+Branch `agent/mem-retained`; trunk merged at `6fc84d2c`.
+Retains `0b07942e` (owned runtime-cache reads) and `cc2d21d8`
+(opt-in glibc preparation profile). This session adds a decoding regression and
+records a rejected optimization; it makes no production runtime change.
 
 ## Floor attribution
 
-The retained first-stdout smaps snapshots for the original `9ac4339f` comparison
-are `target/bowser-floor/{probe-main,cli-main}/live.smaps`. The CLI runs tiered;
-ordinary eager CLI execution has a different floor and is not comparable.
-Values below are resident KiB, not peak RSS and not allocation requests:
+Original matching-build, first-stdout smaps at `9ac4339f` are retained in
+`target/bowser-floor/{probe-main,cli-main}/live.smaps`.
+Resident KiB, Bowser probe / tiered CLI:
 
-| Mapping group | Bowser probe | Tiered CLI | Difference |
+| Group | Probe | CLI | Difference |
 | --- | ---: | ---: | ---: |
 | Host executable code | 12,076 | 7,260 | 4,816 |
 | Host executable data | 4,592 | 3,080 | 1,512 |
@@ -52,98 +20,110 @@ Values below are resident KiB, not peak RSS and not allocation requests:
 | Anonymous | 4,788 | 3,640 | 1,148 |
 | Other | 2,288 | 2,436 | -148 |
 
-The measured snapshot difference is 12,476 KiB. The historical roughly 15 MB
-peak difference includes timing/layout noise and cannot be assigned wholly to
-malloc. Native artifacts include Temporal (796 KiB), Intl (888 KiB), and regex
-(660 KiB) in the probe, absent from the CLI print process; remaining native
-artifact difference is principally runtime code/data. The probe deliberately
-executes all those engines before measuring, retains public runtime Wasm bytes
-and a larger manifest view, then builds another Store for the source. The CLI
-uses metadata-only runtime views and its small print run loads no optional
-engines. Wasmtime code/data and host text remain resident independently of
-whether the native heap has freed temporary buffers.
+The snapshot gap is 12,476 KiB; the historical ~15 MB peak gap includes
+layout/timing noise. The probe warms Temporal (796 KiB resident artifact),
+Intl (888 KiB), and regex (660 KiB), retains public runtime Wasm bytes and a
+larger manifest view, and creates another Store. CLI print uses metadata-only
+views and no optional engines. `docs/fault-sites.md` has call-path attribution:
+runtime-byte copy 366 pages (already improved), module decode 61, type
+registration 50, function references 55, and guest collection 84.
 
-`docs/fault-sites.md` supplies independent call-path evidence: probe print's
-runtime byte copy touched 366 pages, module decoding 61, type registration 50,
-function-reference initialization 55, and guest collection 84. The byte-copy
-read was already improved by `0b07942e`; decoding/type costs remain.
+## Allocator result retained from the prior session
 
-Artifact/build state changes these mapping deltas; compare matching binaries.
+`native_allocator::configure_system_allocator_for_preparation()` applies
+`mallopt(M_MMAP_THRESHOLD, 4 MiB)`, keeping trimming/top padding unchanged.
+It is unsafe and opt-in: glibc documents mallopt as MT-Unsafe, so call only
+in single-threaded startup before other threads. A library initializer cannot
+safely impose this process-wide policy in a multithreaded embedding.
+Explicit glibc environment settings suppress it; other platforms return false.
+`probe-glibc-allocator` enables it in the probe before spawning its worker.
 
-## Measurements
+Prior isolated nine-pair cold base/TS results: faults 19,093 -> 17,428 and
+26,215 -> 24,035; least peak KiB 75,884 -> 71,156 and 101,020 -> 99,684.
+Embedding page faults 22,027 -> 20,434, sys 47.8 -> 43.8 ms.
+Warm repeated preparation increased faults while lowering retention.
+Jemalloc saved more cold faults but raised base/TS peak RSS by 12-16 MiB;
+512 KiB/1 MiB oversize settings still raised RSS by 14-18 MiB.
+Neither policy warrants becoming an unconditional embedding default.
+Raw prior evidence: `target/allocator-floor/`.
 
-Exploratory glibc environment sweep against the supplied main probe (CPU 18,
-five runs; thresholds in bytes, trim 128 KiB) showed:
+## Rejected decoding experiment
 
-| mmap threshold | Base faults | TS faults | Base / TS least peak KiB |
+Decoded StringPool names previously each owned a Box<str>. The candidate
+copies decoder string views into one immutable UTF-8 buffer plus usize ends,
+keeping the compact sorted atom index. Serialized bytes and atom indices are
+unchanged. Inserting a missing name materializes the established mutable pool;
+clones own their strings independently. No cross-engine cache or extra root.
+Type canonicalization and Wasm/unit formats are unchanged; no identity bump.
+
+The actual cached runtime has 5,590 names / 150,826 UTF-8 bytes. On this 64-bit
+glibc layout, individual string chunks plus fat pointers occupy approximately
+329,856 bytes versus 195,546 packed bytes plus ends (both exclude the unchanged
+22,360-byte sorted index). This is a layout estimate, not an RSS measurement.
+Decoder allocation traffic drops from thousands of individual allocations to
+bounded geometric buffer growth. The final exact-size string can realloc;
+mutable fallback temporarily owns both representations. No new retention pool.
+
+Scratch, frozen binaries/hashes, raw samples, logs and pool-size parser:
+`target/startup-decode/`. Current main references resolve to `41c09d51`.
+Measurements use CPU 18 under `/data/ferro-agents/tools/.measure-cpu-18.lock`,
+one compiler/Rayon thread, no concurrent builds/tests of this lane.
+
+First isolated nine-pair results (before / packed):
+
+| Workload | Faults | Least peak KiB | Sys ms |
 | --- | ---: | ---: | ---: |
-| Default adaptive | 19,088 | 26,368 | 76,740 / 101,800 |
-| 256 KiB | 20,436 | 29,429 | 76,340 / 101,876 |
-| 1 MiB | 19,210 | 27,281 | 76,548 / 102,392 |
-| 4 MiB | 17,385 | 24,177 | 73,416 / 101,264 |
-| 16 MiB | 15,313 | 21,154 | 78,348 / 106,104 |
-| 64 MiB | 15,302 | 21,155 | 83,572 / 109,596 |
+| print | 1,969 / 1,978 | 40,228 / 39,644 | 4.84 / 4.81 |
+| base | 18,481 / 18,403 | 69,012 / 79,404 | 35.90 / 33.91 |
+| TS | 25,824 / 25,743 | 101,736 / 103,892 | 47.76 / 46.75 |
 
-Final measurements held `/data/ferro-agents/tools/.measure-cpu-18.lock`, after
-all own builds/tests finished. Binaries and hashes are frozen in
-`target/allocator-floor/{references,binaries}.json`. RSS uses wait4, least peak
-KiB and median faults. `rss-isolated-repeat.json`, nine alternating pairs:
+A reversed-order, 21-pair repeat (before / packed):
 
-| Workload | Default / 4 MiB peak KiB | Default / 4 MiB faults | Default / 4 MiB sys ms |
+| Workload | Faults | Least peak KiB | User + sys ms |
 | --- | ---: | ---: | ---: |
-| print | 35,796 / 35,964 | 2,094 / 2,072 | 7.1 / 6.8 |
-| base | 75,884 / 71,156 | 19,093 / 17,428 | 39.8 / 39.7 |
-| TypeScript | 101,020 / 99,684 | 26,215 / 24,035 | 56.7 / 51.7 |
+| print | 2,172 / 2,143 | 31,964 / 32,068 | 14.73 / 14.00 |
+| base | 18,603 / 18,570 | 71,820 / 71,704 | 167.89 / 167.86 |
+| TS | 25,938 / 25,901 | 97,256 / 97,316 | 252.52 / 252.08 |
 
-Cold fault reductions are 8.7% / 8.3%; base RSS falls 4.6 MiB. Smaller RSS
-changes and print differences are noise. The first isolated set also reduced
-base faults/RSS (18,983 -> 17,367; 79,996 -> 76,400 KiB). Warm repeated
-preparation trades faults for memory: base 23,707 -> 25,941 faults, peak
-91,384 -> 84,752 KiB; TS 33,465 -> 34,652, peak 123,812 -> 114,988 KiB.
-This is not a blanket replacement for glibc's adaptive policy.
+The first base RSS gap did not repeat. The repeat's base/TS fault cuts are only
+0.18% / 0.14%; RSS and total CPU are effectively unchanged. Preparation
+instructions (three pairs, Bowser): base 841.455M -> 845.373M (+0.47%), TS
+1,285.426M -> 1,292.327M (+0.54%). These windows exclude startup decoding.
+Reduced allocation calls alone do not justify extra representation state and
+lookup branches. The candidate was reverted; its patch is retained as
+`target/startup-decode/packed-names.patch`. A preliminary relative-work-path
+repeat missed all disk caches and was terminated/discarded. Only the absolute
+`rss-reversed-fixed.json` repeat above is valid.
 
-Jemalloc's seven-pair comparison saved more faults but raised cold RSS:
-base 19,147 -> 15,426 faults, 74,604 -> 86,396 KiB; TS 26,276 -> 22,640,
-99,472 -> 115,188 KiB. CLI-like 512 KiB / 1 MiB oversize settings also
-increased peak RSS by 14-18 MiB (`rss-jemalloc-{512k,1m}.json`).
-It is not the low-RSS default this brief seeks.
+Seven-run `vs-quickjs.py` **rejected candidate** / main / QuickJS:
 
-`vs-quickjs.py`, seven runs each; lane 4 MiB probe / QuickJS-NG:
+| Workload | Wall s | Peak MiB | Faults |
+| --- | --- | --- | --- |
+| print | .014 / .011 / .002 | 34.2 / 34.5 / 15.3 | 2,101 / 2,119 / 233 |
+| base | .173 / .147 / .164 | 72.9 / 75.4 / 34.9 | 18,530 / 19,073 / 8,603 |
+| TS | .226 / .217 / .221 | 98.1 / 97.7 / 66.2 | 25,862 / 26,386 / 16,638 |
+| CLI page | .163 / .161 / .153 | 65.1 / 66.5 / 35.1 | 16,595 / 17,112 / 8,652 |
 
-| Workload | Wall s F / Q | Peak MiB F / Q | Faults F / Q |
-| --- | ---: | ---: | ---: |
-| print preparation | .012 / .001 | 33.8 / 15.7 | 2,095 / 233 |
-| base preparation | .156 / .148 | 74.8 / 34.9 | 17,389 / 8,604 |
-| TS preparation | .219 / .217 | 99.9 / 66.2 | 24,004 / 16,637 |
-| CLI page | .168 / .157 | 65.4 / 35.1 | 16,911 / 8,652 |
+QuickJS columns come from the candidate run. Host conditions differed between
+runs: main's QuickJS base was .145 s. Main comparisons include merged trunk,
+so their reductions cannot be attributed wholly to this decoding experiment.
+No broad wall-time or RSS win is established.
 
-Main's corresponding base/TS faults were 19,078 / 26,284, RSS 74.9 / 99.6
-MiB. Its CLI page was .170 s, 66.1 MiB, 16,959 faults. The CLI does not call
-the new profile; differences there include merged trunk and measurement noise.
-No wall-time improvement is established. `prepare-measure.py`, three pairs,
-Bowser total instructions: main -> lane base 853.282M -> 840.877M; TS
-1,297.084M -> 1,291.668M. These also include merged trunk changes.
+## Checks and next target
 
-Embedding page (seven checked runs): 22,027 -> 20,434 faults (-7.2%); sys
-47.8 -> 43.8 ms; peak 89,500 -> 86,732 KiB (below the 3 MiB noise cutoff).
-The lean sampler asserts QuickJS's check result. An earlier sampler with an
-inflated parent-memory floor was discarded; `embedding-page.json` is corrected.
+Focused string-pool regression covers Unicode/empty strings, duplicate
+interning, stable atoms, cloning after original drop, mutation and exact wire
+roundtrip. Wasmtime quick serialize/link/run and every supported collector's
+non-collecting-import checks pass on the candidate. Test262 `language/statements/debugger`
+passes 4/4 both normal and optimized on the candidate. The restored production
+code also passes the focused regression (1/1) and optimized debugger (4/4).
+Agent check and diff check pass.
+An accidentally unfiltered lib run was terminated; no full gate was completed.
 
-Controls: the preload check sees threshold 4,194,304, success, and no mmap for
-a 2 MiB allocation; legacy mmap, legacy trim and GLIBC_TUNABLES overrides each
-suppress the mallopt call. Focused idle-capacity unit: 1/1. Test262 debugger:
-4/4 both normal and optimized. Agent check and diff check pass. No full gates.
+No new runtime win is claimed. Do not enable the packed decoder or treat its
+main-relative results as this branch's shipped behavior. The old startup
+allocator profile remains opt-in, with the previous tradeoffs above.
 
-## Remaining work and risk
-
-No runtime representation or unit format changes, so no lazy identity bump is
-needed. The opt-in profile trades process-wide glibc behavior for phase reuse;
-long-running hosts and unrelated native allocation patterns can prefer their own
-policy. It does not release the fixed code/artifact floor. Module/type decoding
-remains the next memory target; it needs small/large and concurrent-engine
-validation. Do not replace canonicalized engine-owned type identities with
-uncanonicalized shared descriptors.
-
-Integrator Test262 selection: `language/statements/debugger` (allocator policy
-has no JS semantics-specific directory). No gate, runner, campaign/progress
-ledger or external checkout was edited. Scratch is under `target/allocator-floor`.
+Most of the floor is host/native code, not decoded names. Any broader decoded
+metadata sharing must preserve engine-specific canonicalized type identities.
+Do not count fewer allocation calls as proof of lower resident memory.

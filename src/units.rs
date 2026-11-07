@@ -7839,6 +7839,43 @@ print(eval("var local = read(10); local * 2"));"#;
             ]
         );
     }
+
+    #[test]
+    fn decoded_module_strings_preserve_atoms_and_mutable_fallback() {
+        use wasmtime_environ::{StringPool, prelude::TryClone};
+        let names = ["zebra", "", "éclair", "a", "🦀"];
+        let bytes = postcard::to_allocvec(&names.as_slice()).unwrap();
+        let mut pool: StringPool = postcard::from_bytes(&bytes).unwrap();
+        let atoms: Vec<_> = names.iter().map(|name| pool.get_atom(name).unwrap()).collect();
+        assert_eq!(postcard::to_allocvec(&pool).unwrap(), bytes);
+        assert!(pool.get_atom("absent").is_none());
+        for (i, (atom, name)) in atoms.iter().zip(names).enumerate() {
+            assert_eq!(atom.index(), i);
+            assert_eq!(&pool[*atom], name);
+            assert_eq!(pool.insert(name).unwrap(), *atom);
+        }
+        let mut cloned = pool.try_clone().unwrap();
+        let added = pool.insert("new name").unwrap();
+        assert_eq!(added.index(), names.len());
+        assert_eq!(pool.insert("new name").unwrap(), added);
+        drop(pool);
+        for (atom, name) in atoms.iter().zip(names) {
+            assert_eq!(&cloned[*atom], name);
+        }
+        assert_eq!(cloned.insert("clone only").unwrap().index(), names.len());
+        let roundtrip: StringPool = postcard::from_bytes(&postcard::to_allocvec(&cloned).unwrap()).unwrap();
+        assert_eq!(roundtrip.get_atom("clone only").unwrap().index(), names.len());
+        // Arbitrary serialized sequences keep first-occurrence interning.
+        let duplicates = postcard::to_allocvec(&["b", "a", "b", "", "a"].as_slice()).unwrap();
+        let pool: StringPool = postcard::from_bytes(&duplicates).unwrap();
+        assert_eq!(pool.len(), 3);
+        assert_eq!(pool.get_atom("b").unwrap().index(), 0);
+        assert_eq!(pool.get_atom("a").unwrap().index(), 1);
+        assert_eq!(pool.get_atom("").unwrap().index(), 2);
+        let empty: StringPool = postcard::from_bytes(&postcard::to_allocvec(&Vec::<String>::new()).unwrap()).unwrap();
+        assert_eq!(empty.len(), 0);
+        assert!(empty.get_atom("").is_none());
+    }
 }
 
 #[cfg(test)]
