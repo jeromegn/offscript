@@ -58,7 +58,7 @@ pub(crate) fn finish_list<'a, T: 'a>(
     result
 }
 
-trait ListPush<T> {
+pub(crate) trait ListPush<T> {
     fn push_item(&mut self, value: T);
 }
 
@@ -517,17 +517,17 @@ impl<'a, C: Config> ParserImpl<'a, C> {
     {
         let opening_span = self.cur_token().span();
         self.expect(open);
-        let mut list = ArenaVec::new_in(self);
+        let mut list = AstList::new(self.allocator());
         self.parse_normal_list_breakable_into(&mut list, close, f);
         self.expect_closing(close, opening_span);
-        list
+        list.into_arena()
     }
 
     #[expect(clippy::inline_always)]
     #[inline(always)]
     fn parse_normal_list_breakable_into<F, T>(
         &mut self,
-        list: &mut ArenaVec<'a, T>,
+        list: &mut AstList<'a, T>,
         close: Kind,
         parse_element: F,
     ) where
@@ -599,7 +599,7 @@ impl<'a, C: Config> ParserImpl<'a, C> {
 
     pub(crate) fn parse_delimited_list_rest<F, T>(
         &mut self,
-        list: &mut ArenaVec<'a, T>,
+        list: &mut impl ListPush<T>,
         close: Kind,
         separator: Kind,
         opening_span: Span,
@@ -664,7 +664,7 @@ impl<'a, C: Config> ParserImpl<'a, C> {
         R: Fn(&mut Self) -> ArenaBox<'a, BindingRestElement<'a>>,
         D: Fn(Span) -> ParserDiagnostic<'a>,
     {
-        let mut list = ArenaVec::new_in(self);
+        let mut list = AstList::new(self.allocator());
         let rest = self.parse_delimited_list_with_rest_into(
             &mut list,
             close,
@@ -673,14 +673,14 @@ impl<'a, C: Config> ParserImpl<'a, C> {
             parse_rest,
             rest_last_diagnostic,
         );
-        (list, rest)
+        (list.into_arena(), rest)
     }
 
     #[expect(clippy::inline_always)]
     #[inline(always)]
     fn parse_delimited_list_with_rest_into<E, A, R, D>(
         &mut self,
-        list: &mut ArenaVec<'a, A>,
+        list: &mut AstList<'a, A>,
         close: Kind,
         opening_span: Span,
         parse_element: E,
