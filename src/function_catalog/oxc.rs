@@ -575,6 +575,20 @@ impl<'s, 'a: 's> Visit<'a> for Build<'s, 'a> {
 }
 
 impl FunctionCatalog {
+    /// Names which may resolve below the script's global environment.
+    pub fn non_global_names(&self) -> impl Iterator<Item = &str> {
+        self.bindings.iter().filter(|binding| binding.scope != 0)
+            .map(|binding| self.name(binding.name))
+            // Oxc reuses a class declaration's outer symbol for its inner
+            // immutable name. That inner binding is absent from `bindings`.
+            // Visit the small class-symbol table, not every reference, to
+            // keep global-read and global-write proofs conservative.
+            .chain(self.class_symbols.keys().filter_map(|&symbol| {
+                let binding = &self.bindings[symbol as usize];
+                (binding.scope == 0).then(|| self.name(binding.name))
+            }))
+    }
+
     pub fn inherit_context(&mut self, context: crate::early_errors::Context<'_>) {
         let start = self.private_names.len() as u32;
         for name in context.private_names {
