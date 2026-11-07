@@ -690,6 +690,13 @@ impl WasmTranslator {
         let f = Function { params: &params, body: Some(body), expression: None, arrow: false, suspension: 0 };
         let (direct_eval, block_functions) = function_facts(&f);
         self.oxc_annex = annex::plan(self, &f, strict, false, block_functions);
+        // Oxc can merge an Annex B block function into its root var symbol.
+        // That symbol's scope does not prove that every use is global: the
+        // block still has a distinct lexical binding. Reuse the declaration
+        // plan to keep both reads and writes on ordinary scope resolution.
+        if let Some(names) = self.nested_names.as_mut() {
+            for name in self.oxc_annex.values() { names.insert(*name); }
+        }
         if !self.current_function().params.iter().any(|(name, _)| name.as_ref().is_some_and(|name| name == "$this")) {
             self.current_function().add_local_exact("$this", WasmType::Anyref);
         }
