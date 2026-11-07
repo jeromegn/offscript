@@ -141,7 +141,10 @@ large growth can copy rather than glibc mremap, while dirty-page reuse can
 avoid later faults. No numeric conversion factor is justified by these
 workloads. Compare equal executable/allocator configurations for each win.
 
-Priority in this lane: eliminate the inner multi-megabyte metadata Vec and
-reserve the final link buffer once, preserving the byte-identical cache
-format. Keep the required guest data copy and public mutable runtime Vec;
-zero-copy guest linking would require a separate memory-ownership design.
+The lazy metadata change now eliminates the inner multi-megabyte metadata Vec
+and reserves the final link buffer once, preserving the byte-identical cache
+format. Recovered three-pair CLI page medians: process faults 22,251 -> 21,052;
+peak RSS 83,196 -> 78,148 KiB; sys CPU 45.987 -> 38.913 ms. See
+[mem-retained.md](mem-retained.md) for methodology, unchanged probe coverage
+and remaining costs. The required guest data copy and public mutable runtime
+Vec remain; zero-copy guest linking needs a separate memory-ownership design.

@@ -2,6 +2,27 @@
 use super::*;
 use std::sync::Arc;
 
+fn metadata_size(value: &impl serde::Serialize) -> Result<usize> {
+    Ok(postcard::serialize_with_flavor(value, postcard::ser_flavors::Size::default())?)
+}
+
+struct MetadataBuffer<'a>(&'a mut Vec<u8>);
+impl postcard::ser_flavors::Flavor for MetadataBuffer<'_> {
+    type Output = ();
+    fn try_push(&mut self, byte: u8) -> postcard::Result<()> {
+        self.0.push(byte);
+        Ok(())
+    }
+    fn try_extend(&mut self, bytes: &[u8]) -> postcard::Result<()> {
+        self.0.extend_from_slice(bytes);
+        Ok(())
+    }
+    fn finalize(self) -> postcard::Result<()> { Ok(()) }
+}
+fn append_metadata(out: &mut Vec<u8>, value: &impl serde::Serialize) -> Result<()> {
+    Ok(postcard::serialize_with_flavor(value, MetadataBuffer(out))?)
+}
+
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct LazyScriptSnapshot {
     snapshot: ScriptSnapshot,
@@ -126,17 +147,27 @@ impl LazyScriptUnit {
     }
 
     pub fn link_metadata(&self) -> Result<Vec<u8>> {
-        let unit = self.unit.link_metadata()?;
+        // The nested byte string is a length followed by the unit's postcard
+        // fields. Count without touching the bulk data, then serialize those
+        // fields directly into the final buffer. Keep the existing wire format
+        // without another multi-megabyte unit buffer or output reallocations.
+        let unit = self.unit.metadata_fields();
+        let unit_len = metadata_size(&unit)?;
         let descriptors = crate::lazy::encode(&self.program);
         self.program.seed_native_digest(&descriptors);
-        #[cfg(test)] {
-            let legacy = postcard::to_allocvec(&(&self.unit.data, &self.unit.names, self.unit.data_start,
-                self.unit.table_length, self.unit.names_digest, &self.unit.dependencies, self.unit.position_independent))?;
-            ensure!(unit == legacy, "script metadata wire changed");
-        }
-        Ok(postcard::to_allocvec(&(b"lazy-link-v1".as_slice(), MetadataBytes(&unit),
-            MetadataBytes(&descriptors), self.program.native_digest(), &self.sites, self.script_index,
-            &self.runtime_id, self.variant, self.options))?)
+        let head = (b"lazy-link-v1".as_slice(), unit_len);
+        let tail = (MetadataBytes(&descriptors), self.program.native_digest(), &self.sites,
+            self.script_index, &self.runtime_id, self.variant, self.options);
+        let tail_len = metadata_size(&tail)?;
+        let len = metadata_size(&head)?.checked_add(unit_len)
+            .and_then(|len| len.checked_add(tail_len))
+            .context("lazy script metadata too large")?;
+        let mut out = Vec::with_capacity(len);
+        append_metadata(&mut out, &head)?;
+        append_metadata(&mut out, &unit)?;
+        append_metadata(&mut out, &tail)?;
+        debug_assert_eq!(out.len(), len);
+        Ok(out)
     }
     pub fn restore(wasm: Vec<u8>, metadata: &[u8], source: &str) -> Result<Self> {
         let (magic, unit, descriptors, digest, sites, script_index, runtime_id, variant, options):
@@ -256,6 +287,40 @@ pub(super) fn register_tier0_data<T: crate::embedding::Host>(
 #[cfg(test)]
 mod source_ownership_tests {
     use super::*;
+
+    #[test]
+    fn lazy_link_metadata_matches_nested_wire_format() {
+        let source = "function metadataWire() { return 'wire'; }";
+        let snapshot = LazyScriptSnapshot::independent(Variant::Script, Default::default(),
+            source.into(), 0, crate::lazy::LazyOptions {
+                tier_threshold: Some(u32::MAX), ..Default::default()
+            });
+        let mut unit = compile_lazy_script_snapshot(&snapshot).unwrap();
+        let metadata = unit.link_metadata().unwrap();
+        let restored = LazyScriptUnit::restore(unit.unit.wasm.clone(), &metadata, source).unwrap();
+        assert_eq!(restored.unit.data, unit.unit.data);
+        assert_eq!(restored.link_metadata().unwrap(), metadata);
+        // Cross both byte-string length varint boundaries, including a large
+        // bulk data payload. Names, dependencies and policy remain nonempty.
+        unit.unit.names.push((127, vec![0x80, 0xff, 0]));
+        unit.unit.dependencies.push((128, vec![0, 0xff]));
+        unit.script_index = 128;
+        for len in [0, 127, 128, 16_383, 16_384, 1 << 20] {
+            unit.unit.data.resize(len, 0x83);
+            let legacy_unit = postcard::to_allocvec(&(&unit.unit.data, &unit.unit.names,
+                unit.unit.data_start, unit.unit.table_length, unit.unit.names_digest,
+                &unit.unit.dependencies, unit.unit.position_independent)).unwrap();
+            assert_eq!(unit.unit.link_metadata().unwrap(), legacy_unit);
+            let descriptors = crate::lazy::encode(&unit.program);
+            let legacy = postcard::to_allocvec(&(b"lazy-link-v1".as_slice(),
+                MetadataBytes(&legacy_unit), MetadataBytes(&descriptors),
+                unit.program.native_digest(), &unit.sites, unit.script_index,
+                &unit.runtime_id, unit.variant, unit.options)).unwrap();
+            let encoded = unit.link_metadata().unwrap();
+            assert_eq!(encoded, legacy, "data length {len}");
+            assert_eq!(encoded.capacity(), encoded.len());
+        }
+    }
 
     #[test]
     fn large_snapshot_source_is_shared_through_program_lifetime() {
