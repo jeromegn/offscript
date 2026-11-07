@@ -7,6 +7,7 @@ const INLINE: usize = 8;
 pub(super) enum NameIndices<'a> {
     Inline([Option<&'a str>; INLINE]),
     Map(HashMap<&'a str, u32>),
+    Stable { source: &'a str, names: HashMap<std::borrow::Cow<'a, str>, u32> },
 }
 
 impl Default for NameIndices<'_> {
@@ -14,10 +15,12 @@ impl Default for NameIndices<'_> {
 }
 
 impl<'a> NameIndices<'a> {
+    pub(super) fn stable(source: &'a str) -> Self { Self::Stable { source, names: HashMap::new() } }
     pub(super) fn get(&self, name: &str) -> Option<u32> {
         match self {
             Self::Inline(names) => names.iter().position(|&key| key == Some(name)).map(|i| i as u32),
             Self::Map(names) => names.get(name).copied(),
+            Self::Stable { names, .. } => names.get(name).copied(),
         }
     }
 
@@ -44,6 +47,15 @@ impl<'a> NameIndices<'a> {
                 next
             }
             Self::Map(names) => *names.entry(name).or_insert(next),
+            Self::Stable { source, names } => {
+                // Most spellings already belong to the caller's source. Only
+                // decoded or scratch-cloned strings need an owned fallback.
+                let start = (name.as_ptr() as usize).wrapping_sub(source.as_ptr() as usize);
+                if let Some(text) = start.checked_add(name.len()).and_then(|end| source.get(start..end)) {
+                    *names.entry(std::borrow::Cow::Borrowed(text)).or_insert(next)
+                } else if let Some(&index) = names.get(name) { index }
+                else { names.insert(std::borrow::Cow::Owned(name.to_owned()), next); next }
+            },
         }
     }
 }

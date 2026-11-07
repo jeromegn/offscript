@@ -1,117 +1,97 @@
-# Compact unit relocation wire format
+# Packed placement after compact wire
 
-Branch `agent/prep-wall`, session parent `e1e6223d` (merged `test262/trunk`
-first). Measurement reference is the supplied main binaries, frozen from
-`/data/ferro-agents/probes/{tier0_prepare,ferroscript}-main`, whose symlinks
-pointed to `41c09d51`. Comparisons include inherited trunk changes; they do
-not isolate this commit from its session parent.
+Branch: `agent/prep-wall`. Session baseline: `8d575829`, merged from
+`test262/trunk` before work. The compact v2 relocation wire is already on
+trunk. This session changes payload construction, with identical unit bytes
+and the existing `tier0-compact-link-wire-lib-fix-v108` cache identity.
 
-## Format and cost
+## Change and cost model
 
-`ferroscript.tier0.link.v2` keeps the two little-endian directory/count words.
-Each following unsigned LEB128 token contains a zigzag signed byte-address
-delta, two kind bits (0, high-bit-tagged data, code, namespace), and a run flag.
-A flagged token carries another varint: repeat count minus three. Runs preserve
-record order, including duplicate addresses and backward/unaligned operands.
-Full-width u32 addresses work; oversized addresses, unknown kinds, truncated
-varints, overflowing deltas/runs and duplicate link sections are rejected.
-The reader still accepts v1 fixed-width sections. Tiered cache identity is
-fresh (`tier0-compact-link-wire-oxc-v91`).
+Large direct units previously retained thousands of owned raw segments,
+then copied every segment into the final contiguous payload. Leaf headers
+also needed an intermediate allocation. Base's baseline diagnostic reports
+15,174 raw segments, 3,874,095 raw bytes, and a 16,384-entry segment capacity.
 
-The encoder counts and emits in two passes, reserving the final unit buffer
-without an intermediate encoded table. Runtime iteration decodes directly
-from immutable unit bytes and patches only the Store's existing data copy.
-There are no new per-record allocations, maps, expanded relocation tables,
-roots, caches, or host/Wasm crossings. `Data` grows from 24 to 32 fixed bytes
-on this host. Iterator state and run counters have request-local lifetimes.
-The guest data payload remains separate and is unchanged by this format.
+At 128 descriptors or more, placement now reserves its final payload after
+body sizes are known, flushes existing staged segments, and places subsequent
+bodies directly. Leaf headers are written into final storage without a
+separate block. Packed addresses also allow direct root/operand patching.
+Smaller scripts and native/general placement retain their existing paths.
 
-Initial preparation rose to 886M / 1.339G instructions. ELF inspection found
-per-record calls to the decoder, varint reader and an outlined closure.
-Inlining those functions and replacing the closure with an inlined method
-removes those call sites; final preparation is 871M / 1.322G instructions.
-Two-pass encoding and variable-length decoding still cost CPU. Further
-micro-optimization needs attribution rather than assuming these loops dominate.
+The forecast includes aligned bytecode, the directory, distinct late literals,
+and a setup allowance derived from binding counts. Literal sizing borrows
+code units and resolves each distinct spelling once. This temporary set dies
+before payload allocation; no new cache or process-lifetime retention exists.
+Unexpected late/private-eval data retains ordinary growable storage. Final
+payload capacity is trimmed, and immutable unit ownership remains unchanged.
+The guest still needs its independent mutable data copy.
 
 ## Measurements
 
-Artifacts: `target/wire/`. Release builds use `scripts/agent-cargo.sh`.
-All measurements use CPU 19 and the shared `.measure-cpu-19.lock`, with one
-compiler/Rayon thread. Rust compilation is outside measurement windows.
+Release builds through `agent-cargo.sh rustc --profile release`. Baselines are
+local copies of the supplied main probe/CLI at `8d575829`; candidate binaries
+and final measurements are under `target/prep-pack-next/`. CPU 19, shared
+measurement flock, one compiler/Rayon thread. Earlier experiments and strict
+quiet samples remain under `target/prep-pack/`.
 
-Three interleaved preparation-window medians from `prepare-measure.py`,
-Bowser configuration (`prepare/results.json`):
+Five preparation-window medians, main -> final, Bowser configuration:
 
-| Source | Main / final Wasm bytes | Instructions | Faults |
+| Source | Unit Wasm bytes | Instructions | Window faults |
 | --- | ---: | ---: | ---: |
-| base.js | 1,474,466 / 285,280 (-80.7%) | 853,276,608 / 870,765,147 (+2.05%) | 15,604 / 15,086 |
-| typescript.js | 1,936,529 / 355,897 (-81.6%) | 1,297,064,023 / 1,321,590,351 (+1.89%) | 19,891 / 19,143 |
+| base.js | 285,280 -> 285,280 | 872,088,852 -> 874,930,162 (+0.33%) | 14,532 -> 14,403 (-129) |
+| typescript.js | 355,897 -> 355,897 | 1,323,222,716 -> 1,327,014,493 (+0.29%) | 18,699 -> 18,723 (+24) |
 
-Native text remains 4,096 bytes. CLI configuration shows the same instruction
-trend. Cycles: base 699.9M / 696.6M, TypeScript 1,152.8M / 1,086.2M; these
-windows had mean sibling load 19.2%, so do not infer a timing win from them.
+Seven-pair `rss-measure.py` results, main -> final:
 
-Seven paired whole-process `rss-measure.py` samples (`rss.json`), main/final:
+| Source | Least RSS KiB | Median process faults |
+| --- | ---: | ---: |
+| base.js | 75,456 -> 74,812 | 17,953 -> 17,865 |
+| typescript.js | 100,884 -> 100,728 | 25,096 -> 25,144 |
 
-| Source | RSS KiB (least) | Faults (median) | User ms | Sys ms |
+No resident-memory win is claimed: RSS differences are below host noise.
+The preceding sizing variant also reduced base preparation-window faults
+(14,557 -> 14,405), with TypeScript approximately neutral. Instruction cost
+increases slightly because the forecast adds a distinct-literal pass.
+
+Seven-run `vs-quickjs.py`, final / QuickJS-NG; **timings are contaminated**:
+
+| Case | Least RSS KiB | Faults | User ms | Sys ms |
 | --- | ---: | ---: | ---: | ---: |
-| print(0) | 33,004 / 35,660 | 2,186 / 2,093 | 7.83 / 6.79 | 5.96 / 5.87 |
-| base.js | 73,368 / 69,128 | 19,174 / 18,654 | 122.59 / 116.49 | 30.90 / 33.71 |
-| typescript.js | 98,704 / 98,632 | 26,399 / 25,637 | 180.52 / 168.17 | 44.95 / 48.86 |
+| base.js | 74,972 / 35,740 | 17,866 / 8,602 | 128.38 / 141.65 | 39.53 / 19.92 |
+| typescript.js | 100,440 / 67,736 | 25,140 / 16,640 | 205.58 / 206.29 | 47.72 / 33.77 |
+| page | 66,320 / 35,964 | 16,484 / 8,651 | 149.06 / 151.65 | 44.54 / 17.90 |
 
-Mean sibling load was 0.33%, maximum 1.96%. An earlier invocation supplied a
-relative work directory, disabling the runtime cache. Its uncached samples
-are discarded (`rss-discard-relative.log`); only absolute-path `rss-clean/`
-and `rss.json` are valid.
+Mean sibling activity during preparation/RSS/head-to-head was 14.6%/11.7%/
+11.4%. A strict quiet retry stopped after 73 attempted processes with an
+incomplete cohort (no accepted base samples); discard it for timing claims.
+The sys-time target is **not achieved**, and no CPU/wall speedup is claimed.
 
-`vs-quickjs.py`, seven samples, final / QuickJS (`vsq/vs-quickjs.json`):
-
-| Source | Wall ms | RSS MiB | Faults | User ms | Sys ms |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| base.js | 149 / 146 | 74.3 / 34.9 | 18,560 / 8,603 | 118.93 / 127.93 | 31.00 / 16.96 |
-| typescript.js | 224 / 217 | 99.0 / 66.2 | 25,564 / 16,639 | 175.31 / 183.97 | 44.89 / 31.93 |
-| page | 173 / 158 | 64.8 / 35.1 | 16,905 / 8,650 | 135.35 / 138.98 | 36.61 / 18.00 |
-
-Mean sibling load: main cohort 0%, final 0.80% (maximum 3%). Separate cohorts
-are sensitive to frequency and allocator variation; use the interleaved quiet
-comparison below for the target cases.
-
-Seven accepted interleaved samples per cell (`quiet/results.json`). Require
-CPU 19 and sibling 3 <=5.1% busy before launch, sibling <=5.1% during the
-whole process, and process CPU >=95% of elapsed time. Attempts: base main /
-final / Q 10 / 7 / 8; page 11 / 9 / 7. Medians except RSS (least):
-
-| Case | Main / final / QuickJS wall ms | User ms | Sys ms | RSS KiB | Faults |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| base | 148.50 / 142.22 / 143.03 | 112.80 / 109.25 / 125.89 | 34.84 / 33.95 / 16.94 | 76,036 / 75,992 / 35,792 | 19,086 / 18,561 / 8,604 |
-| page | 165.36 / 161.94 / 150.81 | 132.31 / 125.60 / 132.53 | 35.86 / 38.70 / 17.03 | 66,436 / 66,292 / 35,952 | 17,100 / 17,060 / 8,652 |
-
-The wire-byte and probe-fault reductions are repeatable. There is no general
-RSS improvement: the paired base reduction does not repeat in quiet or
-head-to-head runs. Page faults improve only slightly with the jemalloc CLI.
-The sys-time target is **not achieved**: final quiet sys time exceeds QuickJS
-plus 5 ms by 12.01 ms (base) and 16.67 ms (page).
+Probe `.text + .rodata`: 47,336,368 -> 47,357,552 bytes (+0.045%);
+CLI: 60,451,808 -> 60,460,128 (+0.014%). Payload data remains 4,445,732
+bytes for base and 5,591,928 bytes for TypeScript, separate from unit Wasm.
 
 ## Validation and next step
 
-- Five focused relocation unit tests pass on final source: v1/v2 logical and
-  linking equivalence, all kinds, full-width/backward/unaligned/duplicate
-  addresses, run compression, compact/wide IR equality, malformed records.
-- Final encode-checked threshold-2 filtered corpus: eight cases, 140 interpreter
-  entries, 36 native compilations, zero failures; default and unoptimized.
-- Independent infinity filtered corpus: eight cases, zero regressions, no heat
-  promotions, first-use native contexts or first-call native bodies.
-- Packed direct-data equivalence and independent native relocation/reflection
-  tests pass. Filter: `tier0-name-indices,tier0-class-discovery,`
-  `tier0-named-site-closures,tier0-suspension.js`.
-- `git diff --check` and `scripts/agents.py check --path .` pass. No checkpoint
-  gates, full corpora, full lib suite or Test262 were run by this lane.
-- Main/final ELF text+rodata: probe 47,202,928 / 47,245,168 bytes (+0.089%);
-  CLI 60,244,832 / 60,334,816 (+0.149%), including inherited changes.
+- Final library suite: 423 passed, 0 failed, 20 ignored (128.23 s).
+- Encode-checked filtered corpus, threshold 2: 12 variants, 416 interpreter
+  entries, 2 compilations, zero failures; both optimization variants.
+- Independent filtered corpus, infinity: 12 variants, zero regressions and
+  no below-threshold native compilation.
+- Focused whole-module JS regressions: 6 passed across default/unoptimized.
+- Packed-data byte oracle includes 400 leaf bodies and 160 Unicode/surrogate
+  bodies, comparing bytes, names, relocations, sites and nonzero descriptor IDs.
+- `git diff --check` and `scripts/agents.py check --path .` pass.
+- No checkpoint gates, full corpora or Test262 were run in this lane.
 
-Integrator Test262 directories: `language/expressions/function` and
-`language/statements/class`. Integrator should run the full lib checks and
-normal lane gates. The next sys-time step is fresh fault-site attribution on
-v2: eliminating 81% of unit Wasm saves only ~520 of ~19k probe faults and
-~40–60 page faults, so the remaining data/frontend working set needs evidence
-before choosing another representation or ownership change.
+Corpus filters: `tier0-packed-placement,tier0-packed-leaf-headers,`
+`tier0-name-indices,tier0-linked-units.js,tier0-direct-tagged-templates.js,`
+`tier0-direct-regexp-literals.js`.
+Integrator Test262 directories: `language/expressions/function`,
+`language/statements/class`, `language/expressions/template-literal`.
+
+This is a small base fault reduction, with a measured instruction tradeoff;
+TypeScript is essentially neutral on faults. Refresh fault attribution before
+further packing changes: removing this copy eliminated only 129 window faults,
+while guest payload copies, canonical-name ownership and fixed runtime costs
+remain. There is no evidence that additional wire compression closes the
+remaining roughly 20 ms base / 27 ms page observed sys gap to QuickJS.
