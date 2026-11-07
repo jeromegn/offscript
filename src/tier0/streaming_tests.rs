@@ -34,7 +34,7 @@ fn snapshots(source: &str, bodies: &[u32]) {
                 stack.push(body);
                 actual.insert(body, Vec::new());
             }
-            StatementEvent::Statement { body, statement } => {
+            StatementEvent::Statement { body, statement, .. } => {
                 assert_eq!(stack.last(), Some(&body));
                 actual.get_mut(&body).unwrap().push(format!("{statement:?}"));
             }
@@ -163,4 +163,90 @@ fn streaming_parser_callbacks_can_parse_independent_sources() {
     assert!(result.diagnostics.is_empty());
     assert!(!result.needs_full_parse);
     assert_eq!(calls, 5);
+}
+
+#[test]
+fn streaming_parser_keeps_deferred_packets_until_statement_callback() {
+    use oxc_allocator::CloneIn;
+    let source = "var first = function(a) { return a + external; }; function second(b) { let local = b; return () => local + first; }";
+    let arena = Allocator::new();
+    let mut functions = 0;
+    let mut scopes_seen = 0;
+    let parsed = Parser::new(&arena, source, SourceType::script())
+        .with_options(oxc_parser::ParseOptions {
+            preparse_function_body: Some(super::preparse::summarize_function),
+            preparse_syntax_only: true,
+            ..crate::early_errors::options(Default::default())
+        }).parse_statements(&[], &mut |event| {
+            if let StatementEvent::Statement { statement, scopes, functions: leaves, names, .. } = event {
+                assert!(!scopes.is_empty());
+                assert!(scopes.windows(2).all(|w| w[0].span.start < w[1].span.start));
+                functions += leaves.len();
+                scopes_seen += scopes.len();
+                assert!(names.iter().all(|name| !name.is_empty()));
+                assert!(scopes.iter().flat_map(|p| &p.references).any(|(id, _)| id.name == "external" || id.name == "first"));
+                // The callback can use the production semantic builder before
+                // packet references and statement storage are retired together.
+                let scratch = Allocator::new();
+                let mut program = Parser::new(&scratch, "", SourceType::script()).parse().program;
+                program.source_text = source;
+                program.body.push(statement.clone_in(&scratch));
+                let checked = crate::early_errors::semantics(Default::default())
+                    .with_preparsed_scopes(scopes).build(&program);
+                assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+                assert!(checked.semantic.scoping().symbols_len() > 0);
+            }
+        }).unwrap();
+    assert!(!parsed.needs_full_parse);
+    assert!(parsed.diagnostics.is_empty());
+    assert_eq!(functions, 3);
+    assert_eq!(parsed.preparsed_functions, functions);
+    assert!(scopes_seen >= functions);
+}
+
+#[test]
+fn streaming_parser_preserves_selected_lists_inside_preparsable_ancestors() {
+    let source = "function outer() { function inner() { var value = 1; return value; } return inner; }";
+    let body = source.find("{ var").unwrap() as u32;
+    let arena = Allocator::new();
+    let mut selected_statements = 0;
+    let parsed = Parser::new(&arena, source, SourceType::script())
+        .with_options(oxc_parser::ParseOptions {
+            preparse_function_body: Some(super::preparse::summarize_function),
+            preparse_syntax_only: true,
+            ..crate::early_errors::options(Default::default())
+        }).parse_statements(&[body], &mut |event| {
+            if let StatementEvent::Statement { body: Some(at), .. } = event {
+                assert_eq!(at, body);
+                selected_statements += 1;
+            }
+        }).unwrap();
+    assert!(!parsed.needs_full_parse);
+    assert!(parsed.diagnostics.is_empty());
+    assert_eq!(selected_statements, 2);
+}
+
+#[test]
+fn streaming_parser_bounds_deferred_packet_storage() {
+    let source = "var f = function(a) { return a + external; };\n".repeat(10_000);
+    let arena = Allocator::new();
+    let mut callbacks = 0;
+    let parsed = Parser::new(&arena, &source, SourceType::script())
+        .with_options(oxc_parser::ParseOptions {
+            preparse_function_body: Some(super::preparse::summarize_function),
+            preparse_syntax_only: true,
+            ..crate::early_errors::options(Default::default())
+        }).parse_statements(&[], &mut |event| {
+            if let StatementEvent::Statement { scopes, functions, .. } = event {
+                assert_eq!(scopes.len(), 1);
+                assert_eq!(functions.len(), 1);
+                callbacks += 1;
+            }
+        }).unwrap();
+    assert!(!parsed.needs_full_parse);
+    assert!(parsed.diagnostics.is_empty());
+    assert_eq!(callbacks, 10_000);
+    assert_eq!(parsed.preparsed_functions, callbacks);
+    assert!(arena.used_bytes() < 8192, "stable arena grew: {}", arena.used_bytes());
+    assert!(parsed.peak_statement_bytes < 8192);
 }

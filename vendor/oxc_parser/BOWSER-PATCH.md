@@ -36,3 +36,10 @@ statements in separate arenas, leaving lexer spellings and parent vectors in
 stable storage. Consumers may retire regions only after all whole-AST analysis
 and each affected statement/descendant visit has finished; see the unsafe
 contract in `statement_regions.rs` and `docs/mem-prep.md`.
+
+`parse_statements` keeps general deferred-body preparsing enabled. Its statement
+callback borrows that statement's sorted scope packets, deferred function ranges
+and static names; the parser drops those buffers before resetting statement
+scratch. Selected lists (including selected descendants of a preparsable parent)
+remain eager. The callback must own any retained facts and discard speculative
+results after diagnostics, a rewind or a missing selected list.

@@ -85,6 +85,7 @@ impl<'a, C: Config> ParserImpl<'a, C> {
                 parent
             });
             let statement_start = self.cur_start();
+            let packet_marks = (self.preparsed_scopes.len(), self.preparsed_functions.len(), self.preparsed_names.len());
             let stream_parent = statement_arena.as_ref().map(|arena| {
                 let parent = self.ast.allocator();
                 // SAFETY: scratch is boxed for this list's lifetime, and the
@@ -159,7 +160,7 @@ impl<'a, C: Config> ParserImpl<'a, C> {
             }
             if let Some(stream) = stream {
                 let span = stmt.span();
-                stream.event(crate::StatementEvent::Statement { body: body_start, statement: &stmt });
+                self.publish_streamed_statement(body_start, &stmt, packet_marks);
                 self.finish_streamed_statement(Span::new(statement_start, u32::MAX));
                 drop(stmt);
                 statement_arena.as_mut().unwrap().reset(stream, span.end);
