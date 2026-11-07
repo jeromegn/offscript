@@ -69,6 +69,28 @@ impl<'a> Facts<'a> {
                 && call.arguments.iter().all(|a| a.as_expression().is_some_and(|e| self.expression(e))),
             Expression::ArrayExpression(array) => array.elements.iter().all(|element| matches!(element, ArrayExpressionElement::Elision(_))
                 || element.as_expression().is_some_and(|e| self.expression(e))),
+            Expression::ObjectExpression(object) => object.properties.iter().all(|property| match property {
+                ObjectPropertyKind::SpreadProperty(spread) => self.expression(&spread.argument),
+                ObjectPropertyKind::ObjectProperty(property) => {
+                    if property.method || property.kind != PropertyKind::Init
+                        || property.shorthand && !matches!(property.value, Expression::Identifier(_)) { return false; }
+                    match &property.key {
+                        PropertyKey::StaticIdentifier(id) => {
+                            // Proto setters and duplicate-proto early errors
+                            // retain the complete semantic validation path.
+                            if id.name == "__proto__" { return false; }
+                            self.names.push(id.name.as_str());
+                        }
+                        PropertyKey::StringLiteral(string) => {
+                            let Some(name) = string.value.as_str() else { return false; };
+                            if name == "__proto__" || self.source[string.span.start as usize..string.span.end as usize].contains('\\') { return false; }
+                            self.names.push(name);
+                        }
+                        key => if !key.as_expression().is_some_and(|e| self.expression(e)) { return false; },
+                    }
+                    self.expression(&property.value)
+                }
+            }),
             Expression::ParenthesizedExpression(parenthesized) => self.expression(&parenthesized.expression),
             _ => false,
         }

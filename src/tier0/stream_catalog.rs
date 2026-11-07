@@ -70,6 +70,8 @@ pub(super) fn prepare_fragments(source: &str, bodies: &[u32], automatic: bool, l
         list
     }));
     let mut reusable = Scoping::default();
+    let mut reusable_catalog = FunctionCatalog::default();
+    let mut catalog_scratch = None;
     let mut output = Replay::default();
     let mut stack = Vec::new();
     let mut failure = None;
@@ -213,8 +215,9 @@ pub(super) fn prepare_fragments(source: &str, bodies: &[u32], automatic: bool, l
         if !checked.diagnostics.is_empty() { failure = Some("stream statement early error"); return; }
         let mut scopes = checked.semantic.into_scoping();
         let root = stream_scope::context_root(header, body);
-        let (mut catalog, mut names) = FunctionCatalog::build_streamed(source, header, &scopes, packets,
-            body.map(|_| u32::MAX - 1), statements);
+        let scratch = catalog_scratch.get_or_insert_with(crate::preparation_memory::Catalog::new);
+        let (mut catalog, mut names) = FunctionCatalog::build_streamed_reusing(source, header, &scopes, packets,
+            body.map(|_| u32::MAX - 1), statements, std::mem::take(&mut reusable_catalog), scratch);
         if let Err(reason) = stream_scope::collect_catalog(&mut summary, list, root, &scopes, statement, &catalog) {
             failure = Some(reason); return;
         }
@@ -230,7 +233,8 @@ pub(super) fn prepare_fragments(source: &str, bodies: &[u32], automatic: bool, l
         if let Err(reason) = consume(list, &summary, &mut catalog, &scopes, statement, functions, packets, declarations) {
             failure = Some(reason);
         }
-        drop(catalog);
+        reusable_catalog = catalog.recycle_streamed();
+        scratch.clear_streamed();
         scopes.clear_for_reuse(2 << 20);
         if scopes.reusable_capacity_bytes() <= 2 << 20 { reusable = scopes; }
     };

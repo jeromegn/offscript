@@ -159,7 +159,7 @@ struct Build<'s, 'a> {
     context_barriers: Vec<usize>,
     synthetic_scopes: Vec<u32>,
     // Captures are assembled once, then flattened without per-function maps.
-    buffers: crate::preparation_memory::Catalog,
+    buffers: &'s mut crate::preparation_memory::CatalogBuffers,
     static_names: Option<PreparationNames<'a>>,
     collect_declarations: bool,
     preparsed_scopes: &'a [oxc_ast::preparse::ScopeSummary<'a>],
@@ -785,6 +785,21 @@ impl FunctionCatalog {
         (catalog, names.unwrap())
     }
     fn build_inner<'a>(source: &str, program: &'a Program<'a>, semantic: &Scoping, static_names: Option<PreparationNames<'a>>, direct: bool, preparsed_scopes: &'a [oxc_ast::preparse::ScopeSummary<'a>], streamed_statements: Option<(Option<u32>, &'a [Statement<'a>])>) -> (Self, Option<PreparationNames<'a>>) {
+        let mut buffers = crate::preparation_memory::Catalog::new();
+        Self::build_reusing(source, program, semantic, static_names, direct, preparsed_scopes, streamed_statements, Self::default(), &mut buffers)
+    }
+    pub(crate) fn build_streamed_reusing<'a>(source: &str, program: &'a Program<'a>, semantic: &Scoping,
+        packets: &'a [oxc_ast::preparse::ScopeSummary<'a>], body: Option<u32>, statements: &'a [Statement<'a>],
+        catalog: Self, buffers: &mut crate::preparation_memory::CatalogBuffers,
+    ) -> (Self, PreparationNames<'a>) {
+        let (catalog, names) = Self::build_reusing(source, program, semantic, Some(PreparationNames::default()), true,
+            packets, Some((body, statements)), catalog, buffers);
+        (catalog, names.unwrap())
+    }
+    fn build_reusing<'a>(source: &str, program: &'a Program<'a>, semantic: &Scoping, static_names: Option<PreparationNames<'a>>, direct: bool,
+        preparsed_scopes: &'a [oxc_ast::preparse::ScopeSummary<'a>], streamed_statements: Option<(Option<u32>, &'a [Statement<'a>])>,
+        catalog: Self, buffers: &mut crate::preparation_memory::CatalogBuffers,
+    ) -> (Self, Option<PreparationNames<'a>>) {
         #[cfg(test)]
         let check_legacy = std::env::var_os("FERROSCRIPT_CATALOG_CHECK_LEGACY").is_some();
         // Root bindings and unresolved spellings are distinct and disjoint.
@@ -795,7 +810,7 @@ impl FunctionCatalog {
         let name_capacity = root_names.max((semantic.symbols_len() + unresolved).min(256));
         let mut build = Build {
             source,
-            catalog: Self::default(),
+            catalog,
             semantic,
             names: HashMap::with_capacity(name_capacity),
             scope_stack: Vec::new(),
@@ -804,7 +819,7 @@ impl FunctionCatalog {
             delayed: 0,
             context_barriers: Vec::new(),
             synthetic_scopes: Vec::new(),
-            buffers: crate::preparation_memory::Catalog::new(),
+            buffers,
             static_names,
             collect_declarations: direct,
             preparsed_scopes,
