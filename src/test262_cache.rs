@@ -562,7 +562,7 @@ mod tests {
         let cache = DiskCache::new(&dir.path, &dir.root).unwrap();
         let workers = (1..=4)
             .map(|worker| {
-                Command::new(std::env::current_exe().unwrap())
+                Command::new(crate::units::testing::executable())
                     .args([
                         "--exact",
                         "test262_cache::tests::child_process_writer",
