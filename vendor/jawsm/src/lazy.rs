@@ -85,6 +85,14 @@ pub struct LazyCandidate {
     pub initializers: bool,
 }
 
+/// Compile-local ordinary lazy creation facts from the checked oxc catalog.
+pub struct OxcLazyCandidate {
+    pub candidate: LazyCandidate,
+    pub identity: (u64, u32),
+    pub start: u32,
+    pub end: u32,
+}
+
 /// A small native creation sequence called directly by an interpreted frame.
 /// It is never materialized as a JavaScript Function or entered via its protocol.
 #[derive(Clone, Debug)]
@@ -149,6 +157,37 @@ pub fn undefined_is_constant(script: &Script, interner: &Interner) -> bool {
 }
 
 impl WasmTranslator {
+    /// Emit the ordinary lazy body without a compatibility AST or source scan.
+    /// Creation itself is shared with eager oxc closures (names, arrows, sites).
+    pub(crate) fn oxc_lazy_stub(&mut self, candidate: OxcLazyCandidate, name: Option<&str>, strict: bool, arity: i32) -> (String, i32) {
+        let id = u32::try_from(self.lazy_stubs.len()).expect("lazy stub count");
+        let source_id = std::num::NonZeroU32::new(id.checked_add(1).expect("lazy source id")).unwrap();
+        let function = self.gen_function_name(name.map(str::to_owned));
+        self.translated_functions.push(function.clone());
+        let mut stub = WatFunction::new(function.clone());
+        stub.add_param("$parentScope", &WasmType::r#ref("$Scope"));
+        stub.add_param("$this", &WasmType::Anyref);
+        stub.add_param("$arguments", &WasmType::r#ref("$JSArgs"));
+        stub.add_param("$meta", &WasmType::Anyref);
+        stub.set_results(vec![WasmType::Anyref]);
+        stub.add_instructions(vec![
+            W::local_get("$parentScope"), W::local_get("$this"),
+            W::local_get("$arguments"), W::local_get("$meta"),
+            W::global_get("$current_function"), W::i32_const(id as i32),
+            W::i32_const(LAZY_CODE_PLACEHOLDER), W::call(LAZY_ENTER),
+        ]);
+        self.module.add_function(stub);
+        let free_ids = candidate.candidate.free.iter().map(|&name| self.add_symbol(name)).collect();
+        self.lazy_stubs.push(LazyStub {
+            id, candidate: candidate.candidate.candidate, function: function.clone(),
+            free: candidate.candidate.free, free_ids, enclosing_strict: self.strict,
+            strict, expected_arguments: arity, initializers: false, context: None,
+        });
+        let site = self.source_table.oxc_lazy_site(candidate.identity, candidate.start, candidate.end, arity, source_id);
+        self.source_table.record_function(&function, site);
+        (function, site)
+    }
+
     /// The data offset of `name` as a binding key, adding it if needed.
     pub fn name_key(&mut self, name: &str) -> i32 {
         let sym = self.interner.get_or_intern(name);

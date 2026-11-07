@@ -143,6 +143,11 @@ impl SourceTable {
         self.site(script, start, end, arity, None)
     }
 
+    pub(crate) fn oxc_lazy_site(&mut self, identity: (u64, u32), start: u32, end: u32, arity: i32, id: NonZeroU32) -> i32 {
+        let script = self.script(identity);
+        self.site(script, start, end, arity, Some(id))
+    }
+
     fn script(&mut self, identity: (u64, u32)) -> usize {
         self.scripts.iter().position(|known| *known == identity).unwrap_or_else(|| {
             self.scripts.push(identity);

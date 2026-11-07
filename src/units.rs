@@ -1081,8 +1081,8 @@ fn compile_unit_inner(
         manifest.version == VERSION && manifest.fingerprint == runtime.fingerprint,
         "stale runtime manifest"
     );
-    if lazy.is_none() && crate::oxc_native::eager_enabled() {
-        if let Some(artifact) = compile_oxc_unit(runtime, sources, hook, page)? {
+    if !lazy.is_some_and(|policy| policy.tier_threshold.is_some_and(|threshold| threshold != 0)) && crate::oxc_native::eager_enabled() {
+        if let Some(artifact) = compile_oxc_unit(runtime, sources, hook, page, lazy)? {
             return Ok(artifact);
         }
     }
@@ -1205,11 +1205,11 @@ fn compile_unit_inner(
 /// Eager units need no compatibility AST. Retain checked oxc syntax only until
 /// lowering completes; layout collection borrows that same syntax first.
 fn compile_oxc_unit(runtime: &Runtime, sources: &[&str], hook: &mut impl FnMut(&mut WasmTranslator, usize),
-    page: bool) -> Result<Option<crate::Artifact>> {
+    page: bool, policy: Option<&crate::lazy::LazyOptions>) -> Result<Option<crate::Artifact>> {
     let arena = oxc_allocator::Allocator::default();
     let mut scripts = Vec::with_capacity(sources.len());
     for source in sources {
-        let Some(script) = crate::oxc_native::Script::prepare(&arena, source)? else { return Ok(None) };
+        let Some(script) = crate::oxc_native::Script::prepare_tracked(&arena, source, policy.is_some())? else { return Ok(None) };
         scripts.push(script);
     }
     let mut translator = crate::timings::time("fork runtime view", || -> Result<_> {
@@ -1218,7 +1218,30 @@ fn compile_oxc_unit(runtime: &Runtime, sources: &[&str], hook: &mut impl FnMut(&
     translator.direct_eval = true;
     translator.oxc_eager_metadata = Some(crate::oxc_native::eager_metadata);
     detach_runtime_bodies(&mut translator.module);
-    if crate::layout::active() {
+    let mut selection = crate::lazy::Selection::default();
+    let mut native = Vec::new();
+    let mut facts = Vec::new();
+    let mut identities = Vec::new();
+    if let Some(policy) = policy {
+        for (index, (source, script)) in sources.iter().zip(&mut scripts).enumerate() {
+            let identity = script.source_identity();
+            identities.push(Some(identity));
+            native.push(crate::lazy::oxc::select(&script.program, &script.catalog, source, index,
+                identity, policy, &mut translator.interner, &mut selection));
+            let nested = *selection.nested.last().expect("script lazy facts");
+            facts.push((nested && !script.catalog.bindings.iter().any(|binding| script.catalog.name(binding.name) == "undefined"), nested));
+            if let Some(names) = script.static_names.take() {
+                names.for_each(|units, _| {
+                    let name = translator.interner.get_or_intern(units);
+                    translator.add_identifier(&boa_ast::expression::Identifier::new(name));
+                });
+            }
+        }
+    }
+    let mut native = native.into_iter();
+    // Ordinary lazy units already placed their canonical-name prefix above.
+    // Preserve their existing no-follow boundary for memory layout hints.
+    if policy.is_none() && crate::layout::active() {
         let manifest = &runtime.manifest;
         let table_base = manifest.tables.get("$fs_js_code_table").map_or(0, |table| table.functions.len());
         if let Some(hints) = crate::layout::begin_oxc_unit(&manifest.id, option_bits(runtime.options), table_base,
@@ -1232,7 +1255,9 @@ fn compile_oxc_unit(runtime: &Runtime, sources: &[&str], hook: &mut impl FnMut(&
         for (index, mut script) in scripts.into_iter().enumerate() {
             hook(&mut translator, index);
             translator.lazy_script = index as u32;
+            translator.oxc_lazy_candidates = native.next().unwrap_or_default();
             script.translate(&mut translator, &arena)?;
+            translator.oxc_lazy_candidates = HashMap::new();
             if page {
                 ensure!(translator.function_stack.len() == 1, "unbalanced top level");
                 translator.exit_function();
@@ -1243,7 +1268,8 @@ fn compile_oxc_unit(runtime: &Runtime, sources: &[&str], hook: &mut impl FnMut(&
         Ok(())
     })?;
     drop(arena);
-    finish_unit(translator, runtime, runtime.baseline_globals()?, page.then(|| sources.len() - 1), None, sources, None).map(Some)
+    let lazy = policy.map(|options| LazyUnit { selection, scripts: facts, options, identities });
+    finish_unit(translator, runtime, runtime.baseline_globals()?, page.then(|| sources.len() - 1), lazy, sources, None).map(Some)
 }
 
 struct DirectProgram {
@@ -1902,8 +1928,10 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     let mut digest = sha2::Sha256::new();
     digest.update(format!("ferroscript lazy {VERSION} {} {:03x} {} {}", variant.name(), option_bits(options), lazy.batch_bytes, lazy.min_bytes));
     if let Some(threshold) = lazy.tier_threshold {
-        digest.update(b" tier0-preparse-arguments-bootstrap-text-oxc-v87\0");
+        digest.update(b" tier0-preparse-arguments-bootstrap-text-oxc-v90\0");
         digest.update(threshold.to_le_bytes());
+    } else if crate::oxc_native::eager_enabled() {
+        digest.update(b" ordinary-lazy-oxc-v3\0");
     }
     if let crate::lazy::BatchPolicy::Adaptive { target_batches, max_bytes } = lazy.batch_policy {
         digest.update(b" adaptive-source-batches-v1\0");
@@ -3734,9 +3762,11 @@ impl Runtime {
                 source.into()
             }
         };
-        if lazy.is_none() && crate::oxc_native::eager_enabled() {
+        if (lazy.is_none() || (request.kind == DynamicKind::Script
+            && !lazy.is_some_and(|policy| policy.tier_threshold.is_some_and(|threshold| threshold != 0))))
+            && crate::oxc_native::eager_enabled() {
             let arena = oxc_allocator::Allocator::default();
-            if let Some(script) = crate::oxc_native::Script::prepare(&arena, &source)
+            if let Some(script) = crate::oxc_native::Script::prepare_tracked(&arena, &source, track || lazy.is_some())
                 .map_err(|error| if error.is::<crate::oxc_native::Syntax>() { DynamicError::Syntax(error.to_string()) } else { unsupported(error) })? {
                 let shown = match request.kind {
                     DynamicKind::Eval | DynamicKind::Script | DynamicKind::ScopedFunction => None,
@@ -3746,7 +3776,7 @@ impl Runtime {
                     text, at: (2 + request.kind.prefix().len()) as u32, inserted: "anonymous".len() as u32,
                 }) };
                 return compile_dynamic_unit(self, request, Unit::OxcScript(script, &arena), text,
-                    Interner::default(), track, relocatable, None).map_err(unsupported);
+                    Interner::default(), track, relocatable, lazy).map_err(unsupported);
             }
         }
         let prepared = if prepare {
@@ -4047,6 +4077,14 @@ fn compile_dynamic_unit(
     }
     if lazy.is_some() { translator.module.unit_lazy_sites = Some(Vec::new()); }
     let mut lazy = lazy.map(|options| {
+        if let Some((script, _)) = &mut native_script {
+            let identity = script.source_identity();
+            let mut selection = crate::lazy::Selection::default();
+            translator.oxc_lazy_candidates = time("lazy selection", || crate::lazy::oxc::select(
+                &script.program, &script.catalog, text.parsed, 0, identity, options, &mut translator.interner, &mut selection));
+            let facts = (selection.nested[0] && !script.catalog.bindings.iter().any(|binding| script.catalog.name(binding.name) == "undefined"), selection.nested[0]);
+            return LazyUnit { selection, scripts: vec![facts], options, identities: vec![Some(identity)] };
+        }
         let script = script.expect("lazy selection uses the script frontend");
         let mut selection = time("lazy selection", || match catalogs.take() {
             Some(catalogs) if request.kind != DynamicKind::Script => crate::lazy::select_eval_catalogs(script, text.parsed, &translator.interner, options, catalogs),
@@ -4105,6 +4143,7 @@ fn compile_dynamic_unit(
             }
         })
     });
+    translator.oxc_lazy_candidates = HashMap::new();
     if !expected.is_empty() && (lowered.is_err() || !translator.lazy_blocked.is_empty()
         || !expected.is_subset(&translator.lazy_stubs.iter().map(|stub| stub.candidate).collect())) {
         return Err(RetryBoa.into());
@@ -4578,8 +4617,8 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
             contextual.push(';');
             wrapped = contextual;
         }
-        if program.tiered {
-            translator.tier0_template_context = Some((function.candidate.script, Some(request.id_base)));
+        if program.tiered || crate::oxc_native::eager_enabled() {
+            translator.tier0_template_context = program.tiered.then_some((function.candidate.script, Some(request.id_base)));
             let outer_names = || script.nested.then(|| program.free(id).iter()
                 .map(|(key, _)| store_name(&request.names, key))
                 .collect::<Option<Vec<_>>>()).flatten();
@@ -4596,7 +4635,7 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
                 continue;
             }
         }
-        if program.tiered && crate::oxc_native::stats() {
+        if (program.tiered || crate::oxc_native::eager_enabled()) && crate::oxc_native::stats() {
             eprintln!(
                 "ferroscript-oxc-native: fallback=body id={id} script={} bytes={}..{} kind={:?} preparation={preparation:?}",
                 function.candidate.script, function.candidate.start, function.candidate.end,
@@ -6151,11 +6190,12 @@ mod tests {
     fn lazy_coalesce_cold_and_native_replay_keep_semantics_and_policy_identity() {
         const CHILD: &str = "FERROSCRIPT_COALESCE_RUN_CHILD";
         let Ok(mode) = std::env::var(CHILD) else {
-            for enabled in [false, true] {
+            for (frontend, enabled) in [("oxc", false), ("oxc", true), ("boa", false), ("boa", true)] {
                 let status = std::process::Command::new(std::env::current_exe().unwrap())
                     .args(["--exact", "units::tests::lazy_coalesce_cold_and_native_replay_keep_semantics_and_policy_identity", "--nocapture"])
                     .env(CHILD, if enabled { "on" } else { "off" })
-                    .env("FERROSCRIPT_COALESCE_TEST_SOURCE", std::process::id().to_string())
+                    .env("FERROSCRIPT_EAGER_FRONTEND", frontend)
+                    .env("FERROSCRIPT_COALESCE_TEST_SOURCE", format!("{}-{frontend}", std::process::id()))
                     .env("FERROSCRIPT_LAZY_COALESCE", if enabled { "1" } else { "0" })
                     .env_remove("FERROSCRIPT_LAZY_BATCH_BYTES").env_remove("FERROSCRIPT_LAZY_TIER")
                     .status().unwrap();
@@ -6187,12 +6227,15 @@ mod tests {
                 "opposite-policy child artifacts must not satisfy this cold lookup");
             let artifact = compile_program_lazy(&source, options, &policy).unwrap();
             let program = artifact.lazy_program.as_ref().unwrap();
-            assert_eq!(program.functions(), 3);
+            // Oxc keeps class-side context eager; the compatibility frontend
+            // still selects overlapping method/key ranges and tests rejection.
+            let eager_class = overlapping && crate::oxc_native::eager_enabled();
+            assert_eq!(program.functions(), if eager_class { 1 } else { 3 });
             let merged = selected && !overlapping;
-            assert_eq!(program.batches(), if merged { 1 } else { 2 });
+            assert_eq!(program.batches(), if merged || eager_class { 1 } else { 2 });
             assert_eq!(program.coalesced, merged);
             assert_eq!(program.full_tier(), merged);
-            if overlapping {
+            if overlapping && !eager_class {
                 let mut spans: Vec<_> = program.owned().functions.iter().map(|f| (f.candidate.start, f.candidate.end)).collect();
                 spans.sort_unstable();
                 assert!(spans.windows(2).any(|pair| pair[1].0 < pair[0].1), "fixture must contain a real selected overlap");
@@ -6219,7 +6262,7 @@ mod tests {
                 assert_eq!(run.call(&mut store, ()).unwrap(), 0);
                 assert_eq!(store.data().stdout, b"coalesced ok\n");
                 let state = store.data().ferroscript().dynamic.as_ref().unwrap();
-                let requests = if overlapping { 2 } else { 1 };
+                let requests = if overlapping && !eager_class { 2 } else { 1 };
                 assert_eq!((state.lazy_native_hits, state.lazy_translation_attempts),
                     if visit == 0 { (0, requests) } else { (requests, 0) }, "cold compilation then true fresh-store native reuse");
             }
@@ -6350,6 +6393,7 @@ mod tests {
             let mut text = format!("// descriptor view test {}\n", std::env::var(SOURCE).unwrap());
             for i in 0..513 { text.push_str(&format!("function descriptorUnused{i}(n) {{ return n+{i}; }}\n")); }
             text.push_str("function descriptorOuter(seed) { return function descriptorInner(n) { 'use strict'; return seed+n; }; }\nvar makeDescriptor = descriptorOuter; var descriptorClosure = makeDescriptor(40);\nif (descriptorClosure(2) !== 42 || descriptorClosure(3) !== 43 || descriptorClosure.name !== 'descriptorInner' || descriptorClosure.length !== 1 || descriptorClosure.toString().indexOf('seed+n') < 0 || descriptorClosure === makeDescriptor(40)) throw new Error('descriptor semantics');\nprint('descriptor views ok');");
+            text.push_str("var descriptorCaptured = (function(seed) { return function() { return seed; }; })(40); if (descriptorCaptured() !== 40) throw new Error('descriptor capture');");
             let source = crate::script_sources::register_owned(text);
             let lazy = crate::lazy::LazyOptions::default();
             assert!(lazy.coalescing(), "exercise policy-on large legacy fallback");
@@ -6722,7 +6766,21 @@ print([lib.add(2, 3), lib.maker().map(function (f) { return f(3); }).join(""), l
                 })
                 .unwrap();
                 let plain = testing::units(Variant::Script, options, &[source]).remove(0);
-                assert_eq!(run(options, &unit.wasm), run(options, &plain), "{options:?}");
+                let expected = run(options, &plain);
+                assert_eq!(run(options, &unit.wasm), expected, "{options:?}");
+                // Lazy whole units canonicalize names before lowering and do
+                // not follow eager memory placements. Reusing an eager record
+                // must never overwrite that prefix with hinted literal data.
+                let policy = crate::lazy::LazyOptions::default();
+                let (lazy, _) = on_compiler_thread(|| {
+                    let runtime = runtime(Variant::Script, options)?;
+                    crate::layout::session(Some(record.clone()), ||
+                        runtime.compile_lazy_program(&[source, "__fsDrain();"], &policy))
+                }).unwrap();
+                let (store, _, code) = testing::start(options, &lazy.wasm, true);
+                let stdout = String::from_utf8(store.data().stdout.clone()).unwrap();
+                assert!(code.is_ok_and(|code| code == 0), "lazy layout unit failed: {stdout}");
+                assert_eq!(stdout, expected, "lazy follows eager record, {options:?}");
                 previous = Some(crate::layout::LayoutRecord::decode(&record.encode().unwrap()).unwrap());
                 records.push(record);
             }
