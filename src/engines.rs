@@ -174,29 +174,51 @@ pub(crate) fn defer(module: &mut WatModule) -> Result<()> {
     Ok(())
 }
 
-/// Compiled engine modules, per Wasmtime engine and engine index. A process
-/// normally has one engine; the few most recent are kept, so a process that
-/// creates many (tests) does not retain their code.
-static MODULES: Mutex<Vec<(wasmtime::Engine, Vec<Option<wasmtime::Module>>)>> = Mutex::new(Vec::new());
+/// Share reloadable optional modules between active stores. Once the last store
+/// releases one, a later realm maps its verified native disk artifact again.
+/// Cacheless modules retain the old bounded strong reuse policy. Bookkeeping is
+/// bounded to four engines; expired engine slots are removed on the next lookup.
+static MODULES: Mutex<Vec<(wasmtime::EngineWeak, Vec<Option<CachedModule>>)>> = Mutex::new(Vec::new());
 const CACHED_ENGINES: usize = 4;
+
+#[derive(Clone)]
+enum CachedModule {
+    Reloadable(wasmtime::ModuleWeak),
+    // Preserve reuse when the disk cache is absent or could not publish code.
+    Compiled(wasmtime::Module),
+}
+impl CachedModule {
+    fn new(module: &wasmtime::Module, reloadable: bool) -> Self {
+        if reloadable { Self::Reloadable(module.weak()) } else { Self::Compiled(module.clone()) }
+    }
+    fn get(&self) -> Option<wasmtime::Module> {
+        match self {
+            Self::Reloadable(weak) => weak.upgrade(),
+            Self::Compiled(module) => Some(module.clone()),
+        }
+    }
+}
 
 fn module(engine: &wasmtime::Engine, index: usize) -> Result<wasmtime::Module> {
     let mut modules = MODULES.lock().unwrap();
-    let position = match modules.iter().position(|(known, _)| wasmtime::Engine::same(known, engine)) {
+    modules.retain(|(known, _)| known.upgrade().is_some());
+    let position = match modules.iter().position(|(known, _)| {
+        known.upgrade().is_some_and(|known| wasmtime::Engine::same(&known, engine))
+    }) {
         Some(position) => position,
         None => {
             if modules.len() == CACHED_ENGINES {
                 modules.remove(0);
             }
-            modules.push((engine.clone(), vec![None; ENGINES.len()]));
+            modules.push((engine.weak(), vec![None; ENGINES.len()]));
             modules.len() - 1
         }
     };
-    if let Some(module) = &modules[position].1[index] {
-        return Ok(module.clone());
+    if let Some(module) = modules[position].1[index].as_ref().and_then(CachedModule::get) {
+        return Ok(module);
     }
-    let module = compile(engine, ENGINES[index])?;
-    modules[position].1[index] = Some(module.clone());
+    let (module, reloadable) = compile(engine, ENGINES[index])?;
+    modules[position].1[index] = Some(CachedModule::new(&module, reloadable));
     Ok(module)
 }
 
@@ -208,7 +230,7 @@ fn wasm(error: wasmtime::Error) -> anyhow::Error {
 /// in the private cache (`units::cached_engine_module`): mapped rather than
 /// read, under a name that binds this build, the engine's Wasm (SHA-256) and
 /// Wasmtime's compatibility hash, and retired with the build's runtime.
-fn compile(engine: &wasmtime::Engine, spec: &Spec) -> Result<wasmtime::Module> {
+fn compile(engine: &wasmtime::Engine, spec: &Spec) -> Result<(wasmtime::Module, bool)> {
     crate::units::cached_engine_module(engine, spec)
 }
 
@@ -295,6 +317,59 @@ pub(crate) fn link_host<T: crate::embedding::Host>(linker: &mut wasmtime::Linker
 #[cfg(test)]
 mod tests {
     use crate::units::{Runtime, Variant, instantiate, runtime_module};
+
+    #[test]
+    fn optional_modules_follow_the_last_store_lifetime() {
+        let mut config = crate::runtime_config();
+        config.compiler_inlining(wasmtime::Inlining::No);
+        let engine = wasmtime::Engine::new(&config).unwrap();
+        let engine_weak = engine.weak();
+        let first = wasmtime::Module::new(&engine, b"(module (memory (import \"env\" \"memory\") 1) (func (export \"answer\") (result i32) i32.const 42))").unwrap();
+        let cached = super::CachedModule::new(&first, true);
+        let weak = first.weak();
+        let second = cached.get().unwrap();
+        assert_eq!(first.text().as_ptr(), second.text().as_ptr(), "active modules share code");
+        let start = |module: &wasmtime::Module| {
+            let mut store = wasmtime::Store::new(&engine, ());
+            let imports: Vec<_> = module.imports().map(|import| {
+                let wasmtime::ExternType::Memory(ty) = import.ty() else {
+                    panic!("fixture imports only its placeholder memory");
+                };
+                wasmtime::Extern::Memory(wasmtime::Memory::new(&mut store, ty).unwrap())
+            }).collect();
+            let instance = wasmtime::Instance::new(&mut store, module, &imports).unwrap();
+            let answer = instance.get_typed_func::<(), i32>(&mut store, "answer").unwrap();
+            assert_eq!(answer.call(&mut store, ()).unwrap(), 42);
+            (store, answer)
+        };
+        let (one, _) = start(&first);
+        let (mut two, answer) = start(&second);
+        drop(first);
+        drop(second);
+        assert!(weak.upgrade().is_some(), "instances own their module");
+        drop(one);
+        assert!(weak.upgrade().is_some(), "the other store still owns its code");
+        assert_eq!(answer.call(&mut two, ()).unwrap(), 42);
+        let reused = cached.get().unwrap();
+        assert_eq!(weak.upgrade().unwrap().text().as_ptr(), reused.text().as_ptr());
+        drop(reused);
+        drop(two);
+        // TypedFunc owns its FuncType/Engine independently of the store.
+        drop(answer);
+        assert!(weak.upgrade().is_none(), "the cache must not root idle native code");
+        assert!(cached.get().is_none());
+        // Without a disk artifact, retain the old bounded reuse policy.
+        let reloaded = wasmtime::Module::new(&engine, b"(module)").unwrap();
+        let fallback = super::CachedModule::new(&reloaded, false);
+        let fallback_weak = reloaded.weak();
+        drop(reloaded);
+        assert!(fallback.get().is_some());
+        assert!(fallback_weak.upgrade().is_some());
+        drop(fallback);
+        assert!(fallback_weak.upgrade().is_none());
+        drop(engine);
+        assert!(engine_weak.upgrade().is_none(), "weak bookkeeping must not root engines");
+    }
 
     #[test]
     fn embedded_engine_hashes_match_content() {

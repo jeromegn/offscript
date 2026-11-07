@@ -5078,14 +5078,16 @@ fn program_key(sources: &[&str]) -> String {
 /// code, and retired with the build's runtime (its name carries the build's
 /// tokens: a patched Wasmtime of the same version would otherwise reuse
 /// native code another build compiled).
-pub(crate) fn cached_engine_module(engine: &wasmtime::Engine, spec: &crate::regex_engine::Spec) -> Result<wasmtime::Module> {
+// The flag confirms a native cache hit or successful artifact publication.
+// Cacheless hosts must keep their bounded strong in-process cache.
+pub(crate) fn cached_engine_module(engine: &wasmtime::Engine, spec: &crate::regex_engine::Spec) -> Result<(wasmtime::Module, bool)> {
     let key = spec.key();
     let store = FileStore::open();
     let name = build_tokens()
         .map(|(_, current)| format!("runtime-engine-{key}{current}-{}-{:016x}.cwasm", spec.module_hash(), engine_hash(engine)));
     if let (Some(store), Some(name)) = (&store, &name) {
         if let Some(module) = map_native(engine, store, name) {
-            return Ok(module);
+            return Ok((module, true));
         }
     }
     let phase = match key {
@@ -5096,12 +5098,10 @@ pub(crate) fn cached_engine_module(engine: &wasmtime::Engine, spec: &crate::rege
     };
     let module = crate::timings::time(phase, || wasmtime::Module::new(engine, spec.module()))
         .map_err(|error| anyhow::anyhow!("{error:#}"))?;
-    if let (Some(store), Some(name)) = (&store, &name) {
-        if let Ok(bytes) = module.serialize() {
-            let _ = store.write(name, &bytes);
-        }
-    }
-    Ok(module)
+    let reloadable = if let (Some(store), Some(name)) = (&store, &name) {
+        module.serialize().ok().is_some_and(|bytes| bytes.len() as u64 <= NATIVE_LIMIT && store.write(name, &bytes).is_ok())
+    } else { false };
+    Ok((module, reloadable))
 }
 
 /// The compiled module for an artifact (a program unit or a whole module):

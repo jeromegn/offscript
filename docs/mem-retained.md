@@ -1,123 +1,127 @@
-# Bowser floor: metadata-only embedding preparation
+# Optional-engine native cache follows active stores
 
 ## Floor split first
 
-Paired warmed print snapshots at the probe's JSON write, before dropping live
-objects, show the following resident mappings (MiB):
+Final paired print(0) snapshots, KiB resident at the probe's JSON write:
 
-| Category | Owned API | Adopted API |
+| Residency | Control | Candidate |
 | --- | ---: | ---: |
-| Host executable text | 11.69 | 11.97 |
-| Native Wasm executable mappings | 5.96 | 5.44 |
-| System executable mappings | 1.70 | 1.73 |
-| Anonymous mappings excluding guest memory | 4.24 | 2.75 |
-| Guest linear memory and GC | 0.75 | 0.75 |
-| Other mapped data, including private COW pages | 9.52 | 7.43 |
-| Total snapshot residency | 33.86 | 30.06 |
+| Host executable text | 12,380 | 12,340 |
+| Native Wasm text | 6,172 | 4,516 |
+| System executable text | 1,736 | 1,796 |
+| Host anonymous/COW, including file-mapping COW | 5,092 | 5,056 |
+| Guest linear memory and GC | 740 | 740 |
+| Other file-backed data | 8,340 | 6,292 |
+| Total snapshot | 34,460 | 30,740 |
 
-The separate 1,528 KiB anonymous runtime-image allocation disappears. Other
-file-mapping residency varies; only that image allocation is attributed. Guest
-linear memory includes file-backed COW initialization. These are mapping
-residency snapshots, not process peaks or requested allocation bytes. The
-LD_PRELOAD observer only copies `/proc/self/smaps` on the first stdout write;
-performance measurements do not load it. Scratch: `target/floor-native/`.
+**Nine optional-engine mappings, 2,180 KiB resident / 2,612 KiB virtual,
+become zero.** Their RX pages account for 1,656 KiB and their other mapped
+pages for 524 KiB. This release is attributable; the remaining file-residency
+difference varies and is not attributed. Anonymous residency barely changes:
+freeing module metadata does not establish that malloc returned its capacity.
+These snapshots count all resident mappings, not requested allocation bytes
+or process peaks. The LD_PRELOAD observer copies smaps on the first stdout
+write; measurements do not load it. Scratch: `target/floor-tables/`.
 
-**The 24 MiB / 1.2k-fault target remains unmet. Peak RSS remains noisy; no
-reliable peak-RSS or broad speed win is claimed.** This change removes a
-retained image and reduces startup faults when the embedder adopts the API.
+**The 24 MiB / 1.2k-fault floor target remains unmet.** Print peak differences
+are below the host's roughly 3 MiB uncertainty. No reliable print peak or
+process-fault win is claimed. Warmup still loads all four engines into one
+Store; releasing them afterward cannot undo that earlier peak.
 
-## Change and adoption
+## Change and ownership
 
-`units::runtime_preparation` returns a cloneable `RuntimePreparation` handle
-with immutable manifest access and ordinary/lazy/page/dynamic compilation.
-`handle.module(engine)` loads native code without an owned runtime Wasm Vec;
-`handle.prepare_tier0_entry(engine, full)` prepares the fixed entry.
-See [embedding-runtime-preparation.md](embedding-runtime-preparation.md).
+The optional-engine cache previously rooted native code, decoded metadata,
+types and Engines after the last Store was gone. Reloadable modules now have
+weak Module references, keyed by weak exact Engine identity. Active Stores
+continue sharing the same Module; their instances own it until released.
+A later realm reloads the verified native artifact after the last owner drops.
 
-The old `runtime()` and mutable `Runtime.wasm` API are unchanged. Asking for
-that owned view still materializes its Vec; asking for the preparation handle
-afterward reuses it. Metadata-first and owned-first requests keep their prior
-identity and independence rules. No new global cache or Wasm format is added.
+The Wasmtime fork exposes `Module::weak()` / `ModuleWeak::upgrade()`, following
+its EngineWeak API. No new unsafe code, serialization format, unit identity,
+Wasm imports or host/Wasm crossings are introduced. Native cache identities,
+verification and ordinary compilation fallback remain unchanged.
 
-On a native-cache miss, compilation borrows a temporary read-only file mapping.
-If mapping fails it uses positional reads; cacheless metadata construction transfers its encoded Vec to the process
-image, which compilation borrows through an Arc. The temporary mapping/owner is released
-after compilation. The CLI's `script_runtime_module` adopts this fallback too.
-Native hits invoke no byte provider and add no image allocation or global lock.
+A successful native load/publication enables weak ownership. When a disk
+artifact is unavailable or publication fails, keep the prior bounded strong
+cache: cacheless hosts do not recompile engines for every sequential realm.
+Bookkeeping remains bounded to four Engines and four optional modules each;
+expired Engine slots are removed on lookup. Weak allocation/control blocks
+remain until their bounded slots are replaced, while their owned fields drop
+with the last strong reference. Hits add Arc upgrades at first engine use per
+Store; already-installed guest table entries need no cache lookup.
 
-**Bowser must adopt the new calls for the preparation-fault reduction.** The
-repository's `tier0_prepare` probe is unchanged and still uses the owned API.
-An uncommitted measurement copy changes only the API acquisition/module/entry
-calls and passes its manifest to the optional entry experiment. Engine warming,
-source ownership, compilation, instantiation, linking, and measured phases are
-preserved. Its generator and source are under `target/floor-native/`.
-
-Optional engines are already lazy, and native artifacts are already mapped.
-The probe deliberately warms all four engines; that workload remains intact.
-Prior linker opt-ins remain documented in `embedding-startup-layout.md`; none
-are enabled for these comparisons.
+The probe is unchanged, including all four engine warmups, owned Runtime.wasm,
+source ownership and phase boundaries. No embedding linker opt-ins are used.
+The separate [metadata-only API](embedding-runtime-preparation.md) remains
+available; its earlier adoption benefit is not included here.
 
 ## Measurements
 
-Merged `test262/trunk` at `750a980f`. Release-equivalent control/candidate builds
-use `agent-cargo.sh` with the overrides in `target/floor-native/build*.sh`.
-Measurements use CPU 14 or 15 under the corresponding host measurement lock,
-one compiler/Rayon thread, fixed caches warmed, and script preparation cold.
-The last pass runs without this lane's builds or tests. Compilation is excluded
-from runtime metrics. Supplied-main comparisons include prior merged changes.
+Control is the session-start merge `fd017232`. Release-equivalent builds use
+`agent-cargo.sh` and the same overrides in `target/floor-tables/build.sh`.
+CPU 14 held its host measurement lock, one compiler/Rayon thread, fixed
+artifacts warm, script preparation cold. Own builds/tests finished before
+measurement. Compilation is excluded from runtime memory.
 
-Fifteen interleaved `rss-measure.py` repetitions, median faults / least peak KiB:
+Two 15-pair rss-measure.py passes, reversing binary order in the second.
+Values are least process-peak KiB / median process faults, control -> candidate:
 
-| Source | Unchanged owned probe | Adopted API |
-| --- | ---: | ---: |
-| print(0) | 2,156 / 32,640 | 1,755 / 33,668 |
-| base.js | 16,515 / 72,272 | 16,095 / 73,388 |
-| typescript.js | 23,717 / 98,104 | 23,153 / 99,088 |
+| Source | First order | Reversed order |
+| --- | --- | --- |
+| print(0) | 34,180 / 2,202 -> 32,644 / 2,157 | 33,140 / 2,201 -> 32,056 / 2,207 |
+| base.js | 74,124 / 16,558 -> 69,988 / 16,455 | 73,020 / 16,561 -> 69,664 / 16,501 |
+| typescript.js | 99,720 / 23,601 -> 95,420 / 23,790 | 98,412 / 23,765 -> 95,152 / 23,649 |
 
-CPU-15 repeat faults: 2,177→1,768, 16,531→16,178, 23,578→23,236.
-Print/base reductions repeat; TS has additional allocator variation. Paired
-user+sys ms: 15.6→15.1, 170.3→171.9, 262.5→260.0. Peak-RSS differences
-remain below the host's roughly 3 MiB uncertainty in these interleaved runs.
+Large-payload peak reductions repeat: base 3.3–4.0 MiB; TS 3.2–4.2 MiB.
+Only the 2.13 MiB mapping release is directly attributed. Base faults improve
+modestly; print/TS fault signs vary. CPU differences also vary: paired base
+user+sys 174.83->170.50 and 179.50->179.27 ms; TS 275.37->280.61 and
+275.96->271.46 ms. No broad speed win is established.
 
-Seven-run `vs-quickjs.py`, faults / least peak MiB (QuickJS from adopted run):
+Seven-run vs-quickjs.py, least peak MiB / median faults / median wall ms:
 
-| Preparation | Supplied main | Owned probe | Adopted API | QuickJS-NG |
-| --- | ---: | ---: | ---: | ---: |
-| print(0) | 2,163 / 32.2 | 2,155 / 33.8 | 1,825 / 29.9 | 231 / 15.7 |
-| base.js | 16,522 / 71.4 | 16,512 / 73.1 | 16,177 / 69.0 | 8,603 / 34.9 |
-| typescript.js | 23,725 / 95.9 | 23,715 / 97.9 | 23,223 / 93.5 | 16,637 / 66.2 |
+| Workload | Candidate | Supplied main | QuickJS-NG |
+| --- | --- | --- | --- |
+| print(0) | 32.98 / 2,143 / 15.51 | 33.32 / 2,125 / 17.90 | 3.45 / 260 / 2.15 |
+| base preparation | 68.98 / 16,473 / 175.89 | 58.23 / 10,745 / 169.39 | 34.94 / 8,632 / 172.37 |
+| TS preparation | 93.17 / 23,786 / 288.33 | 83.57 / 18,906 / 263.20 | 66.20 / 16,665 / 251.84 |
+| CLI page | 65.11 / 16,654 / 228.73 | 64.84 / 11,747 / 186.79 | 35.05 / 8,680 / 192.38 |
 
-CLI page: supplied main 16,567 faults / 64.8 MiB; candidate 16,480 / 65.2;
-QuickJS 8,652 / 35.1. Both candidate probe runs use the same CLI; no page
-improvement is attributed. Sequential clocks vary strongly, and RSS minima
-conflict with the interleaved run. Neither establishes a broad speed/RSS win.
+**Supplied main advanced during this session.** Its binaries were copied to
+`{probe,cli}-main-final` before measurement; hashes are in baselines.sha256.
+The main comparison includes other lanes' advances absent from fd017232.
+The paired control above isolates this change; merge onto current trunk and
+rerun the integrator gate before judging combined absolute performance.
 
-Three Bowser `prepare-measure.py` total windows, owned→adopted:
-base instructions 878,350,006→878,384,266; TS 1,335,257,271→1,335,234,415.
-Cycles 1,048,464,733→1,141,600,842 and 1,134,225,574→1,018,278,325;
-user-window faults 12,995→12,997 and 17,078→17,076. The fixed-floor cut is
-outside this preparation window; no algorithmic preparation-work win is claimed.
-Wasm stays 285,282 / 355,899 bytes; shared native entry text stays 4,096 bytes.
-The unchanged probe ELF grows 1,776 bytes and CLI ELF 3,744 bytes (<0.01%).
-The API-adopted probe adds another 18,632 bytes of host code/data in total ELF.
+Three Bowser prepare-measure.py windows: base instructions
+878,327,037->878,374,267; TS 1,335,163,483->1,335,250,496 (both within 0.01%).
+Wasm remains 285,282 / 355,899 bytes; native entry text remains 4,096 bytes.
+Probe ELF grows 3,208 bytes; CLI ELF 2,480 bytes, both below 0.01%.
 
-## Validation, risk and next step
+## Checks, risks and next step
 
-The focused library test passes: two concurrent compiler threads request
-metadata/owned views in opposite orders, drop a cloned handle's original owner,
-compare emitted units, load native code, and execute a closure with reflection.
-The filtered independent corpus `regexp-engine.js` passes at threshold 2.
-Fresh-cache seed runs exercise native compilation from a file mapping; a
-cache-disabled Bowser smoke run exercises the shared owned-image fallback and
-engine warming. The page and preparation measurement harnesses complete.
-No checkpoint gates, full corpora, or Test262 were run. `agents.py check --path .`
-and `git diff --check` pass. Suggested lane-check directories:
-`built-ins/Function/prototype/toString` and `built-ins/RegExp/prototype/test`.
+The focused ownership test executes shared code in two Stores, drops one,
+executes in the survivor, releases the last Store, and checks weak expiry.
+It also verifies strong cacheless reuse and that no weak Engine root survives
+other owners. A TypedFunc's independent FuncType/Engine owner is explicitly
+dropped before that last assertion. The encode-checked independent corpus
+`regexp-engine.js` passes at threshold 2 with both optimization options.
+Test262: `built-ins/RegExp/prototype/test` and
+`intl402/NumberFormat/prototype/format`, **90/90 variants at each setting**,
+including FERROSCRIPT_AGENT_TEST_OPTIMIZED=1. agents.py check and diff --check
+pass. No checkpoint gates or full corpora were run.
 
-Risk: adoption is explicit; old callers keep the owned-image cost. Positional
-read fallback still allocates when mmap fails. Cacheless builds retain their
-canonical process image; compiler-thread metadata caches retain their existing
-configuration bounds. Runtime-id/integrity checks and native-cache keys remain.
-Next: adopt the API in Bowser, then profile the remaining ~1.8k print faults.
-Host executable text and native-runtime metadata remain larger costs than the
-remaining guest memory; the snapshots do not justify removing required warming.
+Risk: sequential realms without overlapping owners pay native reload/decoding;
+active/concurrent Stores retain shared code. Disk eviction can require a later
+compile. Cacheless retention keeps its previous four-Engine bound. The final
+measurements do not prove a page speedup or a print fault reduction.
+
+Rejected experiments are retained only in target/: instruction/fault-profiled
+embedding layouts changed print faults by tens and no reliable peak amount;
+a compact WAT opcode dispatcher reduced code size but process instructions
+only 0.05%, with no reliable memory win. Neither change ships.
+
+Next: integrate with the newer preparation wins, then attribute the remaining
+~12 MiB host text and ~4.4 MiB runtime text. The library's multi-script bootstrap
+still prints/encodes WAT; source-independent binary bootstrap metadata could
+avoid touching compiler/parser code, but needs its own measured, guarded design.
