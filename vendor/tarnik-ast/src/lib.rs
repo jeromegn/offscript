@@ -1405,6 +1405,9 @@ pub struct WatModule {
     // Direct preparation can retain owned segments until their final size is
     // known, then copy each segment once into an exactly sized payload.
     staged_packed_data: bool,
+    // Data-only clients can use exact-size keys, saving one capacity word per
+    // hash bucket. General/native modules retain the public Vec-keyed map.
+    packed_name_offsets: Option<HashMap<Box<[u8]>, usize, foldhash::fast::RandomState>>,
     inherited_data: Option<Shared<Vec<(usize, Vec<u8>)>>>,
     /// Offsets of the segments in `data` that hold bytes other than a
     /// string (`add_raw_data`): they are not names, so name tables and
@@ -1500,6 +1503,7 @@ impl WatModule {
             data: Default::default(),
             packed_data: None,
             staged_packed_data: false,
+            packed_name_offsets: None,
             inherited_data: None,
             raw_data: Default::default(),
             data_literal_keys: Vec::new(),
@@ -1735,6 +1739,18 @@ impl WatModule {
         self.staged_packed_data = true;
     }
 
+    /// Stage a data-only payload with compact lookup keys. Canonical names
+    /// are returned by `take_packed_data`, rather than exposed in data_offsets.
+    pub fn stage_compact_packed_data(&mut self) {
+        self.stage_packed_data();
+        self.packed_name_offsets = Some(HashMap::default());
+    }
+
+    pub fn reserve_data_names(&mut self, additional: usize) {
+        if let Some(names) = &mut self.packed_name_offsets { names.reserve(additional); }
+        else { self.data_offsets.reserve(additional); }
+    }
+
     pub fn is_packed_data(&self) -> bool { self.packed_data.is_some() }
 
     /// The contiguous payload, when this unit uses immediate packing.
@@ -1765,16 +1781,25 @@ impl WatModule {
                     self.data.iter().map(|(_, data)| data.capacity()).sum::<usize>(),
                     self.data.len(), self.data.capacity());
             }
-            eprintln!("allocation-packed: {:?}; name-map len={} cap={}; name-bytes={}; relocations len={} cap={}; name-uses len={} cap={}",
-                self.packed_data_usage(), self.data_offsets.len(), self.data_offsets.capacity(),
-                self.data_offsets.keys().map(|name| name.capacity()).sum::<usize>(),
+            let (names, capacity, name_bytes, entry_bytes) = if let Some(names) = &self.packed_name_offsets {
+                (names.len(), names.capacity(), names.keys().map(|name| name.len()).sum::<usize>(),
+                    std::mem::size_of::<(Box<[u8]>, usize)>())
+            } else {
+                (self.data_offsets.len(), self.data_offsets.capacity(), self.data_offsets.keys().map(|name| name.capacity()).sum::<usize>(),
+                    std::mem::size_of::<(Vec<u8>, usize)>())
+            };
+            eprintln!("allocation-packed: {:?}; name-map len={} cap={}; name-bytes={}; entry-bytes={}; relocations len={} cap={}; name-uses len={} cap={}",
+                self.packed_data_usage(), names, capacity, name_bytes, entry_bytes,
                 self.unit_data_relocations.len(), self.unit_data_relocations.capacity(),
                 self.unit_name_uses.len(), self.unit_name_uses.capacity());
         }
         // Names are final. Release their lookup buckets before allocating the
         // payload and reuse the required address ordering for sequential writes.
-        let mut names: Vec<_> = std::mem::take(&mut self.data_offsets).into_iter()
-            .map(|(bytes, at)| (at, bytes)).collect();
+        let mut names: Vec<_> = if let Some(names) = self.packed_name_offsets.take() {
+            names.into_iter().map(|(bytes, at)| (at, bytes.into_vec())).collect()
+        } else {
+            std::mem::take(&mut self.data_offsets).into_iter().map(|(bytes, at)| (at, bytes)).collect()
+        };
         names.sort_unstable_by_key(|(at, _)| *at);
         let (base, mut bytes) = self.packed_data.take().expect("packed data unit");
         let len = self.data_offset.next_multiple_of(4) - base;
@@ -1847,8 +1872,8 @@ impl WatModule {
     /// The offset at which `content` is placed: by this module, or by one
     /// whose offsets it shares (`shared_data_offsets`).
     pub fn data_offset_of(&self, content: &[u8]) -> Option<usize> {
-        let offset = self.data_offsets
-            .get(content)
+        let offset = self.packed_name_offsets.as_ref().and_then(|names| names.get(content))
+            .or_else(|| self.data_offsets.get(content))
             .or_else(|| self.shared_data_offsets.iter().find_map(|offsets| offsets.get(content)))
             .copied()
             .or_else(|| self.shared_data_lookups.iter().find_map(|lookup| lookup.offset(content)));
@@ -1932,7 +1957,9 @@ impl WatModule {
         let len = content.len();
         if self.packed_data.is_some() {
             if !self.staged_packed_data { self.append_packed(offset, &content); }
-            self.data_offsets.insert(content, offset);
+            if let Some(names) = &mut self.packed_name_offsets {
+                names.insert(content.into_boxed_slice(), offset);
+            } else { self.data_offsets.insert(content, offset); }
         } else {
             self.data_offsets.insert(content.clone(), offset);
             self.data.push((offset, content));
