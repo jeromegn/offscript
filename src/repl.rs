@@ -1,7 +1,6 @@
 //! Incremental synchronous JavaScript evaluation in one Wasmtime store.
 //! Cells share GC globals, exception tags and canonical literal addresses.
 use anyhow::{Context, Result, ensure};
-use boa_interner::Interner;
 use jawsm::WasmTranslator;
 use std::collections::{BTreeSet, HashMap};
 use tarnik_ast::{WasmType as T, WatInstruction as W, WatModule};
@@ -348,28 +347,26 @@ fn compile_cell(
         ]);
     }
     sources.extend([source, "__fsDrain();"]);
-    let mut interner = Interner::default();
-    let mut scripts = Vec::new();
-    for source in &sources {
-        scripts.push(
-            crate::script_frontend::parse(source, &mut interner)
-                .map_err(|e| anyhow::anyhow!("JavaScript parse: {e}"))?,
-        );
-    }
-    let mut translator = WasmTranslator::new(interner, module);
+    let arena = oxc_allocator::Allocator::default();
+    // Validate every cell/prelude before emitting IR; syntax stays compile-local.
+    let mut scripts = sources.iter().map(|source| {
+        let runtime = crate::backend::is_runtime_source(source);
+        let script = if runtime {
+            crate::oxc_native::Script::prepare_runtime(&arena, source)
+        } else {
+            crate::oxc_native::Script::prepare(&arena, source)
+        }?;
+        script.ok_or_else(|| anyhow::anyhow!("JavaScript parse: unsupported REPL syntax"))
+    }).collect::<Result<Vec<_>>>()?;
+    let mut translator = WasmTranslator::new(Default::default(), module);
     translator.data_literal_text_keys = true;
     translator.tagged_template_namespace = format!("repl_{cell_number}");
-    for (script, source) in scripts.iter().zip(&sources) {
-        crate::syntax_support::check(script, &translator.interner)?;
-        // Functions defined in a cell print their own text later, from the
-        // text registered here.
-        crate::backend::translate_script(
-            &mut translator,
-            script,
-            source,
-            !crate::backend::is_runtime_source(source),
-        )?;
+    for script in &mut scripts {
+        // User functions retain their cell's original source for reflection.
+        script.translate(&mut translator, &arena)?;
     }
+    drop(scripts);
+    drop(arena);
     ensure!(
         translator.async_functions.is_empty()
             && translator.generator_functions.is_empty()

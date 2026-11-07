@@ -340,46 +340,45 @@ fn start_scripts_options(
                 .map_err(|e| anyhow!("JAWSM parse: {e}"))
         })
         .transpose()?;
-    let program: Vec<&boa_ast::Script> = std::iter::once(include_str!("../vendor/jawsm/prepend.js"))
-        .chain(sources.iter().copied())
-        .zip(&scripts)
-        .filter(|(source, _)| !is_runtime_source(source))
-        .filter_map(|(_, script)| script.boa())
-        .collect();
     // FERROSCRIPT_REGEXP_REASONS=1 and FERROSCRIPT_NORMALIZER_REASONS=1 report
     // why an engine is needed.
-    let decide = |feature: crate::feature_use::Feature, variable: &str, label: &str| {
+    let diagnostics = std::cell::OnceCell::new();
+    let decide = |feature: crate::feature_use::Feature, variable: &str, label: &str| -> Result<bool> {
         if std::env::var_os(variable).is_none() {
-            let index = match feature {
-                crate::feature_use::Feature::RegExp => 0, crate::feature_use::Feature::Normalizer => 1,
-                crate::feature_use::Feature::Temporal => 2, crate::feature_use::Feature::Intl => 3,
-            };
-            return scripts.iter().any(|script| script.features()[index])
-                || (!program.is_empty() && crate::feature_use::may_use(&program, &interner, feature));
+            return Ok(scripts.iter().any(|script| script.features()[feature.index()]));
         }
-        let analysis = crate::feature_use::analyze(&program, &interner, feature);
+        let analyses = diagnostics.get_or_init(|| {
+            let program: Vec<_> = texts.iter().copied().filter(|source| !is_runtime_source(source)).collect();
+            crate::feature_use::analyze_sources(&program)
+        }).as_ref().map_err(|error| anyhow!("{error:#}"))?;
+        let analysis = &analyses[feature.index()];
         let reasons: Vec<String> = analysis.reasons.iter().map(ToString::to_string).collect();
         eprintln!(
             "ferroscript: {label} use: {}{}",
             if reasons.is_empty() { "none".into() } else { reasons.join(", ") },
             if analysis.keys.is_empty() { String::new() } else { format!("; keys: {}", analysis.keys.join(" | ")) }
         );
-        !reasons.is_empty()
+        Ok(!reasons.is_empty())
     };
-    let may_use_regexp = runtime || decide(crate::feature_use::Feature::RegExp, "FERROSCRIPT_REGEXP_REASONS", "RegExp");
+    let may_use_regexp = runtime || decide(crate::feature_use::Feature::RegExp, "FERROSCRIPT_REGEXP_REASONS", "RegExp")?;
     let may_use_normalizer = runtime || decide(
         crate::feature_use::Feature::Normalizer,
         "FERROSCRIPT_NORMALIZER_REASONS",
         "normalizer",
-    );
+    )?;
     // Temporal's JavaScript layer is lowered after the other preludes (it
     // extends Date.prototype) and before the program, only into programs that
     // can reach it.
-    let may_use_temporal = temporal.unwrap_or_else(|| {
-        decide(crate::feature_use::Feature::Temporal, "FERROSCRIPT_TEMPORAL_REASONS", "Temporal")
-    });
-    let may_use_intl = intl
-        .unwrap_or_else(|| runtime || decide(crate::feature_use::Feature::Intl, "FERROSCRIPT_INTL_REASONS", "Intl"));
+    let may_use_temporal = match temporal {
+        Some(value) => value,
+        None => decide(crate::feature_use::Feature::Temporal, "FERROSCRIPT_TEMPORAL_REASONS", "Temporal")?,
+    };
+    let may_use_intl = match intl {
+        Some(value) => value,
+        None => runtime || decide(crate::feature_use::Feature::Intl, "FERROSCRIPT_INTL_REASONS", "Intl")?,
+    };
+    // Reason/key strings are no longer needed while lowering the program.
+    drop(diagnostics);
     let mut temporal_prelude = may_use_temporal
         .then(|| {
             frontend::runtime(&arena, crate::temporal::SOURCE, &mut interner)

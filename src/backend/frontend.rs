@@ -7,6 +7,7 @@ use oxc_allocator::Allocator;
 pub(super) struct Script<'a> {
     source: &'a str,
     syntax: Syntax<'a>,
+    fallback_features: [bool; 4],
 }
 
 enum Syntax<'a> {
@@ -16,8 +17,6 @@ enum Syntax<'a> {
 
 pub(super) fn scripts<'a>(arena: &'a Allocator, sources: &[&'a str], runtime: bool) -> Result<(Vec<Script<'a>>, Interner)> {
     let eager = crate::oxc_native::eager_enabled();
-    let diagnostics = ["FERROSCRIPT_REGEXP_REASONS", "FERROSCRIPT_NORMALIZER_REASONS", "FERROSCRIPT_TEMPORAL_REASONS", "FERROSCRIPT_INTL_REASONS"]
-        .iter().any(|name| std::env::var_os(name).is_some());
     let mut found = [false; 4];
     let mut native = Vec::with_capacity(sources.len());
     let mut compatibility = Vec::new();
@@ -25,7 +24,7 @@ pub(super) fn scripts<'a>(arena: &'a Allocator, sources: &[&'a str], runtime: bo
     for &source in sources {
         let parsed = if eager && !fallback && (runtime || super::is_runtime_source(source)) {
             crate::oxc_native::Script::prepare_runtime(arena, source)?
-        } else if eager && !fallback && !diagnostics { crate::oxc_native::Script::prepare_whole(arena, source, found)? }
+        } else if eager && !fallback { crate::oxc_native::Script::prepare_whole(arena, source, found)? }
         else { None };
         if let Some(features) = parsed.as_ref().and_then(|script| script.features) { found = features; }
         if parsed.is_none() {
@@ -38,10 +37,15 @@ pub(super) fn scripts<'a>(arena: &'a Allocator, sources: &[&'a str], runtime: bo
     }
     let (parsed, interner) = crate::script_frontend::parse_scripts(&compatibility)?;
     let mut parsed = parsed.into_iter();
-    let scripts = sources.iter().zip(native).map(|(&source, native)| Script {
-        source,
-        syntax: native.map_or_else(|| Syntax::Boa(parsed.next().expect("compatibility source slot")), Syntax::Oxc),
-    }).collect();
+    let scripts = sources.iter().zip(native).map(|(&source, native)| {
+        let fallback_features = if native.is_none() && !super::is_runtime_source(source) {
+            crate::feature_use::source_features(source)?
+        } else { [false; 4] };
+        Ok(Script {
+            source, fallback_features,
+            syntax: native.map_or_else(|| Syntax::Boa(parsed.next().expect("compatibility source slot")), Syntax::Oxc),
+        })
+    }).collect::<Result<_>>()?;
     Ok((scripts, interner))
 }
 
@@ -50,7 +54,7 @@ pub(super) fn runtime<'a>(arena: &'a Allocator, source: &'a str, interner: &mut 
         && let Some(native) = crate::oxc_native::Script::prepare_runtime(arena, source)? {
         Syntax::Oxc(native)
     } else { Syntax::Boa(crate::script_frontend::parse(source, interner)?) };
-    Ok(Script { source, syntax })
+    Ok(Script { source, syntax, fallback_features: [false; 4] })
 }
 
 impl<'a> Script<'a> {
@@ -59,7 +63,7 @@ impl<'a> Script<'a> {
     }
 
     pub(super) fn features(&self) -> [bool; 4] {
-        match &self.syntax { Syntax::Oxc(script) => script.features.unwrap_or([false; 4]), Syntax::Boa(_) => [false; 4] }
+        match &self.syntax { Syntax::Oxc(script) => script.features.unwrap_or([false; 4]), Syntax::Boa(_) => self.fallback_features }
     }
 
     pub(super) fn attach_hints(&self, interner: &Interner, hints: &crate::type_hints::TypeHints) -> std::collections::HashMap<usize, crate::type_hints::FunctionHint> {
