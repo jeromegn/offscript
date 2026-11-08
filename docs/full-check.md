@@ -1,129 +1,135 @@
-# Full correctness at a8b8c4da
+# Full correctness at 751d8218
 
-Started by fast-forwarding `agent/full-check` from `01437e3b` to `a8b8c4da`.
-Compared incoming source with the previous full run at `71c6de16`: parser
-trivia, eval-class outlines, streamed emission/name indexing, lazy RegExp,
-startup summaries and mapped Wasmtime/table metadata require full coverage.
-This session changes documentation and records results; no runtime repair has
-been justified by the completed checks. No performance improvement is claimed.
+Fast-forwarded `agent/full-check` from `42b8bae6` to `751d8218`.
+Incoming changes since the last full run at `a8b8c4da` touch capability checks,
+eval base/derived constructors and lexical new.target, streamed names/captures,
+and reflected-source ownership. Both complete Test262 settings are required.
+This session changes documentation/results only; no runtime repair is justified
+by the completed checks. No performance improvement is claimed.
 
 ## Completed corpora and integration
 
 | Check | Result |
 | --- | --- |
-| Encode-checked corpus, threshold 2, both compiler settings | 1,096 cases; 15,155 interpreter entries; 5,398 compilations; zero failures |
-| Independent corpus, threshold inf, both settings | 1,096 cases; zero unchanged off failures / regressions |
-| Independent execution counters | All 1,096 rows have zero promotions, native contexts and native bodies |
-| JS regressions | 548 scripts at each setting; 1,096 cases; zero failures |
+| Encode-checked corpus, threshold 2, both settings | 1,106 cases; 15,293 interpreter entries; 5,456 compilations; zero failures |
+| Independent corpus, threshold inf, both settings | 1,106 cases; zero unchanged off failures / regressions |
+| Independent execution counters | All 1,106 rows have zero promotions, native contexts and native bodies |
+| JS regressions | 553 scripts per setting; 1,106 cases; zero failures |
 | `test --tests` | 333 executables; exit 0; zero failure markers |
-| Default-feature library aggregate | 457 passed; 22 ignored; zero failures |
+| Default-feature library aggregate | 460 passed; 22 ignored; zero failures |
 
-The integration invocation runs unoptimized JS fixtures by default. A separate
-`FERROSCRIPT_JS_VARIANTS=default` invocation supplies the shipping variants.
-Integration compilation finished before the Test262 CLI was built. Remaining
-integration test execution overlapped the sweeps; it performed no compilation.
-A later cached CLI build produced the identical SHA-256.
+The integration invocation includes unoptimized JS fixtures. A separate
+`FERROSCRIPT_JS_VARIANTS=default` invocation checks shipping JS variants.
+Both corpora include both compiler settings. The CLI was built before the
+sweeps; its SHA-256 remains
+`db125cdc388166eb23c03e72b6ff866ad8260115bd22caa974d24c7963d44109`.
+Concurrent correctness runs are not performance measurements.
 
-## Feature-enabled library triage
+## Feature-enabled library and cache isolation
 
-`test --lib --features http-quickjs,test262-cache`: **466 passed, two failed,
-23 ignored**, with no skipped failures. Both failures are the pre-existing
-HTTP audit assumptions already documented at `71c6de16`:
+`test --lib --features http-quickjs,test262-cache`: **469 passed, two failed,
+23 ignored**. Both failures match the pre-existing audit assertions documented
+at `71c6de16` and reproduced at `a8b8c4da`:
 
 - `feature_use::tests::primitive_strings_are_never_an_affix_of_a_trigger`
-  rejects the existing HTTP helper `__fsIPv6` because its name ends in a digit.
+  rejects the HTTP helper `__fsIPv6` because its name ends in a digit.
 - `feature_use::tests::runtime_preludes_never_name_the_regexp_entry_points`
   rejects `Name("search")` from the HTTP URL `search` getter, which does not
   invoke the RegExp engine.
 
-The selector and HTTP runtime source are unchanged from the previous full run.
-No production selector policy or audit exception was changed. Earlier logger,
-collector-layout and async-lifetime repairs (`98c441cf`, `31083c30`,
-`71c6de16`, `63a5eafd`) remain passing in this feature configuration.
+Neither the selector/audit code nor HTTP runtime source changed in these merges.
+No production selector policy or audit exception was changed. Earlier HTTP and
+async lifetime repairs remain passing. The isolated
+`units::script_record::tests::fixed_entry_wasm_cache_loads_and_repairs_corruption`
+test from `c2c0bcaa` passed in both full library runs, including its child.
 
 ## Full Test262
 
-Both complete sweeps use threshold 2, eight workers per setting, batches of
-32, a 300-second timeout and all six scopes:
-`core annexB proposals intl402 staging harness`.
-Shipping uses `FERROSCRIPT_AGENT_TEST_OPTIMIZED=1`.
-
-Frozen trunk reference: `a8b8c4da`, 91,698 variants. Previous complete reports
-at `71c6de16` contain 102,994 variants each: 96,875 unoptimized passes and
-96,873 shipping passes. Compact previous status maps and the trunk reference
-were copied before testing. New reports:
-`20261108T105313.053170635Z` (unoptimized),
-`20261108T105313.052146444Z` (shipping).
-CLI SHA-256: `efcb39fd138a56632ac0fe9e0a915798c9f980e3c711b465bd22230af04743c8`.
+Both settings cover all six scopes (`core annexB proposals intl402 staging
+harness`) at threshold 2, eight workers each, timeout 300 seconds. The frozen
+trunk reference is `751d8218` (91,698 variants); the previous full reports are
+at `a8b8c4da` (102,994 variants each). Both new reports cover 53,616 files,
+with identical previous variant keys, zero missing keys and zero duplicates.
 
 | Setting | Variants | Passes | Reference / previous pass losses | Passing fallbacks |
 | --- | ---: | ---: | ---: | ---: |
-| Unoptimized | 102,994 | 96,868 | 8 / 7 | 221 |
-| Shipping | 102,994 | 96,869 | 7 / 4 | 109 |
+| Unoptimized | 102,994 | 96,874 | 2 / 0 | 3 |
+| Shipping | 102,994 | 96,875 | 1 / 0 | 25 |
 
-Both cover 53,616 files with identical variant keys to the previous full
-reports, zero missing/duplicate variants and zero reused results. Elapsed times
-are 7,324 / 7,383 seconds; concurrent correctness runs are not performance
-measurements. There are zero gains against the previous full reports.
+Each setting gains six raw passes against the previous full reports, all in
+Atomics timing tests. These are not evidence of a language implementation win.
+The reference losses are unoptimized
+`built-ins/Atomics/waitAsync/bigint/true-for-timeout.js` (both modes), and
+shipping `built-ins/Atomics/notify/bigint/notify-all-on-loc.js` (sloppy).
+They were also non-passing in the previous raw full reports. Focused Atomics
+runs pass all 304 variants at each setting in genuine eight-item tiered batches.
 
-Every raw pass loss is in `built-ins/Atomics/{notify,waitAsync}`. Notify
-failures disagree about whether a worker timeout precedes notification;
-waitAsync failures print `Test timed out`. The `true-for-timeout.js` test has
-its own one-second deadline, independent of the runner's 300-second limit.
-Early two-worker recovery passed 205/206 unoptimized and 204/206 shipping;
-remaining failures were in `true-for-timeout.js`. One-worker two-case trials
-passed 1/2 and 2/2. The preserved release CLI at `9ac4339f` passed 2/2 at both
-settings; that baseline run does not prove the current failures pre-existing.
-Final recovery runs after the broad sweeps supply the decisive current-head
-coverage below; raw timing failures remain in the full reports.
+Initial eight-item sweeps were resumed with normal 32-item batches after slow
+TypedArray progress. The runner's verified `--reuse-results` accepted 47,500 /
+48,550 rows, all with SHA-256 integrity, from the same unchanged CLI. Original
+reports remain preserved. Resumed reports contain the entire suite; their
+2,050 / 2,096-second elapsed times exclude the initial runs and are not whole
+sweep timings or performance measurements.
 
-Passing fallback counts increased by 188 / 94 against the previous full
-reports. Recorded staging batch attempts time out at 300 seconds, exit -9;
-passing singleton reruns alone do not establish tiered execution. Recovery
-selects every pass loss and passing fallback, plus all of Atomics.waitAsync.
-Non-Date recovery uses batches of eight and two workers, one setting at a time;
-Date uses batches of two. Final recovery: **447/447 pass at each setting**;
-Date: **32/32 pass at each setting**. All four reports have zero passing
-fallbacks and zero singleton runtime rows. Every raw pass loss and passing
-fallback has genuine tiered recovery coverage: **229/229 unoptimized,
-116/116 shipping; zero uncovered and zero final recovery failures**.
-Only these final reports count toward coverage; exploratory trials do not.
-Core/staging elapsed times: 337 / 362 seconds; Date: 109 / 37 seconds.
+Final reports (unoptimized / shipping):
+`20261108T144152.727970352Z` / `20261108T144152.727546081Z`.
+Initial reports: `20261108T133738.422787566Z` /
+`20261108T133738.421991229Z`.
 
-Final recovery reports, unoptimized / shipping:
-`20261108T125621.553743421Z` / `20261108T130200.003485049Z` (core/staging),
-`20261108T130802.330622808Z` / `20261108T130802.329223534Z` (Date).
-No new non-timing pass loss was found. These passing smaller batches do not
-explain the original 300-second batch timeouts or prove they cannot recur.
+## Tiered recovery and remaining batch risks
 
-The shipping full report is recorded by `scripts/test262-progress.py record`
-in `tests/test262-progress/3f0467220dee9c178d9a6bdd56e439bfd96d99219ed7a6b9a39fa295fa1d29cd.json`.
-The recorder rejects unoptimized runs as non-shipping measurements; that full
-report and status comparison remain in local evidence.
+Every raw reference loss and passing fallback has a genuine tiered recovery
+pass: **5/5 unoptimized, 26/26 shipping; zero uncovered required variants**.
+Singleton ordinary-compiler retries do not count toward that coverage.
+Focused recovery, using two workers:
 
-## Evidence, risks and next step
+| Selection | Unoptimized | Shipping |
+| --- | --- | --- |
+| Atomics notify + waitAsync | 304/304 pass | 304/304 pass |
+| Annex B try/catch | 10/10 pass, batch 10 | 10/10 pass, batch 10 |
+| Selected class elements | 10/10 pass, batch 10 | 10/10 pass, batch 10 |
+| Arrow fallback + companion | Already covered in full run | 4/4 pass, batch 4 |
+| Staging types fallback + companion | 3/3 pass, batch 3 | 3/3 pass, batch 3 |
+| Comments | 77 passes; four existing traps | 16/16 selected fallback variants pass |
 
-Evidence is under `target/full-check/latest/`; previous evidence remains at
-`target/full-check/current-next/`. The validation, sweep, focused Atomics and
-post-sweep driver scripts retain the exact commands. TMPDIR stays inside this
-worktree. Only agent wrappers build or run Test262. No checkpoint/performance
-gate, stash, push, protected-file edit or external scratch was used.
+The four unoptimized comments traps are both modes of `S7.4_A5.js` and
+`S7.4_A6.js`, matching previous full statuses. The exploratory whole-comments
+shipping run was stopped after a 300-second batch timeout entered long ordinary
+retries of these known non-passing cases; it is not counted as completed
+coverage. Only its subsequent completed 16-variant selection counts for shipping
+comments recovery. All selected passing recovery variants avoid fallbacks.
 
-No runtime path was changed, so this session adds no runtime allocation, copy,
-conversion, cache or retained capacity. Correctness timings and counters from
-concurrent runs are not performance or resident-memory measurements.
+The full shipping comments batch also timed out at 300 seconds. Earlier
+shipping reports had fallbacks in this group. Preserved stalled requests show
+A5/A6 each loop through all 65,536 Unicode values with eval; that identifies
+expensive neighboring inputs, not a complete profile or proof of the timeout's
+cause. Selected class elements also needed broad-run fallbacks but pass in the
+focused batches. Broad batch behavior is not declared stable; profile the
+Unicode-eval stress cases and investigate class batch failures before claiming
+these costs fixed. No new non-timing pass loss was found, so no runtime fix or
+bisect commit is justified by these results.
+
+## Evidence, record and next step
+
+Current evidence, exact commands, comparisons and coverage audit:
+`target/full-check/session-751d8218/`. Previous evidence remains at
+`target/full-check/latest/`. `coverage.json` records recovery report IDs and
+required variant coverage. TMPDIR stays inside this worktree. Only agent
+wrappers build or run Test262. No checkpoint/performance gate, stash, push,
+protected-file edit or external scratch was used.
+
+The shipping report was recorded with `scripts/test262-progress.py record` in
+`tests/test262-progress/cd2a7662b5695fdd80ebee721588535495c59c7ddc09eec150d686398765b5ce.json`.
+No runtime path changed, so this session adds no runtime allocation, copy,
+conversion, cache or retained capacity. Concurrent correctness timings and
+counters do not measure runtime performance or resident memory.
 
 Repository checks: `scripts/agents.py check --path .` and `git diff --check`.
-No runtime fix commit is needed for the checked pass losses; this handoff and
-the shipping progress record are the session deliverable.
+Next session: merge trunk, compare both full settings and both corpora against
+these reports, and investigate recurring comments/class batch fallbacks. The
+two obsolete HTTP audit assertions remain explicitly failing.
 
-Remaining risks are Atomics deadlines, the unexplained increase in staging
-batch timeouts, and existing non-passing variants. Next session: merge trunk,
-compare against these full reports, and investigate recurring staging batch
-timeouts before calling that large-batch behavior stable. The two obsolete
-HTTP audit assertions remain explicitly failing.
-
-Integrator recovery scopes: `built-ins/Atomics/{notify,waitAsync}`,
-`language/{comments,identifiers}`, `language/{expressions,statements}/class`,
-and `staging/sm/{Date,Proxy,Reflect,RegExp,Set,String,TypedArray,WeakMap}`.
-No runtime code changed in this session; integrator gates remain the next step.
+Integrator recovery directories: `built-ins/Atomics/{notify,waitAsync}`,
+`annexB/language/statements/try`, `language/comments`,
+`language/expressions/arrow-function`, `language/statements/class/elements`,
+and `staging/sm/types`. No runtime code changed; integrator gates remain next.
