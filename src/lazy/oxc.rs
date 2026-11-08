@@ -64,8 +64,9 @@ pub(crate) fn select_eval(
     selection.nested.push(false);
     let mut candidates = HashMap::with_capacity(bodies.len());
     let ranges = options.eager_profile.as_ref().and_then(|profile| profile.ranges(0, source));
-    for (f, leaf) in catalog.functions.iter().skip(1).zip(bodies) {
-        debug_assert_eq!(f.start.byte, leaf.start);
+    for leaf in bodies {
+        let f = &catalog.functions[leaf.function as usize];
+        debug_assert!(leaf.function != 0);
         selection.stats.functions += 1;
         if options.eager_prefix != 0 || options.eager_scripts.as_ref().is_some_and(|s| s.contains(&0))
             || ((f.end.byte - f.start.byte) as usize) < options.min_bytes

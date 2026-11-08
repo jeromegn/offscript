@@ -108,16 +108,12 @@ impl<'a> Script<'a> {
             (catalog, Some(names))
         } else { (FunctionCatalog::build(source, &parsed.program, checked.semantic.scoping()), None) };
         catalog.inherit_context(context);
-        let tiered_eval = if tiered {
-            // Reject before lowering any IR. Contextual native islands
-            // still require the compatibility outliner.
-            // A derived caller's `this` may still be in its TDZ. Such arrows
-            // need the caller's shared lexical cell, not an eagerly bound value.
-            if context.super_call && catalog.functions.iter().any(|f| f.kind == Kind::Arrow && f.needs_this) {
-                return Ok(None);
-            }
-            let Some(bodies) = crate::tier0::eval_bodies(&parsed.program, checked.semantic.scoping(), &catalog) else { return Ok(None) };
-            Some(bodies)
+        // Keep the checked Oxc owner when a body has no interpreter recipe.
+        // Native lowering already supports these shapes; no second AST is needed.
+        let tiered_eval = if tiered && !(context.super_call
+            && catalog.functions.iter().any(|f| f.kind == Kind::Arrow && f.needs_this)) {
+            crate::tier0::eval_bodies(&parsed.program, checked.semantic.scoping(), &catalog)
+                .or_else(|| crate::tier0::eval_tree_bodies(&parsed.program, checked.semantic.scoping(), &catalog))
         } else { None };
         Ok(Some(Self { program: parsed.program, catalog, source, static_names, retain_source: true, features, identity: None, tiered_eval }))
     }
