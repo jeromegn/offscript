@@ -582,11 +582,20 @@ mod tests {
 
         // The eager API still handles cold reads and assignment references.
         let mut eager = fixture(true);
-        let stats = run(&mut eager, None, &lexical);
+        let stats = run(&mut eager, None, &lexical, &BTreeSet::new());
         assert_eq!((stats.names, stats.sites, stats.assignments), (2, 3, 3));
         assert!(eager.get_function(&reader(41)).is_some());
         assert!(eager.get_function(&writer(37)).is_some());
         assert!(eager.get_function(&reader(43)).is_none());
+
+        // A lexical `const` (43) takes its caching reader; the others keep
+        // their records.
+        let mut consts = fixture(true);
+        let stats = run(&mut consts, None, &lexical, &BTreeSet::from([43]));
+        assert_eq!((stats.names, stats.sites, stats.const_sites), (2, 3, 1));
+        assert!(consts.get_function(&const_reader(43)).is_some());
+        assert!(consts.globals.contains_key(format!("${}", const_reader(43)).as_str()));
+        assert!(consts.get_function(&reader(43)).is_none());
     }
 
     #[test]
