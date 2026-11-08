@@ -2606,7 +2606,7 @@ pub(crate) fn optimize(
                     for local in &specialized.unboxed {
                         typed_function.locals.insert(local.clone(), T::F64);
                     }
-                    stats.inline_pair_calls += inline_pair_calls(&mut typed_function, &specialized.needed_pairs);
+                    stats.inline_pair_calls += inline_pair_calls(&mut typed_function, &specialized.needed_pairs, true);
                     typed_function.add_local_exact(crate::lookups::INLINE_SITE, T::I32);
                     let typed_name = format!("${}", typed_function.name);
                     // Untyped callers pass Numbers boxed; forwarding them
@@ -2669,8 +2669,10 @@ pub(crate) fn optimize(
             function.add_local_exact(pair_companion(name), T::Anyref);
         }
         if hinted {
-            stats.inline_pair_calls += inline_pair_calls(function, &outcome.needed_pairs);
+            // Only the typed copy: the original rest runs when the guard fails.
+            stats.inline_pair_calls += inline_pair_calls(function, &outcome.needed_pairs, false);
             function.add_local_exact(crate::lookups::INLINE_SITE, T::I32);
+            function.add_local_exact(crate::lookups::INLINE_COPY, T::I32);
         }
         needed_pair_box |= outcome.needed_pair_box;
         needed.extend(outcome.needed);
@@ -2726,7 +2728,7 @@ pub(crate) fn optimize(
 
 /// Inlines the fast paths of `helpers`' calls in `function`
 /// (`addition_pairs::inline_calls`); returns how many.
-fn inline_pair_calls(function: &mut WatFunction, helpers: &BTreeSet<PairHelper>) -> usize {
+fn inline_pair_calls(function: &mut WatFunction, helpers: &BTreeSet<PairHelper>, whole: bool) -> usize {
     if helpers.is_empty() {
         return 0;
     }
@@ -2734,7 +2736,14 @@ fn inline_pair_calls(function: &mut WatFunction, helpers: &BTreeSet<PairHelper>)
         helpers.iter().map(|helper| (helper.name(), helper.clone())).collect();
     let mut locals = std::collections::BTreeMap::new();
     let mut count = 0;
-    let rewritten = crate::addition_pairs::inline_calls(&function.body.borrow(), &helpers, &mut locals, &mut count);
+    let rewritten = crate::addition_pairs::inline_calls(
+        &function.body.borrow(),
+        &helpers,
+        &mut locals,
+        &mut count,
+        whole,
+        crate::type_hints::TYPED_COPY,
+    );
     if let Some(body) = rewritten {
         function.set_body(body);
         for (name, ty) in locals {

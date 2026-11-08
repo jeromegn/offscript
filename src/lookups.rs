@@ -296,7 +296,8 @@ pub(crate) fn place_read_sites(module: &mut WatModule, functions: &[String], sta
         if cursor.set_current_function(name).is_err() {
             continue;
         }
-        sites(&mut cursor, &mut next, relocatable, &string_methods, &mut strings, &mut splits)?;
+        let inline = inline_mode(&cursor);
+        sites(&mut cursor, &mut next, relocatable, &string_methods, &mut strings, &mut splits, inline)?;
     }
     drop(cursor);
     if strings { module.add_function(string_method_path()); }
@@ -346,7 +347,8 @@ pub(crate) fn place_read_sites_placed(
         blocks.push((name.to_string(), address, count));
         let mut cursor = module.cursor();
         cursor.set_current_function(name)?;
-        sites(&mut cursor, &mut address, false, &string_methods, &mut strings, &mut splits)?;
+        let inline = inline_mode(&cursor);
+        sites(&mut cursor, &mut address, false, &string_methods, &mut strings, &mut splits, inline)?;
     }
     if strings { module.add_function(string_method_path()); }
     if splits { module.add_function(crate::element_reads::property_split_at()); }
@@ -423,8 +425,18 @@ fn string_method_path() -> tarnik_ast::WatFunction {
     f
 }
 
-fn sites(cursor: &mut InstructionsCursor<'_>, next: &mut usize, relocatable:bool, string_methods: &std::collections::BTreeSet<i32>, strings: &mut bool, splits: &mut bool) -> Result<()> {
-    while let Some((mut site, block)) = cursor.next_with(|instruction| {
+/// Whether the current function's sites go inline: `Some(true)` everywhere
+/// (a separate typed function), `Some(false)` only in its typed copy (an
+/// inline entry), `None` nowhere.
+fn inline_mode(cursor: &InstructionsCursor<'_>) -> Option<bool> {
+    let locals = &cursor.current_function().locals;
+    locals
+        .contains_key(tarnik_ast::NameText::new(INLINE_SITE))
+        .then(|| !locals.contains_key(tarnik_ast::NameText::new(INLINE_COPY)))
+}
+
+fn sites(cursor: &mut InstructionsCursor<'_>, next: &mut usize, relocatable:bool, string_methods: &std::collections::BTreeSet<i32>, strings: &mut bool, splits: &mut bool, inline: Option<bool>) -> Result<()> {
+    while let Some((mut site, block, typed_copy)) = cursor.next_with(|instruction| {
         let site = match instruction {
             W::Call(name) if name == "$fs_read_named_property" => Some("$fs_read_named_property_at"),
             W::Call(name) if name == "$fs_get_call_property" => Some("$fs_read_method_at"),
@@ -432,7 +444,8 @@ fn sites(cursor: &mut InstructionsCursor<'_>, next: &mut usize, relocatable:bool
             W::Call(name) if name == crate::element_reads::PROPERTY_SPLIT => Some(crate::element_reads::PROPERTY_SPLIT_AT),
             _ => None,
         };
-        (site, instruction.is_block_type())
+        let typed_copy = matches!(instruction, W::Block { label, .. } if label == crate::type_hints::TYPED_COPY);
+        (site, instruction.is_block_type(), typed_copy)
     }) {
         if site == Some("$fs_read_method_at") {
             let position = cursor.current_position();
@@ -446,16 +459,12 @@ fn sites(cursor: &mut InstructionsCursor<'_>, next: &mut usize, relocatable:bool
         if let Some(target) = site {
             *splits |= target == crate::element_reads::PROPERTY_SPLIT_AT;
             let address=if relocatable {W::global_get(format!("$fs_unit_data_{}",*next))}else{W::I32Const(i32::try_from(*next)?)};
-            if target == crate::element_reads::PROPERTY_SPLIT_AT
-                && cursor.current_function().locals.contains_key(tarnik_ast::NameText::new(INLINE_SITE))
-            {
+            if target == crate::element_reads::PROPERTY_SPLIT_AT && inline == Some(true) {
                 for (name, ty) in inline_split_locals() {
                     cursor.current_function_mut().add_local_exact(name, ty);
                 }
                 cursor.replace_current(inline_split_at(address));
-            } else if target == "$set_property_value_at"
-                && cursor.current_function().locals.contains_key(tarnik_ast::NameText::new(INLINE_SITE))
-            {
+            } else if target == "$set_property_value_at" && inline == Some(true) {
                 for (name, ty) in inline_store_locals() {
                     cursor.current_function_mut().add_local_exact(name, ty);
                 }
@@ -466,9 +475,10 @@ fn sites(cursor: &mut InstructionsCursor<'_>, next: &mut usize, relocatable:bool
             *next += SITE_BYTES;
         }
         if block {
+            let inner = if typed_copy { inline.map(|_| true) } else { inline };
             let mut arms = cursor.enter_block().unwrap();
             while arms.next(cursor) {
-                sites(cursor, next, relocatable, string_methods, strings, splits)?;
+                sites(cursor, next, relocatable, string_methods, strings, splits, inner)?;
             }
             cursor.exit_block();
         }
@@ -481,6 +491,10 @@ fn sites(cursor: &mut InstructionsCursor<'_>, next: &mut usize, relocatable:bool
 /// that type hints specialized, whose field reads are mostly Numbers. The
 /// local holds the read's cell.
 pub(crate) const INLINE_SITE: &str = "$fs_inline_site";
+/// With [`INLINE_SITE`], only sites in the typed copy (the block labelled
+/// `type_hints::TYPED_COPY`) go inline: an inline entry's original rest
+/// runs only when the guard fails.
+pub(crate) const INLINE_COPY: &str = "$fs_inline_copy";
 
 fn inline_split_locals() -> [(&'static str, WasmType); 7] {
     use tarnik_ast::Nullable;

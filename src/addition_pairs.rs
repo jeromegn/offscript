@@ -295,28 +295,33 @@ impl Helper {
 /// fast paths (`Helper::inline`). Rewritten blocks get new lists: unchanged
 /// child lists may be shared with other bodies. Returns the new list when
 /// anything changed.
+/// Only inside a block labelled `typed_copy` unless `within`.
 pub(crate) fn inline_calls(
     list: &[W],
     helpers: &std::collections::BTreeMap<String, Helper>,
     locals: &mut std::collections::BTreeMap<String, T>,
     count: &mut usize,
+    within: bool,
+    typed_copy: &str,
 ) -> Option<InstructionsList> {
     use std::{cell::RefCell, rc::Rc};
     let mut output: Option<InstructionsList> = None;
     for (index, instruction) in list.iter().enumerate() {
-        let mut nested = |inner: &tarnik_ast::InstructionsListWrapped, count: &mut usize, locals: &mut std::collections::BTreeMap<String, T>| {
-            inline_calls(&inner.borrow(), helpers, locals, count).map(|new| Rc::new(RefCell::new(new)))
+        let nested = |inner: &tarnik_ast::InstructionsListWrapped, count: &mut usize, locals: &mut std::collections::BTreeMap<String, T>, within: bool| {
+            inline_calls(&inner.borrow(), helpers, locals, count, within, typed_copy).map(|new| Rc::new(RefCell::new(new)))
         };
         let replacement: Option<InstructionsList> = match instruction {
-            W::Call(name) => helpers.get(name.as_str()).and_then(|helper| helper.inline(locals)),
-            W::Block { label, signature, instructions } => nested(instructions, count, locals).map(|instructions| {
-                vec![W::Block { label: label.clone(), signature: signature.clone(), instructions }]
-            }),
-            W::Loop { label, instructions } => nested(instructions, count, locals)
+            W::Call(name) if within => helpers.get(name.as_str()).and_then(|helper| helper.inline(locals)),
+            W::Block { label, signature, instructions } => {
+                nested(instructions, count, locals, within || label == typed_copy).map(|instructions| {
+                    vec![W::Block { label: label.clone(), signature: signature.clone(), instructions }]
+                })
+            }
+            W::Loop { label, instructions } => nested(instructions, count, locals, within)
                 .map(|instructions| vec![W::Loop { label: label.clone(), instructions }]),
             W::If { then, r#else } => {
-                let new_then = nested(then, count, locals);
-                let new_else = r#else.as_ref().and_then(|other| nested(other, count, locals));
+                let new_then = nested(then, count, locals, within);
+                let new_else = r#else.as_ref().and_then(|other| nested(other, count, locals, within));
                 (new_then.is_some() || new_else.is_some()).then(|| {
                     vec![W::If {
                         then: new_then.unwrap_or_else(|| then.clone()),
@@ -325,9 +330,9 @@ pub(crate) fn inline_calls(
                 })
             }
             W::Try { try_block, catches, catch_all } => {
-                let new_try = nested(try_block, count, locals);
-                let new_catches: Vec<_> = catches.iter().map(|(_, body)| nested(body, count, locals)).collect();
-                let new_all = catch_all.as_ref().and_then(|body| nested(body, count, locals));
+                let new_try = nested(try_block, count, locals, within);
+                let new_catches: Vec<_> = catches.iter().map(|(_, body)| nested(body, count, locals, within)).collect();
+                let new_all = catch_all.as_ref().and_then(|body| nested(body, count, locals, within));
                 (new_try.is_some() || new_all.is_some() || new_catches.iter().any(Option::is_some)).then(|| {
                     vec![W::Try {
                         try_block: new_try.unwrap_or_else(|| try_block.clone()),
