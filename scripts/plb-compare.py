@@ -55,7 +55,8 @@ TOOLS = {
 }
 FERRO = ['ferro-native', 'ferro-ts-hints', 'ferro-ts-no-hints', 'ferro-js']
 ANNOTATED = 'ferro-native-annotated'
-ENGINES = FERRO + [ANNOTATED, 'deno', 'node', 'bun', 'quickjs-ng', 'hermes-v1', 'node-jitless', 'v8-jitless']
+ORIGINAL = 'ferro-native-original'
+ENGINES = FERRO + [ORIGINAL] + [ANNOTATED, 'deno', 'node', 'bun', 'quickjs-ng', 'hermes-v1', 'node-jitless', 'v8-jitless']
 PROBLEMS = ['binarytrees', 'coro-prime-sieve', 'edigits', 'fannkuch-redux', 'fasta',
             'helloworld', 'http-server', 'json-serde', 'knucleotide', 'lru', 'mandelbrot',
             'merkletrees', 'nbody', 'nsieve', 'pidigits', 'regex-redux', 'secp256k1', 'spectral-norm']
@@ -218,17 +219,23 @@ def problem_configs(cache):
 
 
 def source_file(config, engine):
-    family = 'ts' if engine in FERRO[:3] or engine in (ANNOTATED, 'deno') else 'js'
+    family = 'ts' if engine in FERRO[:3] or engine in (ANNOTATED, ORIGINAL, 'deno') else 'js'
     files = config['sources'].get(family, [])
     # First listed variant is deterministic and shared by every engine of a family.
     return files[0] if files else None
 
 
-def prepare(cache, problem, filename, arg, directory, annotate=False):
+def prepare(cache, problem, filename, arg, directory, annotate=False, native=False):
     if filename is None:
         return None, [], 'No source for this language in pinned PLB configuration'
     path = upstream(cache) / 'bench/algorithm' / problem / filename
     source = path.read_text()
+    original_source = source
+    if native:
+        if problem != 'binarytrees' or filename != '1.ts':
+            return None, [], 'Native adaptation is defined only for binarytrees/1.ts'
+        path = ROOT / 'bench/plb/binarytrees-native.ts'
+        source = path.read_text()
     if re.search(r"require\(['\"](?:node:)?worker_threads['\"]\)|from\s+['\"](?:node:)?worker_threads['\"]", source):
         return None, [], 'worker_threads; no single-threaded JS variant in pinned configuration'
     if problem == 'http-server':
@@ -236,6 +243,10 @@ def prepare(cache, problem, filename, arg, directory, annotate=False):
     if problem == 'json-serde':
         return None, [], 'Filesystem reads plus MD5/remote checksum import are outside the argument/output harness'
     edits = []
+    if native:
+        edits.append(dict(kind='native-subset-variant', path=str(path.relative_to(ROOT)),
+                          original_sha256=hashlib.sha256(original_source.encode()).hexdigest(),
+                          variant_sha256=sha(path)))
     lines = source.splitlines(keepends=True)
     if annotate:
         if problem != 'binarytrees' or filename != '1.ts' or lines[0] != 'function main() {\n':
@@ -377,7 +388,7 @@ def run(args):
     # Arguments and output only; no filesystem/Node/Deno API objects are installed.
     def command(engine, source, directory):
         env = dict(environment)
-        if engine in FERRO or engine == ANNOTATED:
+        if engine in FERRO or engine in (ANNOTATED, ORIGINAL):
             # Share stable runtime artifacts, never a compiled benchmark unit.
             # This also bounds retained units across hundreds of invocations.
             for entry in private_cache.iterdir():
@@ -389,7 +400,7 @@ def run(args):
                         if not artifact.name.startswith('runtime-'):
                             if artifact.is_dir(): shutil.rmtree(artifact)
                             else: artifact.unlink()
-            flags = [] if engine in ('ferro-native', 'ferro-js', ANNOTATED) else ['--mode', 'js']
+            flags = [] if engine in ('ferro-native', 'ferro-js', ANNOTATED, ORIGINAL) else ['--mode', 'js']
             if engine == 'ferro-ts-no-hints': flags += ['--no-type-hints']
             return [str(ferro), 'run', str(source), *flags], env
         spec = manifest['engines'][engine]
@@ -402,7 +413,7 @@ def run(args):
         return [*spec['command'], str(source)], env
     def execute(engine, problem, filename, arg, directory):
         source, edits, reason = prepare(cache, problem, filename, arg, directory / 'source',
-                                        annotate=engine == ANNOTATED)
+                                        annotate=engine == ANNOTATED, native=engine == 'ferro-native')
         if reason:
             return dict(status='unsupported', reason=reason), None
         cmd, env = command(engine, source, directory)
@@ -425,7 +436,7 @@ def run(args):
         os.sched_setaffinity(0, {args.cpu})
         try:
             result['load_locked'] = list(os.getloadavg())
-            if any(e in FERRO or e == ANNOTATED for e in engines):
+            if any(e in FERRO or e in (ANNOTATED, ORIGINAL) for e in engines):
                 seed = work / 'seed.js'
                 seed.write_text('print(0);\n')
                 priming, _ = timed([str(ferro), 'run', str(seed)], environment,
@@ -587,7 +598,7 @@ def main():
     sub.add_parser('tools', help='Fetch checksummed PLB sources and exact reference binaries')
     p = sub.add_parser('run', help='Check official fixtures, establish expected output, measure all inputs')
     p.add_argument('--problems', default='binarytrees', help='Comma-separated problem filter (default: binarytrees)')
-    p.add_argument('--engines', help='Comma-separated engine filter (default: 11 paths plus labelled native annotation experiment)')
+    p.add_argument('--engines', help='Comma-separated engine filter (default: native candidate, upstream native/annotation attempts, and 10 dynamic/reference paths)')
     p.add_argument('--ferro', type=Path, help='Default: newest ferroscript-main-* by mtime')
     p.add_argument('--cpu', type=int, default=15, help='CPU 14/15 on the agent host; an idle P-core elsewhere')
     p.add_argument('--lock-file', type=Path, action='append', help='Override host locks on another machine (repeatable)')
