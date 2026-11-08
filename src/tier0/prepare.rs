@@ -294,7 +294,7 @@ impl Summary {
             let params = boa_ast::function::FormalParameterList::from_parameters(summary.parameters.iter().map(|name|
                 boa_ast::function::FormalParameter::new(Variable::from_identifier(Identifier::new(interner.get_or_intern(name.as_str())), None), false)).collect());
             let name = header.name.as_ref().map(|name| Identifier::new(interner.get_or_intern(name.as_str())));
-            let span = boa_ast::Span::new(index.position(child.0 as usize), index.position(child.1 as usize));
+            let span = boa_ast::Span::new(native_position(index, child.0 as usize), native_position(index, child.1 as usize));
             let body = FunctionBody::default().with_source_span(span);
             let node = match header.kind {
                 0 => boa_ast::Declaration::FunctionDeclaration(boa_ast::function::FunctionDeclaration::new(name.expect("named declaration"), params, body)).into(),
@@ -379,6 +379,13 @@ pub(super) fn shell(source: &str, summaries: &[&Summary]) -> Shell {
     render.shell
 }
 
+// The compatibility shell is the only consumer that needs a native AST
+// position. Source indexing and its tests use the engine-owned record.
+fn native_position(index: &crate::lazy::SourceIndex, byte: usize) -> boa_ast::Position {
+    let position = index.position(byte);
+    boa_ast::Position::new(position.line, position.column)
+}
+
 impl Shell {
     pub fn restore_positions(&self, script: &mut boa_ast::Script, source: &str) -> crate::lazy::SourceIndex {
         struct Positions<'a> {
@@ -388,10 +395,10 @@ impl Shell {
         }
         impl Positions<'_> {
             fn position(&self, position: boa_ast::Position) -> boa_ast::Position {
-                let (byte, _) = self.compact.offsets(position);
+                let (byte, _) = self.compact.offsets(position.line_number(), position.column_number());
                 let index = self.anchors.partition_point(|&(at, _)| at <= byte).saturating_sub(1);
                 let (at, original) = self.anchors[index];
-                self.original.position(original + byte - at)
+                native_position(self.original, original + byte - at)
             }
             fn span(&self, span: boa_ast::Span) -> boa_ast::Span {
                 boa_ast::Span::new(self.position(span.start()), self.position(span.end()))
@@ -444,8 +451,8 @@ pub(super) fn restore(script: &mut boa_ast::Script, index: &crate::lazy::SourceI
         type BreakTy = ();
         fn visit_function_body_mut(&mut self, body: &'ast mut FunctionBody) -> ControlFlow<()> {
             if let Some(span) = body.source_span() {
-                let (end, _) = self.index.offsets(span.end());
-                let (start, _) = self.index.offsets(span.start());
+                let (end, _) = self.index.offsets(span.end().line_number(), span.end().column_number());
+                let (start, _) = self.index.offsets(span.start().line_number(), span.start().column_number());
                 let summary = self.by_span.get(&(start as u32, end as u32)).copied().or_else(||
                     self.methods.get(&(end as u32)).copied().filter(|summary|
                         (summary.method_start..=summary.start).contains(&(start as u32))));
@@ -509,7 +516,8 @@ mod tests {
         for (at, ch) in source.char_indices() {
             if ch == '\n' && at != 0 && source.as_bytes()[at - 1] == b'\r' { continue; }
             let position = index.position(at);
-            let (byte, unit) = index.offsets(position);
+            let (byte, unit) = index.offsets(position.line, position.column);
+            assert_eq!((position.byte as usize, position.utf16 as usize), (byte, unit));
             assert_eq!(byte, at);
             assert_eq!(unit, source[..at].encode_utf16().count());
         }
@@ -520,9 +528,10 @@ mod tests {
         let source = "a\r\nb\rc\n\nlast";
         let index = crate::lazy::SourceIndex::new(source);
         for (byte, line, column) in [(0, 1, 1), (1, 1, 2), (3, 2, 1), (5, 3, 1), (7, 4, 1), (8, 5, 1), (12, 5, 5)] {
-            let position = boa_ast::Position::new(line, column);
-            assert_eq!(index.position(byte), position);
-            assert_eq!(index.offsets(position), (byte, byte));
+            let position = index.position(byte);
+            assert_eq!((position.line, position.column), (line, column));
+            assert_eq!((position.byte as usize, position.utf16 as usize), (byte, byte));
+            assert_eq!(index.offsets(line, column), (byte, byte));
         }
     }
 
