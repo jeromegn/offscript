@@ -25,3 +25,7 @@ Local changes:
 - Add `WatModule::reference_tables` for bounded collector-visible `anyref`
   scratch tables. They are printed in deterministic name order after the code
   tables; tier 0 keeps its recursive register windows here. Default is empty.
+- Hash the per-unit frozen-function override map with foldhash, as the existing
+  function-name index does. Keys are compiler-issued SlotMap identities; the
+  overlay's copy-on-write behavior, key validation and lifetime are unchanged.
+  See `docs/zoo-perf.md` for the fixed-work eval measurements.
