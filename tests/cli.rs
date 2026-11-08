@@ -410,6 +410,71 @@ fn typescript_graphs_run_cycles_top_level_await_and_import_on_module_records() {
 }
 
 #[test]
+fn linked_typescript_hints_specialize_and_use_distinct_cached_units() {
+    let dir = Directory::new();
+    fs::write(dir.0.join("numeric.ts"), r#"
+        function next(value: number): number { return value + 1; }
+        function sum(n: number, end: number): number {
+            let result = n;
+            for (let i = 0; i < end; i++) result = next(result);
+            return result;
+        }
+        console.log(sum(2, 4), sum("x" as any, 4));
+    "#).unwrap();
+    // Exercise both population orders: one variant must never read the other's
+    // cached unit. Invalid static types still take the generic string path.
+    for (order, cache_name) in [([false, true], "hints-first"), ([true, false], "plain-first")] {
+        let cache = dir.0.join(cache_name);
+        let run = |no_hints: bool| {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_ferroscript"));
+            command.current_dir(&dir.0)
+                .env("FERROSCRIPT_CACHE_DIR", &cache)
+                .env("FERROSCRIPT_LOAD_CPU", "1")
+                .args(["run", "numeric.ts", "--mode", "js"]);
+            if no_hints { command.arg("--no-type-hints"); }
+            command.output().unwrap()
+        };
+        for no_hints in order {
+            let output = run(no_hints);
+            let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+            assert_eq!(success(output), "6 x1111\n");
+            assert!(!stderr.contains("unit: loaded from the cache"), "{stderr}");
+            if no_hints {
+                assert!(!stderr.contains("type hints:"), "{stderr}");
+            } else {
+                let count = stderr.split("hinted_functions=").nth(1)
+                    .and_then(|s| s.split_whitespace().next())
+                    .and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
+                assert!(count > 0, "linked run must apply guarded hints: {stderr}");
+                assert!(stderr.contains("typed_functions=0 typed_calls=0"),
+                    "linked units must not emit calls without typed dispatch: {stderr}");
+            }
+        }
+        for no_hints in order {
+            let output = run(no_hints);
+            assert!(String::from_utf8_lossy(&output.stderr).contains("unit: loaded from the cache"));
+            assert_eq!(success(output), "6 x1111\n");
+        }
+        let units = fs::read_dir(cache.join("runtimes")).unwrap().filter(|entry| {
+            let name = entry.as_ref().unwrap().file_name().to_string_lossy().into_owned();
+            name.starts_with("unit-") && name.ends_with(".wasm")
+        }).count();
+        assert_eq!(units, 2);
+        // Same emitted JS, different facts: key the actual table, not just
+        // the presence of hints. Restore the source for the other order.
+        let source = fs::read_to_string(dir.0.join("numeric.ts")).unwrap();
+        fs::write(dir.0.join("numeric.ts"), source.replace(": number", ": any")).unwrap();
+        let output = run(false);
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert_eq!(success(output), "6 x1111\n");
+        assert!(!stderr.contains("unit: loaded from the cache"), "{stderr}");
+        assert!(stderr.contains("hinted_functions=0"), "{stderr}");
+        assert!(String::from_utf8_lossy(&run(false).stderr).contains("unit: loaded from the cache"));
+        fs::write(dir.0.join("numeric.ts"), source).unwrap();
+    }
+}
+
+#[test]
 fn run_maps_cached_native_code_by_script_text() {
     let dir = Directory::new();
     let cache = dir.0.join("cache");
