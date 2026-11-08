@@ -120,7 +120,7 @@ fn shape(body: &[W], key: &mut String, constants: &mut Vec<(i32, bool)>, kinds: 
             }
             W::Block { .. } | W::Loop { .. } | W::Try { .. } | W::Br(_) | W::BrIf(_) => return false,
             W::Identifier(text) if !matches!(text.as_str(),
-                "local.get $parentScope" | "local.get $parentScope local.set $scope") => return false,
+                "local.get $parentScope" | "local.get $parentScope local.set $scope" | "local.get $parentScope local.set $scope \n") => return false,
             W::Call(name) if matches!(name.as_str(), "$fs_read_named_property" | "$fs_get_call_property"
                 | "$set_property_value" | "$fs_read_named_property_at" | "$fs_read_method_at"
                 | "$set_property_value_at" | "$fs_local_string_method_at") => return false,

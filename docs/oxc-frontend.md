@@ -1,122 +1,124 @@
 # Oxc frontend lane
 
-Branch `agent/oxc-frontend`; started with merge of `test262/trunk` `58e9fbe9`.
-Nothing pushed.
+Branch `agent/oxc-frontend`; merged `test262/trunk` at `52039e5e` first.
+Nothing pushed. Final artifacts and logs: `target/oxc-session48/`.
+Only `ferroscript-exact`, `tier0_prepare-exact` and the `*-exact*` receipts
+represent the final source; earlier binaries are development experiments.
 
 ## Deliverable
 
-Helper-free tiered eval arrows, object methods, getters and setters now use the
-checked Oxc owner instead of the Boa shell. Independent sibling declarations
-also qualify. Selection preserves Arrow/Method descriptor kinds, captures,
-source text, arity and promotion. Computed method starts come from the catalog's
-complete property span, matching native closure plans.
+Tiered direct and indirect eval factories needing only ordinary function/arrow
+creation helpers now reuse their checked Oxc owner. Every represented child
+keeps its interpreter body, captures, source descriptor and promotion policy.
+The outliner visits immediate creation sites directly, without collecting a
+second child list, copying source, reparsing wrappers, or building Boa scopes.
+Catalog metadata and the existing candidate/body maps supply the helpers.
 
-The catalog replaces `function`/`class`/`=>` text prefilters. It rejects nested
-owners, async callables, classes, eval/with bodies, contextual super/new.target
-and object scopes before body emission. The existing standalone-key check keeps
-contextual computed method keys on their general path. Caller `with` environments
-and derived-caller arrows reading `this` also retain the general path. Bodies
-requiring creation, pattern, regexp, template or island helpers remain general.
-The collector stops after its first emission failure.
+The complete callable tree must emit before IR mutation. Classes, async or
+generator callables, dynamic scopes, contextual super/new.target arrows,
+patterns, regexps, templates and native islands retain the general path.
+Computed method keys must stand alone. Caller-with and derived-this guards
+remain. Collection stops at the first failed emission; unsuccessful sources
+can still pay for partial bytecode emission before the compatibility parse.
 
-This removes compile-local Boa shell parsing/scope adaptation on successful
-evals. Existing candidate maps and body records are reused; no added source
-copy, cache, shared owner or retained root is introduced. Record layout is
-unchanged. Oxc syntax/catalogs, bytecode, descriptors and unit emission still
-allocate. Frontend cache identity: `tier0-oxc-eval-callable-shapes-v9`.
+Helpers borrow interpreter frames. Their raw prologue deliberately prevents
+scalar/wide Function adapters, and includes a text-encoding separator. Recipe
+recognizers accept precisely the old prologue and this new canonical spelling;
+they do not trim every instruction or broaden admission of existing helpers.
+Recursive collector and outliner entry points stay out of line.
 
-This is incremental caller migration, **not a Boa deletion**. Module loading
-and deferred native bodies were already Oxc-owned. Contextual outlining, shared
-JAWSM AST types and the Boa vendor/Cargo entries remain.
+The new outline flag is compile-local. No persistent descriptor/body format,
+cache, source copy or retained root was added. Existing closure IR, bytecode,
+capture vectors, source descriptors and the compile-local Oxc arena still cost
+memory. Frontend cache identity: `tier0-oxc-eval-closure-recipes-v10`.
 
-## Measurements
+This is another eval-shell caller migration, not complete Boa deletion.
+Module loading and deferred native bodies were already Oxc-owned. Shared
+JAWSM AST types, contextual helper outlining, Boa vendor trees and Cargo entries
+remain. The shared interner is already engine-owned.
 
-Final frozen binaries, hashes, scripts and logs: `target/oxc-session47/compact/`.
-Earlier layouts outside `compact/` are not the final candidate. Control is this
-session's merged trunk; supplied main was frozen from `92eb6800` symlinks.
-Measured builds use the agent wrapper, root/dependency opt-level 3, thin LTO,
-sixteen codegen units, no incremental/debug assertions/overflow checks. CPU 14
-holds its host measurement lock; compiler and Rayon threads are one. Caches
-are seeded, units cold. Final correctness uses the normal agent test262 profile;
-Test262 explicitly uses the frozen measured CLI.
+## Preparation regression investigation
 
-Five-sample matched preparation, median millions of user instructions:
+The untouched checkout and supplied main probe both corresponded to `52039e5e`.
+A release-like test262-profile control measured +2.02% base / +1.89% TypeScript
+instructions against main. It was not an equivalent shipping build.
 
-| Source / Bowser | Control -> candidate | Change |
+The actual release control's `.text` was byte-identical to the supplied probe:
+SHA-256 `784cbcc776e7230105c18474139762afb9925ef562592e5b5794b31e61740b88`.
+Its instructions matched main within 0.03%. Thus the historical d2ea9b4b cost
+cannot be attributed causally from this current source comparison.
+Use gate-style `scripts/agent-cargo.sh rustc --release ...` for measurements,
+under the shared build slots and resource limits. The scratch
+`shipping-build.py` provides that wrapper; no agent script was changed.
+
+An intermediate implementation added about 0.47% preparation instructions.
+Keeping new recursive visitors out of line did not recover it. Replacing
+per-instruction trimming with exact prologue matching did recover it.
+
+Five matched samples on locked CPU 14, compiler/Rayon threads one, seeded fixed
+runtimes and cold units; median millions of user instructions:
+
+| Source / Bowser | Main -> final | Change |
 | --- | ---: | ---: |
-| base.js | 919.816 -> 920.382 | +0.06% |
-| TypeScript | 1,380.127 -> 1,380.725 | +0.04% |
+| base.js | 895.606 -> 895.481 | -0.01% |
+| TypeScript | 1,351.564 -> 1,351.734 | +0.01% |
 
-CLI: +0.08% / +0.05%. Unit Wasm sizes match in both configurations:
-285,282 / 355,904 bytes. Against supplied main, three samples give base/Bowser
-+0.11% and TypeScript/Bowser -0.39%. The historical approximately 2.5% gap is
-absent from current trunk; later changes prevent isolating d2ea9b4b causally.
+CLI: -0.02% / -0.00%. Final phase windows are in `prep-exact/results.json`.
+There is no remaining preparation-instruction regression in these workloads.
 
-Eval CLI process instructions (`perf stat`, threshold infinity), five interleaved
-samples, median millions:
+## Eval measurements
 
-| Workload | Control -> candidate | Change |
-| --- | ---: | ---: |
-| 128 arrow + 128 method/accessor evals | 4,405.393 -> 4,386.948 | -0.42% |
-| 16 approximately 50 KB arrow evals | 755.834 -> 727.721 | -3.72% |
-| 128 factory + 128 class evals (fallback) | 4,591.513 -> 4,593.611 | +0.05% |
+Shipping main control versus final; cold unit caches, threshold infinity.
+Process instructions include preparation and execution. All six workloads'
+outputs were checked independently on both binaries.
 
-Three-sample primed repeat: -0.46%, -3.70%, +0.08%, respectively. Timings vary
-between blocks; no causal wall-time improvement is claimed. The fallback still
-pays for an unsuccessful Oxc attempt before its general parse.
+| Workload | Pairs | Main -> final, M instructions | Change |
+| --- | ---: | ---: | ---: |
+| 128 small direct-eval factories | 9 | 2,284.004 -> 2,262.917 | -0.92% |
+| 128 small indirect-eval factories | 5 | 2,228.622 -> 2,206.573 | -0.99% |
+| 16 factories with 50 KB comments | 5 | 486.654 -> 387.290 | -20.42% |
+| 16 dense factories, 2,500 updates each | 9 | 1,444.019 -> 632.395 | -56.21% |
+| 16 unused dense factories | 5 | 1,380.114 -> 580.329 | -57.95% |
+| 128 class evals, general fallback | 9 | 2,358.765 -> 2,357.422 | -0.06% |
 
-CLI ELF `.text*`: 46,227,952 -> 46,198,528 bytes (-29,424).
-ELF file: 84,569,896 -> 84,535,488 bytes (-34,408). Boa remains linked.
+The nine-pair repeat alternated binary order after our builds/tests completed.
+Dense factories: least peak RSS 45,376 -> 40,504 KiB (-4.76 MiB); median minor
+faults 5,039 -> 4,049 (-19.65%). Small/fallback RSS differences are below noise.
+The pre-layout artifact also showed about 4.7 MiB lower dense peak RSS; its
+measurements are not used as the final receipt.
+One intervening block had a roughly 4 MiB candidate RSS offset across CLI cases
+that did not repeat with byte-identical binaries. No fixed-CLI RSS win is claimed.
+Timings moved between blocks; instruction reductions are the primary evidence.
 
-Keep the three recursive collector entry points out of line. The discarded
-inlined layout increased CLI eval RSS by 5–7 MiB. Its exit-time smaps snapshot
-attributed +6,840 KiB to executable-backed mappings (+5,588 executable / +1,252
-read-only), with anonymous memory 144 KiB lower. This is not a peak-heap profile.
-The final primed CLI repeat is within 0.8 MiB of control on all three workloads.
-No heap allocation change is claimed from the layout correction.
+CLI ELF `.text*`: 47,455,856 -> 47,470,176 bytes (+14,320, +0.03%).
+ELF file: 85,788,312 -> 85,789,728 bytes (+1,416). Boa remains linked.
 
-Nine primed `rss-measure.py` pairs; least peak KiB / median minor faults:
+Seven-run `vs-quickjs.py`, Bowser probe print(0): final **31.9 MiB / 1,745
+faults**, QuickJS **3.5 MiB / 259**. Main control was 29.4 MiB / 1,785 faults;
+the RSS difference is below the host's 3 MiB noise threshold. The fixed-runtime
+memory/fault gap remains; these eval-specific savings do not solve that floor.
 
-| Source | Control -> candidate |
-| --- | ---: |
-| print(0) | 33,408 / 2,102 -> 31,656 / 2,164 |
-| base.js | 63,288 / 10,604 -> 61,216 / 10,669 |
-| TypeScript | 87,284 / 18,787 -> 85,284 / 18,850 |
+## Correctness and handoff
 
-RSS differences are below the host's 2–3 MiB noise floor. Probe faults increase
-slightly; no fixed-runtime RSS/fault win is claimed.
-
-Seven-run `vs-quickjs.py`: Bowser print(0) is **31.2 MiB / 2,143 faults** versus
-QuickJS **3.5 MiB / 259**. Page: 0.184 s / 67.0 MiB / 11,717 faults versus
-QuickJS 0.182 s / 35.2 MiB / 8,679. Host timing shifts between blocks; the fixed
-runtime memory/fault gap remains.
-
-## Correctness
-
-- Root `--lib`: 444 passed, 21 ignored, zero failures.
-- Encode-checked linked threshold 2: 12 cases, 179 interpreter entries,
-  48 native compilations, zero failures, both compiler optimizer settings.
-- Independent infinity: 12 cases, zero regressions, zero heat promotions,
+- Normal agent-profile `--lib`: 452 passed, 22 ignored, zero failures.
+- Encode-checked linked corpus, threshold 2: 14 cases, 211 interpreter entries,
+  77 native compilations, zero failures; both compiler optimizer settings.
+- Independent infinity corpus: 14 cases, zero regressions, heat promotions,
   first-use native contexts or first-call native bodies.
 - New whole-module fixture: default and unoptimized both pass.
-- Frozen CLI fixture: threshold 2 and infinity pass; Oxc statistics confirm
-  newly eligible callable requests take the Oxc tiered path.
-- Test262: 1,097/1,097 variants pass at each optimizer setting, threshold 2.
+- Frozen CLI fixture: threshold 2 and infinity pass; statistics confirm Oxc eval
+  bodies and Oxc promotion. Fixtures cover mutable captures, independent
+  environments, named recursion, defaults, block cells, arguments aliasing,
+  lexical this, exceptions, names/arity/prototypes and exact source text.
+- Final shipping CLI Test262: 1,097/1,097 variants pass at each optimizer setting,
+  threshold 2. No checkpoint gate or full corpus was run.
 - Protected-path and diff checks pass.
 
-The fixture covers mutable captures, independent eval environments, direct-eval
-this/arguments, defaults, computed keys (including callable and contextual keys),
-accessors, names/arity/prototypes/property order, source text, exceptions,
-sibling declarations, promotion, and general contextual/factory fallbacks.
-Corpus filter: `oxc-tiered-eval-callable-shapes,oxc-tiered-callable-eval,oxc-tiered-leaf-eval,oxc-native-direct-eval,tier0-eval-expressions,tier0-eval-contexts`.
+Corpus filter: `oxc-tiered-eval-factories,oxc-tiered-eval-callable-shapes,oxc-tiered-callable-eval,oxc-tiered-leaf-eval,oxc-native-direct-eval,tier0-eval-expressions,tier0-eval-contexts`.
 Lane-check Test262: `language/eval-code`, `language/expressions/arrow-function`.
-No checkpoint gate or full corpus was run.
 
-## Next step
-
-Migrate contextual creation/island outlining, including factories and contextual
-classes, then remove the eval shell, Boa lazy selection/scope adaptation, shared
-JAWSM AST dependency and Boa vendor/Cargo entries. Existing limitation:
-`eval("() => this")` created before `super()` throws at creation on control and
-candidate. Caller lexical-cell work must fix this separately; the fixture
-checks the supported after-super case.
+Next: port pattern/native-island and contextual class helper outlining, remove
+the eval shell and Boa scope adapter, then migrate the shared JAWSM AST types
+and delete Boa vendor/Cargo entries. Existing limitation remains: an eval arrow
+reading `this` before `super()` throws at creation on control and candidate;
+the prior fixture checks the supported after-super case.
