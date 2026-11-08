@@ -1508,6 +1508,19 @@ fn finish_unit(
     let (mut module, site_functions, resolved, early_sources) = if native {
         translator.exit_function();
         let mut module = std::mem::take(&mut translator.module);
+        // Preserve the ordinary unit's entry and import/type ordering exactly.
+        // Cranelift removes this unused local; changing the entry need not be
+        // part of avoiding the general compiler view.
+        let scope_type = T::r#ref("$Scope");
+        let init = module.get_function_mut("init").context("native unit init")?;
+        init.add_local_exact("$scope", scope_type.clone());
+        init.prepend_instructions(vec![
+            W::global_get("$global_scope"),
+            // The runtime import is already (ref null $Scope); the general
+            // unit's type-aware cleanup reduces its cast to this assertion.
+            W::RefAsNonNull,
+            W::local_set("$scope"),
+        ]);
         crate::native_runtime::unit_passes(&mut module, options)?;
         (module, Vec::new(), crate::lazy::Resolved::new(), false)
     } else if direct_mode && translator.translated_functions.is_empty() {
