@@ -10467,6 +10467,15 @@ pub fn generate_module() -> WatModule {
                             if (j as f64) == index { return fs_linear_f64((storage as LinearBytes).address + view.byte_offset + (j << 3)); }
                         }
                     }
+                } else if ref_test!(owner, SharedArrayBufferRecord) {
+                    // A fixed-length view of a SharedArrayBuffer stays in
+                    // bounds: shared buffers never shrink or detach.
+                    if (index >= (0 as f64)) & (index < (view.byte_length >> 3) as f64) {
+                        let k: i32 = index as i32;
+                        if (k as f64) == index {
+                            return f64_from_bits!(fs_shared_op(3, (owner as SharedArrayBufferRecord).base + view.byte_offset + (k << 3), 0 as i64, 0 as i64));
+                        }
+                    }
                 }
             }
             return fs_typedarray_get_f64_fast(view, index);
@@ -10535,7 +10544,23 @@ pub fn generate_module() -> WatModule {
                                     return fs_typedarray_bits_number(fs_linear_load(base + i * size, size), flags);
                                 }
                             }
+                        } else if ref_test!(storage, ArrayBufferBytes) {
+                            // A multi-byte view of byte storage (a small
+                            // `new ArrayBuffer`), in bounds of its bytes.
+                            let data: ArrayBufferBytes = storage as ArrayBufferBytes;
+                            let available: i32 = len!(data);
+                            if view.byte_offset <= available && view.byte_length <= available - view.byte_offset {
+                                let width: i32 = fs_uint8array_element_size(view);
+                                if i < view.byte_length / width {
+                                    return fs_typedarray_bits_number(fs_storage_load(data, view.byte_offset + i * width, width), flags);
+                                }
+                            }
                         }
+                    } else if ref_test!(owner, SharedArrayBufferRecord) {
+                        if i < fs_shared_view_length(view) {
+                            return fs_typedarray_bits_number(fs_shared_op(fs_shared_width(flags), (owner as SharedArrayBufferRecord).base + view.byte_offset + i * fs_uint8array_element_size(view), 0 as i64, 0 as i64), flags);
+                        }
+                        return f64::NAN;
                     }
                     let record: ArrayBufferRecord = fs_arraybuffer_record(view.buffer);
                     let length: i32 = fs_uint8array_length_for(view, record);
@@ -10599,6 +10624,15 @@ pub fn generate_module() -> WatModule {
                             if (j as f64) == index { fs_linear_set_f64((storage as LinearBytes).address + view.byte_offset + (j << 3), value); return; }
                         }
                     }
+                } else if ref_test!(owner, SharedArrayBufferRecord) {
+                    // As in fs_typedarray_get_f64: always in bounds.
+                    if (index >= (0 as f64)) & (index < (view.byte_length >> 3) as f64) {
+                        let k: i32 = index as i32;
+                        if (k as f64) == index {
+                            fs_shared_op(7, (owner as SharedArrayBufferRecord).base + view.byte_offset + (k << 3), f64_to_bits!(value), 0 as i64);
+                            return;
+                        }
+                    }
                 }
             }
             fs_typedarray_set_f64_fast(view, index, value);
@@ -10647,7 +10681,23 @@ pub fn generate_module() -> WatModule {
                                     return;
                                 }
                             }
+                        } else if ref_test!(storage, ArrayBufferBytes) {
+                            // As in fs_typedarray_get_f64_slow.
+                            let data: ArrayBufferBytes = storage as ArrayBufferBytes;
+                            let available: i32 = len!(data);
+                            if view.byte_offset <= available && view.byte_length <= available - view.byte_offset {
+                                let width: i32 = fs_uint8array_element_size(view);
+                                if i < view.byte_length / width {
+                                    fs_storage_store(data, view.byte_offset + i * width, width, fs_typedarray_number_bits(value, flags));
+                                    return;
+                                }
+                            }
                         }
+                    } else if ref_test!(owner, SharedArrayBufferRecord) {
+                        if i < fs_shared_view_length(view) {
+                            fs_shared_op(4 + fs_shared_width(flags), (owner as SharedArrayBufferRecord).base + view.byte_offset + i * fs_uint8array_element_size(view), fs_typedarray_number_bits(value, flags), 0 as i64);
+                        }
+                        return;
                     }
                     let record: ArrayBufferRecord = fs_arraybuffer_record(view.buffer);
                     let length: i32 = fs_uint8array_length_for(view, record);
@@ -31724,6 +31774,15 @@ pub fn generate_module() -> WatModule {
                         }
                     }
                     if fs_numbers_store(array, k, value) { return; }
+                }
+            } else if ref_test!(target, Object) {
+                // A typed array with a non-BigInt kind (not a DataView):
+                // TypedArraySetElement with the Number itself, as
+                // fs_set_numeric_index does for a Number box, without one.
+                let typed: anyref = (target as Object).value;
+                if ref_test!(typed, Uint8ArrayRecord) {
+                    let view: Uint8ArrayRecord = typed as Uint8ArrayRecord;
+                    if view.length_tracking & 776 == 0 { fs_typedarray_set_f64(view, index, value); return; }
                 }
             }
             fs_set_numeric_index(target, index, new_number(value));

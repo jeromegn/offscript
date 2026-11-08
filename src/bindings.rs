@@ -611,6 +611,37 @@ fn owner_load(scope: &str, depth: usize) -> InstructionsList {
 }
 
 /// A slot's value, in its environment's entries.
+/// Record `name`'s entries-local slots that hold a JS function's name, by
+/// the `i32.const` index its reads use (`WatModule::slot_names`).
+fn record_slot_names<L: AsRef<str>>(
+    module: &mut WatModule,
+    name: &str,
+    slots: impl Iterator<Item = (L, usize, i32)>,
+    function_names: &std::cell::OnceCell<BTreeSet<i32>>,
+    names: &[String],
+) {
+    let mut found = Vec::new();
+    for (local, slot, id) in slots {
+        let functions = function_names.get_or_init(|| {
+            names
+                .iter()
+                .filter_map(|name| {
+                    let (base, number) = name.rsplit_once('-')?;
+                    number.parse::<u32>().ok()?;
+                    let bytes: Vec<u8> = base.encode_utf16().flat_map(u16::to_le_bytes).collect();
+                    i32::try_from(module.data_offset_of(&bytes)?).ok()
+                })
+                .collect()
+        });
+        if functions.contains(&id) && let Ok(index) = i32::try_from(slot * 2 + 1) {
+            found.push((Name::from(local.as_ref()), index, id));
+        }
+    }
+    if !found.is_empty() {
+        std::sync::Arc::make_mut(&mut module.slot_names).insert(Name::from(name), found);
+    }
+}
+
 fn value_address(owner: &crate::environments::Owner, slot: usize) -> InstructionsList {
     crate::environments::address(owner.clone(), slot)
 }
@@ -735,6 +766,10 @@ pub(crate) fn optimize_lazy(
         .flat_map(u16::to_le_bytes)
         .collect();
     let arguments_id = module.data_offset_of(&arguments).map(|offset| offset as i32);
+    // The name ids of the JS functions (`name-N`), found when a slot first
+    // needs one: a call through an entries slot holding such a name can
+    // become a direct call (`WatModule::slot_names`).
+    let function_names: std::cell::OnceCell<BTreeSet<i32>> = std::cell::OnceCell::new();
     // Follow independent environments while the function is on its worker,
     // before the parent/capture fixed point. Reuse that body ownership instead
     // of detaching it for a second pass. The uncommon newly-ineligible parent
@@ -995,6 +1030,16 @@ pub(crate) fn optimize_lazy(
         if !info.captures.is_empty() {
             prologue.extend([W::local_get("$scope"), W::struct_get("$Scope", "$entries"), W::local_set(OWN)]);
         }
+        record_slot_names(
+            module,
+            name,
+            owners.iter().filter_map(|(id, owner)| match owner {
+                crate::environments::Owner::Entries(local) => Some((local.as_str(), slots[id], *id)),
+                crate::environments::Owner::Scope(_) => None,
+            }),
+            &function_names,
+            names,
+        );
         let depths: BTreeSet<usize> =
             outer.values().filter(|(_, _, _, fixed)| *fixed).map(|(depth, _, _, _)| *depth).collect();
         prologue.extend(crate::environments::load_outer_entries(&depths));
@@ -1167,6 +1212,18 @@ pub(crate) fn optimize_lazy(
                     .then(|| (id, resolve_outer(name, id, &functions)))
             })
             .collect();
+        record_slot_names(
+            module,
+            name,
+            outer.iter().filter_map(|(id, outer)| match outer {
+                OuterBinding::Slot { depth, slot, fixed: true, .. } => {
+                    Some((crate::environments::outer_entries(*depth), *slot, *id))
+                }
+                _ => None,
+            }),
+            &function_names,
+            names,
+        );
         let plan = crate::environments::Plan {
             analysis: env,
             outer: &outer,

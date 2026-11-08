@@ -391,6 +391,8 @@ pub(crate) fn mark(
     unit_helpers: bool,
     program: Option<&BTreeSet<String>>,
 ) -> Result<Stats> {
+    // Read by the direct calls below only; nothing needs them afterwards.
+    let slot_names = std::mem::take(&mut module.slot_names);
     let Some(table) = module.function_tables.get(tarnik_ast::NameText::new("$fs_js_code_table")) else {
         return Ok(Stats::default());
     };
@@ -531,7 +533,7 @@ pub(crate) fn mark(
             stats.receivers += 1;
         }
     }
-    stats.direct = crate::timings::time("call protocol: direct calls", || direct_calls(module, &entries, base, &marks, unit_helpers, program, &graph.scalar_functions));
+    stats.direct = crate::timings::time("call protocol: direct calls", || direct_calls(module, &entries, base, &marks, unit_helpers, program, &graph.scalar_functions, &slot_names));
     Ok(stats)
 }
 
@@ -632,6 +634,12 @@ fn binding_name(local: &str) -> Option<i32> {
     rest.split('_').next()?.parse().ok()
 }
 
+/// The name id an entries slot read (`local.get entries; i32.const index;
+/// array.get $EntriesArray`) was resolved to (`WatModule::slot_names`).
+pub(crate) fn slot_name(slots: &[(tarnik_ast::Name, i32, i32)], entries: &str, index: i32) -> Option<i32> {
+    slots.iter().find(|(local, at, _)| *at == index && local.as_str() == entries).map(|(_, _, id)| *id)
+}
+
 const DIRECT_CALLEE: &str = "$fs_direct_callee";
 const DIRECT_RESULT: &str = "$fs_direct_result";
 const DIRECT_NUMBER: &str = "$fs_direct_number";
@@ -651,6 +659,7 @@ fn direct_calls(
     unit_helpers: bool,
     program: Option<&BTreeSet<String>>,
     scalar_functions: &[tarnik_ast::Name],
+    slot_names: &std::collections::HashMap<tarnik_ast::Name, Vec<(tarnik_ast::Name, i32, i32)>>,
 ) -> usize {
     // A unit sees the runtime's helpers through its manifest only.
     if module.get_function("fs_call_scalar").is_none()
@@ -684,6 +693,8 @@ fn direct_calls(
     let mut total = 0;
     for name in names {
         let body = module.get_function(&name).unwrap().body.clone();
+        // Entries slots the bindings pass resolved to a function's name.
+        let slots = slot_names.get(tarnik_ast::NameText::new(name.trim_start_matches("fs_scalar_body_"))).map_or(&[][..], Vec::as_slice);
         let mut callees: HashMap<String, i32> = HashMap::new();
         let mut sites = 0;
         let relocatable=module.unit_table_base.is_some();
@@ -697,6 +708,9 @@ fn direct_calls(
                             id.i32_identity()
                         }
                         [.., W::LocalGet(binding)] => binding_name(binding),
+                        [.., W::LocalGet(entries), W::I32Const(index), W::ArrayGet(ty)] if ty == "$EntriesArray" => {
+                            slot_name(slots, entries, *index)
+                        }
                         _ => None,
                     };
                     match id {

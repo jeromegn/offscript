@@ -17,7 +17,8 @@ use crate::ir::{
 pub fn replace(program: &Program) -> Result<Program> {
     let mut records = program.records.clone();
     for record in &mut records {
-        record.scalar_replaced = !record.escapes && !record.materialized;
+        record.scalar_replaced =
+            !record.escapes && !record.materialized && !program.shapes[record.shape].recursive;
     }
     Ok(Program {
         functions: program
@@ -148,6 +149,15 @@ impl<'a> Rewriter<'a> {
         let mut output = Vec::new();
         for statement in statements {
             match statement {
+                S::FieldWrite {
+                    object,
+                    index,
+                    value,
+                } => output.push(S::FieldWrite {
+                    object: self.expression(object)?.into_runtime()?,
+                    index: *index,
+                    value: self.expression(value)?.into_runtime()?,
+                }),
                 S::If {
                     condition,
                     then_body,
@@ -259,6 +269,10 @@ impl<'a> Rewriter<'a> {
 
     fn condition(&mut self, condition: &Condition) -> Result<Condition> {
         Ok(match condition {
+            Condition::IsNull { value, negate } => Condition::IsNull {
+                value: self.expression(value)?.into_runtime()?,
+                negate: *negate,
+            },
             Condition::Compare { op, left, right } => Condition::Compare {
                 op: *op,
                 left: self.expression(left)?.into_runtime()?,
@@ -284,9 +298,19 @@ impl<'a> Rewriter<'a> {
                 buffer: Box::new(self.expression(buffer)?.into_runtime()?),
                 index: Box::new(self.expression(index)?.into_runtime()?),
             },
+            E::ToNumber(v) => E::ToNumber(Box::new(self.expression(v)?.into_runtime()?)),
             E::ToInt32(v) => E::ToInt32(Box::new(self.expression(v)?.into_runtime()?)),
             E::Sqrt(v) => E::Sqrt(Box::new(self.expression(v)?.into_runtime()?)),
-            E::Number(_) | E::String(_) => return Ok(Rewritten::runtime(expression.clone())),
+            E::Conditional { condition, yes, no } => E::Conditional {
+                condition: Box::new(self.condition(condition)?),
+                yes: Box::new(self.expression(yes)?.into_runtime()?),
+                no: Box::new(self.expression(no)?.into_runtime()?),
+            },
+            E::Narrowed(v) => E::Narrowed(Box::new(self.expression(v)?.into_runtime()?)),
+            E::NonNull(v) => E::NonNull(Box::new(self.expression(v)?.into_runtime()?)),
+            E::Null | E::Number(_) | E::String(_) => {
+                return Ok(Rewritten::runtime(expression.clone()));
+            }
             E::NewArray { id } => E::NewArray { id: *id },
             E::ArrayLength(array) => {
                 E::ArrayLength(Box::new(self.expression(array)?.into_runtime()?))
