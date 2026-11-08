@@ -419,6 +419,13 @@ pub(crate) fn metadata(
                 matches!(f.kind, Kind::BaseConstructor | Kind::DerivedConstructor);
             let (start, end) = if constructor && retain_source {
                 let c = &catalog.classes[f.class.expect("constructor class") as usize];
+                // Promotion compiles the method range, but reflection exposes
+                // the complete class. Reuse the shared endpoint scan rather
+                // than rescanning source prefixes for each eval constructor.
+                if let Some(candidate) = translator.oxc_lazy_candidates.get_mut(&f.start.byte) {
+                    candidate.start = at(units[&c.start]);
+                    candidate.end = at(units[&c.end]);
+                }
                 (units[&c.start], units[&c.end])
             } else {
                 (f.start.utf16, f.end.utf16)
@@ -735,6 +742,20 @@ pub(crate) fn assert_no_boa() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tiered_eval_lexical_new_target_uses_oxc() {
+        for (source, context) in [
+            ("(function Factory() { return () => () => [this, new.target]; })", Default::default()),
+            ("(() => () => new.target)", crate::early_errors::Context { new_target: true, ..Default::default() }),
+        ] {
+            let arena = oxc_allocator::Allocator::default();
+            let script = Script::prepare_tiered_eval(&arena, source, context).unwrap().expect("Oxc eval owner");
+            let bodies = script.tiered_eval.as_ref().unwrap();
+            assert_eq!(bodies.len() + 1, script.catalog.functions.len());
+            assert!(script.catalog.functions.iter().any(|f| f.kind == Kind::Arrow && f.new_target));
+        }
+    }
 
     /// Static coverage, distinct from the executed request counters. This uses
     /// exactly the production guard but does not compile or execute Wasm.

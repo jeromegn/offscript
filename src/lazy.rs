@@ -1144,6 +1144,9 @@ pub struct Program {
     /// Strong identity for native batches, computed once without retaining
     /// an additional source/descriptor representation.
     pub(crate) native_digest: OnceLock<[u8; 32]>,
+    /// Prepared classic scripts retain reflection registrations until their
+    /// last artifact, bound view, store or background request drops.
+    pub(crate) source_lifetime: crate::script_sources::ProgramSources,
 }
 
 impl Program {
@@ -1158,7 +1161,7 @@ impl Program {
             undefined_constant: script.undefined_constant, nested: script.nested,
         }).collect();
         Ok(Arc::new(Self { key: self.key, scripts, tables: Tables::Bound { original, free, id_base },
-            contexts: self.contexts.clone(), coalesced: self.coalesced, tiered: self.tiered, input_identity: None, native_digest: OnceLock::new() }))
+            contexts: self.contexts.clone(), coalesced: self.coalesced, tiered: self.tiered, input_identity: None, native_digest: OnceLock::new(), source_lifetime: Default::default() }))
     }
     pub(crate) fn full_tier(&self) -> bool {
         self.tiered || self.coalesced || full_tier()
@@ -1261,6 +1264,7 @@ impl Program {
     pub(crate) fn retained_bytes(&self) -> usize {
         std::mem::size_of::<Self>()
             + self.scripts.capacity() * std::mem::size_of::<ProgramScript>()
+            + self.source_lifetime.0.capacity() * std::mem::size_of::<crate::script_sources::HeldScript>()
             + self.scripts.iter().map(|script| script.text.retained_bytes()).sum::<usize>()
             + match &self.tables {
                 Tables::Owned(tables) => 2 * (std::mem::size_of::<Vec<u32>>() + 2 * std::mem::size_of::<usize>())
@@ -1779,7 +1783,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<Program> {
         })
         && batches.iter().flatten().all(|&id| (id as usize) < functions.len());
     if !valid || (coalesced && !valid_coalesced(&functions, &batches)) { return None; }
-    Some(Program { key, scripts, tables: Tables::Owned(OwnedTables::new(functions, free, batches)), coalesced, tiered, contexts, input_identity: None, native_digest: OnceLock::new() })
+    Some(Program { key, scripts, tables: Tables::Owned(OwnedTables::new(functions, free, batches)), coalesced, tiered, contexts, input_identity: None, native_digest: OnceLock::new(), source_lifetime: Default::default() })
 }
 
 fn scripts_match_sources(scripts: &[ProgramScript], sources: &[&str]) -> bool {
@@ -1881,7 +1885,7 @@ fn decode_cached_input(bytes: Vec<u8>, input: Option<(crate::units::LazyIdentity
     Some(Program { key, scripts, tables: Tables::Encoded(EncodedTables {
         bytes, functions_start: u32::try_from(functions_start).ok()?, functions_count,
         free_start: u32::try_from(free_start).ok()?, free_count, batch_headers,
-    }), coalesced: false, tiered, contexts, input_identity, native_digest })
+    }), coalesced: false, tiered, contexts, input_identity, native_digest, source_lifetime: Default::default() })
 }
 
 /// Transfer the already-read buffer only when large legacy records benefit.
@@ -2505,7 +2509,7 @@ mod tests {
             super::ProgramScript { text: crate::script_sources::retain(identity).unwrap(), identity,
                 undefined_constant: false, nested: false }
         }).collect();
-        super::Program { key: identity.key() as u64, scripts, tables: super::Tables::Owned(super::OwnedTables { functions: Default::default(), free: Vec::new(), batches: Default::default() }), contexts: Default::default(), coalesced: false, tiered: false, input_identity: Some(identity), native_digest: Default::default() }
+        super::Program { key: identity.key() as u64, scripts, tables: super::Tables::Owned(super::OwnedTables { functions: Default::default(), free: Vec::new(), batches: Default::default() }), contexts: Default::default(), coalesced: false, tiered: false, input_identity: Some(identity), native_digest: Default::default(), source_lifetime: Default::default() }
     }
 
     #[test]
@@ -2986,6 +2990,9 @@ mod tests {
             key: u64, scripts: Vec<super::ProgramScript>, functions: Vec<super::Function>,
             free: Vec<(i32, super::Placed)>, batches: Vec<Vec<u32>>,
             input_identity: Option<crate::units::LazyIdentity>, native_digest: std::sync::OnceLock<[u8; 32]>,
+            // Source ownership is independent of coalescing; include it on
+            // both sides so this check measures only the batching layout.
+            source_lifetime: crate::script_sources::ProgramSources,
         }
         let before = std::mem::size_of::<Before>();
         let after = std::mem::size_of::<super::Program>();
@@ -3300,15 +3307,20 @@ mod tests {
     fn shared_lazy_source_sites_fall_back_at_the_address_limit() {
         fn translated() -> jawsm::WasmTranslator {
             let source = "function lazySourceBoundary() { return null; }";
-            let mut interner = ferroscript_interner::Interner::default();
-            let scripts: Vec<_> = (0..2).map(|_| {
-                boa_parser::Parser::new(boa_parser::Source::from_bytes(source))
-                    .parse_script(&boa_ast::scope::Scope::default(), &mut interner).unwrap()
-            }).collect();
-            let selection = super::select(&scripts, &[source, source], &interner, &super::LazyOptions::default());
-            let mut translator = jawsm::WasmTranslator::new(interner, tarnik_ast::WatModule::new());
-            translator.lazy_candidates = selection.candidates;
-            for (index, script) in scripts.iter().enumerate() { translator.lazy_script = index as u32; translator.translate_script_with_source(script, source).unwrap(); }
+            let arena = oxc_allocator::Allocator::default();
+            let mut translator = jawsm::WasmTranslator::new(
+                ferroscript_interner::Interner::default(), tarnik_ast::WatModule::new());
+            let mut selection = super::Selection::default();
+            for index in 0..2 {
+                let mut script = crate::oxc_native::Script::prepare_tracked(&arena, source, true)
+                    .unwrap().expect("native source-site test script");
+                let identity = script.source_identity();
+                translator.oxc_lazy_candidates = super::oxc::select(
+                    &script.program, &script.catalog, source, index, identity,
+                    &super::LazyOptions::default(), &mut translator.interner, &mut selection);
+                translator.lazy_script = index as u32;
+                script.translate(&mut translator, &arena).unwrap();
+            }
             translator.exit_function();
             assert_eq!(translator.lazy_stubs.len(), 2);
             translator
@@ -3527,7 +3539,7 @@ mod tests {
         let key = program.key;
         for number in 1..=super::PROGRAMS + 1 {
             super::register(super::Program {
-                key: key.wrapping_add(number as u64), scripts: Vec::new(), tables: super::Tables::Owned(super::OwnedTables { functions: Default::default(), free: Vec::new(), batches: Default::default() }), contexts: Default::default(), coalesced: false, tiered: false, input_identity: None, native_digest: Default::default(),
+                key: key.wrapping_add(number as u64), scripts: Vec::new(), tables: super::Tables::Owned(super::OwnedTables { functions: Default::default(), free: Vec::new(), batches: Default::default() }), contexts: Default::default(), coalesced: false, tiered: false, input_identity: None, native_digest: Default::default(), source_lifetime: Default::default(),
             });
         }
         assert!(std::sync::Arc::ptr_eq(program, &super::lookup(key).unwrap()));

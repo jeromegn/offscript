@@ -1,131 +1,121 @@
-# Map compact runtime table names from the manifest
+# WP2: remove Boa dependencies from engine metadata and diagnostics
 
-Control: `e6541fa5`, after the required merge of `test262/trunk`.
-Optional engines and fixed entry templates keep their process-lifetime roots.
+Base: `6a73e37f` (`test262/trunk`). This session removes the duplicate Boa
+capability checker and migrates independent test parsers to oxc. It does not
+remove the contextual-eval compatibility compiler; WP1 owns that transition.
 
-## Attribution and measurement
+## Changes and cost model
 
-Matched Bowser-config probes, warmed runtime caches, glibc, CPU 14 under its
-measurement lock. Artifacts and malloc-size histograms are under
-`target/private-lists/optimized/`. Profiling interposes malloc and records
-`malloc_usable_size`, live/peak usable bytes, size buckets, `mallinfo2`, and
-`smaps` at output, idle and teardown. It excludes Wasmtime's direct mappings
-from malloc totals; `smaps` includes those mappings. Profiling is excluded from
-performance runs.
+- Capability reporting now runs over the already validated oxc tree in
+  `tier0::Catalog`, while its arena is alive. The catalog stores only an optional
+  error pointer (8 bytes); successful checks allocate no message or syntax copy.
+  Eval's compatibility route reads that result instead of walking the Boa AST.
+  This removes the old checker's private-name vectors and repeated callee
+  `to_interned_string` conversions. It adds no parse or retained AST.
+- The existing 27-case oxc/Boa capability comparison passed before deletion.
+  Explicit expected results preserve those native capability boundaries without
+  retaining the second checker/parser as a test oracle.
+- Function-catalog tests and its optional corpus audit now validate oxc-owned
+  metadata directly, including shared arrow endpoints, strictness, arguments,
+  capture IDs, source ranges, and retained bytes.
+- Lazy source-site boundary tests now create their two stubs through native oxc
+  translation. Name-proof and binding-identity tests exercise the engine catalog.
+  Syntax-error test helpers use the existing oxc early-error validator.
+- The oxc module bridge passes an interned symbol to jawsm instead of constructing
+  a Boa Identifier. The new symbol entry point retains lexical-rename lookup.
 
-All builds use `scripts/agent-cargo.sh`. The measured pair overrides its
-`test262` profile to opt-level 3 for all packages, thin LTO, and release
-assertion/overflow settings (`target/private-lists/build-optimized.sh`). The
-wrapper's `test262-cache` feature remains enabled in both binaries. Its default
-opt-level-2 builds were used for correctness, not the results below.
+Ordinary page preparation already uses oxc. No substantial page RSS or CPU win
+is expected from this cleanup. The remaining recurring cost is the compatibility
+parse, scope materialization, reconstructed shell, and legacy selection walk.
+These must disappear with WP1 rather than receive a new AST adapter.
 
-At the print(0) output checkpoint, the physical private-dirty split is:
+## Validation and measurements
 
-| KiB | Control | Candidate |
-| --- | ---: | ---: |
-| Principal malloc arena | 2,080 | 1,876 |
-| Guest memory | 460 | 460 |
-| Executable private pages | 672 | 676 |
-| Other private mappings | 436 | 432 |
-| Total | **3,648** | **3,444** |
-| Owned runtime Wasm image | 0 | 0 |
+Receipts are under `target/wp2/`. All measurements used CPU 15 under its
+host-wide flock. The requested reference symlinks resolve to `c2a4eaae`, older
+than this branch's `6a73e37f` merge base; changes cannot be attributed solely to
+this patch.
 
-This consumer already uses `RuntimePreparation`; there is no owned runtime
-image to remove. Logical glibc allocated arena chunks are 2,115/1,899 KiB;
-free arena capacity is 265/269 KiB. These logical values overlap the physical
-arena pages and must not be added to them. After the existing idle release,
-an additional `malloc_trim(0)` releases no pages in either build.
+- Twelve focused library tests pass (catalog, binding identity, name proofs,
+  source-site boundaries, capabilities and early errors).
+- The migrated frontend-only audit passes base.js and TypeScript: 36,906
+  function records and 100,692 bindings, with source/capture IDs in bounds.
+- Four ordinary JS regressions pass: all three `function-tostring*` cases and
+  `tier0-eval-contexts`.
+- Both filtered corpora pass eight cases each, using those four scripts and both
+  compiler options: shared/encode-checked at threshold 2, independent at inf.
+  The independent run reports zero first-use native contexts/native bodies.
+- Test262: **610/614 in both unoptimized and optimized settings** for toString
+  and eval-code. All four failures reproduce against the reference: both modes
+  of `direct/new.target-arrow.js` and `direct/super-call-arrow.js`.
+- `scripts/agents.py check --path .` and `git diff --check` pass. Checkpoint gates
+  and full corpora were left to the integrator.
 
-Malloc usable live bytes are **1,991,160 -> 1,804,184**; usable peak bytes are
-**2,000,032 -> 1,813,056**. The peak is only about 9 KiB above the output live
-value. This does not establish a large temporary malloc spike; direct mappings
-and shared/file-backed resident pages remain separate costs. The histogram and
-previous allocation stacks identify table-name vectors and about 4.3k separate
-name strings as avoidable live metadata.
+Preparation windows, medians of three runs, Bowser configuration:
 
-## Change and cost model
+| Workload | Instructions G, ref -> current | Cycles G | Window faults | Wasm bytes |
+| --- | --- | --- | --- | --- |
+| base.js | 0.8674 -> 0.8610 | 0.6749 -> 0.6679 | 7,160 -> 7,125 | 285,282 unchanged |
+| typescript.js | 1.2744 -> 1.2688 | 1.2015 -> 1.2377 | 11,610 -> 11,316 | 355,904 unchanged |
 
-`Table.functions` uses `TableNames`: concatenated UTF-8 text and end offsets,
-with allocation-free iteration and indexing. Runtime construction appends names
-directly from interned names, avoiding intermediate owned strings. Cache loads
-borrow the text from the manifest mapping and allocate only the offset vector.
-Off Unix, or when mapping is unavailable, one owned string supplies the same
-interface. Empty slots, order, Unicode and repeated names are preserved.
+Whole-process preparation, two interleaved five-run experiments. Each range
+spans the two experiments' summaries: least peak RSS, median faults/CPU.
+CPU (user + sys) differs by less than 0.7% on both large sources in each run.
 
-Decoding validates monotonic offsets, UTF-8 boundaries, bounds and complete
-coverage before exposing entries. Mapped text keeps the existing manifest
-mapping alive through `Arc`; clones preserve ownership across replacement,
-eviction and thread transfer. That mapping was already retained for entity
-text, so no additional backing allocation or cache root is introduced.
-The runtime's code-entry index consumes the iterator without materializing a
-`Vec<String>`. The manifest version is 13 and the tiered identity is v114.
+| Workload | RSS KiB, reference / current | Faults, reference / current |
+| --- | --- | --- |
+| print(0) | 30,276–30,436 / 32,284–32,620 | 1,650–1,659 / 1,608–1,632 |
+| base.js | 60,096–60,544 / 62,448–62,648 | 10,049–10,134 / 10,027–10,044 |
+| typescript.js | 82,600–82,816 / 84,496–85,356 | 17,144–17,623 / 17,123–17,309 |
 
-The warm path removes about 150 KiB of requested table payload and thousands
-of allocation headers/size-class rounding bytes. The measured usable-byte
-saving includes allocator rounding, unlike requested-byte accounting. Owned
-construction still grows one string; other manifest fields, native module/type
-metadata, instance state, guest memory and relocation pages remain live.
+RSS deltas below 3 MB are within the known host noise; **no RSS win is claimed**.
+A relative cache-path run accidentally recompiled the runtime and was discarded;
+these measurements use absolute work/cache paths.
 
-## Results
+`vs-quickjs.py`, seven runs, repeated with order reversed: candidate page wall
+0.180 then 0.143 s, reference 0.171 then 0.138 s; matching QuickJS 0.194 then
+0.155 s. Reversed-order candidate page: 63.1 MiB / 11,566 faults versus QuickJS
+35.1 MiB / 8,679. CPU/RSS remain sensitive to host conditions. This is a
+Boa-dependency cleanup, not a demonstrated memory improvement.
 
-Three matched print profiles: control private dirty **3,648/3,648/3,648 KiB**;
-candidate **3,444/3,448/3,440 KiB**. The saving is **200–208 KiB** (median
-**204 KiB, 5.6%**). Allocation calls fall **20,709 -> 16,429** and usable-byte
-traffic **3,502,608 -> 3,316,768 B**. Post-teardown idle private dirty falls
-**2,224 -> 2,032 KiB** in the first profile.
+## Remaining Boa inventory
 
-Base.js live malloc storage falls about **183 KiB**, and usable malloc peak
-falls **27,858,272 -> 27,674,720 B**, with similar reductions in two repeats.
-Physical output private-dirty medians are **33,212 -> 33,008 KiB** across three
-profiles, but paired savings range **8–776 KiB**. Idle/teardown resident values
-vary in both directions with allocator placement; no precise base idle-memory
-saving is claimed.
+Occurrences of `boa_ast` plus `boa_parser` in the ten owned files: **127 -> 87**.
+Five owned files now have zero references (`lookups`, `instruction_facts`,
+`oxc_module`, `syntax_support`, and `function_catalog` except its `mod boa`
+declaration, which is not a crate reference).
 
-Seven interleaved startup pairs: instructions **65.047M -> 63.377M (-2.57%)**,
-cycles **29.279M -> 28.480M (-2.73%)**. A second seven-pair batch gives
-**65.048M/63.383M** instructions and **29.319M/28.717M** cycles.
+| File | Remaining occurrences |
+| --- | ---: |
+| src/lazy.rs | 41 |
+| src/function_catalog.rs | 0 |
+| src/function_catalog/boa.rs | 10 |
+| src/lookups.rs | 0 |
+| src/tier0/prepare.rs | 33 |
+| src/tier0/catalog.rs | 1 |
+| src/instruction_facts.rs | 0 |
+| src/oxc_module.rs | 0 |
+| src/script_frontend.rs | 2 |
+| src/syntax_support.rs | 0 |
 
-Preparation instructions are unchanged within 0.02% for base and TypeScript.
-Two forward CPU-14 batches showed TypeScript Bowser times 1.6–1.9% higher;
-reversed 11-pair checks on CPUs 14 and 15 put times within 0.4%, with cycles
-within 0.2% for Bowser. Whole-process RSS-harness CPU medians are neutral or
-better: print 11.14/11.05 ms, base 127.35/126.40 ms, TS 219.11/218.39 ms.
-Preparation timing is order-sensitive; only startup has a demonstrated CPU win.
+Every remaining owned parser call is in `script_frontend`'s compatibility syntax
+parser. Remaining AST references implement the compatibility selector, summary
+restoration, and native scope-layout adapter. Keep them until WP1 removes their
+callers without losing Test262 coverage; then delete these paths together.
 
-Seven `rss-measure.py` pairs, least peak KiB control/candidate: print
-**31,788/32,128**, base **62,224/62,100**, TS **85,376/85,500**. These are within
-host noise; no peak-RSS saving is claimed. Probe ELF size grows **37,512 B
-(0.059%)**; CLI grows **35,456 B (0.041%)**. Compilation is not included in
-runtime measurements; dependency-rebuild times are not a compile comparison.
+## Integration and next step
 
-Seven-run `vs-quickjs.py`, candidate / QuickJS-NG:
+Minimal edits outside ownership:
 
-| Workload | Wall seconds | Least peak MiB |
-| --- | ---: | ---: |
-| print(0) preparation | .014 / .002 | 28.9 / 3.5 |
-| base preparation | .130 / .159 | 57.9 / 35.0 |
-| TS preparation | .220 / .238 | 80.4 / 66.2 |
-| CLI page | .164 / .174 | 63.8 / 35.0 |
+- `src/units.rs`: two capability calls now use their existing catalog.
+- `src/syntax_support/oxc.rs`: replace the test's Boa oracle with explicit results;
+  production oxc capability logic is unchanged.
+- `vendor/jawsm/src/lib.rs`: expose `add_identifier_symbol`; the old Identifier
+  API delegates to the same lexical-rename implementation. Coordinate with WP3
+  if its isolation patch moves this method.
 
-The external main binaries still resolve to `52039e5e`. A separate standardized
-main run gives .013/.131/.217/.159 s for print/base/TS/page, with peaks
-31.8/60.7/84.4/64.1 MiB. Preparation-window comparisons against that binary are
-in `prep-main/`; they include intervening trunk changes and build differences,
-so only the matched pair isolates this change.
-
-## Validation and next step
-
-Focused Rust tests for table-name validation, mapped-manifest lifetime, and
-`quick_units_link_serialize_and_run` pass. They cover empty slots, Unicode,
-malformed offsets, owned/borrowed roundtrips, clone ownership and cache eviction.
-`tier0-eval-release` passes. Test262 **built-ins/Function/prototype/call** passes
-**90/90 variants at both settings**, including
-`FERROSCRIPT_AGENT_TEST_OPTIMIZED=1`. Use that directory for lane-check.
-No checkpoint gates or full corpora were run.
-
-The 25 MiB peak and 2 MiB private-dirty targets remain unmet. Further trimming
-is not a demonstrated floor lever. Remaining live module/type metadata and
-manifest indexes need attribution before another representation change; fixed
-engines/templates must stay resident. The public Rust table field is now an
-immutable `TableNames` rather than a mutable `Vec<String>`; external callers
-constructing or mutating that field need adaptation. JS behavior is unchanged.
+Lane-check Test262 paths: `built-ins/Function/prototype/toString`,
+`language/statements/function`, `language/expressions/class`, `language/eval-code`.
+After WP1 lands, delete the compatibility helpers and `function_catalog/boa.rs`,
+then rerun this selection and both filtered corpora. Do not replace legacy type
+imports with aliases that keep the dependency alive.

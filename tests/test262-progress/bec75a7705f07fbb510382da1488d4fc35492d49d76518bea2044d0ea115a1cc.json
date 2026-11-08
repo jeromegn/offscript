@@ -1,0 +1,29 @@
+{
+  "id": "bec75a7705f07fbb510382da1488d4fc35492d49d76518bea2044d0ea115a1cc",
+  "label": "oxc-eval-lexical-new-target",
+  "reference_only": false,
+  "source_revision": "introducing-commit",
+  "recorded_utc": "2026-11-08T12:04:48.848411+00:00",
+  "series": {
+    "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+    "selection": "5c532bbb1aa3077cb585f0af21cbefd1dfdc17b47622909d679b1f99f96ec791",
+    "adapter": "e87bd64690d22de66eeeb2bea312426afcf27cf9c99fdfffad6c4fbc9c238614",
+    "protocol": "structured",
+    "timeout": 90.0,
+    "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+  },
+  "report": "target/test262-agent/20261108T115821.048598304Z",
+  "binary_sha256": "570dc1d8c721a6934d3002e46a5407d80322cd60dc31829fed3d20f31d6adec3",
+  "result_integrity": "sha256",
+  "files": 300,
+  "variants": 364,
+  "statuses": {
+    "pass": 360,
+    "runtime-failure": 4
+  },
+  "positive": {
+    "pass": 354,
+    "runtime-failure": 4
+  },
+  "files_all_variants_pass": 298
+}

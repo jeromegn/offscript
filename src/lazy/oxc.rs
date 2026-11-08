@@ -77,7 +77,9 @@ pub(crate) fn select_eval(
             .map(|capture| interner.get_or_intern(catalog.name(capture.name))).collect();
         free.sort_unstable();
         free.dedup();
-        let kind = if f.kind == Kind::Arrow { LazyKind::Arrow }
+        let kind = if f.kind == Kind::BaseConstructor { LazyKind::BaseConstructor }
+            else if f.kind == Kind::DerivedConstructor { LazyKind::DerivedConstructor }
+            else if f.kind == Kind::Arrow { LazyKind::Arrow }
             else if f.method { LazyKind::Method }
             else if leaf.expression { LazyKind::Expression } else { LazyKind::Declaration };
         let candidate = u32::try_from(selection.found.len()).expect("eval candidate count");

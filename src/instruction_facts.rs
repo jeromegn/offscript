@@ -15,26 +15,27 @@ pub(crate) fn children(w: &W, mut visit: impl FnMut(&InstructionsListWrapped)) {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn parser_binding_index_preserves_slots_escapes_and_late_declarations() {
-        use boa_ast::scope::Scope;
-        let scope=Scope::new(Scope::new_global(),true);
-        for index in 0..64 {
-            let _ = scope.create_mutable_binding(format!("binding{index}").as_str().into(),true);
+    fn catalog_binding_identity_preserves_escapes_and_late_declarations() {
+        use crate::function_catalog::{FunctionCatalog, Storage};
+        let mut source = String::from("function outer() {");
+        for index in 0..64 { source.push_str(&format!("var binding{index};")); }
+        // Reference a middle binding before later declarations and a duplicate
+        // var. The catalog must retain one identity per binding and record the
+        // closure capture without moving unrelated locals into Scope storage.
+        source.push_str("binding31; var late; var late; return () => binding31; }");
+        let catalog = FunctionCatalog::parse(&source).unwrap();
+        let scope = catalog.functions[1].scope;
+        let bindings: Vec<_> = catalog.bindings.iter().filter(|binding| binding.scope == scope).collect();
+        assert_eq!(bindings.len(), 65);
+        for (index, binding) in bindings[..64].iter().enumerate() {
+            assert_eq!(catalog.name(binding.name), format!("binding{index}"));
+            assert_eq!(binding.captured, index == 31);
+            assert_eq!(binding.storage, if index == 31 { Storage::Scope } else { Storage::Register });
         }
-        // Force the adaptive index to materialize before later appends.
-        let name="binding31".into();
-        assert_eq!(scope.get_binding(&name).unwrap().binding_index(),31);
-        let same=Scope::new(Scope::new_global(),true);
-        for index in 0..64 { let _=same.create_mutable_binding(format!("binding{index}").as_str().into(),true); }
-        assert_eq!(same,scope,"derived lookup cache must not affect equality");
-        let late=scope.create_mutable_binding("late".into(),true).name().clone();
-        assert_eq!(scope.create_mutable_binding(late.clone(),true).binding_index(),64);
-        assert_eq!(scope.create_mutable_binding(name.clone(),true).binding_index(),31);
-        assert!(scope.has_binding(&late)); assert!(!scope.has_lex_binding(&late));
-        assert!(scope.get_binding_reference(&name).unwrap().local());
-        Scope::new(scope.clone(),true).access_binding(&name,false);
-        assert!(!scope.get_binding_reference(&name).unwrap().local());
-        assert_eq!(scope.set_mutable_binding(late.clone()).unwrap().locator().binding_index(),64);
-        assert_eq!(scope.get_identifier_reference(late).locator().binding_index(),64);
+        assert_eq!(catalog.name(bindings[64].name), "late");
+        assert_eq!(bindings[64].storage, Storage::Register);
+        let arrow = &catalog.functions[2];
+        let captures = &catalog.captures[arrow.captures.start as usize..arrow.captures.end as usize];
+        assert!(captures.iter().any(|capture| catalog.name(capture.name) == "binding31" && capture.scope() == Some(scope)));
     }
 }
