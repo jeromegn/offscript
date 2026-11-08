@@ -1,35 +1,31 @@
-# Full correctness at 751d8218
+# Full correctness after Boa-removal batches at 6d38b8d1
 
-Fast-forwarded `agent/full-check` from `42b8bae6` to `751d8218`.
-Incoming changes since the last full run at `a8b8c4da` touch capability checks,
-eval base/derived constructors and lexical new.target, streamed names/captures,
-and reflected-source ownership. Both complete Test262 settings are required.
-This session changes documentation/results only; no runtime repair is justified
-by the completed checks. No performance improvement is claimed.
+Fast-forwarded `agent/full-check` from `78669fe4` to `6d38b8d1`.
+The complete sweeps validate WP1 `487f1bf1` (dynamic Boa fallback removal),
+WP2 `9b6125d6` (owned source positions), WP3 `91df742f` (optional jawsm Boa
+lowering), and the intervening streamed-name changes together.
+No passing variant regressed, so no cause-level repair or bisect was needed.
+This commit changes documentation/results only; no performance win is claimed.
 
-## Completed corpora and integration
+## Corpora, integration and libraries
 
 | Check | Result |
 | --- | --- |
-| Encode-checked corpus, threshold 2, both settings | 1,106 cases; 15,293 interpreter entries; 5,456 compilations; zero failures |
-| Independent corpus, threshold inf, both settings | 1,106 cases; zero unchanged off failures / regressions |
-| Independent execution counters | All 1,106 rows have zero promotions, native contexts and native bodies |
-| JS regressions | 553 scripts per setting; 1,106 cases; zero failures |
+| Encode-checked corpus, threshold 2, both settings | 1,108 cases; 15,295 interpreter entries; 5,441 compilations; zero failures |
+| Independent corpus, threshold inf, both settings | 1,108 cases; zero unchanged off failures / regressions |
+| Independent execution counters | All 1,108 rows have zero promotions, native contexts and native bodies |
+| JS regressions | 554 scripts per setting; 1,108 cases; zero failures |
 | `test --tests` | 333 executables; exit 0; zero failure markers |
-| Default-feature library aggregate | 460 passed; 22 ignored; zero failures |
+| Default-feature library aggregate | 461 passed; 22 ignored; zero failures |
+| `test --lib --features http-quickjs,test262-cache` | 470 passed; two pre-existing failures; 23 ignored |
 
-The integration invocation includes unoptimized JS fixtures. A separate
+The integration invocation includes unoptimized JS fixtures; a separate
 `FERROSCRIPT_JS_VARIANTS=default` invocation checks shipping JS variants.
-Both corpora include both compiler settings. The CLI was built before the
-sweeps; its SHA-256 remains
-`db125cdc388166eb23c03e72b6ff866ad8260115bd22caa974d24c7963d44109`.
-Concurrent correctness runs are not performance measurements.
+Both corpora include both compiler settings. The tested CLI SHA-256 remained
+`1d3d098872c06d446e03e84a28324e44c5e0dc0d20f4d2dbd2015456afa4b5b2`.
 
-## Feature-enabled library and cache isolation
-
-`test --lib --features http-quickjs,test262-cache`: **469 passed, two failed,
-23 ignored**. Both failures match the pre-existing audit assertions documented
-at `71c6de16` and reproduced at `a8b8c4da`:
+The two feature-enabled failures match the audit assertions documented at
+`71c6de16` and reproduced at `a8b8c4da` and `751d8218`:
 
 - `feature_use::tests::primitive_strings_are_never_an_affix_of_a_trigger`
   rejects the HTTP helper `__fsIPv6` because its name ends in a digit.
@@ -37,99 +33,82 @@ at `71c6de16` and reproduced at `a8b8c4da`:
   rejects `Name("search")` from the HTTP URL `search` getter, which does not
   invoke the RegExp engine.
 
-Neither the selector/audit code nor HTTP runtime source changed in these merges.
-No production selector policy or audit exception was changed. Earlier HTTP and
-async lifetime repairs remain passing. The isolated
-`units::script_record::tests::fixed_entry_wasm_cache_loads_and_repairs_corruption`
-test from `c2c0bcaa` passed in both full library runs, including its child.
+The audit/selector file is unchanged by these landings. No production selector
+policy or audit exception was changed. Earlier HTTP and async repairs pass.
+The isolated cache-corruption test from `c2c0bcaa` passed in both complete
+library runs, including its child. This session adds two full-suite stability
+confirmations; it does not repeat the already-completed isolation repair.
 
-## Full Test262
+## Full Test262 and comparison
 
 Both settings cover all six scopes (`core annexB proposals intl402 staging
-harness`) at threshold 2, eight workers each, timeout 300 seconds. The frozen
-trunk reference is `751d8218` (91,698 variants); the previous full reports are
-at `a8b8c4da` (102,994 variants each). Both new reports cover 53,616 files,
-with identical previous variant keys, zero missing keys and zero duplicates.
+harness`), threshold 2, eight workers, 32-item batches, timeout 300 seconds.
+Each report is complete: 53,616 files, 102,994 variants, zero reused results,
+zero missing previous/reference keys and zero duplicates.
+Frozen reference: `6d38b8d1`; previous full reports: `751d8218`.
 
-| Setting | Variants | Passes | Reference / previous pass losses | Passing fallbacks |
-| --- | ---: | ---: | ---: | ---: |
-| Unoptimized | 102,994 | 96,874 | 2 / 0 | 3 |
-| Shipping | 102,994 | 96,875 | 1 / 0 | 25 |
+| Setting | Passes | Reference / previous pass losses | Passing fallbacks |
+| --- | ---: | ---: | ---: |
+| Unoptimized | 96,876 | 0 / 0 | 3 |
+| Shipping | 96,876 | 0 / 0 | 15 |
 
-Each setting gains six raw passes against the previous full reports, all in
-Atomics timing tests. These are not evidence of a language implementation win.
-The reference losses are unoptimized
-`built-ins/Atomics/waitAsync/bigint/true-for-timeout.js` (both modes), and
-shipping `built-ins/Atomics/notify/bigint/notify-all-on-loc.js` (sloppy).
-They were also non-passing in the previous raw full reports. Focused Atomics
-runs pass all 304 variants at each setting in genuine eight-item tiered batches.
+Unoptimized gains the two modes of Atomics waitAsync bigint
+`true-for-timeout.js`; shipping gains Atomics notify bigint
+`notify-all-on-loc.js` sloppy. These timing-sensitive gains are not evidence
+of an implementation win. No non-timing pass changes were found.
 
-Initial eight-item sweeps were resumed with normal 32-item batches after slow
-TypedArray progress. The runner's verified `--reuse-results` accepted 47,500 /
-48,550 rows, all with SHA-256 integrity, from the same unchanged CLI. Original
-reports remain preserved. Resumed reports contain the entire suite; their
-2,050 / 2,096-second elapsed times exclude the initial runs and are not whole
-sweep timings or performance measurements.
+Prioritized scope coverage, per setting: eval-code 454 variants,
+class expressions 8,027, class statements 8,662, Function.prototype.toString
+160, Annex B 1,377. Every scope has zero pass losses. Eval-code, reflected
+function source and Annex B have no passing fallbacks.
+The corpus and JS checks also cover early errors and source positions.
 
-Final reports (unoptimized / shipping):
-`20261108T144152.727970352Z` / `20261108T144152.727546081Z`.
-Initial reports: `20261108T133738.422787566Z` /
-`20261108T133738.421991229Z`.
+Complete report IDs (unoptimized / shipping):
+`20261108T154141.389876258Z` / `20261108T154141.389416150Z`.
+Elapsed times were 6,262 / 6,330 seconds under concurrent correctness load;
+these are not performance measurements.
 
-## Tiered recovery and remaining batch risks
+## Tiered recovery and remaining risks
 
-Every raw reference loss and passing fallback has a genuine tiered recovery
-pass: **5/5 unoptimized, 26/26 shipping; zero uncovered required variants**.
-Singleton ordinary-compiler retries do not count toward that coverage.
-Focused recovery, using two workers:
+Every passing fallback has a genuine multi-item tiered recovery pass:
+**3/3 unoptimized, 15/15 shipping; zero uncovered variants**.
+Ordinary-compiler singleton retries do not count toward this coverage.
+Focused runs pass at both settings without fallbacks:
 
-| Selection | Unoptimized | Shipping |
-| --- | --- | --- |
-| Atomics notify + waitAsync | 304/304 pass | 304/304 pass |
-| Annex B try/catch | 10/10 pass, batch 10 | 10/10 pass, batch 10 |
-| Selected class elements | 10/10 pass, batch 10 | 10/10 pass, batch 10 |
-| Arrow fallback + companion | Already covered in full run | 4/4 pass, batch 4 |
-| Staging types fallback + companion | 3/3 pass, batch 3 | 3/3 pass, batch 3 |
-| Comments | 77 passes; four existing traps | 16/16 selected fallback variants pass |
+| Selection | Variants per setting |
+| --- | ---: |
+| Previous five class-statement recovery files | 10/10 |
+| Expression-form nested-private eval error + companion | 4/4 |
+| Both nested-private eval error forms + companion | 6/6 |
+| Current fallback files selected before the statement-form result | 16/16 |
 
-The four unoptimized comments traps are both modes of `S7.4_A5.js` and
-`S7.4_A6.js`, matching previous full statuses. The exploratory whole-comments
-shipping run was stopped after a 300-second batch timeout entered long ordinary
-retries of these known non-passing cases; it is not counted as completed
-coverage. Only its subsequent completed 16-variant selection counts for shipping
-comments recovery. All selected passing recovery variants avoid fallbacks.
+Current broad-run fallbacks are the strict expression/statement versions of
+`elements/nested-private-indirect-eval-err-contains-newtarget.js`, sloppy
+`language/identifiers/val-underscore-via-escape-hex.js`, and (shipping only)
+both modes of comments `S7.4_A4_T{2,3,5,6,7}.js` and
+`hashbang/eval-indirect.js`. Focused recovery establishes tiered coverage,
+not stability of the larger batches. These class/comments/identifier batch
+failures remain an investigation target. The earlier Unicode-eval comments
+stress costs are not declared fixed.
 
-The full shipping comments batch also timed out at 300 seconds. Earlier
-shipping reports had fallbacks in this group. Preserved stalled requests show
-A5/A6 each loop through all 65,536 Unicode values with eval; that identifies
-expensive neighboring inputs, not a complete profile or proof of the timeout's
-cause. Selected class elements also needed broad-run fallbacks but pass in the
-focused batches. Broad batch behavior is not declared stable; profile the
-Unicode-eval stress cases and investigate class batch failures before claiming
-these costs fixed. No new non-timing pass loss was found, so no runtime fix or
-bisect commit is justified by these results.
+## Evidence and handoff
 
-## Evidence, record and next step
+Commands, logs, frozen baselines, comparisons and recovery audit:
+`target/full-check/session-6d38b8d1/`. Full reports remain in
+`target/test262-agent/`; `coverage.json` records recovery IDs and completeness.
+Previous evidence remains in `target/full-check/session-751d8218/`.
+TMPDIR stays inside this worktree. Only agent wrappers build or run Test262.
+No checkpoint/performance gate, stash, push or protected-file edit was used.
 
-Current evidence, exact commands, comparisons and coverage audit:
-`target/full-check/session-751d8218/`. Previous evidence remains at
-`target/full-check/latest/`. `coverage.json` records recovery report IDs and
-required variant coverage. TMPDIR stays inside this worktree. Only agent
-wrappers build or run Test262. No checkpoint/performance gate, stash, push,
-protected-file edit or external scratch was used.
-
-The shipping report was recorded with `scripts/test262-progress.py record` in
-`tests/test262-progress/cd2a7662b5695fdd80ebee721588535495c59c7ddc09eec150d686398765b5ce.json`.
-No runtime path changed, so this session adds no runtime allocation, copy,
-conversion, cache or retained capacity. Concurrent correctness timings and
-counters do not measure runtime performance or resident memory.
-
+Shipping results were recorded with `scripts/test262-progress.py record` in
+`tests/test262-progress/e103205e124415fa27d48a24168dd5e99fe3319c4d3c4ff5000106a6156da87c.json`.
+No runtime path changed: this session adds no allocation, copy, conversion,
+cache or retained capacity. No resident-memory or performance effect is claimed.
 Repository checks: `scripts/agents.py check --path .` and `git diff --check`.
-Next session: merge trunk, compare both full settings and both corpora against
-these reports, and investigate recurring comments/class batch fallbacks. The
-two obsolete HTTP audit assertions remain explicitly failing.
 
-Integrator recovery directories: `built-ins/Atomics/{notify,waitAsync}`,
-`annexB/language/statements/try`, `language/comments`,
-`language/expressions/arrow-function`, `language/statements/class/elements`,
-and `staging/sm/types`. No runtime code changed; integrator gates remain next.
+Next session: merge trunk and compare both complete settings and both corpora
+against these reports after further frontend landings. Keep the two obsolete
+HTTP audit assertions explicitly failing until their audit policy is repaired.
+Integrator recovery selections: `language/{expressions,statements}/class/elements`,
+`language/identifiers`, and `language/comments`; broader Boa-removal selections
+remain `language/eval-code`, `built-ins/Function/prototype/toString` and `annexB`.
