@@ -591,3 +591,37 @@ fn tier0_data_entry_reenters_the_same_instance() {
     assert_eq!(runtime.get_global(&mut store, "global/fs_tier0_top").unwrap().get(&mut store).i32(), Some(0));
     }
 }
+
+#[test]
+fn lazy_script_reflection_follows_both_store_lifetimes() {
+    use super::*;
+    for tier in [Some(2), None] {
+        let source = format!("function reflectedStoreLifetime_{}() {{ return 42; }} print(reflectedStoreLifetime_{}.toString());",
+            if tier.is_some() { "tiered" } else { "native" }, if tier.is_some() { "tiered" } else { "native" });
+        let identity = jawsm::script_identity(&source);
+        let snapshot = LazyScriptSnapshot::independent(Variant::Script, Default::default(), source.clone(), 0,
+            crate::lazy::LazyOptions { tier_threshold: tier, ..Default::default() });
+        let unit = compile_lazy_script_snapshot(&snapshot).unwrap();
+        let module = crate::units::script_module(testing::engine(), &unit.unit.wasm, false).unwrap();
+        let empty = testing::units(Variant::Script, Default::default(), &[""]).remove(0);
+        let mut realms = Vec::new();
+        for _ in 0..2 {
+            let (mut store, _, result) = testing::start(Default::default(), &empty, true);
+            assert_eq!(result.unwrap(), 0);
+            let entry = link_lazy_script_unit(&mut store, &unit, &module).unwrap();
+            realms.push((store, entry));
+        }
+        drop(snapshot);
+        drop(unit);
+        while let Some((mut store, entry)) = realms.pop() {
+            assert!(crate::script_sources::retain(identity).is_some());
+            for _ in 0..3 {
+                entry.call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]).unwrap();
+            }
+            let expected = source.split(" print(").next().unwrap();
+            assert_eq!(String::from_utf8_lossy(&store.data().stdout), format!("{expected}\n").repeat(3));
+            drop(store);
+        }
+        assert!(crate::script_sources::retain(identity).is_none());
+    }
+}

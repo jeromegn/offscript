@@ -6,7 +6,9 @@
 //! in its script and the script's identity: a 64-bit hash and a length in
 //! UTF-16 units (`jawsm::script_identity`). Compiling registers the text of
 //! every script that has functions here, keeping it for as long as the process
-//! runs, subject to the cap below. A module compiled by one process and run by
+//! runs, subject to the cap below. Prepared classic-script programs instead
+//! own transient registrations until their last artifact/store/request drops.
+//! A module compiled by one process and run by
 //! another needs the text delivered with it. `embed` appends it to the Wasm
 //! file as the custom section `ferroscript.sources`, which costs file size but
 //! no instantiated memory, and `load_embedded` registers it again before the
@@ -146,6 +148,17 @@ pub(crate) fn transient<R>(f: impl FnOnce() -> R) -> (R, Vec<HeldScript>) {
 pub struct HeldScript {
     script: Weak<Script>,
     identity: (u64, u32),
+}
+
+/// Reflection registrations owned by a prepared program and its linked stores.
+/// Unlike portable artifact holds, these cannot outlive the executable owner.
+#[derive(Default)]
+pub(crate) struct ProgramSources(pub(crate) Vec<HeldScript>);
+
+impl Drop for ProgramSources {
+    fn drop(&mut self) {
+        for source in self.0.drain(..) { source.release(); }
+    }
 }
 
 impl HeldScript {
