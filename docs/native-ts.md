@@ -38,8 +38,8 @@ Before is the integrated baseline `26147df8`. The shared main probe
 `ferroscript-main-8b7618cf` still rejects the acceptance source (unknown alias).
 The final measured CLI is this worktree’s `target/release/ferroscript`; its
 embedded source identity matches the committed bytes. Build only used
-`agent-cargo.sh`, with release-equivalent profile overrides because the wrapper
-fixes its profile and rejects combining it with `--release`. Full identities,
+`agent-cargo.sh`. These figures use root opt-level 3, dependencies 2 and
+JAWSM 0, with debug/overflow checks: they are not full-release measurements. Full identities,
 samples and methods: [native-ts-program.json](benchmarks/native-ts-program.json).
 
 Wall: three alternating CPU-14 samples under both documented locks. Separate

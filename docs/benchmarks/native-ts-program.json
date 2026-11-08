@@ -28,7 +28,7 @@
     "primary_metric": "Separate perf stat instructions:u medians",
     "runtime": "Untimed runtime prime once per binary/configuration. Cold clears source units; cached retains them.",
     "host": "Shared; both documented CPU locks. Repeated noisy series; do not infer universal wall or RSS improvements.",
-    "build": "agent-cargo.sh test262 profile overrides opt-level=3, lto=thin, package opt-level=3. Own CLI copied to target/release/ferroscript.",
+    "build": "Verified agent profile: Ferroscript opt-level 3, dependencies 2, JAWSM 0; debug assertions and overflow checks enabled. Package-level environment overrides were ignored. These are not full-release results.",
     "raw": "target/native-program/",
     "reference_probe": "ferroscript-main-8b7618cf rejects binarytrees with unknown type alias",
     "counter_cpu": 20,
@@ -2980,5 +2980,42 @@
       "serialized_bytes": 26656,
       "text_bytes": 12288
     }
-  ]
+  ],
+  "verified_build_profiles": {
+    "cranelift_codegen": {
+      "opt_level": "2",
+      "debuginfo": 0,
+      "debug_assertions": true,
+      "overflow_checks": true,
+      "test": false
+    },
+    "tsrs_checker": {
+      "opt_level": "2",
+      "debuginfo": 0,
+      "debug_assertions": true,
+      "overflow_checks": true,
+      "test": false
+    },
+    "wasmtime": {
+      "opt_level": "2",
+      "debuginfo": 0,
+      "debug_assertions": true,
+      "overflow_checks": true,
+      "test": false
+    },
+    "jawsm": {
+      "opt_level": "0",
+      "debuginfo": 0,
+      "debug_assertions": true,
+      "overflow_checks": true,
+      "test": false
+    },
+    "ferroscript": {
+      "opt_level": "3",
+      "debuginfo": 0,
+      "debug_assertions": true,
+      "overflow_checks": true,
+      "test": false
+    }
+  }
 }
