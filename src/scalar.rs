@@ -148,6 +148,15 @@ impl<'a> Rewriter<'a> {
         let mut output = Vec::new();
         for statement in statements {
             match statement {
+                S::FieldWrite {
+                    object,
+                    index,
+                    value,
+                } => output.push(S::FieldWrite {
+                    object: self.expression(object)?.into_runtime()?,
+                    index: *index,
+                    value: self.expression(value)?.into_runtime()?,
+                }),
                 S::If {
                     condition,
                     then_body,

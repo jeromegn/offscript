@@ -171,6 +171,11 @@ pub enum Statement {
         then_body: Vec<Statement>,
         else_body: Vec<Statement>,
     },
+    FieldWrite {
+        object: Expression,
+        index: usize,
+        value: Expression,
+    },
     BufferWrite {
         buffer: Expression,
         index: Expression,
@@ -204,6 +209,144 @@ struct Signature {
     id: usize,
     parameters: Vec<Type>,
     result: Type,
+}
+
+// Methods receive an explicit native receiver. Constructors return a fully
+// initialized record, so no partially initialized reference can escape.
+struct Declaration {
+    name: String,
+    parameters: Vec<P<Node>>,
+    result: Option<P<Node>>,
+    body: P<Node>,
+    class: Option<String>,
+    constructor: bool,
+}
+
+fn declarations(statements: &[P<Node>], facts: &mut Facts) -> Result<Vec<Declaration>> {
+    let mut out = Vec::new();
+    let mut effects = false;
+    for &node in statements {
+        match node.kind() {
+            Kind::FunctionDeclaration => {
+                let f = node.as_function_declaration();
+                ensure!(
+                    f.modifiers().is_none()
+                        && f.type_parameters().is_none()
+                        && f.asterisk_token().is_none(),
+                    "function modifiers, generics and generators unsupported"
+                );
+                let name = identifier(f.name().context("anonymous declaration unsupported")?)?;
+                ensure!(!reserved(name), "reserved builtin name");
+                out.push(Declaration {
+                    name: name.into(),
+                    parameters: f
+                        .parameters()
+                        .map(|p| p.get().nodes().to_vec())
+                        .unwrap_or_default(),
+                    result: f.type_(),
+                    body: f.body().context("function must have a body")?,
+                    class: None,
+                    constructor: false,
+                });
+            }
+            Kind::ClassDeclaration => {
+                let c = node.as_class_declaration();
+                ensure!(
+                    !effects,
+                    "native classes must precede executable statements"
+                );
+                ensure!(
+                    c.modifiers().is_none()
+                        && c.type_parameters().is_none()
+                        && c.heritage_clauses().is_none(),
+                    "class modifiers, generics and inheritance unsupported"
+                );
+                let name = identifier(c.name().context("class requires a name")?)?;
+                ensure!(
+                    !reserved(name)
+                        && !facts.aliases.contains_key(name)
+                        && facts.classes.insert(name.into(), node).is_none(),
+                    "duplicate or reserved class name"
+                );
+                let mut names = BTreeSet::new();
+                let mut constructor = false;
+                for &member in c.members().get().nodes() {
+                    match member.kind() {
+                        Kind::PropertyDeclaration => {
+                            let f = member.as_property_declaration();
+                            let key = identifier(f.name())
+                                .context("private/computed class fields unsupported")?;
+                            ensure!(
+                                key != "__proto__" && names.insert(key),
+                                "duplicate/prototype class member unsupported"
+                            );
+                            ensure!(
+                                f.modifiers().is_none()
+                                    && f.postfix_token().is_none()
+                                    && f.initializer().is_none(),
+                                "class field modifiers, optional fields and initializers unsupported"
+                            );
+                            ensure!(f.type_().is_some(), "class field requires an explicit type");
+                        }
+                        Kind::Constructor => {
+                            let f = member.as_constructor_declaration();
+                            ensure!(
+                                !constructor && f.modifiers().is_none(),
+                                "constructor overloads/modifiers unsupported"
+                            );
+                            constructor = true;
+                            out.push(Declaration {
+                                name: format!("{name}.new"),
+                                parameters: f
+                                    .parameters()
+                                    .map(|p| p.get().nodes().to_vec())
+                                    .unwrap_or_default(),
+                                result: None,
+                                body: f.body().context("constructor requires a body")?,
+                                class: Some(name.into()),
+                                constructor: true,
+                            });
+                        }
+                        Kind::MethodDeclaration => {
+                            let f = member.as_method_declaration();
+                            let key = identifier(f.name())
+                                .context("private/computed methods unsupported")?;
+                            ensure!(
+                                key != "__proto__" && names.insert(key),
+                                "duplicate/prototype class member unsupported"
+                            );
+                            ensure!(
+                                f.modifiers().is_none()
+                                    && f.postfix_token().is_none()
+                                    && f.type_parameters().is_none()
+                                    && f.asterisk_token().is_none(),
+                                "static, modified, optional, generic and generator methods unsupported"
+                            );
+                            out.push(Declaration {
+                                name: format!("{name}.{key}"),
+                                parameters: f
+                                    .parameters()
+                                    .map(|p| p.get().nodes().to_vec())
+                                    .unwrap_or_default(),
+                                result: f.type_(),
+                                body: f.body().context("method requires a body")?,
+                                class: Some(name.into()),
+                                constructor: false,
+                            });
+                        }
+                        _ => bail!(
+                            "unsupported class member {:?}; accessors, static blocks and private fields unsupported",
+                            member.kind()
+                        ),
+                    }
+                }
+                ensure!(constructor, "native class requires an explicit constructor");
+            }
+            Kind::TypeAliasDeclaration => {}
+            _ => effects = true,
+        }
+    }
+    Ok(out)
 }
 
 // Only an effect-free prefix of top-level numeric const declarations can be
@@ -326,41 +469,33 @@ pub fn build_with_state(
             );
         }
     }
+    let declarations = declarations(statements, &mut facts)?;
     facts.validate_aliases()?;
     let mut signatures = BTreeMap::new();
-    for &node in statements {
-        if node.kind() != Kind::FunctionDeclaration {
-            continue;
-        }
-        let function = node.as_function_declaration();
-        let name = identifier(
-            function
-                .name()
-                .context("anonymous declaration unsupported")?,
-        )?;
-        ensure!(!reserved(name), "reserved builtin name");
-        ensure!(
-            function.modifiers().is_none()
-                && function.type_parameters().is_none()
-                && function.asterisk_token().is_none(),
-            "function modifiers, generics and generators unsupported"
-        );
-        let result = facts.annotation(
-            function
-                .type_()
-                .context("function requires an explicit return type")?,
-        )?;
+    for declaration in &declarations {
+        let result = if declaration.constructor {
+            facts.class_type(declaration.class.as_ref().unwrap())?
+        } else {
+            facts.annotation(
+                declaration
+                    .result
+                    .context("function requires an explicit return type")?,
+            )?
+        };
         ensure!(
             !matches!(result, Type::Array { .. }),
             "collection return types unsupported"
         );
         facts.connect(&result, &result, true)?;
-        let parameters = function
-            .parameters()
-            .map(|p| p.get().nodes())
-            .unwrap_or_default();
         let mut parameter_types = Vec::new();
-        for &parameter in parameters {
+        if let Some(class) = &declaration.class
+            && !declaration.constructor
+        {
+            let receiver = facts.class_type(class)?;
+            facts.connect(&receiver, &receiver, true)?;
+            parameter_types.push(receiver);
+        }
+        for &parameter in &declaration.parameters {
             let p = parameter.as_parameter_declaration();
             identifier(p.name())?;
             let ty = facts.annotation(p.type_().context("parameter requires an explicit type")?)?;
@@ -391,26 +526,31 @@ pub fn build_with_state(
             result,
         };
         ensure!(
-            signatures.insert(name.to_owned(), signature).is_none(),
+            signatures
+                .insert(declaration.name.clone(), signature)
+                .is_none(),
             "function overloads unsupported"
         );
     }
     let mut functions = Vec::new();
-    for &node in statements {
-        if node.kind() != Kind::FunctionDeclaration {
-            continue;
-        }
-        let declaration = node.as_function_declaration();
-        let name = identifier(declaration.name().unwrap())?;
-        let signature = &signatures[name];
-        let mut builder = Builder::new(name, checker, &signatures, &mut facts, &constants);
+    for declaration in &declarations {
+        let signature = &signatures[&declaration.name];
+        let mut builder = Builder::new(
+            &declaration.name,
+            checker,
+            &signatures,
+            &mut facts,
+            &constants,
+        );
         builder.function.return_type = Some(signature.result.clone());
+        let receiver = usize::from(declaration.class.is_some() && !declaration.constructor);
+        if receiver != 0 {
+            builder.bind_name("this", signature.parameters[0].clone(), false)?;
+        }
         for (&parameter, ty) in declaration
-            .parameters()
-            .map(|p| p.get().nodes())
-            .unwrap_or_default()
+            .parameters
             .iter()
-            .zip(&signature.parameters)
+            .zip(&signature.parameters[receiver..])
         {
             let name = identifier(parameter.as_parameter_declaration().name())?;
             builder.bind_name(
@@ -420,33 +560,29 @@ pub fn build_with_state(
             )?;
         }
         builder.function.parameters = builder.function.locals.len();
-        let body = declaration.body().context("function must have a body")?;
         ensure!(
-            body.kind() == Kind::Block,
+            declaration.body.kind() == Kind::Block,
             "function must have a block body"
         );
-        let statements = body.statements();
-        ensure!(
-            signature.result == Type::Void
-                || statements
-                    .last()
-                    .is_some_and(|n| n.kind() == Kind::ReturnStatement),
-            "function must end with return"
-        );
-        for (index, &statement) in statements.iter().enumerate() {
-            let statement = if statement.kind() == Kind::ReturnStatement {
-                ensure!(
-                    index + 1 == statements.len(),
-                    "only a final return is supported"
-                );
-                let value = builder
-                    .expression(statement.expression().context("return requires a number")?)?;
-                builder.facts.connect(&signature.result, &value.ty, true)?;
-                Statement::Return(value)
-            } else {
-                builder.statement(statement)?
+        if declaration.constructor {
+            let Type::Record(site) = signature.result else {
+                unreachable!()
             };
-            builder.function.body.push(statement);
+            builder.constructor(declaration.body, site)?;
+        } else {
+            ensure!(
+                signature.result == Type::Void
+                    || declaration
+                        .body
+                        .statements()
+                        .last()
+                        .is_some_and(|n| n.kind() == Kind::ReturnStatement),
+                "function must end with return"
+            );
+            for &statement in declaration.body.statements() {
+                let statement = builder.statement(statement)?;
+                builder.function.body.push(statement);
+            }
         }
         functions.push(builder.function);
     }
@@ -456,7 +592,7 @@ pub fn build_with_state(
     for &node in statements {
         if !matches!(
             node.kind(),
-            Kind::FunctionDeclaration | Kind::TypeAliasDeclaration
+            Kind::FunctionDeclaration | Kind::TypeAliasDeclaration | Kind::ClassDeclaration
         ) {
             let statement = builder.statement(node)?;
             builder.function.body.push(statement);
@@ -558,6 +694,62 @@ impl<'a> Builder<'a> {
                 body: Vec::new(),
             },
         }
+    }
+
+    fn constructor(&mut self, body: P<Node>, site: usize) -> Result<()> {
+        let fields = self.facts.records[site].fields.clone();
+        let mut values = vec![None; fields.len()];
+        for &statement in body.statements() {
+            ensure!(
+                statement.kind() == Kind::ExpressionStatement,
+                "constructor must assign every declared field exactly once"
+            );
+            let node = statement.expression().unwrap();
+            ensure!(
+                node.kind() == Kind::BinaryExpression,
+                "constructor requires this.field = value assignments"
+            );
+            let assignment = node.as_binary_expression();
+            ensure!(
+                assignment.operator_token().kind() == Kind::EqualsToken
+                    && assignment.left().kind() == Kind::PropertyAccessExpression,
+                "constructor requires this.field = value assignments"
+            );
+            let target = assignment.left().as_property_access_expression();
+            ensure!(
+                target.expression().kind() == Kind::ThisKeyword
+                    && target.question_dot_token().is_none(),
+                "constructor target must be this.field"
+            );
+            let name = identifier(target.name())?;
+            let index = fields
+                .iter()
+                .position(|(n, _)| n == name)
+                .context("constructor assigns an undeclared field")?;
+            ensure!(
+                values[index].is_none(),
+                "constructor must assign each field exactly once"
+            );
+            let value = self.expression(assignment.right())?;
+            self.facts.connect(&fields[index].1, &value.ty, true)?;
+            let local =
+                self.bind_name(&format!("@field{index}"), fields[index].1.clone(), false)?;
+            self.function.body.push(Statement::Bind(local, value));
+            values[index] = Some(Expression {
+                ty: fields[index].1.clone(),
+                kind: ExpressionKind::Local(local),
+            });
+        }
+        let values = values
+            .into_iter()
+            .collect::<Option<Vec<_>>>()
+            .context("constructor must initialize every declared field")?;
+        self.facts.records[site].allocation = true;
+        self.function.body.push(Statement::Return(Expression {
+            ty: Type::Record(site),
+            kind: ExpressionKind::NewRecord { site, values },
+        }));
+        Ok(())
     }
 
     fn bind_name(&mut self, name: &str, ty: Type, mutable: bool) -> Result<LocalId> {
@@ -663,6 +855,17 @@ impl<'a> Builder<'a> {
 
     fn statement(&mut self, node: P<Node>) -> Result<Statement> {
         match node.kind() {
+            Kind::ReturnStatement => {
+                let expected = self
+                    .function
+                    .return_type
+                    .clone()
+                    .context("return outside function")?;
+                let value =
+                    self.expression(node.expression().context("return requires a value")?)?;
+                self.facts.connect(&expected, &value.ty, true)?;
+                Ok(Statement::Return(value))
+            }
             Kind::IfStatement => {
                 let statement = node.as_if_statement();
                 let condition = self.condition(statement.expression())?;
@@ -814,6 +1017,12 @@ impl<'a> Builder<'a> {
                     ensure!(args.len() == 1, "console.log requires exactly one argument");
                     let value = self.expression(args[0])?;
                     if let Type::Record(site) = value.ty {
+                        ensure!(
+                            self.facts.shapes[self.facts.records[site].shape]
+                                .class
+                                .is_none(),
+                            "class instances cannot escape to the generic runtime"
+                        );
                         self.facts.generic_roots.insert(site);
                     }
                     ensure!(
@@ -910,6 +1119,44 @@ impl<'a> Builder<'a> {
             }
             return Ok(Statement::BufferWrite {
                 buffer,
+                index,
+                value,
+            });
+        }
+        if target.kind() == Kind::PropertyAccessExpression {
+            ensure!(
+                op == Kind::EqualsToken,
+                "class fields currently support plain assignment only"
+            );
+            let property = target.as_property_access_expression();
+            ensure!(
+                property.question_dot_token().is_none(),
+                "optional field writes unsupported"
+            );
+            let object = self.expression(property.expression())?;
+            let Type::Record(site) = object.ty else {
+                bail!("field assignment requires a class instance")
+            };
+            ensure!(
+                self.facts.shapes[self.facts.records[site].shape]
+                    .class
+                    .is_some(),
+                "plain record mutation is forbidden"
+            );
+            let index = self.facts.records[site]
+                .fields
+                .iter()
+                .position(|(n, _)| n == property.name().text())
+                .context("unknown class field")?;
+            let value = self.expression(rhs.context("field assignment requires a value")?)?;
+            self.facts.connect(
+                &self.facts.records[site].fields[index].1.clone(),
+                &value.ty,
+                true,
+            )?;
+            self.facts.connect(&object.ty, &object.ty, true)?;
+            return Ok(Statement::FieldWrite {
+                object,
                 index,
                 value,
             });
@@ -1030,6 +1277,37 @@ impl<'a> Builder<'a> {
         Ok((buffer, index))
     }
 
+    fn call(
+        &mut self,
+        name: &str,
+        args: &[P<Node>],
+        receiver: Option<Expression>,
+    ) -> Result<Expression> {
+        let signature = self
+            .signatures
+            .get(name)
+            .context("only direct calls to known typed functions/methods supported")?
+            .clone();
+        ensure!(
+            args.len() + usize::from(receiver.is_some()) == signature.parameters.len(),
+            "argument count mismatch"
+        );
+        let mut arguments: Vec<_> = receiver.into_iter().collect();
+        for &arg in args {
+            arguments.push(self.expression(arg)?);
+        }
+        for (value, expected) in arguments.iter().zip(&signature.parameters) {
+            self.facts.connect(expected, &value.ty, true)?;
+        }
+        Ok(Expression {
+            ty: signature.result,
+            kind: ExpressionKind::Call {
+                function: signature.id,
+                arguments,
+            },
+        })
+    }
+
     fn expression(&mut self, node: P<Node>) -> Result<Expression> {
         let expression = self
             .expression_inner(node)
@@ -1042,7 +1320,9 @@ impl<'a> Builder<'a> {
             Type::Record(_) | Type::Array { .. } | Type::Buffer(_) => TypeFlags::Object,
         };
         ensure!(
-            flags.intersects(expected) && !flags.intersects(TypeFlags::AnyOrUnknown),
+            (flags.intersects(expected)
+                || node.kind() == Kind::ThisKeyword && flags.intersects(TypeFlags::TypeParameter))
+                && !flags.intersects(TypeFlags::AnyOrUnknown),
             "checked type {flags:?} disagrees with proven value at byte {}",
             node.pos()
         );
@@ -1053,6 +1333,18 @@ impl<'a> Builder<'a> {
         let (ty, kind) = match node.kind() {
             Kind::NewExpression => {
                 let call = node.as_new_expression();
+                let name = identifier(call.expression())?;
+                if self.facts.classes.contains_key(name) {
+                    ensure!(
+                        call.type_arguments().is_none(),
+                        "generic class construction unsupported"
+                    );
+                    let args = call
+                        .arguments()
+                        .map(|a| a.get().nodes())
+                        .unwrap_or_default();
+                    return self.call(&format!("{name}.new"), args, None);
+                }
                 ensure!(
                     identifier(call.expression())? == "Float64Array"
                         && call.type_arguments().is_none(),
@@ -1089,8 +1381,13 @@ impl<'a> Builder<'a> {
                 ),
             ),
             Kind::StringLiteral => (Type::String, ExpressionKind::String(node.text().into())),
-            Kind::Identifier => {
-                if let Some(value) = self.globals.get(node.text()) {
+            Kind::Identifier | Kind::ThisKeyword => {
+                let key = if node.kind() == Kind::ThisKeyword {
+                    "this"
+                } else {
+                    node.text()
+                };
+                if let Some(value) = self.globals.get(key) {
                     return Ok(Expression {
                         ty: Type::Number,
                         kind: ExpressionKind::Number(*value),
@@ -1098,7 +1395,7 @@ impl<'a> Builder<'a> {
                 }
                 let id = *self
                     .bindings
-                    .get(node.text())
+                    .get(key)
                     .context("unbound local: closures and global reads unsupported")?;
                 (
                     self.function.locals[id].ty.clone(),
@@ -1194,44 +1491,44 @@ impl<'a> Builder<'a> {
                 if call.expression().kind() == Kind::PropertyAccessExpression {
                     let property = call.expression().as_property_access_expression();
                     ensure!(
-                        property.question_dot_token().is_none()
-                            && identifier(property.expression())? == "Math"
-                            && identifier(property.name())? == "sqrt",
-                        "only Math.sqrt is a supported intrinsic"
+                        property.question_dot_token().is_none(),
+                        "optional methods unsupported"
                     );
-                    let args = call.arguments().get().nodes();
-                    ensure!(args.len() == 1, "Math.sqrt requires one argument");
-                    let value = self.expression(args[0])?;
-                    require_number(&value)?;
-                    return Ok(Expression {
-                        ty: Type::Number,
-                        kind: ExpressionKind::Sqrt(Box::new(value)),
-                    });
+                    if property.expression().kind() == Kind::Identifier
+                        && property.expression().text() == "Math"
+                    {
+                        ensure!(
+                            identifier(property.name())? == "sqrt",
+                            "only Math.sqrt is a supported intrinsic"
+                        );
+                        let args = call.arguments().get().nodes();
+                        ensure!(args.len() == 1, "Math.sqrt requires one argument");
+                        let value = self.expression(args[0])?;
+                        require_number(&value)?;
+                        return Ok(Expression {
+                            ty: Type::Number,
+                            kind: ExpressionKind::Sqrt(Box::new(value)),
+                        });
+                    }
+                    let object = self.expression(property.expression())?;
+                    let Type::Record(site) = object.ty else {
+                        bail!("method requires a class instance")
+                    };
+                    let class = self.facts.shapes[self.facts.records[site].shape]
+                        .class
+                        .as_ref()
+                        .context("only class methods supported")?;
+                    return self.call(
+                        &format!("{class}.{}", identifier(property.name())?),
+                        call.arguments().get().nodes(),
+                        Some(object),
+                    );
                 }
-                let name = identifier(call.expression())?;
-                let signature = self
-                    .signatures
-                    .get(name)
-                    .context("only direct calls to known typed functions supported")?
-                    .clone();
-                let args = call.arguments().get().nodes();
-                ensure!(
-                    args.len() == signature.parameters.len(),
-                    "argument count mismatch"
+                return self.call(
+                    identifier(call.expression())?,
+                    call.arguments().get().nodes(),
+                    None,
                 );
-                let mut arguments = Vec::new();
-                for (&arg, expected) in args.iter().zip(&signature.parameters) {
-                    let value = self.expression(arg)?;
-                    self.facts.connect(expected, &value.ty, true)?;
-                    arguments.push(value);
-                }
-                (
-                    signature.result.clone(),
-                    ExpressionKind::Call {
-                        function: signature.id,
-                        arguments,
-                    },
-                )
             }
             Kind::ObjectLiteralExpression => {
                 let mut names = BTreeSet::new();

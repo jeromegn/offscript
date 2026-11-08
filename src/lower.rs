@@ -22,7 +22,7 @@ pub fn lower(program: &Program, translator: &mut WasmTranslator) -> Result<Vec<(
                     &record.fields.iter().find(|(n, _)| n == name).unwrap().1,
                     program,
                 ),
-                mutable: false,
+                mutable: program.shapes[record.shape].class.is_some(),
             })
             .collect();
         translator
@@ -59,9 +59,10 @@ pub(crate) fn wasm_type(ty: &Type, program: &Program) -> WasmType {
         Type::Void => unreachable!("void is not a value representation"),
         Type::Number => WasmType::F64,
         Type::Buffer(_) => WasmType::Ref("$fs_buffer".into(), Nullable::False),
-        Type::Record(site) if !program.records[*site].escapes => {
-            WasmType::Ref(record_name(program.records[*site].group).into(), Nullable::False)
-        }
+        Type::Record(site) if !program.records[*site].escapes => WasmType::Ref(
+            record_name(program.records[*site].group).into(),
+            Nullable::False,
+        ),
         Type::Array { id, .. } => WasmType::Ref(
             crate::arrays::name(program.arrays[*id].group).into(),
             Nullable::False,
@@ -150,6 +151,32 @@ impl Emitter<'_> {
 
     fn statement(&mut self, statement: &Statement) -> Result<()> {
         match statement {
+            Statement::FieldWrite {
+                object,
+                index,
+                value,
+            } => {
+                let Type::Record(site) = object.ty else {
+                    unreachable!()
+                };
+                let record = &self.program.records[site];
+                ensure!(
+                    !record.escapes,
+                    "class instances cannot escape to the generic runtime"
+                );
+                let name = &record.fields[*index].0;
+                let slot = self.program.shapes[record.shape]
+                    .fields
+                    .iter()
+                    .position(|(n, _)| n == name)
+                    .unwrap();
+                self.expression(object)?;
+                self.expression(value)?;
+                self.emit(W::StructSet(
+                    record_name(record.group).into(),
+                    field_name(slot).into(),
+                ));
+            }
             Statement::If {
                 condition,
                 then_body,

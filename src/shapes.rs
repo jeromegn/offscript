@@ -21,6 +21,8 @@ pub enum Schema {
 pub struct Shape {
     /// Stable layout order; literal evaluation order is tracked separately.
     pub fields: Vec<(String, Schema)>,
+    /// Class layouts are nominal and mutable; plain records remain immutable.
+    pub class: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -44,6 +46,7 @@ pub struct Facts {
     pub arrays: Vec<Array>,
     pub buffers: Vec<Buffer>,
     pub aliases: BTreeMap<String, P<Node>>,
+    pub classes: BTreeMap<String, P<Node>>,
     schemas: BTreeMap<String, Schema>,
     resolving: BTreeSet<String>,
     record_edges: BTreeSet<(usize, usize)>,
@@ -55,6 +58,9 @@ pub struct Facts {
 
 impl Facts {
     pub fn validate_aliases(&mut self) -> Result<()> {
+        for name in self.classes.clone().keys() {
+            self.named_schema(name)?;
+        }
         for (name, node) in self.aliases.clone() {
             self.resolving.insert(name.clone());
             let schema = self.parse_schema(node)?;
@@ -65,12 +71,17 @@ impl Facts {
     }
     fn intern(&mut self, fields: Vec<(String, Schema)>) -> usize {
         if let Some(id) = self.shapes.iter().position(|s| {
-            s.fields.len() == fields.len() && fields.iter().all(|f| s.fields.contains(f))
+            s.class.is_none()
+                && s.fields.len() == fields.len()
+                && fields.iter().all(|f| s.fields.contains(f))
         }) {
             return id;
         }
         let id = self.shapes.len();
-        self.shapes.push(Shape { fields });
+        self.shapes.push(Shape {
+            fields,
+            class: None,
+        });
         id
     }
 
@@ -105,6 +116,16 @@ impl Facts {
                 .map(|(name, ty)| (name.clone(), self.schema(ty)))
                 .collect(),
         );
+        Ok(self.record_with_shape(source_byte, fields, allocation, shape))
+    }
+
+    fn record_with_shape(
+        &mut self,
+        source_byte: String,
+        fields: Vec<(String, Type)>,
+        allocation: bool,
+        shape: usize,
+    ) -> usize {
         let id = self.records.len();
         self.records.push(Record {
             source_byte,
@@ -116,12 +137,61 @@ impl Facts {
             materialized: false,
             scalar_replaced: false,
         });
-        Ok(id)
+        id
     }
 
     pub fn annotation(&mut self, node: P<Node>) -> Result<Type> {
         let schema = self.parse_schema(node)?;
         self.instantiate(&schema, &node.pos().to_string(), &mut BTreeMap::new())
+    }
+
+    pub fn class_type(&mut self, name: &str) -> Result<Type> {
+        let schema = self.named_schema(name)?;
+        self.instantiate(&schema, name, &mut BTreeMap::new())
+    }
+
+    fn named_schema(&mut self, name: &str) -> Result<Schema> {
+        if let Some(schema) = self.schemas.get(name) {
+            return Ok(schema.clone());
+        }
+        ensure!(
+            self.resolving.insert(name.into()),
+            "recursive record types unsupported"
+        );
+        let schema = if let Some(&node) = self.classes.get(name) {
+            let mut fields = Vec::new();
+            for &member in node.as_class_declaration().members().get().nodes() {
+                if member.kind() != Kind::PropertyDeclaration {
+                    continue;
+                }
+                let field = member.as_property_declaration();
+                let ty = self.parse_schema(
+                    field
+                        .type_()
+                        .context("class field requires an explicit type")?,
+                )?;
+                ensure!(
+                    !matches!(ty, Schema::Array(..) | Schema::Void),
+                    "arrays in class fields unsupported"
+                );
+                fields.push((field.name().text().into(), ty));
+            }
+            let id = self.shapes.len();
+            self.shapes.push(Shape {
+                fields,
+                class: Some(name.into()),
+            });
+            Schema::Record(id)
+        } else {
+            let body = *self
+                .aliases
+                .get(name)
+                .context("unknown type alias or class")?;
+            self.parse_schema(body)?
+        };
+        self.resolving.remove(name);
+        self.schemas.insert(name.into(), schema.clone());
+        Ok(schema)
     }
 
     pub fn buffer(&mut self, length: Option<u32>) -> usize {
@@ -151,18 +221,7 @@ impl Facts {
                 if name == "Float64Array" {
                     return Ok(Schema::Buffer);
                 }
-                if let Some(schema) = self.schemas.get(name) {
-                    return Ok(schema.clone());
-                }
-                ensure!(
-                    self.resolving.insert(name.into()),
-                    "recursive record types unsupported"
-                );
-                let body = *self.aliases.get(name).context("unknown type alias")?;
-                let schema = self.parse_schema(body)?;
-                self.resolving.remove(name);
-                self.schemas.insert(name.into(), schema.clone());
-                schema
+                self.named_schema(name)?
             }
             Kind::TypeLiteral => {
                 let mut fields = Vec::new();
@@ -247,7 +306,7 @@ impl Facts {
                 for (name, field) in self.shapes[*shape].fields.clone() {
                     fields.push((name, self.instantiate(&field, location, memo)?));
                 }
-                let id = self.record(location.into(), fields, false)?;
+                let id = self.record_with_shape(location.into(), fields, false, *shape);
                 memo.insert(*shape, id);
                 Type::Record(id)
             }

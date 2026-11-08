@@ -233,3 +233,48 @@ fn constant_sizes_reject_effects_mutation_forward_reads_and_shadowing() {
         .replace("new Float64Array(8)", "new Float64Array(size)");
     assert!(compile_stateful(&input, entries()).is_err());
 }
+
+#[test]
+fn native_classes_use_mutable_record_layouts_and_direct_methods() {
+    let source = r#"
+        class Pair {
+            x: number;
+            y: number;
+            constructor(x: number, y: number) { this.y = y; this.x = x; }
+            sum(extra: number): number { return this.x + this.y + extra; }
+            set(x: number): void { this.x = x; }
+        }
+        function make(x: number): Pair { return new Pair(x, x + 1); }
+        const p = make(3);
+        const alias = p;
+        p.set(10);
+        alias.y = 20;
+        console.log(p.sum(2));
+        console.log(new Pair(1, 2).sum(3));
+    "#;
+    let artifact = ferroscript::compile_native(source).unwrap();
+    assert_eq!(
+        ferroscript::execute(&artifact.wasm).unwrap().stdout,
+        "32\n6\n"
+    );
+    assert!(artifact.wat.contains("(mut f64)"));
+    assert!(artifact.wat.contains("struct.set $fs_record_"));
+}
+
+#[test]
+fn native_classes_reject_unsupported_observable_semantics() {
+    for source in [
+        "class A { x: number = 1; constructor() {} }",
+        "class A { static x: number = 1; constructor() {} }",
+        "class A { #x: number = 1; constructor() {} }",
+        "class A { get x(): number { return 1; } constructor() {} }",
+        "class A { x: number; constructor(x: number) { this.x = x; this.x = x; } }",
+        "class A { constructor() {} } class B extends A { constructor() { super(); } }",
+        "class A { constructor() {} } console.log({ a: new A() });",
+    ] {
+        assert!(
+            ferroscript::compile_native(source).is_err(),
+            "accepted {source}"
+        );
+    }
+}

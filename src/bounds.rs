@@ -55,6 +55,10 @@ pub fn validate(program: &Program) -> Result<()> {
     // Native buffers must never be smuggled into a JAWSM object representation.
     for record in &program.records {
         ensure!(
+            !record.escapes || program.shapes[record.shape].class.is_none(),
+            "class instances cannot escape to the generic runtime"
+        );
+        ensure!(
             !record.escapes
                 || !record
                     .fields
@@ -335,6 +339,10 @@ fn local_reads(expr: &Expression, ids: &mut BTreeSet<usize>) {
 fn statements(program: &Program, body: &[S], env: &mut Env) -> Result<()> {
     for s in body {
         match s {
+            S::FieldWrite { object, value, .. } => {
+                expression(program, object, env)?;
+                expression(program, value, env)?;
+            }
             S::Bind(id, v) | S::Assign(id, v) => {
                 env[*id] = expression(program, v, env)?;
             }
