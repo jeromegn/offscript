@@ -96,8 +96,8 @@ struct Value {
     /// An i32 known to be 1: a type test of a proven Number, or a local
     /// just set to one.
     known_true: bool,
-    /// A dynamic arithmetic result (`$add`, `$sub` or `$mul` of values not
-    /// all proven Numbers): a Number, String or BigInt.
+    /// A dynamic arithmetic result (`$add`, `$sub`, `$mul` or `$div` of
+    /// values not all proven Numbers): a Number, String or BigInt.
     arithmetic: bool,
     /// A read of a pair local, which an arithmetic consumer takes unboxed.
     pair: bool,
@@ -1137,7 +1137,7 @@ impl Pass<'_> {
                         || bitwise_number(name, &args);
                     // The results the rewrite below can split into a pair.
                     arithmetic_result =
-                        self.additions && !number && matches!(name.as_str(), "$add" | "$sub" | "$mul");
+                        self.additions && !number && matches!(name.as_str(), "$add" | "$sub" | "$mul" | "$div");
                     if self.rewrite && name == "$ToNumeric" && args[0].undefined {
                         // NaN for `undefined`: a Number now.
                         self.unbox(args[0], &mut groups);
@@ -1299,6 +1299,7 @@ impl Pass<'_> {
                                 "$add" => Some("$add"),
                                 "$sub" => Some("$sub"),
                                 "$mul" => Some("$mul"),
+                                "$div" => Some("$div"),
                                 _ => None,
                             };
                             if let Some(pending) = pending {
