@@ -15,7 +15,7 @@ pub(super) mod flat;
 
 #[derive(Debug)]
 pub(super) struct Declaration {
-    /// Deterministic whole-list identity, assigned after the scan completes.
+    /// Deterministic identity for diagnostic scan/replay, unused by production.
     pub id: u32,
     pub span: Span,
     pub flags: SymbolFlags,
@@ -125,6 +125,12 @@ impl Summary {
                 } else { self.lists[index].uses.insert(name, usage); }
             }
         }
+        Ok(())
+    }
+    fn resolve_for_replay(&mut self) -> Result<(), &'static str> {
+        self.resolve()?;
+        // Production resolves captures by name/scope and orders bindings at
+        // emission. Only diagnostic replay needs this extra sorted identity.
         // Hash iteration must not affect the replay ABI. IDs are grouped by
         // list and then first declaration offset, with spelling as a tie break.
         let mut next = 0;
@@ -264,7 +270,7 @@ fn scan_with(source: &str, bodies: &[u32], compact: bool) -> Result<Summary, &'s
     summary.statements = result.statements;
     summary.deferred = result.preparsed_functions;
     summary.peak_statement_bytes = result.peak_statement_bytes;
-    summary.resolve()?;
+    summary.resolve_for_replay()?;
     Ok(summary)
 }
 

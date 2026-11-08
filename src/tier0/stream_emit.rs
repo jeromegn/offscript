@@ -138,14 +138,14 @@ impl ListEmitter {
             VariableDeclarationKind::Using | VariableDeclarationKind::AwaitUsing)) {
             return Err("streamed root resource lifetime");
         }
-        let mut plan = islands::Plan::new();
-        plan.direct = true;
-        oxc_ast_visit::Visit::visit_statement(&mut plan, statement);
+        // Streaming cannot publish native helper ordinals. Direct operations
+        // need no island plan; a helper request must reject the transaction.
+        // Do not walk the statement or allocate declaration/site maps for it.
         let mut emitter = Emitter {
             body: self.body.take().unwrap(), bindings: FastMap::default(), scope_bindings: Vec::new(),
             scopes, field_captures: catalog, branches: Vec::new(), cleanups: Vec::new(),
             catch_names: Vec::new(), declarations: FastSet::default(), environments: Vec::new(),
-            declaration_ordinals: plan.declarations, island_sites: plan.sites,
+            declaration_ordinals: FastMap::default(), island_sites: FastMap::default(),
             name_indices: name_indices::NameIndices::Owned(std::mem::take(&mut self.names)),
             next: u16::from(self.script), strict: self.strict, private_name: None, failure: None,
             last_call: None, dynamic_bindings: false, completion_register: self.script.then_some(0),

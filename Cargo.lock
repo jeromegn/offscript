@@ -794,6 +794,7 @@ dependencies = [
  "hyper-util",
  "jawsm",
  "jiff",
+ "libc",
  "libm",
  "log",
  "num-bigint 0.4.8",

@@ -21,6 +21,7 @@ mod entry_recipe;
 mod runtime_layout;
 mod runtime_names;
 mod manifest_storage;
+mod entity_index;
 mod preparation;
 mod precompiled;
 use precompiled::{distribution_stem, runtime_key, engine_key, shell_key, entry_key};
@@ -153,7 +154,7 @@ pub struct Entities {
     text: ManifestText,
     /// Each entity's end of name and end of import in `text`, hash and
     /// constant.
-    index: Vec<(u32, u32, u64, Option<i32>)>,
+    index: entity_index::Index,
 }
 
 /// An entry of `Entities`.
@@ -168,7 +169,7 @@ pub struct EntityRef<'a> {
 impl Entities {
     fn new(entities: BTreeMap<String, Entity>) -> Result<Self> {
         let mut text = String::new();
-        let mut index = Vec::with_capacity(entities.len());
+        let mut index = entity_index::Index::with_capacity(entities.len());
         for (name, entity) in entities {
             text.push_str(&name);
             let name_end = u32::try_from(text.len())?;
@@ -179,11 +180,11 @@ impl Entities {
     }
 
     fn entry(&self, at: usize) -> EntityRef<'_> {
-        let start = at.checked_sub(1).map_or(0, |previous| self.index[previous].1 as usize);
-        let (name_end, end, hash, constant) = self.index[at];
+        let (start, name_end, end) = self.index.bounds(at);
+        let (hash, constant) = self.index.value(at);
         EntityRef {
-            name: &self.text[start..name_end as usize],
-            import: &self.text[name_end as usize..end as usize],
+            name: &self.text[start..name_end],
+            import: &self.text[name_end..end],
             hash,
             constant,
         }
@@ -193,18 +194,26 @@ impl Entities {
         let (mut low, mut high) = (0, self.index.len());
         while low < high {
             let middle = (low + high) / 2;
-            let entry = self.entry(middle);
-            match entry.name.cmp(name) {
+            let (start, name_end, _) = self.index.bounds(middle);
+            match self.text[start..name_end].cmp(name) {
                 std::cmp::Ordering::Less => low = middle + 1,
                 std::cmp::Ordering::Greater => high = middle,
-                std::cmp::Ordering::Equal => return Some(entry),
+                std::cmp::Ordering::Equal => return Some(self.entry(middle)),
             }
         }
         None
     }
 
     pub fn iter(&self) -> impl Iterator<Item = EntityRef<'_>> {
-        (0..self.index.len()).map(|at| self.entry(at))
+        let mut start = 0;
+        self.index.iter().map(move |(name_end, end, hash, constant)| {
+            let entry = EntityRef {
+                name: &self.text[start..name_end as usize],
+                import: &self.text[name_end as usize..end as usize], hash, constant,
+            };
+            start = end as usize;
+            entry
+        })
     }
 
     pub fn len(&self) -> usize {
@@ -7721,6 +7730,39 @@ print(eval("var local = read(10); local * 2"));"#;
                 "EvalError\n",
             ]
         );
+    }
+
+    #[test]
+    fn decoded_module_strings_keep_atom_order_across_index_growth() {
+        use wasmtime_environ::{StringPool, prelude::TryClone};
+        // Shared prefixes, empty text, Unicode and duplicates span table growth.
+        let names: Vec<_> = (0..4096).map(|i| format!("module::shared_prefix::é🦀::{i}")).collect();
+        let mut sequence = vec![String::new()];
+        for name in &names {
+            sequence.push(name.clone());
+            sequence.push(name.clone());
+        }
+        let mut pool: StringPool = postcard::from_bytes(&postcard::to_allocvec(&sequence).unwrap()).unwrap();
+        assert_eq!(pool.len(), names.len() + 1);
+        assert_eq!(pool.get_atom("").unwrap().index(), 0);
+        for (i, name) in names.iter().enumerate() {
+            let atom = pool.get_atom(name).unwrap();
+            assert_eq!(atom.index(), i + 1);
+            assert_eq!(&pool[atom], name);
+            assert_eq!(pool.insert(name).unwrap(), atom);
+        }
+        let mut clone = pool.try_clone().unwrap();
+        drop(pool);
+        for i in 0..4096 {
+            assert_eq!(clone.insert(&format!("new::{i}")).unwrap().index(), names.len() + 1 + i);
+        }
+        for (i, name) in names.iter().enumerate() {
+            assert_eq!(clone.get_atom(name).unwrap().index(), i + 1);
+        }
+        assert!(clone.get_atom("module::shared_prefix::é🦀::absent").is_none());
+        let encoded = postcard::to_allocvec(&clone).unwrap();
+        let restored: StringPool = postcard::from_bytes(&encoded).unwrap();
+        assert_eq!(postcard::to_allocvec(&restored).unwrap(), encoded);
     }
 
     #[test]
