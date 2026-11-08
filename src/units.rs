@@ -27,6 +27,7 @@ mod precompiled;
 use precompiled::{distribution_stem, runtime_key, engine_key, shell_key, entry_key};
 #[cfg(unix)]
 pub(crate) use precompiled::precompile_distribution;
+pub(crate) use precompiled::{precompile_private, private_is_precompiled};
 pub use preparation::{RuntimePreparation, runtime_preparation};
 #[cfg(test)]
 mod metadata_tests;
@@ -1826,7 +1827,7 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     digest.update(format!("ferroscript lazy {VERSION} {} {:03x} {} {}", variant.name(), option_bits(options), lazy.batch_bytes, lazy.min_bytes));
     // Keep the frontend revision separate from shared policy revisions so
     // parallel lanes can invalidate their caches without replacing this tag.
-    digest.update(b" tier0-landed-oxc-frontend-51b5413f-v8\0");
+    digest.update(b" tier0-oxc-eval-callable-shapes-v9\0");
     if let Some(threshold) = lazy.tier_threshold {
         digest.update(b" tier0-stream-packet-facts-v110\0");
         digest.update(threshold.to_le_bytes());
@@ -3547,14 +3548,10 @@ impl Runtime {
         if shell && request.kind == DynamicKind::Script && lazy.is_some_and(|policy| policy.tier_threshold.is_some_and(|t| t != 0)) {
             return Err(DynamicError::Unsupported("tiered script preparation attempted native frontend".into()));
         }
-        // Oxc owns leaf evals and callable evals without outliner helpers.
-        // Factories, class/arrow syntax and callable evals inside with keep
-        // their general outliner and dynamic creation environment.
+        // Oxc owns helper-free callable evals. The checked catalog decides
+        // which shapes need the general outliner and creation environment.
         if matches!(request.kind, DynamicKind::Eval | DynamicKind::DirectEval)
             && lazy.is_some_and(|policy| policy.tier_threshold.is_some_and(|t| t != 0))
-            && request.body.split_once("function").is_none_or(|(_, tail)| !request.in_with && !tail.contains("function"))
-            && !request.body.contains("class")
-            && !request.body.contains("=>")
         {
             let private_names: Vec<_> = request.parameters.split('\n').filter(|name| !name.is_empty()).collect();
             let context = if request.kind == DynamicKind::DirectEval { crate::early_errors::Context {
@@ -3568,7 +3565,7 @@ impl Runtime {
             } } else { Default::default() };
             let arena = crate::preparation_memory::Arena::new();
             match crate::oxc_native::Script::prepare_tiered_eval(&arena, &request.body, context) {
-                Ok(Some(script)) => {
+                Ok(Some(script)) if !request.in_with || script.catalog.functions.len() == 1 => {
                     let text = Text { parsed: &request.body, shown: None };
                     return compile_dynamic_unit(self, request, Unit::OxcScript(script, &arena), text,
                         Interner::default(), track, relocatable, lazy).map_err(unsupported);
@@ -4736,8 +4733,6 @@ enum RuntimeBytes {
     #[cfg(unix)]
     Mapped(crate::runtime_cache::MappedFile),
     Owned(Vec<u8>),
-    #[cfg(feature = "embed-precompiled-runtimes")]
-    Embedded(&'static [u8]),
     Shared(std::sync::Arc<Built>),
 }
 
@@ -4747,12 +4742,8 @@ impl AsRef<[u8]> for RuntimeBytes {
             #[cfg(unix)]
             Self::Mapped(mapping) => mapping.as_ref(),
             Self::Owned(bytes) => bytes,
-            #[cfg(feature = "embed-precompiled-runtimes")]
-            Self::Embedded(bytes) => bytes,
             Self::Shared(built) => match &built.wasm {
                 RuntimeImage::Owned(bytes) => bytes,
-                #[cfg(feature = "embed-precompiled-runtimes")]
-                RuntimeImage::Embedded(bytes) => bytes,
                 #[cfg(unix)]
                 RuntimeImage::File(_) => unreachable!("shared bytes require an owned image"),
             },
@@ -4769,8 +4760,6 @@ impl Built {
                 None => RuntimeBytes::Owned(file.read().context("reading stored runtime")?),
             },
             RuntimeImage::Owned(_) => RuntimeBytes::Shared(self),
-            #[cfg(feature = "embed-precompiled-runtimes")]
-            RuntimeImage::Embedded(bytes) => RuntimeBytes::Embedded(bytes),
         };
         ensure!(wasm_check(bytes.as_ref()) == check, "stored runtime changed");
         Ok(bytes)
@@ -4793,8 +4782,6 @@ enum RuntimeImage {
     #[cfg(unix)]
     File(crate::runtime_cache::StoredBytes),
     Owned(Vec<u8>),
-    #[cfg(feature = "embed-precompiled-runtimes")]
-    Embedded(&'static [u8]),
 }
 impl RuntimeImage {
     fn read(&self, keep: bool, check: u64) -> Result<Vec<u8>> {
@@ -4814,11 +4801,6 @@ impl RuntimeImage {
                 let bytes = file.read().context("reading stored runtime")?;
                 ensure!(wasm_check(&bytes) == check, "stored runtime changed");
                 Ok(Vec::new())
-            }
-            #[cfg(feature = "embed-precompiled-runtimes")]
-            Self::Embedded(bytes) => {
-                ensure!(wasm_check(bytes) == check, "embedded runtime changed");
-                Ok(if keep { bytes.to_vec() } else { Vec::new() })
             }
             Self::Owned(bytes) => {
                 ensure!(wasm_check(bytes) == check, "stored runtime changed");
@@ -5071,7 +5053,7 @@ const NATIVE_LIMIT: u64 = 2 << 30;
 pub(crate) mod lazy_native_cache;
 
 /// Maps stored native code, or `None`.
-fn map_native(engine: &wasmtime::Engine, store: &FileStore, name: &str) -> Option<wasmtime::Module> {
+pub(crate) fn map_native(engine: &wasmtime::Engine, store: &FileStore, name: &str) -> Option<wasmtime::Module> {
     let (file, _) = store.open_file(name, NATIVE_LIMIT)?;
     // SAFETY: the private cache directory and file were verified to belong
     // to this user, files there are only ever replaced by rename (never
@@ -5122,13 +5104,22 @@ pub(crate) fn cached_engine_module(engine: &wasmtime::Engine, spec: &crate::rege
     }
     let key = spec.key();
     let store = FileStore::open();
-    let name = build_tokens()
-        .map(|(_, current)| format!("runtime-engine-{key}{current}-{}-{:016x}.cwasm", spec.module_hash(), engine_hash(engine)));
+    let name = precompiled::private_engine_name(engine, spec);
     if let (Some(store), Some(name)) = (&store, &name) {
         if let Some(module) = map_native(engine, store, name) {
             return Ok(module);
         }
     }
+    // Share the page-load publication path with background precompile.
+    static BUILDING_ENGINE: [std::sync::Mutex<()>; 5] = [const { std::sync::Mutex::new(()) }; 5];
+    // An unrelated engine must not hold up a page behind background warm-up.
+    // Cache hits return above; only cold publications select a lock.
+    let slot = match key { "regex" => 0, "normalizer" => 1, "Temporal" => 2, "Intl" => 3, _ => 4 };
+    let _building = store.as_ref().map(|_| BUILDING_ENGINE[slot].lock().unwrap_or_else(|e| e.into_inner()));
+    if let (Some(store), Some(name)) = (&store, &name) {
+        if let Some(module) = map_native(engine, store, name) { return Ok(module); }
+    }
+    crate::runtime::note_compiled(name.as_deref());
     let phase = match key {
         "regex" => "engine regex compile",
         "Intl" => "engine intl compile",
@@ -5488,8 +5479,7 @@ fn runtime_module_bytes(
     }
     let convert = |error: wasmtime::Error| anyhow::anyhow!("{error:#}");
     let store = FileStore::open();
-    let native = stored_name(variant, options)
-        .map(|name| format!("{name}-{id}-{:016x}.cwasm", engine_hash(engine)));
+    let native = precompiled::private_runtime_name(engine, variant, options, id);
     if let (Some(store), Some(native)) = (&store, &native) {
         if let Some(module) = map_native(engine, store, native) {
             return Ok(module);
@@ -5511,6 +5501,7 @@ fn runtime_module_bytes(
     if let (Some(store), Some(native)) = (&store, &native) {
         if let Some(module) = map_native(engine, store, native) { return Ok(module); }
     }
+    crate::runtime::note_compiled(native.as_deref());
     let module = wasmtime::Module::new(engine, wasm).map_err(convert)?;
     // Package the source-independent tier-0 shell and entry with the native
     // runtime. An eager cache seed must also support a later interpreter-only
@@ -5562,6 +5553,12 @@ pub fn compile_script_layout(
 /// Keep it with shared runtime artifacts so a fresh script does not invoke
 /// Cranelift merely to wrap its data-only entry.
 pub(crate) fn tier0_program_shell(engine: &wasmtime::Engine, options: crate::JavascriptOptions) -> Result<wasmtime::Module> {
+    tier0_program_shell_with_runtime(engine, options, None)
+}
+
+// Warm-up already owns a compiler-thread runtime view. Reuse it on a cold
+// shell miss instead of restoring another full view on a nested pool worker.
+fn tier0_program_shell_with_runtime(engine: &wasmtime::Engine, options: crate::JavascriptOptions, runtime: Option<&Runtime>) -> Result<wasmtime::Module> {
     if crate::precompiled::available() {
         if let Some(module) = crate::precompiled::module(engine, &shell_key(options)) { return Ok(module); }
     }
@@ -5586,11 +5583,15 @@ pub(crate) fn tier0_program_shell(engine: &wasmtime::Engine, options: crate::Jav
     let wasm = match wasm {
         Some(wasm) => wasm,
         None => {
-            let wasm = compile_page(&[], options)?.wasm;
+            let wasm = match runtime {
+                Some(runtime) => runtime.compile_page(&[])?,
+                None => compile_page(&[], options)?,
+            }.wasm;
             if let (Some(files), Some(raw)) = (&files, &raw) { let _ = files.write(raw, &wasm); }
             wasm
         }
     };
+    crate::runtime::note_compiled(native.as_deref());
     let module = wasmtime::Module::new(engine, &wasm).map_err(|error| anyhow::anyhow!("{error:#}"))?;
     if let (Some(files), Some(native)) = (&files, &native) {
         if let Ok(bytes) = module.serialize() { let _ = files.write(native, &bytes); }

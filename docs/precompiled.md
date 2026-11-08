@@ -1,123 +1,129 @@
 # Precompiled lane handoff
 
-Base: `e8e8765e` (`test262/trunk` merged at session start). One deliverable:
-portable, opt-in runtime distributions. See [packaging/API instructions](precompiled-runtime.md).
+Base: `df5ef1e9`, merged from `test262/trunk` at session start. This session
+completes compressed single-file distributions and startup warm-up. See
+[packaging and API instructions](precompiled-runtime.md).
 
 ## Implementation
 
-- `precompile_runtimes(&Engine, out_dir, targets)` writes runtime Wasm/metadata,
-  native runtime, fixed tier-0 shell/entries and all four optional engines.
-- `precompile --out DIR --config cli|bowser --target baseline|x86-64-v2|x86-64-v3|native`.
-  CLI means its actual 4 MiB heap; Bowser means the probe's 1 MiB config.
-  The probe's `cli` config uses 8 MiB and requires its own API-produced variant.
-- API override, environment override, then executable-adjacent discovery.
-  Every ancestor/file is checked through no-follow descriptors; only root/current
-  user ownership without group/world write is accepted. No consumer writes,
-  timestamp updates, eviction or native copies in the distribution directory.
-- Portable source/target/semantic-feature identity replaces executable metadata
-  only for packages. Existing private-cache identities and unit format stay intact.
-  A bounded index handles CPU/config variants; Wasmtime rejects incompatible code.
-- Optional `embed-precompiled-runtimes`: build.rs runs an exact-source bootstrap
-  CLI. Single-file native loads use anonymous copies; directory loads stay mapped.
-- Lookup/index lifetime is one process, at most 128 keys/eight candidates each;
-  no new Module/Engine roots. Hits also skip private-cache initialization.
+- `embed-precompiled-runtimes`: individual zstd level-19 artifacts stream into
+  atomic private-cache publications, then map from verified files. Subsequent
+  processes map those files without decompression. Cacheless hosts get one
+  diagnostic and temporary in-memory decoding. External packages still map
+  directly, with no consumer writes/copies into the private cache.
+- Default embedded profiles: `cli,bowser`; select with
+  `FERROSCRIPT_PRECOMPILE_CONFIGS`. Public `engine_profile(Profile::Browser)`
+  matches the Bowser preset. `scripts/build-embedded.sh` bootstraps and builds
+  the final CLI; downstream Cargo instructions are documented.
+- Tiny compatibility probes avoid decompressing large artifacts for the wrong
+  configuration. Match metadata shares immutable values, is bounded to eight
+  engine hashes and retains no Engine/Module roots. Index cache names include
+  their content hash, so changing profiles cannot reuse a stale index.
+- `runtime::precompile` warms the normal private cache: runtime, full/quick
+  entries, shell and all optional engines. Reports compiled/skipped/restored
+  names. One artifact at a time; Engine settings govern compiler parallelism.
+- `runtime::is_precompiled` and ready warm-up calls use a bounded receipt and
+  existence/permission checks, without native deserialization/compiler work.
+  Receipt-free ordinary caches use bounded directory/template discovery.
+- Warm-up shares runtime/shell/entry publication locks with page loads. Optional
+  engines use one publication lock per engine, preserving unrelated-engine
+  concurrency. Warm-up calls serialize. Locks coordinate threads, not processes.
+- Cold warm-up reuses its compiler view when producing the shell instead of
+  restoring another full view on a nested pool worker. Ordinary cache-hit paths
+  return before these cold paths. Runtime Wasm/unit formats are unchanged.
+- Private-cache eviction remains 48 runtime files. Receipts check native,
+  metadata and template files; eviction invalidates readiness. Large target sets
+  can exceed that bound and return an error. No new unbounded roots or pools.
 
 ## Measurements
 
-CPU 14 held with the host lock; three runs, empty user caches, one compiler/Rayon
-thread. OS page cache was not dropped. RSS/private are KiB converted to MiB;
-private is sampled every 2 ms from smaps (Private_Clean + Private_Dirty +
-Private_Hugetlb), so it is a sampled lower bound and includes unshared clean pages.
-Cold/embedded rows use medians of per-run peaks; warm RSS uses the minimum.
-Reference binaries are `/data/ferro-agents/probes/*-main` (currently `92eb6800`).
-Candidate binaries use release settings (O3, thin LTO), with test262-cache enabled
-by the required build wrapper. The reference predates this branch's trunk base.
+CPU 14 held with the host measurement lock; workload pinned there, sampler on
+CPU 0. Three runs, empty private caches for cold cases, one compiler/Rayon thread.
+Release means O3/thin LTO, including dependencies. No OS page-cache drop.
+RSS is process peak; private/dirty are 2-ms sampled peaks (lower bounds), including
+unshared file-backed pages. Wall time remained noisy on this shared host.
+`examples/precompile_startup.rs` opens an all-engine realm; these include process
+startup, runtime preparation and execution, rather than just native mapping.
 
-| Cold startup, all optional engines | Wall ms | Peak RSS MiB | Private MiB | Minor faults |
+| First launch | Wall ms | RSS MiB | Private MiB | Private dirty MiB |
 | --- | ---: | ---: | ---: | ---: |
-| CLI reference | 5,783 | 252.1 | 250.0 | 65,556 |
-| CLI candidate, no package | 5,774 | 251.0 | 248.9 | 65,925 |
-| CLI candidate, baseline package | 30.5 | 48.0 | 44.8 | 3,669 |
-| Bowser reference | 4,516 | 260.2 | 258.1 | 69,316 |
-| Bowser candidate, no package | 4,639 | 260.9 | 258.7 | 69,385 |
-| Bowser candidate, baseline package | 27.7 | 37.2 | 34.6 | 2,835 |
+| CLI, compile | 5,586 | 298.9 | 296.2 | 263.7 |
+| CLI, external directory | 74.9 | 33.6 | 27.0 | 4.1 |
+| CLI, embedded/extract | 109.4 | 45.3 | 42.3 | 19.7 |
+| Bowser, compile | 5,439 | 259.0 | 257.0 | 222.3 |
+| Bowser, external directory | 21.5 | 33.3 | 28.6 | 4.4 |
+| Bowser, embedded/extract | 49.1 | 43.6 | 40.3 | 19.2 |
 
-These are complete startup/execute runs, not just the native mapping time.
-CLI executes a script using every optional engine; Bowser runs the same engine
-script through the prepare probe with `PROBE_RUN=1`. Normalization uses decomposed
-Unicode: ASCII alone bypasses that engine. Compare candidate with/without the package to isolate this change.
-Cold CPU/wall variation versus the older reference is not a default-path win.
+After extraction, external/embedded wall medians were 46.8/50.3 ms (CLI) and
+18.6/21.3 ms (Bowser); RSS was 28.8/30.4 MiB and 28.5/28.7 MiB respectively.
+Minor faults were 2,024/2,045 and 2,008/2,022: no second decompression-sized fault
+burst. Small RSS differences are below the host's 3 MiB noise floor.
 
-Two simultaneous packaged CLI processes had 8,236/8,228 KiB of resident `.cwasm`
-pages, 4,166/4,158 KiB PSS, and 8,140 KiB Shared_Clean each. This verifies actual
-file-backed sharing, rather than inferring it from allocation counts.
+Same-profile binary sizes: release CLI 86,294,216 bytes without embedding and
+93,927,232 with both profiles: **+7.28 MiB**. O2 comparison: both profiles
+**+7.26 MiB**, Bowser only **+3.69 MiB**; Bowser's compressed payload is
+3,702,552 bytes. The old uncompressed CLI-only feature added 17.65 MiB.
+Bowser-only build/run and profile switching passed; the switch created a distinct
+cached index and compiled zero optional-engine artifacts.
 
-Warm source preparation (`prepare-measure.py`, total window), Bowser:
+Latest cold warm-up and page timeline, after the view-reuse/per-engine-lock fixes:
 
-| Source | Reference/candidate instructions | Reference/candidate RSS MiB | Minor faults |
-| --- | ---: | ---: | ---: |
-| base.js | 0.9194G / 0.9236G (+0.45%) | 61.8 / 59.7 | 10,868 / 10,721 |
-| typescript.js | 1.3865G / 1.3886G (+0.15%) | 85.3 / 84.8 | 18,880 / 18,971 |
+| Config | Pure warm-up s / RSS MiB | Ready call us | Base page wait without/with warm-up s | Page RSS without/with MiB |
+| --- | ---: | ---: | ---: | ---: |
+| CLI | 6.589 / 299.8 | 50 | 5.715 / 5.030 | 307.2 / 349.7 |
+| Bowser | 4.207 / 258.6 | 46 | 4.879 / 4.499 | 276.3 / 321.2 |
 
-RSS differences are under the host's stated 3 MiB noise floor. Wall/CPU samples
-were noisy on the shared host; instruction counts are the stronger comparison.
-The RSS helper must receive an **absolute** work directory: a relative directory
-sets an unusable relative cache and accidentally measures cold compilation.
+The page opens 500 ms after launch: dom-shim + base.js + benchmark check, using
+this example's lazy-program API. Warm-up compiles all optional engines, whereas
+this page does not use all of them. It starts work earlier but increases peak
+memory/concurrent work; it does not remove cold compilation. The all-engine mini
+realm waited 5.401/5.099 s (CLI) and 4.710/5.317 s (Bowser), without/with warm-up:
+background warm-up is not a universal page-latency win on one CPU. Prefer shipped
+artifacts; ready calls compile/deserialize nothing. Embedded API warm-up compiled
+zero native artifacts for both matching presets.
 
-`vs-quickjs.py`, same locked CPU, three runs, ordinary defaults:
+Two simultaneous warmed CLI processes, common cache (KiB per process):
 
-| Workload | Ferro / QuickJS wall s | Ferro / QuickJS RSS MiB |
+| Native mappings | External | Embedded/extracted |
 | --- | ---: | ---: |
-| base preparation | 0.189 / 0.216 | 63.5 / 34.9 |
-| TypeScript preparation | 0.311 / 0.334 | 87.0 / 66.2 |
-| page | 0.217 / 0.248 | 66.2 / 35.1 |
+| RSS | 8,776 / 9,156 | 8,624 / 8,944 |
+| PSS | 4,420 / 4,800 | 4,342 / 4,662 |
+| shared file-backed | 8,712 each | 8,564 each |
+| anonymous native | 60 each | 60 each |
 
-The existing warm RSS gap remains. This deliverable removes first-run runtime
-compilation; it does not eliminate guest heap/registry/preparation memory.
+External pages were Shared_Clean; newly extracted files were Shared_Dirty until
+writeback. This is shared file-cache dirtiness, not anonymous executable memory.
+Total anonymous memory was 6,284/6,536 KiB external, 6,280/7,116 KiB embedded.
 
-Single-file feature: built successfully, including build.rs's CLI/baseline producer.
-Same-profile comparison (agent test262/O2 profile, three locked-CPU runs):
+Required warm comparisons used `/data/ferro-agents/probes/*-main`; the symlinks
+advanced to `72d20271` during this session, newer than this lane's base. Matching
+release profiles: base preparation 0.9014G/0.9197G instructions (main/candidate),
+RSS 63.2/61.9 MiB; TypeScript 1.3556G/1.3827G, RSS 86.6/85.7 MiB. The roughly 2%
+instruction gap includes newer main work; do not attribute it to packaging.
+`vs-quickjs.py` (3 runs): base preparation 0.153/0.176 s, TypeScript 0.362/0.364 s,
+page 0.186/0.195 s (Ferro/QuickJS); RSS 62.0/34.9, 85.3/66.2, 64.8/35.1 MiB.
+The existing warm-memory gap remains. Initial O2-vs-release comparisons and
+sampler-on-workload-CPU timings were discarded.
 
-| Packaging | Binary MiB | Startup ms | Peak RSS MiB | Private MiB | Faults |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| no artifacts | 108.6 | 7,887 | 259.2 | 256.9 | 77,981 |
-| external CLI package | 108.6 | 36.9 | 56.0 | 53.0 | 4,107 |
-| embedded CLI package | 126.3 | 47.4 | 79.1 | 77.2 | 8,285 |
+## Checks and remaining costs
 
-Embedding adds 18,505,152 bytes (17.65 MiB), about 23 MiB RSS/24 MiB private versus
-external mapping. The CLI-only distribution is 18,487,668 bytes; CLI + Bowser is
-30,575,400 bytes. Release CLI is 88,096,488 bytes (reference 87,530,440;
-that older reference also excludes intervening trunk changes). Prefer the directory;
-embedding's copied native images/owned metadata cost more memory. These size/startup
-comparisons use matching O2 profiles, separately from the release rows above.
-
-## Correctness and handoff
-
-- Three focused unit tests passed: full CLI/Bowser producer/load round trips,
-  all optional modules and fixed entries, baseline/native compatibility, bounded
-  indexes, and rejected config/header/permissions/symlinks.
-- Relocated executable + adjacent package: expected output from all engines,
-  no diagnostic and **zero** runtime-native files written to a fresh user cache.
-- Wrong heap config, corrupted native header, writable file and writable directory:
-  expected output and clean fallback. Wasm compilation with/without packaged
-  metadata produced identical 6,123-byte units, including the embedded metadata path.
-- Filtered `tier0-eval-expressions.js`: encode-checked tier-0 corpus at threshold 2
-  and independently linked corpus at inf both passed (both JS option settings).
+- Focused unit tests pass with/without embedding: both profile round trips, all
+  optional engines/entries, rejected config/header/permissions/symlinks, bounded
+  indexes, warm-up/page races, exactly one compile per artifact, ready calls,
+  receipt-free discovery and eviction/recovery. Fixtures recognize omitted
+  profiles as intentional fallback cases. Filtered `tier0-eval-expressions.js`
+  passed encode-checked threshold 2 and independent linking at inf.
 - Test262: `built-ins/RegExp/prototype/test` and
-  `built-ins/String/prototype/normalize`, **118/118** variants in each of the
-  unoptimized and optimized selections.
-- Embedded Unicode smoke: correct output, no diagnostic/runtime cache writes.
-- Full corpora/checkpoint gates intentionally left to the integrator.
+  `built-ins/String/prototype/normalize`: 118/118 variants unoptimized and
+  optimized, including a final optimized rerun. No runner/gate/progress edits.
+- Fuel-mismatched embedded config falls back and returns correct engine results;
+  cacheless embedded execution returns the same results with one diagnostic.
+- Readiness is an existence/security hint; normal loads validate native contents.
+  Explicit API imports can serialize package/in-process modules into the ordinary
+  cache namespace. Native compilation retains its existing bounded compiler-view
+  and allocator costs. Custom serialized engine-config input is not implemented;
+  custom hosts use the packaging API with their exact Engine.
 
-Integration selections above exercise the runtime engines without a full corpus.
-For wider packaging coverage add Intl/NumberFormat and Temporal/Now. Publishing
-invocations must be serialized; use a fresh staging directory per source build.
-Install root-owned files as 0644 and directories without group/world write.
-The Unix no-follow trust model deliberately rejects symlinked ancestry and `..`.
-Cross-architecture/OS production is not exposed by the CLI; use the matching
-host platform. Baseline works on x86-64-v2 and base aarch64; other architectures
-currently require `native`. Unknown configs/CPUs always fall back.
-
-Next: integrator lane-check/merge gates, then Bowser packages using its **own**
-Engine config through the API. Prefer the mapped directory for browser processes;
-embedded code copies and metadata decoding retain more private memory.
+Next: integrator lane-check/merge gates, then Bowser packages its selected preset
+or uses an external directory with its exact custom configuration. Full checkpoint
+corpora/gates were deliberately left to the integrator.
