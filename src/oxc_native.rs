@@ -49,18 +49,23 @@ impl<'a> Script<'a> {
     }
 
     pub fn prepare_eval(arena: &'a oxc_allocator::Allocator, source: &'a str, context: crate::early_errors::Context<'_>) -> Result<Option<Self>> {
-        Self::prepare_eval_mode(arena, source, context, false)
+        Self::prepare_eval_mode(arena, source, context, false, false)
     }
 
     pub fn prepare_tiered_eval(arena: &'a oxc_allocator::Allocator, source: &'a str, context: crate::early_errors::Context<'_>) -> Result<Option<Self>> {
-        Self::prepare_eval_mode(arena, source, context, true)
+        Self::prepare_eval_mode(arena, source, context, true, false)
     }
 
-    fn prepare_eval_mode(arena: &'a oxc_allocator::Allocator, source: &'a str, context: crate::early_errors::Context<'_>, tiered: bool) -> Result<Option<Self>> {
+    /// Prime deferred bodies' keys before application maps can intern them.
+    pub fn prepare_native_lazy_eval(arena: &'a oxc_allocator::Allocator, source: &'a str, context: crate::early_errors::Context<'_>) -> Result<Option<Self>> {
+        Self::prepare_eval_mode(arena, source, context, false, true)
+    }
+
+    fn prepare_eval_mode(arena: &'a oxc_allocator::Allocator, source: &'a str, context: crate::early_errors::Context<'_>, tiered: bool, track: bool) -> Result<Option<Self>> {
         // Check without caller-private names first: string/comment tokens and
         // classes declaring their own names do not require a caller environment.
         // Only a failed cold parse needs to materialize the validation grant.
-        let script = match Self::prepare_context(arena, source, false, None,
+        let script = match Self::prepare_context(arena, source, track, None,
             crate::early_errors::Context { private_names: &[], ..context }, tiered) {
             Err(_) if !context.private_names.is_empty() && source.as_bytes().contains(&b'#') => {
                 crate::early_errors::validate(source, false, context).map_err(Syntax)?;

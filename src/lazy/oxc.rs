@@ -13,7 +13,25 @@ pub(crate) fn select(
     script: usize, identity: (u64, u32), options: &LazyOptions, interner: &mut Interner,
     selection: &mut Selection,
 ) -> HashMap<u32, OxcLazyCandidate> {
-    let static_scope = !catalog.scopes.iter().any(|scope| scope.dynamic);
+    select_mode(program, catalog, source, script, identity, options, interner, selection, false)
+}
+
+/// Native lazy eval bodies keep all captures in the caller's environment.
+/// The ordinary selector still excludes eval, with, super and class contexts.
+pub(crate) fn select_dynamic(
+    program: &Program<'_>, catalog: &FunctionCatalog, source: &str,
+    identity: (u64, u32), options: &LazyOptions, interner: &mut Interner,
+    selection: &mut Selection,
+) -> HashMap<u32, OxcLazyCandidate> {
+    select_mode(program, catalog, source, 0, identity, options, interner, selection, true)
+}
+
+fn select_mode(
+    program: &Program<'_>, catalog: &FunctionCatalog, source: &str,
+    script: usize, identity: (u64, u32), options: &LazyOptions, interner: &mut Interner,
+    selection: &mut Selection, dynamic: bool,
+) -> HashMap<u32, OxcLazyCandidate> {
+    let static_scope = !dynamic && !catalog.scopes.iter().any(|scope| scope.dynamic);
     selection.nested.push(static_scope);
     if script < options.eager_prefix || options.eager_scripts.as_ref().is_some_and(|scripts| scripts.contains(&script))
         || options.tier_threshold == Some(0) { return HashMap::new(); }
