@@ -10480,9 +10480,11 @@ pub fn generate_module() -> WatModule {
             }
             return fs_typedarray_get_f64_fast(view, index);
         }
-        // fs_typedarray_get_f64_slow's fixed-length cases without its type
-        // tests in the wasm! language: src/linear_buffers.rs replaces this
-        // body with one that falls back to it.
+        // fs_typedarray_get_f64_slow's fixed-length cases, including
+        // fs_typedarray_get_f64's, without its type tests in the wasm!
+        // language: src/linear_buffers.rs replaces this body with one that
+        // falls back to it. The runtime's unhinted element paths call it
+        // directly; fs_typedarray_get_f64 stays small for hinted calls.
         fn fs_typedarray_get_f64_fast(view: Uint8ArrayRecord, index: f64) -> f64 {
             return fs_typedarray_get_f64_slow(view, index);
         }
@@ -10719,7 +10721,7 @@ pub fn generate_module() -> WatModule {
                 let typed: anyref = (target as Object).value;
                 if ref_test!(typed, Uint8ArrayRecord) {
                     let view: Uint8ArrayRecord = typed as Uint8ArrayRecord;
-                    if view.length_tracking & 776 == 0 { return fs_typedarray_get_f64(view, index); }
+                    if view.length_tracking & 776 == 0 { return fs_typedarray_get_f64_fast(view, index); }
                 }
             }
             return f64::NAN;
@@ -13289,8 +13291,18 @@ pub fn generate_module() -> WatModule {
 
         // ToInt32 truncates modulo 2^32, including NaN, infinities, and values
         // outside the range of Wasm's trapping float-to-integer conversion.
+        // A Number converts without calling ToNumber (bitwise operators on
+        // Numbers are hot in code like zlib's).
         fn ToInt32(target: anyref) -> i32 {
-            let value: f64 = ToNumber(target).value;
+            if ref_test!(target, Number) {
+                return fs_number_int32((target as Number).value);
+            }
+            return fs_number_int32(ToNumber(target).value);
+        }
+
+        // ToInt32 of a Number value; numeric_locals copies this body as the
+        // units' fs_number_to_int32.
+        fn fs_number_int32(value: f64) -> i32 {
             // Guard the trapping conversion. Truncate once, then retain the
             // low 32 bits; all excluded values keep the modulo slow path.
             if (value >= -9223372036854775808.0) && (value < 9223372036854775808.0) {
@@ -31438,7 +31450,7 @@ pub fn generate_module() -> WatModule {
                     // general path, which tells a NaN element from no element.
                     let view: Uint8ArrayRecord = typed as Uint8ArrayRecord;
                     if view.length_tracking & 776 == 0 {
-                        let number: f64 = fs_typedarray_get_f64(view, index);
+                        let number: f64 = fs_typedarray_get_f64_fast(view, index);
                         if number == number { return new_number(number); }
                     }
                     if view.length_tracking & 8 == 0 { return fs_uint8array_get_index(view, index); }
@@ -31476,7 +31488,7 @@ pub fn generate_module() -> WatModule {
                 if ref_test!(typed, Uint8ArrayRecord) {
                     let view: Uint8ArrayRecord = typed as Uint8ArrayRecord;
                     if view.length_tracking & 776 == 0 && ref_test!(value, Number) {
-                        fs_typedarray_set_f64(view, index, (value as Number).value);
+                        fs_typedarray_set_f64_fast(view, index, (value as Number).value);
                         return;
                     }
                     if view.length_tracking & 8 == 0 { fs_uint8array_set_index(view, index, value); return; }
@@ -31782,7 +31794,7 @@ pub fn generate_module() -> WatModule {
                 let typed: anyref = (target as Object).value;
                 if ref_test!(typed, Uint8ArrayRecord) {
                     let view: Uint8ArrayRecord = typed as Uint8ArrayRecord;
-                    if view.length_tracking & 776 == 0 { fs_typedarray_set_f64(view, index, value); return; }
+                    if view.length_tracking & 776 == 0 { fs_typedarray_set_f64_fast(view, index, value); return; }
                 }
             }
             fs_set_numeric_index(target, index, new_number(value));
@@ -34456,42 +34468,42 @@ pub fn generate_module() -> WatModule {
         // Two Numbers convert without user code; anything else goes through
         // fs_bitwise, which performs ToNumeric in operand order.
         fn fs_bit_and(arg1: anyref, arg2: anyref) -> anyref {
-            if ref_test!(arg1, Number) && ref_test!(arg2, Number) { return new_number((ToInt32(arg1) & ToInt32(arg2)) as f64); }
+            if ref_test!(arg1, Number) && ref_test!(arg2, Number) { return new_number((fs_number_int32((arg1 as Number).value) & fs_number_int32((arg2 as Number).value)) as f64); }
             return fs_bitwise(arg1, arg2, 0);
         }
 
         fn fs_bit_or(arg1: anyref, arg2: anyref) -> anyref {
-            if ref_test!(arg1, Number) && ref_test!(arg2, Number) { return new_number((ToInt32(arg1) | ToInt32(arg2)) as f64); }
+            if ref_test!(arg1, Number) && ref_test!(arg2, Number) { return new_number((fs_number_int32((arg1 as Number).value) | fs_number_int32((arg2 as Number).value)) as f64); }
             return fs_bitwise(arg1, arg2, 1);
         }
 
         fn fs_bit_xor(arg1: anyref, arg2: anyref) -> anyref {
-            if ref_test!(arg1, Number) && ref_test!(arg2, Number) { return new_number((ToInt32(arg1) ^ ToInt32(arg2)) as f64); }
+            if ref_test!(arg1, Number) && ref_test!(arg2, Number) { return new_number((fs_number_int32((arg1 as Number).value) ^ fs_number_int32((arg2 as Number).value)) as f64); }
             return fs_bitwise(arg1, arg2, 2);
         }
 
         fn fs_bit_shl(arg1: anyref, arg2: anyref) -> anyref {
-            if ref_test!(arg1, Number) && ref_test!(arg2, Number) { return new_number((ToInt32(arg1) << (ToInt32(arg2) & 31)) as f64); }
+            if ref_test!(arg1, Number) && ref_test!(arg2, Number) { return new_number((fs_number_int32((arg1 as Number).value) << (fs_number_int32((arg2 as Number).value) & 31)) as f64); }
             return fs_bitwise(arg1, arg2, 3);
         }
 
         fn fs_bit_shr(arg1: anyref, arg2: anyref) -> anyref {
-            if ref_test!(arg1, Number) && ref_test!(arg2, Number) { return new_number((ToInt32(arg1) >> (ToInt32(arg2) & 31)) as f64); }
+            if ref_test!(arg1, Number) && ref_test!(arg2, Number) { return new_number((fs_number_int32((arg1 as Number).value) >> (fs_number_int32((arg2 as Number).value) & 31)) as f64); }
             return fs_bitwise(arg1, arg2, 4);
         }
 
         fn fs_bit_ushr(arg1: anyref, arg2: anyref) -> anyref {
             if ref_test!(arg1, Number) && ref_test!(arg2, Number) {
                 let mask: i64 = ((1 as i64) << (32 as i64)) - (1 as i64);
-                let unsigned: i64 = (ToInt32(arg1) as i64) & mask;
-                let count: i64 = (ToInt32(arg2) & 31) as i64;
+                let unsigned: i64 = (fs_number_int32((arg1 as Number).value) as i64) & mask;
+                let count: i64 = (fs_number_int32((arg2 as Number).value) & 31) as i64;
                 return new_number((unsigned >> count) as f64);
             }
             return fs_bitwise(arg1, arg2, 5);
         }
 
         fn fs_bit_not(arg1: anyref) -> anyref {
-            if ref_test!(arg1, Number) { return new_number((ToInt32(arg1) ^ -1) as f64); }
+            if ref_test!(arg1, Number) { return new_number((fs_number_int32((arg1 as Number).value) ^ -1) as f64); }
             let numeric: anyref = ToNumeric(arg1);
             if ref_test!(numeric, BigInt) { return fs_bigint_not(numeric as BigInt); }
             return new_number((ToInt32(numeric) ^ -1) as f64);
