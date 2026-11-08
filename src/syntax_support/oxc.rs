@@ -201,7 +201,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn capability_checks_match_boa() {
+    fn capability_checks_preserve_native_boundaries() {
         for source in [
             "let x = 1; with ({x: 2}) x;",
             "eval('1');",
@@ -234,14 +234,22 @@ mod tests {
             let arena = oxc_allocator::Allocator::default();
             let program =
                 crate::early_errors::checked(&arena, source, false, Default::default()).unwrap();
-            let mut interner = ferroscript_interner::Interner::default();
-            let script = boa_parser::Parser::new(boa_parser::Source::from_bytes(source))
-                .parse_script(&boa_ast::scope::Scope::default(), &mut interner)
-                .unwrap();
+            // These results were checked against the compatibility checker
+            // before its removal. Keep explicit boundary expectations rather
+            // than retaining a second parser and capability implementation.
             for units in [false, true] {
-                let expected = crate::syntax_support::check_with(&script, &interner, units)
-                    .err()
-                    .map(|error| error.to_string());
+                let feature = match source {
+                    "class A extends Object { x; constructor() { (() => super())(); } }"
+                    | "class A extends Object { #x; constructor() { (() => super())(); } }"
+                    | "class A extends Object { #x() {} constructor() { (() => super())(); } }" =>
+                        Some("super constructor calls outside supported derived constructors"),
+                    "eval('1');" | "eval?.('1');" | "(eval)?.('1');" | "eval?.x;"
+                    | "(eval)?.['x'];" | "eval?.x();"
+                    | "class A { #x; method() { return eval?.#x; } }" if !units => Some("eval"),
+                    "import('x');" if !units => Some("dynamic import()"),
+                    _ => None,
+                };
+                let expected = feature.map(|feature| format!("unsupported JavaScript lowering: {feature}"));
                 let actual = check(&program, units).err().map(|error| error.to_string());
                 assert_eq!(actual, expected, "units={units}: {source}");
             }

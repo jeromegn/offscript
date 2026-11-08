@@ -218,7 +218,7 @@ pub(crate) fn with_module<T>(
     let native = |translator: &mut jawsm::WasmTranslator| -> Result<()> {
         let local_key = |translator: &mut jawsm::WasmTranslator, name: &str| {
             let sym = translator.interner.get_or_intern(name);
-            translator.add_identifier(&boa_ast::expression::Identifier::new(sym))
+            translator.add_identifier_symbol(sym)
         };
         let imported_name = |entry: &ImportEntry<'_>| match &entry.import_name {
             ImportImportName::NamespaceObject => Value::Null,

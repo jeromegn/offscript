@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub(crate) struct Catalog {
     early_error: Option<String>,
+    lowering_error: Option<anyhow::Error>,
     pub(crate) functions: crate::function_catalog::FunctionCatalog,
     rows: Vec<Row>,
     by_end: HashMap<u32, Vec<usize>>,
@@ -66,6 +67,14 @@ impl Catalog {
             None => Ok(()),
         }
     }
+    /// Capability diagnostics from the already validated oxc tree. The happy
+    /// path retains no message, AST, interner, or second syntax walk in Boa.
+    pub(crate) fn check_lowering(&self) -> anyhow::Result<()> {
+        match &self.lowering_error {
+            Some(error) => anyhow::bail!("{error}"),
+            None => Ok(()),
+        }
+    }
     pub fn parse(source: &str) -> Self {
         Self::parse_with_summaries(source, false, Default::default())
     }
@@ -84,6 +93,7 @@ impl Catalog {
                 .with_options(crate::early_errors::options(context)).parse());
         let mut result = Self {
             early_error: None,
+            lowering_error: None,
             functions: Default::default(),
             rows: Vec::new(),
             by_end: HashMap::new(),
@@ -114,6 +124,7 @@ impl Catalog {
             result.coverage.diagnostics = 1;
             return result;
         }
+        result.lowering_error = crate::syntax_support::check_oxc(&parsed.program, true).err();
         result.coverage.scopes = scopes.scopes_len();
         result.coverage.symbols = scopes.symbols_len();
         result.coverage.references = scopes.references_len();
