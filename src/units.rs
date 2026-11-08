@@ -780,13 +780,13 @@ impl Runtime {
         hook: impl FnMut(&mut WasmTranslator, usize),
     ) -> Result<crate::Artifact> {
         let lazy = if crate::lazy::forced() { Some(crate::lazy::LazyOptions::from_env()?) } else { None };
-        compile_unit(self, sources, hook, false, lazy.as_ref(), false)
+        compile_unit(self, sources, hook, false, lazy.as_ref(), false, None)
     }
 
     /// `compile`, with functions that need not run at load compiled on
     /// their first call (lazy.rs).
     pub fn compile_lazy_program(&self, sources: &[&str], lazy: &crate::lazy::LazyOptions) -> Result<crate::Artifact> {
-        compile_unit(self, sources, |_, _| {}, false, Some(lazy), true)
+        compile_unit(self, sources, |_, _| {}, false, Some(lazy), true, None)
     }
 
     /// A page unit: `scripts` in document order, each with its own top-level
@@ -795,14 +795,14 @@ impl Runtime {
     pub fn compile_page_lazy(&self, scripts: &[&str], lazy: &crate::lazy::LazyOptions) -> Result<crate::Artifact> {
         let mut sources = scripts.to_vec();
         sources.push("__fsDrain();");
-        compile_unit(self, &sources, |_, _| {}, true, Some(lazy), true)
+        compile_unit(self, &sources, |_, _| {}, true, Some(lazy), true, None)
     }
 
     pub fn compile_page(&self, scripts: &[&str]) -> Result<crate::Artifact> {
         let mut sources = scripts.to_vec();
         // The microtask checkpoint after each script.
         sources.push("__fsDrain();");
-        compile_unit(self, &sources, |_, _| {}, true, None, true)
+        compile_unit(self, &sources, |_, _| {}, true, None, true, None)
     }
 }
 
@@ -1077,6 +1077,7 @@ fn compile_unit(
     page: bool,
     lazy: Option<&crate::lazy::LazyOptions>,
     minimal: bool,
+    hints: Option<&crate::TypeHints>,
 ) -> Result<crate::Artifact> {
     // An internal empty page bootstrap must not overwrite the user's table.
     if let Some(path) = std::env::var_os("FERROSCRIPT_PROBE_FUNCTIONS")
@@ -1086,7 +1087,7 @@ fn compile_unit(
         let eager = lazy.map(|_| crate::lazy::LazyOptions {
             eager_prefix: sources.len(), ..Default::default()
         });
-        return compile_oxc_unit(runtime, sources, &mut hook, page, eager.as_ref(), Some(&path));
+        return compile_oxc_unit(runtime, sources, &mut hook, page, eager.as_ref(), Some(&path), hints);
     }
     if let Some(policy) = lazy {
         if let Some(artifact) = compile_direct_program(runtime, sources, policy, page, &mut hook, minimal)? { return Ok(artifact); }
@@ -1094,13 +1095,14 @@ fn compile_unit(
     ensure!(!lazy.is_some_and(|policy| policy.tier_threshold.is_some_and(|t| t != 0)), "tiered script preparation attempted native frontend");
     ensure!(runtime.manifest.version == VERSION && runtime.manifest.fingerprint == runtime.fingerprint,
         "stale runtime manifest");
-    compile_oxc_unit(runtime, sources, &mut hook, page, lazy, None)
+    compile_oxc_unit(runtime, sources, &mut hook, page, lazy, None, hints)
 }
 
 /// Eager and ordinary lazy units need no compatibility AST. Retain checked oxc syntax only until
 /// lowering completes; layout collection borrows that same syntax first.
 fn compile_oxc_unit(runtime: &Runtime, sources: &[&str], hook: &mut impl FnMut(&mut WasmTranslator, usize),
-    page: bool, policy: Option<&crate::lazy::LazyOptions>, probe: Option<&std::ffi::OsStr>) -> Result<crate::Artifact> {
+    page: bool, policy: Option<&crate::lazy::LazyOptions>, probe: Option<&std::ffi::OsStr>,
+    hints: Option<&crate::TypeHints>) -> Result<crate::Artifact> {
     let arena = oxc_allocator::Allocator::default();
     let mut scripts = Vec::with_capacity(sources.len());
     for source in sources {
@@ -1155,7 +1157,11 @@ fn compile_oxc_unit(runtime: &Runtime, sources: &[&str], hook: &mut impl FnMut(&
             hook(&mut translator, index);
             translator.lazy_script = index as u32;
             translator.oxc_lazy_candidates = native.next().unwrap_or_default();
+            if let Some(hints) = hints.filter(|_| index == 0) {
+                translator.function_hints = crate::type_hints::attach_oxc(&script.program, hints);
+            }
             script.translate(&mut translator, &arena)?;
+            translator.function_hints.clear();
             translator.oxc_lazy_candidates = HashMap::new();
             if page {
                 ensure!(translator.function_stack.len() == 1, "unbalanced top level");
@@ -1383,7 +1389,7 @@ fn unit_passes(
     }
     let mut site_functions = translator.translated_functions.clone();
     if options.optimize_numbers {
-        let (_, typed) = time("numeric locals", || {
+        let (stats, typed) = time("numeric locals", || {
             crate::numeric_locals::optimize(
                 &mut module,
                 &translator.translated_functions,
@@ -1393,6 +1399,12 @@ fn unit_passes(
                 Some(arities),
             )
         })?;
+        if !translator.translated_function_hints.is_empty() && crate::load_timings::enabled() {
+            crate::load_timings::note(&format!(
+                "type hints: hinted_functions={} hinted_instructions={} typed_functions={} typed_calls={}",
+                stats.hinted_functions, stats.hinted_instructions, stats.typed_functions, stats.typed_calls,
+            ));
+        }
         // Typed functions (docs/typescript-hints.md) are translated code too.
         site_functions.extend(typed.into_iter().map(|(_, entry, _)| entry.trim_start_matches('$').to_owned()));
         time("local numeric helpers", || crate::numeric_locals::localize(&mut module));
@@ -5165,10 +5177,24 @@ pub fn cached_module_for(
 /// executable build. A hit registers the sources for
 /// `Function.prototype.toString` as compiling would.
 pub fn compile_program_cached(sources: &[&str], options: crate::JavascriptOptions) -> Result<crate::Artifact> {
+    compile_program_cached_hinted(sources, options, &crate::TypeHints::default())
+}
+
+/// Compile a checked TypeScript script as a cached linked unit. The hint table
+/// belongs to this source; its complete contents distinguish cached units.
+pub fn compile_script_cached_with_hints(source: &str, options: crate::JavascriptOptions, hints: &crate::TypeHints) -> Result<crate::Artifact> {
+    compile_program_cached_hinted(&[source], options, hints)
+}
+
+fn compile_program_cached_hinted(sources: &[&str], options: crate::JavascriptOptions, hints: &crate::TypeHints) -> Result<crate::Artifact> {
     // A lazily compiled unit (lazy.rs) runs only where it was compiled.
     let store = FileStore::open().filter(|_| !crate::lazy::forced());
     let name = unit_tokens().map(|(_, current)| {
-        format!("unit-v{VERSION}{current}-{:03x}-{}.wasm", option_bits(options), program_key(sources))
+        // Debug covers every hint field in deterministic source order. This
+        // representation is scoped to the executable build by unit_tokens.
+        // Empty hints preserve ordinary JS keys and allocate no extra string.
+        let hint_key = if hints.is_empty() { String::new() } else { format!("-h{}", hints.cache_key()) };
+        format!("unit-v{VERSION}{current}-{:03x}-{}{hint_key}.wasm", option_bits(options), program_key(sources))
     });
     if let (Some(store), Some(name)) = (&store, &name) {
         if let Some(wasm) = store.read(name, NATIVE_LIMIT) {
@@ -5180,7 +5206,7 @@ pub fn compile_program_cached(sources: &[&str], options: crate::JavascriptOption
         }
     }
     let artifact = match sources {
-        [source] => compile_script(source, options)?,
+        [source] => compile_script_with_hints(source, options, hints)?,
         _ => compile_page(sources, options)?,
     };
     if let (Some(store), Some(name)) = (&store, &name) {
@@ -5385,9 +5411,23 @@ fn runtime_module_bytes(
 
 /// Compile a script as a unit against the ordinary runtime.
 pub fn compile_script(source: &str, options: crate::JavascriptOptions) -> Result<crate::Artifact> {
+    compile_script_with_hints(source, options, &crate::TypeHints::default())
+}
+
+/// Compile a linked script with guarded TypeScript hints, without caching it.
+pub fn compile_script_with_hints(source: &str, options: crate::JavascriptOptions, hints: &crate::TypeHints) -> Result<crate::Artifact> {
     on_compiler_thread(|| {
         let runtime = crate::timings::time("runtime", || runtime_metadata(Variant::Script, options))?;
-        crate::timings::time("compile unit", || runtime.compile(&[source, "__fsDrain();"], |_, _| {}))
+        compile_script_in_runtime(&runtime, source, hints)
+    })
+}
+
+fn compile_script_in_runtime(runtime: &Runtime, source: &str, hints: &crate::TypeHints) -> Result<crate::Artifact> {
+    crate::timings::time("compile unit", || {
+        if hints.is_empty() { return runtime.compile(&[source, "__fsDrain();"], |_, _| {}); }
+        // Hints are compilation-local; eager lowering retains all guarded
+        // entries instead of deferring bodies without their side table.
+        compile_unit(runtime, &[source, "__fsDrain();"], |_, _| {}, false, None, false, Some(hints))
     })
 }
 
@@ -5399,10 +5439,20 @@ pub fn compile_script_layout(
     options: crate::JavascriptOptions,
     previous: Option<crate::layout::LayoutRecord>,
 ) -> Result<(crate::Artifact, crate::layout::LayoutRecord)> {
+    compile_script_layout_with_hints(source, options, previous, &crate::TypeHints::default())
+}
+
+/// `compile_script_layout`, also applying guarded TypeScript hints.
+pub fn compile_script_layout_with_hints(
+    source: &str,
+    options: crate::JavascriptOptions,
+    previous: Option<crate::layout::LayoutRecord>,
+    hints: &crate::TypeHints,
+) -> Result<(crate::Artifact, crate::layout::LayoutRecord)> {
     on_compiler_thread(|| {
         let runtime = crate::timings::time("runtime", || runtime_metadata(Variant::Script, options))?;
         crate::layout::session(previous, || {
-            crate::timings::time("compile unit", || runtime.compile(&[source, "__fsDrain();"], |_, _| {}))
+            compile_script_in_runtime(&runtime, source, hints)
         })
     })
 }
@@ -5966,7 +6016,7 @@ mod tests {
         let artifact = on_compiler_thread(|| {
             let runtime = runtime(Variant::Script, crate::JavascriptOptions::default())?;
             compile_oxc_unit(&runtime, &[include_str!("../tests/js/oxc-function-probes.js"), "__fsDrain();"],
-                &mut |_, _| {}, false, None, Some(path.as_os_str()))
+                &mut |_, _| {}, false, None, Some(path.as_os_str()), None)
         }).unwrap();
         let output = testing::try_run_unit(&artifact.wasm, None).unwrap();
         let mut seen = std::collections::HashSet::new();

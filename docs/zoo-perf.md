@@ -1,127 +1,150 @@
 # Zoo performance lane
 
-Session base: `f9dee7d3`; merged `30743a65` before handoff (PLB tools/docs only).
+Session base: `55945c15`; merged `aca8f7c0` (documentation only) before handoff.
+Deliverable: measure existing lazy compilation on CodeLoad and all 17 Zoo scores.
+Runtime, execution policy, cache format, and defaults are unchanged.
 
-## Deliverable: cheaper native numeric analysis for CodeLoad
+## Finding
 
-`numeric_locals` runs fixed-point analysis rounds and a rewrite for each native
-function. It previously cloned each scalar instruction into a separately
-allocated vector on every round, and allocated a split-off operand vector at
-nearly every consuming instruction. Producer groups now borrow unchanged input
-instructions, materializing owned code when a rewrite needs it. Removing an
-instruction can shorten the borrowed slice without allocating. Operand scratch
-capacity is reused within one instruction list and released with that list.
-The invariant typed/numeric-return callee-tracking check now runs once per pass
-instead of interning a name and looking up its arity at every instruction.
+Plain `--lazy` does **not** defer eval or Function-constructor bodies. It defers
+program functions; `dynamic::compiler` without a tier threshold calls the eager
+`compile_dynamic` path. Ordinary lazy eval is also explicitly excluded in
+`compile_dynamic_unit` because its caller environment needs separate handling.
+This matches the limitation in `docs/lazy-recovery.md`.
 
-Numeric facts, rewrite decisions, evaluation order, and ABI stay the same.
-Borrowed groups cannot escape analysis; the final output owns its instructions.
-There are no new caches, persistent pools, or roots. Remaining costs include
-control-flow analysis/output construction, other emission passes, and native
-compilation. No execution-policy or tiering default changed.
+The closest existing first-call alternative is `--tiered` with
+`FERROSCRIPT_TIER_THRESHOLD=1 FERROSCRIPT_LAZY_TIER=full`. It includes interpreter
+startup and compiles eligible bodies on first invocation; it is not a pure native
+lazy-eval policy. Neither configuration closes CodeLoad's gap. Do not change defaults.
 
-## CodeLoad measurements
+## Protocol and full Zoo matrix
 
-CPU 14, `/data/ferro-agents/tools/.measure-cpu-14.lock`, three interleaved runs,
-one compiler thread, same CLI user, private warmed caches. Before/after CLIs
-both use the agent `test262` profile. Sources are the exact zoo-compare prepared
-CodeLoad script; the fixed driver runs one Closure eval and one jQuery eval.
-Subtract its zero-eval counterpart to separate startup from eval work.
+Exact prepared Zoo scripts and pinned QuickJS-NG from zoo-compare's `first/`.
+Three interleaved runs per mode, fresh processes, CPU 14; both root and tools
+measurement locks held. One compiler/Rayon thread. Runtime seeded first; source
+and native-batch caches initially cold, then reused. CodeLoad's unique evals stay
+cache misses. Scores are medians; small changes are noisy on this host.
 
-| Metric | Before | After | Change |
-| --- | ---: | ---: | ---: |
-| Zero-eval process instructions | 0.068816G | 0.068808G | effectively unchanged |
-| One-pair process instructions | 8.136931G | 7.850983G | -3.51% |
-| Subtracted eval instructions | 8.068115G | 7.782175G | -3.54% |
-| jQuery numeric analysis CPU | 49.2 ms | 34.8 ms | -29.3% |
-| jQuery emission pipeline CPU | 205.1 ms | 189.0 ms | -7.85% |
-| Exact Zoo CodeLoad score (median) | 251 | 254 | +1.20% |
-| One-pair process CPU (median user + sys) | 746.8 ms | 734.3 ms | -1.67% |
-| One-pair minor faults (median) | 17,213 | 17,120 | -0.54% |
-| One-pair peak RSS (least of three) | 106,972 KiB | 105,720 KiB | below noise floor |
+Agent binary: `target/code-load/ferroscript-final`, SHA `ee63997fd62a`, matching
+`dbd56324` runtime sources, agent **test262** profile (JAWSM unoptimized).
+Release main control: supplied `ferroscript-main`, SHA `52c4fc783200` before/after.
+QuickJS-NG is Zoo's exact published binary, SHA `5cf4a19adfe2`. Compare flags within
+each binary; agent/release differences are not patch effects.
 
-Score ranges: before 249--252, after 253--256. Pinned Zoo QuickJS-NG median
-19,840; supplied `ferroscript-main` median 353. The supplied main is a release
-build; the agent profile is slower, so main/agent differences cannot be
-attributed to this patch. Main's subtracted eval count was 5.418782G. CodeLoad
-remains a severe loss to QuickJS; the score improvement is small.
+| Score | Eager | --lazy | Lazy/eager | QuickJS-NG |
+| --- | ---: | ---: | ---: | ---: |
+| CodeLoad | 250 | 241 | 0.964 | 20981 |
+| Richards | 1894 | 1716 | 0.906 | 1198 |
+| DeltaBlue | 1854 | 1699 | 0.916 | 1127 |
+| Crypto | 2335 | 1965 | 0.842 | 1192 |
+| RayTrace | 3454 | 3534 | 1.023 | 2427 |
+| EarleyBoyer | 6083 | 5749 | 0.945 | 2756 |
+| RegExp | 829 | 825 | 0.995 | 396 |
+| Splay | 4704 | 4680 | 0.995 | 3431 |
+| SplayLatency | 3049 | 3066 | 1.006 | 8747 |
+| NavierStokes | 5087 | 3979 | 0.782 | 1820 |
+| PdfJS | 7155 | 6789 | 0.949 | 5635 |
+| Mandreel | 1028 | 845 | 0.822 | 964 |
+| MandreelLatency | 7611 | 4616 | 0.606 | 4921 |
+| Gameboy | 7844 | 7440 | 0.948 | 8228 |
+| Box2D | 5724 | 5488 | 0.959 | 5453 |
+| Typescript | 25712 | 23999 | 0.933 | 15678 |
+| zlib | 1517 | 1561 | 1.029 | 2263 |
 
-Wasmtime compilation dominates: jQuery quick compilation took roughly
-464--474 ms in the paired agent builds versus 35--49 ms in numeric analysis;
-Closure compilation took about 34 ms. Instantiation was about 0.1 ms. Parsing
-was not isolated. Optimizing allocation traffic here does not establish a
-resident-memory win: RSS moves are under 3 MiB, faults barely change, and native
-compiler working memory remains. Rust CLI text grew 9,360 bytes (+0.012%).
+Lazy/eager geomean: **0.912** over all 17, **0.909** over the other 16.
+MandreelLatency is especially variable: lazy cold/warm samples 267/7364/4616;
+these mix first-use compilation, native-cache replay, and scheduling effects.
 
-All five dumped CodeLoad Wasm units have identical non-custom sections before
-and after, including code/data; differences are randomized debug label names.
-Thus this patch reduces compiler work without changing executable unit bytes.
-`FERROSCRIPT_CHECK_ENCODE=1` also passes the dynamic driver.
+## CodeLoad work, memory, and first calls
 
-Raw data: `target/code-load/final-measure/measure.json`, `*-phases-*.stderr`;
-drivers: `target/zoo-debug/code-load-once.js`, `target/code-load/code-load-zero.js`.
-`target/code-load/measure-final.py` records instructions/cycles/faults, uses
-`tools/rss-measure.py`'s spawnrss helper, and interleaves exact Zoo scores with
-QuickJS-NG. Discard the earlier `target/code-load/measure.json`: its privileged
-counter child could not use user-owned warm caches and rebuilt runtimes.
+Independent CPU-15 selection, both locks, three interleaved repetitions.
+Scores use the original timed benchmark. Instructions and memory use one fixed
+Closure+jQuery pair; subtract a zero-eval driver for instruction counts. RSS uses
+`tools/rss-measure.py`/spawnrss: least peak of three, median minor faults.
 
-## Preparation cross-check
+| Configuration | CodeLoad | Net G instructions | Pair peak KiB | Minor faults |
+| --- | ---: | ---: | ---: | ---: |
+| Agent eager | 265 | 7.782379 | 108,584 | 17,870 |
+| Agent --lazy | 273 | 7.781028 | 108,056 | 17,068 |
+| Agent tiered 1/full | 259 | 10.338726 | 98,636 | 15,459 |
+| Agent single-pass | 274 | 8.738113 | 91,216 | 14,360 |
+| Release main eager | 352 | 5.423883 | 98,752 | 17,360 |
+| Release main --lazy | 356 | 5.424854 | 97,884 | 17,242 |
+| QuickJS-NG | 20726 | 0.107186 | 5,084 | 648 |
 
-The requested main/probe, preparation-counter, and QuickJS comparison tools
-were run under the CPU-14 lock. Raw results are `target/code-load/prep-rss.json`,
-`prep-counts/results.json`, and `vsq/vs-quickjs.json`. Main and agent optimization
-profiles differ; those absolute comparisons are not patch-effect estimates.
-Matching-profile preparation comparisons are recorded separately in
-`prep-rss-matched.json` and `prep-counts-matched/` (CPU 15, both root/tools
-measurement locks held). They show no material effect on preparation:
+Plain lazy changes fixed-work instructions by less than 0.02% in either build.
+CPU-14 scores move down while CPU-15 scores move up: no established score win.
+Pair peak differences below 1 MiB are below the supplied 3 MiB noise floor.
+Original timed benchmark peak KiB/faults: eager 134,580/104,774,
+lazy 136,232/79,202, QuickJS 56,180/14,702.
+The timed benchmark can execute different iteration counts; use the fixed pair
+for memory-effect comparisons, not time-limited throughput runs alone.
 
-| Bowser preparation | Before | After |
+Instrumented first/second calls in ms, median three processes with reused caches:
+
+| Configuration | Closure first/second | jQuery first/second |
 | --- | ---: | ---: |
-| base.js instructions | 1.340091G | 1.339952G |
-| TypeScript instructions | 2.202175G | 2.202195G |
-| base.js peak RSS / faults | 66,116 KiB / 10,120 | 65,552 KiB / 10,119 |
-| TypeScript peak RSS / faults | 87,984 KiB / 17,323 | 87,360 KiB / 17,318 |
+| Agent eager | 60 / 49 | 629 / 618 |
+| Agent --lazy | 59 / 49 | 603 / 616 |
+| Agent tiered 1/full | 58 / 48 | 918 / 876 |
+| Release main eager | 46 / 36 | 459 / 440 |
+| Release main --lazy | 45 / 36 | 462 / 441 |
+| Release main tiered 1/full | 50 / 36 | 637 / 609 |
 
-Instruction differences are below 0.02%; RSS differences are under 1 MiB.
+Initially empty private caches: agent Closure first 324 ms eager, 334 ms lazy;
+jQuery first 574/584 ms. Release main: Closure 238/236 ms, jQuery 409/418 ms.
+Calls include dynamic-compiler setup and wrapper healing. A synthetic
+350-operation body confirms where compilation happens:
 
-## Existing findings retained for the next session
+| Agent configuration | Eval create/first call ms | Function create/first call ms |
+| --- | ---: | ---: |
+| Eager | 54 / <1 | 37 / <1 |
+| --lazy | 54 / <1 | 40 / <1 |
+| Tiered 1/full | 13 / 45 | 1 / 40 |
 
-Zlib already completes without this session's change. The earlier lane proved
-the 90-second report was below its measured 104--116-second runtime, compared
-bounded traces with QuickJS through a million loop visits, and landed literal
-and i32 round-trip conversion folding (`76ac5d30`). That work reduced fixed
-60-cycle execution instructions 183.226G -> 177.196G and measured exact Zoo
-zlib scores 1361 -> 1479; QuickJS scored 2192. This session makes no zlib
-correctness claim. Prior evidence remains under `target/zoo-debug/measure/`.
+Date.now has 1-ms resolution; diagnostics enable timings/stats. Both body forms
+return -179591076 in all modes. Tiering moves compilation to first invocation; plain lazy pays during creation.
 
-The requested tiered-loss report remains unchanged: at threshold 1000, short
-Box2D/Gameboy/Mandreel/PdfJS drivers made 109/152/65/72 synchronous native
-promotion batches, costing roughly 1122/1620/1573/825 ms in emission plus
-Wasmtime/link. Existing `FERROSCRIPT_LAZY_TIER=full` changed single-run exact
-scores from 326 -> 2336 (Box2D), 758 -> 3492 (Gameboy), 448 -> 729 (Mandreel),
-1129 -> 2909 (MandreelLatency), and 556 -> 3847 (PdfJS). Evidence points to
-unoptimized promoted code plus timed promotion pauses. Tier 0 has no OSR, so a
-long current invocation stays interpreted. These are previous-session
-measurements, not new results; see `target/zoo-debug/measure/tiered-zoo.json`.
+## Remaining cost and alternatives
 
-Next step: profile Cranelift safepoint/liveness and register allocation on the
-jQuery unit. These dominate the remaining per-eval cost. Evaluate changes with
-unchanged eager execution policy and separate native quality from compile
-latency. Broader tiering-policy changes still require the user's decision.
+Warm-cache pair trace: jQuery emission 177 ms CPU, Wasmtime quick compilation
+458 ms, instantiation about 0.1 ms. Plain lazy emits the same dynamic units and
+serialized native sizes (Closure 166,640 bytes; jQuery 1,951,224 bytes).
+Tiered 1/full still compiles a 94,816-byte jQuery initialization IIFE, including
+nested functions: 180 ms translation plus 666 ms native compilation. Deferring
+that called outer body does not avoid compiling its unused nested bodies.
 
-## Validation and integrator selection
+Fresh eight-pair cycle profile: 9,220 samples, zero lost. Reported leaf symbols
+sum to 20.7% for register allocation, 1.33% for safepoint-named routines; memmove
+is 4.36%. Generic helpers are not attributed to their callers. DWARF caller
+unwinding is incomplete; these are leaf evidence, not full inclusive totals.
+Native compilation dominates; eliminating only those named costs cannot close
+an approximately 60--80x CodeLoad score gap.
 
-- Existing numeric/int32/bitwise JS selections: 24/24, default + unoptimized,
-  with text/binary encode checking on the final source.
-- Arithmetic-pair and typed-array element selections: 4/4 across both settings.
-- Focused Rust `typed_array_elements_are_read_and_written_unboxed`: 1/1,
-  including hinted entries and inlined typed-array arms.
-- Test262 `language/expressions/addition` and
-  `language/expressions/left-shift`: final unoptimized 184/184; final shipping
-  configuration 184/184. Use these directories for lane-check/merge selection.
-- `git diff --check` and `scripts/agents.py check --path .` pass.
-- No checkpoint gates/full corpora run. Integrator owns those checks.
+Existing single-pass allocator flag: fixed-pair peak drops about 17 MiB, but
+instructions rise 12.3% and jQuery serialized native code grows 47.7%
+(1,951,224 -> 2,881,016 bytes). More retained code can offset compiler-scratch
+savings over repeated evals. No steady-state memory win is established. This
+measurement-only allocator is also unsupported by Wasmtime for untrusted code.
 
-Risk: compile-time ownership/scratch refactor in a shared numeric pass.
-Matching executable bytes and the arithmetic/typed-entry checks limit that
-risk. No unit-format change or cache-identity bump is required.
+Focused CPU-15 eager/lazy/lazy-full scores: Crypto 2332/2005/2350;
+NavierStokes 5072/4070/5102. Full optimization recovers the quick-tier losses;
+first-use native compilation and cache state remain separate latency costs.
+Prior tiered-loss finding remains: synchronous promotions and quick native code
+hurt Box2D/Gameboy/Mandreel/PdfJS; no OSR means a current long call stays interpreted.
+Evidence: `target/zoo-debug/measure/tiered-zoo.json` (previous session).
+
+## Validation, evidence, next step
+
+All 135 full-matrix benchmark processes return their expected scores; zlib
+finishes in 95--110 s eager/lazy and 67--69 s in QuickJS. No new zlib bug found.
+All targeted/first-call checks and 18 native-quality runs pass. CLI builds.
+No runtime changes: no extra Test262 paths. No checkpoint gates run.
+Protected-path (`scripts/agents.py check --path .`) and whitespace checks pass.
+
+Raw data/reproduction scripts: `target/lazy-zoo/` (`scores.json`, `targeted.json`,
+`diagnose.json`, `native-quality.json`, `profile-flat.txt`, Python harnesses/drivers). Both instruction and memory measurements include compilation.
+Next: test opt-in native lazy **nested** bodies inside eval/Function IIFEs, with
+correct captured environments and eager fallback; the existing flags do not
+supply that policy. Preserve identity, source reflection, ordering, and aliasing.
+Do not recommend a default change from the present results.

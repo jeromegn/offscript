@@ -556,7 +556,7 @@ impl Options {
             // run keeps the unit by source hash; compile always compiles.
             if self.run {
                 self.plain_script.set(language == Language::Js);
-                return ferroscript::units::compile_program_cached(&[&javascript], Default::default());
+                return ferroscript::units::compile_script_cached_with_hints(&javascript, Default::default(), &hints);
             }
             // FERROSCRIPT_LAYOUT_OUT=FILE writes the unit's layout record,
             // and FERROSCRIPT_LAYOUT_FROM=FILE numbers the unit like the one
@@ -566,11 +566,11 @@ impl Options {
                     Some(path) => Some(ferroscript::layout::LayoutRecord::decode(&fs::read(&path).with_context(|| format!("reading {}", Path::new(&path).display()))?)?),
                     None => None,
                 };
-                let (artifact, record) = ferroscript::units::compile_script_layout(&javascript, Default::default(), previous)?;
+                let (artifact, record) = ferroscript::units::compile_script_layout_with_hints(&javascript, Default::default(), previous, &hints)?;
                 fs::write(&out, record.encode()?).with_context(|| format!("writing {}", Path::new(&out).display()))?;
                 return Ok(artifact);
             }
-            return ferroscript::units::compile_script(&javascript, Default::default());
+            return ferroscript::units::compile_script_with_hints(&javascript, Default::default(), &hints);
         }
         ferroscript::compile_javascript_with_hints(
             &javascript,

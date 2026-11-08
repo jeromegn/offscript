@@ -55,7 +55,8 @@ TOOLS = {
 }
 FERRO = ['ferro-native', 'ferro-ts-hints', 'ferro-ts-no-hints', 'ferro-js']
 ANNOTATED = 'ferro-native-annotated'
-ENGINES = FERRO + [ANNOTATED, 'deno', 'node', 'bun', 'quickjs-ng', 'hermes-v1', 'node-jitless', 'v8-jitless']
+ORIGINAL = 'ferro-native-original'
+ENGINES = FERRO + [ORIGINAL] + [ANNOTATED, 'deno', 'node', 'bun', 'quickjs-ng', 'hermes-v1', 'node-jitless', 'v8-jitless']
 PROBLEMS = ['binarytrees', 'coro-prime-sieve', 'edigits', 'fannkuch-redux', 'fasta',
             'helloworld', 'http-server', 'json-serde', 'knucleotide', 'lru', 'mandelbrot',
             'merkletrees', 'nbody', 'nsieve', 'pidigits', 'regex-redux', 'secp256k1', 'spectral-norm']
@@ -214,21 +215,33 @@ def problem_configs(cache):
             result[m[1]]['sources'][family] = re.findall(r'      - (\S+)', m[2])
     if not set(PROBLEMS).issubset(result):
         raise ValueError('Pinned problem configuration is incomplete')
+    # The only upstream JS variant uses workers. Keep it visible as unsupported;
+    # compare the sequential TS algorithm with an explicit, type-erased JS copy.
+    result['spectral-norm']['sequential_js'] = '7-erased.js'
     return result
 
 
 def source_file(config, engine):
-    family = 'ts' if engine in FERRO[:3] or engine in (ANNOTATED, 'deno') else 'js'
+    family = 'ts' if engine in FERRO[:3] or engine in (ANNOTATED, ORIGINAL, 'deno') else 'js'
+    if family == 'js' and 'sequential_js' in config:
+        return config['sequential_js']
     files = config['sources'].get(family, [])
     # First listed variant is deterministic and shared by every engine of a family.
     return files[0] if files else None
 
 
-def prepare(cache, problem, filename, arg, directory, annotate=False):
+def prepare(cache, problem, filename, arg, directory, annotate=False, native=False):
     if filename is None:
         return None, [], 'No source for this language in pinned PLB configuration'
-    path = upstream(cache) / 'bench/algorithm' / problem / filename
+    erased = problem == 'spectral-norm' and filename == '7-erased.js'
+    path = upstream(cache) / 'bench/algorithm' / problem / ('7.ts' if erased else filename)
     source = path.read_text()
+    original_source = source
+    if native and problem != 'spectral-norm':
+        if problem != 'binarytrees' or filename != '1.ts':
+            return None, [], 'Native adaptation is defined only for binarytrees/1.ts'
+        path = ROOT / 'bench/plb/binarytrees-native.ts'
+        source = path.read_text()
     if re.search(r"require\(['\"](?:node:)?worker_threads['\"]\)|from\s+['\"](?:node:)?worker_threads['\"]", source):
         return None, [], 'worker_threads; no single-threaded JS variant in pinned configuration'
     if problem == 'http-server':
@@ -236,7 +249,27 @@ def prepare(cache, problem, filename, arg, directory, annotate=False):
     if problem == 'json-serde':
         return None, [], 'Filesystem reads plus MD5/remote checksum import are outside the argument/output harness'
     edits = []
+    if native and problem != 'spectral-norm':
+        edits.append(dict(kind='native-subset-variant', path=str(path.relative_to(ROOT)),
+                          original_sha256=hashlib.sha256(original_source.encode()).hexdigest(),
+                          variant_sha256=sha(path)))
     lines = source.splitlines(keepends=True)
+    if erased:
+        edits.append(dict(kind='sequential-type-erasure', origin='spectral-norm/7.ts',
+                          unsupported_original='spectral-norm/6.js: worker_threads and os APIs'))
+        for i, line in enumerate(lines):
+            erased_line = re.sub(r': (?:number|Float64Array)\b', '', line)
+            if erased_line != line:
+                edits.append(dict(line=i+1, before=line.rstrip(), after=erased_line.rstrip()))
+                lines[i] = erased_line
+    if problem == 'spectral-norm' and filename.endswith('.ts') and not native:
+        # tsrs enables noUncheckedIndexedAccess; loops bound every read by n.
+        # Assertions erase completely and do not change the measured algorithm.
+        for i, line in enumerate(lines):
+            asserted = re.sub(r'([uv]\[[ij]\])(?!\s*=)', r'\1!', line)
+            if asserted != line:
+                edits.append(dict(line=i+1, before=line.rstrip(), after=asserted.rstrip()))
+                lines[i] = asserted
     if annotate:
         if problem != 'binarytrees' or filename != '1.ts' or lines[0] != 'function main() {\n':
             return None, [], 'Minimal annotation experiment is defined only for binarytrees/1.ts'
@@ -352,7 +385,8 @@ def run(args):
             raise ValueError('Cached engine changed; rerun tools')
     configs = problem_configs(cache)
     selected = args.problems.split(',')
-    engines = args.engines.split(',') if args.engines else ENGINES
+    engines = args.engines.split(',') if args.engines else [
+        e for e in ENGINES if e not in (ANNOTATED, ORIGINAL) or selected != ['spectral-norm']]
     if set(selected) - set(PROBLEMS) or set(engines) - set(ENGINES):
         raise ValueError('Unknown problem or engine')
     ferro = args.ferro.resolve() if args.ferro else newest_probe()
@@ -361,15 +395,20 @@ def run(args):
     if not work.is_relative_to(ROOT / 'target') or not cache.is_relative_to(ROOT / 'target'):
         raise ValueError('Keep cache and results under this worktree target/')
     work.mkdir(parents=True, exist_ok=True)
+    harness = work / 'harness-source.py'
+    harness.write_bytes(Path(__file__).read_bytes())
     result = dict(schema=1, timestamp=datetime.now(timezone.utc).isoformat(),
         plb_revision=PIN, ferro=dict(path=str(ferro), sha256=sha(ferro)), tools=manifest['engines'],
-        harness_sha256=sha(Path(__file__)), published_sha256=sha(ROOT / 'scripts/plb-published.json'),
+        harness_sha256=sha(harness), harness_snapshot=str(harness), published_sha256=sha(ROOT / 'scripts/plb-published.json'),
         cpu=args.cpu, repetitions=args.repetitions, timeout_s=args.timeout,
         cache_policy='fresh process; runtime cache retained; script/native-unit caches cleared before each Ferro invocation',
         host=platform.platform(), load_start=list(os.getloadavg()),
         cpu_model=next((s.split(':',1)[1].strip() for s in Path('/proc/cpuinfo').read_text().splitlines()
                         if s.startswith('model name')), 'unknown'),
-        rows=[], adaptations=[], oracles=[], fixtures=[], sample_sets=[], complete=False)
+        rows=[], adaptations=[], oracles=[], fixtures=[], sample_sets=[], capabilities=[],
+        unsupported_sources=([dict(problem='spectral-norm', file='6.js', status='unsupported',
+            reason='worker_threads and os APIs; use explicit sequential 7-erased.js from 7.ts')]
+            if 'spectral-norm' in selected else []), complete=False)
     private_cache = work / 'ferro-cache'
     private_cache.mkdir(exist_ok=True)
     environment = dict(FERROSCRIPT_CACHE_DIR=str(private_cache), XDG_CACHE_HOME=str(work / 'xdg'),
@@ -377,7 +416,7 @@ def run(args):
     # Arguments and output only; no filesystem/Node/Deno API objects are installed.
     def command(engine, source, directory):
         env = dict(environment)
-        if engine in FERRO or engine == ANNOTATED:
+        if engine in FERRO or engine in (ANNOTATED, ORIGINAL):
             # Share stable runtime artifacts, never a compiled benchmark unit.
             # This also bounds retained units across hundreds of invocations.
             for entry in private_cache.iterdir():
@@ -389,20 +428,21 @@ def run(args):
                         if not artifact.name.startswith('runtime-'):
                             if artifact.is_dir(): shutil.rmtree(artifact)
                             else: artifact.unlink()
-            flags = [] if engine in ('ferro-native', 'ferro-js', ANNOTATED) else ['--mode', 'js']
+            flags = [] if engine in ('ferro-native', 'ferro-js', ANNOTATED, ORIGINAL) else ['--mode', 'js']
             if engine == 'ferro-ts-no-hints': flags += ['--no-type-hints']
             return [str(ferro), 'run', str(source), *flags], env
         spec = manifest['engines'][engine]
         env.update(spec['environment'])
         # QuickJS and V8 shells have print but no console; Hermes supplies print.
         if engine in ZOO:
+            directory.mkdir(parents=True, exist_ok=True)
             shell_source = directory / source.name
             shell_source.write_text('var console = {log: function(s) { print(s); }};\n' + source.read_text())
             source = shell_source
         return [*spec['command'], str(source)], env
     def execute(engine, problem, filename, arg, directory):
         source, edits, reason = prepare(cache, problem, filename, arg, directory / 'source',
-                                        annotate=engine == ANNOTATED)
+                                        annotate=engine == ANNOTATED, native=engine == 'ferro-native')
         if reason:
             return dict(status='unsupported', reason=reason), None
         cmd, env = command(engine, source, directory)
@@ -425,7 +465,7 @@ def run(args):
         os.sched_setaffinity(0, {args.cpu})
         try:
             result['load_locked'] = list(os.getloadavg())
-            if any(e in FERRO or e == ANNOTATED for e in engines):
+            if any(e in FERRO or e in (ANNOTATED, ORIGINAL) for e in engines):
                 seed = work / 'seed.js'
                 seed.write_text('print(0);\n')
                 priming, _ = timed([str(ferro), 'run', str(seed)], environment,
@@ -436,6 +476,32 @@ def run(args):
                     raise RuntimeError(f'Runtime priming failed: {priming}')
             for problem in selected:
                 config = configs[problem]
+                unsupported = {}
+                if problem == 'spectral-norm':
+                    # Probe the actual shared backing store and offset views, not
+                    # just the constructor name. Never substitute ArrayBuffer.
+                    for engine in engines:
+                        if engine in ('ferro-native', ANNOTATED, ORIGINAL): continue
+                        directory = work / 'capabilities' / engine
+                        directory.mkdir(parents=True, exist_ok=True)
+                        source = directory / 'shared.js'
+                        source.write_text('const b = new SharedArrayBuffer(24);\n'
+                            'const x = new Float64Array(b, 8, 1); x[0] = 7;\n'
+                            'console.log(new Float64Array(b)[1]);\n')
+                        cmd, env = command(engine, source, directory / 'shell') if engine in ZOO else command(engine, source, directory)
+                        m, output = timed(cmd, env, directory / 'run', args.timeout, args.spawnrss)
+                        supported = m['status'] == 'ok' and output.read_text().strip() == '7'
+                        result['capabilities'].append(dict(engine=engine, shared_array_buffer=supported, measurement=m))
+                        if not supported:
+                            unsupported[engine] = 'SharedArrayBuffer/Float64Array shared views unavailable: ' + m.get('reason', 'incorrect aliasing result')
+                    if 'ferro-native' in engines:
+                        m, _ = execute('ferro-native', problem, source_file(config, 'ferro-native'),
+                            config['inputs'][0], work / 'native-attempt' / problem)
+                        result['native_attempt'] = m
+                        if m['status'] != 'ok':
+                            unsupported['ferro-native'] = 'Unmodified native TS rejected (one attempt): ' + m.get('reason', m['status'])
+                prior_rows = {}
+
                 # Validate both language references against every official fixture.
                 validated = {}
                 for reference in ('deno', 'node'):
@@ -475,7 +541,16 @@ def run(args):
                     for engine in engines:
                         rows[engine] = dict(problem=problem, input=arg, engine=engine,
                             file=source_file(config, engine), samples=[], status='pending')
+                    for engine, row in rows.items():
+                        if engine in unsupported:
+                            row.update(status='unsupported', reason=unsupported[engine])
+                        elif problem == 'spectral-norm' and arg == '8000':
+                            previous = prior_rows.get(('4000', engine), {})
+                            elapsed = previous.get('median', {}).get('wall_s')
+                            if elapsed is None or elapsed >= 30:
+                                row.update(status='skipped', reason='8000 requires an output-checked 4000 median below 30s')
                     # Rotate engine order each repetition, retaining raw samples.
+
                     for repetition in range(args.repetitions):
                         order = engines[repetition % len(engines):] + engines[:repetition % len(engines)]
                         load = list(os.getloadavg())
@@ -487,6 +562,7 @@ def run(args):
                               ('; load >16: noisy-host measurement' if load[0] > 16 else ''), flush=True)
                         for engine in order:
                             row = rows[engine]
+                            if row['status'] not in ('pending', 'ok'): continue
                             directory = work / 'runs' / problem / str(index) / engine / str(repetition)
                             m, digest = execute(engine, problem, row['file'], arg, directory)
                             if m['status'] == 'ok' and digest != expected:
@@ -503,6 +579,7 @@ def run(args):
                             row['median'] = {key: statistics.median(s[key] for s in row['samples'])
                                 for key in ('wall_s', 'rss_kib', 'minflt', 'user_s', 'sys_s', 'cpu_s')}
                         result['rows'].append(row)
+                        prior_rows[(arg, row['engine'])] = row
                     write_json(destination, result)
         finally:
             os.sched_setaffinity(0, old_affinity)
@@ -533,6 +610,12 @@ def report(args):
         out += [f"Load (1 minute) at sample-set starts: {min(loads):.2f}–{max(loads):.2f}; "
                 f"{sum(s['high_load'] for s in sets)}/{len(sets)} sets above 16. "
                 'A quiet machine is needed for absolute numbers.', '']
+    for source in result.get('unsupported_sources', []):
+        out += [f"Upstream {source['problem']}/{source['file']}: {source['status']} — {source['reason']}.", '']
+    if result.get('capabilities'):
+        out += ['SharedArrayBuffer with aliased, offset Float64Array views: ' +
+                '; '.join(f"{c['engine']}={'supported' if c['shared_array_buffer'] else 'unavailable'}"
+                          for c in result['capabilities']) + '.', '']
     cases = list(dict.fromkeys((r['problem'], r['input']) for r in result['rows']))
     for problem, arg in cases:
         out += [f'### {problem} — {arg}', '',
@@ -566,6 +649,7 @@ def report(args):
             'Different file numbers and multi-threaded site rows are excluded.', '',
             '| Target ← anchor | Cases | Median absolute error | Worst absolute error |',
             '|---|---:|---:|---:|']
+    comparable = 0
     for target, anchor in [('node','deno'),('bun','deno'),('deno','node'),('bun','node'),('node','bun'),('deno','bun')]:
         errors = []
         for problem, arg in cases:
@@ -574,7 +658,11 @@ def report(args):
             af = rows.get((problem,arg,anchor),{}).get('file')
             st,sa = site(problem,arg,target,tf),site(problem,arg,anchor,af)
             if t and a and st and sa: errors.append(abs((sa*t/a)/st-1)*100)
-        if errors: out.append(f'| {target} ← {anchor} | {len(errors)} | {statistics.median(errors):.1f}% | {max(errors):.1f}% |')
+        if errors:
+            comparable += len(errors)
+            out.append(f'| {target} ← {anchor} | {len(errors)} | {statistics.median(errors):.1f}% | {max(errors):.1f}% |')
+    if not comparable:
+        out += ['', 'No comparable published runtime pairs for these input/file combinations; calibration error is unavailable.']
     text = '\n'.join(out) + '\n'
     if args.output: args.output.write_text(text)
     else: print(text, end='')
@@ -587,7 +675,7 @@ def main():
     sub.add_parser('tools', help='Fetch checksummed PLB sources and exact reference binaries')
     p = sub.add_parser('run', help='Check official fixtures, establish expected output, measure all inputs')
     p.add_argument('--problems', default='binarytrees', help='Comma-separated problem filter (default: binarytrees)')
-    p.add_argument('--engines', help='Comma-separated engine filter (default: 11 paths plus labelled native annotation experiment)')
+    p.add_argument('--engines', help='Comma-separated engine filter (default: native candidate, upstream native/annotation attempts, and 10 dynamic/reference paths)')
     p.add_argument('--ferro', type=Path, help='Default: newest ferroscript-main-* by mtime')
     p.add_argument('--cpu', type=int, default=15, help='CPU 14/15 on the agent host; an idle P-core elsewhere')
     p.add_argument('--lock-file', type=Path, action='append', help='Override host locks on another machine (repeatable)')
