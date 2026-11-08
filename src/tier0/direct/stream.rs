@@ -394,6 +394,7 @@ mod tests {
             include_str!("../../../tests/js/tier0-stream-group-boundaries.js").to_owned(),
             include_str!("../../../tests/js/tier0-stream-emitter-groups.js").to_owned(),
             include_str!("../../../tests/js/tier0-stream-name-index.js").to_owned(),
+            include_str!("../../../tests/js/tier0-stream-mixed-names.js").to_owned(),
             include_str!("../../../tests/js/tier0-stream-flat-objects.js").to_owned(),
             include_str!("../../../tests/js/tier0-stream-unicode.js").to_owned(),
             include_str!("../../../tests/js/tier0-stream-strict-unicode.js").to_owned(),
