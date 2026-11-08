@@ -21,6 +21,7 @@ mod entry_recipe;
 mod runtime_layout;
 mod runtime_names;
 mod manifest_storage;
+mod entity_index;
 mod preparation;
 pub use preparation::{RuntimePreparation, runtime_preparation};
 #[cfg(test)]
@@ -148,7 +149,7 @@ pub struct Entities {
     text: ManifestText,
     /// Each entity's end of name and end of import in `text`, hash and
     /// constant.
-    index: Vec<(u32, u32, u64, Option<i32>)>,
+    index: entity_index::Index,
 }
 
 /// An entry of `Entities`.
@@ -163,7 +164,7 @@ pub struct EntityRef<'a> {
 impl Entities {
     fn new(entities: BTreeMap<String, Entity>) -> Result<Self> {
         let mut text = String::new();
-        let mut index = Vec::with_capacity(entities.len());
+        let mut index = entity_index::Index::with_capacity(entities.len());
         for (name, entity) in entities {
             text.push_str(&name);
             let name_end = u32::try_from(text.len())?;
@@ -174,11 +175,11 @@ impl Entities {
     }
 
     fn entry(&self, at: usize) -> EntityRef<'_> {
-        let start = at.checked_sub(1).map_or(0, |previous| self.index[previous].1 as usize);
-        let (name_end, end, hash, constant) = self.index[at];
+        let (start, name_end, end) = self.index.bounds(at);
+        let (hash, constant) = self.index.value(at);
         EntityRef {
-            name: &self.text[start..name_end as usize],
-            import: &self.text[name_end as usize..end as usize],
+            name: &self.text[start..name_end],
+            import: &self.text[name_end..end],
             hash,
             constant,
         }
@@ -188,18 +189,26 @@ impl Entities {
         let (mut low, mut high) = (0, self.index.len());
         while low < high {
             let middle = (low + high) / 2;
-            let entry = self.entry(middle);
-            match entry.name.cmp(name) {
+            let (start, name_end, _) = self.index.bounds(middle);
+            match self.text[start..name_end].cmp(name) {
                 std::cmp::Ordering::Less => low = middle + 1,
                 std::cmp::Ordering::Greater => high = middle,
-                std::cmp::Ordering::Equal => return Some(entry),
+                std::cmp::Ordering::Equal => return Some(self.entry(middle)),
             }
         }
         None
     }
 
     pub fn iter(&self) -> impl Iterator<Item = EntityRef<'_>> {
-        (0..self.index.len()).map(|at| self.entry(at))
+        let mut start = 0;
+        self.index.iter().map(move |(name_end, end, hash, constant)| {
+            let entry = EntityRef {
+                name: &self.text[start..name_end as usize],
+                import: &self.text[name_end as usize..end as usize], hash, constant,
+            };
+            start = end as usize;
+            entry
+        })
     }
 
     pub fn len(&self) -> usize {
