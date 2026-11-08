@@ -370,6 +370,7 @@ mod tests {
             include_str!("../../../tests/js/tier0-stream-emission.js").to_owned(),
             include_str!("../../../tests/js/tier0-stream-packet-bindings.js").to_owned(),
             include_str!("../../../tests/js/tier0-stream-finalize.js").to_owned(),
+            include_str!("../../../tests/js/tier0-stream-group-boundaries.js").to_owned(),
             include_str!("../../../tests/js/tier0-stream-flat-objects.js").to_owned(),
             include_str!("../../../tests/js/tier0-stream-unicode.js").to_owned(),
             include_str!("../../../tests/js/tier0-stream-strict-unicode.js").to_owned(),
