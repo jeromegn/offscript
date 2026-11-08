@@ -771,8 +771,11 @@ pub fn run() -> Result<()> {
             {
                 let path = options.input.as_ref().context("missing input")?;
                 let source = fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-                ferroscript::run_native_program(&source, !options.link_explicit || options.link_runtime, run_options())
-                    .context("native TypeScript compilation/execution (use --mode js explicitly for the broader checked mode)")?;
+                if options.link_explicit {
+                    ferroscript::run_native_program(&source, options.link_runtime, run_options())
+                } else {
+                    ferroscript::run_native_program_auto(&source, run_options())
+                }.context("native TypeScript compilation/execution (use --mode js explicitly for the broader checked mode)")?;
                 return Ok(());
             }
             // A cached visit: the script's native code is mapped by its text.

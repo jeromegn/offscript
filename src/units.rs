@@ -5047,36 +5047,80 @@ pub fn cached_program_module(
 /// identity covers target/configuration compatibility. Files share the private
 /// unit cache's 512 MiB bound and atomic publication, without retaining Modules
 /// or source text in a process-global cache.
-pub(crate) fn native_program_module(engine: &wasmtime::Engine, source: &str, linked: bool) -> Result<wasmtime::Module> {
+pub(crate) fn native_program_module(
+    engine: &wasmtime::Engine, source: &str, linked: Option<bool>,
+) -> Result<(wasmtime::Module, Option<wasmtime::Module>)> {
     let files = FileStore::open();
-    let tokens = unit_tokens();
-    let name = tokens.as_ref().map(|(_, current)| format!(
-        "unit-native-ts-v2-u{VERSION}{current}-{}-{}-{:016x}.cwasm",
-        if linked { "runtime" } else { "whole" }, sha256(source.as_bytes()), engine_hash(engine)));
-    if let (Some(files), Some(name)) = (&files, &name) {
-        if let Some(module) = map_native(engine, files, name) {
-            crate::load_timings::note("native TypeScript: mapped from the cache");
-            return Ok(module);
+    // Hash source/configuration once, even if automatic selection probes both
+    // link modes. No source, Module or readiness decision survives this call.
+    let identity = unit_tokens().map(|(_, current)|
+        (current, format!("{}-{:016x}", sha256(source.as_bytes()), engine_hash(engine))));
+    let name = |linked| identity.as_ref().map(|(current, suffix)| format!(
+        "unit-native-ts-v2-u{VERSION}{current}-{}-{suffix}.cwasm",
+        if linked { "runtime" } else { "whole" }));
+    let cached = |linked| map_native(engine, files.as_ref()?, &name(linked)?);
+    let reused = |module, runtime| {
+        crate::load_timings::note("native TypeScript: mapped from the cache");
+        Ok((module, runtime))
+    };
+    let automatic = linked.is_none();
+    let mut runtime = None;
+    let linked = match linked {
+        Some(linked) => linked,
+        None => {
+            if let Some(module) = cached(false) { return reused(module, None); }
+            if let Some(module) = cached(true) {
+                if let Some(runtime) = runtime_id(&module)
+                    .and_then(|id| cached_script_runtime_module(engine, files.as_ref(), &id))
+                { return reused(module, Some(runtime)); }
+                false
+            } else {
+                // Loading metadata is read-only and never builds a missing runtime.
+                // Require mapped compatible code, not just a manifest or an
+                // unrelated precompiled configuration. A linked source hit above
+                // already tried its runtime, so never decode metadata again there.
+                runtime = load(Variant::Script, crate::JavascriptOptions::default(), false)
+                    .and_then(|(runtime, _)| cached_script_runtime_module(engine, files.as_ref(), &runtime.manifest.id));
+                runtime.is_some()
+            }
         }
+    };
+    // Automatic selection has already checked this link mode's source cache.
+    if !automatic {
+        if let Some(module) = cached(linked) { return reused(module, None); }
     }
+    crate::load_timings::note(if linked { "native TypeScript: runtime linking" } else { "native TypeScript: whole linking" });
     let artifact = crate::timings::time("native TypeScript prepare", || {
         if linked { crate::compile_native_linked(source) } else { crate::compile_native(source) }
     })?;
     let module = crate::timings::time("Wasmtime compile", || wasmtime::Module::new(engine, &artifact.wasm))
         .map_err(|error| anyhow::anyhow!("{error:#}"))?;
-    if let (Some(files), Some(name)) = (&files, &name) {
+    if let (Some(files), Some(name)) = (&files, name(linked)) {
         if let Ok(bytes) = crate::timings::time("native TypeScript serialize", || module.serialize()) {
             if bytes.len() as u64 <= NATIVE_LIMIT {
-                let _ = files.write(name, &bytes);
-                // Runtime names carry only the base executable identity,
-                // not unit_tokens' additional frontend/name suffixes.
+                let _ = files.write(&name, &bytes);
                 if let Some((owner, current)) = build_tokens() {
                     files.retire(&owner, &current);
                 }
             }
         }
     }
-    Ok(module)
+    Ok((module, runtime))
+}
+
+/// Probe only native code already present for this exact runtime and engine.
+/// Unlike script_runtime_module this never compiles on a cache miss. The caller
+/// carries a hit into execution rather than mapping the same code twice.
+fn cached_script_runtime_module(
+    engine: &wasmtime::Engine, files: Option<&FileStore>, id: &str,
+) -> Option<wasmtime::Module> {
+    let options = crate::JavascriptOptions::default();
+    if crate::precompiled::available() {
+        if let Some(module) = crate::precompiled::module(engine, &runtime_key(Variant::Script, options, id)) {
+            return Some(module);
+        }
+    }
+    map_native(engine, files?, &precompiled::private_runtime_name(engine, Variant::Script, options, id)?)
 }
 
 /// Lower the proven native IR into an ordinary linked unit. Reusing the same

@@ -1,122 +1,135 @@
 # Native TypeScript compilation reuse
 
-Branch `agent/native-ts`; merged `test262/trunk` at `9d0c741c`. Source cache:
-`a985d3d8`; this follow-up adds shared-runtime linking and fixes retirement.
-The earlier classes, nullable values and recursive layouts (`575c1932`) remain
-accepted. Native rejection still requires explicit `--mode js` for broader syntax.
+Branch `agent/native-ts`; session merged `test262/trunk` (`78d65466`).
+The strict subset additions (`fccac379`, `dc90084b`, `575c1932`), source cache
+(`a985d3d8`) and cached-runtime linking (`231257ea`) remain on this branch.
+Native rejection still requires explicit `--mode js` for broader syntax.
 
-## Behavior and cost
+## Current deliverable
 
-Native `run` now links the ordinary cached runtime by default. `--link whole`
-retains whole linking; `compile` stays portable/whole unless `--link runtime`
-is selected. `compile_native` preserves its API/output; `compile_native_linked`
-and `run_native_program` expose linked compilation and cached execution.
+Default native runs reuse an existing whole source entry first. Otherwise they
+reuse a linked source entry only when its runtime maps successfully, or choose
+shared-runtime linking for a new source if compatible runtime code is ready.
+An absent, incompatible or corrupt runtime selects whole linking. An explicit
+`--link runtime` still prepares a missing runtime; `--link whole` still forces
+whole linking. `compile` remains portable/whole by default.
 
-The `unit-native-ts-v2` domain hashes source text, executable/compiler/runtime
-identity, whole/runtime selection and engine compatibility (including fuel).
-It cannot reuse checked-JS entries. Hits map immutable Wasmtime code without
-checking, lowering, emitting or copying Wasm. Misses serialize one module.
-Files share the existing private 512 MiB unit budget, atomic rename/security
-checks and old-build retirement. Invalid or unavailable storage is a miss.
-No process-wide Module/source retention or request bookkeeping is added.
+`run_native_program` preserves explicit boolean linking; the CLI's default uses
+`run_native_program_auto`. The runtime mapped during selection is moved into
+execution, avoiding a second mapping and runtime-ID conversion. Source/config
+hashing runs once, both source domains share the existing private 512 MiB bound,
+and no process-wide source/Module cache or readiness state is added. Readiness
+is checked each invocation; source/engine/executable identity still invalidates
+code. A whole source entry remains preferred if a runtime becomes ready later.
 
-Retirement uses the base executable token; unit-only suffixes would incorrectly
-delete current shared runtime files. The CLI regression primes a JS runtime
-and asserts every runtime file survives native publication. Native-only emission
-also skips unused per-function WAT listings; comparison APIs still produce them.
-
-`ferroscript precompile --target native` works for native units. A fresh private
-cache contains only the native program entry after the distribution-backed run;
-no private runtime compilation is needed. The generic compiler/runtime and the
-lazy unit format/cache identity are unchanged.
+The linked warm path reuses its runtime ID without decoding the manifest. A
+new linked source reads the manifest and validates the runtime image for
+readiness, then repeats that work when compiler metadata is acquired. This is
+a remaining cold preparation cost; the image is mapped without copying Wasm.
+No generic compiler, native IR, Wasm representation, unit format or runtime
+allocation policy changes are included. Host execution accepts an optional
+preloaded runtime; ordinary JS callers keep the existing load path.
 
 ## Validation
 
-Encoder-checked native syntax: 22 full-suite passes plus the new focused linked
-null-exception test (23 total); retained: 6 passes; focused cache CLI: 1 pass.
-Coverage includes recursive class layouts, nullable strings, existing examples,
-null exceptions after alias mutation, source edits, corrupt/unavailable caches,
-mode separation, whole/runtime `.wasm` loading, fuel and runtime preservation.
-Binarytrees output agrees at 6, 15 and 18; PLB checks fixtures plus independent
-Node/Deno oracles. `agents.py check` and `git diff --check` pass.
+Three focused CLI tests pass in release settings: native source-cache replay,
+automatic linking, and the ordinary JS native-code cache. They cover recursive
+nullable classes, both explicit link modes, source edits, corrupt/unavailable
+storage, fuel compatibility and strict-mode rejection. A fresh private cache
+uses a prepared distribution without creating private runtime artifacts.
+Binarytrees output matches the exact oracle at 6, 15 and 18. All five runnable
+existing examples emit byte-identical whole Wasm and stdout; instruction counts
+with a common execution host follow below. Navier–Stokes retains its existing
+allocation-length bounds rejection. `agents.py check` and `git diff --check` pass.
 
-No local checkpoint gate or Test262 run. Lane-check smoke selections:
+No checkpoint gate or Test262 suite run. Lane-check smoke selections:
 `language/statements/class`, `language/expressions/class`; Test262 does not
-invoke the strict native frontend.
+exercise the strict native frontend itself.
 
 ## Measurements
 
-Release settings, CPU 14 under both documented locks, three fresh-process samples.
-Wall/RSS/faults and instructions are medians; instructions are separate perf runs
-with output rechecked. Host load was high; instruction counts are the firmer
-evidence. Cold below retains the shared runtime and clears script/native units;
-warm primes the same source outside the measured fresh process. Full summary:
-[native-ts-cache.json](benchmarks/native-ts-cache.json).
+CPU 15 under both documented locks; three normal fresh-process samples and
+three separate `perf stat -e instructions:u` samples per row; medians shown.
+Release settings use `agent-cargo.sh` plus worktree-local profile overrides
+(the wrapper fixes its profile and rejects `--release`). The measured binary
+is this worktree’s `target/release/ferroscript`; source/binary identities and
+all rows are recorded in [native-ts-auto.json](benchmarks/native-ts-auto.json).
+Before is the previous accepted cache/linking binary (`231257ea` snapshot).
+The shared main probe (`8b7618cf`) rejects this program: unknown type alias.
 
-The previous binary already cached Wasmtime code by Wasm hash: its warm path
-still repeated TypeScript checking/lowering. Source caching removes that work;
-shared-runtime linking reduces the first compile of a new source.
+Empty removes the entire private cache; cold retains a ready shared runtime
+and clears source units; warm primes the source without a prepared runtime;
+runtime-warm primes both. Comparators are fresh processes; Ferro source
+entries are primed. RSS is process peak, including code, retained capacity
+and garbage. Host timing noise remains; instruction counts are firmer evidence.
+Deno input 18 was repeated eight times because RSS was bimodal: 254.0–548.7 MiB; its median is shown.
 
-| Stage | Input | Engine | Wall s | Peak MiB | Minor faults | G instructions |
-| --- | ---: | --- | ---: | ---: | ---: | ---: |
-| before-cold | 15 | ferro-native | 1.915 | 109.3 | 20,088 | 16.226 |
-| before-cold | 18 | ferro-native | 2.162 | 153.9 | 36,441 | 24.355 |
-| before-warm | 15 | ferro-native | 0.152 | 85.5 | 13,134 | — |
-| before-warm | 18 | ferro-native | 0.633 | 142.8 | 29,950 | — |
-| after-cold | 15 | ferro-native | 0.093 | 53.8 | 5,808 | 1.065 |
-| after-cold | 15 | ferro-ts-hints | 0.623 | 69.8 | 9,222 | 10.522 |
-| after-cold | 15 | ferro-js | 0.648 | 71.6 | 10,699 | 10.810 |
-| after-cold | 15 | quickjs-ng | 0.821 | 31.3 | 7,562 | 13.727 |
-| after-cold | 15 | deno | 0.159 | 89.5 | 11,577 | 1.349 |
-| after-cold | 18 | ferro-native | 0.676 | 115.9 | 21,747 | 10.597 |
-| after-cold | 18 | ferro-ts-hints | 6.415 | 250.6 | 56,007 | 110.749 |
-| after-cold | 18 | ferro-js | 6.518 | 262.9 | 59,743 | 116.009 |
-| after-cold | 18 | quickjs-ng | 14.235 | 259.3 | 65,954 | 145.178 |
-| after-cold | 18 | deno | 0.938 | 256.1 | 54,575 | 11.264 |
-| after-warm | 15 | ferro-native | 0.065 | 24.9 | 3,221 | 0.893 |
-| after-warm | 15 | ferro-ts-hints | 0.611 | 49.3 | 7,390 | 10.344 |
-| after-warm | 15 | ferro-js | 0.565 | 47.5 | 8,749 | 10.643 |
-| after-warm | 18 | ferro-native | 0.670 | 86.0 | 19,169 | 10.424 |
-| after-warm | 18 | ferro-ts-hints | 6.270 | 228.4 | 54,182 | 110.570 |
-| after-warm | 18 | ferro-js | 6.139 | 237.9 | 57,791 | 115.843 |
+Empty-cache wall time falls 60% at 15 and 57% at 18; peak RSS falls 58% and
+46%, and minor faults fall 68% and 55%.
 
-Warm native beats QuickJS-NG and Deno in all four measured columns at both
-inputs. Input-18 warm wall time does not improve over the old warm binary;
-sample ranges overlap. Its RSS falls from 142.8 to 86.0 MiB.
+| Binary / stage | Input | Wall s | Peak MiB | Minor faults | G instructions |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| before/empty | 15 | 4.189 | 264.5 | 65,342 | 42.060 |
+| before/empty | 18 | 4.965 | 289.0 | 81,136 | 51.602 |
+| before/cold | 15 | 0.088 | 52.9 | 5,803 | 1.056 |
+| before/cold | 18 | 0.642 | 115.3 | 21,748 | 10.588 |
+| before/warm | 15 | 0.057 | 23.3 | 3,236 | 0.884 |
+| before/warm | 18 | 0.581 | 85.5 | 19,170 | 10.415 |
+| after/empty | 15 | 1.676 | 111.8 | 20,979 | 16.361 |
+| after/empty | 18 | 2.116 | 156.8 | 36,407 | 25.695 |
+| after/cold | 15 | 0.084 | 61.3 | 6,006 | 1.062 |
+| after/cold | 18 | 0.642 | 118.4 | 22,087 | 10.594 |
+| after/warm | 15 | 0.055 | 20.1 | 2,389 | 0.918 |
+| after/warm | 18 | 0.580 | 88.6 | 19,737 | 10.249 |
+| after/runtime-warm | 15 | 0.059 | 27.8 | 3,195 | 0.884 |
+| after/runtime-warm | 18 | 0.602 | 89.3 | 19,134 | 10.415 |
+| ferro-ts-hints | 15 | 0.524 | 48.6 | 7,404 | 10.335 |
+| ferro-ts-hints | 18 | 5.981 | 229.6 | 54,183 | 110.561 |
+| ferro-js | 15 | 0.523 | 51.4 | 8,726 | 10.634 |
+| ferro-js | 18 | 5.884 | 242.7 | 57,745 | 115.834 |
+| quickjs-ng | 15 | 0.823 | 31.3 | 7,571 | 13.717 |
+| quickjs-ng | 18 | 12.230 | 259.2 | 65,979 | 145.159 |
+| deno | 15 | 0.131 | 88.1 | 11,522 | 1.347 |
+| deno | 18 | 0.877 | 396.1 | 90,389.0 | 11.245 |
 
-Separate diagnostic native phases, milliseconds. These enable GC counters,
-which add execution overhead; they are separate from the normal timed runs:
+Diagnostic phases below enable counters, adding execution overhead; they are
+separate from normal wall/RSS samples and do not reset those measurements.
+Zero preparation/compile means a source hit; runtime mapping is separate.
 
-| Stage | Input | TS/Wasm preparation | Wasmtime program compile | Execute |
+| Stage | Input | TS/Wasm prepare ms | Program compile ms | Execute ms |
 | --- | ---: | ---: | ---: | ---: |
-| after-cold | 15 | 27.7 | 5.1 | 47.2 |
-| after-cold | 18 | 33.8 | 5.0 | 743.4 |
-| after-warm | 15 | 0.0 | 0.0 | 45.4 |
-| after-warm | 18 | 0.0 | 0.0 | 735.1 |
+| empty | 15 | 97.0 | 1437.5 | 46.8 |
+| empty | 18 | 92.3 | 1462.6 | 565.4 |
+| cold | 15 | 31.5 | 4.2 | 50.4 |
+| cold | 18 | 38.3 | 4.4 | 767.2 |
+| warm | 15 | 0.0 | 0.0 | 47.4 |
+| warm | 18 | 0.0 | 0.0 | 567.6 |
+| runtime-warm | 15 | 0.0 | 0.0 | 49.3 |
+| runtime-warm | 18 | 0.0 | 0.0 | 572.7 |
 
-All five runnable existing examples emit byte-identical whole Wasm and stdout.
-Instructions with one common execution host (before → after):
+Byte-identical examples, execution-host instructions before → after:
 
-- `hybrid.ts`: 15,620,938 → 15,618,751.
-- `loop.ts`: 15,621,482 → 15,619,504.
-- `records.ts`: 15,622,570 → 15,623,752.
-- `retained.ts`: 15,700,410 → 15,696,972.
-- `roundtrip.ts`: 15,620,477 → 15,620,792.
+- `hybrid.ts`: 15,623,724 → 15,623,745.
+- `loop.ts`: 15,625,247 → 15,626,679.
+- `records.ts`: 15,626,660 → 15,624,738.
+- `retained.ts`: 15,702,867 → 15,702,209.
+- `roundtrip.ts`: 15,622,340 → 15,623,368.
 
-`navier-stokes.ts` retains its pre-existing allocation-length bounds rejection.
+Warm linked instruction counts are effectively unchanged. Automatic cold
+readiness adds about 6.3M instructions (0.6% at input 15); the duplicate
+manifest/image validation remains a small cold cost. Whole/linked GC layouts differ:
+whole warm uses 3.9% more instructions at 15 and 1.6% fewer at 18 than linked.
+No execution improvement is attributed to the selector itself. Historical
+source-cache/linking measurements remain in `benchmarks/native-ts-cache.json`.
+Raw commands, samples and logs remain under `target/native-auto/`. Nothing
+was pushed.
 
-## Remaining costs and next step
+## Risks and next step
 
-A completely empty runtime cache now has a larger first-install cost. A runtime
-distribution or `--link whole` avoids building the full shared runtime.
-Input-6 diagnostic `empty-runtime`: 4.619 s, 248.9 MiB, 65,968 minor faults.
-Input-6 diagnostic `empty-whole`: 1.779 s, 102.4 MiB, 18,325 minor faults.
-Input-6 diagnostic `precompiled-runtime`: 0.050 s, 46.2 MiB, 3,959 minor faults.
-
-Native cold sources still pay checking, proofs, baseline acquisition and unit
-emission. Execution still allocates GC trees; peak RSS includes code, retained
-heap capacity and garbage, and is not a live-data census. No tree/GC policy
-change is included. Next: integrator gates, then consider selecting whole linking
-when no native runtime is ready, using the first-install measurements above.
-Profile execution/GC before changing allocation policy. Raw evidence stays under
-`target/native-cache/`; nothing was pushed.
+Without a prepared runtime, a new source still pays whole-module Wasmtime
+compilation. The change avoids paying the larger shared-runtime installation
+cost for that source. Distributing `ferroscript precompile` output is still the
+fastest first native run. A whole source hit avoids recompilation even when a
+runtime becomes ready later, and may have a different memory floor from a linked
+unit. Heap/GC execution costs are unchanged. The integrator should run its
+checkpoint and merge gates; profile allocation before changing tree/GC policy.

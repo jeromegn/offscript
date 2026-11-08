@@ -1,0 +1,400 @@
+{
+  "schema": 1,
+  "implementation_parent": "b8d328e247a2c5db8e2c12a3ef39449e28c6e0cb",
+  "before": "231257ea snapshot; verified against native-ts-cache.json binary hash",
+  "binaries": {
+    "before": {
+      "path": "/data/ferro-agents/agents/native-ts/target/native-auto/ferroscript-before",
+      "sha256": "bcf8266ec02e8ff4681276e5764e4c1d4686dd13733caa86ecdac363864f2724"
+    },
+    "after": {
+      "path": "/data/ferro-agents/agents/native-ts/target/release/ferroscript",
+      "sha256": "b2b4fef488c9f268acbf91538c725b6785b23bbbfbc56cdf5113382e702079f5"
+    },
+    "main": {
+      "path": "/data/ferro-agents/probes/ferroscript-main-8b7618cf",
+      "sha256": "1737cb97815d34f3a04bcc8335557fbf1abbadc3f0291f25f13b2fc216ed204f"
+    }
+  },
+  "methodology": {
+    "cpu": 15,
+    "repetitions": 3,
+    "statistic": "median; perf separate from normal timed runs",
+    "load": [
+      46.2314453125,
+      41.966796875,
+      41.45361328125
+    ],
+    "locks": [
+      "/data/ferro-agents/.measure-cpu-15.lock",
+      "/data/ferro-agents/tools/.measure-cpu-15.lock"
+    ],
+    "implementation_sha256": {
+      "src/units.rs": "f6c86e88396d40e7c8033470cd232914f3ade32999363dcac78bab6d8663c83d",
+      "src/host.rs": "60d210a71a5ae5d58fe932325ccf76fdf20c74596fd1c734f5c5ed952a569735",
+      "src/lib.rs": "502b3f589af1b417c6a075e06a379865c7a95f597fe70b1834b6cc16a6b37498",
+      "src/cli/mod.rs": "94cacf5799364ecc6f1c8a9d72d14c94ca65f614be199c0a5ab68a83583ba3e3"
+    },
+    "profile_config_sha256": "2f58c60a377c10514959381722872867dc6b842981610bfc3c83caa32544c791",
+    "harness_sha256": "2492281e4cd66cfe4a38a402b2620f3b18172e6d72ed01af0b8c371fb61ca95a",
+    "cold": "shared runtime primed; units removed",
+    "empty": "entire private cache removed",
+    "warm": "same source primed before each measured process",
+    "source_oracle": "prior PLB harness normalized output, independently checked against Node/Deno",
+    "deno18_repetitions": 8,
+    "deno18_rss_range_mib": [
+      254.0390625,
+      548.66796875
+    ],
+    "profile": {
+      "name": "test262",
+      "inherits": "release",
+      "opt_level": 3,
+      "lto": "thin",
+      "dependency_opt_level": 3,
+      "jawsm_opt_level": 3
+    }
+  },
+  "rows": [
+    {
+      "binary": "before",
+      "engine": "ferro-native",
+      "stage": "empty",
+      "input": 15,
+      "wall_s": 4.189052372938022,
+      "peak_mib": 264.51171875,
+      "minor_faults": 65342,
+      "instructions": 42059857830
+    },
+    {
+      "binary": "before",
+      "engine": "ferro-native",
+      "stage": "empty",
+      "input": 18,
+      "wall_s": 4.965336933964863,
+      "peak_mib": 288.96875,
+      "minor_faults": 81136,
+      "instructions": 51601928011
+    },
+    {
+      "binary": "before",
+      "engine": "ferro-native",
+      "stage": "cold",
+      "input": 15,
+      "wall_s": 0.08818822493776679,
+      "peak_mib": 52.89453125,
+      "minor_faults": 5803,
+      "instructions": 1056124147
+    },
+    {
+      "binary": "before",
+      "engine": "ferro-native",
+      "stage": "cold",
+      "input": 18,
+      "wall_s": 0.6423309361562133,
+      "peak_mib": 115.32421875,
+      "minor_faults": 21748,
+      "instructions": 10587643806
+    },
+    {
+      "binary": "before",
+      "engine": "ferro-native",
+      "stage": "warm",
+      "input": 15,
+      "wall_s": 0.0572060109116137,
+      "peak_mib": 23.33984375,
+      "minor_faults": 3236,
+      "instructions": 883672914
+    },
+    {
+      "binary": "before",
+      "engine": "ferro-native",
+      "stage": "warm",
+      "input": 18,
+      "wall_s": 0.5812201839871705,
+      "peak_mib": 85.53515625,
+      "minor_faults": 19170,
+      "instructions": 10415194695
+    },
+    {
+      "binary": "after",
+      "engine": "ferro-native",
+      "stage": "empty",
+      "input": 15,
+      "wall_s": 1.6756700407713652,
+      "peak_mib": 111.75390625,
+      "minor_faults": 20979,
+      "instructions": 16361305513
+    },
+    {
+      "binary": "after",
+      "engine": "ferro-native",
+      "stage": "empty",
+      "input": 18,
+      "wall_s": 2.1156430151313543,
+      "peak_mib": 156.75,
+      "minor_faults": 36407,
+      "instructions": 25694723474
+    },
+    {
+      "binary": "after",
+      "engine": "ferro-native",
+      "stage": "cold",
+      "input": 15,
+      "wall_s": 0.0844833750743419,
+      "peak_mib": 61.296875,
+      "minor_faults": 6006,
+      "instructions": 1062477566
+    },
+    {
+      "binary": "after",
+      "engine": "ferro-native",
+      "stage": "cold",
+      "input": 18,
+      "wall_s": 0.6416188918519765,
+      "peak_mib": 118.37109375,
+      "minor_faults": 22087,
+      "instructions": 10594029152
+    },
+    {
+      "binary": "after",
+      "engine": "ferro-native",
+      "stage": "warm",
+      "input": 15,
+      "wall_s": 0.0549619619268924,
+      "peak_mib": 20.05859375,
+      "minor_faults": 2389,
+      "instructions": 918490723
+    },
+    {
+      "binary": "after",
+      "engine": "ferro-native",
+      "stage": "warm",
+      "input": 18,
+      "wall_s": 0.5801935109775513,
+      "peak_mib": 88.58203125,
+      "minor_faults": 19737,
+      "instructions": 10249144489
+    },
+    {
+      "binary": "after",
+      "engine": "ferro-native",
+      "stage": "runtime-warm",
+      "input": 15,
+      "wall_s": 0.05869874800555408,
+      "peak_mib": 27.77734375,
+      "minor_faults": 3195,
+      "instructions": 883671356
+    },
+    {
+      "binary": "after",
+      "engine": "ferro-native",
+      "stage": "runtime-warm",
+      "input": 18,
+      "wall_s": 0.6017275371123105,
+      "peak_mib": 89.31640625,
+      "minor_faults": 19134,
+      "instructions": 10415187612
+    },
+    {
+      "binary": "after",
+      "engine": "ferro-ts-hints",
+      "stage": "warm",
+      "input": 15,
+      "wall_s": 0.5243498228956014,
+      "peak_mib": 48.59375,
+      "minor_faults": 7404,
+      "instructions": 10334563902
+    },
+    {
+      "binary": "after",
+      "engine": "ferro-ts-hints",
+      "stage": "warm",
+      "input": 18,
+      "wall_s": 5.981472298968583,
+      "peak_mib": 229.55859375,
+      "minor_faults": 54183,
+      "instructions": 110560806986
+    },
+    {
+      "binary": "after",
+      "engine": "ferro-js",
+      "stage": "warm",
+      "input": 15,
+      "wall_s": 0.5234445778187364,
+      "peak_mib": 51.375,
+      "minor_faults": 8726,
+      "instructions": 10634158699
+    },
+    {
+      "binary": "after",
+      "engine": "ferro-js",
+      "stage": "warm",
+      "input": 18,
+      "wall_s": 5.884461367037147,
+      "peak_mib": 242.734375,
+      "minor_faults": 57745,
+      "instructions": 115833575360
+    },
+    {
+      "binary": "after",
+      "engine": "quickjs-ng",
+      "stage": "warm",
+      "input": 15,
+      "wall_s": 0.8226464551407844,
+      "peak_mib": 31.2890625,
+      "minor_faults": 7571,
+      "instructions": 13717315721
+    },
+    {
+      "binary": "after",
+      "engine": "quickjs-ng",
+      "stage": "warm",
+      "input": 18,
+      "wall_s": 12.22950692102313,
+      "peak_mib": 259.1953125,
+      "minor_faults": 65979,
+      "instructions": 145159187921
+    },
+    {
+      "binary": "after",
+      "engine": "deno",
+      "stage": "warm",
+      "input": 15,
+      "wall_s": 0.13115856796503067,
+      "peak_mib": 88.07421875,
+      "minor_faults": 11522,
+      "instructions": 1347150808
+    },
+    {
+      "binary": "after",
+      "engine": "deno",
+      "stage": "warm",
+      "input": 18,
+      "wall_s": 0.8774490206269547,
+      "peak_mib": 396.05859375,
+      "minor_faults": 90389.0,
+      "instructions": 11245283654
+    }
+  ],
+  "phases_ms": [
+    {
+      "stage": "empty",
+      "input": 15,
+      "prepare_ms": 97.0,
+      "compile_ms": 1437.5,
+      "execute_ms": 46.8
+    },
+    {
+      "stage": "empty",
+      "input": 18,
+      "prepare_ms": 92.3,
+      "compile_ms": 1462.6,
+      "execute_ms": 565.4
+    },
+    {
+      "stage": "cold",
+      "input": 15,
+      "prepare_ms": 31.5,
+      "compile_ms": 4.2,
+      "execute_ms": 50.4
+    },
+    {
+      "stage": "cold",
+      "input": 18,
+      "prepare_ms": 38.3,
+      "compile_ms": 4.4,
+      "execute_ms": 767.2
+    },
+    {
+      "stage": "warm",
+      "input": 15,
+      "prepare_ms": 0,
+      "compile_ms": 0,
+      "execute_ms": 47.4
+    },
+    {
+      "stage": "warm",
+      "input": 18,
+      "prepare_ms": 0,
+      "compile_ms": 0,
+      "execute_ms": 567.6
+    },
+    {
+      "stage": "runtime-warm",
+      "input": 15,
+      "prepare_ms": 0,
+      "compile_ms": 0,
+      "execute_ms": 49.3
+    },
+    {
+      "stage": "runtime-warm",
+      "input": 18,
+      "prepare_ms": 0,
+      "compile_ms": 0,
+      "execute_ms": 572.7
+    }
+  ],
+  "examples": [
+    {
+      "source": "hybrid.ts",
+      "identical_wasm": true,
+      "before_instructions": 15623724,
+      "after_instructions": 15623745
+    },
+    {
+      "source": "loop.ts",
+      "identical_wasm": true,
+      "before_instructions": 15625247,
+      "after_instructions": 15626679
+    },
+    {
+      "source": "navier-stokes.ts",
+      "before_error": "error: native TypeScript compilation (use --mode js explicitly for the broader checked mode): bounds proof in addFields: buffer has no proven allocation length\n",
+      "after_error": "error: native TypeScript compilation (use --mode js explicitly for the broader checked mode): bounds proof in addFields: buffer has no proven allocation length\n"
+    },
+    {
+      "source": "records.ts",
+      "identical_wasm": true,
+      "before_instructions": 15626660,
+      "after_instructions": 15624738
+    },
+    {
+      "source": "retained.ts",
+      "identical_wasm": true,
+      "before_instructions": 15702867,
+      "after_instructions": 15702209
+    },
+    {
+      "source": "roundtrip.ts",
+      "identical_wasm": true,
+      "before_instructions": 15622340,
+      "after_instructions": 15623368
+    }
+  ],
+  "shared_main_native_rejections": [
+    {
+      "binary": "main",
+      "stage": "empty",
+      "input": 15,
+      "error": "{'status': 'failed', 'wall_s': 0.04294162197038531, 'rss_kib': 19504, 'minflt': 2028, 'user_s': 0.011599, 'sys_s': 0.010153, 'cpu_s': 0.021752, 'reason': 'exit 1: error: native TypeScript compilation (use --mode js explicitly for the broader checked mode): unknown type alias'}"
+    },
+    {
+      "binary": "main",
+      "stage": "warm",
+      "input": 15,
+      "error": "b'error: native TypeScript compilation (use --mode js explicitly for the broader checked mode): unknown type alias\\n'"
+    }
+  ],
+  "validation": {
+    "cli_tests": 3,
+    "precompiled_runtime": true,
+    "acceptance": [
+      6,
+      15,
+      18
+    ],
+    "checkpoint_gate_run": false,
+    "test262_run": false
+  }
+}

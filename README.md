@@ -61,8 +61,10 @@ comes, each script is hoisted on its own, and an uncaught exception in one
 is reported while the next still runs. Native TypeScript runs also reuse
 compiled code by source text, in a separate cache domain from checked JS;
 unchanged sources skip TypeScript checking, lowering and Wasmtime compilation.
-Native runs share the cached runtime by default, including runtimes prepared
-with `ferroscript precompile`.
+Native runs use an existing whole-module cache entry or a ready shared runtime,
+including runtimes prepared with `ferroscript precompile`. With an empty runtime
+cache, they compile whole to avoid building the larger shared runtime for one
+source. `run --link runtime` explicitly prepares or uses the shared runtime.
 `run --link whole` compiles the whole program instead; HTTP programs always
 link whole. `compile` writes validated core Wasm without
 executing the application, whole by default; `compile --link runtime` emits a
