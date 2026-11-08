@@ -56,8 +56,8 @@ pub(crate) fn select(
 
 /// All captures in eval resolve through the eval environment, including
 /// globals: there is no classic-script nested-name optimization here.
-pub(crate) fn select_leaf_eval(
-    catalog: &FunctionCatalog, bodies: Vec<crate::tier0::LeafEvalBody>,
+pub(crate) fn select_eval(
+    catalog: &FunctionCatalog, bodies: Vec<crate::tier0::EvalBody>,
     source: &str, identity: (u64, u32), options: &LazyOptions, interner: &mut Interner,
     selection: &mut Selection,
 ) -> HashMap<u32, OxcLazyCandidate> {
@@ -83,10 +83,16 @@ pub(crate) fn select_leaf_eval(
         let candidate = u32::try_from(selection.found.len()).expect("eval candidate count");
         selection.found.push(Candidate { script: 0, start: f.start.byte, end: f.end.byte,
             start_unit: f.start.utf16, kind, global_name: false, initializers: false });
+        let outline = leaf.body.needs_creations();
+        // Ordinals are per owner/kind. Sort once so helper admission does not
+        // repeatedly scan a long literal list while walking checked syntax.
+        let mut islands = leaf.body.island_requests();
+        islands.sort_unstable();
+        islands.dedup();
         selection.tier0_bodies.insert(candidate, leaf.body);
         candidates.insert(f.start.byte, OxcLazyCandidate {
-            candidate: LazyCandidate { kind, candidate, free, tier0: true, islands: Vec::new(), initializers: false },
-            identity, start: f.start.utf16, end: f.end.utf16,
+            candidate: LazyCandidate { kind, candidate, free, tier0: true, islands, initializers: false },
+            identity, start: f.start.utf16, end: f.end.utf16, outline,
         });
         selection.stats.deferred += 1;
         selection.stats.deferred_bytes += (f.end.byte - f.start.byte) as usize;
@@ -168,7 +174,7 @@ impl Select<'_> {
         });
         self.candidates.insert(f.start.byte, OxcLazyCandidate {
             candidate: LazyCandidate { kind, candidate, free, tier0: false, islands: Vec::new(), initializers: false },
-            identity: self.identity, start: f.start.utf16, end: f.end.utf16,
+            identity: self.identity, start: f.start.utf16, end: f.end.utf16, outline: false,
         });
         stats.deferred += 1;
         stats.deferred_bytes += (f.end.byte - f.start.byte) as usize;

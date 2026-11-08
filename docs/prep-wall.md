@@ -1,125 +1,108 @@
-# Startup CPU and fault accounting
+# Process startup: native metadata experiment withdrawn
 
-Branch `agent/prep-wall`, based on `test262/trunk` at `72d20271`.
-The <=4 ms CLI CPU / <=7 ms Bowser probe wall targets remain unmet.
-This session delivers startup phase measurements, not a new runtime policy.
+**No qualifying CLI startup CPU win. Park this lane.** The final attempt cut
+native-metadata decoding and instructions, but four interleaved startup windows
+showed no improvement in whole-process CPU. All experimental runtime changes,
+profiling instrumentation and new tests were withdrawn. This commit changes
+only this handoff; runtime source matches merged trunk `49de74a5`.
 
-## Change
+## Experiment and cost model
 
-`FERROSCRIPT_LOAD_CPU=1` reports each phase's wall time, process user/sys CPU,
-and minor faults, without scanning mappings or refreshing allocator statistics.
-The CLI also marks guest-thread entry, command completion and guest-thread join.
-`FERROSCRIPT_LOAD_TIMINGS=1` retains the existing RSS line format consumed by
-`scripts/bench.py` and adds the CPU/fault line. Mapping inspection has its own
-`memory report` phase. Each next phase starts after reporting, so diagnostic
-work is excluded from its wall/CPU/fault delta; total wall still includes it.
+Cached Wasmtime module loading eagerly decodes module information, function
+locations and types, then registers/canonicalizes types. The runtime has 4,073
+functions, 5,590 pooled strings and 5,536 exports. The experiment:
 
-CPU/fault counters use Unix `getrusage(RUSAGE_SELF)`, including worker threads;
-unsupported platforms report zero counters. Disabled diagnostics perform no
-resource queries, mapping reads, allocator queries or state initialization.
-The new state is three counters in the existing bounded static timing state.
-There are no new runtime caches, guest allocations, transport copies or roots.
-The ordinary runtime, reservations, guards, allocator policy and cleanup stay
-unchanged. No artifact format or cache identity changes. Bowser needs no engine
-configuration change; embedders can use the new diagnostic flag and phase API.
+- Put fixed-width function-name index records beside mapped name text, querying
+  records on demand instead of allocating/decoding every `FunctionName`.
+- Encoded the contiguous `FunctionLoc` array as fixed-width little-endian bytes;
+  loading allocated one owned array and bulk-copied it. Other table fields
+  retained their existing decoding. The raw copy required a checked eight-byte
+  `repr(C)` layout; all field bit patterns were valid.
+- Serialized packed string text, boundaries and a precomputed sorted Atom
+  index. Frozen pools used binary lookup without building a hash table. Mutable
+  pools retained hashing; append/clone/iteration preserved Atom identity and
+  order. Decoding checked boundaries and indices, with duplicate interning and
+  human-readable-format fallbacks. Native artifact versions changed to reject
+  the old encoding.
 
-Example (use a previously warmed runtime cache):
+No new cache or retained roots were introduced. Names stayed with their mapped
+artifact; locations and string metadata remained module-owned. Serialization
+added temporary packed buffers and sorting, moving work to artifact creation.
+The candidate patch, binaries, scripts and raw measurements remain locally in
+`target/startup-metadata/`; none are submitted.
 
-```sh
-FERROSCRIPT_LOAD_CPU=1 target/release/ferroscript run --tiered target/startup-reserve/print.js
-```
+## Measurements
 
-The counters begin after loader/early allocator setup and end before process
-exit; they do not replace whole-process wait4/spawnrss measurements. Diagnostics
-perturb scheduling and allocation reuse, so use them for attribution, not gates.
+Matched baseline: `49de74a5` plus temporary diagnostics; candidate: the same
+source plus the experiment. Supplied main binaries were frozen from
+`/data/ferro-agents/probes/{ferroscript-main,tier0_prepare-main}`. Comparisons
+with supplied main include common trunk/build differences; the matched pair
+isolates the experiment. Builds used the agent wrapper, test262 profile with
+release-equivalent opt-level 3, thin LTO, 16 codegen units, and disabled overflow
+checks/debug assertions. Build CPUs excluded 14/15.
 
-## Phase evidence
+CPU 14, its flock lock, one compiler thread, warm per-binary runtime caches,
+RSS-correct `spawnrss`; randomized order, 101 samples per binary per window.
+CPU is the median of individual user+sys sums, in milliseconds:
 
-Release CLI, CPU 14 under its shared flock; 51 warm-cache print(0) runs.
-Means in milliseconds; user/sys partitions vary substantially between runs.
-
-| Phase | Wall | User | Sys | Minor faults |
+| Window | Baseline CPU | Candidate CPU | Change | Supplied main CPU |
 | --- | ---: | ---: | ---: | ---: |
-| Guest-thread entry | 0.091 | 0.026 | 0.063 | 18.9 |
-| Engine / CLI setup | 0.114 | 0.038 | 0.076 | 36.2 |
-| Program native | 0.284 | 0.134 | 0.146 | 41.8 |
-| Runtime native | 1.490 | 1.060 | 0.411 | 313.3 |
-| Instantiate | 0.492 | 0.298 | 0.188 | 89.5 |
-| Top level / linking / initialization | 0.943 | 0.704 | 0.226 | 158.4 |
-| Stores released | 0.096 | 0.059 | 0.037 | 2.5 |
-| Command complete | 0.278 | 0.188 | 0.086 | 0.0 |
-| Guest-thread joined | 0.053 | 0.035 | 0.018 | 1.0 |
+| Initial 1 | 7.919 | 7.949 | +0.38% | 7.673 |
+| Initial 2 | 7.924 | 7.896 | -0.35% | 7.703 |
+| Repeat 1, own builds finished | 7.487 | 7.523 | +0.48% | 7.294 |
+| Repeat 2, own builds finished | 7.415 | 7.458 | +0.58% | 7.338 |
 
-The old memory report alone measured 1.71 ms CPU and 71 faults in one diagnostic
-run, previously charged to store release. It is absent from CPU-only mode.
+Repeat-2 wall medians were 8.416 / 8.438 / 8.385 ms respectively. Startup
+instructions fell **29.312M -> 26.486M (-9.64%)**, 11 repetitions. User cycles
+fell 14.963M -> 14.273M in the repeat, but neither proves a total CPU win.
+Process faults stayed about 1,285 / 1,289; they are not this lane's goal.
 
-A baseline `perf record -e page-faults:u -c 1 --call-graph fp
---user-callchains` capture has 1,225 faults, 319 at loader relocation. Remaining
-leaf sites include funcref initialization (29), module deserialization (25),
-type-slice cloning (23), string-pool decoding (19), and type registration (17).
-These are faulting instruction sites, not uniquely attributed allocation bytes;
-this ordinary release build does not provide complete Rust caller chains.
-Loader/file-backed memory was not optimized.
+`FERROSCRIPT_LOAD_CPU=1`, 31 warm runs, repeat-window mean runtime-native CPU:
+**1.605 -> 1.356 ms**; supplied main **1.546 ms**. Initial means were
+1.733 -> 1.466 ms. Later phase timings offset the reduction; its exact cause was
+not isolated. Internal diagnostics, 31 runtime-module samples, median wall ms:
 
-## Rejected tuning
-
-All knobs below were temporary and are removed. Randomized, interleaved 101-run
-windows on locked CPU 14, warm runtime caches; CLI print(0) medians:
-
-| Reservation experiment | Wall ms | CPU ms |
+| Work | Baseline | Candidate |
 | --- | ---: | ---: |
-| Default | 8.698 | 7.543 |
-| 64 MiB reservation, 16 MiB growth | 8.419 | 7.350 |
-| 64 KiB guard | 8.672 | 7.415 |
-| Small reservation and guard | 8.463 | 7.341 |
-| Explicit traps, zero reservation/guard | 8.785 | 7.547 |
+| Module information | 0.549 | 0.372 |
+| Function tables | 0.144 | 0.058 |
+| Type decoding | 0.137 | 0.139 |
+| Type registration/canonicalization | 0.631 | 0.657 |
 
-The ~0.2 ms differences do not justify altered bounds-check generation or
-memory-growth tradeoffs. Disabling allocator background threads saved 0.140 ms
-CPU; limiting them to one saved 0.104 ms. One arena saved 0.025 ms; a larger
-thread cache cost 0.132 ms. No allocator policy change is retained.
-Skipping guest TLS destruction via process exit also failed: normal / early
-exit wall **7.626 / 7.652 ms**, CPU **6.723 / 6.731 ms** (101 interleaved runs).
-Normal TLS teardown is already cheap; explicit process exit is removed.
+The <=0.5 ms phase, <=4 ms CLI CPU and <=7 ms Bowser wall targets remain unmet.
+Type registration remains substantial even after the decoding reduction.
 
-## Validation and remaining work
+`vs-quickjs.py`, seven runs: Bowser print wall baseline/candidate/main was
+13.957 / 13.937 / 13.882 ms. Page wall was 179.964 / 167.474 / 175.706 ms;
+these sequential windows do not establish a paired page win. Page least RSS
+was 66,248 / 66,104 / 65,892 KiB. No small RSS difference is claimed as a win.
 
-Artifacts and raw measurements are under `target/startup-reserve/`.
-Same-source control is the unmodified merged head. Supplied main binaries are
-`/data/ferro-agents/probes/{ferroscript-main,tier0_prepare-main}`.
+`prepare-measure.py`, three repetitions: matched base.js CLI instructions
+908.998M -> 908.822M; Bowser 909.006M -> 908.895M. TypeScript CLI
+1,377.058M -> 1,377.056M; Bowser 1,377.151M -> 1,376.853M. Supplied main was
+895.718M / 895.610M and 1,351.725M / 1,351.488M respectively; that common
+excess also exists in the baseline. Page instructions were not measured.
 
-First disabled-diagnostic window, 101 randomized interleaved runs:
-control / candidate / main CLI wall **7.822 / 7.359 / 7.816 ms**, CPU
-**6.896 / 6.416 / 6.887 ms**. This timing gap is not attributed to an optimization:
-whole-process instructions are **28.097M / 28.113M / 28.096M** (21 repetitions).
-CLI size increases 9,344 bytes. Small-process RSS is noisy; no RSS win is claimed.
-A second 101-run window gives control / candidate / main wall
-**8.343 / 8.281 / 8.317 ms**, CPU **7.303 / 7.232 / 7.273 ms**: the apparent
-first-window gain does not repeat. No startup speedup is claimed.
+`rss-measure.py`, seven runs: matched base.js 59,244 -> 59,100 KiB; TypeScript
+83,088 -> 82,304 KiB. A separate main comparison yielded 62,204 -> 63,152 KiB
+and 86,384 -> 87,096 KiB. These windows do not establish an RSS improvement.
 
-Page instructions, three cold-script/warm-runtime runs: main **1,194.761M**,
-candidate **1,194.860M** (+0.0083%). The seven-run vs-QuickJS window gives
-main / candidate / QuickJS page wall **178 / 177 / 178–179 ms**. Candidate
-Bowser print(0) remains **13 ms** wall versus QuickJS **2 ms**.
+## Correctness and handoff
 
-`prepare-measure.py`, CPU 15, three repetitions, Bowser preparation instructions:
-base.js **901.333M -> 901.429M** (+0.011%); TypeScript
-**1,355.718M -> 1,355.684M** (-0.003%). CLI windows also differ below 0.01%.
-`rss-measure.py`, CPU 15, seven interleaved repetitions, main -> candidate least
-peak KiB: base.js **65,328 -> 63,436**, TypeScript **89,496 -> 87,380**.
-These gaps are within host noise; the earlier vs-QuickJS window had the opposite
-RSS ordering. A discarded RSS run used a relative cache path and recompiled the
-runtime. Only the absolute-path, warmed-cache repeat is used here.
+All six focused metadata unit tests passed, covering frozen-pool validation,
+mutation/clone/reload, sparse function locations, Unicode/missing function
+names and recursive type reload/link/release. The initial filter was mistakenly
+passed before `--`; the wrapper ran the broader library suite: 452 passed,
+four failed, 22 ignored. Failures were old string-pool binary fixtures and an
+artifact-version assertion. The correctly filtered rerun passed 6/6. Those
+fixture updates were not pursued because the experiment was withdrawn.
 
-The existing CLI regression
-`run_runs_several_scripts_as_a_page_of_cached_script_units` passes. Direct smoke
-checks preserve exact stdout with diagnostics off and in both diagnostic modes;
-the disabled stderr is empty, CPU-only output has no mapping/RSS report, and
-legacy `scripts/bench.py` RSS regex parsing succeeds. `git diff --check` and
-`scripts/agents.py check --path .` pass. No checkpoint gates/full corpora run.
-No JS semantics changed; suggested Test262 smoke: `built-ins/Reflect/apply`.
+No Test262 was run. No Test262 directory selection is needed for this docs-only
+submission. Runtime source was restored exactly before handoff; diff whitespace
+and `scripts/agents.py check --path .` checks pass.
 
-Next: investigate allocation/copy work in native runtime metadata loading,
-now the largest measured phase. Preserve arbitrary Wasmtime types and artifact
-compatibility. Profile a specific representation before changing it; smaller
-reservations and skipping thread cleanup do not offer the required gain.
+The session did **not** achieve the required 2% CLI startup CPU improvement.
+Park the lane. Do not ship the serialization changes based on instruction or
+phase-local improvements alone. A future attempt would need evidence that
+reducing type registration or truly borrowing larger metadata arrays improves
+whole-process CPU, including later execution and teardown.

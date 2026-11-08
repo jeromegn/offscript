@@ -1827,7 +1827,7 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     digest.update(format!("ferroscript lazy {VERSION} {} {:03x} {} {}", variant.name(), option_bits(options), lazy.batch_bytes, lazy.min_bytes));
     // Keep the frontend revision separate from shared policy revisions so
     // parallel lanes can invalidate their caches without replacing this tag.
-    digest.update(b" tier0-oxc-eval-callable-shapes-v9\0");
+    digest.update(b" tier0-oxc-eval-literal-recipes-v11\0");
     if let Some(threshold) = lazy.tier_threshold {
         digest.update(b" tier0-stream-packet-facts-v110\0");
         digest.update(threshold.to_le_bytes());
@@ -3548,7 +3548,7 @@ impl Runtime {
         if shell && request.kind == DynamicKind::Script && lazy.is_some_and(|policy| policy.tier_threshold.is_some_and(|t| t != 0)) {
             return Err(DynamicError::Unsupported("tiered script preparation attempted native frontend".into()));
         }
-        // Oxc owns helper-free callable evals. The checked catalog decides
+        // Oxc owns callable evals with closure/literal helpers. The checked catalog decides
         // which shapes need the general outliner and creation environment.
         if matches!(request.kind, DynamicKind::Eval | DynamicKind::DirectEval)
             && lazy.is_some_and(|policy| policy.tier_threshold.is_some_and(|t| t != 0))
@@ -3984,7 +3984,7 @@ fn compile_dynamic_unit(
                     if crate::oxc_native::stats() { eprintln!("ferroscript-oxc-native: tiered-eval=oxc bodies={}", bodies.len()); }
                     let source_identity = script.source_identity();
                     identity = Some(source_identity);
-                    translator.oxc_lazy_candidates = time("eval lazy selection", || crate::lazy::oxc::select_leaf_eval(
+                    translator.oxc_lazy_candidates = time("eval lazy selection", || crate::lazy::oxc::select_eval(
                         &script.catalog, bodies, text.parsed, source_identity, options, &mut translator.interner, &mut selection));
                 }
             } else if matches!(request.kind, DynamicKind::Eval | DynamicKind::DirectEval | DynamicKind::ScopedFunction) {

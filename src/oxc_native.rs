@@ -25,7 +25,7 @@ pub(crate) struct Script<'a> {
     retain_source: bool,
     pub features: Option<[bool; 4]>,
     identity: Option<(u64, u32)>,
-    pub tiered_eval: Option<Vec<crate::tier0::LeafEvalBody>>,
+    pub tiered_eval: Option<Vec<crate::tier0::EvalBody>>,
 }
 
 impl<'a> Script<'a> {
@@ -109,14 +109,14 @@ impl<'a> Script<'a> {
         } else { (FunctionCatalog::build(source, &parsed.program, checked.semantic.scoping()), None) };
         catalog.inherit_context(context);
         let tiered_eval = if tiered {
-            // Reject before lowering any IR. The compatibility outliner still
-            // owns creation, pattern and native-island helpers.
+            // Reject before lowering any IR. Contextual native islands
+            // still require the compatibility outliner.
             // A derived caller's `this` may still be in its TDZ. Such arrows
             // need the caller's shared lexical cell, not an eagerly bound value.
             if context.super_call && catalog.functions.iter().any(|f| f.kind == Kind::Arrow && f.needs_this) {
                 return Ok(None);
             }
-            let Some(bodies) = crate::tier0::leaf_eval_bodies(&parsed.program, checked.semantic.scoping(), &catalog) else { return Ok(None) };
+            let Some(bodies) = crate::tier0::eval_bodies(&parsed.program, checked.semantic.scoping(), &catalog) else { return Ok(None) };
             Some(bodies)
         } else { None };
         Ok(Some(Self { program: parsed.program, catalog, source, static_names, retain_source: true, features, identity: None, tiered_eval }))
@@ -321,7 +321,7 @@ pub(crate) fn metadata(
         impl Templates<'_> {
             fn deferred(&self, scope: oxc_syntax::scope::ScopeId) -> bool {
                 let function = self.catalog.scopes[scope.index()].function as usize;
-                self.deferred.contains_key(&self.catalog.functions[function].start.byte)
+                self.deferred.get(&self.catalog.functions[function].start.byte).is_some_and(|candidate| !candidate.outline)
             }
         }
         impl<'a> Visit<'a> for Templates<'_> {
@@ -403,15 +403,16 @@ pub(crate) fn metadata(
         .enumerate()
         .skip(root + 1)
         .filter_map(|(index, f)| {
-            // Deferred owners do not emit their children in this unit. Avoid
-            // allocating plans and guest source descriptors for those bodies.
-            let lazy = translator.oxc_lazy_candidates.contains_key(&f.start.byte);
+            // Only owners without creation recipes hide their children.
+            // Outlined eval children share this compile-local metadata.
+            let candidate = translator.oxc_lazy_candidates.get(&f.start.byte);
+            let lazy = candidate.is_some();
             if !deferred.is_empty() {
                 // A computed key executes outside its method's body, even
                 // though their source ranges overlap. Catalog ancestry, not
                 // byte containment, determines which owner emits a closure.
                 let hidden = f.parent.is_some_and(|parent| deferred[parent as usize]);
-                deferred[index] = hidden || lazy;
+                deferred[index] = hidden || candidate.is_some_and(|candidate| !candidate.outline);
                 if hidden { return None; }
             }
             let constructor =

@@ -18,6 +18,8 @@ mod chain;
 mod assign_pattern;
 #[path = "oxc_data.rs"]
 mod data;
+#[path = "oxc_creations.rs"]
+mod creations;
 
 enum ClassBody<'a, 'b> {
     Fields(&'b Class<'a>, bool, &'b [(u32, i32)]),
@@ -1941,8 +1943,27 @@ impl WasmTranslator {
         } else {
             vec![]
         };
-        let (body, site) = if let Some(candidate) = self.oxc_lazy_candidates.remove(&start) {
-            self.oxc_lazy_stub(candidate, name.as_deref(), plan.strict, plan.site)
+        let (body, site) = if let Some(mut candidate) = self.oxc_lazy_candidates.remove(&start) {
+            let first = self.tier0_creators.len();
+            let owner = candidate.candidate.candidate;
+            let outline = candidate.outline;
+            let requests = std::mem::take(&mut candidate.candidate.islands);
+            // Reserve the owner's namespace before any template helper emits.
+            // Its interpreter helper and later native body must share the site.
+            let result = self.oxc_lazy_stub(candidate, name.as_deref(), plan.strict, plan.site);
+            if outline {
+                // Creation callers identify this body by the final entry. Move
+                // its name around the walk without cloning or changing the IR.
+                let body = self.translated_functions.pop().unwrap();
+                self.outline_oxc_creations(owner, f, plan.strict, &requests);
+                self.translated_functions.push(body);
+            }
+            if self.source_table.records_origins() {
+                for creator in self.tier0_creators[first..].iter().filter(|creator| creator.owner == owner) {
+                    self.source_table.record_derived_function(&result.0, &creator.helper);
+                }
+            }
+            result
         } else { (self.oxc_body(
             f,
             Environment {
@@ -4408,18 +4429,21 @@ impl WasmTranslator {
         }
         c
     }
-    fn oxc_tagged(&mut self, e: &TaggedTemplateExpression<'_>, tail: Option<&str>) -> InstructionsList {
-        let (mut code, callee, call_this, _) = self.oxc_callee(&e.tag);
+    fn oxc_template_object(&mut self, e: &TaggedTemplateExpression<'_>) -> (String, InstructionsList) {
         let at = self.oxc_templates.binary_search_by_key(&e.quasi.span.start, |&(start, _)| start)
             .expect("catalog template offset");
         let offset = self.oxc_templates[at].1;
-        let (site, initialize) = self.emit_template_object_at(u64::from(e.quasi.span.start), Some(offset), e.quasi.quasis.len(), |translator, index| {
+        self.emit_template_object_at(u64::from(e.quasi.span.start), Some(offset), e.quasi.quasis.len(), |translator, index| {
             let quasi = &e.quasi.quasis[index];
             let raw = translator.oxc_units(quasi.value.raw.encode_utf16());
             let cooked = quasi.value.cooked.map_or_else(|| vec![W::ref_null_any()],
                 |cooked| translator.oxc_units(cooked.encode_utf16()));
             (raw, cooked)
-        });
+        })
+    }
+    fn oxc_tagged(&mut self, e: &TaggedTemplateExpression<'_>, tail: Option<&str>) -> InstructionsList {
+        let (mut code, callee, call_this, _) = self.oxc_callee(&e.tag);
+        let (site, initialize) = self.oxc_template_object(e);
         code.extend(initialize);
         let args = self.current_function().add_local("$tag_args", WasmType::ref_null("$JSArgs"));
         let value = self.current_function().add_local("$tag_arg", WasmType::Anyref);

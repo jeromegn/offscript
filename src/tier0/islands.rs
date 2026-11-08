@@ -224,7 +224,7 @@ pub(super) struct Plan {
     pub closures: bool,
     pub lexical: bool,
     pub patterns: bool,
-    pub declarations: HashMap<u32, u32>,
+    pub declarations: bool,
     facts: bool,
 }
 impl Plan {
@@ -234,7 +234,7 @@ impl Plan {
             sites: HashMap::new(),
             counts: [0; 15],
             closures: false, lexical: false, patterns: false,
-            declarations: HashMap::new(), facts: true,
+            declarations: false, facts: true,
         }
     }
     fn site(&mut self, span: oxc_span::Span, kind: u8) {
@@ -281,8 +281,7 @@ impl<'a> Visit<'a> for Plan {
     fn visit_variable_declaration(&mut self, v: &VariableDeclaration<'a>) {
         let island = variable_island(v);
         if self.facts {
-            let ordinal = self.declarations.len() as u32;
-            self.declarations.insert(v.span.start, ordinal);
+            self.declarations = true;
             if island { self.closures = true; }
             else {
                 self.patterns |= v.declarations.iter().any(|d| !matches!(d.id, BindingPattern::BindingIdentifier(_)));

@@ -338,6 +338,7 @@ impl Body {
     }
     fn preparation_cost(&self) -> usize { self.deferred.unwrap_or(self.code.len()) }
     pub(crate) fn constructor(&self) -> u8 { self.constructor }
+    pub(crate) fn needs_creations(&self) -> bool { !self.creations.is_empty() || !self.islands.is_empty() }
     pub(crate) fn island_requests(&self) -> Vec<(u8, u32)> {
         self.islands.iter().map(|&(_, kind, ordinal, _, _)| (kind, ordinal)).collect()
     }
@@ -415,7 +416,7 @@ struct Emitter<'a, 's> {
     catch_names: Vec<&'a str>,
     declarations: FastSet<u32>,
     environments: Vec<usize>,
-    declaration_ordinals: FastMap<u32, u32>,
+    body_declarations: bool,
     island_sites: FastMap<u32, (u8, u32, u32)>,
     name_indices: name_indices::NameIndices<'a>,
     next: u16,
@@ -2456,20 +2457,20 @@ struct FunctionInput<'a> {
     plan: bool,
     script: bool,
 }
-pub(crate) struct LeafEvalBody {
+pub(crate) struct EvalBody {
     pub start: u32,
     pub expression: bool,
     pub body: Body,
 }
 
-/// Callable evals with no outliner work can reuse the checked Oxc owner.
+/// Callable evals with closure/literal recipes reuse the checked Oxc owner.
 /// No source copies, secondary parse or compatibility scope graph are needed.
-pub(crate) fn leaf_eval_bodies<'a>(program: &Program<'a>, scopes: &oxc_semantic::Scoping, catalog: &crate::function_catalog::FunctionCatalog) -> Option<Vec<LeafEvalBody>> {
+pub(crate) fn eval_bodies<'a>(program: &Program<'a>, scopes: &oxc_semantic::Scoping, catalog: &crate::function_catalog::FunctionCatalog) -> Option<Vec<EvalBody>> {
     use oxc_ast_visit::Visit;
     use crate::function_catalog::Kind;
     if !catalog.classes.is_empty() || catalog.functions.iter().skip(1).any(|f|
         !matches!(f.kind, Kind::Function | Kind::Arrow | Kind::Method | Kind::Getter | Kind::Setter)
-            || f.parent != Some(0) || f.asynchronous || f.direct_eval || f.with || f.super_property || f.super_call
+            || f.asynchronous || f.direct_eval || f.with || f.super_property || f.super_call
             || f.kind == Kind::Arrow && f.new_target
             || catalog.scopes[f.scope as usize].in_with) {
         return None;
@@ -2478,7 +2479,7 @@ pub(crate) fn leaf_eval_bodies<'a>(program: &Program<'a>, scopes: &oxc_semantic:
     struct Collect<'s> {
         scopes: &'s oxc_semantic::Scoping,
         catalog: &'s crate::function_catalog::FunctionCatalog,
-        bodies: Vec<LeafEvalBody>,
+        bodies: Vec<EvalBody>,
         failed: bool,
     }
     impl<'a> Visit<'a> for Collect<'_> {
@@ -2502,7 +2503,8 @@ pub(crate) fn leaf_eval_bodies<'a>(program: &Program<'a>, scopes: &oxc_semantic:
             }
             oxc_ast_visit::walk::walk_object_property(self, property);
         }
-        fn visit_function(&mut self, function: &Function<'a>, _: oxc_syntax::scope::ScopeFlags) {
+        #[inline(never)]
+        fn visit_function(&mut self, function: &Function<'a>, flags: oxc_syntax::scope::ScopeFlags) {
             if self.failed { return; }
             let body = emit_function(function, function.r#type != FunctionType::FunctionDeclaration, self.scopes, self.catalog, 0, false);
             // Object methods are keyed by the complete property, including its
@@ -2510,19 +2512,22 @@ pub(crate) fn leaf_eval_bodies<'a>(program: &Program<'a>, scopes: &oxc_semantic:
             let owner = self.catalog.scopes[function.scope_id.get().unwrap().index()].function;
             self.record(self.catalog.functions[owner as usize].start.byte,
                 function.r#type != FunctionType::FunctionDeclaration, body);
+            if !self.failed { oxc_ast_visit::walk::walk_function(self, function, flags); }
         }
+        #[inline(never)]
         fn visit_arrow_function_expression(&mut self, function: &ArrowFunctionExpression<'a>) {
             if self.failed { return; }
             let body = emit_arrow(function, self.scopes, self.catalog, false);
             self.record(function.span.start, true, body);
+            if !self.failed { oxc_ast_visit::walk::walk_arrow_function_expression(self, function); }
         }
     }
     impl Collect<'_> {
         fn record(&mut self, start: u32, expression: bool, body: std::result::Result<Body, &'static str>) {
             match body {
-                Ok(body) if body.creations.is_empty() && body.patterns.is_empty() && body.islands.is_empty()
+                Ok(body) if body.patterns.is_empty() && body.islands.iter().all(|site| matches!(site.1, 0 | 14))
                     && body.regexps.is_empty() && body.templates.is_empty() && body.class_sources.is_empty() => {
-                    self.bodies.push(LeafEvalBody { start, expression, body });
+                    self.bodies.push(EvalBody { start, expression, body });
                 }
                 _ => self.failed = true,
             }
@@ -2530,8 +2535,8 @@ pub(crate) fn leaf_eval_bodies<'a>(program: &Program<'a>, scopes: &oxc_semantic:
     }
     let mut collect = Collect { scopes, catalog, bodies: Vec::with_capacity(catalog.functions.len() - 1), failed: false };
     collect.visit_program(program);
-    // A selected owner with nested functions is rejected above. This also
-    // proves that every callable is represented before any IR is changed.
+    // Every callable must be represented before any IR changes. Outlined
+    // children keep their own interpreter body and promotion descriptor.
     (!collect.failed && collect.bodies.len() + 1 == catalog.functions.len()).then_some(collect.bodies)
 }
 
@@ -2670,9 +2675,24 @@ fn emit_body_consuming<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>
         }
     }
     let mut arguments = Arguments { scopes, root: scope_id, arrows: 0, observed: false, captured: false };
+    // The catalog includes implicit arguments references propagated through
+    // arrows. An unused implicit binding proves this scan would find nothing.
+    // Explicitly shadowed/synthetic bindings keep the precise scope walk.
+    let unused_arguments = !arrow && scope_id.and_then(|id| {
+        let scope = fields.scopes.get(id.index())?;
+        fields.functions.get(scope.function as usize).filter(|function| function.scope as usize == id.index()
+            && function.start.byte == span.start && function.end.byte == span.end)
+    }).is_some_and(|function| function.simple_parameters && function.implicit_arguments && !function.needs_arguments);
+    #[cfg(test)]
+    if unused_arguments {
+        arguments.visit_formal_parameters(params);
+        if let Some(statements) = statements { for statement in statements { arguments.visit_statement(statement); } }
+        if let Some(expression) = expression { arguments.visit_expression(expression); }
+        assert!(!arguments.observed && !arguments.captured, "unused arguments catalog proof");
+    }
     // Arrows (including script roots) never own arguments. Every consumer
     // of these facts is guarded by !arrow, so their scan would be unused.
-    let parameter_arguments = if !arrow {
+    let parameter_arguments = if !arrow && !unused_arguments {
         arguments.visit_formal_parameters(params);
         let parameter_arguments = arguments.observed;
         if let Some(statements) = statements { for statement in statements { arguments.visit_statement(statement); }; }
@@ -2697,7 +2717,7 @@ fn emit_body_consuming<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>
         if let Some(expression) = expression { island_plan.visit_expression(expression); }
     }
     #[cfg(test)] {
-        struct Creations { closures: bool, lexical: bool, patterns: bool, declarations: FastMap<u32, u32> }
+        struct Creations { closures: bool, lexical: bool, patterns: bool, declarations: bool }
         impl<'a> Visit<'a> for Creations {
             fn visit_statement(&mut self, s: &Statement<'a>) {
                 if islands::statement_kind(s).is_some() && islands::safe_statement(s) { self.closures = true; }
@@ -2715,22 +2735,21 @@ fn emit_body_consuming<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>
                 oxc_ast_visit::walk::walk_catch_clause(self, c);
             }
             fn visit_variable_declaration(&mut self, v: &VariableDeclaration<'a>) {
-                let ordinal = self.declarations.len() as u32;
-                self.declarations.insert(v.span.start, ordinal);
+                self.declarations = true;
                 if islands::variable_island(v) { self.closures = true; return; }
                 self.patterns |= v.declarations.iter().any(|d| !matches!(d.id, BindingPattern::BindingIdentifier(_)));
                 self.lexical |= v.kind != VariableDeclarationKind::Var;
                 oxc_ast_visit::walk::walk_variable_declaration(self, v);
             }
         }
-        let mut creations = Creations { closures: false, lexical: false, patterns: false, declarations: FastMap::new() };
+        let mut creations = Creations { closures: false, lexical: false, patterns: false, declarations: false };
         if let Some(statements) = statements { for statement in statements { creations.visit_statement(statement); } }
 
         if let Some(expression) = expression { creations.visit_expression(expression); }
         // Parameter-created closures must see only the parameter environment.
         // Until a separate var environment is emitted, conservatively retain
         // native execution for defaults containing closures and body vars.
-        let mut parameter_creations = Creations { closures: false, lexical: false, patterns: false, declarations: FastMap::new() };
+        let mut parameter_creations = Creations { closures: false, lexical: false, patterns: false, declarations: false };
         parameter_creations.visit_formal_parameters(params);
         assert_eq!(parameter_closures, parameter_creations.closures);
         creations.closures |= parameter_closures;
@@ -2831,7 +2850,7 @@ fn emit_body_consuming<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>
         catch_names: Vec::new(),
         declarations: FastSet::new(),
         environments: Vec::new(),
-        declaration_ordinals: std::mem::take(&mut island_plan.declarations),
+        body_declarations: island_plan.declarations,
         island_sites: island_plan.sites,
         name_indices: stable_source.map_or_else(name_indices::NameIndices::default, name_indices::NameIndices::stable),
         next: 0,
@@ -3008,7 +3027,7 @@ fn emit_body_consuming<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>
             emitter.scope_bindings.truncate(write);
         }
         if non_simple && (dynamic.0 || emitter.body.scope_keys[parameter_bindings..].iter().any(|key| parameter_reads.contains(key))
-            || (parameter_closures && (emitter.body.scope_keys.len() > parameter_bindings || !emitter.declaration_ordinals.is_empty()
+            || (parameter_closures && (emitter.body.scope_keys.len() > parameter_bindings || emitter.body_declarations
                 || statements.iter().any(|s| statement_function(s).is_some())))) {
             // Parameter-created closures capture this environment before body
             // vars exist. Body vars/lexicals get a child environment; a var

@@ -29,50 +29,83 @@ impl StaticNames {
 /// Union statement-local prefixes without allocating a UTF-16 buffer for every
 /// repeated short spelling. The final ordering is still the placement ABI's
 /// UTF-16 ordering. All retained names belong to this preparation transaction.
-#[derive(Default)]
-pub(crate) struct StaticNameSet {
+pub(crate) struct StaticNameSet<'a> {
+    source: &'a str,
+    decoded: &'a oxc_allocator::Allocator,
     tiny: u128,
-    ascii: HashSet<compact_str::CompactString>,
+    pairs: [u128; 128],
+    ascii: HashSet<&'a str>,
     wide: HashSet<Vec<u16>>,
 }
-impl StaticNameSet {
+impl<'a> StaticNameSet<'a> {
+    pub(crate) fn new(source: &'a str, decoded: &'a oxc_allocator::Allocator) -> Self {
+        Self { source, decoded, tiny: 0, pairs: [0; 128], ascii: HashSet::default(), wide: HashSet::default() }
+    }
     fn units(&mut self, units: Vec<u16>) {
         if units.len() == 1 && units[0] < 128 { self.tiny |= 1 << units[0]; return; }
+        if let [a, b] = units.as_slice() && a | b < 128 {
+            self.pairs[*a as usize] |= 1 << b;
+            return;
+        }
         if units.iter().all(|&u| u < 128) {
             let mut text = compact_str::CompactString::with_capacity(units.len());
             for unit in units { text.push(char::from(unit as u8)); }
-            self.ascii.insert(text);
+            self.insert(&text);
         } else { self.wide.insert(units); }
     }
     fn insert(&mut self, name: &str) {
+        match name.as_bytes() {
+            [a] => { self.tiny |= 1 << a; return; }
+            [a, b] if a | b < 128 => { self.pairs[*a as usize] |= 1 << b; return; }
+            _ => {}
+        }
         if name.is_ascii() {
-            // Minified locals dominate repeated spellings. A one-byte name
-            // needs neither hashing nor an owned key until final placement.
-            if name.len() == 1 { self.tiny |= 1 << name.as_bytes()[0]; return; }
-            // Long repeated spellings must not allocate an owned string just
-            // to discover that the transaction already retains this name.
-            if !self.ascii.contains(name) { self.ascii.insert(name.into()); }
+            if !self.ascii.contains(name) {
+                // Most spellings already belong to the immutable source. The
+                // parser's decoded spellings can die with its statement arena,
+                // so copy those misses into this transaction's lazy arena.
+                let start = (name.as_ptr() as usize).wrapping_sub(self.source.as_ptr() as usize);
+                let borrowed = start.checked_add(name.len()).and_then(|end| self.source.get(start..end));
+                self.ascii.insert(borrowed.unwrap_or_else(|| self.decoded.alloc_str(name)));
+            }
         }
         else { self.wide.insert(name.encode_utf16().collect()); }
     }
-    pub(crate) fn include_names<'a>(&mut self, names: impl IntoIterator<Item = &'a str>) {
+    pub(crate) fn include_names<'s>(&mut self, names: impl IntoIterator<Item = &'s str>) {
         for name in names { self.insert(name); }
     }
-    pub(crate) fn finish(mut self) -> StaticNames {
-        while self.tiny != 0 {
-            let byte = [self.tiny.trailing_zeros() as u8];
-            self.tiny &= self.tiny - 1;
-            self.ascii.insert(std::str::from_utf8(&byte).unwrap().into());
+    pub(crate) fn finish(self) -> StaticNames {
+        // Minified locals repeat across statement groups. Union one- and
+        // two-byte ASCII names without hashing, then materialize each once.
+        // The pair bitmap costs a fixed 2 KiB for this transaction only.
+        let short = self.tiny.count_ones() as usize
+            + self.pairs.iter().map(|bits| bits.count_ones() as usize).sum::<usize>();
+        fn bytes(mut bits: u128) -> impl Iterator<Item = u8> {
+            std::iter::from_fn(move || {
+                if bits == 0 { return None; }
+                let byte = bits.trailing_zeros() as u8;
+                bits &= bits - 1;
+                Some(byte)
+            })
         }
+        let count = self.ascii.len() + short;
+        let tiny = bytes(self.tiny).map(|byte| ([byte, 0], 1u8));
+        let pairs = self.pairs.into_iter().enumerate().flat_map(|(first, bits)| bytes(bits)
+            .map(move |last| ([first as u8, last], 2u8)));
+        let mut short_names = Vec::with_capacity(short);
+        short_names.extend(tiny.chain(pairs));
+        let ascii = self.ascii.into_iter().chain(short_names.iter()
+            .map(|(bytes, len)| std::str::from_utf8(&bytes[..*len as usize]).unwrap()));
         if self.wide.is_empty() {
-            // Sort ASCII spellings directly. Do not decode both operands into
-            // temporary UTF-16 buffers on every comparison.
-            let mut names: Vec<_> = self.ascii.into_iter().collect();
+            // Sort borrowed spellings, then materialize each output once. The
+            // short-name buffers and source/decoded arena stay live until then.
+            let mut names = Vec::with_capacity(count);
+            names.extend(ascii);
             names.sort_unstable();
-            StaticNames::Ascii(names.into_iter().map(|name| StaticName::ascii(&name)).collect())
+            StaticNames::Ascii(names.into_iter().map(StaticName::ascii).collect())
         } else {
-            let mut names: Vec<_> = self.ascii.into_iter().map(|name| name.encode_utf16().collect())
-                .chain(self.wide).collect();
+            let mut names = Vec::with_capacity(count + self.wide.len());
+            names.extend(ascii.map(|name| name.encode_utf16().collect()).chain(self.wide));
             names.sort_unstable();
             StaticNames::Utf16(names)
         }
@@ -155,7 +188,7 @@ impl<'a> PreparationNames<'a> {
     }
 }
 
-struct Build<'s, 'a> {
+struct Build<'s, 'a, const DESCRIPTORS: bool> {
     source: &'s str,
 
     catalog: FunctionCatalog,
@@ -175,7 +208,7 @@ struct Build<'s, 'a> {
     preparsed_scopes: &'a [oxc_ast::preparse::ScopeSummary<'a>],
     streamed_statements: Option<(Option<u32>, oxc_ast::preparse::Statements<'a>)>,
 }
-impl<'s, 'a: 's> Build<'s, 'a> {
+impl<'s, 'a: 's, const DESCRIPTORS: bool> Build<'s, 'a, DESCRIPTORS> {
     fn static_name(&mut self, name: &'a str) {
         if let Some(names) = &mut self.static_names { names.values.insert(name); }
     }
@@ -310,7 +343,7 @@ impl<'s, 'a: 's> Build<'s, 'a> {
         }
     }
 }
-impl<'s, 'a: 's> Visit<'a> for Build<'s, 'a> {
+impl<'s, 'a: 's, const DESCRIPTORS: bool> Visit<'a> for Build<'s, 'a, DESCRIPTORS> {
     fn visit_program(&mut self, program: &Program<'a>) {
         if let Some((None, statements)) = self.streamed_statements {
             debug_assert!(program.body.is_empty());
@@ -574,11 +607,12 @@ impl<'s, 'a: 's> Visit<'a> for Build<'s, 'a> {
                         .semantic
                         .scope_ancestors(declaration)
                         .any(|id| id.index() as u32 == f.scope);
+                    // Annex B can represent the root var copy as a function
+                    // symbol. Where an implicit arguments binding exists,
+                    // this aliases it just like a var declaration.
+                    let flags = self.semantic.symbol_flags(symbol);
                     let var_alias = declaration.index() as u32 == f.scope
-                        && self
-                            .semantic
-                            .symbol_flags(symbol)
-                            .is_function_scoped_declaration()
+                        && (flags.is_function_scoped_declaration() || flags.is_function())
                         && !self.catalog.bindings[symbol.index()].parameter;
                     within && !var_alias
                 });
@@ -602,7 +636,6 @@ impl<'s, 'a: 's> Visit<'a> for Build<'s, 'a> {
                 self.catalog.bindings[symbol.index()].native_capture = true;
             }
         }
-        let name = self.name(id.name.as_str());
         let current = self.current();
         // Mark delayed initializer captures now; ordinary capture flags use
         // scope owners after the whole walk, including parameter references.
@@ -616,11 +649,11 @@ impl<'s, 'a: 's> Visit<'a> for Build<'s, 'a> {
                 }
             }
         }
-        if scope.is_none_or(|scope| self.catalog.scopes[scope as usize].function != current) {
-            self.buffers.references.push((
-                current,
-                Capture::new(name, binding, scope),
-            ));
+        if DESCRIPTORS {
+            let name = self.name(id.name.as_str());
+            if scope.is_none_or(|scope| self.catalog.scopes[scope as usize].function != current) {
+                self.buffers.references.push((current, Capture::new(name, binding, scope)));
+            }
         }
         if implicit_arguments {
             if let Some(scope) = scope {
@@ -770,6 +803,18 @@ impl FunctionCatalog {
     pub fn build<'a>(source: &str, program: &'a Program<'a>, semantic: &Scoping) -> Self {
         Self::build_inner(source, program, semantic, None, false, &[], None).0
     }
+    pub(crate) fn build_native_with_preparsed<'a>(source: &str, program: &'a Program<'a>, semantic: &Scoping,
+        packets: &'a [oxc_ast::preparse::ScopeSummary<'a>]) -> Self {
+        Self::build_inner(source, program, semantic, None, false, packets, None).0
+    }
+    /// First-call bytecode emission needs binding/capture flags, but neither
+    /// native descriptor capture lists nor scalar/UTF-16 source coordinates.
+    /// Its caller keeps the original program for native fallback/promotion.
+    pub(crate) fn build_deferred_emission<'a>(source: &str, program: &'a Program<'a>, semantic: &Scoping,
+        packets: &'a [oxc_ast::preparse::ScopeSummary<'a>]) -> Self {
+        let mut buffers = crate::preparation_memory::Catalog::new();
+        Self::build_reusing::<false>(source, program, semantic, None, false, packets, None, Self::default(), &mut buffers).0
+    }
     /// Preparation also needs names from cold bodies. Borrow and deduplicate
     /// their spellings during the catalog walk; no strings escape the arena.
     pub fn build_native_with_names<'a>(source: &str, program: &'a Program<'a>, semantic: &Scoping) -> (Self, PreparationNames<'a>) {
@@ -796,17 +841,17 @@ impl FunctionCatalog {
     }
     fn build_inner<'a>(source: &str, program: &'a Program<'a>, semantic: &Scoping, static_names: Option<PreparationNames<'a>>, direct: bool, preparsed_scopes: &'a [oxc_ast::preparse::ScopeSummary<'a>], streamed_statements: Option<(Option<u32>, oxc_ast::preparse::Statements<'a>)>) -> (Self, Option<PreparationNames<'a>>) {
         let mut buffers = crate::preparation_memory::Catalog::new();
-        Self::build_reusing(source, program, semantic, static_names, direct, preparsed_scopes, streamed_statements, Self::default(), &mut buffers)
+        Self::build_reusing::<true>(source, program, semantic, static_names, direct, preparsed_scopes, streamed_statements, Self::default(), &mut buffers)
     }
     pub(crate) fn build_streamed_reusing<'a>(source: &str, program: &'a Program<'a>, semantic: &Scoping,
         packets: &'a [oxc_ast::preparse::ScopeSummary<'a>], body: Option<u32>, statements: &'a [&'a Statement<'a>],
         catalog: Self, buffers: &mut crate::preparation_memory::CatalogBuffers,
     ) -> (Self, PreparationNames<'a>) {
-        let (catalog, names) = Self::build_reusing(source, program, semantic, Some(PreparationNames::default()), true,
+        let (catalog, names) = Self::build_reusing::<true>(source, program, semantic, Some(PreparationNames::default()), true,
             packets, Some((body, oxc_ast::preparse::Statements::Refs(statements))), catalog, buffers);
         (catalog, names.unwrap())
     }
-    fn build_reusing<'a>(source: &str, program: &'a Program<'a>, semantic: &Scoping, static_names: Option<PreparationNames<'a>>, direct: bool,
+    fn build_reusing<'a, const DESCRIPTORS: bool>(source: &str, program: &'a Program<'a>, semantic: &Scoping, static_names: Option<PreparationNames<'a>>, direct: bool,
         preparsed_scopes: &'a [oxc_ast::preparse::ScopeSummary<'a>], streamed_statements: Option<(Option<u32>, oxc_ast::preparse::Statements<'a>)>,
         catalog: Self, buffers: &mut crate::preparation_memory::CatalogBuffers,
     ) -> (Self, Option<PreparationNames<'a>>) {
@@ -818,7 +863,7 @@ impl FunctionCatalog {
         let unresolved = semantic.root_unresolved_references().len();
         let root_names = semantic.get_bindings(semantic.root_scope_id()).len() + unresolved;
         let name_capacity = root_names.max((semantic.symbols_len() + unresolved).min(256));
-        let mut build = Build {
+        let mut build = Build::<DESCRIPTORS> {
             source,
             catalog,
             semantic,
@@ -838,7 +883,7 @@ impl FunctionCatalog {
         // One cross-closure capture record at most per semantic reference.
         // Bound the cold reservation; warm workers already have the exact
         // high-water capacity. Avoid repeatedly moving the common 1 MiB table.
-        if semantic.references_len() > 4096 {
+        if DESCRIPTORS && semantic.references_len() > 4096 {
             build.buffers.references.reserve(semantic.references_len().min(65_536));
         }
         build.catalog.names.reserve(name_capacity);
@@ -987,70 +1032,72 @@ impl FunctionCatalog {
         for f in &mut build.catalog.functions {
             f.mapped_arguments = f.implicit_arguments && !f.strict && f.simple_parameters;
         }
-        let native_script_strict = build.catalog.functions[0].strict;
-        for binding in &mut build.catalog.bindings {
-            let scope = &build.catalog.scopes[binding.scope as usize];
-            let f = &build.catalog.functions[scope.function as usize];
-            // Boa's native analysis treats inherited strictness separately
-            // from a body's own directive and conservatively reserves mapped
-            // parameter cells even for class/inherited-strict functions. Keep
-            // that layout policy; mapped_arguments remains the semantic fact.
-            if binding.captured
-                || binding.native_capture
-                || binding.dynamic
-                || scope.dynamic
-                || binding.scope == 0
-                || (binding.parameter
-                    && f.implicit_arguments
-                    && !native_script_strict
-                    && !f.own_strict
-                    && f.simple_parameters)
-            {
-                binding.storage = Storage::Scope;
-            }
-        }
-        // A capture belongs to every intervening closure up to its declaration.
-        // Sort/dedup once, not a hash allocation for each function.
-        build.buffers.references.sort_unstable();
-        build.buffers.references.dedup();
-        let buffers = &mut *build.buffers;
-        buffers.captures.reserve(buffers.references.len());
-        for (function, capture) in buffers.references.drain(..) {
-            let owner = capture
-                .scope()
-                .map(|id| build.catalog.scopes[id as usize].function);
-            let mut current = Some(function);
-            while let Some(id) = current {
-                if Some(id) == owner {
-                    break;
+        if DESCRIPTORS {
+            let native_script_strict = build.catalog.functions[0].strict;
+            for binding in &mut build.catalog.bindings {
+                let scope = &build.catalog.scopes[binding.scope as usize];
+                let f = &build.catalog.functions[scope.function as usize];
+                // Boa's native analysis treats inherited strictness separately
+                // from a body's own directive and conservatively reserves mapped
+                // parameter cells even for class/inherited-strict functions. Keep
+                // that layout policy; mapped_arguments remains the semantic fact.
+                if binding.captured
+                    || binding.native_capture
+                    || binding.dynamic
+                    || scope.dynamic
+                    || binding.scope == 0
+                    || (binding.parameter
+                        && f.implicit_arguments
+                        && !native_script_strict
+                        && !f.own_strict
+                        && f.simple_parameters)
+                {
+                    binding.storage = Storage::Scope;
                 }
-                buffers.captures.push((id, capture));
-                current = build.catalog.functions[id as usize].parent;
             }
-        }
-        buffers.captures.sort_unstable();
-        buffers.captures.dedup();
-        build.catalog.captures.reserve_exact(buffers.captures.len());
-        for (id, capture) in buffers.captures.drain(..) {
-            build.catalog.captures.push(capture);
-            build.catalog.functions[id as usize].captures.end += 1;
-        }
-        let mut cursor = 0;
-        for f in &mut build.catalog.functions {
-            let count = f.captures.end;
-            f.captures = cursor..cursor + count;
-            cursor += count;
-        }
-        if direct && (streamed_statements.is_some() || source.is_ascii()) {
-            // Direct recipes never need Boa's scalar line/column coordinates.
-            // ASCII byte offsets are code-unit offsets. Streamed fragments
-            // defer UTF-16 conversion until their final catalog is linked.
+            // A capture belongs to every intervening closure up to its declaration.
+            // Sort/dedup once, not a hash allocation for each function.
+            build.buffers.references.sort_unstable();
+            build.buffers.references.dedup();
+            let buffers = &mut *build.buffers;
+            buffers.captures.reserve(buffers.references.len());
+            for (function, capture) in buffers.references.drain(..) {
+                let owner = capture
+                    .scope()
+                    .map(|id| build.catalog.scopes[id as usize].function);
+                let mut current = Some(function);
+                while let Some(id) = current {
+                    if Some(id) == owner {
+                        break;
+                    }
+                    buffers.captures.push((id, capture));
+                    current = build.catalog.functions[id as usize].parent;
+                }
+            }
+            buffers.captures.sort_unstable();
+            buffers.captures.dedup();
+            build.catalog.captures.reserve_exact(buffers.captures.len());
+            for (id, capture) in buffers.captures.drain(..) {
+                build.catalog.captures.push(capture);
+                build.catalog.functions[id as usize].captures.end += 1;
+            }
+            let mut cursor = 0;
             for f in &mut build.catalog.functions {
-                f.start.utf16 = f.start.byte;
-                f.end.utf16 = f.end.byte;
+                let count = f.captures.end;
+                f.captures = cursor..cursor + count;
+                cursor += count;
             }
-        } else {
-            positions(source, &mut build.catalog.functions, &mut build.buffers.positions);
+            if direct && (streamed_statements.is_some() || source.is_ascii()) {
+                // Direct recipes never need Boa's scalar line/column coordinates.
+                // ASCII byte offsets are code-unit offsets. Streamed fragments
+                // defer UTF-16 conversion until their final catalog is linked.
+                for f in &mut build.catalog.functions {
+                    f.start.utf16 = f.start.byte;
+                    f.end.utf16 = f.end.byte;
+                }
+            } else {
+                positions(source, &mut build.catalog.functions, &mut build.buffers.positions);
+            }
         }
         if let Some(names) = &mut build.static_names {
             // Property keys can overlap binding/reference names. Check each

@@ -12,6 +12,8 @@ can take different paths after globals have been installed. No pending jobs or
 timers are drained: the measurement covers synchronous script evaluation only.
 All temporary compilation handles/results are released within the window.
 Ferroscript keeps the linked source/bytecode needed by its lazy functions.
+The execute mode prepares and links each script before the timed window,
+isolating execution (and result release) from preparation in both engines.
 """
 import argparse
 import hashlib
@@ -89,6 +91,8 @@ def main():
     parser.add_argument("--repeat", type=int, default=64)
     parser.add_argument("--warmup", type=int, default=3)
     parser.add_argument("--filter", default="")
+    parser.add_argument("--modes", nargs="+", choices=("prepare", "run", "execute"),
+                        default=["prepare", "run", "execute"])
     parser.add_argument("--fixtures-only", action="store_true")
     args = parser.parse_args()
     work = args.work.resolve()
@@ -109,12 +113,15 @@ def main():
     result = {"binaries": {label: str(path) for label, path in binaries.items()}, "cpu": args.cpu, "repeat": args.repeat,
               "batches": args.batches, "warmup": args.warmup, "sources": {}}
     labels = ["reference", "ferro", "quickjs"] if args.reference else ["ferro", "quickjs"]
-    print("source bytes | prepare us | run us | first run us; order=" + "/".join(labels), flush=True)
+    columns = [(mode, "median_us") for mode in args.modes]
+    columns += [(mode, "first_us") for mode in args.modes if mode != "prepare"]
+    print("source bytes | " + " | ".join(f"{mode} {stat}"
+          for mode, stat in columns) + "; order=" + "/".join(labels), flush=True)
     for name, path in sources.items():
         if args.filter and args.filter not in name:
             continue
         rows = {mode: {engine: [] for engine in binaries}
-                for mode in ("prepare", "run")}
+                for mode in args.modes}
         for batch in range(args.batches):
             # Alternate the engine and mode orders; keep each process pinned.
             order = [(mode, engine) for mode in rows for engine in rows[mode]]
@@ -140,7 +147,7 @@ def main():
         result["sources"][name] = {"bytes": path.stat().st_size, "summary": summary, "raw": rows}
         (work / "results.json").write_text(json.dumps(result, indent=2) + "\n")
         values = ["/".join(f'{summary[m][label][s]:.2f}' for label in labels)
-                  for m, s in (("prepare", "median_us"), ("run", "median_us"), ("run", "first_us"))]
+                  for m, s in columns]
         print(f'{name} {path.stat().st_size} | ' + " | ".join(values), flush=True)
 
 
