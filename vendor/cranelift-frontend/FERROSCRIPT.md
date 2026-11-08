@@ -21,6 +21,15 @@ code for the YouTube `base.js` unit, docs/compile-time.md):
     least fixed point, and so every live set, does not depend on the order;
   - per-block sets keep their allocations between functions.
 
+- The spill/reload rewrite walks only the original instructions, saving each
+  instruction's predecessor before inserting reloads. Inserted stack addresses
+  and loads cannot be safepoints or use values needing another reload, so
+  revisiting them only repeats operand copies, alias resolution and lookups.
+  Functions with no values live across any safepoint skip rewriting entirely.
+  Stack-slot reservation also walks the already sorted live-out sets directly
+  instead of copying and sorting them again. Both changes preserve generated
+  CLIF and stack-slot assignment order.
+
 - `FunctionBuilder::declare_call_non_collecting` allows a translator with a
   checked effect proof to exclude an individual call from GC stack maps and
   spilling. A configurable live-reference limit retains ordinary safepoints

@@ -193,6 +193,31 @@ pub fn run_program(wasm: &[u8], options: RunOptions) -> anyhow::Result<String> {
     run_program_for(wasm, None, options)
 }
 
+/// Run strict native TypeScript, reusing this build's compiled module for
+/// identical source and engine settings when the private cache is available.
+/// `linked` selects the separately cached runtime; false preserves whole linking.
+pub fn run_native_program(source: &str, linked: bool, options: RunOptions) -> anyhow::Result<String> {
+    run_native_program_with_link(source, Some(linked), options)
+}
+
+/// Run native TypeScript using an existing whole module or a ready shared
+/// runtime. An empty runtime cache selects whole linking, avoiding the larger
+/// first-install cost of building a shared runtime for a single native source.
+/// Explicit linking remains available through `run_native_program`.
+pub fn run_native_program_auto(source: &str, options: RunOptions) -> anyhow::Result<String> {
+    run_native_program_with_link(source, None, options)
+}
+
+fn run_native_program_with_link(source: &str, linked: Option<bool>, options: RunOptions) -> anyhow::Result<String> {
+    (|| -> Result<String> {
+        let engine = run_engine(&options)?;
+        let (module, runtime) = crate::units::native_program_module(&engine, source, linked)
+            .map_err(|error| wasmtime::format_err!("{error:#}"))?;
+        crate::load_timings::mark("program native");
+        run_module_preloaded(&engine, &module, options, None, runtime, false, None)
+    })().map_err(|error| anyhow::anyhow!("{error:#}"))
+}
+
 /// `run_program` for the unit compiled from `sources` (a script, or a
 /// page's scripts), whose native code the private cache then also keeps by
 /// the sources' hashes.
@@ -490,7 +515,17 @@ fn run_module(engine: &Engine, module: &Module, options: RunOptions) -> Result<S
 
 fn run_module_with_script(
     engine: &Engine, module: &Module, options: RunOptions,
+    script: Option<(crate::embedding::LazyScriptUnit, Module)>,
+    tiered: bool,
+    reclaim: Option<fn() -> bool>,
+) -> Result<String> {
+    run_module_preloaded(engine, module, options, script, None, tiered, reclaim)
+}
+
+fn run_module_preloaded(
+    engine: &Engine, module: &Module, options: RunOptions,
     mut script: Option<(crate::embedding::LazyScriptUnit, Module)>,
+    runtime: Option<Module>,
     tiered: bool,
     reclaim: Option<fn() -> bool>,
 ) -> Result<String> {
@@ -507,12 +542,15 @@ fn run_module_with_script(
             "HTTP programs must be run with `ferroscript serve`"
         );
         let mut instantiating = crate::timings::phase("load runtime and instantiate");
-        let runtime_module = match crate::units::runtime_id(&module) {
-            Some(id) => Some(
-                crate::units::script_runtime_module(&engine, &id)
-                    .map_err(|error| wasmtime::format_err!("{error:#}"))?,
-            ),
-            None => None,
+        let runtime_module = match runtime {
+            Some(runtime) => Some(runtime),
+            None => match crate::units::runtime_id(&module) {
+                Some(id) => Some(
+                    crate::units::script_runtime_module(&engine, &id)
+                        .map_err(|error| wasmtime::format_err!("{error:#}"))?,
+                ),
+                None => None,
+            },
         };
         if runtime_module.is_some() {
             crate::load_timings::mark("runtime native");

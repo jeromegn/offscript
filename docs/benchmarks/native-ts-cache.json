@@ -1,0 +1,519 @@
+{
+  "schema": 1,
+  "reference": "575c1932 (previous release binary)",
+  "base": "9d0c741c (test262/trunk merged)",
+  "binaries": {
+    "before": "729777ad9e0ae10165d6629e6dfe187325d8e659e9fb052c03031de76fbffe62",
+    "final": "bcf8266ec02e8ff4681276e5764e4c1d4686dd13733caa86ecdac363864f2724"
+  },
+  "source_sha256": "8fcfb2a644d7f10227af27ccad6244d5ec9446045f5a7bfed0895ea75f20c333",
+  "methodology": {
+    "cpu": 14,
+    "repetitions": 3,
+    "statistic": "median",
+    "locks": [
+      "/data/ferro-agents/.measure-cpu-14.lock",
+      "/data/ferro-agents/tools/.measure-cpu-14.lock"
+    ],
+    "harness": "scripts/plb-compare.py snapshot; optional unmeasured Ferro priming before warm samples",
+    "harness_sha256": "7c1081f08dcaffb31f050079d640b384aeb4347d12eba4b3b858843a7a744ecb",
+    "cold": "private shared runtime retained; script/native units cleared each invocation",
+    "warm": "source compiled in unmeasured fresh process immediately before each measured fresh process",
+    "instructions": "perf stat -e instructions:u; three samples per row; stdout checked again",
+    "profile": "test262 inherits release, all packages opt-level=3, thin LTO",
+    "warning": "Busy host; wall results noisy despite quiet CPU locks. Fully empty/precompiled input-6 diagnostics are one sample with timings enabled.",
+    "phase_probes": "FERROSCRIPT_TIMINGS=1 and FERROSCRIPT_LOAD_CPU=1; GC counters enabled, separate from normal timed runs"
+  },
+  "rows": [
+    {
+      "stage": "before-cold",
+      "input": "15",
+      "engine": "ferro-native",
+      "wall_s": 1.9147965868469328,
+      "peak_mib": 109.26171875,
+      "minor_faults": 20088,
+      "instructions": 16225605733
+    },
+    {
+      "stage": "before-cold",
+      "input": "18",
+      "engine": "ferro-native",
+      "wall_s": 2.161657670047134,
+      "peak_mib": 153.9296875,
+      "minor_faults": 36441,
+      "instructions": 24354699907
+    },
+    {
+      "stage": "before-warm",
+      "input": "15",
+      "engine": "ferro-native",
+      "wall_s": 0.1515852550510317,
+      "peak_mib": 85.47265625,
+      "minor_faults": 13134,
+      "instructions": null
+    },
+    {
+      "stage": "before-warm",
+      "input": "18",
+      "engine": "ferro-native",
+      "wall_s": 0.6330028681550175,
+      "peak_mib": 142.80859375,
+      "minor_faults": 29950,
+      "instructions": null
+    },
+    {
+      "stage": "after-cold",
+      "input": "15",
+      "engine": "ferro-native",
+      "wall_s": 0.09283564798533916,
+      "peak_mib": 53.765625,
+      "minor_faults": 5808,
+      "instructions": 1065370255
+    },
+    {
+      "stage": "after-cold",
+      "input": "15",
+      "engine": "ferro-ts-hints",
+      "wall_s": 0.6225382988341153,
+      "peak_mib": 69.78515625,
+      "minor_faults": 9222,
+      "instructions": 10522439754
+    },
+    {
+      "stage": "after-cold",
+      "input": "15",
+      "engine": "ferro-js",
+      "wall_s": 0.6484269208740443,
+      "peak_mib": 71.640625,
+      "minor_faults": 10699,
+      "instructions": 10809628894
+    },
+    {
+      "stage": "after-cold",
+      "input": "15",
+      "engine": "quickjs-ng",
+      "wall_s": 0.821370315970853,
+      "peak_mib": 31.265625,
+      "minor_faults": 7562,
+      "instructions": 13726535307
+    },
+    {
+      "stage": "after-cold",
+      "input": "15",
+      "engine": "deno",
+      "wall_s": 0.15856316685676575,
+      "peak_mib": 89.52734375,
+      "minor_faults": 11577,
+      "instructions": 1348957970
+    },
+    {
+      "stage": "after-cold",
+      "input": "18",
+      "engine": "ferro-native",
+      "wall_s": 0.6755944630131125,
+      "peak_mib": 115.88671875,
+      "minor_faults": 21747,
+      "instructions": 10596869413
+    },
+    {
+      "stage": "after-cold",
+      "input": "18",
+      "engine": "ferro-ts-hints",
+      "wall_s": 6.414517391007394,
+      "peak_mib": 250.59765625,
+      "minor_faults": 56007,
+      "instructions": 110748760896
+    },
+    {
+      "stage": "after-cold",
+      "input": "18",
+      "engine": "ferro-js",
+      "wall_s": 6.518054146086797,
+      "peak_mib": 262.9453125,
+      "minor_faults": 59743,
+      "instructions": 116009160611
+    },
+    {
+      "stage": "after-cold",
+      "input": "18",
+      "engine": "quickjs-ng",
+      "wall_s": 14.23507883399725,
+      "peak_mib": 259.26953125,
+      "minor_faults": 65954,
+      "instructions": 145178308709
+    },
+    {
+      "stage": "after-cold",
+      "input": "18",
+      "engine": "deno",
+      "wall_s": 0.9383902761619538,
+      "peak_mib": 256.11328125,
+      "minor_faults": 54575,
+      "instructions": 11264161444
+    },
+    {
+      "stage": "after-warm",
+      "input": "15",
+      "engine": "ferro-native",
+      "wall_s": 0.06480897404253483,
+      "peak_mib": 24.90625,
+      "minor_faults": 3221,
+      "instructions": 892921888
+    },
+    {
+      "stage": "after-warm",
+      "input": "15",
+      "engine": "ferro-ts-hints",
+      "wall_s": 0.6105279491748661,
+      "peak_mib": 49.30859375,
+      "minor_faults": 7390,
+      "instructions": 10343816262
+    },
+    {
+      "stage": "after-warm",
+      "input": "15",
+      "engine": "ferro-js",
+      "wall_s": 0.5646536038257182,
+      "peak_mib": 47.5078125,
+      "minor_faults": 8749,
+      "instructions": 10643390016
+    },
+    {
+      "stage": "after-warm",
+      "input": "18",
+      "engine": "ferro-native",
+      "wall_s": 0.6703773951157928,
+      "peak_mib": 86.0390625,
+      "minor_faults": 19169,
+      "instructions": 10424418939
+    },
+    {
+      "stage": "after-warm",
+      "input": "18",
+      "engine": "ferro-ts-hints",
+      "wall_s": 6.269794327905402,
+      "peak_mib": 228.44140625,
+      "minor_faults": 54182,
+      "instructions": 110570049744
+    },
+    {
+      "stage": "after-warm",
+      "input": "18",
+      "engine": "ferro-js",
+      "wall_s": 6.13923221710138,
+      "peak_mib": 237.8515625,
+      "minor_faults": 57791,
+      "instructions": 115842803285
+    }
+  ],
+  "profiles": [
+    {
+      "stage": "after-cold",
+      "input": "15",
+      "phases_ms": {
+        "runtime manifest": 0.8,
+        "generate": 2.4,
+        "install": 0.9,
+        "runtime view": 4.9,
+        "runtime fingerprint": 0.7,
+        "tier0 owners": 0.0,
+        "hoisting": 0.0,
+        "construction": 0.0,
+        "environments: analysis": 0.0,
+        "environments: plan": 0.0,
+        "environments: rewrite": 0.0,
+        "lexical locals and bindings": 0.2,
+        "generators, async, await": 0.3,
+        "numeric locals": 0.2,
+        "local numeric helpers": 0.0,
+        "function local pipeline": 0.0,
+        "constant numbers": 0.0,
+        "constant strings": 0.0,
+        "string lengths": 0.2,
+        "small index names": 0.0,
+        "check runtime bodies": 0.0,
+        "passes": 2.5,
+        "ordered names": 0.0,
+        "name index": 0.0,
+        "source descriptors": 0.0,
+        "share lazy stubs": 0.0,
+        "read site cells": 0.0,
+        "configuration": 0.0,
+        "function tables": 0.3,
+        "scalar call arguments": 0.0,
+        "local slots before call protocol": 0.0,
+        "call protocol: facts": 0.1,
+        "call protocol": 0.1,
+        "tier0 creator code cells": 0.0,
+        "names, sources, tables": 1.4,
+        "global records": 0.0,
+        "function splitting": 0.0,
+        "local slots": 0.0,
+        "late cleanup": 0.0,
+        "landing pads": 0.2,
+        "print": 0.4,
+        "encode": 0.3,
+        "drop module": 0.1,
+        "prune names": 0.0,
+        "native TypeScript prepare": 27.7,
+        "Wasmtime compile": 5.1,
+        "native TypeScript serialize": 0.0,
+        "load runtime and instantiate": 1.8,
+        "run": 47.2
+      }
+    },
+    {
+      "stage": "after-cold",
+      "input": "18",
+      "phases_ms": {
+        "runtime manifest": 0.9,
+        "generate": 2.3,
+        "install": 1.1,
+        "runtime view": 5.2,
+        "runtime fingerprint": 0.9,
+        "tier0 owners": 0.0,
+        "hoisting": 0.0,
+        "construction": 0.0,
+        "environments: analysis": 0.0,
+        "environments: plan": 0.0,
+        "environments: rewrite": 0.0,
+        "lexical locals and bindings": 0.3,
+        "generators, async, await": 0.3,
+        "numeric locals": 0.2,
+        "local numeric helpers": 0.0,
+        "function local pipeline": 0.1,
+        "constant numbers": 0.0,
+        "constant strings": 0.0,
+        "string lengths": 0.2,
+        "small index names": 0.0,
+        "check runtime bodies": 0.0,
+        "passes": 2.8,
+        "ordered names": 0.0,
+        "name index": 0.0,
+        "source descriptors": 0.0,
+        "share lazy stubs": 0.0,
+        "read site cells": 0.0,
+        "configuration": 0.0,
+        "function tables": 0.4,
+        "scalar call arguments": 0.0,
+        "local slots before call protocol": 0.0,
+        "call protocol: facts": 0.2,
+        "call protocol": 0.3,
+        "tier0 creator code cells": 0.0,
+        "names, sources, tables": 1.7,
+        "global records": 0.0,
+        "function splitting": 0.0,
+        "local slots": 0.0,
+        "late cleanup": 0.0,
+        "landing pads": 0.3,
+        "print": 0.6,
+        "encode": 0.4,
+        "drop module": 0.1,
+        "prune names": 0.0,
+        "native TypeScript prepare": 33.8,
+        "Wasmtime compile": 5.0,
+        "native TypeScript serialize": 0.0,
+        "load runtime and instantiate": 2.4,
+        "run": 743.4
+      }
+    },
+    {
+      "stage": "after-warm",
+      "input": "15",
+      "phases_ms": {
+        "load runtime and instantiate": 2.1,
+        "run": 45.4
+      }
+    },
+    {
+      "stage": "after-warm",
+      "input": "18",
+      "phases_ms": {
+        "load runtime and instantiate": 2.0,
+        "run": 735.1
+      }
+    }
+  ],
+  "examples": [
+    {
+      "source": "hybrid.ts",
+      "before": {
+        "instructions": [
+          15620938,
+          15618202,
+          15623996
+        ],
+        "median_instructions": 15620938,
+        "stdout": "result: 43\n",
+        "wasm_bytes": 510854
+      },
+      "final": {
+        "instructions": [
+          15618751,
+          15620623,
+          15615430
+        ],
+        "median_instructions": 15618751,
+        "stdout": "result: 43\n",
+        "wasm_bytes": 510854
+      },
+      "identical_wasm": true
+    },
+    {
+      "source": "loop.ts",
+      "before": {
+        "instructions": [
+          15621482,
+          15619316,
+          15623557
+        ],
+        "median_instructions": 15621482,
+        "stdout": "loop: 100\n",
+        "wasm_bytes": 511070
+      },
+      "final": {
+        "instructions": [
+          15619504,
+          15622363,
+          15619350
+        ],
+        "median_instructions": 15619504,
+        "stdout": "loop: 100\n",
+        "wasm_bytes": 511070
+      },
+      "identical_wasm": true
+    },
+    {
+      "source": "navier-stokes.ts",
+      "before": {
+        "error": "error: native TypeScript compilation (use --mode js explicitly for the broader checked mode): bounds proof in addFields: buffer has no proven allocation length\n"
+      },
+      "final": {
+        "error": "error: native TypeScript compilation (use --mode js explicitly for the broader checked mode): bounds proof in addFields: buffer has no proven allocation length\n"
+      }
+    },
+    {
+      "source": "records.ts",
+      "before": {
+        "instructions": [
+          15622570,
+          15623933,
+          15622551
+        ],
+        "median_instructions": 15622570,
+        "stdout": "[object Object]\nvalue=12\n",
+        "wasm_bytes": 510842
+      },
+      "final": {
+        "instructions": [
+          15624980,
+          15623252,
+          15623752
+        ],
+        "median_instructions": 15623752,
+        "stdout": "[object Object]\nvalue=12\n",
+        "wasm_bytes": 510842
+      },
+      "identical_wasm": true
+    },
+    {
+      "source": "retained.ts",
+      "before": {
+        "instructions": [
+          15699311,
+          15701495,
+          15700410
+        ],
+        "median_instructions": 15700410,
+        "stdout": "retained: 290\n",
+        "wasm_bytes": 511493
+      },
+      "final": {
+        "instructions": [
+          15699692,
+          15694730,
+          15696972
+        ],
+        "median_instructions": 15696972,
+        "stdout": "retained: 290\n",
+        "wasm_bytes": 511493
+      },
+      "identical_wasm": true
+    },
+    {
+      "source": "roundtrip.ts",
+      "before": {
+        "instructions": [
+          15639747,
+          15619617,
+          15620477
+        ],
+        "median_instructions": 15620477,
+        "stdout": "roundtrip: 86\n",
+        "wasm_bytes": 510869
+      },
+      "final": {
+        "instructions": [
+          15620792,
+          15625258,
+          15620138
+        ],
+        "median_instructions": 15620792,
+        "stdout": "roundtrip: 86\n",
+        "wasm_bytes": 510869
+      },
+      "identical_wasm": true
+    }
+  ],
+  "empty_runtime": [
+    {
+      "stage": "empty-runtime",
+      "measurement": {
+        "status": "ok",
+        "wall_s": 4.619123311014846,
+        "rss_kib": 254852,
+        "minflt": 65968,
+        "user_s": 4.341783,
+        "sys_s": 0.208644,
+        "cpu_s": 4.550427
+      }
+    },
+    {
+      "stage": "empty-whole",
+      "measurement": {
+        "status": "ok",
+        "wall_s": 1.7786814919672906,
+        "rss_kib": 104828,
+        "minflt": 18325,
+        "user_s": 1.68417,
+        "sys_s": 0.068174,
+        "cpu_s": 1.752344
+      }
+    },
+    {
+      "stage": "precompiled-runtime",
+      "measurement": {
+        "status": "ok",
+        "wall_s": 0.050332071958109736,
+        "rss_kib": 47316,
+        "minflt": 3959,
+        "user_s": 0.026291,
+        "sys_s": 0.018621,
+        "cpu_s": 0.044912
+      }
+    }
+  ],
+  "validation": {
+    "native_syntax": 23,
+    "retained": 6,
+    "cache_cli": 1,
+    "encoder_cross_check": true,
+    "acceptance": [
+      6,
+      15,
+      18
+    ],
+    "precompiled_runtime": true,
+    "test262_run": false
+  }
+}
