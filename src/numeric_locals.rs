@@ -919,9 +919,12 @@ impl Pass<'_> {
                             "$set_property_or_array_value"
                                 | "$set_property"
                                 | "$set_property_value"
-                        ) && !(name == "$set_property_or_array_value"
-                            && args[1].number
-                            && self.view(&args[0], &groups, &assigned).is_some()) =>
+                        // A Number stored by element is always rewritten to
+                        // an unboxed store (ELEMENT_SET, NUMBER_SET or
+                        // NUMBER_KEY_SET below), which boxes it itself when
+                        // the receiver needs a box: a shared box would only
+                        // be unboxed again.
+                        ) && !(name == "$set_property_or_array_value" && args[2].number) =>
                     {
                         if let Some(name) = args.last().and_then(assignment) {
                             self.sharing.property_values.insert(name);
@@ -1781,33 +1784,21 @@ fn bitwise_helper(name: &str, mask: u8) -> WatFunction {
 }
 
 pub(crate) fn integer_conversion_helper(module: &WatModule) -> Result<WatFunction> {
-    let original = module.get_function("ToInt32").unwrap();
-    let body = original.body.borrow();
-    let prefix = [
-        W::local_get("$target"),
-        W::call("$ToNumber"),
-        W::struct_get("$Number", "$value"),
-        W::local_set("$value"),
-    ];
+    let original = module.get_function("fs_number_int32").unwrap();
     ensure!(
-        original.params == [(Some("$target".into()), T::Anyref)]
-            && original.results == [T::I32]
-            && original.locals.get(tarnik_ast::NameText::new("$value")) == Some(&T::F64)
-            && body.starts_with(&prefix),
+        original.params == [(Some("$value".into()), T::F64)] && original.results == [T::I32],
         "ToInt32 conversion contract changed"
     );
-    // Derive the helper from the actual runtime conversion instead of maintaining
-    // another copy of its modulo, truncation, and nonfinite-value logic. The
-    // generic helper remains unchanged, with no extra call on its slow path.
+    // Copy the actual runtime conversion instead of maintaining another copy
+    // of its modulo, truncation, and nonfinite-value logic. Units get their
+    // own copy so that Wasmtime can inline it (`localize`, `inline_int32`).
     let mut helper = WatFunction::new("fs_number_to_int32");
     helper.add_param("$value", &T::F64);
     helper.add_result(T::I32);
     for (name, ty) in &original.locals {
-        if name != "$value" {
-            helper.add_local_exact(name, ty.clone());
-        }
+        helper.add_local_exact(name, ty.clone());
     }
-    helper.add_instructions(body[prefix.len()..].to_vec());
+    helper.add_instructions(original.body.borrow().clone());
     Ok(helper)
 }
 

@@ -1015,6 +1015,7 @@ const READ_BODIES: &[&str] = &[
     "new_static_string",
     "fs_call_explicit",
     "ToInt32",
+    "fs_number_int32",
     "add",
     "sub",
     "mul",
@@ -1831,7 +1832,7 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     // parallel lanes can invalidate their caches without replacing this tag.
     digest.update(b" tier0-landed-small-script-3a6697e7-0-v14\0");
     if let Some(threshold) = lazy.tier_threshold {
-        digest.update(b" tier0-async-agent-body-publication-v120\0");
+        digest.update(b" tier0-number-int32-runtime-v121\0");
         digest.update(threshold.to_le_bytes());
     } else {
         digest.update(b" ordinary-lazy-oxc-full-check-array-targets-v11\0");
