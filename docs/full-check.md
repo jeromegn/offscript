@@ -1,89 +1,114 @@
-# Full correctness sweep after the interner migration
+# Full correctness sweep and labelled-function repair
 
-Checked source: `1cebd2ca9ede88e32e3ca53346d85b66a1e77029`, reached by
-fast-forwarding `agent/full-check` from `2bee724e` with `git merge test262/trunk`.
-Previous full-sweep source: `6379ad90`. Incoming frontend/interner changes,
-preparation-buffer and relocation changes, embedding layout work, and the prior
-nested-eval repair justified a complete sweep at both optimizer settings.
-This session changes only this handoff; no new runtime repair was necessary.
+Merged `test262/trunk` from `c45e2520` to
+`c38aae2b14bc5c5e3a8a9dbb2fff8b6bc1711cbd`. Previous checked source:
+`1cebd2ca`. Incoming frontend, streaming-emission, callable-eval and scope-summary
+changes justified full Test262 sweeps at both optimizer settings.
+The runtime repair below follows those sweeps; its complete Test262 coverage is
+focused, while corpora and integration checks are repeated on the repaired code.
 
-## Full Test262 results
+## Full Test262 baseline
 
-Frozen reference: `/data/ferro-agents/trunk-status.json` copied at `1cebd2ca`.
-Previous full reports: `20261107T184449.344830938Z` (unoptimized) and
-`20261107T184449.345855680Z` (shipping).
+Frozen reference: `/data/ferro-agents/trunk-status.json` at `c38aae2b`.
+Previous reports: `20261107T212404.268383172Z` / `20261107T212404.269351939Z`.
 
-| Setting | Variants | Passes | Raw reference/prior pass losses |
+| Setting | Variants | Passes | Raw reference / prior pass losses |
 | --- | ---: | ---: | ---: |
-| Unoptimized | 102,994 | 96,873 | 1 / 1; isolated rerun passes |
-| Shipping | 102,994 | 96,875 | 0 / 0 |
+| Unoptimized | 102,994 | 96,873 | 1 / 1 |
+| Shipping | 102,994 | 96,871 | 3 / 4 |
 
-Full reports: `20261107T212404.268383172Z` (unoptimized) and
-`20261107T212404.269351939Z` (shipping). Both are complete, without resumption,
-and have exactly the previous variant set: 53,616 files / 102,994 variants,
-selecting core, annexB, proposals, intl402, staging and harness. Each uses eight
-workers, batches of 32, a 300-second timeout, and tier threshold 2.
+Full reports: `20261107T234948.287431859Z` (unoptimized) and
+`20261107T234948.285251917Z` (shipping). Both are complete without resumption,
+with the identical previous selection: 53,616 files / 102,994 variants across
+core, annexB, proposals, intl402, staging and harness. Each uses eight workers,
+batches of 32, a 300-second timeout and tier threshold 2.
+All 154 historical repair variants pass in both full sweeps.
 
-All 154 historical repair variants pass in both full reports. The only gains
-against the previous reports are both variants of
-`staging/sm/strict/eval-variable-environment.js`, now passing in both settings.
-This confirms the prior `2bee724e` nested direct-eval variable-environment repair
-across the complete sweeps. Every other status is unchanged except the timeout
-below. Raw reports are preserved without modifying results.
+The reference losses are notification variants in
+`built-ins/Atomics/notify/notify-all-on-loc.js` and its `bigint/` sibling.
+Isolated reruns pass; all four variants also pass in both repaired-code recovery
+reports below. Preserve the raw full reports as timing-sensitive evidence.
 
-## Timeout and tiered coverage audit
+## Repair
 
-The unoptimized sweep reported `fail-async` for the sloppy variant of
-`built-ins/Atomics/waitAsync/true-for-timeout.js`, with `Test timed out`.
-An immediate isolated rerun passes both variants in each optimizer setting:
-`20261107T213229.347796835Z` / `20261107T213231.007745102Z`.
-The shipping full sweep also passes both variants. This is consistent with a
-load-sensitive timeout; no reproducible runtime regression was found or patched.
+Repair commit: `ec362338`.
 
-The full reports contain 33 unoptimized / 15 shipping passing eager-fallback
-rows, across 25 files. Rerunning those files with batches of eight and two workers
-passes 50/50 variants in each setting, without any fallback. All affected rows
-have genuine tiered coverage in batches of eight or two. Focused reports:
-`20261107T232030.297159519Z` / `20261107T232030.296813794Z`.
-There are zero uncovered reference/prior pass losses or passing fallback rows.
+The additional shipping loss against the prior full report is
+`staging/sm/lexical-environment/block-scoped-functions-annex-b-label.js`.
+It fails in isolation on both merged `c38aae2b` and prior checked `1cebd2ca`;
+there is no new bad-commit boundary within the incoming range for this failure.
+The prior unoptimized full sweep already failed it. Repairing the underlying
+hoisting defect makes the case pass consistently at both optimizer settings.
 
-## Corpus and integration results
+Function declarations wrapped in labels were omitted from statement-list
+hoisting and global-declaration metadata. Native Oxc lowering also gave them
+implicit branch scopes. The repair borrows through label chains in existing
+scans, initializes block/switch functions at scope entry, preserves conditional
+Annex B var copies, and emits labelled function declarations in their actual
+surrounding scope. Parameter/body environments and `arguments` use the same
+classification. Ordinary labelled control flow retains its existing lowering.
+
+`tests/js/annex-b-labelled-functions.js` covers direct/indirect/nested eval,
+warm native calls, interpreter-only execution, Function construction, duplicate
+functions, lexical shadowing, skipped var copies and global property attributes.
+Dynamic compilation is guarded for ordinary whole-module regression runs.
+
+## Repaired-code Test262 coverage
+
+The final combined selection is 197 files / 256 variants, all passing at each
+optimizer setting, without eager fallback. It includes all 154 historical
+repairs, all 39 labelled-statement variants, every raw full-sweep pass loss,
+and every passing eager-fallback row (33 unoptimized / 15 shipping).
+Positive runtime cases have genuine tiered batch coverage; parse-negative
+cases validate their expected early errors. Zero uncovered pass losses or
+passing fallback rows remain.
+
+Final recovery reports: `20261108T025125.555506182Z` (unoptimized) /
+`20261108T025125.554937892Z` (shipping), with two workers and batches of eight.
+Smaller standalone label selections produced singleton eager fallback rows;
+the combined reports provide their tiered coverage without changing results.
+
+## Repaired-code corpora and integration
 
 | Check | Result |
 | --- | --- |
-| Encode-checked corpus, threshold 2 | 1,048 cases; zero failures; 14,404 interpreter entries / 5,150 compilations |
-| Independent corpus, inf | 1,048 cases; zero unchanged off failures or regressions; zero native promotions, contexts or bodies |
-| Native JS, both compiler settings | 1,048 cases pass from 524 scripts |
-| All integration targets, including library tests | `test --tests` exits 0; 333 executables; zero failures; both JS settings pass again |
+| Encode-checked corpus, threshold 2 | 1,060 cases; zero failures; 14,558 interpreter entries / 2,703 translation attempts |
+| Independent corpus, inf | 1,060 cases; zero unchanged off failures or regressions; zero native promotions, contexts or bodies |
+| JS regressions, both compiler settings | 1,060 cases pass from 530 scripts, in the final all-integration run |
+| All integration targets including library tests | `test --tests` exits 0; 333 executables; zero failures; full JS target passes both settings |
+
+Both corpora and all 333 integration executables also passed on merged
+`c38aae2b` before the repair (1,058 corpus/JS cases). The table above records
+repeated checks on the repaired code, including the new regression. The final
+translation counter reflects warm native caches, not a performance comparison.
+
+## Evidence, cost and handoff
+
+Evidence lives in `target/full-check/stream-sweep/`; repaired-code corpus and
+integration logs are under `fixed/`. `run-test262.sh`, `run-fixed-test262.sh`,
+`run-final-fallback.sh`, `fixed/run-validation.sh` and
+`fixed/run-final-corpora.sh` capture commands.
+`comparison.json`, `audit.json`, `test262-audit.json` and `final-audit.json`
+record comparisons, historical repairs, completeness, CLI/result hashes and
+fallback coverage. Earlier scratch artifacts are isolated in `previous-artifacts/`.
+
+The new helpers borrow AST references and are inline candidates. They reuse
+existing scans and collections, with no new map, cache, AST copy or retained
+source representation. Hoisted closures now live from scope entry as required.
+No RSS or throughput improvement is claimed for this correctness repair.
+Remaining risks are timing-sensitive Atomics cases and existing non-passing
+variants. Full Test262 was run at merged `c38aae2b`; the repair has focused
+Test262 coverage plus repeated corpus/integration coverage.
 
 All builds use `scripts/agent-cargo.sh`; Test262 uses
-`scripts/agent-test262.sh`, with shipping repeated using
-`FERROSCRIPT_AGENT_TEST_OPTIMIZED=1`. The expressly requested all-integration
-run uses `FERROSCRIPT_AGENT_ALL_TESTS=1` and
-`FERROSCRIPT_JS_VARIANTS=default,unoptimized`. `TMPDIR` remains in this worktree.
-No checkpoint/performance gate, stash, push, runner/adapter/gate/script edit,
-or campaign/progress-ledger edit was performed.
+`scripts/agent-test262.sh`, including `FERROSCRIPT_AGENT_TEST_OPTIMIZED=1`.
+All-integration runs use `FERROSCRIPT_AGENT_ALL_TESTS=1`; TMPDIR stays inside
+this worktree. No checkpoint/performance gate, stash, push, runner/adapter/gate
+edit, or campaign/progress-ledger edit was performed.
 
-## Evidence and handoff
+Repository checks `scripts/agents.py check --path .` and `git diff --check` pass.
 
-`target/full-check/interner-sweep/` contains the frozen reference, source and
-diff statistics, command scripts, logs, exit statuses, comparisons, and audits.
-Reproduce with `run-test262.sh`, `run-corpora.sh`, and `run-final-fallback.sh`.
-`compare.py` checks trunk/prior pass preservation; `audit.py` checks historical
-repairs and identical full selections. `final-audit.py` verifies completeness,
-CLI/result hashes, passing focused coverage, fallback recovery, and command exits.
-`final-audit.json` and `correctness.json` capture the final checks.
-
-Verified CLI SHA-256:
-`b110f9b5f7555a698c779a4691dfbd342cdf96845565187efe83536a6f43efcc`.
-
-There is no runtime implementation change, so no allocation/copy/retention cost
-or performance improvement is claimed or benchmarked. The remaining correctness
-risk is timing-sensitive Atomics coverage under host load, alongside existing
-non-passing variants. Repository checks: `scripts/agents.py check --path .` and
-`git diff --check` pass.
-
-Integrator directories: `built-ins/Atomics/waitAsync`, `language/eval-code`,
-and `staging/sm/strict`. All scopes already have complete coverage here at both
-settings. Next session: merge trunk, compare against this checked source, and
-select scopes from subsequent changes; use these full reports as the baseline.
+Integrator directories: `language/statements/labeled`,
+`annexB/language/statements/labeled`, and `staging/sm/lexical-environment`.
+Next: run integrator gates on the repaired head; next session merge trunk and
+compare subsequent changes against this source and these full reports.
