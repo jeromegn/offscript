@@ -36,6 +36,23 @@ impl TypeHints {
     pub(crate) fn extend(&mut self, other: TypeHints) {
         self.functions.extend(other.functions);
     }
+
+    /// Build-scoped unit identity, including every hint field in source order.
+    /// Stream Debug into the digest rather than copying a large table to text.
+    pub(crate) fn cache_key(&self) -> String {
+        use sha2::{Digest, Sha256};
+        use std::fmt::Write;
+        struct HashWriter(Sha256);
+        impl std::fmt::Write for HashWriter {
+            fn write_str(&mut self, text: &str) -> std::fmt::Result {
+                self.0.update(text.as_bytes());
+                Ok(())
+            }
+        }
+        let mut writer = HashWriter(Sha256::new());
+        write!(&mut writer, "{self:?}").expect("digest formatting cannot fail");
+        format!("{:x}", writer.0.finalize())
+    }
 }
 
 /// A testable fact about a TypeScript type, if there is one. Unions must
