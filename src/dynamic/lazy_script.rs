@@ -55,10 +55,8 @@ impl LazyScriptSnapshot {
         Self { snapshot: ScriptSnapshot::independent(variant, options, source), lazy, script_index }
     }
     pub(crate) fn source(&self) -> &str { &self.snapshot.request.body }
-    pub(crate) fn register_source(&self) {
-        crate::script_sources::with_snapshot_source(&self.snapshot.request, || {
-            crate::script_sources::register(self.source());
-        });
+    pub(crate) fn with_source<R>(&self, f: impl FnOnce() -> R) -> R {
+        crate::script_sources::with_snapshot_source(&self.snapshot.request, f)
     }
     pub fn encode(&self) -> Result<Vec<u8>> { Ok(postcard::to_allocvec(self)?) }
     pub fn decode(bytes: &[u8]) -> Result<Self> { Ok(postcard::from_bytes(bytes)?) }
@@ -134,14 +132,19 @@ fn compile(snapshot: &LazyScriptSnapshot) -> Result<LazyScriptUnit> {
             DynamicError::Syntax(message) => anyhow::anyhow!("SyntaxError: {message}"),
             DynamicError::Unsupported(message) => anyhow::anyhow!("unsupported: {message}"),
         })?;
-    let unit = compiled.unit;
+    let mut unit = compiled.unit;
+    let sources = crate::script_sources::ProgramSources(std::mem::take(&mut unit.sources));
+    let mut program = compiled.lazy_program.context("lazy script descriptors missing")?;
+    // compile_lazy_script returns a fresh, unregistered program. Bound views
+    // and Store/background owners subsequently share this same source lifetime.
+    Arc::get_mut(&mut program).context("shared lazy script preparation")?.source_lifetime = sources;
     let tier0 = crate::tier0::linked::Data::read(&unit.wasm)?;
     Ok(LazyScriptUnit {
         unit: ScriptUnit { position_independent: snapshot.snapshot.position_independent,
             wasm: unit.wasm, data: unit.data, names: unit.names, data_start,
             table_length: table_length as u32, names_digest: snapshot.snapshot.names_digest,
             dependencies: compiled.dependencies },
-        program: compiled.lazy_program.context("lazy script descriptors missing")?,
+        program,
         sites: compiled.lazy_sites, tier0,
         script_index: index,
         runtime_id: runtime.manifest.id.clone(), variant: snapshot.snapshot.variant, options: snapshot.snapshot.options,
@@ -198,8 +201,13 @@ impl LazyScriptUnit {
         let (magic, unit, descriptors, digest, sites, script_index, runtime_id, variant, options):
             (&[u8], &[u8], &[u8], [u8; 32], Vec<u32>, usize, String, Variant, crate::JavascriptOptions) = postcard::from_bytes(metadata)?;
         ensure!(magic == b"lazy-link-v1", "unsupported lazy script link record");
-        crate::script_sources::register(source);
-        let program = crate::lazy::decode(descriptors).context("invalid lazy script descriptors")?;
+        let (program, sources) = crate::script_sources::transient(|| {
+            crate::script_sources::register(source);
+            crate::lazy::decode(descriptors)
+        });
+        let sources = crate::script_sources::ProgramSources(sources);
+        let mut program = program.context("invalid lazy script descriptors")?;
+        program.source_lifetime = sources;
         let _ = program.native_digest.set(digest);
         ensure!(program.matches_sources(&[source]), "lazy script source mismatch");
         let unit = ScriptUnit::restore(wasm, unit)?;
@@ -312,6 +320,33 @@ pub(super) fn register_tier0_data<T: crate::embedding::Host>(
 #[cfg(test)]
 mod source_ownership_tests {
     use super::*;
+
+    #[test]
+    fn discarded_classic_program_releases_reflected_source() {
+        for (label, tier) in [("direct", Some(u32::MAX)), ("native", None)] {
+            let source = format!("/*{}*/function ownedClassic_{label}() {{ return '💡'; }}", "x".repeat(70_000));
+            let identity = jawsm::script_identity(&source);
+            let snapshot = LazyScriptSnapshot::independent(Variant::Script, Default::default(), source.clone(), 0,
+                crate::lazy::LazyOptions { tier_threshold: tier, ..Default::default() });
+            let unit = compile_lazy_script_snapshot(&snapshot).unwrap();
+            let second = compile_lazy_script_snapshot(&snapshot).unwrap();
+            let metadata = unit.link_metadata().unwrap();
+            let rejected = format!("{source} /* rejected restore */");
+            let rejected_identity = jawsm::script_identity(&rejected);
+            assert!(LazyScriptUnit::restore(unit.unit.wasm.clone(), &metadata, &rejected).is_err());
+            assert!(crate::script_sources::retain(rejected_identity).is_none());
+            let restored = LazyScriptUnit::restore(unit.unit.wasm.clone(), &metadata, &source).unwrap();
+            let program = restored.program.clone();
+            drop(snapshot);
+            drop(restored);
+            drop(unit);
+            assert_eq!(&*crate::script_sources::retain(identity).unwrap(), source);
+            drop(second);
+            assert_eq!(&*crate::script_sources::retain(identity).unwrap(), source);
+            drop(program);
+            assert!(crate::script_sources::retain(identity).is_none(), "{label} source outlived its last program");
+        }
+    }
 
     #[test]
     fn lazy_link_metadata_matches_nested_wire_format() {
