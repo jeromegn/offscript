@@ -1460,6 +1460,12 @@ pub struct WatModule {
     pub unit_lazy_sites: Option<Vec<usize>>,
     /// Uses hidden in outlined records/bytecode: (virtual address, value only).
     pub unit_name_uses: ferroscript_preparation_buffer::Table<(u32, bool)>,
+    /// Name ids of the bindings in environment entry slots that a function
+    /// reads through an entries local (`$fs_outer_entries_<depth>`,
+    /// `$fs_own_entries`): function name -> (entries local, `i32.const`
+    /// index, name id). Only names of JS functions, for call sites whose
+    /// callee is such a read; every use is guarded on the value read.
+    pub slot_names: std::sync::Arc<HashMap<Name, Vec<(Name, i32, i32)>>>,
 }
 
 // SlotMap uses odd nonzero generations. Reserve the high generation bit for
@@ -1522,6 +1528,7 @@ impl WatModule {
             raw_hints: None,
             data_hints_taken: Default::default(),
             unit_data_base: None, unit_table_base: None, unit_initializers: Vec::new(), unit_data_relocations: DataRelocations::default(), unit_lazy_sites: None, unit_name_uses: ferroscript_preparation_buffer::table(),
+            slot_names: Default::default(),
             function_keys: Default::default(),
             function_names: HashMap::default(),
             frozen_functions: None,
