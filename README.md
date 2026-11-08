@@ -58,9 +58,15 @@ cached as its own unit, linked largest first before any script runs, so
 another page that shares a script (as every YouTube video page shares
 `base.js`) reuses its unit; `--inline` ones are compiled when their turn
 comes, each script is hoisted on its own, and an uncaught exception in one
-is reported while the next still runs.
-`run --link whole` compiles the whole program instead, as native TypeScript
-and HTTP programs always are. `compile` writes validated core Wasm without
+is reported while the next still runs. Native TypeScript runs also reuse
+compiled code by source text, in a separate cache domain from checked JS;
+unchanged sources skip TypeScript checking, lowering and Wasmtime compilation.
+Native runs use an existing whole-module cache entry or a ready shared runtime,
+including runtimes prepared with `ferroscript precompile`. With an empty runtime
+cache, they compile whole to avoid building the larger shared runtime for one
+source. `run --link runtime` explicitly prepares or uses the shared runtime.
+`run --link whole` compiles the whole program instead; HTTP programs always
+link whole. `compile` writes validated core Wasm without
 executing the application, whole by default; `compile --link runtime` emits a
 small unit that only this executable can run. Loading
 `.wasm` still involves Wasmtime machine-code compilation. These files use

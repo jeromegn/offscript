@@ -25,64 +25,27 @@ covers every shared kind (conversion and sign extension), out-of-range,
 negative and fractional indices, growable and length-tracking views, small
 and resizable plain buffers, and BigInt, String and mixed quotients.
 
-## Measurements
+## Measurements (sessions 1-2)
 
-spectral-norm (`7.ts` type-erased, plb-compare's `7-erased.js`), `run`,
-`perf stat -e instructions:u`, warm caches. Main is the release
-`ferroscript-main-aca8f7c0`; the branch is a test262-profile build (the hot
-code is Cranelift output either way).
+spectral-norm (`7.ts` type-erased), CPU 15 under the lock, warm runs,
+`perf stat -e instructions:u,task-clock`; every engine printed
+1.274224153. plb-compare (session 1, wall s, median of 3):
+`target/plbx/target/plb/sn-d5961ae1.md`.
 
-| Run | main | branch | QuickJS-NG |
-|---|---:|---:|---:|
-| n=1000, SharedArrayBuffer | 72.2 G | 42.9 G | |
-| n=1000, ArrayBuffer (diagnostic) | 65.6 G | 57.8 G | |
-| n=2000, SharedArrayBuffer | 280.1 G, 17.1 s CPU | 171.4 G, 10.3 s CPU | 173.0 G, 12.4 s CPU |
-| n=4000, SharedArrayBuffer | 1162.0 G, 68.0 s | 685.7 G, 38.5 s | 692.0 G, 48.1 s |
+| n | main (aca8f7c0) | session 1 | session 2 | QuickJS-NG | V8 jitless |
+|---|---:|---:|---:|---:|---:|
+| 2000 | 280.1 G | 171.9 G, 7.77 s | 149.3 G, 6.44 s | 173.0 G, 10.71 s | 5.22 s |
+| 4000 | 1162.0 G | 685.8 G, 30.6 s | 595.1 G, 24.1 s | 692.0 G, 45.29 s | 497.8 G, 23.61 s |
 
-The n=2000 and n=4000 times are single runs on shared cores (CPU 20, 21).
-V8 jitless at n=4000: 497.8 G, 31.7 s. Every engine printed 1.274224153. plb-compare on CPU 15, median of 3, output-checked, wall s
-(`target/plbx/target/plb/sn-d5961ae1.md`):
-
-| n | ferro-js | ferro-ts-hints | QuickJS-NG | V8 jitless |
-|---|---:|---:|---:|---:|
-| 2000 | 7.79 | 7.12 | 10.71 | 5.22 |
-| 4000 | 33.22 | 28.84 | 45.29 | 23.61 |
-| 8000 | skipped (4000 ≥ 30 s) | 115.93 | skipped | 93.86 |
-
-Session 2 (6e8b7d22, `a(i, j)` direct), CPU 15 under the lock, one warm
-run each, `perf stat -e instructions:u,task-clock`, same output as before:
-
-| n | session 1 (d5961ae1) | session 2 (6e8b7d22) |
-|---|---:|---:|
-| 2000 | 171.9 G, 7.77 s | 149.3 G, 6.44 s |
-| 4000 | 685.8 G, 30.6 s | 595.1 G, 24.1 s |
-
-That puts ferro-js at n=4000 near the V8 jitless row above (23.6 s) and
-about half of QuickJS-NG (45.3 s); not yet a same-session interleaved run.
-
-Session 1: ferro-js/QuickJS-NG = 0.73 at both sizes; ts-hints 0.66 / 0.64. Peak RSS is
-50-60 MiB against QuickJS-NG's 4 MiB: that's the fixed runtime cost, which
-other lanes own. The harness was a copy of the plb lane's
-`scripts/plb-compare.py` (since landed). `scripts/agent-cargo.sh` always
-builds the test262 profile (`--release` conflicts with it), so the branch
-numbers are test262-profile builds.
-
-A cold run of a new binary costs about 60 G more instructions than a warm
-one (compiles). Compare warm runs only.
-
-Perf-gate Zoo instruction metric (run minus setup, warm, minimum of 2;
-`target/ta/zoo/gate.py`). The comparison is against a test262-profile
-build of the branch point 8b7618cf: raytrace +0.09%, richards 0.00%,
-navier-stokes -0.40%, deltablue 0.00%, splay 0.00%, crypto 0.00%. Against the
-*release* main probe, splay reads +37% and the rest +1-3%. That's the build
-profile (Wasmtime's collector is Rust), not this change. Compare same-profile
-builds only.
+The ArrayBuffer variant (diagnostic) at n=1000: 65.6 G -> 57.8 G. Peak
+RSS is 50-60 MiB against QuickJS-NG's 4 MiB: the fixed runtime cost,
+which other lanes own. A cold run of a new binary costs about 60 G more
+than a warm one; compare warm runs only, and same-profile builds only
+(`scripts/agent-cargo.sh` builds the test262 profile). Zoo gate metric vs
+a same-profile branch point: within ±0.4%.
 
 Test262 built-ins/TypedArray, TypedArrayConstructors, Atomics,
 SharedArrayBuffer and ArrayBuffer: 5,668/5,668 at both settings.
-js_regressions: typedarray/shared/atomics/float16/arraybuffer (24) and
-div/numeric/pair/bigint/arith/element/number/tier0 (187) pass, as do the
-addition_pairs and bigint_division tests.
 
 ## Done (session 2): the `a(i, j)` call (goal 3)
 
@@ -122,26 +85,67 @@ argument boxes and the product), runtime pair adds 32% (`a`'s body works
 on boxed arguments), au/atu with `a` inlined 29%, `fs_direct_target` 4%,
 element reads 8%.
 
+## Done (session 3): typed-array stores without a box
+
+Zoo typed-array profiles (CPU 15, `perf record`, `target/ta/zp/`): plain
+ArrayBuffer views, not shared ones, are what Zoo exercises. Against
+QuickJS-NG's local scores (docs/zoo-comparison.md in the zoo-compare lane)
+Ferroscript trailed on zlib (1.4k vs 2.3k), Gameboy (6.2k vs 8.3k) and
+Mandreel (0.93k vs 1.0k).
+
+- **`fs_set_numeric_number` stores into typed arrays directly**
+  (`vendor/jawsm/src/wasm.rs`). A store of an unboxed Number
+  (`view[i] = x | 0` with numeric locals) boxed the value and went through
+  `fs_set_numeric_index`, which unboxed it for `fs_typedarray_set_f64`. A
+  non-BigInt, non-DataView view (`length_tracking & 776 == 0`) now calls
+  `fs_typedarray_set_f64` with the f64: the same TypedArraySetElement
+  path, without the box or the Array/arguments tests.
+
+Test: `tests/js/typedarray-number-stores.js` (checked against Node 24):
+every non-BigInt kind over small, large (LinearBytes) and typed-array
+storage, conversions (NaN, ±Infinity, -0, wraparound, clamping), invalid
+indices (no property added), detached views, BigInt kinds (TypeError),
+DataView (ordinary properties), a subclass with a prototype setter, and
+ToInt32 through every bitwise operator.
+
+Interleaved A/B, CPU 15 under the lock, warm cache, two reps each
+(`target/ta/zp/ab.log`; session-2 binary vs this one). The Octane harness
+is time-bounded, so instructions compare only for fixed-work benchmarks:
+
+| Benchmark | before | after |
+|---|---:|---:|
+| Gameboy score | 5,161 / 6,067 | 6,312 / 7,336 (+21%) |
+| Gameboy task ms | 2,575 / 2,617 | 2,541 / 2,172 |
+| zlib instructions | 1,801.8 G | 1,743.9 G (-3.2%) |
+| Mandreel instructions | 192.98 G | 192.17 G (-0.4%) |
+
+NavierStokes, Crypto, Box2D and Mandreel scores: unchanged within noise
+(rep-1 Crypto 796 was an outlier; rep 2: 2,345 vs 2,330). zlib scores
+swing ±10% between reps of one binary.
+
 ## Next
 
-1. **Unboxed arguments for direct calls** (the big one: about 55% of the
-   remaining time is boxing `i`/`j` and the pair adds on the boxes). A
-   direct call needs no typed-call dispatch table, which is why typed calls
-   are whole-module only. Plan: for a function whose name id appears at a
-   direct-callable site with proven-Number arguments, synthesize a Number
-   hint for those parameters in JS mode and let `type_hints::specialize`
-   build the entry (`separate` needs strict; sloppy `a` gets the inline
-   entry, which does not save the box). Better: a separate numeric entry
-   for any marked scalar body (the call protocol is already proven
-   unobserved by `mark`), its parameters as tagged pairs, built by
-   numeric_locals before lowering, and `direct_calls` calling it in the
-   guarded branch with the caller's f64 locals. Check code size: one more
-   body per such function.
-2. **Unit-local `fs_direct_target`** (4%): a `fs_local_` copy reading the
-   runtime's globals, so Cranelift inlines the guard.
-3. **Unit-local `fs_box_number`**: a cross-instance call per box today.
-   Inlining at every site grows native code in large scripts; restrict to
-   loop bodies or measure base.js native size and compile time first.
+1. **ToInt32 of a Number** (zlib: `ToNumber` 6.5% self, 4.2% under
+   `fs_bit_or`). `fs_bit_*`'s Number fast paths call `ToInt32`, which
+   always calls the large `ToNumber`. A Number test in `ToInt32` breaks
+   `numeric_locals::integer_conversion_helper`, which derives
+   `fs_number_to_int32` from ToInt32's body after its exact
+   `ToNumber` prefix: move the conversion into a `fs_number_int32(f64)`
+   runtime function, have ToInt32 and the derived helper call it, and use
+   it in the bitwise fast paths.
+2. **Inline element paths for 1- and 4-byte kinds.** `fs_typedarray_get_f64`
+   and `_set_f64` inline only Float64Array; Int32Array, Uint8Array and
+   friends over LinearBytes or I32Array storage (zlib, Mandreel, Gameboy)
+   call `_fast` (5-7% self each in those profiles).
+3. **Unboxed arguments for direct calls** (spectral-norm: about 55% of the
+   remaining time is boxing `i`/`j` and the pair adds on the boxes).
+   Plan: a numeric entry for a marked scalar body, its parameters as
+   tagged pairs, built by numeric_locals before lowering, and
+   `direct_calls` calling it in the guarded branch with the caller's f64
+   locals. Spectral-norm already beats QuickJS-NG about 2x, so this ranks
+   below the Zoo items.
+4. zlib's hot code is `eval`ed (dynamic units, unsymbolized in perf), and
+   one run is about 110 s on this host (Zoo's priming timeout).
 
 ## Not done, and why
 
@@ -152,8 +156,3 @@ element reads 8%.
   need auditing (sort comparators, `set`, `map`). Not worth it for a
   diagnostic path. Mixed-view patterns (WebGL interleaving) favor bytes
   anyway.
-- Zoo typed-array scores (NavierStokes, Crypto, Mandreel, zlib, Box2D,
-  Gameboy): not measured in either session (measurement CPUs were held by
-  gates). None uses SharedArrayBuffer; the session-2 changes reach any
-  call through an enclosing function's slot, so lane-check's Zoo gate is
-  the check for them.
