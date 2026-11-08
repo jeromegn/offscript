@@ -232,9 +232,10 @@ pub(super) fn template(runtime: &Runtime, root: u32, threshold: u32) -> Result<V
     Ok(wasm)
 }
 
-/// A bounded process cache. Exact Engine identity keeps its GC type registry;
-/// code bytes bind the runtime/configuration. Eviction drops the Engine/Module.
-/// No source-specific bytes, data or Store roots are retained here.
+/// A bounded weak process cache. Live handles and instantiated stores own the
+/// entry, so sequential scripts in a realm reuse it without keeping departed
+/// realms' engines and GC type registries alive. Code binds the configuration;
+/// expired entries reload the existing native disk cache on demand.
 pub(super) fn module(
     engine: &wasmtime::Engine,
     wasm: &[u8],
@@ -246,16 +247,23 @@ pub(super) fn module(
     // The quick path falls back to the primary compiler when absent. Share
     // its artifact too, rather than compiling identical fixed code twice.
     let full = full || !engine.ferroscript_has_quick_compiler();
-    type Cached = (wasmtime::Engine, bool, Vec<u8>, wasmtime::Module);
+    type Cached = (bool, Vec<u8>, wasmtime::ModuleWeak);
     static CACHE: std::sync::Mutex<Vec<Cached>> = std::sync::Mutex::new(Vec::new());
     let code = &wasm[..record.code_end];
     let mut cache = CACHE.lock().unwrap_or_else(|error| error.into_inner());
-    if let Some(at) = cache.iter().position(|(cached, mode, bytes, _)| {
-        *mode == full && wasmtime::Engine::same(cached, engine) && bytes == code
-    }) {
-        let hit = cache.remove(at);
-        let module = hit.3.clone();
-        cache.push(hit);
+    let mut hit = None;
+    let mut at = 0;
+    cache.retain(|(mode, bytes, weak)| {
+        let Some(module) = weak.upgrade() else { return false; };
+        if *mode == full && bytes == code && wasmtime::Engine::same(module.engine(), engine) {
+            hit = Some((at, module));
+        }
+        at += 1;
+        true
+    });
+    if let Some((at, module)) = hit {
+        let entry = cache.remove(at);
+        cache.push(entry);
         return Ok(Some(module));
     }
     let convert = |error: wasmtime::Error| anyhow::anyhow!("{error:#}");
@@ -296,13 +304,53 @@ pub(super) fn module(
     if cache.len() == 8 {
         cache.remove(0);
     }
-    cache.push((engine.clone(), full, code.to_vec(), module.clone()));
+    cache.push((full, code.to_vec(), module.weak()));
     Ok(Some(module))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fixed_entry_cache_reuses_live_stores_without_retaining_engines() -> Result<()> {
+        use wasm_encoder::Encode;
+        let convert = |error: wasmtime::Error| anyhow::anyhow!("{error:#}");
+        let mut wasm = wat::parse_str("(module (func (export \"answer\") (result i32) i32.const 42))")?;
+        let mut data = vec![0; 8];
+        data.extend(u32::try_from(wasm.len())?.to_le_bytes());
+        wasm.push(0);
+        wasm_encoder::CustomSection { name: SECTION.into(), data: data.into() }.encode(&mut wasm);
+        let engine = crate::host::engine(false).map_err(convert)?;
+        let engine_weak = engine.weak();
+        let entry = module(&engine, &wasm, true)?.context("fixed entry")?;
+        let entry_weak = entry.weak();
+        let mut store = wasmtime::Store::new(&engine, ());
+        let instance = wasmtime::Instance::new(&mut store, &entry, &[]).map_err(convert)?;
+        drop(entry);
+        // The store owns the module even after the caller drops its handle.
+        let cached = module(&engine, &wasm, true)?.context("cached entry")?;
+        assert!(wasmtime::Module::same(&cached, &entry_weak.upgrade().context("store's entry")?));
+        assert_eq!(instance.get_typed_func::<(), i32>(&mut store, "answer").map_err(convert)?.call(&mut store, ()).map_err(convert)?, 42);
+        let other_engine = crate::host::engine(false).map_err(convert)?;
+        let other = module(&other_engine, &wasm, true)?.context("other entry")?;
+        assert!(wasmtime::Engine::same(other.engine(), &other_engine));
+        drop(other);
+        drop(other_engine);
+        drop(cached);
+        drop(store);
+        assert!(entry_weak.upgrade().is_none(), "cache must not retain departed modules");
+        // Expired cache entries reload correctly for an engine still in use.
+        let reloaded = module(&engine, &wasm, true)?.context("reloaded entry")?;
+        let mut store = wasmtime::Store::new(&engine, ());
+        let instance = wasmtime::Instance::new(&mut store, &reloaded, &[]).map_err(convert)?;
+        assert_eq!(instance.get_typed_func::<(), i32>(&mut store, "answer").map_err(convert)?.call(&mut store, ()).map_err(convert)?, 42);
+        drop(store);
+        drop(reloaded);
+        drop(engine);
+        assert!(engine_weak.upgrade().is_none(), "cache must not retain departed engines");
+        Ok(())
+    }
 
     #[test]
     fn fixed_entry_wasm_cache_loads_and_repairs_corruption() {
