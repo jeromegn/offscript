@@ -445,6 +445,73 @@ try { step(1n as any); } catch (e) { console.log((e as Error).constructor.name, 
 }
 
 #[test]
+fn hinted_inline_fast_paths_keep_untyped_behavior() {
+    // The typed copy of a hinted function takes pair arithmetic, pair
+    // boxes, property reads and stores and dense Array element reads
+    // inline (src/addition_pairs.rs, src/lookups.rs). Undefined, holes,
+    // inherited elements, numeric arrays, accessors, frozen objects,
+    // strings and BigInts contradict the declared types.
+    let p = Project::new(&[(
+        "main.ts",
+        r#"
+interface P { x: number; v: number; m: number }
+const items: P[] = [{ x: 1, v: 0, m: 2 }, { x: 2, v: 1, m: 3 }, { x: 3, v: -1, m: 1 }];
+function walk(dt: number): number {
+  let total = 0;
+  for (let i = 0; i < items.length; i++) {
+    const a = items[i]!;
+    let va = a.v;
+    for (let j = i + 1; j < items.length; j++) {
+      const b = items[j]!;
+      const dx = a.x - b.x;
+      const f = dx * b.m * dt;
+      va -= f;
+      b.v += dx * a.m * dt;
+      total += dx * dx * dt;
+    }
+    a.v = va;
+    a.x += dt * va;
+  }
+  return total;
+}
+const show = () => Array.from(items, (p: any) => (p === undefined ? "-" : typeof p === "object" ? p.x + ":" + p.v : String(p))).join(",");
+const out: string[] = [];
+for (const dt of [0.5, 0.75, -0, NaN, 1]) out.push(walk(dt) + " " + show());
+console.log(out.join(" | "));
+const odd: any = items;
+const reset = (...values: any[]) => { odd.length = 0; odd.push(...values); };
+const attempt = (dt: any) => { try { console.log(walk(dt), show()); } catch (e) { console.log((e as Error).constructor.name, show()); } };
+odd[1] = undefined;
+attempt(0.5);
+odd[1] = { x: 2, v: 0, m: 1 };
+delete odd[2];
+attempt(0.5);
+(Object.prototype as any)[2] = { x: 9, v: 9, m: 9 };
+attempt(0.5);
+delete (Object.prototype as any)[2];
+reset({ x: 1.5, v: 2.5, m: 1 }, { x: 0, v: 1, m: 2 });
+attempt(0.5);
+reset(1.5, 2.5);
+attempt(0.5);
+reset({ get x() { return 4; }, set x(_: number) {}, v: "s", m: 2 }, { x: 1, v: 2, m: 3 });
+attempt(2);
+reset({ x: 1n, v: 2n, m: 1n }, { x: 3n, v: 1n, m: 1n });
+attempt(1n);
+reset({ x: 1, v: 1, m: 1 }, Object.freeze({ x: 2, v: 2, m: 2 }));
+attempt(0.5);
+reset({ x: 1, v: 1, m: 1 }, { x: 2, v: 2, m: 2 });
+attempt("0.5");
+"#,
+    )]);
+    let (output, functions) = hinted_and_plain(&p, "main.ts");
+    assert_eq!(output, "3 2.25:2.5,2.25:0.5,0.75:-4.5 | 3.375 3.28125:1.375,1.78125:-0.625,1.59375:1.125 | 0 3.28125:1.375,1.78125:-0.625,1.59375:1.125 | NaN NaN:NaN,NaN:NaN,NaN:NaN | NaN NaN:NaN,NaN:NaN,NaN:NaN\nTypeError NaN:NaN,-,NaN:NaN\nTypeError NaN:NaN,2:NaN,-\nNaN NaN:NaN,NaN:NaN,NaN:NaN\n1.125 2:1,0.875:1.75\nTypeError 1.5,2.5\n18 4:NaN,29:14\nTypeError 1:2,3:-1\nTypeError 1:1,2:2\n0.5 2:2,2.75:1.5\n");
+    assert!(functions >= 1, "{functions} typed entries");
+    let bundle = p.bundle("main.ts").unwrap();
+    let hinted = ferroscript::compile_javascript_with_hints(&bundle.javascript, Default::default(), &bundle.hints).unwrap();
+    assert!(reported(&hinted.wat, "inline_pair_calls") > 0, "no inline fast paths");
+}
+
+#[test]
 fn type_hints_follow_functions_across_typed_and_untyped_modules() {
     let p = Project::new(&[
         (
