@@ -3607,7 +3607,6 @@ impl Runtime {
             }
             let eval_catalog = crate::tier0::Catalog::direct_eval(&request.body, context);
             eval_catalog.validate().map_err(|error| DynamicError::Syntax(error.to_string()))?;
-            return Err(DynamicError::Unsupported("BOA_AUDIT_DIRECT_EVAL".into()));
             let mut interner = Interner::default();
             let mut parser = Parser::new(Source::from_bytes(&request.body));
             if request.strict_caller {
@@ -3690,7 +3689,6 @@ impl Runtime {
                 if shell { crate::tier0::Catalog::prepare(&source) } else { crate::tier0::Catalog::parse(&source) }
             ]);
             catalogs[0].validate().map_err(|error| DynamicError::Syntax(error.to_string()))?;
-            return Err(DynamicError::Unsupported("BOA_AUDIT_INDIRECT_EVAL".into()));
             let (mut scripts, interner, elided) = crate::script_frontend::parse_tiered_scripts(&[&source], &mut catalogs, lazy.unwrap())
                 .map_err(|error| DynamicError::Unsupported(error.to_string()))?;
             (scripts.remove(0), interner, catalogs, elided)
