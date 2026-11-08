@@ -109,7 +109,7 @@ impl<'a> Script<'a> {
         } else { (FunctionCatalog::build(source, &parsed.program, checked.semantic.scoping()), None) };
         catalog.inherit_context(context);
         let tiered_eval = if tiered {
-            // Reject before lowering any IR. Patterns and native islands
+            // Reject before lowering any IR. Contextual native islands
             // still require the compatibility outliner.
             // A derived caller's `this` may still be in its TDZ. Such arrows
             // need the caller's shared lexical cell, not an eagerly bound value.

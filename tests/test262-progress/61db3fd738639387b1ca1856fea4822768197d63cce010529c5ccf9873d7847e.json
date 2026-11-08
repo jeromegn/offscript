@@ -1,0 +1,27 @@
+{
+  "id": "61db3fd738639387b1ca1856fea4822768197d63cce010529c5ccf9873d7847e",
+  "label": "Borrow streamed static names and append child requests",
+  "reference_only": false,
+  "source_revision": "introducing-commit",
+  "recorded_utc": "2026-11-08T05:39:23.029245+00:00",
+  "series": {
+    "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+    "selection": "ce58332be41a5bcbd02f98c218abe6aab476f751c8a55fcf3e071c24c4e4714e",
+    "adapter": "e87bd64690d22de66eeeb2bea312426afcf27cf9c99fdfffad6c4fbc9c238614",
+    "protocol": "structured",
+    "timeout": 90.0,
+    "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+  },
+  "report": "target/test262-agent/20261108T053036.099808321Z",
+  "binary_sha256": "d0516b461e03f37fdc3e8af61dd6a32b6f678444ba8fdc34f662d36bf07a3ae0",
+  "result_integrity": "sha256",
+  "files": 1348,
+  "variants": 2561,
+  "statuses": {
+    "pass": 2561
+  },
+  "positive": {
+    "pass": 2196
+  },
+  "files_all_variants_pass": 1348
+}
