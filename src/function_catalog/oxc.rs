@@ -574,11 +574,12 @@ impl<'s, 'a: 's> Visit<'a> for Build<'s, 'a> {
                         .semantic
                         .scope_ancestors(declaration)
                         .any(|id| id.index() as u32 == f.scope);
+                    // Annex B can represent the root var copy as a function
+                    // symbol. Where an implicit arguments binding exists,
+                    // this aliases it just like a var declaration.
+                    let flags = self.semantic.symbol_flags(symbol);
                     let var_alias = declaration.index() as u32 == f.scope
-                        && self
-                            .semantic
-                            .symbol_flags(symbol)
-                            .is_function_scoped_declaration()
+                        && (flags.is_function_scoped_declaration() || flags.is_function())
                         && !self.catalog.bindings[symbol.index()].parameter;
                     within && !var_alias
                 });
