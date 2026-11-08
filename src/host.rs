@@ -606,8 +606,9 @@ fn run_module_with_script(
                 crate::timings::gc_report(&store);
                 crate::timings::runtime_names_report(&mut store, &runtime);
                 crate::load_timings::mark("top level");
-                if crate::load_timings::enabled() {
+                if crate::load_timings::memory_enabled() {
                     report_instance_memory(&mut store, &runtime, &instance);
+                    crate::load_timings::mark("memory report");
                 }
             } else {
                 crate::load_timings::mark(&format!("page {}", page + 1));

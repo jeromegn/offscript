@@ -80,13 +80,15 @@ impl Scratch {
         }
         debug_assert!(self.bytes() <= LIMIT);
     }
-    fn expire(&mut self, now: Instant) {
+    fn expire(&mut self, now: Instant) -> bool {
         if self
             .returned
             .is_some_and(|last| now.saturating_duration_since(last) >= IDLE)
         {
             *self = Self::default();
+            return true;
         }
+        false
     }
 }
 fn arena_bytes(arena: &Allocator) -> usize {
@@ -136,18 +138,29 @@ fn reap() {
     loop {
         let now = Instant::now();
         let mut next = None;
+        let mut expired = false;
         states.retain(|weak| {
             let Some(state) = weak.upgrade() else {
+                expired = true;
                 return false;
             };
             let mut scratch = state.lock().unwrap();
-            scratch.expire(now);
+            expired |= scratch.expire(now);
             if let Some(last) = scratch.returned {
                 let remaining = IDLE.saturating_sub(now.saturating_duration_since(last));
                 next = Some(next.map_or(remaining, |old: Duration| old.min(remaining)));
             }
             true
         });
+        if expired {
+            // Dropping pooled buffers alone can leave their pages resident in
+            // glibc arenas. Trim once per idle batch, outside registry/scratch
+            // locks, so active compilers can return and acquire leases.
+            drop(states);
+            crate::native_allocator::release_system_unused_memory();
+            states = registry.states.lock().unwrap();
+            continue;
+        }
         states = if let Some(timeout) = next {
             registry.wake.wait_timeout(states, timeout).unwrap().0
         } else {
@@ -184,6 +197,7 @@ pub(crate) fn release() {
             true
         });
     }
+    crate::native_allocator::release_system_unused_memory();
 }
 
 pub(crate) struct Arena {
@@ -565,10 +579,11 @@ mod tests {
             ..Default::default()
         };
         scratch.trim(now);
-        scratch.expire(now + IDLE - Duration::from_nanos(1));
+        assert!(!scratch.expire(now + IDLE - Duration::from_nanos(1)));
         assert!(scratch.bytes() > 0);
-        scratch.expire(now + IDLE);
+        assert!(scratch.expire(now + IDLE));
         assert_eq!(scratch.bytes(), 0);
+        assert!(!scratch.expire(now + IDLE + IDLE));
     }
 
     #[test]
