@@ -189,6 +189,7 @@ stack-switching = [
     "wasmtime-environ/stack-switching",
 ]
 std = [
+    "foldhash/std",
     "postcard/use-std",
     "wasmtime-environ/std",
     "wasmtime-core/std",
@@ -283,6 +284,10 @@ optional = true
 version = "0.3.31"
 features = ["alloc"]
 optional = true
+default-features = false
+
+[dependencies.foldhash]
+version = "0.2"
 default-features = false
 
 [dependencies.fxprof-processed-profile]
