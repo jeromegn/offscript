@@ -52,8 +52,10 @@ code is Cranelift output either way).
 | n=1000, SharedArrayBuffer | 72.2 G | 42.9 G | |
 | n=1000, ArrayBuffer (diagnostic) | 65.6 G | 57.8 G | |
 | n=2000, SharedArrayBuffer | 280.1 G, 17.1 s CPU | 171.4 G, 10.3 s CPU | 173.0 G, 12.4 s CPU |
+| n=4000, SharedArrayBuffer | 1162.0 G, 68.0 s | 685.7 G, 38.5 s | 692.0 G, 48.1 s |
 
-The n=2000 CPU times are single runs on a shared core (CPU 20). The
+The n=2000 and n=4000 times are single runs on shared cores (CPU 20, 21).
+V8 jitless at n=4000: 497.8 G, 31.7 s. Every engine printed 1.274224153. The
 plb-compare table on a quiet CPU (2000/4000 against QuickJS-NG and V8
 jitless) is `target/plbx/target/plb/sn-d5961ae1.md` once the CPU-15 queue
 clears. The harness is a copy of the plb lane's `scripts/plb-compare.py`,
