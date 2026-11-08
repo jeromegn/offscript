@@ -326,10 +326,10 @@ impl Program<'_> {
                 index += 3;
                 continue;
             }
-            if let Some(inner) = scope_finally(&body[index..]) {
+            if let Some((inner, cleanup_end)) = scope_finally(&body[index..]) {
                 self.body(&inner.borrow())?;
-                self.body(&body[index + 3..index + 5])?;
-                index += 13;
+                self.body(&body[index + 3..index + cleanup_end])?;
+                index += cleanup_end + 8;
                 continue;
             }
             // RegExp results are fresh objects. Rebuild the private record on
@@ -553,7 +553,7 @@ impl Program<'_> {
 // only this helper's local $scope. On throw the entire borrowed frame is
 // discarded. Supported inner programs cannot branch/return out of the wrapper,
 // so the catch/rethrow envelope has no observable action to interpret.
-fn scope_finally(body: &[W]) -> Option<tarnik_ast::InstructionsListWrapped> {
+fn scope_finally(body: &[W]) -> Option<(tarnik_ast::InstructionsListWrapped, usize)> {
     let [
         W::I32Const(0),
         W::LocalSet(kind),
@@ -562,8 +562,19 @@ fn scope_finally(body: &[W]) -> Option<tarnik_ast::InstructionsListWrapped> {
             signature,
             ..
         },
-        W::LocalGet(_outer),
-        W::LocalSet(scope),
+        W::LocalGet(outer),
+        ..,
+    ] = body else { return None; };
+    // Oxc stores a nullable saved Scope, restores it with a checked cast and
+    // clears the local after use. Keep that cleanup in the data program too.
+    let cleanup_end = match &body[4..] {
+        [W::LocalSet(scope), ..] if scope == "$scope" => 5,
+        [W::RefCast(T::Ref(ty, tarnik_ast::Nullable::False)), W::LocalSet(scope),
+            W::RefNull(T::Ref(null, tarnik_ast::Nullable::True)), W::LocalSet(saved), ..]
+            if ty == "$Scope" && scope == "$scope" && null == "$Scope" && saved == outer => 8,
+        _ => return None,
+    };
+    let [
         W::LocalGet(kind1),
         W::I32Const(1),
         W::I32Eq,
@@ -579,12 +590,11 @@ fn scope_finally(body: &[W]) -> Option<tarnik_ast::InstructionsListWrapped> {
             r#else: None,
         },
         ..,
-    ] = body
+    ] = &body[cleanup_end..]
     else {
         return None;
     };
-    if scope != "$scope"
-        || kind != kind1
+    if kind != kind1
         || kind != kind2
         || !signature.params.is_empty()
         || signature.result.is_some()
@@ -616,7 +626,7 @@ fn scope_finally(body: &[W]) -> Option<tarnik_ast::InstructionsListWrapped> {
     {
         return None;
     }
-    Some(try_block.clone())
+    Some((try_block.clone(), cleanup_end))
 }
 
 pub(super) fn lower(

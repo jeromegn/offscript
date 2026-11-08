@@ -78,6 +78,7 @@ pub(crate) fn select_eval(
         free.sort_unstable();
         free.dedup();
         let kind = if f.kind == Kind::BaseConstructor { LazyKind::BaseConstructor }
+            else if f.kind == Kind::DerivedConstructor { LazyKind::DerivedConstructor }
             else if f.kind == Kind::Arrow { LazyKind::Arrow }
             else if f.method { LazyKind::Method }
             else if leaf.expression { LazyKind::Expression } else { LazyKind::Declaration };
