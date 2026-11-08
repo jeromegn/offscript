@@ -7762,6 +7762,87 @@ print(eval("var local = read(10); local * 2"));"#;
     }
 
     #[test]
+    fn mapped_module_strings_keep_only_their_artifact_alive() {
+        use std::sync::Arc;
+        use wasmtime_environ::{StringPool, prelude::TryClone};
+        fn with_source<R>(source: Arc<Vec<u8>>, f: impl FnOnce() -> R) -> R {
+            // SAFETY: shared Vec owners expose only their immutable byte slice.
+            unsafe { StringPool::with_deserialization_source(source, f) }
+        }
+        let names = ["zebra", "", "éclair", "a", "🦀"];
+        let bytes = Arc::new(postcard::to_allocvec(&names.as_slice()).unwrap());
+        let owner = Arc::downgrade(&bytes);
+        let mut pool: StringPool = with_source(bytes.clone(), || {
+            postcard::from_bytes(&bytes).unwrap()
+        });
+        assert_eq!(postcard::to_allocvec(&pool).unwrap(), *bytes);
+        let atoms: Vec<_> = names.iter().map(|name| pool.get_atom(name).unwrap()).collect();
+        let mut cloned = pool.try_clone().unwrap();
+        drop(bytes);
+        assert!(owner.upgrade().is_some());
+        assert_eq!(pool.insert("new").unwrap().index(), names.len());
+        drop(pool);
+        for (atom, name) in atoms.iter().zip(names) { assert_eq!(&cloned[*atom], name); }
+        assert_eq!(cloned.insert("clone only").unwrap().index(), names.len());
+        drop(cloned);
+        assert!(owner.upgrade().is_none());
+
+        // Unrelated and non-borrowing input never retains the supplied owner.
+        let unrelated = Arc::new(vec![0u8]);
+        let owner = Arc::downgrade(&unrelated);
+        let encoded = postcard::to_allocvec(&names.as_slice()).unwrap();
+        let pool: StringPool = with_source(unrelated.clone(), || {
+            postcard::from_bytes(&encoded).unwrap()
+        });
+        let json = serde_json::to_string(&names).unwrap();
+        let from_json: StringPool = with_source(unrelated.clone(), || {
+            serde_json::from_str(&json).unwrap()
+        });
+        drop(unrelated);
+        assert!(owner.upgrade().is_none());
+        assert_eq!(pool.len(), names.len());
+        assert_eq!(from_json.len(), names.len());
+
+        // An escaped JSON string forces an owned fallback after a borrowed
+        // prefix. That prefix must be copied before releasing its owner.
+        let mixed = Arc::new(br#"["first", "\u00e9", "last"]"#.to_vec());
+        let owner = Arc::downgrade(&mixed);
+        let pool: StringPool = with_source(mixed.clone(), || {
+            serde_json::from_slice(&mixed).unwrap()
+        });
+        drop(mixed);
+        assert!(owner.upgrade().is_none());
+        for name in ["first", "é", "last"] {
+            assert_eq!(&pool[pool.get_atom(name).unwrap()], name);
+        }
+
+        // Nested failures restore the outer owner. Duplicate input still
+        // follows first-occurrence interning and releases its mapped owner.
+        let bytes = Arc::new(postcard::to_allocvec(&names.as_slice()).unwrap());
+        let duplicate = Arc::new(postcard::to_allocvec(&["b", "a", "b"].as_slice()).unwrap());
+        let duplicate_owner = Arc::downgrade(&duplicate);
+        let pool: StringPool = with_source(bytes.clone(), || {
+            let result = std::panic::catch_unwind(|| {
+                with_source(duplicate.clone(), || panic!("restore"));
+            });
+            assert!(result.is_err());
+            let unique: StringPool = with_source(duplicate.clone(), || {
+                postcard::from_bytes(&duplicate).unwrap()
+            });
+            assert_eq!(unique.len(), 2);
+            assert_eq!(unique.get_atom("b").unwrap().index(), 0);
+            drop(duplicate);
+            assert!(duplicate_owner.upgrade().is_none());
+            postcard::from_bytes(&bytes).unwrap()
+        });
+        let owner = Arc::downgrade(&bytes);
+        drop(bytes);
+        assert!(owner.upgrade().is_some());
+        drop(pool);
+        assert!(owner.upgrade().is_none());
+    }
+
+    #[test]
     fn decoded_module_strings_preserve_atoms_and_mutable_fallback() {
         use wasmtime_environ::{StringPool, prelude::TryClone};
         let names = ["zebra", "", "éclair", "a", "🦀"];

@@ -530,7 +530,17 @@ impl Module {
         // already.
         let (mut info, index, mut types) = match info_and_types {
             Some((info, index, types)) => (info, index, types),
+            #[cfg(not(feature = "std"))]
             None => postcard::from_bytes(code_memory.wasmtime_info())?,
+            #[cfg(feature = "std")]
+            None => unsafe {
+                // SAFETY: CodeMemory pins the immutable metadata section for
+                // the lifetime of every Arc clone retained by a string pool.
+                wasmtime_environ::StringPool::with_deserialization_source(
+                    code_memory.clone(),
+                    || postcard::from_bytes(code_memory.wasmtime_info()),
+                )
+            }?,
         };
 
         // Register function type signatures into the engine for the lifetime
