@@ -22,6 +22,7 @@ mod runtime_layout;
 mod runtime_names;
 mod manifest_storage;
 mod entity_index;
+mod table_names;
 mod preparation;
 mod precompiled;
 use precompiled::{distribution_stem, runtime_key, engine_key, shell_key, entry_key};
@@ -32,9 +33,10 @@ pub use preparation::{RuntimePreparation, runtime_preparation};
 #[cfg(test)]
 mod metadata_tests;
 pub use manifest_storage::Text as ManifestText;
+pub use table_names::TableNames;
 
 /// Bumped whenever the manifest or the linkage changes meaning.
-const VERSION: u32 = 12;
+const VERSION: u32 = 13;
 /// Precedes every name a runtime exports for units.
 const IMPORT_NAMESPACE: &str = "ferroscript-runtime:";
 const UNIT_DATA: &str = "$fs_unit_data";
@@ -84,7 +86,7 @@ pub(crate) fn option_bits(options: crate::JavascriptOptions) -> u32 {
 
 /// What a script unit needs to know about the compiled runtime.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Manifest<E = Entities, S = ManifestText> {
+pub struct Manifest<E = Entities, S = ManifestText, T = Table> {
     pub version: u32,
     /// Portable script exception boundary; native views remain lazy.
     pub entry: Option<entry_recipe::EntryRecipe>,
@@ -109,7 +111,7 @@ pub struct Manifest<E = Entities, S = ManifestText> {
     /// Final type definitions in order: the names each defines, and its text.
     pub types: Vec<(Vec<String>, String)>,
     /// Code tables: element signature and entries, which units extend.
-    pub tables: BTreeMap<String, Table>,
+    pub tables: BTreeMap<String, T>,
     /// Name (with `$`) to import declaration and definition hash.
     pub functions: E,
     pub globals: E,
@@ -130,9 +132,9 @@ pub struct Manifest<E = Entities, S = ManifestText> {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Table {
+pub struct Table<F = TableNames> {
     pub signature: String,
-    pub functions: Vec<String>,
+    pub functions: F,
 }
 
 /// A runtime function or global as a unit sees it.
@@ -221,8 +223,8 @@ impl Entities {
     }
 }
 
-impl<E, S> Manifest<E, S> {
-    fn map_storage<E2, S2>(self, mut entity: impl FnMut(E) -> E2, text: impl FnOnce(S) -> S2) -> Manifest<E2, S2> {
+impl<E, S, T> Manifest<E, S, T> {
+    fn map_storage<E2, S2, T2>(self, mut entity: impl FnMut(E) -> E2, text: impl FnOnce(S) -> S2, mut table: impl FnMut(T) -> T2) -> Manifest<E2, S2, T2> {
         Manifest {
             version: self.version,
             entry: self.entry,
@@ -236,7 +238,7 @@ impl<E, S> Manifest<E, S> {
             id: self.id,
             wasm_check: self.wasm_check,
             types: self.types,
-            tables: self.tables,
+            tables: self.tables.into_iter().map(|(name, value)| (name, table(value))).collect(),
             functions: entity(self.functions),
             globals: entity(self.globals),
             tags: self.tags,
@@ -702,7 +704,7 @@ impl Runtime {
             return Ok(entries);
         }
         let functions = &self.manifest.tables.get("$fs_js_code_table").context("runtime code table")?.functions;
-        let entries = crate::function_tables::RuntimeEntries::new(functions)?;
+        let entries = crate::function_tables::RuntimeEntries::new(functions.iter())?;
         Ok(self.lookups.code_entries.get_or_init(|| entries))
     }
 }
@@ -876,13 +878,13 @@ fn describe(
                 name.to_string(),
                 Table {
                     signature: table.signature.to_string(),
-                    functions: table.functions.iter().map(ToString::to_string).collect(),
+                    functions: table.functions.iter().map(|name| name.as_str()).collect(),
                 },
             )
         })
         .collect();
     for (name, (initial, _)) in &module.reference_tables {
-        tables.insert(name.to_string(), Table { signature: "any".into(), functions: vec![String::new(); *initial as usize] });
+        tables.insert(name.to_string(), Table { signature: "any".into(), functions: std::iter::repeat_n("", *initial as usize).collect() });
     }
     let mut start = WatFunction::new("fs_runtime_start");
     start.add_instructions(vec![
@@ -1829,7 +1831,7 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     // parallel lanes can invalidate their caches without replacing this tag.
     digest.update(b" tier0-landed-small-script-00a95df0-0-v12\0");
     if let Some(threshold) = lazy.tier_threshold {
-        digest.update(b" tier0-landed-mem-retained-de13b787-0-v113\0");
+        digest.update(b" tier0-mem-retained-packed-table-names-v114\0");
         digest.update(threshold.to_le_bytes());
     } else {
         digest.update(b" ordinary-lazy-oxc-full-check-array-targets-v11\0");
