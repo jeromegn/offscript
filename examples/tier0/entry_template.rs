@@ -50,14 +50,14 @@ pub fn record(wasm: &[u8]) -> Result<u32> {
     record.context("no data setup entry")
 }
 
-pub fn wasm(runtime: &units::Runtime, module: &Module) -> Result<Vec<u8>> {
+pub fn wasm(manifest: &units::Manifest, module: &Module) -> Result<Vec<u8>> {
     let namespace = module.imports().find(|i| i.name() == "func/fs_tier0_recipe").context("recipe import")?.module().to_owned();
     let mut text = String::from("(module ");
-    for (_, ty) in &runtime.manifest.types { text.push_str(ty); }
-    let recipe = runtime.manifest.functions.get("$fs_tier0_recipe").context("recipe interface")?;
+    for (_, ty) in &manifest.types { text.push_str(ty); }
+    let recipe = manifest.functions.get("$fs_tier0_recipe").context("recipe interface")?;
     text.push_str(&format!("(import {namespace:?} \"func/fs_tier0_recipe\" {})", recipe.import));
     for name in ["global_scope", "global_this", "fs_empty_js_args", "global_strict_mode"] {
-        let global = runtime.manifest.globals.get(&format!("${name}")).context("template global")?;
+        let global = manifest.globals.get(&format!("${name}")).context("template global")?;
         text.push_str(&format!("(import {namespace:?} \"global/{name}\" {})", global.import));
     }
     text.push_str("(import \"ferroscript:unit\" \"fs_unit_record\" (global $record i32))
@@ -70,9 +70,9 @@ pub fn wasm(runtime: &units::Runtime, module: &Module) -> Result<Vec<u8>> {
     Ok(wat::parse_str(text)?)
 }
 
-pub fn run(engine: &Engine, runtime: &units::Runtime, original: &Module,
+pub fn run(engine: &Engine, manifest: &units::Manifest, original: &Module,
     store: &mut Store<Host>, instance: Instance, physical: u32, quick: bool) -> Result<serde_json::Value> {
-    let bytes = wasm(runtime, original)?;
+    let bytes = wasm(manifest, original)?;
     let template = timings::time("template native", || if quick { units::quick_module(engine, &bytes) } else { Module::new(engine, &bytes).map_err(error) })?;
     let reused = timings::time("template reuse", || template.clone());
     let entry = timings::time("template instance", || -> Result<_> {

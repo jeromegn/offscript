@@ -99,8 +99,13 @@ pub fn compile_lazy_script_snapshot(snapshot: &LazyScriptSnapshot) -> Result<Laz
     // This entry point owns no thread-local capture/layout session. A host
     // already on a compiler stack can reuse its warmed runtime view. Other
     // entry points keep their worker isolation for those sessions.
-    if crate::target::is_compiler_thread() && !crate::layout::active() { return compile(snapshot); }
-    crate::units::on_compiler_thread(|| compile(snapshot))
+    // Keep allocator pages warm between scripts. The preparation idle reaper
+    // and explicit memory-pressure boundary reclaim unused system pages.
+    if crate::target::is_compiler_thread() && !crate::layout::active() {
+        compile(snapshot)
+    } else {
+        crate::units::on_compiler_thread(|| compile(snapshot))
+    }
 }
 
 /// Record/follow stable virtual placements. A record steers new compilation;
