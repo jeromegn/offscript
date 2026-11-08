@@ -123,6 +123,7 @@ const CALLS: &[&str] = &[
     "$fs_predeclare_global_lexical",
     "$fs_tier0_deferred",
     "$fs_tier0_script_bindings",
+    "$fs_create_lexical_arrow_context",
 ];
 const TYPES: &[&str] = &[
     "$Scope",
