@@ -88,8 +88,8 @@ impl<'a> Script<'a> {
             return Err(Syntax(crate::early_errors::diagnostic(source, error)).into());
         }
         if !jawsm::oxc::supports_script(&parsed.program) {
-            anyhow::ensure!(!assert_no_boa(), "oxc eager script rejected syntax");
-            if stats() { eprintln!("ferroscript-oxc-native: eager-script=boa syntax"); }
+            anyhow::ensure!(!assert_supported(), "oxc eager script rejected syntax");
+            if stats() { eprintln!("ferroscript-oxc-native: eager-script=unsupported syntax"); }
             return Ok(None);
         }
         let checked = crate::early_errors::semantics(context)
@@ -676,7 +676,7 @@ fn with_function<T>(
     };
     let record = &catalog.functions[root];
     // All environments and captures come from this catalog. No structural
-    // AST collector, escape analyzer or Boa scope is constructed.
+    // secondary AST collector, escape analyzer or scope is constructed.
     if catalog.functions.iter().skip(root).any(|f| {
         (f.super_call && !matches!(f.kind, Kind::DerivedConstructor | Kind::Arrow))
             || !matches!(
@@ -728,7 +728,7 @@ pub(crate) fn stats() -> bool {
 
 /// Strict diagnostics require a cold native cache: cache replays do not invoke
 /// either frontend. Ordinary statistics remain observational.
-pub(crate) fn assert_no_boa() -> bool {
+pub(crate) fn assert_supported() -> bool {
     static ASSERT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ASSERT.get_or_init(|| {
         std::env::var_os("FERROSCRIPT_OXC_NATIVE_STATS").is_some_and(|v| v == "assert")
@@ -776,7 +776,6 @@ mod tests {
                 continue;
             };
             let mut count = (0usize, 0usize);
-            let mut bytecode = crate::tier0::Catalog::parse(&source);
             let mut islands = (0usize, 0usize);
             let mut island_kinds = [0usize; 15];
             for record in catalog.functions.iter().skip(1) {
@@ -850,7 +849,7 @@ mod tests {
                         parent = f.parent;
                     }
                 }
-                if let Some(body) = bytecode.take(record.start.byte, record.end.byte) {
+                if let Some(body) = crate::tier0::direct::prepared_body(&source, record.start.byte, record.end.byte) {
                     let requests = body.island_requests();
                     islands.0 += requests.len();
                     for &(kind, _) in &requests {
@@ -900,5 +899,34 @@ mod tests {
         );
         eprintln!("oxc native island kinds tests/js: {total_island_kinds:?}");
         assert!(total.1 > 0);
+    }
+}
+
+#[cfg(test)]
+mod page_preparation_tests {
+    #[test]
+    fn page_bytes_match_at_every_worker_count() {
+        let mut source = format!("/*{}*/\n", "padding".repeat(19000));
+        for n in 0..600 {
+            source.push_str(&format!("function fn{n}(value) {{ let local = value; return {{ x: local, arrow: () => local }}; }}\n"));
+        }
+        let second = format!("/*{}*/ print(fn599(9).arrow());", "padding".repeat(19000));
+        let sources = [source.as_str(), second.as_str()];
+        for options in [
+            crate::JavascriptOptions::default(),
+            crate::JavascriptOptions::UNOPTIMIZED,
+        ] {
+            let runtime = crate::units::runtime(crate::units::Variant::Script, options).unwrap();
+            let serial = crate::parallel::with_threads(1, || runtime.compile_page(&sources))
+                .unwrap()
+                .wasm;
+            for count in [2, 4, 8] {
+                let parallel =
+                    crate::parallel::with_threads(count, || runtime.compile_page(&sources))
+                        .unwrap()
+                        .wasm;
+                assert_eq!(serial, parallel, "page output at {count} workers");
+            }
+        }
     }
 }

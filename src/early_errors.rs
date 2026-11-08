@@ -176,7 +176,7 @@ mod tests {
     use super::*;
 
     // Development audit of a pinned Test262 source selection, independent of
-    // the conformance adapter's legacy Boa preflight. No runtime is built.
+    // the conformance adapter's preflight. No runtime is built.
     #[test]
     #[ignore = "set FERROSCRIPT_OXC_CASES to a JSON source inventory"]
     fn test262_source_audit() {
