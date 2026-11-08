@@ -111,6 +111,11 @@ impl<'a> Script<'a> {
         let tiered_eval = if tiered {
             // Reject before lowering any IR. The compatibility outliner still
             // owns creation, pattern and native-island helpers.
+            // A derived caller's `this` may still be in its TDZ. Such arrows
+            // need the caller's shared lexical cell, not an eagerly bound value.
+            if context.super_call && catalog.functions.iter().any(|f| f.kind == Kind::Arrow && f.needs_this) {
+                return Ok(None);
+            }
             let Some(bodies) = crate::tier0::leaf_eval_bodies(&parsed.program, checked.semantic.scoping(), &catalog) else { return Ok(None) };
             Some(bodies)
         } else { None };
