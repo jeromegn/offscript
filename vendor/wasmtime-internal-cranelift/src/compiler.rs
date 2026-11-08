@@ -1944,8 +1944,27 @@ impl FunctionCompiler<'_> {
         };
 
         let alignment = compiled_code.buffer.min_alignment.max(preferred_alignment);
+        // Finish readers of the code buffer before transferring it to Wasmtime.
+        // Cloning it duplicates the machine code, relocations, stack maps and
+        // exception metadata for every function, only to drop the original.
+        let unwind = if isa.flags().unwind_info() {
+            compiled_code
+                .create_unwind_info(isa)
+                .map_err(|error| CompileError::Codegen(pretty_error(&context.func, error)))?
+        } else {
+            None
+        };
+        let debug_native = body_and_tunables.is_some_and(|(_, t)| t.debug_native);
+        // DWARF debugging needs CFA-based unwind information even on Windows.
+        let cfa_unwind = if debug_native && !matches!(unwind.as_ref(), Some(UnwindInfo::SystemV(_))) {
+            compiled_code
+                .create_unwind_info_of_kind(isa, UnwindInfoKind::SystemV)
+                .map_err(|error| CompileError::Codegen(pretty_error(&context.func, error)))?
+        } else {
+            None
+        };
         let mut compiled_function = CompiledFunction::new(
-            compiled_code.buffer.clone(),
+            compiled_code.buffer,
             context.func.params.user_named_funcs().clone(),
             alignment,
         );
@@ -1961,38 +1980,18 @@ impl FunctionCompiler<'_> {
             );
         }
 
-        if isa.flags().unwind_info() {
-            let unwind = compiled_code
-                .create_unwind_info(isa)
-                .map_err(|error| CompileError::Codegen(pretty_error(&context.func, error)))?;
-
-            if let Some(unwind_info) = unwind {
-                compiled_function.set_unwind_info(unwind_info);
-            }
+        if let Some(unwind_info) = unwind {
+            compiled_function.set_unwind_info(unwind_info);
         }
 
         if let Some(builder) = self.cx.debug_slot_descriptor.take() {
             compiled_function.debug_slot_descriptor = Some(builder);
         }
 
-        if body_and_tunables
-            .map(|(_, t)| t.debug_native)
-            .unwrap_or(false)
-        {
-            compiled_function.set_value_labels_ranges(compiled_code.value_labels_ranges.clone());
-
-            // DWARF debugging needs the CFA-based unwind information even on Windows.
-            if !matches!(
-                compiled_function.metadata().unwind_info,
-                Some(UnwindInfo::SystemV(_))
-            ) {
-                let cfa_unwind = compiled_code
-                    .create_unwind_info_of_kind(isa, UnwindInfoKind::SystemV)
-                    .map_err(|error| CompileError::Codegen(pretty_error(&context.func, error)))?;
-
-                if let Some(UnwindInfo::SystemV(cfa_unwind_info)) = cfa_unwind {
-                    compiled_function.set_cfa_unwind_info(cfa_unwind_info);
-                }
+        if debug_native {
+            compiled_function.set_value_labels_ranges(compiled_code.value_labels_ranges);
+            if let Some(UnwindInfo::SystemV(cfa_unwind_info)) = cfa_unwind {
+                compiled_function.set_cfa_unwind_info(cfa_unwind_info);
             }
         }
 

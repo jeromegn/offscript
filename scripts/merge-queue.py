@@ -92,7 +92,7 @@ def release_build():
     return TRUNK / 'target/release/ferroscript'
 
 
-def gates(head, paths, work, skip_perf, budgets, reference, allowed, accepted, full_tests=False):
+def gates(head, paths, work, skip_perf, budgets, reference, allowed, accepted, full_tests=False, skip_test262=False):
     changed = git('diff', '--name-only', head, 'HEAD').splitlines()
     blocked = [name for name in changed if agents.protected(name) and name not in allowed]
     if blocked:
@@ -117,8 +117,10 @@ def gates(head, paths, work, skip_perf, budgets, reference, allowed, accepted, f
            check=False).returncode:
         raise Rejected('Rust or JavaScript regression tests failed')
     recorded = json.loads(STATUSES.read_text())['statuses']
-    statuses = test262(['--sample-per-group', '1'], work / 'sample')
-    if paths:
+    # User decision 2026-11-08: Test262 runs only when the user asks for it; benchmarks catch
+    # bad breakage. --skip-test262 leaves conformance unchecked for this merge.
+    statuses = {} if skip_test262 else test262(['--sample-per-group', '1'], work / 'sample')
+    if paths and not skip_test262:
         statuses.update(test262([arg for path in paths for arg in ('--path', path)], work / 'paths'))
     regressed = sorted(key for key, status in statuses.items()
                        if recorded.get(key) == 'pass' and status != 'pass')
@@ -191,7 +193,8 @@ def merge(args):
                 else:
                     try:
                         statuses, fixed, perf = gates(head, args.path, work, args.skip_perf, budgets, reference,
-                                                      args.allow_protected, args.accept_regression, args.full_tests)
+                                                      args.allow_protected, args.accept_regression, args.full_tests,
+                                                      args.skip_test262)
                     except Rejected as reason:
                         record.update(result='rejected', reason=str(reason))
                     else:
@@ -235,6 +238,7 @@ def main():
     new.add_argument('--paths-from', type=Path, action='append', default=[],
                      help='file with one Test262 path per line, added to --path')
     new.add_argument('--skip-perf', action='store_true', help='skip the performance gate (integrator use)')
+    new.add_argument('--skip-test262', action='store_true', help='skip Test262 (user decision 2026-11-08: run it only on request)')
     new.add_argument('--full-tests', action='store_true',
                      help='also run the library tests and js_regressions (the lane check normally runs them)')
     new.add_argument('--size-budget', type=float, help='approve larger output growth for this merge, e.g. 0.05')

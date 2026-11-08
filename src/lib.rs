@@ -113,7 +113,7 @@ pub use host::{
     MICROTASK_BUDGET_EXPORT, RECOMMENDED_STACK_PER_CALL, RunOptions, WASM_STACK_BYTES,
     collector_from_environment, configure_gc_heap, configure_gc_heap_policy, execute, execute_javascript,
     execute_javascript_module,
-    guest_thread_builder, run_cached_program, run_lazy_program, run_lazy_program_with_reclaimer, run_lazy_program_with_reclaimers, run_lazy_program_owned_with_reclaimers, run_page, run_program, run_program_for,
+    guest_thread_builder, run_cached_program, run_native_program, run_lazy_program, run_lazy_program_with_reclaimer, run_lazy_program_with_reclaimers, run_lazy_program_owned_with_reclaimers, run_page, run_program, run_program_for,
     set_max_call_depth, set_microtask_budget, PageScript, runtime_config, with_guest_stack,
 };
 pub use quickjs::{QuickJsBenchmark, benchmark_quickjs};

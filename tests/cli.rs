@@ -42,6 +42,52 @@ fn success(output: Output) -> String {
 }
 
 #[test]
+fn native_source_cache_replays_invalidates_and_keeps_modes_separate() {
+    // Worktree-local scratch also allows inspecting the subprocess cache.
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target")
+        .join(format!("native-source-cache-test-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    let dir = Directory(root);
+    let cache = dir.0.join("cache");
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_ferroscript"))
+            .current_dir(&dir.0).env("FERROSCRIPT_CACHE_DIR", &cache)
+            .env("FERROSCRIPT_LOAD_CPU", "1").env("FERROSCRIPT_TIMINGS", "1")
+            .args(args).output().unwrap()
+    };
+    fs::write(dir.0.join("app.ts"), "function f(x: number): number { return x + 1; } console.log(f(4));").unwrap();
+    for warm in [false, true] {
+        let output = run(&["run", "app.ts"]);
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert_eq!(success(output), "5\n");
+        assert_eq!(stderr.contains("native TypeScript: mapped from the cache"), warm, "{stderr}");
+        assert_eq!(stderr.contains("Wasmtime compile"), !warm, "{stderr}");
+    }
+    // Cache damage is a miss, never a deserialization failure escaping to users.
+    let entry = fs::read_dir(cache.join("runtimes")).unwrap().flatten()
+        .find(|entry| entry.file_name().to_string_lossy().starts_with("unit-native-ts-")).unwrap();
+    fs::write(entry.path(), b"invalid artifact").unwrap();
+    assert_eq!(success(run(&["run", "app.ts"])), "5\n");
+    fs::write(dir.0.join("app.ts"), "console.log(9);").unwrap();
+    assert_eq!(success(run(&["run", "app.ts", "--link", "whole"])), "9\n");
+    // Checked JS can accept this program; its cache must not bypass native rejection.
+    fs::write(dir.0.join("app.ts"), "const x: any = 3; console.log(x);").unwrap();
+    assert_eq!(success(run(&["run", "app.ts", "--mode", "js"])), "3\n");
+    let rejected = run(&["run", "app.ts"]);
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("native TypeScript"));
+    // Unavailable storage costs reuse only, and does not change execution.
+    let blocked = dir.0.join("blocked");
+    fs::write(&blocked, "not a directory").unwrap();
+    fs::write(dir.0.join("app.ts"), "console.log(11);").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_ferroscript"))
+        .current_dir(&dir.0).env("FERROSCRIPT_CACHE_DIR", blocked)
+        .args(["run", "app.ts"]).output().unwrap();
+    assert_eq!(success(output), "11\n");
+}
+
+#[test]
 fn source_compiled_wasm_and_type_modes() {
     let dir = Directory::new();
     fs::write(
