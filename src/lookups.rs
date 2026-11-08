@@ -1026,23 +1026,21 @@ mod tests {
         assert!(super::string_index_with_room([].iter(), 0, usize::MAX).is_err());
     }
 
-    /// The names a script binds below its top level, sorted, or None for a
-    /// script with `with` or direct eval (vendor/jawsm/src/global_names.rs).
+    /// Exercise the engine-owned lexical-name proof used by native scripts.
+    /// Annex B's block function `j` shares a global var symbol; top-level
+    /// destructuring assignment `z` creates no binding. Neither is a lexical
+    /// catalog entry (lazy selection handles block functions separately).
     fn nested(source: &str) -> Option<Vec<String>> {
-        let mut interner = ferroscript_interner::Interner::default();
-        let script = boa_parser::Parser::new(boa_parser::Source::from_bytes(source))
-            .parse_script(&boa_ast::scope::Scope::new_global(), &mut interner)
-            .unwrap();
-        jawsm::global_names::nested_bindings(&script).map(|names| {
-            let mut names: Vec<String> =
-                names.iter().map(|sym| interner.resolve_expect(*sym).to_string()).collect();
-            names.sort();
-            names
-        })
+        let catalog = crate::function_catalog::FunctionCatalog::parse(source).unwrap();
+        if catalog.scopes.iter().any(|scope| scope.dynamic) { return None; }
+        let mut names: Vec<_> = catalog.non_global_names().map(str::to_owned).collect();
+        names.sort();
+        names.dedup();
+        Some(names)
     }
 
     #[test]
-    fn global_names_count_only_declarations_below_the_top_level() {
+    fn catalog_non_global_names_count_lexical_bindings() {
         assert_eq!(
             nested(
                 "var a = 1; let b = 2; const c = 3; function d(e) { var f; let g; }
@@ -1052,7 +1050,7 @@ mod tests {
                  x = 1; y++; [z] = [1]; var o2 = { aa, bb() { var cc; } };"
             )
             .unwrap(),
-            ["O", "cc", "e", "f", "g", "h", "j", "k", "m", "n", "q", "s", "w", "z"]
+            ["O", "cc", "e", "f", "g", "h", "k", "m", "n", "q", "s", "w"]
         );
         assert_eq!(nested("with ({}) {}"), None);
         assert_eq!(nested("function f() { eval('1'); }"), None);

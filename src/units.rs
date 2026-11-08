@@ -3624,7 +3624,7 @@ impl Runtime {
                 return Err(DynamicError::Unsupported("eval code needs more of its caller's context".into()));
             }
             crate::script_frontend::materialize_scopes(&mut script, &interner, &eval_catalog.functions).map_err(unsupported)?;
-            crate::syntax_support::check_with(&script, &interner, true).map_err(unsupported)?;
+            eval_catalog.check_lowering().map_err(unsupported)?;
             let text = Text { parsed: &request.body, shown: None };
             let unit = Unit::PreparedScript(&script, vec![eval_catalog], Default::default());
             return compile_dynamic_unit(self, request, unit, text, interner, track, relocatable, lazy).map_err(unsupported);
@@ -3694,7 +3694,7 @@ impl Runtime {
             (scripts.remove(0), interner, catalogs, elided)
         };
         let (script, interner, catalogs, elided) = prepared;
-        crate::timings::time("syntax support", || crate::syntax_support::check_with(&script, &interner, true)).map_err(unsupported)?;
+        crate::timings::time("syntax support", || catalogs[0].check_lowering()).map_err(unsupported)?;
         // Only indirect eval still uses the compatibility shell. Dynamic
         // constructors prepare their expression and child plans directly above.
         debug_assert_eq!(request.kind, DynamicKind::Eval);

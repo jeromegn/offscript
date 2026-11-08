@@ -3307,15 +3307,20 @@ mod tests {
     fn shared_lazy_source_sites_fall_back_at_the_address_limit() {
         fn translated() -> jawsm::WasmTranslator {
             let source = "function lazySourceBoundary() { return null; }";
-            let mut interner = ferroscript_interner::Interner::default();
-            let scripts: Vec<_> = (0..2).map(|_| {
-                boa_parser::Parser::new(boa_parser::Source::from_bytes(source))
-                    .parse_script(&boa_ast::scope::Scope::default(), &mut interner).unwrap()
-            }).collect();
-            let selection = super::select(&scripts, &[source, source], &interner, &super::LazyOptions::default());
-            let mut translator = jawsm::WasmTranslator::new(interner, tarnik_ast::WatModule::new());
-            translator.lazy_candidates = selection.candidates;
-            for (index, script) in scripts.iter().enumerate() { translator.lazy_script = index as u32; translator.translate_script_with_source(script, source).unwrap(); }
+            let arena = oxc_allocator::Allocator::default();
+            let mut translator = jawsm::WasmTranslator::new(
+                ferroscript_interner::Interner::default(), tarnik_ast::WatModule::new());
+            let mut selection = super::Selection::default();
+            for index in 0..2 {
+                let mut script = crate::oxc_native::Script::prepare_tracked(&arena, source, true)
+                    .unwrap().expect("native source-site test script");
+                let identity = script.source_identity();
+                translator.oxc_lazy_candidates = super::oxc::select(
+                    &script.program, &script.catalog, source, index, identity,
+                    &super::LazyOptions::default(), &mut translator.interner, &mut selection);
+                translator.lazy_script = index as u32;
+                script.translate(&mut translator, &arena).unwrap();
+            }
             translator.exit_function();
             assert_eq!(translator.lazy_stubs.len(), 2);
             translator
