@@ -2101,7 +2101,7 @@ mod tests {
                 assert!(!super::uses_await_or_yield(&[instruction]));
             }
             for name in [format!("{marker}-suffix"), format!("prefix-{marker}"), marker[1..].into()] {
-                assert!(!super::uses_await_or_yield(&[W::Call(name)]));
+                assert!(!super::uses_await_or_yield(&[W::Call(name.into())]));
             }
         }
         assert!(!super::uses_await_or_yield(&[]));
@@ -2407,7 +2407,7 @@ mod tests {
             module
                 .functions()
                 .iter()
-                .map(|f| f.name.clone())
+                .map(|f| f.name.to_string())
                 .collect::<Vec<String>>()
         );
         let end_inner_block_func = module.get_function("$foo-block-inner-end").unwrap();
