@@ -1,11 +1,13 @@
-# PLB binarytrees: linked hints and native-subset attempt
+# PLB TypeScript and JavaScript comparisons
 
-Scope is **binarytrees only**, inputs **15 and 18**, plus the requested numeric
-hint control. Sources remain [PLB ad18b203](https://github.com/hanabi1224/Programming-Language-Benchmarks/tree/ad18b203dd1769724f4eea94fc3ac1e99f6593e0).
+The current addition is [spectral-norm](#spectral-norm-2026-11-08), inputs
+**2000, 4000 and conditionally 8000**. The binarytrees **15/18** and numeric hint
+control sections below record the previous session. Sources remain [PLB ad18b203](https://github.com/hanabi1224/Programming-Language-Benchmarks/tree/ad18b203dd1769724f4eea94fc3ac1e99f6593e0).
 [Published rows](https://programming-language-benchmarks.vercel.app/typescript-vs-javascript)
 are dated 2025-08-01, AMD EPYC 7763 / four cores. The checksummed snapshot in
 `scripts/plb-published.json` and the pinned upstream sources remain unchanged.
-This session fixes the explicitly requested engine bug; it adds no host APIs.
+The prior session fixed linked hint propagation; spectral-norm changes tooling
+and documentation only. Neither harness installs host APIs.
 
 ## Reproduce
 
@@ -226,3 +228,182 @@ Node←Deno **42.4/67.3%**, Deno←Node **30.8/40.2%**, Bun←Deno **12.3%**,
 Bun←Node **6.4%**, Node←Bun **6.0%**, Deno←Bun **14.0%**.
 Normalization is not validated to useful accuracy; startup, Deno compile-vs-run,
 GC policy, host load and core count prevent a universal scaling factor.
+
+## Spectral-norm (2026-11-08)
+
+This addition changes tooling and documentation only. The required newest release
+probe was **`ferroscript-main-aca8f7c0`**, SHA-256
+`a0603f2a669da2333fe9c3c904d97439e7393dcba0cae3fc9dfcb84d4f2aca9f`.
+It **predates `583d4064` / `f1184e8a`**, the linked-hint propagation fix recorded
+above. The default-path results therefore cannot measure that fix's benefit.
+
+### Sources, APIs and correctness
+
+Pinned PLB **7.ts** is sequential. Requested **6.js** imports `worker_threads`
+and `os`; it is reported unsupported by this argument/output harness. Every JS
+engine instead runs explicitly labelled **7-erased.js**, derived from 7.ts by
+erasing the parameter annotations on lines **14, 36, 41, 51, 61**. This preserves
+the same sequential algorithm, SharedArrayBuffer and three offset Float64Array
+views. It is not an execution of 6.js. Published Node results use **6-m.js**,
+so those parallel rows cannot calibrate this sequential JS variant.
+
+Line **66** embeds the input argument for all runtimes. Checked TS additionally
+adds six non-null assertions to bounded reads on lines **28, 29, 45, 55** because
+tsrs enables `noUncheckedIndexedAccess`; the unadapted checked source rejects
+with six `Object is possibly 'undefined'.` diagnostics. Assertions erase from
+emitted JS. Native TS receives only the argument edit. Zoo shells receive the
+same console-to-print prelude described above. No host API or buffer substitution
+is installed. JSON records every edited line, source hash and generated path.
+
+A separate capability probe writes through an offset Float64Array and reads an
+aliased view. The three dynamic Ferroscript paths, Deno, Node, Bun, QuickJS-NG,
+Node-jitless and V8-jitless all pass. **Hermes V1 is unsupported**: `Uncaught ReferenceError: Property
+'SharedArrayBuffer' doesn't exist`. Native TS is attempted exactly once and rejects:
+
+```text
+error: native TypeScript compilation (use --mode js explicitly for the broader checked mode): function requires an explicit return type
+```
+
+Deno and Node both pass official **100_out**, then agree on expected output for
+each measured input. The pinned source has no `2000_out`, `4000_out` or `8000_out`;
+large inputs use the same fixture-validated reference agreement as binarytrees.
+Wrong output has no score. Inputs 2000 and 4000 run five rotating, interleaved
+repetitions. Input 8000 runs only when that engine's output-checked **4000 median
+is below 30 seconds**; other eligible rows are **skipped**, never failed.
+
+### Default CLI comparison
+
+Five cold-process medians on locked **CPU 14** (both lock aliases), Ryzen 9 7950X;
+load at set starts **34.63–62.71**, 15/15 sets above 16. These are busy-host results,
+not quiet-machine absolute speeds. All **115 scored executions** pass output checking.
+Each cell is **wall seconds / peak RSS MiB / user+sys seconds**.
+
+| Engine | 2000 | 4000 | 8000 |
+|---|---:|---:|---:|
+| ferro-native | unsupported | unsupported | unsupported |
+| ferro-ts-hints | 13.024 / 57.78 / 12.959 | 53.631 / 57.57 / 53.342 | skipped |
+| ferro-ts-no-hints | 13.311 / 58.03 / 13.249 | 51.676 / 57.34 / 51.429 | skipped |
+| ferro-js | 13.406 / 49.30 / 13.339 | 52.631 / 49.28 / 52.365 | skipped |
+| deno | 0.248 / 71.20 / 0.216 | 0.805 / 71.61 / 0.764 | 3.479 / 66.12 / 2.994 |
+| node | 0.215 / 58.02 / 0.211 | 0.809 / 58.97 / 0.802 | 3.018 / 58.08 / 2.948 |
+| bun | 0.207 / 43.78 / 0.203 | 0.695 / 43.91 / 0.689 | 3.030 / 39.95 / 2.845 |
+| quickjs-ng | 11.025 / 4.03 / 10.964 | 44.959 / 3.99 / 44.724 | skipped |
+| hermes-v1 | unsupported | unsupported | unsupported |
+| node-jitless | 6.564 / 50.20 / 6.531 | 27.045 / 54.20 / 26.870 | 118.975 / 61.87 / 114.772 |
+| v8-jitless | 5.498 / 16.16 / 5.466 | 22.732 / 17.54 / 22.559 | 94.215 / 22.44 / 93.622 |
+
+Default hinted TS / Deno, Node, QuickJS-NG wall ratios:
+
+| Input | / Deno | / Node | / QuickJS-NG |
+|---|---:|---:|---:|
+| 2000 | 52.46× | 60.56× | 1.18× |
+| 4000 | 66.66× | 66.29× | 1.19× |
+
+Largest observed wall spread: **deno / 8000**, 2.867–6.275 s. All samples, including outliers, remain in the medians.
+
+Illustrative Deno-anchored hinted-TS site estimates: **15.06 / 69.13 s** at 2000/4000. These lack a comparable held-out calibration pair; no JS site estimate is made.
+
+The shared numeric payload is just **48 / 96 / 192 kB**. Process peak RSS also
+includes the fixed runtime, checking/compilation, boxed temporaries and retained
+capacity; these measurements do not split those components.
+
+### Hint delivery and instruction counts
+
+For the default linked path, `FERROSCRIPT_LOAD_CPU=1` emits **no hint counter**
+on this release: attachment is missing before oxc lowering. Hinted and unhinted
+linked units are byte-identical, **14,408 bytes**, SHA-256
+`ceedd5af75ef936297ed124dcc6f0b122693f29bb2e7874528f1d0a4bec1b4eb`.
+Both contain **zero separate typed entries and zero typed-call rewrites**.
+The small wall difference is not evidence of a hint benefit for identical code.
+
+A separate **`--link whole` diagnostic** proves the facts reach all three hot
+functions in the same release. Float64Array parameters already carry
+`NumberElements` facts in this probe. Decoded compiler artifacts contain:
+
+| Function | Separate typed entries | Inline guarded entries | Typed call sites |
+|---|---:|---:|---:|
+| a | 1 | 0 | 0 |
+| au | 0 | 1 (two array-parameter guards) | 0 |
+| atu | 0 | 1 (two array-parameter guards) | 0 |
+
+The unhinted whole artifact contains none of those entries/guards. Hinted whole
+Wasm is **983,793 bytes**, versus **983,017** without (+776 bytes). This is an
+artifact audit, not a positive linked-path counter. The existing diagnostic
+recipe below should report counters once the linked fix reaches a release probe.
+
+Three alternating `perf stat -e instructions:u` pairs at input 2000, locked CPU 15;
+counters include compilation. Wall medians use five separate runs (default CPU 14,
+whole CPU 15); whole runs clear native-code caches each time.
+
+| Configuration | Hints G instructions | No hints G instructions | Change | Hints / no hints wall s |
+|---|---:|---:|---:|---:|
+| default linked | 280.339427 | 280.339387 | +0.000014% | 13.024 / 13.311 |
+| --link whole control | 237.311938 | 265.395117 | -10.581649% | 12.383 / 13.692 |
+
+Whole-module hints reduce instructions **10.58%** and wall **9.56%**; this is
+a diagnostic control, not the default-path score. Whole cold compile+run RSS is
+183.3 MiB hinted / 182.5 MiB unhinted.
+
+### Profile and follow-up
+
+A 499 Hz `cycles:u` profile of a warmed, already output-checked linked unit on
+locked CPU 15 resolves Wasmtime's cached ELF symbols directly; no `/tmp` perf map
+is created. `a` is **not inlined**. WAT for each inner-loop call boxes `i` and `j`,
+loads `a` from the enclosing EntriesArray, calls **fs_call_scalar2**, then consumes
+its boxed return. There are **160M / 640M / 2.56G** calls at 2000 / 4000 / 8000.
+
+| Sample category (exclusive leaf samples) | Share |
+|---|---:|
+| Shared-buffer helpers | 26.39% |
+| Typed-array, index and record helpers | 27.11% |
+| Number boxing | 9.40% |
+| Generic fs_call_scalar2 dispatch | 4.56% |
+| a body | 6.77% |
+| au + atu bodies | 10.20% |
+
+The whole-module diagnostic still boxes those calls: callee tracking recognizes
+named/local reads but not this enclosing-scope `array.get`, so `a`'s separate
+entry is unused. Its `au`/`atu` guards do select numeric element operations and
+unboxed accumulation, explaining their instruction gain. Shared-buffer reads
+still take the generic shared-record/length/address/decode path; the direct
+Float64Array storage fast path requires an ordinary ArrayBuffer record.
+
+Follow-up order: **publish a release containing the existing linked-hint fix and
+remeasure**, then investigate guarded callee identity through closure slots and
+linked typed dispatch, plus a shared Float64Array access path that preserves
+aliasing, bounds and growable-buffer semantics. The profile supports those
+specific costs; no runtime fix or unmeasured speedup is claimed here. Whole-module
+peak RSS includes full runtime compilation and is not a runtime-only memory win.
+
+### Reproduce and limits
+
+```sh
+python3 scripts/plb-compare.py tools && python3 scripts/plb-compare.py run --problems spectral-norm --cpu 14 --repetitions 5 --timeout 300 --output target/plb/spectral.json && python3 scripts/plb-compare.py report target/plb/spectral.json --output target/plb/spectral-report.md
+```
+
+The quiet-machine/P-core recipe above applies; the runner chooses the newest
+release probe by mtime unless `--ferro` is supplied. To reproduce hint delivery
+using an emitted `7.ts` path from the results JSON, give it a fresh private cache:
+
+```sh
+mkdir -p target/plb/hint-audit/wat
+FERROSCRIPT_CACHE_DIR="$PWD/target/plb/hint-audit/cache" FERROSCRIPT_LOAD_CPU=1 FERROSCRIPT_UNITS_DUMP="$PWD/target/plb/hint-audit/wat" /path/to/ferroscript compile /path/to/generated/7.ts --mode js --link runtime -o target/plb/hint-audit/unit.wasm
+# Repeat without hints; count instructions separately with perf stat -e instructions:u.
+# Use --link whole and wasm-tools print to inspect a-1_typed and au/atu guards.
+```
+
+Raw data: `target/plb/spectral-main{.json,-report.md}`, instruction counts and
+cold linked dumps in `target/plb/spectral-diagnostics/`, whole-module controls in
+`target/plb/spectral-whole-control/`, decoded artifacts/profile in
+`target/plb/spectral-audit/`. The exact measured harness source is archived in
+`target/plb/spectral-main/harness-source.py`; subsequent changes only extend
+reporting and source archiving. Diagnostics/controls use locked CPU 15, three
+interleaved instruction pairs and five separate whole-module wall pairs.
+Published TS estimates use Deno's 7.ts row; there is **no comparable published
+Node/Bun pair** for 7-erased.js, so a spectral-norm calibration error is unavailable.
+Prior binarytrees calibration errors above remain the evidence against treating
+site normalization as a reliable prediction.
+
+Validation: Python syntax, simulated threshold cases at 29/30 seconds and a
+wrong-output case (including suppression of 8000), real fixture/oracle agreement,
+and all scored repetitions. No engine code/build or Test262 gate was changed.

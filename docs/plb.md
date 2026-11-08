@@ -1,52 +1,64 @@
 # PLB lane handoff
 
-Scope: binarytrees only, plus the requested small numeric TypeScript hint control.
-Started from `test262/trunk` at `30743a65`; original baseline is `cd125dc2`.
+Scope: spectral-norm only; tooling/docs only. Started with the required
+`git merge test262/trunk` (merge `aa9bd1cb`). Native binarytrees work is untouched.
 
-Implemented the explicit follow-up engine fix: linked `run --mode js` now
-attaches collected hints before oxc lowering. Linked `compile` and layout-record
-compilation do too. Cached units include a streamed digest of every hint field;
-empty hints preserve the existing JS key. Native-code caching remains by Wasm
-bytes; `--mode js` on .ts does not use the JS-only source-native shortcut.
+Changed `scripts/plb-compare.py`: single-threaded spectral-norm inputs 2000/4000,
+conditional 8000 (4000 median <30 s), SharedArrayBuffer + offset alias probes,
+one original native TS attempt, explicit unsupported upstream worker source,
+and clear unavailable calibration reporting. Existing binarytrees report is
+byte-identical when regenerated. Source adaptation records exact line edits/hashes.
 
-The side table and attachment map live only through compilation. No hint table
-is copied to a debug string or rooted globally. Disk entries share the existing
-bounded FileStore budget. Specialization keeps its existing guards, fallback,
-size cap and profitability checks. Linked units use inline guards; typed-call
-rewrites require the whole-module dispatch table. A repeated-call measurement
-exposed a 2.16× slowdown from always-fallback typed calls; this path is now disabled
-for linked units, including unreachable separate entries. Hinted TS compiles eagerly so lazy bodies
-cannot lose the table; JS keeps its original eager/lazy/tiered paths.
+Upstream 6.js requires worker_threads/os; it is unsupported by this harness.
+Every JS engine instead runs clearly labelled 7-erased.js from sequential 7.ts,
+erasing only five parameter-annotation lines. Checked TS needs six non-null
+assertions on four bounded-read lines; they erase completely. Native TS receives
+only the argument substitution, fails once with `function requires an explicit
+return type`, and is not rewritten. Hermes V1 lacks SharedArrayBuffer; all other
+requested dynamic engines pass aliased offset Float64Array views and fixtures.
 
-`bench/plb/binarytrees-native.ts` is a separately labelled **attempt**, with a
-typed node class and unchanged tree shapes, per-node allocation and recursion.
-It remains unsupported; no native execution score is claimed. The runner now
-labels this candidate `ferro-native`, retaining upstream attempts as
-`ferro-native-original` and `ferro-native-annotated`. Deno verifies its output
-at 6, 10, 15 and 18. See `docs/plb-comparison.md` for exact blocker messages and
-rough work estimates. No native-subset engine work was attempted.
+Newest release at measurement start: aca8f7c0, SHA a0603f2a669d…; it predates this branch's
+existing 583d4064/f1184e8a linked-hint fix. Default hinted/plain linked Wasm is
+byte-identical (14,408 B), zero typed entries/calls, and ~280.339G user instructions
+at 2000. Do not interpret its small wall difference as a hint gain.
 
-Validation: the CLI regression checks specialization, string fallback, both
-hinted/unhinted cache population orders, cache hits, and changed hints with the
-same emitted JS. Existing JS native-cache, hint-fallback and whole-module typed-dispatch tests pass.
-Test262 selection for the integrator: `language/expressions/addition` (95/95
-variants pass unoptimized and optimized). Linked minimal, binarytrees JS and
-Zoo Richards Wasm match main byte for byte (3,774 / 11,975 / 61,043 bytes).
-Full Zoo/perf/checkpoint gates are intentionally left to the integrator.
+Whole-module diagnostic proves hints reach a (one separate typed entry), au and
+atu (one guarded entry each, two parameter guards each). There are zero typed
+call rewrites: captured a is loaded through enclosing EntriesArray, not a tracked
+callee identity. Three interleaved instruction pairs: 265.395G off →
+237.312G on (10.58% fewer); five separate wall pairs:
+13.692 → 12.383 s (9.56% lower). This is a labelled diagnostic, not a
+default-CLI score. Whole peak RSS includes full runtime compilation.
 
-Measurements: binarytrees/18 hints cut user instructions 2.79%, median peak RSS
-282.9 → 262.6 MiB, faults 61,066 → 56,342 and wall 5.910 → 5.736 s within one
-candidate build. At 15 RSS is 93.4 → 84.0 MiB. The numeric call control shows
-no meaningful final improvement (2.909196G / 2.910282G instructions; 151.19 /
-153.00 ms cold wall). All 100 final dynamic benchmark executions match output.
+Profile (CPU 15, warmed linked unit, 499 Hz cycles:u): 53.50% shared-buffer /
+typed-array / index helpers, 9.40% Number boxing, 4.56% generic scalar dispatch,
+6.77% a and 10.20% au/atu. a is not inlined; both numeric arguments and its return
+are boxed. Counts grow 160M / 640M / 2.56G with the three inputs. Cached ELF symbols
+resolve the profile without /tmp maps. No runtime optimization was attempted.
 
-Risks: see the comparison document. Host load was 15.39–38.08, with 9/10 sets over 16;
-CPU 14 was locked through both documented aliases. Candidate is the prescribed
-agent `test262` profile, whereas the main probe is a release build; compare
-hints on/off within one build and use instruction counts for runtime evidence.
-Broader absolute compile-time comparisons require the integrator's release
-build. Hint guards are existing code; enabling them can increase unit size.
+Main comparison: CPU 14, both locks, five rotating interleaved repetitions;
+115 scored executions pass, plus official 100_out and both large-input oracles.
+Load 34.63–62.71; 15/15 sets >16, so absolute times need a quiet rerun.
+8000 skipped: ferro-ts-hints, ferro-ts-no-hints, ferro-js, quickjs-ng.
+Measurements, ratios, per-input wall/RSS/CPU and exact failures are in
+`docs/plb-comparison.md`; raw data remain `target/plb/spectral-main*`,
+`spectral-diagnostics/`, `spectral-audit/`, `spectral-whole-control/`.
 
-Next step: land the hint propagation fix and have the user decide whether
-recursive nullable object types/classes belong in the strict native subset.
-Do not substitute typed arrays or change the benchmark's allocation workload.
+Validation: Python syntax, simulated 29/30 s gating and wrong-output suppression,
+real fixtures/oracles/all scored samples, binarytrees report compatibility, and
+`scripts/agents.py check --path .`. No checkpoint gate/build was run.
+Test262 directories for this commit: none (tooling/docs only). If also landing
+the pending hint-fix ancestors, retain `language/expressions/addition` from the
+previous session (already passed with both optimization settings).
+
+Memory/cost review: generated sources are small; normalization streams output;
+result bookkeeping is bounded by configured inputs × engines × repetitions.
+Missing APIs/native rejection are probed once, with no repeated doomed runs.
+Caches retain fixed runtime artifacts and clear benchmark units before each run.
+There is no claimed engine RSS win; boxing and shared-record lookups remain.
+
+Next: publish the release containing linked-hint propagation and repeat the same
+comparison. Then route guarded closure-slot callee identity / linked typed dispatch
+and shared Float64Array access to runtime lanes. Preserve aliasing, mutation,
+bounds and growable-buffer behavior. Node's published 6-m.js is parallel, so it
+cannot calibrate this sequential JS variant; spectral calibration is unavailable.
