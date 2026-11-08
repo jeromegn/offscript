@@ -29,21 +29,26 @@ argument. The unset/default setting continues to apply it only to the CLI;
 package build convenience, **not** an argument exported to downstream crates.
 The `OPT_LEVEL=3`, Linux and x86-64 guards still apply.
 
-## Optional packed relocations
+## Packed relocations
 
-If the deployment's linker and ELF loader support `DT_RELR`, relative
-relocations can also use the packed representation. This reduces the loader's
-read-only input pages; the relocated pointers and their writable pages remain.
-Add another pair to the application's `rustflags` array:
+Optimized x86-64 Linux package executables, including the CLI and examples,
+use packed relative relocations by default. The loader processes compact
+bitmaps instead of an individual ELF record for every relocated pointer.
+The relocated pointers and their writable pages remain. Embedders such as
+Bowser must add this pair to their application's `rustflags` array:
 
 ```toml
 "-C", "link-arg=-Wl,-z,pack-relative-relocs"
 ```
 
-Within this package, `FERROSCRIPT_ELF_RELR=1` applies that option to package
-targets under the same optimized x86-64 Linux guards. It is independent of
-the placement setting, defaults off, and does not propagate to dependents.
-Do not use a packed binary with a loader that lacks `DT_RELR` support. Inspect
+Within this package, `FERROSCRIPT_ELF_RELR=0` disables packing for deployment
+to older loaders; `1` retains its previous meaning. Packing is independent
+of the placement setting and does not propagate to dependents. The existing
+Linux, x86-64 and `OPT_LEVEL=3` guards apply, so development/test262 builds
+keep their ordinary link configuration. Use a GNU-compatible linker that
+supports `-z pack-relative-relocs` and a loader that supports `DT_RELR`
+(glibc 2.36 or newer). Set the opt-out when building; it cannot change an
+already linked executable. Inspect
 the final executable with `readelf -d` and `readelf -WS`; a compatible build
 has a `RELR` dynamic tag and a `.relr.dyn` section. This option does not change
 Ferroscript's Wasm artifacts or runtime cache format.
