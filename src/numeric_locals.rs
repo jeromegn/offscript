@@ -2607,6 +2607,7 @@ pub(crate) fn optimize(
                         typed_function.locals.insert(local.clone(), T::F64);
                     }
                     stats.inline_pair_calls += inline_pair_calls(&mut typed_function, &specialized.needed_pairs);
+                    typed_function.add_local_exact(crate::lookups::INLINE_SITE, T::I32);
                     let typed_name = format!("${}", typed_function.name);
                     // Untyped callers pass Numbers boxed; forwarding them
                     // costs a call (about a hundred instructions), so only
@@ -2669,6 +2670,7 @@ pub(crate) fn optimize(
         }
         if hinted {
             stats.inline_pair_calls += inline_pair_calls(function, &outcome.needed_pairs);
+            function.add_local_exact(crate::lookups::INLINE_SITE, T::I32);
         }
         needed_pair_box |= outcome.needed_pair_box;
         needed.extend(outcome.needed);
