@@ -23,16 +23,20 @@ explicit tradeoff. Measurements and the all-17-score comparison belong in
 
 ## Measured CodeLoad result
 
-At base `55ca47bc`, agent test262 CLI, CPU 14 with both host measurement
-locks held, three interleaved repetitions against the eager control and Zoo's
-published QuickJS-NG: CodeLoad median **259 → 404** (QuickJS-NG 19,689).
-For one Closure+jQuery pair minus a zero-eval driver, instructions fall
-**7.715161G → 4.760167G** (-38.3%), least peak RSS **101.4 → 80.2 MiB**,
-median minor faults **17,244 → 11,493**, and median process CPU **715.8 →
-524.1 ms**. Caches are warm; the dynamic requests still miss. Whole timed runs
-execute different iteration counts, so the fixed pair is the equivalent-work
-memory comparison. These are matched agent-profile results; a release candidate
-comparison is still required. Raw data: `target/zoo-native-lazy/chosen/measure.json`.
+Release CLI at `06762ea7`, one compiler/Rayon thread, a precompiled runtime:
+for a fixed Closure+jQuery pair minus a zero-eval driver, instructions fall
+**5.187979G → 3.452903G** (-33.44%), least peak RSS **98.0 → 76.0 MiB**,
+and median minor faults **17,385 → 11,141**. Three interleaved repetitions,
+CPU 24; no unquiet wall-time claim. The frozen release main probe `8b7618cf`
+measures 5.236174G instructions. See [zoo-eval-release.md](zoo-eval-release.md).
+
+Under the CPU-14 measurement locks, CodeLoad scores are **364 → 524**
+(QuickJS-NG 19,648). Five-run first-use medians move eval creation of an unused
+350-operation body from **37 to 10 ms**, adding **29 ms** at first call.
+Function constructors stay eager. Full score ranges, all 17 scores, the
+additional frozen-function hasher improvement and current tiered losses are
+recorded in [zoo-perf.md](zoo-perf.md). These are measurements, not a default
+policy recommendation.
 
 ## Scope and compatibility
 
