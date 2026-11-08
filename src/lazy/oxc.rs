@@ -84,9 +84,14 @@ pub(crate) fn select_eval(
         selection.found.push(Candidate { script: 0, start: f.start.byte, end: f.end.byte,
             start_unit: f.start.utf16, kind, global_name: false, initializers: false });
         let outline = leaf.body.needs_creations();
+        // Ordinals are per owner/kind. Sort once so helper admission does not
+        // repeatedly scan a long literal list while walking checked syntax.
+        let mut islands = leaf.body.island_requests();
+        islands.sort_unstable();
+        islands.dedup();
         selection.tier0_bodies.insert(candidate, leaf.body);
         candidates.insert(f.start.byte, OxcLazyCandidate {
-            candidate: LazyCandidate { kind, candidate, free, tier0: true, islands: Vec::new(), initializers: false },
+            candidate: LazyCandidate { kind, candidate, free, tier0: true, islands, initializers: false },
             identity, start: f.start.utf16, end: f.end.utf16, outline,
         });
         selection.stats.deferred += 1;

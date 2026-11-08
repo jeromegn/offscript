@@ -45,6 +45,7 @@ pub struct CodeMemory {
     frame_tables_data: Range<usize>,
     func_name_data: Range<usize>,
     info_data: Range<usize>,
+    func_locs: Range<usize>,
     wasm_dwarf: Range<usize>,
     wasm_bytecode: Range<usize>,
     wasm_bytecode_ends: Range<usize>,
@@ -155,6 +156,7 @@ impl CodeMemory {
         let mut stack_map_data = 0..0;
         let mut func_name_data = 0..0;
         let mut info_data = 0..0;
+        let mut func_locs = 0..0;
         let mut wasm_dwarf = 0..0;
         let mut wasm_bytecode = 0..0;
         let mut wasm_bytecode_ends = 0..0;
@@ -219,6 +221,7 @@ impl CodeMemory {
                 obj::ELF_WASMTIME_FRAMES => frame_tables_data = range,
                 obj::ELF_NAME_DATA => func_name_data = range,
                 obj::ELF_WASMTIME_INFO => info_data = range,
+                obj::ELF_WASMTIME_FUNC_LOCS => func_locs = range,
                 obj::ELF_WASMTIME_DWARF => wasm_dwarf = range,
                 obj::ELF_WASMTIME_WASM_BYTECODE => wasm_bytecode = range,
                 obj::ELF_WASMTIME_WASM_BYTECODE_ENDS => wasm_bytecode_ends = range,
@@ -278,6 +281,7 @@ impl CodeMemory {
             func_name_data,
             wasm_dwarf,
             info_data,
+            func_locs,
             wasm_data,
             wasm_bytecode,
             wasm_bytecode_ends,
@@ -360,6 +364,24 @@ impl CodeMemory {
     #[inline]
     pub fn wasmtime_info(&self) -> &[u8] {
         &self.mmap[self.info_data.clone()]
+    }
+
+    /// Aligned fixed-width function locations, if emitted by this artifact version.
+    pub fn function_locations(&self) -> Result<Option<&[wasmtime_environ::FunctionLoc]>> {
+        if self.func_locs.is_empty() {
+            return Ok(None);
+        }
+        let bytes = &self.mmap[self.func_locs.clone()];
+        ensure!(bytes.len() % 8 == 0, "invalid function location section size");
+        ensure!(bytes.as_ptr().align_offset(4) == 0, "unaligned function location section");
+        // FunctionLoc is repr(C), containing exactly two u32s. Every bit pattern is valid.
+        // ELF data remains immutable for the lifetime of this CodeMemory.
+        #[cfg(target_endian = "little")]
+        return Ok(Some(unsafe {
+            core::slice::from_raw_parts(bytes.as_ptr().cast(), bytes.len() / 8)
+        }));
+        #[cfg(target_endian = "big")]
+        bail!("mapped function locations require a little-endian host");
     }
 
     /// Returns the contents of the `ELF_WASMTIME_TRAPS` section, or an empty

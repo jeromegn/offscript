@@ -179,3 +179,6 @@ impl fmt::Display for ObjectCrateErrorWrapper {
 }
 
 impl core::error::Error for ObjectCrateErrorWrapper {}
+
+/// Fixed-width, little-endian core-module function locations (start, length).
+pub const ELF_WASMTIME_FUNC_LOCS: &str = ".wasmtime.func_locs";
