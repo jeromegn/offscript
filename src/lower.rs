@@ -586,13 +586,36 @@ impl Emitter<'_> {
                     return Ok(());
                 }
                 self.expression(left)?;
-                if expression.ty == Type::String {
-                    self.box_value(&left.ty)?;
-                }
                 self.expression(right)?;
                 if expression.ty == Type::String {
-                    self.box_value(&right.ty)?;
-                    self.emit(W::call("$add"));
+                    // IR proves number/string operands and a string result.
+                    // Both operands have run before any conversion. Small
+                    // typed adapters retain number formatting and avoid the
+                    // general addition helper's coercion/BigInt machinery.
+                    let name = match (&left.ty, &right.ty) {
+                        (Type::String, Type::String) => "$fs_concat_string_values",
+                        (Type::Number, Type::String) => "$fs_native_concat_ns",
+                        (Type::String, Type::Number) => "$fs_native_concat_sn",
+                        _ => unreachable!("IR proves primitive string addition"),
+                    };
+                    if name != "$fs_concat_string_values"
+                        && self.translator.module.get_function(name).is_none()
+                    {
+                        let mut helper = WatFunction::new(name.trim_start_matches('$'));
+                        helper.add_param("$left", &wasm_type(&left.ty, self.program));
+                        helper.add_param("$right", &wasm_type(&right.ty, self.program));
+                        helper.add_result(WasmType::r#ref("$String"));
+                        for (param, ty) in [("$left", &left.ty), ("$right", &right.ty)] {
+                            helper.add_instruction(W::local_get(param));
+                            if *ty == Type::Number {
+                                helper.add_instructions(vec![W::call("$new_number"),
+                                    W::i32_const(10), W::call("$NumberToString")]);
+                            }
+                        }
+                        helper.add_instruction(W::call("$fs_concat_string_values"));
+                        self.translator.module.add_function(helper);
+                    }
+                    self.emit(W::call(name));
                 } else {
                     self.emit(match op {
                         BinaryOp::Add => W::F64Add,
