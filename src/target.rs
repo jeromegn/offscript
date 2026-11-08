@@ -393,6 +393,8 @@ pub fn wat_body(text: &str) -> WatInstruction {
 
 /// Release unused JavaScript preparation arenas and buffers on all compiler
 /// threads. Active preparations finish normally; idle scratch also expires
-/// automatically after two seconds. Both boundaries also return unused glibc
-/// arena pages to the OS. Hosts may call this on memory pressure.
+/// automatically after two seconds. Realm teardown schedules another idle
+/// allocator release even when its pools have already expired. These boundaries
+/// return unused glibc arena pages to the OS; engine and template caches stay
+/// resident. Hosts may call this on memory pressure.
 pub fn release_preparation_memory() { crate::preparation_memory::release(); }
