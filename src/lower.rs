@@ -8,26 +8,47 @@ use crate::ir::{self, BinaryOp, CompareOp, Expression, ExpressionKind, Program, 
 
 pub fn lower(program: &Program, translator: &mut WasmTranslator) -> Result<Vec<(String, String)>> {
     crate::buffers::emit(translator, !program.buffers.is_empty());
-    for (site, record) in program.records.iter().enumerate() {
-        if record.escapes || record.scalar_replaced || record.group != site {
-            continue;
+    let sites: Vec<_> = program
+        .records
+        .iter()
+        .enumerate()
+        .filter_map(|(site, record)| {
+            (!record.escapes && !record.scalar_replaced && record.group == site).then_some(site)
+        })
+        .collect();
+    let mut vertices = vec![usize::MAX; program.records.len()];
+    for (vertex, &site) in sites.iter().enumerate() {
+        vertices[site] = vertex;
+    }
+    let edges: Vec<Vec<usize>> = sites
+        .iter()
+        .map(|&site| {
+            program.records[site]
+                .fields
+                .iter()
+                .filter_map(|(_, ty)| {
+                    ty.record_id().and_then(|id| {
+                        let vertex = vertices[program.records[id].group];
+                        (vertex != usize::MAX).then_some(vertex)
+                    })
+                })
+                .collect()
+        })
+        .collect();
+    for component in crate::shapes::components(&edges) {
+        if component.len() == 1 && !edges[component[0]].contains(&component[0]) {
+            let (name, ty) = record_type(sites[component[0]], program);
+            translator.module.add_type(name, ty);
+        } else {
+            let types = component
+                .iter()
+                .map(|&vertex| record_type(sites[vertex], program))
+                .collect();
+            translator
+                .module
+                .types
+                .push(tarnik_ast::TypeDefinition::Rec(types));
         }
-        let fields = program.shapes[record.shape]
-            .fields
-            .iter()
-            .enumerate()
-            .map(|(index, (name, _))| StructField {
-                name: Some(field_name(index).into()),
-                ty: wasm_type(
-                    &record.fields.iter().find(|(n, _)| n == name).unwrap().1,
-                    program,
-                ),
-                mutable: program.shapes[record.shape].class.is_some(),
-            })
-            .collect();
-        translator
-            .module
-            .add_type(record_name(site), WasmType::Struct(fields));
     }
     crate::arrays::emit_types_and_helpers(program, translator);
     let mut listings = Vec::new();
@@ -45,6 +66,24 @@ pub fn lower(program: &Program, translator: &mut WasmTranslator) -> Result<Vec<(
         .unwrap()
         .add_instruction(W::call("$typed_main"));
     Ok(listings)
+}
+
+fn record_type(site: usize, program: &Program) -> (tarnik_ast::Name, WasmType) {
+    let record = &program.records[site];
+    let fields = program.shapes[record.shape]
+        .fields
+        .iter()
+        .enumerate()
+        .map(|(index, (name, _))| StructField {
+            name: Some(field_name(index).into()),
+            ty: wasm_type(
+                &record.fields.iter().find(|(n, _)| n == name).unwrap().1,
+                program,
+            ),
+            mutable: program.shapes[record.shape].class.is_some(),
+        })
+        .collect();
+    (record_name(site).into(), WasmType::Struct(fields))
 }
 
 fn record_name(site: usize) -> String {
@@ -432,6 +471,21 @@ impl Emitter<'_> {
             ExpressionKind::Null => {
                 self.emit(W::ref_null(WasmType::Ref("none".into(), Nullable::True)))
             }
+            ExpressionKind::Conditional { condition, yes, no } => {
+                let result = self
+                    .function
+                    .add_local("$conditional", wasm_type(&expression.ty, self.program));
+                self.condition(condition)?;
+                let start = self.function.body.borrow().len();
+                self.expression(yes)?;
+                self.emit(W::local_set(&result));
+                let yes = self.function.body.borrow_mut().split_off(start);
+                self.expression(no)?;
+                self.emit(W::local_set(&result));
+                let no = self.function.body.borrow_mut().split_off(start);
+                self.emit(W::r#if(yes, Some(no)));
+                self.emit(W::local_get(result));
+            }
             ExpressionKind::Narrowed(value) => {
                 self.expression(value)?;
                 if expression.ty == Type::Number {
@@ -464,6 +518,11 @@ impl Emitter<'_> {
                 self.expression(buffer)?;
                 self.emit(W::ArrayLen);
                 self.emit(W::F64ConvertI32U);
+            }
+            ExpressionKind::ToNumber(value) => {
+                self.expression(value)?;
+                self.emit(W::call("$ToNumber"));
+                self.emit(W::struct_get("$Number", "$value"));
             }
             ExpressionKind::ToInt32(value) => {
                 self.expression(value)?;
@@ -504,6 +563,17 @@ impl Emitter<'_> {
                 self.emit(W::F64Neg);
             }
             ExpressionKind::Binary(op, left, right) => {
+                if matches!(op, BinaryOp::ShiftLeft) {
+                    self.expression(left)?;
+                    self.emit(W::call("$fs_to_int32"));
+                    self.emit(W::I32TruncF64S);
+                    self.expression(right)?;
+                    self.emit(W::call("$fs_to_int32"));
+                    self.emit(W::I32TruncF64S);
+                    self.emit(W::I32Shl);
+                    self.emit(W::F64ConvertI32S);
+                    return Ok(());
+                }
                 self.expression(left)?;
                 if expression.ty == Type::String {
                     self.box_value(&left.ty)?;
@@ -518,6 +588,7 @@ impl Emitter<'_> {
                         BinaryOp::Subtract => W::F64Sub,
                         BinaryOp::Multiply => W::F64Mul,
                         BinaryOp::Divide => W::F64Div,
+                        BinaryOp::ShiftLeft => unreachable!(),
                     });
                 }
             }

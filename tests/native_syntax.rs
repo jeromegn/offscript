@@ -408,3 +408,122 @@ fn native_annotated_immutable_record_keeps_scalar_field_order() {
     .unwrap();
     assert_eq!(ferroscript::execute(&artifact.wasm).unwrap().stdout, "1\n");
 }
+
+#[test]
+fn native_recursive_classes_preserve_mutable_cycles_and_method_receivers() {
+    let source = r#"
+        class A {
+            value: number; b: B | null;
+            constructor(value: number, b: B | null) { this.value = value; this.b = b; }
+            read(): number { return this.value; }
+        }
+        class B {
+            a: A | null;
+            constructor(a: A | null) { this.a = a; }
+        }
+        const a = new A(7, null);
+        const b = new B(a);
+        a.b = b;
+        const roundtrip = a.b.a;
+        if (roundtrip !== null) {
+            console.log(roundtrip.read());
+            roundtrip.value = 9;
+        }
+        console.log(a.value);
+    "#;
+    let artifact = ferroscript::compile_native(source).unwrap();
+    assert_eq!(
+        ferroscript::execute(&artifact.wasm).unwrap().stdout,
+        "7\n9\n"
+    );
+}
+
+#[test]
+fn native_recursive_records_are_cycle_safe_and_structurally_compatible() {
+    let source = r#"
+        type Node = { value: number; next: Node | null };
+        type Other = { next: Other | null; value: number };
+        type Outer = { empty: {} };
+        function sum(node: Node | null): number {
+            if (node === null) { return 0; }
+            return node.value + sum(node.next);
+        }
+        const node: Other = { value: 3, next: { next: null, value: 4 } };
+        const empty: Outer = { empty: {} };
+        console.log(sum(node));
+        const local: Node = { value: 8, next: null };
+        console.log(local.value);
+    "#;
+    let artifact = ferroscript::compile_native(source).unwrap();
+    assert_eq!(
+        ferroscript::execute(&artifact.wasm).unwrap().stdout,
+        "7\n8\n"
+    );
+    assert!(artifact.wat.contains("struct.new $fs_record_"));
+}
+
+#[test]
+fn native_recursive_nonnullable_cycles_and_undefined_unions_are_rejected() {
+    for source in [
+        "type Bad = { next: Bad }; console.log(1);",
+        "type A = { b: B }; type B = { a: A }; console.log(1);",
+        "type Bad = number | undefined; console.log(1);",
+    ] {
+        assert!(
+            ferroscript::compile_native(source).is_err(),
+            "accepted {source}"
+        );
+    }
+}
+
+#[test]
+fn native_binarytrees_acceptance_at_six() {
+    let source =
+        include_str!("../bench/plb/binarytrees-native.ts").replace("Deno.args[0]", "\"6\"");
+    let artifact = ferroscript::compile_native(&source).unwrap();
+    assert_eq!(
+        ferroscript::execute(&artifact.wasm).unwrap().stdout,
+        "stretch tree of depth 7\t check: 255\n64\t trees of depth 4\t check: 1984\n16\t trees of depth 6\t check: 2032\nlong lived tree of depth 6\t check: 127\n"
+    );
+}
+
+#[test]
+fn native_conditional_and_shift_preserve_effects_and_js_integer_conversion() {
+    let source = r#"
+        function mark(n: number): number { console.log(n); return n; }
+        const a = 1 > 0 ? mark(1) : mark(2);
+        const b = 0 > 1 ? mark(3) : mark(4);
+        console.log(a + b);
+        console.log(4294967297 << 33);
+        console.log(-1 << 0);
+        console.log(1 << 31);
+    "#;
+    let artifact = ferroscript::compile_native(source).unwrap();
+    assert_eq!(
+        ferroscript::execute(&artifact.wasm).unwrap().stdout,
+        "1\n4\n5\n2\n-1\n-2147483648\n"
+    );
+}
+
+#[test]
+fn native_contextual_nested_records_keep_scalar_initializer_order() {
+    let artifact = ferroscript::compile_native("type Leaf = { x: number; y: number }; type Outer = { leaf: Leaf }; const p: Outer = { leaf: { y: 2, x: 1 } }; console.log(p.leaf.x);").unwrap();
+    assert_eq!(ferroscript::execute(&artifact.wasm).unwrap().stdout, "1\n");
+}
+
+#[test]
+fn native_numeric_string_coercion_preserves_runtime_conversion() {
+    let source = r#"
+        function convert(s: string): number { return +s; }
+        console.log(+"0015");
+        console.log(convert("  42  "));
+        console.log(convert("0x10"));
+        console.log(convert(""));
+        console.log(convert("no"));
+    "#;
+    let artifact = ferroscript::compile_native(source).unwrap();
+    assert_eq!(
+        ferroscript::execute(&artifact.wasm).unwrap().stdout,
+        "15\n42\n16\n0\nNaN\n"
+    );
+}

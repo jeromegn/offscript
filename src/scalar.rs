@@ -17,7 +17,8 @@ use crate::ir::{
 pub fn replace(program: &Program) -> Result<Program> {
     let mut records = program.records.clone();
     for record in &mut records {
-        record.scalar_replaced = !record.escapes && !record.materialized;
+        record.scalar_replaced =
+            !record.escapes && !record.materialized && !program.shapes[record.shape].recursive;
     }
     Ok(Program {
         functions: program
@@ -297,8 +298,14 @@ impl<'a> Rewriter<'a> {
                 buffer: Box::new(self.expression(buffer)?.into_runtime()?),
                 index: Box::new(self.expression(index)?.into_runtime()?),
             },
+            E::ToNumber(v) => E::ToNumber(Box::new(self.expression(v)?.into_runtime()?)),
             E::ToInt32(v) => E::ToInt32(Box::new(self.expression(v)?.into_runtime()?)),
             E::Sqrt(v) => E::Sqrt(Box::new(self.expression(v)?.into_runtime()?)),
+            E::Conditional { condition, yes, no } => E::Conditional {
+                condition: Box::new(self.condition(condition)?),
+                yes: Box::new(self.expression(yes)?.into_runtime()?),
+                no: Box::new(self.expression(no)?.into_runtime()?),
+            },
             E::Narrowed(v) => E::Narrowed(Box::new(self.expression(v)?.into_runtime()?)),
             E::NonNull(v) => E::NonNull(Box::new(self.expression(v)?.into_runtime()?)),
             E::Null | E::Number(_) | E::String(_) => {

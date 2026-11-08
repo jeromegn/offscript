@@ -59,7 +59,7 @@ impl Program {
                     } else if record.scalar_replaced {
                         "scalar replaced (fields held in locals)"
                     } else {
-                        "native immutable Wasm GC struct"
+                        if self.shapes[record.shape].class.is_some() { "native mutable class Wasm GC struct" } else { "native immutable Wasm GC struct" }
                     },
                     record.shape, record.group, record.materialized,
                     record.fields
@@ -106,6 +106,7 @@ pub enum BinaryOp {
     Subtract,
     Multiply,
     Divide,
+    ShiftLeft,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -127,6 +128,11 @@ pub struct Expression {
 #[derive(Clone, Debug)]
 pub enum ExpressionKind {
     Null,
+    Conditional {
+        condition: Box<Condition>,
+        yes: Box<Expression>,
+        no: Box<Expression>,
+    },
     NonNull(Box<Expression>),
     /// A local value proven non-null by native control-flow analysis.
     Narrowed(Box<Expression>),
@@ -135,6 +141,7 @@ pub enum ExpressionKind {
     Local(LocalId),
     Negate(Box<Expression>),
     ToInt32(Box<Expression>),
+    ToNumber(Box<Expression>),
     Sqrt(Box<Expression>),
     NewBuffer {
         id: usize,
@@ -406,7 +413,9 @@ fn global_constants(statements: &[P<Node>]) -> BTreeMap<String, f64> {
     let mut values = BTreeMap::new();
     'prefix: for &node in statements {
         match node.kind() {
-            Kind::FunctionDeclaration | Kind::TypeAliasDeclaration => continue,
+            Kind::FunctionDeclaration | Kind::TypeAliasDeclaration | Kind::ClassDeclaration => {
+                continue;
+            }
             Kind::VariableStatement => {
                 let list = node.as_variable_statement().declaration_list();
                 if !list.flags().contains(NodeFlags::Const) {
@@ -452,6 +461,7 @@ fn numeric_constant(value: &Expression, locals: &BTreeMap<LocalId, f64>) -> Opti
                 BinaryOp::Subtract => a - b,
                 BinaryOp::Multiply => a * b,
                 BinaryOp::Divide => a / b,
+                BinaryOp::ShiftLeft => return None,
             }
         }
         _ => return None,
@@ -872,7 +882,9 @@ impl<'a> Builder<'a> {
             if !mutable && let Some(n) = numeric_constant(&value, &self.constants) {
                 self.constants.insert(local, n);
             }
-            if !matches!(value.ty, Type::Null | Type::Nullable(_)) {
+            if matches!(self.function.locals[local].ty, Type::Nullable(_))
+                && !matches!(value.ty, Type::Null | Type::Nullable(_))
+            {
                 self.nonnull.insert(local);
             }
             statements.push(Statement::Bind(local, value));
@@ -1243,7 +1255,9 @@ impl<'a> Builder<'a> {
             self.facts
                 .connect(&self.function.locals[id].ty, &rhs.ty, true)?;
             self.nonnull.remove(&id);
-            if !matches!(rhs.ty, Type::Null | Type::Nullable(_)) {
+            if matches!(self.function.locals[id].ty, Type::Nullable(_))
+                && !matches!(rhs.ty, Type::Null | Type::Nullable(_))
+            {
                 self.nonnull.insert(id);
             }
             return Ok(Statement::Assign(id, rhs));
@@ -1458,7 +1472,14 @@ impl<'a> Builder<'a> {
                 .1;
             let value = self.expression_as(property.initializer(), ty)?;
             self.facts.connect(ty, &value.ty, false)?;
-            fields.push((name.into(), ty.clone()));
+            fields.push((
+                name.into(),
+                if matches!(ty, Type::Nullable(_)) {
+                    ty.clone()
+                } else {
+                    value.ty.clone()
+                },
+            ));
             values.push(value);
         }
         ensure!(
@@ -1504,6 +1525,27 @@ impl<'a> Builder<'a> {
     fn expression_inner(&mut self, node: P<Node>) -> Result<Expression> {
         let (ty, kind) = match node.kind() {
             Kind::NullKeyword => (Type::Null, ExpressionKind::Null),
+            Kind::ConditionalExpression => {
+                let conditional = node.as_conditional_expression();
+                let condition = self.condition(conditional.condition())?;
+                let outer = self.nonnull.clone();
+                refine_null(&condition, true, &mut self.nonnull);
+                let yes = self.expression(conditional.when_true())?;
+                self.nonnull = outer.clone();
+                refine_null(&condition, false, &mut self.nonnull);
+                let no = self.expression(conditional.when_false())?;
+                self.nonnull = outer;
+                require_number(&yes)?;
+                require_number(&no)?;
+                (
+                    Type::Number,
+                    ExpressionKind::Conditional {
+                        condition: Box::new(condition),
+                        yes: Box::new(yes),
+                        no: Box::new(no),
+                    },
+                )
+            }
             Kind::NewExpression => {
                 let call = node.as_new_expression();
                 let name = identifier(call.expression())?;
@@ -1601,7 +1643,25 @@ impl<'a> Builder<'a> {
                     matches!(unary.operator(), Kind::PlusToken | Kind::MinusToken),
                     "unsupported unary operator"
                 );
-                let value = self.expression(unary.operand())?;
+                let mut value = self.expression(unary.operand())?;
+                if value.ty == Type::String {
+                    value = if let ExpressionKind::String(text) = &value.kind
+                        && !text.is_empty()
+                        && text.bytes().all(|b| b.is_ascii_digit())
+                    {
+                        Expression {
+                            ty: Type::Number,
+                            kind: ExpressionKind::Number(
+                                text.parse().context("decimal string conversion")?,
+                            ),
+                        }
+                    } else {
+                        Expression {
+                            ty: Type::Number,
+                            kind: ExpressionKind::ToNumber(Box::new(value)),
+                        }
+                    };
+                }
                 require_number(&value)?;
                 if unary.operator() == Kind::PlusToken {
                     return Ok(value);
@@ -1643,6 +1703,7 @@ impl<'a> Builder<'a> {
                     Kind::MinusToken => BinaryOp::Subtract,
                     Kind::AsteriskToken => BinaryOp::Multiply,
                     Kind::SlashToken => BinaryOp::Divide,
+                    Kind::LessThanLessThanToken => BinaryOp::ShiftLeft,
                     _ => bail!(
                         "unsupported binary operator; assignments are supported only as statements"
                     ),

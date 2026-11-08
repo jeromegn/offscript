@@ -82,7 +82,22 @@ pub fn validate(program: &Program) -> Result<()> {
 fn expression(program: &Program, expression: &Expression, env: &mut Env) -> Result<Range> {
     Ok(match &expression.kind {
         E::Number(n) => Range::constant(*n),
+        E::ToNumber(v) => {
+            self::expression(program, v, env)?;
+            Range::UNKNOWN
+        }
         E::Local(id) => env[*id],
+        E::Conditional {
+            condition: cond,
+            yes,
+            no,
+        } => {
+            let (mut yes_env, mut no_env) = condition(program, cond, env)?;
+            let yes = self::expression(program, yes, &mut yes_env)?;
+            let no = self::expression(program, no, &mut no_env)?;
+            *env = merge(&yes_env, &no_env);
+            yes.union(no)
+        }
         E::NonNull(value) | E::Narrowed(value) => self::expression(program, value, env)?,
         E::Negate(value) => {
             let r = self::expression(program, value, env)?;
@@ -127,6 +142,7 @@ fn expression(program: &Program, expression: &Expression, env: &mut Env) -> Resu
                 let integer = a.integer && b.integer;
                 let nan = a.nan || b.nan;
                 match op {
+                    BinaryOp::ShiftLeft => Range::bounded(-2147483648.0, 2147483647.0, true, false),
                     BinaryOp::Add => Range::bounded(a.lo + b.lo, a.hi + b.hi, integer, nan),
                     BinaryOp::Subtract => Range::bounded(a.lo - b.hi, a.hi - b.lo, integer, nan),
                     BinaryOp::Multiply | BinaryOp::Divide => {
@@ -312,8 +328,26 @@ fn written(body: &[S], ids: &mut BTreeSet<usize>) {
         }
     }
 }
+fn condition_reads(condition: &Condition, ids: &mut BTreeSet<usize>) {
+    match condition {
+        Condition::IsNull { value, .. } => local_reads(value, ids),
+        Condition::Compare { left, right, .. } => {
+            local_reads(left, ids);
+            local_reads(right, ids);
+        }
+        Condition::And(a, b) | Condition::Or(a, b) => {
+            condition_reads(a, ids);
+            condition_reads(b, ids);
+        }
+    }
+}
 fn local_reads(expr: &Expression, ids: &mut BTreeSet<usize>) {
     match &expr.kind {
+        E::Conditional { condition, yes, no } => {
+            condition_reads(condition, ids);
+            local_reads(yes, ids);
+            local_reads(no, ids);
+        }
         E::Local(id) => {
             ids.insert(*id);
         }
@@ -324,6 +358,7 @@ fn local_reads(expr: &Expression, ids: &mut BTreeSet<usize>) {
         E::Narrowed(v)
         | E::NonNull(v)
         | E::Negate(v)
+        | E::ToNumber(v)
         | E::ToInt32(v)
         | E::Sqrt(v)
         | E::ArrayLength(v)
