@@ -6016,7 +6016,7 @@ mod tests {
         let artifact = on_compiler_thread(|| {
             let runtime = runtime(Variant::Script, crate::JavascriptOptions::default())?;
             compile_oxc_unit(&runtime, &[include_str!("../tests/js/oxc-function-probes.js"), "__fsDrain();"],
-                &mut |_, _| {}, false, None, Some(path.as_os_str()))
+                &mut |_, _| {}, false, None, Some(path.as_os_str()), None)
         }).unwrap();
         let output = testing::try_run_unit(&artifact.wasm, None).unwrap();
         let mut seen = std::collections::HashSet::new();
