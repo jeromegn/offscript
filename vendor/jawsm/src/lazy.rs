@@ -624,21 +624,6 @@ impl WasmTranslator {
             self.oxc_captured = previous.captured;
         }
         let requests: HashSet<_> = requests.iter().copied().collect();
-            fn initialize(cursor: &mut tarnik_ast::cursor::InstructionsCursor<'_>) {
-                while let Some(instruction) = cursor.next() {
-                    // Class static blocks own their vars, even though native
-                    // lowering emits them inline inside this helper.
-                    if matches!(&instruction, W::Block { label, .. } if label == "$fs_static_block_boundary") { continue; }
-                    if instruction == W::call("$declare_variable") {
-                        cursor.replace_current(vec![W::local_get("$meta"), W::ref_cast(WasmType::r#ref("$Scope")), W::call("$fs_tier0_initialize_binding")]);
-                    }
-                    if instruction.is_block_type() {
-                        let mut arms = cursor.enter_block().unwrap();
-                        while arms.next(cursor) { initialize(cursor); }
-                        cursor.exit_block();
-                    }
-                }
-            }
         for (site, island) in collect.islands {
             if !requests.contains(&site) { continue; }
             let helper = self.gen_function_name(Some("tier0_island".into()));
@@ -752,7 +737,7 @@ impl WasmTranslator {
             self.exit_lexical_function(); self.exit_function();
             if matches!(site.0, 9..=12) {
                 let mut cursor = self.module.cursor(); cursor.set_current_function(&helper).unwrap();
-                initialize(&mut cursor);
+                crate::oxc::initialize_island_bindings(&mut cursor);
             }
             self.tier0_creators.push(Tier0Creator { owner, start: 0, end: 0, helper, child: String::new(), private_name: None, island: Some(site), derived_context: contextual });
         }
