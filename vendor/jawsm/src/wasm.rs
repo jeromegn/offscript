@@ -29953,44 +29953,53 @@ pub fn generate_module() -> WatModule {
             return fs_read_inherited_fill(object, FS_DICTIONARY_RECEIVER, name, site);
         }
 
-        // A non-Proxy function's own property through the site's entry hint,
-        // once its map exists (fs_function_properties creates it, with any
-        // lazily created prototype, on the complete lookup). An inherited
-        // name (call, apply, bind) whose absence the map's key filter proves
-        // comes from the function's prototype through the site's holder
-        // record, marked -5 in the receiver word.
+        // A non-Proxy function's own property through the site's entry hint.
+        // An unmaterialized map proves absence outside the lazy metadata keys;
+        // a materialized dictionary proves it with its key filter. Both can
+        // reuse the inherited holder hint without allocating receiver metadata.
         fn fs_read_function_at(function: Function, name: i32, site: i32) -> anyref {
             let properties: anyref = function.properties;
-            if ref_test!(properties, PropertyMap) && !ref_test!(function.home_object, ProxyRecord) && (function.builtin & 96) != 64 {
-                let map: PropertyMap = properties as PropertyMap;
-                if ref_test!(map.shape, null) {
-                    if (map.key_filter & fs_map_key_bit(name)) == 0 {
-                        let holder: anyref = function.own_prototype;
-                        if memory::<i32>[site + 8] == -5 {
-                            let held: anyref = fs_read_holder_at(holder, name, site);
-                            if !ref_test!(held, Number) { return held; }
-                            if !((held as Number) == fs_inherited_miss) { return held; }
+            if !ref_test!(function.home_object, ProxyRecord) {
+                let inherited: i32 = 0;
+                if ref_test!(properties, PropertyMap) {
+                    if (function.builtin & 96) != 64 {
+                        let map: PropertyMap = properties as PropertyMap;
+                        if ref_test!(map.shape, null) {
+                            if (map.key_filter & fs_map_key_bit(name)) == 0 {
+                                inherited = 1;
+                            } else {
+                                let found: anyref = fs_read_own_entry_at(map, function, name, site);
+                                if !ref_test!(found, Number) { return found; }
+                                if !((found as Number) == fs_inherited_miss) { return found; }
+                            }
                         }
-                        if ref_test!(holder, Object) {
-                            let holder_object: Object = holder as Object;
-                            let holder_map: PropertyMap = holder_object;
-                            if ref_test!(holder_object.value, null) && ref_test!(holder_map.shape, null) {
-                                let index: i32 = fs_dictionary_index(holder_map, name);
-                                if index >= 0 {
-                                    let holder_entries: PropertyEntriesArray = holder_map.entries;
-                                    let property: Property = fs_live_entry(holder_entries[index]);
-                                    if (property.flags & (PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) == 0 {
-                                        memory::<i32>[site + 4] = index;
-                                        memory::<i32>[site + 8] = -5;
-                                        return property.value;
-                                    }
+                    }
+                } else if name > 0 && name != data!("name") && name != data!("length")
+                    && name != data!("prototype") && name != data!("caller") && name != data!("arguments") {
+                    inherited = 1;
+                }
+                if inherited {
+                    let holder: anyref = function.own_prototype;
+                    if memory::<i32>[site + 8] == -5 {
+                        let held: anyref = fs_read_holder_at(holder, name, site);
+                        if !ref_test!(held, Number) { return held; }
+                        if !((held as Number) == fs_inherited_miss) { return held; }
+                    }
+                    if ref_test!(holder, Object) {
+                        let holder_object: Object = holder as Object;
+                        let holder_map: PropertyMap = holder_object;
+                        if ref_test!(holder_object.value, null) && ref_test!(holder_map.shape, null) {
+                            let index: i32 = fs_dictionary_index(holder_map, name);
+                            if index >= 0 {
+                                let holder_entries: PropertyEntriesArray = holder_map.entries;
+                                let property: Property = fs_live_entry(holder_entries[index]);
+                                if (property.flags & (PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) == 0 {
+                                    memory::<i32>[site + 4] = index;
+                                    memory::<i32>[site + 8] = -5;
+                                    return property.value;
                                 }
                             }
                         }
-                    } else {
-                        let found: anyref = fs_read_own_entry_at(map, function, name, site);
-                        if !ref_test!(found, Number) { return found; }
-                        if !((found as Number) == fs_inherited_miss) { return found; }
                     }
                 }
             }
@@ -30467,13 +30476,19 @@ pub fn generate_module() -> WatModule {
                         continue;
                     }
                 } else if ref_test!(current, Function) && name != data!("name") {
-                    // Methods such as call/apply are inherited by functions.
-                    // Apart from a lazily stored name, a non-Proxy function's
-                    // own properties are its map.
+                    // An unmaterialized function has only the lazy metadata
+                    // keys. Reading an inherited name such as call/apply must
+                    // not allocate its map, descriptors and prototype first.
+                    // Unknown computed names and metadata keep the complete
+                    // path; mutations/reflection already materialize the map.
                     let function: Function = current as Function;
                     if !ref_test!(function.home_object, ProxyRecord) {
-                        let own_function_property: Nullable<Property> = propertymap_get(fs_function_properties(function), name);
-                        if !ref_test!(own_function_property, null) { return get_value_of_property(own_function_property, target); }
+                        if ref_test!(function.properties, PropertyMap) || name <= 0
+                            || name == data!("length") || name == data!("prototype")
+                            || name == data!("caller") || name == data!("arguments") {
+                            let own_function_property: Nullable<Property> = propertymap_get(fs_function_properties(function), name);
+                            if !ref_test!(own_function_property, null) { return get_value_of_property(own_function_property, target); }
+                        }
                         current = function.own_prototype;
                         continue;
                     }
