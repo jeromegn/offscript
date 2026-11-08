@@ -1829,7 +1829,7 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     // parallel lanes can invalidate their caches without replacing this tag.
     digest.update(b" oxc-eval-literal-recipes-lazy-regexp-v12\0");
     if let Some(threshold) = lazy.tier_threshold {
-        digest.update(b" tier0-stream-mapped-locations-lazy-regexp-v112\0");
+        digest.update(b" tier0-stream-startup-invocations-v113\0");
         digest.update(threshold.to_le_bytes());
     } else {
         digest.update(b" ordinary-lazy-oxc-full-check-array-targets-v11\0");

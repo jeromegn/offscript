@@ -318,6 +318,11 @@ pub struct ParseOptions {
     /// Preserve one function's executable body while summarizing its children.
     /// The start is a source byte offset, not a body-brace offset.
     pub preparse_skip_function_start: Option<u32>,
+
+    /// Keep bounded, apparently invoked script-level function expressions as
+    /// executable syntax. This is a preparation hint; the AST consumer still
+    /// checks the actual call expression before choosing eager bytecode.
+    pub preparse_eager_invocations: bool,
 }
 
 impl Default for ParseOptions {
@@ -335,6 +340,7 @@ impl Default for ParseOptions {
             preparse_function_body: None,
             preparse_syntax_only: false,
             preparse_skip_function_start: None,
+            preparse_eager_invocations: false,
         }
     }
 }

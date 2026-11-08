@@ -206,6 +206,7 @@ fn prepare_with_regions(source: &str, legacy_timers: bool, statement_regions: bo
                 measure_function_bodies: account,
                 preparse_literal_functions: trivial,
                 preparse_function_body: scratch.then_some(super::preparse::summarize_function),
+                preparse_eager_invocations: source.len() <= 64 * 1024,
                 preparse_syntax_only: scratch && std::env::var_os("FERROSCRIPT_PREPARSE_AST").is_none(),
                 ..crate::early_errors::options(Default::default())
             });
@@ -716,6 +717,7 @@ fn emit_reachable<'a>(source: &'a str, statements: &'a [Statement<'a>], scopes: 
         bodies: Bodies,
         by_span: FastMap<(u32, u32), u32>,
         contextual_key: Option<u32>,
+        invoked: Option<u32>,
         plans: LeafPlans,
         packets: &'s [oxc_ast::preparse::ScopeSummary<'s>],
         regions: Option<&'s oxc_parser::StatementRegions>,
@@ -741,6 +743,25 @@ fn emit_reachable<'a>(source: &'a str, statements: &'a [Statement<'a>], scopes: 
         }
     }
     impl<'a> Visit<'a> for Functions<'a, '_, '_> {
+        fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+            // Large sources retain streaming/deferred preparation. Avoid even
+            // inspecting their callees for this bounded startup optimization.
+            if self.source.len() > 64 * 1024 {
+                walk::walk_call_expression(self, call);
+                return;
+            }
+            let mut callee = call.callee.get_inner_expression();
+            if let Expression::StaticMemberExpression(member) = callee
+                && matches!(member.property.name.as_str(), "call" | "apply")
+            { callee = member.object.get_inner_expression(); }
+            let previous = self.invoked;
+            self.invoked = match callee {
+                Expression::FunctionExpression(f) if f.span.size() <= 32 * 1024 => Some(f.span.start),
+                _ => None,
+            };
+            walk::walk_call_expression(self, call);
+            self.invoked = previous;
+        }
         fn visit_method_definition(&mut self, method: &MethodDefinition<'a>) {
             let previous = self.contextual_key;
             self.contextual_key = (method.computed
@@ -808,7 +829,7 @@ fn emit_reachable<'a>(source: &'a str, statements: &'a [Statement<'a>], scopes: 
                     Some(PreparedBody::Plan(Box::new(super::deferred::CreationPlan::from_scopes(leaf, f.span, &f.params, Some(body), None,
                         f.scope_id.get().unwrap(), self.scopes, self.catalog, Some(packet)).expect("validated packed layout"))))
                 }
-            } else if constructor == 0 && !contextual_key && !in_with {
+            } else if constructor == 0 && !contextual_key && !in_with && self.invoked != Some(f.span.start) {
                 super::deferred::function_plan_scoped(f, self.scopes, self.catalog, 0, false).ok()
             } else { None };
             let consuming = deferred.is_none() && self.regions.is_some_and(|regions| regions.contains(f.span));
@@ -926,6 +947,7 @@ fn emit_reachable<'a>(source: &'a str, statements: &'a [Statement<'a>], scopes: 
         wanted,
         bodies,
         contextual_key: None,
+        invoked: None,
         by_span,
         plans,
         packets,
