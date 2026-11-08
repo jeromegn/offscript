@@ -116,7 +116,12 @@ fn split_pair(module: &WatModule, name: &str) -> Option<String> {
 /// tail calls, or suspension. Other returns keep their ordinary JS value.
 fn eligible(module: &WatModule, list: &[W], found: &mut bool) -> bool {
     for (i, w) in list.iter().enumerate() {
-        if matches!(w, W::Try { .. } | W::Identifier(_) | W::ReturnCall(_)) {
+        if matches!(w, W::Try { .. } | W::ReturnCall(_)) {
+            return false;
+        }
+        if let W::Identifier(text) = w
+            && crate::call_arguments::raw_tokens(text).any(|token| token.starts_with("return"))
+        {
             return false;
         }
         if matches!(w, W::Call(n) if numeric_box(n).is_some() || split_pair(module, n).is_some())
