@@ -1,8 +1,94 @@
 # Background tier-up embedding API
 
-Checkpoint complete on `agent/tier0-bg-tierup`; tiering and background compilation
-remain opt-in. The CLI keeps synchronous lazy/tier-up compilation. Independent
-script units belong to `agent/tier0-units` and are outside this lane.
+Tiering remains opt-in. The CLI's `run --tiered` uses lazy background workers
+and installs completed native code mid-turn. Default runs and ordinary `--lazy`
+keep their existing synchronous policy. There is no on-stack replacement.
+
+## Managed workers and mid-turn installation
+
+Bowser can use the same bounded pool as the CLI:
+
+```rust
+// Page thread, after enable_dynamic, before running scripts:
+enable_background_tier_up_workers(&mut store, 64, 2, false,
+    |engine, wasm, full| compile_native_on_worker(engine, wasm, full))?;
+// Existing dynamic-compiler host crossings poll and install automatically.
+// A host can also poll at its other safe points through a Store or Caller:
+poll_tier_up(&mut store)?; // nonblocking
+// At a turn boundary, either poll again or optionally wait for all work:
+finish_tier_up(&mut store)?;
+```
+
+The native callback is `Send + Sync + 'static`, receives the Store's Engine,
+and must honor `full=true`. No Store or browser capability crosses threads.
+Workers, bounded completion channels and compiler views are created only on the first hot
+interpreted request. Up to the configured worker count is dispatched; other
+namespaces coalesce in the bounded Store queue. Results cannot outgrow the
+in-flight count. The dedicated Rayon pool runs both the frontend and Wasmtime
+native compiler; it does not submit native work to the process-global pool.
+Store teardown drops channels and bookkeeping without joining
+workers; running jobs finish and discard late results. Their compiler views die
+with the worker threads. Errors cancel the ticket and keep interpreting.
+
+Managed pending functions reset their existing heat counter with a threshold of
+256, instead of infinity. Thus future entries reuse the existing hot-entry host
+crossing to check a completion atomic. The idle poll takes no lock and allocates
+nothing. Completed results are linked only on the Store thread. No host crossing
+is added to back-edges: their existing heat recording stays entirely in Wasm.
+A loop without function entries or other host crossings waits until a later
+safe point or the turn boundary; its active frame cannot benefit without OSR.
+
+Installation uses the synchronous lazy link/publication protocol. It appends
+data/code and publishes body slots; it never rewrites active interpreter register
+windows or continuation records. Active frames retain their original bytecode,
+old closures heal on future calls, and suspended generator/async frames resume
+their saved interpreter continuation. Strict mode is saved/restored around the
+installer. Relocation, realm IDs, single-use tickets, alias-header expansion and
+stale-result checks are shared with the manual API below.
+
+The indexed lazy body cache is agent-wide, matching lazy IDs, bytecode headers and the
+code table. A result can therefore publish while another JS realm is current.
+Only code/strict metadata is shared: closure creation and invocation retain the
+closure's own scope, identity and realm. Per-realm body caches could lose a
+publication after its agent-wide header had already switched to native mode.
+Unindexed configurations retain their realm-local Function wrappers and use
+the existing synchronous fallback, avoiding new roots that keep dead realms.
+The manual unindexed queue still installs only between turns.
+
+CLI controls:
+
+- `FERROSCRIPT_TIER_THREADS`: 1–32 workers, default compiler budget capped at 2;
+  zero/unset uses automatic selection. `FERROSCRIPT_COMPILER_THREADS` retains its
+  existing role as the per-frontend-pass budget and supplies the default cap.
+- `FERROSCRIPT_TIER_DETERMINISTIC=1`: one worker, waiting for outstanding work
+  at the next host safe point (also enforced by the managed API). This exercises
+  the same installation path with
+  reproducible dispatch order for regression tests.
+- `FERROSCRIPT_TIER_ASYNC=0`: diagnostic synchronous comparison for `--tiered`.
+  `=1` enables managed workers for embedding/test harnesses at `enable_dynamic`.
+- `FERROSCRIPT_TIER_CPUS=12,13` (Linux): optional worker affinity, one listed
+  CPU per worker, round robin; the guest thread keeps its original affinity.
+
+Large uncached CLI preparations carry their existing native-view allocator
+release callback to the first managed job. The preparation thread's deferred
+callback alone cannot reclaim at that boundary: the background worker owns a
+different Runtime view. The worker requests the same release after restoring
+its first native view, before lowering the hot batch. This releases unused
+preparation capacity without changing the live Program, canonical names, code,
+or guest pages. A script without native work starts no pool and does not run
+the deferred native-view callback.
+
+`run_lazy_program_with_reclaimers` and its owned variant can therefore invoke
+the second callback on a managed compiler thread. Use a process-wide unused-page
+release when the reserve belongs to another thread. The managed embedding API
+continues to leave allocator policy to the host. `FERROSCRIPT_LOAD_TIMINGS=1`
+adds worker-start, frontend-done, native-done and turn-drained memory snapshots;
+these diagnostics are excluded from timed measurements.
+
+`enable_lazy_profiling(true)` enables installation and mid-turn installation
+counts in `TierUpTotals`, along with the existing page-thread time measurements.
+
+## Manual dispatch
 
 The page-thread cost previously included parsing/lowering/passes, Wasmtime and
 linking on every hot function's first native call. Only linking needs the Store.
@@ -13,7 +99,7 @@ There is no OSR: active frames finish in tier 0, suspended generator/async frame
 keep their saved interpreter continuation, and future calls heal old closures or
 use installed native code directly at closure creation.
 
-Bowser should call these `ferroscript::embedding` APIs:
+Hosts retaining their own worker scheduler can use these embedding APIs:
 
 ```rust
 // Page thread, after enable_dynamic and before initial scripts execute:
@@ -196,26 +282,31 @@ instructions while wall time varies. The earlier actual CLI control is 14.860 G.
 Default-off minimal and six Zoo portable outputs remain byte-identical, so the
 user's ordinary release-perf waiver applies.
 
-**Concrete memory/code accounting (64-bit host).** `Queue` and `Option<Queue>`
-are 88 bytes, a pending namespace 56, worker request 112, ticket 16, and completed
-result 168, before their owned buffers. `embedding::State` stays 160 bytes. The
-linked dynamic State is 704 bytes in the test build, including 16 test-only
-counter bytes; its queue option contributes 88 bytes even when disabled. The
-new guest i32 mode global consumes one 16-byte VMGlobalDefinition slot. Pending
+**Concrete memory accounting (64-bit host, current managed API).** `Queue` and
+`Option<Queue>` are 112 bytes, a pending namespace 56, worker request 112,
+ticket 16, and completed result 168, before their owned buffers. The linked
+dynamic State is 760 bytes and `embedding::State` 208 bytes in the test build;
+these include intervening runtime changes since the original measurements.
+The managed option plus two profiling counters add 24 inline bytes to the
+original queue. The pool and callback are allocated only when enabled, and
+channels, workers and worker compiler views only on the first hot request.
+The existing guest i32 mode global consumes one VMGlobalDefinition slot. Pending
 vectors are bounded by 256 requested batches; alias IDs are bounded by the
 program's function count. Snapshot-only header sets/ID vectors die after draining.
 Program/name ownership is shared, and completed request pins are removed.
 
-The fixed shared runtime is **1,486,581 Wasm bytes** (+101), including 880,577
+The original manual-API runtime measurement was **1,486,581 Wasm bytes** (+101), including 880,577
 code bytes (+44); native bodies are **7,106,869 bytes** (+3,969), native text
 **8,388,608** (+4,096), serialized image **12,022,680** (+4,136), with 3,995
 functions. Runtime and hot-unit data/native images are overlapping representations,
-not additive RSS. Function and suspended-frame layouts are unchanged. A new native
+not additive RSS. This historical code-size measurement predates the managed
+entry check and later trunk changes. Function and suspended-frame layouts are
+unchanged. A new native
 unit still grows linear capacity by at least 64 KiB and keeps code/data for the
 Store lifetime; batching amortizes that capacity. Canonical-name snapshot traffic
 and the existing compiler/name caches remain costs, not claimed RSS savings.
 
-Bowser's first calls are `enable_background_tier_up(&mut store, 64)` after
+For manual scheduling, the first calls are `enable_background_tier_up(&mut store, 64)` after
 `enable_dynamic`, then `take_tier_up_requests` between turns. Send each request
 and an Engine clone to a bounded worker; call `request.compile(&engine, native)`
 there. On the page thread call `install_tier_up` for success or `cancel_tier_up`
