@@ -1,0 +1,27 @@
+{
+  "id": "acc312cdb359329c7da31745136e0e99e5b770e21dc5e04972ecf4e8164d03bf",
+  "label": "Compact streaming capture finalization: function and Annex B bindings (optimized, forced root streaming, threshold 2)",
+  "reference_only": false,
+  "source_revision": "introducing-commit",
+  "recorded_utc": "2026-11-08T11:10:26.873155+00:00",
+  "series": {
+    "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+    "selection": "347a8e0931189bf84548090d7be494232cc297e482aedb3a38e9df09d2f23f88",
+    "adapter": "e87bd64690d22de66eeeb2bea312426afcf27cf9c99fdfffad6c4fbc9c238614",
+    "protocol": "structured",
+    "timeout": 90.0,
+    "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+  },
+  "report": "target/test262-agent/20261108T110818.766712952Z",
+  "binary_sha256": "0bf7479ce8845ddecdd8de8e7a1895aa013d92416a459fb93a4afbe14a380cb2",
+  "result_integrity": "sha256",
+  "files": 451,
+  "variants": 783,
+  "statuses": {
+    "pass": 783
+  },
+  "positive": {
+    "pass": 687
+  },
+  "files_all_variants_pass": 451
+}
