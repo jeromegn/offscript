@@ -148,8 +148,8 @@ pub fn generate_module() -> WatModule {
             flags: anyref,
             bits: i32,
             handle: mut i64,
-            groups: i32,
-            names: anyref,
+            groups: mut i32,
+            names: mut anyref,
         }
         // A RegExp String Iterator's slots; state bit 0 is global, bit 1 full
         // Unicode and bit 2 done.
@@ -17686,6 +17686,44 @@ pub fn generate_module() -> WatModule {
             return fs_regexp_record(new_static_string(pattern, pattern_length), new_static_string(flags, flags_length));
         }
 
+        // Tier-zero literals have already passed the frontend's full RegExp
+        // grammar check. Keep source/flags and defer the matcher program and
+        // capture metadata until execution. Dynamic constructors and legacy
+        // literal callers retain fs_regexp_record's eager validation.
+        fn fs_regexp_validated_literal_record(cached: anyref, pattern: i32, pattern_length: i32, flags: i32, flags_length: i32) -> anyref {
+            if !ref_test!(cached, null) { return cached; }
+            let flag_string: anyref = new_static_string(flags, flags_length);
+            return RegExpRecord {
+                source: new_static_string(pattern, pattern_length),
+                flags: flag_string,
+                bits: fs_regex_flag_bits(flag_string),
+                handle: 0 as i64,
+                groups: 0,
+                names: null,
+            };
+        }
+
+        fn fs_regexp_materialize(record: RegExpRecord) {
+            let handle: i64 = fs_regex_compile_pattern(record.source, record.bits);
+            let groups: i32 = fs_regex_engine_group_count(handle);
+            let names: anyref = null;
+            if fs_regex_engine_group_names(handle) > 0 {
+                let list: AnyrefArray = [null; groups + 1];
+                let pointer: i32 = fs_regex_engine_output();
+                let index: i32 = 1;
+                while index <= groups {
+                    let length: i32 = fs_regex_memory::<u16>[pointer];
+                    if length != 0 { list[index] = fs_regex_read_units(pointer + 2, length); }
+                    pointer = pointer + 2 + length * 2;
+                    index += 1;
+                }
+                names = list;
+            }
+            record.groups = groups;
+            record.names = names;
+            record.handle = handle;
+        }
+
         // RegExpAlloc with %RegExp.prototype%, followed by the initialized
         // slots: the own lastIndex data property is writable only.
         fn fs_regexp_from_record(record: anyref) -> Object {
@@ -18079,7 +18117,8 @@ pub fn generate_module() -> WatModule {
             let units: i32 = fs_regex_load_subject(text);
             let found: i32 = fs_regex_engine_exec(record.handle, fs_regex_subject_slot, fs_regex_subject_base, units, start, sticky);
             if found < 0 {
-                record.handle = fs_regex_compile_pattern(record.source, record.bits);
+                if record.handle == 0 as i64 { fs_regexp_materialize(record); }
+                else { record.handle = fs_regex_compile_pattern(record.source, record.bits); }
                 found = fs_regex_engine_exec(record.handle, fs_regex_subject_slot, fs_regex_subject_base, units, start, sticky);
             }
             if found > 0 { fs_regex_captures_pointer = fs_regex_engine_captures(); }

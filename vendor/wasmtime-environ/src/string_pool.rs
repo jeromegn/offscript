@@ -1,6 +1,7 @@
 //! Simple string interning.
 
 use crate::{error::OutOfMemory, prelude::*};
+use alloc::sync::Arc;
 use core::{fmt, hash::BuildHasher, num::NonZeroU32};
 
 /// An interned string associated with a particular string in a `StringPool`.
@@ -37,17 +38,70 @@ pub struct StringPool {
     strings: TryVec<Box<str>>,
 }
 
-struct PackedStrings {
-    text: Box<str>,
-    ends: TryVec<usize>,
+enum PackedStrings {
+    Owned {
+        text: Box<str>,
+        ends: TryVec<usize>,
+    },
+    Mapped {
+        data: core::ptr::NonNull<u8>,
+        bytes: usize,
+        count: usize,
+        // Keeps this immutable artifact section alive independently of its Module.
+        _owner: Arc<dyn core::any::Any + Send + Sync>,
+    },
 }
+// SAFETY: mapped storage is immutable and retained by a thread-safe owner.
+unsafe impl Send for PackedStrings {}
+unsafe impl Sync for PackedStrings {}
 
 impl PackedStrings {
+    fn len(&self) -> usize {
+        match self {
+            Self::Owned { ends, .. } => ends.len(),
+            Self::Mapped { count, .. } => *count,
+        }
+    }
     fn get(&self, index: usize) -> &str {
-        let start = index
-            .checked_sub(1)
-            .map_or(0, |previous| self.ends[previous]);
-        &self.text[start..self.ends[index]]
+        match self {
+            Self::Owned { text, ends } => {
+                let start = index.checked_sub(1).map_or(0, |previous| ends[previous]);
+                &text[start..ends[index]]
+            }
+            Self::Mapped {
+                data, bytes, count, ..
+            } => {
+                assert!(index < *count);
+                // SAFETY: construction validates the immutable section and retains its owner.
+                let data = unsafe { core::slice::from_raw_parts(data.as_ptr(), *bytes) };
+                let end = |i: usize| {
+                    u32::from_le_bytes(data[4 + i * 4..8 + i * 4].try_into().unwrap()) as usize
+                };
+                let start = index.checked_sub(1).map_or(0, end);
+                let text = &data[4 + count * 4..];
+                // SAFETY: construction checks UTF-8 and every string boundary.
+                unsafe { core::str::from_utf8_unchecked(&text[start..end(index)]) }
+            }
+        }
+    }
+    fn try_clone(&self) -> Result<Self, OutOfMemory> {
+        Ok(match self {
+            Self::Owned { text, ends } => Self::Owned {
+                text: text.try_clone()?,
+                ends: ends.try_clone()?,
+            },
+            Self::Mapped {
+                data,
+                bytes,
+                count,
+                _owner,
+            } => Self::Mapped {
+                data: *data,
+                bytes: *bytes,
+                count: *count,
+                _owner: _owner.clone(),
+            },
+        })
     }
 }
 
@@ -77,10 +131,7 @@ impl TryClone for StringPool {
     fn try_clone(&self) -> Result<Self, OutOfMemory> {
         let mut new_pool = StringPool::new();
         if let Some(packed) = &self.packed {
-            new_pool.packed = Some(PackedStrings {
-                text: packed.text.try_clone()?,
-                ends: packed.ends.try_clone()?,
-            });
+            new_pool.packed = Some(packed.try_clone()?);
         }
         new_pool.strings = self.strings.try_clone()?;
         // Atoms address the clone's storage, so rebuilding needs no payload
@@ -188,7 +239,7 @@ impl<'de> serde::de::Deserialize<'de> for StringPool {
                 while let Some(()) = seq.next_element_seed(Append(&mut text))? {
                     ends.push(text.len()).map_err(A::Error::custom)?;
                 }
-                pool.packed = Some(PackedStrings {
+                pool.packed = Some(PackedStrings::Owned {
                     text: text.into_boxed_str().map_err(A::Error::custom)?,
                     ends,
                 });
@@ -221,6 +272,91 @@ impl StringPool {
     /// Create a new, empty pool.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Encode immutable core-module names in Atom order for direct artifact loading.
+    /// None preserves the ordinary postcard path for pools exceeding 4 GiB.
+    pub fn artifact_bytes(&self) -> Option<Vec<u8>> {
+        let count = u32::try_from(self.len()).ok()?;
+        let bytes = self
+            .all_strings()
+            .try_fold(0u32, |n, s| n.checked_add(u32::try_from(s.len()).ok()?))?;
+        let header = 4usize.checked_add(self.len().checked_mul(4)?)?;
+        let mut data = Vec::with_capacity(header.checked_add(bytes as usize)?);
+        data.extend_from_slice(&count.to_le_bytes());
+        let mut end = 0u32;
+        for s in self.all_strings() {
+            end += s.len() as u32;
+            data.extend_from_slice(&end.to_le_bytes());
+        }
+        for s in self.all_strings() {
+            data.extend_from_slice(s.as_bytes());
+        }
+        Some(data)
+    }
+
+    /// Install packed artifact names, checking all offsets and UTF-8 boundaries.
+    /// An existing nonempty pool must contain exactly these names in Atom order;
+    /// its hash index is reused. An empty pool builds the index once.
+    ///
+    /// # Safety
+    /// `owner` must keep `data` immutable and accessible until its last clone drops.
+    pub unsafe fn use_artifact(
+        &mut self,
+        data: &[u8],
+        owner: Arc<dyn core::any::Any + Send + Sync>,
+    ) -> Result<()> {
+        ensure!(data.len() >= 4, "truncated module names");
+        let count = u32::from_le_bytes(data[..4].try_into().unwrap()) as usize;
+        ensure!(count < u32::MAX as usize, "too many module names");
+        let header = count
+            .checked_mul(4)
+            .and_then(|n| n.checked_add(4))
+            .ok_or_else(|| format_err!("module names overflow"))?;
+        let text = core::str::from_utf8(
+            data.get(header..)
+                .ok_or_else(|| format_err!("truncated module names"))?,
+        )?;
+        let mut previous = 0;
+        for end in data[4..header].chunks_exact(4) {
+            let end = u32::from_le_bytes(end.try_into().unwrap()) as usize;
+            ensure!(
+                end >= previous && end <= text.len() && text.is_char_boundary(end),
+                "invalid module name boundary"
+            );
+            previous = end;
+        }
+        ensure!(previous == text.len(), "trailing module names");
+        let packed = PackedStrings::Mapped {
+            data: core::ptr::NonNull::new(data.as_ptr().cast_mut()).unwrap(),
+            bytes: data.len(),
+            count,
+            _owner: owner,
+        };
+        if self.len() != 0 {
+            ensure!(self.len() == count, "module name count mismatch");
+            for (i, name) in self.all_strings().enumerate() {
+                ensure!(name == packed.get(i), "module name mismatch");
+            }
+            self.packed = Some(packed);
+            self.strings = TryVec::new();
+            return Ok(());
+        }
+        let mut pool = Self::new();
+        pool.packed = Some(packed);
+        pool.reserve_index(count)?;
+        for i in 0..count {
+            let atom = Atom::new(i);
+            let hash = pool.hasher.hash_one(&pool[atom]);
+            ensure!(
+                pool.find(hash, &pool[atom]).is_none(),
+                "duplicate artifact name"
+            );
+            pool.index
+                .insert_unique(hash, atom, |_| unreachable!("reserved capacity"));
+        }
+        *self = pool;
+        Ok(())
     }
 
     /// Insert a new string into this pool.
@@ -310,7 +446,7 @@ impl StringPool {
     }
 
     fn packed_len(&self) -> usize {
-        self.packed.as_ref().map_or(0, |packed| packed.ends.len())
+        self.packed.as_ref().map_or(0, |packed| packed.len())
     }
 
     fn all_strings(&self) -> impl Iterator<Item = &str> {

@@ -46,6 +46,7 @@ pub struct CodeMemory {
     func_name_data: Range<usize>,
     info_data: Range<usize>,
     func_locs: Range<usize>,
+    module_names: Range<usize>,
     wasm_dwarf: Range<usize>,
     wasm_bytecode: Range<usize>,
     wasm_bytecode_ends: Range<usize>,
@@ -157,6 +158,7 @@ impl CodeMemory {
         let mut func_name_data = 0..0;
         let mut info_data = 0..0;
         let mut func_locs = 0..0;
+        let mut module_names = 0..0;
         let mut wasm_dwarf = 0..0;
         let mut wasm_bytecode = 0..0;
         let mut wasm_bytecode_ends = 0..0;
@@ -222,6 +224,7 @@ impl CodeMemory {
                 obj::ELF_NAME_DATA => func_name_data = range,
                 obj::ELF_WASMTIME_INFO => info_data = range,
                 obj::ELF_WASMTIME_FUNC_LOCS => func_locs = range,
+                obj::ELF_WASMTIME_MODULE_NAMES => module_names = range,
                 obj::ELF_WASMTIME_DWARF => wasm_dwarf = range,
                 obj::ELF_WASMTIME_WASM_BYTECODE => wasm_bytecode = range,
                 obj::ELF_WASMTIME_WASM_BYTECODE_ENDS => wasm_bytecode_ends = range,
@@ -282,6 +285,7 @@ impl CodeMemory {
             wasm_dwarf,
             info_data,
             func_locs,
+            module_names,
             wasm_data,
             wasm_bytecode,
             wasm_bytecode_ends,
@@ -364,6 +368,11 @@ impl CodeMemory {
     #[inline]
     pub fn wasmtime_info(&self) -> &[u8] {
         &self.mmap[self.info_data.clone()]
+    }
+
+    /// Packed module names, if emitted by this artifact version.
+    pub fn module_names(&self) -> Option<&[u8]> {
+        (!self.module_names.is_empty()).then(|| &self.mmap[self.module_names.clone()])
     }
 
     /// Aligned fixed-width function locations, if emitted by this artifact version.
