@@ -7728,6 +7728,39 @@ print(eval("var local = read(10); local * 2"));"#;
     }
 
     #[test]
+    fn decoded_module_strings_keep_atom_order_across_index_growth() {
+        use wasmtime_environ::{StringPool, prelude::TryClone};
+        // Shared prefixes, empty text, Unicode and duplicates span table growth.
+        let names: Vec<_> = (0..4096).map(|i| format!("module::shared_prefix::é🦀::{i}")).collect();
+        let mut sequence = vec![String::new()];
+        for name in &names {
+            sequence.push(name.clone());
+            sequence.push(name.clone());
+        }
+        let mut pool: StringPool = postcard::from_bytes(&postcard::to_allocvec(&sequence).unwrap()).unwrap();
+        assert_eq!(pool.len(), names.len() + 1);
+        assert_eq!(pool.get_atom("").unwrap().index(), 0);
+        for (i, name) in names.iter().enumerate() {
+            let atom = pool.get_atom(name).unwrap();
+            assert_eq!(atom.index(), i + 1);
+            assert_eq!(&pool[atom], name);
+            assert_eq!(pool.insert(name).unwrap(), atom);
+        }
+        let mut clone = pool.try_clone().unwrap();
+        drop(pool);
+        for i in 0..4096 {
+            assert_eq!(clone.insert(&format!("new::{i}")).unwrap().index(), names.len() + 1 + i);
+        }
+        for (i, name) in names.iter().enumerate() {
+            assert_eq!(clone.get_atom(name).unwrap().index(), i + 1);
+        }
+        assert!(clone.get_atom("module::shared_prefix::é🦀::absent").is_none());
+        let encoded = postcard::to_allocvec(&clone).unwrap();
+        let restored: StringPool = postcard::from_bytes(&encoded).unwrap();
+        assert_eq!(postcard::to_allocvec(&restored).unwrap(), encoded);
+    }
+
+    #[test]
     fn decoded_module_strings_preserve_atoms_and_mutable_fallback() {
         use wasmtime_environ::{StringPool, prelude::TryClone};
         let names = ["zebra", "", "éclair", "a", "🦀"];
