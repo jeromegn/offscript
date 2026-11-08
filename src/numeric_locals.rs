@@ -249,6 +249,8 @@ struct Pass<'a> {
     /// The name id each local last received (flow-insensitive: this only
     /// selects which call sites try a typed call).
     callee_locals: NameMap< i32>,
+    /// The name ids of entries slots the function reads (`WatModule::slot_names`).
+    slots: &'a [(Name, i32, i32)],
     /// Hinted typed-array locals of a typed entry and their element records.
     views: Option<&'a NameMap< Name>>,
     /// Numeric locals that may hold `undefined` as NaN (see
@@ -917,9 +919,12 @@ impl Pass<'_> {
                             "$set_property_or_array_value"
                                 | "$set_property"
                                 | "$set_property_value"
-                        ) && !(name == "$set_property_or_array_value"
-                            && args[1].number
-                            && self.view(&args[0], &groups, &assigned).is_some()) =>
+                        // A Number stored by element is always rewritten to
+                        // an unboxed store (ELEMENT_SET, NUMBER_SET or
+                        // NUMBER_KEY_SET below), which boxes it itself when
+                        // the receiver needs a box: a shared box would only
+                        // be unboxed again.
+                        ) && !(name == "$set_property_or_array_value" && args[2].number) =>
                     {
                         if let Some(name) = args.last().and_then(assignment) {
                             self.sharing.property_values.insert(name);
@@ -1176,6 +1181,14 @@ impl Pass<'_> {
                                 if !value.number && value.pair {
                                     let representation = self.representation(*value, &mut groups, false);
                                     debug_assert!(matches!(representation, Repr::Sum | Repr::Lazy));
+                                    mask |= 4 << index;
+                                    self.stats.removed_boxes += 1;
+                                } else if !value.number && value.addition.is_some() {
+                                    // An arithmetic result, as its split pair:
+                                    // (number, null), or (0, a String or BigInt),
+                                    // which the slow path takes as itself.
+                                    let representation = self.representation(*value, &mut groups, false);
+                                    debug_assert_eq!(representation, Repr::Sum);
                                     mask |= 4 << index;
                                     self.stats.removed_boxes += 1;
                                 } else if !value.number
@@ -1481,6 +1494,15 @@ impl Pass<'_> {
                     .get(name)
                     .copied()
                     .or_else(|| binding_name(name)),
+                // A binding in an entries slot (`WatModule::slot_names`).
+                W::ArrayGet(ty) if ty == "$EntriesArray" && !self.slots.is_empty() => {
+                    match (groups[args[0].producer].as_ref(), groups[args[1].producer].as_ref()) {
+                        ([W::LocalGet(entries)], [W::I32Const(index)]) => {
+                            crate::call_protocol::slot_name(self.slots, entries, *index)
+                        }
+                        _ => None,
+                    }
+                }
                 W::LocalSet(name) | W::LocalTee(name) => {
                     match args[0].callee {
                         Some(id) => self.callee_locals.insert(name.clone(), id),
@@ -1762,33 +1784,21 @@ fn bitwise_helper(name: &str, mask: u8) -> WatFunction {
 }
 
 pub(crate) fn integer_conversion_helper(module: &WatModule) -> Result<WatFunction> {
-    let original = module.get_function("ToInt32").unwrap();
-    let body = original.body.borrow();
-    let prefix = [
-        W::local_get("$target"),
-        W::call("$ToNumber"),
-        W::struct_get("$Number", "$value"),
-        W::local_set("$value"),
-    ];
+    let original = module.get_function("fs_number_int32").unwrap();
     ensure!(
-        original.params == [(Some("$target".into()), T::Anyref)]
-            && original.results == [T::I32]
-            && original.locals.get(tarnik_ast::NameText::new("$value")) == Some(&T::F64)
-            && body.starts_with(&prefix),
+        original.params == [(Some("$value".into()), T::F64)] && original.results == [T::I32],
         "ToInt32 conversion contract changed"
     );
-    // Derive the helper from the actual runtime conversion instead of maintaining
-    // another copy of its modulo, truncation, and nonfinite-value logic. The
-    // generic helper remains unchanged, with no extra call on its slow path.
+    // Copy the actual runtime conversion instead of maintaining another copy
+    // of its modulo, truncation, and nonfinite-value logic. Units get their
+    // own copy so that Wasmtime can inline it (`localize`, `inline_int32`).
     let mut helper = WatFunction::new("fs_number_to_int32");
     helper.add_param("$value", &T::F64);
     helper.add_result(T::I32);
     for (name, ty) in &original.locals {
-        if name != "$value" {
-            helper.add_local_exact(name, ty.clone());
-        }
+        helper.add_local_exact(name, ty.clone());
     }
-    helper.add_instructions(body[prefix.len()..].to_vec());
+    helper.add_instructions(original.body.borrow().clone());
     Ok(helper)
 }
 
@@ -1950,6 +1960,7 @@ impl Context<'_> {
         tagged_return: bool,
         views: Option<&'b NameMap< Name>>,
         undefined: &'b NameSet,
+        slots: &'b [(Name, i32, i32)],
     ) -> Pass<'b> {
         Pass {
             calls: self.calls,
@@ -1983,6 +1994,7 @@ impl Context<'_> {
             tagged_return,
             typed_names: self.typed_names,
             callee_locals: Default::default(),
+            slots,
             views,
             undefined,
             written_undefined: Default::default(),
@@ -2004,6 +2016,7 @@ impl Context<'_> {
         typed_calls: bool,
         tagged_return: bool,
         views: Option<&NameMap< Name>>,
+        slots: &[(Name, i32, i32)],
     ) -> std::result::Result<Outcome, String> {
         let mut numbers: NameSet = locals
             .iter()
@@ -2025,6 +2038,7 @@ impl Context<'_> {
                     tagged_return,
                     views,
                     &undefined,
+                    slots,
                 );
                 analysis.locals = Some(locals);
                 analysis
@@ -2098,6 +2112,7 @@ impl Context<'_> {
                     tagged_return,
                     views,
                     &undefined,
+                    slots,
                 );
                 analysis.locals = Some(locals);
                 analysis.pairs = &pairs;
@@ -2177,6 +2192,7 @@ impl Context<'_> {
                 tagged_return,
                 views,
                 &undefined,
+                slots,
             );
             rewrite.locals = Some(locals);
             rewrite.pairs = &pairs;
@@ -2226,6 +2242,9 @@ pub(crate) fn optimize(
     if additions {
         crate::addition_pairs::check_runtime(module)?;
     }
+    // Callee names of entries slot reads (shared with call_protocol).
+    let slot_names = module.slot_names.clone();
+    let slots_of = |name: &str| slot_names.get(tarnik_ast::NameText::new(name)).map_or(&[][..], Vec::as_slice);
     for name in ["sub", "mul", "div", "mod_op"] {
         let f = module.get_function(name).unwrap();
         let bigint_return = match name {
@@ -2361,6 +2380,7 @@ pub(crate) fn optimize(
                     false,
                     false,
                     Some(&typed.views),
+                    slots_of(name),
                 )
                 .is_ok_and(|specialized| {
                     let accesses = specialized.stats.element_accesses;
@@ -2403,13 +2423,13 @@ pub(crate) fn optimize(
             }
             let plain = {
                 let input = function.body.borrow();
-                context.analyze(&function.locals, function.results.len(), &input, None, false, false, None)
+                context.analyze(&function.locals, function.results.len(), &input, None, false, false, None, slots_of(name))
             };
             let Ok(plain) = plain else {
                 continue;
             };
             if context
-                .analyze(&function.locals, function.results.len(), &typed.body, None, false, true, None)
+                .analyze(&function.locals, function.results.len(), &typed.body, None, false, true, None, slots_of(name))
                 .is_ok_and(|specialized| {
                     specialized.score().saturating_sub(typed.setup_score)
                         >= plain.score() + size_margin(typed.copied)
@@ -2469,7 +2489,7 @@ pub(crate) fn optimize(
         }
         let outcomes = crate::parallel::map(jobs, |(name, locals, returns, body)| {
             let input = body.into_list();
-            let result = match context.analyze(&locals, returns, &input, None, false, false, None) {
+            let result = match context.analyze(&locals, returns, &input, None, false, false, None, slots_of(&name)) {
                 Ok(outcome) => {
                     // The analysis may reuse unchanged child lists. Release
                     // the input before detaching the output, avoiding deep
@@ -2514,6 +2534,7 @@ pub(crate) fn optimize(
                 typed_caller,
                 false,
                 None,
+                slots_of(name),
             )
         };
         let mut outcome = match analyzed {
@@ -2549,6 +2570,7 @@ pub(crate) fn optimize(
                     typed_caller,
                     true,
                     None,
+                    slots_of(name),
                 ) {
                     let gain = specialized.score().saturating_sub(typed.setup_score);
                     let mut typed_function = WatFunction::new(format!("{}_typed", function.name));
@@ -2595,6 +2617,7 @@ pub(crate) fn optimize(
                     typed_caller,
                     false,
                     Some(&typed.views),
+                    slots_of(name),
                 );
                 if let Ok(specialized) = attempt
                     && specialized.score() >= 2 * outcome.score() + size_margin(typed.copied)
