@@ -1624,7 +1624,7 @@ fn finish_unit(
         |name| manifest.globals.get(name).is_some(),
     ) {
         crate::timings::time("global records", || {
-            crate::global_records::run(&mut module, None, &translator.global_lexical_names)
+            crate::global_records::run(&mut module, None, &translator.global_lexical_names, &translator.global_const_names)
         });
     }
     let tier_policy = direct_policy.or_else(|| lazy.as_ref().and_then(|lazy| lazy.options.tier_threshold));

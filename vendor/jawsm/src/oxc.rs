@@ -1307,6 +1307,9 @@ impl WasmTranslator {
         for (name, kind) in lexicals {
             let key = self.oxc_key(name);
             self.global_lexical_names.insert(key);
+            if kind == VarType::Const.to_i32() {
+                self.global_const_names.insert(key);
+            }
             code.extend([W::local_get("$scope"), self.module.data_address(key), W::i32_const(kind), W::call("$fs_predeclare_global_lexical")]);
         }
         code.extend(declarations);

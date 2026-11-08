@@ -35,6 +35,8 @@ pub(crate) struct Stats {
     pub names: usize,
     /// Assignments to such references (resolutions, reads and writes).
     pub assignments: usize,
+    /// Reads of the script's own global `const` bindings.
+    pub const_sites: usize,
 }
 
 /// What a name's references need: a reader, and for assignments a resolver,
@@ -91,8 +93,38 @@ where
 /// unit). `lexical`: the global lexical names the script itself declares,
 /// whose records would always be null (their reads and writes keep the
 /// runtime's calls).
-pub(crate) fn run(module: &mut WatModule, program: Option<&BTreeSet<String>>, lexical: &BTreeSet<i32>) -> Stats {
-    rewrite(module, program, lexical, None)
+///
+/// `consts`: those of `lexical` declared `const`. Their reads call
+/// `$fs_global_const_<name>`, which keeps the value in a global once a read
+/// returns it: an initialized `const` binding never changes, and nothing
+/// can shadow a global lexical binding for a reference that resolves in the
+/// global environment. A read before initialization throws in the runtime
+/// and caches nothing; `undefined` (null) is never cached.
+pub(crate) fn run(module: &mut WatModule, program: Option<&BTreeSet<String>>, lexical: &BTreeSet<i32>, consts: &BTreeSet<i32>) -> Stats {
+    rewrite(module, program, lexical, consts, None)
+}
+
+fn const_reader(name: i32) -> String {
+    format!("fs_global_const_{name}")
+}
+
+/// The reader of a global `const` (see `run`): its global holds the value
+/// once a read returned it.
+fn const_function(module: &mut WatModule, name: i32) {
+    let global = format!("${}", const_reader(name));
+    module.globals.insert(
+        global.as_str().into(),
+        Global { name: global.as_str().into(), ty: T::Anyref, init: vec![W::ref_null_any()], mutable: true },
+    );
+    let mut function = WatFunction::new(const_reader(name));
+    function.add_result(T::Anyref);
+    function.set_body(vec![
+        W::global_get(&global),
+        W::ref_test(T::NullRef),
+        W::r#if(vec![W::i32_const(name), W::call(READ), W::global_set(&global)], None),
+        W::global_get(&global),
+    ]);
+    module.add_function(function);
 }
 
 /// Deferred batches pay for their own helpers, globals and native metadata.
@@ -117,7 +149,7 @@ fn repeated_reads(module: &mut WatModule, lexical: &BTreeSet<i32>, hot: bool) ->
         collect_loop_reads(&function.body.borrow(), hot, lexical, &mut names);
     }
     if names.is_empty() { return Stats::default(); }
-    rewrite(module, None, lexical, Some(&names))
+    rewrite(module, None, lexical, &BTreeSet::new(), Some(&names))
 }
 
 fn collect_loop_reads(list: &[W], in_loop: bool, lexical: &BTreeSet<i32>, names: &mut BTreeSet<i32>) -> usize {
@@ -187,9 +219,10 @@ pub(crate) fn reader_wasm_stats(wasm: &[u8]) -> anyhow::Result<(usize, usize)> {
         .fold((0, 0), |(count, bytes), size| (count + 1, bytes + size)))
 }
 
-fn rewrite(module: &mut WatModule, program: Option<&BTreeSet<String>>, lexical: &BTreeSet<i32>, reads: Option<&BTreeSet<i32>>) -> Stats {
+fn rewrite(module: &mut WatModule, program: Option<&BTreeSet<String>>, lexical: &BTreeSet<i32>, consts: &BTreeSet<i32>, reads: Option<&BTreeSet<i32>>) -> Stats {
     let mut stats = Stats::default();
     let mut names = BTreeMap::<i32, Uses>::new();
+    let mut const_names = BTreeSet::new();
     for function in module.functions_mut() {
         // A whole program's own functions and their scalar bodies (as for
         // direct calls, src/call_protocol.rs).
@@ -198,7 +231,7 @@ fn rewrite(module: &mut WatModule, program: Option<&BTreeSet<String>>, lexical: 
         }
         let mut references = BTreeSet::new();
         if reads.is_none() { global_references(&function.body.borrow(), &mut references); }
-        let mut rewrite = Rewrite { names: &mut names, references: &references, lexical, reads, stats: &mut stats };
+        let mut rewrite = Rewrite { names: &mut names, references: &references, lexical, consts, const_names: &mut const_names, reads, stats: &mut stats };
         rewrite.list(&mut function.body.borrow_mut());
     }
     for (&name, uses) in &names {
@@ -226,6 +259,9 @@ fn rewrite(module: &mut WatModule, program: Option<&BTreeSet<String>>, lexical: 
             module.add_function(write_function(name));
         }
     }
+    for name in const_names {
+        const_function(module, name);
+    }
     stats.names = names.len();
     stats
 }
@@ -251,6 +287,9 @@ struct Rewrite<'a> {
     names: &'a mut BTreeMap<i32, Uses>,
     references: &'a BTreeSet<String>,
     lexical: &'a BTreeSet<i32>,
+    // Those of `lexical` declared `const` (`run`), and those read.
+    consts: &'a BTreeSet<i32>,
+    const_names: &'a mut BTreeSet<i32>,
     // None is the existing eager policy (all reads and assignments). Some
     // selects read names only; assignment-reference operations stay generic.
     reads: Option<&'a BTreeSet<i32>>,
@@ -263,6 +302,15 @@ impl Rewrite<'_> {
         for instruction in std::mem::take(list) {
             match &instruction {
                 W::Call(callee) if callee == READ => {
+                    if let Some(&W::I32Const(name)) = out.last()
+                        && self.consts.contains(&name)
+                    {
+                        out.pop();
+                        out.push(W::call(format!("${}", const_reader(name))));
+                        self.const_names.insert(name);
+                        self.stats.const_sites += 1;
+                        continue;
+                    }
                     if let Some(&W::I32Const(name)) = out.last()
                         && name > 0
                         && !self.lexical.contains(&name)
