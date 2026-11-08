@@ -9,6 +9,8 @@ use super::{Kind, Token};
 
 #[derive(Debug)]
 pub struct TriviaBuilder {
+    /// Compiler consumers can omit metadata without changing lexical validation.
+    pub(crate) enabled: bool,
     // This is a set of unique comments. Duplicated
     // comments could be generated in case of rewind; they are
     // filtered out at insertion time.
@@ -50,6 +52,7 @@ impl TriviaBuilder {
         let mut previous_token = Token::default();
         previous_token.set_kind(Kind::Undetermined);
         Self {
+            enabled: true,
             comments: smallvec::SmallVec::new(),
             irregular_whitespaces: vec![],
             processed: 0,
@@ -102,6 +105,7 @@ impl TriviaBuilder {
     }
 
     pub fn add_irregular_whitespace(&mut self, start: u32, end: u32) {
+        if !self.enabled { return; }
         // The irregular whitespaces array is ordered; only add if not added before, to avoid
         // duplicates when the parser looks ahead (e.g. `peek_token`) and rewinds, then re-lexes the
         // same whitespace. Same approach as `add_comment`.
@@ -114,7 +118,7 @@ impl TriviaBuilder {
     }
 
     pub fn add_line_comment(&mut self, start: u32, end: u32, kind: CommentKind, source_text: &str) {
-        self.add_comment(Comment::new(start, end, kind), source_text);
+        if self.enabled { self.add_comment(Comment::new(start, end, kind), source_text); }
     }
 
     pub fn add_block_comment(
@@ -124,12 +128,13 @@ impl TriviaBuilder {
         kind: CommentKind,
         source_text: &str,
     ) {
-        self.add_comment(Comment::new(start, end, kind), source_text);
+        if self.enabled { self.add_comment(Comment::new(start, end, kind), source_text); }
     }
 
     // For block comments only. This function is not called after line comments because the lexer skips
     // newline after line comments.
     pub fn handle_newline(&mut self) {
+        if !self.enabled { return; }
         // The last unprocessed comment is on a newline.
         let len = self.comments.len();
         if self.processed < len {
@@ -152,6 +157,7 @@ impl TriviaBuilder {
 
     #[inline]
     pub fn handle_token(&mut self, token: Token) {
+        if !self.enabled { return; }
         self.saw_newline = false;
         self.saw_newline_for_comment = false;
         // Cold path: attach any unprocessed comments between the previous token and this one.
