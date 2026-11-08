@@ -255,9 +255,7 @@ fn prepare_with(source: &str, legacy_timers: bool, selected: &[u32], automatic: 
             let ids = linker.import(list, catalog, root, summary);
             emitters[list].as_mut().unwrap().retain_captures(catalog, root);
             let mut wanted = Vec::new();
-            for statement in statements {
-                emitters[list].as_mut().unwrap().statement(statement, &super::super::EmissionScopes::full(scopes, catalog), catalog, root, ids, &mut wanted)?;
-            }
+            emitters[list].as_mut().unwrap().statements(statements, &super::super::EmissionScopes::full(scopes, catalog), catalog, root, ids, &mut wanted)?;
             // Hoist closures are inserted after the list ends. Prepare their
             // children now, while this statement's AST and packets are live.
             let plans = LeafPlans::from_entries(functions.iter().map(|(span, nodes, shareable)| (span.start,
@@ -372,6 +370,7 @@ mod tests {
             include_str!("../../../tests/js/tier0-stream-packet-bindings.js").to_owned(),
             include_str!("../../../tests/js/tier0-stream-finalize.js").to_owned(),
             include_str!("../../../tests/js/tier0-stream-group-boundaries.js").to_owned(),
+            include_str!("../../../tests/js/tier0-stream-emitter-groups.js").to_owned(),
             include_str!("../../../tests/js/tier0-stream-flat-objects.js").to_owned(),
             include_str!("../../../tests/js/tier0-stream-unicode.js").to_owned(),
             include_str!("../../../tests/js/tier0-stream-strict-unicode.js").to_owned(),
