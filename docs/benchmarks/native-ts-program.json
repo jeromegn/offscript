@@ -1,0 +1,1043 @@
+{
+  "baseline_commit": "26147df8",
+  "identity": {
+    "build_id": "aecfe36c34a65d3045422150cc258a8836a8ef87110f0178737e92b9b5e37ace",
+    "binary_sha256": "80853ec8e0a34d7aab5dd5705e26a8606fd6ca6b65261a24c664e4f625e91a49",
+    "sources": {
+      "src/units.rs": "131428eb882c5c6995093ced3f350f82cfb0ac87d1000ffaf14590811e191bcb",
+      "src/native_runtime.rs": "b273ac8a18ffdfb0fffd88754f18c3f68c6bd0b2e67d3759d7421e0d4d52820a",
+      "src/lib.rs": "32da3b8a6809228f922fc155355fef3b2faa71e57592ec3df1acaab163045eeb"
+    }
+  },
+  "method": {
+    "cpu": 14,
+    "phase_cpu": 15,
+    "examples_cpu": 15,
+    "samples": 3,
+    "primary_metric": "Separate perf stat instructions:u; medians",
+    "runtime": "Untimed seed.js prime once per binary and configuration; source units removed for cold; retained for cached",
+    "host": "Shared and heavily loaded; CPU 14/15 with both documented locks",
+    "release": "agent-cargo.sh test262 profile overrides opt-level=3, lto=thin, package opt-level=3; copied its CLI to target/release/ferroscript",
+    "raw": "target/native-program/",
+    "main": "ferroscript-main-8b7618cf still rejects binarytrees with unknown type alias"
+  },
+  "binaries": {
+    "before": {
+      "path": "/data/ferro-agents/agents/native-ts/target/native-program/ferroscript-before",
+      "sha256": "d3c88c2a3b103ad66382e4f5f361b85e27e1da73608963a4e5156cb7421c4229"
+    },
+    "after": {
+      "path": "/data/ferro-agents/agents/native-ts/target/release/ferroscript",
+      "sha256": "80853ec8e0a34d7aab5dd5705e26a8606fd6ca6b65261a24c664e4f625e91a49"
+    }
+  },
+  "rows": [
+    {
+      "binary": "before",
+      "source": "target/native-program/binarytrees-15.ts",
+      "stage": "cold",
+      "median": {
+        "wall_s": 0.09339089901186526,
+        "cpu_s": 0.089496,
+        "rss_kib": 60248,
+        "minflt": 6305,
+        "instructions": 1181479028
+      }
+    },
+    {
+      "binary": "after",
+      "source": "target/native-program/binarytrees-15.ts",
+      "stage": "cold",
+      "median": {
+        "wall_s": 0.08511559315957129,
+        "cpu_s": 0.08239,
+        "rss_kib": 51860,
+        "minflt": 5071,
+        "instructions": 1130357145
+      }
+    },
+    {
+      "binary": "before",
+      "source": "target/native-program/binarytrees-15.ts",
+      "stage": "cached",
+      "median": {
+        "wall_s": 0.0682875921484083,
+        "cpu_s": 0.064843,
+        "rss_kib": 26296,
+        "minflt": 3383,
+        "instructions": 963392250
+      }
+    },
+    {
+      "binary": "after",
+      "source": "target/native-program/binarytrees-15.ts",
+      "stage": "cached",
+      "median": {
+        "wall_s": 0.06144742504693568,
+        "cpu_s": 0.058827,
+        "rss_kib": 26300,
+        "minflt": 3375,
+        "instructions": 963378040
+      }
+    },
+    {
+      "binary": "before",
+      "source": "target/native-program/binarytrees-18.ts",
+      "stage": "cold",
+      "median": {
+        "wall_s": 0.6357837130781263,
+        "cpu_s": 0.63114,
+        "rss_kib": 124040,
+        "minflt": 22280,
+        "instructions": 11700670743
+      }
+    },
+    {
+      "binary": "after",
+      "source": "target/native-program/binarytrees-18.ts",
+      "stage": "cold",
+      "median": {
+        "wall_s": 0.6257819030433893,
+        "cpu_s": 0.621106,
+        "rss_kib": 116084,
+        "minflt": 21008,
+        "instructions": 11649490766
+      }
+    },
+    {
+      "binary": "before",
+      "source": "target/native-program/binarytrees-18.ts",
+      "stage": "cached",
+      "median": {
+        "wall_s": 0.6218447268474847,
+        "cpu_s": 0.613084,
+        "rss_kib": 89848,
+        "minflt": 19322,
+        "instructions": 11482521394
+      }
+    },
+    {
+      "binary": "after",
+      "source": "target/native-program/binarytrees-18.ts",
+      "stage": "cached",
+      "median": {
+        "wall_s": 0.6250323979184031,
+        "cpu_s": 0.619533,
+        "rss_kib": 89860,
+        "minflt": 19317,
+        "instructions": 11482510006
+      }
+    }
+  ],
+  "examples": [
+    {
+      "binary": "before",
+      "source": "examples/hybrid.ts",
+      "stage": "cold",
+      "median": {
+        "wall_s": 0.0425956139806658,
+        "cpu_s": 0.039931,
+        "rss_kib": 52640,
+        "minflt": 4436,
+        "instructions": 226988259
+      }
+    },
+    {
+      "binary": "after",
+      "source": "examples/hybrid.ts",
+      "stage": "cold",
+      "median": {
+        "wall_s": 0.03391427011229098,
+        "cpu_s": 0.031234,
+        "rss_kib": 45952,
+        "minflt": 3169,
+        "instructions": 176059243
+      }
+    },
+    {
+      "binary": "before",
+      "source": "examples/hybrid.ts",
+      "stage": "cached",
+      "median": {
+        "wall_s": 0.016736458986997604,
+        "cpu_s": 0.013732,
+        "rss_kib": 18324,
+        "minflt": 1488,
+        "instructions": 32552113
+      }
+    },
+    {
+      "binary": "after",
+      "source": "examples/hybrid.ts",
+      "stage": "cached",
+      "median": {
+        "wall_s": 0.016198453959077597,
+        "cpu_s": 0.013373,
+        "rss_kib": 19568,
+        "minflt": 1480,
+        "instructions": 32535869
+      }
+    },
+    {
+      "binary": "before",
+      "source": "examples/loop.ts",
+      "stage": "cold",
+      "median": {
+        "wall_s": 0.05693652108311653,
+        "cpu_s": 0.053862,
+        "rss_kib": 53120,
+        "minflt": 4468,
+        "instructions": 230713352
+      }
+    },
+    {
+      "binary": "after",
+      "source": "examples/loop.ts",
+      "stage": "cold",
+      "median": {
+        "wall_s": 0.05122899799607694,
+        "cpu_s": 0.04775,
+        "rss_kib": 46200,
+        "minflt": 3221,
+        "instructions": 179637245
+      }
+    },
+    {
+      "binary": "before",
+      "source": "examples/loop.ts",
+      "stage": "cached",
+      "median": {
+        "wall_s": 0.01587474998086691,
+        "cpu_s": 0.013187,
+        "rss_kib": 18572,
+        "minflt": 1496,
+        "instructions": 32554637
+      }
+    },
+    {
+      "binary": "after",
+      "source": "examples/loop.ts",
+      "stage": "cached",
+      "median": {
+        "wall_s": 0.015407497994601727,
+        "cpu_s": 0.012828,
+        "rss_kib": 19632,
+        "minflt": 1476,
+        "instructions": 32540404
+      }
+    },
+    {
+      "binary": "before",
+      "source": "examples/records.ts",
+      "stage": "cold",
+      "median": {
+        "wall_s": 0.045791760087013245,
+        "cpu_s": 0.042456,
+        "rss_kib": 52780,
+        "minflt": 4471,
+        "instructions": 231612103
+      }
+    },
+    {
+      "binary": "after",
+      "source": "examples/records.ts",
+      "stage": "cold",
+      "median": {
+        "wall_s": 0.04331651981920004,
+        "cpu_s": 0.040551,
+        "rss_kib": 54832,
+        "minflt": 4434,
+        "instructions": 231627995
+      }
+    },
+    {
+      "binary": "before",
+      "source": "examples/records.ts",
+      "stage": "cached",
+      "median": {
+        "wall_s": 0.0126655800268054,
+        "cpu_s": 0.010339,
+        "rss_kib": 18796,
+        "minflt": 1495,
+        "instructions": 32586662
+      }
+    },
+    {
+      "binary": "after",
+      "source": "examples/records.ts",
+      "stage": "cached",
+      "median": {
+        "wall_s": 0.01202322100289166,
+        "cpu_s": 0.009678,
+        "rss_kib": 20780,
+        "minflt": 1484,
+        "instructions": 32588938
+      }
+    },
+    {
+      "binary": "before",
+      "source": "examples/retained.ts",
+      "stage": "cold",
+      "median": {
+        "wall_s": 0.047202713089063764,
+        "cpu_s": 0.044493,
+        "rss_kib": 53024,
+        "minflt": 4471,
+        "instructions": 248600847
+      }
+    },
+    {
+      "binary": "after",
+      "source": "examples/retained.ts",
+      "stage": "cold",
+      "median": {
+        "wall_s": 0.03775451914407313,
+        "cpu_s": 0.034851,
+        "rss_kib": 46220,
+        "minflt": 3211,
+        "instructions": 197294545
+      }
+    },
+    {
+      "binary": "before",
+      "source": "examples/retained.ts",
+      "stage": "cached",
+      "median": {
+        "wall_s": 0.016835523070767522,
+        "cpu_s": 0.014056,
+        "rss_kib": 18592,
+        "minflt": 1500,
+        "instructions": 32636397
+      }
+    },
+    {
+      "binary": "after",
+      "source": "examples/retained.ts",
+      "stage": "cached",
+      "median": {
+        "wall_s": 0.017228276003152132,
+        "cpu_s": 0.014227,
+        "rss_kib": 19624,
+        "minflt": 1478,
+        "instructions": 32626636
+      }
+    },
+    {
+      "binary": "before",
+      "source": "examples/roundtrip.ts",
+      "stage": "cold",
+      "median": {
+        "wall_s": 0.06205517495982349,
+        "cpu_s": 0.058839,
+        "rss_kib": 52748,
+        "minflt": 4467,
+        "instructions": 227239958
+      }
+    },
+    {
+      "binary": "after",
+      "source": "examples/roundtrip.ts",
+      "stage": "cold",
+      "median": {
+        "wall_s": 0.048175688832998276,
+        "cpu_s": 0.045232,
+        "rss_kib": 46460,
+        "minflt": 3204,
+        "instructions": 176259281
+      }
+    },
+    {
+      "binary": "before",
+      "source": "examples/roundtrip.ts",
+      "stage": "cached",
+      "median": {
+        "wall_s": 0.01628657802939415,
+        "cpu_s": 0.013497,
+        "rss_kib": 18408,
+        "minflt": 1494,
+        "instructions": 32552005
+      }
+    },
+    {
+      "binary": "after",
+      "source": "examples/roundtrip.ts",
+      "stage": "cached",
+      "median": {
+        "wall_s": 0.015699312090873718,
+        "cpu_s": 0.012889,
+        "rss_kib": 19636,
+        "minflt": 1478,
+        "instructions": 32535457
+      }
+    },
+    {
+      "binary": "before",
+      "source": "target/native-program/spectral-numeric.ts",
+      "stage": "cold",
+      "median": {
+        "wall_s": 0.061060267966240644,
+        "cpu_s": 0.057779,
+        "rss_kib": 52836,
+        "minflt": 4462,
+        "instructions": 226807278
+      }
+    },
+    {
+      "binary": "after",
+      "source": "target/native-program/spectral-numeric.ts",
+      "stage": "cold",
+      "median": {
+        "wall_s": 0.05084749613888562,
+        "cpu_s": 0.045746,
+        "rss_kib": 47152,
+        "minflt": 3206,
+        "instructions": 175796986
+      }
+    },
+    {
+      "binary": "before",
+      "source": "target/native-program/spectral-numeric.ts",
+      "stage": "cached",
+      "median": {
+        "wall_s": 0.015858941012993455,
+        "cpu_s": 0.013252,
+        "rss_kib": 18836,
+        "minflt": 1493,
+        "instructions": 32700750
+      }
+    },
+    {
+      "binary": "after",
+      "source": "target/native-program/spectral-numeric.ts",
+      "stage": "cached",
+      "median": {
+        "wall_s": 0.01688903314061463,
+        "cpu_s": 0.014041,
+        "rss_kib": 20584,
+        "minflt": 1475,
+        "instructions": 32692761
+      }
+    }
+  ],
+  "phases": [
+    {
+      "binary": "before",
+      "input": 15,
+      "stage": "cold",
+      "phases": {
+        "native TypeScript check": {
+          "wall_ms": 17.3,
+          "cpu_ms": 16.9
+        },
+        "native TypeScript IR": {
+          "wall_ms": 0.2,
+          "cpu_ms": 0.2
+        },
+        "native scalar replacement": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "native TypeScript prepare": {
+          "wall_ms": 42.2,
+          "cpu_ms": 36.5
+        },
+        "Wasmtime compile": {
+          "wall_ms": 6.4,
+          "cpu_ms": 6.4
+        },
+        "run": {
+          "wall_ms": 52.4,
+          "cpu_ms": 51.6
+        }
+      }
+    },
+    {
+      "binary": "after",
+      "input": 15,
+      "stage": "cold",
+      "phases": {
+        "native TypeScript check": {
+          "wall_ms": 14.3,
+          "cpu_ms": 14.1
+        },
+        "native TypeScript IR": {
+          "wall_ms": 0.2,
+          "cpu_ms": 0.2
+        },
+        "native scalar replacement": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "native TypeScript prepare": {
+          "wall_ms": 20.8,
+          "cpu_ms": 19.1
+        },
+        "Wasmtime compile": {
+          "wall_ms": 5.8,
+          "cpu_ms": 5.8
+        },
+        "run": {
+          "wall_ms": 50.8,
+          "cpu_ms": 50.1
+        }
+      }
+    },
+    {
+      "binary": "before",
+      "input": 15,
+      "stage": "cached",
+      "phases": {
+        "native TypeScript check": {
+          "wall_ms": 0,
+          "cpu_ms": 0
+        },
+        "native TypeScript IR": {
+          "wall_ms": 0,
+          "cpu_ms": 0
+        },
+        "native scalar replacement": {
+          "wall_ms": 0,
+          "cpu_ms": 0
+        },
+        "native TypeScript prepare": {
+          "wall_ms": 0,
+          "cpu_ms": 0
+        },
+        "Wasmtime compile": {
+          "wall_ms": 0,
+          "cpu_ms": 0
+        },
+        "run": {
+          "wall_ms": 54.4,
+          "cpu_ms": 52.6
+        }
+      }
+    },
+    {
+      "binary": "after",
+      "input": 15,
+      "stage": "cached",
+      "phases": {
+        "native TypeScript check": {
+          "wall_ms": 0,
+          "cpu_ms": 0
+        },
+        "native TypeScript IR": {
+          "wall_ms": 0,
+          "cpu_ms": 0
+        },
+        "native scalar replacement": {
+          "wall_ms": 0,
+          "cpu_ms": 0
+        },
+        "native TypeScript prepare": {
+          "wall_ms": 0,
+          "cpu_ms": 0
+        },
+        "Wasmtime compile": {
+          "wall_ms": 0,
+          "cpu_ms": 0
+        },
+        "run": {
+          "wall_ms": 53.3,
+          "cpu_ms": 51.7
+        }
+      }
+    },
+    {
+      "binary": "before",
+      "input": 18,
+      "stage": "cold",
+      "phases": {
+        "native TypeScript check": {
+          "wall_ms": 13.8,
+          "cpu_ms": 13.7
+        },
+        "native TypeScript IR": {
+          "wall_ms": 0.2,
+          "cpu_ms": 0.2
+        },
+        "native scalar replacement": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "native TypeScript prepare": {
+          "wall_ms": 35.8,
+          "cpu_ms": 31.3
+        },
+        "Wasmtime compile": {
+          "wall_ms": 6.0,
+          "cpu_ms": 6.0
+        },
+        "run": {
+          "wall_ms": 609.1,
+          "cpu_ms": 605.8
+        }
+      }
+    },
+    {
+      "binary": "after",
+      "input": 18,
+      "stage": "cold",
+      "phases": {
+        "native TypeScript check": {
+          "wall_ms": 21.7,
+          "cpu_ms": 21.4
+        },
+        "native TypeScript IR": {
+          "wall_ms": 0.3,
+          "cpu_ms": 0.3
+        },
+        "native scalar replacement": {
+          "wall_ms": 0.1,
+          "cpu_ms": 0.1
+        },
+        "native TypeScript prepare": {
+          "wall_ms": 30.6,
+          "cpu_ms": 28.3
+        },
+        "Wasmtime compile": {
+          "wall_ms": 8.3,
+          "cpu_ms": 8.2
+        },
+        "run": {
+          "wall_ms": 678.5,
+          "cpu_ms": 673.8
+        }
+      }
+    },
+    {
+      "binary": "before",
+      "input": 18,
+      "stage": "cached",
+      "phases": {
+        "native TypeScript check": {
+          "wall_ms": 0,
+          "cpu_ms": 0
+        },
+        "native TypeScript IR": {
+          "wall_ms": 0,
+          "cpu_ms": 0
+        },
+        "native scalar replacement": {
+          "wall_ms": 0,
+          "cpu_ms": 0
+        },
+        "native TypeScript prepare": {
+          "wall_ms": 0,
+          "cpu_ms": 0
+        },
+        "Wasmtime compile": {
+          "wall_ms": 0,
+          "cpu_ms": 0
+        },
+        "run": {
+          "wall_ms": 651.8,
+          "cpu_ms": 648.3
+        }
+      }
+    },
+    {
+      "binary": "after",
+      "input": 18,
+      "stage": "cached",
+      "phases": {
+        "native TypeScript check": {
+          "wall_ms": 0,
+          "cpu_ms": 0
+        },
+        "native TypeScript IR": {
+          "wall_ms": 0,
+          "cpu_ms": 0
+        },
+        "native scalar replacement": {
+          "wall_ms": 0,
+          "cpu_ms": 0
+        },
+        "native TypeScript prepare": {
+          "wall_ms": 0,
+          "cpu_ms": 0
+        },
+        "Wasmtime compile": {
+          "wall_ms": 0,
+          "cpu_ms": 0
+        },
+        "run": {
+          "wall_ms": 684.6,
+          "cpu_ms": 675.4
+        }
+      }
+    }
+  ],
+  "runtime_compile": [
+    {
+      "binary": "before",
+      "stage": "runtime compile (full CLI distribution including optional engines)",
+      "median": {
+        "wall_s": 9.351174579933286,
+        "cpu_s": 9.257758,
+        "rss_kib": 235120,
+        "minflt": 74606,
+        "instructions": 69962538443
+      }
+    },
+    {
+      "binary": "after",
+      "stage": "runtime compile (full CLI distribution including optional engines)",
+      "median": {
+        "wall_s": 7.061672497075051,
+        "cpu_s": 7.012251,
+        "rss_kib": 238764,
+        "minflt": 65031,
+        "instructions": 69955976872
+      }
+    }
+  ],
+  "verification": [
+    {
+      "source": "target/native-program/binarytrees-6.ts",
+      "before": {
+        "stdout": "stretch tree of depth 7\t check: 255\n64\t trees of depth 4\t check: 1984\n16\t trees of depth 6\t check: 2032\nlong lived tree of depth 6\t check: 127\n",
+        "bytes": 3702,
+        "sha256": "03b71039472a9244fa68f886f50297f71bff909ca34ac70bf0858a7bd3210e0c",
+        "stats": {
+          "path": "/data/ferro-agents/agents/native-ts/target/native-program/verify-before-binarytrees-6.wasm",
+          "bytes": 3702,
+          "functions": 10,
+          "function_body_bytes": 766,
+          "program_functions": 5,
+          "program_body_bytes": 446,
+          "runtime_functions": 5,
+          "runtime_body_bytes": 320,
+          "exports": [
+            "wasi:cli/run@0.2.1#run",
+            "memory"
+          ]
+        }
+      },
+      "after": {
+        "stdout": "stretch tree of depth 7\t check: 255\n64\t trees of depth 4\t check: 1984\n16\t trees of depth 6\t check: 2032\nlong lived tree of depth 6\t check: 127\n",
+        "bytes": 3537,
+        "sha256": "7f55579b656b693fe5dae83818d042df405a917b069f1c6951336ae8ebe77763",
+        "stats": {
+          "path": "/data/ferro-agents/agents/native-ts/target/native-program/verify-after-binarytrees-6.wasm",
+          "bytes": 3537,
+          "functions": 10,
+          "function_body_bytes": 758,
+          "program_functions": 5,
+          "program_body_bytes": 446,
+          "runtime_functions": 5,
+          "runtime_body_bytes": 312,
+          "exports": [
+            "wasi:cli/run@0.2.1#run",
+            "memory"
+          ]
+        }
+      },
+      "identical_wasm": false
+    },
+    {
+      "source": "examples/hybrid.ts",
+      "before": {
+        "stdout": "result: 43\n",
+        "bytes": 2842,
+        "sha256": "5f9f9b83044550f662fab08874eb691325275c6f45c80ebc5f9593fb126c71ca",
+        "stats": {
+          "path": "/data/ferro-agents/agents/native-ts/target/native-program/verify-before-hybrid.wasm",
+          "bytes": 2842,
+          "functions": 6,
+          "function_body_bytes": 379,
+          "program_functions": 2,
+          "program_body_bytes": 74,
+          "runtime_functions": 4,
+          "runtime_body_bytes": 305,
+          "exports": [
+            "wasi:cli/run@0.2.1#run",
+            "memory"
+          ]
+        }
+      },
+      "after": {
+        "stdout": "result: 43\n",
+        "bytes": 2677,
+        "sha256": "83a13771589530af6c3caafa00a3eab5e13d469cb7f0b95ec710b5d1a3171086",
+        "stats": {
+          "path": "/data/ferro-agents/agents/native-ts/target/native-program/verify-after-hybrid.wasm",
+          "bytes": 2677,
+          "functions": 6,
+          "function_body_bytes": 371,
+          "program_functions": 2,
+          "program_body_bytes": 74,
+          "runtime_functions": 4,
+          "runtime_body_bytes": 297,
+          "exports": [
+            "wasi:cli/run@0.2.1#run",
+            "memory"
+          ]
+        }
+      },
+      "identical_wasm": false
+    },
+    {
+      "source": "examples/loop.ts",
+      "before": {
+        "stdout": "loop: 100\n",
+        "bytes": 3042,
+        "sha256": "a8f6b514bd697875e37fdc16f183a191baccc9ec19be5672a6b046cfc3504a6b",
+        "stats": {
+          "path": "/data/ferro-agents/agents/native-ts/target/native-program/verify-before-loop.wasm",
+          "bytes": 3042,
+          "functions": 8,
+          "function_body_bytes": 553,
+          "program_functions": 4,
+          "program_body_bytes": 248,
+          "runtime_functions": 4,
+          "runtime_body_bytes": 305,
+          "exports": [
+            "wasi:cli/run@0.2.1#run",
+            "memory"
+          ]
+        }
+      },
+      "after": {
+        "stdout": "loop: 100\n",
+        "bytes": 2877,
+        "sha256": "aea1e72f508ef66d12f58b7a6335f1fb2c52836aee9dad010f4179517e310d8a",
+        "stats": {
+          "path": "/data/ferro-agents/agents/native-ts/target/native-program/verify-after-loop.wasm",
+          "bytes": 2877,
+          "functions": 8,
+          "function_body_bytes": 545,
+          "program_functions": 4,
+          "program_body_bytes": 248,
+          "runtime_functions": 4,
+          "runtime_body_bytes": 297,
+          "exports": [
+            "wasi:cli/run@0.2.1#run",
+            "memory"
+          ]
+        }
+      },
+      "identical_wasm": false
+    },
+    {
+      "source": "examples/navier-stokes.ts",
+      "before": {
+        "error": "error: native TypeScript compilation (use --mode js explicitly for the broader checked mode): bounds proof in addFields: buffer has no proven allocation length\n"
+      },
+      "after": {
+        "error": "error: native TypeScript compilation (use --mode js explicitly for the broader checked mode): bounds proof in addFields: buffer has no proven allocation length\n"
+      }
+    },
+    {
+      "source": "examples/records.ts",
+      "before": {
+        "stdout": "[object Object]\nvalue=12\n",
+        "bytes": 3422,
+        "sha256": "b4e0c8fbd023e39c9c66ce45df548450731adb522da06278b3a3f30398f4cd23",
+        "stats": {
+          "path": "/data/ferro-agents/agents/native-ts/target/native-program/verify-before-records.wasm",
+          "bytes": 3422,
+          "functions": 5,
+          "function_body_bytes": 384,
+          "program_functions": 1,
+          "program_body_bytes": 79,
+          "runtime_functions": 4,
+          "runtime_body_bytes": 305,
+          "exports": [
+            "wasi:cli/run@0.2.1#run",
+            "memory"
+          ]
+        }
+      },
+      "after": {
+        "stdout": "[object Object]\nvalue=12\n",
+        "bytes": 3422,
+        "sha256": "b4e0c8fbd023e39c9c66ce45df548450731adb522da06278b3a3f30398f4cd23",
+        "stats": {
+          "path": "/data/ferro-agents/agents/native-ts/target/native-program/verify-after-records.wasm",
+          "bytes": 3422,
+          "functions": 5,
+          "function_body_bytes": 384,
+          "program_functions": 1,
+          "program_body_bytes": 79,
+          "runtime_functions": 4,
+          "runtime_body_bytes": 305,
+          "exports": [
+            "wasi:cli/run@0.2.1#run",
+            "memory"
+          ]
+        }
+      },
+      "identical_wasm": true
+    },
+    {
+      "source": "examples/retained.ts",
+      "before": {
+        "stdout": "retained: 290\n",
+        "bytes": 3340,
+        "sha256": "ae294e483aa4428f0f63b81fcef33960e984751443dc8ee7911aac4d8b1b0fdb",
+        "stats": {
+          "path": "/data/ferro-agents/agents/native-ts/target/native-program/verify-before-retained.wasm",
+          "bytes": 3340,
+          "functions": 11,
+          "function_body_bytes": 667,
+          "program_functions": 5,
+          "program_body_bytes": 240,
+          "runtime_functions": 6,
+          "runtime_body_bytes": 427,
+          "exports": [
+            "wasi:cli/run@0.2.1#run",
+            "memory"
+          ]
+        }
+      },
+      "after": {
+        "stdout": "retained: 290\n",
+        "bytes": 3173,
+        "sha256": "536bc49e267cc771a1228b1e841742b31d4b7730140ff04f9ae5dce3b358964c",
+        "stats": {
+          "path": "/data/ferro-agents/agents/native-ts/target/native-program/verify-after-retained.wasm",
+          "bytes": 3173,
+          "functions": 11,
+          "function_body_bytes": 659,
+          "program_functions": 5,
+          "program_body_bytes": 240,
+          "runtime_functions": 6,
+          "runtime_body_bytes": 419,
+          "exports": [
+            "wasi:cli/run@0.2.1#run",
+            "memory"
+          ]
+        }
+      },
+      "identical_wasm": false
+    },
+    {
+      "source": "examples/roundtrip.ts",
+      "before": {
+        "stdout": "roundtrip: 86\n",
+        "bytes": 2857,
+        "sha256": "ce86de1dcd8f8e18e1ae7851bdd158b7d1907b3a1fa9abf6aab859d6f2923715",
+        "stats": {
+          "path": "/data/ferro-agents/agents/native-ts/target/native-program/verify-before-roundtrip.wasm",
+          "bytes": 2857,
+          "functions": 6,
+          "function_body_bytes": 385,
+          "program_functions": 2,
+          "program_body_bytes": 80,
+          "runtime_functions": 4,
+          "runtime_body_bytes": 305,
+          "exports": [
+            "wasi:cli/run@0.2.1#run",
+            "memory"
+          ]
+        }
+      },
+      "after": {
+        "stdout": "roundtrip: 86\n",
+        "bytes": 2692,
+        "sha256": "2ff8f17afea206b5eb4d288819a2912ef4832fcb3a01ac66d3a2bfa4ce95b55e",
+        "stats": {
+          "path": "/data/ferro-agents/agents/native-ts/target/native-program/verify-after-roundtrip.wasm",
+          "bytes": 2692,
+          "functions": 6,
+          "function_body_bytes": 377,
+          "program_functions": 2,
+          "program_body_bytes": 80,
+          "runtime_functions": 4,
+          "runtime_body_bytes": 297,
+          "exports": [
+            "wasi:cli/run@0.2.1#run",
+            "memory"
+          ]
+        }
+      },
+      "identical_wasm": false
+    },
+    {
+      "source": "target/native-program/spectral-numeric.ts",
+      "before": {
+        "stdout": "9.708176162111782\n",
+        "bytes": 2616,
+        "sha256": "9465beffb6dd1578042df253562bc61d96fcc74d6a65187b62974dfd4b8ff487",
+        "stats": {
+          "path": "/data/ferro-agents/agents/native-ts/target/native-program/verify-before-spectral-numeric.wasm",
+          "bytes": 2616,
+          "functions": 6,
+          "function_body_bytes": 478,
+          "program_functions": 3,
+          "program_body_bytes": 187,
+          "runtime_functions": 3,
+          "runtime_body_bytes": 291,
+          "exports": [
+            "wasi:cli/run@0.2.1#run",
+            "memory"
+          ]
+        }
+      },
+      "after": {
+        "stdout": "9.708176162111782\n",
+        "bytes": 2451,
+        "sha256": "f6d98ffe3e6be3497ddd7caa89d01052b7cac2b0c95d0eeca6631c6b080390d4",
+        "stats": {
+          "path": "/data/ferro-agents/agents/native-ts/target/native-program/verify-after-spectral-numeric.wasm",
+          "bytes": 2451,
+          "functions": 6,
+          "function_body_bytes": 470,
+          "program_functions": 3,
+          "program_body_bytes": 187,
+          "runtime_functions": 3,
+          "runtime_body_bytes": 283,
+          "exports": [
+            "wasi:cli/run@0.2.1#run",
+            "memory"
+          ]
+        }
+      },
+      "identical_wasm": false
+    },
+    {
+      "source": "target/native-program/generic.js",
+      "before": {
+        "stdout": "45\n",
+        "bytes": 6683,
+        "sha256": "f102a7abecd872d0e46fbcdc0078ad1e7adb006299c6cec6f5da6fe5497e79f1",
+        "stats": {
+          "path": "/data/ferro-agents/agents/native-ts/target/native-program/verify-before-generic.wasm",
+          "bytes": 6683,
+          "functions": 10,
+          "function_body_bytes": 988,
+          "program_functions": 0,
+          "program_body_bytes": 0,
+          "runtime_functions": 10,
+          "runtime_body_bytes": 988,
+          "exports": [
+            "wasi:cli/run@0.2.1#run",
+            "memory"
+          ]
+        }
+      },
+      "after": {
+        "stdout": "45\n",
+        "bytes": 6683,
+        "sha256": "f102a7abecd872d0e46fbcdc0078ad1e7adb006299c6cec6f5da6fe5497e79f1",
+        "stats": {
+          "path": "/data/ferro-agents/agents/native-ts/target/native-program/verify-after-generic.wasm",
+          "bytes": 6683,
+          "functions": 10,
+          "function_body_bytes": 988,
+          "program_functions": 0,
+          "program_body_bytes": 0,
+          "runtime_functions": 10,
+          "runtime_body_bytes": 988,
+          "exports": [
+            "wasi:cli/run@0.2.1#run",
+            "memory"
+          ]
+        }
+      },
+      "identical_wasm": true
+    }
+  ]
+}
