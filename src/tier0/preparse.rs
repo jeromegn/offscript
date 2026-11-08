@@ -468,7 +468,33 @@ pub(super) fn contextual_statement<'a>(statement: &'a Statement<'a>, summaries: 
 
 fn contextual_fragments<'a>(program: Option<&'a Program<'a>>, statement: Option<&'a Statement<'a>>, summaries: &[(Span, usize, bool)]) -> bool {
     struct Keys<'s> { summaries: &'s [(Span, usize, bool)], contextual: bool }
+    impl Keys<'_> {
+        fn contains_summary(&self, span: Span) -> bool {
+            if self.contextual { return false; }
+            let at = self.summaries.partition_point(|(summary, ..)| summary.start < span.start);
+            self.summaries.get(at).is_some_and(|(summary, ..)| summary.end <= span.end)
+        }
+    }
     impl<'a> Visit<'a> for Keys<'_> {
+        #[inline(never)]
+        fn visit_statement(&mut self, statement: &Statement<'a>) {
+            if self.contextual { return; }
+            // Only creation sites of summarized functions can require a retry.
+            // Ordinary expression trees and already-eager bodies need no scan.
+            if let Statement::FunctionDeclaration(function) = statement
+                && function.body.as_ref().is_some_and(|body| body.statements.is_empty())
+            {
+                // Cold leaves usually have no statements. Their parameter
+                // initializers can still contain contextual creation keys.
+                self.visit_formal_parameters(&function.params);
+            } else if self.contains_summary(statement.span()) {
+                walk::walk_statement(self, statement);
+            }
+        }
+        #[inline(never)]
+        fn visit_expression(&mut self, expression: &Expression<'a>) {
+            if self.contains_summary(expression.span()) { walk::walk_expression(self, expression); }
+        }
         fn visit_with_statement(&mut self, statement: &WithStatement<'a>) {
             // Scope packets cannot represent dynamic with-object resolution.
             // Keep complete syntax so the guarded emitter preserves its scope.

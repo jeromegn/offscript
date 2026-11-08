@@ -2468,7 +2468,9 @@ pub(crate) fn leaf_eval_bodies<'a>(program: &Program<'a>, scopes: &oxc_semantic:
     use oxc_ast_visit::Visit;
     use crate::function_catalog::Kind;
     if !catalog.classes.is_empty() || catalog.functions.iter().skip(1).any(|f|
-        f.kind != Kind::Function || f.direct_eval || f.with || f.super_property || f.super_call
+        !matches!(f.kind, Kind::Function | Kind::Arrow | Kind::Method | Kind::Getter | Kind::Setter)
+            || f.parent != Some(0) || f.asynchronous || f.direct_eval || f.with || f.super_property || f.super_call
+            || f.kind == Kind::Arrow && f.new_target
             || catalog.scopes[f.scope as usize].in_with) {
         return None;
     }
@@ -2480,13 +2482,47 @@ pub(crate) fn leaf_eval_bodies<'a>(program: &Program<'a>, scopes: &oxc_semantic:
         failed: bool,
     }
     impl<'a> Visit<'a> for Collect<'_> {
+        #[inline(never)]
+        fn visit_statement(&mut self, statement: &Statement<'a>) {
+            if !self.failed { oxc_ast_visit::walk::walk_statement(self, statement); }
+        }
+        #[inline(never)]
+        fn visit_expression(&mut self, expression: &Expression<'a>) {
+            if !self.failed { oxc_ast_visit::walk::walk_expression(self, expression); }
+        }
+        #[inline(never)]
+        fn visit_object_property(&mut self, property: &ObjectProperty<'a>) {
+            if self.failed { return; }
+            // Deferred method text includes its already-evaluated key. Keep
+            // caller-context keys on the general path, as ordinary selection does.
+            if property.computed && (property.method || property.kind != PropertyKind::Init)
+                && property.key.as_expression().is_some_and(|key| !deferred::standalone_key(key)) {
+                self.failed = true;
+                return;
+            }
+            oxc_ast_visit::walk::walk_object_property(self, property);
+        }
         fn visit_function(&mut self, function: &Function<'a>, _: oxc_syntax::scope::ScopeFlags) {
             if self.failed { return; }
             let body = emit_function(function, function.r#type != FunctionType::FunctionDeclaration, self.scopes, self.catalog, 0, false);
+            // Object methods are keyed by the complete property, including its
+            // computed key/get/set prefix, just like the native closure plan.
+            let owner = self.catalog.scopes[function.scope_id.get().unwrap().index()].function;
+            self.record(self.catalog.functions[owner as usize].start.byte,
+                function.r#type != FunctionType::FunctionDeclaration, body);
+        }
+        fn visit_arrow_function_expression(&mut self, function: &ArrowFunctionExpression<'a>) {
+            if self.failed { return; }
+            let body = emit_arrow(function, self.scopes, self.catalog, false);
+            self.record(function.span.start, true, body);
+        }
+    }
+    impl Collect<'_> {
+        fn record(&mut self, start: u32, expression: bool, body: std::result::Result<Body, &'static str>) {
             match body {
                 Ok(body) if body.creations.is_empty() && body.patterns.is_empty() && body.islands.is_empty()
                     && body.regexps.is_empty() && body.templates.is_empty() && body.class_sources.is_empty() => {
-                    self.bodies.push(LeafEvalBody { start: function.span.start, expression: function.r#type != FunctionType::FunctionDeclaration, body });
+                    self.bodies.push(LeafEvalBody { start, expression, body });
                 }
                 _ => self.failed = true,
             }

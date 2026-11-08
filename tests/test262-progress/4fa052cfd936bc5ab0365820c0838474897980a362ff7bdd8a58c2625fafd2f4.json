@@ -1,0 +1,27 @@
+{
+  "id": "4fa052cfd936bc5ab0365820c0838474897980a362ff7bdd8a58c2625fafd2f4",
+  "label": "Streaming Unicode positions: identifiers and Function.toString",
+  "reference_only": false,
+  "source_revision": "introducing-commit",
+  "recorded_utc": "2026-11-08T00:11:16.117012+00:00",
+  "series": {
+    "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+    "selection": "b9ddda54ab271a235fcd5874d6f57a29402781a1fb7ff052cdae33da2a6c05e6",
+    "adapter": "e87bd64690d22de66eeeb2bea312426afcf27cf9c99fdfffad6c4fbc9c238614",
+    "protocol": "structured",
+    "timeout": 90.0,
+    "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+  },
+  "report": "target/test262-agent/20261108T001022.114252261Z",
+  "binary_sha256": "fe84ea686c3ece7a1607224a66af477b0534e0ca35eef889c27471b3918e4740",
+  "result_integrity": "sha256",
+  "files": 348,
+  "variants": 695,
+  "statuses": {
+    "pass": 695
+  },
+  "positive": {
+    "pass": 464
+  },
+  "files_all_variants_pass": 348
+}

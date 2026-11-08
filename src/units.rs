@@ -21,7 +21,13 @@ mod entry_recipe;
 mod runtime_layout;
 mod runtime_names;
 mod manifest_storage;
+mod entity_index;
 mod preparation;
+mod precompiled;
+use precompiled::{distribution_stem, runtime_key, engine_key, shell_key, entry_key};
+#[cfg(unix)]
+pub(crate) use precompiled::precompile_distribution;
+pub(crate) use precompiled::{precompile_private, private_is_precompiled};
 pub use preparation::{RuntimePreparation, runtime_preparation};
 #[cfg(test)]
 mod metadata_tests;
@@ -148,7 +154,7 @@ pub struct Entities {
     text: ManifestText,
     /// Each entity's end of name and end of import in `text`, hash and
     /// constant.
-    index: Vec<(u32, u32, u64, Option<i32>)>,
+    index: entity_index::Index,
 }
 
 /// An entry of `Entities`.
@@ -163,7 +169,7 @@ pub struct EntityRef<'a> {
 impl Entities {
     fn new(entities: BTreeMap<String, Entity>) -> Result<Self> {
         let mut text = String::new();
-        let mut index = Vec::with_capacity(entities.len());
+        let mut index = entity_index::Index::with_capacity(entities.len());
         for (name, entity) in entities {
             text.push_str(&name);
             let name_end = u32::try_from(text.len())?;
@@ -174,11 +180,11 @@ impl Entities {
     }
 
     fn entry(&self, at: usize) -> EntityRef<'_> {
-        let start = at.checked_sub(1).map_or(0, |previous| self.index[previous].1 as usize);
-        let (name_end, end, hash, constant) = self.index[at];
+        let (start, name_end, end) = self.index.bounds(at);
+        let (hash, constant) = self.index.value(at);
         EntityRef {
-            name: &self.text[start..name_end as usize],
-            import: &self.text[name_end as usize..end as usize],
+            name: &self.text[start..name_end],
+            import: &self.text[name_end..end],
             hash,
             constant,
         }
@@ -188,18 +194,26 @@ impl Entities {
         let (mut low, mut high) = (0, self.index.len());
         while low < high {
             let middle = (low + high) / 2;
-            let entry = self.entry(middle);
-            match entry.name.cmp(name) {
+            let (start, name_end, _) = self.index.bounds(middle);
+            match self.text[start..name_end].cmp(name) {
                 std::cmp::Ordering::Less => low = middle + 1,
                 std::cmp::Ordering::Greater => high = middle,
-                std::cmp::Ordering::Equal => return Some(entry),
+                std::cmp::Ordering::Equal => return Some(self.entry(middle)),
             }
         }
         None
     }
 
     pub fn iter(&self) -> impl Iterator<Item = EntityRef<'_>> {
-        (0..self.index.len()).map(|at| self.entry(at))
+        let mut start = 0;
+        self.index.iter().map(move |(name_end, end, hash, constant)| {
+            let entry = EntityRef {
+                name: &self.text[start..name_end as usize],
+                import: &self.text[name_end as usize..end as usize], hash, constant,
+            };
+            start = end as usize;
+            entry
+        })
     }
 
     pub fn len(&self) -> usize {
@@ -1813,7 +1827,7 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     digest.update(format!("ferroscript lazy {VERSION} {} {:03x} {} {}", variant.name(), option_bits(options), lazy.batch_bytes, lazy.min_bytes));
     // Keep the frontend revision separate from shared policy revisions so
     // parallel lanes can invalidate their caches without replacing this tag.
-    digest.update(b" tier0-landed-oxc-frontend-51b5413f-v8\0");
+    digest.update(b" tier0-oxc-eval-callable-shapes-v9\0");
     if let Some(threshold) = lazy.tier_threshold {
         digest.update(b" tier0-stream-packet-facts-v110\0");
         digest.update(threshold.to_le_bytes());
@@ -3534,14 +3548,10 @@ impl Runtime {
         if shell && request.kind == DynamicKind::Script && lazy.is_some_and(|policy| policy.tier_threshold.is_some_and(|t| t != 0)) {
             return Err(DynamicError::Unsupported("tiered script preparation attempted native frontend".into()));
         }
-        // Oxc owns leaf evals and callable evals without outliner helpers.
-        // Factories, class/arrow syntax and callable evals inside with keep
-        // their general outliner and dynamic creation environment.
+        // Oxc owns helper-free callable evals. The checked catalog decides
+        // which shapes need the general outliner and creation environment.
         if matches!(request.kind, DynamicKind::Eval | DynamicKind::DirectEval)
             && lazy.is_some_and(|policy| policy.tier_threshold.is_some_and(|t| t != 0))
-            && request.body.split_once("function").is_none_or(|(_, tail)| !request.in_with && !tail.contains("function"))
-            && !request.body.contains("class")
-            && !request.body.contains("=>")
         {
             let private_names: Vec<_> = request.parameters.split('\n').filter(|name| !name.is_empty()).collect();
             let context = if request.kind == DynamicKind::DirectEval { crate::early_errors::Context {
@@ -3555,7 +3565,7 @@ impl Runtime {
             } } else { Default::default() };
             let arena = crate::preparation_memory::Arena::new();
             match crate::oxc_native::Script::prepare_tiered_eval(&arena, &request.body, context) {
-                Ok(Some(script)) => {
+                Ok(Some(script)) if !request.in_with || script.catalog.functions.len() == 1 => {
                     let text = Text { parsed: &request.body, shown: None };
                     return compile_dynamic_unit(self, request, Unit::OxcScript(script, &arena), text,
                         Interner::default(), track, relocatable, lazy).map_err(unsupported);
@@ -5043,7 +5053,7 @@ const NATIVE_LIMIT: u64 = 2 << 30;
 pub(crate) mod lazy_native_cache;
 
 /// Maps stored native code, or `None`.
-fn map_native(engine: &wasmtime::Engine, store: &FileStore, name: &str) -> Option<wasmtime::Module> {
+pub(crate) fn map_native(engine: &wasmtime::Engine, store: &FileStore, name: &str) -> Option<wasmtime::Module> {
     let (file, _) = store.open_file(name, NATIVE_LIMIT)?;
     // SAFETY: the private cache directory and file were verified to belong
     // to this user, files there are only ever replaced by rename (never
@@ -5053,7 +5063,7 @@ fn map_native(engine: &wasmtime::Engine, store: &FileStore, name: &str) -> Optio
     unsafe { wasmtime::Module::deserialize_open_file(engine, file) }.ok()
 }
 
-fn engine_hash(engine: &wasmtime::Engine) -> u64 {
+pub(crate) fn engine_hash(engine: &wasmtime::Engine) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     engine.precompile_compatibility_hash().hash(&mut hasher);
@@ -5061,7 +5071,7 @@ fn engine_hash(engine: &wasmtime::Engine) -> u64 {
 }
 
 /// SHA-256 of `bytes`, in hex: the cache's content keys.
-fn sha256(bytes: &[u8]) -> String {
+pub(crate) fn sha256(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     format!("{:x}", Sha256::digest(bytes))
 }
@@ -5089,15 +5099,27 @@ fn program_key(sources: &[&str]) -> String {
 /// tokens: a patched Wasmtime of the same version would otherwise reuse
 /// native code another build compiled).
 pub(crate) fn cached_engine_module(engine: &wasmtime::Engine, spec: &crate::regex_engine::Spec) -> Result<wasmtime::Module> {
+    if crate::precompiled::available() {
+        if let Some(module) = crate::precompiled::module(engine, &engine_key(spec)) { return Ok(module); }
+    }
     let key = spec.key();
     let store = FileStore::open();
-    let name = build_tokens()
-        .map(|(_, current)| format!("runtime-engine-{key}{current}-{}-{:016x}.cwasm", spec.module_hash(), engine_hash(engine)));
+    let name = precompiled::private_engine_name(engine, spec);
     if let (Some(store), Some(name)) = (&store, &name) {
         if let Some(module) = map_native(engine, store, name) {
             return Ok(module);
         }
     }
+    // Share the page-load publication path with background precompile.
+    static BUILDING_ENGINE: [std::sync::Mutex<()>; 5] = [const { std::sync::Mutex::new(()) }; 5];
+    // An unrelated engine must not hold up a page behind background warm-up.
+    // Cache hits return above; only cold publications select a lock.
+    let slot = match key { "regex" => 0, "normalizer" => 1, "Temporal" => 2, "Intl" => 3, _ => 4 };
+    let _building = store.as_ref().map(|_| BUILDING_ENGINE[slot].lock().unwrap_or_else(|e| e.into_inner()));
+    if let (Some(store), Some(name)) = (&store, &name) {
+        if let Some(module) = map_native(engine, store, name) { return Ok(module); }
+    }
+    crate::runtime::note_compiled(name.as_deref());
     let phase = match key {
         "regex" => "engine regex compile",
         "Intl" => "engine intl compile",
@@ -5373,8 +5395,18 @@ pub fn compile_page(scripts: &[&str], options: crate::JavascriptOptions) -> Resu
 }
 
 fn load(variant: Variant, options: crate::JavascriptOptions, keep_wasm: bool) -> Option<(Runtime, RuntimeImage)> {
+    #[cfg(unix)]
+    if let Some(files) = crate::precompiled::files() {
+        if let Some(runtime) = load_from(files, &distribution_stem(variant, options), variant, options, keep_wasm) { return Some(runtime); }
+    }
+    #[cfg(feature = "embed-precompiled-runtimes")]
+    if let Some(runtime) = precompiled::load_embedded(variant, options, keep_wasm) { return Some(runtime); }
     let store = FileStore::open()?;
     let name = stored_name(variant, options)?;
+    load_from(&store, &name, variant, options, keep_wasm)
+}
+
+fn load_from(store: &FileStore, name: &str, variant: Variant, options: crate::JavascriptOptions, keep_wasm: bool) -> Option<(Runtime, RuntimeImage)> {
     use crate::timings::time;
     // Binary (postcard): its JSON took 3-4 ms of every process's first unit.
     let manifest = time("runtime manifest", || {
@@ -5442,10 +5474,12 @@ fn runtime_module_bytes(
     id: &str,
     wasm: impl FnOnce() -> Result<RuntimeBytes>,
 ) -> Result<wasmtime::Module> {
+    if crate::precompiled::available() {
+        if let Some(module) = crate::precompiled::module(engine, &runtime_key(variant, options, id)) { return Ok(module); }
+    }
     let convert = |error: wasmtime::Error| anyhow::anyhow!("{error:#}");
     let store = FileStore::open();
-    let native = stored_name(variant, options)
-        .map(|name| format!("{name}-{id}-{:016x}.cwasm", engine_hash(engine)));
+    let native = precompiled::private_runtime_name(engine, variant, options, id);
     if let (Some(store), Some(native)) = (&store, &native) {
         if let Some(module) = map_native(engine, store, native) {
             return Ok(module);
@@ -5467,6 +5501,7 @@ fn runtime_module_bytes(
     if let (Some(store), Some(native)) = (&store, &native) {
         if let Some(module) = map_native(engine, store, native) { return Ok(module); }
     }
+    crate::runtime::note_compiled(native.as_deref());
     let module = wasmtime::Module::new(engine, wasm).map_err(convert)?;
     // Package the source-independent tier-0 shell and entry with the native
     // runtime. An eager cache seed must also support a later interpreter-only
@@ -5518,6 +5553,15 @@ pub fn compile_script_layout(
 /// Keep it with shared runtime artifacts so a fresh script does not invoke
 /// Cranelift merely to wrap its data-only entry.
 pub(crate) fn tier0_program_shell(engine: &wasmtime::Engine, options: crate::JavascriptOptions) -> Result<wasmtime::Module> {
+    tier0_program_shell_with_runtime(engine, options, None)
+}
+
+// Warm-up already owns a compiler-thread runtime view. Reuse it on a cold
+// shell miss instead of restoring another full view on a nested pool worker.
+fn tier0_program_shell_with_runtime(engine: &wasmtime::Engine, options: crate::JavascriptOptions, runtime: Option<&Runtime>) -> Result<wasmtime::Module> {
+    if crate::precompiled::available() {
+        if let Some(module) = crate::precompiled::module(engine, &shell_key(options)) { return Ok(module); }
+    }
     let files = FileStore::open();
     let stem = unit_tokens().map(|(_, current)| format!("runtime-tier0-shell-v1{current}-{:03x}", option_bits(options)));
     let native = stem.as_ref().map(|stem| format!("{stem}-{:016x}.cwasm", engine_hash(engine)));
@@ -5539,11 +5583,15 @@ pub(crate) fn tier0_program_shell(engine: &wasmtime::Engine, options: crate::Jav
     let wasm = match wasm {
         Some(wasm) => wasm,
         None => {
-            let wasm = compile_page(&[], options)?.wasm;
+            let wasm = match runtime {
+                Some(runtime) => runtime.compile_page(&[])?,
+                None => compile_page(&[], options)?,
+            }.wasm;
             if let (Some(files), Some(raw)) = (&files, &raw) { let _ = files.write(raw, &wasm); }
             wasm
         }
     };
+    crate::runtime::note_compiled(native.as_deref());
     let module = wasmtime::Module::new(engine, &wasm).map_err(|error| anyhow::anyhow!("{error:#}"))?;
     if let (Some(files), Some(native)) = (&files, &native) {
         if let Ok(bytes) = module.serialize() { let _ = files.write(native, &bytes); }
@@ -7678,6 +7726,39 @@ print(eval("var local = read(10); local * 2"));"#;
                 "EvalError\n",
             ]
         );
+    }
+
+    #[test]
+    fn decoded_module_strings_keep_atom_order_across_index_growth() {
+        use wasmtime_environ::{StringPool, prelude::TryClone};
+        // Shared prefixes, empty text, Unicode and duplicates span table growth.
+        let names: Vec<_> = (0..4096).map(|i| format!("module::shared_prefix::é🦀::{i}")).collect();
+        let mut sequence = vec![String::new()];
+        for name in &names {
+            sequence.push(name.clone());
+            sequence.push(name.clone());
+        }
+        let mut pool: StringPool = postcard::from_bytes(&postcard::to_allocvec(&sequence).unwrap()).unwrap();
+        assert_eq!(pool.len(), names.len() + 1);
+        assert_eq!(pool.get_atom("").unwrap().index(), 0);
+        for (i, name) in names.iter().enumerate() {
+            let atom = pool.get_atom(name).unwrap();
+            assert_eq!(atom.index(), i + 1);
+            assert_eq!(&pool[atom], name);
+            assert_eq!(pool.insert(name).unwrap(), atom);
+        }
+        let mut clone = pool.try_clone().unwrap();
+        drop(pool);
+        for i in 0..4096 {
+            assert_eq!(clone.insert(&format!("new::{i}")).unwrap().index(), names.len() + 1 + i);
+        }
+        for (i, name) in names.iter().enumerate() {
+            assert_eq!(clone.get_atom(name).unwrap().index(), i + 1);
+        }
+        assert!(clone.get_atom("module::shared_prefix::é🦀::absent").is_none());
+        let encoded = postcard::to_allocvec(&clone).unwrap();
+        let restored: StringPool = postcard::from_bytes(&encoded).unwrap();
+        assert_eq!(postcard::to_allocvec(&restored).unwrap(), encoded);
     }
 
     #[test]

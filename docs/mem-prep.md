@@ -1,127 +1,116 @@
-# Streaming preparation: BigInt key correction
+# Streaming preparation: remove unused planning
 
-Branch `agent/mem-prep`, merged with `test262/trunk` at `1cebd2ca`.
-The diagnostics gate from `0774f3dd` is preserved. Streaming remains automatic
-for scripts of at least 64 KiB; `FERROSCRIPT_STREAM_STATS` enables diagnostics.
-The wire format is unchanged, so the lazy cache identity remains v110.
+Session base: merged `test262/trunk` at `3419e172`. Streaming remains automatic
+at 64 KiB and above, with whole-file fallback and env-gated diagnostics.
+Wire format and tiered cache identity are unchanged.
 
-## Correction and cost
+## Change and cost
 
-The rejected Test262 object case was an eager-compiler eligibility failure:
-`oxc_classes::static_key` admitted Number literals but rejected BigInt literals.
-The class method planner already obtains the exact normalized decimal key from
-Oxc. Admit BigInt literal keys through the same class guard, including fields,
-methods and accessors. No plain-object streaming eligibility change is needed.
+`ListEmitter::statement` no longer walks each non-function statement with
+`islands::Plan` or fills its declaration/site maps. The streaming transaction
+cannot publish native helper ordinals: direct operations need no plan, and a
+helper request still fails before publication and selects whole-file fallback.
 
-The shared native static-key helper now borrows Oxc's normalized decimal digits
-for literal BigInt keys. It interns that name during compilation, avoiding a
-guest digit array, BigInt allocation and ToPropertyKey conversion per executed
-literal definition. Radices and separators retain exact decimal spelling,
-including values above the Number safe-integer limit. Computed keys keep their
-existing runtime evaluation and conversion. There are no new caches, retained
-roots, source copies or per-statement metadata. Class method names retain the
-existing owned UTF-16 descriptor representation.
+Production scope resolution now skips assigning diagnostic declaration IDs.
+Diagnostic scan/replay retains its deterministic IDs, including the existing
+source-offset/spelling tie break. Production resolves captures by name/scope
+and orders declarations at emission; its former identity sort was redundant.
 
-Earlier streaming work remains: one parser pass, bounded statement groups,
-sparse semantic analysis, source-order linking and reusable catalogs/scratch.
-The default group is 32 statements with a 128 KiB live-AST flush limit; one
-oversized statement can exceed it. Reused catalog and scratch capacities clear
-all statement state and discard capacities above 2 MiB independently.
+There are no new allocations, caches or retained roots. Removed maps were
+already temporary, so an RSS reduction was not assumed. AST group limits,
+oversized-statement behavior and the 2 MiB scratch retirement limits remain.
+Remaining costs include parsing, static-name union/interning, symbolic capture
+linking, emitted catalogs/data, and fixed runtime/code memory.
 
 ## Correctness
 
-Before the fix, `language/expressions/object` had 2250 passing variants and two
-unsupported variants: `literal-property-name-bigint.js`, sloppy and strict.
-After the fix, both optimization settings of the combined selection pass
-**11585/11587** variants:
+- Streaming parser/catalog/executable/parallel units: **19 passed, 3 ignored**.
+- Filtered `tier0-stream` corpus, encode-checked at threshold 2:
+  **16 cases, 184 interpreter entries, 38 native compilations, zero failures**.
+- Independent linking at inf: **16 cases, zero regressions**, including the
+  assertion against native compilation below the threshold.
+- Test262: **2,561/2,561 variants pass at both optimization settings** across
+  1,348 files. [Optimized record](../tests/test262-progress/e8767a8986147c52e01d6dec52c931ebd3fc8057aedcbd3e3dd8acaa8e421388.json).
 
-- `language/expressions/object`
-- `language/expressions/class`
-- `annexB`
-
-The only unsupported variants are sloppy/strict
-`class/elements/fields-run-once-on-double-super.js`. The unchanged pre-fix CLI
-also reports both unsupported. The fixed BigInt case passes at both settings.
-
-`tests/js/bigint-literal-property-keys.js` passes ordinary whole-module execution
-in both compiler configurations. It covers literal/computed keys, large exact
-values, radices, separators, Number exponent spelling, duplicate canonical keys,
-property order, inferred names, methods/accessors, fields and destructuring.
-
-The same fixture passes encode-checked linked tiered execution at threshold 2
-(2 cases, 2 native compilations on a fresh cache), and independent linking at
-inf (2 cases, zero native compilation). Forced streaming reports `fallback=none`.
-Only the corrected focused corpus runs are authoritative; an earlier misplaced
-filter briefly ran unrelated ignored probes and was discarded. No full corpus
-or checkpoint gate was run.
+Test262 commands explicitly set `FERROSCRIPT_TIER_THRESHOLD=2` as well as
+`FERROSCRIPT_STREAM_SCOPE_BODIES=''`; the latter alone does not enable tiering.
+Queue `language/expressions/object` and `language/statements/variable`.
+No full corpus, full Test262, checkpoint or performance gate was run.
 
 ## Measurements
 
-Final artifacts/receipts: `target/mem-prep/{cli,probe}-final`,
-`binaries.sha256`, `instructions/results.json`, `rss.json`,
-`vsq{,-repeat}/vs-quickjs.json`, `key-cost/results.json` and
-`page-final/results.json`. Frozen main references match versioned `1cebd2ca`
-probes. CPU 15 held its prescribed lock throughout each measurement batch;
-other lanes delayed acquisition. Our builds/tests finished before measurement.
+Frozen binaries and receipts: `target/mem-prep-cost/`, including `cargo.sh`,
+`measure.sh`, `measure-finish.sh`, `binaries.sha256` and the raw JSON files.
+All reported measurements held CPU 15's prescribed lock. The concurrent
+validation build/tests excluded 14, 15 and their sibling threads. Runtime/engine caches were seeded with
+absolute paths; script caches were cold. Probe uses the system allocator;
+CLI uses jemalloc. Runtime compilation is excluded from measured RSS runs.
 
-The agent wrapper used release-equivalent overrides: opt-level 3 throughout,
-thin LTO, 16 codegen units, disabled debug assertions/overflow checks, with its
-required test262-cache feature. Probe uses the system allocator; CLI jemalloc.
-Runtime caches were seeded and script units cold. Compilation memory is excluded
-from process RSS. These receipts describe these binaries; do not infer a change
-from the previous session's differently built .916G receipt.
+Build: agent test262 profile, crate opt-level 3, thin LTO, 16 codegen units,
+debug assertions/overflow checks disabled, JAWSM opt-level 3, one Cargo job.
+Other package profile overrides remain. Published main probes are frozen at
+`92eb6800`; this session's base includes later merged work and changed
+build/dependency layout. Only the local before/after pair isolates this patch.
 
-Three-run median acknowledged Bowser preparation instructions, billions:
+Preparation instruction medians (Bowser): five local before/after runs,
+three published-main runs; billions:
 
-| Workload | Main | Branch | QuickJS-NG |
-| --- | ---: | ---: | ---: |
-| base.js | .861234 | .930995 | 1.587877 |
-| TypeScript | 1.301978 | 1.398875 | 2.250811 |
+| Source | Local before | Branch | Change | Published main | QuickJS-NG |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| base | .924810 | .915700 | -0.99% | .901230 | 1.587881 |
+| TypeScript | 1.388240 | 1.380652 | -0.55% | 1.355485 | 2.250812 |
 
-Base is **+8.10%**, TypeScript **+7.44%** versus main: the instruction premium
-is still open. Base remains below the <=1.0G / <=11k faults target. Median
-base cycles .598891 -> .528639G; TypeScript .983254 -> .917240G.
+Same-build off/on, separate three-run batch:
+base **.870839 -> .915599G (+5.14%)**;
+TypeScript **1.320229 -> 1.380738G (+4.58%)**.
+Base still needs approximately **1.22M** instructions removed to reach 5%.
+Published main remains faster in instructions; that cross-build difference is
+not attributed to this patch. Linked Wasm stays **285,282 / 355,904 bytes**.
+CLI ELF text grows **14,464 bytes (+0.033%)**.
 
-Five-run interleaved process RSS/faults, main -> branch:
+Seven-run repeated interleaved memory: least peak MiB / median process faults:
 
-| Workload | Least peak MiB | Median minor faults |
+| Source | Local before | Branch |
 | --- | ---: | ---: |
-| print(0) | 30.98 -> 31.91 | 2182 -> 2138 |
-| dom-shim | 31.71 -> 32.47 | 2255 -> 2210 |
-| base.js | 69.91 -> 60.79 | 16540 -> 10812 (-34.6%) |
-| TypeScript | 94.67 -> 84.50 | 23743 -> 18825 (-20.7%) |
+| print(0) | 32.61 / 2,090 | 32.83 / 2,112 |
+| base | 61.37 / 10,607 | 61.87 / 10,618 |
+| TypeScript | 85.07 / 18,785 | 85.36 / 18,796 |
 
-Latest seven-run head-to-head (median wall seconds / least peak MiB / median
-process faults), branch versus QuickJS-NG:
+The first batch shifted roughly 3 MiB across both the small control and large
+scripts; its small fault reduction also tracked the control. The repeat did
+not establish an RSS or fault win. Base retains the approximately 10.6k target.
+Lower allocation traffic alone is not a resident-memory result.
 
-| Workload | Branch | QuickJS-NG |
-| --- | --- | --- |
-| print(0) | .015 / 35.1 / 2076 | .002 / 15.8 / 232 |
-| dom-shim | .015 / 35.6 / 2152 | .002 / 15.8 / 267 |
-| base prepare | .145 / 63.9 / 10620 | .167 / 35.0 / 8603 |
-| TypeScript | .246 / 87.6 / 18759 | .245 / 66.2 / 16638 |
-| page | .179 / 64.6 / 11736 | .177 / 35.0 / 8652 |
+Seven-run standard head-to-head: wall seconds / least peak MiB / median process
+faults (the measured CLI page includes preparation and execution):
 
-An earlier seven-run batch measured base .153/.169s, TypeScript .244/.251s,
-and page .210/.183s. Page timing therefore has no demonstrated QuickJS win.
-RSS varies by several MiB; no small-script RSS benefit is claimed. Faults and
-RSS remain above QuickJS. Three-run whole-page instructions: main **1.168920G**,
-branch **1.253115G (+7.20%)**, QuickJS **1.656023G**. Main and branch produce
-identical page output. User-space cycles: 1.014083 -> .711330G; QuickJS .768913G.
+| Source | Branch | Published main | QuickJS-NG in branch batch |
+| --- | --- | --- | --- |
+| print(0) | .015 / 33.0 / 2,130 | .013 / 33.9 / 2,055 | .002 / 3.7 / 260 |
+| base | .142 / 62.0 / 10,635 | .141 / 62.9 / 10,556 | .167 / 34.9 / 8,630 |
+| TypeScript | .247 / 83.4 / 18,838 | .239 / 86.4 / 18,737 | .253 / 66.2 / 16,666 |
+| page | .251 / 65.4 / 11,857 | .253 / 65.5 / 11,686 | .180 / 35.1 / 8,678 |
 
-The focused warmed native benchmark creates 20,000 objects with an exact large
-BigInt literal key. Five interleaved runs against main: **224.998M -> 75.312M
-instructions (-66.5%)**, cycles 60.492M -> 25.623M. Both print 199990000. Its
-linked Wasm shrinks **7697 -> 7436 bytes**. This supports the literal-key cost
-reduction; it is not a large-source preparation win or a resident-memory claim.
-CLI ELF text is 70,592,873 -> 69,078,347 bytes; that whole-branch/build-layout
-difference is not attributed to this narrow fix. No unit-format change occurs.
+QuickJS page wall was .285s in the separate main batch; local-before page was
+.220s. Timing lead changes between batches; no durable wall-time gain is claimed.
+Five-run whole-process user instruction medians for the page:
+local before **1.241023G**, branch **1.233795G (-0.58%)**, published main
+**1.195108G**, QuickJS-NG **1.656660G**. Page cycles increased despite fewer
+instructions, reinforcing that the observed wall differences are not causal.
+
+The first page-counter harness stopped on a stdout assertion: QuickJS's wrapper
+returns timing JSON rather than application stdout. The corrected run checks
+Ferro before/after/main output equality, clears script caches, and reruns all
+four policies; only that completed run is reported.
 
 ## Handoff
 
-Run lane-check and merge-queue checks with the three Test262 paths above.
-Next priorities remain preparation instructions back to main, Unicode replay's
-shared source-position index, cross-statement lexical redeclaration and other
-statement fallbacks. RSS/faults still exceed QuickJS on large sources. The
-largest-statement AST, retained output/catalogs, symbolic linking and fixed
-runtime/code memory remain costs.
+Next: remove the remaining 1.22M base instruction margin, then the lexical and
+other-statement fallbacks. Profiled short-name union/interning lookups remain
+candidates; changing the syntax group request above 32 does not increase the
+parser's hard cap. Preserve the current AST bounds.
+
+Base's process-fault gap to QuickJS is 2,005 versus 1,870 for print(0), suggesting
+fixed startup remains a larger memory/fault target than these temporary maps.
+This control comparison is not an allocation or resident-memory attribution.
+RSS and page wall time still exceed QuickJS-NG; the overnight goal is unfinished.

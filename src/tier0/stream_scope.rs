@@ -15,7 +15,7 @@ pub(super) mod flat;
 
 #[derive(Debug)]
 pub(super) struct Declaration {
-    /// Deterministic whole-list identity, assigned after the scan completes.
+    /// Deterministic identity for diagnostic scan/replay, unused by production.
     pub id: u32,
     pub span: Span,
     pub flags: SymbolFlags,
@@ -125,6 +125,12 @@ impl Summary {
                 } else { self.lists[index].uses.insert(name, usage); }
             }
         }
+        Ok(())
+    }
+    fn resolve_for_replay(&mut self) -> Result<(), &'static str> {
+        self.resolve()?;
+        // Production resolves captures by name/scope and orders bindings at
+        // emission. Only diagnostic replay needs this extra sorted identity.
         // Hash iteration must not affect the replay ABI. IDs are grouped by
         // list and then first declaration offset, with spelling as a tie break.
         let mut next = 0;
@@ -146,14 +152,25 @@ pub(super) fn context_headers<'a>(source: &'a str, arena: &'a Allocator) -> Vec<
 }
 
 pub(super) fn context_header<'a>(source: &'a str, text: &'a str, arena: &'a Allocator) -> Program<'a> {
+            fn directives(directives: &mut [Directive<'_>]) {
+                // These known-safe literals supply context, not application
+                // syntax. Template offsets can split a source UTF-8 character
+                // (or exceed a short source) during strict escape validation.
+                for directive in directives {
+                    directive.span = Span::new(0, 0);
+                    directive.expression.span = Span::new(0, 0);
+                }
+            }
             let mut program = Parser::new(arena, text, SourceType::script()).parse().program;
             program.source_text = source;
             program.span = Span::new(0, source.len() as u32);
+            directives(&mut program.directives);
             if let Some(Statement::FunctionDeclaration(f)) = program.body.first_mut() {
                 // This is a context witness, not a real declaration. A named
                 // wrapper would incorrectly resolve free uses of that name.
                 f.id = None;
                 f.span = program.span;
+                directives(&mut f.body.as_mut().unwrap().directives);
                 f.body.as_mut().unwrap().span = Span::new(u32::MAX - 1, u32::MAX);
             }
             if let Some(Statement::ExpressionStatement(s)) = program.body.first_mut()
@@ -161,6 +178,7 @@ pub(super) fn context_header<'a>(source: &'a str, text: &'a str, arena: &'a Allo
             {
                 f.span = program.span;
                 let ArrowFunctionBody::FunctionBody(body) = &mut f.body else { unreachable!() };
+                directives(&mut body.directives);
                 body.span = Span::new(u32::MAX - 1, u32::MAX);
             }
             program
@@ -252,7 +270,7 @@ fn scan_with(source: &str, bodies: &[u32], compact: bool) -> Result<Summary, &'s
     summary.statements = result.statements;
     summary.deferred = result.preparsed_functions;
     summary.peak_statement_bytes = result.peak_statement_bytes;
-    summary.resolve()?;
+    summary.resolve_for_replay()?;
     Ok(summary)
 }
 

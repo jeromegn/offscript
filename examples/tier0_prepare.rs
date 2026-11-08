@@ -68,8 +68,8 @@ fn run() -> Result<()> {
             .ferroscript_quick_compiler(Some((wasmtime::OptLevel::None, wasmtime::RegallocAlgorithm::Backtracking)));
     }
     let engine = Engine::new(&config).map_err(error)?;
-    let runtime = units::runtime(Variant::Script, Default::default())?;
-    let base = units::runtime_module(&engine, Variant::Script, Default::default(), &runtime.manifest.id, || Ok(runtime.wasm.clone()))?;
+    let runtime = units::runtime_preparation(Variant::Script, Default::default())?;
+    let base = runtime.module(&engine)?;
     let policy = LazyOptions { tier_threshold: Some(1000), batch_bytes: 1, ..Default::default() };
     let seed = runtime.compile_lazy_program(&["/a/.test('a'); new Intl.NumberFormat('en').format(1); Temporal.Now.instant(); 'a'.normalize();", "__fsDrain();"], &policy)?;
     drop(start(&engine, &base, &native(&engine, &seed.wasm, quick)?)?);
@@ -77,7 +77,7 @@ fn run() -> Result<()> {
     let empty_module = native(&engine, &empty.wasm, quick)?;
     let (mut store, mut instance) = start(&engine, &base, &empty_module)?;
     // Fixed entry code is shared runtime work; leave the compiler worker cold.
-    drop(units::prepare_tier0_entry(&engine, &runtime, !quick)?);
+    drop(runtime.prepare_tier0_entry(&engine, !quick)?);
     // Optional page/worker prefix. Compile on this same thread before the
     // measured source, without keeping its prepared artifact alive.
     if let Some(prefix) = std::env::var_os("PROBE_PREPARE_PREFIX") {
@@ -118,8 +118,13 @@ fn run() -> Result<()> {
         }
     })));
     let repeats: usize = std::env::var("PROBE_REPEAT").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
+    // Browser inline scripts share a running realm. Keep the default isolated
+    // placement for the cold-source benchmark, and opt in to cumulative links.
+    let same_realm = std::env::var_os("PROBE_REPEAT_SAME_REALM").is_some();
+    let link_timings = std::env::var_os("PROBE_LINK_TIMINGS").is_some();
+    let run_each = std::env::var_os("PROBE_RUN_EACH").is_some();
     let mut iteration = 0;
-    let (unit, module, entry, frontend, physical_start) = loop {
+    let (unit, module, entry, frontend, linking, physical_start) = loop {
         let source = source.clone();
         let policy = policy.clone();
         let total = timings::phase("total");
@@ -133,14 +138,22 @@ fn run() -> Result<()> {
         if std::env::var_os("PROBE_RELEASE_PREPARATION").is_some() {
             ferroscript::target::release_preparation_memory();
         }
-        let module = timings::time("native", || native(&engine, &unit.unit.wasm, quick))?;
-        let physical_start = instance.get_memory(&mut store, "memory").context("runtime memory")?.data_size(&store) as u32;
-        let entry = timings::time("link", || embedding::link_lazy_script_unit(&mut store, &unit, &module))?;
+        let mut link = || -> Result<_> {
+            let module = timings::time("native", || native(&engine, &unit.unit.wasm, quick))?;
+            let physical_start = instance.get_memory(&mut store, "memory").context("runtime memory")?.data_size(&store) as u32;
+            let entry = timings::time("link", || embedding::link_lazy_script_unit(&mut store, &unit, &module))?;
+            Ok((module, physical_start, entry))
+        };
+        let (linked, linking) = if link_timings { timings::capture(link) } else { (link(), Vec::new()) };
+        let (module, physical_start, entry) = linked?;
         drop(total);
+        // Execution affects subsequent scripts' realm state, but stays outside
+        // the preparation counters, just like the existing PROBE_RUN path.
+        if run_each { entry.call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]).map_err(error)?; }
         iteration += 1;
-        if iteration >= repeats { break (unit, module, entry, frontend, physical_start); }
+        if iteration >= repeats { break (unit, module, entry, frontend, linking, physical_start); }
         // Keep each repeated preparation in a fresh realm; startup is unmeasured.
-        (store, instance) = start(&engine, &base, &empty_module)?;
+        if !same_realm { (store, instance) = start(&engine, &base, &empty_module)?; }
     };
     if std::env::var_os("PROBE_RUN").is_some() {
         entry.call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]).map_err(error)?;
@@ -154,13 +167,14 @@ fn run() -> Result<()> {
     let template = if std::env::var_os("PROBE_ENTRY_TEMPLATE").is_some() {
         let record = entry_template::record(&unit.unit.wasm)?;
         let physical = physical_start.checked_add(record.checked_sub(unit.unit.data_start).context("template record precedes data")?).context("template record overflow")?;
-        Some(entry_template::run(&engine, &runtime, &module, &mut store, instance, physical, quick)?)
+        Some(entry_template::run(&engine, runtime.manifest(), &module, &mut store, instance, physical, quick)?)
     } else { None };
     timings::set_phase_observer(None);
     timings::set_phase_completion_observer(None);
     let _ = entry;
     println!("{}", serde_json::json!({"phase":phase, "configuration":if quick {"bowser"} else {"cli"}, "source_bytes":source_bytes,
         "seconds":*samples.lock().unwrap(), "compile_only":template.is_none(), "shared_entry":unit.uses_shared_entry()?, "template":template, "wasm_bytes":unit.unit.wasm.len(), "native_text_bytes":module.text().len(),
+        "same_realm":same_realm, "linking":linking.iter().map(|r|serde_json::json!({"name":r.name,"ms":r.duration_ms,"depth":r.depth})).collect::<Vec<_>>(),
         "allocations":allocation_accounting::report(), "frontend":frontend.iter().map(|r|serde_json::json!({"name":r.name,"ms":r.duration_ms,"depth":r.depth})).collect::<Vec<_>>()}));
     Ok(())
 }

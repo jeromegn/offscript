@@ -99,8 +99,13 @@ pub fn compile_lazy_script_snapshot(snapshot: &LazyScriptSnapshot) -> Result<Laz
     // This entry point owns no thread-local capture/layout session. A host
     // already on a compiler stack can reuse its warmed runtime view. Other
     // entry points keep their worker isolation for those sessions.
-    if crate::target::is_compiler_thread() && !crate::layout::active() { return compile(snapshot); }
-    crate::units::on_compiler_thread(|| compile(snapshot))
+    // Keep allocator pages warm between scripts. The preparation idle reaper
+    // and explicit memory-pressure boundary reclaim unused system pages.
+    if crate::target::is_compiler_thread() && !crate::layout::active() {
+        compile(snapshot)
+    } else {
+        crate::units::on_compiler_thread(|| compile(snapshot))
+    }
 }
 
 /// Record/follow stable virtual placements. A record steers new compilation;
@@ -275,8 +280,8 @@ pub(super) fn register_tier0_data<T: crate::embedding::Host>(
     memory: wasmtime::Memory, data_start: u32, tier0: &crate::tier0::linked::Data, base: u32,
 ) -> Result<()> {
     let count = base.checked_add(tier0.count).context("tier0 directory overflow")?;
-    let old_count = global_i32(store, runtime, "fs_tier0_count")? as u32;
-    let mut directory = global_i32(store, runtime, "fs_tier0_directory")? as u32;
+    let old_count = global_i32(store, runtime, RuntimeGlobal::Tier0Count)? as u32;
+    let mut directory = global_i32(store, runtime, RuntimeGlobal::Tier0Directory)? as u32;
     let capacity = store.as_context().data().ferroscript().dynamic.as_ref().unwrap().tier0_capacity;
     if count > capacity {
         let capacity = count.checked_next_power_of_two().context("tier0 directory capacity overflow")?.max(16384);
