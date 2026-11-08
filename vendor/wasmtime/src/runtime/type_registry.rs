@@ -23,7 +23,6 @@ use core::{
     },
 };
 use foldhash::fast::RandomState as TypeHashState;
-use smallvec::SmallVec;
 use wasmtime_core::slab::{Id as SlabId, Slab};
 use wasmtime_environ::{
     EngineOrModuleTypeIndex, EntityRef, GcLayout, ModuleInternedTypeIndex, ModuleTypes, TypeTrace,
@@ -32,11 +31,6 @@ use wasmtime_environ::{
     iter_entity_range,
     packed_option::{PackedOption, ReservedValue},
 };
-
-// Runtime canonicalization needs mutable, owned types only on a registry
-// miss. Most recursion groups contain one type: keep that temporary value on
-// the stack, independently of the registry's retained representation.
-type RecGroupTypes = SmallVec<[(ModuleInternedTypeIndex, WasmSubType); 1]>;
 
 // ### Notes on the Lifetime Management of Types
 //
@@ -825,13 +819,9 @@ impl TypeRegistryInner {
                 original_singleton,
                 iter_entity_range(module_group.clone()).map(|ty| types[ty].try_clone()),
                 || {
-                    if let Some(ty) = original_singleton {
-                        return Ok(RecGroupTypes::from_buf([(module_group.start, ty.try_clone()?)]));
-                    }
-                    let owned = iter_entity_range(module_group.clone())
+                    iter_entity_range(module_group.clone())
                         .map(|ty| Ok((ty, types[ty].try_clone()?)))
-                        .try_collect::<TryVec<_>, OutOfMemory>()?;
-                    Ok(RecGroupTypes::from_vec(owned.into()))
+                        .try_collect()
                 },
             )?;
 
@@ -897,7 +887,10 @@ impl TypeRegistryInner {
         range: Range<ModuleInternedTypeIndex>,
         original_singleton: Option<&WasmSubType>,
         types: impl ExactSizeIterator<Item = Result<WasmSubType, OutOfMemory>>,
-        non_canon_types: impl FnOnce() -> Result<RecGroupTypes, OutOfMemory>,
+        non_canon_types: impl FnOnce() -> Result<
+            TryVec<(ModuleInternedTypeIndex, WasmSubType)>,
+            OutOfMemory,
+        >,
     ) -> Result<RecGroupEntry, OutOfMemory> {
         log::trace!("registering rec group of length {}", types.len());
         debug_assert_eq!(iter_entity_range(range.clone()).len(), types.len());
@@ -987,7 +980,7 @@ impl TypeRegistryInner {
         map: &TryPrimaryMap<ModuleInternedTypeIndex, VMSharedTypeIndex>,
         range: Range<ModuleInternedTypeIndex>,
         hash_consing_key: WasmRecGroup,
-        mut non_canon_types: RecGroupTypes,
+        mut non_canon_types: TryVec<(ModuleInternedTypeIndex, WasmSubType)>,
     ) -> Result<RecGroupEntry, OutOfMemory> {
         debug_assert!(hash_consing_key.is_canonicalized_for_hash_consing());
         debug_assert_eq!(self.hash_consing_map.contains(&hash_consing_key), false);
@@ -1537,7 +1530,7 @@ impl TypeRegistryInner {
             ..ModuleInternedTypeIndex::from_bits(u32::MAX);
 
         self.register_rec_group(gc_runtime, &map, range.clone(), None, iter::once(ty.try_clone()), || {
-            Ok(RecGroupTypes::from_buf([(range.start, ty)]))
+            iter::once(Ok((range.start, ty))).try_collect()
         })
     }
 
