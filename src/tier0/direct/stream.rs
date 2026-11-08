@@ -4,10 +4,14 @@ use super::*;
 use crate::function_catalog::{Capture, StaticNameSet};
 use super::super::{stream_catalog, stream_emit::ListEmitter, stream_scope};
 use oxc_syntax::scope::ScopeId;
+use std::hash::BuildHasher;
 
 struct Linker {
     catalog: PlacementCatalog,
-    names: FastMap<compact_str::CompactString, u32>,
+    // The catalog owns each spelling once. Buckets hold only its stable ID;
+    // compare through the catalog so hash collisions preserve name identity.
+    names: hashbrown::HashTable<u32>,
+    name_hasher: foldhash::fast::RandomState,
     contexts: Vec<HashSet<(u32, Option<u32>, usize)>>,
     capture_lists: Vec<usize>,
     local_names: Vec<u32>,
@@ -20,14 +24,21 @@ impl Linker {
         Self { catalog: PlacementCatalog { functions: Vec::new(), captures: Vec::new(), classes: Vec::new(),
             private_names: Vec::new(), names: Vec::new(), global_declarations: Vec::new(), global_names: true },
             capture_lists: Vec::new(), local_names: Vec::new(), scope_ids: Vec::new(), function_ids: Vec::new(),
-            names: FastMap::default(), contexts: (0..count).map(|_| HashSet::default()).collect(), scopes: count as u32 }
+            names: hashbrown::HashTable::new(), name_hasher: Default::default(),
+            contexts: (0..count).map(|_| HashSet::default()).collect(), scopes: count as u32 }
     }
     fn name(&mut self, name: &str) -> u32 {
-        if let Some(&id) = self.names.get(name) { return id; }
-        let id = self.catalog.names.len() as u32;
-        self.catalog.names.push(name.into());
-        self.names.insert(name.into(), id);
-        id
+        let hash = self.name_hasher.hash_one(name);
+        match self.names.entry(hash, |&id| self.catalog.names[id as usize] == name,
+            |&id| self.name_hasher.hash_one(self.catalog.names[id as usize].as_str())) {
+            hashbrown::hash_table::Entry::Occupied(entry) => *entry.get(),
+            hashbrown::hash_table::Entry::Vacant(entry) => {
+                let id = self.catalog.names.len() as u32;
+                self.catalog.names.push(name.into());
+                entry.insert(id);
+                id
+            }
+        }
     }
     fn import(&mut self, list: usize, local: &FunctionCatalog, root: ScopeId, summary: &stream_scope::Summary) -> &[u32] {
         fn scratch(buffer: &mut Vec<u32>) -> Vec<u32> {
@@ -124,6 +135,16 @@ impl Linker {
         &self.function_ids
     }
     fn finish(mut self, summary: &stream_scope::Summary) -> PlacementCatalog {
+        self.catalog.global_declarations = summary.lists[0].hoists.iter().map(|(_, name)| {
+            *self.names.find(self.name_hasher.hash_one(name.as_str()),
+                |&id| self.catalog.names[id as usize] == name.as_str()).unwrap()
+        }).collect();
+        // Imports have ended. Release lookup/remapping capacity before
+        // allocating the final capture lists; none of it enters Prepared.
+        drop(self.names);
+        drop(self.local_names);
+        drop(self.scope_ids);
+        drop(self.function_ids);
         for (id, captures) in self.contexts.into_iter().enumerate() {
             let start = self.catalog.captures.len() as u32;
             let mut captures: Vec<_> = captures.into_iter().collect();
@@ -181,7 +202,6 @@ impl Linker {
                 && !summary.lists[owner as usize].needs_arguments())
             { self.catalog.functions[id].needs_arguments = false; }
         }
-        self.catalog.global_declarations = summary.lists[0].hoists.iter().map(|(_, name)| self.names[name]).collect();
         self.catalog.global_declarations.sort_unstable_by(|&a, &b| self.catalog.names[a as usize].cmp(&self.catalog.names[b as usize]));
         self.catalog.global_declarations.dedup();
         self.catalog
@@ -286,6 +306,7 @@ fn prepare_with(source: &str, legacy_timers: bool, selected: &[u32], automatic: 
         bodies.insert(id as u32, body.into());
     }
     let mut root = emitters[0].take().unwrap().finish()?;
+    let name_index_bytes = linker.names.allocation_size();
     let mut catalog = linker.finish(&summary);
     // Automatic discovery reserves a fixed, small function-ID prefix. Remove
     // its unused tail once every actual header has landed. Scope IDs remain
@@ -305,8 +326,9 @@ fn prepare_with(source: &str, legacy_timers: bool, selected: &[u32], automatic: 
         }
     }
     if super::stream_stats() {
-        eprintln!("ferroscript-stream: lists={} statements={} fast={} passes=1 functions={} statement_bytes={} catalog_bytes={} fallback=none",
-            summary.lists.len(), replay.statements, summary.fast_statements, catalog.functions.len(), replay.peak_statement_bytes, replay.peak_catalog_bytes);
+        eprintln!("ferroscript-stream: lists={} statements={} fast={} passes=1 functions={} names={} name_index_bytes={} statement_bytes={} catalog_bytes={} fallback=none",
+            summary.lists.len(), replay.statements, summary.fast_statements, catalog.functions.len(), catalog.names.len(), name_index_bytes,
+            replay.peak_statement_bytes, replay.peak_catalog_bytes);
     }
     utf16_positions(source, &mut catalog.functions);
     names.include_names(catalog.names.iter().map(|name| name.as_ref()));
@@ -371,6 +393,7 @@ mod tests {
             include_str!("../../../tests/js/tier0-stream-finalize.js").to_owned(),
             include_str!("../../../tests/js/tier0-stream-group-boundaries.js").to_owned(),
             include_str!("../../../tests/js/tier0-stream-emitter-groups.js").to_owned(),
+            include_str!("../../../tests/js/tier0-stream-name-index.js").to_owned(),
             include_str!("../../../tests/js/tier0-stream-flat-objects.js").to_owned(),
             include_str!("../../../tests/js/tier0-stream-unicode.js").to_owned(),
             include_str!("../../../tests/js/tier0-stream-strict-unicode.js").to_owned(),

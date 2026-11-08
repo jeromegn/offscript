@@ -248,6 +248,10 @@ pub struct ParserReturn<'a> {
 /// You may provide options to the [`Parser`] using [`Parser::with_options`].
 #[derive(Debug, Clone, Copy)]
 pub struct ParseOptions {
+    /// Skip comment attachment, annotations and irregular-whitespace metadata.
+    /// Lexical validation and token newline flags remain enabled. Default: `false`.
+    pub skip_trivia: bool,
+
     /// Whether to parse regular expressions or not.
     ///
     /// Default: `false`
@@ -318,6 +322,11 @@ pub struct ParseOptions {
     /// Preserve one function's executable body while summarizing its children.
     /// The start is a source byte offset, not a body-brace offset.
     pub preparse_skip_function_start: Option<u32>,
+
+    /// Keep bounded, apparently invoked script-level function expressions as
+    /// executable syntax. This is a preparation hint; the AST consumer still
+    /// checks the actual call expression before choosing eager bytecode.
+    pub preparse_eager_invocations: bool,
 }
 
 impl Default for ParseOptions {
@@ -325,6 +334,7 @@ impl Default for ParseOptions {
         Self {
             #[cfg(feature = "regular_expression")]
             parse_regular_expression: false,
+            skip_trivia: false,
             allow_return_outside_function: false,
             allow_new_target: false,
             preserve_parens: true,
@@ -335,6 +345,7 @@ impl Default for ParseOptions {
             preparse_function_body: None,
             preparse_syntax_only: false,
             preparse_skip_function_start: None,
+            preparse_eager_invocations: false,
         }
     }
 }
@@ -896,7 +907,11 @@ impl<'a, C: ParserConfig> ParserImpl<'a, C> {
             streaming: None,
             stable_allocator: allocator,
             statement_depth: 0,
-            lexer: Lexer::new(allocator, source_text, source_type, config.lexer_config(), unique),
+            lexer: {
+                let mut lexer = Lexer::new(allocator, source_text, source_type, config.lexer_config(), unique);
+                lexer.trivia_builder.enabled = !options.skip_trivia;
+                lexer
+            },
             source_type,
             source_text,
             errors: vec![],

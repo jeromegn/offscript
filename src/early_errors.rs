@@ -16,6 +16,8 @@ pub(crate) struct Context<'a> {
 pub(crate) fn options(context: Context<'_>) -> oxc_parser::ParseOptions {
     oxc_parser::ParseOptions {
         parse_regular_expression: true,
+        // Lowering uses source spans, not Oxc comment attachment or annotations.
+        skip_trivia: true,
         allow_new_target: context.new_target,
         ..Default::default()
     }

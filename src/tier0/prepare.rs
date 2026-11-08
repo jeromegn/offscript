@@ -79,8 +79,7 @@ impl Summary {
     }
     fn possible(params: &FormalParameters<'_>, body: &Body, length: usize) -> bool {
         if body.dynamic_bindings || length < 32 || params.rest.is_some()
-            || params.items.iter().any(|p| p.initializer.is_some() || !matches!(p.pattern, BindingPattern::BindingIdentifier(_)))
-            || !body.patterns.is_empty() { return false; }
+            || params.items.iter().any(|p| p.initializer.is_some() || !matches!(p.pattern, BindingPattern::BindingIdentifier(_))) { return false; }
         let children = body.creations.iter().map(|child| (child.end - child.start) as usize).sum::<usize>();
         !body.islands.is_empty() || body.preparation_cost() >= length.saturating_sub(children) / 8
     }

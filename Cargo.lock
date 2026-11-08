@@ -789,6 +789,7 @@ dependencies = [
  "ferroscript-intl-host",
  "ferroscript-preparation-buffer",
  "foldhash 0.2.0",
+ "hashbrown 0.17.1",
  "http-body-util",
  "hyper",
  "hyper-util",

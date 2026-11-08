@@ -1,0 +1,27 @@
+{
+  "id": "38df15bc9e98ee2d9d21ec1594928542d2db2778af0834422f6f3db5fd056cc7",
+  "label": "Oxc frontend: remove dead contextual pattern metadata",
+  "reference_only": false,
+  "source_revision": "introducing-commit",
+  "recorded_utc": "2026-11-08T07:13:54.494275+00:00",
+  "series": {
+    "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+    "selection": "ccb343b778089032f4d847cbb8010b8b3012dd7b373e5dd68da2826033d352b1",
+    "adapter": "e87bd64690d22de66eeeb2bea312426afcf27cf9c99fdfffad6c4fbc9c238614",
+    "protocol": "structured",
+    "timeout": 90.0,
+    "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+  },
+  "report": "target/test262-agent/20261108T071227.475933129Z",
+  "binary_sha256": "42a06e1d48a014d1041260508b5cab22fbf34c6b043d8e28bbefa96b38166bab",
+  "result_integrity": "sha256",
+  "files": 465,
+  "variants": 834,
+  "statuses": {
+    "pass": 834
+  },
+  "positive": {
+    "pass": 687
+  },
+  "files_all_variants_pass": 465
+}

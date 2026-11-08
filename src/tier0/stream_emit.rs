@@ -158,7 +158,7 @@ impl ListEmitter {
             }
             let start = emitter.body.creations.len();
             if emitter.statement(statement).is_none() { return Err(emitter.failure.unwrap_or("streamed statement emission")); }
-            if !emitter.body.islands.is_empty() || !emitter.body.patterns.is_empty() {
+            if !emitter.body.islands.is_empty() {
                 return Err("streamed native helper ordinal");
             }
             if !emitter.branches.is_empty() || !emitter.cleanups.is_empty() || !emitter.environments.is_empty() {
@@ -174,6 +174,7 @@ impl ListEmitter {
             emitter.declarations.clear();
             emitter.next = u16::from(self.script);
             emitter.last_call = None;
+
         }
         for source in &mut emitter.body.class_sources[classes..] { source.3 = source.3.map(|id| function_ids[id as usize]); }
         let name_indices::NameIndices::Owned(names) = emitter.name_indices else { unreachable!() };
