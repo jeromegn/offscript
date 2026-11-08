@@ -4372,7 +4372,7 @@ impl WasmTranslator {
             .filter(|_| self.optimize_scalar_arguments && tail.is_none())
             .and_then(|method| crate::intrinsics::find(method, args.len()));
         if let Some(intrinsic) = intrinsic {
-            // Share Boa's identity-guarded helper. It calls the already resolved
+            // Share the identity-guarded helper. It calls the already resolved
             // callee with the same receiver/arguments when the builtin changed.
             call.extend(args.iter().map(W::local_get));
             call.push(W::call(intrinsic.helper()));

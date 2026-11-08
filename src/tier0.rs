@@ -13,8 +13,6 @@ use std::collections::HashMap;
 use foldhash::{HashMap as FastMap, HashMapExt, HashSet as FastSet, HashSetExt};
 use tarnik_ast::{WatModule, WatFunction, WatInstruction as W, WasmType as T};
 
-mod catalog;
-mod prepare;
 mod stream_scope;
 mod stream_catalog;
 mod stream_emit;
@@ -34,7 +32,6 @@ mod object_env;
 pub(crate) mod expressions;
 pub(crate) mod deferred;
 mod preparse;
-pub(crate) use catalog::{Catalog, Coverage};
 
 /// None leaves tiering disabled. Zero selects the ordinary eager compiler.
 pub fn threshold() -> Result<Option<u32>> {
@@ -3022,7 +3019,7 @@ fn emit_body_consuming<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>
         }
     }
     // Hoist all vars before resolving any identifier, including reads before
-    // initialization. No scope/layout conversion is done through Boa's AST.
+    // initialization; scope/layout metadata comes directly from oxc.
     struct Hoist<'e, 'a, 's> {
         emitter: &'e mut Emitter<'a, 's>,
         failed: bool,
@@ -4300,14 +4297,14 @@ fn wasm_counts(wasm: &[u8]) -> Result<(usize, usize, usize)> {
     }
     Ok((code_bytes, code_functions, data_bytes))
 }
-pub(crate) fn report_wasm(wasm: &[u8], coverage: &[Coverage]) -> Result<()> {
+pub(crate) fn report_wasm(wasm: &[u8]) -> Result<()> {
     if std::env::var_os("FERROSCRIPT_TIER_STATS").is_none() {
         return Ok(());
     }
     let (code_bytes, code_functions, data_bytes) = wasm_counts(wasm)?;
     eprintln!(
         "ferroscript-tier0-coverage: {}",
-        serde_json::json!({"scripts":coverage,"wasm_bytes":wasm.len(),"code_bytes":code_bytes,"code_functions":code_functions,"data_bytes":data_bytes})
+        serde_json::json!({"scripts":[],"wasm_bytes":wasm.len(),"code_bytes":code_bytes,"code_functions":code_functions,"data_bytes":data_bytes})
     );
     Ok(())
 }

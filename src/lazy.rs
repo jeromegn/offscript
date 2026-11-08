@@ -22,24 +22,10 @@
 //!   called is pointed at it (and marked plain when the body is), so later
 //!   calls of that closure skip the stub.
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::ops::ControlFlow;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::{Context, Result};
-use boa_ast::{
-    Expression, Script,
-    expression::{Call, Identifier},
-    function::{
-        ArrowFunction, ClassElement, ClassElementName, FormalParameterList, FunctionBody,
-        FunctionDeclaration, FunctionExpression,
-    },
-    operations::{ContainsSymbol, contains},
-    property::MethodDefinitionKind,
-    statement::With,
-    visitor::{VisitWith, Visitor},
-};
-use ferroscript_interner::{Interner, Sym};
-use jawsm::lazy::{LazyCandidate, LazyKind};
+use jawsm::lazy::LazyKind;
 use tarnik_ast::{WasmType as T, WatInstruction as W, WatModule};
 
 use crate::environments::OuterBinding;
@@ -252,15 +238,9 @@ pub(crate) struct SelectionStats {
 /// Selection identities survive cloned/rebuilt native fragments.
 #[derive(Default)]
 pub(crate) struct Selection {
-    pub candidates: HashMap<jawsm::lazy::BodyKey, LazyCandidate>,
     pub tier0_bodies: HashMap<u32, crate::tier0::Body>,
-    pub tier0_coverage: Vec<crate::tier0::Coverage>,
     pub found: Vec<Candidate>,
     pub stats: SelectionStats,
-    /// Static binding/property names a deferred body will use. They must
-    /// become canonical before user code can intern the same text locally.
-    /// Values that are only string literals stay deferred with their bodies.
-    pub names: HashSet<Sym>,
     /// Per script: whether it has a nested-name set (no `with`, no direct
     /// eval), and so resolves other names globally.
     pub nested: Vec<bool>,
@@ -268,7 +248,7 @@ pub(crate) struct Selection {
 
 /// Byte and UTF-16 offsets of one-based Unicode scalar positions.
 /// Lines end at `\n`, `\r`, `\r\n`, U+2028 and U+2029. The index owns no
-/// parser data; compatibility positions are converted at the AST boundary.
+/// parser data; scalar positions are converted at source boundaries.
 pub(crate) struct SourceIndex {
     source_bytes: u32,
     // Scalar offsets at line starts. Byte/UTF-16 offsets are recovered from
@@ -323,6 +303,7 @@ impl SourceIndex {
     }
 
     /// (byte, UTF-16 unit) of a scalar-column position.
+    #[cfg(test)]
     pub(crate) fn offsets(&self, line: u32, column: u32) -> (usize, usize) {
         let line = (line as usize).saturating_sub(1).min(self.lines.len() - 1);
         // Keep the arithmetic wide for compatibility positions outside source.
@@ -348,578 +329,6 @@ impl SourceIndex {
             column: scalar - self.lines[line] + 1,
         }
     }
-}
-
-/// Bindings a deferred body cannot reproduce: dynamic environments, or a
-/// computed instance field's hidden binding named during class lowering.
-/// Scan nested functions too, since they compile with a deferred parent.
-fn needs_eager_bindings<N: VisitWith>(node: &N, allow_eval: bool) -> bool {
-    struct Scan { allow_eval: bool }
-    impl<'ast> Visitor<'ast> for Scan {
-        type BreakTy = ();
-        fn visit_with(&mut self, _: &'ast With) -> ControlFlow<()> {
-            ControlFlow::Break(())
-        }
-        fn visit_class_element(&mut self, element: &'ast ClassElement) -> ControlFlow<()> {
-            if self.allow_eval && jawsm::contains_eval_identifier_for_arguments_mapping(element) {
-                return ControlFlow::Break(());
-            }
-            if matches!(element, ClassElement::FieldDefinition(field)
-                if matches!(field.name(), boa_ast::property::PropertyName::Computed(_)))
-            {
-                return ControlFlow::Break(());
-            }
-            element.visit_with(self)
-        }
-        fn visit_call(&mut self, call: &'ast Call) -> ControlFlow<()> {
-            let mut callee = call.function();
-            while let Expression::Parenthesized(inner) = callee {
-                callee = inner.expression();
-            }
-            if !self.allow_eval && matches!(callee, Expression::Identifier(identifier) if identifier.sym() == Sym::EVAL) {
-                return ControlFlow::Break(());
-            }
-            call.visit_with(self)
-        }
-    }
-    node.visit_with(&mut Scan { allow_eval }).is_break()
-}
-
-/// Collect captures and static names in one walk, including nested bodies.
-/// Property names are not captures; string values are neither kind of name.
-/// Static names get a deterministic prefix before variable literal payloads.
-/// This keeps an unrelated bootstrap value from moving later scripts' keys.
-pub(crate) fn script_static_names(node:&boa_ast::Script,interner:&Interner)->Vec<Sym> {
-    let mut identifiers=HashSet::new();let mut names=HashSet::new();
-    collect_names(node,&mut identifiers,&mut names);
-    let mut names:Vec<_>=names.into_iter().collect();
-    names.sort_unstable_by(|a,b|interner.resolve_expect(*a).utf16().cmp(interner.resolve_expect(*b).utf16()));names
-}
-
-fn collect_names<N: VisitWith>(node: &N, identifiers: &mut HashSet<Sym>, canonical: &mut HashSet<Sym>) {
-    collect_names_planned(node, identifiers, canonical, None);
-}
-
-fn collect_names_planned<N: VisitWith>(node: &N, identifiers: &mut HashSet<Sym>, canonical: &mut HashSet<Sym>, catalog: Option<(&crate::tier0::Catalog, u32)>) {
-    struct Collect<'a> {
-        catalog: Option<(&'a crate::tier0::Catalog, u32)>,
-        identifiers: &'a mut HashSet<Sym>,
-        canonical: &'a mut HashSet<Sym>,
-    }
-    impl<'ast> Visitor<'ast> for Collect<'_> {
-        type BreakTy = ();
-        fn visit_function_body(&mut self, body: &'ast FunctionBody) -> ControlFlow<()> {
-            if let Some((catalog, script)) = self.catalog {
-                if let Some(plan) = body.source_span().and_then(|span| catalog.plan(jawsm::lazy::BodyKey { script, span })) {
-                    self.identifiers.extend(plan.identifiers.iter().copied());
-                    self.canonical.extend(plan.identifiers.iter().copied());
-                    return ControlFlow::Continue(());
-                }
-            }
-            body.visit_with(self)
-        }
-        fn visit_identifier(&mut self, identifier: &'ast Identifier) -> ControlFlow<()> {
-            self.identifiers.insert(identifier.sym());
-            self.canonical.insert(identifier.sym());
-            ControlFlow::Continue(())
-        }
-        fn visit_private_name(&mut self, name: &'ast boa_ast::function::PrivateName) -> ControlFlow<()> {
-            // A class owned by a deferred body can declare private
-            // callables whose description is passed as a bare name offset.
-            self.canonical.insert(name.description());
-            ControlFlow::Continue(())
-        }
-        fn visit_property_name(&mut self, name: &'ast boa_ast::property::PropertyName) -> ControlFlow<()> {
-            if let boa_ast::property::PropertyName::Literal(key) = name {
-                self.canonical.insert(*key);
-            }
-            name.visit_with(self)
-        }
-        fn visit_property_access_field(&mut self, field: &'ast boa_ast::expression::access::PropertyAccessField) -> ControlFlow<()> {
-            if let boa_ast::expression::access::PropertyAccessField::Const(key) = field {
-                self.canonical.insert(*key);
-            }
-            field.visit_with(self)
-        }
-        fn visit_binary(&mut self, binary: &'ast boa_ast::expression::operator::Binary) -> ControlFlow<()> {
-            use boa_ast::expression::{literal::Literal, operator::binary::{BinaryOp, RelationalOp}};
-            // The translator can lower a literal key of `in` to a bare
-            // canonical offset rather than constructing a string value.
-            if binary.op() == BinaryOp::Relational(RelationalOp::In) {
-                if let Expression::Literal(Literal::String(key)) = binary.lhs() {
-                    self.canonical.insert(*key);
-                }
-            }
-            binary.visit_with(self)
-        }
-    }
-    let _ = node.visit_with(&mut Collect { identifiers, canonical, catalog });
-}
-
-struct Select<'a> {
-    script: u32,
-    index: SourceIndex,
-    options: &'a LazyOptions,
-    eager_ranges: Option<&'a BTreeMap<u32, u32>>,
-    /// The names some declaration of the script binds below its top level
-    /// (`jawsm::global_names`); others resolve globally and need no slot.
-    nested: Option<HashSet<Sym>>,
-    /// Bodies of functions called where they are created (an immediately
-    /// invoked function expression runs at once).
-    invoked: HashSet<boa_ast::Span>,
-    /// Inside a `with` body, a class field initializer or a static block.
-    blocked: usize,
-    constructor_initializers: bool,
-    selection: &'a mut Selection,
-    tier0: Option<&'a mut crate::tier0::Catalog>,
-}
-
-impl Select<'_> {
-    /// Defer the function with `params` and `body`, or report why not.
-    fn consider(&mut self, kind: LazyKind, name: Option<Sym>, params: &FormalParameterList, body: &FunctionBody) -> bool {
-        self.selection.stats.functions += 1;
-        let Some(span) = body.source_span() else { return false };
-        if self.blocked > 0 {
-            self.selection.stats.unsupported += 1;
-            return false;
-        }
-        let key = jawsm::lazy::BodyKey { script: self.script, span };
-        if self.options.tier_threshold.is_none() && self.invoked.contains(&span) {
-            self.selection.stats.invoked += 1;
-            return false;
-        }
-        let start = span.start();
-        if self
-            .options
-            .eager
-            .as_ref()
-            .is_some_and(|eager| eager.contains(&(start.line_number(), start.column_number())))
-        {
-            self.selection.stats.profiled += 1;
-            return false;
-        }
-        let profiled_span = self.eager_ranges.map(|_| {
-            let (start, unit) = self.index.offsets(span.start().line_number(), span.start().column_number());
-            let (end, _) = self.index.offsets(span.end().line_number(), span.end().column_number());
-            (start, unit, end)
-        });
-        if profiled_span.is_some_and(|(start, _, end)| self.eager_ranges
-            .and_then(|ranges| ranges.range(..=start as u32).next_back())
-            .is_some_and(|(_, right)| end <= *right as usize)) {
-            self.selection.stats.profiled += 1;
-            return false;
-        }
-        let tiered = self.options.tier_threshold.is_some_and(|n| n != 0);
-        // Positive tiering records the lexical class/arrow context and reuses
-        // it for promotion. Ordinary lazy batches retain their standalone guard.
-        // Complete summary trees contain only simple headers, binding/name
-        // witnesses, lexical context and already planned children. Their oxc
-        // plan proves the absence of dynamic bindings and computed fields.
-        let planned = tiered && self.tier0.as_ref().is_some_and(|catalog| catalog.plan(key).is_some());
-        let eval = tiered && matches!(kind, LazyKind::Declaration | LazyKind::Expression);
-        let supported = planned || !needs_eager_bindings(params, eval) && !needs_eager_bindings(body, eval)
-            && (tiered || (
-                !contains(params, ContainsSymbol::Super) && !contains(body, ContainsSymbol::Super)
-                && boa_ast::operations::all_private_identifiers_valid(params, Vec::new())
-                && boa_ast::operations::all_private_identifiers_valid(body, Vec::new())
-                && !(kind == LazyKind::Arrow
-                    && (contains(params, ContainsSymbol::NewTarget) || contains(body, ContainsSymbol::NewTarget)))));
-        if !supported {
-            self.selection.stats.unsupported += 1;
-            return false;
-        }
-        let (start_byte, start_unit, end_byte) = profiled_span.unwrap_or_else(|| {
-            let (start, unit) = self.index.offsets(span.start().line_number(), span.start().column_number());
-            let (end, _) = self.index.offsets(span.end().line_number(), span.end().column_number());
-            (start, unit, end)
-        });
-        // The shared stencil already carries exact UTF-16 positions. Native
-        // method/header ranges that differ keep SourceIndex's general path.
-        let start_unit = self.tier0.as_ref()
-            .and_then(|catalog| catalog.function_record(start_byte as u32, end_byte as u32))
-            .filter(|record| record.start.byte == start_byte as u32)
-            .map_or(start_unit, |record| record.start.utf16 as usize);
-        if end_byte <= start_byte || end_byte > self.index.source_bytes as usize {
-            self.selection.stats.unsupported += 1;
-            return false;
-        }
-        if end_byte - start_byte < self.options.min_bytes {
-            self.selection.stats.small += 1;
-            return false;
-        }
-        let tier0_body = if let Some(threshold) = self.options.tier_threshold {
-            if threshold == 0 { return false; }
-            let Some(emitted) = self.tier0.as_mut().and_then(|catalog| catalog.take(start_byte as u32, end_byte as u32)) else { return false };
-            let constructor = match kind { LazyKind::BaseConstructor => 1, LazyKind::DerivedConstructor => 2, _ => 0 };
-            if emitted.constructor() != constructor { return false; }
-            Some(emitted)
-        } else { None };
-        // The names the body may resolve beyond itself: every identifier in
-        // it, but its parameters and (without parameter expressions, which
-        // see the scope outside the body's) its own declarations, which
-        // shadow outer bindings everywhere inside. A non-arrow function's
-        // `arguments` is its own; an arrow's is its enclosing function's.
-        let plan = self.tier0.as_mut().and_then(|catalog| catalog.take_plan(key));
-        let (free, global_name) = if let Some(mut plan) = plan {
-            // Interned sets are already sorted/unique. Reuse their allocation
-            // for the final captures rather than allocate three hash tables
-            // and sort a second vector for every interpreted function.
-            self.selection.names.extend(plan.identifiers.iter().copied());
-            let global_name = kind == LazyKind::Declaration && name.is_some_and(|name| {
-                self.nested.as_ref().is_some_and(|nested| !nested.contains(&name))
-                    && plan.declared.binary_search(&name).is_err()
-            });
-            let arguments = kind == LazyKind::Arrow && plan.arguments;
-            plan.identifiers.retain(|name| plan.declared.binary_search(name).is_err()
-                && (*name != Sym::ARGUMENTS || arguments)
-                && self.nested.as_ref().is_none_or(|nested| nested.contains(name) || *name == Sym::ARGUMENTS));
-            // A broad factory can discard almost all identifier evidence.
-            // Do not retain its source-sized scratch capacity as captures.
-            if plan.identifiers.capacity() > plan.identifiers.len().saturating_mul(4).max(64) {
-                plan.identifiers.shrink_to_fit();
-            }
-            (plan.identifiers, global_name)
-        } else {
-            let mut free_names = HashSet::new();
-            let catalog = self.tier0.as_deref().map(|catalog| (catalog, self.script));
-            collect_names_planned(params, &mut free_names, &mut self.selection.names, catalog);
-            collect_names_planned(body, &mut free_names, &mut self.selection.names, catalog);
-            let parameters: HashSet<Sym> = boa_ast::operations::bound_names(params).into_iter().map(|name| name.sym()).collect();
-            let declared: HashSet<Sym> = boa_ast::operations::var_declared_names(body).into_iter().map(|name| name.sym())
-                .chain(boa_ast::operations::lexically_declared_names(body).into_iter().map(|name| name.sym())).collect();
-            free_names.retain(|name| !parameters.contains(name) && (params.has_expressions() || !declared.contains(name)));
-            let global_name = kind == LazyKind::Declaration && name.is_some_and(|name| {
-                self.nested.as_ref().is_some_and(|nested| !nested.contains(&name)) && !parameters.contains(&name) && !declared.contains(&name)
-            });
-            if kind != LazyKind::Arrow || !boa_ast::operations::contains_arguments(body) && !boa_ast::operations::contains_arguments(params) {
-                free_names.remove(&Sym::ARGUMENTS);
-            }
-            if let Some(nested) = &self.nested { free_names.retain(|name| nested.contains(name) || *name == Sym::ARGUMENTS); }
-            let mut free: Vec<Sym> = free_names.into_iter().collect();
-            free.sort_unstable();
-            (free, global_name)
-        };
-        if let Some(name) = name { self.selection.names.insert(name); }
-        let candidate = u32::try_from(self.selection.found.len()).unwrap_or(u32::MAX);
-        let islands = tier0_body.as_ref().map_or_else(Vec::new, |body| body.island_requests());
-        if let Some(body) = tier0_body { self.selection.tier0_bodies.insert(candidate, body); }
-        self.selection.found.push(Candidate {
-            script: self.script,
-            start: start_byte as u32,
-            end: end_byte as u32,
-            start_unit: start_unit as u32,
-            kind,
-            global_name,
-            initializers: self.constructor_initializers,
-        });
-        self.selection.candidates.insert(key, LazyCandidate { kind, candidate, free, tier0: self.options.tier_threshold.is_some(), islands, initializers: self.constructor_initializers });
-        self.selection.stats.deferred += 1;
-        self.selection.stats.deferred_bytes += end_byte - start_byte;
-        true
-    }
-}
-
-/// Whether a method's computed name parses on its own, as the method's
-/// text does in its batch (`({[name]() {...}})`): it must not depend on the
-/// context around the method (`yield` or `await` expressions, an enclosing
-/// class's private names).
-fn computed_name_stands_alone(name: &Expression) -> bool {
-    !contains(name, ContainsSymbol::YieldExpression)
-        && !contains(name, ContainsSymbol::AwaitExpression)
-        && !contains(name, ContainsSymbol::Super)
-        && !contains(name, ContainsSymbol::NewTarget)
-        && boa_ast::operations::all_private_identifiers_valid(name, Vec::new())
-}
-
-/// The body of a function expression or arrow called where it is created
-/// (`(function () {})()`, `!function () {}()`, `(() => {})()`, and
-/// `(function () {}).call(...)` or `.apply(...)`).
-fn invoked_body(callee: &Expression, interner: &Interner) -> Option<boa_ast::Span> {
-    let mut callee = callee;
-    while let Expression::Parenthesized(inner) = callee {
-        callee = inner.expression();
-    }
-    match callee {
-        Expression::FunctionExpression(function) => function.body().source_span(),
-        Expression::ArrowFunction(function) => function.body().source_span(),
-        Expression::PropertyAccess(boa_ast::expression::access::PropertyAccess::Simple(access)) => {
-            let boa_ast::expression::access::PropertyAccessField::Const(field) = access.field() else { return None };
-            let field = interner.resolve_expect(*field).utf8()?;
-            if field != "call" && field != "apply" {
-                return None;
-            }
-            let mut target = access.target();
-            while let Expression::Parenthesized(inner) = target {
-                target = inner.expression();
-            }
-            match target {
-                Expression::FunctionExpression(function) => function.body().source_span(),
-                _ => None,
-            }
-        }
-        _ => None,
-    }
-}
-
-struct SelectVisitor<'a, 'b> {
-    select: Select<'a>,
-    interner: &'b Interner,
-}
-
-impl SelectVisitor<'_, '_> {
-    fn class_parts(&mut self, heritage: Option<&Expression>, constructor: Option<&FunctionExpression>, elements: &[ClassElement]) -> ControlFlow<()> {
-        if let Some(heritage) = heritage { let _ = self.visit_expression(heritage); }
-        let dynamic = self.select.options.tier_threshold.is_some_and(|n| n != 0)
-            && (constructor.is_some_and(jawsm::contains_eval_identifier_for_arguments_mapping)
-                || elements.iter().any(jawsm::contains_eval_identifier_for_arguments_mapping));
-        self.select.blocked += usize::from(dynamic);
-        if let Some(constructor) = constructor {
-            // Class creation keeps initializer code and private environments;
-            // interpreted bodies invoke that same hook before/after super().
-            if self.select.options.tier_threshold.is_some_and(|n| n != 0) {
-                let kind = if heritage.is_some() { LazyKind::DerivedConstructor } else { LazyKind::BaseConstructor };
-                self.select.constructor_initializers = elements.iter().any(|element| match element {
-                    ClassElement::FieldDefinition(_) | ClassElement::PrivateFieldDefinition(_) => true,
-                    ClassElement::MethodDefinition(m) => !m.is_static() && matches!(m.name(), ClassElementName::PrivateName(_)),
-                    _ => false,
-                });
-                self.select.consider(kind, None, constructor.parameters(), constructor.body());
-                self.select.constructor_initializers = false;
-                let _ = constructor.visit_with(self);
-            } else { let _ = self.visit_function_expression(constructor); }
-        }
-        for element in elements { let _ = self.visit_class_element(element); }
-        self.select.blocked -= usize::from(dynamic);
-        ControlFlow::Continue(())
-    }
-}
-
-impl<'ast> Visitor<'ast> for SelectVisitor<'_, '_> {
-    type BreakTy = ();
-
-    fn visit_call(&mut self, call: &'ast Call) -> ControlFlow<()> {
-        if let Some(body) = invoked_body(call.function(), self.interner) {
-            self.select.invoked.insert(body);
-            // A function expression passed to one is most likely called by
-            // it at once: UMD's `(function (root, factory) {...})(this,
-            // function (exports) {...})`.
-            for argument in call.args() {
-                let mut argument = argument;
-                while let Expression::Parenthesized(inner) = argument {
-                    argument = inner.expression();
-                }
-                match argument {
-                    Expression::FunctionExpression(function) => {
-                        if let Some(span) = function.body().source_span() { self.select.invoked.insert(span); }
-                    }
-                    Expression::ArrowFunction(function) => {
-                        if let Some(span) = function.body().source_span() { self.select.invoked.insert(span); }
-                    }
-                    _ => {}
-                }
-            }
-        }
-        call.visit_with(self)
-    }
-
-    fn visit_with(&mut self, with: &'ast With) -> ControlFlow<()> {
-        let _ = self.visit_expression(with.expression());
-        self.select.blocked += 1;
-        let result = self.visit_statement(with.statement());
-        self.select.blocked -= 1;
-        result
-    }
-
-    fn visit_function_declaration(&mut self, function: &'ast FunctionDeclaration) -> ControlFlow<()> {
-        if self.select.consider(LazyKind::Declaration, Some(function.name().sym()), function.parameters(), function.body()) {
-            if self.select.options.tier_threshold.is_none() { return ControlFlow::Continue(()); }
-        }
-        function.visit_with(self)
-    }
-
-    fn visit_class_declaration(&mut self, class: &'ast boa_ast::function::ClassDeclaration) -> ControlFlow<()> {
-        self.class_parts(class.super_ref(), class.constructor(), class.elements())
-    }
-
-    fn visit_class_expression(&mut self, class: &'ast boa_ast::function::ClassExpression) -> ControlFlow<()> {
-        self.class_parts(class.super_ref(), class.constructor(), class.elements())
-    }
-
-    fn visit_function_expression(&mut self, function: &'ast FunctionExpression) -> ControlFlow<()> {
-        if self.select.consider(LazyKind::Expression, None, function.parameters(), function.body()) {
-            if self.select.options.tier_threshold.is_none() { return ControlFlow::Continue(()); }
-        }
-        function.visit_with(self)
-    }
-
-    fn visit_generator_declaration(&mut self, function: &'ast boa_ast::function::GeneratorDeclaration) -> ControlFlow<()> {
-        if self.select.options.tier_threshold.is_some_and(|n| n != 0) {
-            self.select.consider(LazyKind::Declaration, None, function.parameters(), function.body());
-        }
-        function.visit_with(self)
-    }
-
-    fn visit_generator_expression(&mut self, function: &'ast boa_ast::function::GeneratorExpression) -> ControlFlow<()> {
-        if self.select.options.tier_threshold.is_some_and(|n| n != 0) {
-            self.select.consider(LazyKind::Expression, None, function.parameters(), function.body());
-        }
-        function.visit_with(self)
-    }
-
-    fn visit_async_function_declaration(&mut self, function: &'ast boa_ast::function::AsyncFunctionDeclaration) -> ControlFlow<()> {
-        if self.select.options.tier_threshold.is_some_and(|n| n != 0) {
-            self.select.consider(LazyKind::Declaration, None, function.parameters(), function.body());
-        }
-        function.visit_with(self)
-    }
-
-    fn visit_async_function_expression(&mut self, function: &'ast boa_ast::function::AsyncFunctionExpression) -> ControlFlow<()> {
-        if self.select.options.tier_threshold.is_some_and(|n| n != 0) {
-            self.select.consider(LazyKind::Expression, None, function.parameters(), function.body());
-        }
-        function.visit_with(self)
-    }
-
-    fn visit_async_generator_declaration(&mut self, function: &'ast boa_ast::function::AsyncGeneratorDeclaration) -> ControlFlow<()> {
-        if self.select.options.tier_threshold.is_some_and(|n| n != 0) {
-            self.select.consider(LazyKind::Declaration, None, function.parameters(), function.body());
-        }
-        function.visit_with(self)
-    }
-
-    fn visit_async_generator_expression(&mut self, function: &'ast boa_ast::function::AsyncGeneratorExpression) -> ControlFlow<()> {
-        if self.select.options.tier_threshold.is_some_and(|n| n != 0) {
-            self.select.consider(LazyKind::Expression, None, function.parameters(), function.body());
-        }
-        function.visit_with(self)
-    }
-
-    fn visit_async_arrow_function(&mut self, function: &'ast boa_ast::function::AsyncArrowFunction) -> ControlFlow<()> {
-        if self.select.options.tier_threshold.is_some_and(|n| n != 0) {
-            self.select.consider(LazyKind::Arrow, None, function.parameters(), function.body());
-        }
-        function.visit_with(self)
-    }
-
-    fn visit_arrow_function(&mut self, function: &'ast ArrowFunction) -> ControlFlow<()> {
-        if self.select.consider(LazyKind::Arrow, None, function.parameters(), function.body()) {
-            if self.select.options.tier_threshold.is_none() { return ControlFlow::Continue(()); }
-        }
-        function.visit_with(self)
-    }
-
-    fn visit_object_method_definition(
-        &mut self,
-        method: &'ast boa_ast::expression::literal::ObjectMethodDefinition,
-    ) -> ControlFlow<()> {
-        if self.select.options.tier_threshold.is_some_and(|n| n != 0)
-            && jawsm::contains_eval_identifier_for_arguments_mapping(method) {
-            self.select.blocked += 1;
-            let result = method.visit_with(self);
-            self.select.blocked -= 1;
-            return result;
-        }
-        let plain = (matches!(
-            method.kind(),
-            MethodDefinitionKind::Ordinary | MethodDefinitionKind::Get | MethodDefinitionKind::Set
-        ) || self.select.options.tier_threshold.is_some_and(|n| n != 0) && matches!(method.kind(),
-            MethodDefinitionKind::Generator | MethodDefinitionKind::Async | MethodDefinitionKind::AsyncGenerator
-        )) && match method.name() {
-            boa_ast::property::PropertyName::Computed(name) => computed_name_stands_alone(name),
-            boa_ast::property::PropertyName::Literal(_) => true,
-        };
-        if plain && self.select.consider(LazyKind::Method, None, method.parameters(), method.body()) {
-            // A computed name is evaluated where the method is created.
-            if self.select.options.tier_threshold.is_none() {
-                if let boa_ast::property::PropertyName::Computed(name) = method.name() { let _ = self.visit_expression(name); }
-                return ControlFlow::Continue(());
-            }
-        }
-        method.visit_with(self)
-    }
-
-    fn visit_class_element(&mut self, element: &'ast ClassElement) -> ControlFlow<()> {
-        match element {
-            ClassElement::MethodDefinition(method) => {
-                let plain = matches!(
-                    method.kind(),
-                    MethodDefinitionKind::Ordinary | MethodDefinitionKind::Get | MethodDefinitionKind::Set
-        ) || self.select.options.tier_threshold.is_some_and(|n| n != 0) && matches!(method.kind(),
-            MethodDefinitionKind::Generator | MethodDefinitionKind::Async | MethodDefinitionKind::AsyncGenerator
-                );
-                let named = match method.name() {
-                    ClassElementName::PropertyName(boa_ast::property::PropertyName::Computed(name)) => {
-                        computed_name_stands_alone(name)
-                    }
-                    ClassElementName::PropertyName(boa_ast::property::PropertyName::Literal(_)) => true,
-                    ClassElementName::PrivateName(_) => self.select.options.tier_threshold.is_some_and(|n| n != 0),
-                };
-                if plain && named && self.select.consider(LazyKind::Method, None, method.parameters(), method.body()) {
-                    if self.select.options.tier_threshold.is_none() {
-                        if let ClassElementName::PropertyName(boa_ast::property::PropertyName::Computed(name)) = method.name() { let _ = self.visit_expression(name); }
-                        return ControlFlow::Continue(());
-                    }
-                }
-                element.visit_with(self)
-            }
-            // Field initializers and static blocks run as part of the class.
-            _ => {
-                self.select.blocked += 1;
-                let result = element.visit_with(self);
-                self.select.blocked -= 1;
-                result
-            }
-        }
-    }
-}
-
-/// Choose the functions of `scripts` to defer.
-pub(crate) fn select(scripts: &[Script], sources: &[&str], interner: &Interner, options: &LazyOptions) -> Selection {
-    let catalogs = if options.tier_threshold.is_some_and(|threshold| threshold != 0) {
-        sources.iter().map(|source| crate::tier0::Catalog::parse(source)).collect()
-    } else { Vec::new() };
-    select_catalogs(scripts, sources, interner, options, catalogs)
-}
-
-pub(crate) fn select_catalogs(scripts: &[Script], sources: &[&str], interner: &Interner, options: &LazyOptions, catalogs: Vec<crate::tier0::Catalog>) -> Selection {
-    select_catalogs_mode(scripts, sources, interner, options, catalogs, false)
-}
-
-pub(crate) fn select_eval_catalogs(script: &Script, source: &str, interner: &Interner, options: &LazyOptions, catalogs: Vec<crate::tier0::Catalog>) -> Selection {
-    select_catalogs_mode(std::slice::from_ref(script), &[source], interner, options, catalogs, true)
-}
-
-fn select_catalogs_mode(scripts: &[Script], sources: &[&str], interner: &Interner, options: &LazyOptions, catalogs: Vec<crate::tier0::Catalog>, eval: bool) -> Selection {
-    let names = catalogs.iter().flat_map(|catalog| catalog.predeclared.iter().copied()).collect();
-    let mut catalogs = catalogs.into_iter();
-    let mut selection = Selection { names, ..Default::default() };
-    for (index, (script, source)) in scripts.iter().zip(sources).enumerate() {
-        let mut catalog = catalogs.next();
-        let nested = if eval { None } else { jawsm::global_names::nested_bindings(script) };
-        selection.nested.push(nested.is_some());
-        if index < options.eager_prefix || options.eager_scripts.as_ref().is_some_and(|scripts| scripts.contains(&index)) {
-            if let Some(catalog) = catalog { selection.tier0_coverage.push(catalog.finish()); }
-            continue;
-        }
-        let mut visitor = SelectVisitor {
-            select: Select {
-                script: index as u32,
-                index: catalog.as_mut().and_then(|catalog| catalog.source_index.take()).unwrap_or_else(|| SourceIndex::new(source)),
-                options,
-                eager_ranges: options.eager_profile.as_ref().and_then(|profile| profile.ranges(index, source)),
-                nested,
-                invoked: HashSet::new(),
-                blocked: 0,
-                constructor_initializers: false,
-                selection: &mut selection,
-                tier0: catalog.as_mut(),
-            },
-            interner,
-        };
-        let _ = script.visit_with(&mut visitor);
-        if let Some(catalog) = catalog { selection.tier0_coverage.push(catalog.finish()); }
-    }
-    selection
 }
 
 /// One script of a lazily compiled program.
@@ -3652,4 +3061,35 @@ mod tests {
             }
         }
     }
+}
+
+#[cfg(test)]
+mod source_position_tests {
+    use super::*;
+    #[test]
+    fn source_positions_roundtrip_sparse_unicode_and_line_terminators() {
+        let source = "aé😀b\r\nc\u{2028}dé\u{2029}last\n";
+        let index = crate::lazy::SourceIndex::new(source);
+        for (at, ch) in source.char_indices() {
+            if ch == '\n' && at != 0 && source.as_bytes()[at - 1] == b'\r' { continue; }
+            let position = index.position(at);
+            let (byte, unit) = index.offsets(position.line, position.column);
+            assert_eq!((position.byte as usize, position.utf16 as usize), (byte, unit));
+            assert_eq!(byte, at);
+            assert_eq!(unit, source[..at].encode_utf16().count());
+        }
+    }
+
+    #[test]
+    fn ascii_source_positions_preserve_crlf_and_empty_lines() {
+        let source = "a\r\nb\rc\n\nlast";
+        let index = crate::lazy::SourceIndex::new(source);
+        for (byte, line, column) in [(0, 1, 1), (1, 1, 2), (3, 2, 1), (5, 3, 1), (7, 4, 1), (8, 5, 1), (12, 5, 5)] {
+            let position = index.position(byte);
+            assert_eq!((position.line, position.column), (line, column));
+            assert_eq!((position.byte as usize, position.utf16 as usize), (byte, byte));
+            assert_eq!(index.offsets(line, column), (byte, byte));
+        }
+    }
+
 }

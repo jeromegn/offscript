@@ -1,7 +1,6 @@
 //! Engine-owned, arena-free script stencil. Parser-specific construction is in
-//! `oxc`; native AST compatibility is in `boa`. IDs are local to one script.
+//! `oxc`. IDs are local to one script.
 //! No source copies, AST pointers, semantic IDs, or interners escape construction.
-pub(crate) mod boa;
 mod oxc;
 pub(crate) use oxc::{StaticNames, StaticNameSet};
 
