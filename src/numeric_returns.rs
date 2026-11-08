@@ -169,6 +169,12 @@ fn rewrite(module: &WatModule, list: &tarnik_ast::InstructionsListWrapped, local
     }
 }
 
+/// Return Numbers from a copy of a scalar body without boxing them, as
+/// `lower` does for the body it moves.
+pub(crate) fn return_numbers(module: &WatModule, function: &WatFunction, local: bool) {
+    rewrite(module, &function.body, local);
+}
+
 pub(crate) fn body_name(scalar: &str) -> String {
     format!("{scalar}_numeric_return")
 }
