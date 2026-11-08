@@ -14,6 +14,11 @@ All temporary compilation handles/results are released within the window.
 Ferroscript keeps the linked source/bytecode needed by its lazy functions.
 The execute mode prepares and links each script before the timed window,
 isolating execution (and result release) from preparation in both engines.
+--prewarm-bytecode is a diagnostic control: Ferro executes the source once in a
+disposable realm on the same engine, then measures a fresh realm. It warms the
+bounded emitted-body cache and engine caches without installing source globals
+in the measured realm. Priming does not open or toggle perf counter windows.
+Use --modes run execute; this control is not a cold first-execution result.
 """
 import argparse
 import hashlib
@@ -94,7 +99,11 @@ def main():
     parser.add_argument("--modes", nargs="+", choices=("prepare", "run", "execute"),
                         default=["prepare", "run", "execute"])
     parser.add_argument("--fixtures-only", action="store_true")
+    parser.add_argument("--prewarm-bytecode", action="store_true",
+                        help="prime Ferro emitted bodies in a disposable realm before measuring a fresh realm")
     args = parser.parse_args()
+    if args.prewarm_bytecode and "prepare" in args.modes:
+        parser.error("--prewarm-bytecode requires --modes run and/or execute")
     work = args.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
     (work / "tmp").mkdir(exist_ok=True)
@@ -109,14 +118,16 @@ def main():
                FERROSCRIPT_COMPILER_THREADS="1", RAYON_NUM_THREADS="1",
                FERROSCRIPT_CACHE_DIR=str(work / "cache"))
     env.pop("FERROSCRIPT_TIMINGS", None)
+    env.pop("INLINE_PROFILE", None)  # Use the probe directly for diagnostic phase capture.
     env.pop("FERROSCRIPT_TIER_THRESHOLD", None)
     result = {"binaries": {label: str(path) for label, path in binaries.items()}, "cpu": args.cpu, "repeat": args.repeat,
-              "batches": args.batches, "warmup": args.warmup, "sources": {}}
+              "batches": args.batches, "warmup": args.warmup, "prewarm_bytecode": args.prewarm_bytecode, "sources": {}}
     labels = ["reference", "ferro", "quickjs"] if args.reference else ["ferro", "quickjs"]
     columns = [(mode, "median_us") for mode in args.modes]
     columns += [(mode, "first_us") for mode in args.modes if mode != "prepare"]
     print("source bytes | " + " | ".join(f"{mode} {stat}"
-          for mode, stat in columns) + "; order=" + "/".join(labels), flush=True)
+          for mode, stat in columns) + "; order=" + "/".join(labels)
+          + f"; prewarm_bytecode={args.prewarm_bytecode}", flush=True)
     for name, path in sources.items():
         if args.filter and args.filter not in name:
             continue
@@ -131,10 +142,15 @@ def main():
                 command = ["taskset", "-c", args.cpu, str(binaries[engine]),
                            "ferro" if engine == "reference" else engine, mode,
                            str(args.repeat), str(args.warmup), str(setup), str(path)]
+                if args.prewarm_bytecode and engine != "quickjs":
+                    command.append("prewarm-bytecode")
                 run = subprocess.run(command, env=env, text=True, capture_output=True)
                 if run.returncode:
                     raise RuntimeError(f"{engine} {mode} {name}: {run.stderr[-2500:]}")
-                rows[mode][engine].append(json.loads(run.stdout.splitlines()[-1]))
+                sample = json.loads(run.stdout.splitlines()[-1])
+                if args.prewarm_bytecode and engine != "quickjs" and sample.get("prewarm_bytecode") is not True:
+                    raise RuntimeError(f"{engine} probe did not acknowledge bytecode prewarming")
+                rows[mode][engine].append(sample)
         summary = {}
         for mode, engines in rows.items():
             summary[mode] = {}

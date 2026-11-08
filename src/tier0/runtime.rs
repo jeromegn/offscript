@@ -86,7 +86,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
          else
            ref.null any local.get $record i32.load local.get $record i32.load offset=4
            local.get $record i32.load offset=8 local.get $record i32.load offset=12
-           call $fs_regexp_literal_record local.set $value
+           call $fs_regexp_validated_literal_record local.set $value
            table.size $fs_tier0_constants i32.const 65536 i32.lt_u if
              local.get $value i32.const 1 table.grow $fs_tier0_constants local.tee $slot i32.const -1 i32.eq if unreachable end
              local.get $record local.get $slot i32.const 1 i32.add i32.store offset=16

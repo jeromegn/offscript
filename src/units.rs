@@ -1827,9 +1827,9 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     digest.update(format!("ferroscript lazy {VERSION} {} {:03x} {} {}", variant.name(), option_bits(options), lazy.batch_bytes, lazy.min_bytes));
     // Keep the frontend revision separate from shared policy revisions so
     // parallel lanes can invalidate their caches without replacing this tag.
-    digest.update(b" tier0-oxc-no-pattern-compat-v12\0");
+    digest.update(b" tier0-landed-oxc-frontend-be944aed-0-v13\0");
     if let Some(threshold) = lazy.tier_threshold {
-        digest.update(b" tier0-stream-packet-facts-mapped-locations-v111\0");
+        digest.update(b" tier0-landed-mem-retained-de13b787-0-v113\0");
         digest.update(threshold.to_le_bytes());
     } else {
         digest.update(b" ordinary-lazy-oxc-full-check-array-targets-v11\0");
@@ -7171,6 +7171,65 @@ print(eval("var local = read(10); local * 2"));"#;
             large.resize((64 << 10) + 1, 0);
             assert!(!small_quick_bootstrap(&large));
         }
+    }
+
+    #[test]
+    fn artifact_module_names_preserve_atoms_and_owner() {
+        use wasmtime_environ::{StringPool, prelude::TryClone};
+        let mut pool = StringPool::new();
+        let names = ["", "export", "é𝄞", "nul\0name"];
+        let atoms: Vec<_> = names.iter().map(|name| pool.insert(name).unwrap()).collect();
+        let wire = postcard::to_allocvec(&pool).unwrap();
+        let bytes = std::sync::Arc::new(pool.artifact_bytes().unwrap());
+        let weak = std::sync::Arc::downgrade(&bytes);
+        // SAFETY: the Vec is immutable and retained by the supplied Arc.
+        let mut mapped = StringPool::new();
+        unsafe { mapped.use_artifact(&bytes, bytes.clone()) }.unwrap();
+        for (&atom, &name) in atoms.iter().zip(&names) {
+            assert_eq!(&mapped[atom], name);
+            assert_eq!(mapped.get_atom(name), Some(atom));
+            let ptr = mapped[atom].as_ptr() as usize;
+            assert!((bytes.as_ptr() as usize..=bytes.as_ptr() as usize + bytes.len()).contains(&ptr));
+        }
+        assert_eq!(postcard::to_allocvec(&mapped).unwrap(), wire);
+        // Freshly compiled pools retain their already-built hash index.
+        unsafe { pool.use_artifact(&bytes, bytes.clone()) }.unwrap();
+        assert_eq!(postcard::to_allocvec(&pool).unwrap(), wire);
+        drop(pool);
+        let cloned = mapped.try_clone().unwrap();
+        mapped.insert("later").unwrap();
+        // Force hash-table growth to rehash names in both storage representations.
+        for i in 0..64 { mapped.insert(&format!("appended-{i}")).unwrap(); }
+        for (&atom, &name) in atoms.iter().zip(&names) {
+            assert_eq!(mapped.get_atom(name), Some(atom));
+            assert_eq!(&mapped[atom], name);
+        }
+        assert!(cloned.get_atom("later").is_none());
+        let extended = mapped.try_clone().unwrap();
+        assert!(extended.get_atom("appended-63").is_some());
+        drop(extended);
+        drop(mapped);
+        drop(bytes);
+        assert!(weak.upgrade().is_some());
+        assert_eq!(postcard::to_allocvec(&cloned).unwrap(), wire);
+        drop(cloned);
+        assert!(weak.upgrade().is_none(), "the pool releases its artifact owner");
+        for data in [
+            vec![], vec![1, 0, 0, 0],
+            vec![1, 0, 0, 0, 1, 0, 0, 0, 0xff],
+            vec![2, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 0xc3, 0xa9],
+            vec![1, 0, 0, 0, 0, 0, 0, 0, b'x'],
+            vec![2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        ] {
+            let owner = std::sync::Arc::new(data);
+            // SAFETY: immutable storage has an independent retained owner.
+            assert!(unsafe { StringPool::new().use_artifact(&owner, owner.clone()) }.is_err());
+        }
+        let empty = std::sync::Arc::new(StringPool::new().artifact_bytes().unwrap());
+        // SAFETY: immutable storage has an independent retained owner.
+        let mut empty_pool = StringPool::new();
+        unsafe { empty_pool.use_artifact(&empty, empty.clone()) }.unwrap();
+        assert_eq!(empty_pool.len(), 0);
     }
 
     #[test]
