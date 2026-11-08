@@ -1,121 +1,129 @@
-# WP2: remove Boa dependencies from engine metadata and diagnostics
+# WP2: engine-owned compact source positions
 
-Base: `6a73e37f` (`test262/trunk`). This session removes the duplicate Boa
-capability checker and migrates independent test parsers to oxc. It does not
-remove the contextual-eval compatibility compiler; WP1 owns that transition.
+Session base: `f8a3ce3c`, merged from `test262/trunk` first; final trunk merge
+`56e02f2f` adds the other lane's streaming-name changes. This is one
+independent metadata migration; the compatibility eval compiler remains.
+Receipts and scratch: `target/wp2-positions/`. Nothing pushed.
 
-## Changes and cost model
+## Change and cost model
 
-- Capability reporting now runs over the already validated oxc tree in
-  `tier0::Catalog`, while its arena is alive. The catalog stores only an optional
-  error pointer (8 bytes); successful checks allocate no message or syntax copy.
-  Eval's compatibility route reads that result instead of walking the Boa AST.
-  This removes the old checker's private-name vectors and repeated callee
-  `to_interned_string` conversions. It adds no parse or retained AST.
-- The existing 27-case oxc/Boa capability comparison passed before deletion.
-  Explicit expected results preserve those native capability boundaries without
-  retaining the second checker/parser as a test oracle.
-- Function-catalog tests and its optional corpus audit now validate oxc-owned
-  metadata directly, including shared arrow endpoints, strictness, arguments,
-  capture IDs, source ranges, and retained bytes.
-- Lazy source-site boundary tests now create their two stubs through native oxc
-  translation. Name-proof and binding-identity tests exercise the engine catalog.
-  Syntax-error test helpers use the existing oxc early-error validator.
-- The oxc module bridge passes an interned symbol to jawsm instead of constructing
-  a Boa Identifier. The new symbol entry point retains lexical-rename lookup.
+`lazy::SourceIndex` now accepts scalar line/column numbers and returns the
+existing engine-owned `function_catalog::Position`, including exact byte and
+UTF-16 offsets. Only the compatibility shell constructs a Boa Position.
 
-Ordinary page preparation already uses oxc. No substantial page RSS or CPU win
-is expected from this cleanup. The remaining recurring cost is the compatibility
-parse, scope materialization, reconstructed shell, and legacy selection walk.
-These must disappear with WP1 rather than receive a new AST adapter.
+The index is created once per compatibility source/shell, reused during span
+restoration and selection, then dropped with compile bookkeeping. It owns two
+vectors, not source text. Previously every line retained three machine-word
+offsets, even though only the scalar offset was needed. Lines now store one
+u32. Sparse non-ASCII corrections use three u32 offsets rather than usize.
+Checked oxc source bounds guarantee those offsets fit; construction checks the
+byte length before narrowing. Each lookup still uses two binary searches.
 
-## Validation and measurements
+On this 64-bit host, actual element sizes are 24 -> 4 bytes for line starts
+and 24 -> 12 bytes for corrections. The large-position regression records
+actual vector capacities: a 0.8125 MiB ASCII fixture uses 1 MiB of tables
+versus 6 MiB with the old element layout at those capacities; a 1.3125 MiB
+Unicode fixture uses 7 MiB versus 18 MiB. These are allocation-layout results,
+not whole-process RSS measurements. The SourceIndex struct itself remains
+56 bytes. No new source copies, per-lookup allocations, caches, pools, or roots.
 
-Receipts are under `target/wp2/`. All measurements used CPU 15 under its
-host-wide flock. The requested reference symlinks resolve to `c2a4eaae`, older
-than this branch's `6a73e37f` merge base; changes cannot be attributed solely to
-this patch.
+Ordinary page preparation already avoids this compatibility index, so no
+broad preparation RSS/CPU win is expected. Existing parser/scope graphs and
+reconstructed summary trees remain the main compatibility costs. No unit
+format changed; no cache identity change is needed.
 
-- Twelve focused library tests pass (catalog, binding identity, name proofs,
-  source-site boundaries, capabilities and early errors).
-- The migrated frontend-only audit passes base.js and TypeScript: 36,906
-  function records and 100,692 bindings, with source/capture IDs in bounds.
-- Four ordinary JS regressions pass: all three `function-tostring*` cases and
-  `tier0-eval-contexts`.
-- Both filtered corpora pass eight cases each, using those four scripts and both
-  compiler options: shared/encode-checked at threshold 2, independent at inf.
-  The independent run reports zero first-use native contexts/native bodies.
-- Test262: **610/614 in both unoptimized and optimized settings** for toString
-  and eval-code. All four failures reproduce against the reference: both modes
-  of `direct/new.target-arrow.js` and `direct/super-call-arrow.js`.
-- `scripts/agents.py check --path .` and `git diff --check` pass. Checkpoint gates
-  and full corpora were left to the integrator.
+## Correctness
 
-Preparation windows, medians of three runs, Bowser configuration:
+- Three source-position tests pass, including large scalar/UTF-16/byte offsets,
+  astral/BMP characters, CRLF, lone CR/LF, Unicode separators, and EOF.
+- All seven shell tests pass: exact restored spans, lexical witnesses,
+  compact/general selection equivalence, binding facts and native execution.
+  Together these are eight distinct focused library tests.
+- Position/shell tests and both filtered corpora pass again after the final
+  trunk merge. All three ordinary `function-tostring*` regressions pass.
+- Filtered shared corpus: eight cases at threshold 2; 67 interpreter entries,
+  25 compilations, zero failures. The encoder-checked rerun also passes eight
+  cases with zero failures.
+- Filtered independent corpus at infinity: eight cases, zero regressions;
+  zero heat promotions, first-use native contexts or first-call native bodies.
+- Test262 before the final trunk merge: 610/614 at both optimization settings
+  for toString and eval-code.
+  The four failures match the previous lane receipt: sloppy/strict variants of
+  `direct/new.target-arrow.js` and `direct/super-call-arrow.js`.
+- The initial misplaced filter started broader library runs; both were stopped.
+  The final focused commands place the filter after `--`.
+- `scripts/agents.py check --path .` and `git diff --check` pass.
+  No checkpoint gates, full corpora, or full Test262 were run.
 
-| Workload | Instructions G, ref -> current | Cycles G | Window faults | Wasm bytes |
+## Measurements
+
+All experiments used CPU 15 under its host-wide flock. Measurement binaries
+use release-equivalent profile overrides through `scripts/agent-cargo.sh`
+(inherit release, opt-level 3 for root/dependencies, thin LTO). The wrapper adds
+`test262-cache`; it is unchanged. Requested main symlinks resolve to
+`6a73e37f`, before the preceding diagnostics cleanup, so this comparison
+cannot isolate this patch. Measurements precede the final trunk merge. A
+matching-profile control rebuilt the exact pre-change `f8a3ce3c` source with
+the same settings, confirming no instruction regression from this patch:
+
+Three-run medians, Bowser preparation window:
+
+| Workload | Instructions G, main -> current | Cycles G | Window faults | Wasm bytes |
 | --- | --- | --- | --- | --- |
-| base.js | 0.8674 -> 0.8610 | 0.6749 -> 0.6679 | 7,160 -> 7,125 | 285,282 unchanged |
-| typescript.js | 1.2744 -> 1.2688 | 1.2015 -> 1.2377 | 11,610 -> 11,316 | 355,904 unchanged |
+| base.js | 0.8609 -> 0.8792 | 0.4870 -> 0.4994 | 7,186 -> 7,190 | 285,282 unchanged |
+| typescript.js | 1.2687 -> 1.2969 | 0.8173 -> 0.8201 | 11,133 -> 11,118 | 355,904 unchanged |
 
-Whole-process preparation, two interleaved five-run experiments. Each range
-spans the two experiments' summaries: least peak RSS, median faults/CPU.
-CPU (user + sys) differs by less than 0.7% on both large sources in each run.
+Whole-process preparation, five interleaved pairs: least peak RSS and median
+faults/CPU. These are separate from the preparation window above.
 
-| Workload | RSS KiB, reference / current | Faults, reference / current |
-| --- | --- | --- |
-| print(0) | 30,276–30,436 / 32,284–32,620 | 1,650–1,659 / 1,608–1,632 |
-| base.js | 60,096–60,544 / 62,448–62,648 | 10,049–10,134 / 10,027–10,044 |
-| typescript.js | 82,600–82,816 / 84,496–85,356 | 17,144–17,623 / 17,123–17,309 |
+| Workload | RSS KiB, main / current | Faults | User+sys ms |
+| --- | --- | --- | --- |
+| print(0) | 28,956 / 31,392 | 1,677 / 1,649 | 12.01 / 12.03 |
+| base.js | 58,888 / 55,132 | 10,072 / 10,144 | 128.59 / 128.60 |
+| typescript.js | 81,012 / 80,964 | 17,364 / 17,375 | 206.37 / 209.69 |
 
-RSS deltas below 3 MB are within the known host noise; **no RSS win is claimed**.
-A relative cache-path run accidentally recompiled the runtime and was discarded;
-these measurements use absolute work/cache paths.
+`vs-quickjs.py`, seven runs per binary: page main/current/QuickJS wall medians
+0.162/0.159/0.175 s; RSS 65.0/65.3/35.1 MiB and faults
+11,583/11,605/8,680. Current base/TypeScript preparation wall times are
+0.130/0.210 s versus QuickJS 0.161/0.240 s. No broad RSS/CPU win is claimed.
 
-`vs-quickjs.py`, seven runs, repeated with order reversed: candidate page wall
-0.180 then 0.143 s, reference 0.171 then 0.138 s; matching QuickJS 0.194 then
-0.155 s. Reversed-order candidate page: 63.1 MiB / 11,566 faults versus QuickJS
-35.1 MiB / 8,679. CPU/RSS remain sensitive to host conditions. This is a
-Boa-dependency cleanup, not a demonstrated memory improvement.
 
-## Remaining Boa inventory
+| Matching-profile control | Instructions G, before -> after | Cycles G | Window faults |
+| --- | --- | --- | --- |
+| base.js | 0.8792 -> 0.8790 | 0.4870 -> 0.4887 | 7,160 -> 7,038 |
+| typescript.js | 1.2970 -> 1.2968 | 0.7981 -> 0.8082 | 11,246 -> 11,119 |
 
-Occurrences of `boa_ast` plus `boa_parser` in the ten owned files: **127 -> 87**.
-Five owned files now have zero references (`lookups`, `instruction_facts`,
-`oxc_module`, `syntax_support`, and `function_catalog` except its `mod boa`
-declaration, which is not a crate reference).
+Five interleaved whole-process control/candidate pairs: base RSS
+62,212/61,692 KiB, faults 10,051/10,063, user+sys 124.46/126.05 ms;
+TypeScript RSS 84,976/83,780 KiB, faults 17,294/17,098, CPU 203.70/204.32 ms.
+Repeated page: control/current wall 0.161/0.160 s, RSS 66.2/65.3 MiB,
+faults 11,605/11,604. These RSS differences are below the host's 3 MB noise
+threshold. The earlier +2.1–2.2% instruction difference against main is not
+caused by this patch. Only source-index storage reduction is established.
 
-| File | Remaining occurrences |
+## Remaining Boa inventory and next step
+
+Owned-file `boa_ast`/`boa_parser` occurrences: **87 -> 85**.
+
+| File | Remaining |
 | --- | ---: |
-| src/lazy.rs | 41 |
+| src/lazy.rs | 38 |
 | src/function_catalog.rs | 0 |
 | src/function_catalog/boa.rs | 10 |
 | src/lookups.rs | 0 |
-| src/tier0/prepare.rs | 33 |
+| src/tier0/prepare.rs | 34 |
 | src/tier0/catalog.rs | 1 |
 | src/instruction_facts.rs | 0 |
 | src/oxc_module.rs | 0 |
 | src/script_frontend.rs | 2 |
 | src/syntax_support.rs | 0 |
 
-Every remaining owned parser call is in `script_frontend`'s compatibility syntax
-parser. Remaining AST references implement the compatibility selector, summary
-restoration, and native scope-layout adapter. Keep them until WP1 removes their
-callers without losing Test262 coverage; then delete these paths together.
-
-## Integration and next step
-
-Minimal edits outside ownership:
-
-- `src/units.rs`: two capability calls now use their existing catalog.
-- `src/syntax_support/oxc.rs`: replace the test's Boa oracle with explicit results;
-  production oxc capability logic is unchanged.
-- `vendor/jawsm/src/lib.rs`: expose `add_identifier_symbol`; the old Identifier
-  API delegates to the same lexical-rename implementation. Coordinate with WP3
-  if its isolation patch moves this method.
+SourceIndex is parser independent; remaining references implement the legacy
+selector, summary restoration, scope-layout adapter and compatibility parser.
+The existing oxc selector deliberately excludes class/context cases accepted
+by that selector. Replacing it independently would weaken correctness.
+After WP1 removes those callers, delete the compatibility helpers and
+`function_catalog/boa.rs` together. No files outside WP2 ownership changed.
 
 Lane-check Test262 paths: `built-ins/Function/prototype/toString`,
 `language/statements/function`, `language/expressions/class`, `language/eval-code`.
-After WP1 lands, delete the compatibility helpers and `function_catalog/boa.rs`,
-then rerun this selection and both filtered corpora. Do not replace legacy type
-imports with aliases that keep the dependency alive.
