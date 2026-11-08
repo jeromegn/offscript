@@ -99,15 +99,24 @@ pub fn compile_lazy_script_snapshot(snapshot: &LazyScriptSnapshot) -> Result<Laz
     // This entry point owns no thread-local capture/layout session. A host
     // already on a compiler stack can reuse its warmed runtime view. Other
     // entry points keep their worker isolation for those sessions.
-    if crate::target::is_compiler_thread() && !crate::layout::active() { return compile(snapshot); }
-    crate::units::on_compiler_thread(|| compile(snapshot))
+    let result = if crate::target::is_compiler_thread() && !crate::layout::active() {
+        compile(snapshot)
+    } else {
+        crate::units::on_compiler_thread(|| compile(snapshot))
+    };
+    // The independent script is complete. Keep bounded pool leases for warm
+    // reuse, but return freed glibc arena pages before the host loads this unit.
+    crate::native_allocator::release_system_unused_memory();
+    result
 }
 
 /// Record/follow stable virtual placements. A record steers new compilation;
 /// it never supplies executable code or a previous realm's physical addresses.
 pub fn compile_lazy_script_snapshot_layout(snapshot: &LazyScriptSnapshot, previous: Option<crate::layout::LayoutRecord>)
     -> Result<(LazyScriptUnit, crate::layout::LayoutRecord)> {
-    crate::units::on_compiler_thread(|| crate::layout::session(previous, || compile(snapshot)))
+    let result = crate::units::on_compiler_thread(|| crate::layout::session(previous, || compile(snapshot)));
+    crate::native_allocator::release_system_unused_memory();
+    result
 }
 
 fn compile(snapshot: &LazyScriptSnapshot) -> Result<LazyScriptUnit> {

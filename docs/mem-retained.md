@@ -1,115 +1,139 @@
-# Private startup floor: sparse entity constants
+# Private preparation memory: image ownership and allocator reclamation
 
-## Attribution first
+Baseline: `4061a54f` after merging `test262/trunk`. Scratch evidence and matched
+binaries are in `target/private-capacity/`. No probe phases, optional-engine
+warming, script contents, engine configuration or counters were removed.
 
-Baseline is `9f5d4cea`, after merging `test262/trunk`. Default library behavior
-changes; the probe, embedding flags, optional-engine roots and warmup are intact.
-Scratch observers, builds and raw measurements are in `target/private-floor-next/`.
+## Attribution before changing policy
 
-The Bowser probe's print(0) output snapshot has 5,496 KiB private dirty:
-4,664 KiB in anonymous mappings, 804 KiB in file mappings (COW/RELRO included),
-and 28 KiB on the main stack. Anonymous mappings include a 1,528 KiB owned
-runtime-image allocation, 460 KiB guest GC, roughly 2,380 KiB native arena pages,
-and compiler-thread stack/other pages. At thread/process shutdown, private dirty
-is 3,264 KiB: 2,488 KiB anonymous, 748 KiB file mappings and 28 KiB main stack.
-The image and guest heap have disappeared, but much free arena capacity remains.
+A warmed Bowser probe's print(0) output checkpoint has 5,456 KiB private dirty.
+`mallinfo2` reports 2,223.7 KiB live arena allocation, 268.3 KiB free arena
+capacity, and 1,676 KiB malloc mappings. The owned runtime image accounts for
+1,528 KiB of those mappings (1,560,861 requested bytes). Explicit `malloc_trim`
+saves no resident pages here. At shutdown, private dirty is 3,224 KiB, arena live
+allocation is 875.2 KiB, and free arena capacity is 1,492.8 KiB. Trimming lowers
+private dirty to 2,268 KiB: **956 KiB was reclaimable freed capacity**.
 
-A synchronous malloc observer records requested live/peak bytes at print JSON
-output of 3,731,811 / 3,739,796, and 803,264 live bytes at shutdown. Largest
-live allocations include Runtime.wasm (1,560,861 bytes), instance VMContext
-(155,692), native packed-name text (150,826), manifest code-table names
-(102,744 in vectors plus 84,596 in 4,281 strings), and entity indexes
-(97,080 + 34,584). At shutdown the manifest is the largest surviving owner.
+These are different accounting systems: free malloc bytes need not occupy whole
+resident pages, and mallinfo live includes allocator rounding and cached small
+blocks. Private dirty also includes guest GC, thread stacks, allocator metadata,
+and private COW/RELRO pages. The earlier mapping attribution puts guest GC around
+460 KiB and file-mapping COW around 748 KiB. Those are not allocator slack.
+Read-only cache files were warmed and fsynced before all private-memory runs.
 
-Independent smaps sampling finds startup private peaks around 5.5 MiB,
-not a measured 10 MiB transient private heap. Peak total RSS minus exit RSS
-also includes changing file residency. Do not interpret it as temporary heap.
-Sampling can miss short mappings; requested malloc bytes exclude mappings and
-allocator slack. Cache files are warmed and fsynced before private attribution,
-so freshly written read-only artifacts do not masquerade as dirty heap pages.
-Observers are excluded from runtime performance measurements.
+Base.js has a larger free-capacity cost: at output, private dirty is 34,484 KiB,
+with 7,405 KiB arena live, 9,387 KiB arena free and 11,736 KiB malloc mappings.
+Trimming reclaims 4,992 KiB. After three seconds idle, the existing pool expiry
+alone leaves 33,980 KiB private dirty; trimming still reclaims 4,996 KiB.
 
-## Change and cost model
+## Changes and cost model
 
-Every runtime manifest retained a 24-byte tuple per function/global entity,
-including Option<i32> even though functions never have constant values.
-The private index now keeps 16-byte bounds/hash tuples and sparse eight-byte
-constant records. A separate general fallback supports positions above u32::MAX.
-The common script runtime saves exactly 43,280 requested live bytes, including
-additional vector headers. Constants add a few allocation calls while growing.
-There is no new cache, root, public field type, global allocator policy or
-process-wide reclamation operation. Ownership follows the existing manifest.
+* The Bowser preparation example uses the existing `RuntimePreparation` library
+  API to load native code and compile scripts. It no longer materializes the
+  public mutable `Runtime.wasm` Vec or clones that Vec for the native loader.
+  The optional entry-template helper accepts only the manifest it actually uses;
+  its other example caller was updated too. Old `units::runtime` ownership and
+  mutation compatibility remain intact. Bowser must use this metadata API to
+  receive the image saving; its legacy owned API cannot silently change type.
+* Independent-script snapshot preparation trims unused glibc pages after the
+  complete unit or error returns from the compiler. This runs once per public
+  script preparation, including the layout-aware path, not per function/batch.
+  The bounded live reuse pool is preserved. There is no extra source conversion,
+  allocation, serialization, retained root or new cache.
+* The existing two-second idle reaper trims glibc once after an expired batch,
+  outside registry and scratch locks. Explicit `release_preparation_memory`
+  also trims after dropping scratch. Its active leases remain independently
+  owned. Expiry reports whether it did work to avoid repeated idle trimming.
 
-Both mapped and owned deserializers construct this layout directly, without an
-intermediate vector of larger tuples. Serialization retains the original tuple
-sequence byte for byte; no manifest/native format or lazy cache identity changes.
-Clones own independent indexes and preserve the existing text ownership.
-Name search decodes constants only after a match. Iteration merges the sorted
-constant records in one linear pass, avoiding a binary search per entity.
+`release_system_unused_memory` is Linux/glibc-only and calls `malloc_trim(0)`.
+It works in system-allocator embedders even when the crate's jemalloc feature
+is enabled: only the executable selects Rust's global allocator. It does not
+change mallopt policy or reclaim live allocations. Other platforms return false.
+Jemalloc pages are unaffected; the CLI keeps its existing one-second background
+decay and preparation purge callbacks. Stock jemalloc omits its optional stats
+feature, so the existing load-timing mallctl accounting returns no CLI figures;
+no CLI allocator split or policy improvement is claimed. A glibc trim can briefly
+contend with other allocating threads; timing and concurrent semantics need the
+integrator's normal gates. No runtime format/cache identity changes are needed.
 
-## Measurements
+## Private-memory results
 
-Two five-sample private-memory batches, second batch in reversed binary order:
-
-| Probe print(0), KiB | Before | After |
+| Checkpoint, KiB private dirty | Before | After |
 | --- | ---: | ---: |
-| JSON private dirty, both batch medians | 5,496 | 5,452 |
-| Shutdown private dirty, both batch medians | 3,264 | 3,220 |
-| Sampled peak private dirty, first / second median | 5,612 / 5,684 | 5,644 / 5,644 |
+| print(0), live output | 5,456 | 3,908 |
+| print(0), shutdown | 3,224 | 3,204 |
+| print(0), shutdown plus diagnostic trim | 2,268 | 2,248 |
+| base.js, live output, three-second-hold runs | 34,492 | 29,828 |
+| base.js, after three seconds idle | 33,980 | 27,848 |
 
-The reproducible resident saving is **44 KiB** at JSON output and shutdown.
-A startup private-peak reduction is **not established**. Requested live bytes
-at shutdown fall 803,264 -> 759,984 (43,280 bytes, 5.4% of requested live heap).
-Requested allocation peaks fall about 43 KiB; this is the smaller retained base,
-not evidence that short-lived compilation scratch itself shrank. Traffic falls
-about 42 KiB, with several extra allocation calls for sparse constant growth.
+After print(0), mallinfo arena live is 2,224.6 KiB, free is 139.4 KiB, and malloc
+mappings are 148 KiB. The 1,528 KiB runtime mapping is gone. A synchronous malloc-size histogram gives requested live/peak bytes
+3,690,295 / 3,698,280 -> 2,129,265 / 2,137,250 (42.2% lower requested peak).
+Traffic falls 5,510,050 -> 3,948,165 bytes; calls 20,767 -> 20,761. At shutdown,
+requested live is effectively unchanged: 760,068 -> 759,732 bytes. This validates
+image ownership, not a reduction in native-module metadata. After base idle, arena live
+is 6,642.9 KiB, free capacity 10,553.1 KiB, and mappings 9,692 KiB. A second trim
+saves no pages: the remaining free bytes are not wholly reclaimable pages.
 
-Large-script private residency remains noisy. Base JSON medians in the two
-batches are 34,720 -> 34,492 and 34,536 -> 35,164 KiB: the apparent first win
-reverses. TS peak/JSON is 58,760 -> 58,788 and 58,756 -> 58,784 KiB; shutdown
-is bimodal around 16/33 MiB. No large-script private peak win is claimed.
+The metadata-only intermediate build alone lowers print output to 3,904 KiB.
+Its base output is 32,956 KiB and idle is 27,392 KiB. Thus image removal explains
+the small-script saving; reclamation explains the additional large-script saving.
+Allocation placement varies slightly across builds; these checkpoints are not
+claimed as sampled startup private peaks. Shutdown frees more objects after the
+last library boundary; automatic process-exit reclamation is not claimed.
 
-Eleven interleaved `rss-measure.py` repetitions, least RSS KiB / median CPU ms:
-print 33,656 / 14.6 -> 33,716 / 15.4; base 63,596 / 148.4 -> 63,348 / 150.7;
-TS 86,900 / 253.1 -> 87,416 / 256.1. These do not demonstrate a total-RSS or
-speed win. Small-process RSS differences below 3 MiB are not persuasive here.
+## Whole-process measurements
 
-Seven-run `vs-quickjs.py`, peak MiB / median wall seconds:
+Nine interleaved warmed runs, CPU 15 under its host-wide measurement lock;
+release-equivalent thin-LTO builds via `scripts/agent-cargo.sh`, one compiler and
+Rayon thread. Peak RSS is least-of-nine; CPU is median user + system time.
 
-| Workload | Supplied main 92eb6800 | Candidate | QuickJS-NG, candidate run |
-| --- | ---: | ---: | ---: |
-| print preparation | 33.6 / .016 | 32.6 / .016 | 3.5 / .003 |
-| base preparation | 62.4 / .150 | 61.5 / .156 | 34.9 / .178 |
-| TS preparation | 86.1 / .264 | 85.1 / .255 | 66.2 / .269 |
-| CLI page | 64.0 / .180 | 65.1 / .180 | 35.3 / .193 |
+| Probe workload | Before RSS KiB | After RSS KiB | Before CPU ms | After CPU ms |
+| --- | ---: | ---: | ---: | ---: |
+| print(0) | 33,964 | 30,396 | 22.46 | 21.21 |
+| base.js | 63,156 | 53,540 | 215.67 | 219.15 |
+| typescript.js | 87,316 | 79,820 | 265.28 | 260.38 |
 
-Supplied main includes other differences; only the matched 9f5d4cea pair
-attributes this patch. Three Bowser preparation windows: base instructions
-923,549,967 -> 923,392,356; TS 1,388,702,787 -> 1,388,671,346 (both <0.02%).
-Startup is outside these windows. TS cycles initially rise 1,042,657,144 ->
-1,207,025,797; a five-run repeat gives 914,434,120 -> 909,153,595, and wall
-.2108 -> .2105 s. This does not establish a speed change. Probe ELF grows 2,416 bytes and CLI ELF 9,904
-bytes (both <0.02%). Compilation is excluded from runtime measurements.
-Builds use the release-equivalent configuration in
-`target/bowser-floor-current/build.sh` through agent-cargo. Measurements use CPU
-15 under its host lock, one compiler/Rayon thread, with observers separate.
+A second interleaved nine-run batch on CPU 14 gives peak RSS KiB print
+31,472 -> 30,320, base 61,324 -> 56,200, TS 85,220 -> 80,492. Median CPU ms
+is 15.03 -> 14.69, 142.58 -> 140.89, 238.48 -> 239.16. Large-script RSS
+savings reproduce; the small-script total-RSS movement remains noisy. An earlier
+CPU 14 attempt used a relative cache path, recompiled every runtime, and is
+excluded. The harness requires an absolute work/cache path.
+
+Seven-run `vs-quickjs.py` repeat: candidate RSS MiB / wall seconds is print
+30.5 / .020, base 55.7 / .153, TS 79.1 / .282, CLI page 65.1 / .179. QuickJS-NG
+in the same run is 3.5 / .003, 34.9 / .171, 66.2 / .355, and 35.1 / .267.
+The earlier supplied-main run gives 32.9 / .021, 62.1 / .209, 85.1 / .315, and
+64.5 / .243. Supplied main includes other changes. Timing changes between batches are large;
+use matched,
+interleaved comparisons for attribution. No CLI memory or speed win is claimed.
+
+Five Bowser preparation-counter samples have median instructions base
+919,476,016 -> 919,523,561 and TS 1,382,699,926 -> 1,382,673,453 (<0.01%).
+A seven-sample CPU 14 repeat gives Bowser cycles base
+529,221,099 -> 526,679,458 and TS 927,749,456 -> 912,311,556, with medians
+122.77 -> 122.64 ms and 212.03 -> 211.11 ms. The first batch's TS slowdown
+does not reproduce. Compilation is excluded from all
+runtime results. Probe ELF grows 3,088 bytes (0.005%); CLI shrinks 512 bytes. Small RSS movements alone are not evidence of a memory win;
+private accounting establishes the removed image, and large-script RSS repeats
+check reclamation independently.
 
 ## Validation and next step
 
-The two focused entity-index Rust tests and existing mapped-manifest test pass.
-They cover legacy wire bytes, dense/sparse/empty constants, full integer bounds,
-lookup order and misses, independent clones, and mapped-file replacement and
-eviction. Built through agent-cargo; focused binaries ran under the same host
-unit-slot locks and 8 GiB memory limit after the polling queue stalled.
-Test262 passes 250/250 variants at ordinary and optimized settings:
-`built-ins/Function/prototype/toString` and `built-ins/RegExp/prototype/test`.
-`git diff --check` and `scripts/agents.py check --path .` pass. No checkpoint
-gates, full corpora, full integration suite or full Test262 were run.
+All 16 pool/expiry/reuse tests and four snapshot ownership/metadata/error tests
+pass. The metadata handle's concurrent owned/metadata ordering and execution test also
+passes (one test, 2.48 s). Unit builds
+use agent-cargo; already-built focused tests also run under the shared unit-slot
+lock, taskset and 8 GiB systemd limit when the build-slot queue stalls.
+Test262 passes 90/90 variants at both ordinary and optimized settings in
+`built-ins/RegExp/prototype/test`.
+No checkpoint gates, full corpus, full integration suite or full Test262 runs.
+For lane-check, select `built-ins/RegExp/prototype/test`.
 
-The 25 MiB peak-RSS / 2 MiB private-dirty target remains unmet. Remaining costs
-include the owned public Runtime.wasm Vec (the largest single live allocation),
-public String/Vec<String> manifest fields, native-module metadata, and glibc's
-freed arena capacity. Eliminating the image copy requires resolving its public
-mutable ownership contract; simply dropping caches at shutdown does not reclaim
-fragmented arenas. Next investigate phase-local allocation ownership and idle
-reclamation against repeated browser realms, preserving default engine reuse.
+The 25 MiB peak-RSS / 2 MiB private-dirty target remains unmet. Remaining live
+costs include manifest String/Vec fields, native-module metadata, VMContext,
+guest GC, and fragmented allocator pages. A caller that drops realms and then
+calls `target::release_preparation_memory` can reclaim newly freed capacity;
+trimming cannot reclaim live runtime metadata. Next attribute allocations after
+that realm-drop boundary before attempting more per-entity trimming.
