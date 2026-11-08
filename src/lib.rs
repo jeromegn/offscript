@@ -97,6 +97,9 @@ mod test262_cache;
 #[cfg(unix)]
 mod runtime_cache;
 pub mod units;
+pub mod precompiled;
+pub use precompiled::{precompile_runtimes, configure_precompile_target, set_precompiled_runtime_dir,
+    bowser_runtime_config, PrecompileTarget, RuntimeTarget};
 #[cfg(test)]
 mod wasm_cast_checks;
 mod wasm_names;

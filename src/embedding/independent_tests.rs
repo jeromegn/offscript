@@ -98,6 +98,24 @@ fn run_parts_initial(parts: &[String], independent: bool, options: crate::Javasc
 }
 
 #[test]
+fn tier0_packed_script_data() {
+    let source = include_str!("../../tests/js/tier0-packed-script-data.js");
+    let mut parts: Vec<String> = source.split("// LINKED SCRIPT\n").map(String::from).collect();
+    // Force fresh-page fallback between packed small links. Keep the semantic
+    // assertions in the ordinary JS regression as well as this linked path.
+    parts.insert(4, format!("var packedLargeLiteral = '{}';", "x".repeat(80_000)));
+    parts.push("if (packedLargeLiteral.length !== 80000) throw new Error('large link fallback');".into());
+    for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions::UNOPTIMIZED] {
+        for threshold in [u32::MAX, 2] {
+            let lazy = crate::lazy::LazyOptions { tier_threshold: Some(threshold), batch_bytes: 1, ..Default::default() };
+            for prelink in [false, true] {
+                assert_eq!(run_parts_lazy(&parts, true, options, prelink, Some(&lazy)), include_str!("../../tests/js/tier0-packed-script-data.stdout"));
+            }
+        }
+    }
+}
+
+#[test]
 fn independent_parameter_body_var_names() {
     let parts = vec!["var priorName = 7;".into(),
         include_str!("../../tests/js/independent-parameter-body-vars.js").into()];
