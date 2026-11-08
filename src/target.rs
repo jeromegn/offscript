@@ -393,5 +393,6 @@ pub fn wat_body(text: &str) -> WatInstruction {
 
 /// Release unused JavaScript preparation arenas and buffers on all compiler
 /// threads. Active preparations finish normally; idle scratch also expires
-/// automatically after two seconds. Hosts may call this on memory pressure.
+/// automatically after two seconds. Both boundaries also return unused glibc
+/// arena pages to the OS. Hosts may call this on memory pressure.
 pub fn release_preparation_memory() { crate::preparation_memory::release(); }

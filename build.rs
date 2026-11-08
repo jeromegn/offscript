@@ -67,61 +67,9 @@ fn main() {
     let identity = source_identity();
     println!("cargo:rustc-env=FERROSCRIPT_RUNTIME_BUILD_ID={identity}");
     println!("cargo:rerun-if-env-changed=FERROSCRIPT_PRECOMPILE_BIN");
-    if env::var_os("CARGO_FEATURE_EMBED_PRECOMPILED_RUNTIMES").is_some() {
-        // A build script cannot depend on its own library. Bootstrap a normal
-        // CLI first, then use the exact same producer API during this build.
-        let producer = env::var_os("FERROSCRIPT_PRECOMPILE_BIN")
-            .expect("embed-precompiled-runtimes requires FERROSCRIPT_PRECOMPILE_BIN (build a CLI without this feature first)");
-        println!(
-            "cargo:rerun-if-changed={}",
-            PathBuf::from(&producer).display()
-        );
-        let output = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("precompiled-runtimes");
-        let _ = std::fs::remove_dir_all(&output);
-        std::fs::create_dir_all(&output).unwrap();
-        let cache = output.join("producer-cache");
-        let status = std::process::Command::new(producer)
-            .args(["precompile", "--out"])
-            .arg(&output)
-            .args(["--config", "cli", "--target", "baseline"])
-            .env("FERROSCRIPT_CACHE_DIR", &cache)
-            .env_remove("FERROSCRIPT_PRECOMPILED_DIR")
-            .status()
-            .expect("run runtime precompiler");
-        assert!(status.success(), "runtime precompiler failed");
-        if let Err(error) = std::fs::remove_dir_all(cache) {
-            assert_eq!(
-                error.kind(),
-                std::io::ErrorKind::NotFound,
-                "remove producer cache: {error}"
-            );
-        }
-        assert!(
-            output
-                .join(format!("runtime-package-{identity}.json"))
-                .exists(),
-            "bootstrap CLI is stale; rebuild it from these sources"
-        );
-        let mut paths: Vec<_> = std::fs::read_dir(&output)
-            .unwrap()
-            .map(|e| e.unwrap().path())
-            .collect();
-        paths.sort();
-        let mut generated = String::from("pub(super) static ARTIFACTS: &[(&str, &[u8])] = &[\n");
-        for path in paths {
-            generated.push_str(&format!(
-                "({:?}, include_bytes!({:?})),\n",
-                path.file_name().unwrap().to_str().unwrap(),
-                path
-            ));
-        }
-        generated.push_str("];\n");
-        std::fs::write(
-            output.parent().unwrap().join("embedded_runtime.rs"),
-            generated,
-        )
-        .unwrap();
-    }
+    println!("cargo:rerun-if-env-changed=FERROSCRIPT_PRECOMPILE_CONFIGS");
+    #[cfg(feature = "embed-precompiled-runtimes")]
+    embed_runtimes(&identity);
     // Cache hits must not fault in the embedded engines just to hash their
     // immutable bytes. Keep the same content identities as runtime SHA-256.
     let mut hashes = String::new();
@@ -181,4 +129,69 @@ fn main() {
             script.display()
         );
     }
+}
+
+#[cfg(feature = "embed-precompiled-runtimes")]
+fn embed_runtimes(identity: &str) {
+    let producer = env::var_os("FERROSCRIPT_PRECOMPILE_BIN")
+        .expect("run scripts/build-embedded.sh, or set FERROSCRIPT_PRECOMPILE_BIN to an exact-source bootstrap CLI");
+    println!(
+        "cargo:rerun-if-changed={}",
+        PathBuf::from(&producer).display()
+    );
+    let output = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("precompiled-runtimes");
+    let _ = std::fs::remove_dir_all(&output);
+    std::fs::create_dir_all(&output).unwrap();
+    let cache = output.join("producer-cache");
+    let configs =
+        env::var("FERROSCRIPT_PRECOMPILE_CONFIGS").unwrap_or_else(|_| "cli,bowser".into());
+    assert!(!configs.is_empty(), "select at least one embedded config");
+    for config in configs.split(',') {
+        assert!(
+            matches!(config, "cli" | "bowser"),
+            "unknown embedded config: {config}"
+        );
+        let status = std::process::Command::new(&producer)
+            .args(["precompile", "--out"])
+            .arg(&output)
+            .args(["--config", config, "--target", "baseline"])
+            .env("FERROSCRIPT_CACHE_DIR", &cache)
+            .env_remove("FERROSCRIPT_PRECOMPILED_DIR")
+            .status()
+            .expect("run runtime precompiler");
+        assert!(status.success(), "runtime precompiler failed");
+    }
+    let _ = std::fs::remove_dir_all(cache);
+    assert!(
+        output
+            .join(format!("runtime-package-{identity}.json"))
+            .exists(),
+        "bootstrap CLI is stale; rebuild it from these sources and semantic features"
+    );
+    let mut paths: Vec<_> = std::fs::read_dir(&output)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    paths.sort();
+    let mut generated = String::from("pub(super) static ARTIFACTS: &[(&str, &[u8])] = &[\n");
+    for path in paths {
+        let bytes = std::fs::read(&path).unwrap();
+        let compressed = zstd::stream::encode_all(bytes.as_slice(), 19).unwrap();
+        let encoded = path.with_extension(format!(
+            "{}.zst",
+            path.extension().unwrap().to_str().unwrap()
+        ));
+        std::fs::write(&encoded, compressed).unwrap();
+        generated.push_str(&format!(
+            "({:?}, include_bytes!({:?})),\n",
+            path.file_name().unwrap().to_str().unwrap(),
+            encoded
+        ));
+    }
+    generated.push_str("];\n");
+    std::fs::write(
+        output.parent().unwrap().join("embedded_runtime.rs"),
+        generated,
+    )
+    .unwrap();
 }

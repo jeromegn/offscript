@@ -77,7 +77,9 @@ pub(crate) fn select_leaf_eval(
             .map(|capture| interner.get_or_intern(catalog.name(capture.name))).collect();
         free.sort_unstable();
         free.dedup();
-        let kind = if leaf.expression { LazyKind::Expression } else { LazyKind::Declaration };
+        let kind = if f.kind == Kind::Arrow { LazyKind::Arrow }
+            else if f.method { LazyKind::Method }
+            else if leaf.expression { LazyKind::Expression } else { LazyKind::Declaration };
         let candidate = u32::try_from(selection.found.len()).expect("eval candidate count");
         selection.found.push(Candidate { script: 0, start: f.start.byte, end: f.end.byte,
             start_unit: f.start.utf16, kind, global_name: false, initializers: false });
