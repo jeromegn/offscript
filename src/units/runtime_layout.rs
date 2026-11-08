@@ -216,6 +216,7 @@ const BOOTSTRAP: &[&str] = &[
     "fs_new_function_at",
     "fs_new_object",
     "fs_nonconstructible_without_prototype",
+    "fs_number_int32",
     "fs_number_to_int32",
     "fs_order_ordinary_property_names",
     "fs_ordinary_property_names",

@@ -1,0 +1,360 @@
+//! Bounded, lazily started workers and Store-thread safe-point installation.
+use super::*;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    mpsc,
+};
+
+type Native = dyn Fn(&wasmtime::Engine, &[u8], bool) -> Result<wasmtime::Module> + Send + Sync;
+type Completion = (TierUpTicket, Result<CompiledTierUp>);
+
+pub(super) struct Workers {
+    engine: wasmtime::Engine,
+    native: Arc<Native>,
+    threads: usize,
+    deterministic: bool,
+    pool: Option<Pool>,
+    pub(super) reclaim: Option<fn() -> bool>,
+}
+
+struct Pool {
+    compiler: rayon::ThreadPool,
+    done: mpsc::SyncSender<Completion>,
+    results: mpsc::Receiver<Completion>,
+    ready: Arc<AtomicBool>,
+    outstanding: usize,
+}
+
+/// Enable managed mid-turn tier-up after `enable_dynamic`. No worker, channel
+/// or compiler is created until the first hot interpreted request. `threads`
+/// is 1..=32. The batch limit also bounds source/name pins and completed jobs.
+/// `native` must compile for the supplied Engine and full optimization tier.
+/// Deterministic mode waits for outstanding jobs at the next host safe point;
+/// use one worker for a reproducible installation order in tests.
+pub fn enable_background_tier_up_workers<T: crate::embedding::Host>(
+    store: &mut wasmtime::Store<T>,
+    limit: usize,
+    threads: usize,
+    deterministic: bool,
+    native: impl Fn(&wasmtime::Engine, &[u8], bool) -> Result<wasmtime::Module> + Send + Sync + 'static,
+) -> Result<()> {
+    ensure!(
+        (1..=32).contains(&threads),
+        "tier-up threads must be 1..=32"
+    );
+    enable_background_tier_up(store, limit)?;
+    let state = store.data().ferroscript().dynamic.as_ref().unwrap();
+    if !state.options.optimize_function_tables {
+        // Unindexed slots contain realm-owning Function objects. Keep their
+        // existing synchronous path instead of sharing roots across realms.
+        let runtime = state.runtime;
+        set_global_i32(store, runtime, RuntimeGlobal::Tier0Background, 0)?;
+    }
+    let threads = if deterministic { 1 } else { threads.min(limit) };
+    let engine = store.engine().clone();
+    store
+        .data_mut()
+        .ferroscript_mut()
+        .dynamic
+        .as_mut()
+        .unwrap()
+        .background
+        .as_mut()
+        .unwrap()
+        .workers = Some(Box::new(Workers {
+        engine,
+        native: Arc::new(native),
+        threads,
+        deterministic,
+        pool: None,
+        reclaim: None,
+    }));
+    Ok(())
+}
+
+pub(crate) fn enable_from_env<T: crate::embedding::Host>(
+    store: &mut wasmtime::Store<T>,
+    reclaim: Option<fn() -> bool>,
+) -> Result<()> {
+    if store
+        .data()
+        .ferroscript()
+        .dynamic
+        .as_ref()
+        .is_some_and(|s| s.background.is_some())
+    {
+        if let Some(reclaim) = reclaim {
+            if let Some(workers) = store.data_mut().ferroscript_mut().dynamic.as_mut()
+                .and_then(|s| s.background.as_mut()).and_then(|q| q.workers.as_mut()) {
+                workers.reclaim = Some(reclaim);
+            }
+        }
+        return Ok(());
+    }
+    let deterministic = std::env::var("FERROSCRIPT_TIER_DETERMINISTIC").as_deref() == Ok("1");
+    let threads = if deterministic {
+        1
+    } else {
+        std::env::var("FERROSCRIPT_TIER_THREADS")
+            .ok()
+            .and_then(|n| n.parse::<usize>().ok())
+            .filter(|&n| n != 0)
+            .unwrap_or_else(|| crate::parallel::compiler_threads().min(2))
+            .min(32)
+    };
+    enable_background_tier_up_workers(
+        store,
+        64,
+        threads,
+        deterministic,
+        crate::units::script_module,
+    )?;
+    store.data_mut().ferroscript_mut().dynamic.as_mut().unwrap()
+        .background.as_mut().unwrap().workers.as_mut().unwrap().reclaim = reclaim;
+    Ok(())
+}
+
+impl Workers {
+    #[cfg(test)]
+    pub(super) fn started(&self) -> bool { self.pool.is_some() }
+
+    fn start(&mut self) -> Result<()> {
+        if self.pool.is_some() {
+            return Ok(());
+        }
+        #[cfg(target_os = "linux")]
+        let cpus = worker_cpus()?;
+        let (done, results) = mpsc::sync_channel(self.threads);
+        let ready = Arc::new(AtomicBool::new(false));
+        // Native Wasmtime compilation uses the current Rayon registry. Keep
+        // frontend and native jobs in this one bounded pool, rather than using
+        // the process-global pool (which can inherit the guest's affinity).
+        let compiler = rayon::ThreadPoolBuilder::new()
+            .num_threads(self.threads)
+            .thread_name(|index| format!("ferroscript-tier-{index}"))
+            .stack_size(16 * 1024 * 1024)
+            .start_handler(move |index| {
+                #[cfg(target_os = "linux")]
+                if let Some(&cpu) = cpus.get(index % cpus.len().max(1)) {
+                    // Only this worker changes affinity; the guest retains it.
+                    unsafe {
+                        let mut set: libc::cpu_set_t = std::mem::zeroed();
+                        libc::CPU_SET(cpu, &mut set);
+                        if libc::sched_setaffinity(0, std::mem::size_of_val(&set), &set) != 0
+                            && crate::lazy::stats()
+                        {
+                            eprintln!(
+                                "ferroscript-tier-up: worker affinity: {}",
+                                std::io::Error::last_os_error()
+                            );
+                        }
+                    }
+                }
+                crate::target::enter_compiler_thread();
+            })
+            .build()?;
+        self.pool = Some(Pool {
+            compiler,
+            done,
+            results,
+            ready,
+            outstanding: 0,
+        });
+        Ok(())
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn worker_cpus() -> Result<Vec<usize>> {
+    let Some(value) = std::env::var_os("FERROSCRIPT_TIER_CPUS") else {
+        return Ok(Vec::new());
+    };
+    let mut cpus = Vec::new();
+    for item in value.to_string_lossy().split(',') {
+        let (first, last) = item.split_once('-').unwrap_or((item, item));
+        let first: usize = first.parse().context("FERROSCRIPT_TIER_CPUS CPU list")?;
+        let last: usize = last.parse().context("FERROSCRIPT_TIER_CPUS CPU list")?;
+        ensure!(
+            first <= last && last < libc::CPU_SETSIZE as usize,
+            "FERROSCRIPT_TIER_CPUS CPU range"
+        );
+        cpus.extend(first..=last);
+    }
+    Ok(cpus)
+}
+
+fn take_workers<T: crate::embedding::Host>(
+    store: &mut impl wasmtime::AsContextMut<Data = T>,
+) -> Option<Box<Workers>> {
+    store
+        .as_context_mut()
+        .data_mut()
+        .ferroscript_mut()
+        .dynamic
+        .as_mut()?
+        .background
+        .as_mut()?
+        .workers
+        .take()
+}
+
+fn put_workers<T: crate::embedding::Host>(
+    store: &mut impl wasmtime::AsContextMut<Data = T>,
+    workers: Box<Workers>,
+) {
+    store
+        .as_context_mut()
+        .data_mut()
+        .ferroscript_mut()
+        .dynamic
+        .as_mut()
+        .unwrap()
+        .background
+        .as_mut()
+        .unwrap()
+        .workers = Some(workers);
+}
+
+pub(super) fn dispatch<T: crate::embedding::Host>(
+    store: &mut impl wasmtime::AsContextMut<Data = T>,
+) -> Result<()> {
+    let Some(mut workers) = take_workers(store) else {
+        return Ok(());
+    };
+    let result = dispatch_to(store, &mut workers);
+    put_workers(store, workers);
+    result
+}
+
+fn dispatch_to<T: crate::embedding::Host>(
+    store: &mut impl wasmtime::AsContextMut<Data = T>,
+    workers: &mut Workers,
+) -> Result<()> {
+    if workers
+        .pool
+        .as_ref()
+        .is_some_and(|pool| pool.outstanding >= workers.threads)
+    {
+        return Ok(());
+    }
+    // Do not snapshot canonical names or start threads when there is no work.
+    if !store
+        .as_context()
+        .data()
+        .ferroscript()
+        .dynamic
+        .as_ref()
+        .unwrap()
+        .background
+        .as_ref()
+        .unwrap()
+        .pending
+        .iter()
+        .any(|p| !p.dispatched)
+    {
+        return Ok(());
+    }
+    workers.start()?;
+    let pool = workers.pool.as_mut().unwrap();
+    // Snapshot only available slots; leave other namespaces coalescible.
+    for request in take_requests(store, workers.threads - pool.outstanding)? {
+        let done = pool.done.clone();
+        let ready = pool.ready.clone();
+        let engine = workers.engine.clone();
+        let native = workers.native.clone();
+        // The CLI's preparation reserve belongs to another thread. Release
+        // it once the first native view has reused what it needs, just as the
+        // synchronous path does. Embedders choose their own allocator policy.
+        let reclaim = workers.reclaim.take();
+        pool.outstanding += 1;
+        // At most `threads` jobs can be queued/running/completed. Rayon's own
+        // queue cannot accumulate requests beyond this admission bound.
+        pool.compiler.spawn(move || {
+            let ticket = request.ticket();
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                request.compile_on_worker(&engine, reclaim, |engine, wasm, full| native(engine, wasm, full))
+            }))
+            .unwrap_or_else(|_| Err(anyhow::anyhow!("tier-up worker panicked")));
+            drop(request);
+            if done.send((ticket, result)).is_ok() {
+                ready.store(true, Ordering::Release);
+            }
+        });
+    }
+    Ok(())
+}
+
+/// Install ready managed results at a host crossing or between guest turns.
+/// The idle fast path is one atomic load; it allocates nothing and never locks
+/// the completion queue. Manual background queues are unaffected.
+pub fn poll_tier_up<T: crate::embedding::Host>(
+    store: &mut impl wasmtime::AsContextMut<Data = T>,
+) -> Result<usize> {
+    poll(store, false)
+}
+
+/// Finish pending managed work at the end of a turn. Waits for worker compiles,
+/// installs results, and dispatches remaining coalesced batches until drained.
+pub fn finish_tier_up<T: crate::embedding::Host>(
+    store: &mut impl wasmtime::AsContextMut<Data = T>,
+) -> Result<usize> {
+    poll(store, true)
+}
+
+fn poll<T: crate::embedding::Host>(
+    store: &mut impl wasmtime::AsContextMut<Data = T>,
+    finish: bool,
+) -> Result<usize> {
+    let Some(mut workers) = take_workers(store) else {
+        return Ok(0);
+    };
+    let result = (|| {
+        let mut installed = 0;
+        loop {
+            if let Some(pool) = &mut workers.pool {
+                let wait = finish || workers.deterministic;
+                if !wait && !pool.ready.load(Ordering::Acquire) {
+                    break;
+                }
+                // Clear before draining: a concurrent producer can only leave
+                // a harmless spurious true flag, never a lost notification.
+                pool.ready.store(false, Ordering::Release);
+                while pool.outstanding != 0 {
+                    let completion = if wait {
+                        pool.results.recv().ok()
+                    } else {
+                        pool.results.try_recv().ok()
+                    };
+                    let Some((ticket, result)) = completion else {
+                        ensure!(!wait, "tier-up workers disconnected");
+                        break;
+                    };
+                    pool.outstanding -= 1;
+                    match result {
+                        Ok(compiled) => {
+                            installed += usize::from(install_tier_up(store, compiled)?);
+                        }
+                        Err(error) => {
+                            cancel_tier_up(store, ticket);
+                            if crate::lazy::stats() {
+                                eprintln!("ferroscript-tier-up: {error:#}");
+                            }
+                        }
+                    }
+                }
+            }
+            dispatch_to(store, &mut workers)?;
+            if !finish
+                || workers
+                    .pool
+                    .as_ref()
+                    .is_none_or(|pool| pool.outstanding == 0)
+            {
+                break;
+            }
+        }
+        Ok(installed)
+    })();
+    put_workers(store, workers);
+    result
+}

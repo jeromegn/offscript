@@ -1015,6 +1015,7 @@ const READ_BODIES: &[&str] = &[
     "new_static_string",
     "fs_call_explicit",
     "ToInt32",
+    "fs_number_int32",
     "add",
     "sub",
     "mul",
@@ -1831,7 +1832,7 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     // parallel lanes can invalidate their caches without replacing this tag.
     digest.update(b" tier0-landed-small-script-3a6697e7-0-v14\0");
     if let Some(threshold) = lazy.tier_threshold {
-        digest.update(b" tier0-oxc-eval-native-trees-v118-hv2-split-reads\0");
+        digest.update(b" tier0-landed-hints-v2-aa2b346a-0-v122\0");
         digest.update(threshold.to_le_bytes());
     } else {
         digest.update(b" ordinary-lazy-oxc-full-check-array-targets-v11-hv2-split-reads\0");
@@ -3521,6 +3522,15 @@ impl Runtime {
         } else { request };
         self.compile_dynamic_tracked(request, true, independent, Some(lazy))
     }
+    pub(crate) fn compile_native_lazy_eval(&self, request: &DynamicRequest) -> std::result::Result<CompiledLazyUnit, DynamicError> {
+        if request.in_with || !request.parameters.is_empty() {
+            return self.compile_dynamic_tracked(request, false, false, None);
+        }
+        let lazy = crate::lazy::LazyOptions::from_env().map_err(|error| DynamicError::Unsupported(error.to_string()))?;
+        self.compile_dynamic_tracked(request, false, false, Some(&crate::lazy::LazyOptions {
+            tier_threshold: None, ..lazy
+        }))
+    }
     pub(crate) fn compile_tiered_eval(&self, request: &DynamicRequest, threshold: u32) -> std::result::Result<CompiledLazyUnit, DynamicError> {
         self.compile_dynamic_tracked(request, false, false, Some(&crate::lazy::LazyOptions {
             tier_threshold: Some(threshold), batch_bytes: 1, ..Default::default()
@@ -3563,12 +3573,17 @@ impl Runtime {
             let arena = crate::preparation_memory::Arena::new();
             let script = if !request.in_with && lazy.is_some_and(|policy| policy.tier_threshold.is_some_and(|t| t != 0)) {
                 crate::oxc_native::Script::prepare_tiered_eval(&arena, &request.body, context)
+            } else if lazy.is_some_and(|policy| policy.tier_threshold.is_none()) {
+                crate::oxc_native::Script::prepare_native_lazy_eval(&arena, &request.body, context)
             } else {
                 crate::oxc_native::Script::prepare_eval(&arena, &request.body, context)
             }.map_err(|error| if error.is::<crate::oxc_native::Syntax>() {
                 DynamicError::Syntax(error.to_string())
             } else { unsupported(error) })?;
             if let Some(script) = script {
+                // Value-only evals have nothing to defer. Keep the ordinary
+                // unit path instead of allocating lazy bookkeeping for them.
+                let lazy = lazy.filter(|policy| policy.tier_threshold.is_some() || script.catalog.functions.len() > 1);
                 let text = Text { parsed: &request.body, shown: None };
                 return compile_dynamic_unit(self, request, Unit::OxcScript(script, &arena), text,
                     Interner::default(), track, relocatable, lazy).map_err(unsupported);
@@ -3883,10 +3898,16 @@ fn compile_dynamic_unit(
                     translator.oxc_lazy_candidates = time("eval lazy selection", || crate::lazy::oxc::select_eval(
                         &script.catalog, bodies, text.parsed, source_identity, options, &mut translator.interner, &mut selection));
                 }
+            } else if matches!(request.kind, DynamicKind::Eval | DynamicKind::DirectEval)
+                && !request.in_with && request.parameters.is_empty() && options.tier_threshold.is_none() {
+                let source_identity = script.source_identity();
+                identity = Some(source_identity);
+                translator.oxc_lazy_candidates = time("eval native lazy selection", || crate::lazy::oxc::select_dynamic(
+                    &script.program, &script.catalog, text.parsed, source_identity, options, &mut translator.interner, &mut selection));
             } else if matches!(request.kind, DynamicKind::Eval | DynamicKind::DirectEval | DynamicKind::ScopedFunction) {
-                // Ordinary lazy batches cannot reconstruct an eval/with
-                // caller's dynamic scope. The compatibility lowerer kept
-                // these bodies eager too.
+                // Contextual eval and unsupported tiered trees retain
+                // eager bodies. Native lazy selection above only uses
+                // contexts the ordinary selector can preserve.
                 selection.nested.push(false);
             } else {
                 let source_identity = script.source_identity();
@@ -4028,7 +4049,7 @@ fn compile_dynamic_unit(
         time("local slots", || crate::local_slots::run_final(&mut module));
         time("late cleanup", || crate::late_cleanup::run(&mut module))?;
     }
-    let interpreted_root = if request.kind != DynamicKind::Script && shared {
+    let interpreted_root = if request.kind != DynamicKind::Script && shared && tier_policy.is_some() {
         time("tier0 eval root", || crate::tier0::eval_root(&mut module))?
     } else { None };
     let eval_root = interpreted_root.filter(|_| module.unit_initializers.is_empty()
@@ -4597,6 +4618,10 @@ struct Built {
     manifest: std::sync::Arc<Manifest>,
 }
 
+/// A validated runtime image/manifest transferred from automatic native link
+/// selection to its compiler thread. Contains no thread-local instruction IR.
+pub(crate) struct NativeRuntimeSeed(std::sync::Arc<Built>);
+
 /// A temporary borrow of immutable runtime bytes during native compilation.
 /// The shared owner keeps cacheless builds alive without cloning their Wasm.
 enum RuntimeBytes {
@@ -4748,6 +4773,13 @@ pub(crate) fn runtime_metadata(variant: Variant, options: crate::JavascriptOptio
 }
 
 fn runtime_view(variant: Variant, options: crate::JavascriptOptions, keep_wasm: bool) -> Result<std::rc::Rc<Runtime>> {
+    runtime_view_seeded(variant, options, keep_wasm, None)
+}
+
+fn runtime_view_seeded(
+    variant: Variant, options: crate::JavascriptOptions, keep_wasm: bool,
+    seed: Option<NativeRuntimeSeed>,
+) -> Result<std::rc::Rc<Runtime>> {
     let configuration = (variant, option_bits(options));
     let key = (variant, configuration.1, keep_wasm);
     if let Some(runtime) = RUNTIMES.with(|cache| cache.borrow().get(&key).cloned()) {
@@ -4759,6 +4791,7 @@ fn runtime_view(variant: Variant, options: crate::JavascriptOptions, keep_wasm: 
     };
     let mut own = None;
     let shared = slot.get_or_init(|| {
+        if let Some(seed) = seed { return Ok(seed.0); }
         let _building = BUILDING.lock().unwrap_or_else(|error| error.into_inner());
         let (mut runtime, image) = match load(variant, options, keep_wasm) {
             Some(runtime) => runtime,
@@ -5039,6 +5072,116 @@ pub fn cached_program_module(
         crate::script_sources::register_unhashed(source);
     }
     Some(module)
+}
+
+/// Strict native TypeScript has a separate source namespace: the same text
+/// compiled in checked-JavaScript mode must never satisfy this lookup. The
+/// executable identity covers the compiler and embedded runtime; the engine
+/// identity covers target/configuration compatibility. Files share the private
+/// unit cache's 512 MiB bound and atomic publication, without retaining Modules
+/// or source text in a process-global cache.
+pub(crate) fn native_program_module(
+    engine: &wasmtime::Engine, source: &str, linked: Option<bool>,
+) -> Result<(wasmtime::Module, Option<wasmtime::Module>)> {
+    let files = FileStore::open();
+    // Hash source/configuration once, even if automatic selection probes both
+    // link modes. No source, Module or readiness decision survives this call.
+    let identity = unit_tokens().map(|(_, current)|
+        (current, format!("{}-{:016x}", sha256(source.as_bytes()), engine_hash(engine))));
+    let name = |linked| identity.as_ref().map(|(current, suffix)| format!(
+        "unit-native-ts-v2-u{VERSION}{current}-{}-{suffix}.cwasm",
+        if linked { "runtime" } else { "whole" }));
+    let cached = |linked| map_native(engine, files.as_ref()?, &name(linked)?);
+    let reused = |module, runtime| {
+        crate::load_timings::note("native TypeScript: mapped from the cache");
+        Ok((module, runtime))
+    };
+    let automatic = linked.is_none();
+    let mut runtime = None;
+    let mut seed = None;
+    let linked = match linked {
+        Some(linked) => linked,
+        None => {
+            if let Some(module) = cached(false) { return reused(module, None); }
+            if let Some(module) = cached(true) {
+                if let Some(runtime) = runtime_id(&module)
+                    .and_then(|id| cached_script_runtime_module(engine, files.as_ref(), &id))
+                { return reused(module, Some(runtime)); }
+                false
+            } else {
+                // Loading metadata is read-only and never builds a missing runtime.
+                // Require mapped compatible code, not just a manifest or an
+                // unrelated precompiled configuration. A linked source hit above
+                // already tried its runtime, so never decode metadata again there.
+                if let Some((metadata, image)) = load(Variant::Script, crate::JavascriptOptions::default(), false) {
+                    runtime = cached_script_runtime_module(engine, files.as_ref(), &metadata.manifest.id);
+                    if runtime.is_some() {
+                        seed = Some(NativeRuntimeSeed(std::sync::Arc::new(Built {
+                            baseline: metadata.shared_baseline, lookups: metadata.lookups,
+                            wasm: image, manifest: metadata.manifest,
+                        })));
+                    }
+                }
+                runtime.is_some()
+            }
+        }
+    };
+    // Automatic selection has already checked this link mode's source cache.
+    if !automatic {
+        if let Some(module) = cached(linked) { return reused(module, None); }
+    }
+    crate::load_timings::note(if linked { "native TypeScript: runtime linking" } else { "native TypeScript: whole linking" });
+    let artifact = crate::timings::time("native TypeScript prepare", || {
+        crate::compile_native_with_link(source, linked, seed)
+    })?;
+    let module = crate::timings::time("Wasmtime compile", || wasmtime::Module::new(engine, &artifact.wasm))
+        .map_err(|error| anyhow::anyhow!("{error:#}"))?;
+    if let (Some(files), Some(name)) = (&files, name(linked)) {
+        if let Ok(bytes) = crate::timings::time("native TypeScript serialize", || module.serialize()) {
+            if bytes.len() as u64 <= NATIVE_LIMIT {
+                let _ = files.write(&name, &bytes);
+                if let Some((owner, current)) = build_tokens() {
+                    files.retire(&owner, &current);
+                }
+            }
+        }
+    }
+    Ok((module, runtime))
+}
+
+/// Probe only native code already present for this exact runtime and engine.
+/// Unlike script_runtime_module this never compiles on a cache miss. The caller
+/// carries a hit into execution rather than mapping the same code twice.
+fn cached_script_runtime_module(
+    engine: &wasmtime::Engine, files: Option<&FileStore>, id: &str,
+) -> Option<wasmtime::Module> {
+    let options = crate::JavascriptOptions::default();
+    if crate::precompiled::available() {
+        if let Some(module) = crate::precompiled::module(engine, &runtime_key(Variant::Script, options, id)) {
+            return Some(module);
+        }
+    }
+    map_native(engine, files?, &precompiled::private_runtime_name(engine, Variant::Script, options, id)?)
+}
+
+/// Lower the proven native IR into an ordinary linked unit. Reusing the same
+/// baseline/partitioner keeps the runtime type, name and global ABI identical
+/// to JavaScript units, including precompiled runtime distributions.
+pub(crate) fn compile_native_unit(
+    program: &crate::ir::Program, seed: Option<NativeRuntimeSeed>,
+) -> Result<crate::Artifact> {
+    let options = crate::JavascriptOptions::default();
+    // Reuse the ordinary per-configuration slot, including its shared native
+    // view across later compiler threads. Only its first initialization may
+    // consume readiness metadata; no extra cache or retention root is added.
+    let runtime = match seed {
+        Some(seed) => runtime_view_seeded(Variant::Script, options, false, Some(seed))?,
+        None => runtime_metadata(Variant::Script, options)?,
+    };
+    let mut translator = runtime.baseline()?.fork_unit(Interner::default());
+    detach_runtime_bodies(&mut translator.module);
+    crate::lower::lower_native(program, &mut translator)?;
+    finish_unit(translator, &runtime, runtime.baseline_globals()?, None, None, &[], None)
 }
 
 /// Prepare fixed tier-0 entry code alongside the shared runtime/engines. This

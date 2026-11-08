@@ -1737,6 +1737,9 @@ pub fn enable<T: crate::embedding::Host>(
     global
         .set(&mut *store, wasmtime::Val::FuncRef(Some(compiler)))
         .map_err(convert)?;
+    if std::env::var("FERROSCRIPT_TIER_ASYNC").as_deref() == Ok("1") {
+        background::enable_from_env(store, None)?;
+    }
     Ok(())
 }
 
@@ -1902,6 +1905,7 @@ fn compile<T: crate::embedding::Host>(
         (state.runtime, state.variant, state.options)
     };
     caller.data_mut().runtime_charge(0).map_err(|e| Failure::Trap(anyhow::anyhow!("{e:#}")))?;
+    background::poll_tier_up(caller)?;
     let kind_and_flags = kind;
     let flags = kind >> 8;
     if kind & 0xff == crate::lazy::LAZY_KIND {
@@ -4006,6 +4010,12 @@ fn insert_name(data: &mut [u8], index: usize, size: usize, offset: u32, length: 
 
 type Reply = std::result::Result<crate::units::CompiledLazyUnit, DynamicError>;
 
+/// Opt-in native-only deferral; never enables interpretation or tiering.
+fn native_lazy_eval() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("FERROSCRIPT_LAZY_EVAL").is_ok_and(|value| value == "1"))
+}
+
 /// Compile on a compiler thread (`units::on_compiler_thread`), which has the
 /// compiler's large stack and keeps its runtime view between requests,
 /// shared with the process's other compiles.
@@ -4018,6 +4028,9 @@ fn compiler(
     crate::units::on_compiler_thread(|| {
         crate::units::runtime_metadata(variant, options).map(|runtime| match threshold {
             Some(threshold) => runtime.compile_tiered_eval(request, threshold),
+            None if native_lazy_eval() && options.optimize_function_tables
+                && matches!(request.kind, DynamicKind::Eval | DynamicKind::DirectEval) =>
+                runtime.compile_native_lazy_eval(request),
             None => runtime.compile_dynamic(request).map(|unit| crate::units::CompiledLazyUnit {
                 unit, dependencies: Vec::new(), lazy_program: None, lazy_sites: Vec::new(), eval_root: None,
             }),
