@@ -18,7 +18,33 @@
 //! descriptor table in front of them would change the speed of unrelated
 //! property lookups (it moved two Zoo workloads by 12% and 17%).
 
-use boa_ast::{Position, Span};
+/// One-based line and Unicode scalar column in source text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Position {
+    line: std::num::NonZeroU32,
+    column: std::num::NonZeroU32,
+}
+impl Position {
+    pub fn new(line: u32, column: u32) -> Self {
+        Self { line: std::num::NonZeroU32::new(line).expect("zero source line"),
+            column: std::num::NonZeroU32::new(column).expect("zero source column") }
+    }
+    pub const fn line_number(self) -> u32 { self.line.get() }
+    pub const fn column_number(self) -> u32 { self.column.get() }
+}
+
+/// Source range used by frontend-independent reflection metadata.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Span { start: Position, end: Position }
+impl Span {
+    pub fn new(start: Position, end: Position) -> Self {
+        assert!(start <= end);
+        Self { start, end }
+    }
+    pub const fn start(self) -> Position { self.start }
+    pub const fn end(self) -> Position { self.end }
+}
+
 use std::collections::HashMap;
 use std::num::NonZeroU32;
 use tarnik_ast::{WatInstruction as W, WatModule};
@@ -212,28 +238,33 @@ impl FunctionSources {
 
     /// The placeholder operand for the function written at `span`, which takes
     /// `arity` parameters before the first default or rest parameter.
-    pub(crate) fn placeholder(&mut self, table: &mut SourceTable, span: Span, arity: i32) -> i32 {
+    pub(crate) fn placeholder(&mut self, table: &mut SourceTable, span: impl Into<Span>, arity: i32) -> i32 {
+        let span = span.into();
         self.placeholder_kind(table, span, arity, None)
     }
 
-    pub(crate) fn template_offset(&mut self, position: Position) -> u32 {
+    pub(crate) fn template_offset(&mut self, position: impl Into<Position>) -> u32 {
+        let position = position.into();
         let unit = self.offsets.get_or_insert_with(|| Offsets::new(&self.source)).unit(position);
         self.fragment.map_or(unit, |(prefix, base, _)| base + unit.saturating_sub(prefix))
     }
 
-    pub(crate) fn byte_range(&mut self, span: Span) -> (u32, u32) {
+    pub(crate) fn byte_range(&mut self, span: impl Into<Span>) -> (u32, u32) {
+        let span = span.into();
         let offsets = self.offsets.get_or_insert_with(|| Offsets::new(&self.source));
         (offsets.byte(&self.source, span.start()), offsets.byte(&self.source, span.end()))
     }
 
     /// Original syntax for a native island owner. Borrow until its compact
     /// island facts have been collected; never clone the complete script.
-    pub(crate) fn function_text(&mut self, span: Span) -> Option<&str> {
+    pub(crate) fn function_text(&mut self, span: impl Into<Span>) -> Option<&str> {
+        let span = span.into();
         let (start, end) = self.byte_range(span);
         self.source.get(start as usize..end as usize)
     }
 
-    pub(crate) fn lazy_placeholder(&mut self, table: &mut SourceTable, span: Span, arity: i32, id: NonZeroU32) -> i32 {
+    pub(crate) fn lazy_placeholder(&mut self, table: &mut SourceTable, span: impl Into<Span>, arity: i32, id: NonZeroU32) -> i32 {
+        let span = span.into();
         self.placeholder_kind(table, span, arity, Some(id))
     }
 

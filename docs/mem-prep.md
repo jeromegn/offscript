@@ -1,119 +1,115 @@
-# Compact streaming body name indexes
+# Isolate jawsm's Boa frontend (WP3)
 
-Session base: `da5807df`, merged from `test262/trunk` at session start.
-Frozen published-main binaries: `c2a4eaae`. Receipt directory:
-`target/mem-prep-stream-cost/`; selected variant: `index-only`.
+Base: `ee320280`. Merged `test262/trunk` at session start (`56e02f2f`)
+and again before final validation (`ee320280`), without conflicts.
 
-## Cost and ownership
+## Change and deletion boundary
 
-Every emitted symbolic name probes a body-local index. Previously, streaming
-kept an owned `CompactString` key plus its ID in that index, while `Body.names`
-already owned the same spelling. Heap-backed spellings allocated twice;
-misses also performed separate lookup and insertion. The growing table lived
-across all statement groups, overlapping semantic/catalog scratch.
+`vendor/jawsm/src/boa_lowering.rs` owns every jawsm Boa AST reference:
+script entry points, syntax visitors/lowering, lazy compatibility outlining,
+argument-forwarding recognition, global-name analysis, and the class/creation
+compatibility bridge formerly in `oxc_classes.rs`.
 
-The index now stores only `u32` IDs. Collisions compare exact bytes through
-`Body.names`; growth hashes those existing names. Misses use one entry lookup.
-Short ASCII comparisons read the packed word without UTF-8 validation. The
-body remains the sole spelling owner; no AST or borrowed statement name escapes.
-The table and capture bookkeeping drop before completed-body compaction.
+Jawsm's default `boa-fallback` feature enables that module and optional
+`boa_ast` dependency. Jawsm did not directly depend on `boa_parser`.
+Shared translator state, Oxc lowering, shape facts and Wasm emission remain
+available without the feature. `lazy::BodyKey`, its legacy lookup table,
+class source overrides, body scopes and Annex B compatibility scopes are gated.
 
-IDs and insertion order are unchanged. `Body.names` must remain append-only
-while the index is live. Each index belongs to one preparation transaction;
-there is no new cache, global root, source copy or retained runtime index.
-The serialized body/unit format is unchanged, so no cache identity bump is needed.
-Body-owned names, other semantic/catalog indexes and emitted data remain costs.
+The shared emitter uses a jawsm-owned symbol wrapper and `IdentifierName`.
+Boa implements that trait inside the optional module. Source reflection uses
+jawsm-owned `Position`/`Span`; conversion from Boa stays in the optional module.
+Direct-eval setup emits the same `this` sequence directly instead of creating
+a synthetic Boa expression. No serialized format or lazy-cache identity changes.
 
-## Measurements
+Cross-lane changes required for this boundary: moved the Boa bridge out of
+`oxc_classes.rs`, exposed its shared shape fields/helper within the crate, and
+added four cfg guards around saved compatibility state in `oxc_creations.rs`.
+No Oxc lowering algorithm changes. Two stale test-only `String`/`Name`
+conversions in `await_keyword_transformer.rs` were fixed to compile jawsm
+unit tests; runtime code in that file is unchanged. The moved resource fixture
+now uses a valid initializer in a block and checks Script-level rejection,
+matching the existing preflight rules.
 
-CPU **14**, prescribed lock held; one compiler/Rayon thread. Builds and tests
-excluded CPU 14 and sibling 30. Fixed runtimes/engines warm, script units cold.
-Profile: root opt-level 3, thin LTO, 16 CGUs, assertions/overflow checks off;
-dependency profile overrides unchanged (`cargo-profile.sh` in the receipt).
-Probe uses system malloc; CLI uses jemalloc. Published main is a separate
-source/build baseline; only the alternating local pair isolates this patch.
+Root Ferroscript still depends directly on Boa and enables jawsm's default
+feature. WP1/WP2 must finish their callers and dependency wiring before the
+whole engine can disable/remove Boa. This change independently builds jawsm
+without any Boa crate.
 
-Five alternating preparation pairs, Bowser configuration, instructions in G:
+## Cost model
 
-| Source | Local before | Branch | Published main | QuickJS-NG |
-| --- | ---: | ---: | ---: | ---: |
-| base | 0.880327 | 0.880995 | 0.867661 | 1.587880 |
-| TypeScript | 1.297588 | 1.297182 | 1.274482 | 2.250810 |
+This is a deletion seam, not a claimed default-build runtime optimization.
+Default translator containers, source ownership, AST lifetimes and emitted
+instruction ordering stay unchanged. Positions have two nonzero u32 fields;
+a span has two positions, matching the previous compact representation.
+The feature-off consumer also asserts their sizes at compile time (8/16 bytes).
+Conversions and identifier trait calls allocate nothing; dispatch is static.
+Feature-off builds omit the four Boa-only translator fields and frontend code.
+No cache, root, queue, per-element conversion loop or source clone was added.
+Removing the remaining dependency graph should lower fixed code/build cost;
+RSS improvements require measurement after WP4, particularly because ordinary
+Oxc preparation already avoids fallback parsing.
 
-Local instruction effect: **+0.076% base /
--0.031% TS**. Three fresh main-paired runs put
-branch at 0.881049 / 1.297135G:
-**+1.54% /
-+1.78%** versus published main.
-The remaining preparation instruction gap is not closed.
+## Validation and measurements
 
-Preparation-window faults: **7,188 -> 7,083 base**,
-**11,123 -> 11,155 TS**. Base stream-pass faults fall **3,146 -> 3,019**.
-Total-window cycles: **483.001 -> 483.271M / 788.888 -> 783.161M**;
-seconds: **.110656 -> .110402 / .179172 -> .178338**. These do not establish a
-causal wall-time win. Linked Wasm remains **285,282 / 355,904 bytes**;
-diagnostics confirm identical one-pass streaming statistics, no fallback.
+Receipts: `target/mem-prep/` (local scratch, not committed).
 
-Seven-run `tools/vs-quickjs.py`: median wall seconds / least peak MiB /
-median process faults. QuickJS preparation is compile-only. Wall batches are
-sequential; compare their absolute values without attributing timing changes.
+- Jawsm feature-off library check: passed through a minimal scratch consumer
+  with `jawsm = { path = ".../vendor/jawsm", default-features = false }`.
+  Its Cargo tree contains **zero Boa packages** (unused patch warnings excluded).
+- Jawsm `boa_ast`/`boa_parser` references outside `boa_lowering.rs`: **zero**.
+  Engine `src/` still has 90 `boa_ast` occurrences in 7 WP1/WP2 files.
+- Root library: 461 passed, 22 ignored, zero failures.
+- Focused `tests/js` in default/unoptimized configurations: 12 passed.
+- `FERROSCRIPT_CHECK_ENCODE=1` tier-0 selection at threshold 2: 18 cases,
+  157 interpreter entries, 49 compilations, zero failures.
+- Encode-checked independently linked selection at `inf`: 18 cases, zero
+  regressions, zero heat promotions or first-use/call native compilations.
+- Filters: source positions, native/direct eval (including retention), tagged
+  templates, shared source sites, arrow super, field names, contextual ranges.
+- Moved jawsm resource-declaration unit tests: 2 passed.
+- Test262 direct eval + tagged templates: 384 variants per configuration;
+  378 pass / 6 existing failures in both default and unoptimized modes,
+  identical to the supplied main CLI, with zero lost passes/status changes.
+- Final metrics use release-profile probes/CLI on CPU 15 with its prescribed
+  lock, one compiler/Rayon thread, warm fixed runtimes and cold script units.
+  Work paths are absolute; a rejected relative-path RSS trial rebuilt the
+  fixed runtime and is excluded, as is an earlier mismatched-profile trial.
 
-| Workload | Branch before | Branch | Published main | QuickJS-NG |
+Release measurements against published main `ee320280`, main -> candidate
+(3 counter runs / 5 RSS runs; instructions/cycles are preparation-window medians,
+RSS is the least whole-process high-water mark; faults/CPU are process medians):
+
+| Bowser source | Instructions G | Peak RSS MiB | Minor faults | User+sys ms |
 | --- | --- | --- | --- | --- |
-| print(0) | 0.011 / 29.0 / 1692 | 0.009 / 31.0 / 1612 | 0.009 / 29.0 / 1619 | 0.002 / 3.5 / 260 |
-| base | 0.114 / 58.3 / 10074 | 0.117 / 59.0 / 10055 | 0.110 / 58.8 / 10088 | 0.144 / 35.0 / 8631 |
-| TypeScript | 0.178 / 80.4 / 17384 | 0.175 / 80.3 / 17248 | 0.173 / 81.2 / 17586 | 0.214 / 66.2 / 16665 |
-| page | 0.139 / 66.3 / 11724 | 0.137 / 66.1 / 11588 | 0.150 / 64.1 / 11533 | 0.154 / 35.2 / 8679 |
+| base.js | 0.860966 -> 0.860985 | 58.47 -> 59.18 | 10,039 -> 9,990 | 133.5 -> 131.3 |
+| typescript.js | 1.267386 -> 1.267382 | 79.73 -> 80.61 | 17,104 -> 17,062 | 199.2 -> 197.2 |
 
-Nine alternating whole-process RSS runs, least MiB / median minor faults:
+Cycles: base 468.1M -> 473.8M; TypeScript 771.1M -> 774.2M. Phase faults:
+7,083 -> 7,083 and 11,094 -> 11,088. Instructions differ by <0.01%; these
+RSS/timing deltas establish no runtime memory win. Small floor RSS is
+28.66 -> 29.26 MiB (below the host's ~3 MiB noise threshold); faults 1,644 -> 1,609.
 
-| Source | Before | Branch |
-| --- | ---: | ---: |
-| base | 58.83 / 10,093 | 60.28 / 10,069 |
-| TypeScript | 80.62 / 17,373 | 81.26 / 17,276 |
+Wasm sizes are identical: base 285,282 B; TypeScript 355,904 B. Both native
+shells remain 4,096 B. Host ELF text/data/bss total changes: probe +4,080 B,
+CLI -8,216 B.
 
-**No resident-memory reduction is demonstrated.** Base process-fault saving is
-small (19 in head-to-head, 24 interleaved). TS saves **136 / 97** faults in the
-two batches; page saves **136**. The RSS and fault gaps to QuickJS remain.
-Small-process RSS differences are within the host's known noise.
+Head-to-head (`vs-quickjs.py`, 5 runs): base 0.124 / 0.159 s, TypeScript
+0.200 / 0.235 s, page 0.155 / 0.172 s (Ferro / QuickJS-NG). Page peak RSS
+65.4 / 35.1 MiB; faults 11,427 / 8,680. Remaining memory gap is not solved
+by this structural change.
 
-Five-run page instructions: **1.180535 -> 1.181307G (+0.065%)**;
-main **1.156575G**, QuickJS **1.658278G**. Page outputs match across Ferro binaries.
-Page perf-window faults: **11,045 -> 10,908**. Native ELF `.text` changes
-**-896 / -29,632 bytes** (probe/CLI),
-`.rodata` **+768 / +768**;
-files **+16,552 / +17,608 bytes**. Fixed native code, temporary
-index storage and resident process peaks are separate measurements.
+The scratch consumer declares an empty `test262-cache` feature because the
+required agent build wrapper always supplies that feature. Builds still use
+`scripts/agent-cargo.sh`; Cargo lock generation/tree inspection do not build.
 
-A fixed-size short-comparison variant produced no material instruction benefit
-and increased native code; it was discarded. Its receipts and frozen binaries
-remain alongside the selected `*-index-only` receipts. `selected-variant.json`
-and `binaries.sha256.index-only` identify the final measured/tested artifacts.
+Suggested Test262 merge selections: `language/eval-code/direct` and
+`language/expressions/tagged-template`. Full corpora and broader Test262 remain
+the integrator's checkpoint responsibility under the lane rules.
 
-## Correctness and handoff
+## Risk and next step
 
-- Streaming unit tests: **3 passed**, including the whole-file catalog/name oracle.
-- Filtered `tier0-stream`, encode-checked at 2: **26 cases**, **288 interpreter
-  entries / 64 compilations / zero failures**.
-- Independently linked name-index fixture at `inf`: **2 cases, zero regressions**;
-  no-native-compilation-below-threshold assertions pass.
-- One-statement groups, encode-checked at 2: **2 cases, zero failures**.
-- Ordinary name-index regression: **2/2 passed**, default and unoptimized.
-- Cold automatic streaming, groups **128 and 1**: exact stdout, empty stderr;
-  opt-in diagnostics confirm **lists=2 / functions=4 / fallback=none**.
-- Test262 selections below: **42/42 variants, 21 files, at both settings**,
-  forced root streaming and threshold 2, using the frozen selected CLI.
-  [Optimized record](../tests/test262-progress/613f7268890235cb08f857c643eb725ad935d9832334a1eb327d771c25fdf317.json).
-
-The extended regression covers table growth, decoded aliases, Unicode, empty
-and embedded-NUL keys, seven/eight-byte boundaries, hoists and property order.
-An initially misplaced filter launched an unfiltered lib run; it was stopped
-and all intended focused checks reran. No completed checkpoint gate is claimed.
-The LTO ordinary-test build hit its 4 GiB scope twice with four jobs; one job
-succeeded. Build-memory incidents are excluded from runtime memory results.
-
-Integrator selections: `language/expressions/property-accessors` and
-`annexB/language/function-code/block-decl-var`.
-
-Next: close the measured main-instruction gap and refresh fault attribution
-before a larger memory change. Preserve the append-only body-name contract.
+The primary risk is a missed shared API behind the feature boundary, rather
+than an intentional behavior change. Both feature configurations are checked.
+Keep the feature enabled until WP1/WP2 remove fallback callers; then remove the
+module, cfg-only state, public compatibility reexports and Boa dependency.
