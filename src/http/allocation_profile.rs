@@ -1,9 +1,10 @@
 //! Diagnostic-only allocation-site counters for the pinned flat WAT emitter.
-//! Byte counts include Wasmtime 50 copying-GC headers and 16-byte alignment.
+//! Byte counts follow the vendored copying-GC headers and alignment.
 //! These measure allocation traffic, not the surviving live set or RSS.
 use anyhow::{Context, Result, bail, ensure};
 use std::collections::BTreeMap;
 use std::fmt::Write;
+use wasmtime_environ::copying::{ALIGN, HEADER_SIZE, MIN_OBJECT_SIZE};
 
 #[derive(Debug)]
 enum Expr {
@@ -101,7 +102,8 @@ fn layouts(wat: &str) -> Result<BTreeMap<String, Layout>> {
         }
         let layout = match def.first().and_then(Expr::atom) {
             Some("struct") => {
-                let mut size = 16;
+                let mut size = u64::from(HEADER_SIZE);
+                let mut alignment = u64::from(ALIGN);
                 for field in &def[1..] {
                     let field = field.list().context("struct field")?;
                     ensure!(
@@ -113,15 +115,16 @@ fn layouts(wat: &str) -> Result<BTreeMap<String, Layout>> {
                             continue;
                         }
                         let bytes = storage(ty)?;
+                        alignment = alignment.max(bytes);
                         size = align(size, bytes) + bytes;
                     }
                 }
-                Layout::Struct(align(size.max(20), 16))
+                Layout::Struct(align(size, alignment).max(u64::from(MIN_OBJECT_SIZE)))
             }
             Some("array") => {
                 let element = storage(&def[1])?;
                 Layout::Array {
-                    base: align(20, element),
+                    base: align(u64::from(HEADER_SIZE) + 4, element),
                     element,
                 }
             }
@@ -239,8 +242,9 @@ pub(super) fn instrument(wat: &str) -> Result<String> {
                     }
                     writeln!(
                         out,
-                        "i64.const {element}\ni64.mul\ni64.const {}\ni64.add\ni64.const -16\ni64.and",
-                        base + 15
+                        "i64.const {element}\ni64.mul\ni64.const {}\ni64.add\ni64.const -{}\ni64.and",
+                        base + u64::from(ALIGN) - 1,
+                        ALIGN
                     )?;
                 }
             }
@@ -307,9 +311,9 @@ mod tests {
                     .unwrap()
             })
             .sum();
-        assert_eq!(total, 160);
+        assert_eq!(total, 112);
         let census = store.gc_heap_object_statistics().unwrap();
-        assert_eq!(census.iter().map(|(_, _, bytes)| bytes).sum::<u64>(), 160);
+        assert_eq!(census.iter().map(|(_, _, bytes)| bytes).sum::<u64>(), total as u64);
         assert_eq!(census.iter().map(|(_, count, _)| count).sum::<u64>(), 4);
         store.gc(None).unwrap();
         assert!(store.gc_heap_object_statistics().unwrap().is_empty());
