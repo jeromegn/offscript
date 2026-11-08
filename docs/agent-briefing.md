@@ -4,8 +4,9 @@ Read this, `AGENTS.md` and `docs/agent-workflow.md` before starting a lane.
 
 ## How a script becomes Wasm
 
-1. `vendor/boa-parser` parses the source (`vendor/boa-ast` holds the AST).
-2. `vendor/jawsm/src/lib.rs` (`WasmTranslator`) lowers the AST to a Wasm GC
+1. `vendor/oxc_parser` parses the source. Oxc semantic analysis supplies
+   binding facts for the engine-owned function catalog and tiered bytecode.
+2. `vendor/jawsm/src/oxc.rs` (`WasmTranslator`) lowers native syntax to a Wasm GC
    module in the tarnik AST (`vendor/tarnik-ast`). Generators, async functions
    and `await` are later rewritten by the transformers beside it
    (`generator_functions_transformer.rs`, `async_functions_transformer.rs`, ...);

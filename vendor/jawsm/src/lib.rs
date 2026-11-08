@@ -160,9 +160,6 @@ fn validate_derived_constructor_returns(instructions: &mut InstructionsList, sup
 pub mod async_functions_transformer;
 mod finally;
 mod function_source;
-#[doc(hidden)]
-#[cfg(feature = "boa-fallback")]
-pub use boa_lowering::global_names;
 pub use function_source::{ShownSource, SourceTable, resolve as resolve_function_sources,
     resolve_lazy as resolve_lazy_function_sources, resolve_placed as resolve_function_sources_placed, script_identity};
 /// Placement of function source descriptors at an earlier version's addresses.
@@ -170,10 +167,6 @@ pub mod source_placement {
     pub use crate::function_source::{Position, Span};
     pub use crate::function_source::{Placed, Placement};
 }
-#[cfg(feature = "boa-fallback")]
-mod boa_lowering;
-#[cfg(feature = "boa-fallback")]
-pub use boa_lowering::contains_eval_identifier_for_arguments_mapping;
 pub mod await_keyword_transformer;
 pub mod generator_functions_transformer;
 pub mod hoisting_transformer;
@@ -679,10 +672,6 @@ pub struct WasmTranslator {
     /// global environment, so it starts there (`fs_global_get`) instead of
     /// walking every enclosing environment.
     nested_names: Option<HashSet<Sym>>,
-    /// Body scope analysis of a function about to be translated, keyed by
-    /// the address of its parameter list; only that function consumes it.
-    #[cfg(feature = "boa-fallback")]
-    pending_body_scope: Option<(usize, boa_lowering::BodyScope)>,
     /// Ferroscript's optional small-call ABI; the host compiler installs its dispatcher.
     pub optimize_scalar_arguments: bool,
     pub forwarded_functions: Vec<String>,
@@ -744,10 +733,6 @@ pub struct WasmTranslator {
     /// the enclosing class scope captures a fresh environment for each eval.
     private_name_environments: Vec<Vec<(Sym, i32, i32, i32)>>,
     tier0_body_contexts: HashSet<std::sync::Arc<lazy::BodyContext>>,
-    /// Active lexical names that suppress Annex B var copies. A simple catch
-    /// BindingIdentifier is intentionally omitted under Annex B.3.5.
-    #[cfg(feature = "boa-fallback")]
-    annex_b_lexical_scopes: Vec<HashSet<boa_lowering::BoaIdentifier>>,
     /// Resource-stack locals for the lexical scopes currently being lowered.
     resource_stack_locals: Vec<tarnik_ast::Name>,
     /// Whether each active resource stack must await disposal.
@@ -776,19 +761,9 @@ pub struct WasmTranslator {
     /// context cell. Ordinary functions deliberately start a new context.
     pending_derived_arrow_context: bool,
     derived_lexical_context_frames: Vec<bool>,
-    /// The script being translated, when its source was supplied
-    /// (`translate_script_with_source`).
-    function_sources: Option<function_source::FunctionSources>,
-    /// The source range of the class whose constructor is about to be lowered:
-    /// a constructor's text is the whole class.
-    #[cfg(feature = "boa-fallback")]
-    source_override: Option<boa_lowering::BoaSpan>,
     /// The descriptors handed out to functions so far, placed by
     /// `resolve_function_sources` when the module's data is final.
     pub source_table: SourceTable,
-    /// Functions to defer, keyed by script and original source range.
-    #[cfg(feature = "boa-fallback")]
-    pub lazy_candidates: HashMap<lazy::BodyKey, lazy::LazyCandidate>,
     /// Ordinary oxc lazy candidates, indexed by byte start in the current script.
     pub oxc_lazy_candidates: HashMap<u32, lazy::OxcLazyCandidate>,
     pub lazy_script: u32,
@@ -874,8 +849,6 @@ impl WasmTranslator {
             oxc_classes: Vec::new(),
             oxc_templates: Vec::new(),
             oxc_captured: HashSet::new(),
-            #[cfg(feature = "boa-fallback")]
-            pending_body_scope: None,
             optimize_scalar_arguments: false,
             forwarded_functions: Vec::new(),
             strict: false,
@@ -902,8 +875,6 @@ impl WasmTranslator {
             with_functions: HashSet::new(),
             private_name_environments: Vec::new(),
             tier0_body_contexts: HashSet::new(),
-            #[cfg(feature = "boa-fallback")]
-            annex_b_lexical_scopes: Vec::new(),
             resource_stack_locals: Vec::new(),
             resource_stack_async: Vec::new(),
             async_function_scopes: Vec::new(),
@@ -917,12 +888,7 @@ impl WasmTranslator {
             pending_derived_super_cell: false,
             pending_derived_arrow_context: false,
             derived_lexical_context_frames: Vec::new(),
-            function_sources: None,
-            #[cfg(feature = "boa-fallback")]
-            source_override: None,
             source_table,
-            #[cfg(feature = "boa-fallback")]
-            lazy_candidates: HashMap::new(),
             oxc_lazy_candidates: HashMap::new(),
             lazy_script: 0,
             lazy_stubs: Vec::new(),
