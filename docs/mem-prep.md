@@ -1,126 +1,127 @@
-# Streaming preparation: reuse group emission scratch
+# Streaming linker name index
 
-Session base: `af30e190`, fast-forwarded from `test262/trunk` before work.
-Streaming stays automatic at 64 KiB; checked fallbacks and opt-in diagnostics
-are unchanged. No unit-format or cache-identity change.
+Session base: `058a02f0`, fast-forwarded from `test262/trunk` before work.
 
 ## Change and cost
 
-`ListEmitter` now emits an entire parser group with one `Emitter`. Previously
-it initialized emitter state and moved the growing `Body` twice for every
-ordinary statement, despite already having a bounded group. Scratch maps and
-vectors now reuse their capacity within that group. Bindings, scope bindings,
-catch names, declaration markers, temporary registers and tail-call tracking
-reset after every statement. Branch/cleanup/environment guards still run per
-statement. Creator order and class-ID remapping are preserved.
+Streaming imports each fragment name into a transaction-wide catalog. The old
+index owned a second `CompactString` for each distinct spelling, duplicating
+long-name allocations and storing a 32-byte `(CompactString, u32)` bucket.
+The linker now uses `hashbrown::HashTable<u32>` over the catalog's existing
+immutable spellings: 4 payload bytes per bucket plus control metadata.
+Entry lookup hashes a name once and compares complete spellings for collisions.
+Name IDs still follow first appearance, independent of hash-table iteration.
 
-The parser's default 128-statement limit and 128 KiB AST flush threshold are
-unchanged. An oversized statement can exceed that threshold and ends its group;
-scratch dies with the group.
-There is no new cache, retained AST root, source copy or host/Wasm crossing.
-Name tables, emitted code, catalog linking and parser work remain substantial.
+Finalization resolves global declaration IDs first, then releases the name
+index and fragment ID-remapping buffers before allocating final capture lists.
+The index lives only for preparation; there is no cache, new source copy,
+unit-format change, or host/Wasm crossing. `FERROSCRIPT_STREAM_STATS=1` reports
+name count and the index's actual allocation size. Streaming stays automatic
+at 64 KiB with the existing checked fallback.
 
-## Correctness
+The new regression exercises index growth, cross-group captures, hoists, long
+names, escaped/raw Unicode binding aliases and supplementary property names.
+It also joins the streamed versus whole-file catalog/static-name oracle.
 
-- Focused streaming parser/catalog/executable/parallel tests: **19 passed,
-  3 ignored**. The new fixture joins the whole-file catalog/static-name oracle.
-- New regression covers lexical and loop captures, catch/finally cleanup,
-  labelled abrupt completion, hoists, classes and root environments.
-- Padded automatic CLI runs pass with exact stdout and empty stderr at default
-  and one-statement group sizes. Diagnostic run: **lists=2, fallback=none**.
-- Encode-checked filtered `tier0-stream` corpus at threshold 2: **20 cases,
-  232 interpreter entries, 50 native compilations, zero failures**.
-- Independently linked filtered corpus at `inf`: **20 cases, zero regressions**,
-  with no native compilation or promotion below the threshold.
-- One-statement groups, encode-checked at 2: **20 cases, 232 interpreter
+## Validation
+
+- Focused streaming executable/catalog/early-error unit tests: **3 passed**.
+  The new fixture passes the whole-file catalog/static-name oracle.
+- Filtered `tier0-stream` encode-checked corpus at threshold 2: **22 cases,
+  242 interpreter entries, 52 native compilations, zero failures**.
+- Filtered independently linked corpus at `inf`: **22 cases, zero regressions**;
+  its no-compilation-below-threshold assertions pass.
+- One-statement groups, encode-checked at 2: **22 cases, 242 interpreter
   entries, 6 native compilations, zero failures**.
-- Ordinary `js_regressions`: **2/2 cases pass**, default and unoptimized.
-- Test262 forced-streaming selection: **426/428 variants pass at both settings**,
-  222 files. Both failures are strict/sloppy `try/completion-values.js`, returning
-  39 where undefined is expected. Frozen pre-change CLI reproduces both exact
-  outcomes at both settings: **zero new failures**.
-  [Optimized record](../tests/test262-progress/f796777043c2aa60aafb56e18f5f96c98822c3931ea44558ebbf539b069f64a9.json).
+- Cold padded automatic CLI runs pass at group sizes 128 and 1, with exact
+  stdout and empty default stderr. Diagnostic run: **lists=2, fallback=none**.
+- Test262 `language/identifiers` and `language/statements/variable`: **844/844
+  variants, 446 files, at both settings**, forced streaming and threshold 2.
+  Both candidate reports hash-match the measured CLI. Baseline also passes all
+  844 variants at both settings.
+  [Optimized record](../tests/test262-progress/d0f4d4835d399873f8e3674d09a2df24c4ff93892ceb3f56cf7a366176e5510c.json).
+- Ordinary `js_regressions`: **2/2 pass**, default and unoptimized. The selected
+  executable built through `agent-cargo.sh` and ran under a unit-slot lock and
+  8 GiB scope. Unrelated binary links were stopped after it completed.
 - `scripts/agents.py check --path .` and `git diff --check` pass.
-
-The selected JS executable was built with `agent-cargo.sh`; unrelated Navier
-and profiling-bin links were stopped after it completed. It passed under the
-usual unit-slot lock and 8 GiB scope. Test262's CLI hash matches the measured CLI.
-
-No full corpus, full Test262, checkpoint or performance gate was run.
-Queue `language/statements/block` and `language/statements/try` for lane-check.
+- No checkpoint gate, full corpus, full library suite or full Test262 was run.
 
 ## Measurements
 
-Frozen binaries, scripts, hashes and raw results: `target/mem-prep-session/`.
-Local before/after both include current trunk. Published main binaries were
-frozen from `52039e5e`; cross-trunk differences are not attributed to this patch.
-Build: crate opt-level 3, thin LTO, 16 codegen units, no debug assertions or
-overflow checks; dependencies opt-level 2, JAWSM opt-level 3. Probe uses system
-malloc; CLI uses jemalloc. Measurements hold CPU 15's prescribed lock, and our
-build/test CPU set excludes 15 and its sibling. Engines/runtime are warm,
-script preparation is cold. Preparation counters exclude runtime compilation;
-page counters cover the whole process.
+Raw logs and frozen local-before, candidate and published-main binaries are
+under `target/mem-prep-fallback/`. Published main is `52039e5e`; only the local
+pair isolates this change. CPU 14's prescribed lock is held; builds and tests
+exclude CPU 14 and sibling 30. Probe uses system malloc; CLI uses jemalloc.
+Preparation windows exclude runtime compilation. Whole-process RSS/faults
+include runtime setup and source loading. Runtime/engines are warm, scripts cold.
 
-Bowser preparation instruction medians in billions (local pair five runs;
-published-main and streaming-off comparisons three):
+Bowser preparation instructions, billions (local pair five runs; main three):
 
 | Source | Local before | Branch | Published main | QuickJS-NG |
 | --- | ---: | ---: | ---: | ---: |
-| base | .897706 | .893537 | .895874 | 1.587880 |
-| TypeScript | 1.367160 | 1.365831 | 1.351669 | 2.250811 |
+| base | .897139 | .894026 | .895578 | 1.587879 |
+| TypeScript | 1.371661 | 1.365539 | 1.351680 | 2.250810 |
 
-Local reductions: **4.170M / 0.465% base**, **1.329M / 0.097% TypeScript**.
-Separate main comparison: **-0.269% base / +1.051% TypeScript**. Base reaches
-published main's instruction count while retaining streaming's fault reduction.
-Diagnostic base run: **6,992 statements, 2 lists, fallback=none**.
-Same binary off/on: **.867501 -> .893538G (+3.001%) base** and
-**1.312952 -> 1.365848G (+4.029%) TypeScript**; both remain below 5% overhead.
+Local reductions: **3.113M / 0.347% base**, **6.122M / 0.446% TypeScript**.
+Compared with published main: **-0.179% base / +1.034% TypeScript** (separate
+batch). The remaining TypeScript cross-trunk gap predates this patch.
+Preparation-window faults fall **7,135 -> 7,057 base**, **12,009 -> 11,747 TS**;
+cycles **501.591 -> 498.507M**, **912.464 -> 893.860M**. Measured preparation
+windows are **.115903 -> .115649s base**, **.211238 -> .205567s TS**.
 
-Local measured preparation windows: base **.103114 -> .101997s**, cycles
-**.468833 -> .464742G**; TypeScript **.170552 -> .172447s**, cycles
-**.768108 -> .776263G**. The separate main batch was noisy. No durable
-preparation CPU or wall-time improvement is claimed.
+Actual name-index allocations: **40,976 bytes / 6,712 names base** and
+**163,856 bytes / 19,244 names TypeScript**. At equivalent bucket counts the
+old 32-byte payload requires 270,352 / 1,081,360 bytes including controls:
+**229,376 / 917,504 fewer index bytes**, plus removed long-spelling heap copies.
+These are temporary allocation/capacity savings, not resident-memory savings.
 
-Five-run page instructions: **1.204299 -> 1.199757G (-0.377%)**; published
-main **1.188716G**, QuickJS **1.656930G**. Page cycles **.666355 -> .647243G**.
-Ferro page outputs match. Linked Wasm stays **285,282 / 355,904 bytes**.
-CLI text sections grow **8,400 bytes (0.018%)**, rodata shrinks **256 bytes**,
-and data/BSS are unchanged; whole ELF grows **1,400 bytes (0.002%)**.
-
-Seven-run standard head-to-head: wall seconds / least peak MiB / median
-process faults (QuickJS from the branch batch):
+Seven-run head-to-head: wall seconds / least peak MiB / median process faults.
+QuickJS values come from the branch batch.
 
 | Source | Branch | Local before | Published main | QuickJS-NG |
 | --- | --- | --- | --- | --- |
-| print(0) | .014 / 32.1 / 1,757 | .014 / 30.4 / 1,798 | .014 / 32.5 / 1,684 | .002 / 3.5 / 258 |
-| base | .139 / 62.0 / 10,187 | .138 / 58.6 / 10,247 | .142 / 61.7 / 10,193 | .164 / 35.0 / 8,631 |
-| TypeScript | .234 / 84.6 / 18,060 | .234 / 82.1 / 18,179 | .227 / 85.5 / 18,379 | .244 / 66.2 / 16,666 |
-| page | .178 / 68.4 / 11,793 | .173 / 67.3 / 11,838 | .167 / 65.6 / 11,699 | .178 / 35.1 / 8,678 |
+| print(0) | .013 / 33.2 / 1,688 | .016 / 33.1 / 1,695 | .014 / 32.1 / 1,738 | .002 / 3.5 / 258 |
+| base | .136 / 62.9 / 10,160 | .141 / 62.8 / 10,144 | .146 / 54.5 / 10,307 | .161 / 35.0 / 8,631 |
+| TypeScript | .202 / 85.1 / 17,789 | .241 / 85.3 / 18,018 | .242 / 82.0 / 18,471 | .228 / 66.2 / 16,665 |
+| page | .160 / 65.8 / 11,864 | .187 / 66.6 / 11,766 | .176 / 65.6 / 11,710 | .173 / 35.0 / 8,679 |
 
-A 14-run alternating local page repeat measured **.155865 -> .147388s**;
-main **.148996s**, QuickJS **.162214s**. This reverses the initial ordering;
-no durable page wall-time advantage is claimed.
-
-Two seven-run interleaved RSS batches, least peak MiB / median process faults:
+Interleaved RSS repeats (7 then 9 runs): median peak MiB / median faults.
 
 | Source | Before 1 | Branch 1 | Before 2 | Branch 2 |
 | --- | --- | --- | --- | --- |
-| print(0) | 31.50 / 1,786 | 30.32 / 1,802 | 31.58 / 1,783 | 31.67 / 1,747 |
-| base.js | 61.40 / 10,230 | 60.12 / 10,190 | 61.58 / 10,234 | 61.04 / 10,188 |
-| typescript.js | 83.58 / 18,102 | 82.20 / 18,130 | 84.16 / 18,093 | 83.98 / 18,048 |
+| print(0) | 29.48 / 1,768 | 32.88 / 1,726 | 31.80 / 1,718 | 32.47 / 1,708 |
+| base | 59.73 / 10,172 | 62.38 / 10,212 | 61.81 / 10,150 | 62.39 / 10,209 |
+| TypeScript | 82.01 / 18,084 | 84.75 / 17,838 | 84.23 / 18,086 | 85.22 / 17,823 |
 
-Local RSS changes are within the known 2–3 MiB host noise; no RSS reduction is
-claimed. Base's approximately 40-fault reduction repeats; TypeScript's smaller
-fault delta changes sign. An interrupted repeat using relative cache paths
-recompiled runtimes; its `rss-invalid-relative-cache.log` is excluded.
+TypeScript's approximately **230-260-fault reduction repeats**. Base total
+process faults rise approximately **16-60** despite its lower preparation-window
+faults. No RSS reduction is claimed. The small-process RSS shift changes from
+3.4 to .7 MiB between batches; RSS remains noisy, including the main result.
 
-## Handoff
+Five-run page instructions: **1.202667 -> 1.198145G (-0.376%)**; main
+**1.188859G**, QuickJS **1.657105G**. Cycles **653.093 -> 642.757M**.
+A 14-run alternating page repeat gives **.185361 -> .186478s**; main
+**.197378s**, QuickJS **.192218s**. Page faults in that repeat are
+**11,850 -> 11,876**. Standard batch wall gains do not survive this control;
+no durable wall-time gain is claimed. Ferro page outputs match.
+Linked Wasm remains **285,282 / 355,904 bytes** for base/TS.
 
-Base preparation instructions are now slightly below published main. Do not
-attribute TypeScript's remaining cross-trunk instruction gap to this patch.
-Next: investigate the existing forced-streaming try-completion failure, then
-valid real-script lexical/other-statement fallbacks and allocation/fault
-attribution. Base remains around 10.2k faults versus QuickJS's 8.6k, while the
-small-process fault gap is similar in size (1,499 versus 1,556 faults). This
-is a control comparison, not call-path attribution. RSS and reliable
-page wall-time leadership remain open.
+Fixed code cost increases: probe ELF section totals grow **483,276 bytes**
+(text +91,392; rodata +371,072). CLI section totals grow **372,752 bytes**
+(text including startup +6,832; rodata +362,880); CLI file grows **341,144 bytes
+(.390%)**. These are compiled-artifact deltas, separate from temporary table
+savings. They limit any resident-memory claim and need watching in integration.
+
+## Remaining costs and next step
+
+The available real-script preparation scan now streams the YouTube versions,
+TypeScript, Vue, React DOM and ECharts 4.5.0 without fallback. No cross-statement
+lexical-redeclaration fallback reproduced. The two Three.js module inputs still
+fall back on module exports (`other statement`); the Unicode replay rejection
+is confined to diagnostic replay and no longer blocks production streaming.
+The ECharts 4.5.1 input is a 50-byte failed-download placeholder, so it is not
+a valid coverage case. Next profile the current streaming path's summary
+materialization and static-name union, and investigate code/rodata growth before
+claiming a base/page resident-memory win. Capture rebuilding and placement also
+retain temporary copies. The remaining RSS and fixed-startup gaps versus
+QuickJS are open; this patch provides instruction and TypeScript fault savings.
