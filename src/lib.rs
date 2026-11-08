@@ -69,7 +69,6 @@ mod numeric_locals;
 mod numeric_returns;
 mod wide_calls;
 mod parallel;
-mod script_frontend;
 mod early_errors;
 mod preparation_memory;
 mod function_catalog;

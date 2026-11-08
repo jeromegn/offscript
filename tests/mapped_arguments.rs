@@ -1,50 +1,6 @@
 use ferroscript::{compile_javascript, execute_javascript};
 
 #[test]
-fn mapped_arguments_analysis_finds_eval_in_computed_method_names() {
-    use boa_ast::scope::Scope;
-    use ferroscript_interner::Interner;
-    use boa_parser::{Parser, Source};
-    use jawsm::contains_eval_identifier_for_arguments_mapping;
-
-    let cases = [
-        (
-            "function f(a) { ({ [eval('arguments[0] = 7')]() {} }); }",
-            "computed object method name",
-        ),
-        (
-            "function f(a) { class C { [eval('arguments[0] = 7')]() {} } }",
-            "computed class method name",
-        ),
-        (
-            "function f(a) { return () => ({ [eval('arguments[0] = 7')]() {} }); }",
-            "computed method name inside a nested arrow",
-        ),
-    ];
-
-    for (source, label) in cases {
-        let mut parser = Parser::new(Source::from_bytes(source.as_bytes()));
-        let mut interner = Interner::default();
-        let script = parser
-            .parse_script(&Scope::default(), &mut interner)
-            .expect("computed method name containing eval should parse");
-
-        assert!(
-            contains_eval_identifier_for_arguments_mapping(&script),
-            "missed {label}"
-        );
-    }
-
-    let source = "function f(a) { var evaluate = 0; return a + evaluate; }";
-    let mut parser = Parser::new(Source::from_bytes(source.as_bytes()));
-    let mut interner = Interner::default();
-    let script = parser
-        .parse_script(&Scope::default(), &mut interner)
-        .expect("eval lookalike should parse");
-    assert!(!contains_eval_identifier_for_arguments_mapping(&script));
-}
-
-#[test]
 fn sloppy_simple_parameter_arguments_aliases_and_disconnects_correctly() {
     let source = r#"
       function check(value, message) { if (!value) throw new Error(message); }

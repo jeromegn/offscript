@@ -1939,7 +1939,7 @@ fn compile<T: crate::embedding::Host>(
     };
     let (Some(parameters), Some(body)) = (parameters, body)
     else {
-        // Boa reads UTF-8; a lone surrogate cannot reach it unchanged.
+        // The frontend reads UTF-8; a lone surrogate cannot reach it unchanged.
         return Err(Failure::Report(UNSUPPORTED));
     };
     // Modules: the host resolves and reads imported modules, and compiles

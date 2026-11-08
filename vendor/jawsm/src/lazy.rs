@@ -56,8 +56,6 @@ pub enum LazyKind {
     DerivedConstructor,
 }
 
-#[cfg(feature = "boa-fallback")]
-pub use crate::boa_lowering::{BodyKey, undefined_is_constant};
 
 /// A function the host chose to defer.
 #[derive(Clone, Debug)]

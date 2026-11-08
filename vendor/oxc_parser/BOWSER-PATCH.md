@@ -28,8 +28,8 @@ all production oxc entry points. Upstream defaults remain unchanged.
 
 Upgrade: carry the parser option and grammar arm, regenerate the AST machinery,
 and port the semantic context/target checks. Run the isolated source audit
-(`early_errors::tests`) as well as execution tests: the protected Test262
-adapter still has a separate Boa preflight which can mask oxc omissions.
+(`early_errors::tests`) as well as execution tests. All production parsing and
+preflight validation now use oxc.
 
 `parse_with_statement_regions` optionally places first-level function-body
 statements in separate arenas, leaving lexer spellings and parent vectors in

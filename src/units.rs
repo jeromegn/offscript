@@ -1132,7 +1132,7 @@ fn compile_oxc_unit(runtime: &Runtime, sources: &[&str], hook: &mut impl FnMut(&
             if let Some(names) = script.static_names.take() {
                 names.for_each(|units, _| {
                     let name = translator.interner.get_or_intern(units);
-                    translator.add_identifier(&boa_ast::expression::Identifier::new(name));
+                    translator.add_identifier_symbol(name);
                 });
             }
         }
@@ -1615,17 +1615,6 @@ fn finish_unit(
             crate::global_records::run(&mut module, None, &translator.global_lexical_names)
         });
     }
-    let tier0_coverage = if let Some(lazy) = &mut lazy {
-        let mut ends: Vec<HashSet<(u32, u32)>> = (0..sources.len()).map(|_| HashSet::new()).collect();
-        for stub in &stubs {
-            let candidate = &lazy.selection.found[stub.candidate as usize];
-            ends[candidate.script as usize].insert((candidate.start, candidate.end));
-        }
-        let first = std::env::var("FERROSCRIPT_TIER_STATS_START").ok().and_then(|value| value.parse().ok()).unwrap_or(0);
-        let last = std::env::var("FERROSCRIPT_TIER_STATS_END").ok().and_then(|value| value.parse().ok()).unwrap_or(u32::MAX);
-        for (coverage, ends) in lazy.selection.tier0_coverage.iter_mut().zip(ends) { coverage.finish(&ends, first, last); }
-        std::mem::take(&mut lazy.selection.tier0_coverage)
-    } else { Vec::new() };
     let tier_policy = direct_policy.or_else(|| lazy.as_ref().and_then(|lazy| lazy.options.tier_threshold));
     let lazy_program = if let Some(direct) = direct { Some(direct.program) } else { match lazy {
         Some(lazy) => Some(crate::timings::time("lazy program", || {
@@ -1766,14 +1755,14 @@ fn finish_unit(
         Some(program) => crate::script_sources::embed(wasm, program.scripts.iter().map(|script| &script.identity)),
         None => crate::script_sources::embed(wasm, translator.source_table.scripts()),
     };
-    crate::tier0::report_wasm(&wasm, &tier0_coverage)?;
+    crate::tier0::report_wasm(&wasm)?;
     if let Some(path) = std::env::var_os("FERROSCRIPT_TIER_CENSUS") {
         let path = std::path::PathBuf::from(path);
         std::fs::write(path.with_extension("wasm"), &wasm)?;
         std::fs::write(path.with_extension("json"), serde_json::to_vec(&serde_json::json!({
             "origins": translator.source_table.function_origins(),
             "scripts": translator.source_table.scripts(),
-            "coverage": tier0_coverage,
+            "coverage": [],
             // Join source ownership/kind with the actual serialized module's
             // helper names. This is diagnostic-only; no mirror survives an
             // ordinary compilation, and source/native counts stay separate.
@@ -3864,7 +3853,7 @@ fn compile_dynamic_unit(
     if let Some(names) = native_names {
         time("static name prefix", || names.for_each(|units, _| {
             let name = translator.interner.get_or_intern(units);
-            translator.add_identifier(&boa_ast::expression::Identifier::new(name));
+            translator.add_identifier_symbol(name);
         }));
     }
     if lazy.is_some() { translator.module.unit_lazy_sites = Some(Vec::new()); }
@@ -3942,7 +3931,6 @@ fn compile_dynamic_unit(
     translator.oxc_lazy_candidates = HashMap::new();
     lowered?;
     let options = runtime.options;
-    translator.lazy_candidates.clear();
     let stubs = std::mem::take(&mut translator.lazy_stubs);
     let tier0_owners = lazy.as_ref().map_or_else(BTreeMap::new, |lazy| crate::tier0::owners(&mut translator, &stubs, &lazy.selection.tier0_bodies));
     let mut tier0 = if let Some(lazy) = &mut lazy {
@@ -3995,16 +3983,6 @@ fn compile_dynamic_unit(
     let lazy_sites = module.unit_lazy_sites.iter().flatten().map(|&at| u32::try_from(at)?.checked_sub(request.data_start).context("lazy site precedes data")).collect::<Result<Vec<_>>>()?;
     lower_tables(&mut module, runtime, request.table_length)?;
     if options.optimize_function_tables { crate::tier0::place_creator_codes(&mut module)?; }
-    let coverage = if std::env::var_os("FERROSCRIPT_TIER_STATS").is_some() {
-        if let Some(lazy) = &mut lazy {
-            let spans = stubs.iter().map(|stub| {
-                let candidate = &lazy.selection.found[stub.candidate as usize];
-                (candidate.start, candidate.end)
-            }).collect();
-            for coverage in &mut lazy.selection.tier0_coverage { coverage.finish(&spans, 0, u32::MAX); }
-            std::mem::take(&mut lazy.selection.tier0_coverage)
-        } else { Vec::new() }
-    } else { Vec::new() };
     let tier_policy = lazy.as_ref().and_then(|lazy| lazy.options.tier_threshold);
     let has_stubs = request.kind == DynamicKind::Script || !stubs.is_empty();
     let (lazy_program, program_sources) = crate::script_sources::transient(|| {
@@ -4164,7 +4142,7 @@ fn compile_dynamic_unit(
     let mut wasm = if data_only { wasm } else { time("prune binary names", || crate::wasm_names::prune(wasm))? };
     append_data_literal_keys(&mut wasm, &relocations);
     crate::tier0::linked::append(&mut wasm, &module, request.data_start, &names, tier0.as_ref().map(|(at, count, _)| (*at, *count)))?;
-    crate::tier0::report_wasm(&wasm, &coverage)?;
+    crate::tier0::report_wasm(&wasm)?;
     time("drop unit trees", || { drop(module); drop(translator); });
     let dependencies=lookups.map(|lookups| {
         let mut offsets:Vec<_>=lookups.borrow().iter().copied().collect();offsets.sort_unstable();
@@ -4366,7 +4344,7 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
     }
     drop(parsing);
     if crate::oxc_native::stats() {
-        eprintln!("ferroscript-oxc-native: tierups={} oxc={} boa=0", installs.len(), installs.len());
+        eprintln!("ferroscript-oxc-native: tierups={} oxc={}", installs.len(), installs.len());
     }
     // The unit's top level installs each body: a Function whose code it is,
     // created as a closure would be, so the call protocol pass marks it plain
@@ -7244,7 +7222,7 @@ print(eval("var local = read(10); local * 2"));"#;
 
     /// Escapes in string literals: hex digits only (`\u+041` is a
     /// SyntaxError, as the grammar's Hex4Digits requires), and literals that
-    /// end an expression in arrays, objects and calls (Boa's shortcut).
+    /// end an expression in arrays, objects and calls (the legacy parser shortcut).
     #[test]
     fn string_escapes_and_literal_values() {
         let script = r#"

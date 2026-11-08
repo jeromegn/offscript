@@ -115,8 +115,6 @@ impl WasmTranslator {
         self.derived_constructor_frames.push(false);
         self.derived_lexical_context_frames.push(false);
         let previous_strict = std::mem::replace(&mut self.strict, strict);
-        #[cfg(feature = "boa-fallback")]
-        let pending = self.pending_body_scope.take();
         let code = match island {
             ClassIsland::Expression(expression) => self.oxc_expression(expression),
             ClassIsland::Declaration(statement) => {
@@ -131,8 +129,6 @@ impl WasmTranslator {
             }
         };
         self.current_function().add_instructions(code);
-        #[cfg(feature = "boa-fallback")]
-        { self.pending_body_scope = pending; }
         self.strict = previous_strict;
         self.derived_lexical_context_frames.pop();
         self.derived_constructor_frames.pop();
@@ -223,8 +219,6 @@ impl WasmTranslator {
         self.derived_constructor_frames.push(false);
         self.derived_lexical_context_frames.push(derived_context);
         let previous_strict = std::mem::replace(&mut self.strict, strict);
-        #[cfg(feature = "boa-fallback")]
-        let pending = self.pending_body_scope.take();
         let mut code = self.oxc_closure_with_plan(&native, span.start, named, plan);
         // Oxc appends a child body/stub after outlining its own creations.
         let child = self.translated_functions.last().unwrap().clone();
@@ -233,8 +227,6 @@ impl WasmTranslator {
             code = self.with_declared_function_name(code, &name);
         }
         self.current_function().add_instructions(code);
-        #[cfg(feature = "boa-fallback")]
-        { self.pending_body_scope = pending; }
         self.strict = previous_strict;
         self.derived_lexical_context_frames.pop();
         self.derived_constructor_frames.pop();
