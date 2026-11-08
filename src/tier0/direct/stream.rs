@@ -188,6 +188,28 @@ impl Linker {
     }
 }
 
+/// Fragment catalogs keep byte offsets until all selected headers are linked.
+/// Direct emission consumes UTF-16 positions only when placing descriptors.
+/// Resolve endpoints once: no per-fragment source scans or persistent index.
+fn utf16_positions(source: &str, functions: &mut [crate::function_catalog::Function]) {
+    if source.is_ascii() { return; }
+    let mut endpoints = Vec::with_capacity(functions.len() * 2);
+    for (id, function) in functions.iter().enumerate() {
+        endpoints.push((function.start.byte, id as u32 * 2));
+        endpoints.push((function.end.byte, id as u32 * 2 + 1));
+    }
+    endpoints.sort_unstable();
+    let (mut byte, mut units) = (0, 0);
+    for (offset, endpoint) in endpoints {
+        let text = &source[byte..offset as usize];
+        units += if text.is_ascii() { text.len() as u32 } else { text.encode_utf16().count() as u32 };
+        byte = offset as usize;
+        let function = &mut functions[(endpoint / 2) as usize];
+        if endpoint & 1 == 0 { function.start.utf16 = units; }
+        else { function.end.utf16 = units; }
+    }
+}
+
 pub(super) fn prepare(source: &str, legacy_timers: bool, selected: &[u32]) -> std::result::Result<Prepared, &'static str> {
     prepare_with(source, legacy_timers, selected, false)
 }
@@ -197,7 +219,6 @@ pub(super) fn prepare_automatically(source: &str, legacy_timers: bool) -> std::r
 }
 
 fn prepare_with(source: &str, legacy_timers: bool, selected: &[u32], automatic: bool) -> std::result::Result<Prepared, &'static str> {
-    if !source.is_ascii() { return Err("Unicode replay needs a shared source-position index"); }
     let reserved = 1 + if automatic { oxc_parser::MAX_AUTOMATIC_STREAM_BODIES } else { selected.len() };
     let mut emitters: Vec<Option<ListEmitter>> = (0..reserved).map(|_| None).collect();
     let mut linker = Linker::new(emitters.len());
@@ -288,6 +309,7 @@ fn prepare_with(source: &str, legacy_timers: bool, selected: &[u32], automatic: 
         eprintln!("ferroscript-stream: lists={} statements={} fast={} passes=1 functions={} statement_bytes={} catalog_bytes={} fallback=none",
             summary.lists.len(), replay.statements, summary.fast_statements, catalog.functions.len(), replay.peak_statement_bytes, replay.peak_catalog_bytes);
     }
+    utf16_positions(source, &mut catalog.functions);
     names.include_names(catalog.names.iter().map(|name| name.as_ref()));
     Ok(Prepared { catalog, root, bodies, names: names.finish(), declarations, deferred_root: false })
 }
@@ -349,6 +371,9 @@ mod tests {
             include_str!("../../../tests/js/tier0-stream-packet-bindings.js").to_owned(),
             include_str!("../../../tests/js/tier0-stream-finalize.js").to_owned(),
             include_str!("../../../tests/js/tier0-stream-flat-objects.js").to_owned(),
+            include_str!("../../../tests/js/tier0-stream-unicode.js").to_owned(),
+            include_str!("../../../tests/js/tier0-stream-strict-unicode.js").to_owned(),
+            "/*😀😀😀*/ 'use strict'; ((arg)=>{ 'use strict'; var café = arg; if (café !== 7) throw 0; })(7);".to_owned(),
             "var outside; ((arg)=>{ 'use strict'; var later = arg; function read(){ return later + outside + arg; } var arrow = () => arguments; return read(); })(3);".to_owned(),
             "(function(arguments){ var read = () => arguments; return read(); })(9);".to_owned(),
             "(function(){ let arguments = 9; var read = () => arguments; return read(); })();".to_owned(),
@@ -370,6 +395,13 @@ mod tests {
                     (f.kind, f.strict, f.parameters, f.length, f.simple_parameters), "function {}..{}", f.start.byte, f.end.byte);
                 assert_eq!((actual.needs_arguments, actual.captured_arguments, actual.needs_this, actual.implicit_arguments, actual.mapped_arguments),
                     (f.needs_arguments, f.captured_arguments, f.needs_this, f.implicit_arguments, f.mapped_arguments), "context {}..{}", f.start.byte, f.end.byte);
+                if !source.is_ascii() {
+                    // Synthetic field callbacks inherit the whole-file root's
+                    // positions. Use the source, not that incomplete oracle.
+                    let expected = (source[..f.start.byte as usize].encode_utf16().count() as u32,
+                        source[..f.end.byte as usize].encode_utf16().count() as u32);
+                    assert_eq!((actual.start.utf16, actual.end.utf16), expected, "UTF-16 endpoints {}..{}", f.start.byte, f.end.byte);
+                }
                 let captures = |catalog: &PlacementCatalog, f: &crate::function_catalog::Function| {
                     let mut result: Vec<_> = catalog.captures[f.captures.start as usize..f.captures.end as usize].iter()
                         .map(|c| (catalog.name(c.name).to_owned(), c.scope().is_some_and(|s| s != catalog.functions[0].scope))).collect();

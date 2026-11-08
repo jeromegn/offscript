@@ -147,16 +147,6 @@ pub(in crate::tier0) fn leaf_declaration<'a>(summary: &mut Summary, index: usize
     Ok(Some((f, packet, facts.uses)))
 }
 
-/// Allocation-free eligibility check before sparse semantic analysis.
-pub(in crate::tier0) fn eligible<'a>(source: &'a str, statement: &'a Statement<'a>,
-    packets: &'a [oxc_ast::preparse::ScopeSummary<'a>], functions: &[(Span, usize, bool)],
-) -> bool {
-    if packets.is_empty() && functions.is_empty() {
-        return Facts::<false> { source, names: Vec::new(), declarations: Vec::new(), uses: Vec::new(), leaf: None, function: None }.statement(statement);
-    }
-    leaf_facts::<false>(source, statement, packets, functions).is_some()
-}
-
 fn leaf_facts<'a, const RECORD: bool>(source: &'a str, statement: &'a Statement<'a>,
     packets: &'a [oxc_ast::preparse::ScopeSummary<'a>], functions: &[(Span, usize, bool)],
 ) -> Option<(Facts<'a, RECORD>, &'a Function<'a>, &'a oxc_ast::preparse::ScopeSummary<'a>)> {

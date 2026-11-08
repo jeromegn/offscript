@@ -76,7 +76,7 @@ impl<'de> Deserialize<'de> for Text {
 struct BorrowedEntities<'a> {
     #[serde(borrow)]
     text: &'a str,
-    index: Vec<(u32, u32, u64, Option<i32>)>,
+    index: super::entity_index::Index,
 }
 
 pub(super) fn load(store: &FileStore, name: &str) -> Option<Manifest> {
