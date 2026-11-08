@@ -528,10 +528,15 @@ impl Module {
         // Acquire this module's metadata and type information, deserializing
         // it from the provided artifact if it wasn't otherwise provided
         // already.
-        let (mut info, index, mut types) = match info_and_types {
+        let (mut info, mut index, mut types) = match info_and_types {
             Some((info, index, types)) => (info, index, types),
             None => postcard::from_bytes(code_memory.wasmtime_info())?,
         };
+
+        if let Some(locations) = code_memory.function_locations()? {
+            // SAFETY: locations are immutable in code_memory, retained by this index.
+            unsafe { index.set_mapped_function_locations(locations, code_memory.clone()) };
+        }
 
         // Register function type signatures into the engine for the lifetime
         // of the `Module` that will be returned. This notably also builds up

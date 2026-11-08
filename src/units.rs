@@ -1829,7 +1829,7 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     // parallel lanes can invalidate their caches without replacing this tag.
     digest.update(b" tier0-oxc-eval-literal-recipes-v11\0");
     if let Some(threshold) = lazy.tier_threshold {
-        digest.update(b" tier0-stream-packet-facts-v110\0");
+        digest.update(b" tier0-stream-packet-facts-mapped-locations-v111\0");
         digest.update(threshold.to_le_bytes());
     } else {
         digest.update(b" ordinary-lazy-oxc-full-check-array-targets-v11\0");
@@ -7171,6 +7171,46 @@ print(eval("var local = read(10); local * 2"));"#;
             large.resize((64 << 10) + 1, 0);
             assert!(!small_quick_bootstrap(&large));
         }
+    }
+
+    #[test]
+    fn mapped_function_locations_preserve_lookup_and_owner() {
+        use wasmtime_environ::{
+            CompiledFunctionsTable, CompiledFunctionsTableBuilder, DefinedFuncIndex,
+            FilePos, FuncKey, FunctionLoc, StaticModuleIndex,
+        };
+        let key = |i| FuncKey::DefinedWasmFunction(
+            StaticModuleIndex::from_u32(0), DefinedFuncIndex::from_u32(i),
+        );
+        let sparse = |i| FuncKey::ArrayToWasmTrampoline(
+            StaticModuleIndex::from_u32(0), DefinedFuncIndex::from_u32(i),
+        );
+        let mut builder = CompiledFunctionsTableBuilder::new();
+        builder.push_func(key(0), FunctionLoc { start: 0, length: 10 }, FilePos::new(11));
+        builder.push_func(key(3), FunctionLoc { start: 20, length: 10 }, FilePos::new(22));
+        builder.push_func(sparse(2), FunctionLoc { start: 40, length: 10 }, FilePos::none());
+        builder.push_func(sparse(7), FunctionLoc { start: 60, length: 10 }, FilePos::none());
+        let mut table = builder.finish();
+        let serialized = postcard::to_allocvec(&table).unwrap();
+        let owner = std::sync::Arc::new(table.function_locations().to_vec());
+        let weak = std::sync::Arc::downgrade(&owner);
+        // SAFETY: the retained Arc owns this immutable allocation.
+        unsafe { table.set_mapped_function_locations(&owner, owner.clone()) };
+        drop(owner);
+        assert!(weak.upgrade().is_some());
+        assert_eq!(postcard::to_allocvec(&table).unwrap(), serialized);
+        let owned: CompiledFunctionsTable = postcard::from_bytes(&serialized).unwrap();
+        for i in 0..10 {
+            for k in [key(i), sparse(i)] {
+                assert_eq!(table.func_loc(k), owned.func_loc(k));
+                assert_eq!(table.src_loc(k), owned.src_loc(k));
+            }
+        }
+        for offset in 0..80 {
+            assert_eq!(table.func_by_text_offset(offset), owned.func_by_text_offset(offset));
+        }
+        drop(table);
+        assert!(weak.upgrade().is_none(), "the table releases its artifact owner");
     }
 
     /// A unit compiled by the engine's quick compiler (`quick_module`, as
