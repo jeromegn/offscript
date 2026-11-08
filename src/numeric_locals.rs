@@ -2068,11 +2068,12 @@ impl Context<'_> {
             .cloned()
             .collect();
         debug_assert!(undefined.iter().all(|n| unboxed.contains(n)));
-        // Pair locals, for plain bodies: the remaining locals whose every
-        // write is a Number, an arithmetic result or another pair local, and
-        // whose every read is definitely assigned. Removing one can
-        // disqualify those it copies.
-        let candidates: NameSet = if self.additions && boxed.is_none() && !tagged_return && views.is_none() {
+        // Pair locals, for plain bodies and guarded inline specializations
+        // (whose boxed parameters are Numbers, never candidates): the
+        // remaining locals whose every write is a Number, an arithmetic
+        // result or another pair local, and whose every read is definitely
+        // assigned. Removing one can disqualify those it copies.
+        let candidates: NameSet = if self.additions && !tagged_return {
             locals
                 .iter()
                 .filter(|(name, ty)| {
