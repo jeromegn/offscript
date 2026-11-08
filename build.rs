@@ -1,7 +1,127 @@
-use std::{env, path::PathBuf};
 use sha2::{Digest, Sha256};
+use std::{env, path::PathBuf};
+
+fn source_identity() -> String {
+    fn collect(root: &std::path::Path, paths: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(root).expect("read source directory") {
+            let entry = entry.expect("source entry");
+            let path = entry.path();
+            if matches!(
+                entry.file_name().to_str(),
+                Some(".git" | "target" | "node_modules")
+            ) {
+                continue;
+            }
+            if entry.file_type().unwrap().is_dir() {
+                collect(&path, paths);
+            } else if entry.file_type().unwrap().is_file() {
+                // Runtime preludes and native build inputs are not all Rust
+                // (notably src/*.js). Bind their bytes as well as the builders.
+                paths.push(path);
+            }
+        }
+    }
+    let mut paths = vec![
+        PathBuf::from("Cargo.toml"),
+        PathBuf::from("Cargo.lock"),
+        PathBuf::from("build.rs"),
+    ];
+    for root in ["src", "crates", "vendor"] {
+        collect(std::path::Path::new(root), &mut paths);
+    }
+    paths.sort();
+    let mut hash = Sha256::new();
+    hash.update(env::var("TARGET").unwrap().as_bytes());
+    let mut features: Vec<_> = env::vars()
+        .filter(|(key, _)| {
+            key.starts_with("CARGO_FEATURE_")
+                && !matches!(
+                    key.as_str(),
+                    "CARGO_FEATURE_DEFAULT"
+                        | "CARGO_FEATURE_JEMALLOC"
+                        | "CARGO_FEATURE_TEST262_CACHE"
+                        | "CARGO_FEATURE_EMBED_PRECOMPILED_RUNTIMES"
+                )
+                && !key.starts_with("CARGO_FEATURE_PROBE_")
+        })
+        .collect();
+    features.sort();
+    for (key, value) in features {
+        hash.update(key.as_bytes());
+        hash.update(value.as_bytes());
+    }
+    for path in paths {
+        println!("cargo:rerun-if-changed={}", path.display());
+        hash.update(path.to_string_lossy().as_bytes());
+        hash.update([0]);
+        hash.update(std::fs::read(path).expect("read build source"));
+    }
+    format!("{:x}", hash.finalize())
+}
 
 fn main() {
+    println!(
+        "cargo:rustc-env=FERROSCRIPT_HOST_TRIPLE={}",
+        env::var("TARGET").unwrap()
+    );
+    let identity = source_identity();
+    println!("cargo:rustc-env=FERROSCRIPT_RUNTIME_BUILD_ID={identity}");
+    println!("cargo:rerun-if-env-changed=FERROSCRIPT_PRECOMPILE_BIN");
+    if env::var_os("CARGO_FEATURE_EMBED_PRECOMPILED_RUNTIMES").is_some() {
+        // A build script cannot depend on its own library. Bootstrap a normal
+        // CLI first, then use the exact same producer API during this build.
+        let producer = env::var_os("FERROSCRIPT_PRECOMPILE_BIN")
+            .expect("embed-precompiled-runtimes requires FERROSCRIPT_PRECOMPILE_BIN (build a CLI without this feature first)");
+        println!(
+            "cargo:rerun-if-changed={}",
+            PathBuf::from(&producer).display()
+        );
+        let output = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("precompiled-runtimes");
+        let _ = std::fs::remove_dir_all(&output);
+        std::fs::create_dir_all(&output).unwrap();
+        let cache = output.join("producer-cache");
+        let status = std::process::Command::new(producer)
+            .args(["precompile", "--out"])
+            .arg(&output)
+            .args(["--config", "cli", "--target", "baseline"])
+            .env("FERROSCRIPT_CACHE_DIR", &cache)
+            .env_remove("FERROSCRIPT_PRECOMPILED_DIR")
+            .status()
+            .expect("run runtime precompiler");
+        assert!(status.success(), "runtime precompiler failed");
+        if let Err(error) = std::fs::remove_dir_all(cache) {
+            assert_eq!(
+                error.kind(),
+                std::io::ErrorKind::NotFound,
+                "remove producer cache: {error}"
+            );
+        }
+        assert!(
+            output
+                .join(format!("runtime-package-{identity}.json"))
+                .exists(),
+            "bootstrap CLI is stale; rebuild it from these sources"
+        );
+        let mut paths: Vec<_> = std::fs::read_dir(&output)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        paths.sort();
+        let mut generated = String::from("pub(super) static ARTIFACTS: &[(&str, &[u8])] = &[\n");
+        for path in paths {
+            generated.push_str(&format!(
+                "({:?}, include_bytes!({:?})),\n",
+                path.file_name().unwrap().to_str().unwrap(),
+                path
+            ));
+        }
+        generated.push_str("];\n");
+        std::fs::write(
+            output.parent().unwrap().join("embedded_runtime.rs"),
+            generated,
+        )
+        .unwrap();
+    }
     // Cache hits must not fault in the embedded engines just to hash their
     // immutable bytes. Keep the same content identities as runtime SHA-256.
     let mut hashes = String::new();
@@ -14,12 +134,16 @@ fn main() {
         let path = format!("src/{file}.wasm");
         println!("cargo:rerun-if-changed={path}");
         let bytes = std::fs::read(&path).expect("read embedded engine");
-        hashes.push_str(&format!("pub const {name}: &str = \"{:x}\";\n", Sha256::digest(bytes)));
+        hashes.push_str(&format!(
+            "pub const {name}: &str = \"{:x}\";\n",
+            Sha256::digest(bytes)
+        ));
     }
     std::fs::write(
         PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("engine_hashes.rs"),
         hashes,
-    ).expect("write embedded engine identities");
+    )
+    .expect("write embedded engine identities");
 
     println!("cargo:rustc-check-cfg=cfg(ferroscript_cli_startup_layout)");
     println!("cargo:rerun-if-changed=link/host-startup.ld");
@@ -52,6 +176,9 @@ fn main() {
     if env::var("FERROSCRIPT_HOST_STARTUP_LAYOUT").as_deref() == Ok("all") {
         println!("cargo:rustc-link-arg=-T{}", script.display());
     } else {
-        println!("cargo:rustc-link-arg-bin=ferroscript=-T{}", script.display());
+        println!(
+            "cargo:rustc-link-arg-bin=ferroscript=-T{}",
+            script.display()
+        );
     }
 }

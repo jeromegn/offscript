@@ -1,6 +1,7 @@
 #[path = "compare.rs"]
 mod comparison;
 mod repl;
+mod precompile;
 
 use anyhow::{Context, Result, bail, ensure};
 use std::{
@@ -22,6 +23,7 @@ Usage:
                       [--no-type-hints]
   ferroscript serve INPUT [--mode js] [--listen IP:PORT] [--workers N]
   ferroscript repl [--lang js|ts] [--mode js] [--gc-heap-mib N]
+  ferroscript precompile --out DIR [--config cli|bowser] [--target baseline|x86-64-v2|x86-64-v3|native]
   ferroscript compare [input.ts] [output-directory] [--bench ...]
 
 INPUT is a .ts, .js, .mjs or .wasm file. Use --lang ts|js for other source extensions.
@@ -622,6 +624,7 @@ pub fn run() -> Result<()> {
         );
         return Ok(());
     }
+    if command == "precompile" { return precompile::run(args); }
     if command == "compare" {
         return comparison::run(args);
     }

@@ -8,7 +8,7 @@ const SECTION: &str = "ferroscript.tier0.script-record.v1";
 pub(crate) struct Record {
     pub root: u32,
     pub threshold: u32,
-    code_end: usize,
+    pub(super) code_end: usize,
 }
 
 pub(crate) fn read(wasm: &[u8]) -> Result<Option<Record>> {
@@ -168,6 +168,21 @@ fn encode_template(runtime: &Runtime) -> Result<Vec<u8>> {
 }
 
 pub(super) fn template(runtime: &Runtime, root: u32, threshold: u32) -> Result<Vec<u8>> {
+    if runtime.lookups.script_entry.get().is_none() {
+        if crate::precompiled::available() {
+            let name = format!("{}-{}-tier0-entry.wasm", distribution_stem(runtime.variant, runtime.options), runtime.manifest.id);
+            if let Some(mut wasm) = crate::precompiled::read(&name, TEMPLATE_LIMIT) {
+                if wasm.len() >= 16 && wasm.starts_with(b"\0asm\x01\0\0\0") {
+                    let end = wasm.len() - 8;
+                    let expected = u64::from_le_bytes(wasm[end..].try_into().unwrap());
+                    if fnv(&wasm[..end]) == expected {
+                        wasm.truncate(end);
+                        let _ = runtime.lookups.script_entry.set(wasm);
+                    }
+                }
+            }
+        }
+    }
     let cache = if runtime.lookups.script_entry.get().is_none() {
         let cache = template_cache(runtime);
         if let Some((files, name)) = &cache {
@@ -244,8 +259,9 @@ pub(super) fn module(
         return Ok(Some(module));
     }
     let convert = |error: wasmtime::Error| anyhow::anyhow!("{error:#}");
-    let store = FileStore::open();
-    let name = build_tokens().map(|(_, current)| {
+    let distributed = crate::precompiled::available().then(|| crate::precompiled::module(engine, &entry_key(engine, code, full))).flatten();
+    let store = if distributed.is_none() { FileStore::open() } else { None };
+    let name = store.as_ref().and_then(|_| build_tokens()).map(|(_, current)| {
         format!(
             "runtime-tier0-entry-{}{current}-{}-{:016x}.cwasm",
             if full { "full".to_owned() } else { format!("quick-{}", sha256(format!("{:?}", engine.ferroscript_quick_compiler_settings()).as_bytes())) },
@@ -253,10 +269,10 @@ pub(super) fn module(
             engine_hash(engine)
         )
     });
-    let mapped = match (&store, &name) {
+    let mapped = distributed.or_else(|| match (&store, &name) {
         (Some(store), Some(name)) => map_native(engine, store, name),
         _ => None,
-    };
+    });
     let module = if let Some(module) = mapped {
         module
     } else {
