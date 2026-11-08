@@ -585,3 +585,19 @@ fn native_numeric_string_coercion_preserves_runtime_conversion() {
         "15\n42\n16\n0\nNaN\n"
     );
 }
+
+#[test]
+fn native_string_concat_preserves_operand_effects_and_number_formatting() {
+    let source = r#"
+        function right(): string { console.log("right"); return "😀"; }
+        function number(): number { console.log("number"); return 1 / 0; }
+        console.log(12 + right());
+        console.log("x" + number());
+        console.log("" + -0);
+        console.log(0 / 0 + "x");
+        console.log("a" + "b");
+    "#;
+    let artifact = ferroscript::compile_native(source).unwrap();
+    assert_eq!(ferroscript::execute(&artifact.wasm).unwrap().stdout,
+        "right\n12😀\nnumber\nxInfinity\n0\nNaNx\nab\n");
+}
