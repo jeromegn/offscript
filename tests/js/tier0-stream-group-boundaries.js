@@ -1,4 +1,7 @@
 (function(seed) {
+    var \u0073treamedBindingWithALongAsciiName = seed;
+    var decodedFirst = {'streamed\u0050ropertyWithALongAsciiName': seed, '': 2};
+    var rawFirst = {secondPropertyWithALongAsciiName: seed + 1};
     if (pick() !== 2 || read() !== undefined) throw new Error('forward grouped hoists');
     function pick() { return 1; }
     function read() { return later; }
@@ -165,6 +168,13 @@
     var value157 = seed + 157; result += value157;
     var value158 = seed + 158; result += value158;
     var value159 = seed + 159; result += value159;
+    var rawSecond = {streamedPropertyWithALongAsciiName: seed + 2};
+    var decodedSecond = {'second\u0050ropertyWithALongAsciiName': seed + 3};
+    if (streamedBindingWithALongAsciiName !== 7 || decodedFirst.streamedPropertyWithALongAsciiName !== 7
+        || rawFirst.secondPropertyWithALongAsciiName !== 8 || rawSecond.streamedPropertyWithALongAsciiName !== 9
+        || decodedSecond.secondPropertyWithALongAsciiName !== 10
+        || Object.keys(decodedFirst).join(',') !== 'streamedPropertyWithALongAsciiName,')
+        throw new Error('source and decoded names across groups');
     var later = 9;
     if (saved() !== 9 || read() !== 9 || result !== 13840) throw new Error('grouped bindings and execution order');
     later = 11;
