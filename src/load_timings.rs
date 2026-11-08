@@ -2,14 +2,46 @@
 //! `FERROSCRIPT_LOAD_TIMINGS` is set (docs/lazy-compilation.md): each mark
 //! reports the time since the previous one and the process's resident memory
 //! split into anonymous and file-backed pages (mapped native code is
-//! file-backed, shared and reclaimable), plus the peak.
+//! file-backed, shared and reclaimable), plus the peak. `FERROSCRIPT_LOAD_CPU`
+//! reports wall/user/sys time and minor faults without memory inspection.
 use std::sync::Mutex;
 use std::time::Instant;
 
-static STATE: Mutex<Option<(Instant, Instant)>> = Mutex::new(None);
+static STATE: Mutex<Option<(Instant, Instant, Resources)>> = Mutex::new(None);
+
+#[derive(Clone, Copy, Default)]
+struct Resources {
+    user_us: i64,
+    sys_us: i64,
+    faults: i64,
+}
+
+impl Resources {
+    fn now() -> Self {
+        #[cfg(unix)]
+        {
+            let mut usage = std::mem::MaybeUninit::<libc::rusage>::uninit();
+            // SAFETY: getrusage initializes the complete output on success.
+            if unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) } == 0 {
+                let usage = unsafe { usage.assume_init() };
+                return Self {
+                    user_us: usage.ru_utime.tv_sec as i64 * 1_000_000 + usage.ru_utime.tv_usec as i64,
+                    sys_us: usage.ru_stime.tv_sec as i64 * 1_000_000 + usage.ru_stime.tv_usec as i64,
+                    faults: usage.ru_minflt as i64,
+                };
+            }
+        }
+        Self::default()
+    }
+}
 
 /// Whether marks are printed.
 pub fn enabled() -> bool {
+    memory_enabled() || std::env::var_os("FERROSCRIPT_LOAD_CPU").is_some()
+}
+
+/// Whether to inspect mappings and allocator statistics as well as timing.
+pub fn memory_enabled() -> bool {
     std::env::var_os("FERROSCRIPT_LOAD_TIMINGS").is_some()
 }
 
@@ -28,10 +60,13 @@ pub fn resident() -> (u64, u64, u64) {
 
 /// Starts the clock if it has not started.
 pub fn start() {
+    if !enabled() {
+        return;
+    }
     let mut state = STATE.lock().unwrap();
     if state.is_none() {
         let now = Instant::now();
-        *state = Some((now, now));
+        *state = Some((now, now, Resources::now()));
     }
 }
 
@@ -42,22 +77,35 @@ pub fn mark(phase: &str) {
     }
     start();
     let mut state = STATE.lock().unwrap();
-    let (begin, last) = state.as_mut().unwrap();
+    let (begin, last, resources) = state.as_mut().unwrap();
     let now = Instant::now();
-    let (anon, file, peak) = resident();
+    let current = Resources::now();
     eprintln!(
-        "ferroscript-load {phase:<18} {:9.1} ms  total {:9.1} ms  rss anon {:7.1} MiB file {:6.1} MiB  peak {:7.1} MiB",
+        "ferroscript-load {phase:<18} {:9.3} ms total {:9.3} ms user {:8.3} ms sys {:8.3} ms minor faults {}",
         (now - *last).as_secs_f64() * 1e3,
         (now - *begin).as_secs_f64() * 1e3,
-        anon as f64 / 1024.0,
-        file as f64 / 1024.0,
-        peak as f64 / 1024.0
+        (current.user_us - resources.user_us) as f64 / 1e3,
+        (current.sys_us - resources.sys_us) as f64 / 1e3,
+        current.faults - resources.faults,
     );
-    *last = now;
-    if let Some([allocated, active, resident, metadata, retained]) = crate::native_allocator::memory_statistics() {
-        eprintln!("ferroscript-load allocator bytes: allocated={allocated} active={active} resident={resident} metadata={metadata} retained_virtual={retained}");
+    if memory_enabled() {
+        let (anon, file, peak) = resident();
+        eprintln!(
+            "ferroscript-load {phase:<18} {:9.1} ms  total {:9.1} ms  rss anon {:7.1} MiB file {:6.1} MiB  peak {:7.1} MiB",
+            (now - *last).as_secs_f64() * 1e3,
+            (now - *begin).as_secs_f64() * 1e3,
+            anon as f64 / 1024.0,
+            file as f64 / 1024.0,
+            peak as f64 / 1024.0
+        );
+        if let Some([allocated, active, resident, metadata, retained]) = crate::native_allocator::memory_statistics() {
+            eprintln!("ferroscript-load allocator bytes: allocated={allocated} active={active} resident={resident} metadata={metadata} retained_virtual={retained}");
+        }
+        snapshot(phase);
     }
-    snapshot(phase);
+    // Keep the diagnostic's /proc reads and reporting out of the next phase.
+    *resources = Resources::now();
+    *last = Instant::now();
 }
 
 /// Opt-in Linux mapping evidence. This runs only with load timings enabled;
