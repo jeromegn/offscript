@@ -1,131 +1,78 @@
-# Map compact runtime table names from the manifest
+# Retained-memory lane: repair the layout gate
 
-Control: `e6541fa5`, after the required merge of `test262/trunk`.
-Optional engines and fixed entry templates keep their process-lifetime roots.
+Session baseline: `0e9da0a6`, the required merge of `test262/trunk`.
+The integrator rejected `4633b8af` because
+`lazy::tests::lazy_coalesce_layout_accounting` failed. This follow-up repairs
+that test; it makes no production-code or artifact-format change.
 
-## Attribution and measurement
+## Gate failure and repair
 
-Matched Bowser-config probes, warmed runtime caches, glibc, CPU 14 under its
-measurement lock. Artifacts and malloc-size histograms are under
-`target/private-lists/optimized/`. Profiling interposes malloc and records
-`malloc_usable_size`, live/peak usable bytes, size buckets, `mallinfo2`, and
-`smaps` at output, idle and teardown. It excludes Wasmtime's direct mappings
-from malloc totals; `smaps` includes those mappings. Profiling is excluded from
-performance runs.
+The coalescing test compares `Program` against a local pre-coalescing layout.
+The source-lifetime change added `ProgramSources` to `Program`, but omitted it
+from that local comparison. Its one-vector ownership cost therefore consumed
+more than the test's one-alignment-unit allowance for batching flags.
 
-All builds use `scripts/agent-cargo.sh`. The measured pair overrides its
-`test262` profile to opt-level 3 for all packages, thin LTO, and release
-assertion/overflow settings (`target/private-lists/build-optimized.sh`). The
-wrapper's `test262-cache` feature remains enabled in both binaries. Its default
-opt-level-2 builds were used for correctness, not the results below.
+Include the same source-lifetime field in the comparison layout. This preserves
+the existing allowance and continues to catch unexpected coalescing overhead.
+It does not hide the source-ownership cost by increasing that allowance.
+The production source hold, its retained-capacity accounting, and its drop
+behavior remain as shipped in `4633b8af`. No allocation, copy, conversion,
+cache, runtime identity or descriptor format changes in this follow-up.
 
-At the print(0) output checkpoint, the physical private-dirty split is:
+## Private-memory attribution already measured
 
-| KiB | Control | Candidate |
+The previous session's matched release-equivalent glibc Bowser probes are in
+`target/private-session/`; compilation is excluded. These are prior measurements,
+not new performance claims for this test-only repair.
+
+Print output, physical private dirty in KiB (control / source-release build):
+
+| Mapping | Control | Source-release build |
 | --- | ---: | ---: |
-| Principal malloc arena | 2,080 | 1,876 |
+| Principal malloc arena | 1,864 | 1,876 |
 | Guest memory | 460 | 460 |
-| Executable private pages | 672 | 676 |
-| Other private mappings | 436 | 432 |
-| Total | **3,648** | **3,444** |
-| Owned runtime Wasm image | 0 | 0 |
+| Executable private pages | 676 | 676 |
+| Other mappings | 436 | 432 |
+| Total | 3,436 | 3,444 |
+| Owned runtime image | 0 | 0 |
 
-This consumer already uses `RuntimePreparation`; there is no owned runtime
-image to remove. Logical glibc allocated arena chunks are 2,115/1,899 KiB;
-free arena capacity is 265/269 KiB. These logical values overlap the physical
-arena pages and must not be added to them. After the existing idle release,
-an additional `malloc_trim(0)` releases no pages in either build.
+Logical usable malloc is 1,804,496 / 1,804,760 bytes; arena free capacity is
+270,368 / 269,648 bytes. These overlap physical totals and must not be added.
+Another `malloc_trim(0)` releases no pages. The probe already uses metadata-only
+`RuntimePreparation`. Repeating either proposed change would not improve it.
 
-Malloc usable live bytes are **1,991,160 -> 1,804,184**; usable peak bytes are
-**2,000,032 -> 1,813,056**. The peak is only about 9 KiB above the output live
-value. This does not establish a large temporary malloc spike; direct mappings
-and shared/file-backed resident pages remain separate costs. The histogram and
-previous allocation stacks identify table-name vectors and about 4.3k separate
-name strings as avoidable live metadata.
+Live malloc owners at print output: native module metadata 548,376 bytes;
+native type registry 482,576; manifest 367,672; instance VMContexts 157,552;
+runtime name index 47,896; other Wasmtime 89,344; other host 111,112.
+The instrumented startup phase snapshots reached 3,472 KiB private dirty at
+32,700 KiB RSS; malloc peak was only 8,872 bytes above output live storage.
+This does not rule out transient direct mappings between snapshots.
 
-## Change and cost model
+The source-release change removed a 2,662,400-byte malloc mapping after base.js
+teardown. Across three matched runs, paired private-dirty savings were
+1,604–2,784 KiB (median 2,036 KiB). Base preparation peak was unchanged.
+Final seven-run candidate / QuickJS-NG results (wall seconds, peak MiB): print
+.013/.002, 31.2/3.5; base .122/.155, 58.8/35.0; TS .205/.241, 81.8/66.2;
+CLI page .159/.167, 65.1/35.1. Floor targets remain unmet.
 
-`Table.functions` uses `TableNames`: concatenated UTF-8 text and end offsets,
-with allocation-free iteration and indexing. Runtime construction appends names
-directly from interned names, avoiding intermediate owned strings. Cache loads
-borrow the text from the manifest mapping and allocate only the offset vector.
-Off Unix, or when mapping is unavailable, one owned string supplies the same
-interface. Empty slots, order, Unicode and repeated names are preserved.
+## Validation and handoff
 
-Decoding validates monotonic offsets, UTF-8 boundaries, bounds and complete
-coverage before exposing entries. Mapped text keeps the existing manifest
-mapping alive through `Arc`; clones preserve ownership across replacement,
-eviction and thread transfer. That mapping was already retained for entity
-text, so no additional backing allocation or cache root is introduced.
-The runtime's code-entry index consumes the iterator without materializing a
-`Vec<String>`. The manifest version is 13 and the tiered identity is v114.
+Focused validation: `lazy::tests::lazy_coalesce` passes 4/4 and
+`source_ownership_tests` passes 5/5. The layout reports 200 -> 200 bytes,
+with `LazyOptions` at 88 bytes. `scripts/agents.py check --path .` and
+`git diff --check` pass. Logs: `target/private-followup/`. An initial filter
+placed before `--` was dropped by the wrapper; that unfiltered library run
+was interrupted and replaced by the focused selections above.
+No checkpoint gates, full corpora or full Test262 are run in this session.
+The repair is confined to an existing Rust layout test, so no new runtime
+benchmark or Test262 run is needed to isolate its effect.
+For integrator coverage of the source-release commit, select Test262
+`built-ins/Function/prototype/toString` (previously 160/160 variants at both
+settings, including `FERROSCRIPT_AGENT_TEST_OPTIMIZED=1`).
 
-The warm path removes about 150 KiB of requested table payload and thousands
-of allocation headers/size-class rounding bytes. The measured usable-byte
-saving includes allocator rounding, unlike requested-byte accounting. Owned
-construction still grows one string; other manifest fields, native module/type
-metadata, instance state, guest memory and relocation pages remain live.
-
-## Results
-
-Three matched print profiles: control private dirty **3,648/3,648/3,648 KiB**;
-candidate **3,444/3,448/3,440 KiB**. The saving is **200–208 KiB** (median
-**204 KiB, 5.6%**). Allocation calls fall **20,709 -> 16,429** and usable-byte
-traffic **3,502,608 -> 3,316,768 B**. Post-teardown idle private dirty falls
-**2,224 -> 2,032 KiB** in the first profile.
-
-Base.js live malloc storage falls about **183 KiB**, and usable malloc peak
-falls **27,858,272 -> 27,674,720 B**, with similar reductions in two repeats.
-Physical output private-dirty medians are **33,212 -> 33,008 KiB** across three
-profiles, but paired savings range **8–776 KiB**. Idle/teardown resident values
-vary in both directions with allocator placement; no precise base idle-memory
-saving is claimed.
-
-Seven interleaved startup pairs: instructions **65.047M -> 63.377M (-2.57%)**,
-cycles **29.279M -> 28.480M (-2.73%)**. A second seven-pair batch gives
-**65.048M/63.383M** instructions and **29.319M/28.717M** cycles.
-
-Preparation instructions are unchanged within 0.02% for base and TypeScript.
-Two forward CPU-14 batches showed TypeScript Bowser times 1.6–1.9% higher;
-reversed 11-pair checks on CPUs 14 and 15 put times within 0.4%, with cycles
-within 0.2% for Bowser. Whole-process RSS-harness CPU medians are neutral or
-better: print 11.14/11.05 ms, base 127.35/126.40 ms, TS 219.11/218.39 ms.
-Preparation timing is order-sensitive; only startup has a demonstrated CPU win.
-
-Seven `rss-measure.py` pairs, least peak KiB control/candidate: print
-**31,788/32,128**, base **62,224/62,100**, TS **85,376/85,500**. These are within
-host noise; no peak-RSS saving is claimed. Probe ELF size grows **37,512 B
-(0.059%)**; CLI grows **35,456 B (0.041%)**. Compilation is not included in
-runtime measurements; dependency-rebuild times are not a compile comparison.
-
-Seven-run `vs-quickjs.py`, candidate / QuickJS-NG:
-
-| Workload | Wall seconds | Least peak MiB |
-| --- | ---: | ---: |
-| print(0) preparation | .014 / .002 | 28.9 / 3.5 |
-| base preparation | .130 / .159 | 57.9 / 35.0 |
-| TS preparation | .220 / .238 | 80.4 / 66.2 |
-| CLI page | .164 / .174 | 63.8 / 35.0 |
-
-The external main binaries still resolve to `52039e5e`. A separate standardized
-main run gives .013/.131/.217/.159 s for print/base/TS/page, with peaks
-31.8/60.7/84.4/64.1 MiB. Preparation-window comparisons against that binary are
-in `prep-main/`; they include intervening trunk changes and build differences,
-so only the matched pair isolates this change.
-
-## Validation and next step
-
-Focused Rust tests for table-name validation, mapped-manifest lifetime, and
-`quick_units_link_serialize_and_run` pass. They cover empty slots, Unicode,
-malformed offsets, owned/borrowed roundtrips, clone ownership and cache eviction.
-`tier0-eval-release` passes. Test262 **built-ins/Function/prototype/call** passes
-**90/90 variants at both settings**, including
-`FERROSCRIPT_AGENT_TEST_OPTIMIZED=1`. Use that directory for lane-check.
-No checkpoint gates or full corpora were run.
-
-The 25 MiB peak and 2 MiB private-dirty targets remain unmet. Further trimming
-is not a demonstrated floor lever. Remaining live module/type metadata and
-manifest indexes need attribution before another representation change; fixed
-engines/templates must stay resident. The public Rust table field is now an
-immutable `TableNames` rather than a mutable `Vec<String>`; external callers
-constructing or mutating that field need adaptation. JS behavior is unchanged.
+Next larger lever: profile the live allocations pinning the post-idle malloc
+arena (about 4.6 MiB resident against 0.63 MiB allocated after source release;
+extra trim was ineffective). Startup native metadata/type storage accounts
+for about 1 MiB of live heap. Establish a CPU-neutral storage change before
+implementation; do not trade preparation CPU for savings below 1 MiB.
+Optional engines and fixed entry templates remain resident for process life.

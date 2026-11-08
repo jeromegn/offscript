@@ -1251,7 +1251,7 @@ fn compile_direct_program(runtime: &Runtime, sources: &[&str], policy: &crate::l
     let program = crate::lazy::Program { key: identity.key() as u64, scripts,
         tables: crate::lazy::Tables::Owned(crate::lazy::OwnedTables::new(functions, free, batches)),
         contexts: contexts.into_iter().collect(), coalesced: false, tiered: true,
-        input_identity: Some(identity), native_digest: Default::default(),
+        input_identity: Some(identity), native_digest: Default::default(), source_lifetime: Default::default(),
     };
     ensure!(program.matches_sources(sources), "direct source identity collision");
     let program = crate::lazy::register_verified(program).context("direct program identity collision")?;
@@ -1987,7 +1987,7 @@ fn lazy_program(
         );
     }
     let program = crate::lazy::Program { key: identity.key() as u64, scripts, tables: crate::lazy::Tables::Owned(crate::lazy::OwnedTables::new(functions, free, batches)), contexts, coalesced, tiered: options.tier_threshold.is_some_and(|threshold| threshold != 0),
-        input_identity: Some(identity), native_digest: Default::default() };
+        input_identity: Some(identity), native_digest: Default::default(), source_lifetime: Default::default() };
     // The source registry uses a shorter reflection identity. Never bind
     // its text to the strong input digest without checking the actual text.
     ensure!(program.matches_sources(sources), "lazy script source identity collision");
@@ -3783,7 +3783,7 @@ fn compile_direct_source(runtime: &Runtime, request: &DynamicRequest,
             undefined_constant: false, nested: emitted.global_names }],
         tables: crate::lazy::Tables::Owned(crate::lazy::OwnedTables::new(emitted.functions, emitted.free, batches)),
         contexts: emitted.contexts.into_iter().collect(), coalesced: false, tiered: true,
-        input_identity: Some(identity), native_digest: Default::default(),
+        input_identity: Some(identity), native_digest: Default::default(), source_lifetime: Default::default(),
     });
     ensure!(program.matches_sources(&[source]), "direct source identity collision");
     let module = &mut translator.module;
@@ -5624,8 +5624,8 @@ pub(crate) fn tier0_program_script(
     let cached = match (&files, &names) {
         (Some(files), Some((wasm, link))) => files.read(wasm, NATIVE_LIMIT).zip(files.read(link, LAZY_DESCRIPTOR_LIMIT))
             .and_then(|(wasm, link)| {
-                if let Some(snapshot) = &snapshot { snapshot.register_source(); }
-                LazyScriptUnit::restore(wasm, &link, source).ok()
+                let restore = || LazyScriptUnit::restore(wasm, &link, source).ok();
+                if let Some(snapshot) = &snapshot { snapshot.with_source(restore) } else { restore() }
             }),
         _ => None,
     };
@@ -6362,7 +6362,7 @@ mod tests {
                     key: program_key.wrapping_add(number), scripts: Vec::new(),
                     tables: crate::lazy::Tables::Owned(crate::lazy::OwnedTables {
                         functions: Default::default(), free: Vec::new(), batches: Default::default(),
-                    }), contexts: Default::default(), coalesced: false, tiered: false, input_identity: None, native_digest: Default::default(),
+                    }), contexts: Default::default(), coalesced: false, tiered: false, input_identity: None, native_digest: Default::default(), source_lifetime: Default::default(),
                 });
             }
             assert!(weak.upgrade().is_some(), "Store pin survives recent-cache eviction");
