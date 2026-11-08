@@ -2,6 +2,8 @@
 
 Implemented on `agent/tier-async`, measured against `30743a65` and the supplied
 main probes. Default execution policy remains unchanged; only `--tiered` opts in.
+Synced trunk `aca8f7c0` after implementation. Background units, the encode-checked
+focused corpus and the ordinary JS regression pass after that merge.
 
 ## Implementation
 
@@ -34,7 +36,8 @@ Their differences cannot be attributed to this patch. The synchronous control
 uses the same agent profile and compiler-thread settings. Scores below are cold
 Zoo medians of three, original harness, 1800-second timeout. Guest CPU 15;
 two managed worker cores 12 and 13; frontend budget 1, global Rayon budget 1.
-Both measurement lock conventions were honored. These scores precede only the
+The matched control and pool runs honored both measurement lock conventions.
+These scores precede only the
 final cross-realm metadata fix; the Zoo workloads use one realm.
 
 | Score | Supplied main | Synchronous control | Async pool |
