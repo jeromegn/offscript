@@ -388,6 +388,63 @@ console.log(base.take("q"), base.take(4));
 }
 
 #[test]
+fn hinted_field_arithmetic_keeps_untyped_behavior() {
+    // nbody-style updates of `number` fields in a hinted function: field
+    // reads feed operators as split pairs and accumulators are pair locals
+    // in the guarded specialization. Strings, getters, deleted fields, a
+    // string `dt` and BigInt bodies contradict the declared types.
+    let p = Project::new(&[(
+        "main.ts",
+        r#"
+interface Body { x: number; v: number; m: number }
+const bodies: Body[] = [{ x: 1, v: 0.5, m: 2 }, { x: 4, v: -1, m: 3 }, { x: 9, v: 2, m: 1 }];
+function step(dt: number): number {
+  let e = 0;
+  for (let i = 0; i < bodies.length; i++) {
+    const a = bodies[i]!;
+    let vi = a.v;
+    for (let j = i + 1; j < bodies.length; j++) {
+      const b = bodies[j]!;
+      const dx = a.x - b.x;
+      const f = dx * b.m * dt;
+      vi -= f;
+      b.v += dx * a.m * dt;
+      e += dx * dx;
+    }
+    a.v = vi;
+    a.x += dt * vi;
+  }
+  return e;
+}
+const show = () => bodies.map((b) => b.x + ":" + b.v).join(" ");
+const out: string[] = [];
+for (let k = 0; k < 3; k++) out.push(String(step(0.5)));
+console.log(out.join(" "), show());
+const odd: any = bodies;
+odd[1].x = "7";
+console.log(String(step(0.25)), show());
+odd.push({ get x() { return 2; }, set x(_: number) {}, v: 1, m: 1 });
+delete odd[0].m;
+console.log(String(step(1)), show());
+console.log(String(step("2" as any)), show());
+odd.length = 0;
+odd.push({ x: 3n, v: 1n, m: 2n }, { x: 1n, v: 0n, m: 1n });
+try { step(1n as any); } catch (e) { console.log((e as Error).constructor.name, show()); }
+"#,
+    )]);
+    let (output, functions) = hinted_and_plain(&p, "main.ts");
+    assert_eq!(
+        output,
+        "98 16.625 139.90625 4:-7 4.1875:1.625 2.4375:9.125\n\
+         32.2578125 2.71484375:-5.140625 7-0.25390625:-1.015625 5.76953125:13.328125\n\
+         NaN NaN:NaN 7-0.25390625NaN:NaN NaN:NaN 2:NaN\n\
+         NaN NaN:NaN 7-0.25390625NaNNaN:NaN NaN:NaN 2:NaN\n\
+         TypeError 3:1 1:4\n"
+    );
+    assert!(functions >= 1, "{functions} typed entries");
+}
+
+#[test]
 fn type_hints_follow_functions_across_typed_and_untyped_modules() {
     let p = Project::new(&[
         (
