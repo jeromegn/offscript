@@ -195,10 +195,11 @@ pub fn run_program(wasm: &[u8], options: RunOptions) -> anyhow::Result<String> {
 
 /// Run strict native TypeScript, reusing this build's compiled module for
 /// identical source and engine settings when the private cache is available.
-pub fn run_native_program(source: &str, options: RunOptions) -> anyhow::Result<String> {
+/// `linked` selects the separately cached runtime; false preserves whole linking.
+pub fn run_native_program(source: &str, linked: bool, options: RunOptions) -> anyhow::Result<String> {
     (|| -> Result<String> {
         let engine = run_engine(&options)?;
-        let module = crate::units::native_program_module(&engine, source)
+        let module = crate::units::native_program_module(&engine, source, linked)
             .map_err(|error| wasmtime::format_err!("{error:#}"))?;
         crate::load_timings::mark("program native");
         run_module(&engine, &module, options)

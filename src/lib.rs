@@ -380,6 +380,16 @@ pub fn compile_stateful(source: &str, entries: StatefulEntrypoints<'_>) -> Resul
 /// Compile only the scalar-replaced strict native TypeScript variant.
 /// No comparison variants are built or executed.
 pub fn compile_native(source: &str) -> Result<Artifact> {
+    compile_native_with_link(source, false)
+}
+
+/// Strict native compilation against this build's separately cached runtime.
+/// The resulting unit uses the same native IR and representation proofs.
+pub fn compile_native_linked(source: &str) -> Result<Artifact> {
+    compile_native_with_link(source, true)
+}
+
+fn compile_native_with_link(source: &str, linked: bool) -> Result<Artifact> {
     std::thread::scope(|scope| {
         std::thread::Builder::new()
             .name("ferroscript-native".into())
@@ -394,8 +404,11 @@ pub fn compile_native(source: &str) -> Result<Artifact> {
                 let program = ir::build(checked.file, &mut checker)?;
                 drop(checker);
                 let program = scalar::replace(&program)?;
+                if linked {
+                    return units::compile_native_unit(&program);
+                }
                 let mut translator = backend::start("")?;
-                lower::lower(&program, &mut translator)?;
+                lower::lower_native(&program, &mut translator)?;
                 backend::finish(translator)
             })?
             .join()

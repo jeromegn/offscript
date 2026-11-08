@@ -5047,30 +5047,47 @@ pub fn cached_program_module(
 /// identity covers target/configuration compatibility. Files share the private
 /// unit cache's 512 MiB bound and atomic publication, without retaining Modules
 /// or source text in a process-global cache.
-pub(crate) fn native_program_module(engine: &wasmtime::Engine, source: &str) -> Result<wasmtime::Module> {
+pub(crate) fn native_program_module(engine: &wasmtime::Engine, source: &str, linked: bool) -> Result<wasmtime::Module> {
     let files = FileStore::open();
     let tokens = unit_tokens();
     let name = tokens.as_ref().map(|(_, current)| format!(
-        "unit-native-ts-v1-u{VERSION}{current}-{}-{:016x}.cwasm",
-        sha256(source.as_bytes()), engine_hash(engine)));
+        "unit-native-ts-v2-u{VERSION}{current}-{}-{}-{:016x}.cwasm",
+        if linked { "runtime" } else { "whole" }, sha256(source.as_bytes()), engine_hash(engine)));
     if let (Some(files), Some(name)) = (&files, &name) {
         if let Some(module) = map_native(engine, files, name) {
             crate::load_timings::note("native TypeScript: mapped from the cache");
             return Ok(module);
         }
     }
-    let artifact = crate::timings::time("native TypeScript prepare", || crate::compile_native(source))?;
+    let artifact = crate::timings::time("native TypeScript prepare", || {
+        if linked { crate::compile_native_linked(source) } else { crate::compile_native(source) }
+    })?;
     let module = crate::timings::time("Wasmtime compile", || wasmtime::Module::new(engine, &artifact.wasm))
         .map_err(|error| anyhow::anyhow!("{error:#}"))?;
-    if let (Some(files), Some(name), Some((owner, current))) = (&files, &name, &tokens) {
+    if let (Some(files), Some(name)) = (&files, &name) {
         if let Ok(bytes) = crate::timings::time("native TypeScript serialize", || module.serialize()) {
             if bytes.len() as u64 <= NATIVE_LIMIT {
                 let _ = files.write(name, &bytes);
-                files.retire(owner, current);
+                // Runtime names carry only the base executable identity,
+                // not unit_tokens' additional frontend/name suffixes.
+                if let Some((owner, current)) = build_tokens() {
+                    files.retire(&owner, &current);
+                }
             }
         }
     }
     Ok(module)
+}
+
+/// Lower the proven native IR into an ordinary linked unit. Reusing the same
+/// baseline/partitioner keeps the runtime type, name and global ABI identical
+/// to JavaScript units, including precompiled runtime distributions.
+pub(crate) fn compile_native_unit(program: &crate::ir::Program) -> Result<crate::Artifact> {
+    let runtime = runtime_metadata(Variant::Script, crate::JavascriptOptions::default())?;
+    let mut translator = runtime.baseline()?.fork_unit(Interner::default());
+    detach_runtime_bodies(&mut translator.module);
+    crate::lower::lower_native(program, &mut translator)?;
+    finish_unit(translator, &runtime, runtime.baseline_globals()?, None, None, &[], None)
 }
 
 /// Prepare fixed tier-0 entry code alongside the shared runtime/engines. This

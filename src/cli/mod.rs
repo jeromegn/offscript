@@ -36,7 +36,7 @@ and import.meta work. HTTP programs bundle static, acyclic named imports only.
 Native mode remains single-file.
 Compile emits portable Wasm without executing the program. --link runtime instead
 emits a small module linked against this executable's separately compiled runtime
-(JavaScript scripts only); run links it, but other Ferroscript builds cannot.
+(JavaScript or native TypeScript scripts); run links it, but other Ferroscript builds cannot.
 Run accepts source directly or a previously compiled Ferroscript core Wasm file.
 Run links JavaScript-mode programs (.js, .mjs, .ts --mode js) against this
 executable's cached runtime by default; --link whole compiles them as one module
@@ -436,8 +436,8 @@ impl Options {
             "HTTP TypeScript requires --mode js; the native subset does not yet support the HTTP API"
         );
         ensure!(
-            !self.link_runtime || (mode == Mode::Js && self.runtime == Runtime::Script),
-            "--link runtime supports JavaScript-mode scripts; native and HTTP programs link whole"
+            !self.link_runtime || self.runtime == Runtime::Script,
+            "--link runtime supports the script runtime; HTTP programs link whole"
         );
         ensure!(
             (self.regexp_engine.is_none() && self.normalizer.is_none())
@@ -446,7 +446,8 @@ impl Options {
         );
         // run links JavaScript-mode scripts and modules against the cached
         // runtime unless --link says otherwise (or a whole-module option is
-        // given); native TypeScript and HTTP programs always run whole.
+        // given). Native runs use their source-cache path below; portable
+        // native compile still links whole unless explicitly requested.
         let link = self.link_runtime
             || (self.run
                 && !self.link_explicit
@@ -479,7 +480,8 @@ impl Options {
         if mode == Mode::Native {
             let source =
                 fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-            return ferroscript::compile_native(&source).context("native TypeScript compilation (use --mode js explicitly for the broader checked mode)");
+            return if link { ferroscript::compile_native_linked(&source) } else { ferroscript::compile_native(&source) }
+                .context("native TypeScript compilation (use --mode js explicitly for the broader checked mode)");
         }
         let language_of_bundle = if language == Language::Ts {
             ferroscript::modules::Language::TypeScript
@@ -759,18 +761,17 @@ pub fn run() -> Result<()> {
                 ferroscript::run_page(&external, &order, run_options())?;
                 return Ok(());
             }
-            // A cached visit: the script's native code is mapped by its text.
             // Native source gets its own cache domain. Invalid combinations
             // continue through compile's existing option validation below.
             if !options.is_wasm() && !options.is_module()
                 && options.language()? == Language::Ts
                 && options.mode.is_none_or(|mode| mode == Mode::Native)
-                && options.runtime == Runtime::Script && !options.link_runtime
+                && options.runtime == Runtime::Script
                 && options.regexp_engine.is_none() && options.normalizer.is_none()
             {
                 let path = options.input.as_ref().context("missing input")?;
                 let source = fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-                ferroscript::run_native_program(&source, run_options())
+                ferroscript::run_native_program(&source, !options.link_explicit || options.link_runtime, run_options())
                     .context("native TypeScript compilation/execution (use --mode js explicitly for the broader checked mode)")?;
                 return Ok(());
             }

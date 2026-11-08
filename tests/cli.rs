@@ -56,6 +56,12 @@ fn native_source_cache_replays_invalidates_and_keeps_modes_separate() {
             .env("FERROSCRIPT_LOAD_CPU", "1").env("FERROSCRIPT_TIMINGS", "1")
             .args(args).output().unwrap()
     };
+    fs::write(dir.0.join("seed.js"), "print(0);").unwrap();
+    assert_eq!(success(run(&["run", "seed.js"])), "0\n");
+    let runtimes: Vec<_> = fs::read_dir(cache.join("runtimes")).unwrap().flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with("runtime-"))
+        .map(|entry| entry.path()).collect();
+    assert!(!runtimes.is_empty());
     fs::write(dir.0.join("app.ts"), "function f(x: number): number { return x + 1; } console.log(f(4));").unwrap();
     for warm in [false, true] {
         let output = run(&["run", "app.ts"]);
@@ -63,6 +69,7 @@ fn native_source_cache_replays_invalidates_and_keeps_modes_separate() {
         assert_eq!(success(output), "5\n");
         assert_eq!(stderr.contains("native TypeScript: mapped from the cache"), warm, "{stderr}");
         assert_eq!(stderr.contains("Wasmtime compile"), !warm, "{stderr}");
+        assert!(runtimes.iter().all(|path| path.exists()), "native publication must retain this build's runtime files");
     }
     // Cache damage is a miss, never a deserialization failure escaping to users.
     let entry = fs::read_dir(cache.join("runtimes")).unwrap().flatten()
@@ -71,6 +78,11 @@ fn native_source_cache_replays_invalidates_and_keeps_modes_separate() {
     assert_eq!(success(run(&["run", "app.ts"])), "5\n");
     fs::write(dir.0.join("app.ts"), "console.log(9);").unwrap();
     assert_eq!(success(run(&["run", "app.ts", "--link", "whole"])), "9\n");
+    assert_eq!(success(run(&["run", "app.ts", "--link", "runtime"])), "9\n");
+    success(run(&["compile", "app.ts", "--link", "runtime", "-o", "app.wasm"]));
+    assert_eq!(success(run(&["run", "app.wasm"])), "9\n");
+    assert!(!run(&["run", "app.ts", "--fuel", "1"]).status.success());
+    assert_eq!(success(run(&["run", "app.ts"])), "9\n");
     // Checked JS can accept this program; its cache must not bypass native rejection.
     fs::write(dir.0.join("app.ts"), "const x: any = 3; console.log(x);").unwrap();
     assert_eq!(success(run(&["run", "app.ts", "--mode", "js"])), "3\n");

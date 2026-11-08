@@ -488,6 +488,64 @@ fn native_binarytrees_acceptance_at_six() {
 }
 
 #[test]
+fn native_linked_runtime_preserves_recursive_layouts_and_native_values() {
+    let source = include_str!("../bench/plb/binarytrees-native.ts").replace("Deno.args[0]", "\"6\"");
+    let linked = ferroscript::compile_native_linked(&source).unwrap();
+    let whole = ferroscript::compile_native(&source).unwrap();
+    assert!(linked.wasm.len() < whole.wasm.len() / 4);
+    let options = ferroscript::RunOptions::default;
+    assert_eq!(ferroscript::run_program(&linked.wasm, options()).unwrap(),
+        ferroscript::run_program(&whole.wasm, options()).unwrap());
+    let source = r#"
+        class Cell {
+            text: string; next: Cell | null;
+            constructor(text: string, next: Cell | null) { this.text = text; this.next = next; }
+            value(): string { return this.text; }
+        }
+        const c: Cell = new Cell("hello", null);
+        c.next = c;
+        function renderNullable(item: string | null): string { if (item === null) return "null"; return item; }
+        function readNext(cell: Cell): string {
+            const tail: Cell | null = cell.next;
+            if (tail !== null) return tail.value();
+            return "bad";
+        }
+        console.log(renderNullable(c.value()) + " " + renderNullable(null) + " " + readNext(c));
+    "#;
+    let linked = ferroscript::compile_native_linked(source).unwrap();
+    assert_eq!(ferroscript::run_program(&linked.wasm, options()).unwrap(), "hello null hello\n");
+}
+
+#[test]
+fn native_linked_runtime_matches_existing_examples() {
+    for source in [include_str!("../examples/hybrid.ts"), include_str!("../examples/loop.ts"),
+        include_str!("../examples/records.ts"), include_str!("../examples/retained.ts"),
+        include_str!("../examples/roundtrip.ts")]
+    {
+        let whole = ferroscript::compile_native(source).unwrap();
+        let linked = ferroscript::compile_native_linked(source).unwrap();
+        assert_eq!(ferroscript::run_program(&linked.wasm, Default::default()).unwrap(),
+            ferroscript::run_program(&whole.wasm, Default::default()).unwrap());
+    }
+}
+
+#[test]
+fn native_linked_null_dereference_preserves_javascript_exception() {
+    let source = r#"
+        class Leaf { x: number; constructor(x: number) { this.x = x; } }
+        class Box { leaf: Leaf | null; constructor(leaf: Leaf | null) { this.leaf = leaf; } }
+        function clear(box: Box): void { box.leaf = null; }
+        const box = new Box(new Leaf(7));
+        if (box.leaf !== null) { clear(box); console.log(box.leaf.x); }
+    "#;
+    let artifact = ferroscript::compile_native_linked(source).unwrap();
+    let error = ferroscript::run_program(&artifact.wasm, Default::default()).unwrap_err();
+    let message = format!("{error:#}");
+    assert!(message.contains("Cannot access a property of null"), "{message}");
+    assert!(message.contains("thrown Wasm exception"), "{message}");
+}
+
+#[test]
 fn native_conditional_and_shift_preserve_effects_and_js_integer_conversion() {
     let source = r#"
         function mark(n: number): number { console.log(n); return n; }
