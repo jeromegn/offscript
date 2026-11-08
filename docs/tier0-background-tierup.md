@@ -69,6 +69,22 @@ CLI controls:
 - `FERROSCRIPT_TIER_CPUS=12,13` (Linux): optional worker affinity, one listed
   CPU per worker, round robin; the guest thread keeps its original affinity.
 
+Large uncached CLI preparations carry their existing native-view allocator
+release callback to the first managed job. The preparation thread's deferred
+callback alone cannot reclaim at that boundary: the background worker owns a
+different Runtime view. The worker requests the same release after restoring
+its first native view, before lowering the hot batch. This releases unused
+preparation capacity without changing the live Program, canonical names, code,
+or guest pages. A script without native work starts no pool and does not run
+the deferred native-view callback.
+
+`run_lazy_program_with_reclaimers` and its owned variant can therefore invoke
+the second callback on a managed compiler thread. Use a process-wide unused-page
+release when the reserve belongs to another thread. The managed embedding API
+continues to leave allocator policy to the host. `FERROSCRIPT_LOAD_TIMINGS=1`
+adds worker-start, frontend-done, native-done and turn-drained memory snapshots;
+these diagnostics are excluded from timed measurements.
+
 `enable_lazy_profiling(true)` enables installation and mid-turn installation
 counts in `TierUpTotals`, along with the existing page-thread time measurements.
 

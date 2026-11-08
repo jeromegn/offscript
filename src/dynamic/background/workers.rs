@@ -14,6 +14,7 @@ pub(super) struct Workers {
     threads: usize,
     deterministic: bool,
     pool: Option<Pool>,
+    pub(super) reclaim: Option<fn() -> bool>,
 }
 
 struct Pool {
@@ -66,12 +67,14 @@ pub fn enable_background_tier_up_workers<T: crate::embedding::Host>(
         threads,
         deterministic,
         pool: None,
+        reclaim: None,
     }));
     Ok(())
 }
 
 pub(crate) fn enable_from_env<T: crate::embedding::Host>(
     store: &mut wasmtime::Store<T>,
+    reclaim: Option<fn() -> bool>,
 ) -> Result<()> {
     if store
         .data()
@@ -80,6 +83,12 @@ pub(crate) fn enable_from_env<T: crate::embedding::Host>(
         .as_ref()
         .is_some_and(|s| s.background.is_some())
     {
+        if let Some(reclaim) = reclaim {
+            if let Some(workers) = store.data_mut().ferroscript_mut().dynamic.as_mut()
+                .and_then(|s| s.background.as_mut()).and_then(|q| q.workers.as_mut()) {
+                workers.reclaim = Some(reclaim);
+            }
+        }
         return Ok(());
     }
     let deterministic = std::env::var("FERROSCRIPT_TIER_DETERMINISTIC").as_deref() == Ok("1");
@@ -99,7 +108,10 @@ pub(crate) fn enable_from_env<T: crate::embedding::Host>(
         threads,
         deterministic,
         crate::units::script_module,
-    )
+    )?;
+    store.data_mut().ferroscript_mut().dynamic.as_mut().unwrap()
+        .background.as_mut().unwrap().workers.as_mut().unwrap().reclaim = reclaim;
+    Ok(())
 }
 
 impl Workers {
@@ -250,13 +262,17 @@ fn dispatch_to<T: crate::embedding::Host>(
         let ready = pool.ready.clone();
         let engine = workers.engine.clone();
         let native = workers.native.clone();
+        // The CLI's preparation reserve belongs to another thread. Release
+        // it once the first native view has reused what it needs, just as the
+        // synchronous path does. Embedders choose their own allocator policy.
+        let reclaim = workers.reclaim.take();
         pool.outstanding += 1;
         // At most `threads` jobs can be queued/running/completed. Rayon's own
         // queue cannot accumulate requests beyond this admission bound.
         pool.compiler.spawn(move || {
             let ticket = request.ticket();
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                request.compile_on_worker(&engine, |engine, wasm, full| native(engine, wasm, full))
+                request.compile_on_worker(&engine, reclaim, |engine, wasm, full| native(engine, wasm, full))
             }))
             .unwrap_or_else(|_| Err(anyhow::anyhow!("tier-up worker panicked")));
             drop(request);

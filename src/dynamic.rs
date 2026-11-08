@@ -1738,7 +1738,7 @@ pub fn enable<T: crate::embedding::Host>(
         .set(&mut *store, wasmtime::Val::FuncRef(Some(compiler)))
         .map_err(convert)?;
     if std::env::var("FERROSCRIPT_TIER_ASYNC").as_deref() == Ok("1") {
-        background::enable_from_env(store)?;
+        background::enable_from_env(store, None)?;
     }
     Ok(())
 }

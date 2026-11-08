@@ -82,13 +82,21 @@ impl TierUpRequest {
     fn compile_on_worker(
         &self,
         engine: &wasmtime::Engine,
+        reclaim: Option<fn() -> bool>,
         native: impl FnOnce(&wasmtime::Engine, &[u8], bool) -> Result<wasmtime::Module>,
     ) -> Result<CompiledTierUp> {
+        crate::load_timings::mark("tier worker start");
         let unit = {
-            crate::units::runtime_metadata(self.variant, self.options)?
-                .compile_background_tier_up(&self.request, &self.ids)
+            let runtime = crate::units::runtime_metadata(self.variant, self.options)?;
+            if let Some(reclaim) = reclaim {
+                runtime.release_preparation_memory(reclaim);
+            }
+            runtime.compile_background_tier_up(&self.request, &self.ids)
         }?;
-        self.compile_native(unit, engine, native)
+        crate::load_timings::mark("tier frontend done");
+        let compiled = self.compile_native(unit, engine, native);
+        crate::load_timings::mark("tier native done");
+        compiled
     }
 
     fn compile_native(
@@ -560,7 +568,8 @@ mod tests {
     #[test]
     fn managed_workers_install_midturn_and_start_lazily() {
         use std::sync::atomic::{AtomicUsize, Ordering};
-        for deterministic in [true, false] {
+        static RECLAIMS: AtomicUsize = AtomicUsize::new(0);
+        for (mode, deterministic) in [true, false].into_iter().enumerate() {
             let (mut store, runtime) = setup_base(Default::default());
             store.data_mut().embedded.enable_lazy_profiling(true);
             let compiles = Arc::new(AtomicUsize::new(0));
@@ -573,8 +582,15 @@ mod tests {
                     count.fetch_add(1, Ordering::Relaxed);
                     crate::units::script_module(engine, wasm, full)
                 }).unwrap();
+            store.data_mut().ferroscript_mut().dynamic.as_mut().unwrap()
+                .background.as_mut().unwrap().workers.as_mut().unwrap().reclaim = Some(|| {
+                    assert!(std::thread::current().name().unwrap().starts_with("ferroscript-tier-"));
+                    RECLAIMS.fetch_add(1, Ordering::Relaxed);
+                    true
+                });
             turn(&mut store, "print('cold');");
             assert_eq!(compiles.load(Ordering::Relaxed), 0, "tiny scripts start no worker/compiler");
+            assert_eq!(RECLAIMS.load(Ordering::Relaxed), mode, "cold entries do not reclaim");
             assert!(!store.data().ferroscript().dynamic.as_ref().unwrap().background.as_ref().unwrap().workers.as_ref().unwrap().started());
             let policy = crate::lazy::LazyOptions { tier_threshold: Some(2), batch_bytes: 1, ..Default::default() };
             let unit = crate::embedding::compile_lazy_script_unit(&mut store,
@@ -586,6 +602,7 @@ mod tests {
             let totals = take_tier_up_totals(&mut store);
             if deterministic { assert!(totals.mid_turn_installations > 0, "{totals:?}"); }
             finish_tier_up(&mut store).unwrap();
+            assert_eq!(RECLAIMS.load(Ordering::Relaxed), mode + 1, "reclaim once on the worker's first native view");
             turn(&mut store, "__fsDrain();");
             assert!(take_tier_up_requests(&mut store).unwrap().is_empty());
             assert!(store.data().ferroscript().dynamic.as_ref().unwrap().background.as_ref().unwrap().pending.is_empty());

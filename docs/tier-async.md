@@ -1,110 +1,121 @@
 # Asynchronous tier-up lane
 
-Implemented on `agent/tier-async`, measured against `30743a65` and the supplied
-main probes. Default execution policy remains unchanged; only `--tiered` opts in.
-Synced trunk `aca8f7c0` after implementation. Background units, the encode-checked
-focused corpus and the ordinary JS regression pass after that merge.
+Session base `2986d686` merges trunk `937395bf`; main probe is `aca8f7c0`.
+This session restores preparation-memory reclamation for managed tier-up.
+`--tiered` remains opt-in; default execution policy is unchanged.
 
-## Implementation
+## Change and cost model
 
-- Hot interpreted requests use a lazy, bounded Rayon pool, default 1–2 workers.
-  Both frontend and full Wasmtime compilation run within that pool. No Store,
-  instance or GC reference crosses threads. At most the worker count is in
-  flight; the 64-batch Store queue coalesces other work. Overflow interprets.
-- Pending entries reuse their heat counter at 256 entries. Existing compiler
-  crossings check a completion atomic and install on the Store thread. No new
-  back-edge crossing, hot-path allocation or Wasm try region was introduced.
-- A newly installed callee enters native code immediately. Active interpreter
-  frames and suspended generator/async continuations retain their old state.
-- Indexed body slots are agent-wide, matching their IDs and headers. This fixes
-  deterministic cross-realm publication traps. Closures retain their own realm,
-  scope and identity. Unindexed configurations retain the synchronous fallback
-  and realm-local Function wrappers, avoiding new realm roots.
-- CLI drains pending work before successful teardown. Embedders get
-  `enable_background_tier_up_workers`, `poll_tier_up` and `finish_tier_up`;
-  manual dispatch remains available. See `tier0-background-tierup.md`.
-- `FERROSCRIPT_TIER_THREADS` overrides the compiler-budget-derived default;
-  `FERROSCRIPT_TIER_DETERMINISTIC=1` uses one worker and waits at safe points.
-  `FERROSCRIPT_TIER_ASYNC=0` is the synchronous control; `=1` opts test harnesses
-  into managed workers. Linux `FERROSCRIPT_TIER_CPUS` sets worker affinity.
-- Tiered lazy identity is `tier0-async-agent-body-publication-v120`.
+The CLI already deferred a process-wide allocator release until its first native
+compiler view. That callback stayed on the preparation thread's Runtime, while
+managed tier-up initialized a different Runtime on a Rayon worker. The async
+path therefore retained the preparation reserve alongside the native compiler.
+
+- Carry that existing callback to the first managed job, once per Store.
+  Request it before building the worker view, releasing unused capacity after
+  the view initializes and before lowering the hot batch. Eligibility remains
+  large (at least 1 MiB), freshly prepared scripts with a host-supplied callback.
+- The additional state is one optional function pointer. No new source/module
+  copy, entry allocation, Wasm try region, host crossing, queue or GC root.
+  Cold tiny scripts start no pool and never invoke this deferred callback.
+- Keep the existing bounded lazy pool (default compiler budget capped at two),
+  full optimization, native-only synchronous fallback and safe-point installer.
+  Deterministic mode still uses one worker and waits at the next safe point.
+- Add opt-in worker/frontend/native/drained load-memory marks. The reclaimer API
+  docs now specify that the second callback can run on a background compiler
+  thread and should release process-wide capacity when preparation ran elsewhere.
+- Unit format is unchanged; lazy identity remains
+  `tier0-async-agent-body-publication-v120`.
+
+A worker-view snapshot drops anonymous RSS from 33.6 to 25.2 MiB at reclamation.
+The identifiable worker stack mappings reserve 16 MiB each but contain only
+652 KiB resident with one worker, 668 KiB combined with two in the page snapshot.
+Shrinking their reservation would not address the dominant measured cost and
+would reduce the existing compiler recursion margin. Program pins share Arcs;
+canonical-name snapshots/caches and compiler views remain live and bounded.
+Coalesced modules still require native code and at least one 64-KiB guest page.
 
 ## Measurements
 
-Agent builds use the mandated Test262 profile, whereas supplied main is release.
-Their differences cannot be attributed to this patch. The synchronous control
-uses the same agent profile and compiler-thread settings. Scores below are cold
-Zoo medians of three, original harness, 1800-second timeout. Guest CPU 15;
-two managed worker cores 12 and 13; frontend budget 1, global Rayon budget 1.
-The matched control and pool runs honored both measurement lock conventions.
-These scores precede only the
-final cross-realm metadata fix; the Zoo workloads use one realm.
+Guest CPU 15 under both host measurement locks. Zoo uses two workers pinned to
+12 and 13 (two additional cores); the page uses one worker pinned to 12.
+Frontend/global Rayon budgets are one. Cold script units, seeded runtime and
+optional-engine caches. All times include preparation; CPU includes all threads.
 
-| Score | Supplied main | Synchronous control | Async pool |
+Main is the supplied release executable; lane binaries use the mandated Test262
+profile (JAWSM unoptimized). Do not attribute the entire main/lane difference to
+async tier-up. The matched memory control disables only the worker reclaimer,
+retaining the new diagnostic marks so both private-memory snapshots follow
+`finish_tier_up`. Production source was restored; rebuilt CLI is byte-identical
+to the measured after binary. Timing/RSS runs exclude diagnostics; private
+snapshots are separate diagnostics at that drained turn boundary.
+
+Seven interleaved runs: medians for times/faults, least peak RSS.
+
+| Metric | Main | Reclaimer off | Reclaimer on |
 | --- | ---: | ---: | ---: |
-| Box2D | 929 | 1813 | 4151 |
-| Gameboy | 1637 | 3641 | 6038 |
-| Mandreel | 694 | 799 | 893 |
-| MandreelLatency | 2366 | 2403 | 2967 |
-| PdfJS | 3938 | 3080 | 4934 |
-| NavierStokes | 3465 | 3506 | 3333 |
-| Richards | 1737 | 1816 | 1779 |
-| Splay | 4673 | 4625 | 4816 |
-| SplayLatency | 3435 | 2912 | 3058 |
-| zlib | 1692 | 1697 | 1676 |
+| Page wall ms | 170.86 | 201.10 | 200.11 |
+| Page total CPU ms | 168.58 | 208.75 | 209.56 |
+| Page peak RSS KiB | 64892 | 79988 | 71660 |
+| Page minor faults | 11396 | 11207 | 11760 |
+| Page private dirty KiB | 38060 | 47256 | 39984 |
+| Page private clean KiB | 1536 | 31440 | 30484 |
+| Page total private KiB | 39596 | 78696 | 70468 |
+| Tiered print(0) wall ms | 8.14 | 9.94 | 10.06 |
+| Tiered print(0) CPU ms | 6.99 | 8.90 | 8.72 |
+| Tiered print(0) RSS KiB | 16648 | 24168 | 23964 |
+| Tiered print(0) faults | 1205 | 1470 | 1477 |
+| Tiered print(0) private dirty KiB | 7472 | 8448 | 8444 |
 
-Final realm-fix binary, CPU 15, seven interleaved runs, cold script units with
-runtime/optional engines seeded for each exact executable identity. Wall and
-total process CPU are medians; RSS is the least. CPU includes all threads.
+Residual page peak RSS against main: **+6768 KiB
+(+10.4%)**; private dirty: **+1924 KiB**.
+Total private also includes reclaimable file-backed private-clean pages, whose
+ownership varies with concurrent mappers and binary/profile differences.
+The independent `page-rss.py` check (five interleaved runs) reports
+65000 KiB main / 72848 KiB after.
+No small-script RSS win is claimed below the host's 3-MiB noise floor.
+Default print(0) before/after: 29.49/28.23 ms,
+3311/3310 faults.
 
-| Metric | Main | Agent sync | Agent async |
+Original Zoo harness, three cold processes, 1800-second timeout. Before is the
+trunk-synced lane before this fix; after keeps the existing asynchronous gains.
+
+| Score | Main | Before fix | After fix |
 | --- | ---: | ---: | ---: |
-| Tiered print(0) wall ms | 7.95 | 9.26 | 9.51 |
-| Tiered print(0) CPU ms | 6.90 | 8.19 | 8.34 |
-| Tiered print(0) RSS KiB | 17092 | 26088 | 26328 |
-| Tiered print(0) faults | 1205 | 1435 | 1436 |
-| Tiered print(0) private dirty KiB | 7472 | 8180 | 8200 |
-| Page wall ms | 161.57 | 201.48 | 199.72 |
-| Page CPU ms | 159.57 | 197.60 | 204.71 |
-| Page RSS KiB | 65672 | 74672 | 81824 |
-| Page faults | 11382 | 11690 | 11124 |
-| Page private dirty KiB | 38072 | 39224 | 46520 |
+| Box2D | 1829 | 3596 | 4089 |
+| Gameboy | 3759 | 5093 | 5302 |
+| Mandreel | 716 | 783 | 764 |
+| MandreelLatency | 2266 | 2642 | 2631 |
+| PdfJS | 3370 | 3990 | 5057 |
+| NavierStokes | 3136 | 2999 | 3229 |
+| Richards | 1629 | 1626 | 1543 |
+| Splay | 3798 | 3920 | 4987 |
+| SplayLatency | 3080 | 2702 | 3190 |
+| zlib | 1481 | 1323 | 1415 |
 
-Private dirty is a separate diagnostic snapshot at the top-level boundary;
-it is not peak RSS. File-backed private-clean ownership depends on concurrent
-mappers and is retained separately in raw smaps. Tiny-script async adds one
-fault and 20 KiB private dirty versus the control; no workers start. The page
-has no established wall-time win, costs about 7 ms more CPU and 7 MiB more peak
-RSS. This feature is a long-turn throughput win, not a preparation-memory win.
+A five-pair interleaved Richards repeat gives 1765 before /
+1770 after (+0.3%).
+Cold wall scores vary with host load; no page CPU/wall-time win is claimed.
+Raw evidence and control recipe: `target/tier-async/memory-session/`.
 
-Preparation probes were also compared with `rss-measure.py`, `prepare-measure.py`
-and `vs-quickjs.py`. Main/agent profile differences dominate those comparisons:
-base 0.860G/1.328G instructions, TypeScript 1.265G/2.184G. No preparation win is
-claimed. Raw evidence is under `target/tier-async/`: `zoo-before`,
-`zoo-sync-stable`, `zoo-pool`, `cli-metrics-realm-final`, `prepare`, `rss-valid`.
+## Validation and handoff
 
-## Correctness and handoff
+- Six focused background unit tests pass. The extended managed-worker test
+  checks deferred release once on a worker, no cold release, in both modes.
+- Filtered independent tier-0 corpus: background, eval-background and mid-turn,
+  threshold two, deterministic and real async; both compiler configurations pass.
+- Ordinary mid-turn JS regression passes in default and unoptimized modes.
+- Function.prototype.call and generator-expression Test262: 636/636 pass in real
+  async unoptimized, real async optimized, and deterministic optimized modes.
+  Latest optimized real report: `20261108T190446.694406575Z`.
+- `scripts/agents.py check --path .` and `git diff --check` pass.
 
-- Six background unit tests pass, including worker budget, lazy startup,
-  cancellation/error suppression, unindexed fallback, stale/foreign tickets,
-  closure healing and suspended continuations.
-- Optimized deterministic Function/generator selection: 1435/1439 pass. The
-  four existing cross-realm constructor-error failures reproduce on main.
-- Optimized real async `language/` plus `built-ins/Function`: 44430/44483 pass;
-  38 runtime failures, 7 traps, 4 unsupported cases and 4 Unicode-eval timeouts.
-  All 53 nonpasses reproduce on main; zero passing-main variants regressed.
-  Final report: `target/test262-agent/20261108T175535.598358985Z`.
-- The focused tier-0 corpus covers background, eval-background and mid-turn
-  fixtures in both optimization configurations and deterministic/real modes.
-  The encode-checked selection and ordinary JS regression are included.
+Integrator Test262 directories remain `language/` and `built-ins/Function`,
+including eval-code, classes and generators. Prior broad real-async validation
+was 44430/44483, with all 53 nonpasses reproduced on main. This session runs only
+focused checks; checkpoint gates are left to the integrator.
 
-Integrator Test262 directories: `language/` (including eval-code, class and
-generators) and `built-ins/Function`; use threshold 2 with `TIER_ASYNC=1`,
-then deterministic mode. Threshold infinity retains the interpreter fast path.
-
-Remaining costs: native-only lazy bodies still block; no OSR accelerates an
-already-running frame. Worker compiler views, canonical-name snapshot COW,
-directory alias scans and installed native code/data consume memory. Queue and
-worker retention are bounded; installed metadata has the Store/function-ID
-lifetime. Profile the measured page memory/CPU increase before widening use.
-Release-profile and default performance gates belong to the integrator.
+Apply the user's one-off exception to residual page peak RSS only. No gate was
+changed. Remaining costs include live compiler/name metadata, optimized code,
+per-module guest pages and initial compiler work; active frames still need OSR
+for acceleration. Next step: normal integration gates and landing this session.
