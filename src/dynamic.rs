@@ -1737,6 +1737,9 @@ pub fn enable<T: crate::embedding::Host>(
     global
         .set(&mut *store, wasmtime::Val::FuncRef(Some(compiler)))
         .map_err(convert)?;
+    if std::env::var("FERROSCRIPT_TIER_ASYNC").as_deref() == Ok("1") {
+        background::enable_from_env(store)?;
+    }
     Ok(())
 }
 
@@ -1902,6 +1905,7 @@ fn compile<T: crate::embedding::Host>(
         (state.runtime, state.variant, state.options)
     };
     caller.data_mut().runtime_charge(0).map_err(|e| Failure::Trap(anyhow::anyhow!("{e:#}")))?;
+    background::poll_tier_up(caller)?;
     let kind_and_flags = kind;
     let flags = kind >> 8;
     if kind & 0xff == crate::lazy::LAZY_KIND {

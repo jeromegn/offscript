@@ -1,6 +1,9 @@
 //! Host-owned workers; no Store, GC reference or instance crosses threads.
 use super::*;
 use std::sync::Arc;
+mod workers;
+pub use workers::{enable_background_tier_up_workers, poll_tier_up, finish_tier_up};
+pub(crate) use workers::enable_from_env;
 
 /// Opaque, realm-specific cancellation handle. A ticket is consumed at most once.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -16,6 +19,8 @@ pub struct TierUpTotals {
     pub enqueue_ms: f64,
     pub snapshot_ms: f64,
     pub install_ms: f64,
+    pub installations: u64,
+    pub mid_turn_installations: u64,
 }
 
 struct Pending {
@@ -32,6 +37,7 @@ pub(super) struct Queue {
     acknowledge: wasmtime::Func,
     pending: Vec<Pending>,
     totals: TierUpTotals,
+    workers: Option<Box<workers::Workers>>,
 }
 
 /// Immutable compiler inputs. Drop after compilation to release source/name pins.
@@ -43,7 +49,7 @@ pub struct TierUpRequest {
     ids: Vec<u32>,
 }
 
-/// Native code prepared on a worker, ready to install between guest turns.
+/// Native code prepared on a worker, ready to install on the Store thread.
 pub struct CompiledTierUp {
     ticket: TierUpTicket,
     unit: ScriptUnit,
@@ -70,6 +76,25 @@ impl TierUpRequest {
             crate::units::runtime_metadata(self.variant, self.options)?
                 .compile_background_tier_up(&self.request, &self.ids)
         })?;
+        self.compile_native(unit, engine, native)
+    }
+
+    fn compile_on_worker(
+        &self,
+        engine: &wasmtime::Engine,
+        native: impl FnOnce(&wasmtime::Engine, &[u8], bool) -> Result<wasmtime::Module>,
+    ) -> Result<CompiledTierUp> {
+        let unit = {
+            crate::units::runtime_metadata(self.variant, self.options)?
+                .compile_background_tier_up(&self.request, &self.ids)
+        }?;
+        self.compile_native(unit, engine, native)
+    }
+
+    fn compile_native(
+        &self, unit: crate::units::DynamicUnit, engine: &wasmtime::Engine,
+        native: impl FnOnce(&wasmtime::Engine, &[u8], bool) -> Result<wasmtime::Module>,
+    ) -> Result<CompiledTierUp> {
         let module = native(engine, &unit.wasm, true)?;
         Ok(CompiledTierUp {
             ticket: self.ticket,
@@ -91,7 +116,6 @@ impl TierUpRequest {
 /// Opt in after `enable_dynamic`, before running page scripts. At most `limit`
 /// batches (queued plus dispatched) are retained; 1..=256. Overflow keeps
 /// interpreting and retries after another threshold's worth of entries.
-/// The CLI never calls this and retains synchronous tier-up.
 pub fn enable_background_tier_up<T: crate::embedding::Host>(
     store: &mut wasmtime::Store<T>,
     limit: usize,
@@ -129,6 +153,7 @@ pub fn enable_background_tier_up<T: crate::embedding::Host>(
         acknowledge,
         pending: Vec::new(),
         totals: TierUpTotals::default(),
+        workers: None,
     });
     Ok(())
 }
@@ -143,6 +168,10 @@ pub(super) fn enqueue<T: crate::embedding::Host>(
     batch: u32,
     entered: std::time::Instant,
 ) -> Result<Option<wasmtime::Func>> {
+    let state = caller.data().ferroscript().dynamic.as_ref().unwrap();
+    if state.background.as_ref().is_some_and(|q| q.workers.is_some()) && !state.options.optimize_function_tables {
+        return Ok(None);
+    }
     if caller
         .data()
         .ferroscript()
@@ -169,6 +198,12 @@ pub(super) fn enqueue<T: crate::embedding::Host>(
     if record == 0 {
         return Ok(None);
     } // native lazy fallback must compile now
+    // A completion installed at this host crossing may include this function.
+    let threshold = read_u32(memory.data(&*caller), record as usize + 12)?;
+    if threshold == 0 || threshold == u32::MAX {
+        return Ok(Some(caller.data().ferroscript().dynamic.as_ref().unwrap()
+            .background.as_ref().unwrap().acknowledge));
+    }
     let state = caller
         .data_mut()
         .ferroscript_mut()
@@ -215,9 +250,12 @@ pub(super) fn enqueue<T: crate::embedding::Host>(
         memory.write(&mut *caller, record as usize + 8, &0u32.to_le_bytes())?;
         return Ok(Some(acknowledge));
     }
-    // Infinity is the existing allocation-free interpreter-only fast path.
-    // Calls and recursion do not cross the host again while outstanding.
-    memory.write(&mut *caller, record as usize + 12, &u32::MAX.to_le_bytes())?;
+    // Managed workers need another entry crossing to install mid-turn. Reuse
+    // the heat counter: no new per-entry import or back-edge host crossing.
+    // Manual between-turn dispatch retains the infinity fast path.
+    let threshold = if queue.workers.is_some() { 256 } else { u32::MAX };
+    memory.write(&mut *caller, record as usize + 8, &0u32.to_le_bytes())?;
+    memory.write(&mut *caller, record as usize + 12, &threshold.to_le_bytes())?;
     if let Some(started) = started {
         let totals = &mut caller
             .data_mut()
@@ -229,9 +267,10 @@ pub(super) fn enqueue<T: crate::embedding::Host>(
             .as_mut()
             .unwrap()
             .totals;
-        totals.requests += 1;
+        totals.requests += u64::from(duplicate.is_none());
         totals.enqueue_ms += started.elapsed().as_secs_f64() * 1e3;
     }
+    workers::dispatch(caller)?;
     Ok(Some(acknowledge))
 }
 
@@ -239,8 +278,15 @@ pub(super) fn enqueue<T: crate::embedding::Host>(
 /// Call between turns; move returned requests to a bounded worker queue. Inputs
 /// share immutable program/name storage and reserve no guest memory or tables.
 pub fn take_tier_up_requests<T: crate::embedding::Host>(
-    store: &mut wasmtime::Store<T>,
+    store: &mut impl wasmtime::AsContextMut<Data = T>,
 ) -> Result<Vec<TierUpRequest>> {
+    take_requests(store, usize::MAX)
+}
+
+fn take_requests<T: crate::embedding::Host>(
+    store: &mut impl wasmtime::AsContextMut<Data = T>, limit: usize,
+) -> Result<Vec<TierUpRequest>> {
+    let mut store = store.as_context_mut();
     let started = store
         .data()
         .ferroscript()
@@ -262,21 +308,18 @@ pub fn take_tier_up_requests<T: crate::embedding::Host>(
         return Ok(Vec::new());
     }
     let memory = runtime
-        .get_memory(&mut *store, "memory")
+        .get_memory(&mut store, "memory")
         .context("runtime memory")?;
-    let names = link_names(store, runtime, memory)?;
-    let data_start = u32::try_from(memory.data_size(&*store))?;
+    let names = link_names(&mut store, runtime, memory)?;
+    let data_start = u32::try_from(memory.data_size(&store))?;
     let table_length = runtime
-        .get_table(&mut *store, "table/fs_js_code_table")
-        .map_or(0, |t| t.size(&*store) as usize);
-    let directory = global_i32(store, runtime, RuntimeGlobal::Tier0Directory)? as usize;
-    let (data, host) = memory.data_and_store_mut(&mut *store);
+        .get_table(&mut store, "table/fs_js_code_table")
+        .map_or(0, |t| t.size(&store) as usize);
+    let directory = global_i32(&mut store, runtime, RuntimeGlobal::Tier0Directory)? as usize;
+    let (data, host) = memory.data_and_store_mut(&mut store);
     let state = host.ferroscript_mut().dynamic.as_mut().unwrap();
     let mut requests = Vec::new();
-    for pending in &mut state.background.as_mut().unwrap().pending {
-        if pending.dispatched {
-            continue;
-        }
+    for pending in state.background.as_mut().unwrap().pending.iter_mut().filter(|p| !p.dispatched).take(limit) {
         let mut ids: Vec<u32> = pending
             .batches
             .iter()
@@ -343,9 +386,10 @@ pub fn take_tier_up_totals<T: crate::embedding::Host>(
 /// tier 0 for this realm, preventing error/retry storms. A late result is stale.
 /// Dropping the Store cancels everything without waiting for worker threads.
 pub fn cancel_tier_up<T: crate::embedding::Host>(
-    store: &mut wasmtime::Store<T>,
+    store: &mut impl wasmtime::AsContextMut<Data = T>,
     ticket: TierUpTicket,
 ) -> bool {
+    let mut store = store.as_context_mut();
     let Some(state) = store.data_mut().ferroscript_mut().dynamic.as_mut() else {
         return false;
     };
@@ -358,17 +402,32 @@ pub fn cancel_tier_up<T: crate::embedding::Host>(
     let Some(index) = queue.pending.iter().position(|p| p.ticket == ticket) else {
         return false;
     };
-    queue.pending.remove(index);
+    let pending = queue.pending.remove(index);
+    let runtime = state.runtime;
+    // Managed requests use a finite polling threshold. Cancellation must
+    // suppress retries just as it does for manually dispatched requests.
+    if let Ok(directory) = global_i32(&mut store, runtime, RuntimeGlobal::Tier0Directory) {
+        if let Some(memory) = runtime.get_memory(&mut store, "memory") {
+            for batch in &pending.batches {
+                for id in pending.program.batch(*batch as usize).unwrap().iter() {
+                    if let Ok(record) = read_u32(memory.data(&store), directory as usize + (pending.base + id) as usize * 4) {
+                        if record != 0 { let _ = memory.write(&mut store, record as usize + 12, &u32::MAX.to_le_bytes()); }
+                    }
+                }
+            }
+        }
+    }
     true
 }
 
-/// Install between turns on the Store's owning thread. Returns false for
+/// Install at a host safe point on the Store's owning thread. Returns false for
 /// cancelled, already installed or foreign-realm tickets without touching Wasm.
 /// A linking/trap error requires discarding the realm, as for dynamic linking.
 pub fn install_tier_up<T: crate::embedding::Host>(
-    store: &mut wasmtime::Store<T>,
+    store: &mut impl wasmtime::AsContextMut<Data = T>,
     compiled: CompiledTierUp,
 ) -> Result<bool> {
+    let mut store = store.as_context_mut();
     let started = store
         .data()
         .ferroscript()
@@ -394,14 +453,16 @@ pub fn install_tier_up<T: crate::embedding::Host>(
     ensure!(pending.dispatched, "tier-up was not dispatched");
     let runtime = state.runtime;
     let base = pending.base;
-    ensure!(
-        global_i32(store, runtime, RuntimeGlobal::Tier0Top)? == 0,
-        "install tier-up between guest turns"
-    );
-    let entry = link_tier_up_unit(store, &compiled.unit, &compiled.module, base)?;
-    let strict = global_i32(store, runtime, RuntimeGlobal::StrictMode)?;
-    let result = entry.call(&mut *store, &[], &mut [wasmtime::Val::AnyRef(None)]);
-    set_global_i32(store, runtime, RuntimeGlobal::StrictMode, strict as u32)?;
+    if !state.options.optimize_function_tables {
+        ensure!(global_i32(&mut store, runtime, RuntimeGlobal::Tier0Top)? == 0,
+            "unindexed tier-up installs between guest turns");
+    }
+    // Like synchronous lazy compilation, this only publishes future entries.
+    // Active tier-0 register windows and suspended continuations are untouched.
+    let entry = link_tier_up_unit(&mut store, &compiled.unit, &compiled.module, base)?;
+    let strict = global_i32(&mut store, runtime, RuntimeGlobal::StrictMode)?;
+    let result = entry.call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]);
+    set_global_i32(&mut store, runtime, RuntimeGlobal::StrictMode, strict as u32)?;
     result.map_err(|e| anyhow::anyhow!("{e:#}"))?;
     let state = store.data_mut().ferroscript_mut().dynamic.as_mut().unwrap();
     let queue = state.background.as_mut().unwrap();
@@ -412,19 +473,19 @@ pub fn install_tier_up<T: crate::embedding::Host>(
         .unwrap();
     let pending = queue.pending.remove(at);
     let memory = runtime
-        .get_memory(&mut *store, "memory")
+        .get_memory(&mut store, "memory")
         .context("runtime memory")?;
     // Every body in a coalesced batch is now installed, including siblings that
     // have not crossed their threshold. Old active/suspended frames stay tier 0.
-    let directory = global_i32(store, runtime, RuntimeGlobal::Tier0Directory)? as usize;
+    let directory = global_i32(&mut store, runtime, RuntimeGlobal::Tier0Directory)? as usize;
     for batch in &pending.batches {
         for id in pending.program.batch(*batch as usize).unwrap().iter() {
             let record = read_u32(
-                memory.data(&*store),
+                memory.data(&store),
                 directory + (pending.base + id) as usize * 4,
             )?;
             if record != 0 {
-                memory.write(&mut *store, record as usize + 12, &0u32.to_le_bytes())?;
+                memory.write(&mut store, record as usize + 12, &0u32.to_le_bytes())?;
             }
         }
         store.data_mut().ferroscript_mut().record_linked_lazy_batch(
@@ -434,7 +495,8 @@ pub fn install_tier_up<T: crate::embedding::Host>(
         );
     }
     if let Some(started) = started {
-        store
+        let mid_turn = global_i32(&mut store, runtime, RuntimeGlobal::Tier0Top)? != 0;
+        let totals = &mut store
             .data_mut()
             .ferroscript_mut()
             .dynamic
@@ -443,8 +505,10 @@ pub fn install_tier_up<T: crate::embedding::Host>(
             .background
             .as_mut()
             .unwrap()
-            .totals
-            .install_ms += started.elapsed().as_secs_f64() * 1e3;
+            .totals;
+        totals.install_ms += started.elapsed().as_secs_f64() * 1e3;
+        totals.installations += 1;
+        totals.mid_turn_installations += u64::from(mid_turn);
     }
     Ok(true)
 }
@@ -467,6 +531,12 @@ mod tests {
         options: crate::JavascriptOptions,
         limit: usize,
     ) -> (wasmtime::Store<crate::host::Host>, wasmtime::Instance) {
+        let (mut store, runtime) = setup_base(options);
+        enable_background_tier_up(&mut store, limit).unwrap();
+        (store, runtime)
+    }
+
+    fn setup_base(options: crate::JavascriptOptions) -> (wasmtime::Store<crate::host::Host>, wasmtime::Instance) {
         let source = concat!(
             "var __bgHarness = true;\n",
             include_str!("../../tests/js/tier0-background.js")
@@ -484,8 +554,76 @@ mod tests {
         .unwrap();
         let (mut store, runtime, result) = testing::start(options, &artifact.wasm, true);
         assert_eq!(result.unwrap(), 0);
-        enable_background_tier_up(&mut store, limit).unwrap();
         (store, runtime)
+    }
+
+    #[test]
+    fn managed_workers_install_midturn_and_start_lazily() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        for deterministic in [true, false] {
+            let (mut store, runtime) = setup_base(Default::default());
+            store.data_mut().embedded.enable_lazy_profiling(true);
+            let compiles = Arc::new(AtomicUsize::new(0));
+            let count = compiles.clone();
+            enable_background_tier_up_workers(&mut store, 64, if deterministic { 1 } else { 2 }, deterministic,
+                move |engine, wasm, full| {
+                    assert!(full);
+                    assert_eq!(rayon::current_num_threads(), if deterministic { 1 } else { 2 },
+                        "native compilation must use the managed worker budget");
+                    count.fetch_add(1, Ordering::Relaxed);
+                    crate::units::script_module(engine, wasm, full)
+                }).unwrap();
+            turn(&mut store, "print('cold');");
+            assert_eq!(compiles.load(Ordering::Relaxed), 0, "tiny scripts start no worker/compiler");
+            assert!(!store.data().ferroscript().dynamic.as_ref().unwrap().background.as_ref().unwrap().workers.as_ref().unwrap().started());
+            let policy = crate::lazy::LazyOptions { tier_threshold: Some(2), batch_bytes: 1, ..Default::default() };
+            let unit = crate::embedding::compile_lazy_script_unit(&mut store,
+                include_str!("../../tests/js/tier0-midturn.js"), 1, &policy).unwrap();
+            let module = crate::units::quick_module(testing::engine(), &unit.unit.wasm).unwrap();
+            let entry = crate::embedding::link_lazy_script_unit(&mut store, &unit, &module).unwrap();
+            entry.call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]).unwrap();
+            // The script must install before returning, without a turn drain.
+            let totals = take_tier_up_totals(&mut store);
+            if deterministic { assert!(totals.mid_turn_installations > 0, "{totals:?}"); }
+            finish_tier_up(&mut store).unwrap();
+            turn(&mut store, "__fsDrain();");
+            assert!(take_tier_up_requests(&mut store).unwrap().is_empty());
+            assert!(store.data().ferroscript().dynamic.as_ref().unwrap().background.as_ref().unwrap().pending.is_empty());
+            assert_eq!(global_i32(&mut store, runtime, RuntimeGlobal::Tier0Top).unwrap(), 0);
+            assert_eq!(store.data().stdout, b"cold\nmid-turn tier-up ok\n");
+        }
+    }
+
+    #[test]
+    fn managed_worker_failure_cancels_without_retry() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let (mut store, _) = setup_base(Default::default());
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let count = attempts.clone();
+        enable_background_tier_up_workers(&mut store, 1, 1, true,
+            move |_, _, _| { count.fetch_add(1, Ordering::Relaxed); anyhow::bail!("test worker error") }).unwrap();
+        turn(&mut store, "for (var j=0;j<2000;j++) bgPendingOnly(j);");
+        finish_tier_up(&mut store).unwrap();
+        assert!(take_tier_up_requests(&mut store).unwrap().is_empty());
+        assert_eq!(attempts.load(Ordering::Relaxed), 1, "the in-progress crossing must not requeue a cancelled ticket");
+        assert!(store.data().ferroscript().dynamic.as_ref().unwrap().background.as_ref().unwrap().pending.is_empty());
+        turn(&mut store, "for (var j=0;j<2000;j++) bgPendingOnly(j); print('cancelled');");
+        assert!(take_tier_up_requests(&mut store).unwrap().is_empty());
+        assert_eq!(store.data().stdout, b"cancelled\n");
+    }
+
+    #[test]
+    fn managed_unindexed_uses_synchronous_fallback() {
+        let (mut store, runtime) = setup_base(crate::JavascriptOptions::UNOPTIMIZED);
+        enable_background_tier_up_workers(&mut store, 64, 2, true,
+            |_, _, _| anyhow::bail!("unindexed native compile must stay synchronous")).unwrap();
+        turn(&mut store, "for (var j=0;j<2000;j++) bgPendingOnly(j); print(bgPendingOnly(21));");
+        finish_tier_up(&mut store).unwrap();
+        assert_eq!(global_i32(&mut store, runtime, RuntimeGlobal::Tier0Background).unwrap(), 0);
+        let queue = store.data().ferroscript().dynamic.as_ref().unwrap().background.as_ref().unwrap();
+        assert!(!queue.workers.as_ref().unwrap().started());
+        assert!(queue.pending.is_empty());
+        assert_eq!(store.data().stdout, b"42\n");
     }
 
     #[test]

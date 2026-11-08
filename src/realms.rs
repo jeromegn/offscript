@@ -92,6 +92,11 @@ fn is_func_type(module: &WatModule, name: &str) -> bool {
 pub(crate) fn classify(module: &WatModule) -> Classification {
     let mut values = Vec::new();
     let mut scalars = Vec::new();
+    // Indexed lazy slots hold only code/strict bits under agent-wide IDs, just
+    // like their bytecode headers and code table. Share publication across realm
+    // switches. The unindexed fallback holds Function objects and stays local
+    // so an agent-wide cache cannot retain otherwise dead realms.
+    let indexed_lazy = module.get_type_by_name("$fs_LazyBodies").is_some();
     for global in module.globals.values() {
         if !global.mutable {
             continue;
@@ -108,6 +113,7 @@ pub(crate) fn classify(module: &WatModule) -> Classification {
         };
         if !reference
             || AGENT_GLOBALS.contains(&name)
+            || (indexed_lazy && name == "$fs_lazy_bodies")
             || AGENT_PREFIXES.iter().any(|prefix| name.starts_with(prefix))
         {
             continue;
