@@ -56,6 +56,12 @@ fn native_source_cache_replays_invalidates_and_keeps_modes_separate() {
             .env("FERROSCRIPT_LOAD_CPU", "1").env("FERROSCRIPT_TIMINGS", "1")
             .args(args).output().unwrap()
     };
+    fs::write(dir.0.join("seed.js"), "print(0);").unwrap();
+    assert_eq!(success(run(&["run", "seed.js"])), "0\n");
+    let runtimes: Vec<_> = fs::read_dir(cache.join("runtimes")).unwrap().flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with("runtime-"))
+        .map(|entry| entry.path()).collect();
+    assert!(!runtimes.is_empty());
     fs::write(dir.0.join("app.ts"), "function f(x: number): number { return x + 1; } console.log(f(4));").unwrap();
     for warm in [false, true] {
         let output = run(&["run", "app.ts"]);
@@ -63,6 +69,7 @@ fn native_source_cache_replays_invalidates_and_keeps_modes_separate() {
         assert_eq!(success(output), "5\n");
         assert_eq!(stderr.contains("native TypeScript: mapped from the cache"), warm, "{stderr}");
         assert_eq!(stderr.contains("Wasmtime compile"), !warm, "{stderr}");
+        assert!(runtimes.iter().all(|path| path.exists()), "native publication must retain this build's runtime files");
     }
     // Cache damage is a miss, never a deserialization failure escaping to users.
     let entry = fs::read_dir(cache.join("runtimes")).unwrap().flatten()
@@ -71,6 +78,11 @@ fn native_source_cache_replays_invalidates_and_keeps_modes_separate() {
     assert_eq!(success(run(&["run", "app.ts"])), "5\n");
     fs::write(dir.0.join("app.ts"), "console.log(9);").unwrap();
     assert_eq!(success(run(&["run", "app.ts", "--link", "whole"])), "9\n");
+    assert_eq!(success(run(&["run", "app.ts", "--link", "runtime"])), "9\n");
+    success(run(&["compile", "app.ts", "--link", "runtime", "-o", "app.wasm"]));
+    assert_eq!(success(run(&["run", "app.wasm"])), "9\n");
+    assert!(!run(&["run", "app.ts", "--fuel", "1"]).status.success());
+    assert_eq!(success(run(&["run", "app.ts"])), "9\n");
     // Checked JS can accept this program; its cache must not bypass native rejection.
     fs::write(dir.0.join("app.ts"), "const x: any = 3; console.log(x);").unwrap();
     assert_eq!(success(run(&["run", "app.ts", "--mode", "js"])), "3\n");
@@ -85,6 +97,75 @@ fn native_source_cache_replays_invalidates_and_keeps_modes_separate() {
         .current_dir(&dir.0).env("FERROSCRIPT_CACHE_DIR", blocked)
         .args(["run", "app.ts"]).output().unwrap();
     assert_eq!(success(output), "11\n");
+}
+
+#[test]
+fn native_automatic_linking_uses_only_ready_runtimes() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target")
+        .join(format!("native-auto-link-test-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    let dir = Directory(root);
+    let cache = dir.0.join("cache");
+    let run = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_ferroscript"))
+            .current_dir(&dir.0).env("FERROSCRIPT_CACHE_DIR", &cache)
+            .env("FERROSCRIPT_PRECOMPILED_DIR", dir.0.join("absent-distribution"))
+            .env("FERROSCRIPT_TIMINGS", "1")
+            .env("FERROSCRIPT_LOAD_CPU", "1").args(args).output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert_eq!(success(output), "5\n");
+        stderr
+    };
+    let artifacts = || fs::read_dir(cache.join("runtimes")).unwrap().flatten()
+        .map(|entry| entry.path()).collect::<Vec<_>>();
+    fs::write(dir.0.join("app.ts"), concat!(
+        "class Box { value: number; next: Box | null; ",
+        "constructor(value: number, next: Box | null) { this.value = value; this.next = next; } ",
+        "sum(): number { const next = this.next; if (next === null) return this.value; ",
+        "return this.value + next.sum(); } } ",
+        "console.log(new Box(2, new Box(3, null)).sum());"
+    )).unwrap();
+    assert!(run(&["run", "app.ts"]).contains("native TypeScript: whole linking"));
+    assert!(artifacts().iter().all(|path|
+        !path.file_name().unwrap().to_string_lossy().starts_with("runtime-")),
+        "automatic first install must not build a shared runtime");
+    assert!(run(&["run", "app.ts"]).contains("native TypeScript: mapped from the cache"));
+
+    // An explicit request still builds the shared runtime, even for a source
+    // that already has a cached whole module. Both cache entries can coexist.
+    assert!(run(&["run", "app.ts", "--link", "runtime"])
+        .contains("native TypeScript: runtime linking"));
+    let whole = artifacts().into_iter().find(|path| {
+        let name = path.file_name().unwrap().to_string_lossy();
+        name.starts_with("unit-native-ts-") && name.contains("-whole-")
+    }).unwrap();
+    assert!(run(&["run", "app.ts"]).contains("native TypeScript: mapped from the cache"));
+    fs::remove_file(whole).unwrap();
+    assert!(run(&["run", "app.ts"]).contains("native TypeScript: mapped from the cache"));
+
+    // A new source uses the ready runtime. A different engine configuration
+    // cannot use its native code, so automatic selection returns to whole.
+    fs::write(dir.0.join("app.ts"), "console.log(2 + 3);").unwrap();
+    let stderr = run(&["run", "app.ts"]);
+    assert!(stderr.contains("native TypeScript: runtime linking"));
+    assert_eq!(stderr.matches("runtime manifest").count(), 1, "reuse readiness metadata: {stderr}");
+    assert!(!run(&["run", "app.ts"]).contains("runtime manifest"), "source hits need no compiler metadata");
+    assert!(run(&["run", "app.ts", "--fuel", "1000000000"])
+        .contains("native TypeScript: whole linking"));
+
+    // Metadata and a linked source hit alone do not prove readiness. Corrupt
+    // runtime code must select whole without rebuilding the shared runtime.
+    let runtime = artifacts().into_iter().find(|path| {
+        let name = path.file_name().unwrap().to_string_lossy();
+        name.starts_with("runtime-v") && name.ends_with(".cwasm")
+    }).unwrap();
+    fs::write(&runtime, b"invalid native runtime").unwrap();
+    let stderr = run(&["run", "app.ts"]);
+    assert!(stderr.contains("native TypeScript: whole linking"), "{stderr}");
+    assert!(!stderr.contains("native TypeScript: mapped from the cache"), "{stderr}");
+    assert_eq!(fs::read(&runtime).unwrap(), b"invalid native runtime");
+    assert!(run(&["run", "app.ts"]).contains("native TypeScript: mapped from the cache"));
 }
 
 #[test]
