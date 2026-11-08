@@ -255,16 +255,12 @@ pub(crate) struct Body {
     templates: Vec<TemplateSite>,
     class_sources: Vec<(usize, u32, u32, Option<u32>)>,
     no_tierup: bool,
-    // Legacy catalog fallback witness. Supported eval instructions carry
-    // their context in operands and leave this unset.
-    has_direct_eval: bool,
     code: Vec<u8>,
     context_ops: Vec<u32>,
     private_fixups: Vec<(usize, String)>,
     creations: Vec<Creation>,
     layouts: Vec<LexicalLayout>,
     layout_fixups: Vec<u32>,
-    patterns: Vec<(usize, u32)>,
     islands: Vec<(usize, u8, u32, Vec<usize>, (u32, u32))>,
     names: body_names::Names,
     fixups: Vec<u32>,
@@ -315,7 +311,6 @@ impl Body {
         trim(&mut self.layouts);
         for layout in &mut self.layouts { trim(&mut layout.bindings); }
         trim(&mut self.layout_fixups);
-        trim(&mut self.patterns);
         trim(&mut self.islands);
         for island in &mut self.islands { trim(&mut island.3); }
         trim(&mut self.names.words);
@@ -2463,12 +2458,12 @@ pub(crate) struct EvalBody {
     pub body: Body,
 }
 
-/// Callable evals with closure/literal recipes reuse the checked Oxc owner.
+/// Callable evals with creation recipes reuse the checked Oxc owner.
 /// No source copies, secondary parse or compatibility scope graph are needed.
 pub(crate) fn eval_bodies<'a>(program: &Program<'a>, scopes: &oxc_semantic::Scoping, catalog: &crate::function_catalog::FunctionCatalog) -> Option<Vec<EvalBody>> {
     use oxc_ast_visit::Visit;
     use crate::function_catalog::Kind;
-    if !catalog.classes.is_empty() || catalog.functions.iter().skip(1).any(|f|
+    if catalog.functions.iter().skip(1).any(|f|
         !matches!(f.kind, Kind::Function | Kind::Arrow | Kind::Method | Kind::Getter | Kind::Setter)
             || f.asynchronous || f.direct_eval || f.with || f.super_property || f.super_call
             || f.kind == Kind::Arrow && f.new_target
@@ -2483,6 +2478,29 @@ pub(crate) fn eval_bodies<'a>(program: &Program<'a>, scopes: &oxc_semantic::Scop
         failed: bool,
     }
     impl<'a> Visit<'a> for Collect<'_> {
+        fn visit_variable_declaration(&mut self, variables: &VariableDeclaration<'a>) {
+            // Resource registration belongs to the interpreter's cleanup frame,
+            // not the borrowed native helper's local resource stack.
+            if matches!(variables.kind, VariableDeclarationKind::Using | VariableDeclarationKind::AwaitUsing)
+                && islands::variable_island(variables) {
+                self.failed = true;
+                return;
+            }
+            if !self.failed { oxc_ast_visit::walk::walk_variable_declaration(self, variables); }
+        }
+        fn visit_class(&mut self, class: &Class<'a>) {
+            // Constructors and initializer hooks still need contextual promotion
+            // descriptors. Methods without super/private state can share the
+            // eval's checked owner and keep their ordinary tiering candidates.
+            if class.body.body.iter().any(|element| !matches!(element,
+                ClassElement::MethodDefinition(method)
+                    if method.kind != MethodDefinitionKind::Constructor
+                        && !matches!(method.key, PropertyKey::PrivateIdentifier(_)))) {
+                self.failed = true;
+                return;
+            }
+            if !self.failed { oxc_ast_visit::walk::walk_class(self, class); }
+        }
         #[inline(never)]
         fn visit_statement(&mut self, statement: &Statement<'a>) {
             if !self.failed { oxc_ast_visit::walk::walk_statement(self, statement); }
@@ -2525,7 +2543,7 @@ pub(crate) fn eval_bodies<'a>(program: &Program<'a>, scopes: &oxc_semantic::Scop
     impl Collect<'_> {
         fn record(&mut self, start: u32, expression: bool, body: std::result::Result<Body, &'static str>) {
             match body {
-                Ok(body) if body.patterns.is_empty() && body.islands.iter().all(|site| matches!(site.1, 0 | 14))
+                Ok(body) if body.islands.iter().all(|site| matches!(site.1, 0 | 1 | 7 | 12 | 13 | 14))
                     && body.regexps.is_empty() && body.templates.is_empty() && body.class_sources.is_empty() => {
                     self.bodies.push(EvalBody { start, expression, body });
                 }
@@ -2807,7 +2825,6 @@ fn emit_body_consuming<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>
             // environment and field-eval early-error witnesses. Keep those
             // closures interpreted until native promotion carries the context.
             no_tierup: inherited_with || initializer && arrow && dynamic.0,
-            has_direct_eval: false,
             code: {
                 let mut code = Vec::with_capacity(36 + if plan { 0 } else { (span.size() as usize).min(4096) });
                 code.resize(36, 0);
@@ -2819,7 +2836,6 @@ fn emit_body_consuming<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>
             creations: Vec::new(),
             layouts: Vec::new(),
             layout_fixups: Vec::new(),
-            patterns: Vec::new(),
             islands: Vec::new(),
             names: body_names::Names::default(),
             fixups: Vec::new(),
@@ -3197,14 +3213,17 @@ pub(crate) fn owners(translator: &mut jawsm::WasmTranslator, stubs: &[jawsm::laz
         }
     }
     for index in 0..translator.tier0_creators.len() {
-        let creator = translator.tier0_creators[index].clone();
-        if creator.declaration.is_some() { continue; }
-        if creator.island == Some((jawsm::lazy::TIER0_FIELD_INITIALIZER, 0)) {
-            owners.insert(creator.helper, crate::bindings::Tier0Owner { parent: parents[&creator.owner].clone(), bindings: initializer_bindings.get_or_insert_with(|| Arc::new(BTreeMap::new())).clone(), private: None, hops: 0, dynamic: false, environments: Vec::new() });
+        let creator = &translator.tier0_creators[index];
+        let (owner, start, end, island, private_name) =
+            (creator.owner, creator.start, creator.end, creator.island, creator.private_name);
+        // Only the selected name becomes an owned map key.
+        let function = if island.is_some() { creator.helper.clone() } else { creator.child.clone() };
+        if island == Some((jawsm::lazy::TIER0_FIELD_INITIALIZER, 0)) {
+            owners.insert(function, crate::bindings::Tier0Owner { parent: parents[&owner].clone(), bindings: initializer_bindings.get_or_insert_with(|| Arc::new(BTreeMap::new())).clone(), private: None, hops: 0, dynamic: false, environments: Vec::new() });
             continue;
         }
-        let body = &bodies[&creator.owner];
-        let bindings = layouts.entry(creator.owner).or_insert_with(|| {
+        let body = &bodies[&owner];
+        let bindings = layouts.entry(owner).or_insert_with(|| {
             let mut bindings = BTreeMap::new();
             for (slot, &index) in body.scope_keys.iter().enumerate() {
                 let id = translator.name_key(&body.names[index as usize]);
@@ -3217,16 +3236,16 @@ pub(crate) fn owners(translator: &mut jawsm::WasmTranslator, stubs: &[jawsm::laz
             }
             Arc::new(bindings)
         }).clone();
-        let environment_layouts = if let Some((kind, ordinal)) = creator.island {
-            island_environments[&(creator.owner, kind, ordinal)]
+        let environment_layouts = if let Some((kind, ordinal)) = island {
+            island_environments[&(owner, kind, ordinal)]
         } else {
-            &creation_environments[&(creator.owner, creator.end)].iter()
-                .filter(|creation| creation.start >= creator.start)
-                .min_by_key(|creation| creation.start - creator.start).expect("creator lexical environment").environments
+            &creation_environments[&(owner, end)].iter()
+                .filter(|creation| creation.start >= start)
+                .min_by_key(|creation| creation.start - start).expect("creator lexical environment").environments
         };
-        let mut environments = Vec::new();
+        let mut environments = Vec::with_capacity(environment_layouts.len());
         for &layout in environment_layouts {
-            let environment = lexical_layouts.entry((creator.owner, layout)).or_insert_with(|| {
+            let environment = lexical_layouts.entry((owner, layout)).or_insert_with(|| {
                 let mut bindings = BTreeMap::new();
                 for (slot, binding) in body.layouts[layout].bindings.iter().enumerate() {
                     let id = translator.name_key(&body.names[binding.key as usize]);
@@ -3236,7 +3255,7 @@ pub(crate) fn owners(translator: &mut jawsm::WasmTranslator, stubs: &[jawsm::laz
             });
             environments.push(environment.clone());
         }
-        let private = creator.private_name.map(|name| {
+        let private = private_name.map(|name| {
             let text = translator.interner.resolve_expect(name).to_string();
             let id = translator.name_key(&text);
             Binding { id, flags: 17, tdz: true }
@@ -3244,7 +3263,7 @@ pub(crate) fn owners(translator: &mut jawsm::WasmTranslator, stubs: &[jawsm::laz
         // A large factory shares one immutable layout across all creation
         // sites. In particular do not copy 6,547 bindings for each child of
         // the page bootstrap when its remaining syntax becomes supported.
-        owners.insert(if creator.island.is_some() { creator.helper } else { creator.child }, crate::bindings::Tier0Owner { parent: parents[&creator.owner].clone(), bindings, private, hops: usize::from(private.is_some()) + environments.len() + usize::from(body.own_scope), dynamic: body.dynamic_bindings, environments });
+        owners.insert(function, crate::bindings::Tier0Owner { parent: parents[&owner].clone(), bindings, private, hops: usize::from(private.is_some()) + environments.len() + usize::from(body.own_scope), dynamic: body.dynamic_bindings, environments });
     }
     owners
 }
@@ -3358,14 +3377,20 @@ fn place_inner<B: PlacementBody, P: PlacementStub>(translator: &mut jawsm::WasmT
     }
     let mut directory = vec![0; stubs.len() * 4];
     let mut patches = Vec::new();
+    // Native islands resolve by site, never through closure source ranges.
     let mut creators = HashMap::<_, Vec<_>>::new();
+    let mut islands = HashMap::new();
+    let mut contextual_islands = std::collections::HashSet::new();
     for creator in &translator.tier0_creators {
-        creators.entry((creator.owner, creator.end)).or_default().push((creator.start, creator.helper.clone(), creator.derived_context));
+        if let Some((kind, ordinal)) = creator.island {
+            let site = (creator.owner, kind, ordinal);
+            islands.insert(site, creator.helper.clone());
+            if creator.derived_context { contextual_islands.insert(site); }
+        } else {
+            creators.entry((creator.owner, creator.end)).or_default()
+                .push((creator.start, creator.helper.clone(), creator.derived_context));
+        }
     }
-    let islands: HashMap<_, _> = translator.tier0_creators.iter().filter_map(|c| c.island.map(|(kind, ordinal)| ((c.owner, kind, ordinal), c.helper.clone()))).collect();
-    let contextual_islands: std::collections::HashSet<_> = translator.tier0_creators.iter()
-        .filter(|c| c.derived_context).filter_map(|c| c.island.map(|(kind, ordinal)| (c.owner, kind, ordinal))).collect();
-    let patterns: HashMap<_, _> = translator.tier0_creators.iter().filter_map(|creator| creator.declaration.map(|ordinal| ((creator.owner, ordinal), creator.helper.clone()))).collect();
     // Direct descriptors are unique and all bodies have finished emission.
     // Reserve their relocation output once, rather than repeatedly copying a
     // multi-megabyte vector as each body adds its operands. Native candidates
@@ -3599,10 +3624,6 @@ fn place_inner<B: PlacementBody, P: PlacementStub>(translator: &mut jawsm::WasmT
             if creator.2 { body.code[operand - 1] = Op::DerivedClosure as u8; }
             patches.push(((at + operand) as u32, creator.1.clone()));
         }
-        for (operand, ordinal) in body.patterns {
-            let helper = patterns.get(&(stub.candidate(), ordinal)).with_context(|| format!("missing tier0 pattern declaration {ordinal}"))?;
-            patches.push(((at + operand) as u32, helper.clone()));
-        }
         for (operand, kind, ordinal, _, _) in body.islands {
             let helper = islands.get(&(stub.candidate(), kind, ordinal)).context("missing tier0 native island")?;
             if contextual_islands.contains(&(stub.candidate(), kind, ordinal)) {
@@ -3680,10 +3701,9 @@ fn place_inner<B: PlacementBody, P: PlacementStub>(translator: &mut jawsm::WasmT
         );
     }
     if std::env::var_os("FERROSCRIPT_TIER_STATS").is_some() {
-        eprintln!("ferroscript-tier0-creators: {} native creation helpers", translator.tier0_creators.iter().filter(|creator| creator.declaration.is_none() && creator.island.is_none()).count());
+        eprintln!("ferroscript-tier0-creators: {} native creation helpers", translator.tier0_creators.iter().filter(|creator| creator.island.is_none()).count());
         eprintln!("ferroscript-tier0-islands: {} native expression helpers", translator.tier0_creators.iter().filter(|c| c.island.is_some_and(|(kind, _)| kind != jawsm::lazy::TIER0_FIELD_INITIALIZER)).count());
         eprintln!("ferroscript-tier0-fields: {} class initializer helpers", translator.tier0_creators.iter().filter(|c| c.island == Some((jawsm::lazy::TIER0_FIELD_INITIALIZER, 0))).count());
-        eprintln!("ferroscript-tier0-patterns: {} native declaration helpers", translator.tier0_creators.iter().filter(|creator| creator.declaration.is_some()).count());
     }
     Ok(Some((at, stubs.len(), patches)))
 }

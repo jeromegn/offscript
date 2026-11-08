@@ -22,6 +22,7 @@ mod runtime_layout;
 mod runtime_names;
 mod manifest_storage;
 mod entity_index;
+mod table_names;
 mod preparation;
 mod precompiled;
 use precompiled::{distribution_stem, runtime_key, engine_key, shell_key, entry_key};
@@ -32,9 +33,10 @@ pub use preparation::{RuntimePreparation, runtime_preparation};
 #[cfg(test)]
 mod metadata_tests;
 pub use manifest_storage::Text as ManifestText;
+pub use table_names::TableNames;
 
 /// Bumped whenever the manifest or the linkage changes meaning.
-const VERSION: u32 = 12;
+const VERSION: u32 = 13;
 /// Precedes every name a runtime exports for units.
 const IMPORT_NAMESPACE: &str = "ferroscript-runtime:";
 const UNIT_DATA: &str = "$fs_unit_data";
@@ -84,7 +86,7 @@ pub(crate) fn option_bits(options: crate::JavascriptOptions) -> u32 {
 
 /// What a script unit needs to know about the compiled runtime.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Manifest<E = Entities, S = ManifestText> {
+pub struct Manifest<E = Entities, S = ManifestText, T = Table> {
     pub version: u32,
     /// Portable script exception boundary; native views remain lazy.
     pub entry: Option<entry_recipe::EntryRecipe>,
@@ -109,7 +111,7 @@ pub struct Manifest<E = Entities, S = ManifestText> {
     /// Final type definitions in order: the names each defines, and its text.
     pub types: Vec<(Vec<String>, String)>,
     /// Code tables: element signature and entries, which units extend.
-    pub tables: BTreeMap<String, Table>,
+    pub tables: BTreeMap<String, T>,
     /// Name (with `$`) to import declaration and definition hash.
     pub functions: E,
     pub globals: E,
@@ -130,9 +132,9 @@ pub struct Manifest<E = Entities, S = ManifestText> {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Table {
+pub struct Table<F = TableNames> {
     pub signature: String,
-    pub functions: Vec<String>,
+    pub functions: F,
 }
 
 /// A runtime function or global as a unit sees it.
@@ -221,8 +223,8 @@ impl Entities {
     }
 }
 
-impl<E, S> Manifest<E, S> {
-    fn map_storage<E2, S2>(self, mut entity: impl FnMut(E) -> E2, text: impl FnOnce(S) -> S2) -> Manifest<E2, S2> {
+impl<E, S, T> Manifest<E, S, T> {
+    fn map_storage<E2, S2, T2>(self, mut entity: impl FnMut(E) -> E2, text: impl FnOnce(S) -> S2, mut table: impl FnMut(T) -> T2) -> Manifest<E2, S2, T2> {
         Manifest {
             version: self.version,
             entry: self.entry,
@@ -236,7 +238,7 @@ impl<E, S> Manifest<E, S> {
             id: self.id,
             wasm_check: self.wasm_check,
             types: self.types,
-            tables: self.tables,
+            tables: self.tables.into_iter().map(|(name, value)| (name, table(value))).collect(),
             functions: entity(self.functions),
             globals: entity(self.globals),
             tags: self.tags,
@@ -702,7 +704,7 @@ impl Runtime {
             return Ok(entries);
         }
         let functions = &self.manifest.tables.get("$fs_js_code_table").context("runtime code table")?.functions;
-        let entries = crate::function_tables::RuntimeEntries::new(functions)?;
+        let entries = crate::function_tables::RuntimeEntries::new(functions.iter())?;
         Ok(self.lookups.code_entries.get_or_init(|| entries))
     }
 }
@@ -876,13 +878,13 @@ fn describe(
                 name.to_string(),
                 Table {
                     signature: table.signature.to_string(),
-                    functions: table.functions.iter().map(ToString::to_string).collect(),
+                    functions: table.functions.iter().map(|name| name.as_str()).collect(),
                 },
             )
         })
         .collect();
     for (name, (initial, _)) in &module.reference_tables {
-        tables.insert(name.to_string(), Table { signature: "any".into(), functions: vec![String::new(); *initial as usize] });
+        tables.insert(name.to_string(), Table { signature: "any".into(), functions: std::iter::repeat_n("", *initial as usize).collect() });
     }
     let mut start = WatFunction::new("fs_runtime_start");
     start.add_instructions(vec![
@@ -1780,7 +1782,7 @@ fn finish_unit(
                 "name": helper.helper,
                 "owner": helper.owner,
                 "island": helper.island,
-                "declaration": helper.declaration,
+                "declaration": null,
             })).collect::<Vec<_>>(),
         }))?)?;
     }
@@ -1827,9 +1829,9 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     digest.update(format!("ferroscript lazy {VERSION} {} {:03x} {} {}", variant.name(), option_bits(options), lazy.batch_bytes, lazy.min_bytes));
     // Keep the frontend revision separate from shared policy revisions so
     // parallel lanes can invalidate their caches without replacing this tag.
-    digest.update(b" tier0-oxc-eval-literal-recipes-v11\0");
+    digest.update(b" tier0-landed-small-script-3a6697e7-0-v14\0");
     if let Some(threshold) = lazy.tier_threshold {
-        digest.update(b" tier0-stream-packet-facts-v110\0");
+        digest.update(b" tier0-landed-mem-retained-f3296f0c-0-v115\0");
         digest.update(threshold.to_le_bytes());
     } else {
         digest.update(b" ordinary-lazy-oxc-full-check-array-targets-v11\0");
@@ -7171,6 +7173,105 @@ print(eval("var local = read(10); local * 2"));"#;
             large.resize((64 << 10) + 1, 0);
             assert!(!small_quick_bootstrap(&large));
         }
+    }
+
+    #[test]
+    fn artifact_module_names_preserve_atoms_and_owner() {
+        use wasmtime_environ::{StringPool, prelude::TryClone};
+        let mut pool = StringPool::new();
+        let names = ["", "export", "é𝄞", "nul\0name"];
+        let atoms: Vec<_> = names.iter().map(|name| pool.insert(name).unwrap()).collect();
+        let wire = postcard::to_allocvec(&pool).unwrap();
+        let bytes = std::sync::Arc::new(pool.artifact_bytes().unwrap());
+        let weak = std::sync::Arc::downgrade(&bytes);
+        // SAFETY: the Vec is immutable and retained by the supplied Arc.
+        let mut mapped = StringPool::new();
+        unsafe { mapped.use_artifact(&bytes, bytes.clone()) }.unwrap();
+        for (&atom, &name) in atoms.iter().zip(&names) {
+            assert_eq!(&mapped[atom], name);
+            assert_eq!(mapped.get_atom(name), Some(atom));
+            let ptr = mapped[atom].as_ptr() as usize;
+            assert!((bytes.as_ptr() as usize..=bytes.as_ptr() as usize + bytes.len()).contains(&ptr));
+        }
+        assert_eq!(postcard::to_allocvec(&mapped).unwrap(), wire);
+        // Freshly compiled pools retain their already-built hash index.
+        unsafe { pool.use_artifact(&bytes, bytes.clone()) }.unwrap();
+        assert_eq!(postcard::to_allocvec(&pool).unwrap(), wire);
+        drop(pool);
+        let cloned = mapped.try_clone().unwrap();
+        mapped.insert("later").unwrap();
+        // Force hash-table growth to rehash names in both storage representations.
+        for i in 0..64 { mapped.insert(&format!("appended-{i}")).unwrap(); }
+        for (&atom, &name) in atoms.iter().zip(&names) {
+            assert_eq!(mapped.get_atom(name), Some(atom));
+            assert_eq!(&mapped[atom], name);
+        }
+        assert!(cloned.get_atom("later").is_none());
+        let extended = mapped.try_clone().unwrap();
+        assert!(extended.get_atom("appended-63").is_some());
+        drop(extended);
+        drop(mapped);
+        drop(bytes);
+        assert!(weak.upgrade().is_some());
+        assert_eq!(postcard::to_allocvec(&cloned).unwrap(), wire);
+        drop(cloned);
+        assert!(weak.upgrade().is_none(), "the pool releases its artifact owner");
+        for data in [
+            vec![], vec![1, 0, 0, 0],
+            vec![1, 0, 0, 0, 1, 0, 0, 0, 0xff],
+            vec![2, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 0xc3, 0xa9],
+            vec![1, 0, 0, 0, 0, 0, 0, 0, b'x'],
+            vec![2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        ] {
+            let owner = std::sync::Arc::new(data);
+            // SAFETY: immutable storage has an independent retained owner.
+            assert!(unsafe { StringPool::new().use_artifact(&owner, owner.clone()) }.is_err());
+        }
+        let empty = std::sync::Arc::new(StringPool::new().artifact_bytes().unwrap());
+        // SAFETY: immutable storage has an independent retained owner.
+        let mut empty_pool = StringPool::new();
+        unsafe { empty_pool.use_artifact(&empty, empty.clone()) }.unwrap();
+        assert_eq!(empty_pool.len(), 0);
+    }
+
+    #[test]
+    fn mapped_function_locations_preserve_lookup_and_owner() {
+        use wasmtime_environ::{
+            CompiledFunctionsTable, CompiledFunctionsTableBuilder, DefinedFuncIndex,
+            FilePos, FuncKey, FunctionLoc, StaticModuleIndex,
+        };
+        let key = |i| FuncKey::DefinedWasmFunction(
+            StaticModuleIndex::from_u32(0), DefinedFuncIndex::from_u32(i),
+        );
+        let sparse = |i| FuncKey::ArrayToWasmTrampoline(
+            StaticModuleIndex::from_u32(0), DefinedFuncIndex::from_u32(i),
+        );
+        let mut builder = CompiledFunctionsTableBuilder::new();
+        builder.push_func(key(0), FunctionLoc { start: 0, length: 10 }, FilePos::new(11));
+        builder.push_func(key(3), FunctionLoc { start: 20, length: 10 }, FilePos::new(22));
+        builder.push_func(sparse(2), FunctionLoc { start: 40, length: 10 }, FilePos::none());
+        builder.push_func(sparse(7), FunctionLoc { start: 60, length: 10 }, FilePos::none());
+        let mut table = builder.finish();
+        let serialized = postcard::to_allocvec(&table).unwrap();
+        let owner = std::sync::Arc::new(table.function_locations().to_vec());
+        let weak = std::sync::Arc::downgrade(&owner);
+        // SAFETY: the retained Arc owns this immutable allocation.
+        unsafe { table.set_mapped_function_locations(&owner, owner.clone()) };
+        drop(owner);
+        assert!(weak.upgrade().is_some());
+        assert_eq!(postcard::to_allocvec(&table).unwrap(), serialized);
+        let owned: CompiledFunctionsTable = postcard::from_bytes(&serialized).unwrap();
+        for i in 0..10 {
+            for k in [key(i), sparse(i)] {
+                assert_eq!(table.func_loc(k), owned.func_loc(k));
+                assert_eq!(table.src_loc(k), owned.src_loc(k));
+            }
+        }
+        for offset in 0..80 {
+            assert_eq!(table.func_by_text_offset(offset), owned.func_by_text_offset(offset));
+        }
+        drop(table);
+        assert!(weak.upgrade().is_none(), "the table releases its artifact owner");
     }
 
     /// A unit compiled by the engine's quick compiler (`quick_module`, as

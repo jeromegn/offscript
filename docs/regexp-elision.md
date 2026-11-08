@@ -56,11 +56,13 @@ ferroscript: RegExp use: computed property read; keys: index
 ## What reaches the engine
 
 Checked against the runtime that `agent/regexp` landed (`105b905`). The engine is entered only
-through `fs_regex_compile_pattern`, which `fs_regexp_record` calls; every
-match needs the handle that returns, kept in a `RegExpRecord`. Records are
+through `fs_regex_compile_pattern`, which `fs_regexp_record` calls eagerly
+and validated tier-zero literals call on their first match. Every match needs
+the returned handle, kept in a `RegExpRecord`. Records are
 created by exactly:
 
-- a regex literal (`fs_regexp_literal_record`);
+- a regex literal (`fs_regexp_literal_record`, or
+  `fs_regexp_validated_literal_record` after frontend grammar validation);
 - the `RegExp` constructor (`RegExp_constructor`), installed only as the
   global `RegExp` binding, also reachable as `/x/.constructor` and through
   `%RegExp.prototype%`;

@@ -159,9 +159,14 @@ pub(crate) fn build_module_artifacts<T: FinishedObject>(
         object.append_wasm_bytecode(std::iter::once(wasm));
     }
 
-    let (info, index) = compilation_artifacts.unwrap_as_module_info();
+    let (mut info, mut index) = compilation_artifacts.unwrap_as_module_info();
     let types = types.finish();
-    object.serialize_info(&(&info, &index, &types));
+    // Preserve postcard locations for big-endian targets, including cross compilation.
+    if compiler.triple().endianness().unwrap() == target_lexicon::Endianness::Little {
+        object.serialize_module_info(&mut info, &mut index, &types);
+    } else {
+        object.serialize_info(&(&info, &index, &types));
+    }
     let result = T::finish_object(object, obj_state)?;
 
     compiler.release_caches();

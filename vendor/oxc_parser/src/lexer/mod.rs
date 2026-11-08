@@ -506,8 +506,10 @@ impl<'a, C: Config> Lexer<'a, C> {
     /// Whitespace and line terminators are skipped
     #[inline] // Make sure is inlined into `next_token`
     fn read_next_token(&mut self) -> Kind {
-        self.trivia_builder.clear_pure_comments();
-        self.trivia_builder.clear_no_side_effects_comments();
+        if self.trivia_builder.enabled {
+            self.trivia_builder.clear_pure_comments();
+            self.trivia_builder.clear_no_side_effects_comments();
+        }
 
         let end_pos = self.source.end();
         loop {

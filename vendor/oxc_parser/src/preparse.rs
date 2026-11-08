@@ -132,7 +132,7 @@ impl<'a, C: ParserConfig> ParserImpl<'a, C> {
         // Script-local reuse only. No additional thread-local roots or idle
         // timers: this arena dies with ParserImpl at the end of the script.
         if scratch.capacity() <= 2 * 1024 * 1024 { self.function_scratch = Some(scratch); }
-        let Some((span, summary, syntax_only)) = summary else {
+        let Some((span, mut summary, syntax_only)) = summary else {
             // A failed 32 KiB window already identifies a large outer body.
             // Continue with per-statement storage in this same parser instead
             // of parsing a separate whole-file declaration pre-scan.
@@ -144,6 +144,21 @@ impl<'a, C: ParserConfig> ParserImpl<'a, C> {
             return None;
         };
         if self.streaming.is_some_and(|stream| stream.intersects(span)) { return None; }
+        // A startup IIFE will execute immediately. Keep its executable AST,
+        // reusing the already validated child summaries rather than scanning
+        // every cold descendant again on first entry. Bound both eager syntax
+        // and lookahead; false positives merely use the general eager parser.
+        if self.options.preparse_eager_invocations && !arrow && self.statement_depth == 1
+            && kind == FunctionKind::Expression && span.end - start <= 32 * 1024
+            && self.apparently_invoked(span.end)
+        {
+            if let Ok(summary) = &mut summary {
+                for child in summary.children.drain(..) {
+                    self.summary_cache.children.insert(child.body.span.start, child);
+                }
+                return None;
+            }
+        }
         // Leave outside-body lexing to the main lexer: the next token can own
         // an escaped spelling which must live in the main allocator.
         self.seek_summary_end(span.end);
@@ -163,6 +178,15 @@ impl<'a, C: ParserConfig> ParserImpl<'a, C> {
         let body = self.materialize_summary(Span::new(start, span.end), summary);
         if syntax_only { self.preparsed_syntax_only += self.preparsed_functions.len() - before; }
         Some(body)
+    }
+
+    fn apparently_invoked(&self, end: u32) -> bool {
+        let bytes = self.source_text.as_bytes();
+        let limit = (end as usize + 128).min(bytes.len());
+        let mut at = end as usize;
+        while at < limit && (bytes[at].is_ascii_whitespace() || bytes[at] == b')') { at += 1; }
+        let tail = &bytes[at..limit];
+        tail.starts_with(b"(") || tail.starts_with(b".call(") || tail.starts_with(b".apply(")
     }
 
     fn seek_summary_end(&mut self, end: u32) {

@@ -104,7 +104,6 @@ pub struct Tier0Creator {
     pub helper: String,
     pub child: String,
     pub private_name: Option<Sym>,
-    pub declaration: Option<u32>,
     pub island: Option<(u8, u32)>,
     pub derived_context: bool,
 }
@@ -366,8 +365,6 @@ impl WasmTranslator {
         #[derive(Clone, Copy)]
         enum Creation<'a> { Function(&'a FunctionExpression), Arrow(&'a ArrowFunction), Declaration(&'a FunctionDeclaration) }
         #[derive(Clone, Copy)]
-        enum Pattern<'a> { Var(&'a boa_ast::declaration::VarDeclaration), Lexical(&'a boa_ast::declaration::LexicalDeclaration) }
-        #[derive(Clone, Copy)]
         enum Island<'a> { Expression(&'a boa_ast::Expression), Declaration(&'a boa_ast::Declaration), Statement(&'a boa_ast::Statement), Var(&'a boa_ast::declaration::VarDeclaration), Lexical(&'a boa_ast::declaration::LexicalDeclaration) }
         fn anonymous_class(e: &boa_ast::Expression) -> bool {
             match e { boa_ast::Expression::ClassExpression(c) => c.name().is_none(), boa_ast::Expression::Parenthesized(p) => anonymous_class(p.expression()), _ => false }
@@ -388,7 +385,7 @@ impl WasmTranslator {
                 _ => return None,
             })
         }
-        struct Collect<'a> { requests: &'a [(u8, u32)], islands: Vec<((u8, u32), Island<'a>)>, counts: [u32; 15], creations: Vec<Creation<'a>>, patterns: Vec<(u32, Pattern<'a>)>, ordinal: u32 }
+        struct Collect<'a> { requests: &'a [(u8, u32)], islands: Vec<((u8, u32), Island<'a>)>, counts: [u32; 15], creations: Vec<Creation<'a>> }
         impl<'a> Visitor<'a> for Collect<'a> {
             type BreakTy = ();
             fn visit_statement(&mut self, s: &'a boa_ast::Statement) -> ControlFlow<()> {
@@ -415,7 +412,6 @@ impl WasmTranslator {
                 ControlFlow::Continue(())
             }
             fn visit_var_declaration(&mut self, declaration: &'a boa_ast::declaration::VarDeclaration) -> ControlFlow<()> {
-                let ordinal = self.ordinal; self.ordinal += 1;
                 if class_initializer(declaration.0.as_ref()) {
                     let ordinal = self.counts[12]; self.counts[12] += 1;
                     self.islands.push(((12, ordinal), Island::Var(declaration))); return ControlFlow::Continue(());
@@ -423,7 +419,6 @@ impl WasmTranslator {
                 declaration.visit_with(self)
             }
             fn visit_lexical_declaration(&mut self, declaration: &'a boa_ast::declaration::LexicalDeclaration) -> ControlFlow<()> {
-                let ordinal = self.ordinal; self.ordinal += 1;
                 if class_initializer(declaration.variable_list().as_ref()) {
                     let ordinal = self.counts[12]; self.counts[12] += 1;
                     self.islands.push(((12, ordinal), Island::Lexical(declaration))); return ControlFlow::Continue(());
@@ -434,7 +429,7 @@ impl WasmTranslator {
             fn visit_arrow_function(&mut self, f: &'a ArrowFunction) -> ControlFlow<()> { self.creations.push(Creation::Arrow(f)); ControlFlow::Continue(()) }
             fn visit_function_declaration(&mut self, f: &'a FunctionDeclaration) -> ControlFlow<()> { self.creations.push(Creation::Declaration(f)); ControlFlow::Continue(()) }
         }
-        let mut collect = Collect { requests, islands: Vec::new(), counts: [0; 15], creations: Vec::new(), patterns: Vec::new(), ordinal: 0 };
+        let mut collect = Collect { requests, islands: Vec::new(), counts: [0; 15], creations: Vec::new() };
         let _ = params.visit_with(&mut collect);
         let _ = body.visit_with(&mut collect);
         if requests.iter().any(|&(kind, _)| matches!(kind, 11 | 12)) && self.module.get_function("$fs_tier0_initialize_binding").is_none() {
@@ -620,7 +615,7 @@ impl WasmTranslator {
             self.derived_lexical_context_frames.pop();
             self.exit_lexical_function();
             self.exit_function();
-            self.tier0_creators.push(Tier0Creator { owner, start, end, helper, child, private_name, declaration: None, island: None, derived_context });
+            self.tier0_creators.push(Tier0Creator { owner, start, end, helper, child, private_name, island: None, derived_context });
         }
         if let Some(previous) = previous_metadata {
             self.oxc_plans = previous.plans;
@@ -629,21 +624,6 @@ impl WasmTranslator {
             self.oxc_captured = previous.captured;
         }
         let requests: HashSet<_> = requests.iter().copied().collect();
-            fn initialize(cursor: &mut tarnik_ast::cursor::InstructionsCursor<'_>) {
-                while let Some(instruction) = cursor.next() {
-                    // Class static blocks own their vars, even though native
-                    // lowering emits them inline inside this helper.
-                    if matches!(&instruction, W::Block { label, .. } if label == "$fs_static_block_boundary") { continue; }
-                    if instruction == W::call("$declare_variable") {
-                        cursor.replace_current(vec![W::local_get("$meta"), W::ref_cast(WasmType::r#ref("$Scope")), W::call("$fs_tier0_initialize_binding")]);
-                    }
-                    if instruction.is_block_type() {
-                        let mut arms = cursor.enter_block().unwrap();
-                        while arms.next(cursor) { initialize(cursor); }
-                        cursor.exit_block();
-                    }
-                }
-            }
         for (site, island) in collect.islands {
             if !requests.contains(&site) { continue; }
             let helper = self.gen_function_name(Some("tier0_island".into()));
@@ -757,9 +737,9 @@ impl WasmTranslator {
             self.exit_lexical_function(); self.exit_function();
             if matches!(site.0, 9..=12) {
                 let mut cursor = self.module.cursor(); cursor.set_current_function(&helper).unwrap();
-                initialize(&mut cursor);
+                crate::oxc::initialize_island_bindings(&mut cursor);
             }
-            self.tier0_creators.push(Tier0Creator { owner, start: 0, end: 0, helper, child: String::new(), private_name: None, declaration: None, island: Some(site), derived_context: contextual });
+            self.tier0_creators.push(Tier0Creator { owner, start: 0, end: 0, helper, child: String::new(), private_name: None, island: Some(site), derived_context: contextual });
         }
         if oxc_native_stats() && island_count > 0 {
             eprintln!("ferroscript-oxc-native: islands={} oxc={} boa={}", island_count, oxc_islands, island_count - oxc_islands);
