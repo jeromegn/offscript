@@ -1,132 +1,108 @@
-# Process startup: withdraw singleton scratch optimization
+# Process startup: native metadata experiment withdrawn
 
-The previous submission, `9294cc69`, failed the integrator's page RSS gate:
-**70,240 versus 65,844 KiB (+6.7%)**. This session's deliverable is to remove
-that optimization, preserve its correctness coverage, and measure the rollback.
-The <=4 ms CLI CPU / <=7 ms Bowser-probe wall targets remain unmet.
+**No qualifying CLI startup CPU win. Park this lane.** The final attempt cut
+native-metadata decoding and instructions, but four interleaved startup windows
+showed no improvement in whole-process CPU. All experimental runtime changes,
+profiling instrumentation and new tests were withdrawn. This commit changes
+only this handoff; runtime source matches merged trunk `49de74a5`.
 
-## Change and cost model
+## Experiment and cost model
 
-Restore `vendor/wasmtime/src/runtime/type_registry.rs` exactly to trunk's
-implementation. Recursion-group registration misses again use a fallible
-`TryVec` for temporary owned types. The proposed inline `SmallVec` removed
-roughly 817 temporary allocations during a fixed runtime load, but grew the
-module-registration stack frame from 456 to 584 bytes, changed generated code
-and allocator traffic, and produced no repeatable CLI CPU benefit. The
-reported RSS failure outweighs its approximately 0.4% startup instruction gain.
+Cached Wasmtime module loading eagerly decodes module information, function
+locations and types, then registers/canonicalizes types. The runtime has 4,073
+functions, 5,590 pooled strings and 5,536 exports. The experiment:
 
-The rollback restores those temporary allocations and their original lifetimes;
-it adds no persistent cache, retained capacity, roots, copies, or crossings
-relative to trunk. Retained type identity, canonicalization, hashing and type
-registry layouts match trunk. Module formats and lazy-unit identity do not
-change. The previous borrowed-key and fast-hasher optimizations already on
-trunk are preserved. Bowser needs the same rollback if it adopted `9294cc69`.
+- Put fixed-width function-name index records beside mapped name text, querying
+  records on demand instead of allocating/decoding every `FunctionName`.
+- Encoded the contiguous `FunctionLoc` array as fixed-width little-endian bytes;
+  loading allocated one owned array and bulk-copied it. Other table fields
+  retained their existing decoding. The raw copy required a checked eight-byte
+  `repr(C)` layout; all field bit patterns were valid.
+- Serialized packed string text, boundaries and a precomputed sorted Atom
+  index. Frozen pools used binary lookup without building a hash table. Mutable
+  pools retained hashing; append/clone/iteration preserved Atom identity and
+  order. Decoding checked boundaries and indices, with duplicate interning and
+  human-readable-format fallbacks. Native artifact versions changed to reject
+  the old encoding.
 
-Keep `decoded_rec_groups_register_share_and_release_types`, which exercises
-trusted native-artifact reload, recursive pairs, reference-bearing singletons,
-reordered module indices, cross-module calls and release/re-registration.
+No new cache or retained roots were introduced. Names stayed with their mapped
+artifact; locations and string metadata remained module-owned. Serialization
+added temporary packed buffers and sorting, moving work to artifact creation.
+The candidate patch, binaries, scripts and raw measurements remain locally in
+`target/startup-metadata/`; none are submitted.
 
-## Measurement method
+## Measurements
 
-Raw scripts, outputs and binaries are under `target/startup-recovery/`.
-Builds use `scripts/agent-cargo.sh`, its `test262` profile with release-equivalent
-overrides: opt-level 3 for the root, dependencies and JAWSM, thin LTO, 16 codegen
-units, disabled debug assertions and overflow checks. Build CPUs exclude 14/15.
-Measurements use the CPU-14 flock, one compiler thread and warm runtime caches.
-Peak RSS is collected with the RSS-correct `spawnrss` harness.
+Matched baseline: `49de74a5` plus temporary diagnostics; candidate: the same
+source plus the experiment. Supplied main binaries were frozen from
+`/data/ferro-agents/probes/{ferroscript-main,tier0_prepare-main}`. Comparisons
+with supplied main include common trunk/build differences; the matched pair
+isolates the experiment. Builds used the agent wrapper, test262 profile with
+release-equivalent opt-level 3, thin LTO, 16 codegen units, and disabled overflow
+checks/debug assertions. Build CPUs excluded 14/15.
 
-The matched pair shares source `6e9db3bf` except for the withdrawn runtime
-patch: **inline** is the rejected implementation; **reverted** is the submitted
-implementation. **Supplied main** binaries were copied from the published
-`52039e5e` probes before measurement. Main comparisons also include intervening
-trunk/build differences; only the matched pair isolates the rollback.
+CPU 14, its flock lock, one compiler thread, warm per-binary runtime caches,
+RSS-correct `spawnrss`; randomized order, 101 samples per binary per window.
+CPU is the median of individual user+sys sums, in milliseconds:
 
-## Results and validation
+| Window | Baseline CPU | Candidate CPU | Change | Supplied main CPU |
+| --- | ---: | ---: | ---: | ---: |
+| Initial 1 | 7.919 | 7.949 | +0.38% | 7.673 |
+| Initial 2 | 7.924 | 7.896 | -0.35% | 7.703 |
+| Repeat 1, own builds finished | 7.487 | 7.523 | +0.48% | 7.294 |
+| Repeat 2, own builds finished | 7.415 | 7.458 | +0.58% | 7.338 |
 
-Two randomized, interleaved 101-run CLI windows, medians in milliseconds:
+Repeat-2 wall medians were 8.416 / 8.438 / 8.385 ms respectively. Startup
+instructions fell **29.312M -> 26.486M (-9.64%)**, 11 repetitions. User cycles
+fell 14.963M -> 14.273M in the repeat, but neither proves a total CPU win.
+Process faults stayed about 1,285 / 1,289; they are not this lane's goal.
 
-| Window / metric | Inline | Reverted | Supplied main |
-| --- | ---: | ---: | ---: |
-| 1 wall | 8.950 | 8.947 | 8.764 |
-| 1 CPU | 7.788 | 7.801 | 7.606 |
-| 2 wall | 8.647 | 8.672 | 8.493 |
-| 2 CPU | 7.615 | 7.616 | 7.441 |
+`FERROSCRIPT_LOAD_CPU=1`, 31 warm runs, repeat-window mean runtime-native CPU:
+**1.605 -> 1.356 ms**; supplied main **1.546 ms**. Initial means were
+1.733 -> 1.466 ms. Later phase timings offset the reduction; its exact cause was
+not isolated. Internal diagnostics, 31 runtime-module samples, median wall ms:
 
-CPU is the median of each sample's user+sys, not the sum of separate medians.
-There is no repeatable CLI CPU benefit to retaining the inline optimization.
-Its rollback restores startup instructions **29.191M -> 29.309M (+0.40%)**,
-11 repetitions. Supplied main is 28.119M; the common matched-pair excess is
-not introduced by this rollback. Whole CLI sizes are inline/reverted/main
-84,775,320 / 84,797,864 / 85,788,312 bytes.
-
-`vs-quickjs.py`, seven samples for every source and configuration, completed
-for all three binaries. The Bowser one-line probe wall median / sum of user and sys medians are
-inline **14.704 / 13.789 ms**, reverted **14.884 / 13.864 ms**, supplied main
-**13.478 / 12.187 ms**. These sequential windows do not demonstrate a timing win.
-
-A 21-round randomized page repeat, warm runtime and cold script units:
-
-| Metric | Inline | Reverted | Supplied main |
-| --- | ---: | ---: | ---: |
-| Wall ms | 168.129 | 168.733 | 166.631 |
-| CPU ms | 166.203 | 166.534 | 164.545 |
-| Least peak RSS KiB | 66,088 | 65,468 | 65,856 |
-| Instructions M (five separate cold runs) | 1,218.649 | 1,218.820 | 1,188.663 |
-
-Reverted page RSS is **0.59% below supplied main** in this measurement.
-The gate's 6.7% excursion did not reproduce in the matched pair; neither the
-620 KiB matched-pair difference nor the 388 KiB main difference proves an RSS
-win on this host. The runtime implementation is restored to trunk regardless.
-Matched-pair page instruction difference is **+0.014%**, within observed noise.
-Page stdout agrees exactly across all three binaries; stderr is empty.
-
-`prepare-measure.py`, three repetitions, preparation instructions in millions:
-
-| Source / config | Inline | Reverted | Supplied main |
-| --- | ---: | ---: | ---: |
-| base.js / CLI | 913.656 | 913.796 | 895.563 |
-| base.js / Bowser | 913.697 | 913.633 | 895.472 |
-| TypeScript / CLI | 1,377.172 | 1,377.096 | 1,351.649 |
-| TypeScript / Bowser | 1,376.968 | 1,376.963 | 1,351.736 |
-
-Matched-pair differences are below 0.02%. The common excess versus the supplied
-main build also exists with inline storage. Preparation timing/cycles were
-noisy, so no benefit is inferred from them. `rss-measure.py`, seven interleaved
-samples: base.js main/reverted **61,904 / 61,768 KiB**; TypeScript
-**86,156 / 85,764 KiB**. Inline/reverted: **60,616 / 61,396 KiB** and
-**85,156 / 85,604 KiB**. These small changes do not establish an RSS effect.
-
-Startup phase diagnostics, 31 warm CLI runs, mean user/sys milliseconds:
-
-| Phase | Inline | Reverted |
+| Work | Baseline | Candidate |
 | --- | ---: | ---: |
-| Guest entry | 0.021 / 0.078 | 0.028 / 0.067 |
-| Engine | 0.047 / 0.140 | 0.055 / 0.126 |
-| Program native | 0.157 / 0.255 | 0.132 / 0.287 |
-| Runtime native | 1.167 / 0.500 | 0.976 / 0.653 |
-| Instantiate | 0.331 / 0.241 | 0.308 / 0.238 |
-| Top level | 0.747 / 0.306 | 0.757 / 0.284 |
-| Stores released | 0.060 / 0.041 | 0.057 / 0.040 |
-| Command complete | 0.197 / 0.128 | 0.196 / 0.102 |
-| Guest joined | 0.035 / 0.030 | 0.036 / 0.025 |
+| Module information | 0.549 | 0.372 |
+| Function tables | 0.144 | 0.058 |
+| Type decoding | 0.137 | 0.139 |
+| Type registration/canonicalization | 0.631 | 0.657 |
 
-Instrumentation perturbs these phases; this is attribution, not a timing gate.
-Runtime-native faults remain similar, **314.4 -> 315.8** per process.
+The <=0.5 ms phase, <=4 ms CLI CPU and <=7 ms Bowser wall targets remain unmet.
+Type registration remains substantial even after the decoding reduction.
 
-The focused Rust test `decoded_rec_groups_register_share_and_release_types`
-passes (1/1; 474 filtered out), built and run through the agent wrapper.
-The restored registry file has the exact merged-trunk blob identity
-`7b25d0bc4b084b6fd23e39e481869e7045874b32`.
-`git diff --check` and `scripts/agents.py check --path .` pass.
+`vs-quickjs.py`, seven runs: Bowser print wall baseline/candidate/main was
+13.957 / 13.937 / 13.882 ms. Page wall was 179.964 / 167.474 / 175.706 ms;
+these sequential windows do not establish a paired page win. Page least RSS
+was 66,248 / 66,104 / 65,892 KiB. No small RSS difference is claimed as a win.
 
-No checkpoint gates, full corpora or full Test262 are run by this lane.
-Suggested Test262 smoke for lane-check: `built-ins/Reflect/apply`.
+`prepare-measure.py`, three repetitions: matched base.js CLI instructions
+908.998M -> 908.822M; Bowser 909.006M -> 908.895M. TypeScript CLI
+1,377.058M -> 1,377.056M; Bowser 1,377.151M -> 1,376.853M. Supplied main was
+895.718M / 895.610M and 1,351.725M / 1,351.488M respectively; that common
+excess also exists in the baseline. Page instructions were not measured.
 
-## Remaining costs and next step
+`rss-measure.py`, seven runs: matched base.js 59,244 -> 59,100 KiB; TypeScript
+83,088 -> 82,304 KiB. A separate main comparison yielded 62,204 -> 63,152 KiB
+and 86,384 -> 87,096 KiB. These windows do not establish an RSS improvement.
 
-Runtime loading still clones signature/field buffers and builds registry
-entries. The rollback does not address the process startup target. Previous
-reservation/guard experiments did not show a repeatable worthwhile gain.
-Prefer a measured reduction in retained/native metadata work over another
-small temporary-allocation optimization. The integrator should rerun its
-normal page RSS gate on the rollback before reconsidering this approach.
+## Correctness and handoff
+
+All six focused metadata unit tests passed, covering frozen-pool validation,
+mutation/clone/reload, sparse function locations, Unicode/missing function
+names and recursive type reload/link/release. The initial filter was mistakenly
+passed before `--`; the wrapper ran the broader library suite: 452 passed,
+four failed, 22 ignored. Failures were old string-pool binary fixtures and an
+artifact-version assertion. The correctly filtered rerun passed 6/6. Those
+fixture updates were not pursued because the experiment was withdrawn.
+
+No Test262 was run. No Test262 directory selection is needed for this docs-only
+submission. Runtime source was restored exactly before handoff; diff whitespace
+and `scripts/agents.py check --path .` checks pass.
+
+The session did **not** achieve the required 2% CLI startup CPU improvement.
+Park the lane. Do not ship the serialization changes based on instruction or
+phase-local improvements alone. A future attempt would need evidence that
+reducing type registration or truly borrowing larger metadata arrays improves
+whole-process CPU, including later execution and teardown.

@@ -338,7 +338,7 @@ impl Body {
     }
     fn preparation_cost(&self) -> usize { self.deferred.unwrap_or(self.code.len()) }
     pub(crate) fn constructor(&self) -> u8 { self.constructor }
-    pub(crate) fn needs_creations(&self) -> bool { !self.creations.is_empty() }
+    pub(crate) fn needs_creations(&self) -> bool { !self.creations.is_empty() || !self.islands.is_empty() }
     pub(crate) fn island_requests(&self) -> Vec<(u8, u32)> {
         self.islands.iter().map(|&(_, kind, ordinal, _, _)| (kind, ordinal)).collect()
     }
@@ -2463,7 +2463,7 @@ pub(crate) struct EvalBody {
     pub body: Body,
 }
 
-/// Callable evals needing only closure recipes reuse the checked Oxc owner.
+/// Callable evals with closure/literal recipes reuse the checked Oxc owner.
 /// No source copies, secondary parse or compatibility scope graph are needed.
 pub(crate) fn eval_bodies<'a>(program: &Program<'a>, scopes: &oxc_semantic::Scoping, catalog: &crate::function_catalog::FunctionCatalog) -> Option<Vec<EvalBody>> {
     use oxc_ast_visit::Visit;
@@ -2525,7 +2525,7 @@ pub(crate) fn eval_bodies<'a>(program: &Program<'a>, scopes: &oxc_semantic::Scop
     impl Collect<'_> {
         fn record(&mut self, start: u32, expression: bool, body: std::result::Result<Body, &'static str>) {
             match body {
-                Ok(body) if body.patterns.is_empty() && body.islands.is_empty()
+                Ok(body) if body.patterns.is_empty() && body.islands.iter().all(|site| matches!(site.1, 0 | 14))
                     && body.regexps.is_empty() && body.templates.is_empty() && body.class_sources.is_empty() => {
                     self.bodies.push(EvalBody { start, expression, body });
                 }
