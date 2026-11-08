@@ -132,8 +132,9 @@ impl ListEmitter {
 
     pub fn statement<'a>(&mut self, statement: &'a Statement<'a>, scopes: &EmissionScopes<'_>,
         catalog: &FunctionCatalog, root: oxc_syntax::scope::ScopeId, function_ids: &[u32],
-    ) -> Result<Vec<(u32, u32)>, &'static str> {
-        if let Statement::FunctionDeclaration(f) = statement { return Ok(vec![(f.span.start, f.span.end)]); }
+        wanted: &mut Vec<(u32, u32)>,
+    ) -> Result<(), &'static str> {
+        if let Statement::FunctionDeclaration(f) = statement { wanted.push((f.span.start, f.span.end)); return Ok(()); }
         if matches!(statement, Statement::VariableDeclaration(v) if matches!(v.kind,
             VariableDeclarationKind::Using | VariableDeclarationKind::AwaitUsing)) {
             return Err("streamed root resource lifetime");
@@ -163,11 +164,11 @@ impl ListEmitter {
             return Err("streamed cleanup crosses statement");
         }
         for source in &mut emitter.body.class_sources[classes..] { source.3 = source.3.map(|id| function_ids[id as usize]); }
-        let wanted = emitter.body.creations[start..].iter().map(|c| (c.start, c.end)).collect();
+        wanted.extend(emitter.body.creations[start..].iter().map(|c| (c.start, c.end)));
         let name_indices::NameIndices::Owned(names) = emitter.name_indices else { unreachable!() };
         self.names = names;
         self.body = Some(emitter.body);
-        Ok(wanted)
+        Ok(())
     }
 
     pub fn finish(mut self) -> Result<Body, &'static str> {

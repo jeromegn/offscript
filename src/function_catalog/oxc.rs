@@ -29,18 +29,18 @@ impl StaticNames {
 /// Union statement-local prefixes without allocating a UTF-16 buffer for every
 /// repeated short spelling. The final ordering is still the placement ABI's
 /// UTF-16 ordering. All retained names belong to this preparation transaction.
-pub(crate) struct StaticNameSet {
+pub(crate) struct StaticNameSet<'a> {
+    source: &'a str,
+    decoded: &'a oxc_allocator::Allocator,
     tiny: u128,
     pairs: [u128; 128],
-    ascii: HashSet<compact_str::CompactString>,
+    ascii: HashSet<&'a str>,
     wide: HashSet<Vec<u16>>,
 }
-impl Default for StaticNameSet {
-    fn default() -> Self {
-        Self { tiny: 0, pairs: [0; 128], ascii: HashSet::default(), wide: HashSet::default() }
+impl<'a> StaticNameSet<'a> {
+    pub(crate) fn new(source: &'a str, decoded: &'a oxc_allocator::Allocator) -> Self {
+        Self { source, decoded, tiny: 0, pairs: [0; 128], ascii: HashSet::default(), wide: HashSet::default() }
     }
-}
-impl StaticNameSet {
     fn units(&mut self, units: Vec<u16>) {
         if units.len() == 1 && units[0] < 128 { self.tiny |= 1 << units[0]; return; }
         if let [a, b] = units.as_slice() && a | b < 128 {
@@ -50,7 +50,7 @@ impl StaticNameSet {
         if units.iter().all(|&u| u < 128) {
             let mut text = compact_str::CompactString::with_capacity(units.len());
             for unit in units { text.push(char::from(unit as u8)); }
-            self.ascii.insert(text);
+            self.insert(&text);
         } else { self.wide.insert(units); }
     }
     fn insert(&mut self, name: &str) {
@@ -60,13 +60,18 @@ impl StaticNameSet {
             _ => {}
         }
         if name.is_ascii() {
-            // Long repeated spellings must not allocate an owned string just
-            // to discover that the transaction already retains this name.
-            if !self.ascii.contains(name) { self.ascii.insert(name.into()); }
+            if !self.ascii.contains(name) {
+                // Most spellings already belong to the immutable source. The
+                // parser's decoded spellings can die with its statement arena,
+                // so copy those misses into this transaction's lazy arena.
+                let start = (name.as_ptr() as usize).wrapping_sub(self.source.as_ptr() as usize);
+                let borrowed = start.checked_add(name.len()).and_then(|end| self.source.get(start..end));
+                self.ascii.insert(borrowed.unwrap_or_else(|| self.decoded.alloc_str(name)));
+            }
         }
         else { self.wide.insert(name.encode_utf16().collect()); }
     }
-    pub(crate) fn include_names<'a>(&mut self, names: impl IntoIterator<Item = &'a str>) {
+    pub(crate) fn include_names<'s>(&mut self, names: impl IntoIterator<Item = &'s str>) {
         for name in names { self.insert(name); }
     }
     pub(crate) fn finish(self) -> StaticNames {
@@ -84,17 +89,20 @@ impl StaticNameSet {
             })
         }
         let count = self.ascii.len() + short;
-        let tiny = bytes(self.tiny).map(|byte| std::str::from_utf8(&[byte]).unwrap().into());
+        let tiny = bytes(self.tiny).map(|byte| ([byte, 0], 1u8));
         let pairs = self.pairs.into_iter().enumerate().flat_map(|(first, bits)| bytes(bits)
-            .map(move |last| std::str::from_utf8(&[first as u8, last]).unwrap().into()));
-        let ascii = self.ascii.into_iter().chain(tiny).chain(pairs);
+            .map(move |last| ([first as u8, last], 2u8)));
+        let mut short_names = Vec::with_capacity(short);
+        short_names.extend(tiny.chain(pairs));
+        let ascii = self.ascii.into_iter().chain(short_names.iter()
+            .map(|(bytes, len)| std::str::from_utf8(&bytes[..*len as usize]).unwrap()));
         if self.wide.is_empty() {
-            // Sort ASCII spellings directly. Do not decode both operands into
-            // temporary UTF-16 buffers on every comparison.
+            // Sort borrowed spellings, then materialize each output once. The
+            // short-name buffers and source/decoded arena stay live until then.
             let mut names = Vec::with_capacity(count);
             names.extend(ascii);
             names.sort_unstable();
-            StaticNames::Ascii(names.into_iter().map(|name| StaticName::ascii(&name)).collect())
+            StaticNames::Ascii(names.into_iter().map(StaticName::ascii).collect())
         } else {
             let mut names = Vec::with_capacity(count + self.wide.len());
             names.extend(ascii.map(|name| name.encode_utf16().collect()).chain(self.wide));
