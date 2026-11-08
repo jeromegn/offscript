@@ -42,9 +42,9 @@ fn contains_code_reference(ty: &T) -> bool {
 pub(crate) struct RuntimeEntries(HashMap<Name, i32>);
 
 impl RuntimeEntries {
-    pub(crate) fn new<N: AsRef<str>>(entries: &[N]) -> Result<Self> {
+    pub(crate) fn new<N: AsRef<str>>(entries: impl ExactSizeIterator<Item = N>) -> Result<Self> {
         let mut indices = HashMap::with_capacity(entries.len());
-        for (index, name) in entries.iter().enumerate() {
+        for (index, name) in entries.enumerate() {
             indices.insert(Name::from(name.as_ref()), i32::try_from(index)?);
         }
         Ok(Self(indices))

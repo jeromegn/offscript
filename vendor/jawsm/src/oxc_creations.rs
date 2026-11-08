@@ -1,7 +1,7 @@
-//! Native closure and literal recipes borrowed from an eval's checked Oxc owner.
+//! Native creation recipes borrowed from an eval's checked Oxc owner.
 use super::{Function, arrow_function};
 use crate::{WasmTranslator, lazy::Tier0Creator};
-use oxc_ast::ast::{ArrowFunctionExpression, Function as AstFunction, FunctionType, RegExpLiteral, TaggedTemplateExpression};
+use oxc_ast::ast::{ArrowFunctionExpression, Function as AstFunction, FunctionType, RegExpLiteral, TaggedTemplateExpression, Expression, Statement, VariableDeclaration, BindingPattern};
 use oxc_ast_visit::Visit;
 use oxc_span::GetSpan;
 use tarnik_ast::{WasmType as T, WatFunction, WatInstruction as W};
@@ -17,6 +17,16 @@ enum Literal<'a, 'b> {
     Template(&'b TaggedTemplateExpression<'a>),
 }
 
+enum ClassIsland<'a, 'b> {
+    Expression(&'b Expression<'a>),
+    Declaration(&'b Statement<'a>),
+    Variables(&'b VariableDeclaration<'a>),
+}
+
+fn anonymous_class(expression: &Expression<'_>) -> bool {
+    matches!(expression.get_inner_expression(), Expression::ClassExpression(class) if class.id.is_none())
+}
+
 impl WasmTranslator {
     /// Only immediate creation sites belong to this interpreter frame. Their
     /// children reuse the checked metadata and their own tiering candidates.
@@ -24,20 +34,49 @@ impl WasmTranslator {
     pub(super) fn outline_oxc_creations<'a>(&mut self, owner: u32, f: &Function<'a, '_>, strict: bool, requests: &[(u8, u32)]) {
         struct Outline<'t> {
             translator: &'t mut WasmTranslator, owner: u32, strict: bool,
-            requests: &'t [(u8, u32)], regexps: u32, templates: u32,
+            requests: &'t [(u8, u32)], counts: [u32; 15],
+        }
+        impl Outline<'_> {
+            fn site(&mut self, kind: u8) -> Option<(u8, u32)> {
+                let ordinal = &mut self.counts[kind as usize];
+                let site = (kind, *ordinal);
+                *ordinal += 1;
+                self.requests.binary_search(&site).is_ok().then_some(site)
+            }
         }
         impl<'a> Visit<'a> for Outline<'_> {
+            fn visit_statement(&mut self, statement: &Statement<'a>) {
+                if matches!(statement, Statement::ClassDeclaration(_)) {
+                    if let Some(site) = self.site(7) {
+                        self.translator.outline_oxc_class(self.owner, ClassIsland::Declaration(statement), site, self.strict);
+                    }
+                } else { oxc_ast_visit::walk::walk_statement(self, statement); }
+            }
+            fn visit_variable_declaration(&mut self, variables: &VariableDeclaration<'a>) {
+                if variables.declarations.iter().all(|d| matches!(d.id, BindingPattern::BindingIdentifier(_)))
+                    && variables.declarations.iter().any(|d| d.init.as_ref().is_some_and(anonymous_class)) {
+                    if let Some(site) = self.site(12) {
+                        self.translator.outline_oxc_class(self.owner, ClassIsland::Variables(variables), site, self.strict);
+                    }
+                } else { oxc_ast_visit::walk::walk_variable_declaration(self, variables); }
+            }
+            fn visit_expression(&mut self, expression: &Expression<'a>) {
+                let kind = match expression {
+                    Expression::ClassExpression(_) => 1,
+                    Expression::AssignmentExpression(assignment) if anonymous_class(&assignment.right) => 13,
+                    _ => { oxc_ast_visit::walk::walk_expression(self, expression); return; }
+                };
+                if let Some(site) = self.site(kind) {
+                    self.translator.outline_oxc_class(self.owner, ClassIsland::Expression(expression), site, self.strict);
+                }
+            }
             fn visit_reg_exp_literal(&mut self, literal: &oxc_ast::ast::RegExpLiteral<'a>) {
-                let site = (0, self.regexps);
-                self.regexps += 1;
-                if self.requests.binary_search(&site).is_ok() {
+                if let Some(site) = self.site(0) {
                     self.translator.outline_oxc_literal(self.owner, Literal::RegExp(literal), site);
                 }
             }
             fn visit_tagged_template_expression(&mut self, template: &oxc_ast::ast::TaggedTemplateExpression<'a>) {
-                let site = (14, self.templates);
-                self.templates += 1;
-                if self.requests.binary_search(&site).is_ok() {
+                if let Some(site) = self.site(14) {
                     self.translator.outline_oxc_literal(self.owner, Literal::Template(template), site);
                 }
                 oxc_ast_visit::walk::walk_tagged_template_expression(self, template);
@@ -51,10 +90,62 @@ impl WasmTranslator {
                 self.translator.outline_oxc_child(self.owner, Child::Arrow(f), self.strict);
             }
         }
-        let mut collect = Outline { translator: self, owner, strict, requests, regexps: 0, templates: 0 };
+        let mut collect = Outline { translator: self, owner, strict, requests, counts: [0; 15] };
         collect.visit_formal_parameters(f.params);
         if let Some(body) = f.body { collect.visit_function_body(body); }
         if let Some(expression) = f.expression { collect.visit_expression(expression); }
+    }
+
+    /// Class islands borrow the interpreter scope, while their methods retain
+    /// their own lazy candidates. No reparse or compatibility AST is needed.
+    #[inline(never)]
+    fn outline_oxc_class(&mut self, owner: u32, island: ClassIsland<'_, '_>, site: (u8, u32), strict: bool) {
+        let helper = self.gen_function_name(Some("tier0_class".into()));
+        self.translated_functions.push(helper.clone());
+        let mut function = WatFunction::new(helper.clone());
+        function.add_param("$parentScope", &T::r#ref("$Scope"));
+        function.add_param("$this", &T::Anyref);
+        function.add_param("$arguments", &T::r#ref("$JSArgs"));
+        function.add_param("$meta", &T::Anyref);
+        function.set_results(vec![T::Anyref]);
+        function.locals.insert("$scope".into(), T::r#ref("$Scope"));
+        function.add_instruction(W::Identifier("local.get $parentScope local.set $scope \n".into()));
+        self.enter_function(function);
+        self.enter_lexical_function(false);
+        self.derived_constructor_frames.push(false);
+        self.derived_lexical_context_frames.push(false);
+        let previous_strict = std::mem::replace(&mut self.strict, strict);
+        let pending = self.pending_body_scope.take();
+        let code = match island {
+            ClassIsland::Expression(expression) => self.oxc_expression(expression),
+            ClassIsland::Declaration(statement) => {
+                let mut code = self.oxc_statement(statement);
+                code.push(W::ref_null_any());
+                code
+            }
+            ClassIsland::Variables(variables) => {
+                let mut code = self.oxc_variable(variables);
+                code.push(W::ref_null_any());
+                code
+            }
+        };
+        self.current_function().add_instructions(code);
+        self.pending_body_scope = pending;
+        self.strict = previous_strict;
+        self.derived_lexical_context_frames.pop();
+        self.derived_constructor_frames.pop();
+        self.exit_lexical_function();
+        self.exit_function();
+        // Interpreter frames have already predeclared these bindings. Use the
+        // same initialization protocol as the general native island bridge.
+        if site.0 == 12 {
+            let mut cursor = self.module.cursor();
+            cursor.set_current_function(&helper).unwrap();
+            super::initialize_island_bindings(&mut cursor);
+        }
+        self.tier0_creators.push(Tier0Creator { owner, start: 0, end: 0,
+            helper, child: String::new(), private_name: None,
+            island: Some(site), derived_context: false });
     }
 
     // Literal helpers do not observe the borrowed frame. Their ABI still

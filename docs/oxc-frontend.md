@@ -1,121 +1,120 @@
 # Oxc frontend lane
 
-Branch `agent/oxc-frontend`; merged `test262/trunk` first (`b28b1fe7`).
-Scratch, binaries and receipts: `target/oxc-session51/`. Nothing pushed.
+Branch `agent/oxc-frontend`; merged `test262/trunk` first (`a73556ae`).
+Scratch and receipts: `target/oxc-session52/`. Nothing pushed.
 
 ## Deliverable
 
-Preparation-cost prerequisite before the next Boa deletion: omit unused Oxc
-trivia metadata in compiler parses. The compiler does not consume comment
-attachments, purity/no-side-effects annotations, or irregular-whitespace
-records. Source descriptors still retain the original text for reflection.
+Continue the contextual-eval migration: constructor-free eval classes whose
+methods do not use private/super state now outline class setup directly from
+the checked Oxc owner. Declarations, expressions, inferred-name variable
+initializers and assignments keep the existing interpreter island ABI.
+Methods retain their own interpreter counters, captures, source descriptors
+and promotion behavior. This is a partial migration; Boa is still linked.
 
-Oxc's new opt-in `ParseOptions.skip_trivia` defaults false. Compiler parsing
-opts in via the shared early-error options. Lexing still scans all comments,
-sets token newline flags, and reports unterminated comments and other syntax
-errors. The general Oxc parser retains its default metadata behavior.
+The outliner stops at maximal class/variable/assignment islands, so class
+methods and closures inside those islands are lowered once by class setup.
+Per-kind ordinal counters match bytecode planning. Declaration helpers reuse
+the existing tier-0 binding initialization walker, now shared with the Oxc
+outliner. No unit format or cache identity change.
 
-Cost model: token-frequency bookkeeping writes the previous token and comment
-attachment state even when no consumer uses it. Skipping that work replaces it
-with a branch, and prevents comment/whitespace record allocation. The option
-and enable flag are parser-local; there is no new cache, source copy or runtime
-root. Original source retention, scanning, semantic analysis, and code/data
-placement remain. No unit format or cache identity change.
+Admission remains conservative: explicit constructors, instance/static fields,
+static blocks, private names, async/generator or super-dependent methods, and resource declarations
+containing anonymous-class initializers retain the compatibility path. Resource
+registration needs the interpreter cleanup frame rather than a helper-local
+resource stack. The supplied main also rejects the focused resource-class eval
+with `Unsupported resource declaration scope`; this limitation is unchanged.
 
-## Regression investigation
+## Cost model
 
-The merged control's Bowser preparation counters against the supplied main
-probe are 893.346M versus 895.658M for base.js (-0.26%), and 1,368.508M versus
-1,351.769M for TypeScript (+1.24%). The previously reported d2ea9b4b
-+2.6%/+2.3% does not reproduce in this control. Classic-script preparation
-returns before the contextual-eval code changed in that commit.
+The affected operation is one dynamically compiled eval source, not each method
+call. Accepted classes avoid the compatibility AST/interner/scope construction,
+source wrapping, and secondary Oxc parsing used by the old helper outliner.
+The existing arena and catalog stay borrowed during lowering. Extra helper
+bookkeeping is a fixed 60-byte ordinal array (formerly 8 bytes) and binary searches in the
+already-sorted request list. There are no new source copies, persistent caches,
+runtime roots, or unbounded collections. Class setup still generates native
+helper IR and Wasm; original source retention and promotion parsing remain.
 
-A ten-preparation cycles profile of the prior shipping-equivalent lane probe
-shows lexer next_token at 14.3% sampled self cycles, malloc at 3.3%, memmove at
-3.0%, and source identity at 2.0%. This identifies a real recurring lexer cost;
-it does not attribute the historical regression. Profile has zero lost samples,
-uses CPU 14 and `--user-callchains`; uninstrumented paired counters are the
-performance comparison.
+Classic-script preparation does not enter this path. The prior session's
+trivia change already recovered the measured preparation-instruction excess
+against its supplied main; it did not reproduce or attribute the historical
+`d2ea9b4b` regression. This session remeasures against the supplied main probe.
 
-Shipping-equivalent builds use agent-cargo with profile.test262 inheriting
-release, opt-level 3 (also `*` and jawsm), and ThinLTO. Both control and final
-have identical settings. Correctness uses the normal agent profile.
+## Checks
+
+Regression `tests/js/oxc-tiered-eval-classes.js` covers all four class island
+forms, per-invocation captures, inferred and explicit names, accessors, computed
+key order, default derived construction, nested closures, source reflection,
+and direct-eval captures. It is guarded for ordinary whole-module execution.
+The same source passes QuickJS-NG.
+
+Final correctness checks:
+- `--lib`: 456 passed, 22 ignored, zero failures.
+- Whole-module regression: 2 optimizer variants pass.
+- Oxc fallback assertions, linked threshold 2 and text encoding enabled:
+  2 cases, 32 interpreter entries, 13 promotions, zero failures. Routing logs
+  confirm the eval class factories use `tiered-eval=oxc`.
+- Filtered linked and independent corpora pass at threshold 2 / infinity.
+- Test262 direct + indirect eval: 454/454 variants pass at both settings.
+
+Shipping-profile CLI also passes the complete regression at infinity with
+Oxc fallback assertions, including class/method reflection.
+Linked filtered corpus: 8 cases, 185 interpreter entries, 95 promotions, zero
+failures. Independent filtered corpus: 8 cases, zero regressions, no unexpected
+native compilation below threshold.
 
 ## Measurements
 
-Five interleaved CPU-14 Bowser preparation pairs, millions of instructions:
+CPU 14 under the shared measurement lock; builds/tests finished first. Shipping
+build uses the agent wrapper with test262 inheriting release, all packages at
+opt-level 3 and ThinLTO. Reference binaries resolve to supplied main `52039e5e`;
+worktree-local snapshots and SHA-256 receipts prevent moving-reference effects.
+These comparisons include intervening trunk changes; they do not isolate this
+class-helper increment.
 
-| Source | Merged control -> final | Supplied main -> final |
-| --- | ---: | ---: |
-| base.js | 893.379 -> 885.242 (-0.91%) | 895.608 -> 885.281 (-1.15%) |
-| TypeScript | 1,368.680 -> 1,345.353 (-1.70%) | 1,351.498 -> 1,345.376 (-0.45%) |
+Five interleaved Bowser preparation pairs, millions of user instructions:
 
-Both sources now use fewer preparation instructions than supplied main
-(`52039e5e`). This recovers the current measured excess; it does not establish
-the cause or reproduce the historical +2.6%/+2.3% report. Paired preparation
-wall medians are base 119.3 -> 121.7 ms and TypeScript 207.0 -> 203.1 ms.
-Wall/CPU remain noisy; no general preparation latency win is claimed.
-Prepared output sizes are unchanged: base 285,282 Wasm bytes, TypeScript
-355,904, and 4,096 native-text bytes for each probe.
+| Source | Supplied main | Final | Change |
+| --- | ---: | ---: | ---: |
+| base.js | 895.594 | 885.256 | -1.15% |
+| TypeScript | 1,351.754 | 1,345.733 | -0.45% |
 
-Seven paired process runs, least RSS KiB / median minor faults:
+The recovered instruction floor from the prior session is preserved. Classic
+scripts do not execute the changed eval path; these are not class-helper wins.
 
-| Source | Merged control | Final |
-| --- | ---: | ---: |
-| print(0) | 29,664 / 1,810 | 31,080 / 1,767 |
-| base.js | 59,580 / 10,228 | 60,916 / 10,195 |
-| TypeScript | 82,700 / 18,109 | 84,348 / 18,091 |
+Five interleaved cold-cache CLI runs of 30 distinct constructor-free eval class
+factories at infinity (methods capture locals, expose accessors and return class
+identity): 1,362.778M -> 1,288.167M user instructions (-5.47%), 913.200M ->
+863.478M user cycles (-5.44%), median CPU 203.0 -> 193.6 ms (-4.63%). Process
+minor faults 3,828 -> 3,743. Least RSS 44.4 -> 43.9 MiB is below the host noise
+threshold; no resident-memory reduction is established. Avoided compatibility
+parsing is the expected mechanism; this is a full supplied-main comparison.
 
-RSS deltas are below the host's 3 MiB noise threshold; no resident-memory win
-is claimed. Fault reductions are small. Eliminating trivia allocations does
-not remove original source, arena capacity, compiler scratch or fixed code.
+Seven-run `vs-quickjs.py` final Bowser print(0): **31.5 MiB / 1,676 faults**,
+versus QuickJS-NG **3.5 MiB / 259 faults**. Page wall: 0.167 versus 0.188 s;
+RSS 65.2 versus 35.0 MiB. Separate paired `rss-measure.py` reference -> final:
+print(0) 32,184 -> 32,176 KiB / 1,699 -> 1,670 faults; base 58,300 -> 61,288
+KiB / 10,245 -> 10,151 faults; TypeScript 84,784 -> 84,692 KiB / 18,438 ->
+18,022 faults. RSS differences are below 3 MiB; no RSS win is claimed.
 
-ELF `.text*`: probe 36,422,064 -> 36,422,768 bytes (+704); CLI
-46,828,576 -> 46,832,416 bytes (+3,840). Boa remains linked.
+ELF `.text*` bytes, supplied main -> final: probe 36,805,168 -> 36,450,544;
+CLI 47,455,856 -> 46,860,864. Relative to the previous lane binaries, final
+text is +27,776 probe / +28,448 CLI bytes; that comparison also includes the
+merged trunk changes. Boa remains linked; no Boa code-size deletion is claimed.
 
-Seven-run final `vs-quickjs.py`: Bowser print(0) 30.8 MiB / 1,774 faults,
-versus QuickJS 3.5 MiB / 259 faults. Page wall 0.164 s versus QuickJS 0.180 s.
-The separate supplied-main scoreboard block gives print(0) 31.7 MiB / 1,708
-faults and page 0.163 s / 64.9 MiB / 11,710 faults, versus final page
-65.5 MiB / 11,589 faults. These blocks include all intervening trunk changes
-and are context, not attributed lane wins. CPU timing is effectively flat.
+Receipts: `prep-main/`, `eval-measure/`, `rss.json`, `vsq/`, `size-*.txt`,
+`corpus-*.log`, `cli-inf.log`, and `test262-{unoptimized,optimized}.log`.
+No checkpoint gates, full corpora, full Test262, runner/adapter edits, or
+protected ledger changes.
 
-Receipts: `prep-control/`, `prep-paired/`, `prep-main/`, `rss.json`, `vsq/`,
-`vsq-main/`, `size-*.txt`, and `profile-report.txt`. All scratch is worktree-local.
+Lane-check Test262: `language/eval-code/direct`, `language/eval-code/indirect`.
 
-## Correctness
+## Next
 
-Regression `tests/js/oxc-comment-trivia.js` checks ASI in block/line comments,
-ignored purity annotations with real side effects, HTML comments, malformed
-comments, repeated callable use, and exact comment retention in toString.
-Dynamic compilation checks use feature detection for ordinary whole modules.
-
-Normal agent-profile `--lib`: 455 passed, 22 ignored, zero failures.
-- Whole-module comment regression: both optimizer settings pass (2 cases).
-- Encode-checked linked corpus, threshold 2: 8 cases across both optimizer
-  settings, 105 interpreter entries, 48 promotions, zero failures.
-- Independent corpus, infinity: 8 cases, zero regressions; no unexpected native
-  compilation below threshold.
-- Test262: 281/285 pass at each optimizer setting. The remaining four variants
-  are both modes of `language/comments/S7.4_A5.js` and `S7.4_A6.js`, exhaustive
-  65,536-eval Unicode loops. Saved merged control reproduces the exact failure
-  set/status: four runtime traps unoptimized, four timeouts optimized. These
-  are existing failures, not newly lost passing variants. Receipts include
-  `test262-{unoptimized,optimized}.log` and both control logs.
-- Protected-path and whitespace checks pass. No checkpoint gates, full corpora,
-  full Test262, runner/adapter changes, or protected ledger edits.
-
-Lane-check Test262: `language/comments`, `language/asi`.
-
-## Remaining Boa work
-
-This session handles the requested preparation prerequisite, not a Boa deletion.
-The remaining contextual class helper outliner and tiered direct/indirect-eval
-shell still use Boa, as do shared JAWSM AST types. Module loading, deferred native
-bodies and the shared interner already have Oxc/engine owners. Vendor/Cargo
-removal remains outstanding.
-
-Next: move contextual class helper outlining to the checked Oxc owner, then
-remove the eval shell and Boa scope adapter. Preserve the existing interpreter
-threshold and native helper ABI. Existing separate-eval template identity and
-pre-super this-reading eval arrow limitations are unchanged.
+Extend Oxc eval descriptors to constructors/initializer hooks and inherited
+private/super/lexical-this contexts, then delete the remaining eval shell and
+Boa scope adapter. Shared JAWSM AST types and vendor/Cargo deletion follow.
+Module loading, deferred native bodies, and the shared interner already have
+Oxc/engine owners. Existing separate-eval template identity and pre-super
+this-reading eval arrow limitations remain.
