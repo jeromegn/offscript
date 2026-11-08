@@ -1,111 +1,136 @@
-# Validate compact relocation runs without expansion
+# Reduce cached process startup
 
-Branch `agent/prep-wall`; session base `fc711815` after the required merge
-of `test262/trunk`. The previous single-pass writer is already on trunk.
-This session reduces validation instructions. Full recovery of the earlier
-encoding regression and the sys-time target remain unfinished.
+Branch `agent/prep-wall`, session base `e8e8765e` after merging
+`test262/trunk`. Measurement reference: the supplied main binaries at
+`92eb6800`. Same-source RELA and RELR-only controls are also retained locally.
+The absolute <=4 ms CLI CPU / <=7 ms probe wall targets remain unmet.
 
-## Change and cost model
+## Changes and cost model
 
-Validation previously expanded every stride run into individual records. It
-now validates the first and last operand, using checked endpoint arithmetic.
-Constant-stride addresses are monotone, so endpoint bounds imply bounds for
-all intervening addresses. Negative addresses, u32 overflow and even an i64
-product overflow are rejected. This also bounds validation of a maliciously
-large encoded run by its encoded size, rather than its expanded record count.
-Legacy records retain their ordinary checks.
+- Optimized Linux x86-64 package executables now default to
+  `-Wl,-z,pack-relative-relocs`. This includes the CLI and examples.
+  `FERROSCRIPT_ELF_RELR=0` at build time restores ordinary relocations.
+  Other platforms and optimization levels retain their previous settings.
+- Wasmtime's engine-owned recursion-group interning set and module-owned
+  GC trace-index map use randomized `foldhash::fast::RandomState` instead
+  of SipHash. Cached runtime loading hashes every structural type group;
+  avoiding expensive hashing saves work on every new process/engine.
+- Full structural equality, borrowed lookup keys, canonical type identity,
+  refcounting, locks, fallible allocation and removal paths are unchanged.
+  No new cache, roots, copies, decoded representation or host/Wasm crossings.
+  Seeds live with the existing tables; allocation/capacity policy is unchanged.
+  Foldhash already exists in the dependency graph. It is randomized but is
+  not a cryptographic hasher; this does not retain SipHash's attack resistance.
+- No serialized layout or unit format changes; no cache identity bump needed.
+  Existing executable build identities still separate native runtime caches.
 
-The changed path allocates nothing. It adds no caches, retained roots,
-host/Wasm crossings or payload copies. The wire bytes and cache format are
-unchanged; identity remains `tier0-fused-link-wire-v109`. Input relocations,
-output reservation and lifetime are unchanged. Relocation during linking
-still expands and patches every operand; guest-data copies remain.
+RELR reduces CLI relocation metadata from 1,716,744 bytes to
+3,408 bytes of RELA plus 20,368 bytes of RELR; probe metadata goes from
+859,848 to 2,472 + 9,368 bytes. Relocated writable pointer storage remains.
+The final CLI is 85,845,728 bytes versus 87,529,672 for same-source RELA;
+fast hashing adds 8,880 bytes over RELR alone. This is code/file size evidence,
+not a resident-memory claim.
 
-A packed-word stride writer was tried, measured and discarded: encoding
-instructions increased from 12.95M to 14.45M on base.js, despite a small
-combined total win from validation. The final writer is identical to trunk.
-The discarded experiment's receipts are under `target/prep-runs/`; final
-measurements and binaries are exclusively under `target/prep-validate/`.
+Eager binding remains enabled. A 301-pair randomized `-z now`/`-z lazy`
+comparison gave 5.967/5.953 ms CLI CPU, with only ~10K instructions saved.
+For the same lazy ELF, forcing `LD_BIND_NOW` versus leaving it lazy gave
+9.966/10.023 ms. There is no demonstrated lookup-time win to justify changing
+binding policy; an initially large apparent win disappeared on repetition.
 
 ## Measurements
 
-Release probe and CLI built with `scripts/agent-cargo.sh rustc --profile release`.
-Quiet samples use CPU 14 and the shared `.measure-cpu-14.lock`, single compiler
-and Rayon threads. The scratch wrapper accepts samples only with <=5% sibling
-CPU activity and waits for idle cores before starting. Rejected page samples
-restore the original cold cache-file set. These checks do not remove host
-frequency/allocator variation; no wall-time improvement is claimed.
+Release CLI/probe built only through `scripts/agent-cargo.sh rustc --profile
+release`, with build affinity excluding measurement cores and their siblings.
+Receipts and control binaries: `target/startup-default/`. Measurements use
+CPU 15 with its shared flock; instruction counts were repeated on CPU 14
+with that core's lock. Each binary seeds its own runtime cache. Sharing main's
+seed with another build caused cold compilation and those page results were
+excluded (`page-cold-invalid.*`). Shared-host timing varied substantially.
 
-Five interleaved preparation-window medians, session trunk -> candidate:
+Whole-process startup, 31 repetitions, user instructions (CPU 15):
 
-| Bowser source | Instructions | Cycles | Window faults | Unit Wasm bytes |
+| Workload | Main | Same-source RELA | RELR only | Final |
 | --- | ---: | ---: | ---: | ---: |
-| base.js | 863,289,578 -> 861,634,520 (-0.192%) | 612,988,732 -> 596,636,111 | 14,437 -> 14,384 | 285,282 -> 285,282 |
-| typescript.js | 1,312,081,868 -> 1,309,326,282 (-0.210%) | 982,708,465 -> 994,401,603 | 18,690 -> 18,689 | 355,899 -> 355,899 |
+| CLI `run --tiered` print(0) | 37.568M | 37.569M | 37.646M | 31.909M |
+| Bowser probe print(0) | 75.673M | 75.673M | 75.683M | 69.591M |
 
-Against the supplied main probe (three medians), Bowser instructions:
-base.js: 872,180,833 -> 861,559,460 (-1.22%).
-typescript.js: 1,323,359,893 -> 1,309,198,964 (-1.07%).
-That comparison includes the earlier single-pass writer and intervening trunk
-changes; attribute only the matched-trunk delta above to this session.
+Final versus main: **-15.1% CLI**, **-8.0% probe** instructions. CPU 14
+repeated these totals within 0.01%. RELR itself slightly increases decode
+instructions; hashing supplies the instruction win.
 
-Seven interleaved whole-process samples, session trunk -> candidate:
+Interleaved main/final medians (wall includes spawnrss/taskset overhead):
 
-| Source | Least RSS KiB | Faults | User ms | Sys ms |
+| Selection | CLI wall ms | CLI CPU ms | Probe wall ms | Probe CPU ms |
 | --- | ---: | ---: | ---: | ---: |
-| warm.js | 33,992 -> 33,396 | 2,134 -> 2,180 | 6.90 -> 7.09 | 7.73 -> 7.69 |
-| base.js | 73,844 -> 73,364 | 17,864 -> 17,916 | 129.79 -> 135.17 | 44.13 -> 41.82 |
-| typescript.js | 99,368 -> 99,092 | 25,177 -> 25,224 | 214.23 -> 214.88 | 53.82 -> 59.54 |
+| 51 repetitions | 8.729 -> 8.316 | 7.786 -> 7.335 | 15.111 -> 14.874 | 14.014 -> 13.808 |
+| 101 repetitions | 10.569 -> 10.204 | 9.495 -> 9.023 | 18.935 -> 18.657 | 17.685 -> 17.345 |
 
-RSS differences are within documented host noise; no memory gain is claimed.
-Process faults rise by about 50, including 46 at the small-script floor.
-Sys-time results are mixed. The sys-time target is not met.
+CLI CPU improves 5–6%; probe CPU improves 1–2%. Fast hashing adds little
+measurable wall/CPU improvement over RELR alone despite its instruction win.
+Do not extrapolate absolute timing between these host-load windows.
 
-Seven accepted head-to-head samples, candidate / QuickJS-NG:
+Nine interleaved page repetitions, runtime warm and script units cold:
 
-| Source | Wall ms | Least RSS KiB | Faults | User ms | Sys ms |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| prepare base.js | 190.95 / 172.30 | 71,648 / 35,736 | 17,927 / 8,603 | 148.60 / 147.93 | 40.73 / 19.21 |
-| prepare typescript.js | 292.02 / 257.51 | 96,992 / 67,796 | 25,231 / 16,638 | 224.93 / 220.84 | 63.75 / 40.70 |
-| page (prepare + run) | 202.74 / 176.73 | 66,572 / 35,888 | 16,352 / 8,651 | 160.58 / 154.52 | 36.91 / 18.94 |
+| Metric | Main | Final |
+| --- | ---: | ---: |
+| Whole-process user instructions | 1,225,204,388 | 1,209,782,055 |
+| Wall median | 222.1 ms | 212.1 ms |
+| CPU median | 219.6 ms | 209.6 ms |
+| Least peak RSS | 65,556 KiB | 65,376 KiB |
 
-Three interleaved phase medians isolate the improvement to linking:
+Same-source RELA page instructions: 1,215,591,270; final is another 0.48%
+lower. RSS is essentially unchanged. The supplied main comparison also
+includes the already-landed Oxc improvement merged at session start.
 
-| Bowser source | Link instructions |
-| --- | ---: |
-| base.js | 33,145,268 -> 31,408,595 (-5.24%) |
-| typescript.js | 50,871,954 -> 48,263,637 (-5.13%) |
+`bench/tier0/prepare-measure.py`, three repetitions, Bowser total window:
 
-Encoding is unchanged (base ~12.99M, TypeScript ~19.50M instructions).
+| Source | Main instructions | Final instructions |
+| --- | ---: | ---: |
+| base.js | 919,445,992 | 909,316,855 |
+| typescript.js | 1,386,315,019 | 1,370,151,325 |
 
-Probe `.text + .rodata`: 47,394,672 -> 47,394,608 bytes (-64 bytes).
-Whole probe file: 64,831,112 -> 64,836,152 bytes (+0.008%, including
-non-runtime sections and padding).
-The supplied main CLI page, in a separate seven-sample cohort, measures
-197.21 ms wall, 66,140 KiB least RSS, 16,540 faults, 159.22 ms user and
-34.49 ms sys. QuickJS controls are 178.98 ms wall and 18.87 ms sys. Cohorts
-are not interleaved and main includes earlier trunk differences; do not
-attribute a page-time difference to this validation-only patch.
-Receipt: `target/prep-runs/main-page/`.
+Same-source RELR-only totals were 909,441,299 / 1,370,152,433: preparation
+windows are effectively unchanged by fast hashing.
 
-## Validation and handoff
+`tools/rss-measure.py`, seven interleaved repetitions: base.js peak RSS
+65,564 -> 63,612 KiB; TypeScript 89,772 -> 87,376 KiB. CPU medians (sum of
+separate user/sys medians) were 122.0 -> 119.8 ms and 196.0 -> 191.1 ms.
+Small-process RSS deltas below 3 MiB are not claimed as a win.
 
-- Seven focused relocation tests pass. New coverage includes valid increasing,
-  decreasing and repeated-address runs; endpoints outside payload; huge
-  malformed runs; i64 product overflow; and descending addresses before data.
-- Encode-checked filtered corpus, threshold 2: ten variants, 92 interpreter
-  entries, 42 compilations, zero failures.
-- Independent filtered corpus, infinity: ten variants, zero regressions.
-- Library suite: 428 passed, zero failures, 21 ignored.
-- `git diff --check` and `scripts/agents.py check --path .` pass.
-- Filter: `tier0-linked-units,tier0-packed-placement,tier0-name-indices,`
-  `tier0-direct-regexp-literals,tier0-direct-tagged-templates`.
+`tools/vs-quickjs.py` was run against main and candidate; see `vsq-*` receipts.
+The final seven-run candidate/QuickJS wall medians were: print(0) 15/2 ms,
+base.js 198/237 ms, TypeScript 332/359 ms, page 164/168 ms. An earlier
+candidate pass had TypeScript at 312 ms versus QuickJS 247 ms, while the
+interleaved CPU measurement above was 191 ms. Do not extrapolate broad
+wall-time superiority from this noisy host session.
 
-No checkpoint gates, full corpora or Test262 were run. Integrator Test262
-selection: `language/expressions/function`, `language/statements/class`,
-`language/expressions/template-literal`.
+## Correctness and integration
 
-Next: fresh fault/copy attribution on current trunk. The historical
-`mem-retained/docs/fault-sites.md` capture predates the staged/exact packed-data
-allocation fixes, so its growth-copy costs should not be assumed current.
-Further wire compression has no demonstrated path to closing the sys-time gap.
+- Six build-script configuration checks pass: default, explicit opt-in,
+  opt-out, other architecture, test profile, and other OS.
+- Both focused quick-module cache/replay/serialization library tests pass.
+- Encode-checked linked corpus at threshold 2: six variants, 80 interpreter
+  entries, 28 compilations, zero failures.
+- Independently linked corpus at infinity: six variants, zero regressions.
+- Corpus filter: `tier0-linked-units,tier0-site-closures,tier0-named-site-closures`.
+- Test262 `built-ins/Reflect/apply`: 18/18 variants pass both unoptimized and
+  optimized. Use that directory for lane-check selection.
+- No checkpoint gates or completed full-corpus runs. Final diff/agent checks
+  pass.
+
+## Deployment and next step
+
+RELR requires a capable linker and loader (glibc 2.36+). Older deployments
+must opt out while building. Dependency build-script link flags do not
+propagate: Bowser must add `-C link-arg=-Wl,-z,pack-relative-relocs` to its
+final link. See `docs/embedding-startup-layout.md`; its optional placement
+script configuration remains independent.
+
+The new startup profile still attributes about 12% of user samples to loader
+relocation, 3.4% to structural type hashing, about 3% to string-pool sorting,
+2.3% to `func_loc`, and 1.5% to UTF-8 validation. Guest built-in initialization,
+module metadata decoding, malloc/memcmp and syscall time remain. Profile includes
+both `ferroscript` and renamed `ferroscript-gue` threads; filtering only the
+former misses runtime work. Next: remove repeated trusted string-pool sorting
+or metadata validation with format-compatible guarded paths, and measure
+remaining loader lookup work before changing binding policy.

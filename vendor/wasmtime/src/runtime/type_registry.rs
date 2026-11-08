@@ -22,6 +22,7 @@ use core::{
         Ordering::{AcqRel, Acquire, Release},
     },
 };
+use foldhash::fast::RandomState as TypeHashState;
 use wasmtime_core::slab::{Id as SlabId, Slab};
 use wasmtime_environ::{
     EngineOrModuleTypeIndex, EntityRef, GcLayout, ModuleInternedTypeIndex, ModuleTypes, TypeTrace,
@@ -93,7 +94,7 @@ pub struct TypeCollection {
     types: TryPrimaryMap<ModuleInternedTypeIndex, VMSharedTypeIndex>,
     trampolines: TrySecondaryMap<VMSharedTypeIndex, PackedOption<ModuleInternedTypeIndex>>,
     trace_info: TryPrimaryMap<ModuleInternedTypeIndex, Option<TraceInfo>>,
-    types_with_trace_info: HashMap<VMSharedTypeIndex, ModuleInternedTypeIndex>,
+    types_with_trace_info: HashMap<VMSharedTypeIndex, ModuleInternedTypeIndex, TypeHashState>,
 }
 
 impl Debug for TypeCollection {
@@ -163,7 +164,7 @@ impl Engine {
 
         // Build up the map of vm indices to module indices for when types have
         // trace info associated with them.
-        let mut types_with_trace_info = TryHashMap::new();
+        let mut types_with_trace_info = TryHashMap::with_hasher(TypeHashState::default());
         for (module_ty, info) in trace_info.iter() {
             if info.is_some() {
                 types_with_trace_info.insert(types[module_ty], module_ty)?;
@@ -662,7 +663,11 @@ struct TypeRegistryInner {
     // registered. Before registering new rec groups, we first check this map to
     // see if we've already registered an identical rec group that we should
     // reuse instead.
-    hash_consing_map: TryHashSet<RecGroupEntry>,
+    // Loading cached modules hashes every member of each recursion group.
+    // Use a per-table randomized fast hasher rather than SipHash for these
+    // structural keys. Full structural equality still determines identity;
+    // the table and its seed live only as long as this engine's registry.
+    hash_consing_map: TryHashSet<RecGroupEntry, TypeHashState>,
 
     // A map from `VMSharedTypeIndex::bits()` to the type index's associated
     // Wasm type.
