@@ -55,12 +55,20 @@ code is Cranelift output either way).
 | n=4000, SharedArrayBuffer | 1162.0 G, 68.0 s | 685.7 G, 38.5 s | 692.0 G, 48.1 s |
 
 The n=2000 and n=4000 times are single runs on shared cores (CPU 20, 21).
-V8 jitless at n=4000: 497.8 G, 31.7 s. Every engine printed 1.274224153. The
-plb-compare table on a quiet CPU (2000/4000 against QuickJS-NG and V8
-jitless) is `target/plbx/target/plb/sn-d5961ae1.md` once the CPU-15 queue
-clears. The harness is a copy of the plb lane's `scripts/plb-compare.py`,
-whose spectral-norm support hasn't landed yet. Its tools and upstream are
-symlinks into agents/plb.
+V8 jitless at n=4000: 497.8 G, 31.7 s. Every engine printed 1.274224153. plb-compare on CPU 15, median of 3, output-checked, wall s
+(`target/plbx/target/plb/sn-d5961ae1.md`):
+
+| n | ferro-js | ferro-ts-hints | QuickJS-NG | V8 jitless |
+|---|---:|---:|---:|---:|
+| 2000 | 7.79 | 7.12 | 10.71 | 5.22 |
+| 4000 | 33.22 | 28.84 | 45.29 | 23.61 |
+| 8000 | skipped (4000 ≥ 30 s) | 115.93 | skipped | 93.86 |
+
+ferro-js/QuickJS-NG = 0.73 at both sizes; ts-hints 0.66 / 0.64. Peak RSS is
+50-60 MiB against QuickJS-NG's 4 MiB: that's the fixed runtime cost, which
+other lanes own. The harness is a copy of the plb lane's
+`scripts/plb-compare.py`, whose spectral-norm support hasn't landed yet. Its
+tools and upstream are symlinks into agents/plb.
 
 A cold run of a new binary costs about 60 G more instructions than a warm
 one (compiles). Compare warm runs only.
