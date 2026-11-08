@@ -22,6 +22,10 @@ mod runtime_layout;
 mod runtime_names;
 mod manifest_storage;
 mod preparation;
+mod precompiled;
+use precompiled::{distribution_stem, runtime_key, engine_key, shell_key, entry_key};
+#[cfg(unix)]
+pub(crate) use precompiled::precompile_distribution;
 pub use preparation::{RuntimePreparation, runtime_preparation};
 #[cfg(test)]
 mod metadata_tests;
@@ -4723,6 +4727,8 @@ enum RuntimeBytes {
     #[cfg(unix)]
     Mapped(crate::runtime_cache::MappedFile),
     Owned(Vec<u8>),
+    #[cfg(feature = "embed-precompiled-runtimes")]
+    Embedded(&'static [u8]),
     Shared(std::sync::Arc<Built>),
 }
 
@@ -4732,8 +4738,12 @@ impl AsRef<[u8]> for RuntimeBytes {
             #[cfg(unix)]
             Self::Mapped(mapping) => mapping.as_ref(),
             Self::Owned(bytes) => bytes,
+            #[cfg(feature = "embed-precompiled-runtimes")]
+            Self::Embedded(bytes) => bytes,
             Self::Shared(built) => match &built.wasm {
                 RuntimeImage::Owned(bytes) => bytes,
+                #[cfg(feature = "embed-precompiled-runtimes")]
+                RuntimeImage::Embedded(bytes) => bytes,
                 #[cfg(unix)]
                 RuntimeImage::File(_) => unreachable!("shared bytes require an owned image"),
             },
@@ -4750,6 +4760,8 @@ impl Built {
                 None => RuntimeBytes::Owned(file.read().context("reading stored runtime")?),
             },
             RuntimeImage::Owned(_) => RuntimeBytes::Shared(self),
+            #[cfg(feature = "embed-precompiled-runtimes")]
+            RuntimeImage::Embedded(bytes) => RuntimeBytes::Embedded(bytes),
         };
         ensure!(wasm_check(bytes.as_ref()) == check, "stored runtime changed");
         Ok(bytes)
@@ -4772,6 +4784,8 @@ enum RuntimeImage {
     #[cfg(unix)]
     File(crate::runtime_cache::StoredBytes),
     Owned(Vec<u8>),
+    #[cfg(feature = "embed-precompiled-runtimes")]
+    Embedded(&'static [u8]),
 }
 impl RuntimeImage {
     fn read(&self, keep: bool, check: u64) -> Result<Vec<u8>> {
@@ -4791,6 +4805,11 @@ impl RuntimeImage {
                 let bytes = file.read().context("reading stored runtime")?;
                 ensure!(wasm_check(&bytes) == check, "stored runtime changed");
                 Ok(Vec::new())
+            }
+            #[cfg(feature = "embed-precompiled-runtimes")]
+            Self::Embedded(bytes) => {
+                ensure!(wasm_check(bytes) == check, "embedded runtime changed");
+                Ok(if keep { bytes.to_vec() } else { Vec::new() })
             }
             Self::Owned(bytes) => {
                 ensure!(wasm_check(bytes) == check, "stored runtime changed");
@@ -5053,7 +5072,7 @@ fn map_native(engine: &wasmtime::Engine, store: &FileStore, name: &str) -> Optio
     unsafe { wasmtime::Module::deserialize_open_file(engine, file) }.ok()
 }
 
-fn engine_hash(engine: &wasmtime::Engine) -> u64 {
+pub(crate) fn engine_hash(engine: &wasmtime::Engine) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     engine.precompile_compatibility_hash().hash(&mut hasher);
@@ -5061,7 +5080,7 @@ fn engine_hash(engine: &wasmtime::Engine) -> u64 {
 }
 
 /// SHA-256 of `bytes`, in hex: the cache's content keys.
-fn sha256(bytes: &[u8]) -> String {
+pub(crate) fn sha256(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     format!("{:x}", Sha256::digest(bytes))
 }
@@ -5089,6 +5108,9 @@ fn program_key(sources: &[&str]) -> String {
 /// tokens: a patched Wasmtime of the same version would otherwise reuse
 /// native code another build compiled).
 pub(crate) fn cached_engine_module(engine: &wasmtime::Engine, spec: &crate::regex_engine::Spec) -> Result<wasmtime::Module> {
+    if crate::precompiled::available() {
+        if let Some(module) = crate::precompiled::module(engine, &engine_key(spec)) { return Ok(module); }
+    }
     let key = spec.key();
     let store = FileStore::open();
     let name = build_tokens()
@@ -5373,8 +5395,18 @@ pub fn compile_page(scripts: &[&str], options: crate::JavascriptOptions) -> Resu
 }
 
 fn load(variant: Variant, options: crate::JavascriptOptions, keep_wasm: bool) -> Option<(Runtime, RuntimeImage)> {
+    #[cfg(unix)]
+    if let Some(files) = crate::precompiled::files() {
+        if let Some(runtime) = load_from(files, &distribution_stem(variant, options), variant, options, keep_wasm) { return Some(runtime); }
+    }
+    #[cfg(feature = "embed-precompiled-runtimes")]
+    if let Some(runtime) = precompiled::load_embedded(variant, options, keep_wasm) { return Some(runtime); }
     let store = FileStore::open()?;
     let name = stored_name(variant, options)?;
+    load_from(&store, &name, variant, options, keep_wasm)
+}
+
+fn load_from(store: &FileStore, name: &str, variant: Variant, options: crate::JavascriptOptions, keep_wasm: bool) -> Option<(Runtime, RuntimeImage)> {
     use crate::timings::time;
     // Binary (postcard): its JSON took 3-4 ms of every process's first unit.
     let manifest = time("runtime manifest", || {
@@ -5442,6 +5474,9 @@ fn runtime_module_bytes(
     id: &str,
     wasm: impl FnOnce() -> Result<RuntimeBytes>,
 ) -> Result<wasmtime::Module> {
+    if crate::precompiled::available() {
+        if let Some(module) = crate::precompiled::module(engine, &runtime_key(variant, options, id)) { return Ok(module); }
+    }
     let convert = |error: wasmtime::Error| anyhow::anyhow!("{error:#}");
     let store = FileStore::open();
     let native = stored_name(variant, options)
@@ -5518,6 +5553,9 @@ pub fn compile_script_layout(
 /// Keep it with shared runtime artifacts so a fresh script does not invoke
 /// Cranelift merely to wrap its data-only entry.
 pub(crate) fn tier0_program_shell(engine: &wasmtime::Engine, options: crate::JavascriptOptions) -> Result<wasmtime::Module> {
+    if crate::precompiled::available() {
+        if let Some(module) = crate::precompiled::module(engine, &shell_key(options)) { return Ok(module); }
+    }
     let files = FileStore::open();
     let stem = unit_tokens().map(|(_, current)| format!("runtime-tier0-shell-v1{current}-{:03x}", option_bits(options)));
     let native = stem.as_ref().map(|stem| format!("{stem}-{:016x}.cwasm", engine_hash(engine)));
