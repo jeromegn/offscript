@@ -3006,12 +3006,33 @@ const INT32_RESULT: &str = "$fs_int32_result";
 /// Replace each `call $fs_number_to_int32` in `list` by its common case
 /// inline: a value of magnitude below 2^63 (NaN is not) truncates to i64 and
 /// keeps the low 32 bits, exactly as the helper's first branch does; the
-/// helper handles the rest. Returns whether any call was replaced.
+/// helper handles the rest. Constants and i32 round trips are folded.
+/// Returns whether the inline guard needs its temporary locals.
 fn inline_int32(list: &tarnik_ast::InstructionsListWrapped) -> bool {
     let mut replaced = false;
     let mut out = Vec::new();
     for instruction in std::mem::take(&mut *list.borrow_mut()) {
         if matches!(&instruction, W::Call(name) if name == "$fs_number_to_int32") {
+            // Quick-compiled eval units do not run Cranelift's constant
+            // folding. Bitwise-heavy generated code otherwise repeats the
+            // full conversion guard for every shift count and `| 0`.
+            if let Some(W::F64Const(value)) = out.last() {
+                let value = *value;
+                let reduced = if value.is_finite() {
+                    value.trunc() % 4294967296.0
+                } else {
+                    0.0
+                };
+                out.pop();
+                out.push(W::I32Const(reduced as i64 as i32));
+                continue;
+            }
+            // All i32 values are exactly representable as f64. ToInt32 of
+            // either signed or unsigned conversion recovers the same bits.
+            if matches!(out.last(), Some(W::F64ConvertI32S | W::F64ConvertI32U)) {
+                out.pop();
+                continue;
+            }
             out.extend([
                 W::local_tee(INT32_VALUE),
                 W::Identifier("f64.abs".into()),
