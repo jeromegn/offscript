@@ -4597,6 +4597,10 @@ struct Built {
     manifest: std::sync::Arc<Manifest>,
 }
 
+/// A validated runtime image/manifest transferred from automatic native link
+/// selection to its compiler thread. Contains no thread-local instruction IR.
+pub(crate) struct NativeRuntimeSeed(std::sync::Arc<Built>);
+
 /// A temporary borrow of immutable runtime bytes during native compilation.
 /// The shared owner keeps cacheless builds alive without cloning their Wasm.
 enum RuntimeBytes {
@@ -4748,6 +4752,13 @@ pub(crate) fn runtime_metadata(variant: Variant, options: crate::JavascriptOptio
 }
 
 fn runtime_view(variant: Variant, options: crate::JavascriptOptions, keep_wasm: bool) -> Result<std::rc::Rc<Runtime>> {
+    runtime_view_seeded(variant, options, keep_wasm, None)
+}
+
+fn runtime_view_seeded(
+    variant: Variant, options: crate::JavascriptOptions, keep_wasm: bool,
+    seed: Option<NativeRuntimeSeed>,
+) -> Result<std::rc::Rc<Runtime>> {
     let configuration = (variant, option_bits(options));
     let key = (variant, configuration.1, keep_wasm);
     if let Some(runtime) = RUNTIMES.with(|cache| cache.borrow().get(&key).cloned()) {
@@ -4759,6 +4770,7 @@ fn runtime_view(variant: Variant, options: crate::JavascriptOptions, keep_wasm: 
     };
     let mut own = None;
     let shared = slot.get_or_init(|| {
+        if let Some(seed) = seed { return Ok(seed.0); }
         let _building = BUILDING.lock().unwrap_or_else(|error| error.into_inner());
         let (mut runtime, image) = match load(variant, options, keep_wasm) {
             Some(runtime) => runtime,
@@ -5047,30 +5059,108 @@ pub fn cached_program_module(
 /// identity covers target/configuration compatibility. Files share the private
 /// unit cache's 512 MiB bound and atomic publication, without retaining Modules
 /// or source text in a process-global cache.
-pub(crate) fn native_program_module(engine: &wasmtime::Engine, source: &str) -> Result<wasmtime::Module> {
+pub(crate) fn native_program_module(
+    engine: &wasmtime::Engine, source: &str, linked: Option<bool>,
+) -> Result<(wasmtime::Module, Option<wasmtime::Module>)> {
     let files = FileStore::open();
-    let tokens = unit_tokens();
-    let name = tokens.as_ref().map(|(_, current)| format!(
-        "unit-native-ts-v1-u{VERSION}{current}-{}-{:016x}.cwasm",
-        sha256(source.as_bytes()), engine_hash(engine)));
-    if let (Some(files), Some(name)) = (&files, &name) {
-        if let Some(module) = map_native(engine, files, name) {
-            crate::load_timings::note("native TypeScript: mapped from the cache");
-            return Ok(module);
+    // Hash source/configuration once, even if automatic selection probes both
+    // link modes. No source, Module or readiness decision survives this call.
+    let identity = unit_tokens().map(|(_, current)|
+        (current, format!("{}-{:016x}", sha256(source.as_bytes()), engine_hash(engine))));
+    let name = |linked| identity.as_ref().map(|(current, suffix)| format!(
+        "unit-native-ts-v2-u{VERSION}{current}-{}-{suffix}.cwasm",
+        if linked { "runtime" } else { "whole" }));
+    let cached = |linked| map_native(engine, files.as_ref()?, &name(linked)?);
+    let reused = |module, runtime| {
+        crate::load_timings::note("native TypeScript: mapped from the cache");
+        Ok((module, runtime))
+    };
+    let automatic = linked.is_none();
+    let mut runtime = None;
+    let mut seed = None;
+    let linked = match linked {
+        Some(linked) => linked,
+        None => {
+            if let Some(module) = cached(false) { return reused(module, None); }
+            if let Some(module) = cached(true) {
+                if let Some(runtime) = runtime_id(&module)
+                    .and_then(|id| cached_script_runtime_module(engine, files.as_ref(), &id))
+                { return reused(module, Some(runtime)); }
+                false
+            } else {
+                // Loading metadata is read-only and never builds a missing runtime.
+                // Require mapped compatible code, not just a manifest or an
+                // unrelated precompiled configuration. A linked source hit above
+                // already tried its runtime, so never decode metadata again there.
+                if let Some((metadata, image)) = load(Variant::Script, crate::JavascriptOptions::default(), false) {
+                    runtime = cached_script_runtime_module(engine, files.as_ref(), &metadata.manifest.id);
+                    if runtime.is_some() {
+                        seed = Some(NativeRuntimeSeed(std::sync::Arc::new(Built {
+                            baseline: metadata.shared_baseline, lookups: metadata.lookups,
+                            wasm: image, manifest: metadata.manifest,
+                        })));
+                    }
+                }
+                runtime.is_some()
+            }
         }
+    };
+    // Automatic selection has already checked this link mode's source cache.
+    if !automatic {
+        if let Some(module) = cached(linked) { return reused(module, None); }
     }
-    let artifact = crate::timings::time("native TypeScript prepare", || crate::compile_native(source))?;
+    crate::load_timings::note(if linked { "native TypeScript: runtime linking" } else { "native TypeScript: whole linking" });
+    let artifact = crate::timings::time("native TypeScript prepare", || {
+        crate::compile_native_with_link(source, linked, seed)
+    })?;
     let module = crate::timings::time("Wasmtime compile", || wasmtime::Module::new(engine, &artifact.wasm))
         .map_err(|error| anyhow::anyhow!("{error:#}"))?;
-    if let (Some(files), Some(name), Some((owner, current))) = (&files, &name, &tokens) {
+    if let (Some(files), Some(name)) = (&files, name(linked)) {
         if let Ok(bytes) = crate::timings::time("native TypeScript serialize", || module.serialize()) {
             if bytes.len() as u64 <= NATIVE_LIMIT {
-                let _ = files.write(name, &bytes);
-                files.retire(owner, current);
+                let _ = files.write(&name, &bytes);
+                if let Some((owner, current)) = build_tokens() {
+                    files.retire(&owner, &current);
+                }
             }
         }
     }
-    Ok(module)
+    Ok((module, runtime))
+}
+
+/// Probe only native code already present for this exact runtime and engine.
+/// Unlike script_runtime_module this never compiles on a cache miss. The caller
+/// carries a hit into execution rather than mapping the same code twice.
+fn cached_script_runtime_module(
+    engine: &wasmtime::Engine, files: Option<&FileStore>, id: &str,
+) -> Option<wasmtime::Module> {
+    let options = crate::JavascriptOptions::default();
+    if crate::precompiled::available() {
+        if let Some(module) = crate::precompiled::module(engine, &runtime_key(Variant::Script, options, id)) {
+            return Some(module);
+        }
+    }
+    map_native(engine, files?, &precompiled::private_runtime_name(engine, Variant::Script, options, id)?)
+}
+
+/// Lower the proven native IR into an ordinary linked unit. Reusing the same
+/// baseline/partitioner keeps the runtime type, name and global ABI identical
+/// to JavaScript units, including precompiled runtime distributions.
+pub(crate) fn compile_native_unit(
+    program: &crate::ir::Program, seed: Option<NativeRuntimeSeed>,
+) -> Result<crate::Artifact> {
+    let options = crate::JavascriptOptions::default();
+    // Reuse the ordinary per-configuration slot, including its shared native
+    // view across later compiler threads. Only its first initialization may
+    // consume readiness metadata; no extra cache or retention root is added.
+    let runtime = match seed {
+        Some(seed) => runtime_view_seeded(Variant::Script, options, false, Some(seed))?,
+        None => runtime_metadata(Variant::Script, options)?,
+    };
+    let mut translator = runtime.baseline()?.fork_unit(Interner::default());
+    detach_runtime_bodies(&mut translator.module);
+    crate::lower::lower_native(program, &mut translator)?;
+    finish_unit(translator, &runtime, runtime.baseline_globals()?, None, None, &[], None)
 }
 
 /// Prepare fixed tier-0 entry code alongside the shared runtime/engines. This
