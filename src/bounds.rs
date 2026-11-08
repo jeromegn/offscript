@@ -55,11 +55,15 @@ pub fn validate(program: &Program) -> Result<()> {
     // Native buffers must never be smuggled into a JAWSM object representation.
     for record in &program.records {
         ensure!(
+            !record.escapes || program.shapes[record.shape].class.is_none(),
+            "class instances cannot escape to the generic runtime"
+        );
+        ensure!(
             !record.escapes
                 || !record
                     .fields
                     .iter()
-                    .any(|(_, t)| matches!(t, Type::Buffer(_))),
+                    .any(|(_, t)| matches!(t, Type::Buffer(_)) || matches!(t, Type::Nullable(inner) if matches!(inner.as_ref(), Type::Buffer(_)))),
             "fixed buffers cannot reach the generic runtime through records"
         );
     }
@@ -78,7 +82,23 @@ pub fn validate(program: &Program) -> Result<()> {
 fn expression(program: &Program, expression: &Expression, env: &mut Env) -> Result<Range> {
     Ok(match &expression.kind {
         E::Number(n) => Range::constant(*n),
+        E::ToNumber(v) => {
+            self::expression(program, v, env)?;
+            Range::UNKNOWN
+        }
         E::Local(id) => env[*id],
+        E::Conditional {
+            condition: cond,
+            yes,
+            no,
+        } => {
+            let (mut yes_env, mut no_env) = condition(program, cond, env)?;
+            let yes = self::expression(program, yes, &mut yes_env)?;
+            let no = self::expression(program, no, &mut no_env)?;
+            *env = merge(&yes_env, &no_env);
+            yes.union(no)
+        }
+        E::NonNull(value) | E::Narrowed(value) => self::expression(program, value, env)?,
         E::Negate(value) => {
             let r = self::expression(program, value, env)?;
             Range::bounded(-r.hi, -r.lo, r.integer, r.nan)
@@ -122,6 +142,7 @@ fn expression(program: &Program, expression: &Expression, env: &mut Env) -> Resu
                 let integer = a.integer && b.integer;
                 let nan = a.nan || b.nan;
                 match op {
+                    BinaryOp::ShiftLeft => Range::bounded(-2147483648.0, 2147483647.0, true, false),
                     BinaryOp::Add => Range::bounded(a.lo + b.lo, a.hi + b.hi, integer, nan),
                     BinaryOp::Subtract => Range::bounded(a.lo - b.hi, a.hi - b.lo, integer, nan),
                     BinaryOp::Multiply | BinaryOp::Divide => {
@@ -188,7 +209,7 @@ fn expression(program: &Program, expression: &Expression, env: &mut Env) -> Resu
             statements(program, body, env)?;
             self::expression(program, value, env)?
         }
-        E::String(_) | E::NewArray { .. } | E::NewBuffer { .. } => Range::UNKNOWN,
+        E::Null | E::String(_) | E::NewArray { .. } | E::NewBuffer { .. } => Range::UNKNOWN,
     })
 }
 
@@ -214,6 +235,11 @@ fn merge(a: &Env, b: &Env) -> Env {
 
 fn condition(program: &Program, cond: &Condition, env: &Env) -> Result<(Env, Env)> {
     match cond {
+        Condition::IsNull { value, .. } => {
+            let mut state = env.clone();
+            expression(program, value, &mut state)?;
+            Ok((state.clone(), state))
+        }
         Condition::And(a, b) => {
             let (yes, no) = condition(program, a, env)?;
             let (yes, no_b) = condition(program, b, &yes)?;
@@ -302,8 +328,26 @@ fn written(body: &[S], ids: &mut BTreeSet<usize>) {
         }
     }
 }
+fn condition_reads(condition: &Condition, ids: &mut BTreeSet<usize>) {
+    match condition {
+        Condition::IsNull { value, .. } => local_reads(value, ids),
+        Condition::Compare { left, right, .. } => {
+            local_reads(left, ids);
+            local_reads(right, ids);
+        }
+        Condition::And(a, b) | Condition::Or(a, b) => {
+            condition_reads(a, ids);
+            condition_reads(b, ids);
+        }
+    }
+}
 fn local_reads(expr: &Expression, ids: &mut BTreeSet<usize>) {
     match &expr.kind {
+        E::Conditional { condition, yes, no } => {
+            condition_reads(condition, ids);
+            local_reads(yes, ids);
+            local_reads(no, ids);
+        }
         E::Local(id) => {
             ids.insert(*id);
         }
@@ -311,7 +355,10 @@ fn local_reads(expr: &Expression, ids: &mut BTreeSet<usize>) {
             local_reads(a, ids);
             local_reads(b, ids);
         }
-        E::Negate(v)
+        E::Narrowed(v)
+        | E::NonNull(v)
+        | E::Negate(v)
+        | E::ToNumber(v)
         | E::ToInt32(v)
         | E::Sqrt(v)
         | E::ArrayLength(v)
@@ -335,6 +382,10 @@ fn local_reads(expr: &Expression, ids: &mut BTreeSet<usize>) {
 fn statements(program: &Program, body: &[S], env: &mut Env) -> Result<()> {
     for s in body {
         match s {
+            S::FieldWrite { object, value, .. } => {
+                expression(program, object, env)?;
+                expression(program, value, env)?;
+            }
             S::Bind(id, v) | S::Assign(id, v) => {
                 env[*id] = expression(program, v, env)?;
             }
