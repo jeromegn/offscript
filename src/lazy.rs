@@ -2990,6 +2990,9 @@ mod tests {
             key: u64, scripts: Vec<super::ProgramScript>, functions: Vec<super::Function>,
             free: Vec<(i32, super::Placed)>, batches: Vec<Vec<u32>>,
             input_identity: Option<crate::units::LazyIdentity>, native_digest: std::sync::OnceLock<[u8; 32]>,
+            // Source ownership is independent of coalescing; include it on
+            // both sides so this check measures only the batching layout.
+            source_lifetime: crate::script_sources::ProgramSources,
         }
         let before = std::mem::size_of::<Before>();
         let after = std::mem::size_of::<super::Program>();
