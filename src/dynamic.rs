@@ -1332,6 +1332,7 @@ impl Drop for State {
         for unit in &mut self.releasable {
             for source in unit.sources.drain(..) { source.release(); }
         }
+        crate::preparation_memory::realm_dropped();
     }
 }
 

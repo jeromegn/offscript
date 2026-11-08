@@ -496,7 +496,7 @@ fn function_facts(f: &Function<'_, '_>) -> (bool, bool) {
             // Ordinary hoisted declarations never require an Annex B plan.
             // Child function bodies cannot supply facts for their creator.
             for s in &body.statements {
-                if !matches!(s, Statement::FunctionDeclaration(_)) { self.visit_statement(s); }
+                if !matches!(annex::unlabel(s), Statement::FunctionDeclaration(_)) { self.visit_statement(s); }
             }
         }
         fn visit_statement(&mut self, s: &Statement<'a>) {
@@ -1256,7 +1256,7 @@ impl WasmTranslator {
         let mut functions = Vec::new();
         let mut lexicals = Vec::new();
         for s in &body.statements {
-            match s {
+            match annex::unlabel(s) {
                 Statement::VariableDeclaration(v) if v.kind != VariableDeclarationKind::Var => {
                     let mut names = Vec::new();
                     for d in &v.declarations { bound_names(&d.id, &mut names); }
@@ -2054,7 +2054,7 @@ impl WasmTranslator {
         let mut names = Vec::new();
         let mut functions = false;
         for statement in statements {
-            match statement {
+            match annex::unlabel(statement) {
                 Statement::VariableDeclaration(v) if v.kind != VariableDeclarationKind::Var => {
                     let mut bound = Vec::new();
                     for d in &v.declarations { bound_names(&d.id, &mut bound); }
@@ -2289,6 +2289,10 @@ impl WasmTranslator {
                 vec![W::br(target)]
             }
             Statement::LabeledStatement(s) => {
+                let declaration = annex::unlabel(&s.body);
+                if matches!(declaration, Statement::FunctionDeclaration(_)) {
+                    return self.oxc_statement_inner(declaration);
+                }
                 let target = self.random_block_name();
                 let sym = self.interner.get_or_intern(s.label.name.as_str());
                 self.labelled_break_targets.push((sym, target.clone()));
