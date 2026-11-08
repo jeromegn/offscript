@@ -3123,6 +3123,16 @@ fn link_independent_script<T:crate::embedding::Host>(
 )->Result<wasmtime::Func> {
     use wasmtime::{Extern,Global,GlobalType,Mutability,Val,ValType};
     let names_phase = crate::timings::phase("script link: names");
+    // Reuse the runtime's unused arena tail when the entire relocated unit
+    // fits. The arena bump pointer includes run-time name allocations, so no
+    // live data is overwritten. Otherwise retain the fresh-page placement.
+    let key_table=module.imports().any(|import|import.module()=="ferroscript:unit" && import.name()=="fs_unit_key_table");
+    let aligned_bytes=unit.data.len().checked_add(3).context("unit data size overflow")? & !3;
+    let key_bytes=if key_table {unit.names.len().checked_mul(4).context("unit key table size overflow")?} else {0};
+    let bytes=aligned_bytes.checked_add(key_bytes).context("unit data size overflow")?;
+    let (arena_start,arena_end)=arena_bounds(store,runtime)?;
+    let packed=aligned_lazy_start(arena_start,arena_end,bytes).filter(|_|arena_end<=data_start);
+    let data_start=packed.unwrap_or(data_start);
     let (table, count) = name_table(store, runtime, memory)?;
     let index = global_i32(store, runtime, RuntimeGlobal::UnitIndexOffset)? as usize;
     let slots = global_i32(store, runtime, RuntimeGlobal::UnitIndexSize)? as usize;
@@ -3140,7 +3150,6 @@ fn link_independent_script<T:crate::embedding::Host>(
     let mut addresses=Vec::new();let mut added=Vec::new();
     // Encoded literals' keys among the unit's names read their addresses
     // from a table of every name's, in order (units::index_data_literal_keys).
-    let key_table=module.imports().any(|import|import.module()=="ferroscript:unit" && import.name()=="fs_unit_key_table");
     let mut keys:Vec<u32>=if key_table {Vec::with_capacity(unit.names.len())} else {Vec::new()};
     for (offset,text) in &unit.names {
         let relative=offset.checked_sub(unit.data_start).context("unit name precedes data")?;
@@ -3191,7 +3200,7 @@ fn link_independent_script<T:crate::embedding::Host>(
             if new && !allowed.contains(offset) {*key|=1;}
         }
     }
-    // After the unit's data, in the pages grown for it.
+    // After the unit's data, within the selected arena or fresh pages.
     let data_end=data_start.checked_add(u32::try_from(unit.data.len())?).and_then(|end|end.checked_add(3)).context("unit data overflow")? & !3;
     let table_end=data_end.checked_add(u32::try_from(keys.len()*4)?).context("unit key table overflow")?;
     drop(names_phase);
@@ -3219,9 +3228,13 @@ fn link_independent_script<T:crate::embedding::Host>(
         if key >= 0 && key as u32 >= unit.data_start && (key as u64) < u64::from(unit.data_start) + unit.data.len() as u64 { Ok(i32::try_from(address(key as u32)?)?) } else { Ok(key) }
     })).transpose()?;
     let data_phase = crate::timings::phase("script link: data and registration");
-    let pages=u64::from(table_end-data_start).div_ceil(65536).max(1);
-    let end=data_start.checked_add(u32::try_from(pages*65536)?).context("unit memory overflow")?;
-    memory.grow(&mut *store,pages).map_err(|e|anyhow::anyhow!("{e:#}"))?;memory.write(&mut *store,data_start as usize,&unit.data)?;
+    let end=if packed.is_some() {arena_end} else {
+        let pages=u64::from(table_end-data_start).div_ceil(65536).max(1);
+        let end=data_start.checked_add(u32::try_from(pages*65536)?).context("unit memory overflow")?;
+        memory.grow(&mut *store,pages).map_err(|e|anyhow::anyhow!("{e:#}"))?;
+        end
+    };
+    memory.write(&mut *store,data_start as usize,&unit.data)?;
     if key_table {
         let table=memory.data_mut(&mut *store).get_mut(data_end as usize..table_end as usize).context("unit key table out of bounds")?;
         for (word,key) in table.chunks_exact_mut(4).zip(&keys) {word.copy_from_slice(&key.to_le_bytes());}
