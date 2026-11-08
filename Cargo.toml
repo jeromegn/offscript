@@ -68,6 +68,7 @@ reqwest = { version = "=0.13.5", default-features = false, features = ["rustls",
 rquickjs = { version = "0.14.0", optional = true }
 
 [target.'cfg(unix)'.dependencies]
+libc = "0.2"
 # The runtime cache (src/runtime_cache.rs) uses it on every Unix.
 rustix = { version = "1", features = ["fs", "mm", "param", "process", "time"] }
 
@@ -83,6 +84,8 @@ wasmtime-environ = "=50.0.0"
 [features]
 default = ["jemalloc"]
 # Diagnostic allocator for tier0_prepare; keep performance probes uninstrumented.
+# Two-stage single-file packaging; build.rs invokes FERROSCRIPT_PRECOMPILE_BIN.
+embed-precompiled-runtimes = []
 probe-allocation-accounting = []
 # Compare the embedding preparation probe with the executable allocator.
 probe-native-allocator = []

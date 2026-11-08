@@ -20,12 +20,20 @@ const STORED_PREFIX: &str = "runtime-";
 const UNIT_BYTES: u64 = 512 << 20;
 const UNIT_PREFIX: &str = "unit-";
 
+fn trusted(uid: u32, mode: u32) -> bool {
+    (uid == 0 || uid == rustix::process::geteuid().as_raw()) && mode & 0o022 == 0
+}
+
 fn stored(name: &str) -> bool {
     (name.starts_with(STORED_PREFIX) || name.starts_with(UNIT_PREFIX)) && !name.contains('/')
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Access { Private, ReadOnly, Publish }
+
 pub(crate) struct FileStore {
     directory: OwnedFd,
+    access: Access,
 }
 
 impl FileStore {
@@ -34,7 +42,7 @@ impl FileStore {
     pub(crate) fn open() -> Option<Self> {
         #[cfg(all(feature = "test262-cache", target_os = "linux"))]
         if let Some(directory) = crate::test262_cache::private_directory() {
-            return Some(Self { directory });
+            return Some(Self { directory, access: Access::Private });
         }
         if std::env::var_os("FERROSCRIPT_TEST262_CACHE_DIR").is_some() {
             // A runner asked for its own cache; never fall back to another.
@@ -86,7 +94,29 @@ impl FileStore {
                 && stat.st_mode & 0o777 == 0o700,
             "runtime cache must be a 0700 directory owned by this user"
         );
-        Ok(Self { directory })
+        Ok(Self { directory, access: Access::Private })
+    }
+
+    /// Distribution files are native code. Verify every directory component,
+    /// without following symlinks, before accepting root/current-user ownership.
+    pub(crate) fn distribution(path: &std::path::Path, publish: bool) -> Result<Self> {
+        use std::path::Component;
+        ensure!(path.is_absolute(), "precompiled directory must be absolute");
+        let mut directory = open("/", OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty())?;
+        for part in path.components() {
+            match part {
+                Component::RootDir | Component::CurDir => continue,
+                Component::Normal(name) => {
+                    directory = openat(&directory, name,
+                        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+                        Mode::empty())?;
+                    let stat = fstat(&directory)?;
+                    ensure!(trusted(stat.st_uid, stat.st_mode as u32), "unsafe precompiled directory {}", path.display());
+                }
+                _ => anyhow::bail!("invalid precompiled directory"),
+            }
+        }
+        Ok(Self { directory, access: if publish { Access::Publish } else { Access::ReadOnly } })
     }
 
     pub(crate) fn read(&self, name: &str, limit: u64) -> Option<Vec<u8>> {
@@ -108,24 +138,30 @@ impl FileStore {
     /// The stored file `name`, opened and verified as `read` verifies it, and
     /// its size: for mapping native code instead of copying it.
     pub(crate) fn open_file(&self, name: &str, limit: u64) -> Option<(File, u64)> {
-        debug_assert!(stored(name));
+        if !stored(name) { return None; }
         let fd = openat(
             &self.directory,
             name,
-            OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+            OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW
+                | if self.access == Access::Private { OFlags::empty() } else { OFlags::NONBLOCK },
             Mode::empty(),
-        )
-        .ok()?;
+        ).map_err(|error| {
+            if self.access != Access::Private && error != rustix::io::Errno::NOENT {
+                crate::precompiled::security_diagnostic(name);
+            }
+        }).ok()?;
         let stat = fstat(&fd).ok()?;
         if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile
-            || stat.st_uid != rustix::process::geteuid().as_raw()
-            || stat.st_nlink != 1
-            || stat.st_mode & 0o777 != 0o600
+            || if self.access == Access::Private {
+                stat.st_uid != rustix::process::geteuid().as_raw()
+                    || stat.st_nlink != 1 || stat.st_mode & 0o777 != 0o600
+            } else { !trusted(stat.st_uid, stat.st_mode as u32) }
             || stat.st_size as u64 > limit
         {
+            if self.access != Access::Private { crate::precompiled::security_diagnostic(name); }
             return None;
         }
-        if name.starts_with(UNIT_PREFIX) {
+        if self.access == Access::Private && name.starts_with(UNIT_PREFIX) {
             // Least recently used: a hit counts as a use.
             let _ = rustix::fs::futimens(&fd, &rustix::fs::Timestamps {
                 last_access: rustix::fs::Timespec { tv_sec: 0, tv_nsec: rustix::fs::UTIME_NOW },
@@ -141,6 +177,7 @@ impl FileStore {
 
     /// Publish only after the complete record is written successfully.
     pub(crate) fn write_with(&self, name: &str, write: impl FnOnce(&mut File) -> Result<()>) -> Result<()> {
+        ensure!(self.access != Access::ReadOnly, "precompiled directory is read-only");
         ensure!(stored(name), "invalid stored name");
         let temporary = format!(".{name}.{}.tmp", std::process::id());
         let fd = openat(
@@ -161,7 +198,7 @@ impl FileStore {
             let _ = rustix::fs::unlinkat(&self.directory, &temporary, AtFlags::empty());
         }
         renamed?;
-        self.evict();
+        if self.access == Access::Private { self.evict(); }
         Ok(())
     }
 
@@ -170,6 +207,7 @@ impl FileStore {
     /// executable never load again, so they need not wait for the global
     /// bound. Entries of other executables are left to that bound.
     pub(crate) fn retire(&self, owner: &str, current: &str) {
+        if self.access != Access::Private { return; }
         debug_assert!(current.contains(owner));
         let Ok(directory) = rustix::fs::Dir::read_from(&self.directory) else {
             return;

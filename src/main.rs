@@ -6,10 +6,18 @@ fn main() -> std::process::ExitCode {
     #[cfg(all(feature = "jemalloc", target_os = "linux"))]
     ferroscript_preparation_buffer::prefer_native_tables();
     native_allocator::release_loader_metadata();
+    ferroscript::load_timings::start();
     // The guest runs on the thread that calls the CLI; the main thread's stack
     // is whatever `ulimit -s` says, so give it a thread of its own that has
     // the stack Wasmtime's limit assumes (docs/stack-overflow.md).
-    match ferroscript::with_guest_stack(cli::run) {
+    let result = ferroscript::with_guest_stack(|| {
+        ferroscript::load_timings::mark("guest entered");
+        let result = cli::run();
+        ferroscript::load_timings::mark("command complete");
+        result
+    });
+    ferroscript::load_timings::mark("guest joined");
+    match result {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("error: {error:#}");

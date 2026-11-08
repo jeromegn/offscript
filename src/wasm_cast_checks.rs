@@ -1034,7 +1034,8 @@ fn native_string_pool_packed_storage() {
         assert_eq!(&pool[atom], *text);
     }
     assert_eq!(pool.get_atom("missing"), None);
-    for index in 0..200 {
+    const ADDED: usize = 4096;
+    for index in 0..ADDED {
         assert_eq!(
             pool.insert(&format!("added-{index}")).unwrap().index(),
             input.len() + index
@@ -1049,7 +1050,7 @@ fn native_string_pool_packed_storage() {
     assert_eq!(postcard::to_allocvec(&cloned).unwrap(), encoded);
     let restored: StringPool = postcard::from_bytes(&encoded).unwrap();
     assert_eq!(postcard::to_allocvec(&restored).unwrap(), encoded);
-    assert_eq!(restored.len(), input.len() + 200);
+    assert_eq!(restored.len(), input.len() + ADDED);
     assert!(format!("{restored:?}").contains("alpha"));
     let bytes = postcard::to_allocvec(&vec!["b", "a", "b", "", "a", ""]).unwrap();
     let duplicates: StringPool = postcard::from_bytes(&bytes).unwrap();

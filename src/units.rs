@@ -21,7 +21,12 @@ mod entry_recipe;
 mod runtime_layout;
 mod runtime_names;
 mod manifest_storage;
+mod entity_index;
 mod preparation;
+mod precompiled;
+use precompiled::{distribution_stem, runtime_key, engine_key, shell_key, entry_key};
+#[cfg(unix)]
+pub(crate) use precompiled::precompile_distribution;
 pub use preparation::{RuntimePreparation, runtime_preparation};
 #[cfg(test)]
 mod metadata_tests;
@@ -148,7 +153,7 @@ pub struct Entities {
     text: ManifestText,
     /// Each entity's end of name and end of import in `text`, hash and
     /// constant.
-    index: Vec<(u32, u32, u64, Option<i32>)>,
+    index: entity_index::Index,
 }
 
 /// An entry of `Entities`.
@@ -163,7 +168,7 @@ pub struct EntityRef<'a> {
 impl Entities {
     fn new(entities: BTreeMap<String, Entity>) -> Result<Self> {
         let mut text = String::new();
-        let mut index = Vec::with_capacity(entities.len());
+        let mut index = entity_index::Index::with_capacity(entities.len());
         for (name, entity) in entities {
             text.push_str(&name);
             let name_end = u32::try_from(text.len())?;
@@ -174,11 +179,11 @@ impl Entities {
     }
 
     fn entry(&self, at: usize) -> EntityRef<'_> {
-        let start = at.checked_sub(1).map_or(0, |previous| self.index[previous].1 as usize);
-        let (name_end, end, hash, constant) = self.index[at];
+        let (start, name_end, end) = self.index.bounds(at);
+        let (hash, constant) = self.index.value(at);
         EntityRef {
-            name: &self.text[start..name_end as usize],
-            import: &self.text[name_end as usize..end as usize],
+            name: &self.text[start..name_end],
+            import: &self.text[name_end..end],
             hash,
             constant,
         }
@@ -188,18 +193,26 @@ impl Entities {
         let (mut low, mut high) = (0, self.index.len());
         while low < high {
             let middle = (low + high) / 2;
-            let entry = self.entry(middle);
-            match entry.name.cmp(name) {
+            let (start, name_end, _) = self.index.bounds(middle);
+            match self.text[start..name_end].cmp(name) {
                 std::cmp::Ordering::Less => low = middle + 1,
                 std::cmp::Ordering::Greater => high = middle,
-                std::cmp::Ordering::Equal => return Some(entry),
+                std::cmp::Ordering::Equal => return Some(self.entry(middle)),
             }
         }
         None
     }
 
     pub fn iter(&self) -> impl Iterator<Item = EntityRef<'_>> {
-        (0..self.index.len()).map(|at| self.entry(at))
+        let mut start = 0;
+        self.index.iter().map(move |(name_end, end, hash, constant)| {
+            let entry = EntityRef {
+                name: &self.text[start..name_end as usize],
+                import: &self.text[name_end as usize..end as usize], hash, constant,
+            };
+            start = end as usize;
+            entry
+        })
     }
 
     pub fn len(&self) -> usize {
@@ -4719,6 +4732,8 @@ enum RuntimeBytes {
     #[cfg(unix)]
     Mapped(crate::runtime_cache::MappedFile),
     Owned(Vec<u8>),
+    #[cfg(feature = "embed-precompiled-runtimes")]
+    Embedded(&'static [u8]),
     Shared(std::sync::Arc<Built>),
 }
 
@@ -4728,8 +4743,12 @@ impl AsRef<[u8]> for RuntimeBytes {
             #[cfg(unix)]
             Self::Mapped(mapping) => mapping.as_ref(),
             Self::Owned(bytes) => bytes,
+            #[cfg(feature = "embed-precompiled-runtimes")]
+            Self::Embedded(bytes) => bytes,
             Self::Shared(built) => match &built.wasm {
                 RuntimeImage::Owned(bytes) => bytes,
+                #[cfg(feature = "embed-precompiled-runtimes")]
+                RuntimeImage::Embedded(bytes) => bytes,
                 #[cfg(unix)]
                 RuntimeImage::File(_) => unreachable!("shared bytes require an owned image"),
             },
@@ -4746,6 +4765,8 @@ impl Built {
                 None => RuntimeBytes::Owned(file.read().context("reading stored runtime")?),
             },
             RuntimeImage::Owned(_) => RuntimeBytes::Shared(self),
+            #[cfg(feature = "embed-precompiled-runtimes")]
+            RuntimeImage::Embedded(bytes) => RuntimeBytes::Embedded(bytes),
         };
         ensure!(wasm_check(bytes.as_ref()) == check, "stored runtime changed");
         Ok(bytes)
@@ -4768,6 +4789,8 @@ enum RuntimeImage {
     #[cfg(unix)]
     File(crate::runtime_cache::StoredBytes),
     Owned(Vec<u8>),
+    #[cfg(feature = "embed-precompiled-runtimes")]
+    Embedded(&'static [u8]),
 }
 impl RuntimeImage {
     fn read(&self, keep: bool, check: u64) -> Result<Vec<u8>> {
@@ -4787,6 +4810,11 @@ impl RuntimeImage {
                 let bytes = file.read().context("reading stored runtime")?;
                 ensure!(wasm_check(&bytes) == check, "stored runtime changed");
                 Ok(Vec::new())
+            }
+            #[cfg(feature = "embed-precompiled-runtimes")]
+            Self::Embedded(bytes) => {
+                ensure!(wasm_check(bytes) == check, "embedded runtime changed");
+                Ok(if keep { bytes.to_vec() } else { Vec::new() })
             }
             Self::Owned(bytes) => {
                 ensure!(wasm_check(bytes) == check, "stored runtime changed");
@@ -5049,7 +5077,7 @@ fn map_native(engine: &wasmtime::Engine, store: &FileStore, name: &str) -> Optio
     unsafe { wasmtime::Module::deserialize_open_file(engine, file) }.ok()
 }
 
-fn engine_hash(engine: &wasmtime::Engine) -> u64 {
+pub(crate) fn engine_hash(engine: &wasmtime::Engine) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     engine.precompile_compatibility_hash().hash(&mut hasher);
@@ -5057,7 +5085,7 @@ fn engine_hash(engine: &wasmtime::Engine) -> u64 {
 }
 
 /// SHA-256 of `bytes`, in hex: the cache's content keys.
-fn sha256(bytes: &[u8]) -> String {
+pub(crate) fn sha256(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     format!("{:x}", Sha256::digest(bytes))
 }
@@ -5085,6 +5113,9 @@ fn program_key(sources: &[&str]) -> String {
 /// tokens: a patched Wasmtime of the same version would otherwise reuse
 /// native code another build compiled).
 pub(crate) fn cached_engine_module(engine: &wasmtime::Engine, spec: &crate::regex_engine::Spec) -> Result<wasmtime::Module> {
+    if crate::precompiled::available() {
+        if let Some(module) = crate::precompiled::module(engine, &engine_key(spec)) { return Ok(module); }
+    }
     let key = spec.key();
     let store = FileStore::open();
     let name = build_tokens()
@@ -5369,8 +5400,18 @@ pub fn compile_page(scripts: &[&str], options: crate::JavascriptOptions) -> Resu
 }
 
 fn load(variant: Variant, options: crate::JavascriptOptions, keep_wasm: bool) -> Option<(Runtime, RuntimeImage)> {
+    #[cfg(unix)]
+    if let Some(files) = crate::precompiled::files() {
+        if let Some(runtime) = load_from(files, &distribution_stem(variant, options), variant, options, keep_wasm) { return Some(runtime); }
+    }
+    #[cfg(feature = "embed-precompiled-runtimes")]
+    if let Some(runtime) = precompiled::load_embedded(variant, options, keep_wasm) { return Some(runtime); }
     let store = FileStore::open()?;
     let name = stored_name(variant, options)?;
+    load_from(&store, &name, variant, options, keep_wasm)
+}
+
+fn load_from(store: &FileStore, name: &str, variant: Variant, options: crate::JavascriptOptions, keep_wasm: bool) -> Option<(Runtime, RuntimeImage)> {
     use crate::timings::time;
     // Binary (postcard): its JSON took 3-4 ms of every process's first unit.
     let manifest = time("runtime manifest", || {
@@ -5438,6 +5479,9 @@ fn runtime_module_bytes(
     id: &str,
     wasm: impl FnOnce() -> Result<RuntimeBytes>,
 ) -> Result<wasmtime::Module> {
+    if crate::precompiled::available() {
+        if let Some(module) = crate::precompiled::module(engine, &runtime_key(variant, options, id)) { return Ok(module); }
+    }
     let convert = |error: wasmtime::Error| anyhow::anyhow!("{error:#}");
     let store = FileStore::open();
     let native = stored_name(variant, options)
@@ -5514,6 +5558,9 @@ pub fn compile_script_layout(
 /// Keep it with shared runtime artifacts so a fresh script does not invoke
 /// Cranelift merely to wrap its data-only entry.
 pub(crate) fn tier0_program_shell(engine: &wasmtime::Engine, options: crate::JavascriptOptions) -> Result<wasmtime::Module> {
+    if crate::precompiled::available() {
+        if let Some(module) = crate::precompiled::module(engine, &shell_key(options)) { return Ok(module); }
+    }
     let files = FileStore::open();
     let stem = unit_tokens().map(|(_, current)| format!("runtime-tier0-shell-v1{current}-{:03x}", option_bits(options)));
     let native = stem.as_ref().map(|stem| format!("{stem}-{:016x}.cwasm", engine_hash(engine)));
@@ -7674,6 +7721,39 @@ print(eval("var local = read(10); local * 2"));"#;
                 "EvalError\n",
             ]
         );
+    }
+
+    #[test]
+    fn decoded_module_strings_keep_atom_order_across_index_growth() {
+        use wasmtime_environ::{StringPool, prelude::TryClone};
+        // Shared prefixes, empty text, Unicode and duplicates span table growth.
+        let names: Vec<_> = (0..4096).map(|i| format!("module::shared_prefix::é🦀::{i}")).collect();
+        let mut sequence = vec![String::new()];
+        for name in &names {
+            sequence.push(name.clone());
+            sequence.push(name.clone());
+        }
+        let mut pool: StringPool = postcard::from_bytes(&postcard::to_allocvec(&sequence).unwrap()).unwrap();
+        assert_eq!(pool.len(), names.len() + 1);
+        assert_eq!(pool.get_atom("").unwrap().index(), 0);
+        for (i, name) in names.iter().enumerate() {
+            let atom = pool.get_atom(name).unwrap();
+            assert_eq!(atom.index(), i + 1);
+            assert_eq!(&pool[atom], name);
+            assert_eq!(pool.insert(name).unwrap(), atom);
+        }
+        let mut clone = pool.try_clone().unwrap();
+        drop(pool);
+        for i in 0..4096 {
+            assert_eq!(clone.insert(&format!("new::{i}")).unwrap().index(), names.len() + 1 + i);
+        }
+        for (i, name) in names.iter().enumerate() {
+            assert_eq!(clone.get_atom(name).unwrap().index(), i + 1);
+        }
+        assert!(clone.get_atom("module::shared_prefix::é🦀::absent").is_none());
+        let encoded = postcard::to_allocvec(&clone).unwrap();
+        let restored: StringPool = postcard::from_bytes(&encoded).unwrap();
+        assert_eq!(postcard::to_allocvec(&restored).unwrap(), encoded);
     }
 
     #[test]

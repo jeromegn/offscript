@@ -109,7 +109,7 @@ fn run() -> Result<()> {
     let template = if std::env::var_os("PROBE_ENTRY_TEMPLATE").is_some() {
         let record = entry_template::record(&unit.unit.wasm)?;
         let physical = physical_start.checked_add(record.checked_sub(unit.unit.data_start).context("template record precedes data")?).context("template record overflow")?;
-        Some(entry_template::run(&engine, &runtime, &module, &mut store, instance, physical, quick)?)
+        Some(entry_template::run(&engine, &runtime.manifest, &module, &mut store, instance, physical, quick)?)
     } else { None };
     timings::set_phase_observer(None);
     timings::set_phase_completion_observer(None);

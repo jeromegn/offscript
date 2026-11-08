@@ -93,6 +93,26 @@ pub(crate) fn memory_statistics() -> Option<[usize; 5]> {
     { None }
 }
 
+/// Return unused glibc heap pages at a preparation or idle boundary.
+/// This does not change allocator tuning or free live allocations. It also
+/// works for embedders using Rust's system allocator when the library was built
+/// with the `jemalloc` feature: allocator selection belongs to the executable.
+/// Jemalloc-owned pages are unaffected; its background decay handles idle reuse.
+/// Returns false on other platforms or when glibc has no pages to release.
+pub fn release_system_unused_memory() -> bool {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        unsafe extern "C" {
+            fn malloc_trim(pad: usize) -> std::ffi::c_int;
+        }
+        // SAFETY: glibc synchronizes its arenas internally. Only wholly unused
+        // pages are discarded, including pages in other threads' arenas.
+        unsafe { malloc_trim(0) != 0 }
+    }
+    #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+    { false }
+}
+
 /// Release unused pages held by this thread's native allocation arena.
 /// Live buffers and other threads' caches remain owned by their callers.
 /// Returns false when this backend does not support an explicit release.
