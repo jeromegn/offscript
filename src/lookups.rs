@@ -287,6 +287,7 @@ pub(crate) fn place_read_sites(module: &mut WatModule, functions: &[String], sta
             .collect::<std::collections::HashSet<_>>()
     });
     let mut strings = false;
+    let mut splits = false;
     let mut cursor = module.cursor();
     for name in functions.iter().chain(&top).map(String::as_str) {
         if present.as_ref().is_some_and(|present| !present.contains(tarnik_ast::NameText::new(name.strip_prefix('$').unwrap_or(name)))) {
@@ -295,10 +296,11 @@ pub(crate) fn place_read_sites(module: &mut WatModule, functions: &[String], sta
         if cursor.set_current_function(name).is_err() {
             continue;
         }
-        sites(&mut cursor, &mut next, relocatable, &string_methods, &mut strings)?;
+        sites(&mut cursor, &mut next, relocatable, &string_methods, &mut strings, &mut splits)?;
     }
     drop(cursor);
     if strings { module.add_function(string_method_path()); }
+    if splits { module.add_function(crate::element_reads::property_split_at()); }
     if relocatable {for address in (start..next).step_by(SITE_BYTES) {let _=module.data_address(i32::try_from(address)?);}}
     ensure!(next <= i32::MAX as usize, "read sites exceed address space");
     Ok(next)
@@ -324,6 +326,7 @@ pub(crate) fn place_read_sites_placed(
         .into_iter().filter_map(|name| module.data_offset_of(&name.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>()))
         .filter_map(|offset| i32::try_from(offset).ok()).collect();
     let mut strings = false;
+    let mut splits = false;
     let mut blocks = Vec::new();
     let mut taken = std::collections::HashSet::new();
     for name in functions.iter().chain(&top).map(String::as_str) {
@@ -343,9 +346,10 @@ pub(crate) fn place_read_sites_placed(
         blocks.push((name.to_string(), address, count));
         let mut cursor = module.cursor();
         cursor.set_current_function(name)?;
-        sites(&mut cursor, &mut address, false, &string_methods, &mut strings)?;
+        sites(&mut cursor, &mut address, false, &string_methods, &mut strings, &mut splits)?;
     }
     if strings { module.add_function(string_method_path()); }
+    if splits { module.add_function(crate::element_reads::property_split_at()); }
     ensure!(next <= i32::MAX as usize, "read sites exceed address space");
     Ok((next, blocks))
 }
@@ -354,7 +358,8 @@ fn count_sites(list: &[W]) -> usize {
     list.iter()
         .map(|instruction| {
             let own = usize::from(matches!(instruction, W::Call(name)
-                if matches!(name.as_str(), "$fs_read_named_property" | "$fs_get_call_property" | "$set_property_value")));
+                if matches!(name.as_str(), "$fs_read_named_property" | "$fs_get_call_property" | "$set_property_value")
+                    || name == crate::element_reads::PROPERTY_SPLIT));
             own + match instruction {
                 W::Block { instructions, .. } | W::Loop { instructions, .. } => count_sites(&instructions.borrow()),
                 W::If { then, r#else } => count_sites(&then.borrow()) + r#else.as_ref().map_or(0, |other| count_sites(&other.borrow())),
@@ -418,12 +423,13 @@ fn string_method_path() -> tarnik_ast::WatFunction {
     f
 }
 
-fn sites(cursor: &mut InstructionsCursor<'_>, next: &mut usize, relocatable:bool, string_methods: &std::collections::BTreeSet<i32>, strings: &mut bool) -> Result<()> {
+fn sites(cursor: &mut InstructionsCursor<'_>, next: &mut usize, relocatable:bool, string_methods: &std::collections::BTreeSet<i32>, strings: &mut bool, splits: &mut bool) -> Result<()> {
     while let Some((mut site, block)) = cursor.next_with(|instruction| {
         let site = match instruction {
             W::Call(name) if name == "$fs_read_named_property" => Some("$fs_read_named_property_at"),
             W::Call(name) if name == "$fs_get_call_property" => Some("$fs_read_method_at"),
             W::Call(name) if name == "$set_property_value" => Some("$set_property_value_at"),
+            W::Call(name) if name == crate::element_reads::PROPERTY_SPLIT => Some(crate::element_reads::PROPERTY_SPLIT_AT),
             _ => None,
         };
         (site, instruction.is_block_type())
@@ -438,6 +444,7 @@ fn sites(cursor: &mut InstructionsCursor<'_>, next: &mut usize, relocatable:bool
             }
         }
         if let Some(target) = site {
+            *splits |= target == crate::element_reads::PROPERTY_SPLIT_AT;
             let address=if relocatable {W::global_get(format!("$fs_unit_data_{}",*next))}else{W::I32Const(i32::try_from(*next)?)};
             cursor.replace_current(vec![address, W::call(target)]);
             *next += SITE_BYTES;
@@ -445,7 +452,7 @@ fn sites(cursor: &mut InstructionsCursor<'_>, next: &mut usize, relocatable:bool
         if block {
             let mut arms = cursor.enter_block().unwrap();
             while arms.next(cursor) {
-                sites(cursor, next, relocatable, string_methods, strings)?;
+                sites(cursor, next, relocatable, string_methods, strings, splits)?;
             }
             cursor.exit_block();
         }
