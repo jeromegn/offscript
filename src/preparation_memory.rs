@@ -102,9 +102,16 @@ fn arena_bytes(arena: &Allocator) -> usize {
 
 #[derive(Default)]
 struct Registry {
-    states: Mutex<Vec<Weak<Mutex<Scratch>>>>,
+    states: Mutex<Registered>,
     wake: Condvar,
 }
+#[derive(Default)]
+struct Registered {
+    scratch: Vec<Weak<Mutex<Scratch>>>,
+    // One coalesced deadline, never one queued job per departed realm.
+    reclaim: Option<Instant>,
+}
+
 static REGISTRY: OnceLock<Registry> = OnceLock::new();
 static REAPER: Once = Once::new();
 thread_local! {
@@ -117,7 +124,7 @@ fn local() -> Arc<Mutex<Scratch>> {
             .get_or_insert_with(|| {
                 let state = Arc::new(Mutex::new(Scratch::default()));
                 let registry = REGISTRY.get_or_init(Registry::default);
-                registry.states.lock().unwrap().push(Arc::downgrade(&state));
+                registry.states.lock().unwrap().scratch.push(Arc::downgrade(&state));
                 REAPER.call_once(|| {
                     std::thread::Builder::new()
                         .name("ferro-preparation-idle".into())
@@ -139,7 +146,8 @@ fn reap() {
         let now = Instant::now();
         let mut next = None;
         let mut expired = false;
-        states.retain(|weak| {
+        let mut last_activity = states.reclaim;
+        states.scratch.retain(|weak| {
             let Some(state) = weak.upgrade() else {
                 expired = true;
                 return false;
@@ -147,11 +155,23 @@ fn reap() {
             let mut scratch = state.lock().unwrap();
             expired |= scratch.expire(now);
             if let Some(last) = scratch.returned {
+                last_activity = Some(last_activity.map_or(last, |old| old.max(last)));
                 let remaining = IDLE.saturating_sub(now.saturating_duration_since(last));
                 next = Some(next.map_or(remaining, |old: Duration| old.min(remaining)));
             }
             true
         });
+        if states.reclaim.is_some() {
+            let last = last_activity.unwrap();
+            let remaining = IDLE.saturating_sub(now.saturating_duration_since(last));
+            if remaining.is_zero() {
+                states.reclaim = None;
+                expired = true;
+            } else {
+                states.reclaim = Some(last);
+                next = Some(next.map_or(remaining, |old: Duration| old.min(remaining)));
+            }
+        }
         if expired {
             // Dropping pooled buffers alone can leave their pages resident in
             // glibc arenas. Trim once per idle batch, outside registry/scratch
@@ -185,11 +205,24 @@ fn returned(state: &Mutex<Scratch>, put: impl FnOnce(&mut Scratch)) {
     }
 }
 
+/// A realm can die after its preparation pools have already expired. Arrange
+/// another allocator trim at idle, after Store teardown has freed its metadata.
+/// Keep engine and entry-template roots intact and reuse the existing worker.
+pub(crate) fn realm_dropped() {
+    if let Some(registry) = REGISTRY.get() {
+        let mut states = registry.states.lock().unwrap();
+        states.reclaim = Some(Instant::now());
+        registry.wake.notify_one();
+    }
+}
+
 /// Release unused preparation buffers on every registered compiler thread.
 /// Active leases remain owned by their compilation and are released normally.
 pub(crate) fn release() {
     if let Some(registry) = REGISTRY.get() {
-        registry.states.lock().unwrap().retain(|weak| {
+        let mut states = registry.states.lock().unwrap();
+        states.reclaim = None;
+        states.scratch.retain(|weak| {
             let Some(state) = weak.upgrade() else {
                 return false;
             };

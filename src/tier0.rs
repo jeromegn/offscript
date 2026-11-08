@@ -639,7 +639,7 @@ impl<'a> Emitter<'a, '_> {
         let statements = statements.into_iter();
         let mut layout = self.lexical_layout(statements.clone().filter_map(|statement| if let Statement::VariableDeclaration(v) = statement { Some(v.as_ref()) } else { None }),
             statements.clone().filter_map(|statement| if let Statement::ClassDeclaration(c) = statement { Some(c.as_ref()) } else { None }))?;
-        let functions: Vec<_> = statements.filter_map(|statement| if let Statement::FunctionDeclaration(f) = statement { Some(f.as_ref()) } else { None }).collect();
+        let functions: Vec<_> = statements.filter_map(statement_function).collect();
         let mut seen = FastSet::new();
         for f in functions.iter().rev() {
             self.declarations.insert(f.span.end | 0x8000_0000);
@@ -2335,6 +2335,20 @@ impl<'a> Emitter<'a, '_> {
     }
 }
 
+// Annex B labels do not introduce a scope around their function declaration.
+// Borrow through the label chain in the existing declaration scans so block
+// initialization and function-body hoisting agree with statement emission.
+#[inline]
+fn statement_function<'a>(mut statement: &'a Statement<'a>) -> Option<&'a Function<'a>> {
+    loop {
+        match statement {
+            Statement::FunctionDeclaration(function) => return Some(function.as_ref()),
+            Statement::LabeledStatement(label) => statement = &label.body,
+            _ => return None,
+        }
+    }
+}
+
 fn expression_reason(expr: &Expression<'_>) -> &'static str {
     match expr {
         Expression::StringLiteral(_) => "string literal",
@@ -2911,7 +2925,7 @@ fn emit_body_consuming<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>
     }).collect();
     if let Some(statements) = statements {
         for statement in statements {
-            if let Statement::FunctionDeclaration(f) = statement {
+            if let Some(f) = statement_function(statement) {
                 if f.id.as_ref()?.name == "arguments" { emitter.body.arguments &= parameter_arguments; }
                 emitter.binding(f.id.as_ref()?)?;
                 emitter.declarations.insert(f.span.end);
@@ -3010,7 +3024,7 @@ fn emit_body_consuming<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>
         }
         if non_simple && (dynamic.0 || emitter.body.scope_keys[parameter_bindings..].iter().any(|key| parameter_reads.contains(key))
             || (parameter_closures && (emitter.body.scope_keys.len() > parameter_bindings || !emitter.declaration_ordinals.is_empty()
-                || statements.iter().any(|s| matches!(s, Statement::FunctionDeclaration(_)))))) {
+                || statements.iter().any(|s| statement_function(s).is_some())))) {
             // Parameter-created closures capture this environment before body
             // vars exist. Body vars/lexicals get a child environment; a var
             // redeclaring a parameter copies its initialized value once.
@@ -3029,7 +3043,7 @@ fn emit_body_consuming<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>
             }
             let mut vars = vars;
             for statement in statements {
-                if let Statement::FunctionDeclaration(f) = statement {
+                if let Some(f) = statement_function(statement) {
                     let id = f.id.as_ref()?;
                     vars.push((emitter.name_indices.get(id.name.as_str()).unwrap(), id.symbol_id.get()?));
                 }
@@ -3050,7 +3064,7 @@ fn emit_body_consuming<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>
         if !eval_lexicals.bindings.is_empty() { emitter.enter_layout(eval_lexicals)?; }
         if !plan {
             for statement in statements {
-                if let Statement::FunctionDeclaration(f) = statement {
+                if let Some(f) = statement_function(statement) {
                     let name = f.id.as_ref()?.name.as_str();
                     if !fields.direct && (f.generator || f.r#async) { emitter.island(f.span.start)?; }
                     else {

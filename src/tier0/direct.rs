@@ -64,7 +64,7 @@ impl PlacementCatalog {
         // Annex B var copies are already part of the emitted root bindings.
         let mut global_declarations: Vec<u32> = if deferred_root { Vec::new() } else {
             root.statements.iter().filter_map(|statement| {
-                let Statement::FunctionDeclaration(function) = statement else { return None };
+                let function = super::statement_function(statement)?;
                 let symbol = function.id.as_ref()?.symbol_id.get()?;
                 Some(catalog.bindings[symbol.index()].name)
             }).collect()

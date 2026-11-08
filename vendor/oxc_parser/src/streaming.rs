@@ -171,7 +171,7 @@ impl Parser<'_> {
     pub fn parse_statement_groups(self, body_starts: &[u32], automatic: bool, count: usize,
         callback: &mut dyn for<'s> FnMut(StatementEvent<'s>),
     ) -> Option<StatementParseReturn> {
-        self.parse_statements_impl(body_starts, automatic, count.clamp(1, 32), callback)
+        self.parse_statements_impl(body_starts, automatic, count.clamp(1, 256), callback)
     }
 
     fn parse_statements_impl(
