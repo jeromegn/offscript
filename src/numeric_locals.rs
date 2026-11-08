@@ -954,6 +954,7 @@ impl Pass<'_> {
                 && matches!(groups[args[0].producer].as_ref(), [W::F64Const(_)]);
             let mut alias_producer = None;
             let element = matches!(w, W::Call(name) if name == "$get_property_or_array_value"
+                || name == "$fs_read_named_property"
                 || jawsm::intrinsics::split_name(name).is_some()
                 || (name == "$fs_call_scalar" && args[0].callee.is_some()
                     && self.calls.get(&Name::from(crate::numeric_returns::CALL)).is_some()));
@@ -1263,11 +1264,20 @@ impl Pass<'_> {
                             || !matches!(name.as_str(), "$sub" | "$mul")
                             || args.iter().any(|v| v.number))
                     {
-                        let representations = [
-                            self.representation(args[0], &mut groups, true),
-                            self.representation(args[1], &mut groups, true),
-                        ];
                         let mask = u8::from(args[0].number) | (u8::from(args[1].number) << 1);
+                        // An equality test of a named property against a
+                        // value not proven a Number (`node.next == null`)
+                        // takes the boxed read: the split would only be
+                        // materialized again by the pair helper.
+                        let equality = matches!(operation(name), Some(W::F64Eq | W::F64Ne));
+                        let split = |value: &Value| !(equality && mask == 0 && matches!(
+                            groups[value.producer].as_ref(),
+                            [W::Call(read)] if read == "$fs_read_named_property"));
+                        let splits = [split(&args[0]), split(&args[1])];
+                        let representations = [
+                            self.representation(args[0], &mut groups, splits[0]),
+                            self.representation(args[1], &mut groups, splits[1]),
+                        ];
                         if representations
                             .iter()
                             .any(|r| matches!(r, Repr::Sum | Repr::Tagged | Repr::Element | Repr::Lazy))
@@ -2073,11 +2083,12 @@ impl Context<'_> {
             .cloned()
             .collect();
         debug_assert!(undefined.iter().all(|n| unboxed.contains(n)));
-        // Pair locals, for plain bodies: the remaining locals whose every
-        // write is a Number, an arithmetic result or another pair local, and
-        // whose every read is definitely assigned. Removing one can
-        // disqualify those it copies.
-        let candidates: NameSet = if self.additions && boxed.is_none() && !tagged_return && views.is_none() {
+        // Pair locals, for plain bodies and guarded inline specializations
+        // (whose boxed parameters are Numbers, never candidates): the
+        // remaining locals whose every write is a Number, an arithmetic
+        // result or another pair local, and whose every read is definitely
+        // assigned. Removing one can disqualify those it copies.
+        let candidates: NameSet = if self.additions && !tagged_return {
             locals
                 .iter()
                 .filter(|(name, ty)| {
