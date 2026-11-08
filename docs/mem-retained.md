@@ -1,78 +1,77 @@
-# Retained-memory lane: repair the layout gate
+# Retained-memory lane: isolate fixed-entry cache corruption coverage
 
-Session baseline: `0e9da0a6`, the required merge of `test262/trunk`.
-The integrator rejected `4633b8af` because
-`lazy::tests::lazy_coalesce_layout_accounting` failed. This follow-up repairs
-that test; it makes no production-code or artifact-format change.
+Baseline: `4e697cf7`; required `git merge test262/trunk` was already up to date.
+This session fixes the reported library gate failure before further memory work.
+No production code, allocator policy, cache format, engine lifetime, or fixed-entry
+lifetime changes. The private-memory targets remain unmet.
 
-## Gate failure and repair
+## Gate repair
 
-The coalescing test compares `Program` against a local pre-coalescing layout.
-The source-lifetime change added `ProgramSources` to `Program`, but omitted it
-from that local comparison. Its one-vector ownership cost therefore consumed
-more than the test's one-alignment-unit allowance for batching flags.
+The gate reported only the failing test name,
+`units::script_record::tests::fixed_entry_wasm_cache_loads_and_repairs_corruption`;
+its log contains no panic detail. The test corrupted the default shared runtime
+cache while other library tests generated the same entries and exercised its
+48-file eviction bound. Either concurrent regeneration or eviction can invalidate
+the test's assumptions. A precompiled distribution can also bypass that cache.
+The log alone does not prove which interference caused this particular failure.
 
-Include the same source-lifetime field in the comparison layout. This preserves
-the existing allowance and continues to catch unexpected coalescing overhead.
-It does not hide the source-ownership cost by increasing that allowance.
-The production source hold, its retained-capacity accounting, and its drop
-behavior remain as shipped in `4633b8af`. No allocation, copy, conversion,
-cache, runtime identity or descriptor format changes in this follow-up.
+Run the existing production-path test in a child process with a process-specific
+cache under this worktree's `target/`. Remove the Test262 cache override and point
+the child's precompiled lookup at an absent directory. This avoids changing the
+parent's environment or process-wide package lookup. Unix now requires a writable
+cache instead of silently skipping coverage. Keep the existing hit/corruption
+assertions and additionally require the repaired file to replay without encoding.
+The child cache is removed on completion. There is no production-path allocation,
+copy, lookup, or retained root added by this test-only change.
 
-## Private-memory attribution already measured
+## Validation
 
-The previous session's matched release-equivalent glibc Bowser probes are in
-`target/private-session/`; compilation is excluded. These are prior measurements,
-not new performance claims for this test-only repair.
+The focused cache test passes once, then in three concurrent wrapper invocations
+(all four parent/child pairs pass; child test bodies take 0.97–1.10 s).
+Command: `scripts/agent-cargo.sh test --lib -- fixed_entry_wasm_cache_loads_and_repairs_corruption --nocapture`.
+`git diff --check` and `scripts/agents.py check --path .` pass.
+Receipts: `target/cache-repair/focused.log`, `repeat-{1,2,3}.log`,
+`agents-check.log`.
+No checkpoint gates, full corpora, or full Test262 are run by this lane.
+No new Test262 directory is required for a test-isolation-only change.
+For continued runtime semantics coverage, the prior selection is
+`built-ins/Function/prototype/toString`.
 
-Print output, physical private dirty in KiB (control / source-release build):
+## Private-memory attribution carried forward
 
-| Mapping | Control | Source-release build |
-| --- | ---: | ---: |
-| Principal malloc arena | 1,864 | 1,876 |
-| Guest memory | 460 | 460 |
-| Executable private pages | 676 | 676 |
-| Other mappings | 436 | 432 |
-| Total | 3,436 | 3,444 |
-| Owned runtime image | 0 | 0 |
+Previous clean-control observations (not new measurements of this patch), KiB:
 
-Logical usable malloc is 1,804,496 / 1,804,760 bytes; arena free capacity is
-270,368 / 269,648 bytes. These overlap physical totals and must not be added.
-Another `malloc_trim(0)` releases no pages. The probe already uses metadata-only
-`RuntimePreparation`. Repeating either proposed change would not improve it.
+| Owner | print output | print teardown/idle | base teardown/idle |
+| --- | ---: | ---: | ---: |
+| Principal malloc arena | 1,872 | 1,012 | 5,352 |
+| Guest Wasm memory | 460 | 0 | 0 |
+| Executable private pages | 672 | 672 | 672 |
+| Other mappings | 436 | 340 | 340 |
+| Total private dirty | 3,440 | 2,024 | 6,364 |
+| Owned runtime image | 0 | 0 | 0 |
 
-Live malloc owners at print output: native module metadata 548,376 bytes;
-native type registry 482,576; manifest 367,672; instance VMContexts 157,552;
-runtime name index 47,896; other Wasmtime 89,344; other host 111,112.
-The instrumented startup phase snapshots reached 3,472 KiB private dirty at
-32,700 KiB RSS; malloc peak was only 8,872 bytes above output live storage.
-This does not rule out transient direct mappings between snapshots.
+At print output, usable live malloc was 1,804,696 bytes and arena free capacity
+273,328 bytes. After teardown: 621,592 live and 1,431,024 free. Base teardown:
+621,432 live and 16,029,424 free. Logical free capacity is not physical residency.
+A separate intrusive stack capture attributed about 622 KB live after teardown:
+manifest 368 KB, native type registry 99 KB, native module metadata 81 KB,
+runtime-name index 48 KB, other host/Wasmtime 26 KB. Earlier startup snapshots
+reached 3,440 KiB private dirty at 32,356 KiB RSS. These do not exclude brief
+mappings between snapshots; peak-minus-exit RSS is not all private startup heap.
+The probe already uses RuntimePreparation, so no owned runtime image remains.
 
-The source-release change removed a 2,662,400-byte malloc mapping after base.js
-teardown. Across three matched runs, paired private-dirty savings were
-1,604–2,784 KiB (median 2,036 KiB). Base preparation peak was unchanged.
-Final seven-run candidate / QuickJS-NG results (wall seconds, peak MiB): print
-.013/.002, 31.2/3.5; base .122/.155, 58.8/35.0; TS .205/.241, 81.8/66.2;
-CLI page .159/.167, 65.1/35.1. Floor targets remain unmet.
+An extra `malloc_trim(0)` released no more pages. The previous disposable-cleanup-
+thread experiment changed base teardown/idle median private dirty from 6,364 to
+6,404 KiB and was rejected. Disabling tcache or lowering the mmap threshold
+changed placement and retention, but neither is a demonstrated default-path fix.
+Earlier detailed receipts remain in `target/private-current/`.
 
-## Validation and handoff
+## Next step
 
-Focused validation: `lazy::tests::lazy_coalesce` passes 4/4 and
-`source_ownership_tests` passes 5/5. The layout reports 200 -> 200 bytes,
-with `LazyOptions` at 88 bytes. `scripts/agents.py check --path .` and
-`git diff --check` pass. Logs: `target/private-followup/`. An initial filter
-placed before `--` was dropped by the wrapper; that unfiltered library run
-was interrupted and replaced by the focused selections above.
-No checkpoint gates, full corpora or full Test262 are run in this session.
-The repair is confined to an existing Rust layout test, so no new runtime
-benchmark or Test262 run is needed to isolate its effect.
-For integrator coverage of the source-release commit, select Test262
-`built-ins/Function/prototype/toString` (previously 160/160 variants at both
-settings, including `FERROSCRIPT_AGENT_TEST_OPTIMIZED=1`).
-
-Next larger lever: profile the live allocations pinning the post-idle malloc
-arena (about 4.6 MiB resident against 0.63 MiB allocated after source release;
-extra trim was ineffective). Startup native metadata/type storage accounts
-for about 1 MiB of live heap. Establish a CPU-neutral storage change before
-implementation; do not trade preparation CPU for savings below 1 MiB.
-Optional engines and fixed entry templates remain resident for process life.
+After the integrator verifies this repair, attribute allocator chunk boundaries
+and free-bin placement around long-lived startup metadata. Investigate isolating
+burst preparation storage from long-lived metadata while preserving pool
+ownership and avoiding output copies. Do not repeat trim-only or owned-image
+changes. Keep optional engines and fixed entries resident for process lifetime.
+Require CPU-neutrality for savings below 1 MiB. No performance or memory win is
+claimed for this test-only handoff, and no new benchmark comparison is warranted.
