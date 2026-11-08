@@ -2620,9 +2620,24 @@ fn emit_body_consuming<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>
         }
     }
     let mut arguments = Arguments { scopes, root: scope_id, arrows: 0, observed: false, captured: false };
+    // The catalog includes implicit arguments references propagated through
+    // arrows. An unused implicit binding proves this scan would find nothing.
+    // Explicitly shadowed/synthetic bindings keep the precise scope walk.
+    let unused_arguments = !arrow && scope_id.and_then(|id| {
+        let scope = fields.scopes.get(id.index())?;
+        fields.functions.get(scope.function as usize).filter(|function| function.scope as usize == id.index()
+            && function.start.byte == span.start && function.end.byte == span.end)
+    }).is_some_and(|function| function.simple_parameters && function.implicit_arguments && !function.needs_arguments);
+    #[cfg(test)]
+    if unused_arguments {
+        arguments.visit_formal_parameters(params);
+        if let Some(statements) = statements { for statement in statements { arguments.visit_statement(statement); } }
+        if let Some(expression) = expression { arguments.visit_expression(expression); }
+        assert!(!arguments.observed && !arguments.captured, "unused arguments catalog proof");
+    }
     // Arrows (including script roots) never own arguments. Every consumer
     // of these facts is guarded by !arrow, so their scan would be unused.
-    let parameter_arguments = if !arrow {
+    let parameter_arguments = if !arrow && !unused_arguments {
         arguments.visit_formal_parameters(params);
         let parameter_arguments = arguments.observed;
         if let Some(statements) = statements { for statement in statements { arguments.visit_statement(statement); }; }

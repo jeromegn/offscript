@@ -2343,6 +2343,7 @@ fn emit_tier0<T: crate::embedding::Host>(
     caller: &mut wasmtime::Caller<'_, T>, runtime: wasmtime::Instance, id: u32, record: u32,
 ) -> std::result::Result<wasmtime::Func, Failure> {
     let _phase = crate::timings::phase("tier0 first-call emission");
+    let started = caller.data().ferroscript().lazy_profiles.is_some().then(std::time::Instant::now);
     let memory = runtime.get_memory(&mut *caller, "memory").context("runtime memory")?;
     let (program, local_id) = {
         let state = caller.data().ferroscript().dynamic.as_ref().unwrap();
@@ -2360,7 +2361,9 @@ fn emit_tier0<T: crate::embedding::Host>(
         .get(candidate.start as usize..candidate.end as usize).context("deferred function range")?;
     let header: [u8; 36] = memory.data(&*caller).get(record as usize..record as usize + 36)
         .context("deferred function header")?.try_into().context("deferred header length")?;
+    let translation_started = started.map(|_| std::time::Instant::now());
     let emitted = crate::tier0::deferred::cached(source, candidate.kind, function.enclosing_strict);
+    let translation_ms = translation_started.map_or(0., |start| start.elapsed().as_secs_f64() * 1000.);
     if let Some(body) = emitted {
         let bound = crate::tier0::deferred::storage_bound(&body);
         let start = unit_arena(caller, memory, bound)?;
@@ -2408,6 +2411,12 @@ fn emit_tier0<T: crate::embedding::Host>(
     }
     // The bytecode request uses the dynamic compiler's existing result type;
     // fs_lazy_enter discards it and reads the published directory record.
+    if let Some(started) = started {
+        let totals = &mut caller.data_mut().ferroscript_mut().lazy_totals;
+        totals.bytecode_requests += 1;
+        totals.bytecode_translation_ms += translation_ms;
+        totals.bytecode_link_ms += started.elapsed().as_secs_f64() * 1000. - translation_ms;
+    }
     runtime.get_func(&mut *caller, "func/fs_tier0_eval_data").context("deferred compiler result").map_err(Into::into)
 }
 

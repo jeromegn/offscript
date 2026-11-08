@@ -770,6 +770,10 @@ impl FunctionCatalog {
     pub fn build<'a>(source: &str, program: &'a Program<'a>, semantic: &Scoping) -> Self {
         Self::build_inner(source, program, semantic, None, false, &[], None).0
     }
+    pub(crate) fn build_native_with_preparsed<'a>(source: &str, program: &'a Program<'a>, semantic: &Scoping,
+        packets: &'a [oxc_ast::preparse::ScopeSummary<'a>]) -> Self {
+        Self::build_inner(source, program, semantic, None, false, packets, None).0
+    }
     /// Preparation also needs names from cold bodies. Borrow and deduplicate
     /// their spellings during the catalog walk; no strings escape the arena.
     pub fn build_native_with_names<'a>(source: &str, program: &'a Program<'a>, semantic: &Scoping) -> (Self, PreparationNames<'a>) {
