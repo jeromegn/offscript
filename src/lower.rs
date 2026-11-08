@@ -7,6 +7,15 @@ use tarnik_ast::{Nullable, StructField, WasmType, WatFunction, WatInstruction as
 use crate::ir::{self, BinaryOp, CompareOp, Expression, ExpressionKind, Program, Statement, Type};
 
 pub fn lower(program: &Program, translator: &mut WasmTranslator) -> Result<Vec<(String, String)>> {
+    lower_with_listings(program, translator, true)
+}
+
+/// Execution-only compilation does not need per-function WAT receipts.
+pub(crate) fn lower_native(program: &Program, translator: &mut WasmTranslator) -> Result<()> {
+    lower_with_listings(program, translator, false).map(|_| ())
+}
+
+fn lower_with_listings(program: &Program, translator: &mut WasmTranslator, listings_needed: bool) -> Result<Vec<(String, String)>> {
     crate::buffers::emit(translator, !program.buffers.is_empty());
     let sites: Vec<_> = program
         .records
@@ -55,7 +64,9 @@ pub fn lower(program: &Program, translator: &mut WasmTranslator) -> Result<Vec<(
     for (index, function) in program.functions.iter().enumerate() {
         let function_wat =
             emit_function(program, function, &format!("typed_fn_{index}"), translator)?;
-        listings.push((function.name.clone(), function_wat.to_string()));
+        if listings_needed {
+            listings.push((function.name.clone(), function_wat.to_string()));
+        }
         translator.module.add_function(function_wat);
     }
     let main = emit_function(program, &program.main, "typed_main", translator)?;
