@@ -1,143 +1,137 @@
-# Small-script lane: first-call metadata
+# Small-script lane: lazy validated RegExp literals
 
-Baseline `c28c5bc0`, after merging `test262/trunk`. One bounded compiler
-optimization; the 1.2x QuickJS-NG first-execution target remains unmet.
+Baseline `943a220e` after merging `test262/trunk`. Network and SPF startup
+improve; the **1.2x first-execution-only target remains unmet**. Network's
+first prepare+run now matches QuickJS-NG. Scheduler remains the largest
+relative preparation+execution gap among the real libraries.
 
 ## Change and cost model
 
-Scheduler makes eight deferred bytecode requests on its first execution.
-Each request rebuilt native descriptor capture lists and source coordinates
-that the bytecode emitter never reads. A dedicated catalog specialization now
-keeps semantic binding/capture flags, arguments analysis, scope ownership and
-class context, while omitting descriptor name collection, capture propagation/
-sorting, native storage classification and source-position conversion.
-The full catalog is a separate compile-time specialization, with no extra
-per-reference runtime branch. Native fallback/promotion uses the original
-program and its ordinary complete catalog.
+Network creates eight HTML-parser RegExp literals during initialization but
+never matches them in this workload. A fresh-realm control with bytecode
+prewarmed still spent 364 us executing network. Sampling that control found
+170/211 self samples (80.6%) in the embedded RegExp engine. This is matcher
+compilation paid by literal creation, not useful matching during startup.
 
-The island plan also built a per-body declaration-to-ordinal hash map whose
-only remaining consumer checked emptiness. It now records one boolean,
-including the parameter/body-environment guard and streamed emitter.
+Tier-zero `Op::RegExp` now creates a record containing validated source,
+flags and a zero matcher handle. Its source has already passed
+`early_errors::options` with full RegExp grammar validation. Constructors
+and legacy/native literal callers keep the original eager validation path.
+On the first match, the existing invalid-handle path compiles the matcher
+and fills capture count/names. The warm successful-match path is unchanged.
+Positive handles evicted from the engine cache use the original recompilation
+path and retain their capture metadata. Reflection and per-object lastIndex
+still use the original source, flags and separate RegExp objects.
 
-No cache, retained source owner, host/Wasm crossing or serialized unit format
-is added. Existing bytecode cache bounds/lifetime are unchanged; no identity
-bump is needed. Remaining costs include reparsing, semantic tables, emission,
-name encoding and the private bytecode copy/relocation required by each realm.
+`groups` and `names` become mutable internal fields; their order and widths
+are unchanged. Shared literal records materialize once on the single JS
+thread. Both the frontend and tiered unit cache identity strings were bumped
+for the changed GC type contract. No new cache or source owner is added.
+Matcher programs retain the existing 1,024-entry / 2 MiB engine cache bounds;
+unused literals avoid those programs, pattern copies and compilation scratch.
+The emitted-body cache used by the diagnostic control remains 256 / 4 MiB.
+
+The probe adds `prewarm-bytecode`: execute once in a disposable realm on the
+same engine, then measure a fresh realm. Priming never opens perf windows.
+JSON acknowledges the control, and the Python driver rejects older probes
+which silently ignore it. `INLINE_PROFILE=1` captures existing compiler
+phases; printing happens after timing and counter disable. Clean comparisons
+remove this variable. Priming borrows the input and drops its realm before
+measurement; samples and phase traces have their existing lifetimes.
 
 ## Persistent-realm comparison
 
-Matched B=baseline, C=candidate, Q=QuickJS-NG. Both Ferro probes use opt-level 3,
-package `"*"`/`jawsm` opt-level 3, thin LTO, debug assertions off, features
-`http-quickjs,test262-cache`; built only with `scripts/agent-cargo.sh`.
-Same fixtures, inert DOM/timers and regex warmup; three compile-only warmups,
-9 alternating batches of 64 scripts, CPU 15 under the host measurement lock.
-No timed I/O, `/proc` timing instrumentation or execution warmup. Medians in us.
-First execution is independently timed after preparation, so its first-sample
-median need not equal the difference of the other two medians.
+B=baseline, C=candidate, Q=QuickJS-NG. Matched Ferro builds: opt-level 3,
+package `"*"`/`jawsm` opt-level 3, thin LTO, debug assertions off,
+features `http-quickjs,test262-cache`, built with `scripts/agent-cargo.sh`.
+Inert DOM/timers and regex seed are common setup. Three compile-only warmups;
+9 alternating batches of 64 scripts, CPU 15 under its measurement lock.
+No execution warmup, diagnostic tracing or timed I/O. Medians in us.
+First execution is timed independently after preparation.
 
 | Source | Bytes | Prepare C/Q | Steady prepare+run C/Q | First prepare+run B/C/Q | First execution B/C/Q |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| print.js | 10 | 8.36/0.82 | 9.11/1.21 | 19.24/19.02/4.30 | 9.33/9.56/3.73 |
-| inline-2k.js | 1,997 | 66.45/29.79 | 80.28/31.68 | 109.69/107.47/32.79 | 34.51/43.68/3.98 |
-| inline-5k.js | 4,727 | 132.62/68.85 | 156.41/73.36 | 187.27/187.30/83.24 | 48.38/50.03/13.32 |
-| inline1.js | 116,974 | 962.22/1722.32 | 1115.88/1714.08 | 1133.41/1167.49/1874.09 | 162.48/159.04/100.56 |
-| spf.js | 38,482 | 1509.97/2202.33 | 1702.06/2334.22 | 2594.11/2391.53/2347.18 | 910.18/904.19/148.80 |
-| scheduler.js | 8,197 | 268.75/399.24 | 344.15/417.64 | 822.27/787.57/477.77 | 538.81/524.68/58.67 |
-| network.js | 14,351 | 558.46/767.48 | 653.40/770.95 | 1203.07/1197.81/837.22 | 633.10/626.14/85.32 |
-| inline0-innertube_context.js | 2,082 | 36.59/23.56 | 41.88/25.31 | 62.05/62.20/26.66 | 22.07/23.11/3.32 |
-| inline0-window.js | 101 | 11.13/1.81 | 12.25/2.09 | 25.19/23.80/2.65 | 11.06/10.94/0.79 |
+| print.js | 10 | 8.17/0.81 | 8.98/1.17 | 17.75/17.93/4.13 | 7.85/7.88/3.04 |
+| inline-2k.js | 1,997 | 65.77/29.50 | 78.82/31.56 | 99.82/95.56/32.54 | 31.69/30.53/3.99 |
+| inline-5k.js | 4,727 | 128.65/68.02 | 149.71/72.82 | 171.36/170.59/78.95 | 48.75/45.16/10.05 |
+| inline1.js | 116,974 | 927.91/1670.21 | 1052.55/1669.05 | 1141.75/1081.82/1746.14 | 148.70/146.73/84.76 |
+| spf.js | 38,482 | 1456.19/2154.94 | 1624.64/2215.33 | 2274.32/1951.88/2245.80 | 796.66/468.54/136.84 |
+| scheduler.js | 8,197 | 253.32/386.55 | 331.38/401.69 | 732.69/737.40/458.89 | 466.72/481.39/53.35 |
+| network.js | 14,351 | 541.68/746.03 | 627.08/745.03 | 1110.96/805.38/807.85 | 568.43/255.09/74.67 |
+| inline0-innertube_context.js | 2,082 | 35.70/23.04 | 40.98/24.47 | 59.76/60.10/25.57 | 20.08/20.01/3.15 |
+| inline0-window.js | 101 | 10.99/1.77 | 11.93/2.02 | 23.43/23.03/2.56 | 10.74/10.35/0.79 |
 
-Scheduler first prepare+run remains 1.65x Q; network 1.43x, SPF 1.02x,
-inline1 0.62x. First-execution-only ratios are worse. Tiny-script timing
-variation is not a target or claimed win. No broad clock-speed claim is made.
+Network first execution falls 55.1%, SPF 41.2%; their first prepare+run falls
+27.5% and 14.2%. Candidate first execution is still about 3.4x Q on both,
+9.0x on scheduler and 1.7x on inline1. No tiny-script improvement is claimed.
 
-Seven interleaved cold counter pairs using `bench/tier0/prepare-measure.py`'s
-acknowledged perf windows (one execution per process, same warmup/setup):
+Seven alternating cold counter triples (one execution per fresh process),
+acknowledged perf windows, CPU 15. Instructions/cycles/faults B/C:
 
-| Source | First instructions B/C | Change | First cycles B/C | First faults B/C |
+| Source | Instructions | Change | Cycles | Faults |
 | --- | ---: | ---: | ---: | ---: |
-| scheduler.js | 3,903,610 / 3,631,616 | -6.97% | 2,541,906 / 2,363,006 | 12 / 12 |
-| network.js | 6,748,618 / 6,678,762 | -1.04% | 2,980,612 / 2,988,989 | 9 / 10 |
-| spf.js | 8,324,680 / 8,211,504 | -1.36% | 4,105,206 / 4,143,084 | 26 / 26 |
+| scheduler.js | 3,631,952 / 3,631,108 | -0.02% | 2,231,620 / 2,219,010 | 14 / 11 |
+| network.js | 6,679,205 / 1,655,288 | -75.22% | 2,769,556 / 1,295,349 | 10 / 6 |
+| spf.js | 8,212,627 / 3,189,050 | -61.17% | 3,643,973 / 2,257,627 | 27 / 23 |
 
-Scheduler cycles fall 7.04%; network/SPF cycle differences are noisy and no
-cycle win is claimed for them. Preparation counters for these scripts stay
-within 0.1%. Linear-memory before/after ranges match across all nine fixtures,
-all modes/batches. Native compilation requests remain zero in the scheduler
-profile. Separate diagnostic profiling attributed 386 -> 354 us to its eight
-translations and 47 -> 55 us to linking; these are not clean latency samples.
+Used-pattern controls: 10,000 tests, 500 named/indexed capture matches, and a
+1 MiB first subject. Instruction changes stay within 0.004%; cycle changes
+within 0.8%. Their faults B/C are 2/2, 9/9, 714/715. No material matching
+regression is measured. Deferred compilation still pays its ordinary work
+when used, with the subject buffer then live; no peak-RSS saving is claimed.
+All primary linear-memory before/after ranges match across all nine fixtures,
+all modes/batches. These ranges exclude the separate RegExp engine memory.
 
-Matched large preparation (3 counter pairs, Bowser configuration):
+## Preparation, process memory and size
 
-| Source | Total instructions B/C | Emitted unit bytes B/C |
-| --- | ---: | ---: |
-| base.js | 929,337,270 / 928,093,272 | 285,282 / 285,282 |
-| typescript.js | 1,412,277,442 / 1,411,258,702 | 355,904 / 355,904 |
+Matched Bowser preparation (3 counter pairs) instructions B/C:
+base 928,138,040 / 928,094,006; TypeScript 1,410,984,803 / 1,411,346,336.
+Changes are under 0.03%; unit bytes stay 285,282 and 355,904.
+Seven paired process-RSS medians B/C, KiB:
+print 32,304/32,572; base 60,800/61,340; TypeScript 84,088/85,292.
+Faults: 1,757/1,769; 10,147/10,184; 18,495/18,504.
+RSS differences are below the host's ~3 MiB noise floor; no saving is claimed.
+CLI text grows 9,380 bytes (+0.012%); probe text 12,076 (+0.023%).
+Data is unchanged; CLI BSS falls 576 bytes, probe BSS grows 192.
 
-CLI-config preparation likewise improves about 0.1% in instructions. Seven
-matched RSS pairs show changes below 0.6 MiB for print/base/TypeScript; no RSS
-saving is claimed. Process faults B/C: 1,851/1,819; 10,298/10,187; 18,569/18,510.
-Inline probe text grows 31,972 bytes (+0.061%); data falls 192 bytes and BSS
-grows 1,024 bytes. The matched CLI text grows 36,568 bytes (+0.047%).
+Provided main probe/CLI resolve to `52039e5e`, older than our matched base.
+That comparison includes trunk/build-feature differences and does not isolate
+this patch. Main/C RSS medians (7 pairs): print 32,304/32,284 KiB,
+base 61,880/62,568; TypeScript 85,908/85,244. Bowser instructions M/C:
+base 895,507,020 / 928,127,418; TypeScript 1,351,642,533 / 1,411,081,383.
+Candidate `vs-quickjs.py` (7 runs, CPU 15): wall F/Q print .015/.002 s,
+base .139/.168, TypeScript .237/.246, page .167/.180. Least RSS MB:
+32.7/3.5, 62.5/35.0, 85.8/66.2, 67.1/35.1. Process faults:
+1,736/260, 10,167/8,631, 18,437/16,664, 11,847/8,680.
+These absolute process numbers are not a causal page-speed or RSS claim.
 
-## Default-feature process comparison
+## Checks and next step
 
-Default-feature probe/CLI built separately with the same optimization flags.
-Reference probe and CLI resolve to `52039e5e`; this older stock comparison
-includes intervening trunk/build differences, so it does not isolate this patch.
-Bowser total preparation instructions M/C (3 pairs): base 895,526,708 /
-928,153,209 (+3.64%); TypeScript 1,351,765,543 / 1,411,267,104 (+4.40%).
-The matched current-base control above instead improves by about 0.1%.
-Seven paired RSS medians M/C: print 29,396/29,224 KiB, base 59,164/59,932,
-TypeScript 83,040/83,652. No process-memory improvement is claimed.
+- Filtered independent corpus at inf: three files, both compiler settings,
+  6/6 cases, zero native compilation and zero regressions, including 1 MiB
+  capture, named groups/indices, replacement, split, matchAll, reflection,
+  independent lastIndex, cache eviction, compile(), and early invalid grammar.
+- Encode-checked corpus at 2: same 6/6, 32 interpreter entries, 8 native
+  compilations, zero failures. Both selections rerun after the large case.
+- Test262 `language/literals/regexp` and `built-ins/RegExp/prototype/exec`:
+  638/638 variants pass with optional optimization off, then 638/638 on.
+- Native CLI `--link whole` and `--link runtime`: both print the exact
+  regression output. `scripts/agents.py check --path .` passes.
 
-`vs-quickjs.py`, CPU 15, two 7-run blocks (M=stock main, C=stock candidate,
-Q=QuickJS-NG in the candidate block). Wall medians; least RSS, as the tool reports:
+The attempted `js_regressions` Cargo build hit its 4 GiB scope limit. A
+one-job retry began building auxiliary CLI bins and was stopped in favor of
+the focused library corpus. No full js_regressions/lib/corpus/checkpoint gate
+is claimed. The integrator should gate the two Test262 directories above.
 
-| Workload | Wall seconds M/C/Q | Peak RSS MB M/C/Q | Process faults M/C/Q |
-| --- | ---: | ---: | ---: |
-| prepare print(0) | .014/.015/.003 | 32.4/29.0/3.5 | 1,690/1,840/259 |
-| prepare base.js | .143/.140/.169 | 61.3/58.6/35.0 | 10,192/10,225/8,630 |
-| prepare typescript.js | .249/.245/.255 | 85.1/81.4/66.2 | 18,389/18,552/16,665 |
-| page prepare+run | .176/.181/.210 | 64.2/65.7/35.1 | 11,705/11,757/8,682 |
+Next: scheduler still pays first-call parser/scope/emitter work. A diagnostic
+split before this patch measured about 181 us parsing, 55 us semantics,
+30 us catalog and 77 us emission. Semantic capacity hints saved only a few
+microseconds and were reverted. Investigate reuse of validated compact scope
+facts for called startup factories, with explicit retention bounds. Further
+RegExp work will not address scheduler; its prewarmed-code execution is ~109 us.
+Sampling used 500,000-cycle periods to avoid throttling into FIFO overhead.
 
-Q page wall time varied .184-.210 s between blocks; no causal process latency
-win is claimed. Matching-feature controls, not these stock comparisons, support
-the compiler change. Earlier HTTP-enabled process measurements remain diagnostic.
-
-## Checks and scope
-
-- Deferred unit selection: 7/7 pass, including a full/reduced catalog oracle
-  over captures, arguments aliases/shadows, defaults, patterns, Unicode,
-  arrows, methods and constructors, in eager/preparsed and strict/sloppy modes.
-  It compares relocated bytes, names and creator environments.
-- Filtered independent corpus at inf: 12 cases (both compiler settings),
-  zero regressions, zero unchanged off failures; asserts no native compilation.
-- Filtered encode-checked corpus at 2: 12 cases, 154 interpreter entries,
-  66 native compilations, zero failures (both compiler settings).
-- Test262 at inf: `language/arguments-object` and
-  `annexB/language/function-code`: 619/619 optional passes off, then 619/619 on.
-- Default-feature optimized Test262 rerun: the same 619/619 pass.
-- `scripts/agents.py check --path .`: passes.
-
-A filter mistakenly passed before `--` started the broader HTTP-enabled lib
-selection; it was stopped and corrected. That incomplete run reported failures
-in one async-lowering test, two feature-source tests and five HTTP diagnostic/
-compatibility tests. They were not baseline-triaged, and no full-lib result is
-claimed. Its log is `test-unintended-stopped.log`; focused receipts above are
-from the corrected commands. The two feature-source tests also pass in the
-previous default-feature unit binary (`check-prior-unit.log`), which is a
-different build configuration and does not baseline-triage the HTTP failures. No full corpus or checkpoint gate was run.
-
-Evidence in `target/inline-first-run/`: `compare/{results,fixtures}.json`,
-`counters.json`, `prepare-matched/results.json`, `rss-matched.json`, `size.txt`,
-`test-deferred.log`, `check-{independent-inf,corpus-2}.log`,
-`test262-{unoptimized,optimized,stock-optimized}.log`, `prepare-stock/results.json`,
-`rss-stock.json`, `vsq-{stock,main}.log`, build logs and `measure*.sh`/`checks.sh`.
-
-Next: isolate parser vs semantic vs emitter work inside the remaining ~354 us
-of scheduler translation. Reusing validated compact scope facts for called
-startup factories is the likely larger opportunity; preserve preparation/RSS
-bounds and captured-binding layouts. About 120 us also remains outside the
-translation/link profile; isolate that execution work separately. This reduction does not
-bring first execution near 1.2x Q.
+Evidence: `target/inline-execution/` contains `compare-candidate/results.json`,
+`counters-candidate.json`, `counters-large.json`, `runtime-profile.json`,
+`screen.json`, `{rss,prepare}-matched*`, `{rss,prepare}-candidate-main*`,
+`vsq-candidate.log`, `size-candidate.txt`, check/Test262 logs and driver scripts.
