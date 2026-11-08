@@ -15,6 +15,12 @@ pub struct State {
 /// with lazy profiling; unlike detailed history these counters are not capped.
 #[derive(Clone, Copy, Debug, Default, serde::Serialize)]
 pub struct LazyTotals {
+    /// First-call interpreter bytecode requests, including cached bodies.
+    pub bytecode_requests: u64,
+    /// Time spent looking up or emitting interpreter bytecode.
+    pub bytecode_translation_ms: f64,
+    /// Remaining first-call bytecode placement and registration time.
+    pub bytecode_link_ms: f64,
     pub compilations: u64,
     /// Batches requested by a bytecode function reaching its call threshold.
     pub heat_promotions: u64,

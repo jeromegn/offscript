@@ -1,134 +1,99 @@
-# Small-script lane: in-process comparison and packed script data
+# Small-script lane: arguments alias repair
 
-Baseline: `3863e959`, after the required `git merge test262/trunk`.
-One deliverable: a repeatable QuickJS-NG comparison and an arena-reuse linker path.
-**The lane is still outside 1.5x on real small scripts.** Larger preparation is
-competitive; tiny-script linking and config-literal preparation remain targets.
+Baseline `b5cd9b66`, after `git merge test262/trunk` (already up to date).
+This session repairs the `51828d27` gate regression. The first-execution
+1.2x QuickJS-NG target remains unmet; no new speed or RSS win is claimed.
 
-## Fair comparison
+## Cause and fix
 
-`examples/tier0_inline.rs` links the vendored QuickJS-NG library through the
-existing `http-quickjs` feature. Both engines own one persistent runtime/realm,
-compile the same source repeatedly, and release temporary compilation handles
-inside each window. Each execution uses a local Wasmtime `RootScope` so discarded
-completion objects are unrooted too. QuickJS uses `JS_Eval(COMPILE_ONLY)`, then frees the value;
-run mode consumes it with `JS_EvalFunction` and frees the result. Ferroscript
-includes its required owned source copy, compilation, module lookup, and link.
+Oxc can represent Annex B’s root var copy for a block/switch function named
+`arguments` as a function symbol. The catalog recognized only variable
+symbols as aliases of implicit arguments. It therefore missed references,
+including captures, to the arguments object. This invalidated the bytecode
+unused-arguments shortcut and omitted mapped-arguments setup in native code.
 
-File I/O, engine creation, inert DOM/timer setup, and a regex warmup are outside
-windows. Compiler warmups compile three copies without executing the input.
-Consequently the first run sample measures first top-level execution; subsequent
-runs can skip library initialization. Execution is synchronous; jobs/timers are
-not drained. `FERROSCRIPT_TIMINGS` is rejected because its `/proc` instrumentation
-swamps these windows. Optional `INLINE_PROFILE=1` reports bounded lazy telemetry.
+The catalog now also recognizes root function symbols as aliases when the
+implicit binding exists and the symbol is not a parameter. Lexical/parameter
+shadowing remains explicit. Both emitters consume the corrected existing facts;
+the bytecode proof oracle remains enabled in tests. The small function bodies
+reproduce the issue without cold-child summaries.
 
-The driver regenerates the exact previous 1,997/4,727-byte synthetic fixtures,
-four complete YouTube sources, and two literal-preserving `inline0.js` slices.
-It records sizes and SHA-256s in `fixtures.json`. `INNERTUBE_CONTEXT` retains the
-original property/value bytes with a repaired `ytcfg.set({...})` wrapper; the
-101-byte slice is the original two window-dimension statements.
+The new regression covers object identity, mapped mutation, captures, block/
+switch/nested declarations, lexical and var shadows, body functions and
+non-simple parameters. The alias shape causes the reported catalog-proof
+panics and throws in the matched non-test baseline; the fixed harness and Q pass.
 
-Build through `scripts/agent-cargo.sh`: profile overrides `opt-level=3`,
-`lto="thin"`, `debug-assertions=false`, package `"*"` and `jawsm` opt-level 3;
-features `http-quickjs`. The wrapper supplies `test262-cache` and its usual
-incremental settings. Baseline and candidate used identical settings.
+The fix changes a flag mask in the existing arguments-reference walk. It
+adds no scan, allocation, copy, map, wrapper, cache or retained state. Necessary
+arguments objects/mapping now materialize for the affected observable uses.
+Runtime WAT and serialized unit layout are unchanged; no cache identity bump.
 
-```sh
-flock /data/ferro-agents/tools/.measure-cpu-14.lock \
-  python3 bench/tier0/inline-compare.py --cpu 14 \
-  --work target/inline-compare/scoped-repeat --repeat 128 \
-  --probe target/inline-compare/tier0_inline-packed \
-  --reference target/inline-compare/tier0_inline-baseline
-```
+## Matched persistent-realm comparison
 
-Nine alternating-order process batches, 128 timed scripts per process, CPU 14.
-Medians in microseconds. Triples are baseline / packed / QuickJS-NG; the final
-column is packed / QuickJS first execution. No startup work is amortized into
-these numbers, except the actual first execution of the measured script.
+Baseline/fixed probes differ only in this catalog correction. Both use
+opt-level 3, package `"*"` and `jawsm` opt-level 3, thin LTO, debug assertions
+off, features `http-quickjs,test262-cache`; built with `scripts/agent-cargo.sh`.
+Same inert DOM/timer setup and regex warmup, three compile-only warmups,
+no timed I/O or instrumentation. Two alternating rounds (7 + 9 batches) of 64
+scripts; CPU 15 under its host measurement lock. Clock samples varied between
+rounds, so the table pools all 16 batches and makes no causal latency claim.
+Medians in microseconds; B=baseline, C=fixed, Q=QuickJS-NG. First execution
+is measured separately from preparation.
 
-| Source | Bytes | Prepare B/P/Q | Prepare + run B/P/Q | First run P/Q |
-| --- | ---: | ---: | ---: | ---: |
-| print(0) | 10 | 19.03/14.74/1.30 | 20.53/15.70/1.93 | 30.00/6.74 |
-| synthetic functions | 1,997 | 107.17/102.32/47.66 | 116.44/125.73/51.05 | 172.47/49.09 |
-| synthetic functions | 4,727 | 218.03/210.95/111.39 | 239.59/249.69/121.11 | 299.25/127.53 |
-| inline1.js | 116,974 | 1512.05/1482.61/3087.90 | 1703.46/1741.37/3257.28 | 1634.30/3287.34 |
-| spf.js | 38,482 | 2213.09/2247.07/3285.27 | 2545.91/2624.72/3456.75 | 3751.51/3247.79 |
-| scheduler.js | 8,197 | 378.20/406.19/624.10 | 479.48/491.52/615.80 | 1431.95/631.08 |
-| network.js | 14,351 | 804.22/800.23/1131.34 | 910.85/932.73/1158.08 | 1816.49/1271.35 |
-| inline0 context slice | 2,082 | 60.40/56.33/39.50 | 69.68/69.90/42.92 | 110.71/44.10 |
-| inline0 window slice | 101 | 23.22/17.96/2.94 | 25.28/20.08/3.32 | 39.27/3.75 |
+| Source | Bytes | Prepare C/Q | Steady prepare+run C/Q | First prepare+run B/C/Q | First execution B/C/Q |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| print(0) | 10 | 8.28/0.79 | 9.08/1.19 | 17.34/17.32/4.15 | 8.08/8.21/3.28 |
+| synthetic 2 KiB | 1,997 | 65.63/29.33 | 79.02/31.19 | 102.53/100.02/32.02 | 35.14/35.37/4.00 |
+| synthetic 4.7 KiB | 4,727 | 127.91/67.57 | 152.44/71.56 | 172.76/178.91/80.84 | 48.24/49.63/13.05 |
+| inline1.js | 116,974 | 957.65/1670.51 | 1063.07/1666.44 | 1094.73/1127.77/1749.52 | 141.98/139.59/83.25 |
+| spf.js | 38,482 | 1424.33/2122.71 | 1589.37/2184.64 | 2234.34/2229.08/2186.06 | 818.13/792.99/125.37 |
+| scheduler.js | 8,197 | 248.04/370.95 | 325.80/394.37 | 750.72/776.88/450.90 | 492.98/506.16/47.65 |
+| network.js | 14,351 | 534.70/736.59 | 629.40/736.89 | 1143.91/1153.88/799.81 | 580.33/626.48/72.82 |
+| inline0 context slice | 2,082 | 36.15/23.15 | 42.17/24.87 | 60.18/65.34/25.86 | 20.92/20.57/3.24 |
+| inline0 window slice | 101 | 11.13/1.72 | 12.22/1.97 | 23.36/22.71/2.54 | 9.79/10.07/0.75 |
 
-Two scoped batches (64 and 128 scripts) saved 3.9–5.3 µs, or 17–23%, on the
-real 101-byte preparation. Config timing varied across batches; no stable config
-latency improvement is claimed. Config execution and scheduler first execution
-still exceed 1.5x QuickJS. Diagnostic first runs of scheduler/network reported
-zero native lazy compilations: profile startup helpers/interpreter execution next.
-The initial unseeded network result included regex-engine startup and is invalid
-for this warm-engine comparison. Earlier unscoped timing batches are superseded.
+Scheduler first prepare+run is 1.72x Q; network 1.44x. SPF is 1.02x,
+inline1 0.64x. First-execution-only costs remain much higher than Q.
+Clock differences between B/C are not claimed as wins. Five interleaved cold
+counter pairs, using `bench/tier0/prepare-measure.py` with perf control windows:
 
-## Arena change and memory accounting
-
-Previously every independent link grew memory by at least 64 KiB and abandoned
-unused arena capacity. The linker now checks the entire data + key-table size
-against the runtime's current free arena tail, using existing 256-byte-aligned
-placement. Runtime-created names advance that same bump pointer. It packs only
-when everything fits inside already allocated memory; otherwise fresh-page
-allocation is unchanged. Canonicalization, relocation, namespace binding, and
-registration still use the selected physical base through the existing path.
-
-No new cache, heap representation, persistent field, retained root, or copy is
-introduced. Two cached global reads and checked arithmetic replace avoidable
-memory growth. Module/unit formats and cache identities are unchanged. CLI size
-increased 520 bytes (97,538,792 -> 97,539,312); preparation probe grew 760 bytes.
-
-Five interleaved perf pairs, compile-only, warmed persistent realms:
-
-| Source / repeats | Linear-memory growth B/P | Window faults B/P | Instructions/script B/P |
+| Source | Prepare instructions B/C | First execution instructions B/C | First execution faults B/C |
 | --- | ---: | ---: | ---: |
-| print / 4,096 | 256 MiB / 1 MiB | 4,833 / 993 | 106,527 / 106,667 |
-| window slice / 4,096 | 256 MiB / 2 MiB | 4,836 / 1,250 | 142,500 / 142,540 |
-| context slice / 256 | 16 MiB / 1.1875 MiB | 546 / 354 | 429,531 / 429,818 |
-| synthetic 2 KiB / 256 | 16 MiB / 0.875 MiB | 496 / 469 | 744,999 / 745,171 |
+| scheduler.js | 2,620,009 / 2,623,821 | 3,903,661 / 3,904,016 | 16 / 16 |
+| network.js | 5,170,684 / 5,173,932 | 6,749,007 / 6,747,584 | 13 / 13 |
+| spf.js | 14,894,998 / 14,891,531 | 8,324,460 / 8,323,755 | 30 / 29 |
 
-These are accessible linear-memory capacities, distinct from Wasmtime's reserved
-address space and the GC heap. Instruction counts are nearly flat; the benefit
-is fewer faults, less retained capacity, and less kernel work.
-`rss-measure.py`, nine process pairs with 4,096 window-slice preparations:
-least peak RSS 48,920 -> 34,596 KiB; median process faults 7,148 -> 3,540;
-user/sys CPU 81.05/32.30 -> 75.39/15.89 ms. Print stress RSS is
-48,860 -> 33,700 KiB. Each process includes fixed startup and eventual Store drop.
-This is a many-script stress result; no standalone small-process RSS win is claimed.
-Per-script Wasmtime instances/globals, lazy descriptors, source/bytecode storage,
-key vectors, and the data copy remain; capacity is released with the Store.
+Preparation instructions stay within 0.15%; first execution within 0.03%.
+Linear-memory before/after ranges match B/C for all nine fixtures in all three
+modes. Comparison executable section sizes are identical: 52,835,295 text,
+815,152 data, 2,143,624 BSS bytes. No resident-memory saving is claimed.
 
-## Large-workload checks and handoff
+## Checks
 
-Matching-build `prepare-measure.py`, three pairs: Bowser base instructions
-944.637M -> 944.891M (+0.027%); TypeScript 1424.300M -> 1424.570M (+0.019%).
-Supplied main symlinks resolved to older `92eb6800`: base 919.449M -> 945.006M,
-TypeScript 1386.247M -> 1424.492M. Those cross-revision/build differences are not
-this patch's effect. Against supplied main, seven RSS pairs gave base
-63,152 -> 64,144 KiB / 10,711 -> 10,655 faults; TypeScript
-87,408 -> 88,492 KiB / 18,855 -> 18,828 faults. RSS deltas are below host noise.
+- Original binary: both reported files plus the new regression fail in both
+  compiler settings: six catalog-proof panics. Final focused threshold-2 run:
+  six cases, 30 native compilations, zero failures.
+- Non-test matched baseline throws on the new regression; fixed probe and Q pass.
+- Full independent corpus at inf: 1,074 cases, zero regressions, no unchanged
+  off failures. Both compiler settings; asserts no below-threshold native work.
+- Encode-checked full tier0 corpus at 2: 1,074 cases, 14,889 interpreter
+  entries, 5,291 native compilations, zero failures; both compiler settings.
+- Ordinary module regression, default/unoptimized: 2/2 pass.
+- Test262 at inf, `annexB/language/function-code` and
+  `language/arguments-object`: 619/619 pass with optional passes off, then
+  619/619 with passes on.
+- `scripts/agents.py check --path .`: passes.
 
-Matched page runs (runtime warm, units cold) were noisy and repeated: nine-pair
-wall medians 236.6 -> 208.0 ms, then 248.0 -> 257.3 ms. Instructions stayed
-within 0.01%; RSS was approximately 68,100 KiB in both builds, faults within 18.
-No page wall-time or RSS improvement is claimed. The separate seven-run
-`vs-quickjs.py` candidate check gave base 146/171 ms, TypeScript 245/248 ms,
-page 189/185 ms (F/Q); page RSS remained 66.5/35.1 MiB.
+Full corpora were rerun only because the integrator explicitly requested them
+for this regression. No checkpoint gate, full Test262 or protected files changed.
 
-Correctness: packing test passes eight optimized/unoptimized, threshold 2/inf,
-prelinked/interleaved combinations, including an 80 KiB fallback between small
-links. Three existing lazy relocation/metadata tests, cross-realm native reuse
-with GC, and two shared-entry completion/reentry tests pass. Test262 selections
-`language/global-code` and `language/eval-code`: 529/529 with optional passes off,
-then 529/529 with passes on, threshold 2. The ordinary unoptimized JS regression passes (1/1),
-recorded in `target/inline-compare/test-js-packed.log`.
+Raw evidence: `target/catalog-fix/{repro-existing,release-baseline-regression,
+release-ferro-final,corpus-2,independent-inf,js-regression,test262-unoptimized,
+test262-optimized}.log`, `compare-combined.json`, `compare/fixtures.json`,
+`counters.json`; builds in `build-baseline.log`, `build-fixed-final.log`,
+`build-cli-final.log`.
 
-Raw evidence is under `target/inline-compare/`: `scoped-repeat/results.json`,
-`interleaved-scoped/results.json`, `counters.json`, `rss-retained-scoped.json`, `preparation-{current,main}/results.json`,
-`rss-main.json`, `page-{current,repeat}/result.json`, and `vsq-packed/vs-quickjs.json`.
-Next: reduce the remaining per-script instance/import cost and profile the
-config frontend and scheduler's first-run namespace helpers. Preserve the
-current larger-script fast paths; this session does not meet 1.5x everywhere.
+Next: resume profiling first execution of real scripts. The previous evidence
+points to regex compilation/matching and allocation in network, and rebuilding
+scope/catalog data plus eight host emission requests in scheduler. Keep the
+persistent-realm harness and isolate those costs before adding caches.
