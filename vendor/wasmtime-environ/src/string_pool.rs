@@ -1,8 +1,6 @@
 //! Simple string interning.
 
 use crate::{error::OutOfMemory, prelude::*};
-#[cfg(feature = "std")]
-use alloc::sync::Arc;
 use core::{fmt, hash::BuildHasher, num::NonZeroU32};
 
 /// An interned string associated with a particular string in a `StringPool`.
@@ -33,120 +31,23 @@ pub struct StringPool {
     index: hashbrown::HashTable<Atom>,
     hasher: hashbrown::DefaultHashBuilder,
 
-    /// Deserialized names use artifact ranges or compact owned storage.
+    /// Deserialized names share one immutable allocation in Atom order.
     packed: Option<PackedStrings>,
     /// Names inserted later retain independent immutable storage.
     strings: TryVec<Box<str>>,
 }
 
-// The owner is retained only by pools whose borrowed strings are inside it.
-#[cfg(feature = "std")]
-type Source = Arc<dyn AsRef<[u8]> + Send + Sync>;
-
-#[cfg(feature = "std")]
-std::thread_local! {
-    static SOURCE: std::cell::RefCell<Option<Source>> = const { std::cell::RefCell::new(None) };
-}
-
-enum PackedStrings {
-    Owned {
-        text: Box<str>,
-        ends: TryVec<usize>,
-    },
-    #[cfg(feature = "std")]
-    Mapped {
-        source: Source,
-        ranges: TryVec<(u32, u32)>,
-    },
+struct PackedStrings {
+    text: Box<str>,
+    ends: TryVec<usize>,
 }
 
 impl PackedStrings {
-    fn len(&self) -> usize {
-        match self {
-            Self::Owned { ends, .. } => ends.len(),
-            #[cfg(feature = "std")]
-            Self::Mapped { ranges, .. } => ranges.len(),
-        }
-    }
-
     fn get(&self, index: usize) -> &str {
-        match self {
-            Self::Owned { text, ends } => {
-                let start = index.checked_sub(1).map_or(0, |previous| ends[previous]);
-                &text[start..ends[index]]
-            }
-            #[cfg(feature = "std")]
-            Self::Mapped { source, ranges } => {
-                let (start, end) = ranges[index];
-                // SAFETY: the deserializer supplied an &str for this range,
-                // and with_deserialization_source requires stable, immutable
-                // bytes for as long as any pool retains the owner.
-                unsafe {
-                    core::str::from_utf8_unchecked(
-                        &source.as_ref().as_ref()[start as usize..end as usize],
-                    )
-                }
-            }
-        }
-    }
-}
-
-// Starts with borrowed ranges when a native artifact is available. Any
-// non-borrowing or unrelated input switches to independent owned storage.
-struct DecodeStrings {
-    text: TryString,
-    ends: TryVec<usize>,
-    #[cfg(feature = "std")]
-    mapped: Option<(Source, TryVec<(u32, u32)>)>,
-}
-impl DecodeStrings {
-    fn new() -> Self {
-        Self {
-            text: TryString::new(),
-            ends: TryVec::new(),
-            #[cfg(feature = "std")]
-            mapped: SOURCE
-                .with(|slot| slot.borrow().clone())
-                .map(|source| (source, TryVec::new())),
-        }
-    }
-
-    fn append(&mut self, s: &str, borrowed: bool) -> Result<(), OutOfMemory> {
-        #[cfg(feature = "std")]
-        if let Some((source, ranges)) = &mut self.mapped {
-            let bytes: &[u8] = source.as_ref().as_ref();
-            if borrowed {
-                if let Some(start) = (s.as_ptr() as usize).checked_sub(bytes.as_ptr() as usize) {
-                    if let Some(end) = start.checked_add(s.len()).filter(|&end| end <= bytes.len())
-                    {
-                        if let (Ok(start), Ok(end)) = (u32::try_from(start), u32::try_from(end)) {
-                            return ranges.push((start, end));
-                        }
-                    }
-                }
-            }
-            for &(start, end) in ranges.iter() {
-                let text = core::str::from_utf8(&bytes[start as usize..end as usize])
-                    .expect("mapped string pool UTF-8");
-                self.text.push_str(text)?;
-                self.ends.push(self.text.len())?;
-            }
-            self.mapped = None;
-        }
-        let _ = borrowed;
-        self.text.push_str(s)?;
-        self.ends.push(self.text.len())
-    }
-
-    fn finish(self) -> Result<PackedStrings, OutOfMemory> {
-        #[cfg(feature = "std")]
-        if let Some((source, ranges)) = self.mapped {
-            return Ok(PackedStrings::Mapped { source, ranges });
-        }
-        Ok(PackedStrings::Owned {
-            text: self.text.into_boxed_str()?,
-            ends: self.ends,
-        })
+        let start = index
+            .checked_sub(1)
+            .map_or(0, |previous| self.ends[previous]);
+        &self.text[start..self.ends[index]]
     }
 }
 
@@ -176,16 +77,9 @@ impl TryClone for StringPool {
     fn try_clone(&self) -> Result<Self, OutOfMemory> {
         let mut new_pool = StringPool::new();
         if let Some(packed) = &self.packed {
-            new_pool.packed = Some(match packed {
-                PackedStrings::Owned { text, ends } => PackedStrings::Owned {
-                    text: text.try_clone()?,
-                    ends: ends.try_clone()?,
-                },
-                #[cfg(feature = "std")]
-                PackedStrings::Mapped { source, ranges } => PackedStrings::Mapped {
-                    source: source.clone(),
-                    ranges: ranges.try_clone()?,
-                },
+            new_pool.packed = Some(PackedStrings {
+                text: packed.text.try_clone()?,
+                ends: packed.ends.try_clone()?,
             });
         }
         new_pool.strings = self.strings.try_clone()?;
@@ -265,17 +159,16 @@ impl<'de> serde::de::Deserialize<'de> for StringPool {
 
                 let mut pool = StringPool::new();
 
-                struct Append<'a>(&'a mut DecodeStrings);
+                // Decode directly into contiguous storage. `visit_str` also
+                // handles non-borrowing formats, so no input lifetime escapes.
+                struct Append<'a>(&'a mut TryString);
                 impl<'de> serde::de::Visitor<'de> for Append<'_> {
                     type Value = ();
                     fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
                         f.write_str("an interned string")
                     }
                     fn visit_str<E: serde::de::Error>(self, s: &str) -> Result<(), E> {
-                        self.0.append(s, false).map_err(E::custom)
-                    }
-                    fn visit_borrowed_str<E: serde::de::Error>(self, s: &'de str) -> Result<(), E> {
-                        self.0.append(s, true).map_err(E::custom)
+                        self.0.push_str(s).map_err(E::custom)
                     }
                 }
                 impl<'de> serde::de::DeserializeSeed<'de> for Append<'_> {
@@ -287,19 +180,18 @@ impl<'de> serde::de::Deserialize<'de> for StringPool {
                         d.deserialize_str(self)
                     }
                 }
-                let mut decoded = DecodeStrings::new();
+                let mut text = TryString::new();
+                let mut ends = TryVec::new();
                 if let Some(len) = seq.size_hint() {
-                    #[cfg(feature = "std")]
-                    if let Some((_, ranges)) = &mut decoded.mapped {
-                        ranges.reserve(len).map_err(A::Error::custom)?;
-                    } else {
-                        decoded.ends.reserve(len).map_err(A::Error::custom)?;
-                    }
-                    #[cfg(not(feature = "std"))]
-                    decoded.ends.reserve(len).map_err(A::Error::custom)?;
+                    ends.reserve(len).map_err(A::Error::custom)?;
                 }
-                while let Some(()) = seq.next_element_seed(Append(&mut decoded))? {}
-                pool.packed = Some(decoded.finish().map_err(A::Error::custom)?);
+                while let Some(()) = seq.next_element_seed(Append(&mut text))? {
+                    ends.push(text.len()).map_err(A::Error::custom)?;
+                }
+                pool.packed = Some(PackedStrings {
+                    text: text.into_boxed_str().map_err(A::Error::custom)?,
+                    ends,
+                });
                 pool.reserve_index(pool.len()).map_err(A::Error::custom)?;
                 for i in 0..pool.len() {
                     let atom = Atom::new(i);
@@ -326,31 +218,6 @@ impl<'de> serde::de::Deserialize<'de> for StringPool {
 }
 
 impl StringPool {
-    /// Deserialize pools inside `f` using ranges into `source` when the
-    /// deserializer lends strings from that source. Other inputs are copied.
-    /// Nested scopes and unwinding restore the previous source. Each pool
-    /// retains its own owner; no input lifetime is extended or erased.
-    ///
-    /// # Safety
-    ///
-    /// Every call to `source.as_ref()` must return the same byte slice, and
-    /// those bytes must stay immutable until the last clone of `source` is
-    /// dropped. Deserialized strings are checked once, then read as UTF-8.
-    #[cfg(feature = "std")]
-    pub unsafe fn with_deserialization_source<R>(
-        source: Arc<dyn AsRef<[u8]> + Send + Sync>,
-        f: impl FnOnce() -> R,
-    ) -> R {
-        struct Restore(Option<Source>);
-        impl Drop for Restore {
-            fn drop(&mut self) {
-                SOURCE.with(|slot| *slot.borrow_mut() = self.0.take());
-            }
-        }
-        let _restore = Restore(SOURCE.with(|slot| slot.borrow_mut().replace(source)));
-        f()
-    }
-
     /// Create a new, empty pool.
     pub fn new() -> Self {
         Self::default()
@@ -443,7 +310,7 @@ impl StringPool {
     }
 
     fn packed_len(&self) -> usize {
-        self.packed.as_ref().map_or(0, |packed| packed.len())
+        self.packed.as_ref().map_or(0, |packed| packed.ends.len())
     }
 
     fn all_strings(&self) -> impl Iterator<Item = &str> {

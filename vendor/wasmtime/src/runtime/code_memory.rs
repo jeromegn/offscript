@@ -50,13 +50,6 @@ pub struct CodeMemory {
     wasm_bytecode_ends: Range<usize>,
 }
 
-// The metadata section has the same lifetime as this immutable native image.
-impl AsRef<[u8]> for CodeMemory {
-    fn as_ref(&self) -> &[u8] {
-        self.wasmtime_info()
-    }
-}
-
 impl Drop for CodeMemory {
     fn drop(&mut self) {
         // If there is a custom code memory handler, restore the
