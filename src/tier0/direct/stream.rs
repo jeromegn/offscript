@@ -6,14 +6,31 @@ use super::super::{stream_catalog, stream_emit::ListEmitter, stream_scope};
 use oxc_syntax::scope::ScopeId;
 use std::hash::BuildHasher;
 
+// A context keeps the originating list until whole-list binding resolution.
+// Pack the optional scope just like Capture; originating lists share the
+// catalog's 32-bit index space. These keys never enter Prepared.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct ContextCapture {
+    name: u32,
+    scope: u32,
+    list: u32,
+}
+impl ContextCapture {
+    fn new(name: u32, scope: Option<u32>, list: usize) -> Self {
+        Self { name, scope: scope.map_or(0, |id| id.checked_add(1).expect("catalog index overflow")), list: list as u32 }
+    }
+    fn scope(self) -> Option<u32> { self.scope.checked_sub(1) }
+}
+const _: () = assert!(std::mem::size_of::<ContextCapture>() == 12);
+
 struct Linker {
     catalog: PlacementCatalog,
     // The catalog owns each spelling once. Buckets hold only its stable ID;
     // compare through the catalog so hash collisions preserve name identity.
     names: hashbrown::HashTable<u32>,
     name_hasher: foldhash::fast::RandomState,
-    contexts: Vec<HashSet<(u32, Option<u32>, usize)>>,
-    capture_lists: Vec<usize>,
+    contexts: Vec<HashSet<ContextCapture>>,
+    capture_lists: Vec<u32>,
     local_names: Vec<u32>,
     scope_ids: Vec<u32>,
     function_ids: Vec<u32>,
@@ -103,7 +120,7 @@ impl Linker {
             let captures = &local.captures[f.captures.start as usize..f.captures.end as usize];
             if context || global < summary.lists.len() {
                 for capture in captures {
-                    self.contexts[global].insert((names[capture.name as usize], capture.scope().map(|id| scope_ids[id as usize]), list));
+                    self.contexts[global].insert(ContextCapture::new(names[capture.name as usize], capture.scope().map(|id| scope_ids[id as usize]), list));
                 }
                 let prior = &self.catalog.functions[global];
                 macro_rules! merge { ($($field:ident),*) => { $(record.$field |= prior.$field;)* }; }
@@ -123,7 +140,7 @@ impl Linker {
                 let start = self.catalog.captures.len() as u32;
                 self.catalog.captures.extend(captures.iter().map(|capture| Capture::new(names[capture.name as usize], None,
                     capture.scope().map(|id| scope_ids[id as usize]))));
-                self.capture_lists.resize(self.catalog.captures.len(), list);
+                self.capture_lists.resize(self.catalog.captures.len(), list as u32);
                 record.captures = start..self.catalog.captures.len() as u32;
             }
             if global == self.catalog.functions.len() { self.catalog.functions.push(record); }
@@ -145,26 +162,45 @@ impl Linker {
         drop(self.local_names);
         drop(self.scope_ids);
         drop(self.function_ids);
+        // Non-context functions were appended in ID order, with disjoint
+        // capture ranges in that same order. Resolve and compact in place:
+        // writing an earlier range cannot overwrite a later function's input.
+        // Placement reads each function's range, not physical range order.
+        let mut end = 0;
+        for function in self.catalog.functions.iter_mut().skip(self.contexts.len()) {
+            let range = function.captures.start as usize..function.captures.end as usize;
+            debug_assert!(end <= range.start);
+            for index in range.clone() {
+                let capture = self.catalog.captures[index];
+                let scope = capture.scope().or_else(|| stream_catalog::lookup(summary, self.capture_lists[index] as usize,
+                    &self.catalog.names[capture.name as usize]).map(|(list, _, _)| list as u32));
+                self.catalog.captures[index] = Capture::new(capture.name, None, scope);
+            }
+            self.catalog.captures[range.clone()].sort_unstable();
+            let start = end;
+            for index in range {
+                let capture = self.catalog.captures[index];
+                if end == start || self.catalog.captures[end - 1] != capture {
+                    self.catalog.captures[end] = capture;
+                    end += 1;
+                }
+            }
+            function.captures = start as u32..end as u32;
+        }
+        self.catalog.captures.truncate(end);
+        drop(self.capture_lists);
+        // Context ranges are the last additions. Bound any growth by the raw
+        // input count rather than geometrically retaining twice that storage.
+        let context_count: usize = self.contexts.iter().map(HashSet::len).sum();
+        self.catalog.captures.reserve_exact(context_count);
+        // Context witnesses can repeat a free name from several statement
+        // lists. Resolve first, then sort/deduplicate only the final captures;
+        // the former intermediate tuple sort and full capture copy disappear.
+        let mut pending = Vec::new();
         for (id, captures) in self.contexts.into_iter().enumerate() {
             let start = self.catalog.captures.len() as u32;
-            let mut captures: Vec<_> = captures.into_iter().collect();
-            captures.sort_unstable();
-            self.catalog.captures.extend(captures.into_iter().map(|(name, scope, list)| {
-                self.capture_lists.push(list); Capture::new(name, None, scope)
-            }));
-            self.catalog.functions[id].captures = start..self.catalog.captures.len() as u32;
-        }
-        // Only symbolic free names need whole-list resolution. Context
-        // witnesses propagated them farther than real declarations would;
-        // remove captures owned by that context or one of its descendants.
-        let old = std::mem::take(&mut self.catalog.captures);
-        let mut resolved = Vec::with_capacity(old.len());
-        let mut pending = Vec::new();
-        for (id, function) in self.catalog.functions.iter_mut().enumerate() {
-            let start = resolved.len() as u32;
-            for index in function.captures.clone() {
-                let capture = old[index as usize];
-                let scope = capture.scope().or_else(|| stream_catalog::lookup(summary, self.capture_lists[index as usize],
+            for capture in captures {
+                let scope = capture.scope().or_else(|| stream_catalog::lookup(summary, capture.list as usize,
                     &self.catalog.names[capture.name as usize]).map(|(list, _, _)| list as u32));
                 if id < summary.lists.len() && scope.is_some_and(|scope| {
                     if scope as usize >= summary.lists.len() { return false; }
@@ -179,10 +215,9 @@ impl Linker {
             }
             pending.sort_unstable();
             pending.dedup();
-            resolved.extend(pending.drain(..));
-            function.captures = start..resolved.len() as u32;
+            self.catalog.captures.extend(pending.drain(..));
+            self.catalog.functions[id].captures = start..self.catalog.captures.len() as u32;
         }
-        self.catalog.captures = resolved;
         for (function, list) in self.catalog.functions.iter_mut().zip(&summary.lists).skip(1) {
             if !list.arrow {
                 function.implicit_arguments = list.implicit_arguments();
@@ -390,6 +425,7 @@ mod tests {
         let mut sources = vec![
             include_str!("../../../tests/js/tier0-stream-emission.js").to_owned(),
             include_str!("../../../tests/js/tier0-stream-packet-bindings.js").to_owned(),
+            include_str!("../../../tests/js/tier0-stream-capture-compaction.js").to_owned(),
             include_str!("../../../tests/js/tier0-stream-finalize.js").to_owned(),
             include_str!("../../../tests/js/tier0-stream-group-boundaries.js").to_owned(),
             include_str!("../../../tests/js/tier0-stream-emitter-groups.js").to_owned(),
