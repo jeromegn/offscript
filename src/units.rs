@@ -1831,7 +1831,7 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     // parallel lanes can invalidate their caches without replacing this tag.
     digest.update(b" tier0-landed-small-script-3a6697e7-0-v14\0");
     if let Some(threshold) = lazy.tier_threshold {
-        digest.update(b" tier0-oxc-eval-native-trees-v118\0");
+        digest.update(b" tier0-async-agent-body-publication-v120\0");
         digest.update(threshold.to_le_bytes());
     } else {
         digest.update(b" ordinary-lazy-oxc-full-check-array-targets-v11\0");
@@ -5039,6 +5039,38 @@ pub fn cached_program_module(
         crate::script_sources::register_unhashed(source);
     }
     Some(module)
+}
+
+/// Strict native TypeScript has a separate source namespace: the same text
+/// compiled in checked-JavaScript mode must never satisfy this lookup. The
+/// executable identity covers the compiler and embedded runtime; the engine
+/// identity covers target/configuration compatibility. Files share the private
+/// unit cache's 512 MiB bound and atomic publication, without retaining Modules
+/// or source text in a process-global cache.
+pub(crate) fn native_program_module(engine: &wasmtime::Engine, source: &str) -> Result<wasmtime::Module> {
+    let files = FileStore::open();
+    let tokens = unit_tokens();
+    let name = tokens.as_ref().map(|(_, current)| format!(
+        "unit-native-ts-v1-u{VERSION}{current}-{}-{:016x}.cwasm",
+        sha256(source.as_bytes()), engine_hash(engine)));
+    if let (Some(files), Some(name)) = (&files, &name) {
+        if let Some(module) = map_native(engine, files, name) {
+            crate::load_timings::note("native TypeScript: mapped from the cache");
+            return Ok(module);
+        }
+    }
+    let artifact = crate::timings::time("native TypeScript prepare", || crate::compile_native(source))?;
+    let module = crate::timings::time("Wasmtime compile", || wasmtime::Module::new(engine, &artifact.wasm))
+        .map_err(|error| anyhow::anyhow!("{error:#}"))?;
+    if let (Some(files), Some(name), Some((owner, current))) = (&files, &name, &tokens) {
+        if let Ok(bytes) = crate::timings::time("native TypeScript serialize", || module.serialize()) {
+            if bytes.len() as u64 <= NATIVE_LIMIT {
+                let _ = files.write(name, &bytes);
+                files.retire(owner, current);
+            }
+        }
+    }
+    Ok(module)
 }
 
 /// Prepare fixed tier-0 entry code alongside the shared runtime/engines. This

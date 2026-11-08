@@ -193,6 +193,18 @@ pub fn run_program(wasm: &[u8], options: RunOptions) -> anyhow::Result<String> {
     run_program_for(wasm, None, options)
 }
 
+/// Run strict native TypeScript, reusing this build's compiled module for
+/// identical source and engine settings when the private cache is available.
+pub fn run_native_program(source: &str, options: RunOptions) -> anyhow::Result<String> {
+    (|| -> Result<String> {
+        let engine = run_engine(&options)?;
+        let module = crate::units::native_program_module(&engine, source)
+            .map_err(|error| wasmtime::format_err!("{error:#}"))?;
+        crate::load_timings::mark("program native");
+        run_module(&engine, &module, options)
+    })().map_err(|error| anyhow::anyhow!("{error:#}"))
+}
+
 /// `run_program` for the unit compiled from `sources` (a script, or a
 /// page's scripts), whose native code the private cache then also keeps by
 /// the sources' hashes.
@@ -258,6 +270,9 @@ pub fn run_lazy_program_with_reclaimer(
 /// Allow startup to reuse a bounded allocator reserve while releasing the
 /// remaining preparation capacity; the second callback runs after the first
 /// native compiler view. Existing embedders can use the single-callback API.
+/// With managed tier-up the second callback can run on a background compiler
+/// thread; it should release process-wide unused capacity if the preparation
+/// reserve belongs to another thread.
 pub fn run_lazy_program_with_reclaimers(
     source: &str,
     lazy: &crate::lazy::LazyOptions,
@@ -323,7 +338,8 @@ fn run_lazy_source_with_reclaimers(
                 }).map_err(|error| wasmtime::format_err!("{error:#}"))?;
             }
             crate::load_timings::mark("program native");
-            return run_module_with_script(&engine, &shell, options, Some((unit, module)));
+            return run_module_with_script(&engine, &shell, options, Some((unit, module)), true,
+                release_native_view_memory.filter(|_| prepared && source_len >= 1 << 20));
         }
         let registered;
         let source = match source {
@@ -352,7 +368,8 @@ fn run_lazy_source_with_reclaimers(
             }).map_err(|error| wasmtime::format_err!("{error:#}"))?;
         }
         crate::load_timings::mark("program native");
-        run_module(&engine, &module, options)
+        run_module_with_script(&engine, &module, options, None, lazy.tier_threshold.is_some_and(|threshold| threshold != 0),
+            release_native_view_memory.filter(|_| prepared && source.len() >= 1 << 20))
     })()
     .map_err(|e| anyhow::anyhow!("{e:#}"))
 }
@@ -480,12 +497,14 @@ fn guest_print(store: &mut Store<Host>, text: &str) -> Result<()> {
 }
 
 fn run_module(engine: &Engine, module: &Module, options: RunOptions) -> Result<String> {
-    run_module_with_script(engine, module, options, None)
+    run_module_with_script(engine, module, options, None, false, None)
 }
 
 fn run_module_with_script(
     engine: &Engine, module: &Module, options: RunOptions,
     mut script: Option<(crate::embedding::LazyScriptUnit, Module)>,
+    tiered: bool,
+    reclaim: Option<fn() -> bool>,
 ) -> Result<String> {
     // This standalone preparation batch is complete. Keep worker scratch
     // between consecutive compiles, but release it before execution allocates.
@@ -566,6 +585,9 @@ fn run_module_with_script(
                 instantiating.take();
             }
             let instantiated = (page == 0).then(|| crate::timings::phase("run"));
+            if tiered && std::env::var("FERROSCRIPT_TIER_ASYNC").as_deref() != Ok("0") {
+                crate::dynamic::enable_from_env(&mut store, reclaim).map_err(|e| wasmtime::format_err!("{e:#}"))?;
+            }
             if let Some(budget) = options.microtask_budget {
                 set_microtask_budget(&mut store, &runtime, budget)?;
             }
@@ -614,6 +636,10 @@ fn run_module_with_script(
                 crate::load_timings::mark(&format!("page {}", page + 1));
             }
             let code = result?;
+            if tiered {
+                crate::dynamic::finish_tier_up(&mut store).map_err(|e| wasmtime::format_err!("{e:#}"))?;
+                crate::load_timings::mark("tier turn drained");
+            }
             ensure!(code == 0, "guest returned exit code {code}");
             // A page's scripts each report their own uncaught exception.
             if let Some(wasmtime::Extern::Global(failures)) =
@@ -1218,7 +1244,7 @@ mod host_entry_tests {
                 &engine, "function answer() { return 42; } print(answer());".into(), options, &lazy,
             ).unwrap();
             assert!(!engine.ferroscript_compiler_initialized(), "fixed entry cache miss");
-            let output = super::run_module_with_script(&engine, &shell, Default::default(), Some((unit, module))).unwrap();
+            let output = super::run_module_with_script(&engine, &shell, Default::default(), Some((unit, module)), true, None).unwrap();
             assert_eq!(output, "42\n");
             assert!(!engine.ferroscript_compiler_initialized());
         });
@@ -1247,7 +1273,7 @@ mod host_entry_tests {
                     let retained = unit.program.scripts[0].text.clone();
                     assert_eq!(retained.as_ptr(), address, "source buffer was copied");
                     assert_eq!(super::run_module_with_script(&engine, &shell, Default::default(),
-                        Some((unit, module))).unwrap(), expected);
+                        Some((unit, module)), true, None).unwrap(), expected);
                     // Restore the same source in another realm through the
                     // public owned entry, preserving reflection and promotion.
                     assert_eq!(super::run_lazy_program_owned_with_reclaimers(
