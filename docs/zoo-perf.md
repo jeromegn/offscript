@@ -1,128 +1,137 @@
 # Zoo performance lane
 
-Session base: `8b7618cf`; merged documentation/harness-only `78d65466` before handoff.
-Measured runtime sources are unchanged by that merge.
-Deliverable: remove an avoidable native-compiler buffer copy, with paired
-CodeLoad and large-eval measurements. Execution policies and defaults stay unchanged.
+Base: `e09dec8e` (the preceding native-buffer ownership commit is still on
+this branch). Main controls: release probes at `8b7618cf`.
+Deliverable: avoid redundant work in Cranelift GC safepoint rewriting.
+Execution policies, defaults, cache policies and unit formats are unchanged.
 
 ## Change and cost model
 
-`vendor/wasmtime-internal-cranelift/src/compiler.rs`, `finish_with_info`, used to
-clone each completed `MachBufferFinalized` before dropping its original. This
-copies machine-code bytes, relocation records, GC stack maps, exception tables,
-source locations and other buffer metadata once per compiled function. The
-candidate computes ordinary/CFA unwind records first and transfers the buffer
-to `CompiledFunction`; debug value ranges transfer too. Name-map copying stays:
-its owning Cranelift API only exposes a shared reference.
+`vendor/cranelift-frontend/src/frontend/safepoints.rs`, `SafepointSpiller::rewrite`:
 
-Unwind generation still reads the original unpatched buffer. Wasmtime still
-finalizes breakpoint patches in its constructor. There is no generated-code,
-ABI, unit-format, runtime algorithm, tier-threshold or cache-policy change.
-No new process cache, pool or root is introduced. Ownership ends with native
-object assembly. Moving the original buffer retains its spare capacity until
-then, whereas cloning compacts vectors: lower allocation traffic alone is not
-evidence of lower peak RSS. The large-eval check tests this tradeoff.
+- Save the original predecessor before inserting reloads. Previously, every
+  rewritten reference use inserted a stack address and load, and the backwards
+  walk visited those new instructions too: copying their operands/results,
+  resolving aliases, and looking up spill slots and safepoints. Their fresh
+  values cannot be in the original liveness sets, and neither instruction can
+  collect or contain a reference operand requiring another reload.
+- Reserve loop-invariant stack slots directly from sorted, unique live-out
+  vectors. Filtering preserves order; the scratch copy and second sort were
+  redundant. Stack-slot assignment order stays the same.
+- Skip rewriting when no value is live across any safepoint. Then no spill,
+  reload, stack-map entry or edge split can be emitted.
+
+State remains local to the existing function-builder context. There is no new
+allocation, cache, root or retained capacity. Fewer visits and scratch copies
+reduce compilation traffic; live JS data and native-code lifetime do not
+change. The host binary shrinks 1,848 bytes; its size(1) text/data/BSS total
+changes by +24 bytes, so this is not a meaningful fixed-runtime memory saving.
 
 ## Measurements
 
-Five interleaved repetitions, CPU 15 with both measurement locks held. One
-compiler/Rayon thread; runtime and driver caches warm, unique evals remain
-misses. Fixed work is one Closure+jQuery eval pair, subtracting a zero-eval
-driver for instruction counts. RSS uses tools/rss-measure.py/spawnrss (least
-peak, median faults). Scores use the original timed Zoo script.
+CPU 14 with both `/data/ferro-agents{,/tools}/.measure-cpu-14.lock` held.
+One compiler/Rayon thread. Five interleaved repetitions for fixed work and
+unmodified timed Zoo CodeLoad scores; three for large eval and preparation.
+Fixed work is one Closure+jQuery eval pair, subtracting a zero-eval driver's
+instructions. Driver/runtime caches are warm; eval units remain misses.
+The first fixed repetition includes a cold top-level once-driver cache;
+the all-warm repeat below checks sensitivity. RSS uses rss-measure.py/spawnrss:
+least peak, median faults. These are agent test262 builds (JAWSM opt-level 0,
+debug assertions enabled); release main is context, not patch attribution.
 
 | Configuration | CodeLoad | Net G instructions | Pair peak KiB | Minor faults |
 | --- | ---: | ---: | ---: | ---: |
-| Before | 232 | 7.780959 | 101,612 | 17,597 |
-| Candidate | 237 | 7.771877 | 101,556 | 17,150 |
-| Release main control | 337 | 5.236391 | 96,664 | 17,272 |
-| Zoo QuickJS-NG | 18,265 | 0.107188 | 4,844 | 647 |
+| Before | 242 | 7.771534 | 98,112 | 17,774 |
+| Candidate | 246 | 7.715792 | 97,236 | 17,774 |
+| Release main control | 296 | 5.236124 | 94,300 | 17,256 |
+| Exact Zoo QuickJS-NG | 13,517 | 0.107196 | 4,844 | 648 |
 
-The paired instruction reduction is **0.1167%** (9,082,308 instructions).
-The 2.2% median score change is within observed timing noise; no established
-throughput win. The 56 KiB peak delta is below the supplied 3 MiB noise floor.
-Median faults fell 2.54%, but sample ranges overlap. Pair CPU 832 -> 842 ms and
-cycles 3.629 -> 3.930G do not show a timing win. These are agent test262 builds
-(JAWSM unoptimized); release main is context, not a same-profile patch effect.
+Instructions fall **0.7173%** (55,741,976 instructions). The +1.65% median
+score is within the wide observed ranges: before 201--248, candidate 173--250,
+QuickJS 8,060--18,797. Pair CPU 986.7 -> 1,023.0 ms and cycles 4.370 -> 4.711G
+do not establish a timing win. The 876 KiB peak delta is below the supplied
+3 MiB noise floor; faults are unchanged. No RSS improvement is established.
 
-Bowser preparation instruction canaries: base 1.339807 -> 1.339922G,
-TypeScript 2.202064 -> 2.202082G (both changes <0.01%); native-shell counts
-match. Paired preparation peak KiB/faults: base 62,904/10,201 ->
-64,892/10,095; TypeScript 85,080/17,409 -> 87,280/17,322. Peak changes are
-below the supplied 3 MiB noise floor. No preparation-memory benefit established.
+Seven more interleaved repetitions with both top-level drivers pre-warmed:
+net instructions 7.770776 -> 7.715835G (**-0.7070%**, 54,941,452 instructions),
+CodeLoad 248 -> 252 (+1.61%; ranges 241--251/244--256), median CPU 749.3 ->
+743.6 ms, cycles 3.417 -> 3.370G. This confirms lower instruction work and a
+small positive score median, without establishing a large throughput win.
 
-Three-run head-to-head using tools/vs-quickjs.py, candidate test262 build,
-seconds and MiB (context, not patch attribution):
+RSS was checked again with ten further interleaved pairs. Individual repeat
+minimum deltas were +6,100 and +4,008 KiB despite much smaller median deltas.
+Across all 22 equivalent RSS pairs, peak KiB min/median/range are before
+96,436/102,152/[96,436,105,372], after 97,236/103,402/[97,236,105,952]. The
+pooled minimum/median increase 800/1,250 KiB, below the supplied noise floor;
+per-batch minima are unstable. This is not evidence of lower resident memory.
+
+Large eval, zlib initialization with zero compression loops: process
+instructions 26.855093 -> 26.690131G (**-0.6143%**). Median CPU 2,318.1 ->
+2,294.6 ms. Peak KiB min/median/range: before 262,152/263,584/[262,152,271,664],
+after 263,492/263,596/[263,492,269,060]. The minimum rises 1,340 KiB and ranges
+overlap; no resident-memory benefit is established. Median faults 70,693 ->
+68,305, with overlapping ranges [69,706,71,902]/[68,076,69,970]. This driver
+isolates compilation and initialization; it is not a new Zoo zlib score.
+
+Bowser preparation instruction canaries: base 1.339866 -> 1.339943G (+0.0058%),
+TypeScript 2.202198 -> 2.202007G (-0.0087%); native-shell counts match.
+Paired preparation peak KiB/faults: base 63,676/10,224 -> 63,724/10,253;
+TypeScript 85,172/17,422 -> 85,256/17,428. These do not show a memory change.
+Release-main preparation control base/TypeScript peaks are 58,432/79,844 KiB;
+profile differences matter when comparing them with the candidate.
+
+Three-run tools/vs-quickjs.py context, candidate test262 build, seconds/MiB:
 
 | Workload | Wall F/Q | Peak F/Q | Faults F/Q |
 | --- | ---: | ---: | ---: |
-| print(0) preparation | .017/.003 | 34.4/3.5 | 1,717/259 |
-| base preparation | .166/.171 | 63.1/35.0 | 10,121/8,631 |
-| TypeScript preparation | .276/.253 | 83.1/66.2 | 17,406/16,666 |
-| Page | .220/.207 | 70.7/35.1 | 11,790/8,678 |
-
-The main release probe in the adjacent rss-measure control uses 56,236 KiB for
-base and 78,660 KiB for TypeScript versus candidate 62,460/84,212 KiB; different
-build profiles are material. This experiment does not beat QuickJS on memory.
-Large eval: zlib initialization with zero compression loops. Three paired runs
-on CPU 15 and six more on CPU 14, both locks held, nine samples per binary.
-Total process instructions: 26.876475 -> 26.856243G (**-0.0753%**).
-Peak KiB min/median/range: before 256,544/269,700/[256,544,274,440]; after
-257,984/265,488/[257,984,274,224]. The overlapping ranges and 1,440 KiB minimum
-increase establish no RSS win. Median faults: 70,937 -> 69,555 (-1.95%).
-The CPU-14 repeat alone gives median 70,462.5 -> 68,463.5 faults; this remains
-allocation/page-fault evidence, not evidence of a smaller resident footprint.
-
-New frame-pointer attribution: eight fresh eval pairs per process, one thread,
-CPU 14, both locks held. Before/after captures have 5,541/5,474 cycle samples;
-5,538/5,470 contain multiple frames (>99.9%). Inclusive caller shares:
-register allocation 32.43/31.93%, safepoint analysis/rewrite 8.05/8.11%, native
-finalization (`finish_with_info`) 52.90/53.05%, numeric locals 6.14/6.12%.
-Categories overlap; safepoint translation occurs outside finalization. These
-are attribution builds, not performance comparisons. The earlier 1.33% leaf
-share understated safepoint work. Current backtracking allocation and safepoint
-algorithms are unchanged.
+| print(0) preparation | .0158/.0025 | 32.6/3.4 | 1,817/257 |
+| base preparation | .1809/.1658 | 61.6/35.0 | 10,222/8,632 |
+| TypeScript preparation | .2612/.2479 | 83.6/66.2 | 17,417/16,664 |
+| Page | .2104/.2063 | 70.2/35.0 | 11,797/8,678 |
 
 ## Correctness and boundaries
 
-- CLI and preparation probe build via `scripts/agent-cargo.sh`.
-- `quick_units_link_serialize_and_run`: 1 pass (full/quick compilation,
-  serialization/deserialization, runtime linking, execution).
-- `gc-compaction` and `oxc-eager-dynamic-boundary`: 4 passes across
-  `default,unoptimized` JS configurations.
-- Test262 `language/eval-code/indirect`: all 118 variants pass without
-  optional optimization passes and all 118 pass with
-  `FERROSCRIPT_AGENT_TEST_OPTIMIZED=1`.
-- Cached native text matches byte for byte: 20 artifacts, 20,004,864 bytes.
+- CLI and preparation probe build through scripts/agent-cargo.sh.
+- Native text matches byte for byte: 13 artifacts, 10,407,936 bytes. Their
+  stack maps, exception tables, unwind records, trap tables, function locations
+  and Wasm data also match byte for byte (paired by contents, not cache name).
+- gc-compaction, gc-noncollecting-calls and oxc-eager-dynamic-boundary:
+  6/6 JS regressions pass across default and unoptimized configurations.
+- Test262 `language/statements/try`: 386/388 pass without optional optimization
+  passes and 386/388 with FERROSCRIPT_AGENT_TEST_OPTIMIZED=1. The saved before
+  binary has exactly the same outcome for every variant at both settings.
+  Both pre-existing failures are completion-values.js (strict/sloppy).
 - Protected-path and whitespace checks pass. No checkpoint gates run.
-- Integrator Test262 selections: `language/eval-code/indirect`,
-  `built-ins/Function`.
+- Integrator directories: `language/statements/try`,
+  `language/eval-code/indirect`.
 
-## Prior result and remaining work
+## Remaining work
 
-The previous session (`cba4b860`) measured all 17 scores. Plain `--lazy` does
-not defer ordinary eval or Function bodies; CodeLoad instruction cost changes
-by less than 0.02%. The all-score lazy/eager geomean was 0.912, and 0.909 for
-the other 16. Prior eval create/first-call latency was 54/<1 ms under
-plain lazy versus 13/45 ms under tiered 1/full; the fixed-pair peaks were
-108,584 KiB eager and 108,056 KiB lazy (within noise). Tiered 1/full moves
-compilation to the first call but compiles nested bodies of a called IIFE
-eagerly. Do not change defaults from those data.
+The earlier `cba4b860` study already measured plain --lazy on all 17 scores:
+ordinary eval/Function bodies stay eager; CodeLoad instruction changes were
+<0.02%, all-score lazy/eager geomean .912, other-16 geomean .909. First-call
+create/call latency was 54/<1 ms with plain lazy versus 13/45 ms with tiered
+1/full; fixed-pair peaks 108,584/108,056 KiB were within noise. Tiered 1/full
+still eagerly compiles nested bodies of a called IIFE. Do not change defaults.
 
-Prior zlib runs completed in 95--110 s (QuickJS 67--69 s), beyond the old
-90-second timeout; no infinite-loop regression was found. This session's
-zero-compression zlib driver isolates compilation and initialization, not the
-Zoo zlib score. Prior tiered-loss attribution remains synchronous promotion,
-quick-tier native quality and no OSR for an already-running long call on
-Box2D/Gameboy/Mandreel/PdfJS; execution policy is unchanged here.
+That study's zlib completed in 95--110 s, beyond the original 90 s timeout;
+no infinite-loop regression was found. Median eager/lazy/QuickJS scores were
+1,517/1,561/2,263. Historical tiered-loss attribution remains synchronous
+promotion, quick-tier native quality and no OSR for an already-running long
+call on Box2D/Gameboy/Mandreel/PdfJS; this patch changes no execution policy.
+Historical native-only controls support the code-quality component: eager /
+lazy quick / lazy full scores were Crypto 2,332/2,005/2,350 and NavierStokes
+5,072/4,070/5,102. Full native bodies recover the losses without interpreting
+those bodies; synchronous promotion and absent OSR remain separate costs.
 
-This patch cannot close the roughly 60--80x CodeLoad gap. Native compilation
-remains the largest cost; removing just finalization's 53% would yield at most
-about 2.1x on this fixed workload. Next: evaluate native lazy nested bodies in
-eval/Function behind a flag, preserving captured dynamic environments, source
-reflection, identity and eager fallback. The new caller stacks also support
-focused investigation of register allocation and safepoint liveness.
+This small instruction win does not close CodeLoad's roughly 55x local gap.
+The previous caller-stack profile put register allocation at ~32% and
+safepoint analysis/rewrite at ~8% (overlapping native-codegen categories);
+Register allocation and the liveness fixed-point algorithm are unchanged. A fresh percentage profile was
+not collected. Next: native lazy nested bodies in eval/Function behind a
+flag, preserving dynamic environments, reflection, identity and eager fallback.
 
-Raw results and reproduction helpers: `target/zoo-native/measure.py`,
-`extra.py`, `repeat-large.py`, `profile.py`, alongside their JSON, perf captures,
-and logs. The normal rebuild's text/rodata/data match the measured candidate.
+Raw measurements/helpers: target/zoo-safepoint/{measure,extra,repeat,summary}.py
+and their JSON/logs, rss-repeat.{py,json,log}, native-verify.json,
+rss-{paired,main}.json, prepare/ and
+vsq/. Earlier all-score lazy evidence remains under target/lazy-zoo/.
