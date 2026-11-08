@@ -760,6 +760,21 @@ pub fn run() -> Result<()> {
                 return Ok(());
             }
             // A cached visit: the script's native code is mapped by its text.
+            // Native source gets its own cache domain. Invalid combinations
+            // continue through compile's existing option validation below.
+            if !options.is_wasm() && !options.is_module()
+                && options.language()? == Language::Ts
+                && options.mode.is_none_or(|mode| mode == Mode::Native)
+                && options.runtime == Runtime::Script && !options.link_runtime
+                && options.regexp_engine.is_none() && options.normalizer.is_none()
+            {
+                let path = options.input.as_ref().context("missing input")?;
+                let source = fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+                ferroscript::run_native_program(&source, run_options())
+                    .context("native TypeScript compilation/execution (use --mode js explicitly for the broader checked mode)")?;
+                return Ok(());
+            }
+            // A cached visit: the script's native code is mapped by its text.
             // The registry for Function.prototype.toString keeps the text read
             // here rather than a second copy.
             // A lazily compiled script: its unit and descriptors are kept by
