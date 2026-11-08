@@ -64,3 +64,50 @@ fn compact_metadata_exports_roundtrip() -> Result<()> {
     assert!(postcard::from_bytes::<ModuleExports>(&bytes)?.is_empty());
     Ok(())
 }
+
+#[test]
+fn decoded_rec_groups_register_share_and_release_types() -> wasmtime::Result<()> {
+    let mut config = crate::runtime_config();
+    config.compiler_inlining(wasmtime::Inlining::No).parallel_compilation(false);
+    let engine = wasmtime::Engine::new(&config)?;
+    let provider = wasmtime::Module::new(&engine, r#"(module
+        (type $scalar (func (param i32) (result i32)))
+        (rec
+            (type $node (struct (field (mut (ref null $list)))))
+            (type $list (array (mut (ref null $node)))))
+        (type $accept (func (param (ref null $node)) (result i32)))
+        (func (export "scalar") (type $scalar) local.get 0)
+        (func (export "accept") (type $accept) local.get 0 ref.is_null))"#)?;
+    // The same recursive types occur at different module indices. Linking
+    // requires their canonical engine identities to agree across modules.
+    let consumer = wasmtime::Module::new(&engine, r#"(module
+        (rec
+            (type $node (struct (field (mut (ref null $list)))))
+            (type $list (array (mut (ref null $node)))))
+        (type $accept (func (param (ref null $node)) (result i32)))
+        (type $scalar (func (param i32) (result i32)))
+        (import "m" "scalar" (func $scalar (type $scalar)))
+        (import "m" "accept" (func $accept (type $accept)))
+        (func (export "null") (result i32)
+            i32.const 41 call $scalar ref.null $node call $accept i32.add)
+        (func (export "node") (result i32)
+            i32.const 41 call $scalar struct.new_default $node call $accept i32.add))"#)?;
+    let provider_bytes = provider.serialize()?;
+    let consumer_bytes = consumer.serialize()?;
+    drop((provider, consumer));
+    for _ in 0..3 {
+        // SAFETY: these are unmodified artifacts from this engine above.
+        let provider = unsafe { wasmtime::Module::deserialize(&engine, &provider_bytes)? };
+        let consumer = unsafe { wasmtime::Module::deserialize(&engine, &consumer_bytes)? };
+        let mut store = wasmtime::Store::new(&engine, ());
+        let mut linker = wasmtime::Linker::new(&engine);
+        let instance = wasmtime::Instance::new(&mut store, &provider, &[])?;
+        linker.instance(&mut store, "m", instance)?;
+        let instance = linker.instantiate(&mut store, &consumer)?;
+        assert_eq!(instance.get_typed_func::<(), i32>(&mut store, "null")?.call(&mut store, ())?, 42);
+        assert_eq!(instance.get_typed_func::<(), i32>(&mut store, "node")?.call(&mut store, ())?, 41);
+        // Dropping the store and both modules releases the collection before
+        // the next iteration registers the same types again.
+    }
+    Ok(())
+}

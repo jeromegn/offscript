@@ -314,6 +314,10 @@ pub struct ParseOptions {
     /// Unsupported bodies use the enclosing full parser and semantic checker.
     /// Requires consuming scope packets exactly as for `preparse_function_body`.
     pub preparse_syntax_only: bool,
+
+    /// Preserve one function's executable body while summarizing its children.
+    /// The start is a source byte offset, not a body-brace offset.
+    pub preparse_skip_function_start: Option<u32>,
 }
 
 impl Default for ParseOptions {
@@ -330,6 +334,7 @@ impl Default for ParseOptions {
             preparse_literal_functions: false,
             preparse_function_body: None,
             preparse_syntax_only: false,
+            preparse_skip_function_start: None,
         }
     }
 }

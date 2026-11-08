@@ -3,11 +3,19 @@ use super::*;
 use oxc_ast_visit::Visit;
 use std::collections::{HashMap, HashSet};
 
+// Annex B labels around a function do not create a lexical scope. Borrow the
+// declaration for the existing statement-list scans without another AST walk.
+#[inline]
+pub(super) fn unlabel<'a, 'b>(mut statement: &'b Statement<'a>) -> &'b Statement<'a> {
+    while let Statement::LabeledStatement(label) = statement { statement = &label.body; }
+    statement
+}
+
 fn lexical_names<'a, 'b>(statements: impl Iterator<Item = &'b Statement<'a>>, functions: bool) -> HashSet<&'a str>
 where 'a: 'b {
     let mut names = HashSet::new();
     for s in statements {
-        match s {
+        match unlabel(s) {
             Statement::VariableDeclaration(v) if v.kind != VariableDeclarationKind::Var => {
                 for d in &v.declarations { let mut bound = Vec::new(); bound_names(&d.id, &mut bound); names.extend(bound.into_iter().map(|id| id.name.as_str())); }
             }
@@ -29,7 +37,7 @@ impl<'a> Collect<'a> {
     }
     fn block<'b>(&mut self, statements: impl Iterator<Item = &'b Statement<'a>> + Clone) where 'a: 'b {
         let own = lexical_names(statements.clone(), false);
-        for s in statements.clone() { if let Statement::FunctionDeclaration(f) = s { self.declaration(f, &own); } }
+        for s in statements.clone() { if let Statement::FunctionDeclaration(f) = unlabel(s) { self.declaration(f, &own); } }
         self.scopes.push(lexical_names(statements.clone(), true));
         for s in statements { self.visit_statement(s); }
         self.scopes.pop();
@@ -55,8 +63,7 @@ impl<'a> Visit<'a> for Collect<'a> {
         }
     }
     fn visit_labeled_statement(&mut self, s: &LabeledStatement<'a>) {
-        if let Statement::FunctionDeclaration(f) = &s.body { self.declaration(f, &HashSet::new()); }
-        else { self.visit_statement(&s.body); }
+        self.visit_statement(&s.body);
     }
     fn visit_for_statement(&mut self, s: &ForStatement<'a>) {
         self.head(match &s.init { Some(ForStatementInit::VariableDeclaration(v)) => Some(v), _ => None });
@@ -98,6 +105,7 @@ impl WasmTranslator {
         let mut seen = HashSet::new();
         let mut functions = Vec::new();
         for s in statements.rev() {
+            let s = unlabel(s);
             if let Statement::FunctionDeclaration(f) = s {
                 if seen.insert(f.id.as_ref().unwrap().name.as_str()) { functions.push(s); }
             }
@@ -112,7 +120,7 @@ impl WasmTranslator {
         code
     }
     pub(super) fn oxc_block_item(&mut self, s: &Statement<'_>) -> InstructionsList {
-        let Statement::FunctionDeclaration(f) = s else { return self.oxc_statement(s); };
+        let Statement::FunctionDeclaration(f) = unlabel(s) else { return self.oxc_statement(s); };
         let Some(sym) = self.oxc_annex.get(&f.span.start).copied() else { return vec![]; };
         let key = self.add_symbol(sym);
         vec![W::local_get("$annex_b_var_scope"), self.module.data_address(key),

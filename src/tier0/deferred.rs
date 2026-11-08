@@ -557,22 +557,37 @@ pub(crate) fn emit(source: &str, kind: LazyKind, strict: bool) -> Option<Body> {
     if source.len() > MAX_SOURCE as usize {
         return None;
     }
-    let arena = oxc_allocator::Allocator::default();
+    // Only the requested body executes now. Cold descendants already have
+    // creation plans; rebuild their scope packets without their full ASTs.
+    // Keep the exact full-grammar path for contexts/unsupported packet layouts.
+    if source.len() >= 2048 && matches!(kind, LazyKind::Declaration | LazyKind::Expression | LazyKind::Arrow) {
+        emit_inner(source, kind, strict, true).or_else(|| emit_inner(source, kind, strict, false))
+    } else {
+        emit_inner(source, kind, strict, false)
+    }
+}
+
+fn emit_inner(source: &str, kind: LazyKind, strict: bool, preparse: bool) -> Option<Body> {
+    // Borrow the same bounded, source-free scratch as script preparation rather
+    // than allocate it again for every first-called function. No AST or semantic
+    // ID leaves this lease.
+    let scoping;
+    let arena = crate::preparation_memory::Arena::new();
     let constructor = kind == LazyKind::BaseConstructor;
     let method = kind == LazyKind::Method;
     let declaration = kind == LazyKind::Declaration;
+    let directive = if strict { "\"use strict\";" } else { "" };
+    let opening = if constructor {
+        "(class{"
+    } else if declaration {
+        ""
+    } else if method {
+        "({"
+    } else {
+        "("
+    };
     let text = format!(
-        "{}{}{}{}",
-        if strict { "\"use strict\";" } else { "" },
-        if constructor {
-            "(class{"
-        } else if declaration {
-            ""
-        } else if method {
-            "({"
-        } else {
-            "("
-        },
+        "{directive}{opening}{}{}",
         source,
         if declaration {
             ""
@@ -582,7 +597,14 @@ pub(crate) fn emit(source: &str, kind: LazyKind, strict: bool) -> Option<Body> {
             ")"
         }
     );
-    let parsed = oxc_parser::Parser::new(&arena, &text, oxc_span::SourceType::cjs()).parse();
+    let outer_start = (directive.len() + opening.len()) as u32;
+    let parsed = oxc_parser::Parser::new(&arena, &text, oxc_span::SourceType::cjs())
+        .with_options(oxc_parser::ParseOptions {
+            preparse_function_body: preparse.then_some(super::preparse::summarize_function),
+            preparse_syntax_only: preparse,
+            preparse_skip_function_start: preparse.then_some(outer_start),
+            ..Default::default()
+        }).parse();
     // A private method's key is valid only in a class. Its parameters/body
     // need no enclosing private environment when the eligibility scan admits
     // them. Keep its original key and grammar rather than rewriting source.
@@ -596,13 +618,16 @@ pub(crate) fn emit(source: &str, kind: LazyKind, strict: bool) -> Option<Body> {
     if !parsed.diagnostics.is_empty() {
         return None;
     }
-    let semantic = oxc_semantic::SemanticBuilder::new_compiler().build(&parsed.program);
+    let semantic = oxc_semantic::SemanticBuilder::new_compiler()
+        .with_preparsed_scopes(&parsed.preparsed_scopes)
+        .with_reusable_scoping(crate::preparation_memory::scoping(source.len())).build(&parsed.program);
     if !semantic.diagnostics.is_empty() {
         return None;
     }
-    let scopes = semantic.semantic.scoping();
-    let fields = crate::function_catalog::FunctionCatalog::build(
-        class_text.as_deref().unwrap_or(&text), &parsed.program, scopes,
+    scoping = crate::preparation_memory::Scopes::new(semantic.semantic.into_scoping());
+    let scopes = &scoping;
+    let fields = crate::function_catalog::FunctionCatalog::build_native_with_preparsed(
+        class_text.as_deref().unwrap_or(&text), &parsed.program, scopes, &parsed.preparsed_scopes,
     );
     if declaration {
         let Statement::FunctionDeclaration(f) = parsed.program.body.first()? else {

@@ -327,7 +327,7 @@ pub(super) fn prepare_fragments(source: &str, bodies: &[u32], automatic: bool, l
             preparse_syntax_only: true,
             ..crate::early_errors::options(Default::default())
         });
-    let group = std::env::var("FERROSCRIPT_STREAM_GROUP").ok().and_then(|s| s.parse().ok()).unwrap_or(32);
+    let group = std::env::var("FERROSCRIPT_STREAM_GROUP").ok().and_then(|s| s.parse().ok()).unwrap_or(128);
     let parsed = parser.parse_statement_groups(bodies, automatic, group, &mut callback).ok_or("unsupported streaming parser goal")?;
     if automatic { summary.lists.truncate(summary.lists.partition_point(|list| list.body != Some(u32::MAX))); }
 
