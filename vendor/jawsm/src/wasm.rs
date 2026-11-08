@@ -31775,6 +31775,15 @@ pub fn generate_module() -> WatModule {
                     }
                     if fs_numbers_store(array, k, value) { return; }
                 }
+            } else if ref_test!(target, Object) {
+                // A typed array with a non-BigInt kind (not a DataView):
+                // TypedArraySetElement with the Number itself, as
+                // fs_set_numeric_index does for a Number box, without one.
+                let typed: anyref = (target as Object).value;
+                if ref_test!(typed, Uint8ArrayRecord) {
+                    let view: Uint8ArrayRecord = typed as Uint8ArrayRecord;
+                    if view.length_tracking & 776 == 0 { fs_typedarray_set_f64(view, index, value); return; }
+                }
             }
             fs_set_numeric_index(target, index, new_number(value));
         }
