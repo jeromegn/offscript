@@ -466,24 +466,6 @@ fn start_scripts_options(
     Ok(translator)
 }
 
-/// `translate_script` for a program's own script whose functions report
-/// `shown` rather than the parsed `source` (see `jawsm::ShownSource`).
-pub(crate) fn translate_script_showing(
-    translator: &mut WasmTranslator,
-    script: &boa_ast::Script,
-    source: &str,
-    shown: Option<jawsm::ShownSource<'_>>,
-) -> Result<()> {
-    let identity = translator
-        .translate_script_showing(script, source, shown)
-        .map_err(|error| anyhow!("JAWSM lowering: {error}"))?;
-    // The translator hashed the text when it had functions to describe.
-    if let Some(identity) = identity {
-        crate::script_sources::register_identified(identity, shown.map_or(source, |shown| shown.text));
-    }
-    Ok(())
-}
-
 /// Match upstream main.rs, followed by the shared legacy-EH compatibility pass.
 pub fn finish(translator: WasmTranslator) -> Result<crate::Artifact> {
     finish_javascript(
