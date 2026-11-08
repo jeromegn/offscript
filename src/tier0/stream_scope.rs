@@ -146,14 +146,25 @@ pub(super) fn context_headers<'a>(source: &'a str, arena: &'a Allocator) -> Vec<
 }
 
 pub(super) fn context_header<'a>(source: &'a str, text: &'a str, arena: &'a Allocator) -> Program<'a> {
+            fn directives(directives: &mut [Directive<'_>]) {
+                // These known-safe literals supply context, not application
+                // syntax. Template offsets can split a source UTF-8 character
+                // (or exceed a short source) during strict escape validation.
+                for directive in directives {
+                    directive.span = Span::new(0, 0);
+                    directive.expression.span = Span::new(0, 0);
+                }
+            }
             let mut program = Parser::new(arena, text, SourceType::script()).parse().program;
             program.source_text = source;
             program.span = Span::new(0, source.len() as u32);
+            directives(&mut program.directives);
             if let Some(Statement::FunctionDeclaration(f)) = program.body.first_mut() {
                 // This is a context witness, not a real declaration. A named
                 // wrapper would incorrectly resolve free uses of that name.
                 f.id = None;
                 f.span = program.span;
+                directives(&mut f.body.as_mut().unwrap().directives);
                 f.body.as_mut().unwrap().span = Span::new(u32::MAX - 1, u32::MAX);
             }
             if let Some(Statement::ExpressionStatement(s)) = program.body.first_mut()
@@ -161,6 +172,7 @@ pub(super) fn context_header<'a>(source: &'a str, text: &'a str, arena: &'a Allo
             {
                 f.span = program.span;
                 let ArrowFunctionBody::FunctionBody(body) = &mut f.body else { unreachable!() };
+                directives(&mut body.directives);
                 body.span = Span::new(u32::MAX - 1, u32::MAX);
             }
             program
