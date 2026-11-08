@@ -2464,7 +2464,7 @@ pub(crate) fn eval_bodies<'a>(program: &Program<'a>, scopes: &oxc_semantic::Scop
     use oxc_ast_visit::Visit;
     use crate::function_catalog::Kind;
     if catalog.functions.iter().skip(1).any(|f|
-        !matches!(f.kind, Kind::Function | Kind::Arrow | Kind::Method | Kind::Getter | Kind::Setter)
+        !matches!(f.kind, Kind::Function | Kind::Arrow | Kind::Method | Kind::Getter | Kind::Setter | Kind::BaseConstructor)
             || f.asynchronous || f.direct_eval || f.with || f.super_property || f.super_call
             || f.kind == Kind::Arrow && f.new_target
             || catalog.scopes[f.scope as usize].in_with) {
@@ -2489,12 +2489,12 @@ pub(crate) fn eval_bodies<'a>(program: &Program<'a>, scopes: &oxc_semantic::Scop
             if !self.failed { oxc_ast_visit::walk::walk_variable_declaration(self, variables); }
         }
         fn visit_class(&mut self, class: &Class<'a>) {
-            // Constructors and initializer hooks still need contextual promotion
-            // descriptors. Methods without super/private state can share the
-            // eval's checked owner and keep their ordinary tiering candidates.
+            // Initializer hooks and derived constructors still need contextual
+            // promotion descriptors. Base constructors use the ordinary
+            // constructor bytecode and the class's existing native setup.
             if class.body.body.iter().any(|element| !matches!(element,
                 ClassElement::MethodDefinition(method)
-                    if method.kind != MethodDefinitionKind::Constructor
+                    if (method.kind != MethodDefinitionKind::Constructor || class.heritage.is_none())
                         && !matches!(method.key, PropertyKey::PrivateIdentifier(_)))) {
                 self.failed = true;
                 return;
@@ -2524,10 +2524,11 @@ pub(crate) fn eval_bodies<'a>(program: &Program<'a>, scopes: &oxc_semantic::Scop
         #[inline(never)]
         fn visit_function(&mut self, function: &Function<'a>, flags: oxc_syntax::scope::ScopeFlags) {
             if self.failed { return; }
-            let body = emit_function(function, function.r#type != FunctionType::FunctionDeclaration, self.scopes, self.catalog, 0, false);
+            let owner = self.catalog.scopes[function.scope_id.get().unwrap().index()].function;
+            let constructor = u8::from(self.catalog.functions[owner as usize].kind == Kind::BaseConstructor);
+            let body = emit_function(function, function.r#type != FunctionType::FunctionDeclaration, self.scopes, self.catalog, constructor, false);
             // Object methods are keyed by the complete property, including its
             // computed key/get/set prefix, just like the native closure plan.
-            let owner = self.catalog.scopes[function.scope_id.get().unwrap().index()].function;
             self.record(self.catalog.functions[owner as usize].start.byte,
                 function.r#type != FunctionType::FunctionDeclaration, body);
             if !self.failed { oxc_ast_visit::walk::walk_function(self, function, flags); }
