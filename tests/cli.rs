@@ -111,6 +111,7 @@ fn native_automatic_linking_uses_only_ready_runtimes() {
         let output = Command::new(env!("CARGO_BIN_EXE_ferroscript"))
             .current_dir(&dir.0).env("FERROSCRIPT_CACHE_DIR", &cache)
             .env("FERROSCRIPT_PRECOMPILED_DIR", dir.0.join("absent-distribution"))
+            .env("FERROSCRIPT_TIMINGS", "1")
             .env("FERROSCRIPT_LOAD_CPU", "1").args(args).output().unwrap();
         let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
         assert_eq!(success(output), "5\n");
@@ -146,7 +147,10 @@ fn native_automatic_linking_uses_only_ready_runtimes() {
     // A new source uses the ready runtime. A different engine configuration
     // cannot use its native code, so automatic selection returns to whole.
     fs::write(dir.0.join("app.ts"), "console.log(2 + 3);").unwrap();
-    assert!(run(&["run", "app.ts"]).contains("native TypeScript: runtime linking"));
+    let stderr = run(&["run", "app.ts"]);
+    assert!(stderr.contains("native TypeScript: runtime linking"));
+    assert_eq!(stderr.matches("runtime manifest").count(), 1, "reuse readiness metadata: {stderr}");
+    assert!(!run(&["run", "app.ts"]).contains("runtime manifest"), "source hits need no compiler metadata");
     assert!(run(&["run", "app.ts", "--fuel", "1000000000"])
         .contains("native TypeScript: whole linking"));
 

@@ -4597,6 +4597,10 @@ struct Built {
     manifest: std::sync::Arc<Manifest>,
 }
 
+/// A validated runtime image/manifest transferred from automatic native link
+/// selection to its compiler thread. Contains no thread-local instruction IR.
+pub(crate) struct NativeRuntimeSeed(std::sync::Arc<Built>);
+
 /// A temporary borrow of immutable runtime bytes during native compilation.
 /// The shared owner keeps cacheless builds alive without cloning their Wasm.
 enum RuntimeBytes {
@@ -4748,6 +4752,13 @@ pub(crate) fn runtime_metadata(variant: Variant, options: crate::JavascriptOptio
 }
 
 fn runtime_view(variant: Variant, options: crate::JavascriptOptions, keep_wasm: bool) -> Result<std::rc::Rc<Runtime>> {
+    runtime_view_seeded(variant, options, keep_wasm, None)
+}
+
+fn runtime_view_seeded(
+    variant: Variant, options: crate::JavascriptOptions, keep_wasm: bool,
+    seed: Option<NativeRuntimeSeed>,
+) -> Result<std::rc::Rc<Runtime>> {
     let configuration = (variant, option_bits(options));
     let key = (variant, configuration.1, keep_wasm);
     if let Some(runtime) = RUNTIMES.with(|cache| cache.borrow().get(&key).cloned()) {
@@ -4759,6 +4770,7 @@ fn runtime_view(variant: Variant, options: crate::JavascriptOptions, keep_wasm: 
     };
     let mut own = None;
     let shared = slot.get_or_init(|| {
+        if let Some(seed) = seed { return Ok(seed.0); }
         let _building = BUILDING.lock().unwrap_or_else(|error| error.into_inner());
         let (mut runtime, image) = match load(variant, options, keep_wasm) {
             Some(runtime) => runtime,
@@ -5065,6 +5077,7 @@ pub(crate) fn native_program_module(
     };
     let automatic = linked.is_none();
     let mut runtime = None;
+    let mut seed = None;
     let linked = match linked {
         Some(linked) => linked,
         None => {
@@ -5079,8 +5092,15 @@ pub(crate) fn native_program_module(
                 // Require mapped compatible code, not just a manifest or an
                 // unrelated precompiled configuration. A linked source hit above
                 // already tried its runtime, so never decode metadata again there.
-                runtime = load(Variant::Script, crate::JavascriptOptions::default(), false)
-                    .and_then(|(runtime, _)| cached_script_runtime_module(engine, files.as_ref(), &runtime.manifest.id));
+                if let Some((metadata, image)) = load(Variant::Script, crate::JavascriptOptions::default(), false) {
+                    runtime = cached_script_runtime_module(engine, files.as_ref(), &metadata.manifest.id);
+                    if runtime.is_some() {
+                        seed = Some(NativeRuntimeSeed(std::sync::Arc::new(Built {
+                            baseline: metadata.shared_baseline, lookups: metadata.lookups,
+                            wasm: image, manifest: metadata.manifest,
+                        })));
+                    }
+                }
                 runtime.is_some()
             }
         }
@@ -5091,7 +5111,7 @@ pub(crate) fn native_program_module(
     }
     crate::load_timings::note(if linked { "native TypeScript: runtime linking" } else { "native TypeScript: whole linking" });
     let artifact = crate::timings::time("native TypeScript prepare", || {
-        if linked { crate::compile_native_linked(source) } else { crate::compile_native(source) }
+        crate::compile_native_with_link(source, linked, seed)
     })?;
     let module = crate::timings::time("Wasmtime compile", || wasmtime::Module::new(engine, &artifact.wasm))
         .map_err(|error| anyhow::anyhow!("{error:#}"))?;
@@ -5126,8 +5146,17 @@ fn cached_script_runtime_module(
 /// Lower the proven native IR into an ordinary linked unit. Reusing the same
 /// baseline/partitioner keeps the runtime type, name and global ABI identical
 /// to JavaScript units, including precompiled runtime distributions.
-pub(crate) fn compile_native_unit(program: &crate::ir::Program) -> Result<crate::Artifact> {
-    let runtime = runtime_metadata(Variant::Script, crate::JavascriptOptions::default())?;
+pub(crate) fn compile_native_unit(
+    program: &crate::ir::Program, seed: Option<NativeRuntimeSeed>,
+) -> Result<crate::Artifact> {
+    let options = crate::JavascriptOptions::default();
+    // Reuse the ordinary per-configuration slot, including its shared native
+    // view across later compiler threads. Only its first initialization may
+    // consume readiness metadata; no extra cache or retention root is added.
+    let runtime = match seed {
+        Some(seed) => runtime_view_seeded(Variant::Script, options, false, Some(seed))?,
+        None => runtime_metadata(Variant::Script, options)?,
+    };
     let mut translator = runtime.baseline()?.fork_unit(Interner::default());
     detach_runtime_bodies(&mut translator.module);
     crate::lower::lower_native(program, &mut translator)?;
