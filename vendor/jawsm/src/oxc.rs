@@ -18,6 +18,8 @@ mod chain;
 mod assign_pattern;
 #[path = "oxc_data.rs"]
 mod data;
+#[path = "oxc_creations.rs"]
+mod creations;
 
 enum ClassBody<'a, 'b> {
     Fields(&'b Class<'a>, bool, &'b [(u32, i32)]),
@@ -1942,7 +1944,18 @@ impl WasmTranslator {
             vec![]
         };
         let (body, site) = if let Some(candidate) = self.oxc_lazy_candidates.remove(&start) {
-            self.oxc_lazy_stub(candidate, name.as_deref(), plan.strict, plan.site)
+            let first = self.tier0_creators.len();
+            let owner = candidate.candidate.candidate;
+            if candidate.outline {
+                self.outline_oxc_creations(owner, f, plan.strict);
+            }
+            let result = self.oxc_lazy_stub(candidate, name.as_deref(), plan.strict, plan.site);
+            if self.source_table.records_origins() {
+                for creator in self.tier0_creators[first..].iter().filter(|creator| creator.owner == owner) {
+                    self.source_table.record_derived_function(&result.0, &creator.helper);
+                }
+            }
+            result
         } else { (self.oxc_body(
             f,
             Environment {

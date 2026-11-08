@@ -86,6 +86,8 @@ pub struct LazyCandidate {
 
 /// Compile-local ordinary lazy creation facts from the checked oxc catalog.
 pub struct OxcLazyCandidate {
+    /// Immediate closures are outlined from this checked owner.
+    pub outline: bool,
     pub candidate: LazyCandidate,
     pub identity: (u64, u32),
     pub start: u32,
