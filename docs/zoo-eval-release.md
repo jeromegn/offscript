@@ -3,7 +3,7 @@
 At `06762ea7`, `target/release/ferroscript`, native lazy eval stays opt-in:
 `FERROSCRIPT_LAZY_EVAL=1 FERROSCRIPT_LAZY_BATCH_BYTES=1`, without `--lazy`.
 The existing implementation is described in [native-lazy-eval.md](native-lazy-eval.md).
-No execution policy, compiler setting or unit format changed in this study.
+No execution-policy or compiler defaults changed; the unit format is unchanged.
 
 ## Equivalent work
 
