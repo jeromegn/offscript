@@ -5099,3 +5099,19 @@ impl WasmTranslator {
         ]
     }
 }
+
+/// Native declaration islands initialize bindings predeclared by tier 0.
+pub(super) fn initialize_island_bindings(cursor: &mut tarnik_ast::cursor::InstructionsCursor<'_>) {
+    while let Some(instruction) = cursor.next() {
+        // Static blocks retain their own variable environment.
+        if matches!(&instruction, W::Block { label, .. } if label == "$fs_static_block_boundary") { continue; }
+        if instruction == W::call("$declare_variable") {
+            cursor.replace_current(vec![W::local_get("$meta"), W::ref_cast(WasmType::r#ref("$Scope")), W::call("$fs_tier0_initialize_binding")]);
+        }
+        if instruction.is_block_type() {
+            let mut arms = cursor.enter_block().unwrap();
+            while arms.next(cursor) { initialize_island_bindings(cursor); }
+            cursor.exit_block();
+        }
+    }
+}
