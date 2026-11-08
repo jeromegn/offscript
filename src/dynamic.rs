@@ -4010,6 +4010,12 @@ fn insert_name(data: &mut [u8], index: usize, size: usize, offset: u32, length: 
 
 type Reply = std::result::Result<crate::units::CompiledLazyUnit, DynamicError>;
 
+/// Opt-in native-only deferral; never enables interpretation or tiering.
+fn native_lazy_eval() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("FERROSCRIPT_LAZY_EVAL").is_ok_and(|value| value == "1"))
+}
+
 /// Compile on a compiler thread (`units::on_compiler_thread`), which has the
 /// compiler's large stack and keeps its runtime view between requests,
 /// shared with the process's other compiles.
@@ -4022,6 +4028,9 @@ fn compiler(
     crate::units::on_compiler_thread(|| {
         crate::units::runtime_metadata(variant, options).map(|runtime| match threshold {
             Some(threshold) => runtime.compile_tiered_eval(request, threshold),
+            None if native_lazy_eval() && options.optimize_function_tables
+                && matches!(request.kind, DynamicKind::Eval | DynamicKind::DirectEval) =>
+                runtime.compile_native_lazy_eval(request),
             None => runtime.compile_dynamic(request).map(|unit| crate::units::CompiledLazyUnit {
                 unit, dependencies: Vec::new(), lazy_program: None, lazy_sites: Vec::new(), eval_root: None,
             }),
