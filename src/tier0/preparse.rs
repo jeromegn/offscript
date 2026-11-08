@@ -722,7 +722,7 @@ fn body_capacity(body: &super::Body) -> usize {
         + vec(&body.private_fixups) + body.private_fixups.iter().map(|(_, s)| s.capacity()).sum::<usize>()
         + vec(&body.creations) + body.creations.iter().map(|c| vec(&c.environments)).sum::<usize>()
         + vec(&body.layouts) + body.layouts.iter().map(|l| vec(&l.bindings)).sum::<usize>()
-        + vec(&body.layout_fixups) + vec(&body.patterns) + vec(&body.islands)
+        + vec(&body.layout_fixups) + vec(&body.islands)
         + body.islands.iter().map(|s| vec(&s.3)).sum::<usize>()
         + body.names.retained_bytes()
         + vec(&body.fixups) + vec(&body.scope_keys) + vec(&body.binding_flags)

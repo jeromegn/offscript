@@ -59,6 +59,5 @@ impl Bodies {
             }
         }
         self.sites.add(&b.class_sources);
-        self.sites.add(&b.patterns);
     }
 }

@@ -85,7 +85,7 @@ impl WasmTranslator {
         self.current_function().add_instructions(code);
         self.exit_function();
         self.tier0_creators.push(Tier0Creator { owner, start: 0, end: 0,
-            helper, child: String::new(), private_name: None, declaration: None,
+            helper, child: String::new(), private_name: None,
             island: Some(site), derived_context: false });
     }
 
@@ -136,6 +136,6 @@ impl WasmTranslator {
         self.exit_lexical_function();
         self.exit_function();
         self.tier0_creators.push(Tier0Creator { owner, start: span.start, end: span.end,
-            helper, child, private_name, declaration: None, island: None, derived_context: false });
+            helper, child, private_name, island: None, derived_context: false });
     }
 }

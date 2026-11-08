@@ -157,7 +157,7 @@ impl ListEmitter {
         let classes = emitter.body.class_sources.len();
         let emitted = emitter.statement(statement);
         if emitted.is_none() { return Err(emitter.failure.unwrap_or("streamed statement emission")); }
-        if !emitter.body.islands.is_empty() || !emitter.body.patterns.is_empty() {
+        if !emitter.body.islands.is_empty() {
             return Err("streamed native helper ordinal");
         }
         if !emitter.branches.is_empty() || !emitter.cleanups.is_empty() || !emitter.environments.is_empty() {
