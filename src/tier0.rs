@@ -338,6 +338,7 @@ impl Body {
     }
     fn preparation_cost(&self) -> usize { self.deferred.unwrap_or(self.code.len()) }
     pub(crate) fn constructor(&self) -> u8 { self.constructor }
+    pub(crate) fn needs_creations(&self) -> bool { !self.creations.is_empty() }
     pub(crate) fn island_requests(&self) -> Vec<(u8, u32)> {
         self.islands.iter().map(|&(_, kind, ordinal, _, _)| (kind, ordinal)).collect()
     }
@@ -2456,20 +2457,20 @@ struct FunctionInput<'a> {
     plan: bool,
     script: bool,
 }
-pub(crate) struct LeafEvalBody {
+pub(crate) struct EvalBody {
     pub start: u32,
     pub expression: bool,
     pub body: Body,
 }
 
-/// Callable evals with no outliner work can reuse the checked Oxc owner.
+/// Callable evals needing only closure recipes reuse the checked Oxc owner.
 /// No source copies, secondary parse or compatibility scope graph are needed.
-pub(crate) fn leaf_eval_bodies<'a>(program: &Program<'a>, scopes: &oxc_semantic::Scoping, catalog: &crate::function_catalog::FunctionCatalog) -> Option<Vec<LeafEvalBody>> {
+pub(crate) fn eval_bodies<'a>(program: &Program<'a>, scopes: &oxc_semantic::Scoping, catalog: &crate::function_catalog::FunctionCatalog) -> Option<Vec<EvalBody>> {
     use oxc_ast_visit::Visit;
     use crate::function_catalog::Kind;
     if !catalog.classes.is_empty() || catalog.functions.iter().skip(1).any(|f|
         !matches!(f.kind, Kind::Function | Kind::Arrow | Kind::Method | Kind::Getter | Kind::Setter)
-            || f.parent != Some(0) || f.asynchronous || f.direct_eval || f.with || f.super_property || f.super_call
+            || f.asynchronous || f.direct_eval || f.with || f.super_property || f.super_call
             || f.kind == Kind::Arrow && f.new_target
             || catalog.scopes[f.scope as usize].in_with) {
         return None;
@@ -2478,7 +2479,7 @@ pub(crate) fn leaf_eval_bodies<'a>(program: &Program<'a>, scopes: &oxc_semantic:
     struct Collect<'s> {
         scopes: &'s oxc_semantic::Scoping,
         catalog: &'s crate::function_catalog::FunctionCatalog,
-        bodies: Vec<LeafEvalBody>,
+        bodies: Vec<EvalBody>,
         failed: bool,
     }
     impl<'a> Visit<'a> for Collect<'_> {
@@ -2502,7 +2503,8 @@ pub(crate) fn leaf_eval_bodies<'a>(program: &Program<'a>, scopes: &oxc_semantic:
             }
             oxc_ast_visit::walk::walk_object_property(self, property);
         }
-        fn visit_function(&mut self, function: &Function<'a>, _: oxc_syntax::scope::ScopeFlags) {
+        #[inline(never)]
+        fn visit_function(&mut self, function: &Function<'a>, flags: oxc_syntax::scope::ScopeFlags) {
             if self.failed { return; }
             let body = emit_function(function, function.r#type != FunctionType::FunctionDeclaration, self.scopes, self.catalog, 0, false);
             // Object methods are keyed by the complete property, including its
@@ -2510,19 +2512,22 @@ pub(crate) fn leaf_eval_bodies<'a>(program: &Program<'a>, scopes: &oxc_semantic:
             let owner = self.catalog.scopes[function.scope_id.get().unwrap().index()].function;
             self.record(self.catalog.functions[owner as usize].start.byte,
                 function.r#type != FunctionType::FunctionDeclaration, body);
+            if !self.failed { oxc_ast_visit::walk::walk_function(self, function, flags); }
         }
+        #[inline(never)]
         fn visit_arrow_function_expression(&mut self, function: &ArrowFunctionExpression<'a>) {
             if self.failed { return; }
             let body = emit_arrow(function, self.scopes, self.catalog, false);
             self.record(function.span.start, true, body);
+            if !self.failed { oxc_ast_visit::walk::walk_arrow_function_expression(self, function); }
         }
     }
     impl Collect<'_> {
         fn record(&mut self, start: u32, expression: bool, body: std::result::Result<Body, &'static str>) {
             match body {
-                Ok(body) if body.creations.is_empty() && body.patterns.is_empty() && body.islands.is_empty()
+                Ok(body) if body.patterns.is_empty() && body.islands.is_empty()
                     && body.regexps.is_empty() && body.templates.is_empty() && body.class_sources.is_empty() => {
-                    self.bodies.push(LeafEvalBody { start, expression, body });
+                    self.bodies.push(EvalBody { start, expression, body });
                 }
                 _ => self.failed = true,
             }
@@ -2530,8 +2535,8 @@ pub(crate) fn leaf_eval_bodies<'a>(program: &Program<'a>, scopes: &oxc_semantic:
     }
     let mut collect = Collect { scopes, catalog, bodies: Vec::with_capacity(catalog.functions.len() - 1), failed: false };
     collect.visit_program(program);
-    // A selected owner with nested functions is rejected above. This also
-    // proves that every callable is represented before any IR is changed.
+    // Every callable must be represented before any IR changes. Outlined
+    // children keep their own interpreter body and promotion descriptor.
     (!collect.failed && collect.bodies.len() + 1 == catalog.functions.len()).then_some(collect.bodies)
 }
 
