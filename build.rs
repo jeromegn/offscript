@@ -160,10 +160,11 @@ fn main() {
     {
         return;
     }
-    // Explicit opt-in: the application's deployment loader must support
-    // DT_RELR. Never impose this compatibility requirement on default builds.
-    // Like the placement script, this affects package targets, not dependents.
-    if env::var("FERROSCRIPT_ELF_RELR").as_deref() == Ok("1") {
+    // Pack the many relative relocations in shipped optimized executables.
+    // This requires a DT_RELR-capable deployment loader (glibc 2.36+); older
+    // deployments can opt out with FERROSCRIPT_ELF_RELR=0. Like the placement
+    // script, this affects package targets, not downstream embedding links.
+    if env::var("FERROSCRIPT_ELF_RELR").as_deref() != Ok("0") {
         println!("cargo:rustc-link-arg=-Wl,-z,pack-relative-relocs");
     }
     if env::var("FERROSCRIPT_HOST_STARTUP_LAYOUT").as_deref() == Ok("0") {

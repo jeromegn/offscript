@@ -1258,6 +1258,8 @@ pub(crate) struct State {
     /// Stable runtime exports and temporary import storage belong to this
     /// store, never a cached Module or another runtime instance.
     imports: RuntimeImports,
+    /// Fixed runtime globals used by linking. Cache handles, never their values.
+    globals: Option<Box<[Option<wasmtime::Global>; RUNTIME_GLOBAL_COUNT]>>,
     background: Option<background::Queue>,
     variant: Variant,
     options: crate::JavascriptOptions,
@@ -1351,6 +1353,7 @@ impl State {
         Self {
             runtime,
             imports: RuntimeImports::default(),
+            globals: None,
             background: None,
             variant,
             options,
@@ -1578,7 +1581,7 @@ fn compile_expression<T: crate::embedding::Host>(
         crate::units::runtime_metadata(variant, options)?.place_eval_expression(body, start, names_key, &names)
     })?;
     if unit.data.len() > bound { return Err(anyhow::anyhow!("eval data exceeds storage bound").into()); }
-    let filter = global_i32(caller, runtime, "fs_interned_filter")? as usize;
+    let filter = global_i32(caller, runtime, RuntimeGlobal::InternedFilter)? as usize;
     if interned_names_with_values(memory.data(&*caller), filter, borrowed_names(&unit.names), |_| false).is_err() {
         return Ok(None);
     }
@@ -1783,14 +1786,93 @@ fn read_u32(memory: &[u8], at: usize) -> Result<u32> {
     ))
 }
 
+/// The host linker touches a closed set of runtime globals on every script.
+/// Enum slots avoid formatting names and resolving Wasmtime export atoms on
+/// each access. The array is allocated on first use and belongs to one State;
+/// a different runtime instance always uses the ordinary export lookup.
+#[derive(Clone, Copy)]
+#[repr(usize)]
+enum RuntimeGlobal {
+    DataOffsetsOffset,
+    ArenaEnd,
+    ArenaStart,
+    InternedFilter,
+    RuntimeNameCount,
+    RuntimeNameUnits,
+    StringIndexOffset,
+    StringIndexSize,
+    Tier0Background,
+    Tier0Count,
+    Tier0Directory,
+    Tier0EvalActive,
+    Tier0PolicyThreshold,
+    Tier0Top,
+    UnitDataStart,
+    UnitIndexCount,
+    UnitIndexOffset,
+    UnitIndexSize,
+    UnitNames,
+    UnitNamesCapacity,
+    StrictMode,
+}
+const RUNTIME_GLOBAL_COUNT: usize = RuntimeGlobal::StrictMode as usize + 1;
+
+impl RuntimeGlobal {
+    fn export(self) -> &'static str {
+        match self {
+            Self::DataOffsetsOffset => "global/data_offsets_offset",
+            Self::ArenaEnd => "global/fs_arena_end",
+            Self::ArenaStart => "global/fs_arena_start",
+            Self::InternedFilter => "global/fs_interned_filter",
+            Self::RuntimeNameCount => "global/fs_runtime_name_count",
+            Self::RuntimeNameUnits => "global/fs_runtime_name_units",
+            Self::StringIndexOffset => "global/fs_string_index_offset",
+            Self::StringIndexSize => "global/fs_string_index_size",
+            Self::Tier0Background => "global/fs_tier0_background",
+            Self::Tier0Count => "global/fs_tier0_count",
+            Self::Tier0Directory => "global/fs_tier0_directory",
+            Self::Tier0EvalActive => "global/fs_tier0_eval_active",
+            Self::Tier0PolicyThreshold => "global/fs_tier0_policy_threshold",
+            Self::Tier0Top => "global/fs_tier0_top",
+            Self::UnitDataStart => "global/fs_unit_data_start",
+            Self::UnitIndexCount => "global/fs_unit_index_count",
+            Self::UnitIndexOffset => "global/fs_unit_index_offset",
+            Self::UnitIndexSize => "global/fs_unit_index_size",
+            Self::UnitNames => "global/fs_unit_names",
+            Self::UnitNamesCapacity => "global/fs_unit_names_capacity",
+            Self::StrictMode => "global/global_strict_mode",
+        }
+    }
+}
+
+fn runtime_global<T: crate::embedding::Host>(
+    caller: &mut impl wasmtime::AsContextMut<Data = T>,
+    runtime: wasmtime::Instance,
+    name: RuntimeGlobal,
+) -> Result<wasmtime::Global> {
+    if let Some(global) = caller.as_context().data().ferroscript().dynamic.as_ref()
+        .filter(|state| state.runtime == runtime)
+        .and_then(|state| state.globals.as_ref())
+        .and_then(|globals| globals[name as usize])
+    {
+        return Ok(global);
+    }
+    let global = runtime.get_global(&mut *caller, name.export())
+        .with_context(|| format!("runtime global {}", name.export()))?;
+    if let Some(state) = caller.as_context_mut().data_mut().ferroscript_mut().dynamic.as_mut()
+        .filter(|state| state.runtime == runtime)
+    {
+        state.globals.get_or_insert_with(|| Box::new([None; RUNTIME_GLOBAL_COUNT]))[name as usize] = Some(global);
+    }
+    Ok(global)
+}
+
 fn global_i32<T: crate::embedding::Host>(
     caller: &mut impl wasmtime::AsContextMut<Data = T>,
     runtime: wasmtime::Instance,
-    name: &str,
+    name: RuntimeGlobal,
 ) -> Result<i32> {
-    runtime
-        .get_global(&mut *caller, &format!("global/{name}"))
-        .with_context(|| format!("runtime global {name}"))?
+    runtime_global(caller, runtime, name)?
         .get(&mut *caller)
         .i32()
         .context("runtime global type")
@@ -1799,12 +1881,10 @@ fn global_i32<T: crate::embedding::Host>(
 fn set_global_i32<T: crate::embedding::Host>(
     caller: &mut impl wasmtime::AsContextMut<Data = T>,
     runtime: wasmtime::Instance,
-    name: &str,
+    name: RuntimeGlobal,
     value: u32,
 ) -> Result<()> {
-    runtime
-        .get_global(&mut *caller, &format!("global/{name}"))
-        .with_context(|| format!("runtime global {name}"))?
+    runtime_global(caller, runtime, name)?
         .set(&mut *caller, wasmtime::Val::I32(value as i32))
         .map_err(|error| anyhow::anyhow!("{error:#}"))
 }
@@ -1969,7 +2049,7 @@ fn compile<T: crate::embedding::Host>(
             table_length,
         };
     let threshold = if matches!(kind, DynamicKind::Eval | DynamicKind::DirectEval | DynamicKind::Function | DynamicKind::Generator | DynamicKind::AsyncFunction | DynamicKind::AsyncGenerator) && options.optimize_function_tables && caller.data().ferroscript().dynamic.as_ref().unwrap().tiered {
-        Some(global_i32(caller, runtime, "fs_tier0_policy_threshold")? as u32)
+        Some(global_i32(caller, runtime, RuntimeGlobal::Tier0PolicyThreshold)? as u32)
     } else { None };
     let mut compiled = loop {
         request.data_start = unit_arena(caller, memory, reserve)?;
@@ -2139,7 +2219,7 @@ fn release_units<T: crate::embedding::Host>(
         // Data roots share runtime code. Their active records form a linked
         // stack in the existing bounded register table, without GC allocation.
         let mut active = if units.iter().any(|unit| unit.root != 0) {
-            global_i32(caller, runtime, "fs_tier0_eval_active")? as u32
+            global_i32(caller, runtime, RuntimeGlobal::Tier0EvalActive)? as u32
         } else { 0 };
         if active != 0 {
             let registers = runtime.get_table(&mut *caller, "table/fs_tier0_registers").context("tier0 registers")?;
@@ -2284,13 +2364,13 @@ fn emit_tier0<T: crate::embedding::Host>(
     if let Some(body) = emitted {
         let bound = crate::tier0::deferred::storage_bound(&body);
         let start = unit_arena(caller, memory, bound)?;
-        let static_table = global_i32(caller, runtime, "data_offsets_offset")? as usize;
-        let static_index = global_i32(caller, runtime, "fs_string_index_offset")? as usize;
-        let static_slots = global_i32(caller, runtime, "fs_string_index_size")? as usize;
+        let static_table = global_i32(caller, runtime, RuntimeGlobal::DataOffsetsOffset)? as usize;
+        let static_index = global_i32(caller, runtime, RuntimeGlobal::StringIndexOffset)? as usize;
+        let static_slots = global_i32(caller, runtime, RuntimeGlobal::StringIndexSize)? as usize;
         let (table, count) = name_table(caller, runtime, memory)?;
-        let index = global_i32(caller, runtime, "fs_unit_index_offset")? as usize;
-        let slots = global_i32(caller, runtime, "fs_unit_index_size")? as usize;
-        let indexed = global_i32(caller, runtime, "fs_unit_index_count")? as u32;
+        let index = global_i32(caller, runtime, RuntimeGlobal::UnitIndexOffset)? as usize;
+        let slots = global_i32(caller, runtime, RuntimeGlobal::UnitIndexSize)? as usize;
+        let indexed = global_i32(caller, runtime, RuntimeGlobal::UnitIndexCount)? as u32;
         let data = memory.data(&*caller);
         let baseline = CanonicalNames { data, table: static_table, count: read_u32(data, static_table)? as usize, index: static_index, slots: static_slots };
         let linked = CanonicalNames { data, table: table as usize, count: count as usize, index, slots: if indexed == count { slots } else { 0 } };
@@ -2304,7 +2384,7 @@ fn emit_tier0<T: crate::embedding::Host>(
             Ok(match baseline.find(text, hash)? { Some(at) => Some(at), None => linked.find(text, hash)? })
         })?;
         if unit.data.len() > bound { return Err(anyhow::anyhow!("deferred storage bound").into()); }
-        let filter = global_i32(caller, runtime, "fs_interned_filter")? as usize;
+        let filter = global_i32(caller, runtime, RuntimeGlobal::InternedFilter)? as usize;
         if interned_names_with_values(memory.data(&*caller), filter, borrowed_names(&unit.names), |_| false).is_ok() {
             let (_, end) = arena_bounds(caller, runtime)?;
             memory.write(&mut *caller, start as usize, &unit.data).map_err(|e| Failure::Trap(anyhow::anyhow!("{e:#}")))?;
@@ -2315,7 +2395,7 @@ fn emit_tier0<T: crate::embedding::Host>(
             // entry. Other identities resolve the same emitted body on entry.
             memory.write(&mut *caller, record as usize + 20, &(crate::tier0::deferred::FLAG | (1 << 30)).to_le_bytes()).map_err(|e| Failure::Trap(anyhow::anyhow!("{e:#}")))?;
             memory.write(&mut *caller, record as usize + 24, &start.to_le_bytes()).map_err(|e| Failure::Trap(anyhow::anyhow!("{e:#}")))?;
-            let directory = global_i32(caller, runtime, "fs_tier0_directory")? as u32;
+            let directory = global_i32(caller, runtime, RuntimeGlobal::Tier0Directory)? as u32;
             memory.write(&mut *caller, (directory + id * 4) as usize, &start.to_le_bytes()).map_err(|e| Failure::Trap(anyhow::anyhow!("{e:#}")))?;
         } else {
             // Map-local name collisions keep the native general fallback.
@@ -2672,7 +2752,7 @@ fn link_unit_with_hashed_names<'a, T: crate::embedding::Host>(
 ) -> std::result::Result<(wasmtime::Func, wasmtime::Instance), Failure> {
     let convert = |error: wasmtime::Error| Failure::Trap(anyhow::anyhow!("{error:#}"));
     // A string a map interned under its own key cannot become canonical.
-    let filter = global_i32(caller, runtime, "fs_interned_filter")? as usize;
+    let filter = global_i32(caller, runtime, RuntimeGlobal::InternedFilter)? as usize;
     let checked = interned_hashed_names_with_values(memory.data(&*caller), filter, names.clone(), values);
     let filtered = match checked {
         Ok(names) => names,
@@ -2974,7 +3054,7 @@ fn link_script_unit_with_lazy<T: crate::embedding::Host>(
         "the store is not in the link state the unit was compiled for"
     );
     // A string a map interned under its own key cannot become canonical.
-    let filter = global_i32(store, runtime, "fs_interned_filter")? as usize;
+    let filter = global_i32(store, runtime, RuntimeGlobal::InternedFilter)? as usize;
     let names = interned_names(memory.data(&*store), filter, &unit.names, &unit.wasm)
         .map_err(|name| anyhow::anyhow!("a unit's name {name:?} may have been interned by a map"))?;
     let bound = lazy.map(|(lazy, base)| lazy.program.bind(base, Ok)).transpose()?;
@@ -3044,9 +3124,9 @@ fn link_independent_script<T:crate::embedding::Host>(
     use wasmtime::{Extern,Global,GlobalType,Mutability,Val,ValType};
     let names_phase = crate::timings::phase("script link: names");
     let (table, count) = name_table(store, runtime, memory)?;
-    let index = global_i32(store, runtime, "fs_unit_index_offset")? as usize;
-    let slots = global_i32(store, runtime, "fs_unit_index_size")? as usize;
-    let indexed = global_i32(store, runtime, "fs_unit_index_count")? as u32;
+    let index = global_i32(store, runtime, RuntimeGlobal::UnitIndexOffset)? as usize;
+    let slots = global_i32(store, runtime, RuntimeGlobal::UnitIndexSize)? as usize;
+    let indexed = global_i32(store, runtime, RuntimeGlobal::UnitIndexCount)? as u32;
     let indexed_slots = if indexed == count { slots } else { 0 };
     // Unoptimized runtimes have no guest hash index. Build one host lookup
     // for that fallback rather than performing a full scan for every name.
@@ -3095,7 +3175,7 @@ fn link_independent_script<T:crate::embedding::Host>(
         data_start.checked_add(relative).context("relocation overflow")
     };
     // Check map-local keys against the virtual code operands before rebasing.
-    let filter=global_i32(store,runtime,"fs_interned_filter")? as usize;
+    let filter=global_i32(store,runtime, RuntimeGlobal::InternedFilter)? as usize;
     let mut values = None;
     let kept=interned_hashed_names_with_values(memory.data(&*store),filter,added.iter().map(|name|
         (name.virtual_address, name.text, name.hash.unwrap_or_else(|| name_hash(name.text)))), |offset| {
@@ -3525,7 +3605,7 @@ fn lazy_arena<T: crate::embedding::Host>(
     ensure!(start <= end, "invalid lazy arena bounds");
     if let Some(aligned) = aligned_lazy_start(start, end, bytes) {
         if aligned != start {
-            set_global_i32(caller, runtime, "fs_arena_start", aligned)?;
+            set_global_i32(caller, runtime, RuntimeGlobal::ArenaStart, aligned)?;
         }
         return Ok(aligned);
     }
@@ -3546,8 +3626,8 @@ fn arena_bounds<T: crate::embedding::Host>(
     runtime: wasmtime::Instance,
 ) -> Result<(u32, u32)> {
     Ok((
-        global_i32(caller, runtime, "fs_arena_start")? as u32,
-        global_i32(caller, runtime, "fs_arena_end")? as u32,
+        global_i32(caller, runtime, RuntimeGlobal::ArenaStart)? as u32,
+        global_i32(caller, runtime, RuntimeGlobal::ArenaEnd)? as u32,
     ))
 }
 
@@ -3557,8 +3637,8 @@ fn set_arena<T: crate::embedding::Host>(
     start: u32,
     end: u32,
 ) -> Result<()> {
-    set_global_i32(caller, runtime, "fs_arena_start", start)?;
-    set_global_i32(caller, runtime, "fs_arena_end", end)
+    set_global_i32(caller, runtime, RuntimeGlobal::ArenaStart, start)?;
+    set_global_i32(caller, runtime, RuntimeGlobal::ArenaEnd, end)
 }
 
 /// Allocate arena space that is not handed to a unit.
@@ -3582,7 +3662,7 @@ fn read_names<T: crate::embedding::Host>(
     from: usize,
     to: usize,
 ) -> Result<Vec<(u32, Vec<u8>)>> {
-    let table = global_i32(caller, runtime, "fs_unit_names")? as usize;
+    let table = global_i32(caller, runtime, RuntimeGlobal::UnitNames)? as usize;
     let data = memory.data(&*caller);
     let mut names = Vec::with_capacity(to.saturating_sub(from));
     for i in from..to {
@@ -3603,7 +3683,7 @@ fn name_table<T: crate::embedding::Host>(
     runtime: wasmtime::Instance,
     memory: wasmtime::Memory,
 ) -> Result<(u32, u32)> {
-    let table = global_i32(caller, runtime, "fs_unit_names")? as u32;
+    let table = global_i32(caller, runtime, RuntimeGlobal::UnitNames)? as u32;
     if table == 0 {
         return Ok((0, 0));
     }
@@ -3705,13 +3785,13 @@ fn validate_native_names<'a, T: crate::embedding::Host>(
     names: impl Iterator<Item = (u32, &'a [u8], u32)>,
     dependencies: impl Iterator<Item = (u32, &'a [u8])>,
 ) -> Result<bool> {
-    let static_table = global_i32(caller, runtime, "data_offsets_offset")? as usize;
-    let static_index = global_i32(caller, runtime, "fs_string_index_offset")? as usize;
-    let static_slots = global_i32(caller, runtime, "fs_string_index_size")? as usize;
+    let static_table = global_i32(caller, runtime, RuntimeGlobal::DataOffsetsOffset)? as usize;
+    let static_index = global_i32(caller, runtime, RuntimeGlobal::StringIndexOffset)? as usize;
+    let static_slots = global_i32(caller, runtime, RuntimeGlobal::StringIndexSize)? as usize;
     let (table, count) = name_table(caller, runtime, memory)?;
-    let index = global_i32(caller, runtime, "fs_unit_index_offset")? as usize;
-    let slots = global_i32(caller, runtime, "fs_unit_index_size")? as usize;
-    let indexed = global_i32(caller, runtime, "fs_unit_index_count")? as u32;
+    let index = global_i32(caller, runtime, RuntimeGlobal::UnitIndexOffset)? as usize;
+    let slots = global_i32(caller, runtime, RuntimeGlobal::UnitIndexSize)? as usize;
+    let indexed = global_i32(caller, runtime, RuntimeGlobal::UnitIndexCount)? as u32;
     let data = memory.data(&*caller);
     let baseline = CanonicalNames { data, table: static_table,
         count: read_u32(data, static_table)? as usize, index: static_index, slots: static_slots };
@@ -3805,27 +3885,27 @@ fn register_hashed_names<'a, T: crate::embedding::Host>(
         Some(std::sync::Arc::try_unwrap(existing).unwrap_or_else(|shared| (*shared).clone()))
     } else { None };
     let count = first + names.len();
-    if global_i32(caller, runtime, "fs_unit_data_start")? == 0 {
-        set_global_i32(caller, runtime, "fs_unit_data_start", names.clone().next().unwrap().0)?;
+    if global_i32(caller, runtime, RuntimeGlobal::UnitDataStart)? == 0 {
+        set_global_i32(caller, runtime, RuntimeGlobal::UnitDataStart, names.clone().next().unwrap().0)?;
     }
     if first != 0 {
         let last = read_u32(memory.data(&*caller), table + 4 + (first - 1) * 8)?;
         ensure!(names.clone().all(|(offset, _, _)| offset > last), "names out of order");
     }
     // The ordered table: count, then (offset, length) pairs by offset.
-    let capacity = global_i32(caller, runtime, "fs_unit_names_capacity")? as usize;
+    let capacity = global_i32(caller, runtime, RuntimeGlobal::UnitNamesCapacity)? as usize;
     let table = if table != 0 && capacity >= count {
         table
     } else {
         let capacity = (count * 2).max(64);
         let moved = allocate(caller, memory, 4 + capacity * 8)? as usize;
-        set_global_i32(caller, runtime, "fs_unit_names_capacity", capacity as u32)?;
+        set_global_i32(caller, runtime, RuntimeGlobal::UnitNamesCapacity, capacity as u32)?;
         if first != 0 {
             let data = memory.data_mut(&mut *caller);
             ensure!(table + 4 + first * 8 <= data.len() && moved + 4 + first * 8 <= data.len(), "name table out of bounds");
             data.copy_within(table + 4..table + 4 + first * 8, moved + 4);
         }
-        set_global_i32(caller, runtime, "fs_unit_names", moved as u32)?;
+        set_global_i32(caller, runtime, RuntimeGlobal::UnitNames, moved as u32)?;
         moved
     };
     {
@@ -3841,21 +3921,21 @@ fn register_hashed_names<'a, T: crate::embedding::Host>(
     caller.as_context_mut().data_mut().ferroscript_mut().dynamic.as_mut().unwrap().names =
         existing.map(|existing| (table as u32, count as u32, std::sync::Arc::new(existing)));
     // The hash index exists when the runtime looks names up by hash.
-    let size = global_i32(caller, runtime, "fs_unit_index_size")? as usize;
+    let size = global_i32(caller, runtime, RuntimeGlobal::UnitIndexSize)? as usize;
     if size == 0 {
         return Ok(());
     }
-    let state_count = global_i32(caller, runtime, "fs_unit_index_count")? as usize;
+    let state_count = global_i32(caller, runtime, RuntimeGlobal::UnitIndexCount)? as usize;
     if state_count != 0 && state_count == first && (count * 2) <= size {
-        let index = global_i32(caller, runtime, "fs_unit_index_offset")? as usize;
+        let index = global_i32(caller, runtime, RuntimeGlobal::UnitIndexOffset)? as usize;
         insert(caller, memory, index, size, names)?;
     } else {
         // Rebuild with every name at a load of at most one quarter.
         let slots = count * 4;
         let index = allocate(caller, memory, slots * 8)? as usize;
         memory.data_mut(&mut *caller).get_mut(index..index + slots * 8).context("name index out of bounds")?.fill(0);
-        set_global_i32(caller, runtime, "fs_unit_index_offset", index as u32)?;
-        set_global_i32(caller, runtime, "fs_unit_index_size", slots as u32)?;
+        set_global_i32(caller, runtime, RuntimeGlobal::UnitIndexOffset, index as u32)?;
+        set_global_i32(caller, runtime, RuntimeGlobal::UnitIndexSize, slots as u32)?;
         let data = memory.data_mut(&mut *caller);
         for i in 0..first {
             let offset = read_u32(data, table + 4 + i * 8)?;
@@ -3869,7 +3949,7 @@ fn register_hashed_names<'a, T: crate::embedding::Host>(
         // need not decode their UTF-16 text and hash it a second time.
         insert(caller, memory, index, slots, names)?;
     }
-    set_global_i32(caller, runtime, "fs_unit_index_count", count as u32)?;
+    set_global_i32(caller, runtime, RuntimeGlobal::UnitIndexCount, count as u32)?;
     Ok(())
 }
 
@@ -3924,6 +4004,7 @@ fn compiler(
 
 #[cfg(test)]
 mod tests {
+    use super::RuntimeGlobal;
     use crate::embedding::Host as _;
 
     #[test]
@@ -3974,8 +4055,8 @@ mod tests {
                         "a new classic script must not reuse retired eval IDs");
                     entry.call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]).unwrap();
                 }
-                assert_eq!(super::global_i32(&mut store, runtime, "fs_tier0_top").unwrap(), 0);
-                assert_eq!(super::global_i32(&mut store, runtime, "fs_tier0_eval_active").unwrap(), 0);
+                assert_eq!(super::global_i32(&mut store, runtime, RuntimeGlobal::Tier0Top).unwrap(), 0);
+                assert_eq!(super::global_i32(&mut store, runtime, RuntimeGlobal::Tier0EvalActive).unwrap(), 0);
             }
         }
     }
@@ -3994,7 +4075,7 @@ mod tests {
                 let (mut store, runtime, result) = testing::start(Default::default(), &artifact.wasm, true);
                 assert!(matches!(result, Ok(0)), "{result:?}: {}", String::from_utf8_lossy(&store.data().stdout));
                 assert_eq!(store.data().stdout, include_bytes!("../tests/js/tier0-direct-eval-retention.stdout"));
-                assert_eq!(super::global_i32(&mut store, runtime, "fs_tier0_eval_active").unwrap(), 0);
+                assert_eq!(super::global_i32(&mut store, runtime, RuntimeGlobal::Tier0EvalActive).unwrap(), 0);
                 store.gc(None).unwrap();
                 store.gc_heap_allocated_bytes()
             };
@@ -4025,7 +4106,7 @@ mod tests {
                     assert!(state.linked.is_empty(), "no native dynamic module was loaded");
                     assert_eq!(state.lazy_translation_attempts, 0);
                 }
-                assert_eq!(super::global_i32(&mut store, runtime, "fs_tier0_top").unwrap(), 0);
+                assert_eq!(super::global_i32(&mut store, runtime, RuntimeGlobal::Tier0Top).unwrap(), 0);
             }
         }
     }
@@ -4173,7 +4254,7 @@ mod tests {
             let (mut store,_,result)=testing::start(options,&artifact.wasm,true);assert_eq!(result.unwrap(),0);
             for _ in 0..2 {
                 let runtime=store.data().ferroscript().dynamic.as_ref().unwrap().runtime;
-                if !indexed {super::set_global_i32(&mut store,runtime,"fs_unit_index_count",0).unwrap();}
+                if !indexed {super::set_global_i32(&mut store,runtime, RuntimeGlobal::UnitIndexCount,0).unwrap();}
                 let entry=super::link_script_unit(&mut store,&unit,&native).unwrap();
                 if indexed {assert!(store.data().ferroscript().dynamic.as_ref().unwrap().names.is_none(),"indexed linking should not materialize a host name table");}
                 entry.call(&mut store,&[],&mut [wasmtime::Val::AnyRef(None)]).unwrap();
@@ -4649,7 +4730,8 @@ mod tests {
         let engine = testing::engine();
         let provider = wasmtime::Module::new(engine, r#"(module
             (func (export "func/identity") (param i32) (result i32) local.get 0)
-            (global (export "global/value") (mut i32) (i32.const 7)))"#).unwrap();
+            (global (export "global/value") (mut i32) (i32.const 7))
+            (global (export "global/fs_arena_start") (mut i32) (i32.const 7)))"#).unwrap();
         let unit = wasmtime::Module::new(engine, r#"(module
             (import "runtime" "global/value" (global $value (mut i32)))
             (import "runtime" "func/identity" (func $identity (param i32) (result i32)))
@@ -4657,6 +4739,12 @@ mod tests {
         let mut store = wasmtime::Store::new(engine, crate::host::Host::default());
         let first = wasmtime::Instance::new(&mut store, &provider, &[]).unwrap();
         store.data_mut().ferroscript_mut().dynamic = Some(Box::new(State::new(first, Variant::Script, Default::default())));
+        assert_eq!(super::global_i32(&mut store, first, RuntimeGlobal::ArenaStart).unwrap(), 7);
+        first.get_global(&mut store, "global/fs_arena_start").unwrap().set(&mut store, wasmtime::Val::I32(41)).unwrap();
+        assert_eq!(super::global_i32(&mut store, first, RuntimeGlobal::ArenaStart).unwrap(), 41,
+            "cached global handles observe guest writes");
+        super::set_global_i32(&mut store, first, RuntimeGlobal::ArenaStart, 42).unwrap();
+        assert_eq!(first.get_global(&mut store, "global/fs_arena_start").unwrap().get(&mut store).i32(), Some(42));
         let outer = runtime_imports(&mut store, first, &unit).unwrap();
         assert_eq!(store.data().ferroscript().dynamic.as_ref().unwrap().imports.exports.len(), 2);
         // Simulate a start function requesting another unit while outer's
@@ -4685,6 +4773,15 @@ mod tests {
         assert_eq!(fresh.get_typed_func::<(), i32>(&mut store, "read").unwrap().call(&mut store, ()).unwrap(), 7,
             "another runtime uses its own exports rather than the State cache");
         assert_eq!(store.data().ferroscript().dynamic.as_ref().unwrap().imports.runtime, Some(first));
+        assert_eq!(super::global_i32(&mut store, second, RuntimeGlobal::ArenaStart).unwrap(), 7,
+            "another runtime bypasses the State's global handles");
+        assert_eq!(super::global_i32(&mut store, first, RuntimeGlobal::ArenaStart).unwrap(), 42);
+        store.data_mut().ferroscript_mut().dynamic = Some(Box::new(State::new(second, Variant::Script, Default::default())));
+        assert_eq!(super::global_i32(&mut store, second, RuntimeGlobal::ArenaStart).unwrap(), 7,
+            "replacing dynamic State starts with fresh handles");
+        assert!(super::global_i32(&mut store, second, RuntimeGlobal::ArenaEnd).is_err());
+        eprintln!("runtime global cache layout: {} slots, {} bytes", super::RUNTIME_GLOBAL_COUNT,
+            std::mem::size_of::<[Option<wasmtime::Global>; super::RUNTIME_GLOBAL_COUNT]>());
     }
 
     #[test]
@@ -4838,13 +4935,13 @@ mod tests {
                 let entry = super::link_script_unit(&mut store, &unit, &module).unwrap();
                 let memory = runtime.get_memory(&mut store, "memory").unwrap();
                 let (_, before) = super::name_table(&mut store, runtime, memory).unwrap();
-                super::set_global_i32(&mut store, runtime, "fs_runtime_name_count", count).unwrap();
-                super::set_global_i32(&mut store, runtime, "fs_runtime_name_units", units).unwrap();
+                super::set_global_i32(&mut store, runtime, RuntimeGlobal::RuntimeNameCount, count).unwrap();
+                super::set_global_i32(&mut store, runtime, RuntimeGlobal::RuntimeNameUnits, units).unwrap();
                 entry.call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]).unwrap();
                 assert_eq!(store.data().stdout, b"7\n", "quota fallback remains usable");
-                assert_eq!(super::global_i32(&mut store, runtime, "fs_runtime_name_count").unwrap() as u32,
+                assert_eq!(super::global_i32(&mut store, runtime, RuntimeGlobal::RuntimeNameCount).unwrap() as u32,
                     count + u32::from(registered));
-                assert_eq!(super::global_i32(&mut store, runtime, "fs_runtime_name_units").unwrap() as u32,
+                assert_eq!(super::global_i32(&mut store, runtime, RuntimeGlobal::RuntimeNameUnits).unwrap() as u32,
                     units + if registered { length } else { 0 });
                 let (_, after) = super::name_table(&mut store, runtime, memory).unwrap();
                 assert_eq!(after, before + u32::from(registered));
@@ -4974,7 +5071,7 @@ mod tests {
                 let expected = super::utf16("lazyQuantumDependency");
                 let offset = names.iter().find(|(_, bytes)| *bytes == expected)
                     .unwrap_or_else(|| panic!("guest-created dependency: before={before}, after={after}, names={names:?}, count={:?}, units={:?}, arena={:?}",
-                        super::global_i32(&mut store, runtime, "fs_runtime_name_count"), super::global_i32(&mut store, runtime, "fs_runtime_name_units"), (super::arena_bounds(&mut store, runtime), &store.data().stdout))).0;
+                        super::global_i32(&mut store, runtime, RuntimeGlobal::RuntimeNameCount), super::global_i32(&mut store, runtime, RuntimeGlobal::RuntimeNameUnits), (super::arena_bounds(&mut store, runtime), &store.data().stdout))).0;
                 let initial = *dependency.get_or_insert(offset);
                 assert_eq!(offset, initial + if digits > 13 { 64 } else { 0 });
                 let start = super::arena(&mut store, memory, 65_536).unwrap();
@@ -5067,8 +5164,8 @@ mod tests {
                 let module = wasmtime::Module::new(testing::engine(), &unit.wasm).unwrap();
                 entries.push(super::link_script_unit(&mut store, &unit, &module).unwrap());
             }
-            let slots = super::global_i32(&mut store, runtime, "fs_unit_index_size").unwrap() as usize;
-            let old_index = super::global_i32(&mut store, runtime, "fs_unit_index_offset").unwrap();
+            let slots = super::global_i32(&mut store, runtime, RuntimeGlobal::UnitIndexSize).unwrap() as usize;
+            let old_index = super::global_i32(&mut store, runtime, RuntimeGlobal::UnitIndexOffset).unwrap();
             let (_, count) = super::name_table(&mut store, runtime, memory).unwrap();
             let threshold = slots / 2;
             assert!(threshold > count as usize);
@@ -5081,7 +5178,7 @@ mod tests {
             }
             super::register_names(&mut store, runtime, memory, super::borrowed_names(&fillers)).unwrap();
             assert_eq!(super::name_table(&mut store, runtime, memory).unwrap().1 as usize, threshold);
-            assert_eq!(super::global_i32(&mut store, runtime, "fs_unit_index_offset").unwrap(), old_index);
+            assert_eq!(super::global_i32(&mut store, runtime, RuntimeGlobal::UnitIndexOffset).unwrap(), old_index);
             let start = super::arena(&mut store, memory, 65_536).unwrap();
             let (_, end) = super::arena_bounds(&mut store, runtime).unwrap();
             assert_eq!(start % 65_536, 0);
@@ -5089,7 +5186,7 @@ mod tests {
             entries[0].call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]).unwrap();
             assert_eq!(super::name_table(&mut store, runtime, memory).unwrap().1 as usize,
                 threshold + usize::from(append), "one new runtime key crosses the actual half-load boundary");
-            assert_eq!(super::global_i32(&mut store, runtime, "fs_unit_index_offset").unwrap() != old_index, append);
+            assert_eq!(super::global_i32(&mut store, runtime, RuntimeGlobal::UnitIndexOffset).unwrap() != old_index, append);
             let (cursor, _) = super::arena_bounds(&mut store, runtime).unwrap();
             let placement = super::aligned_lazy_start(cursor, end, 16_384).unwrap();
             let index = usize::from(append);
@@ -5120,16 +5217,16 @@ mod tests {
                 let memory = runtime.get_memory(&mut store, "memory").unwrap();
                 let (_, initial_count) = super::name_table(&mut store, runtime, memory).unwrap();
                 assert!(initial_count >= 256);
-                let initial_table = super::global_i32(&mut store, runtime, "fs_unit_names").unwrap() as usize;
-                assert_eq!(super::global_i32(&mut store, runtime, "fs_unit_names_capacity").unwrap(), 0);
+                let initial_table = super::global_i32(&mut store, runtime, RuntimeGlobal::UnitNames).unwrap() as usize;
+                assert_eq!(super::global_i32(&mut store, runtime, RuntimeGlobal::UnitNamesCapacity).unwrap(), 0);
                 let original_table = memory.data(&store)[initial_table..initial_table + 4 + initial_count as usize * 8].to_vec();
-                assert_eq!(super::global_i32(&mut store, runtime, "fs_unit_index_count").unwrap() as u32,
+                assert_eq!(super::global_i32(&mut store, runtime, RuntimeGlobal::UnitIndexCount).unwrap() as u32,
                     if options.optimize_lookups { initial_count } else { 0 }, "initial index, {options:?}");
                 if options.optimize_lookups {
                     // Every entry in the published initial index must agree
                     // with the table whose count authorizes indexed lookup.
-                    let index = super::global_i32(&mut store, runtime, "fs_unit_index_offset").unwrap() as usize;
-                    let slots = super::global_i32(&mut store, runtime, "fs_unit_index_size").unwrap() as usize;
+                    let index = super::global_i32(&mut store, runtime, RuntimeGlobal::UnitIndexOffset).unwrap() as usize;
+                    let slots = super::global_i32(&mut store, runtime, RuntimeGlobal::UnitIndexSize).unwrap() as usize;
                     let names = super::read_names(&mut store, runtime, memory, 0, initial_count as usize).unwrap();
                     let view = super::CanonicalNames { data: memory.data(&store), table: 0, count: 0, index, slots };
                     for (offset, text) in &names { assert_eq!(view.find(text, super::fnv(text.chunks_exact(2).map(|p| u16::from_le_bytes([p[0], p[1]])))).unwrap(), Some(*offset)); }
@@ -5137,19 +5234,19 @@ mod tests {
                     // fallback: deliberately empty the index during validation.
                     let saved = memory.data(&store)[index..index + slots * 8].to_vec();
                     memory.data_mut(&mut store)[index..index + slots * 8].fill(0);
-                    super::set_global_i32(&mut store, runtime, "fs_unit_index_count", initial_count - 1).unwrap();
+                    super::set_global_i32(&mut store, runtime, RuntimeGlobal::UnitIndexCount, initial_count - 1).unwrap();
                     let empty = crate::units::DynamicUnit { wasm: Vec::new(), data: Vec::new(), names: Vec::new(), sources: Vec::new() };
                     assert!(super::validate_native_names(&mut store, runtime, memory, super::hashed_names(super::borrowed_names(&empty.names)), super::borrowed_names(&names)).unwrap());
                     memory.write(&mut store, index, &saved).unwrap();
-                    super::set_global_i32(&mut store, runtime, "fs_unit_index_count", initial_count).unwrap();
+                    super::set_global_i32(&mut store, runtime, RuntimeGlobal::UnitIndexCount, initial_count).unwrap();
                 }
-                let original_index = super::global_i32(&mut store, runtime, "fs_unit_index_offset").unwrap();
+                let original_index = super::global_i32(&mut store, runtime, RuntimeGlobal::UnitIndexOffset).unwrap();
                 for (i, text) in ["native-first-append", "native-stale-rebuild"].into_iter().enumerate() {
                     if i == 1 && options.optimize_lookups {
-                        let index = super::global_i32(&mut store, runtime, "fs_unit_index_offset").unwrap() as usize;
-                        let slots = super::global_i32(&mut store, runtime, "fs_unit_index_size").unwrap() as usize;
+                        let index = super::global_i32(&mut store, runtime, RuntimeGlobal::UnitIndexOffset).unwrap() as usize;
+                        let slots = super::global_i32(&mut store, runtime, RuntimeGlobal::UnitIndexSize).unwrap() as usize;
                         memory.data_mut(&mut store)[index..index + slots * 8].fill(0);
-                        super::set_global_i32(&mut store, runtime, "fs_unit_index_count", initial_count).unwrap();
+                        super::set_global_i32(&mut store, runtime, RuntimeGlobal::UnitIndexCount, initial_count).unwrap();
                     }
                     let bytes = super::utf16(text);
                     let offset = super::allocate(&mut store, memory, bytes.len()).unwrap();
@@ -5158,11 +5255,11 @@ mod tests {
                     assert_eq!(&memory.data(&store)[initial_table..initial_table + original_table.len()], original_table,
                         "never append into source metadata's original ordered table");
                     if options.optimize_lookups {
-                        let index = super::global_i32(&mut store, runtime, "fs_unit_index_offset").unwrap();
+                        let index = super::global_i32(&mut store, runtime, RuntimeGlobal::UnitIndexOffset).unwrap();
                         if i == 0 { assert_eq!(index, original_index, "first append reuses the uniquely owned spare index"); }
                         else {
                             assert_ne!(index, original_index, "stale nonzero count must rebuild");
-                            let slots = super::global_i32(&mut store, runtime, "fs_unit_index_size").unwrap() as usize;
+                            let slots = super::global_i32(&mut store, runtime, RuntimeGlobal::UnitIndexSize).unwrap() as usize;
                             let names = super::read_names(&mut store, runtime, memory, 0, initial_count as usize + 2).unwrap();
                             let view = super::CanonicalNames { data: memory.data(&store), table: 0, count: 0, index: index as usize, slots };
                             for (offset, text) in names { assert_eq!(view.find(&text, super::name_hash(&text)).unwrap(), Some(offset)); }
@@ -5175,10 +5272,10 @@ mod tests {
                 let entry = super::link_script_unit(&mut store, &driver, &module).unwrap();
                 entry.call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]).unwrap();
                 assert_eq!(store.data().stdout, b"42\n259\n");
-                assert!(super::global_i32(&mut store, runtime, "fs_runtime_name_count").unwrap() >= 260);
+                assert!(super::global_i32(&mut store, runtime, RuntimeGlobal::RuntimeNameCount).unwrap() >= 260);
                 let (_, grown_count) = super::name_table(&mut store, runtime, memory).unwrap();
                 assert!(grown_count >= initial_count + 260);
-                assert_eq!(super::global_i32(&mut store, runtime, "fs_unit_index_count").unwrap() as u32,
+                assert_eq!(super::global_i32(&mut store, runtime, RuntimeGlobal::UnitIndexCount).unwrap() as u32,
                     if options.optimize_lookups { grown_count } else { 0 });
                 let state = store.data().ferroscript().dynamic.as_ref().unwrap();
                 assert_eq!(state.lazy_native_hits, usize::from(visit != 0));

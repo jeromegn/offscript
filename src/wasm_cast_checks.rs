@@ -1017,3 +1017,49 @@ fn native_registry_borrowed_singletons_preserve_full_keys() {
         drop(anchor);
     }
 }
+
+/// Native artifacts deserialize immutable name pools before linking. Atom IDs,
+/// the serialized format, and later mutable insertion must stay compatible.
+#[test]
+fn native_string_pool_packed_storage() {
+    use wasmtime_environ::{Atom, StringPool, prelude::TryClone};
+    let input = vec!["", "東京", "alpha", "a\0b", "🦀"];
+    let bytes = postcard::to_allocvec(&input).unwrap();
+    let mut pool: StringPool = postcard::from_bytes(&bytes).unwrap();
+    let compact_clone = pool.try_clone().unwrap();
+    assert_eq!(postcard::to_allocvec(&compact_clone).unwrap(), bytes);
+    for (index, text) in input.iter().enumerate() {
+        let atom = pool.get_atom(text).unwrap();
+        assert_eq!(atom.index(), index);
+        assert_eq!(&pool[atom], *text);
+    }
+    assert_eq!(pool.get_atom("missing"), None);
+    for index in 0..200 {
+        assert_eq!(
+            pool.insert(&format!("added-{index}")).unwrap().index(),
+            input.len() + index
+        );
+    }
+    for (index, text) in input.iter().enumerate() {
+        assert_eq!(pool.insert(text).unwrap().index(), index);
+    }
+    let encoded = postcard::to_allocvec(&pool).unwrap();
+    let cloned = pool.try_clone().unwrap();
+    drop(pool);
+    assert_eq!(postcard::to_allocvec(&cloned).unwrap(), encoded);
+    let restored: StringPool = postcard::from_bytes(&encoded).unwrap();
+    assert_eq!(postcard::to_allocvec(&restored).unwrap(), encoded);
+    assert_eq!(restored.len(), input.len() + 200);
+    assert!(format!("{restored:?}").contains("alpha"));
+    let bytes = postcard::to_allocvec(&vec!["b", "a", "b", "", "a", ""]).unwrap();
+    let duplicates: StringPool = postcard::from_bytes(&bytes).unwrap();
+    assert_eq!(duplicates.len(), 3);
+    assert_eq!(duplicates.get_atom("b").unwrap().index(), 0);
+    assert_eq!(duplicates.get_atom("a").unwrap().index(), 1);
+    assert_eq!(duplicates.get_atom("").unwrap().index(), 2);
+    let empty: StringPool =
+        postcard::from_bytes(&postcard::to_allocvec(&Vec::<String>::new()).unwrap()).unwrap();
+    assert_eq!(empty.len(), 0);
+    let invalid: Atom = postcard::from_bytes(&postcard::to_allocvec(&u32::MAX).unwrap()).unwrap();
+    assert_eq!(empty.get(invalid), None);
+}

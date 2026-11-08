@@ -275,8 +275,8 @@ pub(super) fn register_tier0_data<T: crate::embedding::Host>(
     memory: wasmtime::Memory, data_start: u32, tier0: &crate::tier0::linked::Data, base: u32,
 ) -> Result<()> {
     let count = base.checked_add(tier0.count).context("tier0 directory overflow")?;
-    let old_count = global_i32(store, runtime, "fs_tier0_count")? as u32;
-    let mut directory = global_i32(store, runtime, "fs_tier0_directory")? as u32;
+    let old_count = global_i32(store, runtime, RuntimeGlobal::Tier0Count)? as u32;
+    let mut directory = global_i32(store, runtime, RuntimeGlobal::Tier0Directory)? as u32;
     let capacity = store.as_context().data().ferroscript().dynamic.as_ref().unwrap().tier0_capacity;
     if count > capacity {
         let capacity = count.checked_next_power_of_two().context("tier0 directory capacity overflow")?.max(16384);
