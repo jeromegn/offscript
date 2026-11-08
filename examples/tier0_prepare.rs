@@ -68,8 +68,8 @@ fn run() -> Result<()> {
             .ferroscript_quick_compiler(Some((wasmtime::OptLevel::None, wasmtime::RegallocAlgorithm::Backtracking)));
     }
     let engine = Engine::new(&config).map_err(error)?;
-    let runtime = units::runtime(Variant::Script, Default::default())?;
-    let base = units::runtime_module(&engine, Variant::Script, Default::default(), &runtime.manifest.id, || Ok(runtime.wasm.clone()))?;
+    let runtime = units::runtime_preparation(Variant::Script, Default::default())?;
+    let base = runtime.module(&engine)?;
     let policy = LazyOptions { tier_threshold: Some(1000), batch_bytes: 1, ..Default::default() };
     let seed = runtime.compile_lazy_program(&["/a/.test('a'); new Intl.NumberFormat('en').format(1); Temporal.Now.instant(); 'a'.normalize();", "__fsDrain();"], &policy)?;
     drop(start(&engine, &base, &native(&engine, &seed.wasm, quick)?)?);
@@ -77,7 +77,7 @@ fn run() -> Result<()> {
     let empty_module = native(&engine, &empty.wasm, quick)?;
     let (mut store, mut instance) = start(&engine, &base, &empty_module)?;
     // Fixed entry code is shared runtime work; leave the compiler worker cold.
-    drop(units::prepare_tier0_entry(&engine, &runtime, !quick)?);
+    drop(runtime.prepare_tier0_entry(&engine, !quick)?);
     // Optional page/worker prefix. Compile on this same thread before the
     // measured source, without keeping its prepared artifact alive.
     if let Some(prefix) = std::env::var_os("PROBE_PREPARE_PREFIX") {
@@ -167,7 +167,7 @@ fn run() -> Result<()> {
     let template = if std::env::var_os("PROBE_ENTRY_TEMPLATE").is_some() {
         let record = entry_template::record(&unit.unit.wasm)?;
         let physical = physical_start.checked_add(record.checked_sub(unit.unit.data_start).context("template record precedes data")?).context("template record overflow")?;
-        Some(entry_template::run(&engine, &runtime, &module, &mut store, instance, physical, quick)?)
+        Some(entry_template::run(&engine, runtime.manifest(), &module, &mut store, instance, physical, quick)?)
     } else { None };
     timings::set_phase_observer(None);
     timings::set_phase_completion_observer(None);

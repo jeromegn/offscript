@@ -119,6 +119,23 @@ impl FileStore {
         Ok(Self { directory, access: if publish { Access::Publish } else { Access::ReadOnly } })
     }
 
+    /// Bounded discovery for caches seeded by page loads before a warm-up
+    /// receipt exists. Do not retain source-specific unit names.
+    pub(crate) fn runtime_names(&self) -> Option<Vec<String>> {
+        let mut names = Vec::new();
+        let directory = rustix::fs::Dir::read_from(&self.directory).ok()?;
+        for (at, entry) in directory.enumerate() {
+            if at >= 4096 { return None; }
+            let entry = entry.ok()?;
+            let name = entry.file_name().to_str().ok()?;
+            if name.starts_with(STORED_PREFIX) {
+                if names.len() == 128 { return None; }
+                names.push(name.to_owned());
+            }
+        }
+        Some(names)
+    }
+
     pub(crate) fn read(&self, name: &str, limit: u64) -> Option<Vec<u8>> {
         let (file, size) = self.open_file(name, limit)?;
         let mut bytes = Vec::with_capacity(size as usize);
