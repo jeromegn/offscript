@@ -94,6 +94,21 @@ pub fn bowser_runtime_config() -> Config {
     config
 }
 
+/// Stable engine presets shared by producers and embedders. Apply additional
+/// settings before Engine::new only when producing a matching custom package.
+#[derive(Clone, Copy, Debug)]
+pub enum Profile {
+    Cli,
+    Browser,
+}
+
+pub fn engine_profile(profile: Profile) -> Config {
+    match profile {
+        Profile::Cli => cli_runtime_config(),
+        Profile::Browser => bowser_runtime_config(),
+    }
+}
+
 /// A runtime variant and JavaScript compilation settings to distribute.
 #[derive(Clone, Copy)]
 pub struct RuntimeTarget {
@@ -129,19 +144,84 @@ mod embedded {
     include!(concat!(env!("OUT_DIR"), "/embedded_runtime.rs"));
 }
 
-pub(crate) fn embedded_bytes(name: &str) -> Option<&'static [u8]> {
+#[cfg(feature = "embed-precompiled-runtimes")]
+fn compressed_bytes(name: &str) -> Option<&'static [u8]> {
+    embedded::ARTIFACTS
+        .iter()
+        .find(|(key, _)| *key == name)
+        .map(|(_, bytes)| *bytes)
+}
+
+/// Decode into an atomic cache publication, then use only file-backed bytes.
+/// The mutex bounds decoder memory and prevents same-process temporary races.
+#[cfg(all(unix, feature = "embed-precompiled-runtimes"))]
+pub(crate) fn embedded_file(name: &str) -> Option<crate::runtime_cache::FileStore> {
+    embedded_file_as(name, name)
+}
+
+#[cfg(all(unix, feature = "embed-precompiled-runtimes"))]
+fn embedded_file_as(source: &str, name: &str) -> Option<crate::runtime_cache::FileStore> {
+    let compressed = compressed_bytes(source)?;
+    let files = crate::runtime_cache::FileStore::open()?;
+    if files.open_file(name, 2 << 30).is_some() {
+        return Some(files);
+    }
+    static EXTRACTING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = EXTRACTING.lock().unwrap_or_else(|e| e.into_inner());
+    if files.open_file(name, 2 << 30).is_none() {
+        files
+            .write_with(name, |out| {
+                zstd::stream::copy_decode(compressed, out)?;
+                Ok(())
+            })
+            .ok()?;
+    }
+    Some(files)
+}
+
+fn embedded_read(name: &str, limit: u64) -> Option<Vec<u8>> {
     #[cfg(feature = "embed-precompiled-runtimes")]
     {
-        embedded::ARTIFACTS
-            .iter()
-            .find(|(key, _)| *key == name)
-            .map(|(_, bytes)| *bytes)
+        let compressed = compressed_bytes(name)?;
+        #[cfg(unix)]
+        {
+            // Profile selection changes the index without changing runtime
+            // source identity. Bind its private-cache name to actual contents.
+            let cached = if name.ends_with(".json") {
+                format!(
+                    "runtime-embedded-index-{}.json",
+                    crate::units::sha256(compressed)
+                )
+            } else {
+                name.to_owned()
+            };
+            if let Some(files) = embedded_file_as(name, &cached) {
+                return files.read(&cached, limit);
+            }
+        }
+        cacheless_diagnostic();
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        zstd::stream::read::Decoder::new(compressed)
+            .ok()?
+            .take(limit + 1)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        return (bytes.len() as u64 <= limit).then_some(bytes);
     }
     #[cfg(not(feature = "embed-precompiled-runtimes"))]
     {
-        let _ = name;
+        let _ = (name, limit);
         None
     }
+}
+
+#[cfg(feature = "embed-precompiled-runtimes")]
+fn cacheless_diagnostic() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        eprintln!("ferroscript: no writable runtime cache; decoding embedded artifacts in memory")
+    });
 }
 
 pub(crate) const BUILD_ID: &str = env!("FERROSCRIPT_RUNTIME_BUILD_ID");
@@ -259,24 +339,81 @@ pub(crate) fn module(engine: &Engine, key: &str) -> Option<Module> {
     {
         static INDEX: OnceLock<Index> = OnceLock::new();
         let index = INDEX.get_or_init(|| {
-            embedded_bytes(&index_name())
+            embedded_read(&index_name(), INDEX_LIMIT)
+                .as_deref()
                 .and_then(decode_index)
                 .unwrap_or_default()
         });
+        let compatible = embedded_compatible(engine, index);
         for name in index.get(key).into_iter().flatten() {
-            let Some(bytes) = embedded_bytes(name) else {
+            if !compatible.iter().any(|suffix| name.ends_with(suffix)) {
                 continue;
-            };
-            // SAFETY: these are compile-time artifacts produced by our trusted
-            // bootstrap CLI. Wasmtime still checks version, CPU and config.
-            match unsafe { Module::deserialize(engine, bytes) } {
-                Ok(module) => return Some(module),
-                Err(error) => incompatible(error),
+            }
+            #[cfg(unix)]
+            if let Some(files) = embedded_file(name) {
+                if let Some(module) = crate::units::map_native(engine, &files, name) {
+                    return Some(module);
+                }
+                incompatible(name);
+                continue;
+            }
+            // Cacheless hosts have no file to map. This bounded, temporary
+            // decompression is the only anonymous-native fallback.
+            if let Some(bytes) = embedded_read(name, 2 << 30) {
+                cacheless_diagnostic();
+                // SAFETY: bytes come from the exact-source build-time producer.
+                match unsafe { Module::deserialize(engine, &bytes) } {
+                    Ok(module) => return Some(module),
+                    Err(error) => incompatible(error),
+                }
             }
         }
     }
     None
 }
+// Probe tiny engine/config artifacts before decompressing multi-MiB candidates.
+// Retain only bounded hash/suffix metadata, never an Engine or Module root.
+#[cfg(feature = "embed-precompiled-runtimes")]
+fn embedded_compatible(engine: &Engine, index: &Index) -> std::sync::Arc<[String]> {
+    type Match = (u64, std::sync::Arc<[String]>);
+    static MATCHES: std::sync::Mutex<Vec<Match>> = std::sync::Mutex::new(Vec::new());
+    let hash = crate::units::engine_hash(engine);
+    let mut matches = MATCHES.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, suffixes)) = matches.iter().find(|(key, _)| *key == hash) {
+        return suffixes.clone();
+    }
+    let mut suffixes = Vec::new();
+    for name in index.get("compatibility").into_iter().flatten() {
+        let compatible = embedded_probe(engine, name);
+        if compatible {
+            if let Some((_, suffix)) = name.rsplit_once('-') {
+                suffixes.push(format!("-{suffix}"));
+            }
+        }
+    }
+    if suffixes.is_empty() {
+        incompatible("no embedded engine configuration matches");
+    }
+    if matches.len() == 8 {
+        matches.remove(0);
+    }
+    let suffixes: std::sync::Arc<[String]> = suffixes.into();
+    matches.push((hash, suffixes.clone()));
+    suffixes
+}
+
+#[cfg(feature = "embed-precompiled-runtimes")]
+fn embedded_probe(engine: &Engine, name: &str) -> bool {
+    #[cfg(unix)]
+    if let Some(files) = embedded_file(name) {
+        return crate::units::map_native(engine, &files, name).is_some();
+    }
+    embedded_read(name, 1 << 20).is_some_and(|bytes| {
+        // SAFETY: exact-source build-time probe, only on cacheless hosts.
+        unsafe { Module::deserialize(engine, &bytes) }.is_ok()
+    })
+}
+
 #[cfg(unix)]
 pub(crate) fn map_candidates(
     engine: &Engine,
@@ -311,9 +448,7 @@ pub(crate) fn read(name: &str, limit: u64) -> Option<Vec<u8>> {
             return Some(bytes);
         }
     }
-    embedded_bytes(name)
-        .filter(|bytes| bytes.len() as u64 <= limit)
-        .map(<[u8]>::to_vec)
+    embedded_read(name, limit)
 }
 
 /// Produce an atomic, bounded distribution for this exact engine. CPU targets
@@ -336,6 +471,14 @@ pub fn precompile_runtimes(
             .and_then(|bytes| decode_index(&bytes))
             .unwrap_or_default();
         crate::units::precompile_distribution(engine, &files, &mut index, targets)?;
+        publish(
+            engine,
+            &files,
+            &mut index,
+            "compatibility",
+            b"\0asm\x01\0\0\0",
+            false,
+        )?;
         ensure!(index.len() <= MAX_KEYS, "too many runtime configurations");
         // Publish the index last, after all complete native files.
         files.write(&index_name(), &serde_json::to_vec(&index)?)
