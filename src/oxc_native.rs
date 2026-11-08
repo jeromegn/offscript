@@ -419,6 +419,13 @@ pub(crate) fn metadata(
                 matches!(f.kind, Kind::BaseConstructor | Kind::DerivedConstructor);
             let (start, end) = if constructor && retain_source {
                 let c = &catalog.classes[f.class.expect("constructor class") as usize];
+                // Promotion compiles the method range, but reflection exposes
+                // the complete class. Reuse the shared endpoint scan rather
+                // than rescanning source prefixes for each eval constructor.
+                if let Some(candidate) = translator.oxc_lazy_candidates.get_mut(&f.start.byte) {
+                    candidate.start = at(units[&c.start]);
+                    candidate.end = at(units[&c.end]);
+                }
                 (units[&c.start], units[&c.end])
             } else {
                 (f.start.utf16, f.end.utf16)
