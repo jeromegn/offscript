@@ -2467,8 +2467,13 @@ pub(crate) fn eval_bodies<'a>(program: &Program<'a>, scopes: &oxc_semantic::Scop
         !matches!(f.kind, Kind::Function | Kind::Arrow | Kind::Method | Kind::Getter | Kind::Setter | Kind::BaseConstructor | Kind::DerivedConstructor)
             || f.asynchronous || f.direct_eval || f.with || f.super_property
             || f.super_call && f.kind != Kind::DerivedConstructor
-            || f.kind == Kind::Arrow && f.new_target
             || catalog.scopes[f.scope as usize].in_with) {
+        return None;
+    }
+    // Class islands currently borrow an ordinary receiver/metadata frame.
+    // Keep lexical new.target owners with class islands on the general path
+    // until those islands can borrow the same lexical cell as child creators.
+    if !catalog.classes.is_empty() && catalog.functions.iter().any(|f| f.kind == Kind::Arrow && f.new_target) {
         return None;
     }
     if catalog.functions.len() == 1 { return Some(Vec::new()); }

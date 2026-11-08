@@ -159,7 +159,7 @@ pub fn undefined_is_constant(script: &Script, interner: &Interner) -> bool {
 impl WasmTranslator {
     /// Emit the ordinary lazy body without a compatibility AST or source scan.
     /// Creation itself is shared with eager oxc closures (names, arrows, sites).
-    pub(crate) fn oxc_lazy_stub(&mut self, candidate: OxcLazyCandidate, name: Option<&str>, strict: bool, arity: i32) -> (String, i32) {
+    pub(crate) fn oxc_lazy_stub(&mut self, candidate: OxcLazyCandidate, name: Option<&str>, strict: bool, arity: i32, lexical_cell: bool) -> (String, i32) {
         let id = u32::try_from(self.lazy_stubs.len()).expect("lazy stub count");
         let source_id = std::num::NonZeroU32::new(id.checked_add(1).expect("lazy source id")).unwrap();
         let function = self.gen_function_name(name.map(str::to_owned));
@@ -181,7 +181,13 @@ impl WasmTranslator {
         self.lazy_stubs.push(LazyStub {
             id, candidate: candidate.candidate.candidate, function: function.clone(),
             free: candidate.candidate.free, free_ids, enclosing_strict: self.strict,
-            strict, expected_arguments: arity, initializers: false, context: None,
+            strict, expected_arguments: arity, initializers: false,
+            context: lexical_cell.then(|| {
+                let context = BodyContext { preparation: None, private_names: Vec::new(),
+                    lexical_cell: true, constructor_hooks: false };
+                if let Some(shared) = self.tier0_body_contexts.get(&context) { shared.clone() }
+                else { let shared = std::sync::Arc::new(context); self.tier0_body_contexts.insert(shared.clone()); shared }
+            }),
         });
         let site = self.source_table.oxc_lazy_site(candidate.identity, candidate.start, candidate.end, arity, source_id);
         self.source_table.record_function(&function, site);
