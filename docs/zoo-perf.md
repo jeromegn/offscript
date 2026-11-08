@@ -1,7 +1,9 @@
 # Zoo performance lane
 
-Deliverable: `6891caec`, opt-in native lazy eval. Trunk merged as `24b4433f`;
-merged CLI and optimized eval tests were rerun. No default or unit-format change.
+Deliverable: `6891caec`, opt-in native lazy eval. Final trunk merge: `79ba3ef1`;
+CLI regression, fixed CodeLoad pair and optimized eval tests passed again.
+No default or unit-format change. Triplicate merged measurements are at
+`24b4433f`; the final merge's captured-call changes received correctness checks.
 Feature details: [native-lazy-eval.md](native-lazy-eval.md).
 
 ## Behavior and cost
