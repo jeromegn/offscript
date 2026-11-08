@@ -34,6 +34,14 @@ impl Names {
         }
         self.words.push(word);
     }
+    pub(super) fn matches(&self, index: usize, text: &str) -> bool {
+        let word = &self.words[index];
+        if word[7] & 128 != 0 {
+            word[..usize::from(word[7] & 127)] == *text.as_bytes()
+        } else {
+            self.heap[u32::from_le_bytes(word[..4].try_into().unwrap()) as usize] == text
+        }
+    }
     fn text<'a>(&'a self, word: &'a [u8; 8]) -> &'a str {
         if word[7] & 128 != 0 {
             std::str::from_utf8(&word[..usize::from(word[7] & 127)]).unwrap()

@@ -6,7 +6,7 @@ use crate::function_catalog::FunctionCatalog;
 
 pub(super) struct ListEmitter {
     body: Option<Body>,
-    names: FastMap<CompactString, u32>,
+    names: name_indices::OwnedIndices,
     script: bool,
     strict: bool,
     captures: FastSet<CompactString>,
@@ -24,7 +24,7 @@ impl ListEmitter {
             body: Some(Body { code, source_end, own_scope: true, arrow: script || facts.arrow,
                 registers: u16::from(script),
                 ..Body::default() }),
-            names: FastMap::default(), script, strict: facts.strict, captures: FastSet::default(),
+            names: Default::default(), script, strict: facts.strict, captures: FastSet::default(),
         }
     }
 
@@ -98,11 +98,10 @@ impl ListEmitter {
 
 
     fn name(&mut self, name: &str) -> u32 {
-        if let Some(&key) = self.names.get(name) { return key; }
         let body = self.body.as_mut().unwrap();
-        let key = body.names.len() as u32;
-        body.names.push(name);
-        self.names.insert(name.into(), key);
+        let next = body.names.len() as u32;
+        let key = self.names.insert(name, next, &body.names);
+        if key == next { body.names.push(name); }
         key
     }
 
@@ -195,6 +194,10 @@ impl ListEmitter {
         if body.code.len() > i32::MAX as usize { return Err("streamed bytecode address space"); }
         // Scope cleanup comes from whole-list captures, including uses in
         // sibling statements. There is no global pool or retained AST root.
+        // Lookup keys are IDs into Body.names. Release the table before
+        // compacting the completed body's retained buffers.
+        drop(self.names);
+        drop(self.captures);
         body.compact();
         Ok(body)
     }
