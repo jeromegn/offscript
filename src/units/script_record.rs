@@ -232,6 +232,17 @@ pub(super) fn template(runtime: &Runtime, root: u32, threshold: u32) -> Result<V
     Ok(wasm)
 }
 
+pub(super) fn native_name(engine: &wasmtime::Engine, code: &[u8], full: bool) -> Option<String> {
+    build_tokens().map(|(_, current)| {
+        format!(
+            "runtime-tier0-entry-{}{current}-{}-{:016x}.cwasm",
+            if full { "full".to_owned() } else { format!("quick-{}", sha256(format!("{:?}", engine.ferroscript_quick_compiler_settings()).as_bytes())) },
+            sha256(code),
+            engine_hash(engine)
+        )
+    })
+}
+
 /// A bounded process cache. Exact Engine identity keeps its GC type registry;
 /// code bytes bind the runtime/configuration. Eviction drops the Engine/Module.
 /// No source-specific bytes, data or Store roots are retained here.
@@ -261,14 +272,7 @@ pub(super) fn module(
     let convert = |error: wasmtime::Error| anyhow::anyhow!("{error:#}");
     let distributed = crate::precompiled::available().then(|| crate::precompiled::module(engine, &entry_key(engine, code, full))).flatten();
     let store = if distributed.is_none() { FileStore::open() } else { None };
-    let name = store.as_ref().and_then(|_| build_tokens()).map(|(_, current)| {
-        format!(
-            "runtime-tier0-entry-{}{current}-{}-{:016x}.cwasm",
-            if full { "full".to_owned() } else { format!("quick-{}", sha256(format!("{:?}", engine.ferroscript_quick_compiler_settings()).as_bytes())) },
-            sha256(code),
-            engine_hash(engine)
-        )
-    });
+    let name = store.as_ref().and_then(|_| native_name(engine, code, full));
     let mapped = distributed.or_else(|| match (&store, &name) {
         (Some(store), Some(name)) => map_native(engine, store, name),
         _ => None,
@@ -276,6 +280,7 @@ pub(super) fn module(
     let module = if let Some(module) = mapped {
         module
     } else {
+        crate::runtime::note_compiled(name.as_deref());
         let module = if full {
             wasmtime::Module::new(engine, code).map_err(convert)?
         } else {
