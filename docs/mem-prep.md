@@ -1,126 +1,119 @@
-# Compact streaming capture finalization
+# Compact streaming body name indexes
 
-Session base: `6a12772d`, fast-forwarded from `test262/trunk` before work.
+Session base: `da5807df`, merged from `test262/trunk` at session start.
+Frozen published-main binaries: `c2a4eaae`. Receipt directory:
+`target/mem-prep-stream-cost/`; selected variant: `index-only`.
 
-## Change and cost
+## Cost and ownership
 
-Streaming imports each statement group's captures, then resolves free names
-against the completed declaration summaries. Previously, context keys occupied
-24 bytes each, origin-list bookkeeping used 8 bytes per ordinary capture, and
-finalization sorted context tuples before building and sorting another capture
-vector. Both full capture vectors were live during that last pass.
+Every emitted symbolic name probes a body-local index. Previously, streaming
+kept an owned `CompactString` key plus its ID in that index, while `Body.names`
+already owned the same spelling. Heap-backed spellings allocated twice;
+misses also performed separate lookup and insertion. The growing table lived
+across all statement groups, overlapping semantic/catalog scratch.
 
-Context keys now use three 32-bit fields (12 bytes, compile-time checked), with
-the same checked optional-scope encoding as `Capture`. Origin-list entries use
-32 bits, matching catalog IDs. Ordinary
-captures resolve, sort and compact in their existing allocation. Context keys
-resolve and filter first, then sort/deduplicate only the final captures. Growth
-for the context tail reserves its raw input bound exactly.
+The index now stores only `u32` IDs. Collisions compare exact bytes through
+`Body.names`; growth hashes those existing names. Misses use one entry lookup.
+Short ASCII comparisons read the packed word without UTF-8 validation. The
+body remains the sole spelling owner; no AST or borrowed statement name escapes.
+The table and capture bookkeeping drop before completed-body compaction.
 
-The import path appends non-context functions and disjoint capture ranges in
-function-ID order. Compaction writes no farther than the current input cursor.
-Context ranges follow ordinary ranges physically; consumers use each function's
-explicit range. Function IDs, per-function capture ordering and scope/name
-resolution remain unchanged. The catalog is preparation-only; the unit format
-and lazy-cache identity do not change. No new cache or source copy is retained.
-All keys, origins and pending buffers belong to one preparation transaction.
-
-Remaining costs include per-capture lookups and sorting, per-context pending
-capacity, the existing name union, and emitted descriptor/data copies. Existing
-ordinary-capture spare capacity can survive compaction until emission finishes;
-lower allocation traffic alone does not establish a lower resident peak.
+IDs and insertion order are unchanged. `Body.names` must remain append-only
+while the index is live. Each index belongs to one preparation transaction;
+there is no new cache, global root, source copy or retained runtime index.
+The serialized body/unit format is unchanged, so no cache identity bump is needed.
+Body-owned names, other semantic/catalog indexes and emitted data remain costs.
 
 ## Measurements
 
-Receipts and frozen binaries: `target/mem-prep-captures/`, with SHA-256 receipts.
-Agent `test262` builds: root opt-level 3, thin LTO, 16 CGUs, assertions and
-overflow checks off; wrapper snapshot: `cargo-profile.sh` in the receipt directory.
-Dependency overrides remain those of that profile. Probe uses system malloc, CLI
-jemalloc. Published main is a separate source/build baseline.
-CPU **14**, prescribed lock held, one compiler/Rayon thread. Our builds and tests
-exclude 14 and sibling 30. Other host lanes remain active. Runtime/engine caches
-are warm and script units cold. Published-main binaries were frozen before work;
-the local before/after pair isolates this patch.
+CPU **14**, prescribed lock held; one compiler/Rayon thread. Builds and tests
+excluded CPU 14 and sibling 30. Fixed runtimes/engines warm, script units cold.
+Profile: root opt-level 3, thin LTO, 16 CGUs, assertions/overflow checks off;
+dependency profile overrides unchanged (`cargo-profile.sh` in the receipt).
+Probe uses system malloc; CLI uses jemalloc. Published main is a separate
+source/build baseline; only the alternating local pair isolates this patch.
 
-Bowser preparation instructions, billions: five alternating local pairs, three
-published-main pairs. QuickJS-NG is compile-only.
+Five alternating preparation pairs, Bowser configuration, instructions in G:
 
 | Source | Local before | Branch | Published main | QuickJS-NG |
 | --- | ---: | ---: | ---: | ---: |
-| base | .885872 | .880485 | .866610 | 1.587878 |
-| TypeScript | 1.302070 | 1.297667 | 1.314239 | 2.250811 |
+| base | 0.880327 | 0.880995 | 0.867661 | 1.587880 |
+| TypeScript | 1.297588 | 1.297182 | 1.274482 | 2.250810 |
 
-Causal saving: **5.388M / 0.608% base**, **4.402M / 0.338% TypeScript**.
-The separate main-paired batch measures branch .880336 / 1.297639G:
-**+1.58% base / -1.26% TypeScript** against published main. Base still needs
-work against that published baseline. A preliminary three-pair batch reproduces
-both local instruction reductions. Linked Wasm stays **285,282 / 355,904 bytes**.
+Local instruction effect: **+0.076% base /
+-0.031% TS**. Three fresh main-paired runs put
+branch at 0.881049 / 1.297135G:
+**+1.54% /
++1.78%** versus published main.
+The remaining preparation instruction gap is not closed.
 
-Preparation-window faults: **7,155 -> 7,074 base**, **11,547 -> 11,198 TS**.
-Cycles: **496.732 -> 490.889M**, **846.859 -> 852.177M**. Window seconds:
-**.115250 -> .114299**, **.196156 -> .196854**. Lower instructions do not establish
-a causal wall-time improvement for both workloads.
+Preparation-window faults: **7,188 -> 7,083 base**,
+**11,123 -> 11,155 TS**. Base stream-pass faults fall **3,146 -> 3,019**.
+Total-window cycles: **483.001 -> 483.271M / 788.888 -> 783.161M**;
+seconds: **.110656 -> .110402 / .179172 -> .178338**. These do not establish a
+causal wall-time win. Linked Wasm remains **285,282 / 355,904 bytes**;
+diagnostics confirm identical one-pass streaming statistics, no fallback.
 
-Seven-run `tools/vs-quickjs.py`: median wall seconds / least peak MiB / median
-process faults. QuickJS values come from the branch batch; wall batches run
-sequentially. These are whole-process values, including startup and source I/O.
+Seven-run `tools/vs-quickjs.py`: median wall seconds / least peak MiB /
+median process faults. QuickJS preparation is compile-only. Wall batches are
+sequential; compare their absolute values without attributing timing changes.
 
-| Source | Branch | Local before | Published main | QuickJS-NG |
+| Workload | Branch before | Branch | Published main | QuickJS-NG |
 | --- | --- | --- | --- | --- |
-| print(0) | .014 / 31.9 / 1,637 | .017 / 31.7 / 1,623 | .012 / 31.6 / 1,566 | .002 / 3.5 / 261 |
-| base | .139 / 61.0 / 10,125 | .138 / 58.4 / 10,066 | .133 / 61.0 / 9,970 | .169 / 34.9 / 8,631 |
-| TypeScript | .227 / 82.5 / 17,369 | .221 / 83.2 / 17,651 | .226 / 83.9 / 17,623 | .253 / 66.2 / 16,666 |
-| page | .168 / 63.9 / 11,737 | .180 / 67.0 / 11,676 | .176 / 66.5 / 11,563 | .180 / 35.1 / 8,680 |
+| print(0) | 0.011 / 29.0 / 1692 | 0.009 / 31.0 / 1612 | 0.009 / 29.0 / 1619 | 0.002 / 3.5 / 260 |
+| base | 0.114 / 58.3 / 10074 | 0.117 / 59.0 / 10055 | 0.110 / 58.8 / 10088 | 0.144 / 35.0 / 8631 |
+| TypeScript | 0.178 / 80.4 / 17384 | 0.175 / 80.3 / 17248 | 0.173 / 81.2 / 17586 | 0.214 / 66.2 / 16665 |
+| page | 0.139 / 66.3 / 11724 | 0.137 / 66.1 / 11588 | 0.150 / 64.1 / 11533 | 0.154 / 35.2 / 8679 |
 
-Nine alternating whole-process RSS runs, least peak MiB / median faults:
+Nine alternating whole-process RSS runs, least MiB / median minor faults:
 
 | Source | Before | Branch |
 | --- | ---: | ---: |
-| print(0) | 29.22 / 1,707 | 29.87 / 1,697 |
-| base | 58.83 / 10,124 | 59.28 / 10,187 |
-| TypeScript | 81.30 / 17,624 | 80.91 / 17,382 |
+| base | 58.83 / 10,093 | 60.28 / 10,069 |
+| TypeScript | 80.62 / 17,373 | 81.26 / 17,276 |
 
-**No peak-RSS reduction is claimed.** Base process faults rise **63**, despite
-its lower preparation-window count; TS drops **242**. Head-to-head gives +59 /
--282 respectively. Small-process peak changes are within the host's known noise.
-The resident-memory and process-fault gaps to QuickJS remain.
+**No resident-memory reduction is demonstrated.** Base process-fault saving is
+small (19 in head-to-head, 24 interleaved). TS saves **136 / 97** faults in the
+two batches; page saves **136**. The RSS and fault gaps to QuickJS remain.
+Small-process RSS differences are within the host's known noise.
 
-Five-run page instructions: **1.186163 -> 1.180504G (-0.48%)**, published main
-**1.153090G**, QuickJS **1.657265G**. Cycles rise **661.237 -> 669.912M**; page
-outputs match. The separate wall batch does not isolate a causal timing win.
+Five-run page instructions: **1.180535 -> 1.181307G (+0.065%)**;
+main **1.156575G**, QuickJS **1.658278G**. Page outputs match across Ferro binaries.
+Page perf-window faults: **11,045 -> 10,908**. Native ELF `.text` changes
+**-896 / -29,632 bytes** (probe/CLI),
+`.rodata` **+768 / +768**;
+files **+16,552 / +17,608 bytes**. Fixed native code, temporary
+index storage and resident process peaks are separate measurements.
 
-Fixed native cost: ELF `.text` **+15,296 / +71,360 bytes** (probe/CLI), `.rodata`
-**+1,408 / +512**, executable files **+36,928 / +47,104** (about **0.06%**).
-These layout/artifact figures are separate from live buffers and resident peaks.
+A fixed-size short-comparison variant produced no material instruction benefit
+and increased native code; it was discarded. Its receipts and frozen binaries
+remain alongside the selected `*-index-only` receipts. `selected-variant.json`
+and `binaries.sha256.index-only` identify the final measured/tested artifacts.
 
 ## Correctness and handoff
 
-- Streaming unit tests: **3 passed**, including the whole-file capture/name oracle.
-- Filtered `tier0-stream`, encode-checked at threshold 2: **26 cases**,
-  **288 interpreter entries / 64 compilations / zero failures**.
-- New fixture independently linked at `inf`: **2 cases, zero regressions**;
+- Streaming unit tests: **3 passed**, including the whole-file catalog/name oracle.
+- Filtered `tier0-stream`, encode-checked at 2: **26 cases**, **288 interpreter
+  entries / 64 compilations / zero failures**.
+- Independently linked name-index fixture at `inf`: **2 cases, zero regressions**;
   no-native-compilation-below-threshold assertions pass.
-- One-statement groups, encode-checked at 2: **2 cases, 38 entries, zero failures**.
-- Test262 selections below: **783/783 variants, 451 files, at both settings**,
-  forced root streaming and threshold 2. Recorded shipping binary matches the
-  measured CLI SHA-256. [Optimized record](../tests/test262-progress/acc312cdb359329c7da31745136e0e99e5b770e21dc5e04972ecf4e8164d03bf.json).
-- Ordinary `js_regressions`: **2/2 passed**, default and unoptimized.
-- Cold padded automatic CLI executions pass with groups **128 and 1**, exact
-  stdout and empty default stderr. Diagnostics confirm **lists=2 / functions=18 /
-  fallback=none**; an early cold group-1 run also passed.
-- `scripts/agents.py check --path .` and staged whitespace checks pass.
-- No checkpoint gate, full corpus, full library suite or full Test262 run.
+- One-statement groups, encode-checked at 2: **2 cases, zero failures**.
+- Ordinary name-index regression: **2/2 passed**, default and unoptimized.
+- Cold automatic streaming, groups **128 and 1**: exact stdout, empty stderr;
+  opt-in diagnostics confirm **lists=2 / functions=4 / fallback=none**.
+- Test262 selections below: **42/42 variants, 21 files, at both settings**,
+  forced root streaming and threshold 2, using the frozen selected CLI.
+  [Optimized record](../tests/test262-progress/613f7268890235cb08f857c643eb725ad935d9832334a1eb327d771c25fdf317.json).
 
-The new regression covers repeated free names, forward declarations, block and
-parameter shadowing, sibling contexts, nested arrows, hoists and mutation. It
-also joins the whole-file capture/name oracle. The in-place path relies on the
-append-order contract in `Linker::import`; preserve it when changing the linker.
-No new fallback is introduced. Streaming remains automatic at 64 KiB, with
-opt-in diagnostics and the existing checked whole-file fallback.
+The extended regression covers table growth, decoded aliases, Unicode, empty
+and embedded-NUL keys, seven/eight-byte boundaries, hoists and property order.
+An initially misplaced filter launched an unfiltered lib run; it was stopped
+and all intended focused checks reran. No completed checkpoint gate is claimed.
+The LTO ordinary-test build hit its 4 GiB scope twice with four jobs; one job
+succeeded. Build-memory incidents are excluded from runtime memory results.
 
-Integrator Test262 selections: `language/statements/function` and
+Integrator selections: `language/expressions/property-accessors` and
 `annexB/language/function-code/block-decl-var`.
 
-Next: refresh fault attribution on the resulting default streaming path before
-choosing a larger memory change. Startup/runtime and final descriptor/data
-storage remain separate costs from the capture bookkeeping removed here.
+Next: close the measured main-instruction gap and refresh fault attribution
+before a larger memory change. Preserve the append-only body-name contract.

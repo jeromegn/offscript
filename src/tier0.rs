@@ -454,7 +454,7 @@ impl<'a> Emitter<'a, '_> {
     }
     fn name_index(&mut self, name: &'a str) -> u32 {
         let next = self.body.names.len() as u32;
-        let index = self.name_indices.insert(name, next);
+        let index = self.name_indices.insert(name, next, &self.body.names);
         if index == next { self.body.names.push(name); }
         index
     }
@@ -664,7 +664,7 @@ impl<'a> Emitter<'a, '_> {
         if self.body.scope_keys.iter().enumerate().any(|(slot, &key)| {
             self.body.binding_flags[slot] & 8 != 0 && &self.body.names[key as usize] == name
         }) { return None; }
-        if let Some(key) = self.name_indices.get(name) {
+        if let Some(key) = self.name_indices.get(name, &self.body.names) {
             let own_block = usize::from(self.declarations.contains(&(function.span.end | 0x8000_0000)));
             if self.environments.iter().take(self.environments.len().saturating_sub(own_block)).any(|&index| {
                 self.body.layouts[index].bindings.iter().any(|binding| binding.key == key && binding.flags & 3 != 0)
@@ -2982,7 +2982,7 @@ fn emit_body_consuming<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>
                 for id in pattern_names(&d.id) {
                     self.failed |= self.emitter.binding(id).is_none();
                     if self.track_vars {
-                        if let Some(symbol) = id.symbol_id.get() { self.vars.push((self.emitter.name_indices.get(id.name.as_str()).unwrap(), symbol)); }
+                        if let Some(symbol) = id.symbol_id.get() { self.vars.push((self.emitter.name_indices.get(id.name.as_str(), &self.emitter.body.names).unwrap(), symbol)); }
                     }
                 }
             }
@@ -3054,7 +3054,7 @@ fn emit_body_consuming<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>
             let parameters: FastSet<_> = emitter.body.scope_keys[..parameter_bindings].iter().copied().collect();
             // The implicit arguments binding is a parameter-environment cell
             // too, although it has no explicit parameter symbol/slot here.
-            let implicit_arguments = if emitter.body.arguments { emitter.name_indices.get("arguments") } else { None };
+            let implicit_arguments = if emitter.body.arguments { emitter.name_indices.get("arguments", &emitter.body.names) } else { None };
             let mut layout = LexicalLayout { bindings: Vec::new(), captured: false };
             let mut keys = FastSet::new();
             for (slot, &key) in emitter.body.scope_keys.iter().enumerate().skip(parameter_bindings) {
@@ -3068,7 +3068,7 @@ fn emit_body_consuming<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>
             for statement in statements {
                 if let Some(f) = statement_function(statement) {
                     let id = f.id.as_ref()?;
-                    vars.push((emitter.name_indices.get(id.name.as_str()).unwrap(), id.symbol_id.get()?));
+                    vars.push((emitter.name_indices.get(id.name.as_str(), &emitter.body.names).unwrap(), id.symbol_id.get()?));
                 }
             }
             for (key, symbol) in vars {
