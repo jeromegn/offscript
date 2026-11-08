@@ -87,7 +87,7 @@ pub(super) fn load(store: &FileStore, name: &str) -> Option<Manifest> {
     {
         let mapping = std::sync::Arc::new(mapping);
         let bytes = mapping.as_ref().as_ref();
-        let manifest: Manifest<BorrowedEntities<'_>, &str> = postcard::from_bytes(bytes).ok()?;
+        let manifest: Manifest<BorrowedEntities<'_>, &str, Table<TableNames<&str>>> = postcard::from_bytes(bytes).ok()?;
         let text = |text: &str| {
             let start = text.as_ptr() as usize - bytes.as_ptr() as usize;
             // Borrowed postcard strings are slices of this exact input.
@@ -103,11 +103,16 @@ pub(super) fn load(store: &FileStore, name: &str) -> Option<Manifest> {
                 index: entity.index,
             },
             text,
+            |table| Table {
+                signature: table.signature,
+                functions: TableNames { text: text(table.functions.text), ends: table.functions.ends },
+            },
         );
         mapping.discard_resident();
         crate::timings::size(
             "mapped manifest strings",
-            manifest.functions.text.len() + manifest.globals.text.len() + manifest.name_bytes.len(),
+            manifest.functions.text.len() + manifest.globals.text.len() + manifest.name_bytes.len()
+                + manifest.tables.values().map(|table| table.functions.text.len()).sum::<usize>(),
         );
         return Some(manifest);
     }
@@ -164,7 +169,10 @@ mod tests {
             id: "test".into(),
             wasm_check: 0,
             types: Vec::new(),
-            tables: BTreeMap::new(),
+            tables: [("$table".into(), Table {
+                signature: "funcref".into(),
+                functions: ["$a", "", "$é", ""].into_iter().collect(),
+            })].into_iter().collect(),
             functions: entities(),
             globals: entities(),
             tags: BTreeMap::new(),
@@ -181,6 +189,7 @@ mod tests {
         let loaded = load(&store, file).unwrap();
         assert!(matches!(loaded.functions.text.0, Storage::Mapped { .. }));
         assert!(matches!(loaded.name_bytes.0, Storage::Mapped { .. }));
+        assert!(matches!(loaded.tables["$table"].functions.text.0, Storage::Mapped { .. }));
         assert_eq!(postcard::to_allocvec(&loaded)?, encoded);
         let clone = loaded.clone();
         drop(loaded);
@@ -191,6 +200,7 @@ mod tests {
             assert_eq!(clone.functions.get("$é").unwrap().import, "(func $é)");
             assert_eq!(clone.globals.get("$a").unwrap().constant, Some(9));
             assert_eq!(&*clone.name_bytes, "6100");
+            assert_eq!(clone.tables["$table"].functions.iter().collect::<Vec<_>>(), ["$a", "", "$é", ""]);
             assert_eq!(postcard::to_allocvec(&clone).unwrap(), encoded);
         })
         .join()
