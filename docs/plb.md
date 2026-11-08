@@ -1,41 +1,52 @@
 # PLB lane handoff
 
-Deliverable: binarytrees baseline only; branch `agent/plb`, based on merged
-`test262/trunk` at `6d38b8d1`. Tooling/docs only; no engine changes or builds.
-See [method and results](plb-comparison.md).
+Scope: binarytrees only, plus the requested small numeric TypeScript hint control.
+Started from `test262/trunk` at `30743a65`; original baseline is `cd125dc2`.
 
-- `scripts/plb-compare.py`: checksummed tools, output-checked runner, report;
-  defaults to binarytrees, five interleaved repetitions, 300-second timeout.
-  Records spawnrss wall/RSS/user/sys/faults and uptime/load for every sample set.
-  Keeps failures and timeouts separate from scores; preserves previous partial
-  `target/plb/results.json` by defaulting to `target/plb/binarytrees.json`.
-- Ran inputs 15/18 on all 11 requested paths plus a separately labelled native
-  annotation experiment. 120 attempts: 100 correct, 20 compilation failures;
-  zero wrong answers/timeouts. Deno/Node passed fixtures 6/10; large outputs
-  agreed with both references and independent closed-form node counts.
-- Probe: `/data/ferro-agents/probes/ferroscript-main-6d38b8d1`; locked CPU 15.
-  Load 51–74 makes wall comparisons noisy. Ferro JS at 18: 6.287 s wall,
-  267.7 MiB RSS, 6.249 s CPU; Node 1.681 s, QuickJS-NG 15.857 s, V8-jitless
-  3.659 s. Normalization median errors 29–71%; do not claim site predictions.
-- Native: main lacks `: void`; adding only that reaches unsupported `any`.
-  Recursive nullable records and wider expression support remain blockers.
-- Important follow-up: default linked `run --mode js` collects but drops hints
-  before `compile_program_cached` (`src/cli/mod.rs:559`). Hint/no-hint instruction
-  medians differ by 0.000019%; TS/JS by 0.0435%. Route hint plumbing to an engine
-  lane; do not infer a hint effect from these noisy wall times.
-- Three cold-script perf-stat repetitions per Ferro JS path, input 18; unthrottled
-  instruction profiles: dispatch ~25–27%, property operations ~27%, object
-  creation ~14%, host GC ~8%. 68.3 million nodes created; prioritize recurring
-  scalar recursive-call dispatch and two-field object construction/store costs.
-- Harness costs: source adapters run outside timing; normalization streams to
-  disk after timing; shared runtime is primed and benchmark units cleared per
-  call. Raw samples/sources/profile data remain bounded scratch under target/plb.
+Implemented the explicit follow-up engine fix: linked `run --mode js` now
+attaches collected hints before oxc lowering. Linked `compile` and layout-record
+compilation do too. Cached units include a streamed digest of every hint field;
+empty hints preserve the existing JS key. Native-code caching remains by Wasm
+bytes; `--mode js` on .ts does not use the JS-only source-native shortcut.
 
-Validation: nine focused Python harness tests and `scripts/agents.py check
---path .`; all counted/profiled outputs checked. No Test262 directories apply;
-no runtime changes, checkpoint gates or unrelated benchmarks were run.
+The side table and attachment map live only through compilation. No hint table
+is copied to a debug string or rooted globally. Disk entries share the existing
+bounded FileStore budget. Specialization keeps its existing guards, fallback,
+size cap and profitability checks. Linked units use inline guards; typed-call
+rewrites require the whole-module dispatch table. A repeated-call measurement
+exposed a 2.16× slowdown from always-fallback typed calls; this path is now disabled
+for linked units, including unreachable separate entries. Hinted TS compiles eagerly so lazy bodies
+cannot lose the table; JS keeps its original eager/lazy/tiered paths.
 
-Next: rerun this one-command baseline on a quiet machine before absolute claims.
-Then address the other 17 problems listed in plb-comparison.md. HTTP, filesystem
-plus MD5/remote imports, and worker_threads need explicit unsupported rows;
-several pinned problems have no TS/JS source. No Node/Deno engine API additions.
+`bench/plb/binarytrees-native.ts` is a separately labelled **attempt**, with a
+typed node class and unchanged tree shapes, per-node allocation and recursion.
+It remains unsupported; no native execution score is claimed. The runner now
+labels this candidate `ferro-native`, retaining upstream attempts as
+`ferro-native-original` and `ferro-native-annotated`. Deno verifies its output
+at 6, 10, 15 and 18. See `docs/plb-comparison.md` for exact blocker messages and
+rough work estimates. No native-subset engine work was attempted.
+
+Validation: the CLI regression checks specialization, string fallback, both
+hinted/unhinted cache population orders, cache hits, and changed hints with the
+same emitted JS. Existing JS native-cache, hint-fallback and whole-module typed-dispatch tests pass.
+Test262 selection for the integrator: `language/expressions/addition` (95/95
+variants pass unoptimized and optimized). Linked minimal, binarytrees JS and
+Zoo Richards Wasm match main byte for byte (3,774 / 11,975 / 61,043 bytes).
+Full Zoo/perf/checkpoint gates are intentionally left to the integrator.
+
+Measurements: binarytrees/18 hints cut user instructions 2.79%, median peak RSS
+282.9 → 262.6 MiB, faults 61,066 → 56,342 and wall 5.910 → 5.736 s within one
+candidate build. At 15 RSS is 93.4 → 84.0 MiB. The numeric call control shows
+no meaningful final improvement (2.909196G / 2.910282G instructions; 151.19 /
+153.00 ms cold wall). All 100 final dynamic benchmark executions match output.
+
+Risks: see the comparison document. Host load was 15.39–38.08, with 9/10 sets over 16;
+CPU 14 was locked through both documented aliases. Candidate is the prescribed
+agent `test262` profile, whereas the main probe is a release build; compare
+hints on/off within one build and use instruction counts for runtime evidence.
+Broader absolute compile-time comparisons require the integrator's release
+build. Hint guards are existing code; enabling them can increase unit size.
+
+Next step: land the hint propagation fix and have the user decide whether
+recursive nullable object types/classes belong in the strict native subset.
+Do not substitute typed arrays or change the benchmark's allocation workload.

@@ -2229,9 +2229,11 @@ pub(crate) fn optimize(
         );
     }
     check_bitwise_runtime(module)?;
-    // Typed calls need the scalar call frontend (a whole-module code table
-    // is checked when they are installed).
-    let typed_calls = !hints.is_empty()
+    // Only whole-module compilation installs typed-call dispatch. Linked
+    // units supply runtime arities but cannot extend that parallel table;
+    // rewriting their calls would always take the boxing fallback. Keep
+    // guarded inline hints there instead of generating unreachable entries.
+    let typed_calls = runtime.is_none() && !hints.is_empty()
         && module.get_function("fs_call_scalar").is_some()
         && install_tagged_helpers(module);
     let readers = if typed_calls {

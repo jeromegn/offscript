@@ -50,10 +50,21 @@ TS source --tsrs check--> checker ----collect----> TypeHints (per function, sour
    only a hint.
 3. **Use** in the generic backend's existing passes, as below.
 
-No type is re-derived from text and nothing is persisted: the side table
-lives for one compilation. Plain `.js` input has no hints, so its output is
-unchanged. `--no-type-hints` (`run`, `compile`) compiles `--mode js` output
-without them, for comparisons.
+No type is re-derived from text: the side table lives for one compilation.
+The CLI passes it to whole-module and linked compilation, including the cached
+`run --mode js` path and layout-record compilation. A cached linked unit includes
+a digest of the entire hint table in its build-scoped key; disabled hints retain
+the ordinary JavaScript key. Hint contents are streamed into the digest, and no
+side table is retained by the cache. Plain `.js` output is unchanged.
+`--no-type-hints` (`run`, `compile`) compiles `--mode js` output without hints.
+`FERROSCRIPT_LOAD_CPU=1` (or `FERROSCRIPT_LOAD_TIMINGS=1`) reports
+`type hints: hinted_functions=... hinted_instructions=... typed_functions=...
+typed_calls=...` when a hinted linked unit is compiled; a cache hit instead
+reports `unit: loaded from the cache`. Hinted TypeScript takes eager lowering
+so deferred bodies cannot lose their compilation-local side table. Linked units
+use guarded inline specialization. Separate typed entries and typed-call rewrites
+remain whole-module-only: linked units do not install the parallel typed dispatch
+table, so emitting those calls there would always box and take their fallback.
 
 ## Cost model
 
