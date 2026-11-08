@@ -31,7 +31,8 @@ For one Closure+jQuery pair minus a zero-eval driver, instructions fall
 median minor faults **17,244 → 11,493**, and median process CPU **715.8 →
 524.1 ms**. Caches are warm; the dynamic requests still miss. Whole timed runs
 execute different iteration counts, so the fixed pair is the equivalent-work
-memory comparison. Raw data: `target/zoo-native-lazy/chosen/measure.json`.
+memory comparison. These are matched agent-profile results; a release candidate
+comparison is still required. Raw data: `target/zoo-native-lazy/chosen/measure.json`.
 
 ## Scope and compatibility
 
@@ -58,6 +59,9 @@ Tiered dynamic compilation takes precedence when its threshold is enabled.
 Configurations without function tables keep the eager path. Existing dynamic
 linker limitations remain, including canonical names already interned by a map
 before eval starts; the eager baseline also rejects those cases.
+Repeated identical eval source also shares tagged-template objects in both
+modes, unlike QuickJS-NG; this existing dynamic-cache issue remains separate
+from native deferral. The regression checks stability within one function site.
 
 ## Ownership and validation
 
@@ -71,7 +75,8 @@ host crossing, a batch parse/lower, native compilation and linking.
 `tests/js/native-lazy-eval.js` checks closure mutation and isolation, eager-IIFE
 children, eval declarations, lexical initialization, strictness, lexical `this`
 and arguments, reflection, fresh identity, methods/accessors, recursion,
-exception identity, Unicode source positions, delayed key canonicalization,
+exception identity, declaration rebinding, named-expression self binding,
+Unicode source positions, delayed key canonicalization,
 Function/class/with fallbacks and live closures after release. Direct eval
 syntax lives in dynamically loaded strings so the whole-module regression
 configuration can run without a dynamic compiler.

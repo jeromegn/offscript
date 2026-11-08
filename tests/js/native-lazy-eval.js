@@ -56,8 +56,17 @@ if (typeof indirect === 'function') {
   keyed[key] = 38;
   check(keyedRead(keyed), 38, 'canonical key alias after first call');
   check(Object.keys(keyed).join(), key, 'canonical key ordering');
+  check(keyedRead.toString(), 'function (o) { return o.' + key + '; }', 'Unicode source position');
   var factorial = indirect('(function factorial(n) { return n ? n * factorial(n - 1) : 1; })');
   check(factorial(5), 120, 'named expression recursion');
+  indirect('function lazyRebound() { return lazyRebound; }');
+  var savedDecl = lazyRebound; lazyRebound = 23;
+  check(savedDecl(), 23, 'mutable global declaration');
+  var reboundFactory = indirect('(function () { eval("function localRebound() { return localRebound; }"); var saved = localRebound; localRebound = 31; return saved; })');
+  check(reboundFactory()(), 31, 'mutable eval declaration');
+  var self = indirect('(function localSelf() { return localSelf; })');
+  globalThis.localSelf = 47;
+  check(self(), self, 'named expression self binding');
   var dynamicMarker = {}, throwing = indirect('(function () { throw dynamicMarker; })');
   for (var attempt = 0; attempt < 2; attempt++) {
     try { throwing(); throw new Error('missing deferred throw'); }
