@@ -1,128 +1,127 @@
-# Streaming preparation: short names and bounded groups
+# Streaming preparation: borrow names and append child requests
 
-Session base: `bb5f8b54`, fast-forwarded from `test262/trunk` before work.
+Session base: `29ebb7a7`, fast-forwarded from `test262/trunk` before work.
 Streaming remains automatic at 64 KiB, with checked whole-file fallback and
 `FERROSCRIPT_STREAM_STATS` diagnostics. Unit format/cache identity unchanged.
 
 ## Change and cost
 
-`StaticNameSet` unions two-byte ASCII names in a fixed 128-by-128 bit matrix,
-extending its one-byte bitmap. Repeated minified names avoid hashing and owned
-keys. Finalization materializes each short name once without reinserting it in
-the hash set. Longer spellings retain the existing set; non-ASCII and lone
-UTF-16 surrogates keep exact code-unit ordering. The wide path consumes the
-same iterator without an extra ASCII vector. The bitmap adds a fixed 2 KiB
-per preparation transaction; no cache or retained root is introduced.
+`StaticNameSet` now stores borrowed ASCII spellings. Its hash-table keys shrink
+from 24-byte `CompactString`s to 16-byte string slices. Immutable source-backed
+names need no copy; transient decoded names are copied once, on a union miss,
+into a lazily allocated transaction arena. Checked source slices recover the
+source lifetime without unsafe code. Neither parser scratch nor catalog-owned
+strings can escape through a borrowed temporary. Finalization sorts borrowed
+spellings and materializes each output once, without intermediate owned strings.
 
-Production requests 128 statements per group instead of 32; explicit tuning
-permits up to 256. The 128 KiB live-AST soft bound, single oversized statement
-behavior, and 2 MiB scratch/packet/arena retirement limits remain unchanged.
-Groups amortize semantic/catalog setup; syntax dies after its callback.
+The existing 2 KiB pair bitmap stays. Its final short-name witnesses use exact
+capacity and three bytes each. UTF-16 ordering, empty/control names, escaped
+spellings, non-ASCII names and lone surrogates retain the general fallback.
+The decoded arena and name table die at preparation completion; no cache, pool,
+retained root or host/Wasm crossing is added. Decoded-heavy sources can retain
+arena capacity until finalization. Repeated non-ASCII names still allocate
+UTF-16 vectors; parser/catalog work and emitted data remain substantial costs.
 
-Remaining costs include lexing, longer/non-ASCII name union, sparse semantics,
-capture linking, emitted catalogs/data, and fixed runtime/code memory.
-Repeated non-ASCII names still allocate temporary UTF-16 vectors.
+Statement emission appends child requests directly into the group's vector.
+This removes the temporary allocation, copy and free for each statement with
+child requests, including direct function declarations. Ordering and failure
+publication are unchanged. Group size, AST/packet/scratch bounds are unchanged.
 
 ## Correctness
 
 - Streaming parser/catalog/executable/parallel units: **19 passed, 3 ignored**.
-- Filtered `tier0-stream` corpus, threshold 2 with encode checking:
-  **18 cases, 196 interpreter entries, 42 native compilations, zero failures**.
-- Independent linking at inf: **18 cases, zero regressions**, including the
-  assertion against native compilation below the threshold.
-- Both changed JS fixtures pass through the ordinary CLI, with exact stdout
-  and empty stderr. A padded automatic-streaming fixture also passes through
-  both frozen CLIs using the same cache directory (both prepared their groups).
-- Test262: **2,561/2,561 variants pass at both optimization settings**, 1,348
-  files. [Optimized record](../tests/test262-progress/941e78580f1289ebcf6afec97ac00bc78000875734c2b070da61dc247928e261.json).
+- Filtered `tier0-stream`, threshold 2 with encode checking: **18 cases,
+  196 interpreter entries, 42 native compilations, zero failures**.
+- Independently linked selection at inf: **18 cases, zero regressions**, with
+  zero native compilation/promotion below threshold.
+- Extended grouped regression covers escaped and raw long ASCII names in both
+  insertion orders across parser arena resets, plus observable key ordering.
+  The existing oracle compares its complete static-name ABI with whole-file
+  preparation; Unicode/surrogate and capture/hoist fixtures also pass.
+- Ordinary CLI and padded automatic-streaming CLI runs pass with exact stdout
+  and empty stderr, including group size 1 with fresh script caches.
+- Ordinary `js_regressions`: **2/2 cases pass**, default and unoptimized.
+- Test262: **2,561/2,561 variants pass at both settings**, 1,348 files.
+  [Optimized record](../tests/test262-progress/61db3fd738639387b1ca1856fea4822768197d63cce010529c5ccf9873d7847e.json).
 - `scripts/agents.py check --path .` and `git diff --check` pass.
 
-The new JS regression checks forward/duplicate function hoists, execution order
-and mutable captures across group boundaries. The existing catalog oracle
-compares its captures/descriptors/static-name ABI with whole-file preparation.
-Object checks cover empty names, ASCII pair endpoints, two-byte UTF-8, lone
-surrogates and observable property order.
-
-Queue `language/expressions/object` and `language/statements/variable`.
-Test262 explicitly used `FERROSCRIPT_TIER_THRESHOLD=2` and
-`FERROSCRIPT_STREAM_SCOPE_BODIES=''`. No full corpus, full Test262, checkpoint
-or performance gate was run; those remain the integrator's checks.
+The first ordinary-JS **build** hit the 4 GiB build-scope limit, before tests
+ran. The one-job retry built the selected test executable; the remaining
+unrelated Navier build was stopped. The executable passed under the usual
+unit-slot lock and 8 GiB scope. No full corpus, full Test262, checkpoint or
+performance gate was run. Queue `language/expressions/object` and
+`language/statements/variable`; selections force streaming and threshold 2.
 
 ## Measurements
 
-Frozen binaries, commands, SHA-256s and raw receipts: `target/mem-prep-link/`.
-`cargo.sh`: agent test262 profile, crate opt-level 3, thin LTO, 16 codegen units,
-no debug assertions/overflow checks, JAWSM opt-level 3; other package overrides
-remain. Local before/after isolates this patch. Published main probes were
-frozen from `72d20271`; cross-build differences are not attributed to this patch.
-Scripts held CPU 15's prescribed lock (initial on/off baseline: CPU 14).
-Builds/tests excluded both cores and their siblings. Absolute cache paths seed
-fixed runtime/engines only; script preparation is cold. Probe uses system malloc;
-CLI uses jemalloc. Preparation counters exclude runtime compilation.
+Frozen binaries, hashes, scripts and raw results: `target/mem-prep-profile/`.
+Published main binaries were frozen from `52039e5e`; newer trunk changes are
+included in both local binaries. Cross-build differences are not attributed to
+this patch. Agent builds use crate opt-level 3, thin LTO, 16 codegen units,
+no debug assertions/overflow checks, dependencies opt-level 2, JAWSM opt-level 3.
+Probe uses system malloc, CLI jemalloc. Measurements hold CPU 15's prescribed
+lock; our builds/tests exclude it and its sibling. Cache paths are absolute;
+only runtime/engines are warm, script preparation is cold. Preparation counters
+exclude runtime compilation; page counters cover the whole process.
 
-Bowser preparation instruction medians, billions (local pair: five runs;
-main/QuickJS: three runs):
+Bowser preparation instruction medians, billions (local pair five runs;
+name-only/main/off comparisons three):
 
-| Source | Local before | Branch | Local change | Published main | QuickJS-NG |
+| Source | Local before | Name-only | Branch | Published main | QuickJS-NG |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| base | .912904 | .907653 | -0.575% | .901524 | 1.587879 |
-| TypeScript | 1.375958 | 1.376422 | +0.034% | 1.355449 | 2.250811 |
+| base | .911194 | .903633 | .902713 | .895687 | 1.587879 |
+| TypeScript | 1.382555 | 1.377688 | 1.377227 | 1.351593 | 2.250810 |
 
-Isolated name bitmap, group 32: base **.912902 -> .908509G (-0.481%)**;
-TypeScript **1.375925 -> 1.377444G (+0.110%)**. Same-binary group sweep:
-base at 32/64/128/256 = **.908564/.907984/.907644/.907440G**;
-TypeScript = **1.377518/1.376457/1.376382/1.376385G**.
-128 is the selected knee. Base peak AST stays **367,784 bytes**; peak fragment
-catalog increases **102,320 -> 122,992 bytes**. Bounds do not change.
+Combined local reductions: **8.481M / 0.931% base**, **5.327M / 0.385% TS**.
+Name-only isolated pair: **7.580M / 0.832% base**, **4.732M / 0.342% TS**.
+Final versus name-only medians differ by **.92M / .46M** in separate batches.
+The separate main comparison measures **+0.795% base / +1.893% TS**.
+Same-binary streaming off/on: **.874178 -> .902752G (+3.269%) base** and
+**1.322638 -> 1.377316G (+4.134%) TS**; both retain the 5% margin.
 
-Same-build off/on, three runs: base **.871268 -> .907550G (+4.164%)**;
-TypeScript **1.317300 -> 1.376436G (+4.489%)**. Both meet the 5% instruction
-margin. Branch remains **+0.67% base / +1.54% TypeScript** versus published main.
-Base preparation cycles **.513383 -> .517009G (+0.71%)**; measured-window wall
-**.119817 -> .119734s**. No preparation CPU-time improvement is established.
-Linked Wasm remains **285,282 / 355,904 bytes**. CLI ELF text grows **24,808
-bytes (+0.036%)**; data/BSS do not grow.
+Base preparation cycles **.515823 -> .515609G**; measured-window wall
+**.118616 -> .118274s**. No durable preparation CPU-time gain is established.
+Five-run page instructions **1.216873 -> 1.212118G (-0.391%)**; published main
+**1.188702G**, QuickJS **1.657058G**. Page cycles **.758472 -> .739394G**.
+Ferro page outputs match. Linked Wasm remains **285,282 / 355,904 bytes**.
+CLI primary text sections shrink **528 bytes**; rodata shrinks **1,024 bytes**;
+data/BSS are unchanged. Whole ELF grows **3,456 bytes (0.004%)**.
 
 Repeated seven-run interleaved memory: least peak MiB / median process faults:
 
 | Source | Local before | Branch |
 | --- | ---: | ---: |
-| print(0) | 33.41 / 2,105 | 33.60 / 2,098 |
-| base | 62.66 / 10,609 | 63.00 / 10,465 |
-| TypeScript | 86.36 / 18,792 | 86.06 / 18,785 |
+| print(0) | 30.50 / 1,762 | 31.57 / 1,722 |
+| base | 60.25 / 10,211 | 61.58 / 10,176 |
+| TypeScript | 83.49 / 18,489 | 84.22 / 18,043 |
 
-First valid batch: base faults **10,624 -> 10,455**. The repeat confirms a
-small fault reduction; RSS differences remain within host noise. One intervening
-RSS repeat used relative cache paths and included runtime compilation; it was
-stopped and preserved as `rss-repeat-invalid/`. No results from it are used.
+First batch faults: **1,822 -> 1,727**, **10,299 -> 10,131**,
+**18,525 -> 18,084**. TypeScript's approximately **440-fault / 2.4%** reduction
+repeats. Base stays around 10.2k; its smaller delta changes between harnesses.
+RSS deltas are within the known 2–3 MiB host noise; no RSS reduction is claimed.
 
 Repeated seven-run standard head-to-head: wall seconds / least peak MiB /
-median process faults (page includes preparation and execution):
+median process faults (QuickJS from the branch batch):
 
-| Source | Branch | Published main | QuickJS-NG in branch batch |
+| Source | Branch | Published main | QuickJS-NG |
 | --- | --- | --- | --- |
-| print(0) | .017 / 33.97 / 2,090 | .012 / 33.35 / 2,077 | .003 / 3.58 / 261 |
-| base | .136 / 63.21 / 10,539 | .135 / 62.29 / 10,621 | .166 / 34.93 / 8,631 |
-| TypeScript | .237 / 86.33 / 18,815 | .220 / 85.95 / 18,768 | .241 / 66.17 / 16,665 |
-| page | .158 / 65.20 / 11,824 | .242 / 65.28 / 11,721 | .178 / 35.06 / 8,678 |
+| print(0) | .015 / 32.0 / 1,743 | .014 / 31.7 / 1,719 | .002 / 3.6 / 260 |
+| base | .142 / 61.8 / 10,192 | .142 / 60.8 / 10,214 | .169 / 34.9 / 8,631 |
+| TypeScript | .246 / 84.4 / 18,057 | .251 / 83.8 / 18,416 | .257 / 66.2 / 16,664 |
+| page | .187 / 66.8 / 11,845 | .183 / 65.3 / 11,710 | .182 / 35.1 / 8,680 |
 
-Timing ordering changes between batches: main page was **.171s** initially;
-QuickJS page in the initial branch batch was **.325s**. No durable wall-time
-lead is claimed. Five-run whole-process page instruction medians: local before
-**1.220511G**, branch **1.215389G (-0.420%)**, main **1.194808G**, QuickJS-NG
-**1.656562G**. Page cycles **.677193 -> .645109G**. Ferro page outputs match.
+Initial branch page was **.174s** versus QuickJS **.185s**; timing ordering
+flipped on repetition. One initial main batch measured **.523s** base wall.
+No durable page wall-time advantage is claimed. Name-only head-to-head receipts
+are in `vsq-names/`; that trial used the unchanged before CLI as page control.
 
 ## Handoff
 
-The 5% streaming-on instruction target holds, but matching published main needs
-about **6M** fewer base instructions. Profile before further representation
-changes: a lexical-word count finds only 27k three-character occurrences versus
-70k two-character occurrences in base (approximation, not parser instrumentation).
-A 32 KiB identifier-triple bitmap is not justified by those counts alone.
-
-Investigate valid real-script lexical/other-statement fallbacks next. Production
-Unicode positions already resolve once in `direct/stream.rs`; the remaining
-Unicode replay restriction belongs to diagnostic replay. Fixed startup remains
-an architectural target: base's head-to-head fault gap is **1,908**, versus
-**1,829** for print(0). This control comparison is not fault-site attribution.
-RSS and reliable page wall-time leadership over QuickJS remain unfinished.
+Branch is about **7.1M** base instructions above the published main probe.
+Isolate build/trunk differences and profile that gap before adding larger
+short-name tables or changing bounds.
+Valid real-script lexical/other-statement fallbacks remain next. Production
+Unicode positions already resolve once; diagnostic replay retains its separate
+restriction. Fixed startup also remains relevant: branch head-to-head fault gaps
+are **1,561 base** versus **1,483 print(0)**. This is a control comparison, not
+call-path attribution. RSS and reliable page wall-time leadership remain open.
