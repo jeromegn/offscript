@@ -262,7 +262,7 @@ mod tests {
     #[test]
     fn instruments_the_complete_http_runtime() {
         let compiled = crate::http::prepared::compile_application(
-            "serve(function(){return new Response('ok');});",
+            include_str!("../../tests/js/http-log-arguments.js"),
             true,
         )
         .unwrap();

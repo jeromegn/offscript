@@ -27,7 +27,12 @@ pub(super) fn install(module: &mut WatModule) {
       local.get $ptr local.get $length i32.const 17 i32.add call $canonical_abi_free
     "#,
     );
-    module.get_function_mut("log").unwrap().set_body(vec![W::Identifier(crate::allocator::flat_body(r#"
+    let log = module.get_function_mut("log").unwrap();
+    // The ordinary logger delegates to fs_console_write and owns no loop
+    // locals. Declare the HTTP replacement's locals with its body.
+    log.add_local_exact("$len", T::I32);
+    log.add_local_exact("$i", T::I32);
+    log.set_body(vec![W::Identifier(crate::allocator::flat_body(r#"
       local.get $arguments array.len local.set $len
       local.get $len i32.eqz
       if i32.const -1 i32.const 0 call $new_static_string i32.const 10 call $fs_http_log_value return end
