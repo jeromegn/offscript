@@ -130,15 +130,11 @@ impl ListEmitter {
         }
     }
 
-    pub fn statement<'a>(&mut self, statement: &'a Statement<'a>, scopes: &EmissionScopes<'_>,
+    pub fn statements<'a>(&mut self, statements: &'a [Statement<'a>], scopes: &EmissionScopes<'_>,
         catalog: &FunctionCatalog, root: oxc_syntax::scope::ScopeId, function_ids: &[u32],
         wanted: &mut Vec<(u32, u32)>,
     ) -> Result<(), &'static str> {
-        if let Statement::FunctionDeclaration(f) = statement { wanted.push((f.span.start, f.span.end)); return Ok(()); }
-        if matches!(statement, Statement::VariableDeclaration(v) if matches!(v.kind,
-            VariableDeclarationKind::Using | VariableDeclarationKind::AwaitUsing)) {
-            return Err("streamed root resource lifetime");
-        }
+        if let [Statement::FunctionDeclaration(f)] = statements { wanted.push((f.span.start, f.span.end)); return Ok(()); }
         // Streaming cannot publish native helper ordinals. Direct operations
         // need no island plan; a helper request must reject the transaction.
         // Do not walk the statement or allocate declaration/site maps for it.
@@ -153,18 +149,34 @@ impl ListEmitter {
             eval_flags: u16::from(self.strict) | if self.script { 0 } else { 2 | if !catalog.functions[catalog.scopes[root.index()].function as usize].kind.eq(&crate::function_catalog::Kind::Arrow) { 32 } else { 0 } },
             in_parameters: false, with_bindings: false, function_scope_id: Some(root),
         };
-        let start = emitter.body.creations.len();
         let classes = emitter.body.class_sources.len();
-        let emitted = emitter.statement(statement);
-        if emitted.is_none() { return Err(emitter.failure.unwrap_or("streamed statement emission")); }
-        if !emitter.body.islands.is_empty() {
-            return Err("streamed native helper ordinal");
-        }
-        if !emitter.branches.is_empty() || !emitter.cleanups.is_empty() || !emitter.environments.is_empty() {
-            return Err("streamed cleanup crosses statement");
+        for statement in statements {
+            if let Statement::FunctionDeclaration(f) = statement { wanted.push((f.span.start, f.span.end)); continue; }
+            if matches!(statement, Statement::VariableDeclaration(v) if matches!(v.kind,
+                VariableDeclarationKind::Using | VariableDeclarationKind::AwaitUsing)) {
+                return Err("streamed root resource lifetime");
+            }
+            let start = emitter.body.creations.len();
+            if emitter.statement(statement).is_none() { return Err(emitter.failure.unwrap_or("streamed statement emission")); }
+            if !emitter.body.islands.is_empty() {
+                return Err("streamed native helper ordinal");
+            }
+            if !emitter.branches.is_empty() || !emitter.cleanups.is_empty() || !emitter.environments.is_empty() {
+                return Err("streamed cleanup crosses statement");
+            }
+            wanted.extend(emitter.body.creations[start..].iter().map(|c| (c.start, c.end)));
+            // Semantic IDs belong to this group, but each statement starts
+            // with its own binding/register state. Reuse scratch capacity and
+            // move the growing Body only at the bounded group boundary.
+            emitter.bindings.clear();
+            emitter.scope_bindings.clear();
+            emitter.catch_names.clear();
+            emitter.declarations.clear();
+            emitter.next = u16::from(self.script);
+            emitter.last_call = None;
+
         }
         for source in &mut emitter.body.class_sources[classes..] { source.3 = source.3.map(|id| function_ids[id as usize]); }
-        wanted.extend(emitter.body.creations[start..].iter().map(|c| (c.start, c.end)));
         let name_indices::NameIndices::Owned(names) = emitter.name_indices else { unreachable!() };
         self.names = names;
         self.body = Some(emitter.body);

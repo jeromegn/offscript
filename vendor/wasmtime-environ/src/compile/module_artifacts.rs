@@ -242,6 +242,27 @@ impl<'a> ObjectBuilder<'a> {
         }
     }
 
+    /// Encode core-module locations once, as an aligned, fixed-width array.
+    pub fn serialize_module_info(
+        &mut self,
+        info: &CompiledModuleInfo,
+        index: &mut crate::CompiledFunctionsTable,
+        types: &crate::ModuleTypes,
+    ) {
+        let section = self.obj.add_section(
+            self.obj.segment_name(StandardSegment::Data).to_vec(),
+            obj::ELF_WASMTIME_FUNC_LOCS.as_bytes().to_vec(),
+            SectionKind::ReadOnlyData,
+        );
+        let mut data = Vec::with_capacity(index.function_locations().len() * 8);
+        for loc in index.function_locations() {
+            data.extend_from_slice(&loc.start.to_le_bytes());
+            data.extend_from_slice(&loc.length.to_le_bytes());
+        }
+        self.obj.set_section_data(section, data, 4);
+        index.without_function_locations(|index| self.serialize_info(&(info, index, types)));
+    }
+
     /// Creates the `ELF_WASMTIME_INFO` section from the given serializable data
     /// structure.
     pub fn serialize_info<T>(&mut self, info: &T)
