@@ -36,7 +36,7 @@ pub(crate) fn emit(source: &str) -> Option<Body> {
         arrow: true, suspension: 0, constructor: 0, completion: true, plan: false, script: false,
     }, scopes, &fields, &mut reason)?;
     if body.own_scope || !body.creations.is_empty() || !body.islands.is_empty()
-        || !body.patterns.is_empty() || !body.layouts.is_empty()
+        || !body.layouts.is_empty()
         || !body.private_fixups.is_empty() || !body.scope_keys.is_empty()
     { return None; }
     Some(body)

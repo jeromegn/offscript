@@ -1780,7 +1780,7 @@ fn finish_unit(
                 "name": helper.helper,
                 "owner": helper.owner,
                 "island": helper.island,
-                "declaration": helper.declaration,
+                "declaration": null,
             })).collect::<Vec<_>>(),
         }))?)?;
     }
@@ -1827,7 +1827,7 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     digest.update(format!("ferroscript lazy {VERSION} {} {:03x} {} {}", variant.name(), option_bits(options), lazy.batch_bytes, lazy.min_bytes));
     // Keep the frontend revision separate from shared policy revisions so
     // parallel lanes can invalidate their caches without replacing this tag.
-    digest.update(b" tier0-landed-small-script-00a95df0-0-v12\0");
+    digest.update(b" tier0-landed-oxc-frontend-be944aed-0-v13\0");
     if let Some(threshold) = lazy.tier_threshold {
         digest.update(b" tier0-landed-mem-retained-de13b787-0-v113\0");
         digest.update(threshold.to_le_bytes());
