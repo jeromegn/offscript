@@ -685,6 +685,11 @@ impl<'s, 'a: 's, const DESCRIPTORS: bool> Visit<'a> for Build<'s, 'a, DESCRIPTOR
         }
         if matches!(call.callee, Expression::Super(_)) {
             self.lexical(|f| f.super_call = true);
+            // The callee is a constructor call, not a super-property access.
+            // Its arguments can still contain either form, in this context or
+            // in nested callables; visit them through the ordinary scope walk.
+            self.visit_arguments(&call.arguments);
+            return;
         }
         walk::walk_call_expression(self, call);
     }
