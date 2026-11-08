@@ -278,3 +278,133 @@ fn native_classes_reject_unsupported_observable_semantics() {
         );
     }
 }
+
+#[test]
+fn native_nullable_values_narrow_across_calls_returns_and_aliases() {
+    let source = r#"
+        class Leaf { x: number; constructor(x: number) { this.x = x; } }
+        class Box { leaf: Leaf | null; constructor(leaf: Leaf | null) { this.leaf = leaf; } }
+        function choose(n: number): Leaf | null {
+            if (n > 0) { return new Leaf(n); }
+            return null;
+        }
+        function read(p: Leaf | null): number {
+            if (p === null) { return 0; }
+            return p.x;
+        }
+        function numeric(n: number | null): number {
+            if (null !== n) { return n + 1; }
+            return 0;
+        }
+        function text(s: string | null): string | null { return s; }
+        const box = new Box(choose(4));
+        console.log(read(box.leaf));
+        box.leaf = null;
+        console.log(read(box.leaf));
+        console.log(numeric(9));
+        console.log(numeric(null));
+        console.log(text(null));
+        console.log(text("yes"));
+        let value: Leaf | null = null;
+        value = choose(5);
+        if (value !== null) { console.log(value.x); }
+    "#;
+    let artifact = ferroscript::compile_native(source).unwrap();
+    assert_eq!(
+        ferroscript::execute(&artifact.wasm).unwrap().stdout,
+        "4\n0\n10\n0\nnull\nyes\n5\n"
+    );
+}
+
+#[test]
+fn native_nullable_record_fields_preserve_generic_null_values() {
+    let source = r#"
+        type Leaf = { x: number };
+        type Box = { leaf: Leaf | null; n: number | null; text: string | null };
+        function make(n: number): Box { return { text: null, n: n, leaf: null }; }
+        const box = make(3);
+        console.log(box);
+        console.log(box.leaf);
+        console.log(box.n);
+        const n = box.n;
+        if (n !== null) { console.log(n + 1); }
+        console.log(box.text);
+    "#;
+    let artifact = ferroscript::compile_native(source).unwrap();
+    assert_eq!(
+        ferroscript::execute(&artifact.wasm).unwrap().stdout,
+        "[object Object]\nnull\n3\n4\nnull\n"
+    );
+}
+
+#[test]
+fn native_nullable_dereference_throws_javascript_type_error_after_alias_mutation() {
+    let source = r#"
+        class Leaf { x: number; constructor(x: number) { this.x = x; } }
+        class Box { leaf: Leaf | null; constructor(leaf: Leaf | null) { this.leaf = leaf; } }
+        function clear(box: Box): void { box.leaf = null; }
+        const box = new Box(new Leaf(7));
+        if (box.leaf !== null) {
+            clear(box);
+            console.log(box.leaf.x);
+        }
+    "#;
+    let artifact = ferroscript::compile_native(source).unwrap();
+    assert_eq!(
+        catch_native_error(&artifact),
+        "TypeError: Cannot access a property of null\n"
+    );
+}
+
+fn catch_native_error(artifact: &ferroscript::Artifact) -> String {
+    // Catch the native exception in a Wasm wrapper, so the test distinguishes
+    // JavaScript TypeError objects from an uncatchable null-dereference trap.
+    let wat = artifact.wat.replace(
+        "call $typed_main",
+        r#"
+        block $native_null_done
+          block $native_null_catch (result anyref)
+            try_table (catch $JSException $native_null_catch)
+              call $typed_main
+              br $native_null_done
+            end
+            unreachable
+          end
+          call $ToString
+          call $create_arguments_1
+          call $log
+        end
+    "#,
+    );
+    let wasm = wat::parse_str(wat).unwrap();
+    ferroscript::execute(&wasm).unwrap().stdout
+}
+
+#[test]
+fn native_nullable_write_preserves_rhs_effects_before_type_error() {
+    let source = r#"
+        class Leaf { x: number; constructor(x: number) { this.x = x; } }
+        class Box { leaf: Leaf | null; constructor(leaf: Leaf | null) { this.leaf = leaf; } }
+        function clear(box: Box): void { box.leaf = null; }
+        function rhs(): number { console.log(8); return 1; }
+        const box = new Box(new Leaf(7));
+        if (box.leaf !== null) {
+            clear(box);
+            box.leaf.x = rhs();
+        }
+    "#;
+    let artifact = ferroscript::compile_native(source).unwrap();
+    assert_eq!(
+        catch_native_error(&artifact),
+        "8\nTypeError: Cannot access a property of null\n"
+    );
+}
+
+#[test]
+fn native_annotated_immutable_record_keeps_scalar_field_order() {
+    let artifact = ferroscript::compile_native(
+        "type P = { x: number; y: number }; const p: P = { y: 2, x: 1 }; console.log(p.x);",
+    )
+    .unwrap();
+    assert_eq!(ferroscript::execute(&artifact.wasm).unwrap().stdout, "1\n");
+}

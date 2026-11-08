@@ -268,6 +268,10 @@ impl<'a> Rewriter<'a> {
 
     fn condition(&mut self, condition: &Condition) -> Result<Condition> {
         Ok(match condition {
+            Condition::IsNull { value, negate } => Condition::IsNull {
+                value: self.expression(value)?.into_runtime()?,
+                negate: *negate,
+            },
             Condition::Compare { op, left, right } => Condition::Compare {
                 op: *op,
                 left: self.expression(left)?.into_runtime()?,
@@ -295,7 +299,11 @@ impl<'a> Rewriter<'a> {
             },
             E::ToInt32(v) => E::ToInt32(Box::new(self.expression(v)?.into_runtime()?)),
             E::Sqrt(v) => E::Sqrt(Box::new(self.expression(v)?.into_runtime()?)),
-            E::Number(_) | E::String(_) => return Ok(Rewritten::runtime(expression.clone())),
+            E::Narrowed(v) => E::Narrowed(Box::new(self.expression(v)?.into_runtime()?)),
+            E::NonNull(v) => E::NonNull(Box::new(self.expression(v)?.into_runtime()?)),
+            E::Null | E::Number(_) | E::String(_) => {
+                return Ok(Rewritten::runtime(expression.clone()));
+            }
             E::NewArray { id } => E::NewArray { id: *id },
             E::ArrayLength(array) => {
                 E::ArrayLength(Box::new(self.expression(array)?.into_runtime()?))

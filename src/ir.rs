@@ -15,11 +15,23 @@ pub type RecordId = usize;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Type {
     Void,
+    Null,
+    Nullable(Box<Type>),
     Number,
     String,
     Buffer(usize),
     Record(RecordId),
     Array { id: usize, readonly: bool },
+}
+
+impl Type {
+    pub fn record_id(&self) -> Option<usize> {
+        match self {
+            Self::Record(id) => Some(*id),
+            Self::Nullable(inner) => inner.record_id(),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -114,6 +126,10 @@ pub struct Expression {
 
 #[derive(Clone, Debug)]
 pub enum ExpressionKind {
+    Null,
+    NonNull(Box<Expression>),
+    /// A local value proven non-null by native control-flow analysis.
+    Narrowed(Box<Expression>),
     Number(f64),
     String(String),
     Local(LocalId),
@@ -155,6 +171,10 @@ pub enum ExpressionKind {
 
 #[derive(Clone, Debug)]
 pub enum Condition {
+    IsNull {
+        value: Expression,
+        negate: bool,
+    },
     Compare {
         op: CompareOp,
         left: Expression,
@@ -665,6 +685,7 @@ struct Builder<'a> {
     facts: &'a mut Facts,
     globals: &'a BTreeMap<String, f64>,
     constants: BTreeMap<LocalId, f64>,
+    nonnull: BTreeSet<LocalId>,
     iteration_depth: usize,
     bindings: BTreeMap<String, LocalId>,
     function: Function,
@@ -684,6 +705,7 @@ impl<'a> Builder<'a> {
             facts,
             globals,
             constants: BTreeMap::new(),
+            nonnull: BTreeSet::new(),
             iteration_depth: 0,
             bindings: BTreeMap::new(),
             function: Function {
@@ -730,7 +752,7 @@ impl<'a> Builder<'a> {
                 values[index].is_none(),
                 "constructor must assign each field exactly once"
             );
-            let value = self.expression(assignment.right())?;
+            let value = self.expression_as(assignment.right(), &fields[index].1)?;
             self.facts.connect(&fields[index].1, &value.ty, true)?;
             let local =
                 self.bind_name(&format!("@field{index}"), fields[index].1.clone(), false)?;
@@ -814,7 +836,11 @@ impl<'a> Builder<'a> {
                     kind: ExpressionKind::NewArray { id },
                 }
             } else {
-                self.expression(initializer)?
+                if let Some(expected) = &annotation {
+                    self.expression_as(initializer, expected)?
+                } else {
+                    self.expression(initializer)?
+                }
             };
             if let Some(annotation) = &annotation {
                 self.facts.connect(annotation, &value.ty, false)?;
@@ -822,9 +848,16 @@ impl<'a> Builder<'a> {
                     value.ty = annotation.clone();
                 }
             }
+            let binding_type = match annotation {
+                Some(ty @ (Type::Nullable(_) | Type::Array { .. })) => ty,
+                _ => value.ty.clone(),
+            };
             if mutable {
                 ensure!(
-                    matches!(value.ty, Type::Number | Type::Buffer(_)),
+                    matches!(
+                        binding_type,
+                        Type::Number | Type::Buffer(_) | Type::Nullable(_)
+                    ),
                     "let bindings must remain numeric or fixed buffers"
                 );
             }
@@ -832,9 +865,15 @@ impl<'a> Builder<'a> {
                 value.ty != Type::Void,
                 "void calls may only be used as statements"
             );
-            let local = self.bind_name(name, value.ty.clone(), mutable)?;
+            if mutable {
+                self.facts.connect(&binding_type, &binding_type, true)?;
+            }
+            let local = self.bind_name(name, binding_type, mutable)?;
             if !mutable && let Some(n) = numeric_constant(&value, &self.constants) {
                 self.constants.insert(local, n);
+            }
+            if !matches!(value.ty, Type::Null | Type::Nullable(_)) {
+                self.nonnull.insert(local);
             }
             statements.push(Statement::Bind(local, value));
         }
@@ -861,21 +900,34 @@ impl<'a> Builder<'a> {
                     .return_type
                     .clone()
                     .context("return outside function")?;
-                let value =
-                    self.expression(node.expression().context("return requires a value")?)?;
+                let value = self.expression_as(
+                    node.expression().context("return requires a value")?,
+                    &expected,
+                )?;
                 self.facts.connect(&expected, &value.ty, true)?;
                 Ok(Statement::Return(value))
             }
             Kind::IfStatement => {
                 let statement = node.as_if_statement();
                 let condition = self.condition(statement.expression())?;
+                let outer = self.nonnull.clone();
+                refine_null(&condition, true, &mut self.nonnull);
                 let then_body = vec![self.statement(statement.then_statement())?];
-                let else_body = statement
+                let yes = self.nonnull.clone();
+                self.nonnull = outer;
+                refine_null(&condition, false, &mut self.nonnull);
+                let else_body: Vec<_> = statement
                     .else_statement()
                     .map(|s| self.statement(s))
                     .transpose()?
                     .into_iter()
                     .collect();
+                if exits(&then_body) { /* only the else state can continue */
+                } else if exits(&else_body) {
+                    self.nonnull = yes;
+                } else {
+                    self.nonnull.retain(|id| yes.contains(id));
+                }
                 Ok(Statement::If {
                     condition,
                     then_body,
@@ -927,9 +979,11 @@ impl<'a> Builder<'a> {
                 }
                 let outer = self.bindings.clone();
                 let binding = self.bind_name(identifier(declaration.name())?, ty, false)?;
+                self.nonnull.clear();
                 self.iteration_depth += 1;
                 let body = self.block(statement.statement())?;
                 self.iteration_depth -= 1;
+                self.nonnull.clear();
                 self.bindings = outer;
                 Ok(Statement::ForEach {
                     array,
@@ -945,8 +999,10 @@ impl<'a> Builder<'a> {
                         .initializer()
                         .context("for requires a declaration initializer")?,
                 )?;
+                self.nonnull.clear();
                 let condition =
                     self.condition(statement.condition().context("for requires a condition")?)?;
+                self.nonnull.clear();
                 let body = self.block(statement.statement())?;
                 let update = Box::new(
                     self.update(
@@ -955,6 +1011,7 @@ impl<'a> Builder<'a> {
                             .context("for requires an increment")?,
                     )?,
                 );
+                self.nonnull.clear();
                 self.bindings = outer;
                 Ok(Statement::For {
                     initializer,
@@ -1016,7 +1073,7 @@ impl<'a> Builder<'a> {
                     let args = call.arguments().get().nodes();
                     ensure!(args.len() == 1, "console.log requires exactly one argument");
                     let value = self.expression(args[0])?;
-                    if let Type::Record(site) = value.ty {
+                    if let Some(site) = value.ty.record_id() {
                         ensure!(
                             self.facts.shapes[self.facts.records[site].shape]
                                 .class
@@ -1134,6 +1191,7 @@ impl<'a> Builder<'a> {
                 "optional field writes unsupported"
             );
             let object = self.expression(property.expression())?;
+            let object = nonnull_reference(object);
             let Type::Record(site) = object.ty else {
                 bail!("field assignment requires a class instance")
             };
@@ -1148,7 +1206,10 @@ impl<'a> Builder<'a> {
                 .iter()
                 .position(|(n, _)| n == property.name().text())
                 .context("unknown class field")?;
-            let value = self.expression(rhs.context("field assignment requires a value")?)?;
+            let value = self.expression_as(
+                rhs.context("field assignment requires a value")?,
+                &self.facts.records[site].fields[index].1.clone(),
+            )?;
             self.facts.connect(
                 &self.facts.records[site].fields[index].1.clone(),
                 &value.ty,
@@ -1181,6 +1242,10 @@ impl<'a> Builder<'a> {
         if op == Kind::EqualsToken {
             self.facts
                 .connect(&self.function.locals[id].ty, &rhs.ty, true)?;
+            self.nonnull.remove(&id);
+            if !matches!(rhs.ty, Type::Null | Type::Nullable(_)) {
+                self.nonnull.insert(id);
+            }
             return Ok(Statement::Assign(id, rhs));
         }
         ensure!(
@@ -1230,7 +1295,14 @@ impl<'a> Builder<'a> {
             Kind::AmpersandAmpersandToken | Kind::BarBarToken
         ) {
             let left = Box::new(self.condition(binary.left())?);
+            let outer = self.nonnull.clone();
+            refine_null(
+                &left,
+                binary.operator_token().kind() == Kind::AmpersandAmpersandToken,
+                &mut self.nonnull,
+            );
             let right = Box::new(self.condition(binary.right())?);
+            self.nonnull = outer;
             return Ok(
                 if binary.operator_token().kind() == Kind::AmpersandAmpersandToken {
                     Condition::And(left, right)
@@ -1252,6 +1324,36 @@ impl<'a> Builder<'a> {
         };
         let left = self.expression(binary.left())?;
         let right = self.expression(binary.right())?;
+        if left.ty == Type::Null || right.ty == Type::Null {
+            ensure!(
+                matches!(
+                    binary.operator_token().kind(),
+                    Kind::EqualsEqualsEqualsToken | Kind::ExclamationEqualsEqualsToken
+                ),
+                "nullable values require strict null equality"
+            );
+            let value = if left.ty == Type::Null { right } else { left };
+            ensure!(
+                matches!(
+                    value.ty,
+                    Type::Null
+                        | Type::Number
+                        | Type::Nullable(_)
+                        | Type::Record(_)
+                        | Type::String
+                        | Type::Buffer(_)
+                ),
+                "null comparison requires a nullable value"
+            );
+            if let Some(site) = value.ty.record_id() {
+                self.facts
+                    .connect(&Type::Record(site), &Type::Record(site), true)?;
+            }
+            return Ok(Condition::IsNull {
+                value,
+                negate: matches!(op, CompareOp::NotEqual),
+            });
+        }
         require_number(&left)?;
         require_number(&right)?;
         Ok(Condition::Compare { op, left, right })
@@ -1294,7 +1396,8 @@ impl<'a> Builder<'a> {
         );
         let mut arguments: Vec<_> = receiver.into_iter().collect();
         for &arg in args {
-            arguments.push(self.expression(arg)?);
+            let expected = &signature.parameters[arguments.len()];
+            arguments.push(self.expression_as(arg, expected)?);
         }
         for (value, expected) in arguments.iter().zip(&signature.parameters) {
             self.facts.connect(expected, &value.ty, true)?;
@@ -1308,6 +1411,67 @@ impl<'a> Builder<'a> {
         })
     }
 
+    fn expression_as(&mut self, node: P<Node>, expected: &Type) -> Result<Expression> {
+        if node.kind() == Kind::ParenthesizedExpression {
+            return self.expression_as(node.expression().unwrap(), expected);
+        }
+        let expected = if let Type::Nullable(inner) = expected {
+            inner.as_ref()
+        } else {
+            expected
+        };
+        if node.kind() != Kind::ObjectLiteralExpression {
+            return self.expression(node);
+        }
+        let Type::Record(site) = expected else {
+            return self.expression(node);
+        };
+        let layout = self.facts.records[*site].clone();
+        ensure!(
+            self.facts.shapes[layout.shape].class.is_none(),
+            "class instances require new"
+        );
+        let mut names = BTreeSet::new();
+        let mut fields = Vec::new();
+        let mut values = Vec::new();
+        for &property in node
+            .as_object_literal_expression()
+            .properties()
+            .get()
+            .nodes()
+        {
+            ensure!(
+                property.kind() == Kind::PropertyAssignment,
+                "only explicit object properties supported"
+            );
+            let property = property.as_property_assignment();
+            let name = identifier(property.name())?;
+            ensure!(
+                name != "__proto__" && names.insert(name),
+                "prototype setters and duplicate properties unsupported"
+            );
+            let ty = &layout
+                .fields
+                .iter()
+                .find(|(n, _)| n == name)
+                .context("unknown record field")?
+                .1;
+            let value = self.expression_as(property.initializer(), ty)?;
+            self.facts.connect(ty, &value.ty, false)?;
+            fields.push((name.into(), ty.clone()));
+            values.push(value);
+        }
+        ensure!(
+            fields.len() == layout.fields.len(),
+            "record fields must match exactly"
+        );
+        let site = self.facts.record(node.pos().to_string(), fields, true)?;
+        Ok(Expression {
+            ty: Type::Record(site),
+            kind: ExpressionKind::NewRecord { site, values },
+        })
+    }
+
     fn expression(&mut self, node: P<Node>) -> Result<Expression> {
         let expression = self
             .expression_inner(node)
@@ -1315,6 +1479,14 @@ impl<'a> Builder<'a> {
         let flags = self.checker.get_type_at_location(node).get().flags();
         let expected = match expression.ty {
             Type::Void => TypeFlags::Void,
+            Type::Null => TypeFlags::Null,
+            Type::Nullable(_) => {
+                TypeFlags::Union
+                    | TypeFlags::Object
+                    | TypeFlags::NumberLike
+                    | TypeFlags::StringLike
+                    | TypeFlags::Null
+            }
             Type::Number => TypeFlags::NumberLike,
             Type::String => TypeFlags::StringLike,
             Type::Record(_) | Type::Array { .. } | Type::Buffer(_) => TypeFlags::Object,
@@ -1331,6 +1503,7 @@ impl<'a> Builder<'a> {
 
     fn expression_inner(&mut self, node: P<Node>) -> Result<Expression> {
         let (ty, kind) = match node.kind() {
+            Kind::NullKeyword => (Type::Null, ExpressionKind::Null),
             Kind::NewExpression => {
                 let call = node.as_new_expression();
                 let name = identifier(call.expression())?;
@@ -1397,10 +1570,19 @@ impl<'a> Builder<'a> {
                     .bindings
                     .get(key)
                     .context("unbound local: closures and global reads unsupported")?;
-                (
-                    self.function.locals[id].ty.clone(),
-                    ExpressionKind::Local(id),
-                )
+                let ty = self.function.locals[id].ty.clone();
+                if let Type::Nullable(inner) = &ty
+                    && self.nonnull.contains(&id)
+                {
+                    return Ok(Expression {
+                        ty: *inner.clone(),
+                        kind: ExpressionKind::Narrowed(Box::new(Expression {
+                            ty,
+                            kind: ExpressionKind::Local(id),
+                        })),
+                    });
+                }
+                (ty, ExpressionKind::Local(id))
             }
             Kind::ParenthesizedExpression => return self.expression(node.expression().unwrap()),
             Kind::ElementAccessExpression => {
@@ -1511,6 +1693,7 @@ impl<'a> Builder<'a> {
                         });
                     }
                     let object = self.expression(property.expression())?;
+                    let object = nonnull_reference(object);
                     let Type::Record(site) = object.ty else {
                         bail!("method requires a class instance")
                     };
@@ -1568,6 +1751,7 @@ impl<'a> Builder<'a> {
                 );
                 let name = identifier(property.name())?;
                 let object = self.expression(property.expression())?;
+                let object = nonnull_reference(object);
                 if matches!(object.ty, Type::Buffer(_)) {
                     ensure!(name == "length", "only buffer.length is supported");
                     return Ok(Expression {
@@ -1607,6 +1791,62 @@ impl<'a> Builder<'a> {
             ),
         };
         Ok(Expression { ty, kind })
+    }
+}
+
+fn nonnull_reference(value: Expression) -> Expression {
+    if let Type::Nullable(inner) = &value.ty
+        && !matches!(inner.as_ref(), Type::Number)
+    {
+        Expression {
+            ty: *inner.clone(),
+            kind: ExpressionKind::NonNull(Box::new(value)),
+        }
+    } else {
+        value
+    }
+}
+
+fn refine_null(condition: &Condition, truth: bool, facts: &mut BTreeSet<LocalId>) {
+    fn local(value: &Expression) -> Option<LocalId> {
+        match &value.kind {
+            ExpressionKind::Local(id) => Some(*id),
+            ExpressionKind::NonNull(v) | ExpressionKind::Narrowed(v) => local(v),
+            _ => None,
+        }
+    }
+    match condition {
+        Condition::IsNull { value, negate } => {
+            if let Some(id) = local(value) {
+                if truth == *negate {
+                    facts.insert(id);
+                } else {
+                    facts.remove(&id);
+                }
+            }
+        }
+        Condition::And(a, b) if truth => {
+            refine_null(a, true, facts);
+            refine_null(b, true, facts);
+        }
+        Condition::Or(a, b) if !truth => {
+            refine_null(a, false, facts);
+            refine_null(b, false, facts);
+        }
+        _ => {}
+    }
+}
+
+fn exits(body: &[Statement]) -> bool {
+    match body.last() {
+        Some(Statement::Return(_)) => true,
+        Some(Statement::Block(body)) => exits(body),
+        Some(Statement::If {
+            then_body,
+            else_body,
+            ..
+        }) => exits(then_body) && exits(else_body),
+        _ => false,
     }
 }
 

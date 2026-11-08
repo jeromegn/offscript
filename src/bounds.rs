@@ -63,7 +63,7 @@ pub fn validate(program: &Program) -> Result<()> {
                 || !record
                     .fields
                     .iter()
-                    .any(|(_, t)| matches!(t, Type::Buffer(_))),
+                    .any(|(_, t)| matches!(t, Type::Buffer(_)) || matches!(t, Type::Nullable(inner) if matches!(inner.as_ref(), Type::Buffer(_)))),
             "fixed buffers cannot reach the generic runtime through records"
         );
     }
@@ -83,6 +83,7 @@ fn expression(program: &Program, expression: &Expression, env: &mut Env) -> Resu
     Ok(match &expression.kind {
         E::Number(n) => Range::constant(*n),
         E::Local(id) => env[*id],
+        E::NonNull(value) | E::Narrowed(value) => self::expression(program, value, env)?,
         E::Negate(value) => {
             let r = self::expression(program, value, env)?;
             Range::bounded(-r.hi, -r.lo, r.integer, r.nan)
@@ -192,7 +193,7 @@ fn expression(program: &Program, expression: &Expression, env: &mut Env) -> Resu
             statements(program, body, env)?;
             self::expression(program, value, env)?
         }
-        E::String(_) | E::NewArray { .. } | E::NewBuffer { .. } => Range::UNKNOWN,
+        E::Null | E::String(_) | E::NewArray { .. } | E::NewBuffer { .. } => Range::UNKNOWN,
     })
 }
 
@@ -218,6 +219,11 @@ fn merge(a: &Env, b: &Env) -> Env {
 
 fn condition(program: &Program, cond: &Condition, env: &Env) -> Result<(Env, Env)> {
     match cond {
+        Condition::IsNull { value, .. } => {
+            let mut state = env.clone();
+            expression(program, value, &mut state)?;
+            Ok((state.clone(), state))
+        }
         Condition::And(a, b) => {
             let (yes, no) = condition(program, a, env)?;
             let (yes, no_b) = condition(program, b, &yes)?;
@@ -315,7 +321,9 @@ fn local_reads(expr: &Expression, ids: &mut BTreeSet<usize>) {
             local_reads(a, ids);
             local_reads(b, ids);
         }
-        E::Negate(v)
+        E::Narrowed(v)
+        | E::NonNull(v)
+        | E::Negate(v)
         | E::ToInt32(v)
         | E::Sqrt(v)
         | E::ArrayLength(v)

@@ -10,6 +10,8 @@ use tsrs_core::P;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Schema {
     Void,
+    Null,
+    Nullable(Box<Schema>),
     Number,
     String,
     Buffer,
@@ -88,6 +90,8 @@ impl Facts {
     pub fn schema(&self, ty: &Type) -> Schema {
         match ty {
             Type::Void => Schema::Void,
+            Type::Null => Schema::Null,
+            Type::Nullable(inner) => Schema::Nullable(Box::new(self.schema(inner))),
             Type::Number => Schema::Number,
             Type::String => Schema::String,
             Type::Buffer(_) => Schema::Buffer,
@@ -208,6 +212,41 @@ impl Facts {
     fn parse_schema(&mut self, node: P<Node>) -> Result<Schema> {
         Ok(match node.kind() {
             Kind::VoidKeyword => Schema::Void,
+            Kind::LiteralType => {
+                ensure!(
+                    node.as_literal_type_node().literal().kind() == Kind::NullKeyword,
+                    "only null literal types supported"
+                );
+                Schema::Null
+            }
+            Kind::ParenthesizedType => {
+                self.parse_schema(node.as_parenthesized_type_node().type_())?
+            }
+            Kind::UnionType => {
+                let mut value = None;
+                let mut null = false;
+                for &member in node.as_union_type_node().types().get().nodes() {
+                    match self.parse_schema(member)? {
+                        Schema::Null => null = true,
+                        schema => {
+                            ensure!(
+                                value.is_none(),
+                                "only T | null unions supported; undefined unions unsupported"
+                            );
+                            value = Some(schema);
+                        }
+                    }
+                }
+                let value = value.context("nullable union requires a value type")?;
+                ensure!(
+                    null && !matches!(
+                        value,
+                        Schema::Void | Schema::Array(..) | Schema::Nullable(_)
+                    ),
+                    "only nullable scalar/reference values supported"
+                );
+                Schema::Nullable(Box::new(value))
+            }
             Kind::NumberKeyword => Schema::Number,
             Kind::StringKeyword => Schema::String,
             Kind::TypeReference => {
@@ -295,6 +334,12 @@ impl Facts {
     ) -> Result<Type> {
         Ok(match schema {
             Schema::Void => Type::Void,
+            Schema::Null => Type::Null,
+            Schema::Nullable(inner) => {
+                let ty = self.instantiate(inner, location, memo)?;
+                self.connect(&ty, &ty, true)?;
+                Type::Nullable(Box::new(ty))
+            }
             Schema::Number => Type::Number,
             Schema::String => Type::String,
             Schema::Buffer => Type::Buffer(self.buffer(None)),
@@ -335,6 +380,14 @@ impl Facts {
         seen: &mut BTreeSet<(usize, usize)>,
     ) -> Result<()> {
         match (expected, actual) {
+            (Type::Null, Type::Null) => {}
+            (Type::Nullable(inner), Type::Null) => self.connect_inner(inner, inner, true, seen)?,
+            (Type::Nullable(expected), Type::Nullable(actual)) => {
+                self.connect_inner(expected, actual, materialize, seen)?
+            }
+            (Type::Nullable(inner), actual) => {
+                self.connect_inner(inner, actual, materialize, seen)?
+            }
             (Type::Void, Type::Void)
             | (Type::Number, Type::Number)
             | (Type::String, Type::String) => {}
@@ -427,8 +480,8 @@ impl Facts {
                 marked[group] = true;
                 for &id in &members[group] {
                     for (_, ty) in &self.records[id].fields {
-                        if let Type::Record(child) = ty {
-                            pending.push(groups[*child]);
+                        if let Some(child) = ty.record_id() {
+                            pending.push(groups[child]);
                         }
                     }
                 }
