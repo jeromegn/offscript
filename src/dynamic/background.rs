@@ -116,7 +116,7 @@ pub fn enable_background_tier_up<T: crate::embedding::Host>(
     let acknowledge = runtime
         .get_func(&mut *store, "func/fs_lazy_compile")
         .context("lazy compiler entry")?;
-    set_global_i32(store, runtime, "fs_tier0_background", 1)?;
+    set_global_i32(store, runtime, RuntimeGlobal::Tier0Background, 1)?;
     store
         .data_mut()
         .ferroscript_mut()
@@ -160,8 +160,8 @@ pub(super) fn enqueue<T: crate::embedding::Host>(
         .lazy_profiles
         .is_some()
         .then_some(entered);
-    let count = global_i32(caller, runtime, "fs_tier0_count")? as u32;
-    let directory = global_i32(caller, runtime, "fs_tier0_directory")? as u32;
+    let count = global_i32(caller, runtime, RuntimeGlobal::Tier0Count)? as u32;
+    let directory = global_i32(caller, runtime, RuntimeGlobal::Tier0Directory)? as u32;
     if directory == 0 || id >= count {
         return Ok(None);
     }
@@ -269,7 +269,7 @@ pub fn take_tier_up_requests<T: crate::embedding::Host>(
     let table_length = runtime
         .get_table(&mut *store, "table/fs_js_code_table")
         .map_or(0, |t| t.size(&*store) as usize);
-    let directory = global_i32(store, runtime, "fs_tier0_directory")? as usize;
+    let directory = global_i32(store, runtime, RuntimeGlobal::Tier0Directory)? as usize;
     let (data, host) = memory.data_and_store_mut(&mut *store);
     let state = host.ferroscript_mut().dynamic.as_mut().unwrap();
     let mut requests = Vec::new();
@@ -395,13 +395,13 @@ pub fn install_tier_up<T: crate::embedding::Host>(
     let runtime = state.runtime;
     let base = pending.base;
     ensure!(
-        global_i32(store, runtime, "fs_tier0_top")? == 0,
+        global_i32(store, runtime, RuntimeGlobal::Tier0Top)? == 0,
         "install tier-up between guest turns"
     );
     let entry = link_tier_up_unit(store, &compiled.unit, &compiled.module, base)?;
-    let strict = global_i32(store, runtime, "global_strict_mode")?;
+    let strict = global_i32(store, runtime, RuntimeGlobal::StrictMode)?;
     let result = entry.call(&mut *store, &[], &mut [wasmtime::Val::AnyRef(None)]);
-    set_global_i32(store, runtime, "global_strict_mode", strict as u32)?;
+    set_global_i32(store, runtime, RuntimeGlobal::StrictMode, strict as u32)?;
     result.map_err(|e| anyhow::anyhow!("{e:#}"))?;
     let state = store.data_mut().ferroscript_mut().dynamic.as_mut().unwrap();
     let queue = state.background.as_mut().unwrap();
@@ -416,7 +416,7 @@ pub fn install_tier_up<T: crate::embedding::Host>(
         .context("runtime memory")?;
     // Every body in a coalesced batch is now installed, including siblings that
     // have not crossed their threshold. Old active/suspended frames stay tier 0.
-    let directory = global_i32(store, runtime, "fs_tier0_directory")? as usize;
+    let directory = global_i32(store, runtime, RuntimeGlobal::Tier0Directory)? as usize;
     for batch in &pending.batches {
         for id in pending.program.batch(*batch as usize).unwrap().iter() {
             let record = read_u32(
@@ -504,7 +504,7 @@ mod tests {
         assert!(install_tier_up(&mut store, compiled).unwrap());
         turn(&mut store, "if (evalBgSaved(2) !== 18 || evalBgFactory(20)(1) !== 29) throw Error('promoted eval'); if (evalBgSaved.toString() !== 'function evalBgChild(y) { captured += y; return x + captured; }') throw Error('eval source'); print('eval background after');");
         assert!(take_tier_up_requests(&mut store).unwrap().is_empty());
-        assert_eq!(global_i32(&mut store, runtime, "fs_tier0_top").unwrap(), 0);
+        assert_eq!(global_i32(&mut store, runtime, RuntimeGlobal::Tier0Top).unwrap(), 0);
         assert_eq!(store.data().stdout, b"eval background before\neval background after\n");
         assert!(program.upgrade().is_some());
         drop(store);
@@ -654,7 +654,7 @@ mod tests {
                 String::from_utf8_lossy(&store.data().stdout),
                 include_str!("../../tests/js/tier0-background.stdout")
             );
-            assert_eq!(global_i32(&mut store, runtime, "fs_tier0_top").unwrap(), 0);
+            assert_eq!(global_i32(&mut store, runtime, RuntimeGlobal::Tier0Top).unwrap(), 0);
         }
     }
 

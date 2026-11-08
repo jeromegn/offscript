@@ -1,7 +1,7 @@
 //! Simple string interning.
 
 use crate::{error::OutOfMemory, prelude::*};
-use core::{fmt, hash::BuildHasher, num::NonZeroU32};
+use core::{fmt, mem, num::NonZeroU32};
 
 /// An interned string associated with a particular string in a `StringPool`.
 ///
@@ -26,14 +26,48 @@ pub struct Atom {
 /// results.
 #[derive(Default)]
 pub struct StringPool {
-    /// Only Atoms live in the lookup table: keys are read through `strings`.
-    /// This avoids borrowed pointers, per-entry string descriptors, and sorting
-    /// deserialized names. Full string equality resolves hash collisions.
-    index: hashbrown::HashTable<Atom>,
-    hasher: hashbrown::DefaultHashBuilder,
+    /// A map from each string in this pool (as an unsafe borrow from
+    /// `self.strings` or `self.packed`) to its `Atom`.
+    map: mem::ManuallyDrop<TryHashMap<&'static str, Atom>>,
 
-    /// Immutable string storage, in Atom order.
-    strings: TryVec<Box<str>>,
+    /// Deserialized pools use four bytes per string instead of a hash table.
+    /// The mutable hash index is materialized only on insertion.
+    sorted: Option<TryVec<Atom>>,
+
+    /// Deserialized names share one immutable allocation. Ends retain Atom
+    /// order; later insertions keep their usual independent, stable boxes.
+    packed: Option<PackedStrings>,
+
+    /// Strings inserted after construction. These must never be mutated or
+    /// reallocated once inserted.
+    strings: mem::ManuallyDrop<TryVec<Box<str>>>,
+}
+
+struct PackedStrings {
+    text: Box<str>,
+    ends: TryVec<usize>,
+}
+
+impl PackedStrings {
+    fn get(&self, index: usize) -> &str {
+        let start = index
+            .checked_sub(1)
+            .map_or(0, |previous| self.ends[previous]);
+        &self.text[start..self.ends[index]]
+    }
+}
+
+impl Drop for StringPool {
+    fn drop(&mut self) {
+        // Drop the borrowing map before either owner of its strings: the
+        // individually boxed names and the packed text.
+        //
+        // Safety: Neither field will be used again.
+        unsafe {
+            mem::ManuallyDrop::drop(&mut self.map);
+            mem::ManuallyDrop::drop(&mut self.strings);
+        }
+    }
 }
 
 impl fmt::Debug for StringPool {
@@ -44,8 +78,7 @@ impl fmt::Debug for StringPool {
                 f.debug_map()
                     .entries(
                         self.0
-                            .strings
-                            .iter()
+                            .all_strings()
                             .enumerate()
                             .map(|(i, s)| (Atom::new(i), s)),
                     )
@@ -61,13 +94,29 @@ impl fmt::Debug for StringPool {
 
 impl TryClone for StringPool {
     fn try_clone(&self) -> Result<Self, OutOfMemory> {
+        if let (Some(packed), Some(sorted)) = (&self.packed, &self.sorted) {
+            // No insertions have materialized the mutable index yet. Preserve
+            // compact storage without re-interning every name in the clone.
+            debug_assert!(self.strings.is_empty());
+            let mut cloned = Self::new();
+            cloned.packed = Some(PackedStrings {
+                text: packed.text.try_clone()?,
+                ends: packed.ends.try_clone()?,
+            });
+            cloned.sorted = Some(sorted.try_clone()?);
+            return Ok(cloned);
+        }
         let mut new_pool = StringPool::new();
-        new_pool.reserve_index(self.len())?;
-        new_pool.strings.reserve(self.len())?;
         // Re-intern strings in index order so that each Atom value is
         // identical in the clone — callers that hold Atoms from the original
         // can use them interchangeably with the clone.
-        for s in self.strings.iter() {
+        //
+        // Directly cloning `self.map` would copy &'static str keys that point
+        // into the *original* pool's `strings` allocation. Those pointers
+        // become dangling once the original is dropped, leading to UB on any
+        // subsequent lookup. Re-interning ensures the cloned map's keys point
+        // into the clone's own `strings`.
+        for s in self.all_strings() {
             new_pool.insert(s)?;
         }
         Ok(new_pool)
@@ -106,7 +155,12 @@ impl serde::ser::Serialize for StringPool {
     where
         S: serde::Serializer,
     {
-        serde::ser::Serialize::serialize(&self.strings, serializer)
+        use serde::ser::SerializeSeq;
+        let mut seq = serializer.serialize_seq(Some(self.len()))?;
+        for s in self.all_strings() {
+            seq.serialize_element(s)?;
+        }
+        seq.end()
     }
 }
 
@@ -131,46 +185,55 @@ impl<'de> serde::de::Deserialize<'de> for StringPool {
 
                 let mut pool = StringPool::new();
 
+                // Decode directly into contiguous storage. `visit_str` also
+                // handles non-borrowing formats, so no input lifetime escapes.
+                struct Append<'a>(&'a mut TryString);
+                impl<'de> serde::de::Visitor<'de> for Append<'_> {
+                    type Value = ();
+                    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                        f.write_str("an interned string")
+                    }
+                    fn visit_str<E: serde::de::Error>(self, s: &str) -> Result<(), E> {
+                        self.0.push_str(s).map_err(E::custom)
+                    }
+                }
+                impl<'de> serde::de::DeserializeSeed<'de> for Append<'_> {
+                    type Value = ();
+                    fn deserialize<D: serde::Deserializer<'de>>(
+                        self,
+                        d: D,
+                    ) -> Result<(), D::Error> {
+                        d.deserialize_str(self)
+                    }
+                }
+                let mut text = TryString::new();
+                let mut ends = TryVec::new();
                 if let Some(len) = seq.size_hint() {
-                    pool.reserve_index(len).map_err(A::Error::custom)?;
-                    pool.strings
-                        .reserve(len)
-                        .map_err(|oom| A::Error::custom(oom))?;
+                    ends.reserve(len).map_err(A::Error::custom)?;
                 }
-
-                let mut duplicates = false;
-                while let Some(s) = seq.next_element::<TryString>()? {
-                    let s = s.into_boxed_str().map_err(A::Error::custom)?;
-                    // Keep first-occurrence interning for arbitrary sequences,
-                    // including input not produced by StringPool::serialize.
-                    let hash = pool.hasher.hash_one(&*s);
-                    if pool.find(hash, &s).is_none() {
-                        pool.insert_new_boxed_str(s, hash)
-                            .map_err(A::Error::custom)?;
-                    } else {
-                        duplicates = true;
+                while let Some(()) = seq.next_element_seed(Append(&mut text))? {
+                    ends.push(text.len()).map_err(A::Error::custom)?;
+                }
+                pool.packed = Some(PackedStrings {
+                    text: text.into_boxed_str().map_err(A::Error::custom)?,
+                    ends,
+                });
+                let mut sorted = TryVec::new();
+                sorted.reserve(pool.len()).map_err(A::Error::custom)?;
+                for i in 0..pool.len() {
+                    sorted.push(Atom::new(i)).map_err(A::Error::custom)?;
+                }
+                sorted.sort_unstable_by(|a, b| pool[*a].cmp(&pool[*b]));
+                // Preserve the old decoder's first-occurrence deduplication
+                // even for sequences not produced by StringPool::serialize.
+                if sorted.windows(2).any(|w| pool[w[0]] == pool[w[1]]) {
+                    let mut unique = StringPool::new();
+                    for s in pool.all_strings() {
+                        unique.insert(s).map_err(A::Error::custom)?;
                     }
+                    return Ok(unique);
                 }
-                if duplicates {
-                    // Arbitrary duplicate-heavy sequences must not retain
-                    // capacity proportional to their input count. Transfer
-                    // boxes without copying any string payloads.
-                    let mut compact = StringPool::new();
-                    compact
-                        .reserve_index(pool.len())
-                        .map_err(A::Error::custom)?;
-                    compact
-                        .strings
-                        .reserve(pool.len())
-                        .map_err(A::Error::custom)?;
-                    for s in pool.strings {
-                        let hash = compact.hasher.hash_one(&*s);
-                        compact
-                            .insert_new_boxed_str(s, hash)
-                            .map_err(A::Error::custom)?;
-                    }
-                    return Ok(compact);
-                }
+                pool.sorted = Some(sorted);
 
                 Ok(pool)
             }
@@ -187,10 +250,24 @@ impl StringPool {
 
     /// Insert a new string into this pool.
     pub fn insert(&mut self, s: &str) -> Result<Atom, OutOfMemory> {
-        let hash = self.hasher.hash_one(s);
-        if let Some(atom) = self.find(hash, s) {
+        if let Some(atom) = self.get_atom(s) {
             return Ok(atom);
         }
+        if self.sorted.is_some() {
+            // Build off to the side: a fallible insertion must leave the
+            // compact lookup usable when allocation fails.
+            let mut map = TryHashMap::with_capacity(self.len() + 1)?;
+            for (index, string) in self.all_strings().enumerate() {
+                // SAFETY: both packed text and boxed strings stay immutable
+                // and the map is dropped before either owner.
+                let string = unsafe { mem::transmute::<&str, &'static str>(string) };
+                map.insert(string, Atom::new(index))?;
+            }
+            *self.map = map;
+            self.sorted = None;
+        }
+
+        self.map.reserve(1)?;
         self.strings.reserve(1)?;
 
         let mut owned = TryString::new();
@@ -200,68 +277,70 @@ impl StringPool {
             .into_boxed_str()
             .expect("reserved exact capacity, so shouldn't need to realloc");
 
-        self.insert_new_boxed_str(owned, hash)
+        self.insert_new_boxed_str(owned)
     }
 
-    fn insert_new_boxed_str(&mut self, owned: Box<str>, hash: u64) -> Result<Atom, OutOfMemory> {
-        debug_assert!(self.get_atom(&owned).is_none());
-        // Reserve before changing storage so allocation failure cannot leave
-        // an unindexed string. insert_unique cannot allocate after this.
-        self.reserve_index(1)?;
-        let atom = Atom::new(self.strings.len());
+    fn insert_new_boxed_str(&mut self, owned: Box<str>) -> Result<Atom, OutOfMemory> {
+        debug_assert!(!self.map.contains_key(&*owned));
+
+        let index = self.len();
+        let atom = Atom::new(index);
         self.strings.push(owned)?;
-        self.index
-            .insert_unique(hash, atom, |_| unreachable!("reserved capacity"));
-        Ok(atom)
-    }
 
-    fn reserve_index(&mut self, additional: usize) -> Result<(), OutOfMemory> {
-        let hasher = &self.hasher;
-        let strings = &self.strings;
-        self.index
-            .try_reserve(additional, |atom| hasher.hash_one(&*strings[atom.index()]))
-            .map_err(|_| {
-                OutOfMemory::new(
-                    self.strings
-                        .len()
-                        .saturating_add(additional)
-                        .saturating_mul(core::mem::size_of::<Atom>()),
-                )
-            })
+        // SAFETY: We never expose this borrow and never mutate or reallocate
+        // strings once inserted into the pool.
+        let s = unsafe { mem::transmute::<&str, &'static str>(self.get(atom).unwrap()) };
+
+        let old = self.map.insert(s, atom)?;
+        debug_assert!(old.is_none());
+
+        Ok(atom)
     }
 
     /// Get the `Atom` for the given string, if it has already been inserted
     /// into this pool.
     pub fn get_atom(&self, s: &str) -> Option<Atom> {
-        self.find(self.hasher.hash_one(s), s)
-    }
-
-    fn find(&self, hash: u64, s: &str) -> Option<Atom> {
-        self.index
-            .find(hash, |atom| &*self.strings[atom.index()] == s)
-            .copied()
+        match &self.sorted {
+            Some(sorted) => sorted
+                .binary_search_by(|atom| self[*atom].cmp(s))
+                .ok()
+                .map(|index| sorted[index]),
+            None => self.map.get(s).copied(),
+        }
     }
 
     /// Does this pool contain the given `atom`?
     #[inline]
     pub fn contains(&self, atom: Atom) -> bool {
-        atom.index() < self.strings.len()
+        atom.index() < self.len()
     }
 
     /// Get the string associated with the given `atom`, if the pool contains
     /// the atom.
     #[inline]
     pub fn get(&self, atom: Atom) -> Option<&str> {
-        if self.contains(atom) {
-            Some(&self.strings[atom.index()])
+        let index = atom.index();
+        let packed_len = self.packed_len();
+        if index < packed_len {
+            Some(self.packed.as_ref().unwrap().get(index))
         } else {
-            None
+            self.strings.get(index - packed_len).map(|s| &**s)
         }
     }
 
     /// Get the number of strings in this pool.
     pub fn len(&self) -> usize {
-        self.strings.len()
+        self.packed_len() + self.strings.len()
+    }
+
+    fn packed_len(&self) -> usize {
+        self.packed.as_ref().map_or(0, |packed| packed.ends.len())
+    }
+
+    fn all_strings(&self) -> impl Iterator<Item = &str> {
+        (0..self.packed_len())
+            .map(|index| self.packed.as_ref().unwrap().get(index))
+            .chain(self.strings.iter().map(|s| &**s))
     }
 }
 
