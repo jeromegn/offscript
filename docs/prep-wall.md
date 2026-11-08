@@ -1,136 +1,112 @@
-# Reduce cached process startup
+# Process startup: packed names with an Atom hash index
 
-Branch `agent/prep-wall`, session base `e8e8765e` after merging
-`test262/trunk`. Measurement reference: the supplied main binaries at
-`92eb6800`. Same-source RELA and RELR-only controls are also retained locally.
-The absolute <=4 ms CLI CPU / <=7 ms probe wall targets remain unmet.
+Branch `agent/prep-wall`; merged `test262/trunk` at `3863e959` with merge
+`fdd3434b`. The inherited `6c17b763` index implementation is reconciled with
+trunk's contiguous decoded-name storage in this session. The <=4 ms CLI CPU /
+<=7 ms Bowser probe wall targets remain unmet.
 
-## Changes and cost model
+## Change and cost
 
-- Optimized Linux x86-64 package executables now default to
-  `-Wl,-z,pack-relative-relocs`. This includes the CLI and examples.
-  `FERROSCRIPT_ELF_RELR=0` at build time restores ordinary relocations.
-  Other platforms and optimization levels retain their previous settings.
-- Wasmtime's engine-owned recursion-group interning set and module-owned
-  GC trace-index map use randomized `foldhash::fast::RandomState` instead
-  of SipHash. Cached runtime loading hashes every structural type group;
-  avoiding expensive hashing saves work on every new process/engine.
-- Full structural equality, borrowed lookup keys, canonical type identity,
-  refcounting, locks, fallible allocation and removal paths are unchanged.
-  No new cache, roots, copies, decoded representation or host/Wasm crossings.
-  Seeds live with the existing tables; allocation/capacity policy is unchanged.
-  Foldhash already exists in the dependency graph. It is randomized but is
-  not a cryptographic hasher; this does not retain SipHash's attack resistance.
-- No serialized layout or unit format changes; no cache identity bump needed.
-  Existing executable build identities still separate native runtime caches.
+Wasmtime `StringPool` retains trunk's contiguous decoded text and per-name end
+offsets, replacing its sorted Atom vector and mutable borrowed-key map with
+`hashbrown::HashTable<Atom>`. Full string equality resolves collisions; the
+existing randomized fast default hasher hashes each decoded name once. Ordinary
+insertion uses the same index. Deserialization no longer sorts names, and first
+insertion no longer converts the entire pool to a borrowed-key map. Unsafe
+lifetime extensions and manual destruction order disappear.
 
-RELR reduces CLI relocation metadata from 1,716,744 bytes to
-3,408 bytes of RELA plus 20,368 bytes of RELR; probe metadata goes from
-859,848 to 2,472 + 9,368 bytes. Relocated writable pointer storage remains.
-The final CLI is 85,845,728 bytes versus 87,529,672 for same-source RELA;
-fast hashing adds 8,880 bytes over RELR alone. This is code/file size evidence,
-not a resident-memory claim.
+Clones independently copy packed text, offsets and later boxed names, then
+rebuild their Atom index. Packed storage survives cloning even after insertion.
+Arbitrary duplicate-bearing serialized sequences use the general interning
+fallback, retaining first-occurrence Atom order and capacity proportional to
+unique names. The temporary packed input and partial index are then released.
+Fallible reservation precedes mutation; there are no new caches or roots.
 
-Eager binding remains enabled. A 301-pair randomized `-z now`/`-z lazy`
-comparison gave 5.967/5.953 ms CLI CPU, with only ~10K instructions saved.
-For the same lazy ELF, forcing `LD_BIND_NOW` versus leaving it lazy gave
-9.966/10.023 ms. There is no demonstrated lookup-time win to justify changing
-binding policy; an initially large apparent win disappeared on repetition.
+Storage tradeoff: the immutable index grows from four bytes per name to four
+bytes per hash bucket plus control bytes and unused buckets. At 7/8 occupancy
+with power-of-two sizing this is roughly 5.7–11.4 bytes per name for large pools.
+The previous mutable map stored a string slice plus Atom per bucket. Packed
+text and `usize` end offsets are unchanged. Later insertions still allocate one
+box per name; serde still validates UTF-8. RSS below measures the whole process,
+including allocator capacity and temporary copies, rather than inferring it
+from allocation counts.
+
+Serialized bytes, Atom IDs, string ordering, lookup, cloning and mutation stay
+compatible. No unit format/cache identity change is needed. Bowser must copy
+the patched `wasmtime-environ` and its `hashbrown` default-hasher feature. RELR
+is already the optimized Linux x86-64 package default; downstream final-link
+requirements remain in `docs/embedding-startup-layout.md`.
 
 ## Measurements
 
-Release CLI/probe built only through `scripts/agent-cargo.sh rustc --profile
-release`, with build affinity excluding measurement cores and their siblings.
-Receipts and control binaries: `target/startup-default/`. Measurements use
-CPU 15 with its shared flock; instruction counts were repeated on CPU 14
-with that core's lock. Each binary seeds its own runtime cache. Sharing main's
-seed with another build caused cold compilation and those page results were
-excluded (`page-cold-invalid.*`). Shared-host timing varied substantially.
+Release CLI and default-feature probe built with `scripts/agent-cargo.sh rustc
+--profile release`. Same-source control is the merge result before the combined
+index change. Supplied main is `92eb6800`. All measurements use CPU 14 and its
+shared flock, warm per-executable runtime caches, and scratch under
+`target/startup-packed/`. Short-script windows randomize executable order.
 
-Whole-process startup, 31 repetitions, user instructions (CPU 15):
+101 repetitions per window; medians, milliseconds:
 
-| Workload | Main | Same-source RELA | RELR only | Final |
-| --- | ---: | ---: | ---: | ---: |
-| CLI `run --tiered` print(0) | 37.568M | 37.569M | 37.646M | 31.909M |
-| Bowser probe print(0) | 75.673M | 75.673M | 75.683M | 69.591M |
+| Metric | Main | Control | Candidate |
+| --- | ---: | ---: | ---: |
+| CLI wall, first / repeat | 9.152 / 9.252 | 8.856 / 8.844 | 7.991 / 8.268 |
+| CLI CPU, first / repeat | 8.122 / 8.208 | 7.807 / 7.820 | 6.924 / 7.255 |
+| Bowser wall, first / repeat | 15.799 / 16.230 | 15.406 / 15.855 | 14.081 / 14.866 |
+| Bowser CPU, first / repeat | 14.635 / 15.055 | 14.219 / 14.682 | 12.961 / 13.729 |
 
-Final versus main: **-15.1% CLI**, **-8.0% probe** instructions. CPU 14
-repeated these totals within 0.01%. RELR itself slightly increases decode
-instructions; hashing supplies the instruction win.
+Against the same-source control, CLI CPU improves 7–11% and Bowser wall 6–9%.
+Whole-process user instructions, 21 repetitions: CLI **37.429M -> 28.088M**
+(-25.0%); probe **74.007M -> 64.533M** (-12.8%). Main counts are
+37.584M / 75.674M. Repeated counters agree within 0.01%.
 
-Interleaved main/final medians (wall includes spawnrss/taskset overhead):
+`prepare-measure.py`, three repetitions, Bowser preparation window:
+base.js **909.183M -> 909.108M**, TypeScript **1,369.807M -> 1,369.733M**.
+CLI windows also change less than 0.02%; these windows exclude startup work.
 
-| Selection | CLI wall ms | CLI CPU ms | Probe wall ms | Probe CPU ms |
-| --- | ---: | ---: | ---: | ---: |
-| 51 repetitions | 8.729 -> 8.316 | 7.786 -> 7.335 | 15.111 -> 14.874 | 14.014 -> 13.808 |
-| 101 repetitions | 10.569 -> 10.204 | 9.495 -> 9.023 | 18.935 -> 18.657 | 17.685 -> 17.345 |
+Page, runtime warm and script units cold, 21 interleaved repetitions:
 
-CLI CPU improves 5–6%; probe CPU improves 1–2%. Fast hashing adds little
-measurable wall/CPU improvement over RELR alone despite its instruction win.
-Do not extrapolate absolute timing between these host-load windows.
+| Metric | Main | Control | Candidate |
+| --- | ---: | ---: | ---: |
+| Wall median, ms | 176.835 | 173.682 | 172.975 |
+| CPU median, ms | 174.446 | 171.403 | 170.921 |
+| User instructions | 1,225.133M | 1,210.970M | 1,201.206M |
+| Least peak RSS, KiB | 66,228 | 65,928 | 67,080 |
 
-Nine interleaved page repetitions, runtime warm and script units cold:
+The earlier nine-run page window gives control/candidate 186.709 / 173.217 ms
+wall and 1,211.002M / 1,201.217M instructions. Instruction savings repeat at
+0.81%; page timing is noisy. Page RSS gaps are 3.0 MB then 1.1 MB; no memory
+improvement or repeatable material regression is claimed.
 
-| Metric | Main | Final |
-| --- | ---: | ---: |
-| Whole-process user instructions | 1,225,204,388 | 1,209,782,055 |
-| Wall median | 222.1 ms | 212.1 ms |
-| CPU median | 219.6 ms | 209.6 ms |
-| Least peak RSS | 65,556 KiB | 65,376 KiB |
+`rss-measure.py`, seven interleaved repetitions, control -> candidate least
+peak RSS: base.js **64,304 -> 63,972 KiB**, TypeScript **88,292 -> 88,264 KiB**.
+A separate main comparison gives **63,432 -> 60,764 KiB** and
+**87,484 -> 85,344 KiB**. These differences are within host RSS noise.
 
-Same-source RELA page instructions: 1,215,591,270; final is another 0.48%
-lower. RSS is essentially unchanged. The supplied main comparison also
-includes the already-landed Oxc improvement merged at session start.
+`vs-quickjs.py`, seven repetitions, candidate / QuickJS median wall ms:
+print(0) probe **14 / 2**, base.js **146 / 169**, TypeScript **243 / 248**,
+page **180 / 181**. The short-script target remains well behind QuickJS.
 
-`bench/tier0/prepare-measure.py`, three repetitions, Bowser total window:
+CLI/probe files shrink **42,472 / 23,384 bytes** against control. CLI relocation
+tables remain 142 RELA entries plus 51 PLT entries and 2,546 RELR words,
+covering 71,412 -> 71,417 relative locations. `LD_DEBUG=statistics`, 101
+interleaved `--version` runs: median loader startup cycles are 93,820 ->
+96,250 (main 96,142). This microsecond-scale difference gives no evidence of
+a loader improvement; there is no new relocation policy.
 
-| Source | Main instructions | Final instructions |
-| --- | ---: | ---: |
-| base.js | 919,445,992 | 909,316,855 |
-| typescript.js | 1,386,315,019 | 1,370,151,325 |
+## Checks and next step
 
-Same-source RELR-only totals were 909,441,299 / 1,370,152,433: preparation
-windows are effectively unchanged by fast hashing.
+Focused checks cover packed Unicode/empty/NUL names, duplicate ordering,
+round-trip bytes, clone independence after source drop and hash-index growth.
+The packed-storage regression now inserts 4,096 later names before cloning.
 
-`tools/rss-measure.py`, seven interleaved repetitions: base.js peak RSS
-65,564 -> 63,612 KiB; TypeScript 89,772 -> 87,376 KiB. CPU medians (sum of
-separate user/sys medians) were 122.0 -> 119.8 ms and 196.0 -> 191.1 ms.
-Small-process RSS deltas below 3 MiB are not claimed as a win.
+Four focused Rust regressions pass (`string_pool` and `decoded_module_strings`
+filters). Test262 `built-ins/Reflect/apply`: 18/18 variants pass both without
+optional optimizations and with `FERROSCRIPT_AGENT_TEST_OPTIMIZED=1`. Use this
+directory for lane-check. `scripts/agents.py check --path .` and
+`git diff --check` pass.
+No checkpoint gates or full corpora are run by this lane.
 
-`tools/vs-quickjs.py` was run against main and candidate; see `vsq-*` receipts.
-The final seven-run candidate/QuickJS wall medians were: print(0) 15/2 ms,
-base.js 198/237 ms, TypeScript 332/359 ms, page 164/168 ms. An earlier
-candidate pass had TypeScript at 312 ms versus QuickJS 247 ms, while the
-interleaved CPU measurement above was 191 ms. Do not extrapolate broad
-wall-time superiority from this noisy host session.
-
-## Correctness and integration
-
-- Six build-script configuration checks pass: default, explicit opt-in,
-  opt-out, other architecture, test profile, and other OS.
-- Both focused quick-module cache/replay/serialization library tests pass.
-- Encode-checked linked corpus at threshold 2: six variants, 80 interpreter
-  entries, 28 compilations, zero failures.
-- Independently linked corpus at infinity: six variants, zero regressions.
-- Corpus filter: `tier0-linked-units,tier0-site-closures,tier0-named-site-closures`.
-- Test262 `built-ins/Reflect/apply`: 18/18 variants pass both unoptimized and
-  optimized. Use that directory for lane-check selection.
-- No checkpoint gates or completed full-corpus runs. Final diff/agent checks
-  pass.
-
-## Deployment and next step
-
-RELR requires a capable linker and loader (glibc 2.36+). Older deployments
-must opt out while building. Dependency build-script link flags do not
-propagate: Bowser must add `-C link-arg=-Wl,-z,pack-relative-relocs` to its
-final link. See `docs/embedding-startup-layout.md`; its optional placement
-script configuration remains independent.
-
-The new startup profile still attributes about 12% of user samples to loader
-relocation, 3.4% to structural type hashing, about 3% to string-pool sorting,
-2.3% to `func_loc`, and 1.5% to UTF-8 validation. Guest built-in initialization,
-module metadata decoding, malloc/memcmp and syscall time remain. Profile includes
-both `ferroscript` and renamed `ferroscript-gue` threads; filtering only the
-former misses runtime work. Next: remove repeated trusted string-pool sorting
-or metadata validation with format-compatible guarded paths, and measure
-remaining loader lookup work before changing binding policy.
+Next: profile remaining startup costs after landing. CLI sys CPU remains about
+4 ms and Bowser about 7 ms in these windows. Decoded packed-name hash indexing
+still eagerly hashes every name; investigate demand-driven lookup only with
+lookup-frequency measurements and bounded, thread-safe ownership semantics.
