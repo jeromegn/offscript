@@ -8,16 +8,16 @@ use oxc_syntax::scope::ScopeId;
 use foldhash::{HashMap, HashMapExt, HashSet};
 
 pub(crate) enum StaticNames {
-    Ascii(Vec<StaticName>),
+    Compact(Vec<StaticName>),
     Utf16(Vec<Vec<u16>>),
 }
 impl StaticNames {
     pub fn len(&self) -> usize {
-        match self { Self::Ascii(names) => names.len(), Self::Utf16(names) => names.len() }
+        match self { Self::Compact(names) => names.len(), Self::Utf16(names) => names.len() }
     }
     pub fn for_each(self, mut work: impl FnMut(&[u16], Option<([u8; 22], u8)>)) {
         match self {
-            Self::Ascii(names) => for name in names {
+            Self::Compact(names) => for name in names {
                 let short = name.short().map(|(bytes, len)| (*bytes, len));
                 name.with_units(|units| work(units, short));
             },
@@ -35,11 +35,12 @@ pub(crate) struct StaticNameSet<'a> {
     tiny: u128,
     pairs: [u128; 128],
     ascii: HashSet<&'a str>,
+    unicode: HashSet<&'a str>,
     wide: HashSet<Vec<u16>>,
 }
 impl<'a> StaticNameSet<'a> {
     pub(crate) fn new(source: &'a str, decoded: &'a oxc_allocator::Allocator) -> Self {
-        Self { source, decoded, tiny: 0, pairs: [0; 128], ascii: HashSet::default(), wide: HashSet::default() }
+        Self { source, decoded, tiny: 0, pairs: [0; 128], ascii: HashSet::default(), unicode: HashSet::default(), wide: HashSet::default() }
     }
     fn units(&mut self, units: Vec<u16>) {
         if units.len() == 1 && units[0] < 128 { self.tiny |= 1 << units[0]; return; }
@@ -59,17 +60,15 @@ impl<'a> StaticNameSet<'a> {
             [a, b] if a | b < 128 => { self.pairs[*a as usize] |= 1 << b; return; }
             _ => {}
         }
-        if name.is_ascii() {
-            if !self.ascii.contains(name) {
-                // Most spellings already belong to the immutable source. The
-                // parser's decoded spellings can die with its statement arena,
-                // so copy those misses into this transaction's lazy arena.
-                let start = (name.as_ptr() as usize).wrapping_sub(self.source.as_ptr() as usize);
-                let borrowed = start.checked_add(name.len()).and_then(|end| self.source.get(start..end));
-                self.ascii.insert(borrowed.unwrap_or_else(|| self.decoded.alloc_str(name)));
-            }
+        let names = if name.is_ascii() { &mut self.ascii } else { &mut self.unicode };
+        if !names.contains(name) {
+            // Borrow immutable source spellings. Decoded misses must outlive
+            // the statement arena; deduplicate Unicode in UTF-8 before its
+            // one final conversion instead of decoding every occurrence.
+            let start = (name.as_ptr() as usize).wrapping_sub(self.source.as_ptr() as usize);
+            let borrowed = start.checked_add(name.len()).and_then(|end| self.source.get(start..end));
+            names.insert(borrowed.unwrap_or_else(|| self.decoded.alloc_str(name)));
         }
-        else { self.wide.insert(name.encode_utf16().collect()); }
     }
     pub(crate) fn include_names<'s>(&mut self, names: impl IntoIterator<Item = &'s str>) {
         for name in names { self.insert(name); }
@@ -94,21 +93,31 @@ impl<'a> StaticNameSet<'a> {
             .map(move |last| ([first as u8, last], 2u8)));
         let mut short_names = Vec::with_capacity(short);
         short_names.extend(tiny.chain(pairs));
-        let ascii = self.ascii.into_iter().chain(short_names.iter()
-            .map(|(bytes, len)| std::str::from_utf8(&bytes[..*len as usize]).unwrap()));
-        if self.wide.is_empty() {
-            // Sort borrowed spellings, then materialize each output once. The
-            // short-name buffers and source/decoded arena stay live until then.
-            let mut names = Vec::with_capacity(count);
-            names.extend(ascii);
-            names.sort_unstable();
-            StaticNames::Ascii(names.into_iter().map(StaticName::ascii).collect())
-        } else {
-            let mut names = Vec::with_capacity(count + self.wide.len());
-            names.extend(ascii.map(|name| name.encode_utf16().collect()).chain(self.wide));
-            names.sort_unstable();
-            StaticNames::Utf16(names)
+        // ASCII byte order is UTF-16 order. Keep the ordinary ASCII path
+        // unchanged even when the source contains non-ASCII comments/regexps.
+        let mut names = Vec::with_capacity(count);
+        names.extend(self.ascii.into_iter().chain(short_names.iter()
+            .map(|(bytes, len)| std::str::from_utf8(&bytes[..*len as usize]).unwrap())));
+        names.sort_unstable();
+        if self.unicode.is_empty() && self.wide.is_empty() {
+            return StaticNames::Compact(names.into_iter().map(StaticName::ascii).collect());
         }
+        let mut wide: Vec<_> = self.wide.into_iter()
+            .chain(self.unicode.into_iter().map(|name| name.encode_utf16().collect())).collect();
+        wide.sort_unstable();
+        wide.dedup();
+        // Merge before placement: short ASCII stays inline, exact UTF-16
+        // (including lone surrogates) transfers ownership into the same vector.
+        let mut ascii = names.into_iter().peekable();
+        let mut merged = Vec::with_capacity(ascii.len() + wide.len());
+        for units in wide {
+            while ascii.peek().is_some_and(|name| name.bytes().map(u16::from).cmp(units.iter().copied()).is_lt()) {
+                merged.push(StaticName::ascii(ascii.next().unwrap()));
+            }
+            merged.push(StaticName::Utf16(units.into_boxed_slice()));
+        }
+        merged.extend(ascii.map(StaticName::ascii));
+        StaticNames::Compact(merged)
     }
 }
 
@@ -167,7 +176,7 @@ impl PreparationNames<'_> {
             // comparisons can use memcmp, before allocating code-unit buffers.
             values.sort_unstable();
             values.dedup();
-            StaticNames::Ascii(values.into_iter().map(StaticName::ascii).collect())
+            StaticNames::Compact(values.into_iter().map(StaticName::ascii).collect())
         } else {
             let mut names: Vec<_> = self.utf16.into_iter()
                 .chain(values.into_iter().map(|name| name.encode_utf16().collect())).collect();

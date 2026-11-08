@@ -2458,13 +2458,13 @@ pub(crate) struct EvalBody {
     pub body: Body,
 }
 
-/// Callable evals with closure/literal recipes reuse the checked Oxc owner.
+/// Callable evals with creation recipes reuse the checked Oxc owner.
 /// No source copies, secondary parse or compatibility scope graph are needed.
 pub(crate) fn eval_bodies<'a>(program: &Program<'a>, scopes: &oxc_semantic::Scoping, catalog: &crate::function_catalog::FunctionCatalog) -> Option<Vec<EvalBody>> {
     use oxc_ast_visit::Visit;
     use crate::function_catalog::Kind;
-    if !catalog.classes.is_empty() || catalog.functions.iter().skip(1).any(|f|
-        !matches!(f.kind, Kind::Function | Kind::Arrow | Kind::Method | Kind::Getter | Kind::Setter)
+    if catalog.functions.iter().skip(1).any(|f|
+        !matches!(f.kind, Kind::Function | Kind::Arrow | Kind::Method | Kind::Getter | Kind::Setter | Kind::BaseConstructor)
             || f.asynchronous || f.direct_eval || f.with || f.super_property || f.super_call
             || f.kind == Kind::Arrow && f.new_target
             || catalog.scopes[f.scope as usize].in_with) {
@@ -2478,6 +2478,29 @@ pub(crate) fn eval_bodies<'a>(program: &Program<'a>, scopes: &oxc_semantic::Scop
         failed: bool,
     }
     impl<'a> Visit<'a> for Collect<'_> {
+        fn visit_variable_declaration(&mut self, variables: &VariableDeclaration<'a>) {
+            // Resource registration belongs to the interpreter's cleanup frame,
+            // not the borrowed native helper's local resource stack.
+            if matches!(variables.kind, VariableDeclarationKind::Using | VariableDeclarationKind::AwaitUsing)
+                && islands::variable_island(variables) {
+                self.failed = true;
+                return;
+            }
+            if !self.failed { oxc_ast_visit::walk::walk_variable_declaration(self, variables); }
+        }
+        fn visit_class(&mut self, class: &Class<'a>) {
+            // Initializer hooks and derived constructors still need contextual
+            // promotion descriptors. Base constructors use the ordinary
+            // constructor bytecode and the class's existing native setup.
+            if class.body.body.iter().any(|element| !matches!(element,
+                ClassElement::MethodDefinition(method)
+                    if (method.kind != MethodDefinitionKind::Constructor || class.heritage.is_none())
+                        && !matches!(method.key, PropertyKey::PrivateIdentifier(_)))) {
+                self.failed = true;
+                return;
+            }
+            if !self.failed { oxc_ast_visit::walk::walk_class(self, class); }
+        }
         #[inline(never)]
         fn visit_statement(&mut self, statement: &Statement<'a>) {
             if !self.failed { oxc_ast_visit::walk::walk_statement(self, statement); }
@@ -2501,10 +2524,11 @@ pub(crate) fn eval_bodies<'a>(program: &Program<'a>, scopes: &oxc_semantic::Scop
         #[inline(never)]
         fn visit_function(&mut self, function: &Function<'a>, flags: oxc_syntax::scope::ScopeFlags) {
             if self.failed { return; }
-            let body = emit_function(function, function.r#type != FunctionType::FunctionDeclaration, self.scopes, self.catalog, 0, false);
+            let owner = self.catalog.scopes[function.scope_id.get().unwrap().index()].function;
+            let constructor = u8::from(self.catalog.functions[owner as usize].kind == Kind::BaseConstructor);
+            let body = emit_function(function, function.r#type != FunctionType::FunctionDeclaration, self.scopes, self.catalog, constructor, false);
             // Object methods are keyed by the complete property, including its
             // computed key/get/set prefix, just like the native closure plan.
-            let owner = self.catalog.scopes[function.scope_id.get().unwrap().index()].function;
             self.record(self.catalog.functions[owner as usize].start.byte,
                 function.r#type != FunctionType::FunctionDeclaration, body);
             if !self.failed { oxc_ast_visit::walk::walk_function(self, function, flags); }
@@ -2520,7 +2544,7 @@ pub(crate) fn eval_bodies<'a>(program: &Program<'a>, scopes: &oxc_semantic::Scop
     impl Collect<'_> {
         fn record(&mut self, start: u32, expression: bool, body: std::result::Result<Body, &'static str>) {
             match body {
-                Ok(body) if body.islands.iter().all(|site| matches!(site.1, 0 | 14))
+                Ok(body) if body.islands.iter().all(|site| matches!(site.1, 0 | 1 | 7 | 12 | 13 | 14))
                     && body.regexps.is_empty() && body.templates.is_empty() && body.class_sources.is_empty() => {
                     self.bodies.push(EvalBody { start, expression, body });
                 }

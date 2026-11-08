@@ -1097,10 +1097,12 @@ mod tests {
                 "{replies:?}"
             );
         }
-        // The live controls retain a 131,072-code-unit string. The dead local
-        // must release that backing while suspended, including its loop aliases.
+        // The live controls retain a 131,072-byte Latin-1 backing. The dead
+        // local must release it while suspended, including its loop aliases.
         // Captured values remain owned by the escaped lexical environment.
-        assert!(live[1] > live[0] + 400 * 1024, "future read: {live:?}");
-        assert!(live[2] > live[0] + 400 * 1024, "captured read: {live:?}");
+        // Do not assume the former four-byte-per-code-unit representation.
+        let backing_bytes = 4 * (1 << 15);
+        assert!(live[1] >= live[0] + backing_bytes, "future read: {live:?}");
+        assert!(live[2] >= live[0] + backing_bytes, "captured read: {live:?}");
     }
 }

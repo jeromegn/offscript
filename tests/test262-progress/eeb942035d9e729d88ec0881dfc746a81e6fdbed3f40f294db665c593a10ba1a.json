@@ -1,0 +1,27 @@
+{
+  "id": "eeb942035d9e729d88ec0881dfc746a81e6fdbed3f40f294db665c593a10ba1a",
+  "label": "Prepared classic-script reflection source ownership",
+  "reference_only": false,
+  "source_revision": "introducing-commit",
+  "recorded_utc": "2026-11-08T10:12:35.666995+00:00",
+  "series": {
+    "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+    "selection": "c05e264d1b146a2673635f03bad0888ef00e826651aafe05159bfc3848a8f064",
+    "adapter": "e87bd64690d22de66eeeb2bea312426afcf27cf9c99fdfffad6c4fbc9c238614",
+    "protocol": "structured",
+    "timeout": 90.0,
+    "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+  },
+  "report": "target/test262-agent/20261108T100831.593353960Z",
+  "binary_sha256": "49ba4c0d1ea319cfcef24040aecac9a2e210200310f63ae9dddb0c6a556a820d",
+  "result_integrity": "sha256",
+  "files": 80,
+  "variants": 160,
+  "statuses": {
+    "pass": 160
+  },
+  "positive": {
+    "pass": 160
+  },
+  "files_all_variants_pass": 80
+}
