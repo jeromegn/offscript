@@ -743,6 +743,20 @@ pub(crate) fn assert_no_boa() -> bool {
 mod tests {
     use super::*;
 
+    #[test]
+    fn tiered_eval_lexical_new_target_uses_oxc() {
+        for (source, context) in [
+            ("(function Factory() { return () => () => [this, new.target]; })", Default::default()),
+            ("(() => () => new.target)", crate::early_errors::Context { new_target: true, ..Default::default() }),
+        ] {
+            let arena = oxc_allocator::Allocator::default();
+            let script = Script::prepare_tiered_eval(&arena, source, context).unwrap().expect("Oxc eval owner");
+            let bodies = script.tiered_eval.as_ref().unwrap();
+            assert_eq!(bodies.len() + 1, script.catalog.functions.len());
+            assert!(script.catalog.functions.iter().any(|f| f.kind == Kind::Arrow && f.new_target));
+        }
+    }
+
     /// Static coverage, distinct from the executed request counters. This uses
     /// exactly the production guard but does not compile or execute Wasm.
     #[test]

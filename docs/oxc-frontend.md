@@ -1,133 +1,129 @@
 # Oxc frontend lane
 
-Branch `agent/oxc-frontend`; merged `test262/trunk` first (`ef6b7904`).
-Scratch and measurement receipts: `target/oxc-session54/`. Nothing pushed.
+Branch `agent/oxc-frontend`; merged `test262/trunk` first (`54032a16`).
+Scratch and receipts: `target/oxc-session55/`. Nothing pushed.
 
 ## Deliverable
 
-Derived constructors in tiered eval reuse the checked Oxc owner when the class
-has no fields, static blocks or private names. All four class-island forms use
-the existing derived-constructor bytecode, promotion kind and class reflection
-endpoints. The catalog distinguishes `super()` from super-property access;
-constructor-call arguments still get the ordinary lexical/scope traversal.
+Tiered evals containing lexical `new.target` arrows reuse the checked Oxc
+owner instead of retrying through Boa. Oxc lazy stubs now retain their shared
+lexical BodyContext. Creation helpers load an ordinary owner's new.target
+from FunctionMetadata, or borrow an arrow owner's existing lexical cell.
+The interpreter and native promotion therefore observe the same receiver and
+new.target, including nested and default-parameter arrows.
 
-The setup-recipe recognizer accepts Oxc's private class-name Scope wrapper.
-It retains the checked Scope restoration and saved-local clearing on normal
-completion. On throw the borrowed frame is discarded; the exact guarded
-catch/rethrow envelope has no other observable action. Unknown wrappers,
-unsupported operations and abrupt exits retain native helpers. This uses the
-existing recipe vocabulary and unit ABI, so no cache identity bump is needed.
+The setup recipe vocabulary admits the existing typed
+`fs_create_lexical_arrow_context` helper. These creation helpers remain data
+programs at infinity; they do not compile native code on first use. Closure
+lowering reuses its checked plan rather than repeating the catalog lookup.
+The recipe opcode layout changed, so the tiered lazy cache tag is fresh:
+`tier0-oxc-eval-lexical-target-v116`.
 
-This is a bounded migration step, not complete Boa removal. Super-property
-access, arrows calling super, contextual new.target arrows, direct eval/with
-inside deferred callables, initializer hooks and private names retain fallback.
-The inherited pre-super eval-arrow limitation is unchanged.
+This is a bounded Boa migration, not complete removal. Evals combining
+new.target arrows with class islands keep the compatibility path, because
+those islands still borrow ordinary frames. Ordinary lazy arrow selection,
+private names, super-property/super-call contexts, initializer hooks and
+callable direct eval/with retain their previous guards. The shared JAWSM AST
+and vendor/Cargo removal remain outstanding.
 
 ## Cost model
 
-Work is once per dynamically compiled eval source, not per constructor call.
-Accepted evals avoid the compatibility AST/interner/scope graph and its source
-shells/reparses. The catalog records super-call context without a spurious property-access visit.
-The recipe change adds constant-size structural checks with no new cache,
-source copy, endpoint scan, runtime root or retained pool.
+The work is once per eval preparation and creation site. Accepted evals avoid
+the second AST, interner and scope graph. The shared typed recipe also removes
+first-use native helper compilation from this path. Existing context interning
+shares the empty-private-name lexical descriptor within a compile; there is no
+new long-lived cache, source copy, runtime root or pool. Lexical runtime cells
+remain necessary to preserve aliasing and new.target across closure lifetimes.
 
-Measurement caught a serious intermediate regression: Oxc's unrecognized
-Scope wrapper left a native class helper, causing one Wasmtime compilation
-per eval even at infinity. Thirty cold factories took 1,427M instructions
-versus supplied main's 599M. The guarded recipe extension removes that
-avoidable native work. Inner data programs still reject unsupported control
-flow, and cleanup remains represented rather than dropped.
-
-Native helper IR/Wasm for unsupported shapes and original reflected source
-remain costs. No broad runtime memory win is claimed.
+Audit: the new descriptor uses the existing compile-local interning set and
+Arc lifetime. Plan lookup occurs once per creation. Ordinary noncontextual
+stubs allocate no descriptor. Host/Wasm crossings and per-call bytecode costs
+are unchanged; retained reflected source and unsupported native helper IR
+remain costs. No broad small-script RSS improvement is claimed.
 
 ## Correctness
 
-`tests/js/oxc-tiered-eval-derived-constructors.js` covers declarations,
-expressions, anonymous initializers and assignment classes; captures, defaults,
-arguments, new.target, Reflect.construct, spread super arguments, replacement
-receivers, nested derived classes, pre-super/double-super errors, derived return
-rules, invalid heritage/prototypes, direct eval captures and Unicode reflection.
-It is guarded for ordinary whole-module execution.
+`tests/js/oxc-tiered-eval-new-target-arrows.js` covers ordinary and reflected
+construction, calls without construction, nested and default-parameter arrows,
+direct eval, ordinary nested function boundaries, receiver binding, saved
+closure identity and exact source reflection. It guards dynamic facilities
+for ordinary whole-module execution. A focused Rust test checks Oxc admission.
 
 Final checks:
-- Library suite: 457 passed, 22 ignored, zero failures.
+- Library suite: 460 passed, 22 ignored; zero failures.
 - Whole-module regression: default and unoptimized both pass.
-- Linked assertion corpus at threshold 2 with text encoding checked: 8 cases,
-  217 interpreter entries, 110 compilations, zero failures; logged promotions
-  all use Oxc.
-- Independent corpus at infinity: 8 cases, zero regressions or unexpected
-  native promotion below threshold.
-- Shipping CLI regression at infinity and threshold 2 passes. Seven eval roots
-  log data-only setup at infinity after the recipe fix.
-- Test262 direct eval + class subclass: 552/552 variants at both settings.
+- Filtered linked corpus at threshold 2, encoding checked: 8 cases,
+  155 interpreter entries, 73 compilations, zero failures.
+- Filtered independent corpus at infinity: 8 cases, zero regressions;
+  zero heat promotions, first-use native contexts or first-call native bodies.
+- Final release CLI regression passes at infinity and threshold 2, the latter
+  with binary/text encoding checked; logged promotions all use Oxc.
+- Test262: 360/364 variants at both optimization settings. The four failures
+  are new.target-arrow.js and super-call-arrow.js in language/eval-code/direct,
+  sloppy and strict. Supplied main reproduces identical failure outcomes at
+  both settings; there are no new failing variants in this selection.
 - `scripts/agents.py check --path .` and `git diff --check` pass.
 
-Receipts include `lib.log`, `js-final.log`, `corpus-{linked,independent}.log`,
-`recipes-final-inf.log`, `recipes-release-test.log`, and
-`test262-recipes-{unoptimized,optimized}.log`.
+Lane-check Test262 directories: `language/eval-code/direct`,
+`language/expressions/new.target`.
 No checkpoint gates, full corpora, full Test262 or protected-file edits.
-
-Lane-check Test262: `language/eval-code/direct`,
-`language/statements/class/subclass`.
 
 ## Preparation regression audit
 
 Exact release builds use `scripts/agent-cargo.sh rustc --release --example
 tier0_prepare` and `scripts/agent-cargo.sh rustc --release --bin ferroscript`.
-The prior handoff identified a test262/release profile mismatch behind the
-historical preparation excess. Before this session's deletion step, five
-matched-release paired measurements against the supplied-main probe show
-Bowser base 866.599M -> 864.394M instructions (-0.254%) and TypeScript
-1,314.695M -> 1,271.131M (-3.314%). There is no remaining preparation excess
-to recover in this checkout. These reductions include other trunk changes;
-they are not credited to this migration. Historical d2ea9b4b was not isolated.
-
+Before changing eligibility, five matched-release paired measurements against
+supplied main show Bowser base 867.546M -> 867.410M instructions (-0.016%)
+and TypeScript 1,274.523M -> 1,274.529M (+0.0005%). There is no current
+preparation excess to recover. The prior handoff traced the historical report
+to mismatched release/test262 profiles; d2ea9b4b was not isolated here.
 
 ## Final measurements
 
-CPU 14 under the shared lock, after this lane's tests finished. Probes/CLI are
-exact release builds; supplied-main binaries were copied before work, with
-SHA-256 receipts in `main-sha256.txt`. These are full branch-versus-supplied-main
-comparisons, including unrelated trunk changes.
+CPU 14 under the shared lock after tests finished. Main binaries are saved in
+scratch with SHA-256 receipts. Comparisons include all trunk changes present
+in the supplied-main binaries; they are not a historical isolated commit study.
 
-Five paired preparation samples, millions of user instructions:
+Five paired Bowser preparation samples, millions of user instructions:
 
-| Bowser source | Supplied main | Final | Change |
+| Source | Supplied main | Final | Change |
 | --- | ---: | ---: | ---: |
-| base.js | 866.605 | 866.629 | +0.003% |
-| TypeScript | 1,314.585 | 1,273.198 | -3.148% |
+| base.js | 867.413 | 867.532 | +0.014% |
+| TypeScript | 1,274.371 | 1,274.400 | +0.002% |
 
-Base preparation remains level; TypeScript's reduction was already present
-before this migration and is not its claimed win. CLI preparation is similar.
+Five alternating cold-cache runs of 30 distinct new.target eval factories at
+infinity: **1,212.615M -> 580.646M instructions (-52.12%)**. Least peak RSS
+46,600 -> 36,684 KiB (45.51 -> 35.82 MiB); median process minor faults
+3,688 -> 2,880 (-21.91%). Median total CPU 167.354 -> 62.496 ms;
+user cycles 746.054M -> 258.784M. Instruction ranges are 1,212.151–1,212.879M
+and 580.330–580.877M across the five runs. This measures cold preparation and
+creation, not steady-state call throughput. Diagnostic runs confirm 30/30
+main eval roots use native setup, versus 30/30 final roots using data-only setup.
 
-Five alternating cold-cache runs of 30 distinct derived-eval factories at
-infinity: **598.842M -> 588.289M instructions (-1.76%)**. Least peak RSS
-43,048 -> 37,560 KiB (42.0 -> 36.7 MiB); process minor faults 2,894 -> 2,933.
-Median total CPU 68.001 -> 72.865 ms and cycles +5.07%.
-A second quiet five-pair pass confirms 598.825M -> 587.887M instructions
-(-1.83%), RSS 43,064 -> 37,552 KiB, and faults 2,895 -> 2,942. Its median
-CPU is 63.187 -> 62.755 ms and cycles -2.10%. Timing varies; no CPU speedup
-is claimed. The repeated 5.4 MiB RSS reduction exceeds the host noise threshold.
-These are source-preparation/cold-call costs, not constructor-call throughput.
+Seven-run vs-QuickJS final Bowser print(0): **34.7 MiB / 1,502 faults** versus
+QuickJS-NG **3.5 MiB / 260 faults**. Page 0.159 versus 0.177 s; 66.6 versus
+35.0 MiB. Preparation wall times: base 0.133 versus 0.166 s; TypeScript
+0.217 versus 0.245 s. These host timings are observations, not universal wins.
 
-Seven-run vs-QuickJS final Bowser print(0): **31.9 MiB / 1,567 faults** versus
-QuickJS-NG **3.5 MiB / 260 faults**. Page 0.173 versus 0.179 s; 63.2 versus
-35.1 MiB. Paired whole-process preparation (main -> final), KiB / minor faults:
-print(0) 30,328/1,613 -> 31,932/1,570; base 59,356/10,133 -> 59,092/10,079;
-TypeScript 83,692/17,692 -> 82,188/17,590. None of those RSS deltas exceeds
-the host's 3 MiB noise threshold. The small-script floor remains unresolved.
+Five paired cached-process preparation runs, main -> final (KiB / minor
+faults): print(0) 31,768/1,597 -> 34,932/1,515; base
+61,920/10,124 -> 62,920/10,033; TypeScript 84,524/17,533 -> 85,600/17,472.
+These RSS observations do not establish a general memory reduction; small
+process RSS is noisy on this host. The small-script floor remains unresolved.
 
-ELF `.text*` bytes, supplied main -> final: probe 36,997,808 -> 37,003,568;
-CLI 47,639,328 -> 47,649,456. There is no large deletion in this step.
+ELF text bytes: session-start probe 37,005,552 -> 37,004,976 (-576).
+CLI combined `.text*`, supplied main -> final: 47,655,520 -> 47,651,808
+(-3,712). There is no large deletion in this step.
 
-Receipts: `prep-quiet/results.json`, `eval-quiet/results.json`,
-`eval-quiet-repeat/results.json`, `vsq-quiet/`, `rss-quiet.json`, `size-*-final.txt` and `final-sha256.txt`.
+Receipts: `prep-before/`, `prep-final/`, `eval-quiet/`, `vsq-quiet/`,
+`rss-cached.json`, `size-*.txt`, `*-sha256.txt`, `lib.log`, `js-final.log`,
+`corpus-{linked,independent}.log`, `diag-{main,final}.log`, `test262-*.log`, `run-final-{inf,two}.log`.
+The discarded `rss-quiet` run used a relative cache path and rebuilt runtimes;
+only the absolute-cache-path `rss-cached` comparison is valid.
 
 ## Next
 
-Migrate initializer hooks and inherited private/super/lexical-this contexts,
-then remove the eval shell and Boa scope adapter. Shared JAWSM AST migration
-and vendor/Cargo deletion follow. Modules, deferred native bodies and the
-shared interner already have Oxc/engine owners; Boa remains linked through
-compatibility lowering and the shared JAWSM AST.
+Carry lexical/constructor context through class islands and initializer hooks,
+then remove the contextual eval shell and Boa scope adapter. Shared JAWSM AST
+migration and vendor/Cargo deletion follow. Modules, deferred native bodies
+and the shared interner already have Oxc/engine owners.

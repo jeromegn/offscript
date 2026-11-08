@@ -2201,7 +2201,11 @@ impl WasmTranslator {
     }
 
     pub fn add_identifier(&mut self, identifier: &Identifier) -> i32 {
-        let sym = identifier.sym();
+        self.add_identifier_symbol(identifier.sym())
+    }
+
+    /// Resolve an interned name through lexical renames without an AST wrapper.
+    pub fn add_identifier_symbol(&mut self, sym: Sym) -> i32 {
         let barrier = self.lexical_functions.last().map_or(0, |function| function.depth);
         let renamed = self.lexical_frames[barrier..]
             .iter()

@@ -1,78 +1,121 @@
-# Retained-memory lane: repair the layout gate
+# WP2: remove Boa dependencies from engine metadata and diagnostics
 
-Session baseline: `0e9da0a6`, the required merge of `test262/trunk`.
-The integrator rejected `4633b8af` because
-`lazy::tests::lazy_coalesce_layout_accounting` failed. This follow-up repairs
-that test; it makes no production-code or artifact-format change.
+Base: `6a73e37f` (`test262/trunk`). This session removes the duplicate Boa
+capability checker and migrates independent test parsers to oxc. It does not
+remove the contextual-eval compatibility compiler; WP1 owns that transition.
 
-## Gate failure and repair
+## Changes and cost model
 
-The coalescing test compares `Program` against a local pre-coalescing layout.
-The source-lifetime change added `ProgramSources` to `Program`, but omitted it
-from that local comparison. Its one-vector ownership cost therefore consumed
-more than the test's one-alignment-unit allowance for batching flags.
+- Capability reporting now runs over the already validated oxc tree in
+  `tier0::Catalog`, while its arena is alive. The catalog stores only an optional
+  error pointer (8 bytes); successful checks allocate no message or syntax copy.
+  Eval's compatibility route reads that result instead of walking the Boa AST.
+  This removes the old checker's private-name vectors and repeated callee
+  `to_interned_string` conversions. It adds no parse or retained AST.
+- The existing 27-case oxc/Boa capability comparison passed before deletion.
+  Explicit expected results preserve those native capability boundaries without
+  retaining the second checker/parser as a test oracle.
+- Function-catalog tests and its optional corpus audit now validate oxc-owned
+  metadata directly, including shared arrow endpoints, strictness, arguments,
+  capture IDs, source ranges, and retained bytes.
+- Lazy source-site boundary tests now create their two stubs through native oxc
+  translation. Name-proof and binding-identity tests exercise the engine catalog.
+  Syntax-error test helpers use the existing oxc early-error validator.
+- The oxc module bridge passes an interned symbol to jawsm instead of constructing
+  a Boa Identifier. The new symbol entry point retains lexical-rename lookup.
 
-Include the same source-lifetime field in the comparison layout. This preserves
-the existing allowance and continues to catch unexpected coalescing overhead.
-It does not hide the source-ownership cost by increasing that allowance.
-The production source hold, its retained-capacity accounting, and its drop
-behavior remain as shipped in `4633b8af`. No allocation, copy, conversion,
-cache, runtime identity or descriptor format changes in this follow-up.
+Ordinary page preparation already uses oxc. No substantial page RSS or CPU win
+is expected from this cleanup. The remaining recurring cost is the compatibility
+parse, scope materialization, reconstructed shell, and legacy selection walk.
+These must disappear with WP1 rather than receive a new AST adapter.
 
-## Private-memory attribution already measured
+## Validation and measurements
 
-The previous session's matched release-equivalent glibc Bowser probes are in
-`target/private-session/`; compilation is excluded. These are prior measurements,
-not new performance claims for this test-only repair.
+Receipts are under `target/wp2/`. All measurements used CPU 15 under its
+host-wide flock. The requested reference symlinks resolve to `c2a4eaae`, older
+than this branch's `6a73e37f` merge base; changes cannot be attributed solely to
+this patch.
 
-Print output, physical private dirty in KiB (control / source-release build):
+- Twelve focused library tests pass (catalog, binding identity, name proofs,
+  source-site boundaries, capabilities and early errors).
+- The migrated frontend-only audit passes base.js and TypeScript: 36,906
+  function records and 100,692 bindings, with source/capture IDs in bounds.
+- Four ordinary JS regressions pass: all three `function-tostring*` cases and
+  `tier0-eval-contexts`.
+- Both filtered corpora pass eight cases each, using those four scripts and both
+  compiler options: shared/encode-checked at threshold 2, independent at inf.
+  The independent run reports zero first-use native contexts/native bodies.
+- Test262: **610/614 in both unoptimized and optimized settings** for toString
+  and eval-code. All four failures reproduce against the reference: both modes
+  of `direct/new.target-arrow.js` and `direct/super-call-arrow.js`.
+- `scripts/agents.py check --path .` and `git diff --check` pass. Checkpoint gates
+  and full corpora were left to the integrator.
 
-| Mapping | Control | Source-release build |
-| --- | ---: | ---: |
-| Principal malloc arena | 1,864 | 1,876 |
-| Guest memory | 460 | 460 |
-| Executable private pages | 676 | 676 |
-| Other mappings | 436 | 432 |
-| Total | 3,436 | 3,444 |
-| Owned runtime image | 0 | 0 |
+Preparation windows, medians of three runs, Bowser configuration:
 
-Logical usable malloc is 1,804,496 / 1,804,760 bytes; arena free capacity is
-270,368 / 269,648 bytes. These overlap physical totals and must not be added.
-Another `malloc_trim(0)` releases no pages. The probe already uses metadata-only
-`RuntimePreparation`. Repeating either proposed change would not improve it.
+| Workload | Instructions G, ref -> current | Cycles G | Window faults | Wasm bytes |
+| --- | --- | --- | --- | --- |
+| base.js | 0.8674 -> 0.8610 | 0.6749 -> 0.6679 | 7,160 -> 7,125 | 285,282 unchanged |
+| typescript.js | 1.2744 -> 1.2688 | 1.2015 -> 1.2377 | 11,610 -> 11,316 | 355,904 unchanged |
 
-Live malloc owners at print output: native module metadata 548,376 bytes;
-native type registry 482,576; manifest 367,672; instance VMContexts 157,552;
-runtime name index 47,896; other Wasmtime 89,344; other host 111,112.
-The instrumented startup phase snapshots reached 3,472 KiB private dirty at
-32,700 KiB RSS; malloc peak was only 8,872 bytes above output live storage.
-This does not rule out transient direct mappings between snapshots.
+Whole-process preparation, two interleaved five-run experiments. Each range
+spans the two experiments' summaries: least peak RSS, median faults/CPU.
+CPU (user + sys) differs by less than 0.7% on both large sources in each run.
 
-The source-release change removed a 2,662,400-byte malloc mapping after base.js
-teardown. Across three matched runs, paired private-dirty savings were
-1,604–2,784 KiB (median 2,036 KiB). Base preparation peak was unchanged.
-Final seven-run candidate / QuickJS-NG results (wall seconds, peak MiB): print
-.013/.002, 31.2/3.5; base .122/.155, 58.8/35.0; TS .205/.241, 81.8/66.2;
-CLI page .159/.167, 65.1/35.1. Floor targets remain unmet.
+| Workload | RSS KiB, reference / current | Faults, reference / current |
+| --- | --- | --- |
+| print(0) | 30,276–30,436 / 32,284–32,620 | 1,650–1,659 / 1,608–1,632 |
+| base.js | 60,096–60,544 / 62,448–62,648 | 10,049–10,134 / 10,027–10,044 |
+| typescript.js | 82,600–82,816 / 84,496–85,356 | 17,144–17,623 / 17,123–17,309 |
 
-## Validation and handoff
+RSS deltas below 3 MB are within the known host noise; **no RSS win is claimed**.
+A relative cache-path run accidentally recompiled the runtime and was discarded;
+these measurements use absolute work/cache paths.
 
-Focused validation: `lazy::tests::lazy_coalesce` passes 4/4 and
-`source_ownership_tests` passes 5/5. The layout reports 200 -> 200 bytes,
-with `LazyOptions` at 88 bytes. `scripts/agents.py check --path .` and
-`git diff --check` pass. Logs: `target/private-followup/`. An initial filter
-placed before `--` was dropped by the wrapper; that unfiltered library run
-was interrupted and replaced by the focused selections above.
-No checkpoint gates, full corpora or full Test262 are run in this session.
-The repair is confined to an existing Rust layout test, so no new runtime
-benchmark or Test262 run is needed to isolate its effect.
-For integrator coverage of the source-release commit, select Test262
-`built-ins/Function/prototype/toString` (previously 160/160 variants at both
-settings, including `FERROSCRIPT_AGENT_TEST_OPTIMIZED=1`).
+`vs-quickjs.py`, seven runs, repeated with order reversed: candidate page wall
+0.180 then 0.143 s, reference 0.171 then 0.138 s; matching QuickJS 0.194 then
+0.155 s. Reversed-order candidate page: 63.1 MiB / 11,566 faults versus QuickJS
+35.1 MiB / 8,679. CPU/RSS remain sensitive to host conditions. This is a
+Boa-dependency cleanup, not a demonstrated memory improvement.
 
-Next larger lever: profile the live allocations pinning the post-idle malloc
-arena (about 4.6 MiB resident against 0.63 MiB allocated after source release;
-extra trim was ineffective). Startup native metadata/type storage accounts
-for about 1 MiB of live heap. Establish a CPU-neutral storage change before
-implementation; do not trade preparation CPU for savings below 1 MiB.
-Optional engines and fixed entry templates remain resident for process life.
+## Remaining Boa inventory
+
+Occurrences of `boa_ast` plus `boa_parser` in the ten owned files: **127 -> 87**.
+Five owned files now have zero references (`lookups`, `instruction_facts`,
+`oxc_module`, `syntax_support`, and `function_catalog` except its `mod boa`
+declaration, which is not a crate reference).
+
+| File | Remaining occurrences |
+| --- | ---: |
+| src/lazy.rs | 41 |
+| src/function_catalog.rs | 0 |
+| src/function_catalog/boa.rs | 10 |
+| src/lookups.rs | 0 |
+| src/tier0/prepare.rs | 33 |
+| src/tier0/catalog.rs | 1 |
+| src/instruction_facts.rs | 0 |
+| src/oxc_module.rs | 0 |
+| src/script_frontend.rs | 2 |
+| src/syntax_support.rs | 0 |
+
+Every remaining owned parser call is in `script_frontend`'s compatibility syntax
+parser. Remaining AST references implement the compatibility selector, summary
+restoration, and native scope-layout adapter. Keep them until WP1 removes their
+callers without losing Test262 coverage; then delete these paths together.
+
+## Integration and next step
+
+Minimal edits outside ownership:
+
+- `src/units.rs`: two capability calls now use their existing catalog.
+- `src/syntax_support/oxc.rs`: replace the test's Boa oracle with explicit results;
+  production oxc capability logic is unchanged.
+- `vendor/jawsm/src/lib.rs`: expose `add_identifier_symbol`; the old Identifier
+  API delegates to the same lexical-rename implementation. Coordinate with WP3
+  if its isolation patch moves this method.
+
+Lane-check Test262 paths: `built-ins/Function/prototype/toString`,
+`language/statements/function`, `language/expressions/class`, `language/eval-code`.
+After WP1 lands, delete the compatibility helpers and `function_catalog/boa.rs`,
+then rerun this selection and both filtered corpora. Do not replace legacy type
+imports with aliases that keep the dependency alive.

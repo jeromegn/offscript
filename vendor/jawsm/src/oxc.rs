@@ -1905,6 +1905,10 @@ impl WasmTranslator {
             .binary_search_by_key(&start, |p| p.start)
             .expect("catalog closure plan");
         let plan = self.oxc_plans[at];
+        self.oxc_closure_with_plan(f, start, named, plan)
+    }
+
+    fn oxc_closure_with_plan(&mut self, f: &Function<'_, '_>, start: u32, named: bool, plan: Plan) -> InstructionsList {
         let name = plan
             .name
             .map(|sym| self.interner.resolve_expect(sym).to_string());
@@ -1950,12 +1954,12 @@ impl WasmTranslator {
             let requests = std::mem::take(&mut candidate.candidate.islands);
             // Reserve the owner's namespace before any template helper emits.
             // Its interpreter helper and later native body must share the site.
-            let result = self.oxc_lazy_stub(candidate, name.as_deref(), plan.strict, plan.site);
+            let result = self.oxc_lazy_stub(candidate, name.as_deref(), plan.strict, plan.site, lexical_cell);
             if outline {
                 // Creation callers identify this body by the final entry. Move
                 // its name around the walk without cloning or changing the IR.
                 let body = self.translated_functions.pop().unwrap();
-                self.outline_oxc_creations(owner, f, plan.strict, &requests);
+                self.outline_oxc_creations(owner, f, plan.strict, &requests, lexical_cell);
                 self.translated_functions.push(body);
             }
             if self.source_table.records_origins() {
