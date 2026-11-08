@@ -379,7 +379,7 @@ fn emit_prepared<'a>(
             &mut reason,
         )
     });
-    let deferred_root = root.as_ref().is_none_or(|body| !supported(body));
+    let deferred_root = root.is_none();
     let root = if deferred_root {
         if crate::lazy::stats() { eprintln!("ferroscript-direct-root-native: {reason}"); }
         // The script still validates in full. Only execution asks the native
@@ -538,7 +538,7 @@ fn emit_initializers<'a>(params: &'a FormalParameters<'a>, statements: &'a [Stat
     }
     impl Initializers<'_, '_> {
         fn retain(&mut self, id: u32, body: Option<Body>) {
-            if let Some(mut body) = body.filter(supported) {
+            if let Some(mut body) = body {
                 body.no_tierup = true;
                 self.bodies.insert(id, body.into());
             } else {
@@ -726,7 +726,7 @@ fn emit_reachable<'a>(source: &'a str, statements: &'a [Statement<'a>], scopes: 
     }
     impl Functions<'_, '_, '_> {
         fn retain(&mut self, id: u32, body: Option<PreparedBody>, children: bool) -> bool {
-            if let Some(body) = body.filter(|body| body.full().is_none_or(supported)) {
+            if let Some(body) = body {
                 let mut descendants = false;
                 if children { body.children(|start, end| {
                     descendants = true;
@@ -869,7 +869,7 @@ fn emit_reachable<'a>(source: &'a str, statements: &'a [Statement<'a>], scopes: 
             if consuming {
                 self.transactions -= 1;
                 let admitted = body.as_ref().is_ok_and(|body| body.full().is_none_or(|body|
-                    supported(body) && (!facts.new_target || !body.islands.iter().any(|site| matches!(site.1, 11 | 12)))));
+                    !facts.new_target || !body.islands.iter().any(|site| matches!(site.1, 11 | 12))));
                 if !admitted {
                     // A later unsupported statement gives the entire function
                     // back to its native owner. Discard speculative descendants
@@ -970,10 +970,6 @@ fn emit_reachable<'a>(source: &'a str, statements: &'a [Statement<'a>], scopes: 
     // entire root walk has finished, no remaining AST node is read again.
     if let Some(regions) = regions { unsafe { regions.retire(oxc_span::Span::new(0, source.len() as u32)); } }
     bodies
-}
-
-fn supported(body: &Body) -> bool {
-    body.patterns.is_empty()
 }
 
 pub(crate) struct Emitted {

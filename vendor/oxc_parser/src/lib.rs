@@ -248,6 +248,10 @@ pub struct ParserReturn<'a> {
 /// You may provide options to the [`Parser`] using [`Parser::with_options`].
 #[derive(Debug, Clone, Copy)]
 pub struct ParseOptions {
+    /// Skip comment attachment, annotations and irregular-whitespace metadata.
+    /// Lexical validation and token newline flags remain enabled. Default: `false`.
+    pub skip_trivia: bool,
+
     /// Whether to parse regular expressions or not.
     ///
     /// Default: `false`
@@ -330,6 +334,7 @@ impl Default for ParseOptions {
         Self {
             #[cfg(feature = "regular_expression")]
             parse_regular_expression: false,
+            skip_trivia: false,
             allow_return_outside_function: false,
             allow_new_target: false,
             preserve_parens: true,
@@ -902,7 +907,11 @@ impl<'a, C: ParserConfig> ParserImpl<'a, C> {
             streaming: None,
             stable_allocator: allocator,
             statement_depth: 0,
-            lexer: Lexer::new(allocator, source_text, source_type, config.lexer_config(), unique),
+            lexer: {
+                let mut lexer = Lexer::new(allocator, source_text, source_type, config.lexer_config(), unique);
+                lexer.trivia_builder.enabled = !options.skip_trivia;
+                lexer
+            },
             source_type,
             source_text,
             errors: vec![],

@@ -130,7 +130,6 @@ impl Catalog {
             constructor_fields: HashSet<u32>,
             methods: HashMap<u32, u32>,
             blocked: usize,
-            class_depth: usize,
             summarize: bool,
             pending: Vec<(usize, Pending<'a>)>,
         }
@@ -143,7 +142,6 @@ impl Catalog {
                         if let Expression::FunctionExpression(function) = &property.value { self.methods.insert(function.span.end, property.span.start); }
                     }
                     AstKind::Class(class) => {
-                        self.class_depth += 1;
                         let constructor = class.body.body.iter().find_map(|element| match element {
                             ClassElement::MethodDefinition(method) if method.kind == MethodDefinitionKind::Constructor => Some((method.value.span.start, method.value.span.end)),
                             _ => None,
@@ -162,7 +160,6 @@ impl Catalog {
                         let (body, reason) =
                             match super::deferred::function(function, self.scopes, self.field_captures, constructor, constructor_fields)
                                 .map(Ok).unwrap_or_else(|guard| { deferred_guard = Some(guard); super::emit_function(function, expression, self.scopes, self.field_captures, constructor, false) }) {
-                                Ok(body) if self.class_depth > 0 && body.has_direct_eval => (None, "direct eval private environment"),
                                 Ok(body) => (Some(body), "selection context"),
                                 Err(reason) => (None, reason),
                             };
@@ -184,7 +181,6 @@ impl Catalog {
                     AstKind::ArrowFunctionExpression(function) => {
                         let mut deferred_guard = None;
                         let (body, reason) = match super::deferred::arrow(function, self.scopes, self.field_captures).map(Ok).unwrap_or_else(|guard| { deferred_guard = Some(guard); super::emit_arrow(function, self.scopes, self.field_captures, false) }) {
-                            Ok(body) if self.class_depth > 0 && body.has_direct_eval => (None, "direct eval private environment"),
                             Ok(body) => (Some(body), "selection context"),
                             Err(reason) => (None, reason),
                         };
@@ -207,7 +203,6 @@ impl Catalog {
                 }
             }
             fn leave_node(&mut self, node: AstKind<'a>) {
-                if matches!(node, AstKind::Class(_)) { self.class_depth -= 1; }
                 if matches!(node, AstKind::PropertyDefinition(_) | AstKind::StaticBlock(_) | AstKind::WithStatement(_)) { self.blocked -= 1; }
             }
         }
@@ -219,7 +214,7 @@ impl Catalog {
             constructors: HashMap::new(),
             constructor_fields: HashSet::new(),
             methods: HashMap::new(),
-            blocked: 0, class_depth: 0,
+            blocked: 0,
             summarize,
             pending: Vec::new(),
         };

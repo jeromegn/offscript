@@ -538,6 +538,11 @@ impl Module {
             unsafe { index.set_mapped_function_locations(locations, code_memory.clone()) };
         }
 
+        if let Some(names) = code_memory.module_names() {
+            // SAFETY: CodeMemory retains this immutable section, with no cycle back to Module.
+            unsafe { info.module.strings.use_artifact(names, code_memory.clone())? };
+        }
+
         // Register function type signatures into the engine for the lifetime
         // of the `Module` that will be returned. This notably also builds up
         // maps for trampolines to be used for this module when inserted into

@@ -14,7 +14,7 @@ use tarnik_ast::{WatInstruction as W, WatModule};
 /// can borrow it for the record address. Contextual arrows, field hooks and declaration
 /// islands keep the original, fully general ABI.
 pub(super) fn share<'a>(module: &mut WatModule, patches: &mut [(u32, String)], creators: impl Iterator<Item = &'a jawsm::lazy::Tier0Creator>) -> Result<()> {
-    let allowed: HashSet<_> = creators.filter(|creator| creator.declaration.is_none() && !creator.derived_context
+    let allowed: HashSet<_> = creators.filter(|creator| !creator.derived_context
         && !matches!(creator.island, Some((11 | 12 | jawsm::lazy::TIER0_FIELD_INITIALIZER, _)))).map(|creator| creator.helper.as_str()).collect();
     struct Leaf { name: String, constants: Vec<(i32, bool)>, kinds: Vec<u32> }
     let mut groups = HashMap::<String, Vec<Leaf>>::new();

@@ -7058,7 +7058,7 @@ impl WasmTranslator {
                 self.module.get_function_mut(&constructor_function_name).unwrap().body.borrow_mut().splice(0..0, [W::ref_func(format!("${field_function_name}")), W::Drop]);
                 self.translated_functions.push(field_function_name.clone());
                 self.source_table.record_derived_function(&constructor_function_name, &field_function_name);
-                self.tier0_creators.push(lazy::Tier0Creator { owner, start: 0, end: 0, helper: field_function_name, child: String::new(), private_name: None, declaration: None, island: Some((lazy::TIER0_FIELD_INITIALIZER, 0)), derived_context: false });
+                self.tier0_creators.push(lazy::Tier0Creator { owner, start: 0, end: 0, helper: field_function_name, child: String::new(), private_name: None, island: Some((lazy::TIER0_FIELD_INITIALIZER, 0)), derived_context: false });
             }
         }
 

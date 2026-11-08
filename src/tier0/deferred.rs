@@ -672,7 +672,7 @@ fn emit_inner<const FULL_CATALOG: bool>(source: &str, kind: LazyKind, strict: bo
 }
 
 fn supported(body: Body) -> Option<Body> {
-    if !body.islands.is_empty() || !body.patterns.is_empty() || !body.private_fixups.is_empty() {
+    if !body.islands.is_empty() || !body.private_fixups.is_empty() {
         return None;
     }
     Some(body)
