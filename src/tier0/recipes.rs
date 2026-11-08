@@ -536,7 +536,7 @@ impl Program<'_> {
                 W::Identifier(text) if text == "local.get $parentScope" => {
                     self.op(2, *self.locals.get("$parentScope")?, 0, 1)?;
                 }
-                W::Identifier(text) if text == "local.get $parentScope local.set $scope" => {
+                W::Identifier(text) if matches!(text.as_str(), "local.get $parentScope local.set $scope" | "local.get $parentScope local.set $scope \n") => {
                     self.op(2, *self.locals.get("$parentScope")?, 0, 1)?;
                     self.op(3, *self.locals.get("$scope")?, 1, 0)?;
                 }

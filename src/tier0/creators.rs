@@ -33,7 +33,7 @@ pub(super) fn share<'a>(module: &mut WatModule, patches: &mut [(u32, String)], c
             | "$fs_local_string_method_at"))) { continue; }
         if body.len() > 64 || body.iter().any(|instruction| instruction.is_block_type()
             || matches!(instruction, W::LocalGet(name) | W::LocalSet(name) | W::LocalTee(name) if name == "$meta")
-            || matches!(instruction, W::Identifier(text) if text != "local.get $parentScope local.set $scope")) {
+            || matches!(instruction, W::Identifier(text) if !matches!(text.as_str(), "local.get $parentScope local.set $scope" | "local.get $parentScope local.set $scope \n"))) {
             continue;
         }
         let mut constants = Vec::new();

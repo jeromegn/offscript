@@ -14,6 +14,7 @@ use wasmtime::{Engine, Store};
 struct Options {
     engine: String,
     execute: bool,
+    execute_only: bool,
     repeat: usize,
     warmup: usize,
     source: String,
@@ -29,12 +30,13 @@ struct Samples {
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().collect();
     let options = Options {
-        engine: args.get(1).context("ENGINE (ferro|quickjs) MODE (prepare|run) REPEAT WARMUP SETUP.js SOURCE.js")?.clone(),
+        engine: args.get(1).context("ENGINE (ferro|quickjs) MODE (prepare|run|execute) REPEAT WARMUP SETUP.js SOURCE.js")?.clone(),
         execute: match args.get(2).map(String::as_str) {
             Some("prepare") => false,
-            Some("run") => true,
-            _ => anyhow::bail!("mode must be prepare or run"),
+            Some("run" | "execute") => true,
+            _ => anyhow::bail!("mode must be prepare, run or execute"),
         },
+        execute_only: args.get(2).is_some_and(|mode| mode == "execute"),
         repeat: args.get(3).context("repeat")?.parse()?,
         warmup: args.get(4).context("warmup")?.parse()?,
         setup: std::fs::read_to_string(args.get(5).context("setup.js")?)?,
@@ -48,24 +50,33 @@ fn main() -> Result<()> {
         "quickjs" => quickjs(&options)?,
         _ => anyhow::bail!("engine must be ferro or quickjs"),
     };
-    println!("{}", serde_json::json!({"engine":options.engine, "execute":options.execute,
+    println!("{}", serde_json::json!({"engine":options.engine, "execute":options.execute, "execute_only":options.execute_only,
         "source_bytes":options.source.len(), "repeat":options.repeat, "warmup":options.warmup,
         "seconds":samples.seconds, "linear_memory_bytes":samples.linear_memory}));
     Ok(())
 }
 
-fn ferro_script(engine: &Engine, store: &mut Store<Host>, policy: &LazyOptions, source: &str, execute: bool) -> Result<()> {
+fn ferro_prepare(engine: &Engine, store: &mut Store<Host>, policy: &LazyOptions, source: &str) -> Result<wasmtime::Func> {
     // Include the owned source copy required by the embedding API, plus
     // release of temporary compiler/module handles, in the timed window.
     let snapshot = embedding::LazyScriptSnapshot::independent(Variant::Script, Default::default(), source.to_owned(), 0, policy.clone());
     let compiled = embedding::compile_lazy_script_snapshot(&snapshot)?;
     let module = units::script_module(engine, &compiled.unit.wasm, false)?;
-    let entry = embedding::link_lazy_script_unit(store, &compiled, &module)?;
+    embedding::link_lazy_script_unit(store, &compiled, &module)
+}
+
+fn ferro_execute(store: &mut Store<Host>, entry: wasmtime::Func) -> Result<()> {
+    // Completion values are temporary, like the JS_FreeValue below.
+    // Rooting directly in Store would retain returned objects forever.
+    let mut scope = wasmtime::RootScope::new(store);
+    entry.call(&mut scope, &[], &mut [wasmtime::Val::AnyRef(None)]).map_err(error)?;
+    Ok(())
+}
+
+fn ferro_script(engine: &Engine, store: &mut Store<Host>, policy: &LazyOptions, source: &str, execute: bool) -> Result<()> {
+    let entry = ferro_prepare(engine, store, policy, source)?;
     if execute {
-        // Completion values are temporary, like the JS_FreeValue below.
-        // Rooting directly in Store would retain returned objects forever.
-        let mut scope = wasmtime::RootScope::new(store);
-        entry.call(&mut scope, &[], &mut [wasmtime::Val::AnyRef(None)]).map_err(error)?;
+        ferro_execute(store, entry)?;
     }
     Ok(())
 }
@@ -89,7 +100,20 @@ fn ferro(options: &Options) -> Result<Samples> {
     let (instance, unit) = units::instantiate(&mut store, &linker(&engine)?, &base, &shell).map_err(error)?;
     embedding::enable_dynamic(&mut store, instance, Variant::Script, Default::default())?;
     ensure!(unit.get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run").map_err(error)?.call(&mut store, ()).map_err(error)? == 0, "shell failed");
-    drop(units::prepare_tier0_entry(&engine, &runtime, false)?);
+    let entry_module = units::prepare_tier0_entry(&engine, &runtime, false)?;
+    if let Some(path) = std::env::var_os("INLINE_SYMBOLS") {
+        // Keep profiler scratch in the worktree rather than /tmp/perf-PID.map.
+        use std::io::Write;
+        let mut output = std::io::BufWriter::new(std::fs::File::create(path)?);
+        for module in [&base, &shell, &entry_module] {
+            for function in module.functions() {
+                writeln!(output, "{:x} {:x} {}", module.text().as_ptr() as usize + function.offset,
+                    function.len, function.name.as_deref().unwrap_or("<unnamed>"))?;
+            }
+        }
+        output.flush()?;
+    }
+    drop(entry_module);
     let memory = instance.get_memory(&mut store, "memory").context("runtime memory")?;
     ferro_script(&engine, &mut store, &policy, &options.setup, true).context("setup")?;
     // Warm the compiler without executing the measured script. The first
@@ -100,13 +124,22 @@ fn ferro(options: &Options) -> Result<Samples> {
     store.data_mut().state.enable_lazy_profiling(profile);
     let mut counters = counters::Counters::open()?;
     let mut samples = Vec::with_capacity(options.repeat);
-    counters.set(true)?;
+    if !options.execute_only { counters.set(true)?; }
     for _ in 0..options.repeat {
-        let start = Instant::now();
-        ferro_script(&engine, &mut store, &policy, &options.source, options.execute)?;
-        samples.push(start.elapsed().as_secs_f64());
+        if options.execute_only {
+            let entry = ferro_prepare(&engine, &mut store, &policy, &options.source)?;
+            counters.set(true)?;
+            let start = Instant::now();
+            ferro_execute(&mut store, entry)?;
+            samples.push(start.elapsed().as_secs_f64());
+            counters.set(false)?;
+        } else {
+            let start = Instant::now();
+            ferro_script(&engine, &mut store, &policy, &options.source, options.execute)?;
+            samples.push(start.elapsed().as_secs_f64());
+        }
     }
-    counters.set(false)?;
+    if !options.execute_only { counters.set(false)?; }
     if profile {
         eprintln!("lazy totals: {:?}\nlazy compilations: {:#?}", store.data_mut().state.take_lazy_totals(), store.data_mut().state.take_lazy_profiles());
     }
@@ -138,9 +171,9 @@ fn quickjs(options: &Options) -> Result<Samples> {
         let name = CString::new(options.path.as_str())?;
         let source = CString::new(options.source.as_str())?;
         let setup = CString::new(format!("globalThis.__out = []; globalThis.print = (...a) => {{ __out.push(a.join(' ')); }};\n{}", options.setup))?;
-        let eval = |source: &CString, execute: bool| -> Result<()> {
-            let mut value = qjs::JS_Eval(realm.1, source.as_ptr(), source.as_bytes().len() as _, name.as_ptr(),
+        let compile = |source: &CString| qjs::JS_Eval(realm.1, source.as_ptr(), source.as_bytes().len() as _, name.as_ptr(),
                 (qjs::JS_EVAL_TYPE_GLOBAL | qjs::JS_EVAL_FLAG_COMPILE_ONLY) as _);
+        let finish = |mut value, execute: bool| -> Result<()> {
             if execute && !qjs::JS_IsException(value) { value = qjs::JS_EvalFunction(realm.1, value); }
             let failed = qjs::JS_IsException(value);
             qjs::JS_FreeValue(realm.1, value);
@@ -154,17 +187,30 @@ fn quickjs(options: &Options) -> Result<Samples> {
             }
             Ok(())
         };
+        let eval = |source: &CString, execute: bool| finish(compile(source), execute);
         eval(&setup, true).context("setup")?;
         for _ in 0..options.warmup { eval(&source, false).context("warmup")?; }
         let mut counters = counters::Counters::open()?;
         let mut samples = Vec::with_capacity(options.repeat);
-        counters.set(true)?;
+        if !options.execute_only { counters.set(true)?; }
         for _ in 0..options.repeat {
-            let start = Instant::now();
-            eval(&source, options.execute)?;
-            samples.push(start.elapsed().as_secs_f64());
+            if options.execute_only {
+                let value = compile(&source);
+                if let Err(error) = counters.set(true) {
+                    qjs::JS_FreeValue(realm.1, value);
+                    return Err(error.into());
+                }
+                let start = Instant::now();
+                finish(value, true)?;
+                samples.push(start.elapsed().as_secs_f64());
+                counters.set(false)?;
+            } else {
+                let start = Instant::now();
+                eval(&source, options.execute)?;
+                samples.push(start.elapsed().as_secs_f64());
+            }
         }
-        counters.set(false)?;
+        if !options.execute_only { counters.set(false)?; }
         Ok(Samples { seconds: samples, linear_memory: None })
     }
 }

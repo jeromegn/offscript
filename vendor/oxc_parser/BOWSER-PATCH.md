@@ -43,3 +43,9 @@ and static names; the parser drops those buffers before resetting statement
 scratch. Selected lists (including selected descendants of a preparsable parent)
 remain eager. The callback must own any retained facts and discard speculative
 results after diagnostics, a rewind or a missing selected list.
+
+`ParseOptions::preparse_skip_function_start` preserves the function at one
+explicit source offset while general preparsing summarizes its descendants.
+First-call tier-0 emission uses it to keep the executing body and consume child
+scope packets; unsupported emission retains the full-parser fallback. The option
+is parser-local and disabled by default.
