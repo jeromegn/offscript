@@ -266,75 +266,87 @@ pub(crate) struct Selection {
     pub nested: Vec<bool>,
 }
 
-/// Byte and UTF-16 offsets of the parser's positions (line, column in code
-/// points; lines end at `\n`, `\r`, `\r\n`, U+2028 and U+2029).
+/// Byte and UTF-16 offsets of one-based Unicode scalar positions.
+/// Lines end at `\n`, `\r`, `\r\n`, U+2028 and U+2029. The index owns no
+/// parser data; compatibility positions are converted at the AST boundary.
 pub(crate) struct SourceIndex {
-    source_bytes: usize,
-    // Byte, UTF-16 and scalar offsets at each line start.
-    lines: Vec<(usize, usize, usize)>,
+    source_bytes: u32,
+    // Scalar offsets at line starts. Byte/UTF-16 offsets are recovered from
+    // the same sparse corrections as all other positions, not stored again.
+    // Checked oxc source fits u32; scalar and UTF-16 offsets cannot exceed it.
+    lines: Vec<u32>,
     // Prefix corrections after each non-ASCII scalar. Each table is sparse,
     // including on a minified line: repeated position conversion never decodes
     // that line's entire prefix for every function.
-    wide: Vec<(usize, usize, usize)>,
+    wide: Vec<(u32, u32, u32)>,
 }
 
 impl SourceIndex {
     pub(crate) fn new(source: &str) -> Self {
+        let source_bytes = u32::try_from(source.len()).expect("checked source fits oxc offsets");
         if source.is_ascii() {
             // Scalar, byte and UTF-16 offsets coincide. Large JSON bootstraps
             // need only a few line starts, not a decoder/correction per byte.
             let bytes = source.as_bytes();
-            let mut lines = vec![(0, 0, 0)];
+            let mut lines = vec![0];
             for (at, &byte) in bytes.iter().enumerate() {
                 let next = match byte {
                     b'\r' => at + 1 + usize::from(bytes.get(at + 1) == Some(&b'\n')),
                     b'\n' if at == 0 || bytes[at - 1] != b'\r' => at + 1,
                     _ => continue,
-                };
-                lines.push((next, next, next));
+                } as u32;
+                lines.push(next);
             }
-            return Self { source_bytes: source.len(), lines, wide: Vec::new() };
+            return Self { source_bytes, lines, wide: Vec::new() };
         }
-        let mut lines = vec![(0, 0, 0)];
+        let mut lines = vec![0];
         let mut wide = Vec::new();
         let (mut units, mut scalars) = (0, 0);
         let mut chars = source.char_indices().peekable();
         while let Some((at, c)) = chars.next() {
-            units += c.len_utf16();
+            units += c.len_utf16() as u32;
             scalars += 1;
-            if !c.is_ascii() { wide.push((at + c.len_utf8(), units, scalars)); }
+            let after = (at + c.len_utf8()) as u32;
+            if !c.is_ascii() { wide.push((after, units, scalars)); }
             match c {
                 '\r' => {
                     if let Some(&(_, '\n')) = chars.peek() {
                         chars.next(); units += 1; scalars += 1;
                     }
-                    let next = chars.peek().map_or(source.len(), |&(at, _)| at);
-                    lines.push((next, units, scalars));
+                    lines.push(scalars);
                 }
-                '\n' | '\u{2028}' | '\u{2029}' => lines.push((at + c.len_utf8(), units, scalars)),
+                '\n' | '\u{2028}' | '\u{2029}' => lines.push(scalars),
                 _ => {}
             }
         }
-        Self { source_bytes: source.len(), lines, wide }
+        Self { source_bytes, lines, wide }
     }
 
     /// (byte, UTF-16 unit) of a scalar-column position.
-    pub(crate) fn offsets(&self, position: boa_ast::Position) -> (usize, usize) {
-        let line = (position.line_number() as usize).saturating_sub(1).min(self.lines.len() - 1);
-        let scalar = self.lines[line].2 + position.column_number().saturating_sub(1) as usize;
-        let index = self.wide.partition_point(|&(_, _, after)| after <= scalar);
+    pub(crate) fn offsets(&self, line: u32, column: u32) -> (usize, usize) {
+        let line = (line as usize).saturating_sub(1).min(self.lines.len() - 1);
+        // Keep the arithmetic wide for compatibility positions outside source.
+        let scalar = self.lines[line] as usize + column.saturating_sub(1) as usize;
+        let index = self.wide.partition_point(|&(_, _, after)| after as usize <= scalar);
         let (byte_extra, unit_extra) = index.checked_sub(1).map_or((0, 0), |index| {
-            let (byte, unit, after) = self.wide[index]; (byte - after, unit - after)
+            let (byte, unit, after) = self.wide[index]; ((byte - after) as usize, (unit - after) as usize)
         });
         (scalar + byte_extra, scalar + unit_extra)
     }
 
-    pub(crate) fn position(&self, byte: usize) -> boa_ast::Position {
-        debug_assert!(byte <= self.source_bytes);
-        let line = self.lines.partition_point(|&(start, _, _)| start <= byte).saturating_sub(1);
+    pub(crate) fn position(&self, byte: usize) -> crate::function_catalog::Position {
+        debug_assert!(byte <= self.source_bytes as usize);
+        let byte = u32::try_from(byte).expect("source position fits oxc offsets");
         let index = self.wide.partition_point(|&(after, _, _)| after <= byte);
-        let extra = index.checked_sub(1).map_or(0, |index| { let (after, _, scalar) = self.wide[index]; after - scalar });
-        boa_ast::Position::new(line as u32 + 1, (byte - extra - self.lines[line].2) as u32 + 1)
+        let (byte_extra, unit_extra) = index.checked_sub(1).map_or((0, 0), |index| {
+            let (after, units, scalar) = self.wide[index]; (after - scalar, units - scalar)
+        });
+        let scalar = byte - byte_extra;
+        let line = self.lines.partition_point(|&start| start <= scalar).saturating_sub(1);
+        crate::function_catalog::Position {
+            byte, utf16: scalar + unit_extra, line: line as u32 + 1,
+            column: scalar - self.lines[line] + 1,
+        }
     }
 }
 
@@ -487,8 +499,8 @@ impl Select<'_> {
             return false;
         }
         let profiled_span = self.eager_ranges.map(|_| {
-            let (start, unit) = self.index.offsets(span.start());
-            let (end, _) = self.index.offsets(span.end());
+            let (start, unit) = self.index.offsets(span.start().line_number(), span.start().column_number());
+            let (end, _) = self.index.offsets(span.end().line_number(), span.end().column_number());
             (start, unit, end)
         });
         if profiled_span.is_some_and(|(start, _, end)| self.eager_ranges
@@ -517,8 +529,8 @@ impl Select<'_> {
             return false;
         }
         let (start_byte, start_unit, end_byte) = profiled_span.unwrap_or_else(|| {
-            let (start, unit) = self.index.offsets(span.start());
-            let (end, _) = self.index.offsets(span.end());
+            let (start, unit) = self.index.offsets(span.start().line_number(), span.start().column_number());
+            let (end, _) = self.index.offsets(span.end().line_number(), span.end().column_number());
             (start, unit, end)
         });
         // The shared stencil already carries exact UTF-16 positions. Native
@@ -527,7 +539,7 @@ impl Select<'_> {
             .and_then(|catalog| catalog.function_record(start_byte as u32, end_byte as u32))
             .filter(|record| record.start.byte == start_byte as u32)
             .map_or(start_unit, |record| record.start.utf16 as usize);
-        if end_byte <= start_byte || end_byte > self.index.source_bytes {
+        if end_byte <= start_byte || end_byte > self.index.source_bytes as usize {
             self.selection.stats.unsupported += 1;
             return false;
         }
@@ -2500,6 +2512,37 @@ pub(crate) type Resolved = BTreeMap<String, BTreeMap<i32, OuterBinding>>;
 #[cfg(test)]
 mod tests {
     use crate::units::{Variant, testing};
+
+    #[test]
+    fn source_positions_large_unicode_and_ascii_tables() {
+        for fragment in ["abcé😀\r\n尾\u{2028}}\u{2029}", "abcdef\r\nlast\n"] {
+            let source = fragment.repeat(65_536);
+            let index = super::SourceIndex::new(&source);
+            let (mut line, mut column, mut units, mut cr) = (1, 1, 0, false);
+            for (byte, ch) in source.char_indices().chain(std::iter::once((source.len(), '\0'))) {
+                // A parser never reports the middle of CRLF as a line start.
+                if !(cr && ch == '\n') {
+                    let position = index.position(byte);
+                    assert_eq!((position.byte as usize, position.utf16, position.line, position.column),
+                        (byte, units, line, column));
+                    assert_eq!(index.offsets(line, column), (byte, units as usize));
+                }
+                units += ch.len_utf16() as u32;
+                match ch {
+                    '\n' if cr => {},
+                    '\r' | '\n' | '\u{2028}' | '\u{2029}' => { line += 1; column = 1; },
+                    _ => column += 1,
+                }
+                cr = ch == '\r';
+            }
+            let lines = index.lines.capacity() * std::mem::size_of::<u32>();
+            let wide = index.wide.capacity() * std::mem::size_of::<(u32, u32, u32)>();
+            let old_layout = (index.lines.capacity() + index.wide.capacity())
+                * std::mem::size_of::<(usize, usize, usize)>();
+            eprintln!("source-index bytes={} lines={} corrections={} allocated={} equivalent-old-layout={}",
+                source.len(), lines, wide, lines + wide, old_layout);
+        }
+    }
 
     fn identity_program(sources: &[&str]) -> super::Program {
         let identity = crate::units::lazy_identity(Variant::Script, sources,

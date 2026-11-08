@@ -1,129 +1,148 @@
-# Oxc frontend lane
+# Oxc frontend: remove the dynamic Boa fallback
 
-Branch `agent/oxc-frontend`; merged `test262/trunk` first (`54032a16`).
-Scratch and receipts: `target/oxc-session55/`. Nothing pushed.
+Branch `agent/oxc-frontend`. Started by merging trunk `6a73e37f`; refreshed
+through `751d8218`, `56e02f2f`, and `ee320280`. No stash, push, protected-file
+edit, checkpoint gate, or external scratch. Receipts: `target/oxc-boa-audit/`.
 
-## Deliverable
+## Deliverable and remaining count
 
-Tiered evals containing lexical `new.target` arrows reuse the checked Oxc
-owner instead of retrying through Boa. Oxc lazy stubs now retain their shared
-lexical BodyContext. Creation helpers load an ordinary owner's new.target
-from FunctionMetadata, or borrow an arrow owner's existing lexical cell.
-The interpreter and native promotion therefore observe the same receiver and
-new.target, including nested and default-parameter arrows.
+**Remaining supported cases needing Boa: 0.** Removed the eval Boa parse,
+`Unit::PreparedScript`, compatibility scope materialization, `RetryBoa`, and
+the backend's `translate_script_showing` wrapper. JAWSM's public Boa lowering
+remains for WP3/WP4. WP2 independently removed the test-only Boa parse in
+`src/syntax_support/oxc.rs`; its equivalent boundary test survives the merge.
 
-The setup recipe vocabulary admits the existing typed
-`fs_create_lexical_arrow_context` helper. These creation helpers remain data
-programs at infinity; they do not compile native code on first use. Closure
-lowering reuses its checked plan rather than repeating the catalog lookup.
-The recipe opcode layout changed, so the tiered lazy cache tag is fresh:
-`tier0-oxc-eval-lexical-target-v116`.
+Every eval retains its checked Oxc owner. Complete independent callable trees
+can remain interpreted when a sibling needs native lowering. Trees containing
+unsupported bodies, private/initializer contexts, or unsafe native ancestors
+stay native. Admission reuses the original full-tree recipe checks, rolls back
+an entire rejected tree, and preserves the class/new.target and derived-this
+guards. Eval in `with` skips interpreter planning up front.
 
-This is a bounded Boa migration, not complete removal. Evals combining
-new.target arrows with class islands keep the compatibility path, because
-those islands still borrow ordinary frames. Ordinary lazy arrow selection,
-private names, super-property/super-call contexts, initializer hooks and
-callable direct eval/with retain their previous guards. The shared JAWSM AST
-and vendor/Cargo removal remain outstanding.
+Plans use catalog function IDs instead of redundant byte starts: partial
+selection has direct indexed lookup and does not need another map or larger
+plan header. The blocked-descendant flags are one compile-local byte per
+catalog function, bounded by input and released after preparation. There is
+no new runtime cache, root, host/Wasm crossing or per-call allocation.
+Tiered cache identity: `tier0-oxc-eval-native-trees-v118`.
 
-## Cost model
+Minimal ownership extensions: `src/oxc_native.rs` admits native Oxc owners;
+`src/lazy/oxc.rs` indexes selected bodies by their catalog IDs. Changes in
+`src/tier0.rs` are confined to eval plan admission and its shared collector.
 
-The work is once per eval preparation and creation site. Accepted evals avoid
-the second AST, interner and scope graph. The shared typed recipe also removes
-first-use native helper compilation from this path. Existing context interning
-shares the empty-private-name lexical descriptor within a compile; there is no
-new long-lived cache, source copy, runtime root or pool. Lexical runtime cells
-remain necessary to preserve aliasing and new.target across closure lifetimes.
+## Delete-first dependency inventory
 
-Audit: the new descriptor uses the existing compile-local interning set and
-Arc lifetime. Plan lookup occurs once per creation. Ordinary noncontextual
-stubs allocate no descriptor. Host/Wasm crossings and per-call bytecode costs
-are unchanged; retained reflected source and unsupported native helper IR
-remain costs. No broad small-script RSS improvement is claimed.
+Scratch commit `10e36ae0` stops direct/indirect compatibility parses with
+`BOA_AUDIT_DIRECT_EVAL` / `BOA_AUDIT_INDIRECT_EVAL`; `1f875a5f` reverts it.
+The immutable audit binary and baseline are saved with the receipts.
 
-## Correctness
+Full linked threshold-2 and independent infinity audit corpora each ran 1,106
+cases and lost the same 18 files. Exact names under `tests/js/`, `.js` omitted:
 
-`tests/js/oxc-tiered-eval-new-target-arrows.js` covers ordinary and reflected
-construction, calls without construction, nested and default-parameter arrows,
-direct eval, ordinary nested function boundaries, receiver binding, saved
-closure identity and exact source reflection. It guards dynamic facilities
-for ordinary whole-module execution. A focused Rust test checks Oxc admission.
+```text
+oxc-catalog-layouts
+oxc-eager-dynamic-boundary
+oxc-early-errors
+oxc-lazy-closures
+oxc-native-direct-eval
+oxc-native-eager-child
+oxc-tiered-callable-eval
+oxc-tiered-eval-callable-shapes
+oxc-tiered-eval-factories
+tier0-catch-direct-eval-declarations
+tier0-deferred-preparation
+tier0-direct-eval-retention
+tier0-direct-eval
+tier0-eval-contexts
+tier0-eval-sloppy-labels
+tier0-eval-super-update
+tier0-initializer-contexts
+tier0-merged-recipes
+```
 
-Final checks:
-- Library suite: 460 passed, 22 ignored; zero failures.
-- Whole-module regression: default and unoptimized both pass.
-- Filtered linked corpus at threshold 2, encoding checked: 8 cases,
-  155 interpreter entries, 73 compilations, zero failures.
-- Filtered independent corpus at infinity: 8 cases, zero regressions;
-  zero heat promotions, first-use native contexts or first-call native bodies.
-- Final release CLI regression passes at infinity and threshold 2, the latter
-  with binary/text encoding checked; logged promotions all use Oxc.
-- Test262: 360/364 variants at both optimization settings. The four failures
-  are new.target-arrow.js and super-call-arrow.js in language/eval-code/direct,
-  sloppy and strict. Supplied main reproduces identical failure outcomes at
-  both settings; there are no new failing variants in this selection.
-- `scripts/agents.py check --path .` and `git diff --check` pass.
+All 18 now pass. Whole-module audit: 1,106 variants pass. Clean eager Test262
+sweeps: 20,042/20,078 at both optimization settings; all 36 non-passing
+variants reproduce directly on the frozen baseline.
 
-Lane-check Test262 directories: `language/eval-code/direct`,
-`language/expressions/new.target`.
-No checkpoint gates, full corpora, full Test262 or protected-file edits.
+Explicit threshold-2 Test262 audits: unoptimized 20,046/20,078 (no markers),
+shipping 20,008/20,078. Disabling Boa loses 38 passing variants across these
+30 files, expressed exactly with shell brace expansion:
 
-## Preparation regression audit
+```text
+annexB/language/eval-code/direct/var-env-lower-lex-catch-non-strict.js
+language/{expressions,statements}/class/elements/arrow-body-{,private-}derived-cls-direct-eval-contains-superproperty-{1,2}.js
+language/expressions/class/private-{getter,method,setter}-brand-check-multiple-evaluations-of-class-{eval,eval-indirect,realm}.js
+language/expressions/class/private-static-{field,getter,setter}-multiple-evaluations-of-class-{direct-eval,eval-indirect,realm}.js
+language/expressions/class/private-static-method-brand-check-multiple-evaluations-of-class-{direct-eval,eval-indirect,realm}.js
+```
 
-Exact release builds use `scripts/agent-cargo.sh rustc --release --example
-tier0_prepare` and `scripts/agent-cargo.sh rustc --release --bin ferroscript`.
-Before changing eligibility, five matched-release paired measurements against
-supplied main show Bowser base 867.546M -> 867.410M instructions (-0.016%)
-and TypeScript 1,274.523M -> 1,274.529M (+0.0005%). There is no current
-preparation excess to recover. The prior handoff traced the historical report
-to mismatched release/test262 profiles; d2ea9b4b was not isolated here.
+All 38 now pass. Every marker-bearing batch was isolated: 462 variants across
+260 files, baseline and final both 438/462 at both optimization settings;
+zero pass losses. The 24 inherited failures access caller-private names.
+Use explicit `FERROSCRIPT_TIER_THRESHOLD=2`, `FERROSCRIPT_UNITS_DEBUG=1` and
+in-process batches of 2 or 32. Batch size 1 loses lazy metadata between its
+compile/execute processes. Discard the earlier resumed reports, whose tier
+environment was absent from the reuse identity. Clean audit logs are
+`audit-debug*.log`, `audit-tiered*.log`; exact losses are in
+`audit-isolated-summary.json`. Final runs: `tree-complete-test262*.log`.
 
-## Final measurements
+## Correctness and lane-check selection
 
-CPU 14 under the shared lock after tests finished. Main binaries are saved in
-scratch with SHA-256 receipts. Comparisons include all trunk changes present
-in the supplied-main binaries; they are not a historical isolated commit study.
+The new guarded JS regression covers callable eval, generators, regexp and
+templates, class fields, private brand separation across repeated evaluations,
+parameter/initializer eval, super-property field arrows, `with`, source
+reflection, and mixed native/interpreted trees. It checks shared mutation,
+nested closure creation, promotion, methods/getters, receiver/arguments and
+lexical new.target with a generator sibling.
 
-Five paired Bowser preparation samples, millions of user instructions:
+Final filtered linked corpus: 38 cases, 385 interpreter entries, 105 native
+compilations, no failures, encoding checked at threshold 2. Independent corpus:
+38 cases at infinity, no regressions or unexpected first-use native work.
+Both whole-module JS variants pass. Earlier candidate library suite: 460 pass,
+22 ignored; WP2's replacement boundary test also passes. The final
+SourceIndex-only trunk refresh builds and passes the encoded tiered regression.
 
-| Source | Supplied main | Final | Change |
+Lane-check directories: `language/eval-code`, `language/expressions/class`,
+`language/statements/class`, `built-ins/eval`, `built-ins/Function`, `annexB`,
+`language/function-code`, `language/arguments-object`.
+
+## Cost and measurements
+
+An initial native-only deletion had an unacceptable large-mixed-eval result:
+0.214G -> 3.884G instructions and 44 -> 78 MB RSS. Keeping complete eligible
+callable trees interpreted removes that eager sibling compilation. This is
+why the final implementation includes partial tree admission.
+
+Matched release measurements against frozen supplied main `6a73e37f`, CPU 14
+under its lock, absolute seeded cache paths. Five paired samples for normal
+preparation/factories; three for the large cases, plus seven repeated pairs
+for the flat large case. Final measured binaries precede the last
+SourceIndex-only merge; SHA-256 and raw data are in `tree-metrics/`.
+
+| Work | Main M instructions | Final | Change |
 | --- | ---: | ---: | ---: |
-| base.js | 867.413 | 867.532 | +0.014% |
-| TypeScript | 1,274.371 | 1,274.400 | +0.002% |
+| Bowser base preparation | 860.860 | 860.847 | -0.002% |
+| Bowser TypeScript preparation | 1,268.744 | 1,268.154 | -0.047% |
+| 30 cold eval/class factories | 1,520.922 | 1,488.312 | -2.14% |
+| 119 KB eval, 20 uncalled functions + generator, seven pairs | 213.951 | 197.568 | -7.66% |
+| Same shape with nested closures | 219.621 | 199.220 | -9.29% |
 
-Five alternating cold-cache runs of 30 distinct new.target eval factories at
-infinity: **1,212.615M -> 580.646M instructions (-52.12%)**. Least peak RSS
-46,600 -> 36,684 KiB (45.51 -> 35.82 MiB); median process minor faults
-3,688 -> 2,880 (-21.91%). Median total CPU 167.354 -> 62.496 ms;
-user cycles 746.054M -> 258.784M. Instruction ranges are 1,212.151–1,212.879M
-and 580.330–580.877M across the five runs. This measures cold preparation and
-creation, not steady-state call throughput. Diagnostic runs confirm 30/30
-main eval roots use native setup, versus 30/30 final roots using data-only setup.
+CLI combined `.text*`: 47,648,768 -> 45,843,616 bytes (-3.79%). Before trunk
+refreshes, the isolated deletion measured -2.14% on factories and -3.84% text;
+those receipts remain in `final-metrics/`.
 
-Seven-run vs-QuickJS final Bowser print(0): **34.7 MiB / 1,502 faults** versus
-QuickJS-NG **3.5 MiB / 260 faults**. Page 0.159 versus 0.177 s; 66.6 versus
-35.0 MiB. Preparation wall times: base 0.133 versus 0.166 s; TypeScript
-0.217 versus 0.245 s. These host timings are observations, not universal wins.
-
-Five paired cached-process preparation runs, main -> final (KiB / minor
-faults): print(0) 31,768/1,597 -> 34,932/1,515; base
-61,920/10,124 -> 62,920/10,033; TypeScript 84,524/17,533 -> 85,600/17,472.
-These RSS observations do not establish a general memory reduction; small
-process RSS is noisy on this host. The small-script floor remains unresolved.
-
-ELF text bytes: session-start probe 37,005,552 -> 37,004,976 (-576).
-CLI combined `.text*`, supplied main -> final: 47,655,520 -> 47,651,808
-(-3,712). There is no large deletion in this step.
-
-Receipts: `prep-before/`, `prep-final/`, `eval-quiet/`, `vsq-quiet/`,
-`rss-cached.json`, `size-*.txt`, `*-sha256.txt`, `lib.log`, `js-final.log`,
-`corpus-{linked,independent}.log`, `diag-{main,final}.log`, `test262-*.log`, `run-final-{inf,two}.log`.
-The discarded `rss-quiet` run used a relative cache path and rebuilt runtimes;
-only the absolute-cache-path `rss-cached` comparison is valid.
+**No general RSS win.** Factory RSS 46,072 -> 44,908 KiB is within host noise.
+The large case repeats at 43,948 -> 47,760 KiB (+3.7 MiB), despite minor faults
+4,722 -> 4,573. Nested case: 44,296 -> 48,240 KiB. Normal cached preparation
+RSS deltas are under 1.3 MiB. Page vs QuickJS-NG: 0.162/0.177 s,
+65.1/35.1 MiB, 11,415/8,680 faults; timings are host observations.
 
 ## Next
 
-Carry lexical/constructor context through class islands and initializer hooks,
-then remove the contextual eval shell and Boa scope adapter. Shared JAWSM AST
-migration and vendor/Cargo deletion follow. Modules, deferred native bodies
-and the shared interner already have Oxc/engine owners.
+Profile the large-eval RSS increase. The checked AST/arena remains live across
+lowering; shortening that lifetime or compacting the native shell is a specific
+follow-up, not a proven attribution. Native-only trees, retained reflected
+source, the shared interner and the small-process floor remain costs.
+Caller-private eval, super-call eval and derived-this TDZ gaps are inherited.
+WP2/WP3 can now delete the unused compatibility catalog/outliner and Boa lowerer.
+`git diff --check` and `scripts/agents.py check --path .` pass before handoff.
