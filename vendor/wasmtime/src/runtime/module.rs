@@ -129,19 +129,6 @@ pub struct Module {
     inner: Arc<ModuleInner>,
 }
 
-/// A weak reference to a [`Module`], without keeping its engine or code alive.
-#[derive(Clone)]
-pub struct ModuleWeak {
-    inner: alloc::sync::Weak<ModuleInner>,
-}
-
-impl ModuleWeak {
-    /// Return the module if a module handle or instantiated store still owns it.
-    pub fn upgrade(&self) -> Option<Module> {
-        self.inner.upgrade().map(|inner| Module { inner })
-    }
-}
-
 // SAFETY: restating what rustc already infers to reduce work on rustc.
 //
 // See comments on the similar impls for `Engine` for more details.
@@ -205,13 +192,6 @@ impl fmt::Debug for ModuleInner {
 }
 
 impl Module {
-    /// Take a weak reference without retaining this module's engine or code.
-    pub fn weak(&self) -> ModuleWeak {
-        ModuleWeak {
-            inner: Arc::downgrade(&self.inner),
-        }
-    }
-
     /// Ferroscript: infer bounded non-collecting function bodies. An import
     /// effect in the binary is a requirement checked during instantiation.
     /// Code generation independently repeats this analysis after validation.

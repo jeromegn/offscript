@@ -174,32 +174,29 @@ pub(crate) fn defer(module: &mut WatModule) -> Result<()> {
     Ok(())
 }
 
-/// Live stores own instantiated optional modules. Keep weak lookup handles so
-/// a warm-up or departed realm cannot pin all four engines' native metadata.
-/// Reload expired modules from the existing native disk cache on demand.
-static MODULES: Mutex<Vec<(wasmtime::EngineWeak, Vec<Option<wasmtime::ModuleWeak>>)>> = Mutex::new(Vec::new());
+/// Compiled engine modules, per Wasmtime engine and engine index. A process
+/// normally has one engine; the few most recent are kept, so a process that
+/// creates many (tests) does not retain their code.
+static MODULES: Mutex<Vec<(wasmtime::Engine, Vec<Option<wasmtime::Module>>)>> = Mutex::new(Vec::new());
 const CACHED_ENGINES: usize = 4;
 
 fn module(engine: &wasmtime::Engine, index: usize) -> Result<wasmtime::Module> {
     let mut modules = MODULES.lock().unwrap();
-    modules.retain(|(known, _)| known.upgrade().is_some());
-    let position = match modules.iter().position(|(known, _)| {
-        known.upgrade().is_some_and(|known| wasmtime::Engine::same(&known, engine))
-    }) {
+    let position = match modules.iter().position(|(known, _)| wasmtime::Engine::same(known, engine)) {
         Some(position) => position,
         None => {
             if modules.len() == CACHED_ENGINES {
                 modules.remove(0);
             }
-            modules.push((engine.weak(), vec![None; ENGINES.len()]));
+            modules.push((engine.clone(), vec![None; ENGINES.len()]));
             modules.len() - 1
         }
     };
-    if let Some(module) = modules[position].1[index].as_ref().and_then(wasmtime::ModuleWeak::upgrade) {
-        return Ok(module);
+    if let Some(module) = &modules[position].1[index] {
+        return Ok(module.clone());
     }
     let module = compile(engine, ENGINES[index])?;
-    modules[position].1[index] = Some(module.weak());
+    modules[position].1[index] = Some(module.clone());
     Ok(module)
 }
 
@@ -298,27 +295,6 @@ pub(crate) fn link_host<T: crate::embedding::Host>(linker: &mut wasmtime::Linker
 #[cfg(test)]
 mod tests {
     use crate::units::{Runtime, Variant, instantiate, runtime_module};
-
-    #[test]
-    fn optional_module_cache_does_not_retain_engines() -> anyhow::Result<()> {
-        let engine = crate::host::engine(false).map_err(super::wasm)?;
-        let engine_weak = engine.weak();
-        for index in 0..super::ENGINES.len() {
-            let first = super::module(&engine, index)?;
-            let weak = first.weak();
-            let second = super::module(&engine, index)?;
-            assert!(wasmtime::Module::same(&first, &second));
-            drop(first);
-            assert!(weak.upgrade().is_some());
-            drop(second);
-            assert!(weak.upgrade().is_none(), "unused optional module {index} retained");
-            let reloaded = super::module(&engine, index)?;
-            assert!(wasmtime::Engine::same(reloaded.engine(), &engine));
-        }
-        drop(engine);
-        assert!(engine_weak.upgrade().is_none(), "optional cache retained the engine");
-        Ok(())
-    }
 
     #[test]
     fn embedded_engine_hashes_match_content() {
