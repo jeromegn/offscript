@@ -3521,6 +3521,15 @@ impl Runtime {
         } else { request };
         self.compile_dynamic_tracked(request, true, independent, Some(lazy))
     }
+    pub(crate) fn compile_native_lazy_eval(&self, request: &DynamicRequest) -> std::result::Result<CompiledLazyUnit, DynamicError> {
+        if request.in_with || !request.parameters.is_empty() {
+            return self.compile_dynamic_tracked(request, false, false, None);
+        }
+        let lazy = crate::lazy::LazyOptions::from_env().map_err(|error| DynamicError::Unsupported(error.to_string()))?;
+        self.compile_dynamic_tracked(request, false, false, Some(&crate::lazy::LazyOptions {
+            tier_threshold: None, ..lazy
+        }))
+    }
     pub(crate) fn compile_tiered_eval(&self, request: &DynamicRequest, threshold: u32) -> std::result::Result<CompiledLazyUnit, DynamicError> {
         self.compile_dynamic_tracked(request, false, false, Some(&crate::lazy::LazyOptions {
             tier_threshold: Some(threshold), batch_bytes: 1, ..Default::default()
@@ -3563,12 +3572,17 @@ impl Runtime {
             let arena = crate::preparation_memory::Arena::new();
             let script = if !request.in_with && lazy.is_some_and(|policy| policy.tier_threshold.is_some_and(|t| t != 0)) {
                 crate::oxc_native::Script::prepare_tiered_eval(&arena, &request.body, context)
+            } else if lazy.is_some_and(|policy| policy.tier_threshold.is_none()) {
+                crate::oxc_native::Script::prepare_native_lazy_eval(&arena, &request.body, context)
             } else {
                 crate::oxc_native::Script::prepare_eval(&arena, &request.body, context)
             }.map_err(|error| if error.is::<crate::oxc_native::Syntax>() {
                 DynamicError::Syntax(error.to_string())
             } else { unsupported(error) })?;
             if let Some(script) = script {
+                // Value-only evals have nothing to defer. Keep the ordinary
+                // unit path instead of allocating lazy bookkeeping for them.
+                let lazy = lazy.filter(|policy| policy.tier_threshold.is_some() || script.catalog.functions.len() > 1);
                 let text = Text { parsed: &request.body, shown: None };
                 return compile_dynamic_unit(self, request, Unit::OxcScript(script, &arena), text,
                     Interner::default(), track, relocatable, lazy).map_err(unsupported);
@@ -3883,10 +3897,16 @@ fn compile_dynamic_unit(
                     translator.oxc_lazy_candidates = time("eval lazy selection", || crate::lazy::oxc::select_eval(
                         &script.catalog, bodies, text.parsed, source_identity, options, &mut translator.interner, &mut selection));
                 }
+            } else if matches!(request.kind, DynamicKind::Eval | DynamicKind::DirectEval)
+                && !request.in_with && request.parameters.is_empty() && options.tier_threshold.is_none() {
+                let source_identity = script.source_identity();
+                identity = Some(source_identity);
+                translator.oxc_lazy_candidates = time("eval native lazy selection", || crate::lazy::oxc::select_dynamic(
+                    &script.program, &script.catalog, text.parsed, source_identity, options, &mut translator.interner, &mut selection));
             } else if matches!(request.kind, DynamicKind::Eval | DynamicKind::DirectEval | DynamicKind::ScopedFunction) {
-                // Ordinary lazy batches cannot reconstruct an eval/with
-                // caller's dynamic scope. The compatibility lowerer kept
-                // these bodies eager too.
+                // Contextual eval and unsupported tiered trees retain
+                // eager bodies. Native lazy selection above only uses
+                // contexts the ordinary selector can preserve.
                 selection.nested.push(false);
             } else {
                 let source_identity = script.source_identity();
@@ -4028,7 +4048,7 @@ fn compile_dynamic_unit(
         time("local slots", || crate::local_slots::run_final(&mut module));
         time("late cleanup", || crate::late_cleanup::run(&mut module))?;
     }
-    let interpreted_root = if request.kind != DynamicKind::Script && shared {
+    let interpreted_root = if request.kind != DynamicKind::Script && shared && tier_policy.is_some() {
         time("tier0 eval root", || crate::tier0::eval_root(&mut module))?
     } else { None };
     let eval_root = interpreted_root.filter(|_| module.unit_initializers.is_empty()
