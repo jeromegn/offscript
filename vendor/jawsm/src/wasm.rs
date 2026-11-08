@@ -1305,7 +1305,8 @@ pub fn generate_module() -> WatModule {
             site.record = null;
             if fs_realm_count != 0 || constructor.builtin & 16 != 0 { return; }
             let map: PropertyMap = fs_function_properties(constructor);
-            if !ref_test!(map.shape, null) { return; }
+            // This cache keeps a live descriptor, unlike ordinary named reads.
+            fs_materialize_propertymap(map);
             let entries: PropertyEntriesArray = map.entries;
             let i: i32 = fs_dictionary_slot(map, data!("prototype"));
             if i < 0 { return; }
@@ -25399,9 +25400,16 @@ pub fn generate_module() -> WatModule {
         // functions, built-ins and non-constructible functions keep inheriting.
         fn fs_add_sloppy_function_caller_properties(function: Function, properties: PropertyMap) {
             if function.builtin & 15 == 0 && function.strict & 1 == 0 {
-                propertymap_set(properties, data!("arguments"), Property { value: null, flags: 0, key: 0 });
-                propertymap_set(properties, data!("caller"), Property { value: null, flags: 0, key: 0 });
+                fs_function_define_data(properties, data!("arguments"), null, 0);
+                fs_function_define_data(properties, data!("caller"), null, 0);
             }
+        }
+
+        // Store metadata directly in a compact map; construct descriptors only
+        // when a general representation is required (including shape limits).
+        fn fs_function_define_data(map: PropertyMap, name: i32, value: anyref, flags: i32) {
+            if fs_compact_define(map, name, value, flags) { return; }
+            propertymap_set(map, name, Property { value: value, flags: flags, key: 0 });
         }
 
         fn fs_function_properties(function: Function) -> PropertyMap {
@@ -25412,28 +25420,28 @@ pub fn generate_module() -> WatModule {
                 }
                 let lazy_name: anyref = function.properties;
                 let properties: PropertyMap = create_propertymap();
-                // Constructor and function-site caches hold mutable Property records.
-                fs_materialize_propertymap(properties);
+                // Named reads can use shared shapes. Reflection and caches
+                // requiring live Property records materialize on demand.
                 function.properties = properties;
                 if function.builtin & 32 != 0 {
                     let length: i32 = (function.builtin >> 6) & 8388607;
                     // A closure with source text keeps its arity in the descriptor.
                     if function.strict & 16 != 0 { length = memory[function.source + 12]; }
-                    propertymap_set(properties, data!("length"), Property { value: new_number(length as f64), flags: PROPERTY_CONFIGURABLE, key: 0 });
+                    fs_function_define_data(properties, data!("length"), new_number(length as f64), PROPERTY_CONFIGURABLE);
                 } else if function.builtin & 4 != 0 {
-                    propertymap_set(properties, data!("length"), Property { value: new_number(1.0), flags: PROPERTY_CONFIGURABLE, key: 0 });
+                    fs_function_define_data(properties, data!("length"), new_number(1.0), PROPERTY_CONFIGURABLE);
                 }
-                let function_name: anyref = new_static_string(data!(""), 0);
-                if !ref_test!(lazy_name, null) { function_name = lazy_name; }
-                propertymap_set(properties, data!("name"), Property { value: function_name, flags: PROPERTY_CONFIGURABLE, key: 0 });
+                let function_name: anyref = lazy_name;
+                if ref_test!(function_name, null) { function_name = new_static_string(data!(""), 0); }
+                fs_function_define_data(properties, data!("name"), function_name, PROPERTY_CONFIGURABLE);
                 if function.builtin & (1 << 30) != 0 {
                     let prototype: Object = create_object();
                     prototype.own_prototype = fs_generator_instance_prototype(function);
-                    propertymap_set(properties, data!("prototype"), Property { value: prototype, flags: PROPERTY_WRITABLE, key: 0 });
+                    fs_function_define_data(properties, data!("prototype"), prototype, PROPERTY_WRITABLE);
                 } else if function.builtin & 4 == 0 && function.builtin & 8 == 0 {
                     fs_add_sloppy_function_caller_properties(function, properties);
                     let prototype: Object = create_object();
-                    propertymap_set(properties, data!("prototype"), Property { value: prototype, flags: PROPERTY_WRITABLE, key: 0 });
+                    fs_function_define_data(properties, data!("prototype"), prototype, PROPERTY_WRITABLE);
                     let constructor_flags: i32 = PROPERTY_WRITABLE | PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE;
                     if function.builtin & 2 == 0 { constructor_flags = PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE; }
                     propertymap_set(prototype, data!("constructor"), Property { value: function, flags: constructor_flags, key: 0 });
@@ -25449,9 +25457,9 @@ pub fn generate_module() -> WatModule {
                     let prototype: Object = create_object();
                     if function.builtin & (1 << 30) != 0 {
                         prototype.own_prototype = fs_generator_instance_prototype(function);
-                        propertymap_set(properties, data!("prototype"), Property { value: prototype, flags: PROPERTY_WRITABLE, key: 0 });
+                        fs_function_define_data(properties, data!("prototype"), prototype, PROPERTY_WRITABLE);
                     } else {
-                        propertymap_set(properties, data!("prototype"), Property { value: prototype, flags: PROPERTY_WRITABLE, key: 0 });
+                        fs_function_define_data(properties, data!("prototype"), prototype, PROPERTY_WRITABLE);
                         let constructor_flags_deferred: i32 = PROPERTY_WRITABLE | PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE;
                         if function.builtin & 2 == 0 { constructor_flags_deferred = PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE; }
                         propertymap_set(prototype, data!("constructor"), Property { value: function, flags: constructor_flags_deferred, key: 0 });
@@ -29972,6 +29980,10 @@ pub fn generate_module() -> WatModule {
                                 if !ref_test!(found, Number) { return found; }
                                 if !((found as Number) == fs_inherited_miss) { return found; }
                             }
+                        } else if name > 0 {
+                            let slot: i32 = fs_compact_slot(map, name);
+                            if slot >= 0 { return fs_compact_value(map, slot, function); }
+                            inherited = 1;
                         }
                     }
                 } else if name > 0 && name != data!("name") && name != data!("length")
@@ -30486,8 +30498,14 @@ pub fn generate_module() -> WatModule {
                         if ref_test!(function.properties, PropertyMap) || name <= 0
                             || name == data!("length") || name == data!("prototype")
                             || name == data!("caller") || name == data!("arguments") {
-                            let own_function_property: Nullable<Property> = propertymap_get(fs_function_properties(function), name);
-                            if !ref_test!(own_function_property, null) { return get_value_of_property(own_function_property, target); }
+                            let map: PropertyMap = fs_function_properties(function);
+                            if name > 0 && !ref_test!(map.shape, null) {
+                                let slot: i32 = fs_compact_slot(map, name);
+                                if slot >= 0 { return fs_compact_value(map, slot, target); }
+                            } else {
+                                let own_function_property: Nullable<Property> = propertymap_get(map, name);
+                                if !ref_test!(own_function_property, null) { return get_value_of_property(own_function_property, target); }
+                            }
                         }
                         current = function.own_prototype;
                         continue;
