@@ -30,6 +30,12 @@
     var control = {'\u0000': 1, '\u007f': 2, '\uD800': 3, '\u00E9': 4, a: 5};
     if (control['\u0000'] !== 1 || control['\u007f'] !== 2 || control['\uD800'] !== 3
         || control['\u00E9'] !== 4 || control.a !== 5) throw new Error('compact name union');
+    var pairs = {'': 0, aa: 1, ab: 2, ba: 3, '\u0000a': 4, 'a\u0000': 5,
+        '\u007f\u007f': 6, '\u00e9': 7, '\uD800': 8};
+    if (pairs.aa !== 1 || pairs.ab !== 2 || pairs.ba !== 3 || pairs['\u0000a'] !== 4
+        || pairs['a\u0000'] !== 5 || pairs['\u007f\u007f'] !== 6 || pairs['\u00e9'] !== 7
+        || pairs['\uD800'] !== 8 || Object.keys(pairs).join('|') !== '|aa|ab|ba|\u0000a|a\u0000|\u007f\u007f|\u00e9|\uD800')
+        throw new Error('two-byte name union and ordering');
     class First { #value = outside; read() { return this.#value; } }
     class Second { static value = outside + 1; read() { return outside + 2; } }
     if (new First().read() !== 10 || Second.value !== 11 || new Second().read() !== 12)

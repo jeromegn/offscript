@@ -97,6 +97,7 @@ impl<'a, C: ParserConfig> ParserImpl<'a, C> {
         arrow: bool,
     ) -> Option<ArenaBox<'a, FunctionBody<'a>>> {
         let callback = self.options.preparse_function_body?;
+        if self.options.preparse_skip_function_start == Some(start) { return None; }
         if let Some(stream) = self.streaming.filter(|stream| stream.selects(Some(self.cur_start()))) {
             stream.event(crate::StatementEvent::Header { body: self.cur_start(), arrow });
             return None;

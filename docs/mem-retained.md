@@ -1,130 +1,136 @@
-# Private preparation memory: reclaim at idle, preserve warm pages
+# Private memory after a realm outlives preparation-pool expiry
 
-This session fixes the failed `4272d162` gate after merging `test262/trunk`
-(`d35f1ca4`). Matched synchronous/idle-policy binaries and raw results are in
-`target/private-idle/`. Supplied main probe/CLI resolve to `72d20271`.
-No probe phases, optional-engine warming, sources or engine settings changed.
+Merged `test262/trunk`; parked `ed967ffe` as `parked/engine-weak-roots`
+and reverted it in `368ed24f`. Optional engines and fixed entry templates
+again keep strong process-lifetime roots. No engine/template release or reload
+is introduced here.
 
-## Attribution and policy
+## Attribution
 
-The pending branch removes the Bowser example's owned runtime Wasm image through
-`RuntimePreparation`, retaining the mutable `Runtime.wasm` API for compatibility.
-The example's native loader no longer clones that image. Bowser must adopt the
-metadata API to get that saving. Other callers already using metadata need no
-change. No runtime format/cache identity changed.
+Release Bowser-config probe, Linux/glibc, runtime/native caches warmed, CPU 14
+under the host measurement lock. A preload diagnostic reads `mallinfo2` and
+`/proc/self/smaps` at output, holds the live realm for three seconds (so the
+preparation pools expire), then samples destruction and another three-second
+idle interval. A final diagnostic `malloc_trim(0)` identifies reclaimable pages.
+Holds and diagnostic trims are excluded from all performance measurements.
+Raw files and scripts: `target/private-resident/`.
 
-The rejected commit also called `malloc_trim(0)` after every independent snapshot
-compilation, before native compilation/linking. That can discard pages needed by
-the following phase. Its gate reported base cycles +7.7% and faults +6.2%.
-This session removes those calls from both snapshot entry points. There is no
-new allocation, conversion, copy, cache or retained root on either return path.
-System allocator reclamation remains at the existing two-second pool expiry and
-explicit `target::release_preparation_memory` boundaries. Idle batches trim once,
-outside registry/scratch locks; bounded live pool storage remains reusable.
-The CLI's jemalloc decay/release policy is unchanged.
-
-Matched measurements reproduce the extra faults from synchronous trimming, but
-not the earlier cycle regression. Removing synchronous trimming restores main's
-fault level; repeat measurements below assess cycles directly. More memory stays
-resident during active preparation. This tradeoff is intentional: it preserves
-idle private-memory savings without discarding warm pages between phases.
-
-## Private-dirty and malloc attribution
-
-Linux/glibc, warmed and fsynced cache files, CPU 14 under the measurement lock.
-A preloaded diagnostic samples `/proc/self/smaps` and `mallinfo2` at JSON output,
-after a three-second hold, and at shutdown. Diagnostic trims follow those samples;
-they are excluded from the performance measurements. Output/idle samples retain
-the realm and prepared artifact; shutdown follows their destruction.
-
-| Private dirty, KiB | Main | Synchronous trim | Idle-only trim |
-| --- | ---: | ---: | ---: |
-| print(0), output | 5,372 | 3,848 | 3,832 |
-| print(0), three seconds idle | 5,372 | 3,848 | 3,832 |
-| print(0), shutdown | 3,140 | 3,144 | 3,128 |
-| print(0), diagnostic trim after shutdown | 2,172 | 2,180 | 2,164 |
-| base.js, output | 34,412 | 29,276 | 32,888 |
-| base.js, three seconds idle | 33,900 | 27,252 | 27,312 |
-
-The print(0) output split, in KiB:
-
-| Allocator accounting | Main | Idle-only |
+| Private dirty, KiB | Matched control | Candidate |
 | --- | ---: | ---: |
-| Live malloc arena chunks | 2,243 | 2,242 |
-| Owned runtime image mapping | 1,528 | 0 |
-| Other malloc mappings | 148 | 148 |
-| Free arena capacity | 265 | 262 |
-| Resident pages reclaimable by diagnostic trim | 0 | 0 |
+| print(0), live output | 3,848 | 3,848 |
+| print(0), live after pool expiry | 3,844 | 3,848 |
+| print(0), just after teardown | 3,140 | 3,144 |
+| print(0), after teardown + idle | 3,140 | 2,172 |
+| print(0), after additional diagnostic trim | 2,176 | 2,172 |
+| base.js, live output | 33,064 | 33,560 |
+| base.js, live after pool expiry | 27,560 | 27,864 |
+| base.js, just after teardown | 14,720 | 15,024 |
+| base.js, after teardown + idle | 14,720 | 8,396 |
+| base.js, after additional diagnostic trim | 8,276 | 8,396 |
 
-Logical malloc sizes are not resident-memory measurements and cannot be summed
-with private dirty without qualifications. The remaining roughly 1.4 MiB beyond
-live malloc accounting includes guest memory, stacks, allocator metadata, COW
-pages and fragmentation. Prior mapping attribution placed guest GC around
-460 KiB and file-mapping COW around 748 KiB; those categories were not reprofiled
-here. At shutdown the idle candidate has 877 KiB live chunks and 1,503 KiB free
-capacity; a trim reclaims **964 KiB resident**, leaving 2,164 KiB private dirty.
-Thus freed capacity is material after realm destruction, but not at small-script
-live output. Process shutdown does not guarantee another idle/release boundary.
+The same logical allocations remain: this is reclamation of freed pages,
+not lower live allocation. Small-script live output contains about 2,242 KiB
+live malloc arena chunks, 266 KiB free arena capacity, 148 KiB other malloc
+mappings and **zero owned runtime image bytes**. At teardown the control has
+877 KiB live chunks and 1,507 KiB free arena capacity. Only 964 KiB of that
+capacity is demonstrably resident and reclaimable; the rest includes fragments
+and nonresident space. After trimming, about 2.13 MiB private dirty remains.
+Malloc logical sizes cannot be summed directly with resident pages. Remaining
+resident memory also includes guest GC memory, stacks, allocator metadata and
+file-mapping COW pages; those were not independently reattributed this session.
 
-For base.js at output, idle-only has 7,425 KiB arena live, 9,423 KiB free capacity
-and 10,208 KiB malloc mappings. After idle: 6,663 KiB live, 10,061 KiB free and
-9,692 KiB mappings. Private dirty drops 5,576 KiB; another diagnostic trim saves
-nothing. Main still has 5,008 KiB reclaimable after its existing pool-only expiry.
-The remaining free capacity is fragmented or nonresident, not a promised RSS win.
+Base teardown retains a 2,662,400-byte malloc mapping and about 877 KiB live
+arena chunks. The control's diagnostic trim reclaims 6,444 KiB resident; the
+candidate automatically reclaims 6,628 KiB in its own layout. Remaining free
+arena capacity is 15.4/16.0 MiB respectively, much of it fragmented/nonresident.
 
-## Preparation measurements
+A fresh malloc-size histogram for warmed print(0) reports 2,148,214 live bytes
+and 2,156,199 peak bytes (20,766 calls; 3,961,948 bytes total traffic).
+Its largest peak allocations are Instance/VMContext (155,692 B), packed native
+module names (150,826 B), function locations (71,344 B), module metadata
+(66,432 B), function types (65,168 B), manifest index (64,720 B) and Wasm
+subtypes (56,448 B). This is an instrumented malloc peak, not a resident-memory
+peak or an attribution of all directly mapped memory. There is no large
+transient malloc spike in this warmed run. The remaining live allocations need
+representation/ownership changes rather than another unconditional trim.
 
-Release builds via `scripts/agent-cargo.sh rustc --release`; compilation excluded.
-CPU 14, host-wide lock, one compiler/Rayon thread. Nine interleaved process runs
-use `tools/rss-measure.py`; RSS is least-of-nine, CPU is median user + system.
+## Change and cost
 
-| Bowser workload | Main RSS KiB | Idle-only RSS KiB | Main CPU ms | Idle-only CPU ms |
-| --- | ---: | ---: | ---: | ---: |
-| print(0) | 34,548 | 32,108 | 11.02 | 10.74 |
-| base.js | 63,988 | 61,928 | 120.39 | 120.97 |
-| typescript.js | 88,208 | 85,964 | 197.44 | 195.44 |
+Previously the worker trimmed when preparation pools expired. If the realm
+survived that expiry, its later teardown freed metadata/source/guest bookkeeping
+without waking the worker. The allocator retained those pages indefinitely.
+Dynamic State destruction now schedules one coalesced two-second deadline on
+the existing worker. Later realm destruction or preparation returns postpone
+that cleanup. The trim runs outside registry/scratch locks. Explicit pressure
+release clears the outstanding deadline and releases immediately.
 
-A matched synchronous/idle comparison gives base peak 57,880 -> 61,672 KiB,
-TS 78,160 -> 85,336 KiB. Removing synchronous trimming gives up that active peak
-saving; idle private dirty is essentially preserved. Small-script RSS movement
-is below the host's ~3 MiB noise threshold, so the image saving is established by
-private/malloc accounting instead.
+The teardown path adds one timestamp and one existing registry mutex operation;
+no allocations, copies, conversions, extra workers, per-realm jobs or retained
+realm roots. Bookkeeping is one process-wide optional timestamp. Engines,
+compiled entry templates, live guest data and live source handles stay resident.
+This uses glibc's existing trim operation; the CLI's jemalloc policy is unchanged.
+A native-only host which never created preparation pools creates no idle worker.
+No public API, runtime/cache format or cache identity change.
 
-Seven interleaved `bench/tier0/prepare-measure.py` samples, total window:
+## Validation and measurements
 
-| Bowser counter | Main least / median | Idle-only least / median |
+Main probe/CLI symlinks resolved to `52039e5e`. Release builds use
+`scripts/agent-cargo.sh rustc --release`; compilation is excluded.
+Seven interleaved `tools/rss-measure.py` process runs, CPU 14, main/candidate:
+
+| Bowser workload | Peak RSS KiB (least) | CPU ms (median user + sys) |
 | --- | ---: | ---: |
-| base cycles | 495,638,615 / 517,533,528 | 489,583,621 / 496,663,941 |
-| base faults | 7,188 / 7,196 | 7,194 / 7,197 |
-| TS cycles | 762,438,032 / 767,048,027 | 772,793,615 / 789,344,627 |
-| TS faults | 12,319 / 12,322 | 12,278 / 12,342 |
+| print(0) | 31,812 / 32,016 | 13.12 / 14.28 |
+| base.js | 61,420 / 61,824 | 141.53 / 139.60 |
+| typescript.js | 85,800 / 86,036 | 224.57 / 227.33 |
 
-Matched synchronous -> idle base faults: least 7,583 -> 7,181, median
-7,649 -> 7,195. Cycle medians in that comparison are 476.8M -> 481.5M;
-the previous +7.7% cycle regression does not reproduce in this batch.
-A nine-sample repeat gives base Bowser cycles 487.16M / 501.45M ->
-486.61M / 500.65M (least / median), faults 7,190 / 7,192 -> 7,194 / 7,198.
-TS cycles are 839.52M / 851.73M -> 844.36M / 861.69M (+0.6% / +1.2%);
-faults 12,281 / 12,320 -> 12,322 / 12,355. Instructions differ by less than
-0.02% against main on both large sources across the two batches.
-Probe ELF grows 18,464 bytes (0.03%); CLI grows 12,552 bytes (0.02%).
+These small RSS differences are below host noise; no peak win is claimed.
+Seven matched before/after `prepare-measure.py` samples (Bowser total window):
+base instructions 895.553M / 895.597M, cycles 516.517M / 519.964M;
+TS instructions 1,351.707M / 1,351.652M, cycles 868.616M / 861.466M
+(all medians). There is no established runtime speed change.
 
-Seven-run `tools/vs-quickjs.py`: candidate / QuickJS-NG peak MiB and wall seconds:
-print 30.2 / 3.6, .018 / .002; base 59.1 / 34.9, .131 / .195;
-TS 82.8 / 66.2, .221 / .245; CLI page 64.7 / 35.1, .459 / .469.
-Host timing varies substantially between batches; no general speed win claimed.
-The 25 MiB startup peak and 2 MiB private-dirty targets remain unmet.
+Final seven-run `tools/vs-quickjs.py`, candidate / QuickJS-NG:
 
-## Validation and next step
+| Workload | Wall seconds | Peak RSS MiB |
+| --- | ---: | ---: |
+| print(0) | .012 / .002 | 30.1 / 3.5 |
+| base.js prepare | .126 / .154 | 58.9 / 34.9 |
+| TS prepare | .228 / .266 | 82.3 / 66.2 |
+| CLI page | .156 / .171 | 64.6 / 35.1 |
 
-All 20 pool/reuse/expiry tests, four snapshot tests and the metadata-handle
-ownership/execution test pass. Test262 passes 90/90 variants at ordinary and
-optimized settings. `scripts/agents.py check --path .` and `git diff --check` pass.
-Raw logs live in `target/private-idle/`.
-For integrator Test262 selection: `built-ins/RegExp/prototype/test`.
-No checkpoint gates, full corpora or full Test262 runs performed here.
+A nine-pair interleaved CLI page repeat against main, fixed caches warm and
+script units cold: wall medians .1651 / .1616 s; CPU 162.78 / 161.63 ms;
+RSS least 65,436 / 65,980 KiB; faults 11,711 / 11,712. No page regression
+is established. Raw numbers differ between batches on this busy host.
+Use absolute cache/work paths with rss-measure.py; private runtime directories
+must be mode 0700. Cold-cache diagnostic trials were discarded.
 
-Next: attribute live startup/engine-compile scratch and allocations surviving
-realm destruction. Remaining costs include live runtime/native metadata and
-fragmented pages. Avoid reinstating unconditional synchronous glibc trims;
-explicit memory pressure can trade warm-page reuse for immediate reclamation.
+Final release rebuilds reproduce 2,172 KiB print idle private dirty and
+8,084 KiB base idle private dirty (no further diagnostic-trim saving).
+Probe ELF growth is 34,344 bytes (0.055%); CLI grows 52,408 bytes (0.061%).
+
+All 20 preparation pool/reuse/expiry unit tests pass, as does the focused
+`unreferenced_dynamic_units_are_released` unit test and the single
+`tier0-eval-release` JS regression. Test262 passes 90/90 selected variants at
+ordinary and optimized settings. For lane-check/merge-queue selection:
+`built-ins/RegExp/prototype/test`. No checkpoint gates, full corpora or full
+Test262 runs were performed. `scripts/agents.py check --path .` and
+`git diff --check` pass.
+
+## Limits and next step
+
+This improves private memory **after realm teardown and idle**. It does not
+lower the live-realm floor or temporary startup peak. The 25 MiB peak and
+2 MiB private-dirty targets remain unmet; do not present this as achieving them.
+Continuous active navigation can postpone reclamation intentionally. The final
+allocator trim can fault freed pages back in on a later navigation; there is no
+engine/template recompilation or reload. It runs after idle rather than inside
+preparation, avoiding the previously rejected synchronous trim policy.
+
+Next: the 2.54 MiB base source mapping survives realm teardown, while warmed
+small-script malloc is dominated by native module metadata and VMContext.
+Attribute that source's ownership before changing its lifetime: portable
+artifacts still require Function.prototype.toString. A mapped representation of
+immutable native module metadata is a larger live-memory lead than field packing;
+the allocation sizes above support investigating it, not a proven saving.
