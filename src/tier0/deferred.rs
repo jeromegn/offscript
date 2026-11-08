@@ -561,13 +561,13 @@ pub(crate) fn emit(source: &str, kind: LazyKind, strict: bool) -> Option<Body> {
     // creation plans; rebuild their scope packets without their full ASTs.
     // Keep the exact full-grammar path for contexts/unsupported packet layouts.
     if source.len() >= 2048 && matches!(kind, LazyKind::Declaration | LazyKind::Expression | LazyKind::Arrow) {
-        emit_inner(source, kind, strict, true).or_else(|| emit_inner(source, kind, strict, false))
+        emit_inner::<false>(source, kind, strict, true).or_else(|| emit_inner::<false>(source, kind, strict, false))
     } else {
-        emit_inner(source, kind, strict, false)
+        emit_inner::<false>(source, kind, strict, false)
     }
 }
 
-fn emit_inner(source: &str, kind: LazyKind, strict: bool, preparse: bool) -> Option<Body> {
+fn emit_inner<const FULL_CATALOG: bool>(source: &str, kind: LazyKind, strict: bool, preparse: bool) -> Option<Body> {
     // Borrow the same bounded, source-free scratch as script preparation rather
     // than allocate it again for every first-called function. No AST or semantic
     // ID leaves this lease.
@@ -626,9 +626,12 @@ fn emit_inner(source: &str, kind: LazyKind, strict: bool, preparse: bool) -> Opt
     }
     scoping = crate::preparation_memory::Scopes::new(semantic.semantic.into_scoping());
     let scopes = &scoping;
-    let fields = crate::function_catalog::FunctionCatalog::build_native_with_preparsed(
-        class_text.as_deref().unwrap_or(&text), &parsed.program, scopes, &parsed.preparsed_scopes,
-    );
+    let source = class_text.as_deref().unwrap_or(&text);
+    let fields = if FULL_CATALOG {
+        crate::function_catalog::FunctionCatalog::build_native_with_preparsed(source, &parsed.program, scopes, &parsed.preparsed_scopes)
+    } else {
+        crate::function_catalog::FunctionCatalog::build_deferred_emission(source, &parsed.program, scopes, &parsed.preparsed_scopes)
+    };
     if declaration {
         let Statement::FunctionDeclaration(f) = parsed.program.body.first()? else {
             return None;
@@ -949,6 +952,55 @@ pub(crate) fn cached(source: &str, kind: LazyKind, strict: bool) -> Option<std::
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn emission_catalog_preserves_relocated_bytecode() {
+        fn placed(body: &Body) -> (Vec<u8>, Vec<(u32, Vec<u8>)>) {
+            let mut creators: Vec<_> = body.creations.iter().map(|c| body.source_end - c.end).collect();
+            creators.sort_unstable_by(|a, b| b.cmp(a));
+            creators.dedup();
+            let creators: Vec<_> = creators.into_iter().enumerate().flat_map(|(id, distance)| {
+                let mut entry = [0; 9];
+                entry[..4].copy_from_slice(&distance.to_le_bytes());
+                entry[4] = Op::Closure as u8;
+                entry[5..].copy_from_slice(&(id as u32).to_le_bytes());
+                entry
+            }).collect();
+            let mut header = [0; 36];
+            header[20..24].copy_from_slice(&(u32::from(body.arrow) << 12).to_le_bytes());
+            let unit = place(body, 4096, &header, &creators, |_| Ok(None)).unwrap();
+            (unit.data, unit.names)
+        }
+        let mut compared = 0;
+        for (source, kind) in [
+            ("function factory(p) { function child(x) { return p + x + external; } var q = p + 1; return function () { return child(q); }; }", LazyKind::Declaration),
+            ("function args(p) { arguments[0]++; return () => arguments[0] + p; }", LazyKind::Declaration),
+            ("function alias(p) { { function arguments() {} } return arguments; }", LazyKind::Declaration),
+            ("function shadow(arguments) { return () => arguments; }", LazyKind::Declaration),
+            ("function defaults(p = () => q) { var q = 3; return p; }", LazyKind::Declaration),
+            ("function lexical(x) { { let y = x; return () => y; } }", LazyKind::Declaration),
+            ("function patterns({value}, ...rest) { return [value, rest]; }", LazyKind::Declaration),
+            ("function unicode(é) {\nlet λ = é; return () => λ + '𐀀'; }", LazyKind::Declaration),
+            ("p => q => p + q + external", LazyKind::Arrow),
+            ("function named(p) { return p + external; }", LazyKind::Expression),
+            ("method(p) { return () => this.value + p; }", LazyKind::Method),
+            ("constructor(p) { this.value = p; }", LazyKind::BaseConstructor),
+        ] {
+            for strict in [false, true] {
+                for preparse in [false, true] {
+                    let full = emit_inner::<true>(source, kind, strict, preparse);
+                    let reduced = emit_inner::<false>(source, kind, strict, preparse);
+                    assert_eq!(full.is_some(), reduced.is_some(), "eligibility: {source}");
+                    if let (Some(full), Some(reduced)) = (full, reduced) {
+                        compared += 1;
+                        assert_eq!(placed(&full), placed(&reduced), "{strict}/{preparse}: {source}");
+                        assert_eq!(full.creations.iter().map(|c| (c.start, c.end, c.at, &c.environments)).collect::<Vec<_>>(),
+                            reduced.creations.iter().map(|c| (c.start, c.end, c.at, &c.environments)).collect::<Vec<_>>());
+                    }
+                }
+            }
+        }
+        assert!(compared >= 24, "too few successful oracle cases: {compared}");
+    }
     #[test]
     fn preparation_keeps_the_native_child_scope_layout() {
         for source in [

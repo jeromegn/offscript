@@ -415,7 +415,7 @@ struct Emitter<'a, 's> {
     catch_names: Vec<&'a str>,
     declarations: FastSet<u32>,
     environments: Vec<usize>,
-    declaration_ordinals: FastMap<u32, u32>,
+    body_declarations: bool,
     island_sites: FastMap<u32, (u8, u32, u32)>,
     name_indices: name_indices::NameIndices<'a>,
     next: u16,
@@ -2712,7 +2712,7 @@ fn emit_body_consuming<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>
         if let Some(expression) = expression { island_plan.visit_expression(expression); }
     }
     #[cfg(test)] {
-        struct Creations { closures: bool, lexical: bool, patterns: bool, declarations: FastMap<u32, u32> }
+        struct Creations { closures: bool, lexical: bool, patterns: bool, declarations: bool }
         impl<'a> Visit<'a> for Creations {
             fn visit_statement(&mut self, s: &Statement<'a>) {
                 if islands::statement_kind(s).is_some() && islands::safe_statement(s) { self.closures = true; }
@@ -2730,22 +2730,21 @@ fn emit_body_consuming<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>
                 oxc_ast_visit::walk::walk_catch_clause(self, c);
             }
             fn visit_variable_declaration(&mut self, v: &VariableDeclaration<'a>) {
-                let ordinal = self.declarations.len() as u32;
-                self.declarations.insert(v.span.start, ordinal);
+                self.declarations = true;
                 if islands::variable_island(v) { self.closures = true; return; }
                 self.patterns |= v.declarations.iter().any(|d| !matches!(d.id, BindingPattern::BindingIdentifier(_)));
                 self.lexical |= v.kind != VariableDeclarationKind::Var;
                 oxc_ast_visit::walk::walk_variable_declaration(self, v);
             }
         }
-        let mut creations = Creations { closures: false, lexical: false, patterns: false, declarations: FastMap::new() };
+        let mut creations = Creations { closures: false, lexical: false, patterns: false, declarations: false };
         if let Some(statements) = statements { for statement in statements { creations.visit_statement(statement); } }
 
         if let Some(expression) = expression { creations.visit_expression(expression); }
         // Parameter-created closures must see only the parameter environment.
         // Until a separate var environment is emitted, conservatively retain
         // native execution for defaults containing closures and body vars.
-        let mut parameter_creations = Creations { closures: false, lexical: false, patterns: false, declarations: FastMap::new() };
+        let mut parameter_creations = Creations { closures: false, lexical: false, patterns: false, declarations: false };
         parameter_creations.visit_formal_parameters(params);
         assert_eq!(parameter_closures, parameter_creations.closures);
         creations.closures |= parameter_closures;
@@ -2846,7 +2845,7 @@ fn emit_body_consuming<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>
         catch_names: Vec::new(),
         declarations: FastSet::new(),
         environments: Vec::new(),
-        declaration_ordinals: std::mem::take(&mut island_plan.declarations),
+        body_declarations: island_plan.declarations,
         island_sites: island_plan.sites,
         name_indices: stable_source.map_or_else(name_indices::NameIndices::default, name_indices::NameIndices::stable),
         next: 0,
@@ -3023,7 +3022,7 @@ fn emit_body_consuming<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>
             emitter.scope_bindings.truncate(write);
         }
         if non_simple && (dynamic.0 || emitter.body.scope_keys[parameter_bindings..].iter().any(|key| parameter_reads.contains(key))
-            || (parameter_closures && (emitter.body.scope_keys.len() > parameter_bindings || !emitter.declaration_ordinals.is_empty()
+            || (parameter_closures && (emitter.body.scope_keys.len() > parameter_bindings || emitter.body_declarations
                 || statements.iter().any(|s| statement_function(s).is_some())))) {
             // Parameter-created closures capture this environment before body
             // vars exist. Body vars/lexicals get a child environment; a var
