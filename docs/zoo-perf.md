@@ -1,127 +1,127 @@
 # Zoo performance lane
 
-Base: `6d38b8d1` (merged `test262/trunk` at session start).
+Session base: `f9dee7d3`; merged `30743a65` before handoff (PLB tools/docs only).
 
-## Deliverable: fold redundant numeric conversions
+## Deliverable: cheaper native numeric analysis for CodeLoad
 
-`numeric_locals::inline_int32` folds literal ToInt32 conversions at compile
-time and removes immediate i32 -> f64 -> ToInt32 round trips. Dynamic values
-keep the existing guarded conversion and general fallback. No execution-policy
-default changes, new caches, runtime allocations, or retained roots.
+`numeric_locals` runs fixed-point analysis rounds and a rewrite for each native
+function. It previously cloned each scalar instruction into a separately
+allocated vector on every round, and allocated a split-off operand vector at
+nearly every consuming instruction. Producer groups now borrow unchanged input
+instructions, materializing owned code when a rewrite needs it. Removing an
+instruction can shorten the borrowed slice without allocating. Operand scratch
+capacity is reused within one instruction list and released with that list.
+The invariant typed/numeric-return callee-tracking check now runs once per pass
+instead of interning a name and looking up its arity at every instruction.
 
-Cost: asm.js repeatedly converts shift counts, masks, and zero literals. Quick
-native compilation omits Cranelift constant folding. In zlib's 1.5 KB `a6`
-function, 45 of 90 expanded conversion sites had literal operands and two
-immediately reconverted an i32 result. The fold emits one i32 constant or keeps
-the original i32, instead of executing the conversion guard on every visit.
-The remaining split-element helpers still convert their parameter operands.
+Numeric facts, rewrite decisions, evaluation order, and ABI stay the same.
+Borrowed groups cannot escape analysis; the final output owns its instructions.
+There are no new caches, persistent pools, or roots. Remaining costs include
+control-flow analysis/output construction, other emission passes, and native
+compilation. No execution-policy or tiering default changed.
 
-## Zlib measurements
+## CodeLoad measurements
 
-CPU 14 under `/data/ferro-agents/tools/.measure-cpu-14.lock`; before/after
-interleaved, three samples. Before is this worktree's unchanged base CLI.
-Inputs are zoo-compare's exact prepared `first/scripts/zlib.js`. Scratch drivers
-initialize the same eval source and call `Ya(["0"])` or `Ya(["1"])`; the latter
-does 60 compress/decompress cycles. Median whole-process user instructions,
-subtracting the zero-work driver to separate preparation from execution:
+CPU 14, `/data/ferro-agents/tools/.measure-cpu-14.lock`, three interleaved runs,
+one compiler thread, same CLI user, private warmed caches. Before/after CLIs
+both use the agent `test262` profile. Sources are the exact zoo-compare prepared
+CodeLoad script; the fixed driver runs one Closure eval and one jQuery eval.
+Subtract its zero-eval counterpart to separate startup from eval work.
 
 | Metric | Before | After | Change |
 | --- | ---: | ---: | ---: |
-| Zero-work driver instructions | 29.285G | 27.563G | -5.88% |
-| 60-cycle process instructions | 212.511G | 204.758G | -3.65% |
-| Subtracted execution instructions | 183.226G | 177.196G | -3.29% |
-| Dynamic native serialized bytes | 6,591,104 | 6,234,752 | -5.41% |
-| Exact Zoo zlib score | 1361 | 1479 | +8.67% |
+| Zero-eval process instructions | 0.068816G | 0.068808G | effectively unchanged |
+| One-pair process instructions | 8.136931G | 7.850983G | -3.51% |
+| Subtracted eval instructions | 8.068115G | 7.782175G | -3.54% |
+| jQuery numeric analysis CPU | 49.2 ms | 34.8 ms | -29.3% |
+| jQuery emission pipeline CPU | 205.1 ms | 189.0 ms | -7.85% |
+| Exact Zoo CodeLoad score (median) | 251 | 254 | +1.20% |
+| One-pair process CPU (median user + sys) | 746.8 ms | 734.3 ms | -1.67% |
+| One-pair minor faults (median) | 17,213 | 17,120 | -0.54% |
+| One-pair peak RSS (least of three) | 106,972 KiB | 105,720 KiB | below noise floor |
 
-Exact Zoo runs: base 112.48 s, candidate 103.57 s; pinned Zoo QuickJS-NG
-69.73 s / score 2192. Scores are single runs; instruction counts are the
-stronger repeated evidence. Candidate remains behind QuickJS-NG on zlib.
+Score ranges: before 249--252, after 253--256. Pinned Zoo QuickJS-NG median
+19,840; supplied `ferroscript-main` median 353. The supplied main is a release
+build; the agent profile is slower, so main/agent differences cannot be
+attributed to this patch. Main's subtracted eval count was 5.418782G. CodeLoad
+remains a severe loss to QuickJS; the score improvement is small.
 
-Warm private-cache `spawnrss` samples: median process minor faults
-72,181 -> 71,720 (-0.64%). Peak RSS varied: before 273,500--279,000 KiB,
-after 252,260--272,012 KiB. Do not treat this noisy RSS result as an established
-resident-memory win. Smaller generated native code is independently measured;
-the large typed-array heap, generic numeric dispatch, boxing, and dynamic
-compilation remain substantial costs.
+Wasmtime compilation dominates: jQuery quick compilation took roughly
+464--474 ms in the paired agent builds versus 35--49 ms in numeric analysis;
+Closure compilation took about 34 ms. Instantiation was about 0.1 ms. Parsing
+was not isolated. Optimizing allocation traffic here does not establish a
+resident-memory win: RSS moves are under 3 MiB, faults barely change, and native
+compiler working memory remains. Rust CLI text grew 9,360 bytes (+0.012%).
 
-The reported zlib stall does **not** reproduce on the session base: the exact
-harness completes before this change. The brief's exact older `ee320280` CLI
-also completes it: score 1323 in 115.82 s. The original `first/results.json`
-records 90-second timeouts, below this measured run time. The historical
-1800-second stall remains unexplained; no correctness bug was established.
-A one-call driver on the session base completed in 12.85 s.
-Bounded function/loop tracing agrees with QuickJS through the first million
-inner-loop visits. This branch claims an optimization, not a new correctness
-fix for the historical stall.
+All five dumped CodeLoad Wasm units have identical non-custom sections before
+and after, including code/data; differences are randomized debug label names.
+Thus this patch reduces compiler work without changing executable unit bytes.
+`FERROSCRIPT_CHECK_ENCODE=1` also passes the dynamic driver.
 
-Raw measurements and drivers: `target/zoo-debug/measure/` (`counts.json`,
-`rss-warm.json`, `zoo-after.*`); baseline CLI `target/zoo-debug/ferroscript-before`.
-Instruction recipe: `sudo -n perf stat -x, -e instructions:u,cycles:u,page-faults`
-around each CLI/driver, pinned and locked as above. Fixed warm runtime caches
-are seeded before the RSS comparison.
+Raw data: `target/code-load/final-measure/measure.json`, `*-phases-*.stderr`;
+drivers: `target/zoo-debug/code-load-once.js`, `target/code-load/code-load-zero.js`.
+`target/code-load/measure-final.py` records instructions/cycles/faults, uses
+`tools/rss-measure.py`'s spawnrss helper, and interleaves exact Zoo scores with
+QuickJS-NG. Discard the earlier `target/code-load/measure.json`: its privileged
+counter child could not use user-owned warm caches and rebuilt runtimes.
 
-## Requested report: tiered losses (no policy changes)
+## Preparation cross-check
 
-At CLI threshold 1000, three-iteration drivers produce these synchronous heat
-promotions during execution (all batches here were heat promotions):
+The requested main/probe, preparation-counter, and QuickJS comparison tools
+were run under the CPU-14 lock. Raw results are `target/code-load/prep-rss.json`,
+`prep-counts/results.json`, and `vsq/vs-quickjs.json`. Main and agent optimization
+profiles differ; those absolute comparisons are not patch-effect estimates.
+Matching-profile preparation comparisons are recorded separately in
+`prep-rss-matched.json` and `prep-counts-matched/` (CPU 15, both root/tools
+measurement locks held). They show no material effect on preparation:
 
-| Workload | Batches | Translation + Wasmtime/link |
+| Bowser preparation | Before | After |
 | --- | ---: | ---: |
-| Box2D | 109 | 1122 ms |
-| Gameboy | 152 | 1620 ms |
-| Mandreel | 65 | 1573 ms |
-| PdfJS | 72 | 825 ms |
+| base.js instructions | 1.340091G | 1.339952G |
+| TypeScript instructions | 2.202175G | 2.202195G |
+| base.js peak RSS / faults | 66,116 KiB / 10,120 | 65,552 KiB / 10,119 |
+| TypeScript peak RSS / faults | 87,984 KiB / 17,323 | 87,360 KiB / 17,318 |
 
-The normal tiered native compiler uses optimization level None. Changing only
-the existing diagnostic flag `FERROSCRIPT_LAZY_TIER=full` gives the following
-exact Zoo scores on the candidate (one run each, CPU 14):
+Instruction differences are below 0.02%; RSS differences are under 1 MiB.
 
-| Score | Tiered quick | Tiered full |
-| --- | ---: | ---: |
-| Box2D | 326 | 2336 |
-| Gameboy | 758 | 3492 |
-| Mandreel | 448 | 729 |
-| MandreelLatency | 1129 | 2909 |
-| PdfJS | 556 | 3847 |
+## Existing findings retained for the next session
 
-Evidence points to poorly optimized promoted native code plus synchronous
-promotion stalls, not solely interpreter dispatch. Tier 0 also has no OSR:
-backedges record heat for the next entry, so a long current invocation stays
-interpreted. The interpreter loop accounts for 1.9%, 3.7%, 7.9%, and 2.0% of
-the respective short-driver CPU-cycle samples; those include preparation and
-are not steady-state percentages. Default eager compilation pays its native
-compile before the Octane timer; tiered promotion pays inside timed work.
-Mandreel's latency metric is particularly exposed to these pauses.
+Zlib already completes without this session's change. The earlier lane proved
+the 90-second report was below its measured 104--116-second runtime, compared
+bounded traces with QuickJS through a million loop visits, and landed literal
+and i32 round-trip conversion folding (`76ac5d30`). That work reduced fixed
+60-cycle execution instructions 183.226G -> 177.196G and measured exact Zoo
+zlib scores 1361 -> 1479; QuickJS scored 2192. This session makes no zlib
+correctness claim. Prior evidence remains under `target/zoo-debug/measure/`.
 
-Profiles/logs: `target/zoo-debug/measure/{box2d,gbemu,mandreel,pdfjs}-*` and
-`tiered-zoo.json`. Follow-up: separate warm steady-state native execution from
-promotion latency before changing tiering policy; evaluate full optimization
-or a second native tier behind an explicit flag.
+The requested tiered-loss report remains unchanged: at threshold 1000, short
+Box2D/Gameboy/Mandreel/PdfJS drivers made 109/152/65/72 synchronous native
+promotion batches, costing roughly 1122/1620/1573/825 ms in emission plus
+Wasmtime/link. Existing `FERROSCRIPT_LAZY_TIER=full` changed single-run exact
+scores from 326 -> 2336 (Box2D), 758 -> 3492 (Gameboy), 448 -> 729 (Mandreel),
+1129 -> 2909 (MandreelLatency), and 556 -> 3847 (PdfJS). Evidence points to
+unoptimized promoted code plus timed promotion pauses. Tier 0 has no OSR, so a
+long current invocation stays interpreted. These are previous-session
+measurements, not new results; see `target/zoo-debug/measure/tiered-zoo.json`.
 
-## CodeLoad reconnaissance and next step
+Next step: profile Cranelift safepoint/liveness and register allocation on the
+jQuery unit. These dominate the remaining per-eval cost. Evaluate changes with
+unchanged eager execution policy and separate native quality from compile
+latency. Broader tiering-policy changes still require the user's decision.
 
-A driver performing one Closure eval and one jQuery eval took 1.469 s in
-default mode versus 0.199 s with existing `--tiered` (single paired run).
-Closure: emission pipeline 25.1 ms, Wasmtime 33.0 ms, instantiate <0.1 ms.
-jQuery: pipeline 337.4 ms, Wasmtime 487.5 ms, instantiate 0.1 ms; numeric-local
-analysis alone was 69.8 ms, lowering 40.3 ms, encoding 31.0 ms. These are phase
-measurements, not a CodeLoad score. Parsing is not separately timed here.
-Cutting eager lowering/native compilation is the next default-policy task;
-interpreting eval by default was explicitly not authorized and was not done.
+## Validation and integrator selection
 
-## Validation / integrator selections
-
-- `int32-conversion-folding`: default + unoptimized, 2/2 passing; shipping CLI
-  also passes, including guarded indirect eval.
-- Existing `bitwise-number-paths`: default + unoptimized, 2/2 passing.
-- Test262 `language/expressions/bitwise-or`: unoptimized, 59/59 passing.
-- Optimized Test262 `language/expressions/bitwise-or` and
-  `language/expressions/left-shift`: 148/148 passing. Use these two directories
-  for lane-check / merge selection.
+- Existing numeric/int32/bitwise JS selections: 24/24, default + unoptimized,
+  with text/binary encode checking on the final source.
+- Arithmetic-pair and typed-array element selections: 4/4 across both settings.
+- Focused Rust `typed_array_elements_are_read_and_written_unboxed`: 1/1,
+  including hinted entries and inlined typed-array arms.
+- Test262 `language/expressions/addition` and
+  `language/expressions/left-shift`: final unoptimized 184/184; final shipping
+  configuration 184/184. Use these directories for lane-check/merge selection.
 - `git diff --check` and `scripts/agents.py check --path .` pass.
-- No checkpoint gates/full corpora run. Integrator owns those gates.
+- No checkpoint gates/full corpora run. Integrator owns those checks.
 
-Risk: shared numeric code generation; modulo folding must retain truncation,
-signed wraparound and nonfinite semantics. Regression covers boundary values,
-fractions, signed/unsigned round trips, coercion, and eval. No unit format or
-cache wire format changed.
+Risk: compile-time ownership/scratch refactor in a shared numeric pass.
+Matching executable bytes and the arithmetic/typed-entry checks limit that
+risk. No unit-format change or cache-identity bump is required.
