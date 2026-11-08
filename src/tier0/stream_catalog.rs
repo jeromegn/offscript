@@ -210,7 +210,6 @@ pub(super) fn prepare_fragments(source: &str, bodies: &[u32], automatic: bool, l
         }
         let mut closed = Vec::with_capacity(statements.len());
         let mut ordinary = Vec::new();
-        let mut pieces = Vec::with_capacity(statements.len());
         let (mut function_at, mut packet_at) = (0, 0);
         for statement in statements {
             let span = statement.span();
@@ -224,10 +223,23 @@ pub(super) fn prepare_fragments(source: &str, bodies: &[u32], automatic: bool, l
             let c = packet_at;
             while packet_at < packets.len() && packets[packet_at].span.start < span.end { packet_at += 1; }
             let d = packet_at;
-            let fast = stream_scope::flat::eligible(source, statement, &packets[c..d], &functions[a..b]);
-            closed.push(fast);
-            pieces.push((a..b, c..d));
-            if !fast { ordinary.push(statement); }
+            // Collect closed facts once, before sparse semantic analysis.
+            // No AST or borrowed spelling survives this callback. The single-
+            // statement fast paths above have already rejected these shapes.
+            let facts = if statements.len() == 1 { Ok(None) } else {
+                match stream_scope::flat::leaf_declaration(&mut summary, list, source, statement,
+                    &packets[c..d], &functions[a..b], names_union) {
+                    Ok(Some((function, packet, references))) => Ok(Some((Some((function, packet)), references))),
+                    Ok(None) if a == b && c == d => stream_scope::flat::collect(&mut summary, list, source, statement, names_union)
+                        .map(|facts| facts.map(|references| (None, references))),
+                    Ok(None) => Ok(None),
+                    Err(reason) => Err(reason),
+                }
+            };
+            match facts {
+                Ok(facts) => { if facts.is_none() { ordinary.push(statement); } closed.push(facts); }
+                Err(reason) => { failure = Some(reason); return; }
+            }
         }
         let checked = crate::early_errors::semantics(Default::default())
             .with_preparsed_scopes(packets)
@@ -244,49 +256,39 @@ pub(super) fn prepare_fragments(source: &str, bodies: &[u32], automatic: bool, l
             failure = Some(reason); return;
         }
         let mut extra = Vec::new();
-        for ((statement, fast), (functions_at, packets_at)) in statements.iter().zip(closed).zip(pieces) {
-            if !fast { continue; }
-            let functions = &functions[functions_at];
-            let packets = &packets[packets_at];
-            let references = match stream_scope::flat::leaf_declaration(&mut summary, list, source, statement, packets, functions, names_union) {
-                Ok(Some((function, packet, references))) => {
-                    let strict = summary.lists[list].strict || function.has_use_strict_directive();
-                    let flags = oxc_syntax::scope::ScopeFlags::Function
-                        | if strict { oxc_syntax::scope::ScopeFlags::StrictMode } else { oxc_syntax::scope::ScopeFlags::empty() };
-                    let child = scopes.add_scope(Some(root), NodeId::DUMMY, flags);
-                    function.scope_id.set(Some(child));
-                    let mut record = empty[header_index].0.functions[usize::from(body.is_some())].clone();
-                    record.kind = crate::function_catalog::Kind::Function;
-                    record.scope = child.index() as u32;
-                    record.parent = Some(usize::from(body.is_some()) as u32);
-                    record.name = function.id.as_ref().map(|id| {
-                        let name = catalog.names.len() as u32; catalog.names.push(id.name.as_str().into()); name
-                    });
-                    let start = catalog.captures.len() as u32;
-                    for (reference, _) in &packet.references {
-                        let name = catalog.names.len() as u32;
-                        catalog.names.push(reference.name.as_str().into());
-                        let capture = crate::function_catalog::Capture::new(name, None, None);
-                        catalog.captures.push(capture); extra.push(capture);
-                    }
-                    record.captures = start..catalog.captures.len() as u32;
-                    record.start.byte = function.span.start; record.start.utf16 = function.span.start;
-                    record.end.byte = function.span.end; record.end.utf16 = function.span.end;
-                    record.parameters = function.params.items.len() as u32; record.length = record.parameters;
-                    record.strict = strict; record.own_strict = function.has_use_strict_directive();
-                    record.implicit_arguments = true; record.mapped_arguments = !strict; record.needs_this = packet.this;
-                    let id = catalog.functions.len() as u32;
-                    catalog.functions.push(record);
-                    catalog.scopes.push(crate::function_catalog::Scope { parent: Some(root.index() as u32), function: id,
-                        strict, dynamic: false, in_with: false, bindings: 0..0 });
-                    references
+        for facts in closed.into_iter().flatten() {
+            let (leaf, references) = facts;
+            if let Some((function, packet)) = leaf {
+                let strict = summary.lists[list].strict || function.has_use_strict_directive();
+                let flags = oxc_syntax::scope::ScopeFlags::Function
+                    | if strict { oxc_syntax::scope::ScopeFlags::StrictMode } else { oxc_syntax::scope::ScopeFlags::empty() };
+                let child = scopes.add_scope(Some(root), NodeId::DUMMY, flags);
+                function.scope_id.set(Some(child));
+                let mut record = empty[header_index].0.functions[usize::from(body.is_some())].clone();
+                record.kind = crate::function_catalog::Kind::Function;
+                record.scope = child.index() as u32;
+                record.parent = Some(usize::from(body.is_some()) as u32);
+                record.name = function.id.as_ref().map(|id| {
+                    let name = catalog.names.len() as u32; catalog.names.push(id.name.as_str().into()); name
+                });
+                let start = catalog.captures.len() as u32;
+                for (reference, _) in &packet.references {
+                    let name = catalog.names.len() as u32;
+                    catalog.names.push(reference.name.as_str().into());
+                    let capture = crate::function_catalog::Capture::new(name, None, None);
+                    catalog.captures.push(capture); extra.push(capture);
                 }
-                Ok(None) => match stream_scope::flat::collect(&mut summary, list, source, statement, names_union) {
-                    Ok(Some(references)) => references,
-                    _ => { failure = Some("closed statement changed eligibility"); return; }
-                },
-                Err(reason) => { failure = Some(reason); return; }
-            };
+                record.captures = start..catalog.captures.len() as u32;
+                record.start.byte = function.span.start; record.start.utf16 = function.span.start;
+                record.end.byte = function.span.end; record.end.utf16 = function.span.end;
+                record.parameters = function.params.items.len() as u32; record.length = record.parameters;
+                record.strict = strict; record.own_strict = function.has_use_strict_directive();
+                record.implicit_arguments = true; record.mapped_arguments = !strict; record.needs_this = packet.this;
+                let id = catalog.functions.len() as u32;
+                catalog.functions.push(record);
+                catalog.scopes.push(crate::function_catalog::Scope { parent: Some(root.index() as u32), function: id,
+                    strict, dynamic: false, in_with: false, bindings: 0..0 });
+            }
             for reference in references {
                 let name = catalog.names.len() as u32; catalog.names.push(reference.into());
                 extra.push(crate::function_catalog::Capture::new(name, None, None));

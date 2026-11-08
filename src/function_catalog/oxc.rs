@@ -784,10 +784,10 @@ impl FunctionCatalog {
         let (catalog, names) = Self::build_inner(source, program, semantic, Some(PreparationNames::default()), true, packets, None);
         (catalog, names.unwrap())
     }
-    /// Catalog one borrowed statement of a source already checked as ASCII,
+    /// Catalog borrowed statements with byte-only source positions,
     /// using the semantic fragment's header. IDs remain local until linked.
-    /// The caller checks ASCII once, rather than rescanning the entire source
-    /// for every statement. Unicode sources keep the whole-file path for now.
+    /// The caller resolves final UTF-16 endpoints after linking, rather than
+    /// rescanning the source for every fragment.
     pub(crate) fn build_streamed<'a>(source: &str, program: &'a Program<'a>, semantic: &Scoping,
         packets: &'a [oxc_ast::preparse::ScopeSummary<'a>], body: Option<u32>, statements: &'a [Statement<'a>],
     ) -> (Self, PreparationNames<'a>) {
@@ -1042,9 +1042,9 @@ impl FunctionCatalog {
             cursor += count;
         }
         if direct && (streamed_statements.is_some() || source.is_ascii()) {
-            // Direct bytecode recipes need UTF-16 offsets, never Boa's scalar
-            // line/column coordinates. ASCII offsets are already code-unit
-            // offsets: avoid a sorted endpoint list and rescanning every line.
+            // Direct recipes never need Boa's scalar line/column coordinates.
+            // ASCII byte offsets are code-unit offsets. Streamed fragments
+            // defer UTF-16 conversion until their final catalog is linked.
             for f in &mut build.catalog.functions {
                 f.start.utf16 = f.start.byte;
                 f.end.utf16 = f.end.byte;
