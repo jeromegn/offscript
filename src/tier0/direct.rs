@@ -2196,3 +2196,44 @@ mod tests {
         }
     }
 }
+
+/// Exercise production preparation in layout tests without a second catalog.
+#[cfg(test)]
+pub(crate) fn prepared_body(source: &str, start: u32, end: u32) -> Option<Body> {
+    let mut prepared = prepare(source, false).ok()??;
+    let id = prepared.catalog.functions.iter().enumerate().skip(1)
+        .find(|(_, function)| function.start.byte == start && function.end.byte == end)?.0 as u32;
+    prepared.bodies.remove(&id).map(PreparedBody::into_body)
+}
+
+#[cfg(test)]
+mod preparation_layout_tests {
+    #[test]
+    fn bootstrap_sized_captures_do_not_consume_temporary_registers() {
+        let source = include_str!("../../tests/js/tier0-outer-scope.js");
+        let start = source.find("function largeCaptured").unwrap();
+        let end = source[..source.find("\nvar saved;").unwrap()].trim_end().len();
+        let body = super::prepared_body(source, start as u32, end as u32).expect("bootstrap-sized factory selected");
+        assert!(body.own_scope);
+        assert_eq!(body.scope_keys.len(), 6_548);
+        assert!(body.registers < 16, "only expression temporaries are roots");
+        assert_eq!(body.release.iter().filter(|&&release| !release).count(), 6_547);
+    }
+
+    #[test]
+    fn scope_parameter_count_does_not_narrow_to_a_register_index() {
+        // The old register plan rejected these before the u16 count could
+        // overflow. Scope storage must keep the u32 header/JSArgs count.
+        let mut source = String::from("function many(");
+        for index in 0..65_536 {
+            if index != 0 { source.push(','); }
+            source.push_str(&format!("p{index}"));
+        }
+        source.push_str(") { return p65535; }");
+        let body = super::prepared_body(&source, 0, source.len() as u32).expect("large Scope body");
+        assert!(body.own_scope);
+        assert_eq!(body.parameters, 65_536);
+        assert_eq!(body.scope_keys.len(), 65_536);
+        assert_eq!(body.registers, 0);
+    }
+}

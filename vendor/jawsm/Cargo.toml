@@ -5,10 +5,6 @@ edition = "2021"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
-[features]
-default = ["boa-fallback"]
-boa-fallback = ["dep:boa_ast"]
-
 [dependencies]
 oxc_ast = "=0.157.0"
 oxc_allocator = "=0.157.0"
@@ -16,7 +12,6 @@ oxc_span = "=0.157.0"
 oxc_ast_visit = "=0.157.0"
 oxc_parser = { path = "../oxc_parser" }
 oxc_syntax = { version = "=0.157.0", features = ["to_js_string"] }
-boa_ast = { version = "0.20", optional = true }
 walrus = "0.22"
 ferroscript_interner = { package = "ferroscript-interner", path = "../../crates/interner" }
 rand = "0.8.5"
