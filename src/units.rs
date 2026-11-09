@@ -1647,6 +1647,11 @@ fn finish_unit(
             crate::global_records::run(&mut module, None, &translator.global_lexical_names, &translator.global_const_names)
         });
     }
+    // Tiered programs compile their units while they run: no unit-local
+    // read entry, whose inlining into every small function costs compile
+    // time there (the page: +2.3% instructions).
+    let tiered = direct_policy.or_else(|| lazy.as_ref().and_then(|lazy| lazy.options.tier_threshold)).is_some_and(|t| t != 0);
+    crate::timings::time("inline loop reads", || crate::lookups::inline_loop_reads(&mut module, !tiered));
     let tier_policy = direct_policy.or_else(|| lazy.as_ref().and_then(|lazy| lazy.options.tier_threshold));
     let lazy_program = if let Some(direct) = direct { Some(direct.program) } else { match lazy {
         Some(lazy) => Some(crate::timings::time("lazy program", || {
@@ -1849,7 +1854,8 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     digest.update(format!("ferroscript lazy {VERSION} {} {:03x} {} {}", variant.name(), option_bits(options), lazy.batch_bytes, lazy.min_bytes));
     // Keep the frontend revision separate from shared policy revisions so
     // parallel lanes can invalidate their caches without replacing this tag.
-    digest.update(b" tier0-landed-small-script-3a6697e7-0-v19-uint32-op\0");
+    digest.update(b" tier0-landed-zoo-perf-d7e5f6fe-0-v2\0");
+    digest.update(b" runtime-arrays-view-owner-v1\0");
     if let Some(threshold) = lazy.tier_threshold {
         digest.update(b" tier0-landed-hints-v2-df1edbc4-0-v124\0");
         digest.update(threshold.to_le_bytes());
@@ -4448,6 +4454,13 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
         });
         record_census = reads.map(|reads| (reads, stats));
     }
+    if program.batch_full_tier(request.batch) {
+        // Tier-up batches hold a tiered program's hot functions: the
+        // unit-local entries' compile cost is small there, and without
+        // them tiered code ran up to 13% more instructions than eager
+        // (richards, the Zoo tiering gate).
+        time("inline loop reads", || crate::lookups::inline_loop_reads(&mut module, true));
+    }
     // As a program unit's: its bodies are the program's functions, and
     // marked ones count their own calls (docs/stack-overflow.md).
     time("function splitting", || crate::function_splitting::split(&mut module))?;
@@ -6604,7 +6617,7 @@ mod tests {
                 assert_eq!(helpers, if full { 4 } else { 0 }, "Full: three fixture loop names plus inherited name; Quick: none");
                 assert_eq!(bytes > 0, full, "Quick emits no reader bodies");
                 let records = globals.iter().filter(|name| name.starts_with("fs_global_record_")).count();
-                assert_eq!(records, if full { 8 } else { 0 }, "Quick retains no local records or epochs");
+                assert_eq!(records, if full { 12 } else { 0 }, "Full: a record, epoch and hit epoch per name; Quick retains none");
                 Ok(())
             }).unwrap();
         }

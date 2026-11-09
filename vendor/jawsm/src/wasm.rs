@@ -584,6 +584,9 @@ pub fn generate_module() -> WatModule {
             byte_offset: i32,
             byte_length: i32,
             length_tracking: i32,
+            // Stable ordinary buffer record; null for shared buffers. Fits
+            // the existing view allocation padding. Storage/detachment stay live.
+            owner: Nullable<ArrayBufferRecord>,
         }
         // Integer typed-array views share one packed backing record. Bit 0
         // tracks length; bit 1 selects signed interpretation; bit 2 selects
@@ -595,6 +598,9 @@ pub fn generate_module() -> WatModule {
             byte_offset: i32,
             byte_length: i32,
             length_tracking: i32,
+            // Stable ordinary buffer record; null for shared buffers. Fits
+            // the existing view allocation padding. Storage/detachment stay live.
+            owner: Nullable<ArrayBufferRecord>,
         }
         struct Uint8ArrayIteratorRecord {
             // Exhaustion releases the view and its backing buffer.
@@ -9156,7 +9162,7 @@ pub fn generate_module() -> WatModule {
             length = fs_buffer_byte_length(record);
             if offset > length { throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid DataView offset"))); }
             if tracking == 0 && view_length > length - offset { throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid DataView length"))); }
-            result.value = DataViewRecord { buffer: buffer as Object, byte_offset: offset, byte_length: view_length, length_tracking: tracking | 8 };
+            result.value = DataViewRecord { buffer: buffer as Object, byte_offset: offset, byte_length: view_length, length_tracking: tracking | 8, owner: record };
             return result;
         }
         fn fs_dataview_length_for(view: DataViewRecord, buffer: ArrayBufferRecord) -> i32 {
@@ -9965,8 +9971,6 @@ pub fn generate_module() -> WatModule {
         // valid again if the resizable buffer grows back.
         fn fs_uint8array_length_for(view: Uint8ArrayRecord, buffer: ArrayBufferRecord) -> i32 {
             if buffer.detached != 0 { return -1; }
-            let size: i32 = fs_buffer_byte_length(buffer);
-            if view.byte_offset > size { return -1; }
             // Every element width is a power of two. Available byte counts
             // are nonnegative after the offset check, so shifts give the same
             // quotient without a variable integer division.
@@ -9975,6 +9979,11 @@ pub fn generate_module() -> WatModule {
             if flags & 896 != 0 { shift = 3; }
             else if flags & 96 != 0 { shift = 2; }
             else if flags & 16 != 0 { shift = 1; }
+            // Construction validates fixed-buffer views once. Their extent
+            // cannot change while attached, even if storage is reinterpreted.
+            if buffer.resizable == 0 { return view.byte_length >> shift; }
+            let size: i32 = fs_buffer_byte_length(buffer);
+            if view.byte_offset > size { return -1; }
             if flags & 1 != 0 { return (size - view.byte_offset) >> shift; }
             if view.byte_length > size - view.byte_offset { return -1; }
             return view.byte_length >> shift;
@@ -10891,7 +10900,9 @@ pub fn generate_module() -> WatModule {
         fn fs_uint8array_wrap(buffer: Object, offset: i32, length: i32, tracking: i32, prototype: anyref) -> Object {
             let result: Object = create_object();
             result.own_prototype = prototype;
-            result.value = Uint8ArrayRecord { buffer: buffer, byte_offset: offset, byte_length: length, length_tracking: tracking };
+            let owner: Nullable<ArrayBufferRecord> = null;
+            if ref_test!(buffer.value, ArrayBufferRecord) { owner = buffer.value as ArrayBufferRecord; }
+            result.value = Uint8ArrayRecord { buffer: buffer, byte_offset: offset, byte_length: length, length_tracking: tracking, owner: owner };
             return result;
         }
         fn fs_uint8array_from_object(source: anyref, prototype: anyref, kind: i32) -> Object {
@@ -24933,6 +24944,9 @@ pub fn generate_module() -> WatModule {
                 let existing_property: Property = property as Property;
                 if !ref_test!(existing_property.value, AccessorMethod) {
                     existing_property.value = AccessorMethod { get: null, set: null };
+                    // A data record became an accessor in place: global
+                    // records (src/global_records.rs) hold data records only.
+                    fs_global_read_epoch += 1;
                     existing_property.flags = PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE;
                 }
                 let accessor: AccessorMethod = existing_property.value as AccessorMethod;
@@ -24960,6 +24974,9 @@ pub fn generate_module() -> WatModule {
                 let existing_property: Property = property as Property;
                 if !ref_test!(existing_property.value, AccessorMethod) {
                     existing_property.value = AccessorMethod { get: null, set: null };
+                    // A data record became an accessor in place: global
+                    // records (src/global_records.rs) hold data records only.
+                    fs_global_read_epoch += 1;
                     existing_property.flags = PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE;
                 }
                 let accessor: AccessorMethod = existing_property.value as AccessorMethod;
@@ -24988,6 +25005,9 @@ pub fn generate_module() -> WatModule {
                 let existing_property: Property = property as Property;
                 if !ref_test!(existing_property.value, AccessorMethod) {
                     existing_property.value = AccessorMethod { get: null, set: null };
+                    // A data record became an accessor in place: global
+                    // records (src/global_records.rs) hold data records only.
+                    fs_global_read_epoch += 1;
                     existing_property.flags = PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE;
                 }
                 let accessor: AccessorMethod = existing_property.value as AccessorMethod;
@@ -25016,6 +25036,9 @@ pub fn generate_module() -> WatModule {
                 let existing_property: Property = property as Property;
                 if !ref_test!(existing_property.value, AccessorMethod) {
                     existing_property.value = AccessorMethod { get: null, set: null };
+                    // A data record became an accessor in place: global
+                    // records (src/global_records.rs) hold data records only.
+                    fs_global_read_epoch += 1;
                     existing_property.flags = PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE;
                 }
                 let accessor: AccessorMethod = existing_property.value as AccessorMethod;
@@ -30034,6 +30057,9 @@ pub fn generate_module() -> WatModule {
                                 }
                                 // Inherited: another site may have recorded
                                 // the chain for this shape and prototype.
+                                let direct: anyref = fs_read_chain_direct(object, shape.id + 1, name, site);
+                                if !ref_test!(direct, Number) { return direct; }
+                                if !((direct as Number) == fs_inherited_miss) { return direct; }
                                 if fs_chain_lookup(object, shape.id + 1, name, site) > 0 {
                                     let shared: anyref = fs_read_inherited_at(object, name, site);
                                     if !ref_test!(shared, Number) { return shared; }
@@ -30179,6 +30205,71 @@ pub fn generate_module() -> WatModule {
             if mode == 257 { memory::<i32>[site + 20] = 1; memory::<i32>[site + 16] = 0; }
             else { memory::<i32>[site + 20] = mode; }
             return mode;
+        }
+
+        // A receiver of a shape the site did not record (a polymorphic
+        // site: `this.task.run()` in richards), by the chain cache's record
+        // for its shape, first prototype and `name` (fs_watch_levels): while
+        // the epoch holds, the record proves the shape lacks `name` and
+        // every recorded level is as it was, so the holder's live entry at
+        // the recorded hint is read directly (or undefined for a chain that
+        // lacks `name`). The record is copied to the cell as fs_chain_lookup
+        // and fs_cache_compact_holder would, without their calls and the
+        // general inherited read. fs_inherited_miss for anything else.
+        fn fs_read_chain_direct(object: Object, shape_word: i32, name: i32, site: i32) -> anyref {
+            if fs_watch_epoch <= 0 { return fs_inherited_miss; }
+            let first: anyref = object.own_prototype;
+            if !ref_test!(first, Object) { return fs_inherited_miss; }
+            let identity: i32 = (first as Object).identity;
+            if (identity & FS_MAP_WATCHED) == 0 { return fs_inherited_miss; }
+            let id: i32 = identity & FS_MAP_ID_MASK;
+            let entry: i32 = fs_chain_entry(shape_word, id, name);
+            if memory::<i32>[entry] != shape_word || memory::<i32>[entry + 4] != id { return fs_inherited_miss; }
+            if memory::<i32>[entry + 8] != name || memory::<i32>[entry + 12] != fs_watch_epoch { return fs_inherited_miss; }
+            let mode: i32 = memory::<i32>[entry + 16];
+            let hint: i32 = memory::<i32>[entry + 20];
+            let value: anyref = null;
+            let shape_mark: i32 = fs_watch_epoch;
+            if mode >= 512 {
+                if mode >= 1024 { return fs_inherited_miss; }
+            } else {
+                if mode <= 256 { return fs_inherited_miss; }
+                let current: anyref = first;
+                let level: i32 = 257;
+                while level < mode {
+                    current = (current as Object).own_prototype;
+                    if !ref_test!(current, Object) { return fs_inherited_miss; }
+                    level += 1;
+                }
+                let holder: Object = current as Object;
+                if !ref_test!(holder.value, null) { return fs_inherited_miss; }
+                let held: PropertyMap = holder;
+                if hint >= held.size { return fs_inherited_miss; }
+                let held_shape: Nullable<PropertyShape> = held.shape;
+                if !ref_test!(held_shape, null) {
+                    let keys: I32Array = (held_shape as PropertyShape).keys;
+                    if keys[hint] != name { return fs_inherited_miss; }
+                    let values: PropertyValuesArray = held.values;
+                    value = values[hint];
+                    if ref_test!(value, AccessorMethod) { return fs_inherited_miss; }
+                    if mode == 257 { shape_mark = (held_shape as PropertyShape).id + 1; }
+                } else {
+                    let entries: PropertyEntriesArray = held.entries;
+                    let property: Property = fs_live_entry(entries[hint]);
+                    if property.key != name { return fs_inherited_miss; }
+                    if (property.flags & (PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) != 0 { return fs_inherited_miss; }
+                    value = property.value;
+                    if mode == 257 { shape_mark = 0; }
+                }
+            }
+            memory::<i32>[site + 4] = hint;
+            memory::<i32>[site + 8] = shape_word;
+            memory::<i32>[site + 12] = id;
+            memory::<i32>[site + 16] = shape_mark;
+            // A direct prototype's holder needs no chain: the site's
+            // cheapest record (mode 1) validates it on every read.
+            if mode == 257 { memory::<i32>[site + 20] = 1; } else { memory::<i32>[site + 20] = mode; }
+            return value;
         }
 
         // Whether the chain recorded at `site` (fs_watch_chain) still holds
@@ -31755,6 +31846,61 @@ pub fn generate_module() -> WatModule {
         }
 
         fn get_property_or_array_value(target: anyref, prop_name: anyref) -> anyref {
+            // A Number key on an Array or typed array, the common computed
+            // reads (`a[i]`, `heap32[p >> 2]`): neither receiver is null or
+            // undefined, and a Number's property key is its canonical numeric
+            // index, so these skip the receiver check and key conversion.
+            // Only these paths are in this entry: with the general body's
+            // live values its frame saved five callee-saved registers and
+            // spilled on every element read.
+            if ref_test!(prop_name, Number) {
+                // Numeric in-bounds indices need no property-key conversion. Check
+                // the range before this path's i32 conversion. Other keys retain
+                // the generic runtime's behavior and compatibility limits.
+                if ref_test!(target, Array) {
+                    let fast_array: Array = target as Array;
+                    let fast_index: f64 = (prop_name as Number).value;
+                    if fast_index >= 0.0 && fast_index < fast_array.length as f64 && fast_index == floor!(fast_index) {
+                        let fast_numbers: Nullable<F64Array> = fast_array.numbers;
+                        if !ref_test!(fast_numbers, null) {
+                            let fast_stored: Nullable<F64Array> = fast_numbers;
+                            let fast_number: f64 = fast_stored[fast_index as i32];
+                            if !fs_is_number_hole(fast_number) { return new_number(fast_number); }
+                            if fs_array_plain_hole_safe(fast_array) { return null; }
+                            return fs_apply_get_index(target, fast_index as i32);
+                        }
+                        let fast_data: AnyrefArray = fast_array.array;
+                        let fast_value: anyref = fast_data[fast_index as i32];
+                        if is_empty(fast_value) {
+                            if fs_array_plain_hole_safe(fast_array) { return null; }
+                            return fs_apply_get_index(target, fast_index as i32);
+                        }
+                        return fast_value;
+                    }
+                    let dense_limit: f64 = 2147483647.0;
+                    if fast_index >= 0.0 && fast_index < dense_limit && fast_index == floor!(fast_index) {
+                        return get_array_element(target, fast_index as i32);
+                    }
+                }
+                if ref_test!(target, Object) {
+                    let typed: anyref = (target as Object).value;
+                    if ref_test!(typed, Uint8ArrayRecord) {
+                        // As fs_get_numeric_index: a non-NaN fast result is an
+                        // element; NaN and BigInt kinds take the general path.
+                        let view: Uint8ArrayRecord = typed as Uint8ArrayRecord;
+                        let typed_index: f64 = (prop_name as Number).value;
+                        if view.length_tracking & 776 == 0 {
+                            let typed_number: f64 = fs_typedarray_get_f64_fast(view, typed_index);
+                            if typed_number == typed_number { return new_number(typed_number); }
+                        }
+                        if view.length_tracking & 8 == 0 { return fs_uint8array_get_index(view, typed_index); }
+                    }
+                }
+            }
+            return fs_get_property_or_array_value_general(target, prop_name);
+        }
+
+        fn fs_get_property_or_array_value_general(target: anyref, prop_name: anyref) -> anyref {
             // A plain Object read by a name (`table[key]`): the ordinary walk
             // with the key's name offset.
             if ref_test!(target, Object) {
@@ -31800,34 +31946,6 @@ pub fn generate_module() -> WatModule {
             // they must never enter numeric-index conversion.
             if ref_test!(prop_name, Symbol) {
                 return get_property_value_sym(target, prop_name as Symbol);
-            }
-            // Numeric in-bounds indices need no property-key conversion. Check
-            // the range before this path's i32 conversion. Other keys retain
-            // the generic runtime's behavior and compatibility limits.
-            if ref_test!(target, Array) && ref_test!(prop_name, Number) {
-                let fast_array: Array = target as Array;
-                let fast_index: f64 = (prop_name as Number).value;
-                if fast_index >= 0.0 && fast_index < fast_array.length as f64 && fast_index == floor!(fast_index) {
-                    let fast_numbers: Nullable<F64Array> = fast_array.numbers;
-                    if !ref_test!(fast_numbers, null) {
-                        let fast_stored: Nullable<F64Array> = fast_numbers;
-                        let fast_number: f64 = fast_stored[fast_index as i32];
-                        if !fs_is_number_hole(fast_number) { return new_number(fast_number); }
-                        if fs_array_plain_hole_safe(fast_array) { return null; }
-                        return fs_apply_get_index(target, fast_index as i32);
-                    }
-                    let fast_data: AnyrefArray = fast_array.array;
-                    let fast_value: anyref = fast_data[fast_index as i32];
-                    if is_empty(fast_value) {
-                        if fs_array_plain_hole_safe(fast_array) { return null; }
-                        return fs_apply_get_index(target, fast_index as i32);
-                    }
-                    return fast_value;
-                }
-                let dense_limit: f64 = 2147483647.0;
-                if fast_index >= 0.0 && fast_index < dense_limit && fast_index == floor!(fast_index) {
-                    return get_array_element(target, fast_index as i32);
-                }
             }
             // `s[i]`: a string's unit at an integral Number index in range
             // is its own element, a one-unit string.
@@ -32605,6 +32723,14 @@ pub fn generate_module() -> WatModule {
         // watched chain (fs_watch_chain, mode 512 + levels) proving that no
         // prototype has the name: no setter, read-only or Proxy intercepts
         // the store, so it is the shape's transition by `name`.
+        // A compact receiver's store that is not to an existing own slot at
+        // the cell's hint: set_property_value_at's add path and miss, without
+        // its receiver test, for a unit's own store entry (src/lookups.rs
+        // local_store_entry). src/lookups.rs site_paths replaces this stub.
+        fn fs_set_property_add_at(object: Object, shape: PropertyShape, name: i32, value: anyref, site: i32) {
+            set_property_value_miss(object, name, value, site);
+        }
+
         fn set_property_value_miss(target: anyref, name: i32, value: anyref, site: i32) {
             if fs_lookup_cache_enabled {
                 if ref_test!(target, Object) {
@@ -32663,6 +32789,11 @@ pub fn generate_module() -> WatModule {
                                 return;
                             }
                         } else {
+                            // Store sites leave offset 24 to this mark: a
+                            // dictionary receiver, whose stores an inline
+                            // compact store (src/lookups.rs inline_store_at)
+                            // then leaves to this call at once.
+                            memory::<i32>[site + 24] = -1;
                             // An existing writable data property of a dictionary
                             // through the site's entry hint.
                             let hint: i32 = memory::<i32>[site];
@@ -38922,7 +39053,7 @@ pub fn generate_module() -> WatModule {
             let result: Object = create_object();
             result.own_prototype = fs_binary_prototype(meta, global_dataview_prototype);
             // A shared buffer only grows, so the checks above still hold.
-            result.value = DataViewRecord { buffer: buffer as Object, byte_offset: offset, byte_length: view_length, length_tracking: tracking | 8 };
+            result.value = DataViewRecord { buffer: buffer as Object, byte_offset: offset, byte_length: view_length, length_tracking: tracking | 8, owner: null };
             return result;
         }
 

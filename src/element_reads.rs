@@ -127,6 +127,8 @@ pub(crate) fn function(name: &str) -> WatFunction {
     function.add_local_exact("$value", T::Anyref);
     function.add_local_exact("$array", T::r#ref("$Array"));
     function.add_local_exact("$view", T::r#ref("$Uint8ArrayRecord"));
+    // Int32 consumers prioritize typed views; ordinary split reads keep Arrays
+    // first to avoid penalizing numeric Array kernels.
     // Cast branches keep the successful reference on the stack. In particular,
     // a typed read does not repeat Object/record tests in an intermediary helper.
     // Array lengths fit in signed i32: the unsigned bound rejects negative and
@@ -143,21 +145,76 @@ pub(crate) fn function(name: &str) -> WatFunction {
          end
          struct.get $Number $value local.set $index"
     };
+    // Most Number elements fit below 2^63. Inline ToInt32 here instead
+    // of crossing to the imported runtime conversion on every Array/float
+    // read. The shared helper keeps modulo behavior for larger/nonfinite values.
+    let int32_finish = "local.tee $number f64.abs f64.const 9223372036854775808 f64.lt
+         if
+           local.get $number i64.trunc_f64_s i32.wrap_i64 f64.convert_i32_s return
+         end
+         local.get $number call $fs_number_to_int32 f64.convert_i32_s return";
     let finish = if int32 {
-        "call $fs_number_to_int32 f64.convert_i32_s return"
+        int32_finish
     } else {
         "ref.null any return"
     };
     let linear = if int32 {
         crate::linear_buffers::int32_body().to_owned()
     } else {
-        crate::linear_buffers::number_load_body("ref.null any return")
+        crate::linear_buffers::number_load_body("ref.null any return", false)
     };
+    // Integer storage can reject all non-integer kinds in one guard. Only
+    // after that direct load declines do we distinguish ordinary Number
+    // views from BigInt/DataView records for the shared numeric fallback.
+    let kind_guard = "local.get $flags i32.const 776 i32.and br_if $miss";
+    let kind_guard_before = if int32 { "" } else { kind_guard };
+    let kind_guard_after = if int32 { kind_guard } else { "" };
     let original = if index { "$fs_get_numeric_index" } else { "$get_property_or_array_value" };
-    function.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
-        "block $miss
-           {key}
-           block $not_array
+    let typed_finish = if int32 {
+        int32_finish
+    } else {
+        "local.tee $number local.get $number f64.ne br_if $miss
+             local.get $number ref.null any return"
+    };
+    // Borrow format fragments; render once into the final body rather than
+    // allocating two temporary Strings for every generated helper.
+    let typed = format_args!("           block $not_object
+             block $object_case (result (ref $Object))
+               local.get $target br_on_cast $object_case anyref (ref $Object)
+               drop br $not_object
+             end
+             struct.get $Object $value
+             block $record_case (param anyref) (result (ref $Uint8ArrayRecord))
+               br_on_cast $record_case anyref (ref $Uint8ArrayRecord)
+               drop br $miss
+             end
+             local.tee $view struct.get $Uint8ArrayRecord $length_tracking local.set $flags
+             {kind_guard_before}
+             {linear}
+             {kind_guard_after}
+             local.get $view local.get $index call $fs_typedarray_get_f64_fast
+             {typed_finish}
+           end
+");
+    // A boxed non-Number cell can flow straight to the existing result
+    // coercion; rereading the Array through the general helper repeats work.
+    // Check mutable realm/prototype state at the read itself. No cache or
+    // helper call is needed for a missing own element of a pristine Array.
+    let missing_finish = if int32 { "return" } else { "i32.const 7300731 ref.i31 return" };
+    let boxed_hole = crate::linear_buffers::BOXED_HOLE_TEST;
+    let missing_guard = "local.get $i i32.const 0 i32.lt_s br_if $miss
+             global.get $fs_array_indexed_prototype_clean i32.eqz br_if $miss
+             local.get $array struct.get $Array $properties ref.is_null i32.eqz br_if $miss
+             global.get $global_array_prototype br_on_null $miss
+             local.get $array struct.get $Array $own_prototype
+             block $plain_array_prototype (param anyref) (result (ref $Object))
+               br_on_cast $plain_array_prototype anyref (ref $Object)
+               drop br $miss
+             end
+             ref.eq i32.eqz br_if $miss";
+    // The extra reference parameter makes inline hole guards spill a saved
+    // register in key readers (Crypto +0.5%). Keep their compact Array path.
+    let general_array = format_args!("           block $not_array
              block $array_case (result (ref $Array))
                local.get $target br_on_cast $array_case anyref (ref $Array)
                drop br $not_array
@@ -180,29 +237,59 @@ pub(crate) fn function(name: &str) -> WatFunction {
              end
              struct.get $Number $value {finish}
            end
-           block $object_case (result (ref $Object))
-             local.get $target br_on_cast $object_case anyref (ref $Object)
-             drop br $miss
+");
+    let indexed_array = format_args!("           block $not_array
+             block $array_case (result (ref $Array))
+               local.get $target br_on_cast $array_case anyref (ref $Array)
+               drop br $not_array
+             end
+             local.set $array
+             local.get $index i32.trunc_sat_f64_s local.tee $i
+             f64.convert_i32_s local.get $index f64.ne br_if $miss
+             block $array_hole
+             local.get $i local.get $array struct.get $Array $length i32.ge_u br_if $array_hole
+             block $boxed_array
+               local.get $array struct.get $Array $numbers br_on_null $boxed_array
+               local.get $i array.get $F64Array local.tee $number
+               i64.reinterpret_f64 i64.const {ARRAY_HOLE} i64.eq br_if $array_hole
+               local.get $number {finish}
+             end
+             block $boxed_number (result (ref $Number))
+               local.get $array struct.get $Array $array
+               local.get $i array.get $AnyrefArray
+               br_on_cast $boxed_number anyref (ref $Number)
+               local.tee $value {boxed_hole} br_if $array_hole
+               local.get $value br $read_result
+             end
+             struct.get $Number $value {finish}
+             end
+             {missing_guard}
+             f64.const 0 {missing_finish}
            end
-           struct.get $Object $value
-           block $record_case (param anyref) (result (ref $Uint8ArrayRecord))
-             br_on_cast $record_case anyref (ref $Uint8ArrayRecord)
-             drop br $miss
-           end
-           local.tee $view struct.get $Uint8ArrayRecord $length_tracking local.tee $flags
-           i32.const 776 i32.and br_if $miss
-           {linear}
-           local.get $view local.get $index call $fs_typedarray_get_f64_fast
-           {typed_finish}
+");
+    let array = if index { &indexed_array } else { &general_array };
+    let (first, second) = if int32 { (&typed, array) } else { (array, &typed) };
+    let result_start = if index { "block $read_result (result anyref)" } else { "" };
+    let result_end = if index { "end" } else { "" };
+    // Formatting borrowed fragments writes their pieces incrementally. Reserve
+    // the fixed dispatch text plus variable fragments once, avoiding geometric
+    // buffer growth and copies while generating each unit's helper.
+    use std::fmt::Write as _;
+    let mut body = String::with_capacity(
+        2500 + key.len() + linear.len() + 2 * finish.len() + typed_finish.len()
+            + if index { missing_guard.len() + boxed_hole.len() + missing_finish.len() } else { 0 },
+    );
+    write!(body,
+        "{result_start}
+         block $miss
+           {key}
+           {first}
+           {second}
          end
-         local.get $target local.get $key call {original}",
-        typed_finish = if int32 {
-            "call $fs_number_to_int32 f64.convert_i32_s return"
-        } else {
-            "local.tee $number local.get $number f64.ne br_if $miss
-             local.get $number ref.null any return"
-        }
-    ))));
+         local.get $target local.get $key call {original}
+         {result_end}",
+    ).expect("format element dispatch");
+    function.add_instruction(W::Identifier(crate::allocator::flat_body(&body)));
     if int32 {
         // Keep zero construction visible to constant-number pooling.
         function.add_instructions(vec![

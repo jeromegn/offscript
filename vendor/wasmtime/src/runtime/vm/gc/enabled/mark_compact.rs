@@ -79,6 +79,7 @@ const _: () = {
 /// and before marking them: a mark reads the header (the object's size and
 /// trace information), usually a cache miss on a large heap.
 const PREFETCH_DEPTH: usize = 8;
+const _: () = assert!(PREFETCH_DEPTH.is_power_of_two());
 
 /// Tracing prefetches only in heaps whose objects span at least this many
 /// bytes: on splay (269 MB) it shortens collections by about 12%, while on
@@ -149,8 +150,10 @@ struct SweepPolicy {
     /// Check every incremental marking against a full marking from the
     /// roots (`FERROSCRIPT_GC_VERIFY=1`).
     verify: bool,
-    /// Prefetch referents while tracing (`FERROSCRIPT_GC_PREFETCH=0`: no).
-    prefetch: bool,
+    /// Prefetch referents while tracing heaps whose objects span at least
+    /// this many bytes (`PREFETCH_MIN_HEAP`; `FERROSCRIPT_GC_PREFETCH_MIN`;
+    /// `FERROSCRIPT_GC_PREFETCH=0`: never).
+    prefetch_min_heap: u32,
     /// Print a line per full collection to stderr (`FERROSCRIPT_GC_LOG=1`);
     /// `=2` also prints one per pause of any kind (`log_pause`).
     log: bool,
@@ -170,7 +173,7 @@ fn sweep_policy() -> SweepPolicy {
         slice_bytes: SLICE_BYTES,
         defer_every: 0,
         verify: false,
-        prefetch: true,
+        prefetch_min_heap: PREFETCH_MIN_HEAP,
         log: false,
         log_pauses: false,
         mark_start_divisor: MARK_START_DIVISOR,
@@ -197,7 +200,15 @@ fn sweep_policy() -> SweepPolicy {
                 _ => {}
             }
             policy.verify = std::env::var("FERROSCRIPT_GC_VERIFY").as_deref() == Ok("1");
-            policy.prefetch = std::env::var("FERROSCRIPT_GC_PREFETCH").as_deref() != Ok("0");
+            if let Some(bytes) = std::env::var("FERROSCRIPT_GC_PREFETCH_MIN")
+                .ok()
+                .and_then(|v| v.parse::<u32>().ok())
+            {
+                policy.prefetch_min_heap = bytes;
+            }
+            if std::env::var("FERROSCRIPT_GC_PREFETCH").as_deref() == Ok("0") {
+                policy.prefetch_min_heap = u32::MAX;
+            }
             let log = std::env::var("FERROSCRIPT_GC_LOG");
             policy.log = matches!(log.as_deref(), Ok("1" | "2"));
             policy.log_pauses = log.as_deref() == Ok("2");
@@ -1738,13 +1749,13 @@ struct Marker<'h> {
     stack: &'h mut Vec<u32>,
     /// Incremental marking's object starts (empty otherwise).
     starts: &'h mut [u64],
-    /// Inside the tracing loops: references whose headers are being
-    /// prefetched, marked when `PREFETCH_DEPTH` newer ones follow or the
-    /// loop ends (`prefetching`).
+    /// Inside the prefetching tracing loops (`Prefetcher`): references
+    /// whose headers are being prefetched, marked when `PREFETCH_DEPTH`
+    /// newer ones follow or the loop ends: a ring whose empty entries are 0
+    /// (never a queued reference), so queueing needs no length. `fifo_head`
+    /// only grows; it is masked on use, so indexing needs no bounds check.
     fifo: [u32; PREFETCH_DEPTH],
     fifo_head: usize,
-    fifo_len: usize,
-    prefetching: bool,
 }
 
 impl<'h> Marker<'h> {
@@ -1769,8 +1780,6 @@ impl<'h> Marker<'h> {
             starts,
             fifo: [0; PREFETCH_DEPTH],
             fifo_head: 0,
-            fifo_len: 0,
-            prefetching: false,
         }
     }
 
@@ -1785,23 +1794,24 @@ impl<'h> Marker<'h> {
             use core::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
             _mm_prefetch::<_MM_HINT_T0>(self.heap.base.wrapping_add(r as usize) as *const i8);
         }
-        if self.fifo_len < PREFETCH_DEPTH {
-            self.fifo[(self.fifo_head + self.fifo_len) % PREFETCH_DEPTH] = r;
-            self.fifo_len += 1;
+        let head = self.fifo_head;
+        self.fifo_head = head.wrapping_add(1);
+        let oldest = mem::replace(&mut self.fifo[head & (PREFETCH_DEPTH - 1)], r);
+        if oldest == 0 {
             return Ok(());
         }
-        let oldest = mem::replace(&mut self.fifo[self.fifo_head], r);
-        self.fifo_head = (self.fifo_head + 1) % PREFETCH_DEPTH;
         self.mark(oldest)
     }
 
     /// Mark every queued reference.
     fn flush(&mut self) -> Result<()> {
-        while self.fifo_len != 0 {
-            let r = self.fifo[self.fifo_head];
-            self.fifo_head = (self.fifo_head + 1) % PREFETCH_DEPTH;
-            self.fifo_len -= 1;
-            self.mark(r)?;
+        for _ in 0..PREFETCH_DEPTH {
+            let head = self.fifo_head;
+            self.fifo_head = head.wrapping_add(1);
+            let r = mem::take(&mut self.fifo[head & (PREFETCH_DEPTH - 1)]);
+            if r != 0 {
+                self.mark(r)?;
+            }
         }
         Ok(())
     }
@@ -1842,14 +1852,20 @@ impl<'h> Marker<'h> {
         deferred: &mut Vec<u32>,
         defer_every: u32,
     ) -> Result<bool> {
-        self.prefetching = sweep_policy().prefetch && self.heap.end >= PREFETCH_MIN_HEAP;
-        let result = self.drain_slice_inner(budget, offsets, deferred, defer_every);
-        self.prefetching = false;
-        result?;
+        if self.prefetches() {
+            self.drain_slice_inner::<true>(budget, offsets, deferred, defer_every)?;
+        } else {
+            self.drain_slice_inner::<false>(budget, offsets, deferred, defer_every)?;
+        }
         Ok(!self.stack.is_empty())
     }
 
-    fn drain_slice_inner(
+    /// Whether the tracing loops prefetch (`Prefetcher`).
+    fn prefetches(&self) -> bool {
+        self.heap.end >= sweep_policy().prefetch_min_heap
+    }
+
+    fn drain_slice_inner<const PREFETCH: bool>(
         &mut self,
         budget: u64,
         offsets: &crate::hash_map::HashMap<u32, Box<[u32]>>,
@@ -1860,10 +1876,10 @@ impl<'h> Marker<'h> {
         let mut count = 0u32;
         while traced < budget {
             let Some(at) = self.stack.pop() else {
-                if self.fifo_len == 0 {
+                self.flush()?;
+                if self.stack.is_empty() {
                     return Ok(());
                 }
-                self.flush()?;
                 continue;
             };
             count = count.wrapping_add(1);
@@ -1874,7 +1890,12 @@ impl<'h> Marker<'h> {
             let heap = self.heap;
             let object = heap.object(at)?;
             traced += u64::from(object.1);
-            if !for_each_gc_ref_slot_cached(&heap, at, object, offsets, self)? {
+            let traced_all = if PREFETCH {
+                for_each_gc_ref_slot_cached(&heap, at, object, offsets, &mut Prefetcher(self))?
+            } else {
+                for_each_gc_ref_slot_cached(&heap, at, object, offsets, self)?
+            };
+            if !traced_all {
                 deferred.push(at);
             }
         }
@@ -1912,10 +1933,26 @@ impl<'h> Marker<'h> {
         if raw == 0 || raw & VMGcRef::I31_REF_DISCRIMINANT != 0 {
             return Ok(());
         }
-        if self.prefetching {
-            return self.enqueue(raw);
-        }
         self.mark(raw)
+    }
+
+    /// `mark_slot`, queueing the referent behind a prefetch (`enqueue`).
+    #[inline(always)]
+    fn prefetch_slot(&mut self, field: u32) -> Result<()> {
+        // Safety: as in `mark_slot`.
+        let raw = unsafe { self.heap.read_in_object(field) };
+        if raw == 0 || raw & VMGcRef::I31_REF_DISCRIMINANT != 0 {
+            return Ok(());
+        }
+        // A referent already marked (often one many objects share) needs
+        // neither a prefetch nor a place in the ring. `mark` checks `raw`.
+        let granule = (raw >> GRANULE_SHIFT) as usize;
+        if let Some(bits) = self.live.get(granule / BLOCK_GRANULES) {
+            if bits >> (granule % BLOCK_GRANULES) & 1 != 0 {
+                return Ok(());
+            }
+        }
+        self.enqueue(raw)
     }
 
     /// Trace up to `budget` objects from the mark stack. Returns whether
@@ -1926,25 +1963,50 @@ impl<'h> Marker<'h> {
         trace_infos: &mut TraceInfos,
         trace_state: &mut GcStoreTraceState<'_>,
     ) -> Result<bool> {
-        self.prefetching = sweep_policy().prefetch && self.heap.end >= PREFETCH_MIN_HEAP;
-        let result = (|| {
-            for _ in 0..budget {
-                let Some(at) = self.stack.pop() else {
-                    if self.fifo_len == 0 {
-                        return Ok(());
-                    }
-                    self.flush()?;
-                    continue;
-                };
-                let heap = self.heap;
-                let object = heap.object(at)?;
+        if self.prefetches() {
+            self.drain_inner::<true>(budget, trace_infos, trace_state)?;
+        } else {
+            self.drain_inner::<false>(budget, trace_infos, trace_state)?;
+        }
+        Ok(!self.stack.is_empty())
+    }
+
+    fn drain_inner<const PREFETCH: bool>(
+        &mut self,
+        budget: usize,
+        trace_infos: &mut TraceInfos,
+        trace_state: &mut GcStoreTraceState<'_>,
+    ) -> Result<()> {
+        for _ in 0..budget {
+            let Some(at) = self.stack.pop() else {
+                self.flush()?;
+                if self.stack.is_empty() {
+                    return Ok(());
+                }
+                continue;
+            };
+            let heap = self.heap;
+            let object = heap.object(at)?;
+            if PREFETCH {
+                let mut prefetcher = Prefetcher(self);
+                let visitor = &mut prefetcher;
+                for_each_gc_ref_slot(&heap, at, object, trace_infos, trace_state, visitor)?;
+            } else {
                 for_each_gc_ref_slot(&heap, at, object, trace_infos, trace_state, self)?;
             }
-            self.flush()
-        })();
-        self.prefetching = false;
-        result?;
-        Ok(!self.stack.is_empty())
+        }
+        self.flush()
+    }
+}
+
+/// Marks through the prefetch ring (`Marker::enqueue`): the visitor of the
+/// prefetching tracing loops, which flush the ring when they end.
+struct Prefetcher<'m, 'h>(&'m mut Marker<'h>);
+
+impl SlotVisitor for Prefetcher<'_, '_> {
+    #[inline(always)]
+    fn visit(&mut self, field: u32) -> Result<()> {
+        self.0.prefetch_slot(field)
     }
 }
 

@@ -417,10 +417,10 @@ mod tests {
         local.get $kind
         if (result anyref)
           global.get $test_view_buffer ref.as_non_null
-          i32.const 0 i32.const 0 i32.const 8 struct.new $DataViewRecord
+          i32.const 0 i32.const 0 i32.const 8 ref.null $ArrayBufferRecord struct.new $DataViewRecord
         else
           global.get $test_view_buffer ref.as_non_null
-          i32.const 0 i32.const 0 i32.const 0 struct.new $Uint8ArrayRecord
+          i32.const 0 i32.const 0 i32.const 0 ref.null $ArrayBufferRecord struct.new $Uint8ArrayRecord
         end
         drop local.get $i i32.const 1 i32.add local.set $i br $again
       end end)

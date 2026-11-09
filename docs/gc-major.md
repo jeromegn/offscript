@@ -1,12 +1,8 @@
 # Cheaper and shorter major collections (lane gc-major)
 
-The generational collector (docs/gc-generational.md) spends most of its time
-on splay-like programs in full collections: the nursery stops when most of
-what it allocates survives, so every collection marks and slides the whole
-heap (main 8b7618cf, Splay: `MarkCompactCollection` marking 12.8% and
-`slide_popcnt` 12.1% of all instructions, minor collections 0.44%).
-SplayLatency, the RMS of splay's pauses, was our worst Zoo score against
-QuickJS-NG (0.38 to 0.53 times).
+Splay-like programs spend most GC time in full collections (the nursery
+stops when most of it survives); SplayLatency, the RMS of splay's pauses, is
+our worst Zoo score against QuickJS-NG (0.38 to 0.53 times).
 
 ## Step 1: sweep instead of compacting (implemented)
 
@@ -18,14 +14,11 @@ collections follow (they need a dense old space and a crossing map), when a
 collection was requested (`request_full_collection`), or when the runs hold
 less than 75% of the free bytes (`SWEEP_MIN_USABLE_PERCENT`).
 
-**Allocation.** Compiled code bump-allocates up to the space's end (the
-current run's end). The slow path (`allocate_in_holes`) moves to the next run
-with room among the next 64 (or the top run); an object over 4 KiB is carved
-from such a run. A grown heap extends the top run. **State**:
-`MarkCompactHeap::holes` (runs with `start`, `next`, `end`) exists between a
-sweep and the next compaction; the mark bitmap describes the kept objects, so
-`walk_objects` visits marked objects plus each run's allocated prefix.
-**Growth** uses the marked bytes. Peak RSS unchanged (289 against 290 MB).
+**Allocation** bump-allocates to the current run's end; the slow path
+(`allocate_in_holes`) moves to the next run with room among the next 64 (or
+the top run), carving objects over 4 KiB. `MarkCompactHeap::holes` exists
+between a sweep and the next compaction; `walk_objects` visits marked
+objects plus each run's allocated prefix. Growth uses the marked bytes.
 
 **Knobs** (read once per process): `FERROSCRIPT_GC_SWEEP=0` never sweeps;
 `=1` (stress) sweeps whenever allowed, stops the nursery after every minor
@@ -47,127 +40,121 @@ up to 32 (`Nursery::note_full`); a retry that keeps the nursery resets it.
 ## Step 3: incremental marking (implemented, opt-in)
 
 `FERROSCRIPT_GC_INCREMENTAL=1` marks a swept generational heap that kept at
-least 4 MiB incrementally. It stays off by default: it costs splay about 13%
-more instructions (below), which the Zoo gate (5%) would reject; it lowers
-splay's RMS by 45% on a quiet core. Design
-(`IncrementalMark`, `StartMarking`, `mark_slice`, `finish_incremental_marking`):
+least 4 MiB incrementally; off by default (below). Code: `IncrementalMark`,
+`StartMarking`, `mark_slice`, `finish_incremental_marking`.
 
 - **Trigger**: the space's end is capped 256 KiB (`SLICE_BYTES`) above the
-  bump pointer so compiled code takes the slow path regularly. Marking starts
-  when the free space left is a fifth of what the sweep freed
-  (`MARK_START_DIVISOR`, `FERROSCRIPT_GC_MARK_START=N`), or `2 * live / 8 +
-  8 slices` if more: it sets `collect_due`, and the next `gc_alloc_raw`
-  libcall (`GcHeap::collection_due()`) runs a store collection first.
-- **Start**: that collection clears the cards and marks the roots (with an
-  object-start bitmap, `starts`), and returns.
-- **Slices** (allocation slow paths, **paced**: one per 256 KiB allocated,
-  measured with `allocated_bytes`): mark and queue the objects allocated
-  before the previous slice, clear the cards inside them, and trace
+  bump pointer so compiled code takes the slow path. Marking starts when the
+  free space left is a fifth of what the sweep freed (`MARK_START_DIVISOR`,
+  `FERROSCRIPT_GC_MARK_START=N`), or `2 * live / 8 + 8 slices` if more, by
+  setting `collect_due` (the next `gc_alloc_raw` libcall collects first).
+- **Start**: clear the cards, mark the roots (object-start bitmap `starts`).
+- **Slices**, one per 256 KiB allocated: mark and queue the objects
+  allocated before the previous slice, clear their cards, trace
   `(live + free) / (75% of free)` times the bytes allocated
-  (`MARK_FINISH_PERCENT`; free and live at the start), without the store's
-  trace state (out-of-line trace infos from `ool_offsets`, else deferred to
-  the final pause). Then precleaning: one pass rescans dirty cards, 1024 a
-  slice; then `collect_due` asks for the final pause.
-- **Final pause**: mark the roots again, the remaining new objects and the
-  marked objects of dirty cards, trace the deferred objects, drain, then
-  sweep or compact. Incremental update with the generational card barrier;
-  objects allocated while marking runs survive the cycle (floating garbage),
-  so the growth decisions' live set (`major_live`, `live_for_growth`)
-  excludes them (up to half): otherwise splay's heap sometimes grew from 256
-  to 320 MiB when its counted live set crossed the 40% threshold.
-- **Nursery stops in one run** (`stop_nursery_in_one_run`, only while
-  incremental marking is enabled): when a minor collection stops the nursery
-  (survival over 60%), the dense heap becomes a swept heap with one run from
-  the first object (its allocated prefix is the old space; empty mark
-  bitmap), so the next full collection can mark incrementally. Before, the
-  full collection after every nursery retry was a 50 ms stop-the-world sweep.
-- **Growth stops** (`resize_space`, incremental marking enabled, old space
-  of at least 16 MiB, `GROWTH_STOP_MIN_OLD`): Wasmtime grows the heap before
-  collecting while it is under its growth target, and a grown heap gave the
-  new space to the non-empty nursery, so the old space had no room for a
-  minor collection and each growth step ended in a full compaction (splay's
-  setup: 45 to 88 ms each, no minor collection after the first three). When
-  survival is high (`Nursery::high_survival`, the last minors' share, kept
-  across full collections), the nursery now stops in place: two runs, the
-  old space and the nursery's objects up to the new capacity. The next full
-  collection marks incrementally (splay: 6 to 23 ms pauses). pdfjs stopped at
-  3.6 MiB ran 3 more full collections at 4% more peak RSS, hence the size
-  floor. `growth_stops` counts them; `FERROSCRIPT_GC_LOG=1` logs each.
+  (`MARK_FINISH_PERCENT`) without the store's trace state (out-of-line
+  trace infos from `ool_offsets`, else deferred); then precleaning rescans
+  dirty cards, 1024 a slice, then `collect_due` asks for the final pause.
+- **Final pause**: roots again, remaining new objects, marked objects of
+  dirty cards, deferred objects; drain; sweep or compact. Objects allocated
+  while marking survive the cycle, so growth's live set (`major_live`,
+  `live_for_growth`) excludes them (up to half).
+- **Nursery stops in one run** and **growth stops** (`resize_space`, old
+  space of at least `GROWTH_STOP_MIN_OLD`, 16 MiB), incremental only: a
+  stopping nursery becomes a swept heap so the next full collection can mark
+  incrementally, instead of 45 to 88 ms compactions in splay's setup.
 - `FERROSCRIPT_GC_VERIFY=1` re-marks from the roots after each incremental
   marking and fails (`WasmtimeBug`) on a missed live object.
 
-**Why pacing** (found with `FERROSCRIPT_GC_LOG=2`, whose pause lines carry
-epoch microseconds to match against `Date.now()`): splay's long samples held
-10 to 34 full-budget slices each, one per move to the next small free run,
-so marking finished within a few 15 ms SplayRuns: about one 50 ms pause.
-
-Splay fixed (below), release builds with the runtime precompiled per binary
-(a new binary's first run otherwise compiles the runtime: 40G more
-instructions and 100 MB more RSS). RMS is wall time (lower is better):
-earlier rows on unlocked CPUs 21 to 29, the last two paired on locked quiet
-CPUs 14 and 15 (3 rounds, swapped).
-
-| splay fixed | instructions | RMS | full (incremental) |
-| --- | ---: | ---: | ---: |
-| default (stop-the-world sweeps) | 62.51G | 48.5k | 26 (0) |
-| old incremental (main) | 65.5G | 42.1k | 29 (19) |
-| paced, start late (`MARK_START=100`) | 69.85G | 37.9k | 30 (24) |
-| paced, start at 1/5 | 70.46G | 35.9k | 30 (24) |
-| paced, start at 1/3 | 75.92G | 35.0k | 34 (29) |
-| quiet: default | 62.5 to 63.6G | 47.8k, 49.5k, 50.4k | 26 (0) |
-| quiet: incremental (1/5, growth stops) | 70.5 to 71.8G | 26.2k, 27.2k, 28.1k | 31 (28) |
-
-Quiet runs' longest samples: default 80 to 87 ms; incremental 38 to 51 ms
-(finals of the nursery retries' compactions). Peak RSS unchanged (293 to
-297 MB at best). pdfjs (deterministic Octane iterations): 89.8G in every
-mode, as main.
-
-Before growth stops (paced, 1/3), the longest pauses were the growth-phase
-compactions (45 to 88 ms), then finals of incremental compactions (nursery
-retries, 25 to 45 ms); slices are up to 4 ms (rarely 15). `drain_slice` traces as fast per byte as `drain` (27% of cycles
-either way); the extra instructions are extra cycles (floating garbage), new
-objects traced while marking, and precleaning (136k cards, 28k unpaced).
+Splay fixed, locked CPUs (RMS of pauses, lower is better): default 62.5
+to 63.6G instructions, RMS 47.8k to 50.4k; incremental 70.5 to 71.8G, RMS
+26.2k to 28.1k, longest pauses 38 to 51 ms (retries' compaction finals).
 
 ## Step 4: prefetching while tracing (implemented)
 
 `Marker::drain` and `drain_slice` prefetch each referent's header and mark it
 8 references later (`enqueue`, `flush`), for heaps of at least 128 MiB
 (`PREFETCH_MIN_HEAP`): splay's full collections about 12% shorter at 3% more
-instructions; binarytrees (81 MB, marked in address order) got slower.
+instructions; binarytrees (81 MB, marked in address order) got slower. The
+queue is a ring whose empty entries are 0, without a length (2026-11-09):
+splay fixed -0.3% instructions (62.08 to 61.92G, 61.21 to 61.00G).
+The prefetching loops are generic over prefetching (`Prefetcher` visitor:
+no per-field flag test; the ring head is masked, no bounds check): -0.7%
+(60.91-60.99G to 60.48-60.59G). They test the mark bit before queueing
+(`prefetch_slot`), so references to marked objects (shared shapes) skip
+the prefetch and the ring: -2.8% instructions (60.42-60.65G to
+58.77-58.82G) and summed full-collection time 1061-1132 ms to 954-1007 ms
+on locked CPU 15 (5 pairs; RMS 39.7-42.4k to 36.0-38.0k).
+
+## Step 5: bounded card rescans (implemented)
+
+Precleaning and the final rescan found a dirty card's objects with an
+unbounded next-set-bit scan of the object-start bitmap, which crossed whole
+free runs (megabytes of zero words) for every card in the current run's
+unseen part: `alloc_raw` was 2.9% of incremental splay's cycles.
+`next_marked_below` stops at the card's end. Splay fixed, incremental:
+70.56 to 70.86G down to 69.44G instructions (-1.6%); the default path is
+unchanged.
+
+## Why incremental marking stays opt-in (measured 2026-11-09)
+
+Zoo splay.js, locked CPU 15: incremental Splay about -15%, SplayLatency
+about +80%; the Zoo gate rejects a score more than 5% lower, so this is a
+user/gate decision. Incremental marking costs +36% (31 cycles instead of
+26, and the objects allocated while marking are traced too, since
+`struct.new`'s initializing stores have no barrier). **Recommendation:** a
+snapshot-at-the-beginning (deletion) barrier would let allocate-black
+objects go untraced; it changes compiled code's GC barrier. Threshold
+tuning cannot close the gap.
 
 ## Measurements
 
 Release builds, runtime precompiled per binary, instructions pinned to one of
-CPUs 20 to 29. **splay fixed** is the Zoo's splay.js with its runner replaced
-by `SplaySetup()`, 3000 `SplayRun()`s and `print("rms " + SplayRMS())` (RMS
-of the sample pauses, setup's included as in the Zoo; lower is better).
-Steps 1 and 2 against trunk 1fa5910c: splay fixed 64.89G to 59.95G (-7.6%),
-binarytrees 17 34.92G to 34.44G. Only splay sweeps among the Zoo programs.
+CPUs 20 to 29. **splay fixed** (target/gcm/splay-fixed.js) is the Zoo's
+splay.js running `SplaySetup()`, 3000 `SplayRun()`s and printing the RMS of
+the pause samples (setup included; lower is better). Steps 1 and 2 against
+trunk 1fa5910c: splay fixed -7.6% instructions, binarytrees 17 -1.4%. Only
+splay sweeps among the Zoo programs.
 
 ## Correctness checks
 
-- Stress `FERROSCRIPT_GC_SWEEP=1` (sweeps always, the nursery stops, in one
-  run, after every minor collection; incremental marking of every swept
-  heap, deferrals), also with `FERROSCRIPT_GC_MIN_HOLE=16` and
-  `FERROSCRIPT_GC_VERIFY=1`, and `FERROSCRIPT_GC_INCREMENTAL=1` with the
-  verifier: the Zoo's 15 programs (each verifies its result) in all three;
-  tests/js 593/593 under the stress mode with the verifier and under
-  incremental marking with the verifier; `cargo test --lib`: no failures.
+Default, `FERROSCRIPT_GC_SWEEP=1` (stress; also with
+`FERROSCRIPT_GC_MIN_HOLE=16`) and `FERROSCRIPT_GC_INCREMENTAL=1`, each with
+`FERROSCRIPT_GC_VERIFY=1`: the Zoo's 15 programs (each verifies its result;
+rerun for every marking change, target/gcm/stress.sh), tests/js 600/600
+under stress and `cargo test --lib` 473 passed (step 5).
 
 ## Remaining costs and next steps
 
-- **Incremental marking's instruction cost** (+13% on splay) blocks enabling
-  it by default: fewer floating objects (start later, but slices get
-  denser), cheaper precleaning, or a gate decision that weighs SplayLatency's
-  gain (RMS -45%) against Splay's throughput. Carrying the nursery's
-  survival counts across full collections did not help (tried, reverted).
-- Nursery retries still compact (finals of 25 to 45 ms), now the longest
-  pauses under incremental marking.
-- Gaps under 4 KiB are lost until a compaction (splay: about 23 MB of 180 MB
-  free after a sweep).
-- EarleyBoyer runs about 150 full collections on a 15 MB heap with 3 MB
-  live: a minor collection needs old-space room for the whole nursery.
-- Tried and dropped earlier: transparent huge pages above 32 MiB; a nursery
-  that shrinks when the old space is short (EarleyBoyer faults 5.5k to 213k).
+- Nursery retries still compact: default 67 to 76 ms pauses on an unlocked
+  run (sweeps 44 to 50 ms); incremental finals 25 to 45 ms. Running the retry's
+  nursery in a swept heap's top run needs a crossing map built from the
+  mark bitmap and dead objects skipped in card scans.
+- Gaps under 4 KiB are lost until a compaction (splay: about 23 MB of
+  180 MB free after a sweep).
+- **EarleyBoyer:** the CLI's 4 MiB heap holds about 0.9 MB live, so the
+  heap never reaches the 40% growth threshold; GC is about 13% of its
+  cycles. A 16 MiB heap saves only 2.3% of instructions, so the policy was
+  left alone.
+- Open: earley-boyer-det's peak RSS varies 142 to 248 MB between runs of the
+  same binary (instructions within 0.2%, 1525 full collections) while its GC
+  heap stays at most 15 MiB: the variance is outside the GC heap, not yet
+  attributed.
+- Tried and dropped: a Cheney-scan lookahead prefetch (EarleyBoyer +1.4%);
+  growth stops and one-run nursery stops without incremental marking
+  (binarytrees +1.7%); THP above 32 MiB; a shrinking nursery (EarleyBoyer
+  faults 5.5k to 213k); survival counts carried across full collections.
+- Profile of splay fixed before the mark-bit test (instruction samples):
+  `Marker::drain` 22%, `slide_popcnt` 3.7%, `fs_string_write` (Wasm) 23%;
+  out-of-line trace infos are not hot. Marking is the remaining cost (26
+  full collections over 84 MB live in a 256 MiB heap).
+- `FERROSCRIPT_GC_PREFETCH_MIN=BYTES` sets the prefetching threshold
+  (`FERROSCRIPT_GC_PREFETCH=0` disables it). Even with the cheaper ring,
+  prefetching binarytrees (81 MB) costs +0.2% instructions (30.17 to
+  30.23G) and lengthens its full collections, so 128 MiB stays.
+- Building: `scripts/agent-cargo.sh build --release` fails (it adds
+  `--profile test262`); use `scripts/cargo.sh build --release --locked
+  --offline` with this worktree's `CARGO_TARGET_DIR`. A CLI's first run
+  after precompiling drifts up to 1% in instructions; compare later runs.
 - The vendored wasmtime patch is regenerated only for the files this lane
   changes (target/gcm/refresh_patch2.py, from the pristine crate).
