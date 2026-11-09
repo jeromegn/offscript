@@ -82,6 +82,21 @@ No per-call allocation, argument copy, object field or growing cache is added.
 Eighteen default/unoptimized focused cases and linked encode checks at 2/inf
 pass. Earlier full library suite: 469 passed, 22 ignored. Final rerun pending.
 
+## Mapped formal slots
+
+`fs_map_argument` first checks the ordinary formal position (index + 1) and
+its actual binding key in a local scope; all mismatches use variablemap_get.
+Duplicate names, arguments shadowing, global aliases and alternate layouts
+retain general resolution. No new allocation, copy, cache or lasting root.
+
+Fixed five-formal drivers, 200k calls, three warm instruction medians:
+actuals 0/1/2/3/4 save approximately 0/20/35/50/65 instructions per call.
+Arity 4: 549.344403 -> 536.340865M (-2.37%). Reading/writing aliased formals
+saves 65/call (-2.09%/-1.21%). Native text and serialized image are unchanged;
+portable Wasm +80 B. Both 40-actual encode-checked CLI variants pass (2/inf);
+14 focused default/unoptimized variants cover mapped/unmapped objects,
+shadows, duplicates, large scopes, detachments, captures and collection.
+
 ## Inherited work and remaining costs
 
 Earlier commits optimized small and wide call/apply forwarding, bound-argument

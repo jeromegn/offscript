@@ -651,3 +651,9 @@ EarleyBoyer -0.27%, RayTrace -0.21%. Native text +8 KiB (0.095%) from inlining
 the shorter guard; one fixed immutable function reference/runtime instance.
 Eighteen focused JS variants, both linked encode checks and the protocol-edge
 unit test pass. Details: [runtime-calls.md](runtime-calls.md).
+
+Mapped-formal installation verifies the usual local slot/key before general
+lookup. Five-formal 200k-call probes save 20/35/50/65 instructions at actual
+arities 1/2/3/4, zero-actual control flat. Aliased reads/writes save 65/call.
+Native text/serialized image unchanged, portable Wasm +80 B. Fourteen focused
+variants and 40-actual encode checks pass. Details: [runtime-calls.md](runtime-calls.md).

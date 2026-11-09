@@ -26245,7 +26245,19 @@ pub fn generate_module() -> WatModule {
             let mapped: I32Array = mapping.slots as I32Array;
             if index < 0 || index >= len!(mapped) { return; }
             let scope: Scope = mapping.scope as Scope;
-            let parameter_slot: i32 = variablemap_get(scope, name);
+            let parameter_slot: i32 = -1;
+            // Ordinary prologues install arguments, then the formal bindings.
+            // Verify the key before using that position: duplicate formals,
+            // shadowed arguments, other layouts and global aliases retain the
+            // normal lookup. This stores no speculative slot or new cache.
+            let candidate: i32 = index + 1;
+            if scope != (global_scope as Scope) && candidate < scope.size {
+                let entries: EntriesArray = scope.entries;
+                if fs_binding_key(entries[candidate * 2]) == name {
+                    parameter_slot = candidate;
+                }
+            }
+            if parameter_slot < 0 { parameter_slot = variablemap_get(scope, name); }
             if parameter_slot < 0 { return; }
             if mapped[index] < 0 { mapping.live_count = mapping.live_count + 1; }
             mapped[index] = parameter_slot;
