@@ -1934,6 +1934,14 @@ impl<'h> Marker<'h> {
         if raw == 0 || raw & VMGcRef::I31_REF_DISCRIMINANT != 0 {
             return Ok(());
         }
+        // A referent already marked (often one many objects share) needs
+        // neither a prefetch nor a place in the ring. `mark` checks `raw`.
+        let granule = (raw >> GRANULE_SHIFT) as usize;
+        if let Some(bits) = self.live.get(granule / BLOCK_GRANULES) {
+            if bits >> (granule % BLOCK_GRANULES) & 1 != 0 {
+                return Ok(());
+            }
+        }
         self.enqueue(raw)
     }
 

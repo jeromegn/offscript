@@ -3408,7 +3408,7 @@
  /// just using scalar keys and aren't overly concerned with collision-based DoS.
 --- /dev/null
 +++ b/src/runtime/vm/gc/enabled/mark_compact.rs
-@@ -0,0 +1,3913 @@
+@@ -0,0 +1,3921 @@
 +//! The mark-compact collector (Ferroscript).
 +//!
 +//! The heap is one space. Objects are bump-allocated from `ALIGN` up to the
@@ -5344,6 +5344,14 @@
 +        let raw = unsafe { self.heap.read_in_object(field) };
 +        if raw == 0 || raw & VMGcRef::I31_REF_DISCRIMINANT != 0 {
 +            return Ok(());
++        }
++        // A referent already marked (often one many objects share) needs
++        // neither a prefetch nor a place in the ring. `mark` checks `raw`.
++        let granule = (raw >> GRANULE_SHIFT) as usize;
++        if let Some(bits) = self.live.get(granule / BLOCK_GRANULES) {
++            if bits >> (granule % BLOCK_GRANULES) & 1 != 0 {
++                return Ok(());
++            }
 +        }
 +        self.enqueue(raw)
 +    }
