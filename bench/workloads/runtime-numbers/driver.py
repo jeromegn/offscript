@@ -6,9 +6,12 @@ from pathlib import Path
 
 def drivers(count):
     result = {}
-    for name, operation in [('ushr', 'a >>> b'), ('le', 'a <= b'),
+    for name, operation in [('add', 'a + b'), ('ushr', 'a >>> b'), ('le', 'a <= b'),
                             ('gt', 'a > b'), ('ge', 'a >= b')]:
         cases = [('zero', '65537', '0'), ('nonzero', '65537', '1')]
+        if name == 'add':
+            cases += [('string', "'x'", '1'), ('wrapper', 'new Number(65537)', '1'),
+                      ('negative-zero', '-0', '-0')]
         if name == 'ushr':
             cases += [('fraction', '65537.5', '0'), ('negative', '-65537', '0'),
                       ('wrapper', 'new Number(65537)', '0')]
@@ -16,6 +19,13 @@ def drivers(count):
             result[f'{name}-{case}'] = (
                 f'function run(a,b){{var out;for(var i=0;i<{count};i++)out={operation};return out;}}\n'
                 f'var args={{a:{left},b:{right}}};print(run(args.a,args.b));\n')
+    for name, operation in [('int32-boxed', 'a | 0'), ('int32-unboxed', '+a | 0')]:
+        for case, value in [('ordinary', '65537.5'), ('negative', '-65537.5'),
+                            ('large-positive', '1e19'), ('large-negative', '-1e19'),
+                            ('exponent83', '2**83 + 2**31'), ('nonfinite', 'Infinity')]:
+            result[f'{name}-{case}'] = (
+                f'function run(a){{var out;for(var i=0;i<{count};i++)out={operation};return out;}}\n'
+                f'var args={{a:{value}}};print(run(args.a));\n')
     for case, value in [('number', '65537'), ('boolean', 'true'), ('null', 'null'),
                         ('undefined', 'undefined'), ('string', "'value'"), ('object', '{}')]:
         result[f'truth-{case}'] = (
