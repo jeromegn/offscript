@@ -698,6 +698,7 @@ fn direct_calls(
         .cloned()
         .collect();
     let mut total = 0;
+    let mut plain_split = false;
     for name in names {
         let body = module.get_function(&name).unwrap().body.clone();
         // Entries slots the bindings pass resolved to a function's name.
@@ -726,7 +727,10 @@ fn direct_calls(
                     };
                 }
                 W::Call(call) if (call == "$fs_call_scalar" || call == crate::numeric_returns::CALL) && !callees.is_empty() => {
-                    let arguments = rewriter.argument_slices(&instruction);
+                    let count = tarnik_ast::cursor::stack_effect(rewriter.module(), &instruction).0;
+                    let Some(arguments) = operand_slices(rewriter.module(), rewriter.output(), count) else {
+                        return Some(instruction);
+                    };
                     let target = match arguments.as_slice() {
                         [func, this, rest @ ..]
                             if *this == [W::ref_null_any()]
@@ -740,7 +744,11 @@ fn direct_calls(
                         _ => None,
                     };
                     let split = call == crate::numeric_returns::CALL;
-                    if let Some((code, scalar)) = target.filter(|(_, scalar)| !split || numeric.contains(scalar)) {
+                    if let Some((code, scalar)) = target {
+                        // A numeric consumer's call to a body without a numeric
+                        // return takes the ordinary body and splits its value,
+                        // as `fs_call_scalar_split` would after the guard.
+                        let numeric_return = split && numeric.contains(scalar);
                         let mut generic: Vec<W> = arguments.iter().flat_map(|operand| operand.iter().cloned()).collect();
                         generic.extend([instruction.clone(), W::local_set(DIRECT_RESULT)]);
                         if split { generic.push(W::local_set(DIRECT_NUMBER)); }
@@ -768,12 +776,19 @@ fn direct_calls(
                             None => format!("${body}"),
                         };
                         if numbers.is_some() {
-                            number_entries.insert((scalar.clone(), split));
+                            number_entries.insert((scalar.clone(), numeric_return));
                         }
-                        if split {
+                        if numeric_return {
                             numeric_used.insert(scalar.clone());
                             direct.extend([
                                 W::call(callee(crate::numeric_returns::body_name(scalar))),
+                                W::call(split_result),
+                                W::local_set(DIRECT_RESULT), W::local_set(DIRECT_NUMBER),
+                            ]);
+                        } else if split {
+                            plain_split = true;
+                            direct.extend([
+                                W::call(callee(scalar.clone())),
                                 W::call(split_result),
                                 W::local_set(DIRECT_RESULT), W::local_set(DIRECT_NUMBER),
                             ]);
@@ -790,7 +805,10 @@ fn direct_calls(
                         ]);
                         if split { code_list.push(W::local_get(DIRECT_NUMBER)); }
                         code_list.push(W::local_get(DIRECT_RESULT));
-                        rewriter.replace_call_with_arguments(&instruction, code_list);
+                        // Exactly the sliced operands: `call_arguments_start`
+                        // counts a multi-value call's results as one.
+                        let operands = arguments.iter().map(|operand| operand.len()).sum();
+                        rewriter.replace_tail(operands, code_list);
                         sites += 1;
                         return None;
                     }
@@ -817,19 +835,60 @@ fn direct_calls(
         }
         module.add_function(entry);
     }
+    if plain_split && base != 0 {
+        crate::numeric_returns::install_local_split(module);
+    }
     crate::numeric_returns::lower(module, &numeric_used, base != 0);
     total
+}
+
+/// The operands of a call taking `count` values at the end of `code`, each
+/// the shortest run that ends with its value on the stack: a statement
+/// (`local.set` of a lazy pair's box) ends the operand it follows. The
+/// generic slicer starts the next operand with it instead, which merges two
+/// operands and, after an earlier call left values on the stack, takes one
+/// of those as the first. The first operand starts where
+/// `call_arguments_start` does, so a rewrite replaces exactly these.
+fn operand_slices<'a>(module: &WatModule, code: &'a [W], count: usize) -> Option<Vec<&'a [W]>> {
+    let mut slices = Vec::with_capacity(count);
+    let mut end = code.len();
+    let mut depth = 0isize;
+    let mut pos = code.len();
+    while slices.len() < count {
+        pos = pos.checked_sub(1)?;
+        let (takes, mut produces) = tarnik_ast::cursor::stack_effect(module, &code[pos]);
+        // `stack_effect` counts a call's results as at most one.
+        if let W::Call(name) = &code[pos]
+            && let Some(function) = module.get_function(name)
+        {
+            produces = function.results.len() as isize;
+        }
+        depth += produces - takes as isize;
+        if depth == 1 {
+            slices.push(&code[pos..end]);
+            end = pos;
+            depth = 0;
+        } else if depth > 1 {
+            return None;
+        }
+    }
+    slices.reverse();
+    Some(slices)
 }
 
 /// An operand both branches of a direct call site can evaluate (one runs):
 /// a local or a global (pooled constants are), a constant, or a local
 /// Number boxed, which is unobservable (hinted bodies box with `struct.new`,
-/// src/constant_numbers.rs).
+/// src/constant_numbers.rs). A pair local's read (numeric_locals
+/// `pair_read`) boxes its number too; a lazy pair keeps the box in its
+/// companion, which whichever arm runs may set.
 fn duplicable(operand: &[W]) -> bool {
     match operand {
         [W::LocalGet(_) | W::GlobalGet(_) | W::RefNull(_) | W::I32Const(_)] => true,
         [W::LocalGet(_), W::Call(name)] => name == "$fs_box_number",
         [W::LocalGet(_), W::StructNew(name)] => name == "$Number",
+        [W::LocalGet(_), W::LocalGet(_), W::Call(name)] => name == "$fs_pair_local_box",
+        [W::LocalGet(_), W::LocalGet(pair), W::Call(name), W::LocalSet(set)] => name == "$fs_lazy_box" && pair == set,
         _ => false,
     }
 }
@@ -949,18 +1008,28 @@ fn budget_helpers(enter_name: &str, exit_name: &str) -> (tarnik_ast::WatFunction
 
 /// Give a unit whose runtime counts calls its own copies of `fs_call_enter`
 /// and `fs_call_leave`: every marked call runs both, and an imported call is
-/// never inlined. Runs after `landing_pads`.
+/// never inlined. Every unit with direct call sites also gets its own
+/// `fs_direct_target` (the sites' guard), which Wasmtime can then inline:
+/// it reads the runtime's realm and strictness globals, as the import does.
+/// Runs after `landing_pads`.
 pub(crate) fn localize_budget(module: &mut WatModule, counts: bool) {
-    if !counts || module.get_function("fs_local_call_enter").is_some() {
+    let mut renames: Vec<(&str, &str)> = Vec::with_capacity(3);
+    if counts && module.get_function("fs_local_call_enter").is_none() {
+        renames.extend([("$fs_call_enter", "$fs_local_call_enter"), ("$fs_call_leave", "$fs_local_call_leave")]);
+    }
+    if module.get_function("fs_direct_target").is_none() && module.get_function(LOCAL_TARGET).is_none() {
+        renames.push(("$fs_direct_target", "$fs_local_direct_target"));
+    }
+    if renames.is_empty() {
         return;
     }
-    let renames = [("$fs_call_enter", "$fs_local_call_enter"), ("$fs_call_leave", "$fs_local_call_leave")];
-    fn rename(list: &tarnik_ast::InstructionsListWrapped, renames: &[(&str, &str)], used: &mut bool) {
+    // Bit 0: a budget helper was renamed; bit 1: the direct-call guard.
+    fn rename(list: &tarnik_ast::InstructionsListWrapped, renames: &[(&str, &str)], used: &mut u8) {
         for instruction in list.borrow_mut().iter_mut() {
             if let W::Call(name) = instruction {
-                if let Some((_, local)) = renames.iter().find(|(from, _)| from == name) {
+                if let Some((from, local)) = renames.iter().find(|(from, _)| from == name) {
+                    *used |= if *from == "$fs_direct_target" { 2 } else { 1 };
                     *name = (*local).to_owned().into();
-                    *used = true;
                 }
             } else {
                 for nested in tarnik_ast::rewrite::nested_lists(instruction) {
@@ -970,17 +1039,22 @@ pub(crate) fn localize_budget(module: &mut WatModule, counts: bool) {
         }
     }
     let own: Vec<tarnik_ast::Name> = module.functions().iter().map(|f| f.name.clone()).collect();
-    let mut used = false;
+    let mut used = 0;
     for name in &own {
         let body = module.get_function(name).unwrap().body.clone();
         rename(&body, &renames, &mut used);
     }
-    if used {
+    if used & 1 != 0 {
         let (enter, exit) = budget_helpers("fs_local_call_enter", "fs_local_call_leave");
         module.add_function(enter);
         module.add_function(exit);
     }
+    if used & 2 != 0 {
+        module.add_function(direct_target(LOCAL_TARGET));
+    }
 }
+
+const LOCAL_TARGET: &str = "fs_local_direct_target";
 
 /// The helpers `count` calls, defined by a runtime or a whole program (units
 /// import them). Both are small enough for Wasmtime to inline; the throw is
@@ -1011,7 +1085,11 @@ fn install_budget_helpers(module: &mut WatModule) {
     // The callee of a direct call site (`direct_calls`), or null for the
     // ordinary call: a Function with the expected code, marked, of the
     // running realm and strictness (the frontend's fast-path test).
-    let mut target = tarnik_ast::WatFunction::new("fs_direct_target");
+    module.add_function(direct_target("fs_direct_target"));
+}
+
+fn direct_target(name: &str) -> tarnik_ast::WatFunction {
+    let mut target = tarnik_ast::WatFunction::new(name);
     target.add_param("$func", &tarnik_ast::WasmType::Anyref);
     target.add_param("$code", &tarnik_ast::WasmType::I32);
     target.add_result(tarnik_ast::WasmType::ref_null("$Function"));
@@ -1049,7 +1127,7 @@ fn install_budget_helpers(module: &mut WatModule) {
          ref.null $Function
 "
     )));
-    module.add_function(target);
+    target
 }
 
 /// Give every landing pad its frame's call level back (docs/call-protocol.md):
@@ -1429,6 +1507,10 @@ mod tests {
                         }
                     }
                 }
+                // The unit's own copy of the guard (`localize_budget`), named
+                // in its name section.
+                let local = LOCAL_TARGET.as_bytes();
+                guarded |= compiled.unit.wasm.windows(local.len()).any(|bytes| bytes == local);
                 assert_eq!(guarded, scalar, "the same-batch scalar proof must reach emitted Wasm");
                 Ok(())
             }).unwrap();

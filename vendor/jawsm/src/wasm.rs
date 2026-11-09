@@ -8685,13 +8685,14 @@ pub fn generate_module() -> WatModule {
                     new_capacity = grown as i32;
                 }
             }
-            // Wasmtime's 20-byte header and 16-byte allocation alignment leave
-            // room for these extra reference slots without more physical bytes.
+            // Retain four-slot growth buckets to amortize incremental pushes.
+            // With the current 16-byte header and eight-byte GC alignment,
+            // this can retain up to 16 bytes beyond the exact allocation bucket.
             new_capacity = new_capacity | 3;
             let new_array: AnyrefArray = [empty; new_capacity];
             let stop: i32 = old_length;
             if new_length < old_length { stop = new_length; }
-            array_copy(AnyrefArray, AnyrefArray, new_array, 0, old_array, 0, stop);
+            if stop != 0 { array_copy(AnyrefArray, AnyrefArray, new_array, 0, old_array, 0, stop); }
             array.array = new_array;
             array.length = new_length;
             return array;
@@ -8727,7 +8728,7 @@ pub fn generate_module() -> WatModule {
             let new_numbers: F64Array = [hole; new_capacity];
             let stop: i32 = old_length;
             if new_length < old_length { stop = new_length; }
-            array_copy(F64Array, F64Array, new_numbers, 0, old_numbers, 0, stop);
+            if stop != 0 { array_copy(F64Array, F64Array, new_numbers, 0, old_numbers, 0, stop); }
             array.numbers = new_numbers;
             array.length = new_length;
         }
@@ -22483,6 +22484,8 @@ pub fn generate_module() -> WatModule {
                     // Keep only tiny copies inline: each array get/set checks
                     // its bounds, so longer pieces amortize array.copy's setup.
                     if count <= 4 {
+                        bytes[at] = source[from];
+                        i = 1;
                         while i < count {
                             bytes[at + i] = source[from + i];
                             i += 1;
@@ -22503,6 +22506,8 @@ pub fn generate_module() -> WatModule {
             if ref_test!(output, StringChars) {
                 let output_chars: StringChars = output as StringChars;
                 if count <= 4 {
+                    output_chars[at] = source_chars[from];
+                    i = 1;
                     while i < count {
                         output_chars[at + i] = source_chars[from + i];
                         i += 1;
@@ -22540,9 +22545,21 @@ pub fn generate_module() -> WatModule {
         // A string of the UTF-16 units in linear memory, one-byte when they
         // allow it. The common one-byte case reads memory once.
         fn fs_memory_utf16_string(offset: i32, length: i32) -> String {
-            let bytes: StringBytes = [0; length];
+            // A leading wide unit already proves that byte storage cannot
+            // represent the result. Skip the speculative byte array and its
+            // full scan/copy; keep one-byte text on the existing single pass.
             let bits: i32 = 0;
+            if length > 0 {
+                bits = memory::<u16>[offset];
+                if bits >= 256 {
+                    let wide: StringChars = [0; length];
+                    fs_string_write_memory(wide, 0, offset, length);
+                    return String { data: wide, info: 0, length: length };
+                }
+            }
+            let bytes: StringBytes = [0; length];
             let i: i32 = 0;
+            if length > 0 { bytes[0] = bits; i = 1; }
             while i < length {
                 let code: i32 = memory::<u16>[offset + i * 2];
                 bits = bits | code;
@@ -22581,13 +22598,18 @@ pub fn generate_module() -> WatModule {
             return String { data: chars, info: 0, length: length };
         }
 
-        // `text` itself when its array holds just its units, otherwise an
-        // exact copy, for strings that are kept long-term.
+        // Keep long-lived names within the physical size of an exact copy.
+        // Padding and a slice's small prefix need not cause another array
+        // and wrapper allocation when both arrays occupy the same GC bucket.
         fn fs_string_compact(text: String) -> String {
             let data: anyref = fs_string_flat(text);
             let start: i32 = text.info & FS_STRING_START;
             let length: i32 = text.length;
-            if start == 0 && fs_units_capacity(data) == length { return text; }
+            let capacity: i32 = fs_units_capacity(data);
+            if start == 0 && capacity == length { return text; }
+            let padding: i32 = 7;
+            if ref_test!(data, StringChars) { padding = 3; }
+            if capacity <= ((length + padding) & (0 - padding - 1)) { return text; }
             let output: anyref = fs_string_alloc(length, ref_test!(data, StringChars));
             fs_string_write(output, 0, text, 0, length);
             return fs_string_wrap(output, length, (text.info & FS_STRING_ASCII) != 0 && ref_test!(data, StringBytes));
@@ -22612,9 +22634,18 @@ pub fn generate_module() -> WatModule {
             }
             if ref_test!(data, StringBytes) {
                 let source: StringBytes = data as StringBytes;
+                // A small slice can keep the source without retaining more
+                // backing bytes than an exact copy would allocate: both
+                // arrays occupy the same eight-byte GC allocation bucket.
+                // Appends write beyond the source's length, so these views
+                // remain immutable even when the source owns spare capacity.
+                if len!(source) <= ((count + 7) & -8) {
+                    return String { data: source, info: from | (text.info & FS_STRING_ASCII), length: count };
+                }
                 let bytes: StringBytes = [0; count];
-                if count <= 16 {
-                    // array.copy is a memmove call; short words copy faster inline.
+                if count <= 4 {
+                    // As in fs_string_write, only tiny copies amortize the
+                    // per-unit bounds checks better than array.copy's setup.
                     let k: i32 = 0;
                     while k < count {
                         bytes[k] = source[from + k];
@@ -22626,11 +22657,15 @@ pub fn generate_module() -> WatModule {
                 return fs_string_wrap(bytes, count, (text.info & FS_STRING_ASCII) != 0);
             }
             let chars: StringChars = data as StringChars;
-            let bits: i32 = 0;
-            let i: i32 = 0;
-            while i < count {
-                bits = bits | chars[from + i];
-                i += 1;
+            // A leading wide unit already rules out narrowing. Otherwise
+            // retain the single scan that distinguishes ASCII from Latin-1.
+            let bits: i32 = chars[from];
+            let i: i32 = 1;
+            if bits < 256 {
+                while i < count {
+                    bits = bits | chars[from + i];
+                    i += 1;
+                }
             }
             if bits < 256 {
                 let narrow: StringBytes = [0; count];
@@ -22640,6 +22675,12 @@ pub fn generate_module() -> WatModule {
                     i += 1;
                 }
                 return fs_string_wrap(narrow, count, bits < 128);
+            }
+            // Keep UTF-16 only after proving the slice cannot narrow. As for
+            // byte strings above, sharing within the exact copy's allocation
+            // bucket retains no additional physical backing bytes.
+            if len!(chars) <= ((count + 3) & -4) {
+                return String { data: chars, info: from, length: count };
             }
             let wide: StringChars = [0; count];
             array_copy(StringChars, StringChars, wide, 0, chars, from, count);
@@ -24892,6 +24933,9 @@ pub fn generate_module() -> WatModule {
                 let existing_property: Property = property as Property;
                 if !ref_test!(existing_property.value, AccessorMethod) {
                     existing_property.value = AccessorMethod { get: null, set: null };
+                    // A data record became an accessor in place: global
+                    // records (src/global_records.rs) hold data records only.
+                    fs_global_read_epoch += 1;
                     existing_property.flags = PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE;
                 }
                 let accessor: AccessorMethod = existing_property.value as AccessorMethod;
@@ -24919,6 +24963,9 @@ pub fn generate_module() -> WatModule {
                 let existing_property: Property = property as Property;
                 if !ref_test!(existing_property.value, AccessorMethod) {
                     existing_property.value = AccessorMethod { get: null, set: null };
+                    // A data record became an accessor in place: global
+                    // records (src/global_records.rs) hold data records only.
+                    fs_global_read_epoch += 1;
                     existing_property.flags = PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE;
                 }
                 let accessor: AccessorMethod = existing_property.value as AccessorMethod;
@@ -24947,6 +24994,9 @@ pub fn generate_module() -> WatModule {
                 let existing_property: Property = property as Property;
                 if !ref_test!(existing_property.value, AccessorMethod) {
                     existing_property.value = AccessorMethod { get: null, set: null };
+                    // A data record became an accessor in place: global
+                    // records (src/global_records.rs) hold data records only.
+                    fs_global_read_epoch += 1;
                     existing_property.flags = PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE;
                 }
                 let accessor: AccessorMethod = existing_property.value as AccessorMethod;
@@ -24975,6 +25025,9 @@ pub fn generate_module() -> WatModule {
                 let existing_property: Property = property as Property;
                 if !ref_test!(existing_property.value, AccessorMethod) {
                     existing_property.value = AccessorMethod { get: null, set: null };
+                    // A data record became an accessor in place: global
+                    // records (src/global_records.rs) hold data records only.
+                    fs_global_read_epoch += 1;
                     existing_property.flags = PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE;
                 }
                 let accessor: AccessorMethod = existing_property.value as AccessorMethod;
@@ -25307,11 +25360,22 @@ pub fn generate_module() -> WatModule {
                     if (found.count & 127) == count && ref_test!(found.attributes, null) {
                         let keys: I32Array = found.keys;
                         let same: i32 = keys[0] == k0;
-                        if count > 1 { same = same && keys[1] == k1; }
-                        if count > 2 { same = same && keys[2] == k2; }
-                        if count > 3 { same = same && keys[3] == k3; }
-                        if count > 4 { same = same && keys[4] == k4; }
-                        if count > 5 { same = same && keys[5] == k5; }
+                        // A small literal has no later keys to validate. Nest
+                        // the count guards so one/two-field objects do not
+                        // execute all five guards on every cache hit.
+                        if count > 1 {
+                            same = same && keys[1] == k1;
+                            if count > 2 {
+                                same = same && keys[2] == k2;
+                                if count > 3 {
+                                    same = same && keys[3] == k3;
+                                    if count > 4 {
+                                        same = same && keys[4] == k4;
+                                        if count > 5 { same = same && keys[5] == k5; }
+                                    }
+                                }
+                            }
+                        }
                         if same { shape = found; }
                     }
                 }
@@ -25476,6 +25540,19 @@ pub fn generate_module() -> WatModule {
             if !ref_test!(numbers, null) { return fs_number_cell_value(numbers, k); }
             let cells: AnyrefArray = array.array;
             return cells[k];
+        }
+
+        // A small non-spread literal's values and holes, initialized in one
+        // array.new_fixed by the compiler; its spare cells are already holes.
+        fn fs_array_from_literal(elements: AnyrefArray, size: i32) -> Array {
+            return Array {
+                array: elements,
+                length: size,
+                length_writable: 1,
+                properties: null,
+                own_prototype: global_array_prototype,
+                numbers: null
+            };
         }
 
         fn create_array(size: i32) -> Array {
@@ -29969,6 +30046,9 @@ pub fn generate_module() -> WatModule {
                                 }
                                 // Inherited: another site may have recorded
                                 // the chain for this shape and prototype.
+                                let direct: anyref = fs_read_chain_direct(object, shape.id + 1, name, site);
+                                if !ref_test!(direct, Number) { return direct; }
+                                if !((direct as Number) == fs_inherited_miss) { return direct; }
                                 if fs_chain_lookup(object, shape.id + 1, name, site) > 0 {
                                     let shared: anyref = fs_read_inherited_at(object, name, site);
                                     if !ref_test!(shared, Number) { return shared; }
@@ -30114,6 +30194,71 @@ pub fn generate_module() -> WatModule {
             if mode == 257 { memory::<i32>[site + 20] = 1; memory::<i32>[site + 16] = 0; }
             else { memory::<i32>[site + 20] = mode; }
             return mode;
+        }
+
+        // A receiver of a shape the site did not record (a polymorphic
+        // site: `this.task.run()` in richards), by the chain cache's record
+        // for its shape, first prototype and `name` (fs_watch_levels): while
+        // the epoch holds, the record proves the shape lacks `name` and
+        // every recorded level is as it was, so the holder's live entry at
+        // the recorded hint is read directly (or undefined for a chain that
+        // lacks `name`). The record is copied to the cell as fs_chain_lookup
+        // and fs_cache_compact_holder would, without their calls and the
+        // general inherited read. fs_inherited_miss for anything else.
+        fn fs_read_chain_direct(object: Object, shape_word: i32, name: i32, site: i32) -> anyref {
+            if fs_watch_epoch <= 0 { return fs_inherited_miss; }
+            let first: anyref = object.own_prototype;
+            if !ref_test!(first, Object) { return fs_inherited_miss; }
+            let identity: i32 = (first as Object).identity;
+            if (identity & FS_MAP_WATCHED) == 0 { return fs_inherited_miss; }
+            let id: i32 = identity & FS_MAP_ID_MASK;
+            let entry: i32 = fs_chain_entry(shape_word, id, name);
+            if memory::<i32>[entry] != shape_word || memory::<i32>[entry + 4] != id { return fs_inherited_miss; }
+            if memory::<i32>[entry + 8] != name || memory::<i32>[entry + 12] != fs_watch_epoch { return fs_inherited_miss; }
+            let mode: i32 = memory::<i32>[entry + 16];
+            let hint: i32 = memory::<i32>[entry + 20];
+            let value: anyref = null;
+            let shape_mark: i32 = fs_watch_epoch;
+            if mode >= 512 {
+                if mode >= 1024 { return fs_inherited_miss; }
+            } else {
+                if mode <= 256 { return fs_inherited_miss; }
+                let current: anyref = first;
+                let level: i32 = 257;
+                while level < mode {
+                    current = (current as Object).own_prototype;
+                    if !ref_test!(current, Object) { return fs_inherited_miss; }
+                    level += 1;
+                }
+                let holder: Object = current as Object;
+                if !ref_test!(holder.value, null) { return fs_inherited_miss; }
+                let held: PropertyMap = holder;
+                if hint >= held.size { return fs_inherited_miss; }
+                let held_shape: Nullable<PropertyShape> = held.shape;
+                if !ref_test!(held_shape, null) {
+                    let keys: I32Array = (held_shape as PropertyShape).keys;
+                    if keys[hint] != name { return fs_inherited_miss; }
+                    let values: PropertyValuesArray = held.values;
+                    value = values[hint];
+                    if ref_test!(value, AccessorMethod) { return fs_inherited_miss; }
+                    if mode == 257 { shape_mark = (held_shape as PropertyShape).id + 1; }
+                } else {
+                    let entries: PropertyEntriesArray = held.entries;
+                    let property: Property = fs_live_entry(entries[hint]);
+                    if property.key != name { return fs_inherited_miss; }
+                    if (property.flags & (PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) != 0 { return fs_inherited_miss; }
+                    value = property.value;
+                    if mode == 257 { shape_mark = 0; }
+                }
+            }
+            memory::<i32>[site + 4] = hint;
+            memory::<i32>[site + 8] = shape_word;
+            memory::<i32>[site + 12] = id;
+            memory::<i32>[site + 16] = shape_mark;
+            // A direct prototype's holder needs no chain: the site's
+            // cheapest record (mode 1) validates it on every read.
+            if mode == 257 { memory::<i32>[site + 20] = 1; } else { memory::<i32>[site + 20] = mode; }
+            return value;
         }
 
         // Whether the chain recorded at `site` (fs_watch_chain) still holds
@@ -31690,6 +31835,61 @@ pub fn generate_module() -> WatModule {
         }
 
         fn get_property_or_array_value(target: anyref, prop_name: anyref) -> anyref {
+            // A Number key on an Array or typed array, the common computed
+            // reads (`a[i]`, `heap32[p >> 2]`): neither receiver is null or
+            // undefined, and a Number's property key is its canonical numeric
+            // index, so these skip the receiver check and key conversion.
+            // Only these paths are in this entry: with the general body's
+            // live values its frame saved five callee-saved registers and
+            // spilled on every element read.
+            if ref_test!(prop_name, Number) {
+                // Numeric in-bounds indices need no property-key conversion. Check
+                // the range before this path's i32 conversion. Other keys retain
+                // the generic runtime's behavior and compatibility limits.
+                if ref_test!(target, Array) {
+                    let fast_array: Array = target as Array;
+                    let fast_index: f64 = (prop_name as Number).value;
+                    if fast_index >= 0.0 && fast_index < fast_array.length as f64 && fast_index == floor!(fast_index) {
+                        let fast_numbers: Nullable<F64Array> = fast_array.numbers;
+                        if !ref_test!(fast_numbers, null) {
+                            let fast_stored: Nullable<F64Array> = fast_numbers;
+                            let fast_number: f64 = fast_stored[fast_index as i32];
+                            if !fs_is_number_hole(fast_number) { return new_number(fast_number); }
+                            if fs_array_plain_hole_safe(fast_array) { return null; }
+                            return fs_apply_get_index(target, fast_index as i32);
+                        }
+                        let fast_data: AnyrefArray = fast_array.array;
+                        let fast_value: anyref = fast_data[fast_index as i32];
+                        if is_empty(fast_value) {
+                            if fs_array_plain_hole_safe(fast_array) { return null; }
+                            return fs_apply_get_index(target, fast_index as i32);
+                        }
+                        return fast_value;
+                    }
+                    let dense_limit: f64 = 2147483647.0;
+                    if fast_index >= 0.0 && fast_index < dense_limit && fast_index == floor!(fast_index) {
+                        return get_array_element(target, fast_index as i32);
+                    }
+                }
+                if ref_test!(target, Object) {
+                    let typed: anyref = (target as Object).value;
+                    if ref_test!(typed, Uint8ArrayRecord) {
+                        // As fs_get_numeric_index: a non-NaN fast result is an
+                        // element; NaN and BigInt kinds take the general path.
+                        let view: Uint8ArrayRecord = typed as Uint8ArrayRecord;
+                        let typed_index: f64 = (prop_name as Number).value;
+                        if view.length_tracking & 776 == 0 {
+                            let typed_number: f64 = fs_typedarray_get_f64_fast(view, typed_index);
+                            if typed_number == typed_number { return new_number(typed_number); }
+                        }
+                        if view.length_tracking & 8 == 0 { return fs_uint8array_get_index(view, typed_index); }
+                    }
+                }
+            }
+            return fs_get_property_or_array_value_general(target, prop_name);
+        }
+
+        fn fs_get_property_or_array_value_general(target: anyref, prop_name: anyref) -> anyref {
             // A plain Object read by a name (`table[key]`): the ordinary walk
             // with the key's name offset.
             if ref_test!(target, Object) {
@@ -31735,34 +31935,6 @@ pub fn generate_module() -> WatModule {
             // they must never enter numeric-index conversion.
             if ref_test!(prop_name, Symbol) {
                 return get_property_value_sym(target, prop_name as Symbol);
-            }
-            // Numeric in-bounds indices need no property-key conversion. Check
-            // the range before this path's i32 conversion. Other keys retain
-            // the generic runtime's behavior and compatibility limits.
-            if ref_test!(target, Array) && ref_test!(prop_name, Number) {
-                let fast_array: Array = target as Array;
-                let fast_index: f64 = (prop_name as Number).value;
-                if fast_index >= 0.0 && fast_index < fast_array.length as f64 && fast_index == floor!(fast_index) {
-                    let fast_numbers: Nullable<F64Array> = fast_array.numbers;
-                    if !ref_test!(fast_numbers, null) {
-                        let fast_stored: Nullable<F64Array> = fast_numbers;
-                        let fast_number: f64 = fast_stored[fast_index as i32];
-                        if !fs_is_number_hole(fast_number) { return new_number(fast_number); }
-                        if fs_array_plain_hole_safe(fast_array) { return null; }
-                        return fs_apply_get_index(target, fast_index as i32);
-                    }
-                    let fast_data: AnyrefArray = fast_array.array;
-                    let fast_value: anyref = fast_data[fast_index as i32];
-                    if is_empty(fast_value) {
-                        if fs_array_plain_hole_safe(fast_array) { return null; }
-                        return fs_apply_get_index(target, fast_index as i32);
-                    }
-                    return fast_value;
-                }
-                let dense_limit: f64 = 2147483647.0;
-                if fast_index >= 0.0 && fast_index < dense_limit && fast_index == floor!(fast_index) {
-                    return get_array_element(target, fast_index as i32);
-                }
             }
             // `s[i]`: a string's unit at an integral Number index in range
             // is its own element, a one-unit string.
@@ -32540,6 +32712,14 @@ pub fn generate_module() -> WatModule {
         // watched chain (fs_watch_chain, mode 512 + levels) proving that no
         // prototype has the name: no setter, read-only or Proxy intercepts
         // the store, so it is the shape's transition by `name`.
+        // A compact receiver's store that is not to an existing own slot at
+        // the cell's hint: set_property_value_at's add path and miss, without
+        // its receiver test, for a unit's own store entry (src/lookups.rs
+        // local_store_entry). src/lookups.rs site_paths replaces this stub.
+        fn fs_set_property_add_at(object: Object, shape: PropertyShape, name: i32, value: anyref, site: i32) {
+            set_property_value_miss(object, name, value, site);
+        }
+
         fn set_property_value_miss(target: anyref, name: i32, value: anyref, site: i32) {
             if fs_lookup_cache_enabled {
                 if ref_test!(target, Object) {
@@ -32598,6 +32778,11 @@ pub fn generate_module() -> WatModule {
                                 return;
                             }
                         } else {
+                            // Store sites leave offset 24 to this mark: a
+                            // dictionary receiver, whose stores an inline
+                            // compact store (src/lookups.rs inline_store_at)
+                            // then leaves to this call at once.
+                            memory::<i32>[site + 24] = -1;
                             // An existing writable data property of a dictionary
                             // through the site's entry hint.
                             let hint: i32 = memory::<i32>[site];
