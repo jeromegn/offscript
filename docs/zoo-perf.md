@@ -15,7 +15,7 @@ A two-unit comment guard also avoids copying a whole source just to reject it
 as a regexp. State remains **768 bytes**; existing release/closure lifetimes and
 bounded expression/worker storage are unchanged.
 
-Final release SHA-256:
+Frozen source-cache policy cohort SHA-256:
 `2c2b133a1b7469c76d6ed5418ca5f3554613b90283bd44f67eae43272428bed8`.
 CLI **81,416,176 bytes**, **632 bytes / 0.00078%** above own before.
 [Study and reproducer](zoo-eval-source-cache.md),
@@ -58,6 +58,21 @@ corpora **18 cases each**, threshold 2 encode-checked **971 entries / 221
 compilations**, inf independently linked. Earlier full library **470 passed**,
 22 ignored. Six native Zoo controls are within **0.0015%** of own before;
 flag controls within **0.0040%**. All twelve portable Wasm controls match.
+
+## Late compile-RSS rejection
+
+The post-commit note rejected earlier `95740a60`, batch 315, for Crypto compile
+peak RSS +6.0%. The final fix releases unused compiler-thread arena pages after
+large whole-module trees are dropped, before linking/validation. Runtime units,
+WAT output, allocator selection and execution policy keep their existing paths.
+Current release SHA **a77894f6...**, **81,308,800 bytes**. Five exact-collector
+Crypto samples: least **120744 -> 114092 KiB (-5.51%)**, faults **+0.96%**,
+instructions **-0.195%**. Across eight inputs and one/two compiler threads,
+fault growth is at most **1.87%** and instructions do not increase. Base's
+earlier encoding peak still dominates; no base peak-RSS win is established.
+Final checks: **32 CLI / 6 whole modules / 18 linked cases at each threshold**.
+[Retirement study](zoo-compile-arena-retirement.md) and its receipt record the
+new binary separately from the frozen all-17 policy cohort. No gate edits.
 
 ## Policy decision and remaining work
 
