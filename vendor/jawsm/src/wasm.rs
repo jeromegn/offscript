@@ -36101,6 +36101,11 @@ pub fn generate_module() -> WatModule {
         }
 
         fn less_than(arg1: anyref, arg2: anyref) -> i31ref {
+            // Number primitives need neither coercion nor the three-way
+            // unordered result used by the general relational operation.
+            if ref_test!(arg1, Number) && ref_test!(arg2, Number) {
+                return ((arg1 as Number).value < (arg2 as Number).value) as i31ref;
+            }
             let result: i32 = IsLessThan(arg1, arg2, 1) == 1;
             return result as i31ref;
         }
