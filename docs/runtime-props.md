@@ -46,7 +46,8 @@ runtime `.cwasm` (it carries symbols) shows Cranelift's code.
 | 842d7738 | get_property_or_array_value: Number-key Array/typed-array entry, general body called | mandreel -0.72%, gbemu -0.46%, zlib -0.41%, deltablue -0.30% |
 | f01c0ea1 | unit named reads in loops of large functions: own hit inline (`inline_split_at`) | box2d -2.05%, typescript -0.41%, raytrace -0.38%, gbemu +0.46% |
 | e49558c9 | unit named stores in loops of large functions: own store inline; dictionary store sites marked (cell offset 24 = -1) | box2d -0.93%, typescript -0.19%, gbemu flat |
-| (next) | unit-local read entry `$fs_unit_read_at` (own hit, dictionary hint) inlined into small functions; not for tiered programs | richards -9.5%, deltablue -4.8%, binarytrees -3.9%, earley-boyer -2.3%, typescript -1.7%, gbemu -1.0%, crypto -0.5%, box2d -0.4%; nbody +0.9%, splay +0.5% |
+| ab16cc9f | unit-local read entry `$fs_unit_read_at` (own hit, dictionary hint) inlined into small functions; not for tiered programs | richards -9.5%, deltablue -4.8%, binarytrees -3.9%, earley-boyer -2.3%, typescript -1.7%, gbemu -1.0%, crypto -0.5%, box2d -0.4%; nbody +0.9%, splay +0.5% |
+| (next) | unit-local store entry `$fs_unit_store_at`; adds go to the runtime's add path (`fs_set_property_add_at`), other misses to set_property_value_miss | typescript -1.06%, richards -2.2%, deltablue -0.6%, box2d -0.3%; earley-boyer +0.8%, splay +0.6%, raytrace +0.5%, nbody +0.5% |
 
 Session 1: matrix total 281.25G -> 264.80G (-5.85%). Against main 9ac4339f: mandreel
 -18.5%, zlib -21.7%, gbemu -7.2%, earley-boyer -10.8%, pdfjs -6.2% (these
@@ -153,10 +154,11 @@ Zoo scores were not run this session.
 
 ## Next
 
-1. The same unit-local entry for small functions' stores
-   (set_property_value_at, typescript 1.36G) and method reads
-   (fs_read_method_at, 1.1G; its depth-1 holder record would need the
-   holder cache in the entry, likely over the 250-byte ceiling).
+1. A unit-local entry for method reads (fs_read_method_at, typescript
+   1.1G; its depth-1 holder record would need the holder cache in the
+   entry, likely over the 250-byte ceiling). The store entry still costs
+   earley-boyer/splay/raytrace about +0.6% (constructor adds pay the
+   local receiver test, then the runtime's add function).
 2. Typescript's remaining named-read cost is polymorphic sites
    (fs_read_other_shape_at, the miss): a second shape in the cell.
 3. Unit machine code grew up to +17% for some units with the local entry

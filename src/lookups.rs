@@ -496,11 +496,15 @@ fn sites(cursor: &mut InstructionsCursor<'_>, next: &mut usize, relocatable:bool
 /// it they keep the runtime's. After the sites are placed.
 pub(crate) fn inline_loop_reads(module: &mut WatModule, local_reads: bool) -> usize {
     let mut total = 0;
-    let mut local_entry = false;
+    let (mut local_entry, mut local_store) = (false, false);
     for function in module.functions_mut() {
         if crate::global_records::instruction_count(&function.body.borrow()) < crate::global_records::INLINE_CALLER_SIZE {
             // Wasmtime inlines the unit's own read entry here.
-            if local_reads { local_entry |= local_read_calls(&mut function.body.borrow_mut()); }
+            if local_reads {
+                let (reads, stores) = local_site_calls(&mut function.body.borrow_mut());
+                local_entry |= reads;
+                local_store |= stores;
+            }
             continue;
         }
         let (reads, stores) = inline_loop_list(&mut function.body.borrow_mut(), false);
@@ -517,28 +521,84 @@ pub(crate) fn inline_loop_reads(module: &mut WatModule, local_reads: bool) -> us
         total += reads + stores;
     }
     if local_entry { module.add_function(local_read_entry()); }
+    if local_store { module.add_function(local_store_entry()); }
     total
 }
 
 const LOCAL_READ: &str = "$fs_unit_read_at";
 
-/// Calls of the runtime's read entry in `list` call the unit's own
-/// (`local_read_entry`) instead. Whether any did.
-fn local_read_calls(list: &mut tarnik_ast::InstructionsList) -> bool {
-    let mut any = false;
+/// Calls of the runtime's read and store entries in `list` call the unit's
+/// own (`local_read_entry`, `local_store_entry`) instead. Whether any did.
+fn local_site_calls(list: &mut tarnik_ast::InstructionsList) -> (bool, bool) {
+    let (mut reads, mut stores) = (false, false);
     for instruction in list.iter_mut() {
         match instruction {
             W::Call(callee) if callee == "$fs_read_named_property_at" => {
                 *instruction = W::call(LOCAL_READ);
-                any = true;
+                reads = true;
             }
-            // An inline hit's miss (`inline_split_at`) already failed the
-            // local entry's test.
-            W::Block { label, .. } if label.as_str() == "$fs_split_done" => {}
-            _ => crate::late_cleanup::for_each_list(instruction, |nested| any |= local_read_calls(nested)),
+            W::Call(callee) if callee == "$set_property_value_at" => {
+                *instruction = W::call(LOCAL_STORE);
+                stores = true;
+            }
+            // An inline hit's miss (`inline_split_at`, `inline_store_at`)
+            // already failed the local entry's test.
+            W::Block { label, .. } if label.as_str() == "$fs_split_done" || label.as_str() == "$fs_store_done" => {}
+            _ => crate::late_cleanup::for_each_list(instruction, |nested| {
+                let (r, s) = local_site_calls(nested);
+                reads |= r;
+                stores |= s;
+            }),
         }
     }
-    any
+    (reads, stores)
+}
+
+const LOCAL_STORE: &str = "$fs_unit_store_at";
+
+/// The unit's own store entry: an existing compact own data property at the
+/// cell's slot hint (as the runtime's entry), and the runtime's entry
+/// otherwise (tail call). Inlined into small functions like
+/// `local_read_entry`.
+fn local_store_entry() -> tarnik_ast::WatFunction {
+    let mut f = tarnik_ast::WatFunction::new(LOCAL_STORE.trim_start_matches('$'));
+    f.add_param("$target", &WasmType::Anyref);
+    f.add_param("$name", &WasmType::I32);
+    f.add_param("$value", &WasmType::Anyref);
+    f.add_param("$site", &WasmType::I32);
+    // Nullable: an initialization inside `$add` does not reach its end.
+    f.add_local_exact("$object", WasmType::Ref("$Object".into(), tarnik_ast::Nullable::True));
+    f.add_local_exact("$shape", WasmType::Ref("$PropertyShape".into(), tarnik_ast::Nullable::True));
+    f.add_local_exact("$slot", WasmType::I32);
+    // The runtime entry's routes without its receiver test: other
+    // receivers, dictionaries and non-plain shapes take its miss, other
+    // compact stores its add path (`fs_set_property_add_at`).
+    f.add_instruction(W::Identifier(crate::allocator::flat_body(
+        "(block $miss
+           (block $add
+             (block $object_case (result (ref $Object))
+               local.get $target
+               br_on_cast $object_case anyref (ref $Object)
+               drop br $miss)
+             local.tee $object struct.get $Object $value ref.is_null i32.eqz br_if $miss
+             local.get $object struct.get $PropertyMap $shape br_on_null $miss local.set $shape
+             local.get $object struct.get $PropertyMap $size
+             local.get $site i32.load local.tee $slot i32.le_u br_if $add
+             local.get $shape struct.get $PropertyShape $keys local.get $slot array.get $I32Array
+             local.get $name i32.ne br_if $add
+             local.get $shape struct.get $PropertyShape $attributes ref.is_null i32.eqz br_if $miss
+             local.get $object struct.get $PropertyMap $values local.get $slot
+             local.get $value array.set $PropertyValuesArray return)
+           local.get $object ref.as_non_null local.get $shape ref.as_non_null local.get $name local.get $value local.get $site
+           return_call $fs_set_property_add_at)",
+    )));
+    for instruction in [
+        W::local_get("$target"), W::local_get("$name"), W::local_get("$value"), W::local_get("$site"),
+        W::return_call("$set_property_value_miss"),
+    ] {
+        f.add_instruction(instruction);
+    }
+    f
 }
 
 /// The unit's own read entry: the own hit, a dictionary's own data property
@@ -1210,6 +1270,33 @@ local.get $object local.get $name local.get $site return_call $fs_read_named_pro
             ),
         ),
     ];
+    // The add path after a unit's own receiver test (`local_store_entry`).
+    if let Some(stub) = module.get_function_mut("fs_set_property_add_at") {
+        let mut function = WatFunction::new("fs_set_property_add_at");
+        function.add_param("$object", &reference("$Object"));
+        function.add_param("$shape", &reference("$PropertyShape"));
+        function.add_param("$name", &WasmType::I32);
+        function.add_param("$value", &WasmType::Anyref);
+        function.add_param("$site", &WasmType::I32);
+        for (local, ty) in [
+            ("$map", reference("$PropertyMap")),
+            ("$slot", WasmType::I32),
+            ("$hint", WasmType::I32),
+            ("$next", reference("$PropertyShape")),
+            ("$values", reference("$PropertyValuesArray")),
+            ("$grown", reference("$PropertyValuesArray")),
+        ] {
+            function.add_local_exact(local, ty);
+        }
+        function.add_instruction(W::Identifier(format!(
+            "local.get $object local.set $map
+             (block $miss {add})
+             local.get $object local.get $name local.get $value local.get $site
+             return_call $set_property_value_miss"
+        )));
+        ensure!(stub.params.len() == function.params.len(), "add site signature changed");
+        stub.replace(function);
+    }
     for (name, store, body) in functions {
         let mut function = WatFunction::new(name);
         function.add_param("$target", &WasmType::Anyref);

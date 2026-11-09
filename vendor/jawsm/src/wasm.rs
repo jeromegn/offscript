@@ -32484,6 +32484,14 @@ pub fn generate_module() -> WatModule {
         // watched chain (fs_watch_chain, mode 512 + levels) proving that no
         // prototype has the name: no setter, read-only or Proxy intercepts
         // the store, so it is the shape's transition by `name`.
+        // A compact receiver's store that is not to an existing own slot at
+        // the cell's hint: set_property_value_at's add path and miss, without
+        // its receiver test, for a unit's own store entry (src/lookups.rs
+        // local_store_entry). src/lookups.rs site_paths replaces this stub.
+        fn fs_set_property_add_at(object: Object, shape: PropertyShape, name: i32, value: anyref, site: i32) {
+            set_property_value_miss(object, name, value, site);
+        }
+
         fn set_property_value_miss(target: anyref, name: i32, value: anyref, site: i32) {
             if fs_lookup_cache_enabled {
                 if ref_test!(target, Object) {
