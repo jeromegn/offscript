@@ -27,65 +27,77 @@ No new allocations, copies, retained roots/capacities, host crossings, cache ABI
 Counter probe is separate; its runtime SHA matches the measured CLI. Diagnostic SharedArrayBuffer support is absent for spectral-norm; normal CLI spectral-norm passes.
 An initial misplaced lib filter selected ignored Rust probes; corrected focused runs pass. No Test262 runner was invoked.
 
-## Top 50 helpers, final release
+## Top 50 helpers, call-family release refresh
 
-Self instructions are sampling estimates including inlining effects. Entries cover 19/20 workloads and are logical-entry lower bounds.
-Dynamic-unit-local helpers are uninstrumented. Zero counts mean unavailable; instructions/entry are upper estimates.
+Current runtime-calls session 9 profile: 20 fixed workloads, ready runtime and
+primed units, own release CLI cd2cf42564730aef. Samples are self-instruction
+estimates, affected by inlining. Entry counts come from a separate diagnostic
+runtime with identical uninstrumented Wasm; they omit spectral-norm and unit-local
+helpers, so all counts are lower bounds and per-entry values are upper estimates.
+The diagnostic lacks SharedArrayBuffer for spectral-norm; the normal CLI passes.
+
+Call-family commits 1abcba1b and 14f05272 save 117.96 instructions/opposite-strictness
+identity call and 88.95/matching class-method call in fixed-work slope checks.
+Isolated matrix: 226.303371 -> 226.311649G (+0.00366%, flat). Release vs supplied
+main: 246.039726 -> 223.480020G (-9.17%, includes inherited trunk improvements).
+Runtime Wasm/native text are unchanged by this batch. Full receipts and the
+memory/score tables are in [runtime-calls.md](runtime-calls.md).
+The numeric batch measurements above and matrix below describe the prior session.
 
 | Runtime helper | Guest share | Estimated instructions | Calls | Instructions/call |
 | --- | ---: | ---: | ---: | ---: |
-| fs_element_int32_index | 8.97% | 19,562,010,534 | >=0 | N/A |
-| fs_get_numeric_index | 8.16% | 17,788,455,342 | >=114,759,054 | <=155.0 |
-| get_variable | 5.49% | 11,963,676,930 | >=144,864,509 | <=82.6 |
-| fs_bit_or | 3.46% | 7,540,327,584 | >=75,327,183 | <=100.1 |
-| get_property_or_array_value | 3.24% | 7,073,284,622 | >=44,473,729 | <=159.0 |
-| fs_read_named_property_at | 2.79% | 6,081,334,094 | >=97,411,820 | <=62.4 |
-| fs_box_number | 2.71% | 5,900,816,035 | >=302,621,897 | <=19.5 |
-| fs_typedarray_set_f64_fast | 2.61% | 5,690,060,793 | >=80,619,234 | <=70.6 |
-| fs_set_numeric_number | 2.33% | 5,071,893,492 | >=71,374,126 | <=71.1 |
-| fs_set_numeric_index | 2.32% | 5,068,045,743 | >=53,018,869 | <=95.6 |
-| add | 2.08% | 4,542,125,379 | >=65,260,888 | <=69.6 |
-| fs_element_split_index | 1.92% | 4,181,385,471 | >=37,331,861 | <=112.0 |
-| fs_typedarray_get_f64_fast | 1.71% | 3,719,303,273 | >=45,024,048 | <=82.6 |
-| fs_pair_add_rn_split | 1.22% | 2,648,854,287 | >=44,238,883 | <=59.9 |
-| set_property_value_at | 1.17% | 2,554,369,593 | >=24,326,110 | <=105.0 |
-| cast_ref_to_i32_bool | 1.13% | 2,473,235,646 | >=86,450,109 | <=28.6 |
-| fs_lazy_value | 0.80% | 1,737,556,777 | >=18,910,307 | <=91.9 |
-| fs_call_scalar1_split | 0.64% | 1,405,380,428 | >=12,727,248 | <=110.4 |
-| fs_read_method_at | 0.63% | 1,375,124,403 | >=16,802,261 | <=81.8 |
-| set_property_or_array_value | 0.55% | 1,208,781,899 | >=11,528,956 | <=104.8 |
-| fs_bit_ushr | 0.55% | 1,190,985,120 | >=13,325,058 | <=89.4 |
-| fs_string_write | 0.54% | 1,183,331,839 | >=2,895,472 | <=408.7 |
-| fs_property_split_at | 0.52% | 1,134,417,881 | >=18,123,537 | <=62.6 |
-| loose_equal | 0.48% | 1,047,105,572 | >=16,154,312 | <=64.8 |
-| fs_bit_shl | 0.47% | 1,015,631,937 | >=14,426,851 | <=70.4 |
-| set_property_value_miss | 0.39% | 849,049,394 | >=6,755,034 | <=125.7 |
-| fs_is_uint8array | 0.39% | 845,322,977 | >=51,112,863 | <=16.5 |
-| fs_call_scalar0 | 0.34% | 751,575,828 | >=7,128,444 | <=105.4 |
-| fs_lazy_box | 0.33% | 717,256,551 | >=17,760,144 | <=40.4 |
-| fs_pair_local_box | 0.33% | 710,408,045 | >=12,513,483 | <=56.8 |
-| fs_pair_add_ns_split | 0.32% | 704,873,614 | >=13,779,647 | <=51.2 |
-| fs_call_scalar1 | 0.32% | 697,326,006 | >=5,950,602 | <=117.2 |
-| fs_pair_add_rr_split | 0.31% | 665,300,337 | >=14,548,790 | <=45.7 |
-| fs_bit_and | 0.30% | 657,918,795 | >=8,577,745 | <=76.7 |
-| fs_bitwise | 0.27% | 592,954,666 | >=3,786,053 | <=156.6 |
-| fs_pair_add_lr_split | 0.27% | 591,246,486 | >=10,044,758 | <=58.9 |
-| fs_call_scalar3 | 0.27% | 582,284,507 | >=1,365,859 | <=426.3 |
-| fs_pair_add_ln_split | 0.26% | 574,565,173 | >=14,994,211 | <=38.3 |
-| is_null_or_undefined | 0.26% | 558,820,773 | >=58,714,990 | <=9.5 |
-| ToNumber | 0.25% | 534,120,755 | >=7,725,038 | <=69.1 |
-| ToNumeric | 0.23% | 509,349,856 | >=12,209,099 | <=41.7 |
-| fs_read_named_property_miss | 0.23% | 506,301,160 | >=7,087,262 | <=71.4 |
-| fs_pair_add_nr_split | 0.22% | 488,010,226 | >=12,738,732 | <=38.3 |
-| fs_call_scalar | 0.21% | 467,046,126 | >=32,320,896 | <=14.5 |
-| fs_get_property_value_walk | 0.20% | 444,304,388 | >=1,167,538 | <=380.5 |
-| fs_call_scalar2 | 0.20% | 427,013,083 | >=3,267,792 | <=130.7 |
-| ToPrimitive | 0.19% | 408,916,832 | >=7,412,930 | <=55.2 |
-| strict_equal | 0.18% | 389,127,929 | >=4,980,556 | <=78.1 |
-| fs_new_literal | 0.17% | 380,102,732 | >=970,967 | <=391.5 |
-| sub | 0.17% | 361,201,288 | >=5,080,452 | <=71.1 |
+| fs_element_int32_index | 9.66% | 18,687,907,207 | >=0 | N/A |
+| fs_get_numeric_index | 4.90% | 9,473,477,340 | >=74,538,965 | <=127.1 |
+| fs_bit_or | 3.62% | 7,006,820,058 | >=75,327,181 | <=93.0 |
+| fs_typedarray_set_f64_fast | 3.60% | 6,960,249,434 | >=80,619,234 | <=86.3 |
+| fs_box_number | 3.15% | 6,102,096,046 | >=302,621,254 | <=20.2 |
+| fs_set_numeric_number | 2.95% | 5,702,822,608 | >=71,373,944 | <=79.9 |
+| get_property_or_array_value | 2.66% | 5,151,317,627 | >=44,473,718 | <=115.8 |
+| fs_typedarray_get_f64_fast | 2.64% | 5,100,891,203 | >=82,296,176 | <=62.0 |
+| add | 2.50% | 4,839,744,514 | >=65,260,888 | <=74.2 |
+| fs_set_numeric_index | 2.45% | 4,736,198,714 | >=53,018,869 | <=89.3 |
+| fs_element_split_index | 2.01% | 3,894,144,362 | >=37,331,845 | <=104.3 |
+| cast_ref_to_i32_bool | 1.23% | 2,383,191,850 | >=86,450,069 | <=27.6 |
+| fs_pair_add_rn_split | 1.23% | 2,381,807,441 | >=44,238,883 | <=53.8 |
+| fs_read_method_at | 0.78% | 1,511,637,586 | >=16,802,245 | <=90.0 |
+| fs_bit_shl | 0.70% | 1,352,898,098 | >=14,426,851 | <=93.8 |
+| fs_string_write | 0.62% | 1,197,722,729 | >=2,895,473 | <=413.7 |
+| fs_set_property_add_at | 0.61% | 1,181,886,521 | >=4,835,114 | <=244.4 |
+| fs_call_scalar0 | 0.55% | 1,064,854,113 | >=7,127,590 | <=149.4 |
+| fs_bit_ushr | 0.54% | 1,041,495,697 | >=13,325,058 | <=78.2 |
+| fs_property_split_at | 0.50% | 971,637,003 | >=14,334,661 | <=67.8 |
+| set_property_or_array_value | 0.50% | 969,066,411 | >=11,528,956 | <=84.1 |
+| fs_unit_read_at | 0.48% | 935,097,546 | >=51,865,831 | <=18.0 |
+| fs_read_named_property_at | 0.47% | 912,752,431 | >=22,788,353 | <=40.1 |
+| fs_lazy_box | 0.46% | 887,738,248 | >=17,760,128 | <=50.0 |
+| loose_equal | 0.44% | 844,641,569 | >=16,154,312 | <=52.3 |
+| fs_pair_add_ln_split | 0.40% | 778,519,994 | >=14,994,211 | <=51.9 |
+| fs_pair_local_box | 0.37% | 713,638,310 | >=12,513,487 | <=57.0 |
+| fs_pair_add_ns_split | 0.36% | 694,533,618 | >=13,779,647 | <=50.4 |
+| fs_read_named_property_miss | 0.36% | 694,285,045 | >=6,627,136 | <=104.8 |
+| fs_lazy_value | 0.31% | 602,880,461 | >=18,910,291 | <=31.9 |
+| fs_pair_add_lr_split | 0.31% | 599,368,601 | >=10,044,758 | <=59.7 |
+| fs_pair_add_nr_split | 0.30% | 577,260,713 | >=12,738,732 | <=45.3 |
+| fs_bit_and | 0.29% | 564,580,192 | >=8,577,745 | <=65.8 |
+| fs_call_scalar1 | 0.29% | 555,904,259 | >=5,272,540 | <=105.4 |
+| fs_pair_add_rr_split | 0.27% | 525,586,118 | >=14,548,790 | <=36.1 |
+| ToNumber | 0.26% | 503,636,162 | >=7,725,038 | <=65.2 |
+| fs_bitwise | 0.25% | 486,528,482 | >=3,786,053 | <=128.5 |
+| sub | 0.25% | 477,189,928 | >=5,080,452 | <=93.9 |
+| fs_call_scalar3 | 0.23% | 450,208,831 | >=1,348,535 | <=333.9 |
+| ToNumeric | 0.23% | 438,999,417 | >=12,208,718 | <=36.0 |
+| fs_get_property_value_walk | 0.22% | 431,105,464 | >=1,167,538 | <=369.2 |
+| ToPrimitive | 0.22% | 426,477,725 | >=7,412,930 | <=57.5 |
+| fs_read_other_shape_at | 0.21% | 414,091,438 | >=7,453,660 | <=55.6 |
+| fs_pair_add_ln_value | 0.20% | 387,956,754 | >=3,389,520 | <=114.5 |
+| fs_pair_mul_rr_split | 0.18% | 344,647,278 | >=4,150,911 | <=83.0 |
+| greater_than | 0.16% | 311,485,889 | >=2,962,707 | <=105.1 |
+| fs_regex_write_units | 0.16% | 306,772,236 | >=210,561 | <=1,456.9 |
+| fs_local_string_method_at | 0.16% | 301,089,912 | >=3,844,858 | <=78.3 |
+| fs_is_uint8array | 0.15% | 289,210,490 | >=10,892,778 | <=26.6 |
+| fs_set_number_key | 0.15% | 288,647,899 | >=4,521,607 | <=63.8 |
 
-## Release fixed-work matrix
+## Numeric batch release fixed-work matrix (previous session)
 
 | Workload | Main G | Final G | Change |
 | --- | ---: | ---: | ---: |
