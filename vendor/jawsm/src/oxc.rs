@@ -3936,7 +3936,15 @@ impl WasmTranslator {
             values.push(value);
         }
         code.extend(values.iter().map(W::local_get));
-        code.push(W::ArrayNewFixed("$PropertyValuesArray".into(), values.len() as u16));
+        // GC allocations align to eight bytes, while a reference uses four.
+        // Expose the already-paid padding slot of an odd-sized backing so
+        // the next own property can be appended without another allocation.
+        let capacity = (values.len() + 1) & !1;
+        if capacity != values.len() {
+            code.push(W::ref_null_any());
+        }
+        code.push(W::ArrayNewFixed("$PropertyValuesArray".into(), capacity as u16));
+        code.push(W::i32_const(values.len() as i32));
         for slot in 0..6 {
             code.push(match keys.get(slot) {
                 Some(key) => self.module.data_address(*key),

@@ -25272,8 +25272,7 @@ pub fn generate_module() -> WatModule {
         // the last). Its compact shape comes from a small cache by key
         // sequence; a shape fixes its keys and attributes, so any cached
         // shape with exactly these keys, all plain data, is the literal's.
-        fn fs_new_literal(values: PropertyValuesArray, k0: i32, k1: i32, k2: i32, k3: i32, k4: i32, k5: i32) -> Object {
-            let count: i32 = len!(values);
+        fn fs_new_literal(values: PropertyValuesArray, count: i32, k0: i32, k1: i32, k2: i32, k3: i32, k4: i32, k5: i32) -> Object {
             if fs_compact_properties_enabled {
                 if len!(fs_literal_shapes) == 0 { fs_literal_shapes = [null; 256]; }
                 let hash: i32 = k0 * 31 + k1;
@@ -25338,8 +25337,7 @@ pub fn generate_module() -> WatModule {
             // A compressed reference takes four bytes, while GC allocations
             // align to eight. An odd count already pays for the next slot:
             // expose it so a subsequent property does not grow the backing.
-            // Logical size is separate; the <=6-field creator above derives
-            // its count from the supplied values and must keep its exact len.
+            // Logical size is separate from the padded backing capacity.
             // A literal supplies an upper bound on its own property count.
             // Empty literals retain the shared zero-length entries array.
             if !ref_test!(object.shape, null) && capacity <= FS_SHAPE_KEYS {
