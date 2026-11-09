@@ -221,14 +221,22 @@ pub(crate) fn function(name: &str) -> WatFunction {
            end
 ");
     let (first, second) = if int32 { (&typed, &array) } else { (&array, &typed) };
-    function.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
+    // Formatting borrowed fragments writes their pieces incrementally. Reserve
+    // the fixed dispatch text plus variable fragments once, avoiding geometric
+    // buffer growth and copies while generating each unit's helper.
+    use std::fmt::Write as _;
+    let mut body = String::with_capacity(
+        2500 + key.len() + linear.len() + 2 * finish.len() + typed_finish.len(),
+    );
+    write!(body,
         "block $miss
            {key}
            {first}
            {second}
          end
          local.get $target local.get $key call {original}",
-    ))));
+    ).expect("format element dispatch");
+    function.add_instruction(W::Identifier(crate::allocator::flat_body(&body)));
     if int32 {
         // Keep zero construction visible to constant-number pooling.
         function.add_instructions(vec![
