@@ -8685,8 +8685,9 @@ pub fn generate_module() -> WatModule {
                     new_capacity = grown as i32;
                 }
             }
-            // Wasmtime's 20-byte header and 16-byte allocation alignment leave
-            // room for these extra reference slots without more physical bytes.
+            // Retain four-slot growth buckets to amortize incremental pushes.
+            // With the current 16-byte header and eight-byte GC alignment,
+            // this can retain up to 16 bytes beyond the exact allocation bucket.
             new_capacity = new_capacity | 3;
             let new_array: AnyrefArray = [empty; new_capacity];
             let stop: i32 = old_length;

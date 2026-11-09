@@ -246,9 +246,9 @@ fn memory_kind(module: &mut WatModule) {
 }
 
 /// Copy UTF-16 from linear memory with an advancing source address and a
-/// bottom-tested loop instead of two indexed addresses and a separate test. The positive
-/// count guard permits a bottom-tested loop; both addresses still wrap as i32
-/// exactly as in the scalar source, and array/memory bounds remain checked.
+/// bottom-tested loop instead of two indexed addresses and a separate test.
+/// The positive count guard permits this loop form; both addresses still wrap
+/// as i32 as in the scalar source, and array/memory bounds remain checked.
 fn memory_write(module: &mut WatModule) {
     if module.is_frozen("fs_string_write_memory") { return; }
     let Some(helper) = module.get_function_mut("fs_string_write_memory") else { return; };
