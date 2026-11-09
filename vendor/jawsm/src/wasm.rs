@@ -1307,7 +1307,8 @@ pub fn generate_module() -> WatModule {
             site.record = null;
             if fs_realm_count != 0 || constructor.builtin & 16 != 0 { return; }
             let map: PropertyMap = fs_function_properties(constructor);
-            if !ref_test!(map.shape, null) { return; }
+            // This cache keeps a live descriptor, unlike ordinary named reads.
+            fs_materialize_propertymap(map);
             let entries: PropertyEntriesArray = map.entries;
             let i: i32 = fs_dictionary_slot(map, data!("prototype"));
             if i < 0 { return; }
@@ -9965,10 +9966,17 @@ pub fn generate_module() -> WatModule {
             if buffer.detached != 0 { return -1; }
             let size: i32 = fs_buffer_byte_length(buffer);
             if view.byte_offset > size { return -1; }
-            let element_size: i32 = fs_uint8array_element_size(view);
-            if view.length_tracking & 1 != 0 { return (size - view.byte_offset) / element_size; }
+            // Every element width is a power of two. Available byte counts
+            // are nonnegative after the offset check, so shifts give the same
+            // quotient without a variable integer division.
+            let flags: i32 = view.length_tracking;
+            let shift: i32 = 0;
+            if flags & 896 != 0 { shift = 3; }
+            else if flags & 96 != 0 { shift = 2; }
+            else if flags & 16 != 0 { shift = 1; }
+            if flags & 1 != 0 { return (size - view.byte_offset) >> shift; }
             if view.byte_length > size - view.byte_offset { return -1; }
-            return view.byte_length / element_size;
+            return view.byte_length >> shift;
         }
         fn fs_uint8array_length(view: Uint8ArrayRecord) -> i32 {
             return fs_uint8array_length_for(view, fs_arraybuffer_record(view.buffer));
@@ -22458,8 +22466,9 @@ pub fn generate_module() -> WatModule {
                 let source: StringBytes = data as StringBytes;
                 if ref_test!(output, StringBytes) {
                     let bytes: StringBytes = output as StringBytes;
-                    // array.copy is a memmove call; short pieces copy faster inline.
-                    if count <= 16 {
+                    // Keep only tiny copies inline: each array get/set checks
+                    // its bounds, so longer pieces amortize array.copy's setup.
+                    if count <= 4 {
                         while i < count {
                             bytes[at + i] = source[from + i];
                             i += 1;
@@ -22479,7 +22488,7 @@ pub fn generate_module() -> WatModule {
             let source_chars: StringChars = data as StringChars;
             if ref_test!(output, StringChars) {
                 let output_chars: StringChars = output as StringChars;
-                if count <= 16 {
+                if count <= 4 {
                     while i < count {
                         output_chars[at + i] = source_chars[from + i];
                         i += 1;
@@ -24490,6 +24499,23 @@ pub fn generate_module() -> WatModule {
             let kind: i32 = fs_text_kind(left);
             if right_kind > kind { kind = right_kind; }
             if total < 64 {
+                // Wasmtime aligns GC allocations to eight bytes. Expose only
+                // that existing padding as spare units: the backing object's
+                // physical size is unchanged, and following small appends can
+                // transfer ownership without allocating/copying another array.
+                // Larger suffixes rarely fit the padding. Keep those on the
+                // exact-allocation path rather than adding owner checks to
+                // ordinary one-off concatenations (notably Splay payloads).
+                if right_length <= 4 {
+                    let capacity: i32 = (total + 7) & -8;
+                    if kind == 2 { capacity = (total + 3) & -4; }
+                    let output: anyref = fs_string_alloc(capacity, kind == 2);
+                    fs_string_write(output, 0, left, 0, left_length);
+                    fs_string_write(output, left_length, right, 0, right_length);
+                    let info: i32 = FS_STRING_OWNER;
+                    if kind == 0 { info = info | FS_STRING_ASCII; }
+                    return String { data: output, info: info, length: total };
+                }
                 let output: anyref = fs_string_alloc(total, kind == 2);
                 fs_string_write(output, 0, left, 0, left_length);
                 fs_string_write(output, left_length, right, 0, right_length);
@@ -25317,13 +25343,18 @@ pub fn generate_module() -> WatModule {
 
         fn create_object_literal(capacity: i32) -> Object {
             let object: Object = fs_new_object(global_object_prototype, null);
+            // A compressed reference takes four bytes, while GC allocations
+            // align to eight. An odd count already pays for the next slot:
+            // expose it so a subsequent property does not grow the backing.
+            // Logical size is separate; the <=6-field creator above derives
+            // its count from the supplied values and must keep its exact len.
             // A literal supplies an upper bound on its own property count.
             // Empty literals retain the shared zero-length entries array.
             if !ref_test!(object.shape, null) && capacity <= FS_SHAPE_KEYS {
-                if capacity != 0 { object.values = [null; capacity]; }
+                if capacity != 0 { object.values = [null; (capacity + 1) & -2]; }
             } else {
                 fs_materialize_propertymap(object);
-                if capacity != 0 { object.entries = [null; capacity]; }
+                if capacity != 0 { object.entries = [null; (capacity + 1) & -2]; }
             }
             return object;
         }
@@ -25552,9 +25583,16 @@ pub fn generate_module() -> WatModule {
         // functions, built-ins and non-constructible functions keep inheriting.
         fn fs_add_sloppy_function_caller_properties(function: Function, properties: PropertyMap) {
             if function.builtin & 15 == 0 && function.strict & 1 == 0 {
-                propertymap_set(properties, data!("arguments"), Property { value: null, flags: 0, key: 0 });
-                propertymap_set(properties, data!("caller"), Property { value: null, flags: 0, key: 0 });
+                fs_function_define_data(properties, data!("arguments"), null, 0);
+                fs_function_define_data(properties, data!("caller"), null, 0);
             }
+        }
+
+        // Store metadata directly in a compact map; construct descriptors only
+        // when a general representation is required (including shape limits).
+        fn fs_function_define_data(map: PropertyMap, name: i32, value: anyref, flags: i32) {
+            if fs_compact_define(map, name, value, flags) { return; }
+            propertymap_set(map, name, Property { value: value, flags: flags, key: 0 });
         }
 
         fn fs_function_properties(function: Function) -> PropertyMap {
@@ -25565,28 +25603,28 @@ pub fn generate_module() -> WatModule {
                 }
                 let lazy_name: anyref = function.properties;
                 let properties: PropertyMap = create_propertymap();
-                // Constructor and function-site caches hold mutable Property records.
-                fs_materialize_propertymap(properties);
+                // Named reads can use shared shapes. Reflection and caches
+                // requiring live Property records materialize on demand.
                 function.properties = properties;
                 if function.builtin & 32 != 0 {
                     let length: i32 = (function.builtin >> 6) & 8388607;
                     // A closure with source text keeps its arity in the descriptor.
                     if function.strict & 16 != 0 { length = memory[function.source + 12]; }
-                    propertymap_set(properties, data!("length"), Property { value: new_number(length as f64), flags: PROPERTY_CONFIGURABLE, key: 0 });
+                    fs_function_define_data(properties, data!("length"), new_number(length as f64), PROPERTY_CONFIGURABLE);
                 } else if function.builtin & 4 != 0 {
-                    propertymap_set(properties, data!("length"), Property { value: new_number(1.0), flags: PROPERTY_CONFIGURABLE, key: 0 });
+                    fs_function_define_data(properties, data!("length"), new_number(1.0), PROPERTY_CONFIGURABLE);
                 }
-                let function_name: anyref = new_static_string(data!(""), 0);
-                if !ref_test!(lazy_name, null) { function_name = lazy_name; }
-                propertymap_set(properties, data!("name"), Property { value: function_name, flags: PROPERTY_CONFIGURABLE, key: 0 });
+                let function_name: anyref = lazy_name;
+                if ref_test!(function_name, null) { function_name = new_static_string(data!(""), 0); }
+                fs_function_define_data(properties, data!("name"), function_name, PROPERTY_CONFIGURABLE);
                 if function.builtin & (1 << 30) != 0 {
                     let prototype: Object = create_object();
                     prototype.own_prototype = fs_generator_instance_prototype(function);
-                    propertymap_set(properties, data!("prototype"), Property { value: prototype, flags: PROPERTY_WRITABLE, key: 0 });
+                    fs_function_define_data(properties, data!("prototype"), prototype, PROPERTY_WRITABLE);
                 } else if function.builtin & 4 == 0 && function.builtin & 8 == 0 {
                     fs_add_sloppy_function_caller_properties(function, properties);
                     let prototype: Object = create_object();
-                    propertymap_set(properties, data!("prototype"), Property { value: prototype, flags: PROPERTY_WRITABLE, key: 0 });
+                    fs_function_define_data(properties, data!("prototype"), prototype, PROPERTY_WRITABLE);
                     let constructor_flags: i32 = PROPERTY_WRITABLE | PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE;
                     if function.builtin & 2 == 0 { constructor_flags = PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE; }
                     propertymap_set(prototype, data!("constructor"), Property { value: function, flags: constructor_flags, key: 0 });
@@ -25602,9 +25640,9 @@ pub fn generate_module() -> WatModule {
                     let prototype: Object = create_object();
                     if function.builtin & (1 << 30) != 0 {
                         prototype.own_prototype = fs_generator_instance_prototype(function);
-                        propertymap_set(properties, data!("prototype"), Property { value: prototype, flags: PROPERTY_WRITABLE, key: 0 });
+                        fs_function_define_data(properties, data!("prototype"), prototype, PROPERTY_WRITABLE);
                     } else {
-                        propertymap_set(properties, data!("prototype"), Property { value: prototype, flags: PROPERTY_WRITABLE, key: 0 });
+                        fs_function_define_data(properties, data!("prototype"), prototype, PROPERTY_WRITABLE);
                         let constructor_flags_deferred: i32 = PROPERTY_WRITABLE | PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE;
                         if function.builtin & 2 == 0 { constructor_flags_deferred = PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE; }
                         propertymap_set(prototype, data!("constructor"), Property { value: function, flags: constructor_flags_deferred, key: 0 });
@@ -30125,44 +30163,57 @@ pub fn generate_module() -> WatModule {
             return fs_read_inherited_fill(object, FS_DICTIONARY_RECEIVER, name, site);
         }
 
-        // A non-Proxy function's own property through the site's entry hint,
-        // once its map exists (fs_function_properties creates it, with any
-        // lazily created prototype, on the complete lookup). An inherited
-        // name (call, apply, bind) whose absence the map's key filter proves
-        // comes from the function's prototype through the site's holder
-        // record, marked -5 in the receiver word.
+        // A non-Proxy function's own property through the site's entry hint.
+        // An unmaterialized map proves absence outside the lazy metadata keys;
+        // a materialized dictionary proves it with its key filter. Both can
+        // reuse the inherited holder hint without allocating receiver metadata.
         fn fs_read_function_at(function: Function, name: i32, site: i32) -> anyref {
             let properties: anyref = function.properties;
-            if ref_test!(properties, PropertyMap) && !ref_test!(function.home_object, ProxyRecord) && (function.builtin & 96) != 64 {
-                let map: PropertyMap = properties as PropertyMap;
-                if ref_test!(map.shape, null) {
-                    if (map.key_filter & fs_map_key_bit(name)) == 0 {
-                        let holder: anyref = function.own_prototype;
-                        if memory::<i32>[site + 8] == -5 {
-                            let held: anyref = fs_read_holder_at(holder, name, site);
-                            if !ref_test!(held, Number) { return held; }
-                            if !((held as Number) == fs_inherited_miss) { return held; }
+            if !ref_test!(function.home_object, ProxyRecord) {
+                let inherited: i32 = 0;
+                if ref_test!(properties, PropertyMap) {
+                    if (function.builtin & 96) != 64 {
+                        let map: PropertyMap = properties as PropertyMap;
+                        if ref_test!(map.shape, null) {
+                            if (map.key_filter & fs_map_key_bit(name)) == 0 {
+                                inherited = 1;
+                            } else {
+                                let found: anyref = fs_read_own_entry_at(map, function, name, site);
+                                if !ref_test!(found, Number) { return found; }
+                                if !((found as Number) == fs_inherited_miss) { return found; }
+                            }
+                        } else if name > 0 {
+                            let slot: i32 = fs_compact_slot(map, name);
+                            if slot >= 0 { return fs_compact_value(map, slot, function); }
+                            inherited = 1;
                         }
-                        if ref_test!(holder, Object) {
-                            let holder_object: Object = holder as Object;
-                            let holder_map: PropertyMap = holder_object;
-                            if ref_test!(holder_object.value, null) && ref_test!(holder_map.shape, null) {
-                                let index: i32 = fs_dictionary_index(holder_map, name);
-                                if index >= 0 {
-                                    let holder_entries: PropertyEntriesArray = holder_map.entries;
-                                    let property: Property = fs_live_entry(holder_entries[index]);
-                                    if (property.flags & (PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) == 0 {
-                                        memory::<i32>[site + 4] = index;
-                                        memory::<i32>[site + 8] = -5;
-                                        return property.value;
-                                    }
+                    }
+                } else if name > 0 && name != data!("name") && name != data!("length")
+                    && name != data!("prototype") && name != data!("caller") && name != data!("arguments") {
+                    inherited = 1;
+                }
+                if inherited {
+                    let holder: anyref = function.own_prototype;
+                    if memory::<i32>[site + 8] == -5 {
+                        let held: anyref = fs_read_holder_at(holder, name, site);
+                        if !ref_test!(held, Number) { return held; }
+                        if !((held as Number) == fs_inherited_miss) { return held; }
+                    }
+                    if ref_test!(holder, Object) {
+                        let holder_object: Object = holder as Object;
+                        let holder_map: PropertyMap = holder_object;
+                        if ref_test!(holder_object.value, null) && ref_test!(holder_map.shape, null) {
+                            let index: i32 = fs_dictionary_index(holder_map, name);
+                            if index >= 0 {
+                                let holder_entries: PropertyEntriesArray = holder_map.entries;
+                                let property: Property = fs_live_entry(holder_entries[index]);
+                                if (property.flags & (PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) == 0 {
+                                    memory::<i32>[site + 4] = index;
+                                    memory::<i32>[site + 8] = -5;
+                                    return property.value;
                                 }
                             }
                         }
-                    } else {
-                        let found: anyref = fs_read_own_entry_at(map, function, name, site);
-                        if !ref_test!(found, Number) { return found; }
-                        if !((found as Number) == fs_inherited_miss) { return found; }
                     }
                 }
             }
@@ -30639,13 +30690,25 @@ pub fn generate_module() -> WatModule {
                         continue;
                     }
                 } else if ref_test!(current, Function) && name != data!("name") {
-                    // Methods such as call/apply are inherited by functions.
-                    // Apart from a lazily stored name, a non-Proxy function's
-                    // own properties are its map.
+                    // An unmaterialized function has only the lazy metadata
+                    // keys. Reading an inherited name such as call/apply must
+                    // not allocate its map, descriptors and prototype first.
+                    // Unknown computed names and metadata keep the complete
+                    // path; mutations/reflection already materialize the map.
                     let function: Function = current as Function;
                     if !ref_test!(function.home_object, ProxyRecord) {
-                        let own_function_property: Nullable<Property> = propertymap_get(fs_function_properties(function), name);
-                        if !ref_test!(own_function_property, null) { return get_value_of_property(own_function_property, target); }
+                        if ref_test!(function.properties, PropertyMap) || name <= 0
+                            || name == data!("length") || name == data!("prototype")
+                            || name == data!("caller") || name == data!("arguments") {
+                            let map: PropertyMap = fs_function_properties(function);
+                            if name > 0 && !ref_test!(map.shape, null) {
+                                let slot: i32 = fs_compact_slot(map, name);
+                                if slot >= 0 { return fs_compact_value(map, slot, target); }
+                            } else {
+                                let own_function_property: Nullable<Property> = propertymap_get(map, name);
+                                if !ref_test!(own_function_property, null) { return get_value_of_property(own_function_property, target); }
+                            }
+                        }
                         current = function.own_prototype;
                         continue;
                     }
@@ -33013,26 +33076,39 @@ pub fn generate_module() -> WatModule {
 
         fn fs_compact_store(map: PropertyMap, key: i32, value: anyref) -> i32 {
             if key <= 0 || ref_test!(map.shape, null) || ref_test!(value, AccessorMethod) { return 0; }
-            let slot: i32 = fs_compact_slot(map, key);
-            let values: PropertyValuesArray = map.values;
-            if slot >= 0 {
-                if !ref_test!((map.shape as PropertyShape).attributes, null) {
-                    return fs_compact_define(map, key, value, 7);
-                }
-                values[slot] = value;
-                return 1;
+            let shape: PropertyShape = map.shape as PropertyShape;
+            let next: Nullable<PropertyShape> = shape.transition;
+            // A transition adds a key absent from its parent. Repeated literal
+            // layouts can append directly, without hashing/scanning the parent
+            // and then asking the transition helper for this same child.
+            if !ref_test!(next, null) {
+                if (next as PropertyShape).key != key || ((next as PropertyShape).count >> 7) != 7 { next = null; }
             }
-            let next: Nullable<PropertyShape> = fs_property_transition(map.shape as PropertyShape, key);
-            if ref_test!(next, null) { return 0; }
+            let values: PropertyValuesArray = map.values;
+            if ref_test!(next, null) {
+                let slot: i32 = fs_compact_slot(map, key);
+                if slot >= 0 {
+                    if !ref_test!(shape.attributes, null) {
+                        return fs_compact_define(map, key, value, 7);
+                    }
+                    values[slot] = value;
+                    return 1;
+                }
+                next = fs_property_transition(shape, key);
+                if ref_test!(next, null) { return 0; }
+            }
             // fs_compact_append, inlined: literals and constructors add here.
             let size: i32 = map.size;
             let capacity: i32 = len!(values);
             if size >= capacity {
                 let new_capacity: i32 = capacity * 2;
-                if new_capacity == 0 { new_capacity = 3; }
+                // Four slots fit where three did; retain six on the next
+                // growth so five/six-field objects keep their old footprint.
+                if new_capacity == 8 { new_capacity = 6; }
+                if new_capacity == 0 { new_capacity = 4; }
                 if new_capacity > FS_SHAPE_KEYS { new_capacity = FS_SHAPE_KEYS; }
                 let grown: PropertyValuesArray = [null; new_capacity];
-                array_copy(PropertyValuesArray, PropertyValuesArray, grown, 0, values, 0, size);
+                if size != 0 { array_copy(PropertyValuesArray, PropertyValuesArray, grown, 0, values, 0, size); }
                 map.values = grown;
                 values = grown;
             }
@@ -33064,10 +33140,13 @@ pub fn generate_module() -> WatModule {
             let capacity: i32 = len!(values);
             if size >= capacity {
                 let new_capacity: i32 = capacity * 2;
-                if new_capacity == 0 { new_capacity = 3; }
+                // Four slots fit where three did; retain six on the next
+                // growth so five/six-field objects keep their old footprint.
+                if new_capacity == 8 { new_capacity = 6; }
+                if new_capacity == 0 { new_capacity = 4; }
                 if new_capacity > FS_SHAPE_KEYS { new_capacity = FS_SHAPE_KEYS; }
                 let grown: PropertyValuesArray = [null; new_capacity];
-                array_copy(PropertyValuesArray, PropertyValuesArray, grown, 0, values, 0, size);
+                if size != 0 { array_copy(PropertyValuesArray, PropertyValuesArray, grown, 0, values, 0, size); }
                 map.values = grown;
                 values = grown;
             }
@@ -33106,10 +33185,13 @@ pub fn generate_module() -> WatModule {
             let capacity: i32 = len!(values);
             if size >= capacity {
                 let new_capacity: i32 = capacity * 2;
-                if new_capacity == 0 { new_capacity = 3; }
+                // Four slots fit where three did; retain six on the next
+                // growth so five/six-field objects keep their old footprint.
+                if new_capacity == 8 { new_capacity = 6; }
+                if new_capacity == 0 { new_capacity = 4; }
                 if new_capacity > FS_SHAPE_KEYS { new_capacity = FS_SHAPE_KEYS; }
                 let grown: PropertyValuesArray = [null; new_capacity];
-                array_copy(PropertyValuesArray, PropertyValuesArray, grown, 0, values, 0, size);
+                if size != 0 { array_copy(PropertyValuesArray, PropertyValuesArray, grown, 0, values, 0, size); }
                 map.values = grown;
                 values = grown;
             }

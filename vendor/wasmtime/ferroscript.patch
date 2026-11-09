@@ -3391,7 +3391,7 @@
  /// just using scalar keys and aren't overly concerned with collision-based DoS.
 --- /dev/null
 +++ b/src/runtime/vm/gc/enabled/mark_compact.rs
-@@ -0,0 +1,2271 @@
+@@ -0,0 +1,2698 @@
 +//! The mark-compact collector (Ferroscript).
 +//!
 +//! The heap is one space. Objects are bump-allocated from `ALIGN` up to the
@@ -3495,6 +3495,64 @@
 +/// After a cycle that stopped the nursery, the nursery stays stopped for
 +/// this many full collections, then is measured again.
 +const PRETENURE_RETRY_CYCLES: u32 = 4;
++
++/// A sweeping full collection (one that does not compact) reuses the free
++/// runs of at least this many bytes between the live objects; smaller gaps
++/// stay unused until a compaction. Compiled code bump-allocates in one run at
++/// a time, so each run costs one allocation slow path.
++const MIN_HOLE_BYTES: u32 = 4096;
++
++/// A full collection that may sweep compacts instead when the runs it would
++/// reuse hold less than this share (percent) of the heap's free bytes.
++const SWEEP_MIN_USABLE_PERCENT: u64 = 75;
++
++/// The sweep thresholds, with overrides for tuning and stress tests:
++/// `FERROSCRIPT_GC_SWEEP=0` never sweeps; `=1` sweeps whenever a collection
++/// may, and stops a generational heap's nursery after every minor collection
++/// (a stress mode: sweeps, compactions and nursery cycles alternate);
++/// `FERROSCRIPT_GC_MIN_HOLE=BYTES` sets `MIN_HOLE_BYTES`.
++#[derive(Clone, Copy)]
++struct SweepPolicy {
++    min_hole: u32,
++    usable_percent: u64,
++    force_pretenure: bool,
++}
++
++fn sweep_policy() -> SweepPolicy {
++    let default = SweepPolicy {
++        min_hole: MIN_HOLE_BYTES,
++        usable_percent: SWEEP_MIN_USABLE_PERCENT,
++        force_pretenure: false,
++    };
++    #[cfg(feature = "std")]
++    {
++        static POLICY: std::sync::OnceLock<SweepPolicy> = std::sync::OnceLock::new();
++        return *POLICY.get_or_init(|| {
++            let mut policy = default;
++            match std::env::var("FERROSCRIPT_GC_SWEEP").as_deref() {
++                Ok("0") => policy.usable_percent = u64::MAX,
++                Ok("1") => {
++                    policy.usable_percent = 0;
++                    policy.force_pretenure = true;
++                }
++                _ => {}
++            }
++            if let Some(bytes) = std::env::var("FERROSCRIPT_GC_MIN_HOLE")
++                .ok()
++                .and_then(|v| v.parse::<u32>().ok())
++            {
++                policy.min_hole = bytes.clamp(2 * ALIGN, 1 << 30).next_multiple_of(ALIGN);
++            }
++            policy
++        });
++    }
++    #[cfg(not(feature = "std"))]
++    default
++}
++
++/// Runs after the current one that a swept heap's allocation slow path
++/// searches for room, before it tries the top run.
++const RUN_SEARCH_LIMIT: usize = 64;
 +
 +/// Allocations of more than this share of the nursery go to the old space.
 +const LARGE_OBJECT_NURSERY_FRACTION: u32 = 4;
@@ -3759,6 +3817,34 @@
 +    }
 +}
 +
++/// A free run of a swept heap: `start .. end` was free after the sweep, and
++/// `start .. next` has been allocated since.
++#[derive(Clone, Copy, Debug)]
++struct Run {
++    start: u32,
++    next: u32,
++    end: u32,
++}
++
++/// The free space after a sweeping full collection, which leaves the live
++/// objects where they are: runs between them, and the top run up to the
++/// capacity. Compiled code bump-allocates in the current run (from the bump
++/// pointer to the space's end); the allocation slow path moves on to the next
++/// run that fits, or carves a large object from a later one. What is left of
++/// the runs before the current one stays unused until the next collection.
++struct Holes {
++    /// In address order; the last one ends at the capacity (it may be empty).
++    runs: Vec<Run>,
++    /// The run being bump-allocated in (its `next` is the bump pointer).
++    current: usize,
++    /// The free bytes of the runs after the current one.
++    free_after: u64,
++    /// The bytes of the objects the sweep kept, without the gaps between
++    /// them too small to reuse: the heap's growth decisions use this live
++    /// set, as after a compaction.
++    live: u32,
++}
++
 +/// A mark-compact heap.
 +struct MarkCompactHeap {
 +    /// For every type that we have allocated in this heap, how do we trace it?
@@ -3794,6 +3880,17 @@
 +    /// The generational collector's nursery; `None` for plain mark-compact.
 +    nursery: Option<Box<Nursery>>,
 +
++    /// The free runs after a sweeping full collection; `None` after a
++    /// compacting one (the free space is then one range above the objects).
++    /// While there are runs, the bitmap describes the objects the sweep
++    /// kept.
++    holes: Option<Box<Holes>>,
++
++    /// The next full collection compacts (`request_full_collection`).
++    compact_requested: bool,
++
++    sweep_policy: SweepPolicy,
++
 +    /// Event counters (`statistics`).
 +    stats: Statistics,
 +}
@@ -3809,6 +3906,10 @@
 +    max_minor_nanoseconds: u64,
 +    promoted_bytes: u64,
 +    cards_scanned: u64,
++    /// Full collections that swept instead of compacting.
++    sweeps: u64,
++    /// Allocation slow paths that moved to another free run of a swept heap.
++    hole_switches: u64,
 +}
 +
 +/// A clock for the statistics, where there is one.
@@ -3851,6 +3952,9 @@
 +            block_base: Vec::new(),
 +            mark_stack: Vec::new(),
 +            nursery,
++            holes: None,
++            compact_requested: false,
++            sweep_policy: sweep_policy(),
 +            stats: Statistics::default(),
 +        })
 +    }
@@ -3910,6 +4014,11 @@
 +            assert!(base.is_multiple_of(CARD_SIZE as usize));
 +            let biased = (n.cards.table.as_ptr() as usize).wrapping_sub(base >> CARD_SHIFT);
 +            self.vmctx_data.set_card_table_biased(biased);
++            if self.holes.is_some() {
++                n.crossing.resize((capacity >> CARD_SHIFT) as usize + 1, 0);
++                self.grow_holes(capacity);
++                return;
++            }
 +            // A fresh heap, or an empty nursery: put it at the new top.
 +            // Otherwise the nursery extends to the new capacity (a grown heap
 +            // needs no collection first), and the next collection, minor if
@@ -3920,6 +4029,10 @@
 +                n.crossing.resize((capacity >> CARD_SHIFT) as usize + 1, 0);
 +                self.vmctx_data.set_active_space_end(capacity);
 +            }
++            return;
++        }
++        if self.holes.is_some() {
++            self.grow_holes(capacity);
 +            return;
 +        }
 +        self.vmctx_data.set_active_space_end(capacity);
@@ -3963,6 +4076,66 @@
 +        }
 +    }
 +
++    /// A swept heap grew: its top run extends to the new capacity.
++    fn grow_holes(&mut self, capacity: u32) {
++        let h = self.holes.as_deref_mut().unwrap();
++        let last = h.runs.len() - 1;
++        let top = &mut h.runs[last];
++        debug_assert!(top.end <= capacity);
++        let grown = capacity - top.end;
++        top.end = capacity;
++        if h.current == last {
++            self.vmctx_data.set_active_space_end(capacity);
++        } else {
++            h.free_after += u64::from(grown);
++        }
++    }
++
++    /// The end of the allocated objects: the bump pointer, unless a swept
++    /// heap allocates in a run below the top one.
++    fn objects_end(&self) -> u32 {
++        match self.holes.as_deref() {
++            Some(h) if h.current + 1 < h.runs.len() => h.runs[h.runs.len() - 1].next,
++            _ => self.bump_ptr(),
++        }
++    }
++
++    /// Allocate `size` bytes, which do not fit in the current run, in a later
++    /// run of a swept heap (one of the next `RUN_SEARCH_LIMIT` with room, or
++    /// the top one): a large object is carved from it and allocation
++    /// continues in the current run; otherwise allocation moves on to it.
++    fn allocate_in_holes(&mut self, size: u32) -> Option<u32> {
++        let bump = self.bump_ptr();
++        let min_hole = self.sweep_policy.min_hole;
++        let h = self.holes.as_deref_mut()?;
++        let first = h.current + 1;
++        let last = h.runs.len() - 1;
++        let fits = |r: &Run| r.end - r.next >= size;
++        let next = match h.runs.get(first..)?.iter().take(RUN_SEARCH_LIMIT).position(fits) {
++            Some(i) => first + i,
++            None if first <= last && fits(&h.runs[last]) => last,
++            None => return None,
++        };
++        if size > min_hole {
++            let run = &mut h.runs[next];
++            let at = run.next;
++            run.next += size;
++            h.free_after -= u64::from(size);
++            return Some(at);
++        }
++        let current = h.current;
++        h.runs[current].next = bump;
++        for r in &h.runs[first..=next] {
++            h.free_after -= u64::from(r.end - r.next);
++        }
++        h.current = next;
++        let run = h.runs[next];
++        self.stats.hole_switches += 1;
++        self.vmctx_data.set_active_space_end(run.end);
++        self.set_bump_ptr(run.next);
++        self.allocate(size)
++    }
++
 +    /// Allocate `size` bytes from the bump pointer, if they fit.
 +    fn allocate(&mut self, size: u32) -> Option<u32> {
 +        debug_assert!(size.is_multiple_of(ALIGN));
@@ -3984,6 +4157,10 @@
 +        let Some(n) = self.nursery.as_deref() else {
 +            return false;
 +        };
++        // A swept heap has no crossing map, and its old space is not dense.
++        if self.holes.is_some() {
++            return false;
++        }
 +        let used = self.nursery_used();
 +        let room = n.start - n.old_end;
 +        let nursery_bytes = (self.space_end() - n.start).max(1);
@@ -4007,6 +4184,7 @@
 +    ) -> Result<()> {
 +        log::trace!("Begin minor collection");
 +        let clock = Clock::start();
++        let force_pretenure = self.sweep_policy.force_pretenure;
 +        let young_end = self.bump_ptr();
 +        let capacity = self.capacity();
 +        let raw = self.raw_heap(young_end);
@@ -4148,8 +4326,9 @@
 +        n.minors_since_major += 1;
 +        n.collected_since_major += u64::from(young_end - young_start);
 +        n.promoted_since_major += u64::from(promoted_end - old_end);
-+        if n.minors_since_major >= SURVIVAL_MINIMUM_MINORS
-+            && n.promoted_since_major * 100 > n.collected_since_major * SURVIVAL_LIMIT_PERCENT
++        if force_pretenure
++            || n.minors_since_major >= SURVIVAL_MINIMUM_MINORS
++                && n.promoted_since_major * 100 > n.collected_since_major * SURVIVAL_LIMIT_PERCENT
 +        {
 +            n.pretenure = true;
 +        }
@@ -4181,11 +4360,46 @@
 +        if !self.is_attached() {
 +            return Ok(());
 +        }
++        if let Some(h) = self.holes.as_deref() {
++            // A swept heap: the objects the sweep kept, marked in the bitmap,
++            // then those allocated in its free runs since.
++            let mut granule = 1;
++            while let Some(first) = next_marked(&self.live, granule) {
++                let at = u32::try_from(first << GRANULE_SHIFT)?;
++                let header = self.raw_heap(self.objects_end()).object(at)?;
++                let index =
++                    NonZeroU32::new(at).ok_or_else(|| crate::format_err!("null census cursor"))?;
++                let reference = VMGcRef::from_heap_index(index)
++                    .ok_or_else(|| crate::format_err!("invalid census cursor"))?;
++                visit(at, self.index(copying_ref(&reference))?.header.ty(), header.1);
++                granule = first + (header.1 >> GRANULE_SHIFT) as usize;
++            }
++            let bump = self.bump_ptr();
++            for (i, run) in h.runs.iter().enumerate() {
++                let end = if i == h.current { bump } else { run.next };
++                self.walk_range(run.start, end, visit)?;
++            }
++            return Ok(());
++        }
 +        let ranges = match self.nursery.as_deref() {
 +            None => [(ALIGN, self.bump_ptr()), (0, 0)],
 +            Some(n) => [(ALIGN, n.old_end), (n.start, self.bump_ptr())],
 +        };
 +        for (start, end) in ranges {
++            self.walk_range(start, end, visit)?;
++        }
++        Ok(())
++    }
++
++    /// `walk_objects` over objects allocated contiguously from `start` to
++    /// `end`.
++    fn walk_range(
++        &self,
++        start: u32,
++        end: u32,
++        visit: &mut dyn FnMut(u32, Option<VMSharedTypeIndex>, u32),
++    ) -> Result<()> {
++        {
 +            let mut at = start;
 +            while at < end {
 +                let index =
@@ -4760,6 +4974,60 @@
 +    sum(live, block_base)
 +}
 +
++/// The first marked granule at or after `granule`.
++fn next_marked(live: &[u64], granule: usize) -> Option<usize> {
++    let mut word = granule / BLOCK_GRANULES;
++    let mut bits = *live.get(word)? & (!0u64 << (granule % BLOCK_GRANULES));
++    while bits == 0 {
++        word += 1;
++        bits = *live.get(word)?;
++    }
++    Some(word * BLOCK_GRANULES + bits.trailing_zeros() as usize)
++}
++
++/// The first unmarked granule at or after `granule` (past the bitmap if
++/// none is).
++fn next_unmarked(live: &[u64], granule: usize) -> usize {
++    let mut word = granule / BLOCK_GRANULES;
++    let Some(&first) = live.get(word) else {
++        return granule;
++    };
++    let mut bits = !first & (!0u64 << (granule % BLOCK_GRANULES));
++    while bits == 0 {
++        word += 1;
++        match live.get(word) {
++            Some(&w) => bits = !w,
++            None => return word * BLOCK_GRANULES,
++        }
++    }
++    word * BLOCK_GRANULES + bits.trailing_zeros() as usize
++}
++
++/// A sweep's free runs: the gaps of at least `min_hole` bytes between the
++/// marked objects of `live`, and the top run from the last one to
++/// `capacity`. Returns the runs' bytes and the live bytes.
++fn free_runs(live: &[u64], capacity: u32, min_hole: u32, runs: &mut Vec<Run>) -> (u64, u64) {
++    runs.clear();
++    let min = (min_hole >> GRANULE_SHIFT) as usize;
++    let mut free = 0u64;
++    let mut live_granules = 0u64;
++    // Granule 0 is the null reference.
++    let mut granule = 1;
++    while let Some(first) = next_marked(live, granule) {
++        if first - granule >= min {
++            let (start, end) = ((granule << GRANULE_SHIFT) as u32, (first << GRANULE_SHIFT) as u32);
++            runs.push(Run { start, next: start, end });
++            free += u64::from(end - start);
++        }
++        granule = next_unmarked(live, first);
++        live_granules += (granule - first) as u64;
++    }
++    let top = u32::try_from(granule << GRANULE_SHIFT).unwrap_or(capacity).min(capacity);
++    runs.push(Run { start: top, next: top, end: capacity });
++    free += u64::from(capacity - top);
++    (free, live_granules << GRANULE_SHIFT)
++}
++
 +/// Move `size` bytes (a multiple of `ALIGN`, at least 8) from `source` down
 +/// to `destination`. The ranges may overlap. Small objects, most of the heap,
 +/// move in 16-byte chunks and an 8-byte tail, in ascending order: each chunk
@@ -4833,6 +5101,8 @@
 +
 +        self.set_bump_ptr(0);
 +        self.vmctx_data.set_active_space_end(0);
++        self.holes = None;
++        self.compact_requested = false;
 +
 +        let MarkCompactHeap {
 +            no_gc_count,
@@ -4845,6 +5115,9 @@
 +            block_base,
 +            mark_stack,
 +            nursery: _,
++            holes: _,
++            compact_requested: _,
++            sweep_policy: _,
 +            stats: _,
 +        } = self;
 +
@@ -4972,6 +5245,11 @@
 +            .ok_or_else(|| crate::Trap::AllocationTooLarge)?;
 +
 +        let index = match self.nursery.as_deref() {
++            // A swept heap allocates in its free runs.
++            _ if self.holes.is_some() => match self.allocate(size) {
++                Some(index) => Some(index),
++                None => self.allocate_in_holes(size),
++            },
 +            None => self.allocate(size),
 +            // Generational: large objects (and every object while the heap
 +            // has no room for a nursery) go to the old space, or where it has
@@ -5047,7 +5325,7 @@
 +            Ok(gc_ref) => gc_ref,
 +        };
 +        let at = gc_ref.heap_index()?.get() + ARRAY_LENGTH_OFFSET;
-+        self.raw_heap(self.bump_ptr()).write_u32(at, length)?;
++        self.raw_heap(self.objects_end()).write_u32(at, length)?;
 +        Ok(Ok(gc_ref.into_arrayref_unchecked()))
 +    }
 +
@@ -5057,10 +5335,15 @@
 +
 +    fn array_len(&self, arrayref: &VMArrayRef) -> Result<u32> {
 +        let at = arrayref.as_gc_ref().heap_index()?.get() + ARRAY_LENGTH_OFFSET;
-+        self.raw_heap(self.bump_ptr()).read_u32(at)
++        self.raw_heap(self.objects_end()).read_u32(at)
 +    }
 +
 +    fn allocated_bytes(&self) -> usize {
++        if let Some(h) = self.holes.as_deref() {
++            // A swept heap: what is not free in the current and later runs.
++            let free = h.free_after + u64::from(self.space_end() - self.bump_ptr());
++            return usize::try_from(u64::from(self.capacity()) - free).unwrap();
++        }
 +        match self.nursery.as_deref() {
 +            None => usize::try_from(self.bump_ptr()).unwrap(),
 +            Some(n) => usize::try_from(n.old_end + (self.bump_ptr() - n.start)).unwrap(),
@@ -5069,6 +5352,7 @@
 +
 +    fn post_gc_live_bytes(&self) -> usize {
 +        match self.nursery.as_deref() {
++            None if self.holes.is_some() => self.holes.as_deref().unwrap().live as usize,
 +            None => self.allocated_bytes(),
 +            Some(n) => usize::try_from(n.major_live).unwrap(),
 +        }
@@ -5090,10 +5374,12 @@
 +                ("cards_scanned", s.cards_scanned),
 +            ]);
 +        }
++        rows.extend([("sweeps", s.sweeps), ("hole_switches", s.hole_switches)]);
 +        rows
 +    }
 +
 +    fn request_full_collection(&mut self) {
++        self.compact_requested = true;
 +        if let Some(n) = self.nursery.as_deref_mut() {
 +            n.full_requested = true;
 +        }
@@ -5110,6 +5396,11 @@
 +
 +    fn space_ranges(&self) -> Option<[(usize, usize); 2]> {
 +        let end = self.space_end() as usize;
++        if self.holes.is_some() {
++            // A swept heap: the current free run, and everything below it.
++            let bump = self.bump_ptr() as usize;
++            return Some([(bump, end - bump), (0, bump)]);
++        }
 +        match self.nursery.as_deref() {
 +            // One space and no reserve.
 +            None => Some([(0, end), (end, 0)]),
@@ -5152,6 +5443,17 @@
 +            return Ok(0);
 +        }
 +        let end = self.space_end() as usize;
++        if let Some(h) = self.holes.as_deref() {
++            // A swept heap: the free end of its top run.
++            let last = h.runs.len() - 1;
++            let top = h.runs[last];
++            let from = if h.current == last { self.bump_ptr() } else { top.next } as usize;
++            let unused = from.saturating_add(keep_bytes).min(top.end as usize)..top.end as usize;
++            let Some(memory) = &mut self.memory else {
++                return Ok(0);
++            };
++            return memory.discard_unused_pages(unused);
++        }
 +        let unused = (self.bump_ptr() as usize).saturating_add(keep_bytes).min(end)..end;
 +        // A generational heap's old space also has free room below the nursery.
 +        let old_free = self.nursery.as_deref().map(|n| {
@@ -5188,6 +5490,12 @@
 +            .nursery
 +            .as_deref()
 +            .is_some_and(|n| !n.pretenure_after_full().0);
++        // A collection may sweep instead of compacting when no minor
++        // collection follows it (which needs a dense old space and a crossing
++        // map) and none was requested.
++        let may_sweep = !rebuild_crossing
++            && !self.compact_requested
++            && !self.nursery.as_deref().is_some_and(|n| n.full_requested);
 +        Box::new(MarkCompactCollection {
 +            roots,
 +            trace_state,
@@ -5200,6 +5508,8 @@
 +            clock: Clock::start(),
 +            crossing_writer: CrossingWriter::new(ALIGN),
 +            rebuild_crossing,
++            may_sweep,
++            swept: None,
 +        })
 +    }
 +
@@ -5259,6 +5569,11 @@
 +    /// Whether the slide rebuilds the crossing map: only when minor
 +    /// collections follow this collection.
 +    rebuild_crossing: bool,
++    /// Whether the collection may sweep instead of compacting.
++    may_sweep: bool,
++    /// A sweep's free runs, their bytes and the live bytes, from `forward`
++    /// to `finish`.
++    swept: Option<(Vec<Run>, u64, u64)>,
 +}
 +
 +#[derive(Clone, Copy, PartialEq, Eq)]
@@ -5274,8 +5589,8 @@
 +    /// Clear the bitmap and mark the roots.
 +    fn mark_roots(&mut self) -> Result<GcProgress> {
 +        log::trace!("Begin mark-compact collection: marking roots");
-+        let end = self.heap.bump_ptr();
-+        assert!(end <= self.heap.space_end());
++        let end = self.heap.objects_end();
++        assert!(end <= self.heap.capacity());
 +        self.end = end;
 +        let words = (end as usize).div_ceil(1 << BLOCK_SHIFT);
 +        self.heap.live.clear();
@@ -5322,19 +5637,43 @@
 +            self.heap.mark_stack = Vec::new();
 +        }
 +        let heap = &mut *self.heap;
-+        self.new_end = block_bases(&heap.live, &mut heap.block_base);
-+        let forwarding = Forwarding::new(&heap.live, &heap.block_base, self.end);
-+
-+        self.roots.rewind();
-+        for mut root in self.roots.by_ref() {
-+            let gc_ref = root.get()?;
-+            if gc_ref.is_i31() {
-+                continue;
++        // Sweep, leaving the live objects in place, when the free runs it
++        // would reuse hold most of the free space; otherwise compact.
++        if self.may_sweep {
++            let capacity = heap.capacity();
++            let mut runs = heap.holes.take().map(|h| h.runs).unwrap_or_default();
++            let policy = heap.sweep_policy;
++            let (usable, live_bytes) = free_runs(&heap.live, capacity, policy.min_hole, &mut runs);
++            let free = u64::from(capacity - ALIGN).saturating_sub(live_bytes);
++            if usable * 100 >= free.saturating_mul(policy.usable_percent) {
++                self.swept = Some((runs, usable, live_bytes));
 +            }
-+            let new = forwarding.forward(gc_ref.as_raw_u32())?;
-+            match NonZeroU32::new(new).and_then(VMGcRef::from_heap_index) {
-+                Some(r) => root.set(r),
-+                None => bail_bug!("invalid forwarded root"),
++        }
++        let sweep = self.swept.is_some();
++        let forwarding = if sweep {
++            None
++        } else {
++            self.new_end = block_bases(&heap.live, &mut heap.block_base);
++            Some(Forwarding::new(&heap.live, &heap.block_base, self.end))
++        };
++        let live = &heap.live;
++        let forward = |at: u32| match &forwarding {
++            Some(forwarding) => forwarding.forward(at),
++            None => Ok(at),
++        };
++
++        if !sweep {
++            self.roots.rewind();
++            for mut root in self.roots.by_ref() {
++                let gc_ref = root.get()?;
++                if gc_ref.is_i31() {
++                    continue;
++                }
++                let new = forward(gc_ref.as_raw_u32())?;
++                match NonZeroU32::new(new).and_then(VMGcRef::from_heap_index) {
++                    Some(r) => root.set(r),
++                    None => bail_bug!("invalid forwarded root"),
++                }
 +            }
 +        }
 +
@@ -5364,8 +5703,8 @@
 +            }
 +            let next = raw.read_u32(at + next_offset)?;
 +            let granule = (at >> GRANULE_SHIFT) as usize;
-+            if forwarding.live[granule / BLOCK_GRANULES] >> (granule % BLOCK_GRANULES) & 1 != 0 {
-+                let new = forwarding.forward(at)?;
++            if live[granule / BLOCK_GRANULES] >> (granule % BLOCK_GRANULES) & 1 != 0 {
++                let new = forward(at)?;
 +                match previous {
 +                    Some(previous) => raw.write_u32(previous + next_offset, new)?,
 +                    None => head = Some(new),
@@ -5393,6 +5732,10 @@
 +            },
 +        };
 +
++        if sweep {
++            self.finish();
++            return Ok(GcProgress::Complete);
++        }
 +        self.cursor = ALIGN;
 +        self.destination = ALIGN;
 +        self.phase = Phase::Slide;
@@ -5518,7 +5861,65 @@
 +    }
 +
 +    fn finish(&mut self) {
++        if self.swept.is_some() {
++            self.finish_sweep();
++        } else {
++            self.finish_compaction();
++        }
++        self.heap.compact_requested = false;
++        let s = &mut self.heap.stats;
++        s.full_collections += 1;
++        let nanoseconds = self.clock.nanoseconds();
++        s.full_nanoseconds += nanoseconds;
++        s.max_full_nanoseconds = s.max_full_nanoseconds.max(nanoseconds);
++        self.phase = Phase::Done;
++    }
++
++    /// After a sweep: allocate in the free runs, from the lowest.
++    fn finish_sweep(&mut self) {
++        log::trace!("End mark-compact collection (sweep)");
++        let (runs, usable, live) = self.swept.take().unwrap();
++        let capacity = self.heap.capacity();
++        let live = u32::try_from(live).unwrap();
++        let top = runs[runs.len() - 1].start;
++        if let Some(n) = self.heap.nursery.as_deref_mut() {
++            // The nursery stays stopped: the old space is everything.
++            n.old_end = top.max(ALIGN);
++            n.start = top;
++            n.major_live = live;
++            n.minors_since_major = 0;
++            n.promoted_extern_refs = 0;
++            n.full_requested = false;
++            n.collected_since_major = 0;
++            n.promoted_since_major = 0;
++            let (pretenure, streak) = n.pretenure_after_full();
++            debug_assert!(pretenure);
++            n.pretenure = pretenure;
++            n.pretenure_streak = streak;
++            n.crossing_valid = false;
++            n.cards.clear_range(0, capacity);
++        }
++        if cfg!(gc_zeal) {
++            for run in &runs {
++                self.heap.heap_slice_mut()[run.start as usize..run.end as usize].fill(POISON);
++            }
++        }
++        let first = runs[0];
++        let free_after = usable - u64::from(first.end - first.start);
++        self.heap.vmctx_data.set_active_space_end(first.end);
++        self.heap.set_bump_ptr(first.start);
++        self.heap.holes = Some(Box::new(Holes {
++            runs,
++            current: 0,
++            free_after,
++            live,
++        }));
++        self.heap.stats.sweeps += 1;
++    }
++
++    fn finish_compaction(&mut self) {
 +        log::trace!("End mark-compact collection");
++        self.heap.holes = None;
 +        let old_end = self.end;
 +        let new_end = self.new_end;
 +        debug_assert!(new_end <= old_end);
@@ -5544,17 +5945,12 @@
 +            self.heap.set_bump_ptr(self.end);
 +            self.heap.place_nursery();
 +        } else {
++            self.heap.vmctx_data.set_active_space_end(capacity);
 +            self.heap.set_bump_ptr(new_end.max(ALIGN));
 +        }
 +        if cfg!(gc_zeal) && new_end < old_end {
 +            self.heap.heap_slice_mut()[new_end as usize..old_end as usize].fill(POISON);
 +        }
-+        let s = &mut self.heap.stats;
-+        s.full_collections += 1;
-+        let nanoseconds = self.clock.nanoseconds();
-+        s.full_nanoseconds += nanoseconds;
-+        s.max_full_nanoseconds = s.max_full_nanoseconds.max(nanoseconds);
-+        self.phase = Phase::Done;
 +    }
 +}
 +
@@ -5622,6 +6018,37 @@
 +                .unwrap();
 +            assert_eq!(crossing_start(&crossing, card).unwrap(), start, "card {card}");
 +        }
++    }
++
++    #[test]
++    fn free_runs_between_marked_objects() {
++        // Granules: object at 1..3, gap 3..600 (4776 bytes), object 600..700,
++        // gap 700..710 (too small), object 710..712, then free to the top.
++        let mut live = vec![0u64; 12];
++        set_granules(&mut live, 1, 2);
++        set_granules(&mut live, 600, 100);
++        set_granules(&mut live, 710, 2);
++        assert_eq!(next_marked(&live, 0), Some(1));
++        assert_eq!(next_marked(&live, 3), Some(600));
++        assert_eq!(next_marked(&live, 712), None);
++        assert_eq!(next_unmarked(&live, 600), 700);
++        assert_eq!(next_unmarked(&live, 3), 3);
++        assert_eq!(next_unmarked(&live, 12 * 64), 12 * 64);
++        let g = |granule: u32| granule << GRANULE_SHIFT;
++        let capacity = g(1000);
++        let mut runs = Vec::new();
++        let (free, live_bytes) = free_runs(&live, capacity, 4096, &mut runs);
++        assert_eq!(live_bytes, u64::from(g(104)));
++        let runs: Vec<_> = runs.iter().map(|r| (r.start, r.next, r.end)).collect();
++        assert_eq!(runs, [(g(3), g(3), g(600)), (g(712), g(712), capacity)]);
++        assert_eq!(free, u64::from(g(597) + capacity - g(712)));
++        // An object up to the capacity leaves an empty top run.
++        let mut live = vec![0u64; 2];
++        set_granules(&mut live, 1, 127);
++        let mut runs = Vec::new();
++        let (free, _) = free_runs(&live, g(128), 16, &mut runs);
++        assert_eq!(free, 0);
++        assert_eq!((runs[0].start, runs[0].end), (g(128), g(128)));
 +    }
 +
 +    #[test]
