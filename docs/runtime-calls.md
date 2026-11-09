@@ -74,16 +74,6 @@ Cold page (five repetitions, runtime ready, script units cold): faults
 iteration binaries; memory/fault measurements only. Release equivalence and
 final batch checks follow below.
 
-## Remaining costs and next work
-
-Numeric return splitting dominates this family, especially Mandreel (~4.55G
-self instructions). Its generic call path unnecessarily checks for a private
-numeric-return marker that ordinary JS ABI adapters already materialize.
-Specialized direct numeric callers must retain that marker handling.
-Argument-object materialization itself still dominates escaping-call drivers.
-Method lookup costs belong to runtime-props. Fixed argument initialization is
-also applicable to wide_calls' fallback, but its larger dispatch needs profiling.
-
 ### Split ordinary numeric returns without testing private tags
 
 fs_call_scalar_split now tests a boxed Number directly. Ordinary scalar bodies'
@@ -107,3 +97,19 @@ linked corpus: threshold 2, 8 cases, 144 entries and 68 promotions; threshold in
 8 cases, 7,914 entries; all pass. The ordinary-numeric-call-results regression
 checks boxed/undefined/null/boolean/string/object results, signed zero, exceptions,
 reentrant calls, reassigned numeric-entry functions, bound functions and proxies.
+
+### Small-arity split-return entry points
+
+The existing scalar0..3 padding adapters now also have split-return variants;
+late cleanup uses them only with a matching signature and constant null padding.
+Unknown counts and metadata keep the full entry. Numeric arity 0/1/2/3 drivers
+save 16/19/15/11 instructions per call (five warm medians, 200,000 calls).
+Mandreel 61.40886 -> 61.11166G (-0.484%), DeltaBlue -0.390%, PDF.js -0.137%,
+warm tiered page -1.286%; all 20 workloads 276.79417 -> 276.46107G (-0.120%).
+Runtime text grows 4,096 bytes (0.048%) and portable Wasm 294 bytes. The ordinary
+numeric-call regression now covers all five arities; 8 focused JS cases pass.
+
+Release verification after the first two changes: runtime-loop/release Wasm,
+native text hash, and serialized image match exactly. Cold release page versus
+main 9ac: faults 17,060 -> 11,193; least RSS 65.9 -> 68.3 MiB (five runs).
+These main deltas include inherited changes; no RSS improvement claimed.

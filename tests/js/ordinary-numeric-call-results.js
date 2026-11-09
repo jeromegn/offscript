@@ -33,4 +33,15 @@ identity = function (value) { throw value; };
 try { plus(object); throw new Error('missing throw'); }
 catch (error) { same(error, object); }
 identity = saved; same(plus(9), 10);
+var stored = 4;
+function zeroResult() { return stored; }
+function twoResult(a, b) { return b; }
+function threeResult(a, b, c) { return c; }
+function fourResult(a, b, c, d) { return d; }
+function arities(value) {
+  return zeroResult() * 2 + twoResult(1, value) * 3
+    + threeResult(1, 2, value) * 4 + fourResult(1, 2, 3, value) * 5;
+}
+same(arities(2), 32); same(arities(-0), 8); same(arities(NaN), NaN);
+stored = 5; same(arities(3), 46);
 print('ordinary numeric call results ok');

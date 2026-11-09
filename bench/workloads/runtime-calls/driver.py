@@ -19,6 +19,14 @@ def drivers(count):
         'function f(a){return a;}\n'
         f'function run(){{var v=0;for(var i=0;i<{count};i++) v+=f(i);return v;}}\n'
         'print(run());\n')
+    for arity in range(4):
+        params = ','.join(['a', 'b', 'c'][:arity])
+        actual = ','.join(['i', '2', '3'][:arity])
+        ret = 'stored' if arity == 0 else 'a'
+        result[f'numeric-return{arity}'] = (
+            f'var stored=1;function f({params}){{return {ret};}}\n'
+            f'function run(){{var v=0;for(var i=0;i<{count};i++)v+=f({actual});return v;}}\n'
+            'print(run());\n')
     for name in ['method', 'construct', 'class']:
         source = ('function P(x){this.x=x;} P.prototype.get=function(){return this.x;};'
                   'var p=new P(1);')
