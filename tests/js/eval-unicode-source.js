@@ -16,5 +16,7 @@ if (typeof unicodeEval === 'function') {
     if (unicodeEval(longPrefix + '({"日本語": "é😀"})')['日本語'] !== 'é😀') throw Error('large unicode eval');
     var densePrefix = '/*' + '日本語😀'.repeat(1024) + '*/';
     if (unicodeEval(densePrefix + '`é ${2 + 3} 😀`') !== 'é 5 😀') throw Error('dense unicode eval');
+    var mixedPrefix = '/*' + 'éxxx'.repeat(1024) + '*/';
+    if (unicodeEval(mixedPrefix + '"日本語😀"') !== '日本語😀') throw Error('mixed unicode eval');
 }
 print('eval unicode source ok');
