@@ -6,7 +6,7 @@ Session baseline c262e4b4. Retained changes:
 | --- | --- | --- |
 | 3e5122a3 | Share empty substring / JSON results | 100k JSON parses: -1.257% instructions |
 | 911195d5, 93adc1e4 | Allocation probe supports both String layouts | Focused test passes with and without string optimization |
-| pending | Remove redundant Array.join allocations | Empty: -19.844%; 12 nonempty controls: -1.447 to -3.325% |
+| 5f9f8753 | Remove redundant Array.join allocations | Empty: -19.844%; 12 nonempty controls: -1.447 to -3.325% |
 
 ## Cost and ownership
 
@@ -44,8 +44,11 @@ and explicit separators. Every case improves, from -1.447 to -3.325%. Empty
 0.238571 -> 0.235572G (-1.257%).
 
 Final runtime native text / cwasm remain 8,593,408 / 12,273,616 B.
-Raw Wasm: 1,574,956 -> 1,574,976 B (+20 B). Release/matching-host equivalence,
-main comparisons, page private memory and preparation measurements are pending.
+Raw Wasm: 1,574,956 -> 1,574,976 B (+20 B). Runtime Wasm/native text match release exactly, as do all 20 unit Wasm
+files and 38 common unit native text sections. Release/main totals are
+223.383687/246.029083G (-9.204%); this includes inherited work.
+All six Zoo instruction kernels are below supplied main. New wall/timed Zoo
+scores were unavailable because both quiet cores were leased.
 
 ## Allocation and live heap
 
@@ -62,7 +65,9 @@ backing disappear. Only the result backing was retained with the returned value;
 the other three were temporary. The returned empty wrapper remains independent.
 The census's named-property-free Array literal uses boxed storage. Numeric empty
 arrays also skip their general-path temporary list; that extra saving is expected.
-Final workload census is pending. No resident-memory improvement is claimed.
+Splay remains 5,129,891 allocations / 338,352 live B; Binarytrees10 remains
+347,350 / 236,984 B. Page: 114,985 -> 114,969 allocations; live bytes
+2,894,784 -> 2,894,792. No general resident-memory improvement is claimed.
 
 ## Correctness and audit
 
@@ -76,7 +81,30 @@ No object layout, unit format, host crossing, cache growth or copied-byte count
 changes. The existing character/empty pools bound retention exactly as before.
 Nonempty joins still copy their output once. The new conversion local holds only
 an already-needed separator until the call returns. No test262, merge, stash or
-push. Final agents.py check remains to run.
+push. agents.py check and diff checks pass.
+
+## Release memory and preparation
+
+Source-cold page, ready runtime/engines, five release/main runs: least RSS
+65.7/67.5 MiB; median faults 11,333/11,182. This is not an isolated allocation
+or private-memory win. Small RSS deltas on this host are noisy.
+Ready Bowser preparation, three release/main runs: base 0.932387/0.933609G
+instructions, 9,938/9,909 faults, least RSS 59,456/60,380 KiB; TypeScript
+1.349729/1.351583G, 16,989/16,983 faults, 81,404/82,372 KiB.
+Startup: 0.060972/0.061046G, 1,570/1,533 faults, 29,084/30,192 KiB.
+Main CLI SHA prefix: 3b5e5455b04111f5.
+
+Ready-runtime direct QuickJS comparison (three counts, CPU 29): base
+0.9326/1.6178G, 57.5/35.0 MiB, 10,052/8,634 faults; TypeScript
+1.3504/2.2927G, 79.0/66.2 MiB, 17,262/16,666 faults; page
+1.1519/1.6573G, 65.8/35.0 MiB, 11,408/8,679 faults.
+
+## Retarget
+
+Integrator's updated standing brief targets incremental private memory, with
+measurement before code changes. Baseline and component attribution are in
+[mem-private.md](mem-private.md). The updated top section retains automatic
+landing, so no manual merge or landing marker is needed.
 
 ## Discarded trials and remaining costs
 
