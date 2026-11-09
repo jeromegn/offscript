@@ -1020,7 +1020,7 @@ impl WasmTranslator {
         self.async_function_scopes.push(f.suspension == 2);
         self.suspendable_function_scopes.push(f.suspension != 0);
         self.enter_lexical_function(
-            !borrowed && (f.suspension == 0 || self.native_async_locals),
+            !borrowed && (f.suspension == 0 || (f.suspension == 2 && self.native_async_locals)),
         );
         if f.suspension & 1 != 0 {
             self.current_function()

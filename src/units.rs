@@ -1322,6 +1322,8 @@ fn unit_passes(
             .async_functions
             .iter()
             .filter(|_| !native_async)
+            .chain(&translator.generator_functions)
+            .chain(&translator.async_generator_functions)
             .cloned()
             .collect();
         if crate::binding_report::enabled() {
@@ -1861,7 +1863,7 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     // parallel lanes can invalidate their caches without replacing this tag.
     digest.update(b" tier0-landed-zoo-perf-d7e5f6fe-0-v2\0");
     digest.update(b" runtime-arrays-view-owner-v1\0");
-    digest.update(b" generator-binding-locals-v1\0");
+    digest.update(b" generator-binding-locals-reverted-v1\0");
     digest.update(b" mapped-arguments-prologue-v5\0");
     digest.update(b" constructor-guard-cold-exit-v1\0");
     digest.update(b" constructor-site-eligibility-v1\0");

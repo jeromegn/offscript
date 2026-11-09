@@ -59,48 +59,6 @@ Wall/cycle samples were not quiet-core measurements and are not speed evidence.
 Correctness: three direct linked CLI regressions pass (iterator-result-shape,
 generator-result-order, generator-sibling-yields), including descriptors, frozen
 results, mutation/deletion, prototype setters and yield* identity. Both module
-configurations for the original result tests are queued under the shared unit slots. Remaining: generator
+configurations are queued under the shared unit slots. Remaining: generator
 scope lookup/state transfer and continuation allocation; native promise reactions
 still allocate single-argument vectors. Runtime compilation is excluded throughout.
-
-
-## Generator binding locals
-
-Ordinary binding and lexical optimization now runs before generator lowering.
-The delayed callback captures only prologue-initialized locals read by the body;
-its original receiver is restored last. Scopes/cells remain shared for captures,
-arguments observers, eval and unfamiliar environments. An unused scope is no
-longer read after the optimizer removes its allocation. The initial packet is
-omitted when no locals cross entry, and is not kept as a continuation local.
-Later yields use the existing state transfer. Lazy cache identity is bumped.
-
-Release instructions G/iteration, same three-sample setup:
-
-| Workload | Previous | Locals | QJS | Isolated |
-| --- | ---: | ---: | ---: | ---: |
-| app-generators | 1.343716 | 0.928134 | 0.667563 | -30.93% |
-| app-async | 0.192839 | 0.183005 | 0.429170 | -5.10% |
-| app-eventloop | 0.425264 | 0.425266 | 0.894479 | +0.00% |
-| micro-calls | 0.054567 | 0.054567 | 0.075944 | -0.00% |
-
-| Zoo | Previous G | Locals G | Isolated |
-| --- | ---: | ---: | ---: |
-| richards | 0.983796 | 0.983803 | +0.001% |
-| deltablue | 1.301271 | 1.301272 | +0.000% |
-| crypto | 0.903092 | 0.903255 | +0.018% |
-| raytrace | 1.453787 | 1.453829 | +0.003% |
-| navier-stokes | 1.944795 | 1.944798 | +0.000% |
-| splay | 4.047119 | 3.984758 | -1.541% |
-
-Twelve linked generator/delegation regressions pass. Eight default/unoptimized
-module variants pass. Encode-checked threshold-2 corpus: 12 cases, 174 interpreter
-entries, 42 compilations, zero failures. Covers parameters/defaults, mapped
-arguments, delayed execution, receivers, captured/iteration cells, TDZ, eval,
-return/throw/finally and async generators. The library suite is queued.
-
-Next profile: Generator_resume 8.13%, property walk 4.72%, new_function 3.99%,
-get_property_value 2.96%, iterator call with value 2.13%, call_function 2.06%,
-iterator result 2.02%, explicit call 1.96%, execution-context capture 1.81%.
-Counts are not available; shares are cycle samples from the fast build.
-Generators remain above QJS (0.668G); next is result consumption and private
-continuation dispatch/allocation. Eventloop and micro-calls are unchanged.
