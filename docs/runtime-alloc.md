@@ -32,6 +32,12 @@ variants (six interpreter entries / two compiled bodies). No Test262.
 Artifacts: alloc-s6-base, alloc-s6-wide-slices, alloc-s6-wide-micro-{before,after},
 s6-wide-census under target/runtime-loop-work.
 
+Tiny same-width copies now seed unit zero before the remaining loop (the helper
+already proves count > 0). Four-unit byte/wide probes improve 0.55/0.45%; Splay
+-0.017%, RegExp -0.012%, native text/cwasm unchanged. Allocation paths unchanged.
+Rejected: a bounded literal-copy cache improves 32–128-unit probes 11–44% but
+regresses short copies and Splay +0.40%; prototype removed.
+
 ## Previous batch: fixed-work instructions
 
 Own binaries, runtimes prepared untimed, unit caches primed; two counts on

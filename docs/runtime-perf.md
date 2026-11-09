@@ -1065,3 +1065,12 @@ Splay unchanged, RegExp +0.0089%, page -0.175%, startup -0.030%. Native text
 Both whole-module variants and threshold-2 corpus pass. Census: Splay removes
 91 arrays with identical live bytes; binarytrees unchanged. No Test262.
 Receipts and remaining bounds: [runtime-alloc.md](runtime-alloc.md).
+
+Tiny-copy follow-up: seed the first unit under the existing positive-count
+guard, then copy the remaining at most three units. Four-unit byte/wide probes
+save 0.55/0.45% process instructions; matching-profile Splay -0.017%, RegExp
+-0.012%, TypeScript flat. Page +0.57% is within scheduling variation, startup
++0.04%. Native text/cwasm unchanged; raw runtime +36 B. No allocation or retention
+change. Six focused whole-module variants pass. Receipts: alloc-s6-tiny-first.
+Literal-copy caching was rejected: Splay +0.40%, short-copy probes +1–3%, despite
+long-copy probe wins; no cache or retained roots ship.

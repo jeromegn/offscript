@@ -22483,6 +22483,8 @@ pub fn generate_module() -> WatModule {
                     // Keep only tiny copies inline: each array get/set checks
                     // its bounds, so longer pieces amortize array.copy's setup.
                     if count <= 4 {
+                        bytes[at] = source[from];
+                        i = 1;
                         while i < count {
                             bytes[at + i] = source[from + i];
                             i += 1;
@@ -22503,6 +22505,8 @@ pub fn generate_module() -> WatModule {
             if ref_test!(output, StringChars) {
                 let output_chars: StringChars = output as StringChars;
                 if count <= 4 {
+                    output_chars[at] = source_chars[from];
+                    i = 1;
                     while i < count {
                         output_chars[at + i] = source_chars[from + i];
                         i += 1;
