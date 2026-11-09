@@ -31769,6 +31769,7 @@ pub fn generate_module() -> WatModule {
         // `target[index] = value` for a Number index and a Number value the
         // compiler holds unboxed (src/numeric_locals.rs): a numeric Array
         // stores it without a box.
+        // src/linear_buffers.rs installs its exact signed-index fast path.
         fn fs_set_numeric_number(target: anyref, index: f64, value: f64) {
             if ref_test!(target, Array) {
                 let array: Array = target as Array;

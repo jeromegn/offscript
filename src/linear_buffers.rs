@@ -239,6 +239,62 @@ fn element_paths(module: &mut WatModule) -> Result<()> {
         anyhow::ensure!(stub.params.len() == function.params.len(), "typed-array stub {name} changed");
         stub.replace(function);
     }
+    // Ordinary numeric Array stores use the same exact signed index check as
+    // split reads. Validate against the live length before the populated-cell
+    // fast path; growth, holes and callback/frozen state keep fs_numbers_store.
+    let mut store = tarnik_ast::WatFunction::new("fs_set_numeric_number");
+    store.add_param("$target", &T::Anyref);
+    store.add_param("$index", &T::F64);
+    store.add_param("$value", &T::F64);
+    for (name, ty) in [
+        ("$array", T::r#ref("$Array")),
+        ("$numbers", T::r#ref("$F64Array")),
+        ("$view", T::r#ref("$Uint8ArrayRecord")),
+        ("$i", T::I32),
+    ] {
+        store.add_local_exact(name, ty);
+    }
+    store.add_instruction(W::Identifier(crate::allocator::flat_body(
+        "block $fallback
+           block $not_array
+             block $array_case (result (ref $Array))
+               local.get $target br_on_cast $array_case anyref (ref $Array)
+               drop br $not_array
+             end
+             local.tee $array struct.get $Array $numbers br_on_null $fallback local.set $numbers
+             local.get $index i32.trunc_sat_f64_s local.tee $i
+             f64.convert_i32_s local.get $index f64.ne br_if $fallback
+             block $general_array
+               local.get $i local.get $array struct.get $Array $length i32.ge_u br_if $general_array
+               local.get $array struct.get $Array $length_writable i32.const 26 i32.and br_if $general_array
+               local.get $numbers local.get $i array.get $F64Array
+               i64.reinterpret_f64 i64.const 9219994337134247937 i64.eq br_if $general_array
+               local.get $value local.get $value f64.ne
+               if local.get $value call $fs_number_cell local.set $value end
+               local.get $numbers local.get $i local.get $value array.set $F64Array return
+             end
+             local.get $i i32.const 2147483647 i32.ge_u br_if $fallback
+             local.get $array local.get $i local.get $value call $fs_numbers_store
+             if return end
+             br $fallback
+           end
+           block $object_case (result (ref $Object))
+             local.get $target br_on_cast $object_case anyref (ref $Object)
+             drop br $fallback
+           end
+           struct.get $Object $value
+           block $view_case (param anyref) (result (ref $Uint8ArrayRecord))
+             br_on_cast $view_case anyref (ref $Uint8ArrayRecord)
+             drop br $fallback
+           end
+           local.tee $view struct.get $Uint8ArrayRecord $length_tracking
+           i32.const 776 i32.and br_if $fallback
+           local.get $view local.get $index local.get $value call $fs_typedarray_set_f64_fast return
+         end
+         local.get $target local.get $index local.get $value call $new_number call $fs_set_numeric_index",
+    )));
+    module.get_function_mut("fs_set_numeric_number")
+        .context("missing numeric element store")?.replace(store);
     Ok(())
 }
 
