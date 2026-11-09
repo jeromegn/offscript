@@ -295,7 +295,8 @@
     "Generational collector: nursery retries back off (4, 8, 16, up to 32 full collections) while each retry stops the nursery again; full-collection phase timers (forward_nanoseconds, slide_nanoseconds)",
     "Generational collector: incremental marking of swept heaps (opt-in, FERROSCRIPT_GC_INCREMENTAL=1): GcHeap::collection_due lets the gc_alloc_raw libcall collect before allocating; slices from the allocation slow path (capped space end) trace the mark stack and new objects without the store's trace state (cached out-of-line offsets, deferral); card precleaning; final pause re-marks roots, new objects and dirty cards' marked objects (object-start bitmap); FERROSCRIPT_GC_VERIFY=1 checks each incremental marking against a full one; dealloc_uninit marks the object reference-free",
     "Mark-compact collector: tracing prefetches referents' headers through an 8-entry FIFO in heaps of at least 128 MiB (FERROSCRIPT_GC_PREFETCH=0 disables)",
-    "mark_compact: allocation-paced incremental marking slices, earlier start, nursery stops into one free run, floating garbage excluded from growth, FERROSCRIPT_GC_LOG=2 pause log"
+    "mark_compact: allocation-paced incremental marking slices, earlier start, nursery stops into one free run, floating garbage excluded from growth, FERROSCRIPT_GC_LOG=2 pause log",
+    "mark_compact: growth stops (nursery stops in place when the heap grows with high survival, incremental marking only)"
   ],
   "dropped_patch": "Cranelift context cache cap; upstream 50 releases cached contexts between compilations",
   "modified_files": [
@@ -334,7 +335,7 @@
     "src/runtime/vm/vmcontext/vm_host_func_context.rs",
     "src/runtime/vm/libcalls.rs"
   ],
-  "patch_sha256": "00c6a8e851c06b429222a250345c4b4a30ed5cd8c9469fb77626dbbc1387fddc",
+  "patch_sha256": "718d83096a86e17d1659f6cebd520073189fe27ff4c5320e6f6e3f745ab42b80",
   "patched_sha256": {
     "src/compile.rs": "70d3fc8d1a012d54aca75aeb4cf4306a554071854fb3bfc5ff519e4dcaa2802f",
     "src/compile/code_builder.rs": "32baee0238b350436a85018c6c271d7d79077fef9eab60ccad613dc8ae1755eb",
@@ -363,7 +364,7 @@
     "src/runtime/vm/gc.rs": "e93989f80afa029a4220def04bab5beb4772cc6911c45a0e1d065f2d33bad5f0",
     "src/runtime/vm/gc/enabled.rs": "3c58a69ab9846317991821645a0edd227b9cc18ff23ea75e66561dcc4d5f08c3",
     "src/runtime/vm/gc/enabled/copying.rs": "94229527766c74d7a5de93a88b6674aae94f23bab89e0b45343d9924ef22ccef",
-    "src/runtime/vm/gc/enabled/mark_compact.rs": "f484f7b20343ee49c0543056735c69545f85bd6ae9f8c5768c3c23a466350057",
+    "src/runtime/vm/gc/enabled/mark_compact.rs": "1004c0ba7373c3a09d73ab8176828e896255ca78c5f5ede0010cb8caf07308cb",
     "src/runtime/vm/gc/func_ref.rs": "07b6c15b9c06d8626dfafb7f3d54a23a0bfd4b867dba05331db269b435dcef31",
     "src/runtime/vm/gc/gc_ref.rs": "94a79687117c22bb0076491afe2f75b9f7e5f515734d2118ab0081b3a00fd9a2",
     "src/runtime/vm/gc/gc_runtime.rs": "7397180e333a938f673809469f926326224db47d34218114f6d5ba02322ee45a",
