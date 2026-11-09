@@ -39,32 +39,88 @@ Same-strictness, property writes, arithmetic and wide-call controls stay flat
 the broader prototype moved switches into nested calls and was discarded.
 Only calls8-compact and calls8-context-guards-final represent the final policy.
 
-Twenty-workload policy matrix before the compact-text representation:
-249.569622 -> 249.601388G (+0.0127%, flat). Runtime native text stays 8,609,792 B;
-portable Wasm +44 B; serialized runtime size unchanged. Final batch checks and
-release measurements follow below when available. No RSS win is claimed.
+Isolated 20-workload matrix: 249.569622 -> 249.591985G (+0.0090%, flat).
+Release vs supplied main: 246.032092 -> 246.063922G (+0.0129%, includes inherited work).
+Isolated warm-page instructions increase 0.68%; cold release page vs main
+increases 0.33%. Unit compilation still builds a temporary context-name index.
+Optimized metadata: 1,527 names / 40,766 bytes of mapped text; unoptimized:
+1,493 / 29,520. This is bounded by runtime functions and shared per runtime.
+Runtime native text stays 8,609,792 B; Wasm +44 B; serialized image unchanged.
+Iteration/release runtime Wasm and native text match exactly. All 20 common
+unit Wasm bodies and 19 native unit text sections also match.
 
-## Correctness
+Frozen main CLI SHA: 3b5e5455b04111f5; own release: 250da0869b8f7c9f.
+Final data: calls8-source-shipped, calls8-compact-isolated and session8/metrics.
+Host CPU preparation is not included in runtime-precompiled measurements.
 
-Seven call-protocol Rust tests and eight focused default/unoptimized JS variants
-pass. Six encode-checked threshold-2 corpus cases pass (144 interpreter entries,
-48 compilations), including the new source-call-strictness.js. The mapped
-manifest clone/replacement/eviction regression passes with context text mapped.
-An earlier complete library run passed 476 tests with 22 ignored. Final batch
-validation will supersede that earlier run.
+## Preparation and memory
 
-Remaining costs include numeric argument boxing, padded scalar ABI spills,
-wide argument vectors and construction metadata. Sharing constructor metadata
-still requires an aliasing proof because derived super() mutates it. Fixed
-runtime/image residency remains a separate memory concern.
+Three samples, ready runtime; page unit caches reset for each measurement.
+RSS is median MiB; faults are whole-process rusage medians. Shared host.
+Before/after below means supplied main/current, rather than isolated attribution.
 
-## Rejected generic forwarding trial
+| Workload | G instructions | Peak MiB | Faults |
+| --- | ---: | ---: | ---: |
+| Startup | 0.026170/0.026193 | 15.86/19.61 | 1,131/1,105 |
+| Bowser print | 0.060887/0.060907 | 26.63/31.71 | 1,595/1,485 |
+| Base prepare | 0.933596/0.934762 | 56.10/61.54 | 9,979/9,867 |
+| TypeScript prepare | 1.351361/1.352755 | 77.24/82.98 | 17,005/17,072 |
+| Cold page | 1.145964/1.149697 | 63.84/64.24 | 11,334/11,332 |
 
-A typed generic frontend for call/apply/bound targets saved 67–90 instructions
-per plain-target call, but added 18–40 for arguments observers. A caller marker
-guard still added 19–31 on those controls. The trial, including its compiler
-whitelist change, was restored before final builds. No generic frontend ships.
-The precise miss cost needs native-code inspection; selecting a distinct bound
-entry once at bind time could keep existing argument-observing entries intact.
-The generic-call-context.js regression remains: explicit receivers, arrows,
-throws, proxies, new.target, snapshot independence and 256-argument lists.
+No RSS win is claimed. Nine isolated same-profile startup pairs show
+15,772 -> 15,816 KiB (+44 KiB) and 1,181 -> 1,183 faults. Supplied-main
+RSS differences include inherited work and several MiB of host variation.
+Cold page sampled private peaks: 61.55/61.85 MiB. The memory gap remains.
+No new JS object layout, persistent JS root, argument buffer or call-time copy.
+
+| Workload | F / QuickJS G instructions | Least MiB F / Q | Faults F / Q |
+| --- | ---: | ---: | ---: |
+| Base | 0.9348/1.6173 | 61.1/34.9 | 9,867/8,562 |
+| TypeScript | 1.3528/2.2923 | 83.0/66.2 | 17,072/16,594 |
+| Cold page | 1.1497/1.6581 | 64.0/35.0 | 11,332/8,607 |
+
+QuickJS uses the supplied compile/run probes. Instruction counts, RSS and
+faults use CPUs 20–29 without locks. No uncontrolled wall times are reported.
+
+## Correctness and Zoo
+
+Final library: 477 passed, 22 ignored. Twelve focused default/unoptimized JS
+variants pass; eight encode-checked threshold-2 cases and eight independent
+inf cases pass. Final cached tier 0 run: 170 entries, zero new compilations;
+the first fresh six-case run had 144 entries and 48 compilations. Mapped
+manifest replacement/clone/eviction passes. No Test262 was run.
+
+| Zoo | Instructions vs main | Timed score vs main |
+| --- | ---: | ---: |
+| richards | -0.004%  +0.68% |
+| deltablue | -0.121%  -1.55% |
+| crypto | +0.000%  +29.57% |
+| raytrace | -0.399%  -8.90% |
+| navier-stokes | +0.000%  -14.75% |
+| splay | -1.303%  -16.07% |
+
+Setup-subtracted fixed-work instructions: three samples, ready runtime/units.
+Timed scores: medians of three alternating pairs, original harness, CPU 15
+measurement lock held, shared host, with untimed priming. SplayLatency score:
+-31.78%. Large positive/negative wall swings are not explained by the nearly
+flat instruction counts. Slow cases are repeated in session8/scores-repeat.*;
+no wall-time win is claimed. One reversed-order repeat gives NavierStokes
++1.55%, Splay +0.44%, SplayLatency +1.79%; RayTrace remains -27.18%.
+RayTrace timing versus its -0.40% instruction delta is unresolved.
+
+## Rejected trial and next helpers
+
+Generic call/apply/bound forwarding saved 67–90 instructions/plain call but
+added 18–40 for arguments observers; a marker guard still added 19–31. The
+generic helper and compiler whitelist changes were restored before final builds.
+The native miss cost is not yet attributed. Select a distinct entry once at
+bind time before retrying, preserving the existing observer entry unchanged.
+The retained generic-call-context.js covers receivers, arrows, throws, proxies,
+new.target, snapshot independence and 256-argument lists.
+
+Named identity calls still pay 113 instructions/call across strictness modes
+(200k-call controls: 52.48M same / 75.08M opposite). fs_direct_target rejects
+strictness mismatches even for AGNOSTIC bodies. A separately selected guard
+for proved agnostic targets could remove that cost without taxing other calls.
+Numeric argument boxing, padded scalar ABI spills and construction metadata
+also remain. Sharing metadata requires an aliasing proof: super() mutates it.

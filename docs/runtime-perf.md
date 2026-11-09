@@ -1821,10 +1821,70 @@ alloc-s6-binarytrees18-{before,after}.
 
 ## Call lane: source strictness independence
 
-Source closures can reuse AGNOSTIC after a transitive context proof. Known-count
-200k-call drivers save 58.0–58.1 instructions/cross-strictness identity, receiver
-or closure-factory call; nested getter drivers save 87.0. Caller contexts remain
-for nested dispatch loops; write/arithmetic/wide controls are flat. Context names
-are mapped manifest text and borrowed only while compiling units. Native runtime
-text is unchanged; portable Wasm +44 B. The policy matrix is flat (+0.0127%);
-final batch metrics and receipts are in [runtime-calls.md](runtime-calls.md).
+Source closures reuse AGNOSTIC after a transitive context proof. Known-count
+200k-call drivers save 58.0–58.1 instructions across strictness modes; getter
+wrappers save 87.0. Context is preserved across nested calls and coercions.
+The isolated matrix is flat (+0.0090%); release/main +0.0129% includes inherited
+work. Runtime text is unchanged and portable Wasm grows 44 B. Context metadata
+is mapped text, indexed only during unit compilation. No memory win is claimed.
+Generic forwarding was rejected for observer miss costs. Full measurements,
+correctness and limits: [runtime-calls.md](runtime-calls.md).
+
+Final source-only 20-workload release profile, ready runtime and primed units.
+Self instructions are sampled estimates. No instrumented entry run was made
+this session: calls/instructions-per-call below remain N/A. Tiny driver logical
+call counts are exact and reported separately. Runtime-helper shares use all
+guest instructions as the denominator.
+
+| Runtime helper | Guest share | Estimated instructions | Calls | Instructions/call |
+| --- | ---: | ---: | ---: | ---: |
+| fs_get_numeric_index | 8.85% | 19,266,536,649 | N/A | N/A |
+| fs_element_int32_index | 7.93% | 17,259,499,596 | N/A | N/A |
+| get_variable | 7.31% | 15,921,173,393 | N/A | N/A |
+| fs_bit_or | 3.10% | 6,754,769,187 | N/A | N/A |
+| fs_read_named_property_at | 3.07% | 6,679,447,721 | N/A | N/A |
+| get_property_or_array_value | 2.88% | 6,278,261,823 | N/A | N/A |
+| fs_box_number | 2.85% | 6,211,315,500 | N/A | N/A |
+| fs_typedarray_set_f64_fast | 2.48% | 5,396,999,361 | N/A | N/A |
+| fs_set_numeric_number | 2.29% | 4,987,177,699 | N/A | N/A |
+| fs_element_split_index | 2.14% | 4,657,705,652 | N/A | N/A |
+| fs_set_numeric_index | 1.70% | 3,698,009,344 | N/A | N/A |
+| cast_ref_to_i32_bool | 1.40% | 3,042,074,330 | N/A | N/A |
+| fs_typedarray_get_f64_fast | 1.31% | 2,853,512,233 | N/A | N/A |
+| add | 1.26% | 2,744,084,176 | N/A | N/A |
+| set_property_value_at | 1.00% | 2,177,013,300 | N/A | N/A |
+| fs_pair_add_rn_split | 0.84% | 1,826,441,169 | N/A | N/A |
+| fs_lazy_value | 0.72% | 1,558,009,346 | N/A | N/A |
+| fs_is_uint8array | 0.65% | 1,426,151,562 | N/A | N/A |
+| fs_read_method_at | 0.62% | 1,340,191,984 | N/A | N/A |
+| fs_pair_add_ln_split | 0.61% | 1,319,316,534 | N/A | N/A |
+| fs_pair_add_ns_split | 0.60% | 1,314,868,074 | N/A | N/A |
+| fs_bit_shl | 0.53% | 1,161,105,024 | N/A | N/A |
+| fs_property_split_at | 0.53% | 1,144,858,253 | N/A | N/A |
+| set_property_or_array_value | 0.48% | 1,052,653,056 | N/A | N/A |
+| fs_string_write | 0.47% | 1,028,883,165 | N/A | N/A |
+| is_null_or_undefined | 0.46% | 1,001,718,776 | N/A | N/A |
+| fs_call_scalar0 | 0.46% | 992,220,006 | N/A | N/A |
+| fs_call_scalar1_split | 0.43% | 937,002,428 | N/A | N/A |
+| set_property_value_miss | 0.43% | 932,330,064 | N/A | N/A |
+| loose_equal | 0.40% | 866,301,616 | N/A | N/A |
+| fs_pair_local_box | 0.39% | 849,435,606 | N/A | N/A |
+| fs_read_named_property_miss | 0.34% | 741,234,762 | N/A | N/A |
+| fs_bit_ushr | 0.33% | 713,954,495 | N/A | N/A |
+| fs_call_scalar3 | 0.30% | 660,508,230 | N/A | N/A |
+| fs_bit_and | 0.30% | 656,596,477 | N/A | N/A |
+| ToNumeric | 0.30% | 650,555,583 | N/A | N/A |
+| fs_pair_add_rr_split | 0.29% | 624,800,567 | N/A | N/A |
+| fs_bitwise | 0.28% | 601,416,212 | N/A | N/A |
+| sub | 0.27% | 588,540,549 | N/A | N/A |
+| ToNumber | 0.24% | 530,625,388 | N/A | N/A |
+| fs_call_scalar1 | 0.23% | 510,659,399 | N/A | N/A |
+| fs_lazy_box | 0.23% | 495,545,174 | N/A | N/A |
+| fs_get_property_value_walk | 0.22% | 486,063,020 | N/A | N/A |
+| is_false | 0.22% | 470,612,860 | N/A | N/A |
+| fs_call_scalar | 0.21% | 462,787,617 | N/A | N/A |
+| fs_pair_mul_rr_split | 0.17% | 380,157,574 | N/A | N/A |
+| fs_string_concat | 0.17% | 376,494,421 | N/A | N/A |
+| fs_new_literal | 0.17% | 372,396,753 | N/A | N/A |
+| fs_pair_less_than_ee_value | 0.16% | 356,995,367 | N/A | N/A |
+| fs_call_scalar2 | 0.16% | 347,134,975 | N/A | N/A |
