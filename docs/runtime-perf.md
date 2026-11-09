@@ -148,14 +148,17 @@ Splay still spends ~1.7G sampled instructions in two mark-compact routines. Prop
 Next: add/pair arithmetic, generated-helper counts across dynamic units and diagnostic shared-memory services; fixed-memory/GC work remains with its owners.
 Integration: merged test262/trunk for the current numbers session; retained this lane report.
 
-## Runtime arrays: storage dispatch and fixed-view lengths
+## Runtime arrays: storage, fixed lengths and boxed holes
 
-| Change | Before G | After G | Isolated effect |
+| Commit / change | Before G | After G | Isolated |
 | --- | ---: | ---: | ---: |
 | 73a44634: kind-first GC storage dispatch | 238.576948 | 238.411141 | -0.069% |
-| 7cdff362: fixed attached-buffer view length | 238.411141 | 238.396053 | -0.006% |
-| Boxed Array hole cast branches | 238.396053 | 238.374228 | -0.009% |
+| 7cdff362: attached fixed-buffer lengths | 238.411141 | 238.396053 | -0.006% |
+| ab3df377: boxed Array hole cast branches | 238.396053 | 238.374228 | -0.009% |
 
-Gameboy -1.60%, PdfJS -0.75% from storage dispatch. Fixed-length micros improve 0.63–0.74%.
-Native text size unchanged; length/hole shortcuts add about 72 core Wasm bytes. No new allocations or retained state.
-[Runtime arrays report](runtime-arrays.md) contains the matrix, top 50 and correctness evidence.
+Lane-only 238.576948→238.374228G (-0.085%); Gameboy -1.676%, PdfJS -0.885%.
+Release vs frozen main 265.814629→234.899562G (-11.630%), including inherited changes.
+Native text unchanged; +72 core Wasm B / +32 cwasm B; no new guest state. No RSS win.
+473 library tests and both 16-variant tier 0 corpora pass; no Test262 runner invoked.
+Entry instrumentation covers 19/20 cases; dynamic-unit entries remain lower bounds.
+[Runtime arrays report](runtime-arrays.md) has the matrix, top 50 with entry bounds, memory/preparation numbers and refreshed Zoo scores.
