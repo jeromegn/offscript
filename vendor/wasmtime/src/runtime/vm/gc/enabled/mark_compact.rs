@@ -233,7 +233,14 @@ fn sweep_policy() -> SweepPolicy {
 /// precleaned once.
 const INCREMENTAL_MIN_LIVE: u32 = 4 << 20;
 const PRECLEAN_MARGIN_SLICES: u64 = 8;
-const MARK_START_DIVISOR: u64 = 3;
+const MARK_START_DIVISOR: u64 = 5;
+
+/// With incremental marking enabled, a heap that grows while its nursery
+/// holds objects and survival is high stops the nursery in place
+/// (`resize_space`) if its old space holds at least this much: smaller heaps
+/// collect quickly anyway, and pdfjs, stopped at 3.6 MiB, ran three more
+/// full collections at 4% more peak RSS.
+const GROWTH_STOP_MIN_OLD: u32 = 16 << 20;
 
 /// Slices trace the live set and what is allocated while marking runs
 /// within this share (percent) of the free space at the start
@@ -411,6 +418,9 @@ struct Nursery {
     /// Survival was high: until the next full collection, the nursery is all
     /// the free space, so collections are full ones.
     pretenure: bool,
+    /// The minor collections since the last full one, or before it if none
+    /// ran since, promoted more than `SURVIVAL_LIMIT_PERCENT` (however few).
+    high_survival: bool,
     /// Full collections since survival was last measured high.
     pretenure_streak: u32,
     /// Full collections between retries of the nursery while it is stopped.
@@ -457,6 +467,7 @@ impl Nursery {
             collected_since_major: 0,
             promoted_since_major: 0,
             pretenure: false,
+            high_survival: false,
             pretenure_streak: 0,
             retry_cycles: PRETENURE_RETRY_CYCLES,
         })
@@ -695,6 +706,8 @@ struct Statistics {
     sweeps: u64,
     /// Allocation slow paths that moved to another free run of a swept heap.
     hole_switches: u64,
+    /// Heap growths that stopped a non-empty nursery (`resize_space`).
+    growth_stops: u64,
     /// Time in full collections' address computation (or sweep) and slide;
     /// the rest of `full_nanoseconds` is marking.
     forward_nanoseconds: u64,
@@ -858,6 +871,32 @@ impl MarkCompactHeap {
             // the old space has room for it, puts it back at the top.
             if self.vmctx_data.bump_ptr() == n.start {
                 self.place_nursery();
+            } else if n.high_survival
+                && !n.full_requested
+                && capacity - n.start > n.start - n.old_end
+                && self.sweep_policy.incremental_min_live != u32::MAX
+                && (n.old_end >= GROWTH_STOP_MIN_OLD || self.sweep_policy.force_pretenure)
+            {
+                // The extended nursery would outgrow the old space's room,
+                // so its next collection would be a full compaction; with
+                // survival high, stop the nursery now instead, and that
+                // collection sweeps (and may mark incrementally). Each step
+                // of splay's growing heap was a 45 to 88 ms compaction.
+                n.crossing.resize((capacity >> CARD_SHIFT) as usize + 1, 0);
+                n.pretenure = true;
+                #[cfg(feature = "std")]
+                if self.sweep_policy.log {
+                    std::eprintln!(
+                        "FERROSCRIPT_GC_GROWTH_STOP {{\"capacity\":{capacity},\"old\":{},\"young\":{},\"collected\":{},\"promoted\":{},\"minors\":{}}}",
+                        n.old_end,
+                        self.vmctx_data.bump_ptr() - n.start,
+                        n.collected_since_major,
+                        n.promoted_since_major,
+                        n.minors_since_major,
+                    );
+                }
+                self.stats.growth_stops += 1;
+                self.stop_nursery_in_place();
             } else {
                 n.crossing.resize((capacity >> CARD_SHIFT) as usize + 1, 0);
                 self.vmctx_data.set_active_space_end(capacity);
@@ -1033,34 +1072,58 @@ impl MarkCompactHeap {
     /// compacts) as after a sweep, and may mark incrementally
     /// (`allocate_swept`) instead of pausing for the whole marking, as it did
     /// after every nursery retry.
-    fn stop_nursery_in_one_run(&mut self) {
+    ///
+    /// A heap that grows while its nursery holds objects stops it in place
+    /// (`resize_space`): two runs, the old space (its free end abandoned)
+    /// and the nursery's objects up to the new capacity.
+    fn stop_nursery_in_place(&mut self) {
         let capacity = self.capacity();
+        let bump = self.bump_ptr();
         let n = self.nursery.as_deref_mut().unwrap();
         debug_assert!(n.pretenure && self.holes.is_none() && self.marking.is_none());
         let old_end = n.old_end.max(ALIGN);
+        let young = bump - n.start;
         // As after a sweep: no crossing map, no cards (incremental marking
-        // clears them when it starts), and the free run is the young space
-        // for `externref` lists.
-        n.start = old_end;
+        // clears them when it starts), and the current run is the young
+        // space for `externref` lists (`n.start`).
+        let runs = if young == 0 {
+            n.start = old_end;
+            vec![Run {
+                start: ALIGN,
+                next: old_end,
+                end: capacity,
+            }]
+        } else {
+            vec![
+                Run {
+                    start: ALIGN,
+                    next: old_end,
+                    end: n.start,
+                },
+                Run {
+                    start: n.start,
+                    next: bump,
+                    end: capacity,
+                },
+            ]
+        };
         n.old_end = old_end;
         n.crossing_valid = false;
         n.cards.clear_range(0, capacity);
         self.live.clear();
-        let free = capacity - old_end;
+        let current = runs.len() - 1;
+        let next = runs[current].next;
+        // Marking traces at most what is allocated.
+        let live = old_end + young;
         self.holes = Some(Box::new(Holes {
-            runs: vec![Run {
-                start: ALIGN,
-                next: old_end,
-                end: capacity,
-            }],
-            current: 0,
+            runs,
+            current,
             free_after: 0,
-            free_at_sweep: u64::from(free),
-            // Marking traces at most the old space.
-            live: old_end,
+            free_at_sweep: u64::from(capacity - next),
+            live,
         }));
         self.vmctx_data.set_active_space_end(capacity);
-        self.set_bump_ptr(old_end);
+        self.set_bump_ptr(next);
         self.cap_space_end();
     }
 
@@ -1353,6 +1416,8 @@ impl MarkCompactHeap {
         n.minors_since_major += 1;
         n.collected_since_major += u64::from(young_end - young_start);
         n.promoted_since_major += u64::from(promoted_end - old_end);
+        n.high_survival =
+            n.promoted_since_major * 100 > n.collected_since_major * SURVIVAL_LIMIT_PERCENT;
         if force_pretenure
             || n.minors_since_major >= SURVIVAL_MINIMUM_MINORS
                 && n.promoted_since_major * 100 > n.collected_since_major * SURVIVAL_LIMIT_PERCENT
@@ -1366,7 +1431,7 @@ impl MarkCompactHeap {
         self.set_bump_ptr(young_start);
         self.place_nursery();
         if self.nursery.as_deref().unwrap().pretenure && self.sweep_policy.incremental_min_live != u32::MAX {
-            self.stop_nursery_in_one_run();
+            self.stop_nursery_in_place();
         }
         let s = &mut self.stats;
         s.minor_collections += 1;
@@ -2330,6 +2395,7 @@ unsafe impl GcHeap for MarkCompactHeap {
             n.collected_since_major = 0;
             n.promoted_since_major = 0;
             n.pretenure = false;
+            n.high_survival = false;
             n.pretenure_streak = 0;
             n.retry_cycles = PRETENURE_RETRY_CYCLES;
         }
@@ -2620,6 +2686,7 @@ unsafe impl GcHeap for MarkCompactHeap {
         rows.extend([
             ("sweeps", s.sweeps),
             ("hole_switches", s.hole_switches),
+            ("growth_stops", s.growth_stops),
             ("forward_nanoseconds", s.forward_nanoseconds),
             ("slide_nanoseconds", s.slide_nanoseconds),
             ("incremental_marks", s.incremental_marks),
