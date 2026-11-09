@@ -290,7 +290,8 @@
     "Generational collector follow-up: the card start map stores 16-bit granule distances (a far marker chains back 1,023 cards) and full collections rebuild it only when minor collections follow; VMCopyingHeapData::card_table_biased replaces card_table, a card table pointer biased by the heap's base (updated whenever the heap's memory is attached or replaced), so compiled code marks card_table_biased[address >> 9]; the mark-compact heap implements visit_objects and forget_trace_infos",
     "Record changes that were in the vendored tree but not in this patch (the instance-release and GC-census embedding API of agent/builtin-fast-paths): src/runtime/ferroscript.rs and src/runtime/store/release.rs (releasing instances before their store is dropped, and a census of an i32 field across a type's objects), with their hooks in src/runtime.rs, src/runtime/store.rs, src/runtime/store/gc.rs, src/runtime/store/func_refs.rs, src/runtime/externals/global.rs and table.rs, src/runtime/module/registry.rs, src/runtime/vm/gc/func_ref.rs, src/runtime/vm/gc/gc_runtime.rs (GcHeap::visit_objects, forget_trace_infos), src/runtime/vm/gc/enabled/copying.rs and src/runtime/vm/instance.rs",
     "Infer bounded non-collecting Wasm call graphs, validate import effect requirements against actual linked functions, omit GC spills and reloads for proven callees, and assert in debug builds before any collection in those callees (docs/compile-calls.md)",
-    "Wasm pre-translation cache: standalone no-inlining dependency fingerprints; exact-module inlining keys; CacheStore index records sharing Cranelift stencils; validation and verification; optional phase telemetry."
+    "Wasm pre-translation cache: standalone no-inlining dependency fingerprints; exact-module inlining keys; CacheStore index records sharing Cranelift stencils; validation and verification; optional phase telemetry.",
+    "Mark-compact and generational collectors: full collections that no minor collection follows sweep instead of compacting when fragmentation is low (free runs of at least 4 KiB between marked objects; compiled code bump-allocates in one run at a time, the allocation slow path moves to the next run or carves large objects); FERROSCRIPT_GC_SWEEP and FERROSCRIPT_GC_MIN_HOLE overrides; sweeps and hole_switches statistics"
   ],
   "dropped_patch": "Cranelift context cache cap; upstream 50 releases cached contexts between compilations",
   "modified_files": [
@@ -328,7 +329,7 @@
     "src/runtime/vm/vmcontext.rs",
     "src/runtime/vm/vmcontext/vm_host_func_context.rs"
   ],
-  "patch_sha256": "a62f5e24920c52b3761813ad0dad9774af6df32020314893b80c9dfa3b92e923",
+  "patch_sha256": "8e9fb54d2465fd0431746493b8b7c4d777d6c46ddae32b897d9d65f840b8c97e",
   "patched_sha256": {
     "src/compile.rs": "70d3fc8d1a012d54aca75aeb4cf4306a554071854fb3bfc5ff519e4dcaa2802f",
     "src/compile/code_builder.rs": "32baee0238b350436a85018c6c271d7d79077fef9eab60ccad613dc8ae1755eb",
@@ -357,7 +358,7 @@
     "src/runtime/vm/gc.rs": "e93989f80afa029a4220def04bab5beb4772cc6911c45a0e1d065f2d33bad5f0",
     "src/runtime/vm/gc/enabled.rs": "3c58a69ab9846317991821645a0edd227b9cc18ff23ea75e66561dcc4d5f08c3",
     "src/runtime/vm/gc/enabled/copying.rs": "94229527766c74d7a5de93a88b6674aae94f23bab89e0b45343d9924ef22ccef",
-    "src/runtime/vm/gc/enabled/mark_compact.rs": "0fd0e104534c24d3c95481a2df9093ee7fc3e8693bd4b0817c6ce5ab832f18ed",
+    "src/runtime/vm/gc/enabled/mark_compact.rs": "7f46e5e322db925b9a45d19b787cdaacf2c5ad707226f37fd2eff19d1b546d73",
     "src/runtime/vm/gc/func_ref.rs": "07b6c15b9c06d8626dfafb7f3d54a23a0bfd4b867dba05331db269b435dcef31",
     "src/runtime/vm/gc/gc_ref.rs": "94a79687117c22bb0076491afe2f75b9f7e5f515734d2118ab0081b3a00fd9a2",
     "src/runtime/vm/gc/gc_runtime.rs": "4122e5624861496f8f09934d2c8cdd36725cd46cd337eb2b7a720851dab9fd43",

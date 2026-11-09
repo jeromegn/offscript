@@ -1,0 +1,40 @@
+function check(actual, expected) {
+  if (actual !== expected) throw new Error('literal padding mismatch: ' + actual + ' != ' + expected);
+}
+function make(value) { return { a: value, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7 }; }
+const first = make(1), second = make(2);
+check(Object.keys(first).join(','), 'a,b,c,d,e,f,g');
+check('h' in first, false);
+first.h = 8;
+second.h = 9;
+check(first.h, 8);
+check(second.h, 9);
+check(first.a, 1);
+check(second.a, 2);
+check(Object.keys(first).join(','), 'a,b,c,d,e,f,g,h');
+delete first.c;
+first.c = 10;
+check(Object.keys(first).join(','), 'a,b,d,e,f,g,h,c');
+const getter = { get x() { return 3; }, a: 1, b: 2 };
+check(Object.keys(getter).join(','), 'x,a,b');
+check(getter.x, 3);
+getter.c = 4;
+check(Object.getOwnPropertyDescriptor(getter, 'x').get instanceof Function, true);
+check(Object.keys(getter).join(','), 'x,a,b,c');
+const nine = { a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8, i: 9 };
+nine.j = 10;
+check(Object.values(nine).join(','), '1,2,3,4,5,6,7,8,9,10');
+Object.freeze(second);
+check(Reflect.set(second, 'i', 11), false);
+check(Object.keys(second).join(','), 'a,b,c,d,e,f,g,h');
+check(Object.isFrozen(second), true);
+const dictionary = {p0: 0, p1: 1, p2: 2, p3: 3, p4: 4, p5: 5, p6: 6, p7: 7, p8: 8, p9: 9, p10: 10, p11: 11, p12: 12, p13: 13, p14: 14, p15: 15, p16: 16, p17: 17, p18: 18, p19: 19, p20: 20, p21: 21, p22: 22, p23: 23, p24: 24, p25: 25, p26: 26, p27: 27, p28: 28, p29: 29, p30: 30, p31: 31, p32: 32, p33: 33, p34: 34, p35: 35, p36: 36, p37: 37, p38: 38, p39: 39, p40: 40, p41: 41, p42: 42, p43: 43, p44: 44, p45: 45, p46: 46, p47: 47, p48: 48, p49: 49, p50: 50, p51: 51, p52: 52, p53: 53, p54: 54, p55: 55, p56: 56, p57: 57, p58: 58, p59: 59, p60: 60, p61: 61, p62: 62, p63: 63, p64: 64};
+check(Object.keys(dictionary).length, 65);
+dictionary.p65 = 65;
+check(dictionary.p64, 64);
+check(dictionary.p65, 65);
+check(Object.keys(dictionary).length, 66);
+delete dictionary.p0;
+dictionary.p0 = 99;
+check(Object.keys(dictionary)[65], "p0");
+console.log('object literal padding ok');
