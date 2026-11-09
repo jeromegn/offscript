@@ -234,6 +234,11 @@ fn comparison(name: &str) -> Option<Option<&'static str>> {
 fn boolean_i32(w: &W) -> bool {
     match w {
         W::I32Eqz | W::I32Eq | W::I32Ne | W::RefEq | W::RefTest(_) => true,
+        // Unboxed comparisons (src/numeric_locals.rs): `f64.lt ref.i31`
+        // feeding a branch.
+        W::F64Eq | W::F64Ne | W::F64Lt | W::F64Le | W::F64Gt | W::F64Ge => true,
+        W::I32LtS | W::I32LtU | W::I32LeS | W::I32LeU | W::I32GtS | W::I32GtU | W::I32GeS | W::I32GeU => true,
+        W::I64Eqz | W::I64Eq | W::I64Ne => true,
         W::Call(name) => matches!(name.as_str(), "$fs_typeof_is" | "$fs_is_immediate" | "$fs_loose_nullish"),
         _ => false,
     }
