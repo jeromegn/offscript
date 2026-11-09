@@ -237,17 +237,20 @@ CLI page vs QuickJS-NG: 169/226 ms, 63.8/35.1 MiB, 11,388/8,680 faults (five run
 
 ## Typed-array and indexed-element batch
 
-Current family baseline 93c58ece. Runtime and unit caches primed; CPUs 20–29.
+Family baseline 93c58ece; ready runtime/units, CPUs 20–29.
 
-| Change | Before G | After G | Isolated effect |
-| --- | ---: | ---: | ---: |
-| Typed-first int32 reads; split reads remain Array-first | 244.481554 | 240.243458 | -1.734% |
-| Direct boxed Number stores into existing numeric Array cells | 240.243458 | 240.240092 | -0.001% |
+| Commit | Change | Before G | After G | Isolated effect |
+| --- | --- | ---: | ---: | ---: |
+| 4adaada1 | typed-first int32 reads; split reads Array-first | 244.481554 | 240.243458 | -1.734% |
+| dd2d22cc | direct boxed Number stores into populated numeric Arrays | 240.243458 | 240.240092 | -0.001% |
 
-Isolated total 244.481554→240.240092G (-1.735%).
-The lane report contains the refreshed top 50, full matrix, rejected prototypes and validation details.
-No new guest allocations/copies/retained state; no resident-memory claim.
-[Runtime arrays report](runtime-arrays.md).
+Lane-only 244.481554→240.240092G (-1.735%).
+Release vs frozen main 265.814629→236.771295G (-10.926%), including inherited changes.
+a33bb234 removes two transient host Strings per generated helper; native code remains identical.
+20 module executions, both 14-case tier 0 corpora and 469 library tests pass. No Test262.
+Core Wasm +82 bytes; native text/core image size unchanged; no new guest allocations or retained state.
+Cold-page RSS/faults stay flat. Warm startup RSS depends on clean cache-file mappings; diagnostics are recorded.
+[Runtime arrays report](runtime-arrays.md) contains the full matrix, refreshed top 50, caveats and Zoo scores.
 
 ## Historical numbers/allocation evidence
 
