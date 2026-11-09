@@ -2,25 +2,25 @@
 
 ## Current batch
 
-Two changes are delivered in this batch. The width scan reads four UTF-16 units per linear-memory load, rejects wide
+Three changes are delivered in this batch. The width scan reads four UTF-16 units per linear-memory load, rejects wide
 units with a byte mask, and combines ASCII bits before its scalar tail.
 Short strings and incomplete chunks use scalar loads; there is no over-read,
 allocation, decoded copy, cache, extra root, layout or ABI change.
 
-| Workload | Before G | Width scan G | Both helpers G | Net change |
-| --- | ---: | ---: | ---: | ---: |
-| splay | 4.022864 | 3.956521 | 3.963377 | -1.479% |
-| pdfjs | 3.941377 | 3.940562 | 3.917705 | -0.601% |
-| gbemu | 9.687323 | 9.687032 | 9.680607 | -0.069% |
-| regexp | 4.423727 | 4.423696 | 4.422311 | -0.032% |
-| page | 0.438438 | 0.442757 | 0.437662 | -0.177% |
-| startup | 0.026735 | 0.026721 | 0.026730 | -0.020% |
+| Workload | Before G | Final G | Net change |
+| --- | ---: | ---: | ---: |
+| splay | 4.022864 | 3.964304 | -1.456% |
+| pdfjs | 3.941377 | 3.917794 | -0.598% |
+| gbemu | 9.687323 | 9.681089 | -0.064% |
+| regexp | 4.423727 | 4.422319 | -0.032% |
+| page | 0.438438 | 0.443417 | +1.136% |
+| startup | 0.026735 | 0.026719 | -0.062% |
 
 The other fixed-work matrix cases are within 0.2%; CodeLoad is noisy (-0.19%).
 Concatenation probes, 100,000 operations, two counts each: 4 units improve
 0.8–1.5%, 16 units 4.2–4.8%, 32 units 7.6–8.1%, 128 units 16.6–16.7%.
-One-unit probes cost 0.10–0.15% more; three units are flat. The width scan alone adds 0.99% to the warm page; the combined batch is flat.
-Cold release checks are pending. Startup is flat.
+One-unit probes cost 0.10–0.15% more; three units are flat. Warm page counts vary with these runtime bodies (+1.1% for the final batch);
+cold release checks are pending. Startup is flat.
 Raw runtime Wasm grows 71 bytes (1,568,863 -> 1,568,934); native text and
 serialized cwasm stay 8,609,792 / 12,285,816 bytes.
 
@@ -35,6 +35,20 @@ guard reduces that to 0.17% while retaining these builder wins. Across 112
 narrow/wide length cases, a retained builder uses no more live GC bytes than
 an exact-sized string. Ordinary one-shot concatenations retain their old
 physical storage size. The growth traffic benefit is separate from RSS.
+
+Odd capacities in create_object_literal now expose one existing 4-byte slot of
+GC padding. The <=6-field fast creator stays exact because it derives logical
+count from array length. For a seven-field literal plus an eighth property,
+backing allocations fall 2 -> 1; retained Object+values storage 120 -> 96 bytes.
+10,000 held objects: 56,344 -> 46,344 dynamic allocations (-17.75%, startup
+included), live bytes 1,482,760 -> 1,242,760 (-240,000). In 200,000-object runs,
+ready runtime/units, three alternating counts on CPU 29: 0.998449 -> 0.860602G
+instructions (-13.8%); least RSS 53.2 -> 44.1 MiB; faults 10,509 -> 7,501.
+100,000 short-lived 7/9-field constructors plus append improve 7.48%/7.19%;
+without append they cost 0.46%/0.40% more. Three-field fast literals are flat.
+This establishes a memory win for this allocation pattern, not the page.
+Object regressions cover getters, deletion/order, freezing and 65-key dictionary
+fallback in both variants; both additional four-case tier 0 selections pass.
 
 469 library tests pass, zero failures, 22 ignored. Six whole-module JS cases
 pass across default/unoptimized variants, covering aliases, forks, width changes,
@@ -58,7 +72,7 @@ Their runtime code is inspected read-only. Initial `alloc-session-before/`
 accidentally included the cache prototype: artifact inspection caught this;
 its numbers are excluded. All scratch remains in this worktree's target/.
 
-The only merge was explicitly requested to resolve docs/runtime-perf.md;
+The initial merge was explicitly requested to resolve docs/runtime-perf.md;
 b99bef1f preserves both lanes' prior evidence. No stashes or pushes.
 Protected runner/adapter/gate/agent scripts and progress files are unchanged.
 
@@ -91,7 +105,7 @@ That batch's four-field census: 506,336 -> 406,324 dynamic allocations for
 limitations; their ordinary linked CLI workloads work. String copies preserve
 allocation counts; object identity, ordering, descriptors and general fallback
 remain covered. Large binarytrees18 creates 68,332,206 nodes; 106.3788 ->
-97.0720G instructions. No resident-memory win was established.
+97.0720G instructions. No resident-memory win was established for that earlier batch.
 Prior validation: 466 library tests pass, both compiler variants for focused
 JS regressions and two eight-case tier 0 selections pass. Prior release Zoo
 scores versus main: geomean +9.83%, worst RegExp -4.99% and DeltaBlue -4.67%.
@@ -103,10 +117,8 @@ fs_string_write is still the largest own-family helper (~1.2G sampled matrix
 instructions). Linear-memory UTF-16 to GC-array stores pay per-unit bounds
 and heap-address checks. An earlier unroll lost 1–3% on short copies; Wasmtime
 GC code generation remains a separate follow-up, with no Wasmtime edit here.
-Next: round odd literal backing capacities to expose the existing 4-byte slot
-padding, especially for a seventh literal field followed by an eighth property.
-This needs measurement; the fast <=6-field creator derives size from array length
-and must not be padded without separating its logical count.
+The fast <=6-field creator still derives size from array length; padding that
+path requires separating logical count, a follow-up outside this bounded change.
 Inline two-field object values could avoid a 24-byte backing array per tree
 node (~1.64 GB traffic in binarytrees18); this needs a joint access/layout design.
 RSS/fault gaps to QuickJS remain; these helper wins do not achieve the overnight

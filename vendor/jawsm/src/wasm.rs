@@ -25312,13 +25312,18 @@ pub fn generate_module() -> WatModule {
 
         fn create_object_literal(capacity: i32) -> Object {
             let object: Object = fs_new_object(global_object_prototype, null);
+            // A compressed reference takes four bytes, while GC allocations
+            // align to eight. An odd count already pays for the next slot:
+            // expose it so a subsequent property does not grow the backing.
+            // Logical size is separate; the <=6-field creator above derives
+            // its count from the supplied values and must keep its exact len.
             // A literal supplies an upper bound on its own property count.
             // Empty literals retain the shared zero-length entries array.
             if !ref_test!(object.shape, null) && capacity <= FS_SHAPE_KEYS {
-                if capacity != 0 { object.values = [null; capacity]; }
+                if capacity != 0 { object.values = [null; (capacity + 1) & -2]; }
             } else {
                 fs_materialize_propertymap(object);
-                if capacity != 0 { object.entries = [null; capacity]; }
+                if capacity != 0 { object.entries = [null; (capacity + 1) & -2]; }
             }
             return object;
         }
