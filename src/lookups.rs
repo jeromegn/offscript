@@ -656,9 +656,11 @@ fn inline_loop_list(list: &mut tarnik_ast::InstructionsList, in_loop: bool) -> (
                 _ => false,
             };
         match &instruction {
-            W::Call(callee) if address && callee == "$fs_read_named_property_at" => {
+            // A split read (`o.x` feeding arithmetic) as well: box2d's loops.
+            W::Call(callee) if address && (callee == "$fs_read_named_property_at" || callee == crate::element_reads::PROPERTY_SPLIT_AT) => {
+                let split = callee == crate::element_reads::PROPERTY_SPLIT_AT;
                 let address = out.pop().unwrap();
-                out.extend(inline_split_at(address, false));
+                out.extend(inline_split_at(address, split));
                 reads += 1;
                 continue;
             }
