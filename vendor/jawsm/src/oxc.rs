@@ -1307,6 +1307,9 @@ impl WasmTranslator {
         for (name, kind) in lexicals {
             let key = self.oxc_key(name);
             self.global_lexical_names.insert(key);
+            if kind == VarType::Const.to_i32() {
+                self.global_const_names.insert(key);
+            }
             code.extend([W::local_get("$scope"), self.module.data_address(key), W::i32_const(kind), W::call("$fs_predeclare_global_lexical")]);
         }
         code.extend(declarations);
@@ -3751,6 +3754,9 @@ impl WasmTranslator {
     }
 
     pub(crate) fn oxc_object_values(&mut self, o: &ObjectExpression<'_>, mut value_code: impl FnMut(&mut Self, usize, &ObjectProperty<'_>, Option<crate::oxc_classes::InferredKey>) -> (InstructionsList, bool)) -> InstructionsList {
+        if let Some(code) = self.oxc_shaped_literal(o, &mut value_code) {
+            return code;
+        }
         let target = self
             .current_function()
             .add_local("$literal_object", WasmType::ref_null("$Object"));
@@ -3877,6 +3883,71 @@ impl WasmTranslator {
             W::local_set(&target),
         ]);
         code
+    }
+    /// A literal of one to six plain data properties with distinct static
+    /// names (no methods, accessors, spreads, computed keys or `__proto__`):
+    /// its values are evaluated in order into locals, then `fs_new_literal`
+    /// makes the object at once with its compact shape (from a cache by key
+    /// sequence), or as before when the keys leave the compact form. The
+    /// object is unreachable until the literal completes, so making it last
+    /// is not observable.
+    fn oxc_shaped_literal(&mut self, o: &ObjectExpression<'_>, value_code: &mut impl FnMut(&mut Self, usize, &ObjectProperty<'_>, Option<crate::oxc_classes::InferredKey>) -> (InstructionsList, bool)) -> Option<InstructionsList> {
+        if o.properties.is_empty() || o.properties.len() > 6 {
+            return None;
+        }
+        let mut keys = Vec::with_capacity(o.properties.len());
+        for property in &o.properties {
+            let ObjectPropertyKind::ObjectProperty(p) = property else { return None };
+            if p.method || p.kind != PropertyKind::Init || p.computed {
+                return None;
+            }
+            if !p.shorthand && p.key.is_specific_static_name("__proto__") {
+                return None;
+            }
+            let key = self.oxc_static_property_key(&p.key, p.computed)?;
+            if key <= 0 || keys.contains(&key) {
+                return None;
+            }
+            keys.push(key);
+        }
+        let mut code = Vec::new();
+        let mut values = Vec::with_capacity(keys.len());
+        for (index, property) in o.properties.iter().enumerate() {
+            let ObjectPropertyKind::ObjectProperty(p) = property else { unreachable!() };
+            let value = self.current_function().add_local("$literal_value", WasmType::Anyref);
+            let inferred = matches!(p.value.get_inner_expression(), Expression::ClassExpression(c) if c.id.is_none())
+                .then(|| crate::oxc_classes::InferredKey::Static(keys[index]));
+            let (selected, named_before_initialization) = value_code(self, index, p, inferred);
+            code.extend(selected);
+            code.push(W::local_set(&value));
+            let anonymous = matches!(p.value.get_inner_expression(), Expression::ClassExpression(c) if c.id.is_none())
+                || matches!(p.value.get_inner_expression(), Expression::FunctionExpression(f) if f.id.is_none())
+                || matches!(p.value.get_inner_expression(), Expression::ArrowFunctionExpression(_));
+            if anonymous && !named_before_initialization {
+                code.extend([
+                    W::local_get(&value),
+                    W::ref_cast(WasmType::r#ref("$Function")),
+                    self.module.data_address(keys[index]),
+                    W::call("$offset_to_string"),
+                    W::i32_const(0),
+                    W::call("$fs_literal_function_name"),
+                ]);
+            }
+            values.push(value);
+        }
+        code.extend(values.iter().map(W::local_get));
+        code.push(W::ArrayNewFixed("$PropertyValuesArray".into(), values.len() as u16));
+        for slot in 0..6 {
+            code.push(match keys.get(slot) {
+                Some(key) => self.module.data_address(*key),
+                None => W::i32_const(0),
+            });
+        }
+        code.push(W::call("$fs_new_literal"));
+        for value in &values {
+            code.extend([W::ref_null_any(), W::local_set(value)]);
+        }
+        Some(code)
     }
     pub(crate) fn oxc_units(&mut self, units: impl Iterator<Item = u16>) -> InstructionsList {
         let units: Vec<u16> = units.collect();
