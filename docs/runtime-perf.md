@@ -15,6 +15,11 @@ Rejected broader OR identity reuse: unchanged masks save ~33 instructions, chang
 Rejected inlined pair-guard trial: matrix +0.0012%; no measured benefit.
 Seven-run guard repeats: Zlib -0.0463%, Richards -0.0700%, page -0.1954%; startup -0.1029%. The first warm-page increase was not reproducible. A seven-run isolated cold-page repeat costs +0.218% instructions.
 
+## Current session
+
+`fa3ac4ad`: IEEE magnitude truthiness rejects both zeros and every NaN; infinities remain true. It saves one instruction per Number branch (setup-subtracted micro: 21.205 -> 20.999M, -0.97%). Both whole-module configurations pass expanded subnormal/finite/infinite/NaN payload coverage.
+Fixed-work matrix: 247.560189 -> 247.524539G (-0.0144%). Runtime text: 8,572,928 -> 8,552,448 B; truthiness helper 688 -> 680 B. Initial warm page +0.99%; seven later fixed-cache repeats 450.846 -> 450.024M (-0.18%), so no page speedup claim. Startup repeats 27.119046 -> 27.119331M. Receipts: `target/runtime-loop-work/numbers7-*`.
+
 ## Validation and method
 
 Run `scripts/runtime-loop.sh --label LABEL --reps 3`: 20 fixed workloads (15 Zoo files/17 scores, three PLB kernels, page/startup), ready runtimes/primed units, CPUs 20–29.
