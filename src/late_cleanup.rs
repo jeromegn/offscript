@@ -118,14 +118,15 @@ fn use_function_at(list: &mut InstructionsList) -> usize {
 /// The arities with a padded scalar call entry.
 const SCALAR_ARITIES: std::ops::Range<i32> = 0..4;
 
-fn scalar_call_name(arity: i32) -> String {
-    format!("fs_call_scalar{arity}")
+fn scalar_call_name(arity: i32, split: bool) -> String {
+    let suffix = if split { "_split" } else { "" };
+    format!("fs_call_scalar{arity}{suffix}")
 }
 
 /// `fs_call_scalarN(func, this, a0 .. aN-1)`: `fs_call_scalar` with the
 /// remaining argument slots and the metadata null.
-fn scalar_call_entry(arity: i32) -> WatFunction {
-    let mut function = WatFunction::new(scalar_call_name(arity));
+fn scalar_call_entry(arity: i32, split: bool) -> WatFunction {
+    let mut function = WatFunction::new(scalar_call_name(arity, split));
     function.add_param("$func", &WasmType::Anyref);
     function.add_param("$this", &WasmType::Anyref);
     let mut body = vec![W::local_get("$func"), W::local_get("$this")];
@@ -135,7 +136,8 @@ fn scalar_call_entry(arity: i32) -> WatFunction {
         body.push(W::local_get(name));
     }
     body.extend((arity..4).map(|_| W::RefNull(WasmType::Anyref)));
-    body.extend([W::I32Const(arity), W::RefNull(WasmType::Anyref), W::return_call("$fs_call_scalar")]);
+    body.extend([W::I32Const(arity), W::RefNull(WasmType::Anyref), W::return_call(if split { crate::numeric_returns::CALL } else { "$fs_call_scalar" })]);
+    if split { function.add_result(WasmType::F64); }
     function.add_result(WasmType::Anyref);
     function.set_body(body);
     function
@@ -143,9 +145,9 @@ fn scalar_call_entry(arity: i32) -> WatFunction {
 
 /// The scalar call entries, for a module with the scalar call ABI. A unit
 /// defines the runtime's identical ones, which it then imports instead.
-fn install_scalar_call_entries(module: &mut WatModule) -> bool {
+fn install_scalar_call_entries(module: &mut WatModule) -> (bool, bool) {
     let Some(call) = module.get_function("fs_call_scalar") else {
-        return false;
+        return (false, false);
     };
     // The ABI this rewrite assumes: function, receiver, four slots, count, metadata.
     let expected = [
@@ -159,14 +161,20 @@ fn install_scalar_call_entries(module: &mut WatModule) -> bool {
         WasmType::Anyref,
     ];
     if call.params.iter().map(|(_, ty)| ty).ne(expected.iter()) || call.results != [WasmType::Anyref] {
-        return false;
+        return (false, false);
     }
-    for arity in SCALAR_ARITIES {
-        if module.get_function(&scalar_call_name(arity)).is_none() {
-            module.add_function(scalar_call_entry(arity));
+    let split = module.get_function(crate::numeric_returns::CALL.trim_start_matches('$'))
+        .is_some_and(|call| call.params.iter().map(|(_, ty)| ty).eq(expected.iter())
+            && call.results == [WasmType::F64, WasmType::Anyref]);
+    for split_entry in [false, true] {
+        if split_entry && !split { continue; }
+        for arity in SCALAR_ARITIES {
+            if module.get_function(&scalar_call_name(arity, split_entry)).is_none() {
+                module.add_function(scalar_call_entry(arity, split_entry));
+            }
         }
     }
-    true
+    (true, split)
 }
 
 /// Replace the padding before `call $fs_call_scalar` with a call of the
@@ -181,7 +189,7 @@ fn use_scalar_call_entries(list: &mut InstructionsList) -> usize {
         let arity = is_call.then(|| padded_arity(&out)).flatten();
         if let Some(arity) = arity {
             out.truncate(out.len() - (4 - arity as usize) - 2);
-            out.push(W::call(format!("${}", scalar_call_name(arity))));
+            out.push(W::call(format!("${}", scalar_call_name(arity, false))));
             rewritten += 1;
             continue;
         }
@@ -310,14 +318,16 @@ fn boolean_tests(list: &mut InstructionsList) -> usize {
 /// The two call-pattern rewrites have disjoint terminal calls. Visit each
 /// child once and reuse one output vector instead of rebuilding every list
 /// separately for each pattern.
-fn cleanup_calls(list: &mut InstructionsList, scalar: bool, function_at: bool) -> (usize, usize) {
+fn cleanup_calls(list: &mut InstructionsList, scalar: bool, split: bool, function_at: bool) -> (usize, usize) {
     let mut counts = (0,0);
     let mut output = Vec::with_capacity(list.len());
     for instruction in std::mem::take(list) {
-        if scalar && matches!(&instruction, W::Call(name) if name == "$fs_call_scalar") {
+        let split_call = matches!(&instruction, W::Call(name) if name == crate::numeric_returns::CALL);
+        if (scalar && matches!(&instruction, W::Call(name) if name == "$fs_call_scalar"))
+            || (split && split_call) {
             if let Some(arity) = padded_arity(&output) {
                 output.truncate(output.len() - (4 - arity as usize) - 2);
-                output.push(W::call(format!("${}", scalar_call_name(arity)))); counts.0 += 1; continue;
+                output.push(W::call(format!("${}", scalar_call_name(arity, split_call)))); counts.0 += 1; continue;
             }
         }
         if function_at && matches!(&instruction, W::Call(name) if name == "$fs_function_with_site") {
@@ -328,7 +338,7 @@ fn cleanup_calls(list: &mut InstructionsList, scalar: bool, function_at: bool) -
                 }
             }
         }
-        for_each_list(&instruction, |child| { let nested=cleanup_calls(child,scalar,function_at); counts.0+=nested.0; counts.1+=nested.1; });
+        for_each_list(&instruction, |child| { let nested=cleanup_calls(child,scalar,split,function_at); counts.0+=nested.0; counts.1+=nested.1; });
         output.push(instruction);
     }
     *list=output; counts
@@ -379,7 +389,7 @@ pub(crate) fn run(module: &mut WatModule) -> Result<Stats> {
             stats.new_target += 1;
         }
         stats.boolean_tests += boolean_tests(&mut function.body.borrow_mut());
-        let calls=cleanup_calls(&mut function.body.borrow_mut(), scalar_entries && !function.name.starts_with("fs_call_scalar"), function_at && function.name != FUNCTION_AT);
+        let calls=cleanup_calls(&mut function.body.borrow_mut(), scalar_entries.0 && !function.name.starts_with("fs_call_scalar"), scalar_entries.1 && !function.name.starts_with("fs_call_scalar"), function_at && function.name != FUNCTION_AT);
         stats.scalar_calls += calls.0;
         stats.function_creations += calls.1;
     }
@@ -595,7 +605,7 @@ mod fused_tests {
         body.push(W::r#if(body.clone(),Some(vec![W::Nop])));
         let mut reference=tarnik_ast::deep_clone_instructions(&body);
         let counts=(use_scalar_call_entries(&mut reference),use_function_at(&mut reference));
-        assert_eq!(cleanup_calls(&mut body,true,true),counts);
+        assert_eq!(cleanup_calls(&mut body,true,false,true),counts);
         assert_eq!(body,reference);
     }
 }
