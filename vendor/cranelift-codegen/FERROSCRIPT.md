@@ -1,0 +1,25 @@
+# Ferroscript changes to cranelift-codegen
+
+Source: crates.io `cranelift-codegen` 0.137.0 (Cargo.lock checksum
+``), selected through `[patch.crates-io]` in the root `Cargo.toml`.
+The whole change is `ferroscript.patch`.
+
+- `src/isa/x64/abi.rs`, `gen_store_stack`: integers narrower than 64 bits
+  are stored as 64 bits, as `gen_load_stack` reloads them. Before, a
+  caller stored an i32 stack argument (Wasm `i32`, or a 32-bit GC
+  reference) with `movl` and the callee reloaded it with a 64-bit `mov`.
+  A load wider than the store before it cannot be forwarded from the store
+  buffer, so it waits for the store to commit: about 15 cycles per call on
+  Zen 4 (microbenchmark: 21 against 6.3 cycles per call).
+  - The slots are always at least 8 bytes, so the wider store stays inside
+    the argument's own slot.
+  - The upper bits it writes are the register's, which the callee already
+    ignores: today's reload already reads 4 undefined bytes.
+
+Effect: instruction counts are unchanged, and only cycles move.
+- Calls from the tier 0 interpreter, a function far too large for Wasmtime
+  to inline into, pass their fifth and later arguments on the stack
+  (`fs_call_scalar` has eight). On an interpreted-call microbenchmark the
+  median cycles fall 2.99 G -> 2.47 G (min 2.65 G -> 2.29 G).
+- AoT units showed no measurable change (2026-11-09, six workloads): their
+  hot runtime calls are inlined or pass every argument in registers.

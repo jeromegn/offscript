@@ -1,0 +1,15 @@
+--- a/src/isa/x64/abi.rs	2006-07-23 21:21:28.000000000 -0400
++++ b/src/isa/x64/abi.rs	2026-11-09 14:44:12.192232763 -0500
+@@ -426,6 +426,12 @@
+ 
+     fn gen_store_stack(mem: StackAMode, from_reg: Reg, ty: Type) -> Self::I {
+         let ty = match ty {
++            // `gen_load_stack` reloads integers as a full 64 bits, so store
++            // them as 64 bits too: a 64-bit load of a 32-bit store cannot be
++            // forwarded from the store buffer and stalls until the store
++            // commits (about 15 cycles per call on Zen 4). Stack argument and
++            // return slots are always at least 8 bytes.
++            types::I8 | types::I16 | types::I32 => types::I64,
+             // See `gen_load_stack`.
+             types::F16 | types::I8X2 => types::F32,
+             _ => ty,
