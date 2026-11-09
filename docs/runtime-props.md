@@ -84,19 +84,12 @@ WORKLOAD [period]`, `offsets.py`, `callers.py`, `steady.py`.
 - **Unit-local method entry**: richards -1.4%, but deltablue +0.9%,
   raytrace +0.8%, nbody +1.2% (most method sites take other paths).
 - **fs_read_method_at entry split** (session 6; hit paths in a small entry
-  that tail-calls the full body, renamed `fs_read_method_full`), vs s6base:
-  - depth-1 hint only: richards -1.6%; deltablue +0.8%, raytrace +1.1%,
-    nbody +1.3% (dictionary `Math`, depth-2 methods pay both bodies).
-  - + dictionary own entry + holder cache (255 instructions, 3 spills):
-    deltablue -3.5%, richards -1.5%; raytrace +1.1%, nbody +1.4%, crypto
-    +0.6%, pdfjs +0.6%, gbemu +0.35%. Mixed, not landed.
-  - + compact own slot, or + the whole direct-holder block (566
-    instructions, 5 spills): the hit gains vanish (deltablue -1.5/-1.8%,
-    richards 0/-0.5%), raytrace/pdfjs still +0.5-0.7%.
-  Every path added to the entry raises register pressure on all of them.
-- **Add path grow split** (session 6; `fs_add_grown` tail call so the add
-  path makes no ordinary call): neutral (earley-boyer +0.6%); Cranelift
-  still saves rbx, r12-r15 in fs_set_property_add_at (pressure, not calls).
+  tail-calling the full body): best variant (dictionary own entry, depth-1
+  hint, holder cache; 255 instructions, 3 spills) deltablue -3.5%,
+  richards -1.5%, but raytrace +1.1%, nbody +1.4%, crypto/pdfjs +0.6%;
+  adding the own slot or whole direct-holder block lost the hit gains.
+- **Add path grow split** (session 6, `fs_add_grown` by tail call):
+  neutral; fs_set_property_add_at still saves rbx, r12-r15.
 
 ## Evidence for a Wasmtime lane (not changed here)
 
@@ -118,8 +111,7 @@ splay +0.8%, nbody +1.0%. The page is bimodal (~450M or ~455M).
 - runtime-arrays: typed-array element reads cost ~320 instructions each
   (above); fs_get_numeric_index / fs_typedarray_get_f64_fast top mandreel.
 - Tier 0 leaks a `var` from an eval inside a strict class computed key
-  (`--tiered` prints 42 for the K case that script mode gets right as 2).
-  Pre-existing; not in this family.
+  (pre-existing; not in this family).
 
 ## Session 5 notes (2026-11-09)
 
@@ -157,11 +149,8 @@ the hit paths' registers without a second test on misses.
 - `p.get1()` monomorphic method call: 442 per call; fs_call_scalar_flip +
   fs_call_scalar0_split are 65%, fs_read_method_at 7% (~30): the call
   protocol is runtime-calls' (told via this doc).
-- deltablue's fs_read_method_at (19%): ~36% of its samples in the
-  direct-holder block, ~34% in the entry/object test, the rest in the
-  holder-cache and other-shape paths. Sampling: the host caps perf at
-  3 kHz; use a 1M period and a 10-20x driver (target/props/prof2.sh with
-  inputs/*40.js) for in-function offsets.
+- Sampling: the host caps perf at 3 kHz; use a 1M period and a 10-20x
+  driver (prof2.sh with inputs/*40.js) for in-function offsets.
 
 ## Next
 
