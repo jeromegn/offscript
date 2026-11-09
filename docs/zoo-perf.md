@@ -1,112 +1,75 @@
 # Zoo performance lane
 
-Session base `fddd50dc`. This follow-up records measurements and clarifies the
-Box2D policy concern; it changes no runtime code or defaults. The opt-in
-`--eval-tier0` / `FERROSCRIPT_EVAL_TIER0=1` implementation is already complete.
-No Test262, merges, pushes, protected-file edits or git stash.
+Source base `ae5a4d5c`. This session adds unsigned literal-zero coercion in tier
+0. Eval-only interpretation and all policy defaults remain unchanged. No push,
+merge/rebase, stash, protected-file edits or Test262 runs.
 
-## Required rejection
+## Completed runtime step
 
-The batch-315 Crypto compile-RSS rejection of `95740a60` was already addressed
-by `a67df565`: release unused compiler-thread arena pages after large whole-module
-trees are dropped, before linking/validation. Runtime units retain their path.
-[Retirement study](zoo-compile-arena-retirement.md) records the original five-run
-least-peak reduction **120744 -> 114092 KiB (-5.51%)**, faults **+0.96%**,
-instructions **-0.195%**. No gate changes.
+[Unsigned-coercion study](zoo-tier0-uint32.md),
+[machine receipt](benchmarks/zoo-tier0-uint32.json), raw `target/zoo-eval-followup/`.
 
-Fresh exact-collector recheck, five interleaved samples, current release:
-least peak **114832 KiB**, versus main snapshot **119040 (-3.53%)**; instructions
-**+0.233%**, faults **+2.76%**, Wasm output identical in size. Candidate range
-**114832–115332 KiB**, main **119040–122612**. Pre-retirement control has one
-low sample: current least improves only **0.64%** against it, median **4.80%**.
-These are whole-module compiles, separate from page/preparation runtime memory.
+`value >>> 0` now uses one accumulator opcode instead of three dispatches,
+saving 14 bytecode bytes per site. The Number branch reuses the existing integer
+conversion and unchanged primitive boxes. Other operands use the original shift
+helper. Computed RHS effects, nonzero shifts, BigInt/Symbol errors, negative
+zero, source reflection and suspension retain their semantics. Unit ABI v19.
+No cache, retained field, source copy or new GC root. CLI +1,136 bytes / 0.0014%.
 
-## Box2D recheck
+Three interleaved release instruction medians, exact runtime/configuration
+primed untimed. Cold keeps runtime artifacts; warm adds script units.
 
-[Study and receipt](zoo-box2d-policy-recheck.md), raw work
-`target/zoo-box2d-profile/`. Release SHA-256
-`f3e576c8e948edf93919e2d6d706b8685b34fcefdefcf4bb7750001f5be83b51`.
-All exact binaries/configurations prime their runtime untimed. Cold keeps only
-ready runtime artifacts; warm also primes units. Compiler/Rayon budget one.
-Counts CPU 24; scores CPU 14 under both host locks. Host shared.
-
-Box2D contains no eval/Function-constructor calls. Diagnostics show no dynamic
-compilation or promotion; the flag's worker pool remains unstarted. Script and
-runtime Wasm/native cache artifacts are byte-identical between policies.
-
-Eight fixed calls minus setup, three repetitions, G instructions:
-
-| Policy | Cold | Warm |
+| G instructions | Before | After |
 | --- | ---: | ---: |
-| Eager | 14.775282 | 14.772604 |
-| Eval flag | 14.774626 | 14.772605 |
-| Main probe | 14.766491 | 14.763872 |
-| Exact Zoo QuickJS-NG | 10.835590 | 10.835545 |
+| Fractional unsigned loop, warm | 0.200505 | 0.188406 |
+| Integer unsigned loop, warm | 0.231245 | 0.217607 |
+| CodeLoad pair, flag, warm | 0.276245 | 0.276250 |
+| Gameboy, flag, warm | 9.297222 | 9.298735 |
+| zlib, normal background | 152.346199 | 155.470086 |
+| zlib, synchronous | 125.670919 | 125.585016 |
+| zlib, deterministic worker | 129.978849 | 129.814427 |
 
-Flag changes **-0.00444% / +0.0000084%**. This is equivalence evidence, not
-a speed win; both policies still cost about **1.36x QuickJS instructions**.
-New score medians eager -> flag: **5724 -> 5697 cold / 4817 -> 5049 warm**.
-Repeating the exact frozen policy executable gives **5422 -> 5463 / 5899 ->
-5802**, ratios **1.008 / 0.984**, versus the earlier cold ratio **0.645**.
-The earlier cold loss does not reproduce and cannot be attributed to dynamic
-interpretation here. The old samples remain in their labelled study.
+Normal-background counts depend on publication timing; ranges overlap. Its
++2.05% median is observed, not an isolated opcode regression or gain. Controlled
+zlib savings are 0.068% / 0.126%; local coercion loops save about 6%. No OSR or
+scheduling changes. No broad zlib throughput win is claimed.
 
-Separate cache files initially produced a warm peak difference of 5.4 MiB.
-Six same-cache-file controls per policy narrow least peaks to **27728 / 28012
-KiB**, faults **3022.5 / 3030**. No retained-memory regression is established;
-the separate-file discrepancy remains a measurement limitation.
+Six ordinary Zoo instruction controls stay within 0.008%, two paired repeats.
+All twelve setup/run Wasm artifacts are byte-identical. Page/startup/JSON and
+fixed CodeLoad are effectively flat. Main controls are the frozen resolved
+`ferroscript-main-7f7a0309` executable, separately labelled in the receipt.
 
-Current correctness: **36/36 CLI cases**, nine fixtures at eager/eval-only
-0/2/inf, including scopes, constructors, async completion, Unicode/source
-cache and live/released roots. Focused native-caller Rust policy passes;
-encode-checked threshold 2 passes **12 cases / 214 entries / 27 compilations**;
-independently linked inf passes **12 cases**, zero regressions or promotion.
+## Memory and checks
 
-## Completed eval policy and recommendation
+Page private flag medians: 62.652 -> 62.738 MiB cold; 70.098 -> 70.055 warm.
+Initial startup RSS looked 4 MiB higher, with file-backed residency sensitivity
+and flat anonymous memory. Three fresh copies of each exact runtime artifact,
+nine process samples per binary, instead give least peaks 16.38 -> 16.47 MiB,
+faults 1207 -> 1206. No resident-memory saving or new retained-heap cost is
+established. Original file-residency and THP controls remain labelled.
 
-Keep eval tier 0 opt-in. Direct/indirect eval and all Function constructor kinds
-use tier 0 first with the flag, preserve scopes/arguments/strictness/source
-reflection, and promote hot supported bodies through bounded managed workers.
-Ordinary scripts retain their policy. The independent eval threshold supports
-0/2/inf; defaults stay at 1000. See [policy](eval-tier0-policy.md).
+Whole-module new fixture passes default/unoptimized. Native-caller policy test
+passes 2/inf, with actual worker promotion. Encode-checked threshold 2: 8 cases,
+107 entries, 42 compilations. Independently linked inf: 8 cases, 880 entries,
+no native compilations. Release CLI passes 0/2/inf. State remains 768 bytes.
+`agents.py check --path .` and `git diff --check` pass.
 
-Frozen source-cache cohort `2c2b133a...`, three-run CodeLoad medians:
-eager **323 / 321**, flag **3390 / 3475**, QuickJS **16827 / 18555**, cold/warm.
-Fixed CodeLoad is **5.267 / 5.308G eager**, **0.237 / 0.277G flag**;
-flag remains **2.21x / 2.58x QuickJS instructions**. First cold eval/Function
-creation **35/29 -> 3/0 ms**, first call **0/0 -> 0/1 ms** (Date.now resolution).
-[Refresh](zoo-eval-source-cache-validation.md) records latency, RSS, page,
-startup, JSON/template and all 17 scores. Page/startup instructions stay flat;
-drained page private-memory differences are below 1 MiB.
+## Policy and remaining costs
 
-Other-16 score means after partial repeated controls were **0.975 cold / 1.011
-warm**. All-workload flatness remains unproven. Earlier equivalent-work counts
-found Gameboy **+2.216%** and zlib **+14.082%** with the flag. Three zlib runs:
-**137.594G eager / 165.334G background / 131.139G synchronous**. Lowering heat
-to 32 raised CodeLoad **0.278 -> 0.420G** without helping Gameboy. No OSR;
-long active interpreter frames and asynchronous promotion remain real costs.
-This Box2D recheck does not remove those reasons to keep the default unchanged.
+`--eval-tier0` / `FERROSCRIPT_EVAL_TIER0=1` already covers direct/indirect eval
+and all constructor kinds, with bounded managed workers and native fallbacks.
+Keep it opt-in. The completed original cold/warm CodeLoad, all-17, first-use,
+startup, JSON/template and page study remains labelled separately in
+[source-cache validation](zoo-eval-source-cache-validation.md).
+This visit's adaptive CodeLoad/zlib scores and refreshed first-use samples are
+still running; they will be recorded in a following measurement commit.
 
-The completed source-cache optimization (`3e3c9235`) probes Store-local caches
-with borrowed UTF-16 before materializing host strings. Repeated ~1 Mi-unit
-sources save **8.8–66.1%** instructions depending on shape, with no general
-RSS claim. State remains **768 bytes**; no new persistent cache or format.
-[Source-cache study](zoo-eval-source-cache.md) preserves its own before/after.
+Earlier standing deliverables remain complete: zlib is finite (the old timeout
+was insufficient); native-lazy eval cannot close CodeLoad's compile gap;
+[tiered-loss analysis](zoo-tiered-losses.md) is report-only. No default change.
 
-## Earlier standing deliverables and remaining costs
-
-zlib is finite; the initial 90-second timeout was insufficient. Fused integer
-element reads in `99b19663` saved **3.80%** steady instructions / **5.14%** faults
-versus its session baseline; scores **1296 -> 1431**, QuickJS **2246**.
-[Study](zoo-zlib-int32.md).
-
-Native lazy eval scored **364 -> 524**, QuickJS **19648**; it cannot close the
-gap. [Study](zoo-eval-release.md). Report-only tiered/default ratios were
-**0.576 Box2D / 0.567 Gameboy / 0.552 MandreelLatency / 0.616 PdfJS**;
-[evidence](zoo-tiered-losses.md) explains dispatch, next-entry promotion,
-worker competition and absent OSR without changing ordinary-script defaults.
-
-Remaining costs include guest UTF-16 staging, complete hashing on cache hits,
-miss decoding/parsing, native fallback compilation, dispatch and promotion,
-source retained by surviving closures, and live compiler/runtime working sets.
-The evidence does not justify a new bridge, broader cache or policy default.
+CodeLoad remains behind QuickJS. Gameboy's flag penalty remains about 2.4%;
+asynchronous zlib startup and absent OSR remain costs. Source staging, parsing
+on misses, native fallback/promotion, source retained by live closures, compiler
+working sets and runtime/native code remain. This change supplies no evidence
+for a new bridge, larger cache or broader architectural switch.
