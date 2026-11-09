@@ -4582,8 +4582,10 @@ impl WasmTranslator {
         }
         let width = if args.len() <= 4 { 4 } else { 6 };
         let mut call = vec![W::local_get(&callee), call_this.clone()];
+        // In tail position too: the self-tail guard below runs first, so the
+        // intrinsic only replaces the ordinary call of another callee.
         let intrinsic = method_name
-            .filter(|_| self.optimize_scalar_arguments && tail.is_none())
+            .filter(|_| self.optimize_scalar_arguments)
             .and_then(|method| crate::intrinsics::find(method, args.len()));
         if let Some(intrinsic) = intrinsic {
             // Share the identity-guarded helper. It calls the already resolved
