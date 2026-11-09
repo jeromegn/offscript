@@ -1,0 +1,14 @@
+2 -2 2 -2 2 -2 2 -2
+4 7 10
+6s 7n NaN
+5 -1 NaN
+TypeError
+5 1 -1 get,valueOf,get,valueOf,get,valueOf
+-1 -98
+4 6 -1 3
+TypeError
+TypeError
+30
+NaN
+NaN 18
+84
