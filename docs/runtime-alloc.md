@@ -1,118 +1,119 @@
 # Runtime allocation and strings lane
 
-Session baseline: 221e36ea; own fast CLI 8152ae01e5b207e7.
-No Test262, merges, stash, push, protected-file edits or unit-format changes.
-Earlier allocation wins remain in git history and the prior handoff commit.
+Baseline 221e36ea. Four optimizations, committed separately:
 
-## Current batch
+| Commit | Change | Isolated evidence |
+| --- | --- | --- |
+| 91e2fea4 | Lazy Latin-1 character pooling | 100k held results: -18.79% instructions; 10k results: -9,984 allocations |
+| 8751c902 | One bounded character backing | Removes 127 eager arrays / 2,800 B; another 128 arrays / 3,072 B when Latin-1 is populated |
+| bf807190 | Shape branch alignment padding | 1k six-field layouts: -999 allocations, -63,920 live B, -0.512% instructions |
+| 6591da51 | Skip compaction of permanent character views | 10k keys: -20k allocations / 560k live B; saturated-name probe -4.424% instructions |
 
-1. Extend optimized primitive pooling to Latin-1 units 128–255. A fixed 128-slot
-table starts empty; first use creates a byte array and wrapper; subsequent uses
-allocate nothing. The existing eager ASCII path and disabled-string-optimization
-behavior remain. The table is per runtime and needs no invalidation because
-primitive units have immutable value and no realm-dependent state.
+## Matrix and code
 
-Ready-runtime, warm-unit instruction medians, three runs on CPUs 20–29.
-Shared host; process instruction counts are primary, not wall time.
+Ready runtimes and warm units, three process instruction counts, CPUs 20–29.
+Fast rows compare the same host profile; release/main includes inherited changes.
+Guest profiles are sampling estimates; full matrix and top 50 are in runtime-perf.md.
 
-| Character workload (100k results) | Before M | Latin cache M | Change |
+| Workload | Own before G | Final fast G | Isolated | Final release/main |
+| --- | ---: | ---: | ---: | ---: |
+| splay | 4.962396 | 4.937259 | -0.507% | -1.875% |
+| pdfjs | 3.904671 | 3.873055 | -0.810% | -0.770% |
+| regexp | 4.391743 | 4.391617 | -0.003% | -0.557% |
+| plb-binarytrees | 0.156717 | 0.156753 | +0.023% | -1.044% |
+| page | 0.449856 | 0.450004 | +0.033% | -0.099% |
+| startup | 0.026869 | 0.026889 | +0.074% | +0.069% |
+
+All 20: 249.478003 -> 249.427581G (-0.020%); release/main
+245.940296/246.029083G (-0.036%). Page tier scheduling varies.
+CLI SHAs: own baseline 8152ae01e5b207e7, fast 064ef2bf0877f5e4,
+release af11ac6c4249d6d2, supplied main 3b5e5455b04111f5.
+
+Fast/release runtime Wasm/native text match exactly; 20 common unit Wasm files
+and 38 native unit text sections also match. Native runtime text shrinks
+8,577,024 -> 8,568,832 B; cwasm
+12,259,920 -> 12,243,608 B. Raw runtime Wasm +342 B.
+
+## Allocation and memory
+
+Whole-module diagnostic allocation operators exclude global initializers.
+These isolated counters are separate from uninstrumented process RSS:
+
+| Probe | Allocations before/after | Live B before/after |
+| --- | ---: | ---: |
+| 10k held characters (first three changes) | 57,229 / 47,117 | 562,600 / 284,888 |
+| 10k unheld Latin-1 (first three changes) | 47,450 / 37,338 | 239,624 / 241,464 |
+| 1k branch layouts (padding only) | 13,732 / 12,733 | 554,096 / 490,176 |
+| 10k interned byte keys (compaction guard) | 116,489 / 96,489 | 2,840,360 / 2,280,360 |
+| 10k wide-key control (guard) | 96,490 / 96,490 | 2,280,384 / 2,280,384 |
+| Binarytrees10 (first three changes) | 347,350 / 347,350 | 239,240 / 236,984 |
+| Page (first three changes) | 114,991 / 114,987 | 2,897,248 / 2,894,848 |
+
+Splay count repeats 5,129,800 / 5,129,800; live 340,608 / 338,352 B.
+Earlier timing-dependent censuses differ by tens of allocations; no Splay
+per-node allocation reduction is claimed. The 16 B census variation in padding
+controls does not establish a storage increase or saving.
+
+Measured String wrappers are 32 B, byte arrays of length one 24 B. The old
+ASCII pool was 7,696 B. New character storage is 5,424 B before Latin-1
+wrappers and at most 9,520 B when all are used: max +1,824 B vs the old pool.
+The backing is a dedicated 272 B array, two tables are 528 B each, wrappers
+have no append ownership, and no application input is retained. Cache lifetime
+is one runtime; immutable primitive values need no invalidation across realms.
+
+400k held characters, five alternating ready-runtime/warm-unit runs on CPU 28:
+instructions 1,082.533 -> 846.552M (-21.8%); median RSS 48,236 -> 25,464 KiB;
+faults 8,784 -> 2,555. This includes collector capacity, not only live data.
+The saturated-name-table guard probe improves 4.424%; wide control adds 0.216%.
+
+Cold page, ready runtime/engines, five runs: isolated least RSS 67,708 ->
+69,212 KiB; median faults 11,615 -> 11,594; sampled private peak 65,648 ->
+67,172 KiB. These differences do not establish an application memory win.
+Warm startup, five runs: own fast RSS 16,876 -> 22,028 KiB; main/release
+16,604 -> 23,360 KiB, with faults 1,261/1,228 and 1,203/1,145 respectively.
+That peak RSS increase remains unlocalized. A post-main pause finds anonymous
+RSS near 1.5 MiB in all four binaries and host ELF residency within 1 MiB;
+it does not explain the transient peak. Live GC and runtime text are smaller.
+
+## QuickJS and timing
+
+Ready runtimes, cold page units; direct instruction counts, three runs on CPU 28.
+
+| Workload | Instructions G F / Q | RSS MiB F / Q | Faults F / Q |
 | --- | ---: | ---: | ---: |
-| create-ascii | 192.895 | 192.932 | +0.019% |
-| create-latin | 198.646 | 193.634 | -2.523% |
-| create-wide | 222.599 | 222.847 | +0.112% |
-| index | 169.894 | 165.017 | -2.871% |
-| slice | 207.901 | 203.025 | -2.345% |
-| held | 325.495 | 264.343 | -18.787% |
+| base | 0.9335 / 1.6175 | 58.4 / 35.0 | 9,925 / 8,559 |
+| typescript | 1.3512 / 2.2924 | 80.1 / 66.2 | 17,134 / 16,592 |
+| page | 1.1529 / 1.6570 | 65.2 / 35.1 | 11,337 / 8,606 |
 
-| Standard workload | Before G | Latin cache G | Change |
-| --- | ---: | ---: | ---: |
-| box2d | 1.928831 | 1.929098 | +0.014% |
-| code-load | 5.794262 | 5.805363 | +0.192% |
-| crypto | 0.922436 | 0.922450 | +0.002% |
-| deltablue | 1.458711 | 1.458717 | +0.000% |
-| earley-boyer | 1.229530 | 1.229531 | +0.000% |
-| gbemu | 9.170364 | 9.168803 | -0.017% |
-| mandreel | 57.433275 | 57.433198 | -0.000% |
-| navier-stokes | 1.979724 | 1.979725 | +0.000% |
-| pdfjs | 3.904671 | 3.873287 | -0.804% |
-| raytrace | 1.484266 | 1.484195 | -0.005% |
-| regexp | 4.391743 | 4.391776 | +0.001% |
-| richards | 1.200865 | 1.200870 | +0.000% |
-| splay | 4.962396 | 4.950788 | -0.234% |
-| typescript | 18.493652 | 18.495642 | +0.011% |
-| zlib | 133.702104 | 133.705148 | +0.002% |
-| plb-binarytrees | 0.156717 | 0.156768 | +0.032% |
-| plb-nbody | 0.413640 | 0.413642 | +0.000% |
-| plb-spectral-norm | 0.374092 | 0.374087 | -0.001% |
-| page | 0.449856 | 0.445367 | -0.998% |
-| startup | 0.026869 | 0.026853 | -0.059% |
+Final seven-run page wall medians on leased CPU 15: 303/297 ms F/Q;
+least RSS 64.1/35.1 MiB. Earlier three-change CPU-14 medians were
+151/165 ms. The shared host has large timing variation; no universal wall lead
+or broad RSS improvement is established. Six primary Zoo instruction kernels
+are within 0.02% of main except Splay (-1.807%). All 16/17 wall scores are in
+runtime-perf.md; timed Zlib omitted after prior harness stalls (fixed-work passes).
 
-All 20 workloads: 249.478003 -> 249.445308G (-0.0131%).
-Page tier scheduling varies; this alone does not establish a page speed win.
+## Correctness and remaining costs
 
-## Allocation, ownership and validation
+474 library tests pass / 22 ignored; eight whole-module JS variants pass.
+Encode-checked linked corpus: eight cases at threshold 2 (32 entries / 14
+compilations) and inf (33,098 entries / no compilations), all pass. Tests cover
+all byte values across GC, wrapper identity, offset-sensitive UTF-8 encoding,
+writable output independence, aliases, reflection, coercion, wide units, lone
+surrogates, shape branches/attributes/deletion and the general fallbacks.
+agents.py check and diff check pass. No Test262, stash, push or trunk merge.
 
-Allocation-instrumented unit checks cover all 256 byte values across GC:
-ASCII zero allocations; new Latin-1 first use two, repeat zero; wide units two.
-With string optimization disabled, existing allocation counts remain. The fixed
-table is 528 B; populated entries retain at most 128 * 48 B = 6,144 B. No new
-input retention, host crossings, copies on hits, or unbounded cache. All cached
-strings are flat, have no append ownership, and are separate from JS wrappers.
+No new hot-path host crossings, hidden temporary arrays, or unbounded retention.
+Pool hits allocate/copy nothing. Compaction skips only the permanently rooted
+pool; other input views retain the existing compaction policy. Shape padding
+counts exposed slots in the bounded metadata budget and does not change layout.
+No unit-format change. Final helper entry coverage is 19/20; the diagnostic
+spectral-norm host lacks SharedArrayBuffer, while the ordinary CLI case passes.
+PDF.js whole-module allocation census is unavailable because it uses eval.
 
-Five focused Rust tests pass, including backing-size/alias checks and pool
-allocation counts. Allocation counting normalizes raw WAT before instrumentation.
-Six whole-module JS variants pass. Ten-thousand-result held-character census:
-57,229 -> 47,245 allocation operators; live bytes 562,600 -> 290,744. The
-unheld Latin-1 loop also removes 9,984 allocations, but its live bytes rise
-239,624 -> 247,320 because the new bounded roots outlive the loop. These
-whole-module diagnostic counts are separate from ordinary process RSS.
-The new regression covers all 256 values, reflection, slicing/indexing, JSON,
-wrappers, aliases, wide units, coercion and lone surrogates. Threshold-2 linked
-selection: six variants, 20 interpreter entries, six compilations, zero failures.
-Threshold-inf: six variants / 29,950 entries / zero compilations, all pass.
-Full-library, final release/matrix, page/startup and Zoo checks follow.
+Binarytrees still allocates a 24 B values array per two-field node. Coordinated
+inline storage could save an estimated net 16 B/node traffic; that is not an
+RSS result and requires property-access/layout coordination. Peak startup/image
+residency and the broad QuickJS RSS gap remain open. Evidence is in the tables;
+do not infer a broad RSS win from fewer allocation operators.
 
-## Shared backing and remaining costs
-
-2. All 256 byte characters now share a dedicated 272-byte backing. ASCII
-keeps its direct table and Latin-1 miss allocation drops from two to one.
-The layout removes 127 eager arrays / 2,800 live bytes per pool; with all
-Latin-1 populated it saves a further 128 arrays / 3,072 bytes. No input
-retention is added; interned-name compaction keeps its general fallback.
-Five focused Rust tests pass, including all 256 values across collections.
-Splay instructions fall another 0.27%; startup stays flat. Runtime native
-text drops 12,288 B and cwasm 20,448 B; raw Wasm grows 180 B.
-
-Combined 400k held-character loop, five alternating ready-runtime/warm-unit
-runs on CPU 28: median instructions 1,082.533 -> 846.552M (-21.8%), RSS
-48,236 -> 25,464 KiB and process faults 8,784 -> 2,555. This includes GC
-capacity changes, not only live data; it is a focused workload, not a broad
-application RSS claim. All scratch/receipts remain under target/.
-
-3. Property-shape branch copies expose their existing alignment padding. A
-1,000-layout six-field fork probe removes 999 allocation operators and
-63,920 live bytes (554,096 -> 490,176); instructions -0.512%. Thirty-two
-layouts remove 31 allocations / 1,968 live bytes; instructions -0.114%.
-The 20-case matrix is flat (-0.0031% vs shared-character backing); startup
-allocation count stays 6,948. Native text stays unchanged; raw runtime +6 B.
-The bounded metadata-word budget counts the exposed slots; parent prefixes,
-attributes, reflection, deletion and dictionary fallbacks remain valid.
-
-4. Pool-backed character names bypass interner compaction: the backing is
-already rooted independently, so a smaller copy cannot release anything.
-Allocation checks across all byte values show zero compaction allocations
-(instead of a new wrapper/array). The 50k-key saturated-name-table probe
-improves 4.424%; a wide-key control adds 0.216%. The 20-case matrix is flat
-(+0.00172% vs the preceding step), native text unchanged, raw Wasm +30 B.
-No new roots, capacity, caches or host calls are introduced by this guard.
-UTF-8 encoder tests also verify pooled offsets and writable-output independence.
-
-Checks before this final guard: 474 library tests pass / 22 ignored; eight focused JS variants
-pass. Encode-checked linked corpus passes eight variants at threshold 2
-(32 entries / 14 compilations) and inf (33,098 entries / no compilations).
-Binarytrees still pays a 24-byte values backing per two-field node; inline
-storage requires coordinated property access/layout work. Fixed runtime/code
-residency and collector policy remain larger RSS levers than these caches.
-
-Receipts: target/runtime-loop-work/alloc-s7-* and s7-*. Runtime compilation
-is excluded from every reported runtime benchmark.
+Receipts and immutable snapshots: target/runtime-loop-work/{alloc-s7-*,s7-*}.

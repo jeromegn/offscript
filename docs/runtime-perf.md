@@ -1293,3 +1293,181 @@ Large-payload confirmation, binarytrees input 18: two ready-runtime/warm-unit
 counts per own fast binary, CPUs 27/28: 73.574296 -> 72.754292G instructions
 (-1.115%). Allocation layout/policy stays unchanged. Receipts:
 alloc-s6-binarytrees18-{before,after}.
+
+## Allocation batch 91e2fea4 through 6591da51
+
+Four separate changes: lazy Latin-1 primitives, shared bounded byte backing,
+shape-key alignment padding, and permanent-pool interner compaction bypass.
+See runtime-alloc.md for allocation/live-byte counts, ownership audit and risks.
+
+Runtime prepared untimed; warm units; three fixed-work instruction counts on
+CPUs 20–29. Fast process comparisons stay within one profile; final release/main
+includes inherited changes. Sampled guest self instructions below include
+inlining effects. Runtime and all 20 common unit Wasm / 38 native text sections
+match fast/release byte for byte.
+
+| Workload | Own baseline G | Final fast G | Isolated | Main G | Release G | Release/main |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| box2d | 1.928831 | 1.930066 | +0.064% | 1.885384 | 1.886984 | +0.085% |
+| code-load | 5.794262 | 5.795980 | +0.030% | 5.326331 | 5.359543 | +0.624% |
+| crypto | 0.922436 | 0.922422 | -0.001% | 0.918992 | 0.918964 | -0.003% |
+| deltablue | 1.458711 | 1.458756 | +0.003% | 1.454300 | 1.453763 | -0.037% |
+| earley-boyer | 1.229530 | 1.229677 | +0.012% | 1.138692 | 1.138742 | +0.004% |
+| gbemu | 9.170364 | 9.167539 | -0.031% | 9.083523 | 9.079095 | -0.049% |
+| mandreel | 57.433275 | 57.433534 | +0.000% | 57.384305 | 57.386476 | +0.004% |
+| navier-stokes | 1.979724 | 1.979732 | +0.000% | 1.980057 | 1.980048 | -0.000% |
+| pdfjs | 3.904671 | 3.873055 | -0.810% | 3.612610 | 3.584805 | -0.770% |
+| raytrace | 1.484266 | 1.484256 | -0.001% | 1.482155 | 1.482359 | +0.014% |
+| regexp | 4.391743 | 4.391617 | -0.003% | 4.395867 | 4.371362 | -0.557% |
+| richards | 1.200865 | 1.200866 | +0.000% | 1.198204 | 1.198196 | -0.001% |
+| splay | 4.962396 | 4.937259 | -0.507% | 4.213099 | 4.134099 | -1.875% |
+| typescript | 18.493652 | 18.495737 | +0.011% | 17.583256 | 17.580973 | -0.013% |
+| zlib | 133.702104 | 133.705702 | +0.003% | 133.064738 | 133.079293 | +0.011% |
+| plb-binarytrees | 0.156717 | 0.156753 | +0.023% | 0.155394 | 0.153771 | -1.044% |
+| plb-nbody | 0.413640 | 0.413633 | -0.002% | 0.412677 | 0.412651 | -0.006% |
+| plb-spectral-norm | 0.374092 | 0.374104 | +0.003% | 0.372957 | 0.372948 | -0.002% |
+| page | 0.449856 | 0.450004 | +0.033% | 0.340372 | 0.340034 | -0.099% |
+| startup | 0.026869 | 0.026889 | +0.074% | 0.026173 | 0.026191 | +0.069% |
+
+Aggregate isolated 249.478003 -> 249.427581G (-0.020%);
+release/main 245.940296/246.029083G (-0.036%).
+Runtime native text -8,192 B, cwasm -16,312 B; raw runtime +342 B.
+CLI hashes: baseline 8152ae01e5b207e7, final fast 064ef2bf0877f5e4,
+release af11ac6c4249d6d2, main 3b5e5455b04111f5.
+
+### Allocation batch: top 50 runtime helpers
+
+Entries are logical lower bounds over 19/20 workloads: spectral-norm diagnostic
+lacks SharedArrayBuffer, dynamic-unit-local helpers are not instrumented. Zero
+is unavailable, not unused. Self instructions/entry are upper estimates.
+
+| Helper | Guest share | Self instructions | Entries | Instructions/entry |
+| --- | ---: | ---: | ---: | ---: |
+| fs_get_numeric_index | 10.76% | 23,443,600,112 | >=114,759,049 | <=204.3 |
+| get_variable | 5.61% | 12,227,242,645 | >=144,864,509 | <=84.4 |
+| fs_typedarray_set_f64_fast | 3.67% | 7,984,146,626 | >=80,619,234 | <=99.0 |
+| fs_bit_or | 3.41% | 7,418,044,448 | >=75,327,182 | <=98.5 |
+| get_property_or_array_value | 3.30% | 7,198,258,165 | >=44,473,727 | <=161.9 |
+| fs_read_named_property_at | 3.22% | 7,011,366,015 | >=97,411,807 | <=72.0 |
+| fs_box_number | 2.88% | 6,283,427,054 | >=302,621,687 | <=20.8 |
+| fs_element_split_index | 2.23% | 4,851,470,458 | >=37,331,855 | <=130.0 |
+| fs_typedarray_get_f64_fast | 1.99% | 4,331,810,548 | >=45,024,048 | <=96.2 |
+| fs_set_numeric_number | 1.78% | 3,879,069,299 | >=71,374,093 | <=54.3 |
+| add | 1.66% | 3,612,983,401 | >=65,260,888 | <=55.4 |
+| fs_set_numeric_index | 1.49% | 3,241,015,170 | >=53,018,869 | <=61.1 |
+| cast_ref_to_i32_bool | 1.09% | 2,384,052,494 | >=86,450,101 | <=27.6 |
+| set_property_value_at | 1.06% | 2,300,152,733 | >=24,326,109 | <=94.6 |
+| fs_pair_add_rn_split | 0.81% | 1,768,624,745 | >=44,238,883 | <=40.0 |
+| fs_read_method_at | 0.72% | 1,564,209,382 | >=16,802,255 | <=93.1 |
+| set_property_or_array_value | 0.67% | 1,458,601,550 | >=11,528,958 | <=126.5 |
+| fs_lazy_value | 0.64% | 1,398,062,652 | >=18,910,301 | <=73.9 |
+| fs_property_split_at | 0.60% | 1,309,724,674 | >=18,123,542 | <=72.3 |
+| fs_call_scalar1_split | 0.59% | 1,275,717,685 | >=12,727,248 | <=100.2 |
+| fs_pair_add_ns_split | 0.54% | 1,176,862,416 | >=13,779,647 | <=85.4 |
+| fs_is_uint8array | 0.50% | 1,098,417,766 | >=51,112,863 | <=21.5 |
+| fs_pair_add_rr_split | 0.46% | 1,006,718,602 | >=14,548,790 | <=69.2 |
+| fs_pair_add_ln_split | 0.45% | 979,593,849 | >=14,994,211 | <=65.3 |
+| loose_equal | 0.42% | 915,462,968 | >=16,154,312 | <=56.7 |
+| fs_pair_local_box | 0.40% | 880,093,713 | >=12,513,487 | <=70.3 |
+| fs_string_write | 0.40% | 877,094,744 | >=2,895,472 | <=302.9 |
+| fs_call_scalar0 | 0.40% | 872,930,342 | >=7,128,444 | <=122.5 |
+| fs_bit_ushr | 0.39% | 860,272,294 | >=13,325,058 | <=64.6 |
+| set_property_value_miss | 0.38% | 827,407,133 | >=6,755,024 | <=122.5 |
+| fs_bit_shl | 0.38% | 819,783,426 | >=14,426,851 | <=56.8 |
+| fs_read_named_property_miss | 0.36% | 793,043,260 | >=7,087,262 | <=111.9 |
+| ToNumber | 0.34% | 742,086,063 | >=7,725,038 | <=96.1 |
+| fs_lazy_box | 0.34% | 731,239,647 | >=17,760,137 | <=41.2 |
+| is_null_or_undefined | 0.33% | 728,865,892 | >=58,714,990 | <=12.4 |
+| fs_bitwise | 0.31% | 667,893,911 | >=3,786,053 | <=176.4 |
+| fs_call_scalar1 | 0.30% | 651,373,368 | >=5,950,602 | <=109.5 |
+| sub | 0.30% | 649,483,938 | >=5,080,452 | <=127.8 |
+| ToNumeric | 0.29% | 641,538,427 | >=12,209,024 | <=52.5 |
+| fs_bit_and | 0.22% | 486,653,566 | >=8,577,745 | <=56.7 |
+| fs_call_scalar3 | 0.22% | 476,326,333 | >=1,365,859 | <=348.7 |
+| fs_call_scalar | 0.20% | 430,539,795 | >=32,320,896 | <=13.3 |
+| fs_bit_shr | 0.19% | 420,129,946 | >=4,273,121 | <=98.3 |
+| less_than | 0.19% | 416,491,552 | >=6,883,679 | <=60.5 |
+| strict_equal | 0.19% | 412,310,393 | >=4,980,556 | <=82.8 |
+| fs_get_property_value_walk | 0.18% | 386,141,950 | >=1,167,538 | <=330.7 |
+| fs_local_string_method_at | 0.17% | 374,207,911 | >=3,844,858 | <=97.3 |
+| fs_compact_append | 0.17% | 373,122,173 | >=1,998,629 | <=186.7 |
+| ToPrimitive | 0.17% | 360,227,116 | >=7,412,930 | <=48.6 |
+| fs_scalar_fallback | 0.15% | 330,353,417 | >=1,071,766 | <=308.2 |
+
+### Allocation batch: primary Zoo instruction kernels
+
+Equivalent run-minus-setup drivers, three ready-runtime counts, CPUs 20–29.
+
+| Kernel | Main M | Release M | Change |
+| --- | ---: | ---: | ---: |
+| richards | 1170.745 | 1170.725 | -0.002% |
+| raytrace | 1454.104 | 1454.320 | +0.015% |
+| navier-stokes | 1901.488 | 1901.505 | +0.001% |
+| deltablue | 1426.410 | 1425.851 | -0.039% |
+| splay | 2001.211 | 1965.050 | -1.807% |
+| crypto | 889.023 | 889.007 | -0.002% |
+
+### Allocation batch: preparation and QuickJS
+
+Three ready-runtime Bowser preparation counts; final own probe versus supplied
+main, whole-process instructions (startup/base/TypeScript):
+- startup: 0.061045 -> 0.060980G (-0.107%).
+- base: 0.933494 -> 0.933381G (-0.012%).
+- typescript: 1.351501 -> 1.351305G (-0.014%).
+
+Direct three-run instruction/RSS comparison, CPU 28, ready runtimes and
+cold page units; least RSS.
+
+| Workload | Instructions G F / Q | RSS MiB F / Q | Faults F / Q |
+| --- | ---: | ---: | ---: |
+| base | 0.9335 / 1.6175 | 58.4 / 35.0 | 9,925 / 8,559 |
+| typescript | 1.3512 / 2.2924 | 80.1 / 66.2 | 17,134 / 16,592 |
+| page | 1.1529 / 1.6570 | 65.2 / 35.1 | 11,337 / 8,606 |
+
+Broad RSS gaps remain; allocation-specific wins do not settle fixed residency.
+Warm startup RSS is higher in the measured binaries despite lower faults,
+smaller live GC data and smaller runtime code; post-main smaps does not localize
+the transient peak. Isolated cold-page RSS/private peaks differ by under 2 MiB.
+No Test262. Correctness: 474 lib tests, eight JS variants, encode-checked
+threshold-2 and inf linked selections all pass. Raw receipts: alloc-s7-* / s7-*.
+
+### Allocation batch: Zoo wall scores
+
+Three alternating original-suite runs after priming, leased CPU 14, shared host.
+These medians are volatile: initial and final batches flip Splay -19.65% to
++17.77%, NavierStokes +58.94% to -11.42%, and RayTrace -15.93% to +12.38%.
+A separate seven-run RayTrace repeat is -1.56% release/main. The six equivalent
+fixed-work instruction kernels above provide the primary speed comparison.
+Timed Zlib is omitted after prior stalls; its fixed instruction case passes.
+
+| Score | Main | Release | Change |
+| --- | ---: | ---: | ---: |
+| Richards | 1687.0 | 1555.0 | -7.82% |
+| DeltaBlue | 1964.0 | 1866.0 | -4.99% |
+| Crypto | 2896.0 | 3062.0 | +5.73% |
+| RayTrace | 2891.0 | 3249.0 | +12.38% |
+| EarleyBoyer | 6322.0 | 6165.0 | -2.48% |
+| RegExp | 819.0 | 819.0 | +0.00% |
+| Splay | 5875.0 | 6919.0 | +17.77% |
+| SplayLatency | 5306.0 | 5788.0 | +9.08% |
+| NavierStokes | 5410.0 | 4792.0 | -11.42% |
+| PdfJS | 4308.0 | 5870.0 | +36.26% |
+| Mandreel | 1151.0 | 1162.0 | +0.96% |
+| MandreelLatency | 8999.0 | 9114.0 | +1.28% |
+| Gameboy | 8473.0 | 6816.0 | -19.56% |
+| CodeLoad | 360.0 | 344.0 | -4.44% |
+| Box2D | 1887.0 | 3059.0 | +62.11% |
+| Typescript | 16093.0 | 17813.0 | +10.69% |
+
+### Allocation batch: final QuickJS wall check
+
+Seven-run medians on leased CPU 15, ready runtimes, cold page units. The shared
+host gives different timing from the earlier CPU-14 run; RSS/fault gaps remain.
+
+| Workload | Wall ms F / Q | RSS MiB F / Q | Faults F / Q |
+| --- | ---: | ---: | ---: |
+| prepare print(0) | 47 / 12 | 30.5 / 3.5 | 1,574 / 259 |
+| prepare dom-shim.js | 47 / 15 | 30.9 / 3.5 | 1,627 / 295 |
+| prepare base.js | 320 / 564 | 58.7 / 34.9 | 9,966 / 8,631 |
+| prepare typescript.js | 830 / 903 | 80.7 / 66.2 | 17,158 / 16,665 |
+| page (prepare + run) | 303 / 297 | 64.1 / 35.1 | 11,397 / 8,681 |
