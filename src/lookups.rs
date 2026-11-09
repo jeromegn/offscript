@@ -1446,7 +1446,20 @@ local.get $object local.get $name local.get $site return_call $fs_read_named_pro
                  )
                  local.get $target local.get $name local.get $site
                  return_call $fs_read_named_property_miss",
-                receiver.split_once("local.get $object local.tee $map").unwrap().0,
+                // Functions (`f.call`, class statics) go to
+                // fs_read_function_at without the general miss's frame and
+                // its tests of other receivers; Arrays and primitives take
+                // the miss.
+                receiver.split_once("local.get $object local.tee $map").unwrap().0
+                    .replace("drop br $miss)", "drop
+                       global.get $fs_lookup_cache_enabled i32.eqz br_if $miss
+                       local.get $name i32.const 0 i32.le_s br_if $miss
+                       (block $function_case (result (ref $Function))
+                         local.get $target
+                         br_on_cast $function_case anyref (ref $Function)
+                         drop br $miss)
+                       local.get $name local.get $site
+                       return_call $fs_read_function_at)"),
                 // A runtime keeps the dictionary entry read in the entry, so
                 // dictionaries (gbemu's large objects) need no second call;
                 // its misses are the runtime's misses, as before the split.
