@@ -32542,6 +32542,11 @@ pub fn generate_module() -> WatModule {
                                 return;
                             }
                         } else {
+                            // Store sites leave offset 24 to this mark: a
+                            // dictionary receiver, whose stores an inline
+                            // compact store (src/lookups.rs inline_store_at)
+                            // then leaves to this call at once.
+                            memory::<i32>[site + 24] = -1;
                             // An existing writable data property of a dictionary
                             // through the site's entry hint.
                             let hint: i32 = memory::<i32>[site];

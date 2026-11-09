@@ -498,40 +498,58 @@ pub(crate) fn inline_loop_reads(module: &mut WatModule) -> usize {
         if crate::global_records::instruction_count(&function.body.borrow()) < crate::global_records::INLINE_CALLER_SIZE {
             continue;
         }
-        let count = inline_loop_list(&mut function.body.borrow_mut(), false);
-        if count > 0 {
+        let (reads, stores) = inline_loop_list(&mut function.body.borrow_mut(), false);
+        if reads > 0 {
             for (name, ty) in inline_split_locals() {
                 function.add_local_exact(name, ty);
             }
         }
-        total += count;
+        if stores > 0 {
+            for (name, ty) in inline_store_locals() {
+                function.add_local_exact(name, ty);
+            }
+        }
+        total += reads + stores;
     }
     total
 }
 
-fn inline_loop_list(list: &mut tarnik_ast::InstructionsList, in_loop: bool) -> usize {
-    let mut count = 0;
+fn inline_loop_list(list: &mut tarnik_ast::InstructionsList, in_loop: bool) -> (usize, usize) {
+    let (mut reads, mut stores) = (0, 0);
     let mut out: Vec<W> = Vec::with_capacity(list.len());
     for instruction in std::mem::take(list) {
-        if in_loop
-            && matches!(&instruction, W::Call(callee) if callee == "$fs_read_named_property_at")
+        let address = in_loop
             && match out.last() {
                 Some(W::I32Const(_)) => true,
                 Some(W::GlobalGet(cell)) => cell.as_str().starts_with("$fs_unit_data_"),
                 _ => false,
+            };
+        match &instruction {
+            W::Call(callee) if address && callee == "$fs_read_named_property_at" => {
+                let address = out.pop().unwrap();
+                out.extend(inline_split_at(address, false));
+                reads += 1;
+                continue;
             }
-        {
-            let address = out.pop().unwrap();
-            out.extend(inline_split_at(address, false));
-            count += 1;
-            continue;
+            // An existing own data property's store (`inline_store_at`).
+            W::Call(callee) if address && callee == "$set_property_value_at" => {
+                let address = out.pop().unwrap();
+                out.extend(inline_store_at(address));
+                stores += 1;
+                continue;
+            }
+            _ => {}
         }
         let nested = in_loop || matches!(instruction, W::Loop { .. });
-        crate::late_cleanup::for_each_list(&instruction, |list| count += inline_loop_list(list, nested));
+        crate::late_cleanup::for_each_list(&instruction, |list| {
+            let (r, s) = inline_loop_list(list, nested);
+            reads += r;
+            stores += s;
+        });
         out.push(instruction);
     }
     *list = out;
-    count
+    (reads, stores)
 }
 
 /// A function with this local (an i32) takes its split property reads'
@@ -690,6 +708,15 @@ fn inline_store_at(address: W) -> Vec<W> {
     let reference = |name: &str| WasmType::Ref(name.into(), Nullable::False);
     let miss = "$fs_store_miss";
     let hit = vec![
+        // A site that stored to a dictionary (set_property_value_miss marks
+        // offset 24, which store sites do not otherwise use) calls at once.
+        W::local_get(INLINE_SITE),
+        W::I32Const(24),
+        W::I32Add,
+        W::I32Load(None),
+        W::I32Const(0),
+        W::I32LtS,
+        W::br_if(miss),
         W::local_get("$fs_inline_store_target"),
         W::ref_test(reference("$Object")),
         W::I32Eqz,
