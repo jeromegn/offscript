@@ -1450,12 +1450,13 @@ local.get $object local.get $name local.get $site return_call $fs_read_named_pro
                    (block $inherited
                      {}
                    )
+                   ;; A recorded receiver shape lacks the name, so the
+                   ;; holder cache needs no own-hint test first.
                    (block $other_shape
-                     {own_hint}
                      {}
                    )
                    local.get $object local.get $name local.get $site
-                   return_call $fs_read_method_other_shape
+                   return_call $fs_read_method_hint_at
                  )
                  local.get $target local.get $name local.get $site
                  return_call $fs_read_named_property_miss",
@@ -1466,6 +1467,28 @@ local.get $object local.get $name local.get $site return_call $fs_read_named_pro
             ),
         ),
     ];
+    // fs_read_method_at for a receiver shape its cell did not record: the
+    // own slot hint, then fs_read_method_other_shape. Out of the body so
+    // that the hit paths keep fewer live values.
+    if module.get_function_mut("fs_read_method_hint_at").is_none() {
+        let mut function = WatFunction::new("fs_read_method_hint_at");
+        function.add_param("$object", &reference("$Object"));
+        function.add_param("$name", &WasmType::I32);
+        function.add_param("$site", &WasmType::I32);
+        function.add_result(WasmType::Anyref);
+        function.add_local_exact("$map", reference("$PropertyMap"));
+        function.add_local_exact("$shape", reference("$PropertyShape"));
+        function.add_local_exact("$slot", WasmType::I32);
+        function.add_instruction(W::Identifier(format!(
+            "(block $other
+               local.get $object local.tee $map struct.get $PropertyMap $shape
+               br_on_null $other local.set $shape
+               {own_hint})
+             local.get $object local.get $name local.get $site
+             return_call $fs_read_method_other_shape"
+        )));
+        module.add_function(function);
+    }
     // fs_read_method_at's non-Object receivers, out of its body so that its
     // Object paths keep fewer live values.
     if module.get_function_mut("fs_read_method_nonobject").is_none() {
