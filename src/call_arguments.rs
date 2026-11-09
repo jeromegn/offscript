@@ -50,36 +50,41 @@ fn scalar_params(function: &mut WatFunction) {
 fn buffer(function: &mut WatFunction) -> Vec<W> {
     let array = "$fs_scalar_buffer";
     function.add_local_exact(array, T::ref_null("$JSArgs"));
-    let mut body = vec![
-        W::local_get(COUNT),
-        W::I32Eqz,
-        W::r#if(
-            vec![W::call("$create_arguments_0"), W::local_set(array)],
-            Some(vec![
-                W::ref_null_any(),
-                W::local_get(COUNT),
-                W::ArrayNew("$JSArgs".into()),
-                W::local_set(array),
-            ]),
-        ),
-    ];
-    for i in 0..WIDTH {
-        body.extend([
-            W::local_get(COUNT),
-            W::i32_const(i as i32),
-            W::I32GtU,
-            W::r#if(
-                vec![
-                    W::local_get(array),
-                    W::i32_const(i as i32),
-                    W::local_get(arg(i)),
-                    W::ArraySet("$JSArgs".into()),
-                ],
-                None,
-            ),
-        ]);
+    // Initialize the common fixed-size arrays directly. A null-filled array
+    // followed by array.set repeats bounds checks and write barriers for each
+    // argument; array.new_fixed gives the GC their values at allocation time.
+    // Keep the general allocation for counts outside the scalar width too.
+    let done = "$fs_scalar_buffer_done";
+    let mut body = format!("block {done} (result (ref null $JSArgs)) ");
+    for i in 0..=WIDTH {
+        body.push_str(&format!("block $fs_scalar_buffer_{i} "));
     }
-    body
+    body.push_str(&format!("block $fs_scalar_buffer_general local.get {COUNT} br_table "));
+    for i in 0..=WIDTH {
+        body.push_str(&format!("$fs_scalar_buffer_{i} "));
+    }
+    body.push_str("$fs_scalar_buffer_general end ");
+    // The default reaches this path only for count > WIDTH (a negative
+    // count still traps at allocation as it did before).
+    body.push_str(&format!("ref.null any local.get {COUNT} array.new $JSArgs local.set {array} "));
+    for i in 0..WIDTH {
+        body.push_str(&format!("local.get {array} i32.const {i} local.get {} array.set $JSArgs ", arg(i)));
+    }
+    body.push_str(&format!("local.get {array} br {done} "));
+    for i in (0..=WIDTH).rev() {
+        body.push_str("end ");
+        if i == 0 {
+            body.push_str("call $create_arguments_0 ");
+        } else {
+            for index in 0..i {
+                body.push_str(&format!("local.get {} ", arg(index)));
+            }
+            body.push_str(&format!("array.new_fixed $JSArgs {i} "));
+        }
+        body.push_str(&format!("br {done} "));
+    }
+    body.push_str(&format!("end local.set {array} "));
+    vec![W::Identifier(crate::allocator::flat_body(&body))]
 }
 
 /// Declare the frontend call signature before async/hoisting passes need it.

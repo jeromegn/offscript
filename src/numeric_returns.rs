@@ -21,12 +21,29 @@ pub(crate) fn install(module: &mut WatModule) {
     call.locals.clear();
     call.locals_counters.clear();
     call.results = vec![T::F64, T::Anyref];
+    call.add_local_exact("$fs_call_result", T::Anyref);
     let mut body: Vec<_> = call
         .params
         .iter()
         .map(|(n, _)| W::local_get(n.as_ref().unwrap()))
         .collect();
-    body.extend([W::call("$fs_call_scalar"), W::call(SPLIT)]);
+    body.extend([
+        W::call("$fs_call_scalar"),
+        W::local_set("$fs_call_result"),
+        // The ordinary JS ABI always materializes private numeric returns
+        // in its adapter (`lower`). Only guarded direct numeric callers can
+        // receive the private marker, and still use split_function below.
+        // Avoid testing that marker on every ordinary dynamic numeric call.
+        W::Identifier(crate::allocator::flat_body(
+            "block $boxed (result (ref $Number))
+               local.get $fs_call_result br_on_cast $boxed anyref (ref $Number)
+               drop
+               f64.const 0 local.get $fs_call_result call $fs_element_other
+               return
+             end
+             struct.get $Number $value ref.null any",
+        )),
+    ]);
     call.set_body(body);
     module.add_function(call);
 }
