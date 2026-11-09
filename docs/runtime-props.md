@@ -15,18 +15,13 @@ runs the 20-workload fixed-work matrix on CPUs 20-29 with the runtime
 precompiled. Exact process instructions (`perf stat`) are the metric; the
 per-helper columns come from 997 Hz instruction sampling.
 
-**Sampling caveat (measured).** Per-helper attribution is only trustworthy
-for helpers with thousands of samples. With instruction-event skid, samples
-pile up on stall points: in a 3M-iteration loop one prologue instruction of
-`fs_call_scalar_split` took 40 of 74 samples (1G "instructions") while the
-whole loop executes ~0.3G there. For small workloads (gbemu, raytrace,
-richards) helper deltas of a few hundred M are noise; judge changes by exact
-process counts. Fixed-period sampling (`-c`) is throttled at the host's
-8,000 samples/s limit.
-
-For per-operation costs, use loop variants measured exactly
-(`perf stat -e instructions:u`, 3M iterations, minus an empty-loop baseline).
-`FERROSCRIPT_UNITS_DUMP=DIR` writes each compiled unit's WAT;
+**Sampling caveat.** Per-helper attribution needs thousands of samples;
+skid piles samples on stall points, and for small workloads helper deltas
+of a few hundred M are noise (even between runs of one binary). Judge by
+exact process counts. The loop strips `FERROSCRIPT_*` variables from the
+workloads' environment, so experiment switches must be compiled in.
+`FERROSCRIPT_UNITS_DUMP=DIR` (an existing directory, with a fresh
+`FERROSCRIPT_CACHE_DIR`) writes each compiled unit's WAT;
 `objdump -d --disassemble='wasm[0]::function[N]::NAME'` on the precompiled
 runtime `.cwasm` (it carries symbols) shows Cranelift's code.
 
@@ -100,24 +95,14 @@ no `;;` comments in its input (the text path fails to parse).
 
 ## Measured, not landed
 
-- **call_ref to fs_compact_value from the site paths** (to stop its getter
-  call being inlined): no change in saves, and the call protocol's graph
-  treats an unknown `call_ref` as observing the protocol, which unmarked
-  most callees (`fs_call_scalar_explicit` +3.6G on typescript). Any raw
-  `call_ref` in runtime code needs `call_protocol::enters_code` to know it.
-- **set_property_value_at add path split out** (tail call to a helper):
-  entry still saved 4; raytrace +2.1%, earley-boyer +2.2%.
-- **fs_read_method_at split** (entry: dictionary + direct holder): entry
-  still saved 4; deltablue +1.9%, raytrace +1.3%.
-
-- **Hit-only entries for fs_read_named_property_at / set_property_value_at**
-  (tail-call the full body on a miss). Minimal entry: richards -4.4%, box2d
-  -1.2%, but gbemu +10.5% (its big objects are dictionaries), typescript
-  +4.9%. With dictionary and slot-hint paths in the entry: gbemu +3.1%,
-  raytrace +4.4%. Reverted. Cause: Cranelift still saves 4-5 callee-saved
-  registers even in the 12-instruction store entry, so the split only adds
-  a tail call.
-
+- **call_ref to fs_compact_value from the site paths**: no change in
+  saves, and the call protocol treats an unknown `call_ref` as entering
+  code (`fs_call_scalar_explicit` +3.6G on typescript); any raw `call_ref`
+  in runtime code needs `call_protocol::enters_code` to know it.
+- **Runtime entry splits** (store add path, method entry, hit-only read and
+  store entries tail-calling the full body): Cranelift still saved 4-5
+  callee-saved registers in the small entries, so each split only added a
+  tail call (raytrace/earley-boyer +2%, gbemu up to +10.5%).
 - **Unit-local method entry** (own dictionary entry + direct-prototype
   holder record, else the runtime's fs_read_method_at): richards -1.4%,
   but deltablue +0.9%, raytrace +0.8%, nbody +1.2%, typescript +0.2%.
@@ -132,14 +117,11 @@ array read `heap32[i & 1023]` ~320 (runtime-arrays' helpers).
 
 ## Evidence for a Wasmtime lane (not changed here)
 
-- `compile.rs` inlining heuristic checks caller+callee size >
-  `inlining_sum_size_threshold` (2000) before the small-callee rule, so large
-  functions inline nothing. Mandreel's per-name global readers
-  (`fs_global_read_N`, ~30 instructions) cost 6.4G self (12% of mandreel)
-  because Bullet's sort functions exceed the threshold.
-- Every `ref.test`/`br_on_cast` is ~10 instructions: null test, i31 test,
-  GC heap base reloaded from vmctx, type id load, expected id loaded from the
-  vmctx type table, `sete/movzx/test/jne` instead of a fused branch.
+- Inlining: the sum-size test (2,000 CLIF values) precedes the small-callee
+  rule, so large callers inline nothing, and nothing is inlined across
+  modules (a unit's runtime calls). Session 3 works around both in WAT.
+- Every `ref.test`/`br_on_cast` is ~10 instructions (null and i31 tests, GC
+  heap base and expected type id reloaded from vmctx, no fused branch).
 - Small functions with a tail call still save rbx, r12-r15.
 
 ## Slow checks (02:30, release build of c12f86ee, exact instructions)
