@@ -305,15 +305,14 @@ fn element_paths(module: &mut WatModule) -> Result<()> {
 /// The linear-storage fast path inside a fused `element | 0` helper. It
 /// returns f64 from that helper, or falls through to its general typed read.
 /// Requires `$view`, `$index` and i32 locals `$flags`, `$i`, `$length`, `$base`.
-pub(crate) fn int32_body() -> W {
+pub(crate) fn int32_body() -> &'static str {
     // Number typed-array elements immediately coerced with | 0 need their low 32 bits,
     // including for Uint32Array. Avoid a round trip through f64 and the
     // general Number-to-int32 guard. Fixed linear buffers cannot shrink;
     // detachment removes their LinearBytes storage. Other representations,
     // floating kinds, tracking views and unusual indices keep the f64 path.
     // The caller excludes DataView and BigInt records before calling this.
-    W::Identifier(crate::allocator::flat_body(
-        "block $fs_slow
+    "block $fs_slow
           local.get $view struct.get $Uint8ArrayRecord $length_tracking local.tee $flags
           i32.const 1217 i32.and br_if $fs_slow
           local.get $index i32.trunc_sat_f64_u local.tee $i f64.convert_i32_u local.get $index f64.ne br_if $fs_slow
@@ -347,8 +346,7 @@ pub(crate) fn int32_body() -> W {
           local.get $flags i32.const 2 i32.and
           if local.get $base i32.load8_s f64.convert_i32_s return end
           local.get $base i32.load8_u f64.convert_i32_s return
-        end",
-    ))
+        end"
 }
 
 pub(crate) fn install(module: &mut WatModule) -> Result<()> {

@@ -61,6 +61,20 @@ if (typeof SharedArrayBuffer === 'function') {
 }
 var dense = [123, -1, 1.5, NaN, Infinity, 4294967297, -4294967297];
 for (var i = 0; i < dense.length; i++) check(readIndex(dense, i), dense[i] | 0, 'dense');
+// Saturating index conversion must defer to ordinary property lookup for
+// fractions, NaN, infinities and values outside the signed index range.
+var unusual = [-2147483649, -2147483648, -1, -0, 0.5, 2147483647,
+    2147483648, 4294967295, 4294967296, NaN, Infinity, -Infinity];
+for (var i = 0; i < unusual.length; i++) {
+    var key = unusual[i];
+    var named = [17];
+    var proto = Object.create(Array.prototype);
+    if (key !== 0) Object.defineProperty(proto, String(key), {value: 29, configurable: true});
+    Object.setPrototypeOf(named, proto);
+    check(readIndex(named, key), key === 0 ? 17 : 29, 'unusual Array index');
+}
+var mixed = [123, '19', null, undefined, false, -0, NaN, Infinity];
+for (var i = 0; i < mixed.length; i++) check(readIndex(mixed, i), mixed[i] | 0, 'boxed Array');
 check(readIndex([], 0), 0, 'hole');
 check(readZero({0: '19'}), 19, 'string value');
 check(readZero({0: null}), 0, 'null value');
