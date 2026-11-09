@@ -5,6 +5,8 @@ it does not change policy, thresholds or ordinary-script compilation. Its own
 before/after instruction controls and correctness checks are in the
 [source-cache study](zoo-eval-source-cache.md). This report refreshes the
 already implemented policy on the same frozen release.
+The later [whole-module compiler fix](zoo-compile-arena-retirement.md) is measured
+separately; this report's scores retain the labelled source-cache cohort.
 
 All binaries/configurations prepare their runtimes untimed. Cold empties script
 unit caches while keeping runtime files; warm adds script units. One compiler
