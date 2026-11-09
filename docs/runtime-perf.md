@@ -861,6 +861,9 @@ Release/main fixed matrix 246.024883→232.313116G (-5.573%), including inherite
 Core Wasm +110 B, native text/cwasm size unchanged; nine native packages and four shared units match loop/release. No new guest state; no RSS win established.
 473 library tests plus both focused module configurations and both linked corpora pass. No Test262 runner/suite invoked.
 [Runtime arrays report](runtime-arrays.md) contains the full matrix, top 50 with entry bounds, page/preparation/memory receipts and Zoo scores.
+
+ee1055b7: fixed GC byte-view reads/writes validate one immutable end offset. Micros save three instructions/access (0.24–0.27%); isolated 20-case matrix is flat (-0.002%), Gameboy -0.125%, PdfJS -0.082%. Get/set native code -19/-16 B; raw Wasm -14 B, native pages/cwasm size unchanged. 474 library tests and focused module/tiered/independent checks pass; no RSS win and no Test262. Updated release/main and QuickJS receipts are in the lane report.
+
 ## Allocation follow-up: substring copies
 
 After merge 7c84daa1, keep only copies of at most four units inline in
