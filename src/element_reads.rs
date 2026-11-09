@@ -127,6 +127,8 @@ pub(crate) fn function(name: &str) -> WatFunction {
     function.add_local_exact("$value", T::Anyref);
     function.add_local_exact("$array", T::r#ref("$Array"));
     function.add_local_exact("$view", T::r#ref("$Uint8ArrayRecord"));
+    // Int32 consumers prioritize typed views; ordinary split reads keep Arrays
+    // first to avoid penalizing numeric Array kernels.
     // Cast branches keep the successful reference on the stack. In particular,
     // a typed read does not repeat Object/record tests in an intermediary helper.
     // Array lengths fit in signed i32: the unsigned bound rejects negative and
@@ -168,10 +170,31 @@ pub(crate) fn function(name: &str) -> WatFunction {
     let kind_guard_before = if int32 { "" } else { kind_guard };
     let kind_guard_after = if int32 { kind_guard } else { "" };
     let original = if index { "$fs_get_numeric_index" } else { "$get_property_or_array_value" };
-    function.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
-        "block $miss
-           {key}
-           block $not_array
+    let typed_finish = if int32 {
+        int32_finish
+    } else {
+        "local.tee $number local.get $number f64.ne br_if $miss
+             local.get $number ref.null any return"
+    };
+    let typed = format!("           block $not_object
+             block $object_case (result (ref $Object))
+               local.get $target br_on_cast $object_case anyref (ref $Object)
+               drop br $not_object
+             end
+             struct.get $Object $value
+             block $record_case (param anyref) (result (ref $Uint8ArrayRecord))
+               br_on_cast $record_case anyref (ref $Uint8ArrayRecord)
+               drop br $miss
+             end
+             local.tee $view struct.get $Uint8ArrayRecord $length_tracking local.set $flags
+             {kind_guard_before}
+             {linear}
+             {kind_guard_after}
+             local.get $view local.get $index call $fs_typedarray_get_f64_fast
+             {typed_finish}
+           end
+");
+    let array = format!("           block $not_array
              block $array_case (result (ref $Array))
                local.get $target br_on_cast $array_case anyref (ref $Array)
                drop br $not_array
@@ -194,29 +217,15 @@ pub(crate) fn function(name: &str) -> WatFunction {
              end
              struct.get $Number $value {finish}
            end
-           block $object_case (result (ref $Object))
-             local.get $target br_on_cast $object_case anyref (ref $Object)
-             drop br $miss
-           end
-           struct.get $Object $value
-           block $record_case (param anyref) (result (ref $Uint8ArrayRecord))
-             br_on_cast $record_case anyref (ref $Uint8ArrayRecord)
-             drop br $miss
-           end
-           local.tee $view struct.get $Uint8ArrayRecord $length_tracking local.set $flags
-           {kind_guard_before}
-           {linear}
-           {kind_guard_after}
-           local.get $view local.get $index call $fs_typedarray_get_f64_fast
-           {typed_finish}
+");
+    let (first, second) = if int32 { (&typed, &array) } else { (&array, &typed) };
+    function.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
+        "block $miss
+           {key}
+           {first}
+           {second}
          end
          local.get $target local.get $key call {original}",
-        typed_finish = if int32 {
-            int32_finish
-        } else {
-            "local.tee $number local.get $number f64.ne br_if $miss
-             local.get $number ref.null any return"
-        }
     ))));
     if int32 {
         // Keep zero construction visible to constant-number pooling.
