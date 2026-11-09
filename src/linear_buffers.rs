@@ -433,11 +433,11 @@ fn store_number_bits() -> (&'static str, String, String) {
 /// The threshold keeps small GC views on their existing helper path. Fixed views
 /// cannot shrink; detached buffers no longer contain LinearBytes.
 fn number_store_body(value: &str) -> String {
-    let (_, byte_bits, word_bits) = store_number_bits();
+    let (integer_bits, byte_bits, word_bits) = store_number_bits();
     format!(r#"           block $general_store
              local.get $view struct.get $Uint8ArrayRecord $byte_length local.tee $length
              global.get $fs_linear_threshold i32.lt_u br_if $general_store
-             local.get $flags i32.const 17 i32.and br_if $general_store
+             local.get $flags i32.const 1 i32.and br_if $general_store
              local.get $index i32.trunc_sat_f64_s local.tee $i
              f64.convert_i32_s local.get $index f64.ne br_if $general_store
              block $buffer_case (result (ref $ArrayBufferRecord))
@@ -462,9 +462,14 @@ fn number_store_body(value: &str) -> String {
                local.get $i local.get $length i32.const 2 i32.shr_u i32.ge_u if return end
                local.get $base local.get $i i32.const 2 i32.shl i32.add {word_bits} i32.store return
              end
-             local.get $flags i32.const 128 i32.and i32.eqz br_if $general_store
-             local.get $i local.get $length i32.const 3 i32.shr_u i32.ge_u if return end
-             local.get $base local.get $i i32.const 3 i32.shl i32.add local.get $value f64.store return
+             local.get $flags i32.const 128 i32.and
+             if
+               local.get $i local.get $length i32.const 3 i32.shr_u i32.ge_u if return end
+               local.get $base local.get $i i32.const 3 i32.shl i32.add local.get $value f64.store return
+             end
+             local.get $flags i32.const 1040 i32.and i32.const 16 i32.ne br_if $general_store
+             local.get $i local.get $length i32.const 1 i32.shr_u i32.ge_u if return end
+             local.get $base local.get $i i32.const 1 i32.shl i32.add {integer_bits} i32.store16 return
            end
 "#).replace("local.get $value", &format!("local.get {value}"))
 }
@@ -578,7 +583,7 @@ pub(crate) fn number_load_body(finish: &str) -> String {
     "block $general_load
              local.get $view struct.get $Uint8ArrayRecord $byte_length local.tee $length
              global.get $fs_linear_threshold i32.lt_u br_if $general_load
-             local.get $flags i32.const 17 i32.and br_if $general_load
+             local.get $flags i32.const 1 i32.and br_if $general_load
              local.get $index i32.trunc_sat_f64_s local.tee $i
              f64.convert_i32_s local.get $index f64.ne br_if $general_load
              block $buffer_case (result (ref $ArrayBufferRecord))
@@ -611,9 +616,17 @@ pub(crate) fn number_load_body(finish: &str) -> String {
                if local.get $word f64.convert_i32_s {finish} end
                local.get $word f64.convert_i32_u {finish}
              end
-             local.get $flags i32.const 128 i32.and i32.eqz br_if $general_load
-             local.get $i local.get $length i32.const 3 i32.shr_u i32.ge_u br_if $general_load
-             local.get $base local.get $i i32.const 3 i32.shl i32.add f64.load {finish}
+             local.get $flags i32.const 128 i32.and
+             if
+               local.get $i local.get $length i32.const 3 i32.shr_u i32.ge_u br_if $general_load
+               local.get $base local.get $i i32.const 3 i32.shl i32.add f64.load {finish}
+             end
+             local.get $flags i32.const 1040 i32.and i32.const 16 i32.ne br_if $general_load
+             local.get $i local.get $length i32.const 1 i32.shr_u i32.ge_u br_if $general_load
+             local.get $base local.get $i i32.const 1 i32.shl i32.add local.set $base
+             local.get $flags i32.const 2 i32.and
+             if local.get $base i32.load16_s f64.convert_i32_s {finish} end
+             local.get $base i32.load16_u f64.convert_i32_u {finish}
            end
     ".replace("{finish}", finish)
 }
