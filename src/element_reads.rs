@@ -161,7 +161,7 @@ pub(crate) fn function(name: &str) -> WatFunction {
     let linear = if int32 {
         crate::linear_buffers::int32_body().to_owned()
     } else {
-        crate::linear_buffers::number_load_body("ref.null any return")
+        crate::linear_buffers::number_load_body("ref.null any return", false)
     };
     // Integer storage can reject all non-integer kinds in one guard. Only
     // after that direct load declines do we distinguish ordinary Number

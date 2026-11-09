@@ -584,6 +584,9 @@ pub fn generate_module() -> WatModule {
             byte_offset: i32,
             byte_length: i32,
             length_tracking: i32,
+            // Stable ordinary buffer record; null for shared buffers. Fits
+            // the existing view allocation padding. Storage/detachment stay live.
+            owner: Nullable<ArrayBufferRecord>,
         }
         // Integer typed-array views share one packed backing record. Bit 0
         // tracks length; bit 1 selects signed interpretation; bit 2 selects
@@ -595,6 +598,9 @@ pub fn generate_module() -> WatModule {
             byte_offset: i32,
             byte_length: i32,
             length_tracking: i32,
+            // Stable ordinary buffer record; null for shared buffers. Fits
+            // the existing view allocation padding. Storage/detachment stay live.
+            owner: Nullable<ArrayBufferRecord>,
         }
         struct Uint8ArrayIteratorRecord {
             // Exhaustion releases the view and its backing buffer.
@@ -9156,7 +9162,7 @@ pub fn generate_module() -> WatModule {
             length = fs_buffer_byte_length(record);
             if offset > length { throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid DataView offset"))); }
             if tracking == 0 && view_length > length - offset { throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid DataView length"))); }
-            result.value = DataViewRecord { buffer: buffer as Object, byte_offset: offset, byte_length: view_length, length_tracking: tracking | 8 };
+            result.value = DataViewRecord { buffer: buffer as Object, byte_offset: offset, byte_length: view_length, length_tracking: tracking | 8, owner: record };
             return result;
         }
         fn fs_dataview_length_for(view: DataViewRecord, buffer: ArrayBufferRecord) -> i32 {
@@ -10894,7 +10900,9 @@ pub fn generate_module() -> WatModule {
         fn fs_uint8array_wrap(buffer: Object, offset: i32, length: i32, tracking: i32, prototype: anyref) -> Object {
             let result: Object = create_object();
             result.own_prototype = prototype;
-            result.value = Uint8ArrayRecord { buffer: buffer, byte_offset: offset, byte_length: length, length_tracking: tracking };
+            let owner: Nullable<ArrayBufferRecord> = null;
+            if ref_test!(buffer.value, ArrayBufferRecord) { owner = buffer.value as ArrayBufferRecord; }
+            result.value = Uint8ArrayRecord { buffer: buffer, byte_offset: offset, byte_length: length, length_tracking: tracking, owner: owner };
             return result;
         }
         fn fs_uint8array_from_object(source: anyref, prototype: anyref, kind: i32) -> Object {
@@ -39045,7 +39053,7 @@ pub fn generate_module() -> WatModule {
             let result: Object = create_object();
             result.own_prototype = fs_binary_prototype(meta, global_dataview_prototype);
             // A shared buffer only grows, so the checks above still hold.
-            result.value = DataViewRecord { buffer: buffer as Object, byte_offset: offset, byte_length: view_length, length_tracking: tracking | 8 };
+            result.value = DataViewRecord { buffer: buffer as Object, byte_offset: offset, byte_length: view_length, length_tracking: tracking | 8, owner: null };
             return result;
         }
 

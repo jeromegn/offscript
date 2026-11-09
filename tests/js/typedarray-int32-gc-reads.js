@@ -45,6 +45,9 @@ for (var kind = 0; kind < kinds.length; kind++) {
   var tracking = new C(buffer, 2 * C.BYTES_PER_ELEMENT);
   for (var i = 0; i < values.length; i++) fixed[i] = values[i];
   check(fixed, expected[kind], 'resizable fixed ' + kind);
+  buffer.resize(5 * C.BYTES_PER_ELEMENT);
+  equal(indexed(fixed, 1), 0, 'partially out of bounds fixed');
+  equal(indexed(tracking, 1), expected[kind][1], 'short tracking');
   buffer.resize(2 * C.BYTES_PER_ELEMENT);
   equal(indexed(fixed, 0), 0, 'out of bounds fixed');
   equal(indexed(tracking, 0), 0, 'empty tracking');
@@ -55,6 +58,24 @@ for (var kind = 0; kind < kinds.length; kind++) {
     buffer.transfer();
     equal(indexed(fixed, 0), 0, 'detached');
   }
+}
+// Cached ownership must preserve buffer identity, aliasing, and shared views.
+function numberRead(a, k) { return +a[+k]; }
+function numberStore(a, k, v) { a[+k] = +v; return +a[+k]; }
+var buffers = [new ArrayBuffer(64)];
+if (typeof SharedArrayBuffer === 'function') buffers.push(new SharedArrayBuffer(64));
+for (var b = 0; b < buffers.length; b++) {
+  var buffer = buffers[b];
+  var words = new Uint32Array(buffer);
+  var floats = new Float64Array(buffer);
+  var data = new DataView(buffer);
+  equal(words.buffer === buffer, true, 'word buffer identity');
+  equal(data.buffer === buffer, true, 'DataView buffer identity');
+  data.setUint32(16, 4294967295, true);
+  equal(indexed(words, 4), -1, 'DataView write aliases integer read');
+  equal(numberRead(words, 4), 4294967295, 'unsigned read aliases DataView');
+  equal(numberStore(floats, 0, 1.25), 1.25, 'float store and read');
+  equal(data.getFloat64(0, true), 1.25, 'float write aliases DataView');
 }
 check(new Float64Array([NaN, Infinity, -Infinity, 1.9, -1.9, 4294967297]), [0,0,0,1,-1,1], 'float fallback');
 var big = new BigInt64Array(1);
