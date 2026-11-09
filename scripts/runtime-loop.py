@@ -173,7 +173,7 @@ def measure(cli, label, sources, args):
             guest, host = {}, {}
             if not args.no_profile:
                 profile_env = dict(local, FERROSCRIPT_PERF_MAP='1',
-                                   FERROSCRIPT_PROFILE_DIR=str(work), LD_PRELOAD=str(WORK / 'perf-map.so'))
+                                   FERROSCRIPT_PROFILE_DIR=str(work), LD_PRELOAD=str(args.shim))
                 run(['taskset', '-c', cpu, 'perf', 'record', '-m', '8', '-e', 'instructions:u', '-F', str(PERIOD),
                      '-o', work / 'perf.data', '--', *command], work, 'profile', profile_env, args.timeout)
                 guest, host = symbolize(work, local)
@@ -256,8 +256,13 @@ def main():
         args.cli = ROOT / ('target/release/ferroscript' if args.release else 'target/runtime-loop/ferroscript')
     WORK.mkdir(exist_ok=True)
     (WORK / 'tmp').mkdir(exist_ok=True)
-    subprocess.run(['cc', '-shared', '-fPIC', '-O2', '-o', str(WORK / 'perf-map.so'),
-                    str(ROOT / 'scripts/runtime-perf-map.c'), '-ldl'], check=True)
+    source = ROOT / 'scripts/runtime-perf-map.c'
+    args.shim = WORK / ('perf-map-' + hashlib.sha256(source.read_bytes()).hexdigest()[:16] + '.so')
+    if not args.shim.exists():
+        # Never truncate a library another matrix process may have mapped.
+        staging = WORK / 'tmp' / f'perf-map-{os.getpid()}.so'
+        subprocess.run(['cc', '-shared', '-fPIC', '-O2', '-o', str(staging), str(source), '-ldl'], check=True)
+        staging.replace(args.shim)
     sources = inputs(args)
     baseline_path = WORK / 'main/results.json'
     baseline = json.loads(baseline_path.read_text()) if baseline_path.exists() else None
