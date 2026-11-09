@@ -4961,6 +4961,30 @@ impl WasmTranslator {
             Expression::Identifier(e) => self.oxc_read(e.name.as_str(), false),
             Expression::ParenthesizedExpression(e) => self.oxc_expression(&e.expression),
             Expression::BinaryExpression(e) => {
+                // `typeof x === "number"` (or ==, !=, !==; either side): the
+                // kind test without typeof's string or a string comparison.
+                if matches!(e.operator, B::Equality | B::Inequality | B::StrictEquality | B::StrictInequality) {
+                    fn typeof_literal<'b, 'a>(typeof_side: &'b Expression<'a>, literal: &Expression<'_>) -> Option<(&'b Expression<'a>, i32)> {
+                        match (typeof_side.get_inner_expression(), literal.get_inner_expression()) {
+                            (Expression::UnaryExpression(unary), Expression::StringLiteral(name)) if unary.operator == U::Typeof => {
+                                let kind = ["undefined", "object", "boolean", "number", "string", "function", "symbol", "bigint"]
+                                    .iter().position(|kind| kind.encode_utf16().eq(name.value.encode_utf16())).map_or(-1, |kind| kind as i32);
+                                Some((&unary.argument, kind))
+                            }
+                            _ => None,
+                        }
+                    }
+                    if let Some((argument, kind)) = typeof_literal(&e.left, &e.right).or_else(|| typeof_literal(&e.right, &e.left)) {
+                        let mut code = match argument.get_inner_expression() {
+                            Expression::Identifier(id) => self.oxc_read(id.name.as_str(), true),
+                            _ => self.oxc_expression(argument),
+                        };
+                        code.extend([W::i32_const(kind), W::call("$fs_typeof_is")]);
+                        if matches!(e.operator, B::Inequality | B::StrictInequality) { code.push(W::I32Eqz); }
+                        code.push(W::ref_i31());
+                        return code;
+                    }
+                }
                 let lhs = self.oxc_expression(&e.left);
                 let rhs = self.oxc_expression(&e.right);
                 if matches!(e.operator, B::Equality | B::Inequality | B::StrictEquality | B::StrictInequality) {

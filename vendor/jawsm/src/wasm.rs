@@ -24763,6 +24763,28 @@ pub fn generate_module() -> WatModule {
             set_property(target, key, create_property(value));
         }
 
+        // CreateDataProperty(target, key, value) when target is a plain
+        // compact Object that already has `key` as an own default (writable,
+        // enumerable, configurable) data property: the define's whole effect
+        // is the value store. 0 for anything else, which takes the complete
+        // define (JSON.parse's reviver walk, src/ecmascript/json.js).
+        fn fs_json_redefine_data(target: anyref, key: anyref, value: anyref) -> i32 {
+            if !ref_test!(target, Object) || !ref_test!(key, String) { return 0; }
+            let object: Object = target as Object;
+            if !ref_test!(object.value, null) { return 0; }
+            let map: PropertyMap = object;
+            let shape: Nullable<PropertyShape> = map.shape;
+            if ref_test!(shape, null) { return 0; }
+            if !ref_test!((shape as PropertyShape).attributes, null) { return 0; }
+            let offset: i32 = get_data_offset_str(key as String);
+            if offset <= 0 { return 0; }
+            let slot: i32 = fs_compact_slot(map, offset);
+            if slot < 0 { return 0; }
+            let values: PropertyValuesArray = map.values;
+            values[slot] = value;
+            return 1;
+        }
+
         fn fs_define_literal_property(target: Object, key: anyref, value: anyref) {
             if ref_test!(key, String) {
                 let offset: i32 = get_data_offset_str(key as String);
@@ -30385,10 +30407,31 @@ pub fn generate_module() -> WatModule {
                 }
                 if inherited {
                     let holder: anyref = function.own_prototype;
-                    if memory::<i32>[site + 8] == -5 {
+                    let mark: i32 = memory::<i32>[site + 8];
+                    if mark == -5 {
                         let held: anyref = fs_read_holder_at(holder, name, site);
                         if !ref_test!(held, Number) { return held; }
                         if !((held as Number) == fs_inherited_miss) { return held; }
+                    }
+                    // A Function holder (Function.prototype: `f.call`,
+                    // `f.apply`): its own data property at the cell's hint.
+                    if ref_test!(holder, Function) && fs_realm_count == 0 {
+                        let held_function: Function = holder as Function;
+                        let held_properties: anyref = held_function.properties;
+                        if !ref_test!(held_function.home_object, ProxyRecord) && ref_test!(held_properties, PropertyMap) {
+                            if mark == -7 {
+                                let held_value: anyref = fs_read_map_hint_at(held_properties as PropertyMap, name, site);
+                                if !ref_test!(held_value, Number) { return held_value; }
+                                if !((held_value as Number) == fs_inherited_miss) { return held_value; }
+                            }
+                            // -8: the holder lacked it once (a later
+                            // receiver takes the complete lookup).
+                            if mark != -8 {
+                                let filled: anyref = fs_read_map_fill_at(held_properties as PropertyMap, name, site);
+                                if !ref_test!(filled, Number) { return filled; }
+                                if !((filled as Number) == fs_inherited_miss) { return filled; }
+                            }
+                        }
                     }
                     if ref_test!(holder, Object) {
                         let holder_object: Object = holder as Object;
@@ -30436,6 +30479,49 @@ pub fn generate_module() -> WatModule {
                 if ref_test!(target, Number) { return global_number_prototype; }
             }
             return null;
+        }
+
+        // The data property at the site's hint (site + 4) in `held`, if it
+        // is `name`; fs_inherited_miss otherwise.
+        fn fs_read_map_hint_at(held: PropertyMap, name: i32, site: i32) -> anyref {
+            let hint: i32 = memory::<i32>[site + 4];
+            if hint >= held.size { return fs_inherited_miss; }
+            let held_shape: Nullable<PropertyShape> = held.shape;
+            if !ref_test!(held_shape, null) {
+                let keys: I32Array = (held_shape as PropertyShape).keys;
+                if keys[hint] != name { return fs_inherited_miss; }
+                let values: PropertyValuesArray = held.values;
+                if (fs_shape_flags(held_shape as PropertyShape, hint) & 24) != 0 { return fs_inherited_miss; }
+                return values[hint];
+            }
+            let entries: PropertyEntriesArray = held.entries;
+            let hinted: Nullable<Property> = entries[hint];
+            if ref_test!(hinted, null) { return fs_inherited_miss; }
+            let property: Property = hinted as Property;
+            if property.key != name { return fs_inherited_miss; }
+            if (property.flags & (PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) != 0 { return fs_inherited_miss; }
+            return property.value;
+        }
+
+        // `held`'s own data property `name`, recorded in the site's cell
+        // for fs_read_map_hint_at (hint at site + 4, mark -7 at site + 8);
+        // fs_inherited_miss without one.
+        fn fs_read_map_fill_at(held: PropertyMap, name: i32, site: i32) -> anyref {
+            if name <= 0 { return fs_inherited_miss; }
+            let held_shape: Nullable<PropertyShape> = held.shape;
+            let index: i32 = -1;
+            if ref_test!(held_shape, null) {
+                index = fs_dictionary_index(held, name);
+            } else {
+                index = fs_compact_slot(held, name);
+            }
+            if index < 0 {
+                memory::<i32>[site + 8] = -8;
+                return fs_inherited_miss;
+            }
+            memory::<i32>[site + 4] = index;
+            memory::<i32>[site + 8] = -7;
+            return fs_read_map_hint_at(held, name, site);
         }
 
         // The data property at the site's hint in `holder`'s own map, if it

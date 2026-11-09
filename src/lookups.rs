@@ -272,6 +272,7 @@ pub(crate) fn place_read_sites(module: &mut WatModule, functions: &[String], sta
     let mut next = start;
     let top = crate::backend::top_level(module);
     let relocatable=module.unit_data_base.is_some();
+    let length = length_name(module);
     let string_methods: std::collections::BTreeSet<i32> = ["charCodeAt", "charAt", "slice", "substring", "indexOf", "startsWith"]
         .into_iter().filter_map(|name| module.data_offset_of(&name.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>()))
         .filter_map(|offset| i32::try_from(offset).ok()).collect();
@@ -297,7 +298,7 @@ pub(crate) fn place_read_sites(module: &mut WatModule, functions: &[String], sta
             continue;
         }
         let inline = inline_mode(&cursor);
-        sites(&mut cursor, &mut next, relocatable, &string_methods, &mut strings, &mut splits, inline)?;
+        sites(&mut cursor, &mut next, relocatable, &string_methods, length, &mut strings, &mut splits, inline)?;
     }
     drop(cursor);
     if strings { module.add_function(string_method_path()); }
@@ -323,6 +324,7 @@ pub(crate) fn place_read_sites_placed(
     ensure!(module.unit_data_base.is_none(), "placed read sites in a relocatable unit");
     let mut next = start;
     let top = crate::backend::top_level(module);
+    let length = length_name(module);
     let string_methods: std::collections::BTreeSet<i32> = ["charCodeAt", "charAt", "slice", "substring", "indexOf", "startsWith"]
         .into_iter().filter_map(|name| module.data_offset_of(&name.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>()))
         .filter_map(|offset| i32::try_from(offset).ok()).collect();
@@ -348,7 +350,7 @@ pub(crate) fn place_read_sites_placed(
         let mut cursor = module.cursor();
         cursor.set_current_function(name)?;
         let inline = inline_mode(&cursor);
-        sites(&mut cursor, &mut address, false, &string_methods, &mut strings, &mut splits, inline)?;
+        sites(&mut cursor, &mut address, false, &string_methods, length, &mut strings, &mut splits, inline)?;
     }
     if strings { module.add_function(string_method_path()); }
     if splits { module.add_function(crate::element_reads::property_split_at()); }
@@ -435,7 +437,19 @@ fn inline_mode(cursor: &InstructionsCursor<'_>) -> Option<bool> {
         .then(|| !locals.contains_key(tarnik_ast::NameText::new(INLINE_COPY)))
 }
 
-fn sites(cursor: &mut InstructionsCursor<'_>, next: &mut usize, relocatable:bool, string_methods: &std::collections::BTreeSet<i32>, strings: &mut bool, splits: &mut bool, inline: Option<bool>) -> Result<()> {
+/// The data offset of the name `length`, if the module has it.
+fn length_name(module: &WatModule) -> Option<i32> {
+    module.data_offset_of(&"length".encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>())
+        .and_then(|offset| i32::try_from(offset).ok())
+}
+
+/// `o.length` reads: an Array's or a string's length without the Object
+/// paths (and, for a split read, without a box); anything else takes the
+/// read entry with the same cell.
+pub(crate) const LENGTH_READ_AT: &str = "$fs_length_read_at";
+pub(crate) const LENGTH_SPLIT_AT: &str = "$fs_length_split_at";
+
+fn sites(cursor: &mut InstructionsCursor<'_>, next: &mut usize, relocatable:bool, string_methods: &std::collections::BTreeSet<i32>, length: Option<i32>, strings: &mut bool, splits: &mut bool, inline: Option<bool>) -> Result<()> {
     while let Some((mut site, block, typed_copy)) = cursor.next_with(|instruction| {
         let site = match instruction {
             W::Call(name) if name == "$fs_read_named_property" => Some("$fs_read_named_property_at"),
@@ -454,6 +468,14 @@ fn sites(cursor: &mut InstructionsCursor<'_>, next: &mut usize, relocatable:bool
             if previous.is_some_and(|name| string_methods.contains(&name)) {
                 *strings = true;
                 site = Some("$fs_local_string_method_at");
+            }
+        }
+        if matches!(site, Some("$fs_read_named_property_at")) || site == Some(crate::element_reads::PROPERTY_SPLIT_AT) {
+            let position = cursor.current_position();
+            let previous = cursor.current_instructions_list().borrow()
+                .get(position.wrapping_sub(1)).and_then(|w| match w { W::I32Const(name) => Some(*name), _ => None });
+            if previous.is_some() && previous == length {
+                site = Some(if site == Some(crate::element_reads::PROPERTY_SPLIT_AT) { LENGTH_SPLIT_AT } else { LENGTH_READ_AT });
             }
         }
         if let Some(target) = site {
@@ -478,7 +500,7 @@ fn sites(cursor: &mut InstructionsCursor<'_>, next: &mut usize, relocatable:bool
             let inner = if typed_copy { inline.map(|_| true) } else { inline };
             let mut arms = cursor.enter_block().unwrap();
             while arms.next(cursor) {
-                sites(cursor, next, relocatable, string_methods, strings, splits, inner)?;
+                sites(cursor, next, relocatable, string_methods, length, strings, splits, inner)?;
             }
             cursor.exit_block();
         }
@@ -494,9 +516,9 @@ fn sites(cursor: &mut InstructionsCursor<'_>, next: &mut usize, relocatable:bool
 /// `local_reads`, the reads of small functions call a unit-local entry
 /// instead (`local_read_entry`), which Wasmtime inlines into them; without
 /// it they keep the runtime's. After the sites are placed.
-pub(crate) fn inline_loop_reads(module: &mut WatModule, local_reads: bool) -> usize {
+pub(crate) fn inline_loop_reads(module: &mut WatModule, local_reads: bool, local_splits: bool) -> usize {
     let mut total = 0;
-    let (mut local_entry, mut local_store) = (false, false);
+    let (mut local_entry, mut local_store, mut local_split) = (false, false, false);
     for function in module.functions_mut() {
         let small = crate::global_records::instruction_count(&function.body.borrow()) < crate::global_records::INLINE_CALLER_SIZE;
         // Wasmtime inlines the unit's own entries into a small function,
@@ -518,12 +540,14 @@ pub(crate) fn inline_loop_reads(module: &mut WatModule, local_reads: bool) -> us
             total += reads + stores;
         }
         if small && local_reads {
-            let (reads, stores) = local_site_calls(&mut function.body.borrow_mut());
+            let (reads, stores, split) = local_site_calls(&mut function.body.borrow_mut(), local_splits);
             local_entry |= reads;
             local_store |= stores;
+            local_split |= split;
         }
     }
     if local_entry { module.add_function(local_read_entry()); }
+    if local_split { module.add_function(local_split_entry()); }
     if local_store { module.add_function(local_store_entry()); }
     total
 }
@@ -531,9 +555,11 @@ pub(crate) fn inline_loop_reads(module: &mut WatModule, local_reads: bool) -> us
 const LOCAL_READ: &str = "$fs_unit_read_at";
 
 /// Calls of the runtime's read and store entries in `list` call the unit's
-/// own (`local_read_entry`, `local_store_entry`) instead. Whether any did.
-fn local_site_calls(list: &mut tarnik_ast::InstructionsList) -> (bool, bool) {
-    let (mut reads, mut stores) = (false, false);
+/// own (`local_read_entry`, `local_store_entry`) instead, and with
+/// `splits`, its split reads (`local_split_entry`; `o.length` sites call
+/// their own entry, LENGTH_SPLIT_AT). Whether any did, per entry.
+fn local_site_calls(list: &mut tarnik_ast::InstructionsList, splits: bool) -> (bool, bool, bool) {
+    let (mut reads, mut stores, mut split) = (false, false, false);
     for instruction in list.iter_mut() {
         match instruction {
             W::Call(callee) if callee == "$fs_read_named_property_at" => {
@@ -544,17 +570,22 @@ fn local_site_calls(list: &mut tarnik_ast::InstructionsList) -> (bool, bool) {
                 *instruction = W::call(LOCAL_STORE);
                 stores = true;
             }
+            W::Call(callee) if splits && callee == crate::element_reads::PROPERTY_SPLIT_AT => {
+                *instruction = W::call(LOCAL_SPLIT);
+                split = true;
+            }
             // An inline hit's miss (`inline_split_at`, `inline_store_at`)
             // already failed the local entry's test.
             W::Block { label, .. } if label.as_str() == "$fs_split_done" || label.as_str() == "$fs_store_done" => {}
             _ => crate::late_cleanup::for_each_list(instruction, |nested| {
-                let (r, s) = local_site_calls(nested);
+                let (r, s, p) = local_site_calls(nested, splits);
                 reads |= r;
                 stores |= s;
+                split |= p;
             }),
         }
     }
-    (reads, stores)
+    (reads, stores, split)
 }
 
 const LOCAL_STORE: &str = "$fs_unit_store_at";
@@ -643,6 +674,56 @@ fn local_read_entry() -> tarnik_ast::WatFunction {
     )));
     // As tree instructions: import selection sees the call.
     for instruction in [W::local_get("$target"), W::local_get("$name"), W::local_get("$site"), W::return_call("$fs_read_named_property_at")] {
+        f.add_instruction(instruction);
+    }
+    f
+}
+
+const LOCAL_SPLIT: &str = "$fs_unit_split_at";
+
+/// The unit's own split read entry (`o.x` feeding arithmetic): the hits of
+/// `local_read_entry` with the value split as `$fs_property_split_at` splits
+/// it, and that runtime entry otherwise (tail call). Inlined into small
+/// functions, where the imported entry's call costs about 45 instructions.
+fn local_split_entry() -> tarnik_ast::WatFunction {
+    let mut f = tarnik_ast::WatFunction::new(LOCAL_SPLIT.trim_start_matches('$'));
+    f.add_param("$target", &WasmType::Anyref);
+    f.add_param("$name", &WasmType::I32);
+    f.add_param("$site", &WasmType::I32);
+    f.results = vec![WasmType::F64, WasmType::Anyref];
+    f.add_local_exact("$object", WasmType::Ref("$Object".into(), tarnik_ast::Nullable::False));
+    f.add_local_exact("$slot", WasmType::I32);
+    f.add_local_exact("$property", WasmType::Ref("$Property".into(), tarnik_ast::Nullable::True));
+    f.add_local_exact("$value", WasmType::Anyref);
+    f.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
+        "(block $miss
+           (block $object_case (result (ref $Object))
+             local.get $target
+             br_on_cast $object_case anyref (ref $Object)
+             drop br $miss)
+           local.tee $object struct.get $Object $value ref.is_null i32.eqz br_if $miss
+           (block $found (result anyref)
+             local.get $object
+             (block $compact (param (ref $PropertyMap)) (result (ref $PropertyShape))
+               struct.get $PropertyMap $shape br_on_non_null $compact
+               local.get $object struct.get $PropertyMap $size
+               local.get $site i32.load local.tee $slot i32.le_u br_if $miss
+               local.get $object struct.get $PropertyMap $entries local.get $slot
+               array.get $PropertyEntriesArray br_on_null $miss local.tee $property
+               struct.get $Property $key local.get $name i32.ne br_if $miss
+               local.get $property struct.get $Property $flags i32.const 24 i32.and br_if $miss
+               local.get $property struct.get $Property $value br $found)
+             struct.get $PropertyShape $id i32.const 1 i32.add
+             local.get $site i32.load offset=24 i32.ne br_if $miss
+             local.get $object struct.get $PropertyMap $values
+             local.get $site i32.load offset=28 array.get $PropertyValuesArray)
+           {value} return)",
+        value = crate::element_reads::split_value()
+    ))));
+    for instruction in [
+        W::local_get("$target"), W::local_get("$name"), W::local_get("$site"),
+        W::return_call(crate::element_reads::PROPERTY_SPLIT_AT),
+    ] {
         f.add_instruction(instruction);
     }
     f
@@ -1308,6 +1389,61 @@ fn site_paths(module: &mut WatModule, inline_own: bool) -> Result<()> {
     let split_read = true;
     // Whole modules install the paths twice (the runtime's, then their own);
     // the helper is the same in both.
+    // `o.length` (LENGTH_READ_AT, LENGTH_SPLIT_AT): Arrays, then strings
+    // (an own, nonconfigurable data property of both), then the read entry.
+    if module.get_function(LENGTH_READ_AT.trim_start_matches('$')).is_none() {
+        let mut f = WatFunction::new(LENGTH_READ_AT.trim_start_matches('$'));
+        f.add_param("$target", &WasmType::Anyref);
+        f.add_param("$name", &WasmType::I32);
+        f.add_param("$site", &WasmType::I32);
+        f.add_result(WasmType::Anyref);
+        f.add_instruction(W::Identifier(crate::allocator::flat_body(
+            "(block $other
+               (block $array_case (result (ref $Array))
+                 local.get $target
+                 br_on_cast $array_case anyref (ref $Array)
+                 drop br $other)
+               struct.get $Array $length f64.convert_i32_s
+               return_call $new_number)
+             local.get $target ref.test (ref $String)
+             local.get $target ref.test (ref $StaticString) i32.or
+             (if (then local.get $target return_call $fs_primitive_string_length))
+             local.get $target local.get $name local.get $site
+             return_call $fs_read_named_property_at",
+        )));
+        module.add_function(f);
+        let mut f = WatFunction::new(LENGTH_SPLIT_AT.trim_start_matches('$'));
+        f.add_param("$target", &WasmType::Anyref);
+        f.add_param("$name", &WasmType::I32);
+        f.add_param("$site", &WasmType::I32);
+        f.results = vec![WasmType::F64, WasmType::Anyref];
+        f.add_local_exact("$value", WasmType::Anyref);
+        f.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
+            "(block $other
+               (block $array_case (result (ref $Array))
+                 local.get $target
+                 br_on_cast $array_case anyref (ref $Array)
+                 drop br $other)
+               struct.get $Array $length f64.convert_i32_s ref.null any return)
+             (block $not_string
+               (block $string_case (result (ref $String))
+                 local.get $target
+                 br_on_cast $string_case anyref (ref $String)
+                 drop br $not_string)
+               struct.get $String $length f64.convert_i32_s ref.null any return)
+             (block $not_static
+               (block $static_case (result (ref $StaticString))
+                 local.get $target
+                 br_on_cast $static_case anyref (ref $StaticString)
+                 drop br $not_static)
+               struct.get $StaticString $length f64.convert_i32_s ref.null any return)
+             local.get $target local.get $name local.get $site
+             call $fs_read_named_property_at
+             {}",
+            crate::element_reads::split_value()
+        ))));
+        module.add_function(f);
+    }
     if (inline_own || split_read) && module.get_function("fs_read_other_shape_at").is_none() {
         let mut f = WatFunction::new("fs_read_other_shape_at");
         f.add_param("$object", &reference("$Object"));
@@ -1374,7 +1510,20 @@ local.get $object local.get $name local.get $site return_call $fs_read_named_pro
                  )
                  local.get $target local.get $name local.get $site
                  return_call $fs_read_named_property_miss",
-                receiver.split_once("local.get $object local.tee $map").unwrap().0,
+                // Functions (`f.call`, class statics) go to
+                // fs_read_function_at without the general miss's frame and
+                // its tests of other receivers; Arrays and primitives take
+                // the miss.
+                receiver.split_once("local.get $object local.tee $map").unwrap().0
+                    .replace("drop br $miss)", "drop
+                       global.get $fs_lookup_cache_enabled i32.eqz br_if $miss
+                       local.get $name i32.const 0 i32.le_s br_if $miss
+                       (block $function_case (result (ref $Function))
+                         local.get $target
+                         br_on_cast $function_case anyref (ref $Function)
+                         drop br $miss)
+                       local.get $name local.get $site
+                       return_call $fs_read_function_at)"),
                 // A runtime keeps the dictionary entry read in the entry, so
                 // dictionaries (gbemu's large objects) need no second call;
                 // its misses are the runtime's misses, as before the split.
@@ -1440,7 +1589,74 @@ local.get $object local.get $name local.get $site return_call $fs_read_named_pro
                      local.get $target
                      br_on_cast $object_case anyref (ref $Object)
                      drop
-                     ;; The cell's -3 mark proves this name is neither
+                     ;; Strings, Functions, Arrays and other primitives:
+                     ;; fs_read_method_nonobject, out of this body.
+                     local.get $target local.get $name local.get $site
+                     return_call $fs_read_method_nonobject)
+                   local.tee $object struct.get $Object $value ref.is_null i32.eqz br_if $miss
+                   {dictionary}
+                   {direct_holder}
+                   (block $inherited
+                     {}
+                   )
+                   ;; A recorded receiver shape lacks the name, so the
+                   ;; holder cache needs no own-hint test first.
+                   (block $other_shape
+                     {}
+                   )
+                   local.get $object local.get $name local.get $site
+                   return_call $fs_read_method_hint_at
+                 )
+                 local.get $target local.get $name local.get $site
+                 return_call $fs_read_named_property_miss",
+                own("local.get $map struct.get $PropertyMap $values local.get $slot
+                     array.get $PropertyValuesArray return").replace("br_if $miss", "br_if $inherited"),
+                // A shape the cell did not record: fs_read_method_other_shape.
+                inherited.replacen("i32.ne br_if $miss", "i32.ne br_if $other_shape", 1)
+            ),
+        ),
+    ];
+    // fs_read_method_at for a receiver shape its cell did not record: the
+    // own slot hint, then fs_read_method_other_shape. Out of the body so
+    // that the hit paths keep fewer live values.
+    if module.get_function_mut("fs_read_method_hint_at").is_none() {
+        let mut function = WatFunction::new("fs_read_method_hint_at");
+        function.add_param("$object", &reference("$Object"));
+        function.add_param("$name", &WasmType::I32);
+        function.add_param("$site", &WasmType::I32);
+        function.add_result(WasmType::Anyref);
+        function.add_local_exact("$map", reference("$PropertyMap"));
+        function.add_local_exact("$shape", reference("$PropertyShape"));
+        function.add_local_exact("$slot", WasmType::I32);
+        function.add_instruction(W::Identifier(format!(
+            "(block $other
+               local.get $object local.tee $map struct.get $PropertyMap $shape
+               br_on_null $other local.set $shape
+               {own_hint})
+             local.get $object local.get $name local.get $site
+             return_call $fs_read_method_other_shape"
+        )));
+        module.add_function(function);
+    }
+    // fs_read_method_at's non-Object receivers, out of its body so that its
+    // Object paths keep fewer live values.
+    if module.get_function_mut("fs_read_method_nonobject").is_none() {
+        let mut function = WatFunction::new("fs_read_method_nonobject");
+        function.add_param("$target", &WasmType::Anyref);
+        function.add_param("$name", &WasmType::I32);
+        function.add_param("$site", &WasmType::I32);
+        function.add_result(WasmType::Anyref);
+        for (local, ty) in [
+            ("$held", reference("$PropertyMap")),
+            ("$shape", reference("$PropertyShape")),
+            ("$hint", WasmType::I32),
+            ("$property", nullable("$Property")),
+            ("$compact_value", WasmType::Anyref),
+        ] {
+            function.add_local_exact(local, ty);
+        }
+        function.add_instruction(W::Identifier(format!(
+            "                     ;; The cell's -3 mark proves this name is neither
                      ;; length nor an index: a primitive string has no own
                      ;; property to shadow its direct prototype's entry.
                      ;; Read the live entry, so replacements, deletion,
@@ -1473,29 +1689,11 @@ local.get $object local.get $name local.get $site return_call $fs_read_named_pro
                        local.get $target local.get $name local.get $site
                        return_call $fs_read_primitive_holder_at)
                      local.get $name local.get $site
-                     return_call $fs_read_function_at)
-                   local.tee $object struct.get $Object $value ref.is_null i32.eqz br_if $miss
-                   {dictionary}
-                   {direct_holder}
-                   (block $inherited
-                     {}
-                   )
-                   (block $other_shape
-                     {own_hint}
-                     {}
-                   )
-                   local.get $object local.get $name local.get $site
-                   return_call $fs_read_method_other_shape
-                 )
-                 local.get $target local.get $name local.get $site
-                 return_call $fs_read_named_property_miss",
-                own("local.get $map struct.get $PropertyMap $values local.get $slot
-                     array.get $PropertyValuesArray return").replace("br_if $miss", "br_if $inherited"),
-                // A shape the cell did not record: fs_read_method_other_shape.
-                inherited.replacen("i32.ne br_if $miss", "i32.ne br_if $other_shape", 1)
-            ),
-        ),
-    ];
+                     return_call $fs_read_function_at",
+            compact_string = compact_string_holder("$string_miss"),
+        )));
+        module.add_function(function);
+    }
     // The add path after a unit's own receiver test (`local_store_entry`).
     if let Some(stub) = module.get_function_mut("fs_set_property_add_at") {
         let mut function = WatFunction::new("fs_set_property_add_at");

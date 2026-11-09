@@ -45,7 +45,7 @@ pub(crate) const PROPERTY_SPLIT_AT: &str = "$fs_property_split_at";
 /// The Number or the `(0, other)` half of a read's value on the stack, with
 /// `fs_element_other` inline: undefined travels as its marker. (No `;;`
 /// comments in this text: `flat_body` joins it into long lines.)
-fn split_value() -> &'static str {
+pub(crate) fn split_value() -> &'static str {
     "local.set $value
      block $boxed (result (ref $Number))
        local.get $value

@@ -1,12 +1,48 @@
-# runtime-props lane: property and variable access, call protocol
+# runtime-props lane: objects, classes and JSON
 
-Family (integrator, 21:00): property and variable access only: named reads
-and writes (fs_read_named_property_at, set_property_value_at and their
-misses, fs_property_split_at), get_property_or_array_value,
-set_property_or_array_value, get_variable and global reads, method lookup
-(fs_read_method_at). The call protocol moved to runtime-calls and object
-creation/shapes/strings to runtime-alloc; the direct-call commit below was
-finished before the split, and its notes are for runtime-calls.
+Retargeted (integrator, 07:24 2026-11-09): app-json below QuickJS-NG first,
+then app-objects and app-classes, then each toward V8 jitless. The old
+family split (named reads/stores, method and global reads) no longer
+applies; its results stay below.
+
+## app-json (session 7)
+
+`target/props/json/run.sh CLI LABEL` (QJS=1 adds QuickJS-NG) runs each
+phase of bench/workloads/app-json as its own script (drivers
+target/props/json/PHASE-{0,3}.js) and prints instructions per pass, N=3
+minus N=0, one CPU each (20-27). Instructions per pass:
+
+| Phase | QuickJS-NG | session start | now (3683f450) |
+| --- | ---: | ---: | ---: |
+| JSON.parse (plain) | 172.6M | 141.6M | ~106-142M |
+| JSON.parse with reviver | 393.2M | 1,169.7M | 860.8M |
+| JSON.stringify (plain, toJSON) | 260.5M | 318.4M | 305.1M |
+| JSON.stringify with replacer | 359.2M | 897.3M | 854.1M |
+| stringify, indent 2 | 37.2M | 18.9M | 19.0M |
+| stringify, key list | 4.8M | 23.8M | 21.5M |
+| summarize (group/sort) | 17.5M | 25.3M | 17.6-25.3M |
+
+The plain-parse and summarize rows move between runs of the same build
+(GC timing in the drivers' setup); compare reviver/replacer rows only.
+
+Where the replacer and reviver passes go (perf, s7len2):
+- Both run generic JS in src/ecmascript/json.js (`encode`,
+  `internalize`). `encode` and `internalize` run through
+  fs_scalar_fallback / fs_call_scalar_explicit (13% of the replacer pass):
+  they are not scalar-lowered in the runtime build, although the same code
+  in a user script is (fs_scalar_body_encode-3). Cause not found: the units
+  dump (FERROSCRIPT_UNITS_DUMP) has no runtime JS built-ins to inspect.
+- Replacer pass: fs_string_write 12% (template concat 41%, json_quote
+  30%, join 27%), invoke of the replacer, Object.keys, `append` through
+  define_array_data_property.
+- Reviver pass: the parse tree of {value, source, children} nodes,
+  `holder[key]` and `children[key]` keyed reads, a `context` object per
+  primitive, invoke, GC (~10%).
+
+Next for app-json: find why encode/internalize miss scalar lowering;
+then build the replacer pass's output without per-member templates
+(push key, separator and value pieces, or a Wasm string builder), and the
+reviver's tree without a node object per primitive.
 
 ## Measuring
 
@@ -15,19 +51,15 @@ runs the 20-workload fixed-work matrix on CPUs 20-29 with the runtime
 precompiled. Exact process instructions (`perf stat`) are the metric; the
 per-helper columns come from 997 Hz instruction sampling.
 
-**Sampling caveat.** Per-helper attribution needs thousands of samples;
-skid piles samples on stall points, and for small workloads helper deltas
-of a few hundred M are noise (even between runs of one binary). Judge by
-exact process counts. The loop strips `FERROSCRIPT_*` variables from the
-workloads' environment, so experiment switches must be compiled in.
-`FERROSCRIPT_UNITS_DUMP=DIR` (an existing directory, with a fresh
-`FERROSCRIPT_CACHE_DIR`) writes each compiled unit's WAT;
-`objdump -d --disassemble='wasm[0]::function[N]::NAME'` on the precompiled
-runtime `.cwasm` (it carries symbols) shows Cranelift's code.
-Micro tools under target/props (not committed): `micro.sh LABEL js N`,
-`prof2.sh LABEL WORKLOAD` (perf-map profile), `offsets.py`, `callers.py`,
-`steady.py PROBE CPU names` (the Zoo tiering gate with a runtime-loop
-`tier0_steady`). Use absolute FERROSCRIPT_CACHE_DIR paths.
+Per-helper sampling is noisy for small workloads (skid piles samples on
+stall points); judge by exact process counts. The loop strips
+`FERROSCRIPT_*` from workloads, so switches must be compiled in.
+`FERROSCRIPT_UNITS_DUMP=DIR` (with a fresh `FERROSCRIPT_CACHE_DIR`) writes
+units' WAT; `objdump -d --disassemble='wasm[0]::function[N]::NAME'` on the
+precompiled runtime `.cwasm` (several per dir; pick the one with the
+symbol) shows Cranelift's code. Tools under target/props (not committed):
+`micro.sh LABEL js N` (instructions per iteration), `prof2.sh LABEL
+WORKLOAD [period]`, `offsets.py`, `callers.py`, `steady.py`.
 
 ## Results (exact instructions, fixed-work matrix)
 
@@ -54,44 +86,41 @@ Micro tools under target/props (not committed): `micro.sh LABEL js N`,
 | 433d1a7c | functions under 700 instructions with 8+ split/store loop sites take all loop sites inline; dictionary-marked inline stores call set_property_value_miss directly | plb-nbody -4.83%, gbemu -1.71%, box2d -1.13%, splay -0.15%, crypto -0.15% |
 | 1bb2391d | inline reads at sites without a recorded own shape: a dictionary's entry hint inline | gbemu -4.29%, typescript -0.97%; page +0-0.17% (compile) |
 | a2522bd4 | inline stores at dictionary-marked sites: the entry hint store inline | gbemu -1.77%; plb-nbody +0.16% |
+| c2d5d63a | fs_read_method_at: non-Object receivers tail-call `fs_read_method_nonobject` (smaller body) | deltablue -0.73%, richards -0.61%, typescript -0.24%; pdfjs +0.17%, raytrace +0.11% |
+| 56252f22 | fs_read_method_at: holder cache before the own hint; unrecorded shapes tail-call `fs_read_method_hint_at` | deltablue -1.07%, richards -0.10%, typescript -0.07% |
+| bf59f047 | unit-local split entry `$fs_unit_split_at` (own hit, dictionary hint, split inline) for small functions; not tier-up batches | raytrace -1.63%, gbemu -0.86%, typescript -0.68% |
+| 9d4745bf | Function holders (Function.prototype, parent classes) get a hint in fs_read_function_at (mark -7; -8 when the holder lacks the name) | raytrace -10.3%, typescript -2.0%, box2d -1.3%, deltablue -0.85%; `f.apply` read 1,083 -> 527 |
+| 6855aae5 | runtime read entry tail-calls fs_read_function_at for Function receivers | box2d -2.54%, raytrace -1.34%; regexp +0.32%, pdfjs +0.19% (strings' length paid the test) |
+| a440cb5c | `o.length` sites: fs_length_read_at / fs_length_split_at (Arrays, strings; no box for split reads) | deltablue -3.23%, regexp -3.19%, typescript -2.72%, pdfjs -2.10%, page -0.95% |
+| a3524766 | `typeof x === "kind"` compiles to fs_typeof_is (oxc frontend) | page -1.34%, pdfjs -1.07%, earley-boyer -0.66%; replacer pass -5% |
+| 3683f450 | reviver walk: CreateDataProperty fast paths (no descriptor object) | reviver pass -24%; gbemu -0.63%; page +0.17%, code-load +0.17% |
 
-### Sessions 1-3 in brief
+### Design in brief
 
 - get_variable: only `with` or an eval in the script function itself bails
-  the whole script (tests/js/eval-scoped-global-names.js). Global readers
-  (src/global_records.rs): hit only, miss through a funcref.
+  the whole script. Global readers (src/global_records.rs): hit only, miss
+  through a funcref.
+- Units import the runtime's entries, which Wasmtime never inlines across
+  modules. Loop sites of large functions (700+ WAT instructions,
+  `global_records::INLINE_CALLER_SIZE`) take global reads, named reads and
+  stores inline (`src/lookups.rs inline_loop_reads`); small functions call
+  the unit-local `$fs_unit_read_at` / `$fs_unit_store_at`, which Wasmtime
+  inlines. Tiered programs' program units do not take them (compile cost);
+  their tier-up batches do. Store sites get a dictionary mark from
+  set_property_value_miss (cell offset 24 = -1). Inline sites are AST
+  instructions (raw WAT makes `local_slots` treat the function as opaque);
+  no `;;` comments inside `flat_body` input.
 - Cranelift saves callee-saved registers for the whole function (no
   shrink-wrapping), so cold paths with many live values tax every hit.
 
-### Session 3: units call the runtime across modules
-
-Units import the runtime's entries, which Wasmtime never inlines across
-modules. Loop sites of large functions (700+ WAT instructions,
-`global_records::INLINE_CALLER_SIZE`) take global reads, named reads and
-stores inline (`src/lookups.rs inline_loop_reads`); small functions call
-the unit-local entries `$fs_unit_read_at` / `$fs_unit_store_at`, which
-Wasmtime inlines (own hit, dictionary entry hint, else the runtime's).
-The program unit of a tiered program does not take them (page +2.3%
-compile); its tier-up batches do (session 4). Store sites get a
-dictionary mark from set_property_value_miss (cell offset 24 = -1).
-Raw WAT in unit functions makes `local_slots` treat the whole function as
-opaque, so inline sites are AST instructions. `flat_body` joins lines: no
-`;;` comments in its input (the text path fails to parse).
-
 ## Measured, not landed
-- **First values array sized from the transition chain** (session 4):
-  5-/7-field micros -7%/-13%, but typescript +8k faults and earley-boyer
-  +3.4% (exact length) or typescript +3.5% (rounded sizes). Needs a
-  per-constructor record of final sizes (runtime-alloc's area).
-- **call_ref to fs_compact_value from site paths**: the call protocol
-  treats an unknown `call_ref` as entering code (typescript +3.6G); raw
-  `call_ref`s in runtime code need `call_protocol::enters_code`.
-- **Runtime entry splits** (hit-only entries tail-calling the full body):
-  Cranelift still saves 4-5 registers in the small entries (raytrace
-  +2%, gbemu up to +10.5%).
-- **Unit-local method entry**: richards -1.4%, but deltablue +0.9%,
-  raytrace +0.8%, nbody +1.2% (most method sites take other paths).
-- **Session 5 policy variants**: see Session 5 notes.
+- First values array sized from the transition chain: micros -7%/-13%,
+  typescript +8k faults / +3.5%; needs a per-constructor size record.
+- `call_ref` from runtime site paths: the call protocol treats it as
+  entering code (typescript +3.6G) unless `call_protocol::enters_code` knows.
+- Runtime entry splits of named reads, a unit-local method entry, an
+  fs_read_method_at entry split, an add-path grow split: each won on one or
+  two workloads and lost 1-10% elsewhere (register saves in small entries).
 
 ## Evidence for a Wasmtime lane (not changed here)
 
@@ -102,62 +131,20 @@ opaque, so inline sites are AST instructions. `flat_body` joins lines: no
   heap base and expected type id reloaded from vmctx, no fused branch).
 - Small functions with a tail call still save rbx, r12-r15.
 
-## Slow checks (02:30, release build of c12f86ee)
-
-Exact instructions against the main probe: mandreel -24.8%, richards
--18.3%, earley-boyer -15.0%, deltablue -10.1%, gbemu -9.3%, box2d -6.4%,
-typescript -6.0%; splay +0.8%, nbody +1.0%. The page is bimodal (~450M or
-~455M in any build): compare repeated runs, not one.
-
 ## Coordination notes
 
-- runtime-arrays: typed-array element reads cost ~320 instructions each
-  (above); fs_get_numeric_index / fs_typedarray_get_f64_fast top mandreel.
 - Tier 0 leaks a `var` from an eval inside a strict class computed key
-  (`--tiered` prints 42 for the K case that script mode gets right as 2).
-  Pre-existing; not in this family.
+  (pre-existing).
 
-## Session 5 notes (2026-11-09)
+## Notes (session 7)
 
-Session total vs its start (906032d0, exact, fixed-work matrix): gbemu
--7.60%, plb-nbody -4.67%, box2d -3.51%, typescript -0.94%, splay -0.21%,
-crypto -0.16%; raytrace +0.05%, page flat (5 reps: 449.9M, its low mode).
-The ad1050af tiering-gate failure (richards +13.4%) was fixed by 2b655fc3:
-richards eager vs tier 2 is -0.00% at HEAD, deltablue +0.24%, raytrace
-+0.43%, splay +0.95%, crypto -0.03%.
-
-- **Integrator:** `steady.py` navier-stokes fails with "1 compilations
-  inside the steady window" at HEAD *and* at the session start (906032d0,
-  runtime-loop `tier0_steady`). Pre-existing, from the trunk merge.
-- Wasmtime's inliner stops at caller + callee > 2,000 CLIF values, so a
-  medium function with many loop sites (nbody's `advance`, ~400 WAT
-  instructions, 33 sites) called most unit entries out of line. Gate by
-  split/store sites only: counting plain reads cost earley-boyer/gbemu
-  +0.5% (polymorphic misses); inlining only splits/stores *grew* the
-  function so Wasmtime inlined fewer of the rest (nbody +2.65%, splay
-  +0.34%): when a function goes inline, all its loop sites must.
-- Routing inline misses or large functions' other sites through the unit
-  entries (`local_site_calls` on inline blocks) was worse (splay +0.76%,
-  raytrace +0.32%): the entry repeats the own test.
-- gbemu's hot loops (function-998, -967) run on the dictionary-mode
-  emulator object; `perf record --call-graph fp --user-callchains` with
-  the perf-map shim attributes callers (target/props/callers.py).
-- The tarnik AST has no `br_on_cast`: inline sites pay `ref.test` +
-  `ref.cast` (~20 instructions per type test pair).
-- Perf-gate output size is `ferroscript compile` (whole program): these
-  unit-path changes leave it byte-identical.
-
-## Next
-
-1. gbemu: fs_read_named_property_at is still 1.1G (14%); the rest comes
-   from sites with a recorded own shape that see the dictionary (the
-   inline test misses at the shape) and from small functions'
-   fs_unit_read_at tail calls. set_property_value_miss 5.6%.
-2. Add path cost (raytrace 16.5%, earley-boyer 13.3% self in
-   fs_set_property_add_at): split the grow/allocation path out.
-3. fs_read_method_at monomorphic hit (~85 instructions): deltablue 17.7%,
-   richards 13.7%.
-4. Split reads in small functions call the imported fs_property_split_at
-   (no unit-local split entry); a local one inlined by Wasmtime may help
-   small numeric functions (spectral-norm/raytrace style).
-5. Zoo scores and a release build were not run this session.
+- Inlined tail callees: Wasmtime inlines small `return_call` targets, so a
+  dispatch helper that tail-calls several small runtime functions grows
+  and saves rbx/r12-r15 on every path (a 0x8d-byte helper became 0xd40).
+  Tail-call only large functions from hot dispatchers.
+- A unit-local entry that grows a small JS function past the 250-size
+  callee ceiling stops that function being inlined into its callers
+  (`o.x + i` micro +14 with the first split entry).
+- Integrator's family items left (old brief): gbemu's dictionary reads,
+  the first add's values allocation (runtime-alloc), Zoo scores and a
+  release build not run since session 4.

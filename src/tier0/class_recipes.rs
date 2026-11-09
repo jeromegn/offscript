@@ -124,7 +124,8 @@ fn shape(body: &[W], key: &mut String, constants: &mut Vec<(i32, bool)>, kinds: 
             W::Call(name) if matches!(name.as_str(), "$fs_read_named_property" | "$fs_get_call_property"
                 | "$set_property_value" | "$fs_read_named_property_at" | "$fs_read_method_at"
                 | "$set_property_value_at" | "$fs_local_string_method_at"
-            | "$fs_property_split" | "$fs_property_split_at") => return false,
+            | "$fs_property_split" | "$fs_property_split_at"
+            | "$fs_length_read_at" | "$fs_length_split_at") => return false,
             other => { write!(key, "{other:?};").unwrap(); }
         }
     }

@@ -3,6 +3,9 @@ var JSON = {};
 JSON.parse = (function () {
   var invoke = __es.invoke;
   var defineDataProperty = __es.json_define_data_property, parseText = __es.json_parse;
+  // CreateDataProperty fast paths: an Array's element, or an existing own
+  // default data property of a plain Object (false: not done, define it).
+  var tryDefineElement = __es.try_define_array_data_property, tryRedefine = __es.json_redefine_data_property;
   var objectKeys = Object.keys;
   var defineProperty = Reflect.defineProperty, deleteProperty = Reflect.deleteProperty;
   var arrayIsArray = Array.isArray;
@@ -35,7 +38,7 @@ JSON.parse = (function () {
           var replacement = internalize(current, index, child);
           if (replacement === undefined) {
             deleteProperty(current, index);
-          } else {
+          } else if (!tryDefineElement(current, i, replacement)) {
             defineProperty(current, index, {value: replacement, writable: true, enumerable: true, configurable: true});
           }
         }
@@ -47,7 +50,7 @@ JSON.parse = (function () {
           var replacement = internalize(current, property, child);
           if (replacement === undefined) {
             deleteProperty(current, property);
-          } else {
+          } else if (!tryRedefine(current, property, replacement)) {
             defineProperty(current, property, {value: replacement, writable: true, enumerable: true, configurable: true});
           }
         }
