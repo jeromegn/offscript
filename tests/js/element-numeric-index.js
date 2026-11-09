@@ -6,7 +6,7 @@ function check(actual, expected, label) {
 var numeric = [1.25, -0, NaN, Infinity, -Infinity];
 for (var i = 0; i < numeric.length; i++) check(read(numeric, i), numeric[i], 'numeric Array');
 var object = {}, symbol = Symbol('value');
-var mixed = [object, symbol, null, undefined, 'text', 7];
+var mixed = [object, symbol, null, undefined, 'text', 7, false, true, 3, 0n];
 for (var i = 0; i < mixed.length; i++) check(read(mixed, i), mixed[i], 'boxed identity');
 check(read(numeric, -0), 1.25, 'negative zero index');
 check(read(numeric, 0.5), undefined, 'fractional index');

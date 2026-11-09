@@ -148,11 +148,14 @@ Splay still spends ~1.7G sampled instructions in two mark-compact routines. Prop
 Next: add/pair arithmetic, generated-helper counts across dynamic units and diagnostic shared-memory services; fixed-memory/GC work remains with its owners.
 Integration: merged test262/trunk for the current numbers session; retained this lane report.
 
-## Runtime arrays: kind-first storage dispatch
+## Runtime arrays: storage dispatch and fixed-view lengths
 
 | Change | Before G | After G | Isolated effect |
 | --- | ---: | ---: | ---: |
+| 73a44634: kind-first GC storage dispatch | 238.576948 | 238.411141 | -0.069% |
+| 7cdff362: fixed attached-buffer view length | 238.411141 | 238.396053 | -0.006% |
+| Boxed Array hole cast branches | 238.396053 | 238.374228 | -0.009% |
 
-
-Gameboy -1.60%, PdfJS -0.75%; Array/Float64/linear controls flat. Core Wasm/native text size unchanged.
+Gameboy -1.60%, PdfJS -0.75% from storage dispatch. Fixed-length micros improve 0.63–0.74%.
+Native text size unchanged; length/hole shortcuts add about 72 core Wasm bytes. No new allocations or retained state.
 [Runtime arrays report](runtime-arrays.md) contains the matrix, top 50 and correctness evidence.

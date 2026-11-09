@@ -8,12 +8,13 @@ Runtime-loop host profile; runtime/units primed untimed. Instructions:u, CPUs 20
 | Change | Before G | After G | Isolated effect |
 | --- | ---: | ---: | ---: |
 | 73a44634: kind-first GC storage dispatch | 238.576948 | 238.411141 | -0.069% |
-
-| Fixed attached-buffer view length | 238.411141 | 238.396053 | -0.006% |
+| 7cdff362: fixed attached-buffer view length | 238.411141 | 238.396053 | -0.006% |
+| Boxed Array hole cast branches | 238.396053 | 238.374228 | -0.009% |
 
 Byte and 32-bit views skip irrelevant backing-type tests; mismatched/reinterpreted storage keeps the general fallback.
-No added allocations, copies, caches, roots or object fields. Kind dispatch keeps core Wasm/native text sizes unchanged; length shortcut adds 22 Wasm B, native text remains 8,593,408 B.
+No added allocations, copies, caches, roots or object fields. Kind dispatch keeps core Wasm/native text sizes unchanged; length shortcut adds 22 Wasm B, hole checks add another 48 Wasm B before the two formatting nops; native text remains 8,593,408 B.
 Read micros (200k operations, three reps): small byte -2.07–2.18%; Int32 -1.04–1.11%.
+Boxed cell read/write micros (600k): -0.70–0.88% for object, boolean and undefined values.
 Boxed store micros (600k): small byte -1.42%; Int32 -0.72%. Array, Float64 and large-linear read controls flat.
 All 20 matrix outputs match. Small-GC improvements mainly benefit Gameboy/PdfJS; zlib remains dominated by fused linear accesses.
 
@@ -112,7 +113,9 @@ Storage-dispatch library suite: 473 passed, 22 ignored. No Test262 runner invoke
 Length shortcut: eight focused default/unoptimized module variants and eight fresh-cache encode-checked threshold-2 variants pass.
 Fixed-buffer length micros: -0.63–0.74%; resizable controls +0.07–0.08%. Detached and shared fallbacks unchanged.
 All 20 length-shortcut matrix outputs match; Gameboy -0.074%, aggregate -0.006% (too small for a broad speed claim).
-Remaining: unboxed store dispatch; release build/matrix; page/private memory and preparation probes; refreshed Zoo scores.
+Rejected unboxed typed-first stores: aggregate -0.281%, but Navier +2.88%, Crypto +1.45%, ordinary Array micro +1.05–1.27%.
+Hole check: eight default/unoptimized module variants pass. Legacy whole-module EH formatting needs a nop separator; the initial trial failed compilation and the corrected form passes.
+Remaining: release build/matrix; page/private memory and preparation probes; refreshed Zoo scores.
 Previous session: int32 dispatch and boxed numeric Array stores reduced fixed-work instructions 1.735%.
 Last complete release/QuickJS comparison: Gameboy 1.01x, zlib 0.82x, CodeLoad 0.02x; timing is noisy on the shared host.
 No RSS improvement is inferred from reduced dynamic instruction traffic.

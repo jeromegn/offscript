@@ -29,6 +29,19 @@ const WORD_NUMBER: &str = "local.get $flags i32.const 64 i32.and
      if local.get $word f64.convert_i32_s return end
      local.get $word f64.convert_i32_u return";
 
+/// Test the immediate hole sentinel in a boxed Array cell. Cast branches
+/// keep the successful i31 reference; heap objects and undefined need no
+/// second null/tag check or helper result materialization. The trailing nop
+/// keeps a following branch off a new legacy-EH formatter line; it emits no
+/// native instruction.
+const BOXED_HOLE_TEST: &str = "block $fs_boxed_hole (param anyref) (result i32)
+    block $fs_boxed_i31 (param anyref) (result (ref i31))
+      br_on_cast $fs_boxed_i31 anyref (ref i31)
+      drop i32.const 0 br $fs_boxed_hole
+    end
+    i31.get_u i32.const 3 i32.eq
+  end nop";
+
 /// The fixed-length element paths of `fs_typedarray_get_f64_slow` and
 /// `fs_typedarray_set_f64_slow` (non-BigInt kinds; callers rule BigInt out),
 /// each storage tested once: linear storage of every element size but
@@ -356,7 +369,7 @@ fn numeric_index_read(module: &mut WatModule) -> Result<()> {
                  br $number_result
                end
                local.get $array struct.get $Array $array local.get $i array.get $AnyrefArray
-               local.tee $value call $is_empty br_if $hole
+               local.tee $value {BOXED_HOLE_TEST} br_if $hole
                local.get $value return
              end
              local.get $array call $fs_array_plain_hole_safe
@@ -570,7 +583,7 @@ fn numeric_index_store(module: &mut WatModule) -> Result<()> {
            end
            local.get $i local.get $array struct.get $Array $length i32.ge_u br_if $miss
            local.get $array struct.get $Array $array local.tee $data
-           local.get $i array.get $AnyrefArray call $is_empty
+           local.get $i array.get $AnyrefArray {BOXED_HOLE_TEST}
            if
              local.get $array call $fs_array_plain_hole_safe i32.eqz br_if $miss
            else
