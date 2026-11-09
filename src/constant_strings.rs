@@ -114,6 +114,7 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
         visit(module, &body, &mut counts, Some(&pool));
     }
     memory_kind(module);
+    memory_write(module);
     // Use the dynamic primitive representation for indexed ASCII characters:
     // charCodeAt/to_string can then read them without allocating a converted
     // String plus backing array on every access. These private arrays are only
@@ -241,6 +242,42 @@ fn memory_kind(module: &mut WatModule) {
             end
         end
         local.get $bits i32.const 128 i32.ge_u
+    "#))]);
+}
+
+/// Copy UTF-16 from linear memory with an advancing source address and a
+/// bottom-tested loop instead of two indexed addresses and a separate test. The positive
+/// count guard permits a bottom-tested loop; both addresses still wrap as i32
+/// exactly as in the scalar source, and array/memory bounds remain checked.
+fn memory_write(module: &mut WatModule) {
+    if module.is_frozen("fs_string_write_memory") { return; }
+    let Some(helper) = module.get_function_mut("fs_string_write_memory") else { return; };
+    helper.add_local_exact("$fs_copy_bytes", T::r#ref("$StringBytes"));
+    helper.add_local_exact("$fs_copy_chars", T::r#ref("$StringChars"));
+    helper.set_body(vec![W::Identifier(crate::allocator::flat_body(r#"
+        local.get $count i32.const 0 i32.le_s if return end
+        local.get $output ref.test (ref $StringBytes)
+        if
+            local.get $output ref.cast (ref $StringBytes) local.set $fs_copy_bytes
+            loop $fs_copy_bytes_loop
+                local.get $fs_copy_bytes local.get $at local.get $i i32.add
+                local.get $offset i32.load16_u array.set $StringBytes
+                local.get $offset i32.const 2 i32.add local.set $offset
+                local.get $i i32.const 1 i32.add local.tee $i
+                local.get $count i32.lt_s
+                br_if $fs_copy_bytes_loop
+            end
+            return
+        end
+        local.get $output ref.cast (ref $StringChars) local.set $fs_copy_chars
+        loop $fs_copy_chars_loop
+            local.get $fs_copy_chars local.get $at local.get $i i32.add
+            local.get $offset i32.load16_u array.set $StringChars
+            local.get $offset i32.const 2 i32.add local.set $offset
+            local.get $i i32.const 1 i32.add local.tee $i
+            local.get $count i32.lt_s
+            br_if $fs_copy_chars_loop
+        end
     "#))]);
 }
 

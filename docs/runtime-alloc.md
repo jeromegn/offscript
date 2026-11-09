@@ -1,149 +1,79 @@
 # Runtime allocation and strings lane
 
-## Delivered
+Baseline: merge defc2723, integrating trunk and retaining both lanes' evidence.
+Earlier delivered string/allocation wins remain in git history and runtime-perf.md.
+No ABI or dynamic-unit format changes. No Test262 run.
 
-Current baseline: merge defc2723 (trunk integrated; both lanes’ evidence retained).
-The previous string batch is recorded below; current-session receipts use alloc-s6-*. All changes stay in allocation/string helpers; earlier wins remain
-in git history. No runtime ABI or unit-format change.
+## Current changes
 
-| Commit | Change | Isolated evidence |
-| --- | --- | --- |
-| e999a21e | Bulk substring copies above four units | RegExp -0.4265%; 5/8/16-unit probes -5.78/-11.96/-24.92% |
-| 86bcaeb5 | Share small byte slices within the exact-copy allocation bucket | 10k matches remove 10k allocations / 240–320k live B |
-| fc34fd2f | Reuse compact interned names within that same physical-size bound | 10k 71-unit names remove 20k allocations / 1.2M live B |
-| d5a3c653 | Skip speculative bytes for leading-wide UTF-16 | 10k results remove 10k temporary arrays; live data unchanged |
-| e09babff | Reuse the width probe and seed byte unit zero | Another 0.6–8.7% fewer instructions in width probes |
+| Commit/change | Isolated evidence |
+| --- | --- |
+| f4d25ea1: share small UTF-16 slices within the exact-copy allocation bucket | Matching probes -22.9–31.0%; 10k slices remove 10k arrays / 240–320k live B |
+| 0041d904: seed unit zero of tiny same-width copies | Four-unit byte/wide probes -0.55/-0.45%; Splay -0.017%, RegExp -0.012% |
+| Advancing UTF-16 source, bottom-tested memory-copy loop | Splay -0.214%, RegExp -0.046%; 8–129-unit literal-copy probes -0.29–3.12% |
 
-## Current session: bounded UTF-16 slice sharing
+Own runtime-loop binaries, runtimes prepared untimed, units primed. Three
+instruction counts on CPUs 20–29 for selected changes, two for the full slice
+matrix. Host is shared; instruction counts are the primary speed metric.
 
-Small wide slices now share their immutable backing only when it occupies the
-same eight-byte GC allocation bucket as an exact copy. Narrowable slices retain
-the Latin-1 conversion. No new cache, allocation, ABI, or retained-capacity bound.
-At 50k held slices, matching source lengths 3/4/7/8/16/31 reduce process
-instructions 22.9–31.0%; adjacent nonmatching lengths add 0.16–0.17%.
-10k held results remove exactly 10k arrays and 240k (length 3/4) or 320k
-(length 7/8) live bytes. Nonmatching lengths 5/9 are unchanged.
-The full matrix is effectively flat: 249.5153 -> 249.5060G (-0.0037%);
-Splay unchanged, RegExp +0.0089%, page -0.175%, startup -0.030%. Native text
-and cwasm sizes are unchanged; portable runtime +31 B. Splay removes 91
-arrays with unchanged live bytes; binarytrees allocations/live bytes unchanged.
-Whole-module regressions pass both variants; threshold-2 corpus passes both
-variants (six interpreter entries / two compiled bodies). No Test262.
-Artifacts: alloc-s6-base, alloc-s6-wide-slices, alloc-s6-wide-micro-{before,after},
-s6-wide-census under target/runtime-loop-work.
+| Change | Splay | RegExp | TypeScript | Page | Startup |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Wide slices | unchanged | +0.0089% | +0.0002% | -0.175% | -0.030% |
+| Tiny copies | -0.017% | -0.012% | flat | +0.57% | +0.04% |
+| Memory-copy loop | -0.214% | -0.046% | -0.0048% | -1.14% | +0.029% |
 
-Tiny same-width copies now seed unit zero before the remaining loop (the helper
-already proves count > 0). Four-unit byte/wide probes improve 0.55/0.45%; Splay
--0.017%, RegExp -0.012%, native text/cwasm unchanged. Allocation paths unchanged.
-Rejected: a bounded literal-copy cache improves 32–128-unit probes 11–44% but
-regresses short copies and Splay +0.40%; prototype removed.
+Page tier scheduling varies; those sub-percent/tiny millisecond effects do not
+establish a page speed win. Full slice matrix: 249.5153 -> 249.5060G (-0.0037%).
+The loop native body is 411 -> 444 B, with a conditional backedge and one fewer
+source-address operation per unit. Total native text 8,572,928 -> 8,577,024 B;
+cwasm 12,255,824 -> 12,259,920 B. Portable runtime -3 B for that loop change.
+Tiny copies grow their helper 205 B within unchanged total text/cwasm pages.
 
-## Previous batch: fixed-work instructions
+## Allocation, layout and retention
 
-Own binaries, runtimes prepared untimed, unit caches primed; two counts on
-CPUs 20–29. All 15 Zoo scripts (17 scores), three PLB kernels, page/startup
-complete. Host is shared. Full matrix and top 50: [runtime-perf.md](runtime-perf.md).
+Wide sharing first proves that the slice cannot narrow to Latin-1. Its source
+backing must fit the exact copy's eight-byte GC bucket, so sharing retains no
+additional physical bytes. Views never own append capacity; appends leave all
+existing units unchanged. General width/retention/copy fallbacks remain.
 
-| Workload | Own baseline G | Final fast G | Isolated change | Release/main change |
-| --- | ---: | ---: | ---: | ---: |
-| gbemu | 9.411910 | 9.411907 | -0.000% | -3.469% |
-| regexp | 4.416642 | 4.394414 | -0.503% | -1.556% |
-| splay | 4.983154 | 4.983741 | +0.012% | +3.844% |
-| page | 0.447867 | 0.447741 | -0.028% | -0.844% |
-| startup | 0.026887 | 0.026845 | -0.157% | +0.325% |
-| Aggregate | 252.152750 | 252.131031 | -0.00861% | -6.466% |
+Whole-module diagnostic census, 10k held results:
 
-The isolated aggregate is effectively flat. Release/main includes inherited
-changes (frozen main CLI SHA256 prefix 7093ff1356d68339). Page tiering is
-scheduler-sensitive; sub-percent page changes are not established speed wins.
-Final runtime Wasm/native text match iteration/release, as do all 20 common
-unit Wasm files and 38 native unit text sections. Native text 8,589,312 B and
-cwasm 12,272,208 B stay unchanged; portable Wasm +165 B to 1,572,445 B.
-
-## Allocation and memory
-
-Separate whole-module censuses count allocation operators and live objects
-after GC; benchmark RSS comes from normal, uninstrumented CLI processes.
-10k small matching slices remove one 24/32-byte backing each. 10k padded
-six-unit keys remove two allocations / 56 B each; 71-unit names remove two /
-120 B each. Width-32 static slices remove a temporary 48-byte array each.
-The final load-reuse change keeps focused wide/late-wide allocation/live totals
-unchanged. Splay remains about 5.1299M allocations / 340,608 live B (17-allocation
-diagnostic variation); binarytrees remains 347,350 / 239,240. Page stays near
-114,990 allocations / 2.897 MB live, with 8 B diagnostic variation.
-
-Five alternating runs, ready runtime and warm units, CPU 28; corrected small
-spawnrss parent, median RSS/faults. Each row isolates its corresponding helper.
-
-| Held workload | RSS KiB before / after | Faults before / after |
+| Wide source length | Allocations before / after | Live bytes before / after |
 | --- | ---: | ---: |
-| small-3 | 41884 / 32616 | 6195 / 4969 |
-| small-13 | 43020 / 32728 | 6450 / 4971 |
-| name-wide-72 | 62644 / 48164 | 12325 / 7188 |
-| name-wide-128 | 74332 / 49036 | 15271 / 7193 |
-| wide-held-512 | 50400 / 44612 | 7682 / 6788 |
+| 3 | 46,488 / 36,488 | 842,584 / 602,584 |
+| 4 | 46,488 / 36,488 | 842,584 / 602,584 |
+| 5 (nonmatching) | 46,488 / 46,488 | 842,592 / 842,592 |
+| 7, 8 | 46,488 / 36,488 | 922,592 / 602,592 |
+| 9 (nonmatching) | 46,488 / 46,488 | 922,600 / 922,600 |
 
-Those focus results precede only the final load reuse, whose allocation paths
-are unchanged. Standard-workload fixed memory remains effectively flat. The
-matching-profile page samples were 63,836 -> 63,892 KiB private; final release
-versus main, default ready cache and cold units, sampled page private peaks
-are 62,908 -> 64,928 KiB (least of five); this ~2 MiB difference is noisy.
+Splay removes 91 arrays (5,129,891 -> 5,129,800), same 340,608 live B.
+Binarytrees10 remains 347,350 allocations / 239,240 live B; page remains 114,990
+allocations, 2,897,248 -> 2,897,256 live B (8 B diagnostic variation).
+The copy-loop changes add no allocation operators, copied units, roots, cache,
+or retained capacity. These are allocation/live-data results, not process RSS.
 
-## Tradeoffs, preparation and QuickJS
+## Validation and rejected experiments
 
-At 100k held matching small slices, instructions fall 4.1–6.4%; nonmatching
-small slices add 0.1–0.2%. Interned-name probes (five counts, 50k objects):
-ASCII 71 units -0.25%, wide 71 units +2.35%, wide 127 units -16.64%. GC host
-work explains the wide-71 tradeoff despite fewer allocations; adjacent
-nonmatching names add 0.3–0.5%. Standard matrix behavior stays flat.
-Combined UTF-16 changes save about 9–56% for leading-wide static slices and
-up to 6.3% for late-wide; ASCII length two is flat, length 512 improves 3.7%.
-Native inspection: copy loops lose stack reloads, byte loop 24 -> 23 assembly
-lines and wide loop 20 -> 18; helper text grows 18 B within unchanged pages.
+Wide/tiny regressions pass both whole-module variants. Encode-checked threshold-2
+corpus: six cases, 340 interpreter entries / 166 compiled bodies, no failures.
+The first memory-loop variant passes eight cases / 346 entries / 168 bodies;
+current loop validation and final release/memory/matrix checks are in progress.
 
-Three ready-runtime preparation counts versus frozen main:
-* startup: 0.060984 -> 0.061042G (+0.095%).
-* base: 0.933392 -> 0.933630G (+0.025%).
-* typescript: 1.351620 -> 1.351399G (-0.016%).
+Rejected: a 64-entry, second-use literal-copy cache helps 32–128-unit probes
+11–44%, but regresses short copies 1–3% and Splay 0.40%. No cache ships.
+A first advancing-destination loop is flat on ASCII and 0.4–3.2% slower on wide
+copies: native code needs extra destination-address calculations. Keeping the
+indexed destination fixes it. Both prototypes remain only in target receipts.
 
-Final instruction head-to-head, three runs on CPU 28; least RSS, median faults.
-Runtime ready, page units cold. The first cold-page attempt included a runtime
-compile and was discarded; these rows explicitly prime the runtime untimed.
+## Remaining costs and artifacts
 
-| Workload | Instructions G F / Q | RSS MiB F / Q | Faults F / Q |
-| --- | ---: | ---: | ---: |
-| base | 0.9335 / 1.6175 | 59.2 / 35.0 | 9936 / 8558 |
-| typescript | 1.3518 / 2.2924 | 80.8 / 66.2 | 17018 / 16594 |
-| page | 1.1486 / 1.6570 | 65.5 / 35.0 | 11335 / 8607 |
+QuickJS RSS/fault targets remain open. Fixed runtime/code residency and GC
+policy are larger levers than these uncommon string allocations. Binarytrees
+still pays for a 24-byte two-reference backing per node; inline fields require
+coordinating layout and property access (estimated net 16 B/node traffic saving,
+not an RSS result). Broad empty pooling and smaller capacities previously hurt
+page/append workloads. Late-wide memory strings still allocate speculative bytes.
 
-Seven-run wall medians on leased CPU 15: page 0.166s F / 0.196s Q.
-Shared-host timing is unstable; the prior QuickJS 0.155s remains relevant.
-Zoo scores and version labels are in runtime-perf.md. Timed Zlib was stopped
-after multi-minute sampling; its full fixed-work instruction count passes.
-Gameboy initially looked -12.6%; final repeat versus main is +3.54%, Box2D
-+0.40%. Identical own-baseline Gameboy runs ranged 3,091–8,230; no causal
-wall-speed regression is established. Own Richards repeat -0.05%, Mandreel +2.35%.
-
-## Correctness, audit and remaining work
-
-Final code: 474 lib tests pass / 22 ignored; eight focused whole-module variants,
-eight encode-checked threshold-2 cases and eight independently linked inf cases
-pass. Counter coverage is 19/20: spectral-norm lacks diagnostic SharedArrayBuffer
-support; its ordinary CLI run passes. Generated dynamic-unit-local entries are
-lower bounds. No Test262 run. agents.py check and diff check pass.
-
-Sharing retains no larger physical backing than an exact copy. Owners append
-beyond existing string lengths; views never gain ownership. Interned primitive
-identity is unobservable; exact names keep their old early return. General
-width/retention/copy fallbacks remain. No new cache, root, host crossing, or
-unbounded retention. Late-wide input still allocates speculative byte storage.
-
-The QuickJS RSS/fault target remains open. Binarytrees still allocates a
-24-byte two-reference backing per node; inline fields need a coordinated
-layout/property-access design (estimated net 16 B/node traffic saving, not a
-resident-memory result). Fixed runtime/code residency and GC policy remain
-larger levers than the uncommon string paths improved here. Earlier broad
-empty pooling and smaller array capacities regressed page/append workloads.
-
-Artifacts are under target/runtime-loop-work/alloc-* and the immutable binaries
-recorded in results.json. No stash, push, protected-file edit or extra merge.
+All scratch/receipts: target/runtime-loop-work/alloc-s6-*, s6-*. Runtime snapshots
+are immutable; results.json records binary hashes. Main reference CLI/probe are
+/data/ferro-agents/probes/{ferroscript,tier0_prepare}-main, explicitly labelled.

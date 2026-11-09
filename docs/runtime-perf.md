@@ -1074,3 +1074,12 @@ save 0.55/0.45% process instructions; matching-profile Splay -0.017%, RegExp
 change. Six focused whole-module variants pass. Receipts: alloc-s6-tiny-first.
 Literal-copy caching was rejected: Splay +0.40%, short-copy probes +1–3%, despite
 long-copy probe wins; no cache or retained roots ship.
+
+Literal-memory copy loop: preserve the indexed destination, advance only the
+UTF-16 source, and use a bottom-tested loop under the positive-count guard.
+Matching-profile Splay 4.982718 -> 4.972070G (-0.214%); RegExp -0.046%,
+TypeScript -0.0048%, startup +0.029%. 8–129-unit ASCII/wide probes improve
+0.29–3.12%. Eight whole-module variants pass. No allocation, retention, or
+copied-byte change. Native helper 411 -> 444 B; total text/cwasm +4 KiB; raw
+runtime -3 B. First advancing-destination prototype regressed wide copies and
+was discarded. Receipts: alloc-s6-memory-write-index and alloc-s6-write-*-micro-*.
