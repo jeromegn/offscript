@@ -2090,12 +2090,7 @@ fn compile<T: crate::embedding::Host>(
     let threshold = if matches!(kind, DynamicKind::Eval | DynamicKind::DirectEval | DynamicKind::Function | DynamicKind::Generator | DynamicKind::AsyncFunction | DynamicKind::AsyncGenerator) && options.optimize_function_tables && caller.data().ferroscript().dynamic.as_ref().unwrap().tiered {
         Some(global_i32(caller, runtime, RuntimeGlobal::Tier0PolicyThreshold)? as u32)
     } else { None };
-    // Bytecode and its descriptors can exceed three source bytes per byte
-    // (CodeLoad's jQuery: 345 KiB of data for about 95 KiB of source). Avoid
-    // translating the same unit twice. Extra arena pages stay untouched and
-    // unit_arena reuses their tail; only actual linked data advances the cursor.
-    let factor = if threshold.is_some_and(|n| n != 0) { 4 } else { 3 };
-    let mut reserve = 16 * 1024 + factor * request.body.len();
+    let mut reserve = 16 * 1024 + 3 * request.body.len();
     let mut compiled = loop {
         request.data_start = unit_arena(caller, memory, reserve)?;
         let mut unit = match crate::timings::time("dynamic unit", || compiler(variant, options, &request, threshold))? {
@@ -2120,7 +2115,14 @@ fn compile<T: crate::embedding::Host>(
             break unit;
         }
         reserve = unit.unit.data.len() + 4096;
+        // Extending the terminal arena preserves every embedded data address.
+        // Reuse the finished unit instead of repeating parsing/lowering/native
+        // emission (CodeLoad's bytecode jQuery unit exceeds the estimate).
+        // A fresh region changes placement and retains the general retry.
+        let grown = unit_arena(caller, memory, reserve);
+        if matches!(&grown, Ok(start) if *start == request.data_start) { break unit; }
         for source in unit.unit.sources.drain(..) { source.release(); }
+        grown?;
     };
     let data_start = request.data_start;
     let identity = compiled.lazy_program.as_ref().and_then(|program| program.scripts.first()).map(|script| script.identity);
@@ -4150,6 +4152,19 @@ mod tests {
             super::background::enable_background_tier_up_workers(&mut store, 64, 1, true,
                 |engine, wasm, full| crate::units::script_module(engine, wasm, full)).unwrap();
             for (source, expected) in [
+                (r#"function nativeEvalCaller(arg) {
+                    var local = 3;
+                    var escaped = eval('(function (x) { return local + arg + x; })');
+                    eval('arguments[0] = 7');
+                    for (var i = 0; i < 300; i++) if (escaped(2) !== 12) throw Error('native caller scope');
+                    return escaped;
+                }
+                if (nativeEvalCaller(4)(1) !== 11) throw Error('native caller escape');
+                function nativeEvalStrict(arg) {
+                    'use strict'; eval('arguments[0] = 10; var hidden = 1');
+                    if (arg !== 5 || typeof hidden !== 'undefined') throw Error('native caller strictness');
+                }
+                nativeEvalStrict(5); print('native eval caller ok');"#, "native eval caller ok\n"),
                 (include_str!("../tests/js/tier0-direct-eval.js"), include_str!("../tests/js/tier0-direct-eval.stdout")),
                 (include_str!("../tests/js/tier0-function-constructors.js"), include_str!("../tests/js/tier0-function-constructors.stdout")),
                 (include_str!("../tests/js/eval-tier0-policy.js"), "eval tier0 policy ok\n"),

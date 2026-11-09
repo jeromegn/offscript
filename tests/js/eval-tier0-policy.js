@@ -1,7 +1,9 @@
-// The whole-module runner has no dynamic compiler.
-var evalPolicyAvailable = false;
-try { evalPolicyAvailable = Function('return true')(); } catch (_) {}
+// Keep direct-eval syntax in text for the whole-module runner, which has no
+// dynamic compiler. Linked eager-script tests also exercise native callers.
+var evalPolicyIndirect = globalThis.eval;
+var evalPolicyAvailable = typeof evalPolicyIndirect === 'function';
 if (evalPolicyAvailable) {
+    evalPolicyIndirect(String.raw`
     function policyCheck(actual, expected, label) {
         if (actual !== expected) throw Error(label + ': ' + actual);
     }
@@ -47,5 +49,6 @@ if (evalPolicyAvailable) {
         policyCheck(step.value, 12, 'async generator yield');
         return policyAsyncIterator.next();
     }).then(function(step) { policyCheck(step.value, 13, 'async generator return'); policyAsyncGeneratorDone = true; });
+`);
 }
 print('eval tier0 policy ok');
