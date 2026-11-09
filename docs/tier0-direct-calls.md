@@ -80,3 +80,37 @@ five registers, copies twelve parameters and preloads some twenty
 loop-invariant values into stack slots) and holds half of the loop's cycles
 on this benchmark; `fs_tier0_init` is about 110 and building the `JSArgs`
 about 80.
+
+## Loop entry and stack traffic: measured, nothing landed (2026-11-09)
+
+Every value the loop carries (pc, the memory base, the register base, vmctx,
+the accumulator) lives in a stack slot, in the dispatch sequence and in every
+handler. Three explanations were tested on main 80e67c0e, interpreter only,
+instructions unless stated:
+
+| Experiment | c0 (loop, no call) | call | zoo-richards | tooling-acorn | app-vdom |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| loop without its `try` (calls no longer clobber every register) | −2.1% | −4.3% | −2.9% | −1.9% | −1.4% |
+| no loop-invariant hoisting in functions over 1,000 blocks | +1.0% | −2.9% | −1.8% | −0.7% | −0.3% |
+| dispatch without the jump-table clamp (opcode byte, 256-entry table) | −7.5% | −3.9% | −3.6% | −2.7% | −1.9% |
+
+- The `try` is not what keeps the state out of registers: without it pc and
+  the memory base are still in stack slots.
+- Hoisting costs about 30 instructions per loop entry and gains nothing
+  inside (a stack load replaces a load from vmctx), but removing it is worth
+  about 1%.
+- The clamp-free dispatch is 9 instructions instead of 12, but on this Zen 4
+  the indirect jump then mispredicts in tight loops: branch misses on c0 go
+  from 0.11 M to 35.6 M and its cycles from 2.09 G to 3.15 G (+46%, median
+  of 7), and workload cycles do not improve (−0.6% to +1.3%). A build with
+  the padded table and the clamp kept predicts as before, so the cause is the
+  missing compare and conditional move, not the table. Not landed.
+
+Branch misses are otherwise 0.6% of branches on tooling-acorn, so the
+interpreter's time follows its instruction count. What keeps the state on
+the stack is the allocator's treatment of one function of 8,000–14,000
+instructions in which nearly every handler calls: bundles that live across
+the whole loop are split around every denser local range. The options left
+are structural: a small call-free loop for runs of simple opcodes that
+returns to this one for the rest, or a register pinned to pc
+(`enable_pinned_reg`, one register taken from every function).
