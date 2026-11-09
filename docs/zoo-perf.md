@@ -1,6 +1,6 @@
 # Zoo performance lane
 
-Session base `ee40188e`. This session continues the already implemented opt-in
+Session base `ee40188e`; source change `3e3c9235`. This session continues the already implemented opt-in
 `--eval-tier0` / `FERROSCRIPT_EVAL_TIER0=1` policy. Defaults stay unchanged.
 No Test262, merges, pushes, protected-file edits or git stash.
 
@@ -69,7 +69,15 @@ All-workload flatness was not established. Fixed Gameboy added **2.216%**, zlib
 from 1000 to 32 increased fixed CodeLoad **0.278G -> 0.420G**, without helping
 Gameboy. No OSR. [All scores](zoo-eval-tier0-results.md),
 [policy](eval-tier0-policy.md), [prior validation](zoo-eval-followup-validation.md).
-A fresh other-16 score/private-memory report is still running this session.
+Fresh all-17 scores complete; other 16 were sampled once per visit, with two
+additional Box2D/TypeScript repetitions. With their medians substituted, the
+flag/eager mean is **0.975 cold / 1.011 warm**; all-workload flatness is
+still unproven. Drained page private memory adds <1 MiB against own before.
+Cold Box2D remains **0.645x** eager in three-run medians (warm **0.937x**);
+profile that dynamic path before considering a broader rollout. TypeScript's
+initial loss does not reproduce in its three-run medians.
+Final cold eval/Function creation is **35/29 -> 3/0 ms**, first call **0/0 ->
+0/1 ms** (Date.now resolution). [Refresh](zoo-eval-source-cache-validation.md).
 
 Remaining costs: guest UTF-16 staging, complete hashing and whitespace probing
 on each request; unique-source decoding/parsing; bytecode/dispatch, native

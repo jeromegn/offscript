@@ -1,0 +1,4580 @@
+{
+  "source_commit": "3e3c9235",
+  "binary_sha256": "2c2b133a1b7469c76d6ed5418ca5f3554613b90283bd44f67eae43272428bed8",
+  "runtime_primed": true,
+  "private_memory": {
+    "cpu": 26,
+    "own_executable_copies": true,
+    "each_exact_copy_primed": true,
+    "rows": [
+      {
+        "mode": "before",
+        "visit": "cold",
+        "rep": 0,
+        "phase": "guest entered",
+        "Rss": 6352,
+        "Private_Clean": 2576,
+        "Private_Dirty": 1588
+      },
+      {
+        "mode": "before",
+        "visit": "cold",
+        "rep": 0,
+        "phase": "engine",
+        "Rss": 10088,
+        "Private_Clean": 3552,
+        "Private_Dirty": 4344
+      },
+      {
+        "mode": "before",
+        "visit": "cold",
+        "rep": 0,
+        "phase": "program native",
+        "Rss": 34380,
+        "Private_Clean": 11672,
+        "Private_Dirty": 20428
+      },
+      {
+        "mode": "before",
+        "visit": "cold",
+        "rep": 0,
+        "phase": "runtime native",
+        "Rss": 35300,
+        "Private_Clean": 11672,
+        "Private_Dirty": 21348
+      },
+      {
+        "mode": "before",
+        "visit": "cold",
+        "rep": 0,
+        "phase": "instantiate",
+        "Rss": 36348,
+        "Private_Clean": 12076,
+        "Private_Dirty": 21992
+      },
+      {
+        "mode": "before",
+        "visit": "cold",
+        "rep": 0,
+        "phase": "tier worker start",
+        "Rss": 53824,
+        "Private_Clean": 12904,
+        "Private_Dirty": 38640
+      },
+      {
+        "mode": "before",
+        "visit": "cold",
+        "rep": 0,
+        "phase": "native compiler view",
+        "Rss": 59040,
+        "Private_Clean": 16480,
+        "Private_Dirty": 40280
+      },
+      {
+        "mode": "before",
+        "visit": "cold",
+        "rep": 0,
+        "phase": "top level",
+        "Rss": 53884,
+        "Private_Clean": 16644,
+        "Private_Dirty": 34960
+      },
+      {
+        "mode": "before",
+        "visit": "cold",
+        "rep": 0,
+        "phase": "compiler reclaimed",
+        "Rss": 53884,
+        "Private_Clean": 16644,
+        "Private_Dirty": 34960
+      },
+      {
+        "mode": "before",
+        "visit": "cold",
+        "rep": 0,
+        "phase": "tier frontend done",
+        "Rss": 59520,
+        "Private_Clean": 18912,
+        "Private_Dirty": 38328
+      },
+      {
+        "mode": "before",
+        "visit": "cold",
+        "rep": 0,
+        "phase": "memory report",
+        "Rss": 64660,
+        "Private_Clean": 23836,
+        "Private_Dirty": 38544
+      },
+      {
+        "mode": "before",
+        "visit": "cold",
+        "rep": 0,
+        "phase": "tier native done",
+        "Rss": 64828,
+        "Private_Clean": 23980,
+        "Private_Dirty": 38568
+      },
+      {
+        "mode": "before",
+        "visit": "cold",
+        "rep": 0,
+        "phase": "tier turn drained",
+        "Rss": 64828,
+        "Private_Clean": 23980,
+        "Private_Dirty": 38568
+      },
+      {
+        "mode": "before",
+        "visit": "cold",
+        "rep": 0,
+        "phase": "stores released",
+        "Rss": 54552,
+        "Private_Clean": 23980,
+        "Private_Dirty": 28228
+      },
+      {
+        "mode": "before",
+        "visit": "cold",
+        "rep": 0,
+        "phase": "command complete",
+        "Rss": 46688,
+        "Private_Clean": 23980,
+        "Private_Dirty": 20364
+      },
+      {
+        "mode": "before",
+        "visit": "cold",
+        "rep": 0,
+        "phase": "guest joined",
+        "Rss": 46672,
+        "Private_Clean": 23980,
+        "Private_Dirty": 20348
+      },
+      {
+        "mode": "before-on",
+        "visit": "cold",
+        "rep": 0,
+        "phase": "guest entered",
+        "Rss": 6124,
+        "Private_Clean": 2336,
+        "Private_Dirty": 1588
+      },
+      {
+        "mode": "before-on",
+        "visit": "cold",
+        "rep": 0,
+        "phase": "engine",
+        "Rss": 9816,
+        "Private_Clean": 3264,
+        "Private_Dirty": 4348
+      },
+      {
+        "mode": "before-on",
+        "visit": "cold",
+        "rep": 0,
+        "phase": "program native",
+        "Rss": 36600,
+        "Private_Clean": 11328,
+        "Private_Dirty": 22980
+      },
+      {
+        "mode": "before-on",
+        "visit": "cold",
+        "rep": 0,
+        "phase": "runtime native",
+        "Rss": 37648,
+        "Private_Clean": 11456,
+        "Private_Dirty": 23900
+      },
+      {
+        "mode": "before-on",
+        "visit": "cold",
+        "rep": 0,
+        "phase": "instantiate",
+        "Rss": 38740,
+        "Private_Clean": 11904,
+        "Private_Dirty": 24544
+      },
+      {
+        "mode": "before-on",
+        "visit": "cold",
+        "rep": 0,
+        "phase": "tier worker start",
+        "Rss": 55208,
+        "Private_Clean": 12416,
+        "Private_Dirty": 40500
+      },
+      {
+        "mode": "before-on",
+        "visit": "cold",
+        "rep": 0,
+        "phase": "native compiler view",
+        "Rss": 61452,
+        "Private_Clean": 16308,
+        "Private_Dirty": 42852
+      },
+      {
+        "mode": "before-on",
+        "visit": "cold",
+        "rep": 0,
+        "phase": "compiler reclaimed",
+        "Rss": 53564,
+        "Private_Clean": 16488,
+        "Private_Dirty": 34784
+      },
+      {
+        "mode": "before-on",
+        "visit": "cold",
+        "rep": 0,
+        "phase": "top level",
+        "Rss": 55492,
+        "Private_Clean": 16604,
+        "Private_Dirty": 36596
+      },
+      {
+        "mode": "before-on",
+        "visit": "cold",
+        "rep": 0,
+        "phase": "tier frontend done",
+        "Rss": 59268,
+        "Private_Clean": 18704,
+        "Private_Dirty": 38272
+      },
+      {
+        "mode": "before-on",
+        "visit": "cold",
+        "rep": 0,
+        "phase": "memory report",
+        "Rss": 59268,
+        "Private_Clean": 18704,
+        "Private_Dirty": 38272
+      },
+      {
+        "mode": "before-on",
+        "visit": "cold",
+        "rep": 0,
+        "phase": "tier native done",
+        "Rss": 64824,
+        "Private_Clean": 24004,
+        "Private_Dirty": 38528
+      },
+      {
+        "mode": "before-on",
+        "visit": "cold",
+        "rep": 0,
+        "phase": "tier turn drained",
+        "Rss": 64824,
+        "Private_Clean": 24004,
+        "Private_Dirty": 38528
+      },
+      {
+        "mode": "before-on",
+        "visit": "cold",
+        "rep": 0,
+        "phase": "stores released",
+        "Rss": 54556,
+        "Private_Clean": 24004,
+        "Private_Dirty": 28260
+      },
+      {
+        "mode": "before-on",
+        "visit": "cold",
+        "rep": 0,
+        "phase": "command complete",
+        "Rss": 46692,
+        "Private_Clean": 24004,
+        "Private_Dirty": 20396
+      },
+      {
+        "mode": "before-on",
+        "visit": "cold",
+        "rep": 0,
+        "phase": "guest joined",
+        "Rss": 46684,
+        "Private_Clean": 24016,
+        "Private_Dirty": 20312
+      },
+      {
+        "mode": "after",
+        "visit": "cold",
+        "rep": 0,
+        "phase": "guest entered",
+        "Rss": 6248,
+        "Private_Clean": 2428,
+        "Private_Dirty": 1596
+      },
+      {
+        "mode": "after",
+        "visit": "cold",
+        "rep": 0,
+        "phase": "engine",
+        "Rss": 9976,
+        "Private_Clean": 3396,
+        "Private_Dirty": 4352
+      },
+      {
+        "mode": "after",
+        "visit": "cold",
+        "rep": 0,
+        "phase": "program native",
+        "Rss": 36920,
+        "Private_Clean": 11372,
+        "Private_Dirty": 23240
+      },
+      {
+        "mode": "after",
+        "visit": "cold",
+        "rep": 0,
+        "phase": "runtime native",
+        "Rss": 38032,
+        "Private_Clean": 11564,
+        "Private_Dirty": 24160
+      },
+      {
+        "mode": "after",
+        "visit": "cold",
+        "rep": 0,
+        "phase": "instantiate",
+        "Rss": 39060,
+        "Private_Clean": 11948,
+        "Private_Dirty": 24804
+      },
+      {
+        "mode": "after",
+        "visit": "cold",
+        "rep": 0,
+        "phase": "tier worker start",
+        "Rss": 56624,
+        "Private_Clean": 12680,
+        "Private_Dirty": 41636
+      },
+      {
+        "mode": "after",
+        "visit": "cold",
+        "rep": 0,
+        "phase": "native compiler view",
+        "Rss": 61372,
+        "Private_Clean": 16648,
+        "Private_Dirty": 42416
+      },
+      {
+        "mode": "after",
+        "visit": "cold",
+        "rep": 0,
+        "phase": "compiler reclaimed",
+        "Rss": 52584,
+        "Private_Clean": 16648,
+        "Private_Dirty": 33628
+      },
+      {
+        "mode": "after",
+        "visit": "cold",
+        "rep": 0,
+        "phase": "top level",
+        "Rss": 57272,
+        "Private_Clean": 17428,
+        "Private_Dirty": 37536
+      },
+      {
+        "mode": "after",
+        "visit": "cold",
+        "rep": 0,
+        "phase": "tier frontend done",
+        "Rss": 59528,
+        "Private_Clean": 18784,
+        "Private_Dirty": 38436
+      },
+      {
+        "mode": "after",
+        "visit": "cold",
+        "rep": 0,
+        "phase": "memory report",
+        "Rss": 64976,
+        "Private_Clean": 23920,
+        "Private_Dirty": 38748
+      },
+      {
+        "mode": "after",
+        "visit": "cold",
+        "rep": 0,
+        "phase": "tier native done",
+        "Rss": 65200,
+        "Private_Clean": 24144,
+        "Private_Dirty": 38748
+      },
+      {
+        "mode": "after",
+        "visit": "cold",
+        "rep": 0,
+        "phase": "tier turn drained",
+        "Rss": 65200,
+        "Private_Clean": 24144,
+        "Private_Dirty": 38748
+      },
+      {
+        "mode": "after",
+        "visit": "cold",
+        "rep": 0,
+        "phase": "stores released",
+        "Rss": 54932,
+        "Private_Clean": 24144,
+        "Private_Dirty": 28480
+      },
+      {
+        "mode": "after",
+        "visit": "cold",
+        "rep": 0,
+        "phase": "command complete",
+        "Rss": 47060,
+        "Private_Clean": 24144,
+        "Private_Dirty": 20544
+      },
+      {
+        "mode": "after",
+        "visit": "cold",
+        "rep": 0,
+        "phase": "guest joined",
+        "Rss": 47044,
+        "Private_Clean": 24144,
+        "Private_Dirty": 20528
+      },
+      {
+        "mode": "after-on",
+        "visit": "cold",
+        "rep": 0,
+        "phase": "guest entered",
+        "Rss": 6284,
+        "Private_Clean": 2492,
+        "Private_Dirty": 1596
+      },
+      {
+        "mode": "after-on",
+        "visit": "cold",
+        "rep": 0,
+        "phase": "engine",
+        "Rss": 10112,
+        "Private_Clean": 3556,
+        "Private_Dirty": 4356
+      },
+      {
+        "mode": "after-on",
+        "visit": "cold",
+        "rep": 0,
+        "phase": "program native",
+        "Rss": 34708,
+        "Private_Clean": 11648,
+        "Private_Dirty": 20772
+      },
+      {
+        "mode": "after-on",
+        "visit": "cold",
+        "rep": 0,
+        "phase": "runtime native",
+        "Rss": 35672,
+        "Private_Clean": 11688,
+        "Private_Dirty": 21696
+      },
+      {
+        "mode": "after-on",
+        "visit": "cold",
+        "rep": 0,
+        "phase": "instantiate",
+        "Rss": 36948,
+        "Private_Clean": 12324,
+        "Private_Dirty": 22336
+      },
+      {
+        "mode": "after-on",
+        "visit": "cold",
+        "rep": 0,
+        "phase": "tier worker start",
+        "Rss": 53620,
+        "Private_Clean": 12744,
+        "Private_Dirty": 38588
+      },
+      {
+        "mode": "after-on",
+        "visit": "cold",
+        "rep": 0,
+        "phase": "native compiler view",
+        "Rss": 58856,
+        "Private_Clean": 16608,
+        "Private_Dirty": 39960
+      },
+      {
+        "mode": "after-on",
+        "visit": "cold",
+        "rep": 0,
+        "phase": "compiler reclaimed",
+        "Rss": 51588,
+        "Private_Clean": 16608,
+        "Private_Dirty": 32692
+      },
+      {
+        "mode": "after-on",
+        "visit": "cold",
+        "rep": 0,
+        "phase": "tier frontend done",
+        "Rss": 59448,
+        "Private_Clean": 19040,
+        "Private_Dirty": 38120
+      },
+      {
+        "mode": "after-on",
+        "visit": "cold",
+        "rep": 0,
+        "phase": "top level",
+        "Rss": 65160,
+        "Private_Clean": 24336,
+        "Private_Dirty": 38536
+      },
+      {
+        "mode": "after-on",
+        "visit": "cold",
+        "rep": 0,
+        "phase": "tier native done",
+        "Rss": 65504,
+        "Private_Clean": 24472,
+        "Private_Dirty": 38744
+      },
+      {
+        "mode": "after-on",
+        "visit": "cold",
+        "rep": 0,
+        "phase": "memory report",
+        "Rss": 65504,
+        "Private_Clean": 24472,
+        "Private_Dirty": 38744
+      },
+      {
+        "mode": "after-on",
+        "visit": "cold",
+        "rep": 0,
+        "phase": "tier turn drained",
+        "Rss": 65504,
+        "Private_Clean": 24472,
+        "Private_Dirty": 38744
+      },
+      {
+        "mode": "after-on",
+        "visit": "cold",
+        "rep": 0,
+        "phase": "stores released",
+        "Rss": 55228,
+        "Private_Clean": 24472,
+        "Private_Dirty": 28404
+      },
+      {
+        "mode": "after-on",
+        "visit": "cold",
+        "rep": 0,
+        "phase": "command complete",
+        "Rss": 47364,
+        "Private_Clean": 24472,
+        "Private_Dirty": 20540
+      },
+      {
+        "mode": "after-on",
+        "visit": "cold",
+        "rep": 0,
+        "phase": "guest joined",
+        "Rss": 47348,
+        "Private_Clean": 24472,
+        "Private_Dirty": 20524
+      },
+      {
+        "mode": "after-on",
+        "visit": "cold",
+        "rep": 1,
+        "phase": "guest entered",
+        "Rss": 6096,
+        "Private_Clean": 2292,
+        "Private_Dirty": 1596
+      },
+      {
+        "mode": "after-on",
+        "visit": "cold",
+        "rep": 1,
+        "phase": "engine",
+        "Rss": 9816,
+        "Private_Clean": 3264,
+        "Private_Dirty": 4340
+      },
+      {
+        "mode": "after-on",
+        "visit": "cold",
+        "rep": 1,
+        "phase": "program native",
+        "Rss": 36660,
+        "Private_Clean": 11612,
+        "Private_Dirty": 22732
+      },
+      {
+        "mode": "after-on",
+        "visit": "cold",
+        "rep": 1,
+        "phase": "runtime native",
+        "Rss": 37720,
+        "Private_Clean": 11740,
+        "Private_Dirty": 23664
+      },
+      {
+        "mode": "after-on",
+        "visit": "cold",
+        "rep": 1,
+        "phase": "instantiate",
+        "Rss": 38796,
+        "Private_Clean": 12172,
+        "Private_Dirty": 24308
+      },
+      {
+        "mode": "after-on",
+        "visit": "cold",
+        "rep": 1,
+        "phase": "tier worker start",
+        "Rss": 55436,
+        "Private_Clean": 12824,
+        "Private_Dirty": 40296
+      },
+      {
+        "mode": "after-on",
+        "visit": "cold",
+        "rep": 1,
+        "phase": "native compiler view",
+        "Rss": 60816,
+        "Private_Clean": 16620,
+        "Private_Dirty": 41880
+      },
+      {
+        "mode": "after-on",
+        "visit": "cold",
+        "rep": 1,
+        "phase": "compiler reclaimed",
+        "Rss": 51968,
+        "Private_Clean": 16620,
+        "Private_Dirty": 33032
+      },
+      {
+        "mode": "after-on",
+        "visit": "cold",
+        "rep": 1,
+        "phase": "top level",
+        "Rss": 59180,
+        "Private_Clean": 18776,
+        "Private_Dirty": 38088
+      },
+      {
+        "mode": "after-on",
+        "visit": "cold",
+        "rep": 1,
+        "phase": "tier frontend done",
+        "Rss": 59684,
+        "Private_Clean": 18928,
+        "Private_Dirty": 38440
+      },
+      {
+        "mode": "after-on",
+        "visit": "cold",
+        "rep": 1,
+        "phase": "memory report",
+        "Rss": 65588,
+        "Private_Clean": 24368,
+        "Private_Dirty": 38904
+      },
+      {
+        "mode": "after-on",
+        "visit": "cold",
+        "rep": 1,
+        "phase": "tier native done",
+        "Rss": 65588,
+        "Private_Clean": 24368,
+        "Private_Dirty": 38904
+      },
+      {
+        "mode": "after-on",
+        "visit": "cold",
+        "rep": 1,
+        "phase": "tier turn drained",
+        "Rss": 65588,
+        "Private_Clean": 24368,
+        "Private_Dirty": 38904
+      },
+      {
+        "mode": "after-on",
+        "visit": "cold",
+        "rep": 1,
+        "phase": "stores released",
+        "Rss": 55388,
+        "Private_Clean": 24368,
+        "Private_Dirty": 28640
+      },
+      {
+        "mode": "after-on",
+        "visit": "cold",
+        "rep": 1,
+        "phase": "command complete",
+        "Rss": 47496,
+        "Private_Clean": 24412,
+        "Private_Dirty": 20704
+      },
+      {
+        "mode": "after-on",
+        "visit": "cold",
+        "rep": 1,
+        "phase": "guest joined",
+        "Rss": 47480,
+        "Private_Clean": 24412,
+        "Private_Dirty": 20688
+      },
+      {
+        "mode": "after",
+        "visit": "cold",
+        "rep": 1,
+        "phase": "guest entered",
+        "Rss": 6292,
+        "Private_Clean": 2488,
+        "Private_Dirty": 1596
+      },
+      {
+        "mode": "after",
+        "visit": "cold",
+        "rep": 1,
+        "phase": "engine",
+        "Rss": 10080,
+        "Private_Clean": 3532,
+        "Private_Dirty": 4336
+      },
+      {
+        "mode": "after",
+        "visit": "cold",
+        "rep": 1,
+        "phase": "program native",
+        "Rss": 36860,
+        "Private_Clean": 11764,
+        "Private_Dirty": 22796
+      },
+      {
+        "mode": "after",
+        "visit": "cold",
+        "rep": 1,
+        "phase": "runtime native",
+        "Rss": 37796,
+        "Private_Clean": 11764,
+        "Private_Dirty": 23732
+      },
+      {
+        "mode": "after",
+        "visit": "cold",
+        "rep": 1,
+        "phase": "instantiate",
+        "Rss": 38760,
+        "Private_Clean": 12084,
+        "Private_Dirty": 24376
+      },
+      {
+        "mode": "after",
+        "visit": "cold",
+        "rep": 1,
+        "phase": "tier worker start",
+        "Rss": 55660,
+        "Private_Clean": 12796,
+        "Private_Dirty": 40564
+      },
+      {
+        "mode": "after",
+        "visit": "cold",
+        "rep": 1,
+        "phase": "native compiler view",
+        "Rss": 61332,
+        "Private_Clean": 16424,
+        "Private_Dirty": 42608
+      },
+      {
+        "mode": "after",
+        "visit": "cold",
+        "rep": 1,
+        "phase": "compiler reclaimed",
+        "Rss": 53736,
+        "Private_Clean": 16720,
+        "Private_Dirty": 34716
+      },
+      {
+        "mode": "after",
+        "visit": "cold",
+        "rep": 1,
+        "phase": "top level",
+        "Rss": 54372,
+        "Private_Clean": 16784,
+        "Private_Dirty": 35288
+      },
+      {
+        "mode": "after",
+        "visit": "cold",
+        "rep": 1,
+        "phase": "tier frontend done",
+        "Rss": 59672,
+        "Private_Clean": 19084,
+        "Private_Dirty": 38288
+      },
+      {
+        "mode": "after",
+        "visit": "cold",
+        "rep": 1,
+        "phase": "memory report",
+        "Rss": 65052,
+        "Private_Clean": 24268,
+        "Private_Dirty": 38484
+      },
+      {
+        "mode": "after",
+        "visit": "cold",
+        "rep": 1,
+        "phase": "tier native done",
+        "Rss": 65220,
+        "Private_Clean": 24408,
+        "Private_Dirty": 38512
+      },
+      {
+        "mode": "after",
+        "visit": "cold",
+        "rep": 1,
+        "phase": "tier turn drained",
+        "Rss": 65220,
+        "Private_Clean": 24408,
+        "Private_Dirty": 38512
+      },
+      {
+        "mode": "after",
+        "visit": "cold",
+        "rep": 1,
+        "phase": "stores released",
+        "Rss": 55016,
+        "Private_Clean": 24408,
+        "Private_Dirty": 28244
+      },
+      {
+        "mode": "after",
+        "visit": "cold",
+        "rep": 1,
+        "phase": "command complete",
+        "Rss": 47080,
+        "Private_Clean": 24408,
+        "Private_Dirty": 20308
+      },
+      {
+        "mode": "after",
+        "visit": "cold",
+        "rep": 1,
+        "phase": "guest joined",
+        "Rss": 47064,
+        "Private_Clean": 24408,
+        "Private_Dirty": 20292
+      },
+      {
+        "mode": "before-on",
+        "visit": "cold",
+        "rep": 1,
+        "phase": "guest entered",
+        "Rss": 6264,
+        "Private_Clean": 2464,
+        "Private_Dirty": 1596
+      },
+      {
+        "mode": "before-on",
+        "visit": "cold",
+        "rep": 1,
+        "phase": "engine",
+        "Rss": 10004,
+        "Private_Clean": 3440,
+        "Private_Dirty": 4356
+      },
+      {
+        "mode": "before-on",
+        "visit": "cold",
+        "rep": 1,
+        "phase": "program native",
+        "Rss": 33696,
+        "Private_Clean": 11184,
+        "Private_Dirty": 20168
+      },
+      {
+        "mode": "before-on",
+        "visit": "cold",
+        "rep": 1,
+        "phase": "runtime native",
+        "Rss": 34796,
+        "Private_Clean": 11364,
+        "Private_Dirty": 21088
+      },
+      {
+        "mode": "before-on",
+        "visit": "cold",
+        "rep": 1,
+        "phase": "instantiate",
+        "Rss": 35944,
+        "Private_Clean": 11868,
+        "Private_Dirty": 21732
+      },
+      {
+        "mode": "before-on",
+        "visit": "cold",
+        "rep": 1,
+        "phase": "tier worker start",
+        "Rss": 52520,
+        "Private_Clean": 12528,
+        "Private_Dirty": 37648
+      },
+      {
+        "mode": "before-on",
+        "visit": "cold",
+        "rep": 1,
+        "phase": "native compiler view",
+        "Rss": 58496,
+        "Private_Clean": 16436,
+        "Private_Dirty": 39716
+      },
+      {
+        "mode": "before-on",
+        "visit": "cold",
+        "rep": 1,
+        "phase": "compiler reclaimed",
+        "Rss": 51836,
+        "Private_Clean": 16436,
+        "Private_Dirty": 33056
+      },
+      {
+        "mode": "before-on",
+        "visit": "cold",
+        "rep": 1,
+        "phase": "top level",
+        "Rss": 56368,
+        "Private_Clean": 17328,
+        "Private_Dirty": 36696
+      },
+      {
+        "mode": "before-on",
+        "visit": "cold",
+        "rep": 1,
+        "phase": "tier frontend done",
+        "Rss": 59584,
+        "Private_Clean": 18912,
+        "Private_Dirty": 38328
+      },
+      {
+        "mode": "before-on",
+        "visit": "cold",
+        "rep": 1,
+        "phase": "memory report",
+        "Rss": 64756,
+        "Private_Clean": 23964,
+        "Private_Dirty": 38448
+      },
+      {
+        "mode": "before-on",
+        "visit": "cold",
+        "rep": 1,
+        "phase": "tier native done",
+        "Rss": 65084,
+        "Private_Clean": 24264,
+        "Private_Dirty": 38476
+      },
+      {
+        "mode": "before-on",
+        "visit": "cold",
+        "rep": 1,
+        "phase": "tier turn drained",
+        "Rss": 65084,
+        "Private_Clean": 24264,
+        "Private_Dirty": 38476
+      },
+      {
+        "mode": "before-on",
+        "visit": "cold",
+        "rep": 1,
+        "phase": "stores released",
+        "Rss": 54816,
+        "Private_Clean": 24264,
+        "Private_Dirty": 28208
+      },
+      {
+        "mode": "before-on",
+        "visit": "cold",
+        "rep": 1,
+        "phase": "command complete",
+        "Rss": 46952,
+        "Private_Clean": 24264,
+        "Private_Dirty": 20344
+      },
+      {
+        "mode": "before-on",
+        "visit": "cold",
+        "rep": 1,
+        "phase": "guest joined",
+        "Rss": 46928,
+        "Private_Clean": 24264,
+        "Private_Dirty": 20256
+      },
+      {
+        "mode": "before",
+        "visit": "cold",
+        "rep": 1,
+        "phase": "guest entered",
+        "Rss": 6304,
+        "Private_Clean": 2472,
+        "Private_Dirty": 1596
+      },
+      {
+        "mode": "before",
+        "visit": "cold",
+        "rep": 1,
+        "phase": "engine",
+        "Rss": 10028,
+        "Private_Clean": 3452,
+        "Private_Dirty": 4336
+      },
+      {
+        "mode": "before",
+        "visit": "cold",
+        "rep": 1,
+        "phase": "program native",
+        "Rss": 36600,
+        "Private_Clean": 11468,
+        "Private_Dirty": 22796
+      },
+      {
+        "mode": "before",
+        "visit": "cold",
+        "rep": 1,
+        "phase": "runtime native",
+        "Rss": 37584,
+        "Private_Clean": 11528,
+        "Private_Dirty": 23720
+      },
+      {
+        "mode": "before",
+        "visit": "cold",
+        "rep": 1,
+        "phase": "instantiate",
+        "Rss": 38588,
+        "Private_Clean": 11892,
+        "Private_Dirty": 24360
+      },
+      {
+        "mode": "before",
+        "visit": "cold",
+        "rep": 1,
+        "phase": "tier worker start",
+        "Rss": 55280,
+        "Private_Clean": 12576,
+        "Private_Dirty": 40368
+      },
+      {
+        "mode": "before",
+        "visit": "cold",
+        "rep": 1,
+        "phase": "native compiler view",
+        "Rss": 60848,
+        "Private_Clean": 16592,
+        "Private_Dirty": 41920
+      },
+      {
+        "mode": "before",
+        "visit": "cold",
+        "rep": 1,
+        "phase": "compiler reclaimed",
+        "Rss": 52216,
+        "Private_Clean": 16592,
+        "Private_Dirty": 33288
+      },
+      {
+        "mode": "before",
+        "visit": "cold",
+        "rep": 1,
+        "phase": "top level",
+        "Rss": 56804,
+        "Private_Clean": 17548,
+        "Private_Dirty": 36920
+      },
+      {
+        "mode": "before",
+        "visit": "cold",
+        "rep": 1,
+        "phase": "tier frontend done",
+        "Rss": 59416,
+        "Private_Clean": 18860,
+        "Private_Dirty": 38220
+      },
+      {
+        "mode": "before",
+        "visit": "cold",
+        "rep": 1,
+        "phase": "memory report",
+        "Rss": 64892,
+        "Private_Clean": 23952,
+        "Private_Dirty": 38604
+      },
+      {
+        "mode": "before",
+        "visit": "cold",
+        "rep": 1,
+        "phase": "tier native done",
+        "Rss": 65036,
+        "Private_Clean": 24068,
+        "Private_Dirty": 38632
+      },
+      {
+        "mode": "before",
+        "visit": "cold",
+        "rep": 1,
+        "phase": "tier turn drained",
+        "Rss": 65036,
+        "Private_Clean": 24068,
+        "Private_Dirty": 38632
+      },
+      {
+        "mode": "before",
+        "visit": "cold",
+        "rep": 1,
+        "phase": "stores released",
+        "Rss": 54768,
+        "Private_Clean": 24068,
+        "Private_Dirty": 28364
+      },
+      {
+        "mode": "before",
+        "visit": "cold",
+        "rep": 1,
+        "phase": "command complete",
+        "Rss": 46896,
+        "Private_Clean": 24068,
+        "Private_Dirty": 20428
+      },
+      {
+        "mode": "before",
+        "visit": "cold",
+        "rep": 1,
+        "phase": "guest joined",
+        "Rss": 46880,
+        "Private_Clean": 24068,
+        "Private_Dirty": 20412
+      },
+      {
+        "mode": "before",
+        "visit": "cold",
+        "rep": 2,
+        "phase": "guest entered",
+        "Rss": 6172,
+        "Private_Clean": 2344,
+        "Private_Dirty": 1592
+      },
+      {
+        "mode": "before",
+        "visit": "cold",
+        "rep": 2,
+        "phase": "engine",
+        "Rss": 9960,
+        "Private_Clean": 3388,
+        "Private_Dirty": 4332
+      },
+      {
+        "mode": "before",
+        "visit": "cold",
+        "rep": 2,
+        "phase": "program native",
+        "Rss": 34960,
+        "Private_Clean": 11284,
+        "Private_Dirty": 21344
+      },
+      {
+        "mode": "before",
+        "visit": "cold",
+        "rep": 2,
+        "phase": "runtime native",
+        "Rss": 36072,
+        "Private_Clean": 11468,
+        "Private_Dirty": 22272
+      },
+      {
+        "mode": "before",
+        "visit": "cold",
+        "rep": 2,
+        "phase": "instantiate",
+        "Rss": 37152,
+        "Private_Clean": 11904,
+        "Private_Dirty": 22916
+      },
+      {
+        "mode": "before",
+        "visit": "cold",
+        "rep": 2,
+        "phase": "tier worker start",
+        "Rss": 53816,
+        "Private_Clean": 12556,
+        "Private_Dirty": 38928
+      },
+      {
+        "mode": "before",
+        "visit": "cold",
+        "rep": 2,
+        "phase": "native compiler view",
+        "Rss": 60168,
+        "Private_Clean": 16632,
+        "Private_Dirty": 41204
+      },
+      {
+        "mode": "before",
+        "visit": "cold",
+        "rep": 2,
+        "phase": "compiler reclaimed",
+        "Rss": 53944,
+        "Private_Clean": 16632,
+        "Private_Dirty": 34980
+      },
+      {
+        "mode": "before",
+        "visit": "cold",
+        "rep": 2,
+        "phase": "tier frontend done",
+        "Rss": 59336,
+        "Private_Clean": 18936,
+        "Private_Dirty": 38068
+      },
+      {
+        "mode": "before",
+        "visit": "cold",
+        "rep": 2,
+        "phase": "top level",
+        "Rss": 64980,
+        "Private_Clean": 24156,
+        "Private_Dirty": 38492
+      },
+      {
+        "mode": "before",
+        "visit": "cold",
+        "rep": 2,
+        "phase": "tier native done",
+        "Rss": 65196,
+        "Private_Clean": 24192,
+        "Private_Dirty": 38672
+      },
+      {
+        "mode": "before",
+        "visit": "cold",
+        "rep": 2,
+        "phase": "memory report",
+        "Rss": 65196,
+        "Private_Clean": 24192,
+        "Private_Dirty": 38672
+      },
+      {
+        "mode": "before",
+        "visit": "cold",
+        "rep": 2,
+        "phase": "tier turn drained",
+        "Rss": 65196,
+        "Private_Clean": 24192,
+        "Private_Dirty": 38672
+      },
+      {
+        "mode": "before",
+        "visit": "cold",
+        "rep": 2,
+        "phase": "stores released",
+        "Rss": 54928,
+        "Private_Clean": 24192,
+        "Private_Dirty": 28404
+      },
+      {
+        "mode": "before",
+        "visit": "cold",
+        "rep": 2,
+        "phase": "command complete",
+        "Rss": 47064,
+        "Private_Clean": 24192,
+        "Private_Dirty": 20540
+      },
+      {
+        "mode": "before",
+        "visit": "cold",
+        "rep": 2,
+        "phase": "guest joined",
+        "Rss": 47112,
+        "Private_Clean": 24192,
+        "Private_Dirty": 20524
+      },
+      {
+        "mode": "before-on",
+        "visit": "cold",
+        "rep": 2,
+        "phase": "guest entered",
+        "Rss": 6356,
+        "Private_Clean": 2576,
+        "Private_Dirty": 1592
+      },
+      {
+        "mode": "before-on",
+        "visit": "cold",
+        "rep": 2,
+        "phase": "engine",
+        "Rss": 10092,
+        "Private_Clean": 3552,
+        "Private_Dirty": 4348
+      },
+      {
+        "mode": "before-on",
+        "visit": "cold",
+        "rep": 2,
+        "phase": "program native",
+        "Rss": 37188,
+        "Private_Clean": 11636,
+        "Private_Dirty": 23236
+      },
+      {
+        "mode": "before-on",
+        "visit": "cold",
+        "rep": 2,
+        "phase": "runtime native",
+        "Rss": 38108,
+        "Private_Clean": 11636,
+        "Private_Dirty": 24156
+      },
+      {
+        "mode": "before-on",
+        "visit": "cold",
+        "rep": 2,
+        "phase": "instantiate",
+        "Rss": 39348,
+        "Private_Clean": 12232,
+        "Private_Dirty": 24800
+      },
+      {
+        "mode": "before-on",
+        "visit": "cold",
+        "rep": 2,
+        "phase": "tier worker start",
+        "Rss": 55844,
+        "Private_Clean": 12868,
+        "Private_Dirty": 40660
+      },
+      {
+        "mode": "before-on",
+        "visit": "cold",
+        "rep": 2,
+        "phase": "native compiler view",
+        "Rss": 61792,
+        "Private_Clean": 16444,
+        "Private_Dirty": 43032
+      },
+      {
+        "mode": "before-on",
+        "visit": "cold",
+        "rep": 2,
+        "phase": "compiler reclaimed",
+        "Rss": 52112,
+        "Private_Clean": 16444,
+        "Private_Dirty": 33352
+      },
+      {
+        "mode": "before-on",
+        "visit": "cold",
+        "rep": 2,
+        "phase": "top level",
+        "Rss": 56500,
+        "Private_Clean": 17332,
+        "Private_Dirty": 36852
+      },
+      {
+        "mode": "before-on",
+        "visit": "cold",
+        "rep": 2,
+        "phase": "tier frontend done",
+        "Rss": 59516,
+        "Private_Clean": 18876,
+        "Private_Dirty": 38324
+      },
+      {
+        "mode": "before-on",
+        "visit": "cold",
+        "rep": 2,
+        "phase": "memory report",
+        "Rss": 64648,
+        "Private_Clean": 23800,
+        "Private_Dirty": 38532
+      },
+      {
+        "mode": "before-on",
+        "visit": "cold",
+        "rep": 2,
+        "phase": "tier native done",
+        "Rss": 64820,
+        "Private_Clean": 23944,
+        "Private_Dirty": 38560
+      },
+      {
+        "mode": "before-on",
+        "visit": "cold",
+        "rep": 2,
+        "phase": "tier turn drained",
+        "Rss": 64820,
+        "Private_Clean": 23944,
+        "Private_Dirty": 38560
+      },
+      {
+        "mode": "before-on",
+        "visit": "cold",
+        "rep": 2,
+        "phase": "stores released",
+        "Rss": 54552,
+        "Private_Clean": 23944,
+        "Private_Dirty": 28292
+      },
+      {
+        "mode": "before-on",
+        "visit": "cold",
+        "rep": 2,
+        "phase": "command complete",
+        "Rss": 46680,
+        "Private_Clean": 23944,
+        "Private_Dirty": 20356
+      },
+      {
+        "mode": "before-on",
+        "visit": "cold",
+        "rep": 2,
+        "phase": "guest joined",
+        "Rss": 46664,
+        "Private_Clean": 23944,
+        "Private_Dirty": 20340
+      },
+      {
+        "mode": "after",
+        "visit": "cold",
+        "rep": 2,
+        "phase": "guest entered",
+        "Rss": 6244,
+        "Private_Clean": 2424,
+        "Private_Dirty": 1596
+      },
+      {
+        "mode": "after",
+        "visit": "cold",
+        "rep": 2,
+        "phase": "engine",
+        "Rss": 9940,
+        "Private_Clean": 3356,
+        "Private_Dirty": 4356
+      },
+      {
+        "mode": "after",
+        "visit": "cold",
+        "rep": 2,
+        "phase": "program native",
+        "Rss": 37368,
+        "Private_Clean": 11812,
+        "Private_Dirty": 23244
+      },
+      {
+        "mode": "after",
+        "visit": "cold",
+        "rep": 2,
+        "phase": "runtime native",
+        "Rss": 38356,
+        "Private_Clean": 11876,
+        "Private_Dirty": 24168
+      },
+      {
+        "mode": "after",
+        "visit": "cold",
+        "rep": 2,
+        "phase": "instantiate",
+        "Rss": 39252,
+        "Private_Clean": 12132,
+        "Private_Dirty": 24808
+      },
+      {
+        "mode": "after",
+        "visit": "cold",
+        "rep": 2,
+        "phase": "tier worker start",
+        "Rss": 56080,
+        "Private_Clean": 12948,
+        "Private_Dirty": 40820
+      },
+      {
+        "mode": "after",
+        "visit": "cold",
+        "rep": 2,
+        "phase": "native compiler view",
+        "Rss": 61904,
+        "Private_Clean": 16528,
+        "Private_Dirty": 43064
+      },
+      {
+        "mode": "after",
+        "visit": "cold",
+        "rep": 2,
+        "phase": "compiler reclaimed",
+        "Rss": 54164,
+        "Private_Clean": 16800,
+        "Private_Dirty": 35052
+      },
+      {
+        "mode": "after",
+        "visit": "cold",
+        "rep": 2,
+        "phase": "top level",
+        "Rss": 56816,
+        "Private_Clean": 17560,
+        "Private_Dirty": 36944
+      },
+      {
+        "mode": "after",
+        "visit": "cold",
+        "rep": 2,
+        "phase": "tier frontend done",
+        "Rss": 59888,
+        "Private_Clean": 19156,
+        "Private_Dirty": 38420
+      },
+      {
+        "mode": "after",
+        "visit": "cold",
+        "rep": 2,
+        "phase": "memory report",
+        "Rss": 65308,
+        "Private_Clean": 24380,
+        "Private_Dirty": 38616
+      },
+      {
+        "mode": "after",
+        "visit": "cold",
+        "rep": 2,
+        "phase": "tier native done",
+        "Rss": 65480,
+        "Private_Clean": 24528,
+        "Private_Dirty": 38640
+      },
+      {
+        "mode": "after",
+        "visit": "cold",
+        "rep": 2,
+        "phase": "tier turn drained",
+        "Rss": 65480,
+        "Private_Clean": 24528,
+        "Private_Dirty": 38640
+      },
+      {
+        "mode": "after",
+        "visit": "cold",
+        "rep": 2,
+        "phase": "stores released",
+        "Rss": 55212,
+        "Private_Clean": 24528,
+        "Private_Dirty": 28372
+      },
+      {
+        "mode": "after",
+        "visit": "cold",
+        "rep": 2,
+        "phase": "command complete",
+        "Rss": 47340,
+        "Private_Clean": 24528,
+        "Private_Dirty": 20436
+      },
+      {
+        "mode": "after",
+        "visit": "cold",
+        "rep": 2,
+        "phase": "guest joined",
+        "Rss": 47324,
+        "Private_Clean": 24528,
+        "Private_Dirty": 20420
+      },
+      {
+        "mode": "after-on",
+        "visit": "cold",
+        "rep": 2,
+        "phase": "guest entered",
+        "Rss": 6272,
+        "Private_Clean": 2504,
+        "Private_Dirty": 1596
+      },
+      {
+        "mode": "after-on",
+        "visit": "cold",
+        "rep": 2,
+        "phase": "engine",
+        "Rss": 9884,
+        "Private_Clean": 3352,
+        "Private_Dirty": 4356
+      },
+      {
+        "mode": "after-on",
+        "visit": "cold",
+        "rep": 2,
+        "phase": "program native",
+        "Rss": 36916,
+        "Private_Clean": 11888,
+        "Private_Dirty": 22744
+      },
+      {
+        "mode": "after-on",
+        "visit": "cold",
+        "rep": 2,
+        "phase": "runtime native",
+        "Rss": 37904,
+        "Private_Clean": 11952,
+        "Private_Dirty": 23668
+      },
+      {
+        "mode": "after-on",
+        "visit": "cold",
+        "rep": 2,
+        "phase": "instantiate",
+        "Rss": 39140,
+        "Private_Clean": 12544,
+        "Private_Dirty": 24312
+      },
+      {
+        "mode": "after-on",
+        "visit": "cold",
+        "rep": 2,
+        "phase": "tier worker start",
+        "Rss": 55648,
+        "Private_Clean": 13048,
+        "Private_Dirty": 40316
+      },
+      {
+        "mode": "after-on",
+        "visit": "cold",
+        "rep": 2,
+        "phase": "native compiler view",
+        "Rss": 61624,
+        "Private_Clean": 16768,
+        "Private_Dirty": 42572
+      },
+      {
+        "mode": "after-on",
+        "visit": "cold",
+        "rep": 2,
+        "phase": "compiler reclaimed",
+        "Rss": 54336,
+        "Private_Clean": 17036,
+        "Private_Dirty": 35016
+      },
+      {
+        "mode": "after-on",
+        "visit": "cold",
+        "rep": 2,
+        "phase": "top level",
+        "Rss": 55984,
+        "Private_Clean": 17100,
+        "Private_Dirty": 36600
+      },
+      {
+        "mode": "after-on",
+        "visit": "cold",
+        "rep": 2,
+        "phase": "tier frontend done",
+        "Rss": 59736,
+        "Private_Clean": 19192,
+        "Private_Dirty": 38260
+      },
+      {
+        "mode": "after-on",
+        "visit": "cold",
+        "rep": 2,
+        "phase": "memory report",
+        "Rss": 65320,
+        "Private_Clean": 24504,
+        "Private_Dirty": 38532
+      },
+      {
+        "mode": "after-on",
+        "visit": "cold",
+        "rep": 2,
+        "phase": "tier native done",
+        "Rss": 65564,
+        "Private_Clean": 24724,
+        "Private_Dirty": 38556
+      },
+      {
+        "mode": "after-on",
+        "visit": "cold",
+        "rep": 2,
+        "phase": "tier turn drained",
+        "Rss": 65564,
+        "Private_Clean": 24724,
+        "Private_Dirty": 38556
+      },
+      {
+        "mode": "after-on",
+        "visit": "cold",
+        "rep": 2,
+        "phase": "stores released",
+        "Rss": 55296,
+        "Private_Clean": 24724,
+        "Private_Dirty": 28288
+      },
+      {
+        "mode": "after-on",
+        "visit": "cold",
+        "rep": 2,
+        "phase": "command complete",
+        "Rss": 47424,
+        "Private_Clean": 24724,
+        "Private_Dirty": 20352
+      },
+      {
+        "mode": "after-on",
+        "visit": "cold",
+        "rep": 2,
+        "phase": "guest joined",
+        "Rss": 47408,
+        "Private_Clean": 24724,
+        "Private_Dirty": 20336
+      },
+      {
+        "mode": "before",
+        "visit": "warm",
+        "rep": 0,
+        "phase": "guest entered",
+        "Rss": 6288,
+        "Private_Clean": 2472,
+        "Private_Dirty": 1592
+      },
+      {
+        "mode": "before",
+        "visit": "warm",
+        "rep": 0,
+        "phase": "engine",
+        "Rss": 10032,
+        "Private_Clean": 3452,
+        "Private_Dirty": 4352
+      },
+      {
+        "mode": "before",
+        "visit": "warm",
+        "rep": 0,
+        "phase": "program native",
+        "Rss": 26112,
+        "Private_Clean": 6096,
+        "Private_Dirty": 17768
+      },
+      {
+        "mode": "before",
+        "visit": "warm",
+        "rep": 0,
+        "phase": "runtime native",
+        "Rss": 28044,
+        "Private_Clean": 6224,
+        "Private_Dirty": 19572
+      },
+      {
+        "mode": "before",
+        "visit": "warm",
+        "rep": 0,
+        "phase": "instantiate",
+        "Rss": 30048,
+        "Private_Clean": 7356,
+        "Private_Dirty": 20444
+      },
+      {
+        "mode": "before",
+        "visit": "warm",
+        "rep": 0,
+        "phase": "tier worker start",
+        "Rss": 49444,
+        "Private_Clean": 10564,
+        "Private_Dirty": 36632
+      },
+      {
+        "mode": "before",
+        "visit": "warm",
+        "rep": 0,
+        "phase": "native compiler view",
+        "Rss": 61060,
+        "Private_Clean": 16072,
+        "Private_Dirty": 42740
+      },
+      {
+        "mode": "before",
+        "visit": "warm",
+        "rep": 0,
+        "phase": "top level",
+        "Rss": 63944,
+        "Private_Clean": 17092,
+        "Private_Dirty": 44604
+      },
+      {
+        "mode": "before",
+        "visit": "warm",
+        "rep": 0,
+        "phase": "tier frontend done",
+        "Rss": 66832,
+        "Private_Clean": 18532,
+        "Private_Dirty": 46052
+      },
+      {
+        "mode": "before",
+        "visit": "warm",
+        "rep": 0,
+        "phase": "memory report",
+        "Rss": 72212,
+        "Private_Clean": 23624,
+        "Private_Dirty": 46340
+      },
+      {
+        "mode": "before",
+        "visit": "warm",
+        "rep": 0,
+        "phase": "tier native done",
+        "Rss": 72360,
+        "Private_Clean": 23748,
+        "Private_Dirty": 46364
+      },
+      {
+        "mode": "before",
+        "visit": "warm",
+        "rep": 0,
+        "phase": "tier turn drained",
+        "Rss": 72360,
+        "Private_Clean": 23748,
+        "Private_Dirty": 46364
+      },
+      {
+        "mode": "before",
+        "visit": "warm",
+        "rep": 0,
+        "phase": "stores released",
+        "Rss": 62092,
+        "Private_Clean": 23748,
+        "Private_Dirty": 36096
+      },
+      {
+        "mode": "before",
+        "visit": "warm",
+        "rep": 0,
+        "phase": "command complete",
+        "Rss": 54220,
+        "Private_Clean": 23748,
+        "Private_Dirty": 28160
+      },
+      {
+        "mode": "before",
+        "visit": "warm",
+        "rep": 0,
+        "phase": "guest joined",
+        "Rss": 54204,
+        "Private_Clean": 23748,
+        "Private_Dirty": 28144
+      },
+      {
+        "mode": "before-on",
+        "visit": "warm",
+        "rep": 0,
+        "phase": "guest entered",
+        "Rss": 6224,
+        "Private_Clean": 2464,
+        "Private_Dirty": 1588
+      },
+      {
+        "mode": "before-on",
+        "visit": "warm",
+        "rep": 0,
+        "phase": "engine",
+        "Rss": 9856,
+        "Private_Clean": 3336,
+        "Private_Dirty": 4344
+      },
+      {
+        "mode": "before-on",
+        "visit": "warm",
+        "rep": 0,
+        "phase": "program native",
+        "Rss": 26088,
+        "Private_Clean": 6108,
+        "Private_Dirty": 17760
+      },
+      {
+        "mode": "before-on",
+        "visit": "warm",
+        "rep": 0,
+        "phase": "runtime native",
+        "Rss": 28132,
+        "Private_Clean": 6340,
+        "Private_Dirty": 19572
+      },
+      {
+        "mode": "before-on",
+        "visit": "warm",
+        "rep": 0,
+        "phase": "instantiate",
+        "Rss": 30128,
+        "Private_Clean": 7468,
+        "Private_Dirty": 20440
+      },
+      {
+        "mode": "before-on",
+        "visit": "warm",
+        "rep": 0,
+        "phase": "tier worker start",
+        "Rss": 49776,
+        "Private_Clean": 10840,
+        "Private_Dirty": 36716
+      },
+      {
+        "mode": "before-on",
+        "visit": "warm",
+        "rep": 0,
+        "phase": "native compiler view",
+        "Rss": 61240,
+        "Private_Clean": 16140,
+        "Private_Dirty": 42880
+      },
+      {
+        "mode": "before-on",
+        "visit": "warm",
+        "rep": 0,
+        "phase": "top level",
+        "Rss": 64360,
+        "Private_Clean": 17320,
+        "Private_Dirty": 44820
+      },
+      {
+        "mode": "before-on",
+        "visit": "warm",
+        "rep": 0,
+        "phase": "tier frontend done",
+        "Rss": 67136,
+        "Private_Clean": 18696,
+        "Private_Dirty": 46220
+      },
+      {
+        "mode": "before-on",
+        "visit": "warm",
+        "rep": 0,
+        "phase": "memory report",
+        "Rss": 72380,
+        "Private_Clean": 23572,
+        "Private_Dirty": 46588
+      },
+      {
+        "mode": "before-on",
+        "visit": "warm",
+        "rep": 0,
+        "phase": "tier native done",
+        "Rss": 72584,
+        "Private_Clean": 23752,
+        "Private_Dirty": 46612
+      },
+      {
+        "mode": "before-on",
+        "visit": "warm",
+        "rep": 0,
+        "phase": "tier turn drained",
+        "Rss": 72584,
+        "Private_Clean": 23752,
+        "Private_Dirty": 46612
+      },
+      {
+        "mode": "before-on",
+        "visit": "warm",
+        "rep": 0,
+        "phase": "stores released",
+        "Rss": 62316,
+        "Private_Clean": 23752,
+        "Private_Dirty": 36344
+      },
+      {
+        "mode": "before-on",
+        "visit": "warm",
+        "rep": 0,
+        "phase": "command complete",
+        "Rss": 54444,
+        "Private_Clean": 23752,
+        "Private_Dirty": 28408
+      },
+      {
+        "mode": "before-on",
+        "visit": "warm",
+        "rep": 0,
+        "phase": "guest joined",
+        "Rss": 54432,
+        "Private_Clean": 23752,
+        "Private_Dirty": 28396
+      },
+      {
+        "mode": "after",
+        "visit": "warm",
+        "rep": 0,
+        "phase": "guest entered",
+        "Rss": 6256,
+        "Private_Clean": 2428,
+        "Private_Dirty": 1596
+      },
+      {
+        "mode": "after",
+        "visit": "warm",
+        "rep": 0,
+        "phase": "engine",
+        "Rss": 9984,
+        "Private_Clean": 3396,
+        "Private_Dirty": 4352
+      },
+      {
+        "mode": "after",
+        "visit": "warm",
+        "rep": 0,
+        "phase": "program native",
+        "Rss": 25908,
+        "Private_Clean": 5924,
+        "Private_Dirty": 17724
+      },
+      {
+        "mode": "after",
+        "visit": "warm",
+        "rep": 0,
+        "phase": "runtime native",
+        "Rss": 27900,
+        "Private_Clean": 7024,
+        "Private_Dirty": 18616
+      },
+      {
+        "mode": "after",
+        "visit": "warm",
+        "rep": 0,
+        "phase": "instantiate",
+        "Rss": 29664,
+        "Private_Clean": 8504,
+        "Private_Dirty": 18900
+      },
+      {
+        "mode": "after",
+        "visit": "warm",
+        "rep": 0,
+        "phase": "tier worker start",
+        "Rss": 50096,
+        "Private_Clean": 19540,
+        "Private_Dirty": 28296
+      },
+      {
+        "mode": "after",
+        "visit": "warm",
+        "rep": 0,
+        "phase": "native compiler view",
+        "Rss": 61008,
+        "Private_Clean": 26276,
+        "Private_Dirty": 32472
+      },
+      {
+        "mode": "after",
+        "visit": "warm",
+        "rep": 0,
+        "phase": "top level",
+        "Rss": 63968,
+        "Private_Clean": 27328,
+        "Private_Dirty": 34380
+      },
+      {
+        "mode": "after",
+        "visit": "warm",
+        "rep": 0,
+        "phase": "tier frontend done",
+        "Rss": 66744,
+        "Private_Clean": 29388,
+        "Private_Dirty": 35096
+      },
+      {
+        "mode": "after",
+        "visit": "warm",
+        "rep": 0,
+        "phase": "memory report",
+        "Rss": 72236,
+        "Private_Clean": 34524,
+        "Private_Dirty": 35452
+      },
+      {
+        "mode": "after",
+        "visit": "warm",
+        "rep": 0,
+        "phase": "tier native done",
+        "Rss": 72504,
+        "Private_Clean": 34760,
+        "Private_Dirty": 35484
+      },
+      {
+        "mode": "after",
+        "visit": "warm",
+        "rep": 0,
+        "phase": "tier turn drained",
+        "Rss": 72504,
+        "Private_Clean": 34760,
+        "Private_Dirty": 35484
+      },
+      {
+        "mode": "after",
+        "visit": "warm",
+        "rep": 0,
+        "phase": "stores released",
+        "Rss": 62228,
+        "Private_Clean": 34540,
+        "Private_Dirty": 25364
+      },
+      {
+        "mode": "after",
+        "visit": "warm",
+        "rep": 0,
+        "phase": "command complete",
+        "Rss": 54436,
+        "Private_Clean": 26748,
+        "Private_Dirty": 25364
+      },
+      {
+        "mode": "after",
+        "visit": "warm",
+        "rep": 0,
+        "phase": "guest joined",
+        "Rss": 54420,
+        "Private_Clean": 26748,
+        "Private_Dirty": 25348
+      },
+      {
+        "mode": "after-on",
+        "visit": "warm",
+        "rep": 0,
+        "phase": "guest entered",
+        "Rss": 6164,
+        "Private_Clean": 2396,
+        "Private_Dirty": 1596
+      },
+      {
+        "mode": "after-on",
+        "visit": "warm",
+        "rep": 0,
+        "phase": "engine",
+        "Rss": 9956,
+        "Private_Clean": 3444,
+        "Private_Dirty": 4336
+      },
+      {
+        "mode": "after-on",
+        "visit": "warm",
+        "rep": 0,
+        "phase": "program native",
+        "Rss": 26008,
+        "Private_Clean": 6016,
+        "Private_Dirty": 17772
+      },
+      {
+        "mode": "after-on",
+        "visit": "warm",
+        "rep": 0,
+        "phase": "runtime native",
+        "Rss": 28000,
+        "Private_Clean": 6208,
+        "Private_Dirty": 19572
+      },
+      {
+        "mode": "after-on",
+        "visit": "warm",
+        "rep": 0,
+        "phase": "instantiate",
+        "Rss": 30184,
+        "Private_Clean": 7520,
+        "Private_Dirty": 20444
+      },
+      {
+        "mode": "after-on",
+        "visit": "warm",
+        "rep": 0,
+        "phase": "tier worker start",
+        "Rss": 49564,
+        "Private_Clean": 10492,
+        "Private_Dirty": 36852
+      },
+      {
+        "mode": "after-on",
+        "visit": "warm",
+        "rep": 0,
+        "phase": "native compiler view",
+        "Rss": 60740,
+        "Private_Clean": 16080,
+        "Private_Dirty": 42440
+      },
+      {
+        "mode": "after-on",
+        "visit": "warm",
+        "rep": 0,
+        "phase": "tier frontend done",
+        "Rss": 66860,
+        "Private_Clean": 18652,
+        "Private_Dirty": 45988
+      },
+      {
+        "mode": "after-on",
+        "visit": "warm",
+        "rep": 0,
+        "phase": "tier native done",
+        "Rss": 72544,
+        "Private_Clean": 23944,
+        "Private_Dirty": 46380
+      },
+      {
+        "mode": "after-on",
+        "visit": "warm",
+        "rep": 0,
+        "phase": "top level",
+        "Rss": 72616,
+        "Private_Clean": 24008,
+        "Private_Dirty": 46388
+      },
+      {
+        "mode": "after-on",
+        "visit": "warm",
+        "rep": 0,
+        "phase": "memory report",
+        "Rss": 72984,
+        "Private_Clean": 24072,
+        "Private_Dirty": 46692
+      },
+      {
+        "mode": "after-on",
+        "visit": "warm",
+        "rep": 0,
+        "phase": "tier turn drained",
+        "Rss": 72984,
+        "Private_Clean": 24072,
+        "Private_Dirty": 46692
+      },
+      {
+        "mode": "after-on",
+        "visit": "warm",
+        "rep": 0,
+        "phase": "stores released",
+        "Rss": 62716,
+        "Private_Clean": 24072,
+        "Private_Dirty": 36424
+      },
+      {
+        "mode": "after-on",
+        "visit": "warm",
+        "rep": 0,
+        "phase": "command complete",
+        "Rss": 54852,
+        "Private_Clean": 24072,
+        "Private_Dirty": 28560
+      },
+      {
+        "mode": "after-on",
+        "visit": "warm",
+        "rep": 0,
+        "phase": "guest joined",
+        "Rss": 54900,
+        "Private_Clean": 24072,
+        "Private_Dirty": 28544
+      },
+      {
+        "mode": "after-on",
+        "visit": "warm",
+        "rep": 1,
+        "phase": "guest entered",
+        "Rss": 6268,
+        "Private_Clean": 2480,
+        "Private_Dirty": 1600
+      },
+      {
+        "mode": "after-on",
+        "visit": "warm",
+        "rep": 1,
+        "phase": "engine",
+        "Rss": 10020,
+        "Private_Clean": 3472,
+        "Private_Dirty": 4356
+      },
+      {
+        "mode": "after-on",
+        "visit": "warm",
+        "rep": 1,
+        "phase": "program native",
+        "Rss": 26092,
+        "Private_Clean": 6064,
+        "Private_Dirty": 17776
+      },
+      {
+        "mode": "after-on",
+        "visit": "warm",
+        "rep": 1,
+        "phase": "runtime native",
+        "Rss": 28096,
+        "Private_Clean": 6256,
+        "Private_Dirty": 19588
+      },
+      {
+        "mode": "after-on",
+        "visit": "warm",
+        "rep": 1,
+        "phase": "instantiate",
+        "Rss": 30216,
+        "Private_Clean": 7504,
+        "Private_Dirty": 20460
+      },
+      {
+        "mode": "after-on",
+        "visit": "warm",
+        "rep": 1,
+        "phase": "tier worker start",
+        "Rss": 49708,
+        "Private_Clean": 10464,
+        "Private_Dirty": 36992
+      },
+      {
+        "mode": "after-on",
+        "visit": "warm",
+        "rep": 1,
+        "phase": "native compiler view",
+        "Rss": 62100,
+        "Private_Clean": 16072,
+        "Private_Dirty": 43776
+      },
+      {
+        "mode": "after-on",
+        "visit": "warm",
+        "rep": 1,
+        "phase": "top level",
+        "Rss": 63676,
+        "Private_Clean": 16884,
+        "Private_Dirty": 44540
+      },
+      {
+        "mode": "after-on",
+        "visit": "warm",
+        "rep": 1,
+        "phase": "memory report",
+        "Rss": 64112,
+        "Private_Clean": 16948,
+        "Private_Dirty": 44912
+      },
+      {
+        "mode": "after-on",
+        "visit": "warm",
+        "rep": 1,
+        "phase": "tier frontend done",
+        "Rss": 66752,
+        "Private_Clean": 18720,
+        "Private_Dirty": 45780
+      },
+      {
+        "mode": "after-on",
+        "visit": "warm",
+        "rep": 1,
+        "phase": "tier native done",
+        "Rss": 72488,
+        "Private_Clean": 24072,
+        "Private_Dirty": 46164
+      },
+      {
+        "mode": "after-on",
+        "visit": "warm",
+        "rep": 1,
+        "phase": "tier turn drained",
+        "Rss": 72496,
+        "Private_Clean": 24072,
+        "Private_Dirty": 46172
+      },
+      {
+        "mode": "after-on",
+        "visit": "warm",
+        "rep": 1,
+        "phase": "stores released",
+        "Rss": 62228,
+        "Private_Clean": 24072,
+        "Private_Dirty": 35904
+      },
+      {
+        "mode": "after-on",
+        "visit": "warm",
+        "rep": 1,
+        "phase": "command complete",
+        "Rss": 54352,
+        "Private_Clean": 24072,
+        "Private_Dirty": 27964
+      },
+      {
+        "mode": "after-on",
+        "visit": "warm",
+        "rep": 1,
+        "phase": "guest joined",
+        "Rss": 54336,
+        "Private_Clean": 24072,
+        "Private_Dirty": 27948
+      },
+      {
+        "mode": "after",
+        "visit": "warm",
+        "rep": 1,
+        "phase": "guest entered",
+        "Rss": 6264,
+        "Private_Clean": 2488,
+        "Private_Dirty": 1596
+      },
+      {
+        "mode": "after",
+        "visit": "warm",
+        "rep": 1,
+        "phase": "engine",
+        "Rss": 10120,
+        "Private_Clean": 3600,
+        "Private_Dirty": 4336
+      },
+      {
+        "mode": "after",
+        "visit": "warm",
+        "rep": 1,
+        "phase": "program native",
+        "Rss": 26152,
+        "Private_Clean": 6140,
+        "Private_Dirty": 17768
+      },
+      {
+        "mode": "after",
+        "visit": "warm",
+        "rep": 1,
+        "phase": "runtime native",
+        "Rss": 28152,
+        "Private_Clean": 6332,
+        "Private_Dirty": 19576
+      },
+      {
+        "mode": "after",
+        "visit": "warm",
+        "rep": 1,
+        "phase": "instantiate",
+        "Rss": 30148,
+        "Private_Clean": 7460,
+        "Private_Dirty": 20444
+      },
+      {
+        "mode": "after",
+        "visit": "warm",
+        "rep": 1,
+        "phase": "tier worker start",
+        "Rss": 49744,
+        "Private_Clean": 10648,
+        "Private_Dirty": 36852
+      },
+      {
+        "mode": "after",
+        "visit": "warm",
+        "rep": 1,
+        "phase": "native compiler view",
+        "Rss": 62244,
+        "Private_Clean": 16096,
+        "Private_Dirty": 43904
+      },
+      {
+        "mode": "after",
+        "visit": "warm",
+        "rep": 1,
+        "phase": "top level",
+        "Rss": 64508,
+        "Private_Clean": 17472,
+        "Private_Dirty": 44792
+      },
+      {
+        "mode": "after",
+        "visit": "warm",
+        "rep": 1,
+        "phase": "tier frontend done",
+        "Rss": 67308,
+        "Private_Clean": 18784,
+        "Private_Dirty": 46280
+      },
+      {
+        "mode": "after",
+        "visit": "warm",
+        "rep": 1,
+        "phase": "memory report",
+        "Rss": 67916,
+        "Private_Clean": 19224,
+        "Private_Dirty": 46448
+      },
+      {
+        "mode": "after",
+        "visit": "warm",
+        "rep": 1,
+        "phase": "tier native done",
+        "Rss": 72812,
+        "Private_Clean": 24096,
+        "Private_Dirty": 46472
+      },
+      {
+        "mode": "after",
+        "visit": "warm",
+        "rep": 1,
+        "phase": "tier turn drained",
+        "Rss": 72816,
+        "Private_Clean": 24096,
+        "Private_Dirty": 46476
+      },
+      {
+        "mode": "after",
+        "visit": "warm",
+        "rep": 1,
+        "phase": "stores released",
+        "Rss": 62548,
+        "Private_Clean": 24096,
+        "Private_Dirty": 36208
+      },
+      {
+        "mode": "after",
+        "visit": "warm",
+        "rep": 1,
+        "phase": "command complete",
+        "Rss": 54676,
+        "Private_Clean": 24096,
+        "Private_Dirty": 28272
+      },
+      {
+        "mode": "after",
+        "visit": "warm",
+        "rep": 1,
+        "phase": "guest joined",
+        "Rss": 54660,
+        "Private_Clean": 24096,
+        "Private_Dirty": 28256
+      },
+      {
+        "mode": "before-on",
+        "visit": "warm",
+        "rep": 1,
+        "phase": "guest entered",
+        "Rss": 6216,
+        "Private_Clean": 2436,
+        "Private_Dirty": 1592
+      },
+      {
+        "mode": "before-on",
+        "visit": "warm",
+        "rep": 1,
+        "phase": "engine",
+        "Rss": 9860,
+        "Private_Clean": 3316,
+        "Private_Dirty": 4352
+      },
+      {
+        "mode": "before-on",
+        "visit": "warm",
+        "rep": 1,
+        "phase": "program native",
+        "Rss": 25708,
+        "Private_Clean": 5680,
+        "Private_Dirty": 17776
+      },
+      {
+        "mode": "before-on",
+        "visit": "warm",
+        "rep": 1,
+        "phase": "runtime native",
+        "Rss": 27700,
+        "Private_Clean": 5872,
+        "Private_Dirty": 19576
+      },
+      {
+        "mode": "before-on",
+        "visit": "warm",
+        "rep": 1,
+        "phase": "instantiate",
+        "Rss": 29768,
+        "Private_Clean": 7068,
+        "Private_Dirty": 20448
+      },
+      {
+        "mode": "before-on",
+        "visit": "warm",
+        "rep": 1,
+        "phase": "tier worker start",
+        "Rss": 49408,
+        "Private_Clean": 10464,
+        "Private_Dirty": 36692
+      },
+      {
+        "mode": "before-on",
+        "visit": "warm",
+        "rep": 1,
+        "phase": "native compiler view",
+        "Rss": 60900,
+        "Private_Clean": 15892,
+        "Private_Dirty": 42756
+      },
+      {
+        "mode": "before-on",
+        "visit": "warm",
+        "rep": 1,
+        "phase": "top level",
+        "Rss": 64420,
+        "Private_Clean": 16968,
+        "Private_Dirty": 45200
+      },
+      {
+        "mode": "before-on",
+        "visit": "warm",
+        "rep": 1,
+        "phase": "tier frontend done",
+        "Rss": 66640,
+        "Private_Clean": 18168,
+        "Private_Dirty": 46220
+      },
+      {
+        "mode": "before-on",
+        "visit": "warm",
+        "rep": 1,
+        "phase": "tier native done",
+        "Rss": 72420,
+        "Private_Clean": 23464,
+        "Private_Dirty": 46704
+      },
+      {
+        "mode": "before-on",
+        "visit": "warm",
+        "rep": 1,
+        "phase": "memory report",
+        "Rss": 72420,
+        "Private_Clean": 23464,
+        "Private_Dirty": 46704
+      },
+      {
+        "mode": "before-on",
+        "visit": "warm",
+        "rep": 1,
+        "phase": "tier turn drained",
+        "Rss": 72460,
+        "Private_Clean": 23504,
+        "Private_Dirty": 46704
+      },
+      {
+        "mode": "before-on",
+        "visit": "warm",
+        "rep": 1,
+        "phase": "stores released",
+        "Rss": 62192,
+        "Private_Clean": 23504,
+        "Private_Dirty": 36436
+      },
+      {
+        "mode": "before-on",
+        "visit": "warm",
+        "rep": 1,
+        "phase": "command complete",
+        "Rss": 54320,
+        "Private_Clean": 23504,
+        "Private_Dirty": 28500
+      },
+      {
+        "mode": "before-on",
+        "visit": "warm",
+        "rep": 1,
+        "phase": "guest joined",
+        "Rss": 54304,
+        "Private_Clean": 23504,
+        "Private_Dirty": 28484
+      },
+      {
+        "mode": "before",
+        "visit": "warm",
+        "rep": 1,
+        "phase": "guest entered",
+        "Rss": 6232,
+        "Private_Clean": 2436,
+        "Private_Dirty": 1596
+      },
+      {
+        "mode": "before",
+        "visit": "warm",
+        "rep": 1,
+        "phase": "engine",
+        "Rss": 9876,
+        "Private_Clean": 3316,
+        "Private_Dirty": 4356
+      },
+      {
+        "mode": "before",
+        "visit": "warm",
+        "rep": 1,
+        "phase": "program native",
+        "Rss": 25740,
+        "Private_Clean": 5680,
+        "Private_Dirty": 17780
+      },
+      {
+        "mode": "before",
+        "visit": "warm",
+        "rep": 1,
+        "phase": "runtime native",
+        "Rss": 27748,
+        "Private_Clean": 5872,
+        "Private_Dirty": 19596
+      },
+      {
+        "mode": "before",
+        "visit": "warm",
+        "rep": 1,
+        "phase": "instantiate",
+        "Rss": 29620,
+        "Private_Clean": 6876,
+        "Private_Dirty": 20464
+      },
+      {
+        "mode": "before",
+        "visit": "warm",
+        "rep": 1,
+        "phase": "tier worker start",
+        "Rss": 49592,
+        "Private_Clean": 10400,
+        "Private_Dirty": 36912
+      },
+      {
+        "mode": "before",
+        "visit": "warm",
+        "rep": 1,
+        "phase": "native compiler view",
+        "Rss": 59820,
+        "Private_Clean": 15892,
+        "Private_Dirty": 41648
+      },
+      {
+        "mode": "before",
+        "visit": "warm",
+        "rep": 1,
+        "phase": "top level",
+        "Rss": 65268,
+        "Private_Clean": 16968,
+        "Private_Dirty": 46020
+      },
+      {
+        "mode": "before",
+        "visit": "warm",
+        "rep": 1,
+        "phase": "tier frontend done",
+        "Rss": 66820,
+        "Private_Clean": 18168,
+        "Private_Dirty": 46372
+      },
+      {
+        "mode": "before",
+        "visit": "warm",
+        "rep": 1,
+        "phase": "memory report",
+        "Rss": 72040,
+        "Private_Clean": 23028,
+        "Private_Dirty": 46732
+      },
+      {
+        "mode": "before",
+        "visit": "warm",
+        "rep": 1,
+        "phase": "tier native done",
+        "Rss": 72516,
+        "Private_Clean": 23504,
+        "Private_Dirty": 46732
+      },
+      {
+        "mode": "before",
+        "visit": "warm",
+        "rep": 1,
+        "phase": "tier turn drained",
+        "Rss": 72516,
+        "Private_Clean": 23504,
+        "Private_Dirty": 46732
+      },
+      {
+        "mode": "before",
+        "visit": "warm",
+        "rep": 1,
+        "phase": "stores released",
+        "Rss": 62240,
+        "Private_Clean": 23504,
+        "Private_Dirty": 36392
+      },
+      {
+        "mode": "before",
+        "visit": "warm",
+        "rep": 1,
+        "phase": "command complete",
+        "Rss": 54376,
+        "Private_Clean": 23504,
+        "Private_Dirty": 28528
+      },
+      {
+        "mode": "before",
+        "visit": "warm",
+        "rep": 1,
+        "phase": "guest joined",
+        "Rss": 53908,
+        "Private_Clean": 23504,
+        "Private_Dirty": 28060
+      },
+      {
+        "mode": "before",
+        "visit": "warm",
+        "rep": 2,
+        "phase": "guest entered",
+        "Rss": 6168,
+        "Private_Clean": 2384,
+        "Private_Dirty": 1596
+      },
+      {
+        "mode": "before",
+        "visit": "warm",
+        "rep": 2,
+        "phase": "engine",
+        "Rss": 9856,
+        "Private_Clean": 3308,
+        "Private_Dirty": 4356
+      },
+      {
+        "mode": "before",
+        "visit": "warm",
+        "rep": 2,
+        "phase": "program native",
+        "Rss": 25948,
+        "Private_Clean": 5920,
+        "Private_Dirty": 17776
+      },
+      {
+        "mode": "before",
+        "visit": "warm",
+        "rep": 2,
+        "phase": "runtime native",
+        "Rss": 27944,
+        "Private_Clean": 6112,
+        "Private_Dirty": 19580
+      },
+      {
+        "mode": "before",
+        "visit": "warm",
+        "rep": 2,
+        "phase": "instantiate",
+        "Rss": 29748,
+        "Private_Clean": 7040,
+        "Private_Dirty": 20456
+      },
+      {
+        "mode": "before",
+        "visit": "warm",
+        "rep": 2,
+        "phase": "tier worker start",
+        "Rss": 49464,
+        "Private_Clean": 14984,
+        "Private_Dirty": 32228
+      },
+      {
+        "mode": "before",
+        "visit": "warm",
+        "rep": 2,
+        "phase": "native compiler view",
+        "Rss": 59708,
+        "Private_Clean": 20920,
+        "Private_Dirty": 36536
+      },
+      {
+        "mode": "before",
+        "visit": "warm",
+        "rep": 2,
+        "phase": "top level",
+        "Rss": 64428,
+        "Private_Clean": 22652,
+        "Private_Dirty": 39524
+      },
+      {
+        "mode": "before",
+        "visit": "warm",
+        "rep": 2,
+        "phase": "tier frontend done",
+        "Rss": 66480,
+        "Private_Clean": 24272,
+        "Private_Dirty": 39956
+      },
+      {
+        "mode": "before",
+        "visit": "warm",
+        "rep": 2,
+        "phase": "tier native done",
+        "Rss": 72140,
+        "Private_Clean": 29560,
+        "Private_Dirty": 40328
+      },
+      {
+        "mode": "before",
+        "visit": "warm",
+        "rep": 2,
+        "phase": "memory report",
+        "Rss": 72140,
+        "Private_Clean": 29560,
+        "Private_Dirty": 40328
+      },
+      {
+        "mode": "before",
+        "visit": "warm",
+        "rep": 2,
+        "phase": "tier turn drained",
+        "Rss": 72140,
+        "Private_Clean": 29560,
+        "Private_Dirty": 40328
+      },
+      {
+        "mode": "before",
+        "visit": "warm",
+        "rep": 2,
+        "phase": "stores released",
+        "Rss": 61880,
+        "Private_Clean": 29576,
+        "Private_Dirty": 29988
+      },
+      {
+        "mode": "before",
+        "visit": "warm",
+        "rep": 2,
+        "phase": "command complete",
+        "Rss": 54176,
+        "Private_Clean": 26504,
+        "Private_Dirty": 25356
+      },
+      {
+        "mode": "before",
+        "visit": "warm",
+        "rep": 2,
+        "phase": "guest joined",
+        "Rss": 54160,
+        "Private_Clean": 26504,
+        "Private_Dirty": 25340
+      },
+      {
+        "mode": "before-on",
+        "visit": "warm",
+        "rep": 2,
+        "phase": "guest entered",
+        "Rss": 6296,
+        "Private_Clean": 2488,
+        "Private_Dirty": 1592
+      },
+      {
+        "mode": "before-on",
+        "visit": "warm",
+        "rep": 2,
+        "phase": "engine",
+        "Rss": 9948,
+        "Private_Clean": 3396,
+        "Private_Dirty": 4332
+      },
+      {
+        "mode": "before-on",
+        "visit": "warm",
+        "rep": 2,
+        "phase": "program native",
+        "Rss": 25828,
+        "Private_Clean": 5768,
+        "Private_Dirty": 17764
+      },
+      {
+        "mode": "before-on",
+        "visit": "warm",
+        "rep": 2,
+        "phase": "runtime native",
+        "Rss": 27812,
+        "Private_Clean": 5960,
+        "Private_Dirty": 19556
+      },
+      {
+        "mode": "before-on",
+        "visit": "warm",
+        "rep": 2,
+        "phase": "instantiate",
+        "Rss": 29832,
+        "Private_Clean": 7124,
+        "Private_Dirty": 20412
+      },
+      {
+        "mode": "before-on",
+        "visit": "warm",
+        "rep": 2,
+        "phase": "tier worker start",
+        "Rss": 50248,
+        "Private_Clean": 10788,
+        "Private_Dirty": 37164
+      },
+      {
+        "mode": "before-on",
+        "visit": "warm",
+        "rep": 2,
+        "phase": "native compiler view",
+        "Rss": 60352,
+        "Private_Clean": 15972,
+        "Private_Dirty": 42084
+      },
+      {
+        "mode": "before-on",
+        "visit": "warm",
+        "rep": 2,
+        "phase": "top level",
+        "Rss": 63700,
+        "Private_Clean": 16972,
+        "Private_Dirty": 44432
+      },
+      {
+        "mode": "before-on",
+        "visit": "warm",
+        "rep": 2,
+        "phase": "tier frontend done",
+        "Rss": 66540,
+        "Private_Clean": 18296,
+        "Private_Dirty": 45948
+      },
+      {
+        "mode": "before-on",
+        "visit": "warm",
+        "rep": 2,
+        "phase": "memory report",
+        "Rss": 71772,
+        "Private_Clean": 23264,
+        "Private_Dirty": 46212
+      },
+      {
+        "mode": "before-on",
+        "visit": "warm",
+        "rep": 2,
+        "phase": "tier native done",
+        "Rss": 72108,
+        "Private_Clean": 23600,
+        "Private_Dirty": 46212
+      },
+      {
+        "mode": "before-on",
+        "visit": "warm",
+        "rep": 2,
+        "phase": "tier turn drained",
+        "Rss": 72108,
+        "Private_Clean": 23600,
+        "Private_Dirty": 46212
+      },
+      {
+        "mode": "before-on",
+        "visit": "warm",
+        "rep": 2,
+        "phase": "stores released",
+        "Rss": 61844,
+        "Private_Clean": 23608,
+        "Private_Dirty": 35876
+      },
+      {
+        "mode": "before-on",
+        "visit": "warm",
+        "rep": 2,
+        "phase": "command complete",
+        "Rss": 54112,
+        "Private_Clean": 23608,
+        "Private_Dirty": 28144
+      },
+      {
+        "mode": "before-on",
+        "visit": "warm",
+        "rep": 2,
+        "phase": "guest joined",
+        "Rss": 54096,
+        "Private_Clean": 23608,
+        "Private_Dirty": 28128
+      },
+      {
+        "mode": "after",
+        "visit": "warm",
+        "rep": 2,
+        "phase": "guest entered",
+        "Rss": 6248,
+        "Private_Clean": 2480,
+        "Private_Dirty": 1596
+      },
+      {
+        "mode": "after",
+        "visit": "warm",
+        "rep": 2,
+        "phase": "engine",
+        "Rss": 9984,
+        "Private_Clean": 3472,
+        "Private_Dirty": 4336
+      },
+      {
+        "mode": "after",
+        "visit": "warm",
+        "rep": 2,
+        "phase": "program native",
+        "Rss": 26052,
+        "Private_Clean": 6064,
+        "Private_Dirty": 17768
+      },
+      {
+        "mode": "after",
+        "visit": "warm",
+        "rep": 2,
+        "phase": "runtime native",
+        "Rss": 28044,
+        "Private_Clean": 6256,
+        "Private_Dirty": 19568
+      },
+      {
+        "mode": "after",
+        "visit": "warm",
+        "rep": 2,
+        "phase": "instantiate",
+        "Rss": 29972,
+        "Private_Clean": 7316,
+        "Private_Dirty": 20436
+      },
+      {
+        "mode": "after",
+        "visit": "warm",
+        "rep": 2,
+        "phase": "tier worker start",
+        "Rss": 49140,
+        "Private_Clean": 10460,
+        "Private_Dirty": 36456
+      },
+      {
+        "mode": "after",
+        "visit": "warm",
+        "rep": 2,
+        "phase": "native compiler view",
+        "Rss": 62044,
+        "Private_Clean": 16072,
+        "Private_Dirty": 43748
+      },
+      {
+        "mode": "after",
+        "visit": "warm",
+        "rep": 2,
+        "phase": "top level",
+        "Rss": 64080,
+        "Private_Clean": 17268,
+        "Private_Dirty": 44592
+      },
+      {
+        "mode": "after",
+        "visit": "warm",
+        "rep": 2,
+        "phase": "tier frontend done",
+        "Rss": 66812,
+        "Private_Clean": 18652,
+        "Private_Dirty": 45940
+      },
+      {
+        "mode": "after",
+        "visit": "warm",
+        "rep": 2,
+        "phase": "memory report",
+        "Rss": 72352,
+        "Private_Clean": 23936,
+        "Private_Dirty": 46196
+      },
+      {
+        "mode": "after",
+        "visit": "warm",
+        "rep": 2,
+        "phase": "tier native done",
+        "Rss": 72520,
+        "Private_Clean": 24072,
+        "Private_Dirty": 46224
+      },
+      {
+        "mode": "after",
+        "visit": "warm",
+        "rep": 2,
+        "phase": "tier turn drained",
+        "Rss": 72520,
+        "Private_Clean": 24076,
+        "Private_Dirty": 46224
+      },
+      {
+        "mode": "after",
+        "visit": "warm",
+        "rep": 2,
+        "phase": "stores released",
+        "Rss": 62252,
+        "Private_Clean": 24076,
+        "Private_Dirty": 35956
+      },
+      {
+        "mode": "after",
+        "visit": "warm",
+        "rep": 2,
+        "phase": "command complete",
+        "Rss": 54380,
+        "Private_Clean": 24076,
+        "Private_Dirty": 28020
+      },
+      {
+        "mode": "after",
+        "visit": "warm",
+        "rep": 2,
+        "phase": "guest joined",
+        "Rss": 54364,
+        "Private_Clean": 24076,
+        "Private_Dirty": 28004
+      },
+      {
+        "mode": "after-on",
+        "visit": "warm",
+        "rep": 2,
+        "phase": "guest entered",
+        "Rss": 6300,
+        "Private_Clean": 2508,
+        "Private_Dirty": 1596
+      },
+      {
+        "mode": "after-on",
+        "visit": "warm",
+        "rep": 2,
+        "phase": "engine",
+        "Rss": 9960,
+        "Private_Clean": 3408,
+        "Private_Dirty": 4352
+      },
+      {
+        "mode": "after-on",
+        "visit": "warm",
+        "rep": 2,
+        "phase": "program native",
+        "Rss": 26376,
+        "Private_Clean": 6348,
+        "Private_Dirty": 17768
+      },
+      {
+        "mode": "after-on",
+        "visit": "warm",
+        "rep": 2,
+        "phase": "runtime native",
+        "Rss": 28304,
+        "Private_Clean": 6476,
+        "Private_Dirty": 19568
+      },
+      {
+        "mode": "after-on",
+        "visit": "warm",
+        "rep": 2,
+        "phase": "instantiate",
+        "Rss": 30244,
+        "Private_Clean": 7548,
+        "Private_Dirty": 20436
+      },
+      {
+        "mode": "after-on",
+        "visit": "warm",
+        "rep": 2,
+        "phase": "tier worker start",
+        "Rss": 50124,
+        "Private_Clean": 11084,
+        "Private_Dirty": 36780
+      },
+      {
+        "mode": "after-on",
+        "visit": "warm",
+        "rep": 2,
+        "phase": "native compiler view",
+        "Rss": 60844,
+        "Private_Clean": 16152,
+        "Private_Dirty": 42432
+      },
+      {
+        "mode": "after-on",
+        "visit": "warm",
+        "rep": 2,
+        "phase": "top level",
+        "Rss": 64776,
+        "Private_Clean": 17500,
+        "Private_Dirty": 45016
+      },
+      {
+        "mode": "after-on",
+        "visit": "warm",
+        "rep": 2,
+        "phase": "tier frontend done",
+        "Rss": 66968,
+        "Private_Clean": 18488,
+        "Private_Dirty": 46220
+      },
+      {
+        "mode": "after-on",
+        "visit": "warm",
+        "rep": 2,
+        "phase": "memory report",
+        "Rss": 72904,
+        "Private_Clean": 24080,
+        "Private_Dirty": 46564
+      },
+      {
+        "mode": "after-on",
+        "visit": "warm",
+        "rep": 2,
+        "phase": "tier native done",
+        "Rss": 72916,
+        "Private_Clean": 24092,
+        "Private_Dirty": 46564
+      },
+      {
+        "mode": "after-on",
+        "visit": "warm",
+        "rep": 2,
+        "phase": "tier turn drained",
+        "Rss": 72916,
+        "Private_Clean": 24092,
+        "Private_Dirty": 46564
+      },
+      {
+        "mode": "after-on",
+        "visit": "warm",
+        "rep": 2,
+        "phase": "stores released",
+        "Rss": 62648,
+        "Private_Clean": 24092,
+        "Private_Dirty": 36296
+      },
+      {
+        "mode": "after-on",
+        "visit": "warm",
+        "rep": 2,
+        "phase": "command complete",
+        "Rss": 54784,
+        "Private_Clean": 24092,
+        "Private_Dirty": 28432
+      },
+      {
+        "mode": "after-on",
+        "visit": "warm",
+        "rep": 2,
+        "phase": "guest joined",
+        "Rss": 54760,
+        "Private_Clean": 24092,
+        "Private_Dirty": 28344
+      }
+    ]
+  },
+  "scores_repetitions": 3,
+  "other_scores_repetitions": 1,
+  "other_scores": [
+    {
+      "mode": "after",
+      "visit": "cold",
+      "rep": 0,
+      "name": "box2d",
+      "scores": {
+        "Box2D": 2061.0
+      },
+      "rss_kib": 106548,
+      "faults": 23689
+    },
+    {
+      "mode": "after-on",
+      "visit": "cold",
+      "rep": 0,
+      "name": "box2d",
+      "scores": {
+        "Box2D": 1313.0
+      },
+      "rss_kib": 104080,
+      "faults": 26755
+    },
+    {
+      "mode": "quickjs",
+      "visit": "cold",
+      "rep": 0,
+      "name": "box2d",
+      "scores": {
+        "Box2D": 1433.0
+      },
+      "rss_kib": 9252,
+      "faults": 1659
+    },
+    {
+      "mode": "after",
+      "visit": "warm",
+      "rep": 0,
+      "name": "box2d",
+      "scores": {
+        "Box2D": 5159.0
+      },
+      "rss_kib": 33556,
+      "faults": 2978
+    },
+    {
+      "mode": "after-on",
+      "visit": "warm",
+      "rep": 0,
+      "name": "box2d",
+      "scores": {
+        "Box2D": 5130.0
+      },
+      "rss_kib": 29344,
+      "faults": 3035
+    },
+    {
+      "mode": "quickjs",
+      "visit": "warm",
+      "rep": 0,
+      "name": "box2d",
+      "scores": {
+        "Box2D": 4784.0
+      },
+      "rss_kib": 9236,
+      "faults": 1655
+    },
+    {
+      "mode": "after",
+      "visit": "cold",
+      "rep": 0,
+      "name": "crypto",
+      "scores": {
+        "Crypto": 2504.0
+      },
+      "rss_kib": 69256,
+      "faults": 9375
+    },
+    {
+      "mode": "after-on",
+      "visit": "cold",
+      "rep": 0,
+      "name": "crypto",
+      "scores": {
+        "Crypto": 2536.0
+      },
+      "rss_kib": 69608,
+      "faults": 9553
+    },
+    {
+      "mode": "quickjs",
+      "visit": "cold",
+      "rep": 0,
+      "name": "crypto",
+      "scores": {
+        "Crypto": 1158.0
+      },
+      "rss_kib": 3884,
+      "faults": 348
+    },
+    {
+      "mode": "after",
+      "visit": "warm",
+      "rep": 0,
+      "name": "crypto",
+      "scores": {
+        "Crypto": 2611.0
+      },
+      "rss_kib": 22808,
+      "faults": 2014
+    },
+    {
+      "mode": "after-on",
+      "visit": "warm",
+      "rep": 0,
+      "name": "crypto",
+      "scores": {
+        "Crypto": 2600.0
+      },
+      "rss_kib": 22824,
+      "faults": 2021
+    },
+    {
+      "mode": "quickjs",
+      "visit": "warm",
+      "rep": 0,
+      "name": "crypto",
+      "scores": {
+        "Crypto": 1201.0
+      },
+      "rss_kib": 3884,
+      "faults": 359
+    },
+    {
+      "mode": "after",
+      "visit": "cold",
+      "rep": 0,
+      "name": "deltablue",
+      "scores": {
+        "DeltaBlue": 1942.0
+      },
+      "rss_kib": 56380,
+      "faults": 5819
+    },
+    {
+      "mode": "after-on",
+      "visit": "cold",
+      "rep": 0,
+      "name": "deltablue",
+      "scores": {
+        "DeltaBlue": 1968.0
+      },
+      "rss_kib": 56776,
+      "faults": 5821
+    },
+    {
+      "mode": "quickjs",
+      "visit": "cold",
+      "rep": 0,
+      "name": "deltablue",
+      "scores": {
+        "DeltaBlue": 1134.0
+      },
+      "rss_kib": 4144,
+      "faults": 391
+    },
+    {
+      "mode": "after",
+      "visit": "warm",
+      "rep": 0,
+      "name": "deltablue",
+      "scores": {
+        "DeltaBlue": 2019.0
+      },
+      "rss_kib": 23628,
+      "faults": 1999
+    },
+    {
+      "mode": "after-on",
+      "visit": "warm",
+      "rep": 0,
+      "name": "deltablue",
+      "scores": {
+        "DeltaBlue": 1986.0
+      },
+      "rss_kib": 22388,
+      "faults": 2028
+    },
+    {
+      "mode": "quickjs",
+      "visit": "warm",
+      "rep": 0,
+      "name": "deltablue",
+      "scores": {
+        "DeltaBlue": 1166.0
+      },
+      "rss_kib": 4204,
+      "faults": 390
+    },
+    {
+      "mode": "after",
+      "visit": "cold",
+      "rep": 0,
+      "name": "earley-boyer",
+      "scores": {
+        "EarleyBoyer": 6034.0
+      },
+      "rss_kib": 775388,
+      "faults": 210366
+    },
+    {
+      "mode": "after-on",
+      "visit": "cold",
+      "rep": 0,
+      "name": "earley-boyer",
+      "scores": {
+        "EarleyBoyer": 6084.0
+      },
+      "rss_kib": 779812,
+      "faults": 211490
+    },
+    {
+      "mode": "quickjs",
+      "visit": "cold",
+      "rep": 0,
+      "name": "earley-boyer",
+      "scores": {
+        "EarleyBoyer": 2405.0
+      },
+      "rss_kib": 18164,
+      "faults": 3970
+    },
+    {
+      "mode": "after",
+      "visit": "warm",
+      "rep": 0,
+      "name": "earley-boyer",
+      "scores": {
+        "EarleyBoyer": 6302.0
+      },
+      "rss_kib": 37280,
+      "faults": 5491
+    },
+    {
+      "mode": "after-on",
+      "visit": "warm",
+      "rep": 0,
+      "name": "earley-boyer",
+      "scores": {
+        "EarleyBoyer": 6452.0
+      },
+      "rss_kib": 41992,
+      "faults": 5264
+    },
+    {
+      "mode": "quickjs",
+      "visit": "warm",
+      "rep": 0,
+      "name": "earley-boyer",
+      "scores": {
+        "EarleyBoyer": 2373.0
+      },
+      "rss_kib": 18216,
+      "faults": 4171
+    },
+    {
+      "mode": "after",
+      "visit": "cold",
+      "rep": 0,
+      "name": "gbemu",
+      "scores": {
+        "Gameboy": 8039.0
+      },
+      "rss_kib": 121196,
+      "faults": 24511
+    },
+    {
+      "mode": "after-on",
+      "visit": "cold",
+      "rep": 0,
+      "name": "gbemu",
+      "scores": {
+        "Gameboy": 7983.0
+      },
+      "rss_kib": 123248,
+      "faults": 24727
+    },
+    {
+      "mode": "quickjs",
+      "visit": "cold",
+      "rep": 0,
+      "name": "gbemu",
+      "scores": {
+        "Gameboy": 7667.0
+      },
+      "rss_kib": 11820,
+      "faults": 3331
+    },
+    {
+      "mode": "after",
+      "visit": "warm",
+      "rep": 0,
+      "name": "gbemu",
+      "scores": {
+        "Gameboy": 7371.0
+      },
+      "rss_kib": 64052,
+      "faults": 6656
+    },
+    {
+      "mode": "after-on",
+      "visit": "warm",
+      "rep": 0,
+      "name": "gbemu",
+      "scores": {
+        "Gameboy": 7209.0
+      },
+      "rss_kib": 65940,
+      "faults": 7010
+    },
+    {
+      "mode": "quickjs",
+      "visit": "warm",
+      "rep": 0,
+      "name": "gbemu",
+      "scores": {
+        "Gameboy": 7725.0
+      },
+      "rss_kib": 12048,
+      "faults": 3328
+    },
+    {
+      "mode": "after",
+      "visit": "cold",
+      "rep": 0,
+      "name": "mandreel",
+      "scores": {
+        "Mandreel": 1073.0,
+        "MandreelLatency": 8028.0
+      },
+      "rss_kib": 969704,
+      "faults": 653929
+    },
+    {
+      "mode": "after-on",
+      "visit": "cold",
+      "rep": 0,
+      "name": "mandreel",
+      "scores": {
+        "Mandreel": 1078.0,
+        "MandreelLatency": 8364.0
+      },
+      "rss_kib": 992568,
+      "faults": 667015
+    },
+    {
+      "mode": "quickjs",
+      "visit": "cold",
+      "rep": 0,
+      "name": "mandreel",
+      "scores": {
+        "Mandreel": 868.0,
+        "MandreelLatency": 5484.0
+      },
+      "rss_kib": 63180,
+      "faults": 17919
+    },
+    {
+      "mode": "after",
+      "visit": "warm",
+      "rep": 0,
+      "name": "mandreel",
+      "scores": {
+        "Mandreel": 1193.0,
+        "MandreelLatency": 8777.0
+      },
+      "rss_kib": 103620,
+      "faults": 11893
+    },
+    {
+      "mode": "after-on",
+      "visit": "warm",
+      "rep": 0,
+      "name": "mandreel",
+      "scores": {
+        "Mandreel": 1184.0,
+        "MandreelLatency": 8855.0
+      },
+      "rss_kib": 107788,
+      "faults": 11967
+    },
+    {
+      "mode": "quickjs",
+      "visit": "warm",
+      "rep": 0,
+      "name": "mandreel",
+      "scores": {
+        "Mandreel": 895.0,
+        "MandreelLatency": 5770.0
+      },
+      "rss_kib": 63200,
+      "faults": 17917
+    },
+    {
+      "mode": "after",
+      "visit": "cold",
+      "rep": 0,
+      "name": "navier-stokes",
+      "scores": {
+        "NavierStokes": 5808.0
+      },
+      "rss_kib": 54308,
+      "faults": 5412
+    },
+    {
+      "mode": "after-on",
+      "visit": "cold",
+      "rep": 0,
+      "name": "navier-stokes",
+      "scores": {
+        "NavierStokes": 5808.0
+      },
+      "rss_kib": 54788,
+      "faults": 5466
+    },
+    {
+      "mode": "quickjs",
+      "visit": "cold",
+      "rep": 0,
+      "name": "navier-stokes",
+      "scores": {
+        "NavierStokes": 1741.0
+      },
+      "rss_kib": 5280,
+      "faults": 1445
+    },
+    {
+      "mode": "after",
+      "visit": "warm",
+      "rep": 0,
+      "name": "navier-stokes",
+      "scores": {
+        "NavierStokes": 5759.0
+      },
+      "rss_kib": 24684,
+      "faults": 1894
+    },
+    {
+      "mode": "after-on",
+      "visit": "warm",
+      "rep": 0,
+      "name": "navier-stokes",
+      "scores": {
+        "NavierStokes": 5742.0
+      },
+      "rss_kib": 25040,
+      "faults": 1899
+    },
+    {
+      "mode": "quickjs",
+      "visit": "warm",
+      "rep": 0,
+      "name": "navier-stokes",
+      "scores": {
+        "NavierStokes": 1817.0
+      },
+      "rss_kib": 5532,
+      "faults": 1446
+    },
+    {
+      "mode": "after",
+      "visit": "cold",
+      "rep": 0,
+      "name": "pdfjs",
+      "scores": {
+        "PdfJS": 8076.0
+      },
+      "rss_kib": 142052,
+      "faults": 45974
+    },
+    {
+      "mode": "after-on",
+      "visit": "cold",
+      "rep": 0,
+      "name": "pdfjs",
+      "scores": {
+        "PdfJS": 8165.0
+      },
+      "rss_kib": 141516,
+      "faults": 45546
+    },
+    {
+      "mode": "quickjs",
+      "visit": "cold",
+      "rep": 0,
+      "name": "pdfjs",
+      "scores": {
+        "PdfJS": 5662.0
+      },
+      "rss_kib": 24632,
+      "faults": 6865
+    },
+    {
+      "mode": "after",
+      "visit": "warm",
+      "rep": 0,
+      "name": "pdfjs",
+      "scores": {
+        "PdfJS": 7714.0
+      },
+      "rss_kib": 51976,
+      "faults": 7608
+    },
+    {
+      "mode": "after-on",
+      "visit": "warm",
+      "rep": 0,
+      "name": "pdfjs",
+      "scores": {
+        "PdfJS": 7656.0
+      },
+      "rss_kib": 56320,
+      "faults": 7524
+    },
+    {
+      "mode": "quickjs",
+      "visit": "warm",
+      "rep": 0,
+      "name": "pdfjs",
+      "scores": {
+        "PdfJS": 5503.0
+      },
+      "rss_kib": 24668,
+      "faults": 6865
+    },
+    {
+      "mode": "after",
+      "visit": "cold",
+      "rep": 0,
+      "name": "raytrace",
+      "scores": {
+        "RayTrace": 3964.0
+      },
+      "rss_kib": 57676,
+      "faults": 6290
+    },
+    {
+      "mode": "after-on",
+      "visit": "cold",
+      "rep": 0,
+      "name": "raytrace",
+      "scores": {
+        "RayTrace": 4095.0
+      },
+      "rss_kib": 57828,
+      "faults": 6272
+    },
+    {
+      "mode": "quickjs",
+      "visit": "cold",
+      "rep": 0,
+      "name": "raytrace",
+      "scores": {
+        "RayTrace": 2389.0
+      },
+      "rss_kib": 3872,
+      "faults": 300
+    },
+    {
+      "mode": "after",
+      "visit": "warm",
+      "rep": 0,
+      "name": "raytrace",
+      "scores": {
+        "RayTrace": 3998.0
+      },
+      "rss_kib": 26012,
+      "faults": 1946
+    },
+    {
+      "mode": "after-on",
+      "visit": "warm",
+      "rep": 0,
+      "name": "raytrace",
+      "scores": {
+        "RayTrace": 3895.0
+      },
+      "rss_kib": 26016,
+      "faults": 1987
+    },
+    {
+      "mode": "quickjs",
+      "visit": "warm",
+      "rep": 0,
+      "name": "raytrace",
+      "scores": {
+        "RayTrace": 2401.0
+      },
+      "rss_kib": 3640,
+      "faults": 298
+    },
+    {
+      "mode": "after",
+      "visit": "cold",
+      "rep": 0,
+      "name": "regexp",
+      "scores": {
+        "RegExp": 838.0
+      },
+      "rss_kib": 88004,
+      "faults": 13761
+    },
+    {
+      "mode": "after-on",
+      "visit": "cold",
+      "rep": 0,
+      "name": "regexp",
+      "scores": {
+        "RegExp": 838.0
+      },
+      "rss_kib": 86396,
+      "faults": 13459
+    },
+    {
+      "mode": "quickjs",
+      "visit": "cold",
+      "rep": 0,
+      "name": "regexp",
+      "scores": {
+        "RegExp": 384.0
+      },
+      "rss_kib": 7168,
+      "faults": 1217
+    },
+    {
+      "mode": "after",
+      "visit": "warm",
+      "rep": 0,
+      "name": "regexp",
+      "scores": {
+        "RegExp": 840.0
+      },
+      "rss_kib": 35952,
+      "faults": 4265
+    },
+    {
+      "mode": "after-on",
+      "visit": "warm",
+      "rep": 0,
+      "name": "regexp",
+      "scores": {
+        "RegExp": 847.0
+      },
+      "rss_kib": 33228,
+      "faults": 4325
+    },
+    {
+      "mode": "quickjs",
+      "visit": "warm",
+      "rep": 0,
+      "name": "regexp",
+      "scores": {
+        "RegExp": 388.0
+      },
+      "rss_kib": 7224,
+      "faults": 1220
+    },
+    {
+      "mode": "after",
+      "visit": "cold",
+      "rep": 0,
+      "name": "richards",
+      "scores": {
+        "Richards": 2063.0
+      },
+      "rss_kib": 52232,
+      "faults": 4935
+    },
+    {
+      "mode": "after-on",
+      "visit": "cold",
+      "rep": 0,
+      "name": "richards",
+      "scores": {
+        "Richards": 2076.0
+      },
+      "rss_kib": 52076,
+      "faults": 4929
+    },
+    {
+      "mode": "quickjs",
+      "visit": "cold",
+      "rep": 0,
+      "name": "richards",
+      "scores": {
+        "Richards": 1174.0
+      },
+      "rss_kib": 3716,
+      "faults": 298
+    },
+    {
+      "mode": "after",
+      "visit": "warm",
+      "rep": 0,
+      "name": "richards",
+      "scores": {
+        "Richards": 2105.0
+      },
+      "rss_kib": 22068,
+      "faults": 1592
+    },
+    {
+      "mode": "after-on",
+      "visit": "warm",
+      "rep": 0,
+      "name": "richards",
+      "scores": {
+        "Richards": 2155.0
+      },
+      "rss_kib": 23612,
+      "faults": 1600
+    },
+    {
+      "mode": "quickjs",
+      "visit": "warm",
+      "rep": 0,
+      "name": "richards",
+      "scores": {
+        "Richards": 1233.0
+      },
+      "rss_kib": 3804,
+      "faults": 298
+    },
+    {
+      "mode": "after",
+      "visit": "cold",
+      "rep": 0,
+      "name": "splay",
+      "scores": {
+        "Splay": 7359.0,
+        "SplayLatency": 5978.0
+      },
+      "rss_kib": 324556,
+      "faults": 72970
+    },
+    {
+      "mode": "after-on",
+      "visit": "cold",
+      "rep": 0,
+      "name": "splay",
+      "scores": {
+        "Splay": 6772.0,
+        "SplayLatency": 5754.0
+      },
+      "rss_kib": 324520,
+      "faults": 72907
+    },
+    {
+      "mode": "quickjs",
+      "visit": "cold",
+      "rep": 0,
+      "name": "splay",
+      "scores": {
+        "Splay": 3520.0,
+        "SplayLatency": 11119.0
+      },
+      "rss_kib": 160468,
+      "faults": 39506
+    },
+    {
+      "mode": "after",
+      "visit": "warm",
+      "rep": 0,
+      "name": "splay",
+      "scores": {
+        "Splay": 7513.0,
+        "SplayLatency": 5276.0
+      },
+      "rss_kib": 293684,
+      "faults": 69957
+    },
+    {
+      "mode": "after-on",
+      "visit": "warm",
+      "rep": 0,
+      "name": "splay",
+      "scores": {
+        "Splay": 7489.0,
+        "SplayLatency": 6042.0
+      },
+      "rss_kib": 292656,
+      "faults": 69752
+    },
+    {
+      "mode": "quickjs",
+      "visit": "warm",
+      "rep": 0,
+      "name": "splay",
+      "scores": {
+        "Splay": 3561.0,
+        "SplayLatency": 11110.0
+      },
+      "rss_kib": 160544,
+      "faults": 39507
+    },
+    {
+      "mode": "after",
+      "visit": "cold",
+      "rep": 0,
+      "name": "typescript",
+      "scores": {
+        "Typescript": 26339.0
+      },
+      "rss_kib": 208900,
+      "faults": 73443
+    },
+    {
+      "mode": "after-on",
+      "visit": "cold",
+      "rep": 0,
+      "name": "typescript",
+      "scores": {
+        "Typescript": 23891.0
+      },
+      "rss_kib": 208904,
+      "faults": 73788
+    },
+    {
+      "mode": "quickjs",
+      "visit": "cold",
+      "rep": 0,
+      "name": "typescript",
+      "scores": {
+        "Typescript": 14242.0
+      },
+      "rss_kib": 140416,
+      "faults": 34862
+    },
+    {
+      "mode": "after",
+      "visit": "warm",
+      "rep": 0,
+      "name": "typescript",
+      "scores": {
+        "Typescript": 25593.0
+      },
+      "rss_kib": 122704,
+      "faults": 24169
+    },
+    {
+      "mode": "after-on",
+      "visit": "warm",
+      "rep": 0,
+      "name": "typescript",
+      "scores": {
+        "Typescript": 24021.0
+      },
+      "rss_kib": 119444,
+      "faults": 24358
+    },
+    {
+      "mode": "quickjs",
+      "visit": "warm",
+      "rep": 0,
+      "name": "typescript",
+      "scores": {
+        "Typescript": 14960.0
+      },
+      "rss_kib": 140244,
+      "faults": 34878
+    },
+    {
+      "mode": "after",
+      "visit": "cold",
+      "rep": 0,
+      "name": "zlib",
+      "scores": {
+        "zlib": 2029.0
+      },
+      "rss_kib": 258832,
+      "faults": 61890
+    },
+    {
+      "mode": "after-on",
+      "visit": "cold",
+      "rep": 0,
+      "name": "zlib",
+      "scores": {
+        "zlib": 2065.0
+      },
+      "rss_kib": 229852,
+      "faults": 68541
+    },
+    {
+      "mode": "quickjs",
+      "visit": "cold",
+      "rep": 0,
+      "name": "zlib",
+      "scores": {
+        "zlib": 1936.0
+      },
+      "rss_kib": 7356,
+      "faults": 1377
+    },
+    {
+      "mode": "after",
+      "visit": "warm",
+      "rep": 0,
+      "name": "zlib",
+      "scores": {
+        "zlib": 2232.0
+      },
+      "rss_kib": 251928,
+      "faults": 59976
+    },
+    {
+      "mode": "after-on",
+      "visit": "warm",
+      "rep": 0,
+      "name": "zlib",
+      "scores": {
+        "zlib": 2486.0
+      },
+      "rss_kib": 228608,
+      "faults": 63359
+    },
+    {
+      "mode": "quickjs",
+      "visit": "warm",
+      "rep": 0,
+      "name": "zlib",
+      "scores": {
+        "zlib": 2142.0
+      },
+      "rss_kib": 7128,
+      "faults": 1379
+    }
+  ],
+  "repeated_scores": [
+    {
+      "mode": "after",
+      "visit": "cold",
+      "rep": 0,
+      "name": "box2d",
+      "scores": {
+        "Box2D": 1328.0
+      },
+      "rss_kib": 103312,
+      "faults": 21980
+    },
+    {
+      "mode": "after-on",
+      "visit": "cold",
+      "rep": 0,
+      "name": "box2d",
+      "scores": {
+        "Box2D": 1329.0
+      },
+      "rss_kib": 100344,
+      "faults": 24807
+    },
+    {
+      "mode": "quickjs",
+      "visit": "cold",
+      "rep": 0,
+      "name": "box2d",
+      "scores": {
+        "Box2D": 1889.0
+      },
+      "rss_kib": 9264,
+      "faults": 1670
+    },
+    {
+      "mode": "quickjs",
+      "visit": "cold",
+      "rep": 1,
+      "name": "box2d",
+      "scores": {
+        "Box2D": 1824.0
+      },
+      "rss_kib": 9296,
+      "faults": 1651
+    },
+    {
+      "mode": "after-on",
+      "visit": "cold",
+      "rep": 1,
+      "name": "box2d",
+      "scores": {
+        "Box2D": 5368.0
+      },
+      "rss_kib": 106620,
+      "faults": 22812
+    },
+    {
+      "mode": "after",
+      "visit": "cold",
+      "rep": 1,
+      "name": "box2d",
+      "scores": {
+        "Box2D": 5390.0
+      },
+      "rss_kib": 109504,
+      "faults": 23366
+    },
+    {
+      "mode": "after",
+      "visit": "warm",
+      "rep": 0,
+      "name": "box2d",
+      "scores": {
+        "Box2D": 5400.0
+      },
+      "rss_kib": 28828,
+      "faults": 3023
+    },
+    {
+      "mode": "after-on",
+      "visit": "warm",
+      "rep": 0,
+      "name": "box2d",
+      "scores": {
+        "Box2D": 4836.0
+      },
+      "rss_kib": 34048,
+      "faults": 2963
+    },
+    {
+      "mode": "quickjs",
+      "visit": "warm",
+      "rep": 0,
+      "name": "box2d",
+      "scores": {
+        "Box2D": 4766.0
+      },
+      "rss_kib": 9180,
+      "faults": 1659
+    },
+    {
+      "mode": "quickjs",
+      "visit": "warm",
+      "rep": 1,
+      "name": "box2d",
+      "scores": {
+        "Box2D": 4890.0
+      },
+      "rss_kib": 9244,
+      "faults": 1655
+    },
+    {
+      "mode": "after-on",
+      "visit": "warm",
+      "rep": 1,
+      "name": "box2d",
+      "scores": {
+        "Box2D": 2941.0
+      },
+      "rss_kib": 34340,
+      "faults": 2963
+    },
+    {
+      "mode": "after",
+      "visit": "warm",
+      "rep": 1,
+      "name": "box2d",
+      "scores": {
+        "Box2D": 2930.0
+      },
+      "rss_kib": 29020,
+      "faults": 3031
+    },
+    {
+      "mode": "after",
+      "visit": "cold",
+      "rep": 0,
+      "name": "typescript",
+      "scores": {
+        "Typescript": 22424.0
+      },
+      "rss_kib": 179116,
+      "faults": 73266
+    },
+    {
+      "mode": "after-on",
+      "visit": "cold",
+      "rep": 0,
+      "name": "typescript",
+      "scores": {
+        "Typescript": 22652.0
+      },
+      "rss_kib": 190344,
+      "faults": 74033
+    },
+    {
+      "mode": "quickjs",
+      "visit": "cold",
+      "rep": 0,
+      "name": "typescript",
+      "scores": {
+        "Typescript": 12065.0
+      },
+      "rss_kib": 140560,
+      "faults": 34872
+    },
+    {
+      "mode": "quickjs",
+      "visit": "cold",
+      "rep": 1,
+      "name": "typescript",
+      "scores": {
+        "Typescript": 12013.0
+      },
+      "rss_kib": 140380,
+      "faults": 34890
+    },
+    {
+      "mode": "after-on",
+      "visit": "cold",
+      "rep": 1,
+      "name": "typescript",
+      "scores": {
+        "Typescript": 21322.0
+      },
+      "rss_kib": 190888,
+      "faults": 74078
+    },
+    {
+      "mode": "after",
+      "visit": "cold",
+      "rep": 1,
+      "name": "typescript",
+      "scores": {
+        "Typescript": 22121.0
+      },
+      "rss_kib": 174924,
+      "faults": 73594
+    },
+    {
+      "mode": "after",
+      "visit": "warm",
+      "rep": 0,
+      "name": "typescript",
+      "scores": {
+        "Typescript": 22484.0
+      },
+      "rss_kib": 117960,
+      "faults": 24277
+    },
+    {
+      "mode": "after-on",
+      "visit": "warm",
+      "rep": 0,
+      "name": "typescript",
+      "scores": {
+        "Typescript": 23174.0
+      },
+      "rss_kib": 118176,
+      "faults": 24210
+    },
+    {
+      "mode": "quickjs",
+      "visit": "warm",
+      "rep": 0,
+      "name": "typescript",
+      "scores": {
+        "Typescript": 12465.0
+      },
+      "rss_kib": 140436,
+      "faults": 34863
+    },
+    {
+      "mode": "quickjs",
+      "visit": "warm",
+      "rep": 1,
+      "name": "typescript",
+      "scores": {
+        "Typescript": 12453.0
+      },
+      "rss_kib": 140416,
+      "faults": 34864
+    },
+    {
+      "mode": "after-on",
+      "visit": "warm",
+      "rep": 1,
+      "name": "typescript",
+      "scores": {
+        "Typescript": 22842.0
+      },
+      "rss_kib": 118072,
+      "faults": 24288
+    },
+    {
+      "mode": "after",
+      "visit": "warm",
+      "rep": 1,
+      "name": "typescript",
+      "scores": {
+        "Typescript": 21859.0
+      },
+      "rss_kib": 118144,
+      "faults": 24293
+    }
+  ],
+  "point_geometric_mean": {
+    "cold": 0.9674483532567905,
+    "warm": 1.0093030115775903
+  },
+  "rechecked_geometric_mean": {
+    "cold": 0.9747179345334566,
+    "warm": 1.011487973160108
+  },
+  "complete": true,
+  "runtime_native_cold_range_ms": [
+    0.869,
+    0.914
+  ],
+  "repeated_scores_cpu": 15
+}
