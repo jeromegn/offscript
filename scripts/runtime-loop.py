@@ -17,6 +17,7 @@ import time
 ROOT = Path(__file__).resolve().parent.parent
 WORK = ROOT / 'target/runtime-loop-work'
 PERIOD = 997  # requested sampling frequency; each sample carries its actual period
+RUNTIME_TARGET = 'native'
 
 
 def load(name, path):
@@ -122,11 +123,15 @@ def measure(cli, label, sources, args):
                XDG_CACHE_HOME=str(directory / 'xdg'), XDG_CONFIG_HOME=str(directory / 'config'),
                FERROSCRIPT_CACHE_DIR=str(directory / 'cache'))
     precompiled = directory / 'precompiled'
+    ready = directory / ('runtime-target-' + RUNTIME_TARGET)
+    if (directory / 'binary.sha256').exists() and precompiled.exists() and not ready.exists():
+        raise ValueError(f'{label}: old runtime target; choose a new --label')
     if not (directory / 'binary.sha256').exists() or (directory / 'binary.sha256').read_text() != digest:
         if precompiled.exists():
             raise ValueError(f'{label}: binary changed; choose a new --label')
         try:
-            run([cli, 'precompile', '--out', precompiled, '--config', 'cli'], directory, 'precompile', env, 600)
+            run([cli, 'precompile', '--out', precompiled, '--config', 'cli', '--target', RUNTIME_TARGET],
+                directory, 'precompile', env, 600)
         except subprocess.CalledProcessError:
             if 'unknown command precompile' not in (directory / 'precompile.stderr').read_text():
                 raise
@@ -134,6 +139,7 @@ def measure(cli, label, sources, args):
             # same private runtime cache the measured processes will use.
             run([cli, 'run', WORK / 'inputs/startup.js'], directory, 'runtime-prime', env, 600)
         (directory / 'binary.sha256').write_text(digest)
+        ready.touch()
     if precompiled.exists():
         env['FERROSCRIPT_PRECOMPILED_DIR'] = str(precompiled)
     cpus = queue.Queue()
@@ -148,7 +154,8 @@ def measure(cli, label, sources, args):
         saved = work / 'result.json'
         if saved.exists():
             row = json.loads(saved.read_text())
-            if (row.get('period') == PERIOD and len(row.get('counts', [])) >= args.reps
+            if (row.get('period') == PERIOD and row.get('runtime_target') == RUNTIME_TARGET
+                    and len(row.get('counts', [])) >= args.reps
                     and (args.no_profile or row.get('guest'))
                     and row.get('source_sha256') == hashlib.sha256(source.read_bytes()).hexdigest()):
                 cpus.put(cpu)
@@ -180,7 +187,7 @@ def measure(cli, label, sources, args):
                 guest, host = symbolize(work, local)
                 if not guest:
                     raise RuntimeError('No Wasm symbols resolved')
-            row = dict(name=name, counts=counts, guest=guest, host=host, period=PERIOD,
+            row = dict(name=name, counts=counts, guest=guest, host=host, period=PERIOD, runtime_target=RUNTIME_TARGET,
                        source_sha256=hashlib.sha256(source.read_bytes()).hexdigest())
             (work / 'result.json').write_text(json.dumps(row, indent=1) + '\n')
             print(f'{label} {name}: {counts[0]["instructions:u"] / 1e9:.4f}G process; '
@@ -194,7 +201,7 @@ def measure(cli, label, sources, args):
 
     with ThreadPoolExecutor(max_workers=cpus.qsize()) as pool:
         rows = dict(pool.map(one, sources.items()))
-    result = dict(cli=str(cli), binary_sha256=digest, workloads=rows, period=PERIOD)
+    result = dict(cli=str(cli), binary_sha256=digest, workloads=rows, period=PERIOD, runtime_target=RUNTIME_TARGET)
     (directory / 'results.json').write_text(json.dumps(result, indent=1) + '\n')
     return result
 
@@ -271,7 +278,7 @@ def main():
         baseline = measure(args.baseline.resolve(), 'main', sources, args)
     previous_path = WORK / 'latest.json'
     previous = json.loads(previous_path.read_text()) if previous_path.exists() else None
-    if previous and previous.get('period') != PERIOD:
+    if previous and (previous.get('period') != PERIOD or previous.get('runtime_target') != RUNTIME_TARGET):
         previous = None
     result = measure(args.cli.resolve(), args.label, sources, args)
     report(result, args.label, previous, baseline)
