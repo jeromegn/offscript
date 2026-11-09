@@ -143,8 +143,16 @@ pub(crate) fn function(name: &str) -> WatFunction {
          end
          struct.get $Number $value local.set $index"
     };
+    // Most Number elements fit below 2^63. Inline ToInt32 here instead
+    // of crossing to the imported runtime conversion on every Array/float
+    // read. The shared helper keeps modulo behavior for larger/nonfinite values.
+    let int32_finish = "local.tee $number f64.abs f64.const 9223372036854775808 f64.lt
+         if
+           local.get $number i64.trunc_f64_s i32.wrap_i64 f64.convert_i32_s return
+         end
+         local.get $number call $fs_number_to_int32 f64.convert_i32_s return";
     let finish = if int32 {
-        "call $fs_number_to_int32 f64.convert_i32_s return"
+        int32_finish
     } else {
         "ref.null any return"
     };
@@ -197,7 +205,7 @@ pub(crate) fn function(name: &str) -> WatFunction {
          end
          local.get $target local.get $key call {original}",
         typed_finish = if int32 {
-            "call $fs_number_to_int32 f64.convert_i32_s return"
+            int32_finish
         } else {
             "local.tee $number local.get $number f64.ne br_if $miss
              local.get $number ref.null any return"
