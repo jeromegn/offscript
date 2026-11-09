@@ -1,0 +1,56 @@
+#!/usr/bin/env python3
+"""Fixed-work generic numeric operators; entry probe verifies the helper count."""
+import argparse
+from pathlib import Path
+
+
+def drivers(count):
+    result = {}
+    for name, operation in [('add', 'a + b'), ('ushr', 'a >>> b'), ('le', 'a <= b'),
+                            ('gt', 'a > b'), ('ge', 'a >= b')]:
+        cases = [('zero', '65537', '0'), ('nonzero', '65537', '1')]
+        if name == 'add':
+            cases += [('string', "'x'", '1'), ('wrapper', 'new Number(65537)', '1'),
+                      ('negative-zero', '-0', '-0')]
+        if name == 'ushr':
+            cases += [('fraction', '65537.5', '0'), ('negative', '-65537', '0'),
+                      ('wrapper', 'new Number(65537)', '0')]
+        for case, left, right in cases:
+            result[f'{name}-{case}'] = (
+                f'function run(a,b){{var out;for(var i=0;i<{count};i++)out={operation};return out;}}\n'
+                f'var args={{a:{left},b:{right}}};print(run(args.a,args.b));\n')
+    for case, left, right in [('number-string', '65537', "'2'"),
+                              ('string-number', "'65537'", '2'),
+                              ('number-undefined', '65537', 'undefined'),
+                              ('wrapper-number', 'new Number(65537)', '2'),
+                              ('bigints', '65537n', '2n')]:
+        result[f'numeric-{case}'] = (
+            f'function run(a,b){{var out;for(var i=0;i<{count};i++)out=a-b;return out;}}\n'
+            f'var args={{a:{left},b:{right}}};print(run(args.a,args.b));\n')
+    for name, operation in [('int32-boxed', 'a | 0'), ('int32-unboxed', '+a | 0')]:
+        for case, value in [('ordinary', '65537.5'), ('negative', '-65537.5'),
+                            ('large-positive', '1e19'), ('large-negative', '-1e19'),
+                            ('exponent83', '2**83 + 2**31'), ('nonfinite', 'Infinity')]:
+            result[f'{name}-{case}'] = (
+                f'function run(a){{var out;for(var i=0;i<{count};i++)out={operation};return out;}}\n'
+                f'var args={{a:{value}}};print(run(args.a));\n')
+    for case, value in [('number', '65537'), ('boolean', 'true'), ('null', 'null'),
+                        ('undefined', 'undefined'), ('string', "'value'"), ('object', '{}')]:
+        result[f'truth-{case}'] = (
+            f'function run(a){{var out;for(var i=0;i<{count};i++)out=a?1:0;return out;}}\n'
+            f'var args={{a:{value}}};print(run(args.a));\n')
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--out', type=Path, required=True)
+    parser.add_argument('--iterations', type=int, default=200000)
+    args = parser.parse_args()
+    args.out.mkdir(parents=True, exist_ok=True)
+    for name, source in drivers(args.iterations).items():
+        (args.out / (name + '.js')).write_text(source)
+
+
+if __name__ == '__main__':
+    main()

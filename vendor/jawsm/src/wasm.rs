@@ -13323,19 +13323,33 @@ pub fn generate_module() -> WatModule {
             // The IEEE exponent tests |value| < 2^63 in one integer guard,
             // also rejecting NaNs and infinities. Truncate once and retain
             // the low 32 bits. -2^63 takes the modulo path (still zero).
-            let exponent: i32 = ((f64_to_bits!(value) >> (52 as i64)) & (2047 as i64)) as i32;
+            let exponent: i32 = ((f64_to_bits!(value) >> (52 as i64)) as i32) & 2047;
             if exponent < 1086 {
                 return value as i64 as i32;
             }
-            if (value > -19342813113834066795298816.0) && (value < 19342813113834066795298816.0) {
-                let quotient: f64 = value / 4294967296.0;
-                let reduced: f64 = value - trunc!(quotient) * 4294967296.0;
-                return reduced as i64 as i32;
+            // At exponents 63..83 the low 32 bits come directly from
+            // the significand. Its implicit bit 52 is already above them.
+            // Larger finite values, infinities and NaNs all convert to zero.
+            // All values reaching this branch are either nonzero or NaN.
+            // Positive zero preserves them for ToInt32, while keeping the
+            // cold significand computation independent of the hot guard.
+            let bits: i64 = f64_to_bits!(value + 0.0);
+            let large_exponent: i32 = ((bits >> (52 as i64)) as i32) & 2047;
+            if large_exponent < 1107 {
+                let low: i32 = (bits as i32) << (large_exponent - 1075);
+                if value < 0.0 { return 0 - low; }
+                return low;
             }
             return 0;
         }
 
         fn ToNumeric(target: anyref) -> anyref {
+            // Existing Numbers need neither primitive conversion nor the
+            // second Number check in ToNumber. Preserve the immutable box.
+            if ref_test!(target, Number) { return target; }
+            // BigInt is the other already-numeric primitive. It needs
+            // neither object coercion nor conversion through ToNumber.
+            if ref_test!(target, BigInt) { return target; }
             let mut result: anyref = ToPrimitive(target, TO_PRIMITIVE_NUMBER);
             if ref_test!(result, BigInt) {
                 return result;
@@ -25807,8 +25821,10 @@ pub fn generate_module() -> WatModule {
             // truthiness conversion. Test the immediate representation once:
             // false is 0, true is 1 and null is 2. Other private sentinels keep
             // their existing truthy behavior.
-            if ref_test!(arg, null) { return 0; }
             if ref_test!(arg, i31ref) {
+                // i31ref is nullable: handle undefined inside this arm so
+                // heap values skip a separate null test.
+                if ref_test!(arg, null) { return 0; }
                 let immediate: i32 = (arg as i31ref) as i32;
                 // Only false (0) and null (2) become zero when bit 1 is
                 // cleared. Other private immediates retain their truthiness.
@@ -34667,7 +34683,12 @@ pub fn generate_module() -> WatModule {
                 let bits: i32 = fs_number_int32(left);
                 // Both signed zeros convert to int32 zero without entering
                 // the second conversion's range and truncation checks.
-                if right != 0.0 { bits = bits | fs_number_int32(right); }
+                if right == 0.0 {
+                    // Number primitives are immutable. Reuse an unchanged
+                    // int32 operand instead of boxing it again; compare IEEE
+                    // bits so -0 still becomes +0 and fractions truncate.
+                    if f64_to_bits!(left) == f64_to_bits!(bits as f64) { return arg1 as Number; }
+                } else { bits = bits | fs_number_int32(right); }
                 return new_number(bits as f64);
             }
             return fs_bitwise(arg1, arg2, 1);
@@ -34690,9 +34711,17 @@ pub fn generate_module() -> WatModule {
 
         fn fs_bit_ushr(arg1: anyref, arg2: anyref) -> anyref {
             if ref_test!(arg1, Number) && ref_test!(arg2, Number) {
+                let left: f64 = (arg1 as Number).value;
+                let right: f64 = (arg2 as Number).value;
                 let mask: i64 = ((1 as i64) << (32 as i64)) - (1 as i64);
-                let unsigned: i64 = (fs_number_int32((arg1 as Number).value) as i64) & mask;
-                let count: i64 = (fs_number_int32((arg2 as Number).value) & 31) as i64;
+                let unsigned: i64 = (fs_number_int32(left) as i64) & mask;
+                // The common unsigned coercion needs neither a second
+                // int32 conversion nor a fresh immutable Number box.
+                if right == 0.0 {
+                    if f64_to_bits!(left) == f64_to_bits!(unsigned as f64) { return arg1 as Number; }
+                    return new_number(unsigned as f64);
+                }
+                let count: i64 = (fs_number_int32(right) & 31) as i64;
                 return new_number((unsigned >> count) as f64);
             }
             return fs_bitwise(arg1, arg2, 5);
@@ -36193,29 +36222,44 @@ pub fn generate_module() -> WatModule {
             // Negating false would incorrectly make NaN <= x and NaN >= x true.
             let left: f64 = x.value;
             let right: f64 = y.value;
-            if left != left || right != right {
-                return -1;
-            }
-            // IEEE comparison already orders both infinities and signed zero.
-            return left < right;
+            // Ordered comparisons handle infinities and both signed zeros;
+            // only NaN makes both comparisons false. Ordinary ordered values
+            // avoid two separate self-comparisons and NaN flag combinations.
+            if left < right { return 1; }
+            if left >= right { return 0; }
+            return -1;
         }
 
         fn less_than_or_equal(arg1: anyref, arg2: anyref) -> i31ref {
+            if ref_test!(arg1, Number) && ref_test!(arg2, Number) {
+                return ((arg1 as Number).value <= (arg2 as Number).value) as i31ref;
+            }
             let result: i32 = IsLessThan(arg2, arg1, 0) == 0;
             return result as i31ref;
         }
 
         fn less_than(arg1: anyref, arg2: anyref) -> i31ref {
+            // Number primitives need neither coercion nor the three-way
+            // unordered result used by the general relational operation.
+            if ref_test!(arg1, Number) && ref_test!(arg2, Number) {
+                return ((arg1 as Number).value < (arg2 as Number).value) as i31ref;
+            }
             let result: i32 = IsLessThan(arg1, arg2, 1) == 1;
             return result as i31ref;
         }
 
         fn greater_than(arg1: anyref, arg2: anyref) -> i31ref {
+            if ref_test!(arg1, Number) && ref_test!(arg2, Number) {
+                return ((arg1 as Number).value > (arg2 as Number).value) as i31ref;
+            }
             let result: i32 = IsLessThan(arg2, arg1, 0) == 1;
             return result as i31ref;
         }
 
         fn greater_than_or_equal(arg1: anyref, arg2: anyref) -> i31ref {
+            if ref_test!(arg1, Number) && ref_test!(arg2, Number) {
+                return ((arg1 as Number).value >= (arg2 as Number).value) as i31ref;
+            }
             let result: i32 = IsLessThan(arg1, arg2, 1) == 0;
             return result as i31ref;
         }
