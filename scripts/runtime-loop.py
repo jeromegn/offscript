@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import queue
 import re
+import struct
 import subprocess
 import time
 
@@ -31,6 +32,46 @@ def run(command, directory, stem, env, timeout=300):
     with (directory / (stem + '.stdout')).open('w') as out, (directory / (stem + '.stderr')).open('w') as err:
         subprocess.run([str(x) for x in command], env=env, stdout=out, stderr=err,
                        check=True, timeout=timeout, cwd=ROOT)
+
+
+def native_stats(directory):
+    """Inspect serialized code read-only: objcopy without an output rewrites ELF."""
+    package = directory / 'precompiled'
+    indices = list(package.glob('*.json'))
+    images = list(package.glob('*.wasm'))
+    if not indices or not images:  # Old main primes a private native cache.
+        return {}
+    raw = min(images, key=lambda p: len(p.name))
+    index = json.loads(indices[0].read_text())
+    key = next(k for k in index if k.startswith(raw.stem + '-'))
+    image = package / index[key][0]
+    with image.open('rb') as binary:
+        header = binary.read(64)
+        if header[:6] != b'\x7fELF\x02\x01':
+            raise ValueError('Expected little-endian ELF64 native image')
+        offset = struct.unpack_from('<Q', header, 40)[0]
+        stride, count, strings = struct.unpack_from('<HHH', header, 58)
+        binary.seek(offset)
+        sections = [struct.unpack('<IIQQQQIIQQ', binary.read(stride)) for _ in range(count)]
+        binary.seek(sections[strings][4])
+        names = binary.read(sections[strings][5])
+        section = next(s for s in sections if names[s[0]:].split(b'\0', 1)[0] == b'.text')
+        if section[4] % 4096:
+            raise ValueError('Serialized native text lost its page alignment')
+        binary.seek(section[4])
+        digest = hashlib.sha256()
+        remaining = section[5]
+        while remaining:
+            block = binary.read(min(remaining, 1 << 20))
+            if not block:
+                raise ValueError('Truncated native text')
+            digest.update(block)
+            remaining -= len(block)
+    with raw.open('rb') as wasm:
+        raw_digest = hashlib.file_digest(wasm, 'sha256').hexdigest()
+    return dict(text_bytes=section[5], text_sha256=digest.hexdigest(),
+                cwasm_bytes=image.stat().st_size, wasm_bytes=raw.stat().st_size,
+                wasm_sha256=raw_digest)
 
 
 def inputs(args):
@@ -156,7 +197,7 @@ def measure(cli, label, sources, args):
             row = json.loads(saved.read_text())
             if (row.get('period') == PERIOD and row.get('runtime_target') == RUNTIME_TARGET
                     and len(row.get('counts', [])) >= args.reps
-                    and (args.no_profile or row.get('guest'))
+                    and (args.no_profile or row.get('profiled') or row.get('guest'))
                     and row.get('source_sha256') == hashlib.sha256(source.read_bytes()).hexdigest()):
                 cpus.put(cpu)
                 return name, row
@@ -182,12 +223,14 @@ def measure(cli, label, sources, args):
             if not args.no_profile:
                 profile_env = dict(local, FERROSCRIPT_PERF_MAP='1',
                                    FERROSCRIPT_PROFILE_DIR=str(work), LD_PRELOAD=str(args.shim))
-                run(['taskset', '-c', cpu, 'perf', 'record', '-m', '8', '-e', 'instructions:u', '-F', str(PERIOD),
+                run(['taskset', '-c', cpu, 'perf', 'record', '--no-buildid-cache', '-m', '8',
+                     '-e', 'instructions:u', '-F', str(PERIOD),
                      '-o', work / 'perf.data', '--', *command], work, 'profile', profile_env, args.timeout)
                 guest, host = symbolize(work, local)
-                if not guest:
+                if not guest and name != 'startup':
                     raise RuntimeError('No Wasm symbols resolved')
             row = dict(name=name, counts=counts, guest=guest, host=host, period=PERIOD, runtime_target=RUNTIME_TARGET,
+                       profiled=not args.no_profile,
                        source_sha256=hashlib.sha256(source.read_bytes()).hexdigest())
             (work / 'result.json').write_text(json.dumps(row, indent=1) + '\n')
             print(f'{label} {name}: {counts[0]["instructions:u"] / 1e9:.4f}G process; '
@@ -201,7 +244,8 @@ def measure(cli, label, sources, args):
 
     with ThreadPoolExecutor(max_workers=cpus.qsize()) as pool:
         rows = dict(pool.map(one, sources.items()))
-    result = dict(cli=str(cli), binary_sha256=digest, workloads=rows, period=PERIOD, runtime_target=RUNTIME_TARGET)
+    result = dict(cli=str(cli), binary_sha256=digest, workloads=rows, period=PERIOD,
+                  runtime_target=RUNTIME_TARGET, native=native_stats(directory))
     (directory / 'results.json').write_text(json.dumps(result, indent=1) + '\n')
     return result
 
@@ -230,7 +274,7 @@ def report(result, label, previous, baseline):
         count = sum(row['guest'].values())
         def delta(other):
             old = sum(other.get('workloads', {}).get(name, {}).get('guest', {}).values()) if other else 0
-            return f'{count / old - 1:+.2%}' if old else 'N/A'
+            return f'{count / old - 1:+.2%}' if old and count else 'N/A'
         stat = row['counts'][0]
         lines.append(f'| {name} | {count / 1e9:.4f} | {delta(previous)} | {delta(baseline)} | '
                      f'{stat["instructions:u"] / 1e9:.4f} | {stat.get("page-faults:u", stat.get("page-faults", 0)):,} |')
@@ -242,6 +286,8 @@ def report(result, label, previous, baseline):
         lines.append(f'| {name} | {helper_delta(previous)} | {helper_delta(baseline)} |')
     text = '\n'.join(lines) + '\n'
     (WORK / label / 'report.md').write_text(text)
+    if result.get('native'):
+        print('Runtime code:', json.dumps(result['native']), flush=True)
     print('\n'.join(lines[-52:-37]), flush=True)
 
 
@@ -269,7 +315,8 @@ def main():
     if not args.shim.exists():
         # Never truncate a library another matrix process may have mapped.
         staging = WORK / 'tmp' / f'perf-map-{os.getpid()}.so'
-        subprocess.run(['cc', '-shared', '-fPIC', '-O2', '-o', str(staging), str(source), '-ldl'], check=True)
+        subprocess.run(['cc', '-shared', '-fPIC', '-O2', '-o', str(staging), str(source), '-ldl'],
+                       env=dict(os.environ, TMPDIR=str(WORK / 'tmp')), check=True)
         staging.replace(args.shim)
     sources = inputs(args)
     baseline_path = WORK / 'main/results.json'
