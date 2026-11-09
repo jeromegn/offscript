@@ -291,8 +291,12 @@ fn element_paths(module: &mut WatModule) -> Result<()> {
            i32.const 776 i32.and br_if $fallback
            local.get $view local.get $index local.get $value call $fs_typedarray_set_f64_fast return
          end
-         local.get $target local.get $index local.get $value call $new_number call $fs_set_numeric_index",
+         local.get $target local.get $index local.get $value",
     )));
+    // Keep construction visible to constant_numbers::pool. A raw call to
+    // new_number adds a wrapper frame in runtimes with inlining disabled.
+    store.add_instruction(W::StructNew("$Number".into()));
+    store.add_instruction(W::call("$fs_set_numeric_index"));
     module.get_function_mut("fs_set_numeric_number")
         .context("missing numeric element store")?.replace(store);
     Ok(())

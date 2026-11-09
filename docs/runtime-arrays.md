@@ -30,6 +30,7 @@ Inherited improvements relative to frozen main are not attributed to this lane.
 | Width-specific stores | 274.9405G → 274.6415G (-0.11%) matrix; Float32 micro -2.90% | setter 9,328 → 4,144 bytes |
 | Large linear split reads | 274.6415G → 271.5380G (-1.13%) matrix; zlib -2.03% | split index 824 → 1,568 bytes |
 | Numeric Array stores | 271.5380G → 270.3778G (-0.43%) matrix; Navier-Stokes -2.55%; crypto -1.30% | setter 1,320 → 1,176 bytes |
+| Numeric-store fallback boxing | normal matrix +0.005%; inlining-disabled Object-store micro -1.13% | setter 1,176 → 1,184 bytes |
 
 Cast branches reuse receiver references. Signed saturated conversion plus an
 unsigned length check and exact f64 round-trip replaces floor/range/trapping
@@ -74,6 +75,12 @@ before a populated-cell store. Holes, growth, callbacks/frozen state and general
 receivers retain fs_numbers_store/fs_set_numeric_index; NaN hole payloads are
 normalized as before. Ten standalone variants and both final 10-case corpus
 modes pass (threshold 2 encode-checked; independent inf).
+
+Fallback Number construction remains visible to the boxing pass, avoiding the
+new_number wrapper in inlining-disabled runtimes. Bowser-config probe, ready
+runtime and untimed priming, CPU 28, three interleaved runs of 800k Object stores:
+1.828834G → 1.808239G (-1.13%) whole-process instructions. Default/unoptimized
+regressions pass; normal CLI matrix is neutral (+0.005%).
 
 ## Exact matrix instructions
 
