@@ -1,16 +1,17 @@
 # Numeric runtime performance
 
-Post-merge fixed-work matrix: **252.528 -> 252.348G instructions (-0.0713%)**.
+Post-merge fixed-work matrix: **252.528 -> 252.217G instructions (-0.1232%)**.
 Same runtime-loop host profile; final release and entry-count matrix remain to be recorded.
 
 | Change | Isolated measurement |
 | --- | --- |
 | 0ee975f5: entry probe, comparable receipts, queued build-slot wait | exact 200,000 unsigned-shift entries on the known-count driver |
-| Direct Number comparisons in `>`, `<=`, `>=` | matrix -0.0713%; 34–40 instructions saved/comparison in fixed drivers |
+| 01ba57b8: direct Number comparisons in `>`, `<=`, `>=` | matrix -0.0713%; 34–40 instructions saved/comparison |
+| Unsigned zero-shift operand reuse | matrix -0.0520%; zero-shift driver -7.74% (15 instructions/op); nonzero +3.05% (6/op) |
 
-Runtime native text +4 KiB; portable Wasm +114 B. These comparisons add no allocations, copies, roots or retained capacity.
+Runtime native text +4 KiB; portable Wasm +161 B. Unchanged unsigned operands avoid one 24-byte box outside the small-number pool; no new roots or retained capacity. Native allocation code confirms 0x18 bytes/Number.
 Non-Numbers keep IsLessThan and its coercion order; IEEE comparisons preserve NaN, infinities and signed zero.
-Two runtime-number-relations JS variants and three direct CLI regressions pass; other checks are queued. No Test262.
+Two runtime-number-relations JS variants and six direct CLI regressions pass, including unsigned identity, bitwise coercions and numeric-pair operators; other checks are queued. No Test262.
 
 ## Method and tools
 
@@ -107,4 +108,4 @@ Self instructions/share are sampling estimates. Entry counts will be filled from
 Warm page counts are bimodal; small deltas need cold-page confirmation. Startup is flat (+0.005%).
 Final release proof, page/private memory, preparation, Zoo gate kernels and scores remain for the batch handoff.
 Property/call helpers and indexed/typed-array helpers remain with their owning lanes.
-Next numeric candidates: unsigned-coercion operand reuse, nullable-immediate truthiness guard and boxed pair guards.
+Next numeric candidates: direct unsigned Number guards, nullable-immediate truthiness guard and boxed pair guards.

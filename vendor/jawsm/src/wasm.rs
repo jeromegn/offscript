@@ -34618,9 +34618,17 @@ pub fn generate_module() -> WatModule {
 
         fn fs_bit_ushr(arg1: anyref, arg2: anyref) -> anyref {
             if ref_test!(arg1, Number) && ref_test!(arg2, Number) {
+                let left: f64 = (arg1 as Number).value;
+                let right: f64 = (arg2 as Number).value;
                 let mask: i64 = ((1 as i64) << (32 as i64)) - (1 as i64);
-                let unsigned: i64 = (fs_number_int32((arg1 as Number).value) as i64) & mask;
-                let count: i64 = (fs_number_int32((arg2 as Number).value) & 31) as i64;
+                let unsigned: i64 = (fs_number_int32(left) as i64) & mask;
+                // The common unsigned coercion needs neither a second
+                // int32 conversion nor a fresh immutable Number box.
+                if right == 0.0 {
+                    if f64_to_bits!(left) == f64_to_bits!(unsigned as f64) { return arg1 as Number; }
+                    return new_number(unsigned as f64);
+                }
+                let count: i64 = (fs_number_int32(right) & 31) as i64;
                 return new_number((unsigned >> count) as f64);
             }
             return fs_bitwise(arg1, arg2, 5);
