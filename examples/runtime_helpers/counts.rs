@@ -97,8 +97,8 @@ pub fn instrument(wasm: &[u8], runtime: bool) -> Result<Counted> {
     let mut box_bins = BTreeMap::new();
     for (&index, name) in &named {
         let labels: &[&str] = match name.as_str() {
-            "fs_box_number" => &["negative-integer-256", "pooled-positive"],
-            "fs_box_int32" => &["negative-integer-256"],
+            "fs_box_number" => &["negative-integer-256", "pooled-positive", "positive-zero", "one"],
+            "fs_box_int32" => &["negative-integer-256", "positive-zero", "one"],
             _ => continue,
         };
         box_bins.insert(index, (names.len() as u32, name == "fs_box_int32"));
@@ -231,6 +231,27 @@ impl Reencode for Counters {
                     .instruction(&I::I64Const(1))
                     .instruction(&I::I64Add)
                     .instruction(&I::GlobalSet(self.global_base + bin + 1))
+                    .instruction(&I::End);
+            }
+            // Distinguish frequent individual boxes before adding a guard to
+            // every allocation. IEEE bits keep -0 out of the positive-zero bin.
+            let start = if integer { 1 } else { 2 };
+            for value in 0..2 {
+                function.instruction(&I::LocalGet(0));
+                if integer {
+                    function.instruction(&I::I32Const(value)).instruction(&I::I32Eq);
+                } else {
+                    function
+                        .instruction(&I::I64ReinterpretF64)
+                        .instruction(&I::I64Const(f64::from(value).to_bits() as i64))
+                        .instruction(&I::I64Eq);
+                }
+                function
+                    .instruction(&I::If(wasm_encoder::BlockType::Empty))
+                    .instruction(&I::GlobalGet(self.global_base + bin + start + value as u32))
+                    .instruction(&I::I64Const(1))
+                    .instruction(&I::I64Add)
+                    .instruction(&I::GlobalSet(self.global_base + bin + start + value as u32))
                     .instruction(&I::End);
             }
         }

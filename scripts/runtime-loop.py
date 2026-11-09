@@ -283,7 +283,8 @@ def report(result, label, previous, baseline):
     total = sum(guest.values())
     calls = result.get('helper_entries', {})
     count_failures = result.get('helper_entry_failures', {})
-    coverage = ('Entry counts omit ' + ', '.join(count_failures) + '; every shown count is a lower bound. '
+    coverage = ('Entry counts were not collected. ' if not calls else
+                'Entry counts omit ' + ', '.join(count_failures) + '; every shown count is a lower bound. '
                 if count_failures else 'Handwritten runtime entries are complete. ')
     lines = ['# Fixed-work guest profile: ' + label, '',
              'Self instructions are sampling estimates; entries come from a separate instrumented run '
