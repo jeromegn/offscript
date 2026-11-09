@@ -7,9 +7,9 @@
 //! binding to a Wasm local or a fixed slot (docs/bindings-lexical.md). A third
 //! path, for functions whose environments it cannot follow, promotes uncaptured
 //! function bindings and caches the remaining unshadowed mutable cells.
-//! Legacy suspension, direct eval, `with` and unfamiliar scope operations keep
-//! the original path; native HTTP async lowering can spill promoted locals into
-//! its GC frame.
+//! Legacy async suspension, direct eval, `with` and unfamiliar scope operations
+//! keep the original path. Native async and generator lowering preserve promoted
+//! locals in their GC frames, including the delayed generator entry.
 //!
 //! Uncaptured values live in Wasm locals. Captured values occupy fixed slots in
 //! their owning Scope; descendants load that owner's entries at entry, one

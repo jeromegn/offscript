@@ -208,8 +208,6 @@ pub(crate) fn numbered(name: &str) -> bool {
             | "$fs_private_environment_at"
             | "$fs_install_private_environment"
             | "$fs_init_mapped_arguments"
-            | "$fs_map_argument"
-            | "$fs_finish_mapped_arguments"
     )
 }
 
@@ -850,7 +848,7 @@ impl Walker<'_> {
                 }
                 Kind::Keep
             }
-            "$fs_init_mapped_arguments" | "$fs_map_argument" | "$fs_finish_mapped_arguments" => {
+            "$fs_init_mapped_arguments" => {
                 self.mapped = true;
                 Kind::Keep
             }

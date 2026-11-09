@@ -1015,7 +1015,7 @@ impl WasmTranslator {
         self.async_function_scopes.push(f.suspension == 2);
         self.suspendable_function_scopes.push(f.suspension != 0);
         self.enter_lexical_function(
-            !borrowed && (f.suspension == 0 || (f.suspension == 2 && self.native_async_locals)),
+            !borrowed && (f.suspension == 0 || self.native_async_locals),
         );
         if f.suspension & 1 != 0 {
             self.current_function()
@@ -1131,33 +1131,50 @@ impl WasmTranslator {
         }
         self.parameter_context = None;
         if env.mapped_arguments && !f.params.items.is_empty() {
+            let mapping = self.current_function().add_local(
+                "$arguments_mapping", WasmType::ref_null("$MappedArguments"),
+            );
             self.current_function().add_instructions(vec![
                 W::local_get("$scope"),
                 W::i32_const(f.params.items.len() as i32),
                 W::call("$fs_init_mapped_arguments"),
+                W::local_set(&mapping),
             ]);
             let mut mapped = std::collections::HashSet::new();
+            let mut install_mapping = Vec::new();
             for (index, parameter) in f.params.items.iter().enumerate().rev() {
                 let BindingPattern::BindingIdentifier(id) = &parameter.pattern else {
                     unreachable!()
                 };
                 if mapped.insert(id.name.as_str()) {
                     let key = self.oxc_key(id.name.as_str());
-                    let code = vec![
-                        W::local_get("$scope"),
+                    install_mapping.extend([
+                        W::local_get(&mapping),
+                        W::ref_cast(WasmType::r#ref("$MappedArguments")),
                         W::i32_const(index as i32),
                         self.module.data_address(key),
                         W::call("$fs_map_argument"),
-                    ];
-                    self.current_function().add_instructions(code);
+                    ]);
                 }
             }
+            self.current_function().add_instructions(vec![
+                W::local_get(&mapping),
+                W::ref_test(WasmType::NullRef),
+                W::I32Eqz,
+                W::r#if(install_mapping, None),
+            ]);
             if mapped.len() < f.params.items.len() {
                 self.current_function().add_instructions(vec![
-                    W::local_get("$scope"),
+                    W::local_get(&mapping),
                     W::call("$fs_finish_mapped_arguments"),
                 ]);
             }
+            // This is prologue bookkeeping, not an activation root. An
+            // escaped arguments object owns any mapping it still needs.
+            self.current_function().add_instructions(vec![
+                W::ref_null(WasmType::ref_null("$MappedArguments")),
+                W::local_set(&mapping),
+            ]);
         }
         if parameter_scope {
             self.current_function().add_instructions(vec![
@@ -4780,8 +4797,7 @@ impl WasmTranslator {
         let metadata = self.current_function().add_local("$metadata", WasmType::ref_null("$FunctionMetadata"));
         let deferred = self.current_function().add_local("$defer_receiver", WasmType::I32);
         let site = self.current_function().add_local("$new_site", WasmType::ref_null("$NewSite"));
-        code.push(W::local_get(&callee));
-        code.extend(self.cached_new_setup(&constructor, &instance, &metadata, &deferred, &site));
+        code.extend(self.cached_new_setup(&callee, &constructor, &instance, &metadata, &deferred, &site));
         code.extend([W::local_get(&constructor), W::local_get(&instance)]);
         if let Some(args) = streamed {
             code.extend(Self::oxc_take_arguments(&args));

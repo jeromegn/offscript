@@ -988,6 +988,9 @@ pub fn generate_module() -> WatModule {
         static mut fs_property_shape_hints: PropertyShapes = [];
         // Object literal shapes by key sequence (fs_new_literal).
         static mut fs_literal_shapes: PropertyShapes = [];
+        // One immutable layout, populated on the first iterator result. The
+        // values and result object are always fresh; no yielded value is rooted.
+        static mut fs_iterator_result_shape: Nullable<PropertyShape> = null;
         // Holders of deep inherited reads (fs_read_inherited_at): entry i,
         // direct-mapped by site, says that in the watch epoch of its key
         // (12 bytes at fs_holder_cache_offset + 12i: the site, the epoch,
@@ -1297,6 +1300,19 @@ pub fn generate_module() -> WatModule {
             return NewSite { constructor: null, fast: null, metadata: null, prototype: null, map: null, record: null, slot: 0 };
         }
 
+        fn fs_new_site_defer_receiver(site: Nullable<NewSite>, value: anyref) -> i32 {
+            // Only validated, non-deferred constructors enter this cache.
+            // Their identity and receiver eligibility are immutable. Proxies,
+            // including bound targets that can be revoked, never enter it.
+            // Prototype values remain subject to fs_new_instance's guards.
+            if !ref_test!(site, null) {
+                if ref_test!(value, Function) {
+                    if (site as NewSite).constructor == (value as Nullable<Function>) { return 0; }
+                }
+            }
+            return fs_should_defer_receiver_allocation(fs_require_constructor(value));
+        }
+
         // The site's cache for `constructor`, which fs_should_defer_receiver_
         // allocation let through (not derived, not a Proxy).
         fn fs_new_site_fill(site: NewSite, constructor: Function) {
@@ -1409,8 +1425,13 @@ pub fn generate_module() -> WatModule {
                // Follow bound targets only when the bound-function flag says
                // one is present.
                let mut function: Function = value;
-               while ref_test!(function.home_object, ProxyRecord) == 0 &&
-                   (function.builtin & 16) != 0 {
+               while (function.builtin & 16) != 0 {
+                   // Ordinary constructors skip this bound-target loop. Test
+                   // their proxy record once below, rather than both in the
+                   // loop condition and after it. A callable proxy may carry
+                   // copied bound-function flags, so stop before its scope is
+                   // interpreted as a BoundFunctionRecord.
+                   if ref_test!(function.home_object, ProxyRecord) { return 1; }
                    let entries: EntriesArray = function.scope.entries;
                    let bound: BoundFunctionRecord = entries[0] as BoundFunctionRecord;
                    function = bound.target;
@@ -11828,9 +11849,24 @@ pub fn generate_module() -> WatModule {
         fn fs_iterator_result(value: anyref, done: i32) -> Object {
             // A result object must be distinct on each call. Compact own
             // properties avoid materializing descriptors in the common case.
+            if fs_compact_properties_enabled && !ref_test!(fs_iterator_result_shape, null) {
+                let values: PropertyValuesArray = [value, new_boolean(done)];
+                return Object {
+                    key_filter: 0,
+                    entries: fs_empty_property_entries,
+                    size: 2,
+                    interner: null,
+                    identity: 0,
+                    shape: fs_iterator_result_shape,
+                    values: values,
+                    own_prototype: global_object_prototype,
+                    value: null,
+                };
+            }
             let result: Object = create_object();
             fs_define_literal_named(result, data!("value"), value);
             fs_define_literal_named(result, data!("done"), new_boolean(done));
+            fs_iterator_result_shape = result.shape;
             return result;
         }
         fn fs_array_iterator(target: anyref, kind: i32) -> Object {
@@ -16726,16 +16762,33 @@ pub fn generate_module() -> WatModule {
                 size = length as i32;
             }
 
-            // CreateListFromArrayLike reads indexed properties, not @@iterator.
-            // Build the call buffer directly, without a temporary JS Array,
-            // property map, interner, or second element-buffer copy.
+            // Keep the buffer fallback inline: extracting it would add a
+            // call frame to wide lists and arguments-observing targets.
+            if size <= 4 {
+                if (this as Function).strict & 32 != 0 {
+                    return fs_apply_dispatch(this as Function, new_this, source, size);
+                }
+            }
+            let new_args: JSArgs = [null; size];
+            let i: i32 = 0;
+            while i < size {
+                new_args[i] = fs_apply_get_index(source, i);
+                i += 1;
+            }
+            return fs_call_explicit(this as Function, new_this, new_args, null);
+        }
+
+        // The scalar-argument pass adds a vector-free entry for small lists
+        // and protocol-free targets. Other targets keep this buffer path.
+        // Read every property in order before invoking the target.
+        fn fs_apply_dispatch(target: Function, this: anyref, source: anyref, size: i32) -> anyref {
             let new_args: JSArgs = [null; size];
             let mut i: i32 = 0;
             while i < size {
                 new_args[i] = fs_apply_get_index(source, i);
                 i += 1;
             }
-            return fs_call_explicit(this as Function, new_this, new_args, null);
+            return fs_call_explicit(target, this, new_args, null);
         }
 
         fn fs_apply_get_index(target: anyref, index: i32) -> anyref {
@@ -16830,20 +16883,15 @@ pub fn generate_module() -> WatModule {
                 fs_call_target_not_callable();
             }
             let mut new_this: anyref = null;
-            let mut rest: JSArgs = [null; 0];
+            let mut rest: JSArgs = create_arguments_0();
             let args_length: i32 = len!(arguments);
-            let mut i: i32 = 0;
 
             if args_length > 0 {
                 new_this = arguments[0];
             }
             if args_length > 1 {
                 rest = [null; args_length - 1];
-                i = 1;
-                while i < args_length {
-                    rest[i - 1] = arguments[i];
-                    i += 1;
-                }
+                array_copy(JSArgs, JSArgs, rest, 0, arguments, 1, args_length - 1);
             }
 
             // fn call_function(func: anyref, this: anyref, arguments: JSArgs, meta:
@@ -16864,14 +16912,10 @@ pub fn generate_module() -> WatModule {
             }
             let new_this: anyref = null;
             if args_length > 1 { new_this = arguments[1]; }
-            let rest: JSArgs = [null; 0];
+            let rest: JSArgs = create_arguments_0();
             if args_length > 2 {
                 rest = [null; args_length - 2];
-                let i: i32 = 2;
-                while i < args_length {
-                    rest[i - 2] = arguments[i];
-                    i += 1;
-                }
+                array_copy(JSArgs, JSArgs, rest, 0, arguments, 2, args_length - 2);
             }
             return fs_call_explicit(target as Function, new_this, rest, null);
         }
@@ -16897,6 +16941,12 @@ pub fn generate_module() -> WatModule {
                 return fs_call_explicit(bound.target, this, forwarded, fs_create_function_metadata(new_target, bound.target));
             }
             return fs_call_explicit(bound.target, bound.bound_this, forwarded, null);
+        }
+
+        // Scalar lowering enables the protocol marker only after installing
+        // counted entries for both ABIs. Unoptimized modules keep this no-op.
+        fn fs_mark_bound_wrapper(function: Function) -> Function {
+            return function;
         }
 
         // The generic entry stays identical; the compiler's parallel scalar
@@ -16931,6 +16981,12 @@ pub fn generate_module() -> WatModule {
             // bind time, using the target's immutable protocol marker.
             if bound_count > 4 || (bound_count == 0 && target.strict & 32 == 0) {
                 result.func = BoundFunction_invoke;
+            } else {
+                // This selected wrapper forwards through the target's own
+                // frontend and never observes the execution context. Both
+                // of its ABIs take their call-depth level in their prologue
+                // (src/call_arguments.rs), including the vector fallback.
+                result = fs_mark_bound_wrapper(result);
             }
             result.builtin = 1 | 8 | 16 | (target.builtin & 2);
             result.own_prototype = target.own_prototype;
@@ -22040,33 +22096,25 @@ pub fn generate_module() -> WatModule {
             return arguments;
         }
 
+        // Initialize references during allocation, avoiding a null fill and
+        // separate array.set bounds checks and barriers for each argument.
         fn create_arguments_1(arg1: anyref) -> JSArgs {
-            let arguments: JSArgs = [null; 1];
-            arguments[0] = arg1;
+            let arguments: JSArgs = [arg1];
             return arguments;
         }
 
         fn create_arguments_2(arg1: anyref, arg2: anyref) -> JSArgs {
-            let arguments: JSArgs = [null; 2];
-            arguments[0] = arg1;
-            arguments[1] = arg2;
+            let arguments: JSArgs = [arg1, arg2];
             return arguments;
         }
 
         fn create_arguments_3(arg1: anyref, arg2: anyref, arg3: anyref) -> JSArgs {
-            let arguments: JSArgs = [null; 3];
-            arguments[0] = arg1;
-            arguments[1] = arg2;
-            arguments[2] = arg3;
+            let arguments: JSArgs = [arg1, arg2, arg3];
             return arguments;
         }
 
         fn create_arguments_4(arg1: anyref, arg2: anyref, arg3: anyref, arg4: anyref) -> JSArgs {
-            let arguments: JSArgs = [null; 4];
-            arguments[0] = arg1;
-            arguments[1] = arg2;
-            arguments[2] = arg3;
-            arguments[3] = arg4;
+            let arguments: JSArgs = [arg1, arg2, arg3, arg4];
             return arguments;
         }
 
@@ -26312,6 +26360,18 @@ pub fn generate_module() -> WatModule {
                 // No element can be mutated in a fixed-length empty buffer.
                 // Index additions materialize each arguments object's map.
                 values = create_arguments_0();
+            } else if length <= 4 {
+                // Small snapshots can initialize all references at allocation
+                // instead of null-filling and invoking a general array.copy.
+                if length == 1 {
+                    values = [arguments[0]];
+                } else if length == 2 {
+                    values = [arguments[0], arguments[1]];
+                } else if length == 3 {
+                    values = [arguments[0], arguments[1], arguments[2]];
+                } else {
+                    values = [arguments[0], arguments[1], arguments[2], arguments[3]];
+                }
             } else {
                 values = [null; length];
                 array_copy(JSArgs, JSArgs, values, 0, arguments, 0, length);
@@ -26338,49 +26398,75 @@ pub fn generate_module() -> WatModule {
         // the index table no larger than the formal list; excess actual
         // arguments are never mapped. -1 means a duplicate-name position is
         // intentionally unmapped.
-        fn fs_init_mapped_arguments(scope: Scope, formal_count: i32) {
-            let slot: i32 = variablemap_get(scope, data!("arguments"));
-            if slot < 0 { return; }
-            let args_value: anyref = fs_scope_read(scope, slot);
-            if !ref_test!(args_value, ArgumentsObject) { return; }
-            let args: ArgumentsObject = args_value as ArgumentsObject;
+        // Both execution tiers keep this mapping only while installing their
+        // parameter slots, avoiding an arguments-binding lookup per formal.
+        fn fs_init_mapped_arguments(scope: Scope, formal_count: i32) -> Nullable<MappedArguments> {
+            let entries: EntriesArray = scope.entries;
+            let resolved: Nullable<ArgumentsObject> = null;
+            // Ordinary compiled prologues declare arguments before formals.
+            // Check both the binding and its stored value: other layouts,
+            // global aliases and shadowing still use normal name resolution.
+            if scope != (global_scope as Scope) && scope.size > 0
+                && fs_binding_key(entries[0]) == data!("arguments")
+                && ref_test!(entries[1], ArgumentsObject)
+            {
+                resolved = entries[1] as ArgumentsObject;
+            } else {
+                let slot: i32 = variablemap_get(scope, data!("arguments"));
+                if slot < 0 { return null; }
+                let args_value: anyref = fs_scope_read(scope, slot);
+                if !ref_test!(args_value, ArgumentsObject) { return null; }
+                resolved = args_value as ArgumentsObject;
+            }
+            let args: ArgumentsObject = resolved as ArgumentsObject;
             let values: JSArgs = args.values as JSArgs;
             let count: i32 = len!(values);
             if count > formal_count { count = formal_count; }
             if count > 0 {
-                args.mapping = MappedArguments {
+                let mapping: MappedArguments = MappedArguments {
                     scope: scope,
                     slots: [-1; count],
                     live_count: 0,
                 };
+                args.mapping = mapping;
+                return mapping;
             }
+            return null;
         }
 
-        fn fs_map_argument(scope: Scope, index: i32, name: i32) {
-            let slot: i32 = variablemap_get(scope, data!("arguments"));
-            if slot < 0 { return; }
-            let args_value: anyref = fs_scope_read(scope, slot);
-            if !ref_test!(args_value, ArgumentsObject) { return; }
-            let args: ArgumentsObject = args_value as ArgumentsObject;
-            if ref_test!(args.mapping, null) { return; }
-            let mapping: MappedArguments = args.mapping as MappedArguments;
+        fn fs_map_argument(mapping: MappedArguments, index: i32, name: i32) {
             let mapped: I32Array = mapping.slots as I32Array;
             if index < 0 || index >= len!(mapped) { return; }
-            let parameter_slot: i32 = variablemap_get(scope, name);
+            let scope: Scope = mapping.scope as Scope;
+            let parameter_slot: i32 = -1;
+            // Ordinary prologues install arguments, then the formal bindings.
+            // Verify the key before using that position: duplicate formals,
+            // shadowed arguments, other layouts and global aliases retain the
+            // normal lookup. This stores no speculative slot or new cache.
+            let candidate: i32 = index + 1;
+            if scope != (global_scope as Scope) && candidate < scope.size {
+                let entries: EntriesArray = scope.entries;
+                if fs_binding_key(entries[candidate * 2]) == name {
+                    parameter_slot = candidate;
+                }
+            }
+            if parameter_slot < 0 { parameter_slot = variablemap_get(scope, name); }
             if parameter_slot < 0 { return; }
             if mapped[index] < 0 { mapping.live_count = mapping.live_count + 1; }
             mapped[index] = parameter_slot;
         }
 
-        fn fs_finish_mapped_arguments(scope: Scope) {
+        fn fs_finish_mapped_arguments(value: Nullable<MappedArguments>) {
+            if ref_test!(value, null) { return; }
+            let mapping: MappedArguments = value as MappedArguments;
+            if mapping.live_count != 0 { return; }
+            let scope: Scope = mapping.scope as Scope;
             let slot: i32 = variablemap_get(scope, data!("arguments"));
             if slot < 0 { return; }
             let args_value: anyref = fs_scope_read(scope, slot);
             if !ref_test!(args_value, ArgumentsObject) { return; }
             let args: ArgumentsObject = args_value as ArgumentsObject;
-            if ref_test!(args.mapping, null) { return; }
-            let mapping: MappedArguments = args.mapping as MappedArguments;
-            if mapping.live_count == 0 { args.mapping = null; }
+            if args.mapping == value { args.mapping = null; }
         }
 
         fn fs_arguments_mapped_slot(args: ArgumentsObject, index: i32) -> i32 {

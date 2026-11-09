@@ -15,8 +15,8 @@
 //! - nothing reads the protocol's globals before setting them: the callee
 //!   does not, and neither does any function it calls directly; dynamic calls
 //!   go through the frontends, which give every unmarked callee the protocol;
-//! - the strictness global holds the callee's strictness, and the callee
-//!   belongs to the running realm;
+//! - the strictness global holds the callee's strictness, or the callee cannot
+//!   read it (`AGNOSTIC`), and the callee belongs to the running realm;
 //! - and nothing changes the globals without restoring them: only the
 //!   protocol's own functions (and class static blocks, which restore in a
 //!   finally) write them, and a marked body writes none.
@@ -39,7 +39,7 @@ use crate::type_hints::PROTOCOL_GLOBALS;
 /// The marker bit in `Function.strict` (bits 0..4 are taken, 8..31 hold the
 /// realm tag; see `call_arguments::frontend`).
 pub(crate) const PLAIN: i32 = 32;
-/// With `PLAIN`, marks a built-in whose body cannot read the strictness
+/// With `PLAIN`, marks a function whose body cannot read the strictness
 /// global either (`global_strict_mode`, which `PROTOCOL_GLOBALS` leaves
 /// out: marked bodies may read it, so the frontends switch it for them). Its
 /// result does not depend on the caller's strictness, so the frontends call
@@ -141,13 +141,16 @@ struct Graph {
     /// itself (the frontends' reads only choose how to call: their callees
     /// run with their own strictness, or are agnostic).
     strictness: Vec<bool>,
+    /// Reads strictness or dispatches a JS call whose fast path depends on it.
+    /// Source callers keep their context so one switch can cover many calls.
+    context: Vec<bool>,
     /// Whether each function is called directly by another one.
     called: Vec<bool>,
 }
 
 impl Graph {
     /// `imported` adds a unit's runtime functions, whose bodies it does not see.
-    fn new(module: &WatModule, imported: &BTreeSet<String>, unit: bool) -> Self {
+    fn new(module: &WatModule, imported: &BTreeSet<String>, strictness_imports: Option<&BTreeSet<&str>>, unit: bool) -> Self {
         // Runtime bodies cannot call functions a later unit defines. Their
         // transitive observer facts are already in its manifest, so a unit's
         // graph needs only its own functions and edges to imported observers.
@@ -161,7 +164,7 @@ impl Graph {
             .iter()
             .map(|function| {
                 let mut facts = Facts::default();
-                scan(&function.body, &index, imported, function.params.get(1).and_then(|p|p.0.as_deref()), &mut facts);
+                scan(&function.body, &index, imported, function.params.get(1).and_then(|p|p.0.as_deref()), strictness_imports, unit, &mut facts);
                 facts
             })
             .collect();
@@ -198,6 +201,20 @@ impl Graph {
                 }
             }
         }
+        let mut context = strictness.clone();
+        for (i, function) in functions.iter().enumerate() {
+            context[i] |= DISPATCHERS.contains(&function.name.as_str())
+                || function.name.as_str() == crate::numeric_returns::CALL.trim_start_matches('$');
+        }
+        pending.extend((0..functions.len()).filter(|&i| context[i]));
+        while let Some(i) = pending.pop() {
+            for &caller in &strictness_callers[i] {
+                if !context[caller] {
+                    context[caller] = true;
+                    pending.push(caller);
+                }
+            }
+        }
         for (i, function) in functions.iter().enumerate() {
             let own = &mut facts[i];
             // The protocol's own functions set the globals for their callees
@@ -216,7 +233,7 @@ impl Graph {
                 observer[i] = true;
             }
         }
-        let mut pending: Vec<usize> = (0..functions.len()).filter(|&i| observer[i]).collect();
+        pending.extend((0..functions.len()).filter(|&i| observer[i]));
         while let Some(i) = pending.pop() {
             for &caller in &callers[i] {
                 if !observer[caller] {
@@ -227,7 +244,7 @@ impl Graph {
         }
         let scalar_functions = functions.iter().zip(&facts)
             .filter(|(_, facts)| facts.scalar_calls).map(|(function, _)| function.name.clone()).collect();
-        Graph { index, facts, observer, strictness, called: direct, scalar_functions }
+        Graph { index, facts, observer, strictness, context, called: direct, scalar_functions }
     }
 
     /// Whether running `body` (a function name without `$`) can observe the
@@ -252,7 +269,7 @@ impl Graph {
     }
 }
 
-fn scan(body: &tarnik_ast::InstructionsListWrapped, index: &HashMap<Name, usize>, imported: &BTreeSet<String>, receiver: Option<&str>, facts: &mut Facts) {
+fn scan(body: &tarnik_ast::InstructionsListWrapped, index: &HashMap<Name, usize>, imported: &BTreeSet<String>, receiver: Option<&str>, strictness_imports: Option<&BTreeSet<&str>>, unit: bool, facts: &mut Facts) {
     let list = body.borrow();
     for (at, w) in list.iter().enumerate() {
         if let Some((code, strict)) = creation(&list[at..]) {
@@ -277,18 +294,21 @@ fn scan(body: &tarnik_ast::InstructionsListWrapped, index: &HashMap<Name, usize>
                 facts.scalar_calls |= matches!(w, W::Call(_)) && (name == "$fs_call_scalar" || name == crate::numeric_returns::CALL);
                 if let Some(&callee) = index.get(name) {
                     facts.callees.push(callee);
-                } else if imported.contains(name.as_str()) {
-                    facts.observes = true;
+                } else {
+                    facts.observes |= imported.contains(name.as_str());
+                    // A versioned runtime manifest supplies the effects of
+                    // bodies a unit cannot see. Without it, stay conservative.
+                    facts.reads_strictness |= unit && strictness_imports.is_none_or(|set| set.contains(name.as_str()));
                 }
             }
-            W::CallRef(signature) => facts.observes |= enters_code(signature),
+            W::CallRef(signature) => reference(signature, index, facts),
             W::CallIndirect { table, signature } => {
                 facts.observes |= enters_code(table) && enters_code(signature)
             }
-            W::Identifier(text) => raw(text, index, imported, facts),
+            W::Identifier(text) => raw(text, index, imported, strictness_imports, unit, facts),
             _ => {}
         }
-        children(w, |block| scan(block, index, imported, receiver, facts));
+        children(w, |block| scan(block, index, imported, receiver, strictness_imports, unit, facts));
     }
 }
 
@@ -306,8 +326,24 @@ fn enters_code(name: &str) -> bool {
         || name == DEPTH_TYPE)
 }
 
+/// This private signature is used only with an immutable reference to the
+/// constructor guard's original failure body. Preserve its actual effects:
+/// treating the call as unknown needlessly makes callers protocol observers,
+/// while treating every cold failure as pure could miss an observable error.
+fn reference(signature: &str, index: &HashMap<Name, usize>, facts: &mut Facts) {
+    if signature == crate::construction::GUARD_TYPE {
+        if let Some(&callee) = index.get(NameText::new(crate::construction::GUARD_COLD)) {
+            facts.callees.push(callee);
+        } else {
+            facts.observes = true;
+        }
+    } else {
+        facts.observes |= enters_code(signature);
+    }
+}
+
 /// Raw instruction text (`ecmascript::raw` bodies and fragments).
-fn raw(text: &str, index: &HashMap<Name, usize>, imported: &BTreeSet<String>, facts: &mut Facts) {
+fn raw(text: &str, index: &HashMap<Name, usize>, imported: &BTreeSet<String>, strictness_imports: Option<&BTreeSet<&str>>, unit: bool, facts: &mut Facts) {
     let mut tokens = text
         .split(|c: char| c.is_whitespace() || c == '(' || c == ')')
         .filter(|t| !t.is_empty())
@@ -317,8 +353,9 @@ fn raw(text: &str, index: &HashMap<Name, usize>, imported: &BTreeSet<String>, fa
             "call" | "return_call" => {
                 if let Some(&callee) = tokens.peek().and_then(|name| index.get(NameText::new(name))) {
                     facts.callees.push(callee);
-                } else if tokens.peek().is_some_and(|name| imported.contains(*name)) {
-                    facts.observes = true;
+                } else {
+                    facts.observes |= tokens.peek().is_some_and(|name| imported.contains(*name));
+                    facts.reads_strictness |= unit && strictness_imports.is_none_or(|set| tokens.peek().is_none_or(|name| set.contains(*name)));
                 }
             }
             "global.get" | "global.set" => {
@@ -338,7 +375,11 @@ fn raw(text: &str, index: &HashMap<Name, usize>, imported: &BTreeSet<String>, fa
                 }
             }
             "call_ref" | "return_call_ref" => {
-                facts.observes |= tokens.peek().is_none_or(|name| enters_code(name))
+                if let Some(signature) = tokens.peek() {
+                    reference(signature, index, facts);
+                } else {
+                    facts.observes = true;
+                }
             }
             "call_indirect" | "return_call_indirect" => {
                 // `$table (type $signature)`; either may be absent.
@@ -353,16 +394,22 @@ fn raw(text: &str, index: &HashMap<Name, usize>, imported: &BTreeSet<String>, fa
     }
 }
 
-/// The protocol observers of a compiled runtime, for its units.
-pub(crate) fn runtime_observers(module: &WatModule) -> BTreeSet<String> {
-    let graph = Graph::new(module, &BTreeSet::new(), false);
-    graph
-        .index
-        .iter()
-        .filter(|(_, i)| graph.observer[**i])
-        .map(|(name, _)| name.to_string())
-        .collect()
+/// Independent protocol and strictness effects of runtime functions. Keep
+/// only protocol-safe context users in the second set: protocol observers
+/// already reject the plain-call proof, so repeating their names is redundant.
+pub(crate) fn runtime_effects(module: &WatModule) -> (BTreeSet<String>, BTreeSet<String>) {
+    let graph = Graph::new(module, &BTreeSet::new(), None, false);
+    let mut observers = BTreeSet::new();
+    let mut strictness = BTreeSet::new();
+    for (name, &i) in &graph.index {
+        if graph.observer[i] { observers.insert(name.to_string()); }
+        else if graph.context[i] { strictness.insert(name.to_string()); }
+    }
+    (observers, strictness)
 }
+
+#[cfg(test)]
+fn runtime_observers(module: &WatModule) -> BTreeSet<String> { runtime_effects(module).0 }
 
 /// The function that runs for a code-table entry: `call_arguments` turns an
 /// eligible function into an adapter that dispatches to `fs_scalar_body_*`,
@@ -380,7 +427,8 @@ fn executed(graph: &Graph, name: &str) -> Option<String> {
 /// Mark the creation sites of functions that cannot observe the protocol.
 /// Runs after `function_tables` (creation sites hold code indices) and
 /// `call_arguments`. For a unit, `base` is the code table's runtime length,
-/// `imported` the runtime's observers (`runtime_observers`) and
+/// `imported` the runtime's protocol observers and `strictness_imports` its
+/// context users (`runtime_effects`), and
 /// `unit_helpers` whether the runtime has the direct-call helper. In a
 /// whole program or a runtime, `program` names the program's own functions,
 /// the only ones whose call sites become direct (a unit's are all its own).
@@ -388,6 +436,7 @@ pub(crate) fn mark(
     module: &mut WatModule,
     base: Option<usize>,
     imported: &BTreeSet<String>,
+    strictness_imports: Option<&BTreeSet<&str>>,
     unit_helpers: bool,
     program: Option<&BTreeSet<String>>,
 ) -> Result<Stats> {
@@ -427,7 +476,7 @@ pub(crate) fn mark(
     let mut sites: BTreeMap<i32, BTreeSet<i32>> = BTreeMap::new();
     let mut builtins: BTreeMap<i32, bool> = BTreeMap::new();
     // The graph also keeps exact creation locations and receiver/return facts.
-    let graph = crate::timings::time("call protocol: facts", || Graph::new(module, imported, base != 0));
+    let graph = crate::timings::time("call protocol: facts", || Graph::new(module, imported, strictness_imports, base != 0));
     for own in &graph.facts {
         for site in &own.sites {
             if let Some(strict) = site.strict { sites.entry(site.code).or_default().insert(strict); }
@@ -466,8 +515,13 @@ pub(crate) fn mark(
         if constants.first().is_some_and(|strict| strict & 1 == 0) {
             receivers.push(body.clone());
         }
+        // One switch in a caller can cover many nested calls, including
+        // getters and coercions reached through runtime helpers. Keep that
+        // context instead of moving switches into every loop iteration.
+        let needs_context = graph.index.get(NameText::new(&format!("${body}"))).is_none_or(|&i| graph.context[i]);
+        let bits = if needs_context { PLAIN } else { PLAIN | AGNOSTIC };
         counted.insert(body);
-        marks.insert(*code, PLAIN);
+        marks.insert(*code, bits);
     }
     // The conversion runs in the callee's prologue instead of the protocol.
     if imported.contains("$fs_sloppy_receiver") || graph.index.get(tarnik_ast::NameText::new("$fs_sloppy_receiver")).is_some_and(|&i| graph.observer[i]) {
@@ -499,6 +553,7 @@ pub(crate) fn mark(
             .unwrap()
             .add_local_exact(LEVEL, tarnik_ast::WasmType::I32);
     }
+    let methods = direct_method_targets(module, &graph, &entries, base, &marks);
     stats.sites = crate::timings::time("call protocol: patch sites", || patch_saved(&graph, &marks, &builtins, &agnostic));
     for body in receivers {
         let function = module.get_function_mut(&body).unwrap();
@@ -533,7 +588,7 @@ pub(crate) fn mark(
             stats.receivers += 1;
         }
     }
-    stats.direct = crate::timings::time("call protocol: direct calls", || direct_calls(module, &entries, base, &marks, unit_helpers, program, &graph.scalar_functions, &slot_names));
+    stats.direct = crate::timings::time("call protocol: direct calls", || direct_calls(module, &entries, base, &marks, unit_helpers, program, &graph.scalar_functions, &slot_names, &methods, &sites));
     Ok(stats)
 }
 
@@ -628,6 +683,39 @@ fn direct_targets(
     targets
 }
 
+/// Class installation gives anonymous method bodies a static property name.
+/// Reuse the creation locations before patching/prologues move them. These
+/// names are hints only: every call still guards the actual Function value.
+fn direct_method_targets(
+    module: &WatModule, graph: &Graph, entries: &[Name], base: usize,
+    marks: &BTreeMap<i32, i32>,
+) -> HashMap<i32, (i32, String)> {
+    let mut candidates: HashMap<i32, Option<i32>> = HashMap::new();
+    for site in graph.facts.iter().flat_map(|facts| &facts.sites) {
+        if site.strict.is_none() || !marks.contains_key(&site.code) { continue; }
+        let list = site.list.borrow();
+        let end = match &list[site.at + 4..] {
+            [W::I32Const(_), W::Call(with), rest @ ..] if with == "$fs_function_with_site" => rest,
+            [W::Call(with), rest @ ..] if with == "$fs_function_with_strict" => rest,
+            _ => continue,
+        };
+        if !matches!(end, [W::Call(non), W::Call(define), ..]
+            if non == "$fs_nonconstructible_without_prototype" && define == "$fs_define_class_method_named") { continue; }
+        let Some(key) = site.at.checked_sub(2).and_then(|at| list[at].i32_identity()) else { continue; };
+        candidates.entry(key).and_modify(|old| {
+            if old.is_some_and(|code| code != site.code) { *old = None; }
+        }).or_insert(Some(site.code));
+    }
+    // Materialize body names only for unambiguous candidates that survive.
+    candidates.into_iter().filter_map(|(key, code)| {
+        let code = code?;
+        let entry = usize::try_from(code).ok().and_then(|code| code.checked_sub(base)).and_then(|index| entries.get(index))?;
+        let scalar = format!("fs_scalar_body_{}", entry.trim_start_matches('$'));
+        let body = module.get_function_exact(&scalar)?;
+        (body.params.len() <= 8).then_some((key, (code, scalar)))
+    }).collect()
+}
+
 /// The name id of a JS binding local (`$fs_binding_<id>`, `$fs_lexical_<id>_...`).
 fn binding_name(local: &str) -> Option<i32> {
     let rest = local.strip_prefix("$fs_binding_").or_else(|| local.strip_prefix("$fs_lexical_"))?;
@@ -660,6 +748,8 @@ fn direct_calls(
     program: Option<&BTreeSet<String>>,
     scalar_functions: &[tarnik_ast::Name],
     slot_names: &std::collections::HashMap<tarnik_ast::Name, Vec<(tarnik_ast::Name, i32, i32)>>,
+    methods: &HashMap<i32, (i32, String)>,
+    strictness_sites: &BTreeMap<i32, BTreeSet<i32>>,
 ) -> usize {
     // A unit sees the runtime's helpers through its manifest only.
     if module.get_function("fs_call_scalar").is_none()
@@ -668,18 +758,22 @@ fn direct_calls(
         return 0;
     }
     let targets = direct_targets(module, entries, base, marks);
-    if targets.is_empty() {
+    if targets.is_empty() && methods.is_empty() {
         return 0;
     }
     let numeric: BTreeSet<String> = if module.get_function(crate::numeric_returns::CALL).is_some() {
-        targets.values().filter(|(_, scalar)| crate::numeric_returns::available(module, scalar))
+        targets.values().chain(methods.values()).filter(|(_, scalar)| crate::numeric_returns::available(module, scalar))
             .map(|(_, scalar)| scalar.clone()).collect()
     } else { BTreeSet::new() };
+    // A context-sensitive method cannot take a direct guard from a caller
+    // with different strictness. Omit that known miss instead of charging
+    // every call for a guard that always falls back. Borrow existing names.
+    let mut strictness: Option<HashMap<&str, bool>> = None;
     let mut numeric_used = BTreeSet::new();
     // Bodies with an entry for Number arguments, and the slots it takes
     // unboxed (`numeric_arguments`); the entries sites call.
     let number_slots: HashMap<String, u8> = targets
-        .values()
+        .values().chain(methods.values())
         .filter_map(|(_, scalar)| crate::numeric_arguments::slots(module, scalar).map(|slots| (scalar.clone(), slots)))
         .collect();
     let mut number_entries: BTreeSet<(String, bool)> = BTreeSet::new();
@@ -699,11 +793,12 @@ fn direct_calls(
         .collect();
     let mut total = 0;
     let mut plain_split = false;
+    let mut local_guards = BTreeSet::new();
     for name in names {
         let body = module.get_function(&name).unwrap().body.clone();
         // Entries slots the bindings pass resolved to a function's name.
         let slots = slot_names.get(tarnik_ast::NameText::new(name.trim_start_matches("fs_scalar_body_"))).map_or(&[][..], Vec::as_slice);
-        let mut callees: HashMap<String, i32> = HashMap::new();
+        let mut callees: HashMap<String, (i32, bool)> = HashMap::new();
         let mut sites = 0;
         let relocatable=module.unit_table_base.is_some();
         tarnik_ast::rewrite::rewrite(module, &body, &mut |rewriter, instruction| {
@@ -713,16 +808,24 @@ fn direct_calls(
                         [.., id, W::Call(read)]
                             if matches!(read.as_str(), "$get_variable" | "$fs_global_get") =>
                         {
-                            id.i32_identity()
+                            id.i32_identity().map(|id| (id, false))
                         }
-                        [.., W::LocalGet(binding)] => binding_name(binding),
+                        [.., id, _, W::Call(read)] if read == "$fs_read_method_at" || read == "$fs_local_string_method_at" => {
+                            id.i32_identity().map(|id| (id, true))
+                        }
+                        [.., id, W::Call(read)] if read == "$fs_get_call_property" => {
+                            id.i32_identity().map(|id| (id, true))
+                        }
+                        [.., W::LocalGet(binding)] => binding_name(binding).map(|id| (id, false)),
                         [.., W::LocalGet(entries), W::I32Const(index), W::ArrayGet(ty)] if ty == "$EntriesArray" => {
-                            slot_name(slots, entries, *index)
+                            slot_name(slots, entries, *index).map(|id| (id, false))
                         }
                         _ => None,
                     };
                     match id {
-                        Some(id) if targets.contains_key(&id) => callees.insert(local.to_string(), id),
+                        Some((id, method)) if targets.contains_key(&id) || method && methods.contains_key(&id) => {
+                            callees.insert(local.to_string(), (id, method))
+                        },
                         _ => callees.remove(local.as_str()),
                     };
                 }
@@ -733,18 +836,47 @@ fn direct_calls(
                     };
                     let target = match arguments.as_slice() {
                         [func, this, rest @ ..]
-                            if *this == [W::ref_null_any()]
+                            if duplicable(this)
                                 && rest.iter().all(|a| duplicable(a)) =>
                         {
                             match *func {
-                                [W::LocalGet(local)] => callees.get(local.as_str()).and_then(|id| targets.get(id)),
+                                [W::LocalGet(local)] => callees.get(local.as_str()).and_then(|(id, method)| {
+                                    if !method && *this != [W::ref_null_any()] { return None; }
+                                    (if *method { methods.get(id).or_else(|| targets.get(id)) } else { targets.get(id) })
+                                        .map(|target| (target, *method))
+                                }),
                                 _ => None,
                             }
                         }
                         _ => None,
                     };
                     let split = call == crate::numeric_returns::CALL;
-                    if let Some((code, scalar)) = target {
+                    if let Some(((code, scalar), method)) = target {
+                        // The closure still has to carry both protocol marks:
+                        // code identity alone does not prove its realm/flags.
+                        // Select once during compilation rather than taxing
+                        // ordinary targets with a dynamic AGNOSTIC branch.
+                        let agnostic = marks.get(code).is_some_and(|bits| bits & AGNOSTIC != 0);
+                        if method && !agnostic {
+                            let strictness = strictness.get_or_insert_with(|| strictness_sites.iter().filter_map(|(code, values)| {
+                                if values.len() != 1 { return None; }
+                                let entry = usize::try_from(*code).ok().and_then(|code| code.checked_sub(base)).and_then(|index| entries.get(index))?;
+                                Some((entry.trim_start_matches('$'), values.first()? & 1 != 0))
+                            }).collect());
+                            let caller_strict = strictness.get(name.trim_start_matches("fs_scalar_body_")).copied();
+                            let target_strict = strictness_sites.get(code).filter(|values| values.len() == 1)
+                                .and_then(|values| values.first()).map(|value| value & 1 != 0);
+                            if caller_strict.zip(target_strict).is_none_or(|(caller, target)| caller != target) {
+                                return Some(instruction);
+                            }
+                        }
+                        let guard = match (agnostic, method) {
+                            (false, false) => "$fs_direct_target",
+                            (true, false) => "$fs_local_direct_agnostic_target",
+                            (false, true) => "$fs_local_method_target",
+                            (true, true) => "$fs_local_method_agnostic_target",
+                        };
+                        if agnostic || method { local_guards.insert((guard, agnostic, method)); }
                         // A numeric consumer's call to a body without a numeric
                         // return takes the ordinary body and splits its value,
                         // as `fs_call_scalar_split` would after the guard.
@@ -755,8 +887,8 @@ fn direct_calls(
                         let mut direct = vec![
                             W::local_get(DIRECT_CALLEE),
                             W::struct_get("$Function", "$scope"),
-                            W::ref_null_any(),
                         ];
+                        direct.extend(arguments[1].iter().cloned());
                         // Every argument the Number entry takes unboxed is
                         // a local Number boxed here: pass the f64.
                         let boxed = |operand: &[W]| matches!(operand, [W::LocalGet(_), W::Call(name)] if name == "$fs_box_number");
@@ -798,7 +930,7 @@ fn direct_calls(
                         let mut code_list = arguments[0].to_vec();
                         code_list.extend([
                             if relocatable {W::global_get(format!("$fs_unit_code_{code}"))}else{W::i32_const(*code)},
-                            W::call("$fs_direct_target"),
+                            W::call(guard),
                             W::local_tee(DIRECT_CALLEE),
                             W::ref_test(tarnik_ast::WasmType::NullRef),
                             W::r#if(generic, Some(direct)),
@@ -834,6 +966,9 @@ fn direct_calls(
             entry.name = crate::numeric_arguments::entry_name(&crate::numeric_returns::body_name(&scalar)).into();
         }
         module.add_function(entry);
+    }
+    for (guard, agnostic, method) in local_guards {
+        module.add_function(direct_target(guard.trim_start_matches('$'), agnostic, method));
     }
     if plain_split && base != 0 {
         crate::numeric_returns::install_local_split(module);
@@ -1050,7 +1185,7 @@ pub(crate) fn localize_budget(module: &mut WatModule, counts: bool) {
         module.add_function(exit);
     }
     if used & 2 != 0 {
-        module.add_function(direct_target(LOCAL_TARGET));
+        module.add_function(direct_target(LOCAL_TARGET, false, false));
     }
 }
 
@@ -1085,16 +1220,28 @@ fn install_budget_helpers(module: &mut WatModule) {
     // The callee of a direct call site (`direct_calls`), or null for the
     // ordinary call: a Function with the expected code, marked, of the
     // running realm and strictness (the frontend's fast-path test).
-    module.add_function(direct_target("fs_direct_target"));
+    module.add_function(direct_target("fs_direct_target", false, false));
 }
 
-fn direct_target(name: &str) -> tarnik_ast::WatFunction {
+fn direct_target(name: &str, agnostic: bool, method: bool) -> tarnik_ast::WatFunction {
     let mut target = tarnik_ast::WatFunction::new(name);
     target.add_param("$func", &tarnik_ast::WasmType::Anyref);
     target.add_param("$code", &tarnik_ast::WasmType::I32);
     target.add_result(tarnik_ast::WasmType::ref_null("$Function"));
     target.add_local_exact("$function", tarnik_ast::WasmType::r#ref("$Function"));
-    target.add_instruction(W::Identifier(format!(
+    // Method sites pass the receiver directly, so lexical-this arrows retain
+    // the frontend that substitutes Function.this. Ordinary named sites are
+    // unchanged. This guard is selected statically, outside the hot frontend.
+    let receiver_guard = if method {
+        "local.get $function struct.get $Function $builtin i32.const 0 i32.lt_s
+         if ref.null $Function return end"
+    } else { "" };
+    let (strictness, required, mask) = if agnostic {
+        ("", PLAIN | AGNOSTIC, !(0xff ^ (PLAIN | AGNOSTIC)))
+    } else {
+        ("global.get $global_strict_mode i32.or", PLAIN, !(0xff ^ (PLAIN | 1)))
+    };
+    target.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
         "block $fs_direct_other (result anyref)
            local.get $func
            br_on_cast_fail $fs_direct_other anyref (ref $Function)
@@ -1106,15 +1253,15 @@ fn direct_target(name: &str) -> tarnik_ast::WatFunction {
              ref.null $Function
              return
            end
+           {receiver_guard}
            local.get $function
            struct.get $Function $strict
            global.get $fs_realm_tag
-           global.get $global_strict_mode
-           i32.or
-           i32.const {PLAIN}
+           {strictness}
+           i32.const {required}
            i32.or
            i32.xor
-           i32.const -223
+           i32.const {mask}
            i32.and
            if
              ref.null $Function
@@ -1126,7 +1273,7 @@ fn direct_target(name: &str) -> tarnik_ast::WatFunction {
          drop
          ref.null $Function
 "
-    )));
+    ))));
     target
 }
 
@@ -1411,6 +1558,87 @@ mod tests {
     use super::*;
 
     #[test]
+    fn source_agnostic_proof_rejects_unseen_and_transitive_strictness_reads() {
+        let mut module = WatModule::new();
+        for (name, body) in [
+            ("identity", vec![W::Nop]),
+            ("reads", vec![W::global_get(STRICTNESS), W::Drop]),
+            ("transitive", vec![W::call("$reads")]),
+            ("unseen", vec![W::call("$runtime_property_write")]),
+            ("raw_unseen", vec![W::Identifier("call $runtime_property_write\n".into())]),
+            ("unseen_caller", vec![W::call("$unseen")]),
+            ("runtime_pure", vec![W::call("$runtime_parameter_read")]),
+        ] {
+            let mut function = tarnik_ast::WatFunction::new(name);
+            function.set_body(body);
+            module.add_function(function);
+        }
+        let graph = Graph::new(&module, &BTreeSet::new(), None, true);
+        assert!(!graph.reads_strictness("identity"));
+        for body in ["reads", "transitive", "unseen", "raw_unseen", "unseen_caller"] {
+            assert!(graph.reads_strictness(body), "{body}");
+        }
+        // An unseen runtime helper need not be a full protocol observer:
+        // the two independent proofs must not be conflated.
+        assert!(!graph.observes("unseen"));
+        assert!(graph.reads_strictness("runtime_pure"));
+        let strictness = ["$runtime_property_write"].into_iter().collect();
+        let graph = Graph::new(&module, &BTreeSet::new(), Some(&strictness), true);
+        assert!(!graph.reads_strictness("runtime_pure"));
+        for body in ["unseen", "raw_unseen", "unseen_caller"] {
+            assert!(graph.reads_strictness(body), "imported {body}");
+        }
+    }
+
+    #[test]
+    fn source_callers_keep_context_through_runtime_dispatch_helpers() {
+        let mut module = WatModule::new();
+        for (name, body) in [
+            ("identity", vec![W::Nop]),
+            ("fs_call_scalar", vec![W::Nop]),
+            ("getter_helper", vec![W::call("$fs_call_scalar")]),
+            ("getter_loop", vec![W::call("$getter_helper")]),
+        ] {
+            let mut function = tarnik_ast::WatFunction::new(name);
+            function.set_body(body);
+            module.add_function(function);
+        }
+        let graph = Graph::new(&module, &BTreeSet::new(), None, false);
+        assert!(!graph.reads_strictness("getter_loop"), "dispatch need not observe caller strictness");
+        let (observers, context) = runtime_effects(&module);
+        assert!(observers.is_empty());
+        assert!(!context.contains("$identity"));
+        for name in ["$fs_call_scalar", "$getter_helper", "$getter_loop"] {
+            assert!(context.contains(name), "{name} must amortize nested switches");
+        }
+    }
+
+    #[test]
+    fn constructor_guard_reference_preserves_cold_protocol_effects() {
+        for observes in [false, true] {
+            for raw in [false, true] {
+                let mut module = WatModule::new();
+                let mut cold = tarnik_ast::WatFunction::new(crate::construction::GUARD_COLD.trim_start_matches('$'));
+                cold.set_body(if observes {
+                    vec![W::global_get("$current_function"), W::Drop]
+                } else { vec![W::Nop] });
+                module.add_function(cold);
+                let mut guard = tarnik_ast::WatFunction::new("guard");
+                guard.set_body(vec![if raw {
+                    W::Identifier(format!("return_call_ref {}\n", crate::construction::GUARD_TYPE))
+                } else { W::CallRef(crate::construction::GUARD_TYPE.into()) }]);
+                module.add_function(guard);
+                assert_eq!(runtime_observers(&module).contains("$guard"), observes);
+            }
+        }
+        let mut module = WatModule::new();
+        let mut guard = tarnik_ast::WatFunction::new("guard");
+        guard.set_body(vec![W::CallRef(crate::construction::GUARD_TYPE.into())]);
+        module.add_function(guard);
+        assert!(runtime_observers(&module).contains("$guard"));
+    }
+
+    #[test]
     fn retained_call_facts_and_creation_locations_match_reference_walks() {
         fn fixture() -> WatModule {
             let mut module=WatModule::new();
@@ -1425,7 +1653,7 @@ mod tests {
             module.add_function(function); module
         }
         let mut expected=fixture(); let actual=fixture();
-        let graph=Graph::new(&actual,&BTreeSet::new(),false);
+        let graph=Graph::new(&actual,&BTreeSet::new(),None,false);
         let mut sites=BTreeMap::new(); let mut builtins=BTreeMap::new();
         for function in expected.all_functions() {
             collect(&function.body.borrow(),&mut sites,&mut builtins,&mut false);
@@ -1479,6 +1707,10 @@ mod tests {
             crate::units::on_compiler_thread(|| {
                 let options = crate::JavascriptOptions { optimize_call_arguments: scalar, ..Default::default() };
                 let runtime = crate::units::runtime(crate::units::Variant::Script, options)?;
+                assert!(!runtime.manifest.call_context.lines().any(|name| name == "$new_scope"));
+                assert!(runtime.manifest.call_context.lines().any(|name| name == "$get_property_value"));
+                eprintln!("call context metadata: {} names, {} name bytes", runtime.manifest.call_context.lines().count(),
+                    runtime.manifest.call_context.len());
                 let source = "function inheritedTarget(x) { return x + 1; } function inheritedCaller(x) { return inheritedTarget(x); }";
                 let artifact = runtime.compile_lazy_program(&[source], &crate::lazy::LazyOptions::default())?;
                 let program = artifact.lazy_program.unwrap();
@@ -1511,6 +1743,8 @@ mod tests {
                 // in its name section.
                 let local = LOCAL_TARGET.as_bytes();
                 guarded |= compiled.unit.wasm.windows(local.len()).any(|bytes| bytes == local);
+                let agnostic = b"fs_local_direct_agnostic_target";
+                guarded |= compiled.unit.wasm.windows(agnostic.len()).any(|bytes| bytes == agnostic);
                 assert_eq!(guarded, scalar, "the same-batch scalar proof must reach emitted Wasm");
                 Ok(())
             }).unwrap();

@@ -53,6 +53,29 @@ pub(crate) struct Stats {
 
 const FUNCTION_AT: &str = "fs_new_function_at";
 
+/// Initialize source metadata before allocation. Updating the three fields
+/// after `new_function` keeps the allocation live across the realm branch and
+/// repeats the builtin/strict/source stores. Match the ordinary field order;
+/// a different Function layout keeps the composed fallback. Use the
+/// shared type, since a unit sees the runtime constructor without its body and
+/// must generate an identical helper for manifest matching.
+fn function_at_body(module: &WatModule) -> Option<Vec<W>> {
+    let WasmType::Struct(fields) = module.get_type_by_name("$Function")? else { return None; };
+    let expected = ["scope", "func", "this", "home_object", "properties", "own_prototype", "builtin", "strict", "source"];
+    if fields.iter().map(|field| field.name.as_deref()).ne(expected.map(Some)) { return None; }
+    Some(vec![W::Identifier(crate::allocator::flat_body(
+        "global.get $fs_realm_count
+         if
+           local.get $strict global.get $fs_realm_tag i32.or local.set $strict
+         end
+         local.get $scope local.get $code
+         ref.null any ref.null any ref.null any
+         global.get $global_function_prototype
+         i32.const 32 local.get $strict i32.const 16 i32.or local.get $site
+         struct.new $Function",
+    ))])
+}
+
 /// `fs_new_function_at(scope, code, strict, site)`: `new_function(scope,
 /// code, null)`, then `fs_function_with_site(function, strict, site)`, with
 /// `new_function`'s own parameter types (a code index or a function
@@ -67,6 +90,7 @@ fn install_function_at(module: &mut WatModule) -> bool {
     if site.params.len() != 3 || site.params[1].1 != WasmType::I32 || site.params[2].1 != WasmType::I32 {
         return false;
     }
+    let fused = function_at_body(module);
     let (scope, code, result) = (scope.clone(), code.clone(), site.results.clone());
     if module.get_function(FUNCTION_AT).is_none() {
         let mut function = WatFunction::new(FUNCTION_AT);
@@ -75,7 +99,7 @@ fn install_function_at(module: &mut WatModule) -> bool {
         function.add_param("$strict", &WasmType::I32);
         function.add_param("$site", &WasmType::I32);
         function.set_results(result);
-        function.set_body(vec![
+        function.set_body(fused.unwrap_or_else(|| vec![
             W::local_get("$scope"),
             W::local_get("$code"),
             W::RefNull(WasmType::Anyref),
@@ -83,7 +107,7 @@ fn install_function_at(module: &mut WatModule) -> bool {
             W::local_get("$strict"),
             W::local_get("$site"),
             W::return_call("$fs_function_with_site"),
-        ]);
+        ]));
         module.add_function(function);
     }
     true
@@ -359,6 +383,7 @@ pub(crate) fn check_markers(module: &WatModule) -> Result<()> {
 
 pub(crate) fn run(module: &mut WatModule) -> Result<Stats> {
     let mut stats = Stats::default();
+    crate::construction::outline_constructor_guard(module);
     // A unit sees the runtime's functions without bodies; a whole module
     // has them, and keeps a marker that is not empty.
     let removable: Vec<&str> = MARKERS

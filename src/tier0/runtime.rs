@@ -891,7 +891,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
          end");
     crate::ecmascript::raw(module, "fs_tier0_init",
         &[("$record", T::I32), ("$scope", T::r#ref("$Scope")), ("$arguments", T::r#ref("$JSArgs")), ("$base", T::I32), ("$size", T::I32)], Some(T::r#ref("$Scope")),
-        &[("$index", T::I32), ("$count", T::I32), ("$binding", T::I32), ("$flags", T::I32)],
+        &[("$index", T::I32), ("$count", T::I32), ("$binding", T::I32), ("$flags", T::I32), ("$arguments_mapping", T::ref_null("$MappedArguments"))],
         &format!("         local.get $record i32.load offset=20 i32.const 1 i32.and
          if
            local.get $scope call $new_scope local.set $scope
@@ -924,19 +924,22 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
            local.get $scope local.get $arguments global.get $global_strict_mode local.get $record i32.load offset=20 i32.const 64 i32.and i32.or call $declare_arguments
            global.get $global_strict_mode local.get $record i32.load offset=20 i32.const 64 i32.and i32.or i32.eqz
            if
-             local.get $scope local.get $record i32.load offset=4 call $fs_init_mapped_arguments
+             local.get $scope local.get $record i32.load offset=4 call $fs_init_mapped_arguments local.set $arguments_mapping
              i32.const 0 local.set $index
-             block $mapping_done loop $mapping
+             block $mapping_done
+             local.get $arguments_mapping ref.is_null br_if $mapping_done
+             loop $mapping
                local.get $index local.get $record i32.load offset=28 i32.ge_u br_if $mapping_done
                local.get $record i32.load offset=24 local.get $index i32.const 3 i32.shl i32.add local.set $binding
                local.get $binding i32.load offset=4 local.tee $flags i32.const 8 i32.and
                if
-                 local.get $scope local.get $flags i32.const 9 i32.shr_u
+                 local.get $arguments_mapping ref.as_non_null local.get $flags i32.const 9 i32.shr_u
                  local.get $binding i32.load i32.const 2147483647 i32.and call $fs_map_argument
                end
                local.get $index i32.const 1 i32.add local.set $index br $mapping
              end end
-             local.get $scope call $fs_finish_mapped_arguments
+             local.get $arguments_mapping call $fs_finish_mapped_arguments
+             ref.null $MappedArguments local.set $arguments_mapping
            end
            end
          else

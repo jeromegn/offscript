@@ -35,7 +35,7 @@ pub use manifest_storage::Text as ManifestText;
 pub use table_names::TableNames;
 
 /// Bumped whenever the manifest or the linkage changes meaning.
-const VERSION: u32 = 13;
+const VERSION: u32 = 15;
 /// Precedes every name a runtime exports for units.
 const IMPORT_NAMESPACE: &str = "ferroscript-runtime:";
 const UNIT_DATA: &str = "$fs_unit_data";
@@ -125,6 +125,8 @@ pub struct Manifest<E = Entities, S = ManifestText, T = Table> {
     /// Runtime functions that can observe the call protocol's state, whose
     /// bodies units do not see (src/call_protocol.rs).
     pub call_observers: BTreeSet<String>,
+    /// Protocol-safe strictness readers or dispatchers whose calls use it.
+    pub call_context: S,
     /// Runtime exports proven bounded and non-collecting from their final Wasm.
     /// Units declare import requirements; Wasmtime verifies the actual links.
     pub non_collecting: BTreeSet<String>,
@@ -223,7 +225,7 @@ impl Entities {
 }
 
 impl<E, S, T> Manifest<E, S, T> {
-    fn map_storage<E2, S2, T2>(self, mut entity: impl FnMut(E) -> E2, text: impl FnOnce(S) -> S2, mut table: impl FnMut(T) -> T2) -> Manifest<E2, S2, T2> {
+    fn map_storage<E2, S2, T2>(self, mut entity: impl FnMut(E) -> E2, mut text: impl FnMut(S) -> S2, mut table: impl FnMut(T) -> T2) -> Manifest<E2, S2, T2> {
         Manifest {
             version: self.version,
             entry: self.entry,
@@ -246,6 +248,7 @@ impl<E, S, T> Manifest<E, S, T> {
             data_end: self.data_end,
             memory_pages: self.memory_pages,
             call_observers: self.call_observers,
+            call_context: text(self.call_context),
             non_collecting: self.non_collecting,
         }
     }
@@ -975,9 +978,10 @@ fn describe(
         .map(|definition| (type_names(definition), type_text(definition)))
         .collect();
     let data_end = module.data_offset.checked_add(3).context("data overflow")? & !3;
-    let call_observers = crate::call_protocol::runtime_observers(module);
+    let (call_observers, call_context) = crate::call_protocol::runtime_effects(module);
     Ok(Manifest {
         call_observers,
+        call_context: call_context.into_iter().collect::<Vec<_>>().join("\n").into(),
         non_collecting: BTreeSet::new(),
         version: VERSION,
         entry: None,
@@ -1318,8 +1322,6 @@ fn unit_passes(
             .async_functions
             .iter()
             .filter(|_| !native_async)
-            .chain(&translator.generator_functions)
-            .chain(&translator.async_generator_functions)
             .cloned()
             .collect();
         if crate::binding_report::enabled() {
@@ -1446,7 +1448,10 @@ fn lower_tables(module: &mut WatModule, runtime: &Runtime, base: usize) -> Resul
         // conditional arms which make the same values appear cross-block.
         time("local slots before call protocol", || crate::local_slots::run(module));
         let helpers = runtime.manifest.functions.get("$fs_direct_target").is_some();
-        time("call protocol", || crate::call_protocol::mark(module, Some(base), &runtime.manifest.call_observers, helpers, None))?;
+        // Borrow names only while compiling a unit. Warm cached units keep
+        // the compact manifest text mapped without allocating another name set.
+        let context = runtime.manifest.call_context.lines().collect::<BTreeSet<_>>();
+        time("call protocol", || crate::call_protocol::mark(module, Some(base), &runtime.manifest.call_observers, Some(&context), helpers, None))?;
     }
     Ok(())
 }
@@ -1856,8 +1861,14 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     // parallel lanes can invalidate their caches without replacing this tag.
     digest.update(b" tier0-landed-zoo-perf-d7e5f6fe-0-v2\0");
     digest.update(b" runtime-arrays-view-owner-v1\0");
+    digest.update(b" generator-binding-locals-v1\0");
+    digest.update(b" mapped-arguments-prologue-v5\0");
+    digest.update(b" constructor-guard-cold-exit-v1\0");
+    digest.update(b" constructor-site-eligibility-v1\0");
+    digest.update(b" scalar-bound-construction-v1\0");
+    digest.update(b" direct-agnostic-method-call-guard-v2\0");
     if let Some(threshold) = lazy.tier_threshold {
-        digest.update(b" tier0-landed-hints-v2-df1edbc4-0-v124\0");
+        digest.update(b" tier0-landed-hints-v2-df1edbc4-0-v130\0");
         digest.update(threshold.to_le_bytes());
     } else {
         digest.update(b" ordinary-lazy-oxc-full-check-array-targets-v14-array-literal\0");
