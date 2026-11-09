@@ -343,15 +343,16 @@ mod tests {
             let mut wat = artifact.wat;
             wat.insert_str(wat.rfind(')').unwrap(), r#"
                 (global $test_parts (ref $JSArgs) (array.new_fixed $JSArgs 0))
-                (global $test_text (ref $String)
-                    (struct.new $String (array.new_fixed $StringBytes 1 (i32.const 97))
-                        (i32.const 536870912) (i32.const 1) (ref.null $Number)))
+                (global $test_text (mut (ref null $String)) (ref.null $String))
+                (func (export "setup")
+                    i32.const 97 array.new_fixed $StringBytes 1
+                    call $create_string_from_array global.set $test_text)
                 (func (export "json_empty") (result i32)
                     i32.const 0 i32.const 0 i32.const 0 i32.const 0 call $fs_json_slice
                     i32.const 0 i32.const 0 i32.const 0 i32.const 0 call $fs_json_slice ref.eq)
                 (func (export "substring_empty") (result i32)
-                    global.get $test_text i32.const 0 i32.const 0 call $fs_string_substring
-                    global.get $test_text i32.const 0 i32.const 0 call $fs_string_substring ref.eq)
+                    global.get $test_text ref.as_non_null i32.const 0 i32.const 0 call $fs_string_substring
+                    global.get $test_text ref.as_non_null i32.const 0 i32.const 0 call $fs_string_substring ref.eq)
                 (func (export "empty") (result i32)
                     global.get $test_parts call $fs_template_concat
                     global.get $test_parts call $fs_template_concat ref.eq)
@@ -359,6 +360,8 @@ mod tests {
             let engine = crate::host::engine(false).unwrap();
             let module = wasmtime::Module::new(&engine, crate::benchmark::instrument_allocations(&wat)).unwrap();
             let (mut store, instance) = crate::host::initialize(&engine, &module, false).unwrap();
+            instance.get_typed_func::<(), ()>(&mut store, "setup").unwrap()
+                .call(&mut store, ()).unwrap();
             let counter = instance.get_global(&mut store, "ferroscript.allocations").unwrap();
             for name in ["empty", "json_empty", "substring_empty"] {
                 let empty = instance.get_typed_func::<(), i32>(&mut store, name).unwrap();
