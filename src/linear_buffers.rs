@@ -160,19 +160,7 @@ fn element_paths(module: &mut WatModule) -> Result<()> {
     // inline float/clamped/binary16 handling into every integer store.
     // Below 2^63, truncation preserves the low bits; the general conversion
     // handles NaN, infinities and larger magnitudes with the original modulo.
-    let integer_bits = "local.get $value f64.abs f64.const 9223372036854775808 f64.lt
-        if (result i32) local.get $value i64.trunc_f64_s i32.wrap_i64
-        else local.get $value i32.const 0 call $fs_typedarray_number_bits i32.wrap_i64 end";
-    let byte_bits = format!(
-        "local.get $flags i32.const 4 i32.and
-         if (result i32) local.get $value i32.const 4 call $fs_typedarray_number_bits i32.wrap_i64
-         else {integer_bits} end"
-    );
-    let word_bits = format!(
-        "local.get $flags i32.const 64 i32.and
-         if (result i32) local.get $value f32.demote_f64 i32.reinterpret_f32
-         else {integer_bits} end"
-    );
+    let (integer_bits, byte_bits, word_bits) = store_number_bits();
     let set = format!(
         "block $fs_slow
         {set_prefix}
@@ -257,6 +245,7 @@ fn element_paths(module: &mut WatModule) -> Result<()> {
     ] {
         store.add_local_exact(name, ty);
     }
+    let linear_store = number_store_body("$value");
     store.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
         "block $fallback
            block $not_array
@@ -292,38 +281,7 @@ fn element_paths(module: &mut WatModule) -> Result<()> {
            end
            local.tee $view struct.get $Uint8ArrayRecord $length_tracking local.tee $flags
            i32.const 776 i32.and br_if $fallback
-           block $general_store
-             local.get $view struct.get $Uint8ArrayRecord $byte_length local.tee $length
-             global.get $fs_linear_threshold i32.lt_u br_if $general_store
-             local.get $flags i32.const 17 i32.and br_if $general_store
-             local.get $index i32.trunc_sat_f64_s local.tee $i
-             f64.convert_i32_s local.get $index f64.ne br_if $general_store
-             block $buffer_case (result (ref $ArrayBufferRecord))
-               local.get $view struct.get $Uint8ArrayRecord $buffer struct.get $Object $value
-               br_on_cast $buffer_case anyref (ref $ArrayBufferRecord)
-               drop br $general_store
-             end
-             struct.get $ArrayBufferRecord $storage
-             block $linear_case (param anyref) (result (ref $LinearBytes))
-               br_on_cast $linear_case anyref (ref $LinearBytes)
-               drop br $general_store
-             end
-             struct.get $LinearBytes $address
-             local.get $view struct.get $Uint8ArrayRecord $byte_offset i32.add local.set $base
-             local.get $flags i32.const 2032 i32.and i32.eqz
-             if
-               local.get $i local.get $length i32.ge_u if return end
-               local.get $base local.get $i i32.add {byte_bits} i32.store8 return
-             end
-             local.get $flags i32.const 96 i32.and
-             if
-               local.get $i local.get $length i32.const 2 i32.shr_u i32.ge_u if return end
-               local.get $base local.get $i i32.const 2 i32.shl i32.add {word_bits} i32.store return
-             end
-             local.get $flags i32.const 128 i32.and i32.eqz br_if $general_store
-             local.get $i local.get $length i32.const 3 i32.shr_u i32.ge_u if return end
-             local.get $base local.get $i i32.const 3 i32.shl i32.add local.get $value f64.store return
-           end
+           {linear_store}
            local.get $view local.get $index local.get $value call $fs_typedarray_set_f64_fast return
          end
          local.get $target local.get $index local.get $value",
@@ -448,6 +406,64 @@ fn numeric_index_read(module: &mut WatModule) -> Result<()> {
     Ok(())
 }
 
+// Keep boxed and unboxed Number stores on the same bounded linear-buffer path.
+fn store_number_bits() -> (&'static str, String, String) {
+    let integer_bits = "local.get $value f64.abs f64.const 9223372036854775808 f64.lt
+        if (result i32) local.get $value i64.trunc_f64_s i32.wrap_i64
+        else local.get $value i32.const 0 call $fs_typedarray_number_bits i32.wrap_i64 end";
+    let byte_bits = format!(
+        "local.get $flags i32.const 4 i32.and
+         if (result i32) local.get $value i32.const 4 call $fs_typedarray_number_bits i32.wrap_i64
+         else {integer_bits} end"
+    );
+    let word_bits = format!(
+        "local.get $flags i32.const 64 i32.and
+         if (result i32) local.get $value f32.demote_f64 i32.reinterpret_f32
+         else {integer_bits} end"
+    );
+    (integer_bits, byte_bits, word_bits)
+}
+
+/// Direct store after the caller established a non-BigInt typed view and Number.
+/// The threshold keeps small GC views on their existing helper path. Fixed views
+/// cannot shrink; detached buffers no longer contain LinearBytes.
+fn number_store_body(value: &str) -> String {
+    let (_, byte_bits, word_bits) = store_number_bits();
+    format!(r#"           block $general_store
+             local.get $view struct.get $Uint8ArrayRecord $byte_length local.tee $length
+             global.get $fs_linear_threshold i32.lt_u br_if $general_store
+             local.get $flags i32.const 17 i32.and br_if $general_store
+             local.get $index i32.trunc_sat_f64_s local.tee $i
+             f64.convert_i32_s local.get $index f64.ne br_if $general_store
+             block $buffer_case (result (ref $ArrayBufferRecord))
+               local.get $view struct.get $Uint8ArrayRecord $buffer struct.get $Object $value
+               br_on_cast $buffer_case anyref (ref $ArrayBufferRecord)
+               drop br $general_store
+             end
+             struct.get $ArrayBufferRecord $storage
+             block $linear_case (param anyref) (result (ref $LinearBytes))
+               br_on_cast $linear_case anyref (ref $LinearBytes)
+               drop br $general_store
+             end
+             struct.get $LinearBytes $address
+             local.get $view struct.get $Uint8ArrayRecord $byte_offset i32.add local.set $base
+             local.get $flags i32.const 2032 i32.and i32.eqz
+             if
+               local.get $i local.get $length i32.ge_u if return end
+               local.get $base local.get $i i32.add {byte_bits} i32.store8 return
+             end
+             local.get $flags i32.const 96 i32.and
+             if
+               local.get $i local.get $length i32.const 2 i32.shr_u i32.ge_u if return end
+               local.get $base local.get $i i32.const 2 i32.shl i32.add {word_bits} i32.store return
+             end
+             local.get $flags i32.const 128 i32.and i32.eqz br_if $general_store
+             local.get $i local.get $length i32.const 3 i32.shr_u i32.ge_u if return end
+             local.get $base local.get $i i32.const 3 i32.shl i32.add local.get $value f64.store return
+           end
+"#).replace("local.get $value", &format!("local.get {value}"))
+}
+
 /// Boxed numeric stores use one exact signed index and retain the successful
 /// Array/Object/typed-record casts. Numeric arrays keep fs_numbers_store's
 /// callback, growth and frozen handling; boxed cells load their old value once.
@@ -464,10 +480,13 @@ fn numeric_index_store(module: &mut WatModule) -> Result<()> {
         ("$i", T::I32),
         ("$flags", T::I32),
         ("$number", T::F64),
+        ("$length", T::I32),
+        ("$base", T::I32),
     ] {
         store.add_local_exact(name, ty);
     }
-    store.add_instruction(W::Identifier(crate::allocator::flat_body(
+    let linear_store = number_store_body("$number");
+    store.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
         "block $miss
            block $not_array
              block $array_case (result (ref $Array))
@@ -529,13 +548,14 @@ fn numeric_index_store(module: &mut WatModule) -> Result<()> {
                drop br $general_typed
              end
              struct.get $Number $value local.set $number
+             {linear_store}
              local.get $view local.get $index local.get $number call $fs_typedarray_set_f64_fast return
            end
            local.get $flags i32.const 8 i32.and br_if $miss
            local.get $view local.get $index local.get $value call $fs_uint8array_set_index return
          end
          local.get $target local.get $index",
-    )));
+    ))));
     // Preserve visible Number construction for constant pooling.
     store.add_instruction(W::StructNew("$Number".into()));
     store.add_instruction(W::local_get("$value"));
