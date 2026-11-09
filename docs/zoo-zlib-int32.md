@@ -37,8 +37,8 @@ Floating kinds, small GC-backed storage, shared buffers, tracking views and
 unusual indices retain the existing f64 read and integer conversion.
 
 No cache, wrapper, decoded representation, copied payload or retained GC root
-is added. Helpers are created once per affected unit, on demand; the shared
-runtime does not grow. Numeric element reads were already unboxed, so
+is added. At most two helper signatures are created per affected unit, on
+demand; the shared runtime does not grow. Numeric element reads were already unboxed, so
 the expected benefit is fewer calls, checks and conversions, not a new claim
 about allocation traffic or steady resident memory.
 
@@ -84,7 +84,8 @@ keeps the shared runtime and unaffected modules unchanged, and creates its
 fast path inside each needed unit helper. These prototype results are not
 pooled with the final measurements.
 
-The dynamic zlib unit shrinks **845,464 -> 836,401 bytes (-1.07%)**. The release
+The dynamic zlib unit shrinks **845,464 -> 836,401 bytes (-1.07%)**; its serialized
+quick native image shrinks **5,952,160 -> 5,895,376 bytes (-0.95%)**. The release
 CLI grows **109,336 bytes (+0.135%)**. All twelve setup/run Wasm modules in the
 six Zoo instruction workloads are byte-identical; the largest measured
 instruction increase is **0.00010%** (two interleaved repetitions, CPU 27).
@@ -102,6 +103,16 @@ The eager RSS sample's least peaks are 98.85/102.23 MiB; lazy is 74.75/76.59
 MiB. Identical controls varied by several MiB between series. There is no
 established resident-memory benefit; CodeLoad's compile gap remains.
 
+Three interleaved whole-call zlib memory repetitions give least peaks
+**249.55 -> 257.28 MiB**, with wide ranges **249.55-275.69 / 257.28-269.91**.
+No RSS improvement is established. Median minor faults fall **70,063 -> 66,461
+(-5.14%)**. Frozen main is 268.24 MiB / 72,203 faults; QuickJS is 5.95 MiB /
+1,144 faults. These include dynamic compilation, unlike the steady counts.
+
+Standard zlib score medians are **1,296 -> 1,431**, with frozen main **1,312**
+and QuickJS **2,246**. Before/after ranges are **1,007-1,600 / 1,246-1,977**.
+The observed score increase is noisy; it does not establish a 10.4% causal gain.
+
 ## Correctness and limits
 
 The focused JavaScript regression covers all nine original Number typed-array
@@ -114,7 +125,8 @@ is guarded by feature detection so the same fixture runs as a whole module.
 Eight focused whole-module cases pass across default/unoptimized configurations.
 The encode-checked threshold-2 filter passes all six cases, with 69 interpreter
 entries and 37 compilations. The encode-checked CLI fixture passes, including
-the observable RHS-effect case. No Test262 was run.
+the observable RHS-effect case. The independently linked threshold-inf filter
+also passes all six cases, with zero regressions. No Test262 was run.
 
 Only the literal `read | 0` pattern is fused. Other operators and variable
 right operands retain their existing paths. Each read still resolves its
