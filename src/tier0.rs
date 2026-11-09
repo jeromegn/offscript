@@ -495,6 +495,32 @@ impl<'a> Emitter<'a, '_> {
         }
         Some(register)
     }
+    /// The register of a local read directly (`Load`), if `expr` is one.
+    fn register_operand(&self, expr: &Expression<'a>) -> Option<u16> {
+        match expr.get_inner_expression() {
+            Expression::Identifier(id) if !self.body.own_scope => self.local(id),
+            _ => None,
+        }
+    }
+    /// Whether evaluating `expr` cannot change a register local: a literal,
+    /// or another register local's read.
+    fn pure_operand(&self, expr: &Expression<'a>) -> bool {
+        matches!(expr.get_inner_expression(),
+            Expression::NumericLiteral(_) | Expression::StringLiteral(_) | Expression::BooleanLiteral(_) | Expression::NullLiteral(_))
+            || self.register_operand(expr).is_some()
+    }
+    /// `expr` for its effects only: an update's old value is not kept, and
+    /// its increment does its own ToNumeric.
+    fn discarded(&mut self, expr: &'a Expression<'a>) -> Option<()> {
+        if let Expression::UpdateExpression(u) = expr.get_inner_expression() {
+            let reference = self.reference(&u.argument, true)?;
+            self.read_reference(&reference);
+            self.op(if u.operator.as_str() == "++" { Op::Increment } else { Op::Decrement });
+            self.write_reference(&reference);
+            return Some(());
+        }
+        self.expr(expr)
+    }
     fn local(&self, id: &IdentifierReference<'a>) -> Option<u16> {
         self.scopes
             .get_reference(id.reference_id.get()?)
@@ -1696,6 +1722,11 @@ impl<'a> Emitter<'a, '_> {
                     && matches!(b.right.get_inner_expression(), Expression::NumericLiteral(n) if n.value == 0.)
                 {
                     self.op(if matches!(op, Op::Ushr) { Op::Uint32 } else { Op::Int32 });
+                } else if let Some(left) = self.register_operand(&b.left).filter(|_| self.pure_operand(&b.right)) {
+                    // A register local on the left needs no copy when the
+                    // right operand cannot change it (docs/tier0-fast-paths.md).
+                    self.expr(&b.right)?;
+                    self.reg_op(op, left);
                 } else {
                     let left = self.temp()?;
                     self.reg_op(Op::Store, left);
@@ -1704,9 +1735,11 @@ impl<'a> Emitter<'a, '_> {
                 }
             }
             Expression::SequenceExpression(s) => {
-                for e in &s.expressions {
-                    self.expr(e)?;
+                let (last, rest) = s.expressions.split_last()?;
+                for e in rest {
+                    self.discarded(e)?;
                 }
+                self.expr(last)?;
             }
             Expression::ConditionalExpression(c) => {
                 self.expr(&c.test)?;
@@ -2143,8 +2176,12 @@ impl<'a> Emitter<'a, '_> {
             Statement::WithStatement(s) => self.with_statement(s)?,
             Statement::EmptyStatement(_) | Statement::DebuggerStatement(_) => {}
             Statement::ExpressionStatement(s) => {
-                self.expr(&s.expression)?;
-                if let Some(slot) = self.completion_register { self.reg_op(Op::Store, slot); }
+                if let Some(slot) = self.completion_register {
+                    self.expr(&s.expression)?;
+                    self.reg_op(Op::Store, slot);
+                } else {
+                    self.discarded(&s.expression)?;
+                }
             },
             Statement::ReturnStatement(s) => {
                 if let Some(expr) = &s.argument {
@@ -2238,7 +2275,7 @@ impl<'a> Emitter<'a, '_> {
                 let update = self.body.code.len();
                 if clone { self.op(Op::CloneScope); }
                 if let Some(update) = &s.update {
-                    self.expr(update)?;
+                    self.discarded(update)?;
                 }
                 self.jump_to(start);
                 self.end_branch(update);

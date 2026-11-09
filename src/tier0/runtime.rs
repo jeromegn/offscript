@@ -350,11 +350,37 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
     } else {
         array_call
     };
-    for helper in ["add", "sub", "mul", "div", "mod_op", "strict_equal"] {
-        handlers.push(format!(
-            "{} local.get $acc call ${helper} local.set $acc",
-            get(1)
-        ));
+    // Two Numbers take the operation inline (the helpers' first case);
+    // anything else, the helper (docs/tier0-fast-paths.md).
+    let numbers = |label: &str, left: String, fast: &str, slow: &str| format!(
+        "block ${label}_done
+           block ${label}_slow
+             block ${label}_l (result (ref $Number))
+               {left} local.tee $lhs br_on_cast ${label}_l anyref (ref $Number)
+               drop br ${label}_slow
+             end
+             struct.get $Number $value local.set $f
+             block ${label}_r (result (ref $Number))
+               local.get $acc br_on_cast ${label}_r anyref (ref $Number)
+               drop br ${label}_slow
+             end
+             struct.get $Number $value local.set $g
+             local.get $f local.get $g {fast} local.set $acc br ${label}_done
+           end
+           local.get $lhs local.get $acc call ${slow} local.set $acc
+         end");
+    for (helper, fast) in [
+        ("add", Some("f64.add call $new_number")),
+        ("sub", Some("f64.sub call $new_number")),
+        ("mul", Some("f64.mul call $new_number")),
+        ("div", None),
+        ("mod_op", None),
+        ("strict_equal", Some("f64.eq ref.i31")),
+    ] {
+        handlers.push(match fast {
+            Some(fast) => numbers(&format!("fp_{helper}"), get(1), fast, helper),
+            None => format!("{} local.get $acc call ${helper} local.set $acc", get(1)),
+        });
     }
     handlers.push("local.get $acc throw $JSException".into());
     handlers.push(
@@ -362,14 +388,46 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
             .into(),
     );
     // Keep these byte lengths in lockstep with the compact emitter.
+    // A back-edge counts heat inline (fs_tier0_backedge's test), without a
+    // call per iteration.
     let branch = "local.get $pc i32.load offset=1 local.get $pc i32.lt_u
-                  if local.get $record local.get $identity call $fs_tier0_backedge end
+                  if
+                    local.get $record i32.load offset=12 local.tee $count i32.const -1 i32.ne
+                    if
+                      local.get $record i32.load offset=8 local.tee $index local.get $count i32.lt_u
+                      if
+                        local.get $record local.get $index i32.const 1 i32.add i32.store offset=8
+                      end
+                    end
+                  end
                   local.get $pc i32.load offset=1 local.set $pc br $dispatch";
+    // false and true are the immediates 0 and 1; anything else, ToBoolean.
+    let truthy = "local.get $acc ref.test (ref i31)
+                  if (result i32)
+                    local.get $acc ref.cast (ref i31) i31.get_u local.tee $count i32.const 1 i32.le_u
+                    if (result i32)
+                      local.get $count
+                    else
+                      local.get $acc call $ToBoolean i31.get_s
+                    end
+                  else
+                    local.get $acc call $ToBoolean i31.get_s
+                  end";
     handlers.extend([
         branch.into(),
-        format!("local.get $acc call $ToBoolean i31.get_s i32.eqz if {branch} end"),
-        format!("local.get $acc call $ToBoolean i31.get_s if {branch} end"),
+        format!("{truthy} i32.eqz if {branch} end"),
+        format!("{truthy} if {branch} end"),
     ]);
+    let mut compare = std::collections::HashMap::new();
+    for (helper, fast) in [
+        ("strict_not_equal", "f64.ne ref.i31"),
+        ("less_than", "f64.lt ref.i31"),
+        ("less_than_or_equal", "f64.le ref.i31"),
+        ("greater_than", "f64.gt ref.i31"),
+        ("greater_than_or_equal", "f64.ge ref.i31"),
+    ] {
+        compare.insert(helper, numbers(&format!("fp_{helper}"), get(1), fast, helper));
+    }
     for helper in [
         "strict_not_equal",
         "loose_equal",
@@ -385,10 +443,10 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         "fs_bit_shr",
         "fs_bit_ushr",
     ] {
-        handlers.push(format!(
+        handlers.push(compare.remove(helper).unwrap_or_else(|| format!(
             "{} local.get $acc call ${helper} local.set $acc",
             get(1)
-        ));
+        )));
     }
     for helper in [
         "op_minus",
@@ -400,8 +458,18 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         handlers.push(format!("local.get $acc call ${helper} local.set $acc"));
     }
     handlers.push("local.get $scope local.get $pc i32.load offset=1 call $get_variable_for_typeof local.set $acc".into());
-    for helper in ["increment_number", "decrement_number", "ToNumeric"] {
-        handlers.push(format!("local.get $acc call ${helper} local.set $acc"));
+    for (helper, fast) in [
+        ("increment_number", "f64.const 1 f64.add call $new_number local.set $acc"),
+        ("decrement_number", "f64.const 1 f64.sub call $new_number local.set $acc"),
+        ("ToNumeric", "drop"),
+    ] {
+        handlers.push(format!("block $fp_{helper}_done
+            block $fp_{helper}_number (result (ref $Number))
+              local.get $acc br_on_cast $fp_{helper}_number anyref (ref $Number)
+              call ${helper} local.set $acc br $fp_{helper}_done
+            end
+            struct.get $Number $value {fast}
+          end"));
     }
     handlers.push("local.get $pc i32.load offset=1 local.get $pc i32.load offset=5 call $new_static_string local.set $acc".into());
     handlers.extend([
@@ -828,6 +896,9 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
             ("$handler", T::I32),
             ("$handler_slot", T::I32),
             ("$restore_scope", T::ref_null("$Scope")),
+            ("$lhs", T::Anyref),
+            ("$f", T::F64),
+            ("$g", T::F64),
         ],
         "",
     );
