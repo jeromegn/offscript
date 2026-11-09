@@ -25756,11 +25756,15 @@ pub fn generate_module() -> WatModule {
             if ref_test!(arg, null) { return 0; }
             if ref_test!(arg, i31ref) {
                 let immediate: i32 = (arg as i31ref) as i32;
-                return immediate != 0 && immediate != 2;
+                // Only false (0) and null (2) become zero when bit 1 is
+                // cleared. Other private immediates retain their truthiness.
+                return (immediate & -3) != 0;
             }
             if ref_test!(arg, Number) {
                 let number: f64 = (arg as Number).value;
-                return number != 0.0 && number == number;
+                // Ordered comparisons exclude NaN and both signed zeros,
+                // without an unordered != followed by a separate NaN check.
+                return number > 0.0 || number < 0.0;
             }
             if ref_test!(arg, String) {
                 return (arg as String).length != 0;
