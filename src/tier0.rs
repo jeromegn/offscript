@@ -233,6 +233,7 @@ enum Op {
     ArgumentVector,
     ArgumentSet,
     DeleteSuper,
+    Int32,
 }
 
 struct LexicalBinding { key: u32, flags: u32, release: bool }
@@ -1688,10 +1689,18 @@ impl<'a> Emitter<'a, '_> {
                     return self.unsupported("binary operator");
                 };
                 self.expr(&b.left)?;
-                let left = self.temp()?;
-                self.reg_op(Op::Store, left);
-                self.expr(&b.right)?;
-                self.reg_op(op, left);
+                // Only a literal zero can be omitted: a computed RHS may
+                // mutate the left operand before ToNumeric runs.
+                if matches!(op, Op::BitOr)
+                    && matches!(b.right.get_inner_expression(), Expression::NumericLiteral(n) if n.value == 0.)
+                {
+                    self.op(Op::Int32);
+                } else {
+                    let left = self.temp()?;
+                    self.reg_op(Op::Store, left);
+                    self.expr(&b.right)?;
+                    self.reg_op(op, left);
+                }
             }
             Expression::SequenceExpression(s) => {
                 for e in &s.expressions {
