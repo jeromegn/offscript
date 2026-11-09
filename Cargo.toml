@@ -170,3 +170,15 @@ opt-level = 0
 
 [profile.release]
 lto = "thin"
+
+# Host optimization does not change the Wasm emitted for the shared runtime.
+# Keep helper edits cheap while measuring the resulting Cranelift machine code.
+[profile.runtime-loop]
+inherits = "release"
+lto = false
+codegen-units = 256
+incremental = true
+debug = false
+
+[profile.runtime-loop.package.jawsm]
+opt-level = 0
