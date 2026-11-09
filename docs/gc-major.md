@@ -160,9 +160,11 @@ verifier.
 - Profile of splay fixed before the mark-bit test (instruction samples):
   `Marker::drain` 22%, `slide_popcnt` 3.7%, `fs_string_write` (Wasm) 23%;
   out-of-line trace infos are not hot. Marking is the remaining cost (26
-  full collections over 84 MB live in a 256 MiB heap). With the cheaper
-  ring, `PREFETCH_MIN_HEAP` (128 MiB) may be worth re-measuring on
-  smaller heaps.
+  full collections over 84 MB live in a 256 MiB heap).
+- `FERROSCRIPT_GC_PREFETCH_MIN=BYTES` sets the prefetching threshold
+  (`FERROSCRIPT_GC_PREFETCH=0` disables it). Even with the cheaper ring,
+  prefetching binarytrees (81 MB) costs +0.2% instructions (30.17 to
+  30.23G) and lengthens its full collections, so 128 MiB stays.
 - Release CLI instruction numbers drift by up to 1% on a CLI's first run
   after precompiling (script cache); compare the second and later runs.
 - Building: `scripts/agent-cargo.sh build --release` fails (it adds

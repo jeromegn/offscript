@@ -150,8 +150,10 @@ struct SweepPolicy {
     /// Check every incremental marking against a full marking from the
     /// roots (`FERROSCRIPT_GC_VERIFY=1`).
     verify: bool,
-    /// Prefetch referents while tracing (`FERROSCRIPT_GC_PREFETCH=0`: no).
-    prefetch: bool,
+    /// Prefetch referents while tracing heaps whose objects span at least
+    /// this many bytes (`PREFETCH_MIN_HEAP`; `FERROSCRIPT_GC_PREFETCH_MIN`;
+    /// `FERROSCRIPT_GC_PREFETCH=0`: never).
+    prefetch_min_heap: u32,
     /// Print a line per full collection to stderr (`FERROSCRIPT_GC_LOG=1`);
     /// `=2` also prints one per pause of any kind (`log_pause`).
     log: bool,
@@ -171,7 +173,7 @@ fn sweep_policy() -> SweepPolicy {
         slice_bytes: SLICE_BYTES,
         defer_every: 0,
         verify: false,
-        prefetch: true,
+        prefetch_min_heap: PREFETCH_MIN_HEAP,
         log: false,
         log_pauses: false,
         mark_start_divisor: MARK_START_DIVISOR,
@@ -198,7 +200,15 @@ fn sweep_policy() -> SweepPolicy {
                 _ => {}
             }
             policy.verify = std::env::var("FERROSCRIPT_GC_VERIFY").as_deref() == Ok("1");
-            policy.prefetch = std::env::var("FERROSCRIPT_GC_PREFETCH").as_deref() != Ok("0");
+            if let Some(bytes) = std::env::var("FERROSCRIPT_GC_PREFETCH_MIN")
+                .ok()
+                .and_then(|v| v.parse::<u32>().ok())
+            {
+                policy.prefetch_min_heap = bytes;
+            }
+            if std::env::var("FERROSCRIPT_GC_PREFETCH").as_deref() == Ok("0") {
+                policy.prefetch_min_heap = u32::MAX;
+            }
             let log = std::env::var("FERROSCRIPT_GC_LOG");
             policy.log = matches!(log.as_deref(), Ok("1" | "2"));
             policy.log_pauses = log.as_deref() == Ok("2");
@@ -1852,7 +1862,7 @@ impl<'h> Marker<'h> {
 
     /// Whether the tracing loops prefetch (`Prefetcher`).
     fn prefetches(&self) -> bool {
-        sweep_policy().prefetch && self.heap.end >= PREFETCH_MIN_HEAP
+        self.heap.end >= sweep_policy().prefetch_min_heap
     }
 
     fn drain_slice_inner<const PREFETCH: bool>(
