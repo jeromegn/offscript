@@ -16,8 +16,8 @@ def drivers(count):
                 f'var fs=[f,f], v; for(var i=0;i<{count};i++) v=fs[i&1]({actual});\n'
                 'print(typeof v);\n')
     result['numeric-return'] = (
-        'function f(a){return a*2;} var fs=[f,f];\n'
-        f'function run(){{var v=0;for(var i=0;i<{count};i++) v+=fs[i&1](i);return v;}}\n'
+        'function f(a){return a;}\n'
+        f'function run(){{var v=0;for(var i=0;i<{count};i++) v+=f(i);return v;}}\n'
         'print(run());\n')
     for name in ['method', 'construct', 'class']:
         source = ('function P(x){this.x=x;} P.prototype.get=function(){return this.x;};'

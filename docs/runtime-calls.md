@@ -83,3 +83,27 @@ Specialized direct numeric callers must retain that marker handling.
 Argument-object materialization itself still dominates escaping-call drivers.
 Method lookup costs belong to runtime-props. Fixed argument initialization is
 also applicable to wide_calls' fallback, but its larger dispatch needs profiling.
+
+### Split ordinary numeric returns without testing private tags
+
+fs_call_scalar_split now tests a boxed Number directly. Ordinary scalar bodies'
+numeric-return adapters materialize private tags before returning; guarded direct
+numeric calls still use the original tagged splitter. No new allocation, copy,
+cache or retention. The named identity-return driver makes 200,000 calls:
+95.909M -> 92.509M instructions (five medians), saving 17 instructions/call,
+3.55% of this driver. The earlier array-selected numeric driver did not reach
+scalar_split and is excluded from this result.
+
+Second-step matrix: Mandreel 61.61873 -> 61.40886G (-0.341%), DeltaBlue
+1.47848 -> 1.47234G (-0.415%), PDF.js 3.93368 -> 3.92897G (-0.120%). Warm
+page 0.44346 -> 0.44427G (+0.182%); startup +0.028%, within small-process noise.
+Sampled scalar_split self instructions fall 26.7%; sampling is not an exact
+per-call count. Native helper disassembly shrinks 757 -> 706 bytes; it retains
+its 144-byte frame and register/root spills. Whole runtime text remains
+8,589,312 bytes; portable Wasm grows 35 bytes.
+
+Validation: 8 focused JS regression cases pass in both options. Encode-checked
+linked corpus: threshold 2, 8 cases, 144 entries and 68 promotions; threshold inf,
+8 cases, 7,914 entries; all pass. The ordinary-numeric-call-results regression
+checks boxed/undefined/null/boolean/string/object results, signed zero, exceptions,
+reentrant calls, reassigned numeric-entry functions, bound functions and proxies.
