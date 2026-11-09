@@ -1,0 +1,111 @@
+# runtime-props lane: property and variable access, call protocol
+
+Family: get_variable, get_property_or_array_value, fs_read_named_property_at
+(+ _miss), set_property_value_at (+ _miss), fs_read_method_at,
+fs_property_split_at, set_property_or_array_value, is_null_or_undefined and
+the fs_call_scalar* call protocol.
+
+## Measuring
+
+`scripts/runtime-loop.sh --label NAME` (runtime-loop profile, ~35-95 s build)
+runs the 20-workload fixed-work matrix on CPUs 20-29 with the runtime
+precompiled. Exact process instructions (`perf stat`) are the metric; the
+per-helper columns come from 997 Hz instruction sampling.
+
+**Sampling caveat (measured).** Per-helper attribution is only trustworthy
+for helpers with thousands of samples. With instruction-event skid, samples
+pile up on stall points: in a 3M-iteration loop one prologue instruction of
+`fs_call_scalar_split` took 40 of 74 samples (1G "instructions") while the
+whole loop executes ~0.3G there. For small workloads (gbemu, raytrace,
+richards) helper deltas of a few hundred M are noise; judge changes by exact
+process counts. Fixed-period sampling (`-c`) is throttled at the host's
+8,000 samples/s limit.
+
+For per-operation costs, use loop variants measured exactly
+(`perf stat -e instructions:u`, 3M iterations, minus an empty-loop baseline).
+`FERROSCRIPT_UNITS_DUMP=DIR` writes each compiled unit's WAT;
+`objdump -d --disassemble='wasm[0]::function[N]::NAME'` on the precompiled
+runtime `.cwasm` (it carries symbols) shows Cranelift's code.
+
+## Results (exact instructions, fixed-work matrix)
+
+| Commit | Change | Effect |
+| --- | --- | --- |
+| d77992f6 | direct eval bailout scoped to the eval's function subtree | mandreel -7.1%, earley-boyer -10.5%, pdfjs -6.2%; get_variable 10.5G -> ~0 over the matrix |
+| 8893d70d | get_property_or_array_value: Number keys on Array/typed array first | mandreel -7.4%, zlib -4.0%, gbemu -4.4%, pdfjs -2.5%, deltablue -1.9%; matrix -4.2% |
+| aa2f0dc5 | eval proof dropped only below functions with their own eval | neutral; precise and tested |
+
+Matrix total 281.25G -> 264.80G (-5.85%). Against main 9ac4339f: mandreel
+-18.5%, zlib -21.7%, gbemu -7.2%, earley-boyer -10.8%, pdfjs -6.2% (these
+include trunk changes since the frozen probe).
+
+### get_variable (5.3% of matrix guest instructions)
+
+Almost all of it was mandreel: one `eval(next)` in `Mandreel_flushTimeouts`
+made `FunctionCatalog`'s dynamic flag propagate to the script root, so every
+global read in the whole script (`heap32`, `uint`, ...) walked
+`get_variable` instead of `fs_global_get` / per-name records. A direct eval
+can only add `var` bindings to its own function's environments (class code is
+strict, so class computed keys and initializers cannot leak). Now:
+
+- `FunctionCatalog::global_resolution`: whole-script bailout only for `with`
+  or an eval attributed to the script function itself.
+- jawsm `oxc_body_with_fields`: in a script with nested evals
+  (`eval_subtrees`), a function whose own parameters/body (classes there
+  included) hold a direct eval drops the global proof for its subtree.
+- lazy selection keeps eval functions and every descendant eager.
+- tests/js/eval-scoped-global-names.js puts its evals in a Function body (the
+  whole-module harness cannot lower direct eval); it fails if the check is
+  disabled. Tier 0 is unchanged and still bails per script.
+
+## Measured, not landed
+
+- **Hit-only entries for fs_read_named_property_at / set_property_value_at**
+  (tail-call the full body on a miss). Minimal entry: richards -4.4%, box2d
+  -1.2%, but gbemu +10.5% (its big objects are dictionaries), typescript
+  +4.9%. With dictionary and slot-hint paths in the entry: gbemu +3.1%,
+  raytrace +4.4%. Reverted. Cause: Cranelift still saves 4-5 callee-saved
+  registers even in the 12-instruction store entry, so the split only adds
+  a tail call.
+
+## Per-operation costs (exact, evalown build)
+
+| Operation (in a loop) | Instructions |
+| --- | ---: |
+| guarded direct call to an empty global function `id()` | ~90 |
+| same, passing a non-pooled number `id(i)` | ~141 (+51 for fs_box_number) |
+| `uint(i)` (mandreel's helper) | ~334 |
+| typed array read `heap32[i & 1023]` | ~320 (runtime-arrays: fs_get_numeric_index + fs_typedarray_get_f64_fast) |
+
+The direct call's ~90: inline per-name global reader (~20, epoch through an
+imported global, accessor test), the imported `fs_direct_target` guard (~40
+with the call), budget enter/leave (~10), loop and assignment.
+
+## Evidence for a Wasmtime lane (not changed here)
+
+- `compile.rs` inlining heuristic checks caller+callee size >
+  `inlining_sum_size_threshold` (2000) before the small-callee rule, so large
+  functions inline nothing. Mandreel's per-name global readers
+  (`fs_global_read_N`, ~30 instructions) cost 6.4G self (12% of mandreel)
+  because Bullet's sort functions exceed the threshold.
+- Every `ref.test`/`br_on_cast` is ~10 instructions: null test, i31 test,
+  GC heap base reloaded from vmctx, type id load, expected id loaded from the
+  vmctx type table, `sete/movzx/test/jne` instead of a fused branch.
+- Small functions with a tail call still save rbx, r12-r15.
+
+## Coordination notes
+
+- runtime-arrays: typed-array element reads cost ~320 instructions each
+  (above); fs_get_numeric_index / fs_typedarray_get_f64_fast top mandreel.
+- Tier 0 leaks a `var` from an eval inside a strict class computed key
+  (`--tiered` prints 42 for the K case that script mode gets right as 2).
+  Pre-existing; not in this family.
+
+## Next
+
+1. Unit-local copy of `fs_direct_target` (inlinable; saves the import call).
+2. Global readers' accessor test: bump `fs_global_read_epoch` when a global
+   object data property becomes an accessor in place, then drop the test in
+   readers and the runtime cache.
+3. typescript/gbemu: fs_read_named_property_at is 22% of each; look at
+   miss rates per path rather than the hit path.
