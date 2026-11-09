@@ -2284,6 +2284,27 @@ fn next_marked(live: &[u64], granule: usize) -> Option<usize> {
     Some(word * BLOCK_GRANULES + bits.trailing_zeros() as usize)
 }
 
+/// The first marked granule at or after `granule` and before `limit`. A
+/// dirty card's rescan looks only inside the card: the next set bit may be
+/// megabytes of free run away.
+fn next_marked_below(live: &[u64], granule: usize, limit: usize) -> Option<usize> {
+    if granule >= limit {
+        return None;
+    }
+    let mut word = granule / BLOCK_GRANULES;
+    let last = (limit - 1) / BLOCK_GRANULES;
+    let mut bits = *live.get(word)? & (!0u64 << (granule % BLOCK_GRANULES));
+    while bits == 0 {
+        if word >= last {
+            return None;
+        }
+        word += 1;
+        bits = *live.get(word)?;
+    }
+    let found = word * BLOCK_GRANULES + bits.trailing_zeros() as usize;
+    (found < limit).then_some(found)
+}
+
 /// The first unmarked granule at or after `granule` (past the bitmap if
 /// none is).
 fn next_unmarked(live: &[u64], granule: usize) -> usize {
@@ -3018,8 +3039,9 @@ fn preclean_cards(
         let low = u32::try_from(card << CARD_SHIFT)?;
         let high = low.saturating_add(CARD_SIZE).min(end);
         let low_granule = (low >> GRANULE_SHIFT) as usize;
+        let high_granule = (high as usize).div_ceil(ALIGN as usize);
         let mut next = prev_marked(marker.starts, low_granule)
-            .or_else(|| next_marked(marker.starts, low_granule));
+            .or_else(|| next_marked_below(marker.starts, low_granule, high_granule));
         while let Some(granule) = next {
             let at = u32::try_from(granule << GRANULE_SHIFT)?;
             if at >= high {
@@ -3031,7 +3053,7 @@ fn preclean_cards(
             {
                 cards.cards(card, card + 1)[0] = 1;
             }
-            next = next_marked(marker.starts, granule + 1);
+            next = next_marked_below(marker.starts, granule + 1, high_granule);
         }
     }
     Ok((cursor, rescanned))
@@ -3119,8 +3141,9 @@ fn rescan_dirty_cards(
         let low = u32::try_from(card << CARD_SHIFT)?;
         let high = low.saturating_add(CARD_SIZE).min(end);
         let low_granule = (low >> GRANULE_SHIFT) as usize;
+        let high_granule = (high as usize).div_ceil(ALIGN as usize);
         let mut next = prev_marked(marker.starts, low_granule)
-            .or_else(|| next_marked(marker.starts, low_granule));
+            .or_else(|| next_marked_below(marker.starts, low_granule, high_granule));
         while let Some(granule) = next {
             let at = u32::try_from(granule << GRANULE_SHIFT)?;
             if at >= high {
@@ -3139,7 +3162,7 @@ fn rescan_dirty_cards(
                     marker,
                 )?;
             }
-            next = next_marked(marker.starts, granule + 1);
+            next = next_marked_below(marker.starts, granule + 1, high_granule);
         }
         card += 1;
     }

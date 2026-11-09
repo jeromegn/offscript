@@ -1,0 +1,3171 @@
+{
+  "source_base": "c20e7526",
+  "raw_directory": "target/zoo-promotion",
+  "policy_defaults_unchanged": true,
+  "studies": {
+    "fixed-micro_code-load_floor_gbemu_zlib": {
+      "complete": true,
+      "binaries": {
+        "before": {
+          "path": "/data/ferro-agents/agents/zoo-perf/target/zoo-promotion/ferroscript-before",
+          "sha256": "f3e576c8e948edf93919e2d6d706b8685b34fcefdefcf4bb7750001f5be83b51"
+        },
+        "after": {
+          "path": "/data/ferro-agents/agents/zoo-perf/target/release/ferroscript",
+          "sha256": "cb5426c95460afe28cbf39c4a545cecb56aeb9de9833a71be5f26572da9ca71e"
+        },
+        "main": {
+          "path": "/data/ferro-agents/probes/ferroscript-main-7f7a0309",
+          "sha256": "3b5e5455b04111f521639ebe8da976392b830264241ef6800a37829c67e594e4"
+        },
+        "quickjs": {
+          "path": "/data/ferro-agents/agents/zoo-compare/target/bench/zoo/tools/quickjs-ng/quickjs-ng",
+          "sha256": "5cf4a19adfe25e85072f1f52b495415c742e0932ea66835e236c4e15f0d4eda7"
+        }
+      },
+      "groups": [
+        {
+          "workload": "micro",
+          "binary": "before",
+          "policy": "eager",
+          "instructions": [
+            114023232,
+            114000924,
+            114076010
+          ],
+          "setup_instructions": [],
+          "faults": [
+            2846,
+            2829,
+            2849
+          ],
+          "rss_kib": [
+            46100,
+            46588,
+            46556
+          ]
+        },
+        {
+          "workload": "micro",
+          "binary": "before",
+          "policy": "flag",
+          "instructions": [
+            202198525,
+            202180888,
+            202198510
+          ],
+          "setup_instructions": [],
+          "faults": [
+            1647,
+            1634,
+            1636
+          ],
+          "rss_kib": [
+            30216,
+            30892,
+            31032
+          ]
+        },
+        {
+          "workload": "micro",
+          "binary": "after",
+          "policy": "eager",
+          "instructions": [
+            114147442,
+            114242853,
+            114036043
+          ],
+          "setup_instructions": [],
+          "faults": [
+            2934,
+            2915,
+            2920
+          ],
+          "rss_kib": [
+            47548,
+            47460,
+            47608
+          ]
+        },
+        {
+          "workload": "micro",
+          "binary": "after",
+          "policy": "flag",
+          "instructions": [
+            185988564,
+            185988948,
+            185985189
+          ],
+          "setup_instructions": [],
+          "faults": [
+            1661,
+            1646,
+            1643
+          ],
+          "rss_kib": [
+            31424,
+            31372,
+            31408
+          ]
+        },
+        {
+          "workload": "micro",
+          "binary": "main",
+          "policy": "eager",
+          "instructions": [
+            114191391,
+            114211169,
+            114141474
+          ],
+          "setup_instructions": [],
+          "faults": [
+            2925,
+            2951,
+            2936
+          ],
+          "rss_kib": [
+            46936,
+            46800,
+            47072
+          ]
+        },
+        {
+          "workload": "micro",
+          "binary": "main",
+          "policy": "flag",
+          "instructions": [
+            202218395,
+            202208926,
+            202218913
+          ],
+          "setup_instructions": [],
+          "faults": [
+            1649,
+            1660,
+            1665
+          ],
+          "rss_kib": [
+            30624,
+            30596,
+            30324
+          ]
+        },
+        {
+          "workload": "micro",
+          "binary": "quickjs",
+          "policy": "eager",
+          "instructions": [
+            59968796,
+            59969314,
+            59969119
+          ],
+          "setup_instructions": [],
+          "faults": [
+            200,
+            199,
+            198
+          ],
+          "rss_kib": [
+            16924,
+            17004,
+            17060
+          ]
+        },
+        {
+          "workload": "code-load",
+          "binary": "before",
+          "policy": "eager",
+          "instructions": [
+            5332316031,
+            5331030539,
+            5330929642
+          ],
+          "setup_instructions": [
+            30435977,
+            30420751,
+            30395837
+          ],
+          "faults": [
+            19147,
+            19482,
+            19069
+          ],
+          "rss_kib": [
+            100060,
+            99816,
+            100180
+          ]
+        },
+        {
+          "workload": "code-load",
+          "binary": "before",
+          "policy": "flag",
+          "instructions": [
+            306701689,
+            306903234,
+            306831785
+          ],
+          "setup_instructions": [
+            30438092,
+            30434849,
+            30430449
+          ],
+          "faults": [
+            5911,
+            5909,
+            5906
+          ],
+          "rss_kib": [
+            60204,
+            59860,
+            60328
+          ]
+        },
+        {
+          "workload": "code-load",
+          "binary": "after",
+          "policy": "eager",
+          "instructions": [
+            5326002715,
+            5324610514,
+            5324896066
+          ],
+          "setup_instructions": [
+            30418299,
+            30417429,
+            30415464
+          ],
+          "faults": [
+            18850,
+            19123,
+            19384
+          ],
+          "rss_kib": [
+            95444,
+            95296,
+            95320
+          ]
+        },
+        {
+          "workload": "code-load",
+          "binary": "after",
+          "policy": "flag",
+          "instructions": [
+            306160963,
+            306107297,
+            306072727
+          ],
+          "setup_instructions": [
+            30430520,
+            30435437,
+            30426579
+          ],
+          "faults": [
+            6000,
+            5949,
+            5955
+          ],
+          "rss_kib": [
+            59116,
+            59396,
+            59444
+          ]
+        },
+        {
+          "workload": "code-load",
+          "binary": "main",
+          "policy": "eager",
+          "instructions": [
+            5328287175,
+            5326901278,
+            5327078352
+          ],
+          "setup_instructions": [
+            30397615,
+            30423982,
+            30425599
+          ],
+          "faults": [
+            19571,
+            18810,
+            19004
+          ],
+          "rss_kib": [
+            101560,
+            99040,
+            100988
+          ]
+        },
+        {
+          "workload": "code-load",
+          "binary": "main",
+          "policy": "flag",
+          "instructions": [
+            306405716,
+            306429466,
+            306152576
+          ],
+          "setup_instructions": [
+            30432738,
+            30436701,
+            30412478
+          ],
+          "faults": [
+            5982,
+            5965,
+            5977
+          ],
+          "rss_kib": [
+            60752,
+            60316,
+            60832
+          ]
+        },
+        {
+          "workload": "code-load",
+          "binary": "quickjs",
+          "policy": "eager",
+          "instructions": [
+            118433841,
+            118441200,
+            118437381
+          ],
+          "setup_instructions": [
+            11242728,
+            11241362,
+            11240984
+          ],
+          "faults": [
+            609,
+            604,
+            609
+          ],
+          "rss_kib": [
+            17052,
+            16992,
+            16516
+          ]
+        },
+        {
+          "workload": "floor",
+          "binary": "before",
+          "policy": "eager",
+          "instructions": [
+            26428155,
+            26427385,
+            26426227
+          ],
+          "setup_instructions": [],
+          "faults": [
+            1140,
+            1148,
+            1140
+          ],
+          "rss_kib": [
+            19804,
+            19208,
+            19576
+          ]
+        },
+        {
+          "workload": "floor",
+          "binary": "before",
+          "policy": "flag",
+          "instructions": [
+            26472163,
+            26440004,
+            26441445
+          ],
+          "setup_instructions": [],
+          "faults": [
+            1141,
+            1142,
+            1143
+          ],
+          "rss_kib": [
+            19392,
+            18900,
+            19480
+          ]
+        },
+        {
+          "workload": "floor",
+          "binary": "after",
+          "policy": "eager",
+          "instructions": [
+            26425116,
+            26427082,
+            26433344
+          ],
+          "setup_instructions": [],
+          "faults": [
+            1141,
+            1143,
+            1142
+          ],
+          "rss_kib": [
+            20104,
+            20104,
+            20028
+          ]
+        },
+        {
+          "workload": "floor",
+          "binary": "after",
+          "policy": "flag",
+          "instructions": [
+            26447695,
+            26441750,
+            26442262
+          ],
+          "setup_instructions": [],
+          "faults": [
+            1143,
+            1146,
+            1145
+          ],
+          "rss_kib": [
+            20184,
+            20228,
+            20228
+          ]
+        },
+        {
+          "workload": "floor",
+          "binary": "main",
+          "policy": "eager",
+          "instructions": [
+            26427669,
+            26433867,
+            26434564
+          ],
+          "setup_instructions": [],
+          "faults": [
+            1135,
+            1136,
+            1135
+          ],
+          "rss_kib": [
+            20712,
+            20656,
+            20592
+          ]
+        },
+        {
+          "workload": "floor",
+          "binary": "main",
+          "policy": "flag",
+          "instructions": [
+            26445846,
+            26444127,
+            26446643
+          ],
+          "setup_instructions": [],
+          "faults": [
+            1140,
+            1138,
+            1141
+          ],
+          "rss_kib": [
+            21044,
+            20868,
+            20956
+          ]
+        },
+        {
+          "workload": "floor",
+          "binary": "quickjs",
+          "policy": "eager",
+          "instructions": [
+            2093342,
+            2093672,
+            2093149
+          ],
+          "setup_instructions": [],
+          "faults": [
+            201,
+            198,
+            198
+          ],
+          "rss_kib": [
+            16684,
+            16536,
+            16848
+          ]
+        },
+        {
+          "workload": "gbemu",
+          "binary": "before",
+          "policy": "eager",
+          "instructions": [
+            9083600775,
+            9083602605,
+            9083625522
+          ],
+          "setup_instructions": [],
+          "faults": [
+            5892,
+            5904,
+            5906
+          ],
+          "rss_kib": [
+            61252,
+            61056,
+            61412
+          ]
+        },
+        {
+          "workload": "gbemu",
+          "binary": "before",
+          "policy": "flag",
+          "instructions": [
+            9299861940,
+            9299804697,
+            9299841599
+          ],
+          "setup_instructions": [],
+          "faults": [
+            6263,
+            6263,
+            6282
+          ],
+          "rss_kib": [
+            63148,
+            63716,
+            63332
+          ]
+        },
+        {
+          "workload": "gbemu",
+          "binary": "after",
+          "policy": "eager",
+          "instructions": [
+            9083696141,
+            9083664010,
+            9083728431
+          ],
+          "setup_instructions": [],
+          "faults": [
+            5950,
+            5946,
+            5936
+          ],
+          "rss_kib": [
+            61716,
+            61460,
+            61652
+          ]
+        },
+        {
+          "workload": "gbemu",
+          "binary": "after",
+          "policy": "flag",
+          "instructions": [
+            9299875367,
+            9299898541,
+            9299907563
+          ],
+          "setup_instructions": [],
+          "faults": [
+            6306,
+            6319,
+            6296
+          ],
+          "rss_kib": [
+            63604,
+            63448,
+            63372
+          ]
+        },
+        {
+          "workload": "gbemu",
+          "binary": "main",
+          "policy": "eager",
+          "instructions": [
+            9083733606,
+            9083692064,
+            9083730529
+          ],
+          "setup_instructions": [],
+          "faults": [
+            5989,
+            5961,
+            5960
+          ],
+          "rss_kib": [
+            62228,
+            62688,
+            62364
+          ]
+        },
+        {
+          "workload": "gbemu",
+          "binary": "main",
+          "policy": "flag",
+          "instructions": [
+            9300109474,
+            9299913994,
+            9299982224
+          ],
+          "setup_instructions": [],
+          "faults": [
+            6323,
+            6340,
+            6318
+          ],
+          "rss_kib": [
+            64044,
+            64420,
+            64236
+          ]
+        },
+        {
+          "workload": "gbemu",
+          "binary": "quickjs",
+          "policy": "eager",
+          "instructions": [
+            6027065306,
+            6027059842,
+            6027064362
+          ],
+          "setup_instructions": [],
+          "faults": [
+            2650,
+            2644,
+            2645
+          ],
+          "rss_kib": [
+            17112,
+            16436,
+            17004
+          ]
+        },
+        {
+          "workload": "zlib",
+          "binary": "before",
+          "policy": "eager",
+          "instructions": [
+            133075425774,
+            133074928075,
+            133074187708
+          ],
+          "setup_instructions": [],
+          "faults": [
+            60120,
+            62206,
+            59234
+          ],
+          "rss_kib": [
+            241660,
+            247896,
+            261372
+          ]
+        },
+        {
+          "workload": "zlib",
+          "binary": "before",
+          "policy": "flag",
+          "instructions": [
+            163982034020,
+            151642729767,
+            159894406122
+          ],
+          "setup_instructions": [],
+          "faults": [
+            61180,
+            61899,
+            59208
+          ],
+          "rss_kib": [
+            225276,
+            229344,
+            222416
+          ]
+        },
+        {
+          "workload": "zlib",
+          "binary": "after",
+          "policy": "eager",
+          "instructions": [
+            133068748779,
+            133063042758,
+            133065595763
+          ],
+          "setup_instructions": [],
+          "faults": [
+            63442,
+            63260,
+            62817
+          ],
+          "rss_kib": [
+            241592,
+            248240,
+            241968
+          ]
+        },
+        {
+          "workload": "zlib",
+          "binary": "after",
+          "policy": "flag",
+          "instructions": [
+            153019497972,
+            153000994516,
+            149263504705
+          ],
+          "setup_instructions": [],
+          "faults": [
+            59956,
+            58260,
+            57918
+          ],
+          "rss_kib": [
+            229920,
+            225984,
+            223604
+          ]
+        },
+        {
+          "workload": "zlib",
+          "binary": "main",
+          "policy": "eager",
+          "instructions": [
+            133068801938,
+            133062825995,
+            133064198347
+          ],
+          "setup_instructions": [],
+          "faults": [
+            64529,
+            62527,
+            62644
+          ],
+          "rss_kib": [
+            240208,
+            242280,
+            243368
+          ]
+        },
+        {
+          "workload": "zlib",
+          "binary": "main",
+          "policy": "flag",
+          "instructions": [
+            155747751567,
+            159891530157,
+            147544717068
+          ],
+          "setup_instructions": [],
+          "faults": [
+            56490,
+            62427,
+            58767
+          ],
+          "rss_kib": [
+            227988,
+            229236,
+            225312
+          ]
+        },
+        {
+          "workload": "zlib",
+          "binary": "quickjs",
+          "policy": "eager",
+          "instructions": [
+            86731742434,
+            86731741416,
+            86731745427
+          ],
+          "setup_instructions": [],
+          "faults": [
+            1109,
+            1111,
+            1112
+          ],
+          "rss_kib": [
+            16932,
+            16504,
+            16376
+          ]
+        }
+      ]
+    },
+    "fixed-micro_code-load_floor_page-cold": {
+      "complete": true,
+      "binaries": {
+        "before": {
+          "path": "/data/ferro-agents/agents/zoo-perf/target/zoo-promotion/ferroscript-before",
+          "sha256": "f3e576c8e948edf93919e2d6d706b8685b34fcefdefcf4bb7750001f5be83b51"
+        },
+        "after": {
+          "path": "/data/ferro-agents/agents/zoo-perf/target/release/ferroscript",
+          "sha256": "cb5426c95460afe28cbf39c4a545cecb56aeb9de9833a71be5f26572da9ca71e"
+        },
+        "main": {
+          "path": "/data/ferro-agents/probes/ferroscript-main-7f7a0309",
+          "sha256": "3b5e5455b04111f521639ebe8da976392b830264241ef6800a37829c67e594e4"
+        },
+        "quickjs": {
+          "path": "/data/ferro-agents/agents/zoo-compare/target/bench/zoo/tools/quickjs-ng/quickjs-ng",
+          "sha256": "5cf4a19adfe25e85072f1f52b495415c742e0932ea66835e236c4e15f0d4eda7"
+        }
+      },
+      "groups": [
+        {
+          "workload": "micro",
+          "binary": "before",
+          "policy": "eager",
+          "instructions": [
+            160459958,
+            160407695,
+            160405263
+          ],
+          "setup_instructions": [],
+          "faults": [
+            3063,
+            3067,
+            3060
+          ],
+          "rss_kib": [
+            46484,
+            45892,
+            46736
+          ]
+        },
+        {
+          "workload": "micro",
+          "binary": "before",
+          "policy": "flag",
+          "instructions": [
+            280393212,
+            280407076,
+            280473258
+          ],
+          "setup_instructions": [],
+          "faults": [
+            3097,
+            3101,
+            3095
+          ],
+          "rss_kib": [
+            46552,
+            46892,
+            46984
+          ]
+        },
+        {
+          "workload": "micro",
+          "binary": "after",
+          "policy": "eager",
+          "instructions": [
+            160552676,
+            160486655,
+            160440529
+          ],
+          "setup_instructions": [],
+          "faults": [
+            3117,
+            3120,
+            3139
+          ],
+          "rss_kib": [
+            44688,
+            44552,
+            44888
+          ]
+        },
+        {
+          "workload": "micro",
+          "binary": "after",
+          "policy": "flag",
+          "instructions": [
+            264293940,
+            264236329,
+            264329222
+          ],
+          "setup_instructions": [],
+          "faults": [
+            3150,
+            3150,
+            3163
+          ],
+          "rss_kib": [
+            44820,
+            44680,
+            45620
+          ]
+        },
+        {
+          "workload": "micro",
+          "binary": "main",
+          "policy": "eager",
+          "instructions": [
+            160534110,
+            160573981,
+            160583745
+          ],
+          "setup_instructions": [],
+          "faults": [
+            3144,
+            3148,
+            3139
+          ],
+          "rss_kib": [
+            44224,
+            44672,
+            44752
+          ]
+        },
+        {
+          "workload": "micro",
+          "binary": "main",
+          "policy": "flag",
+          "instructions": [
+            280544748,
+            280514277,
+            280567530
+          ],
+          "setup_instructions": [],
+          "faults": [
+            3188,
+            3174,
+            3178
+          ],
+          "rss_kib": [
+            45524,
+            44944,
+            45156
+          ]
+        },
+        {
+          "workload": "micro",
+          "binary": "quickjs",
+          "policy": "eager",
+          "instructions": [
+            59968958,
+            59969808,
+            59969228
+          ],
+          "setup_instructions": [],
+          "faults": [
+            198,
+            199,
+            200
+          ],
+          "rss_kib": [
+            16912,
+            16628,
+            17268
+          ]
+        },
+        {
+          "workload": "code-load",
+          "binary": "before",
+          "policy": "eager",
+          "instructions": [
+            5973939289,
+            5975540473,
+            5975423321
+          ],
+          "setup_instructions": [
+            712629110,
+            713021150,
+            712875979
+          ],
+          "faults": [
+            18476,
+            19832,
+            18645
+          ],
+          "rss_kib": [
+            99348,
+            97984,
+            97948
+          ]
+        },
+        {
+          "workload": "code-load",
+          "binary": "before",
+          "policy": "flag",
+          "instructions": [
+            950422729,
+            950566733,
+            950530974
+          ],
+          "setup_instructions": [
+            712890924,
+            712982563,
+            712999844
+          ],
+          "faults": [
+            6649,
+            6571,
+            6662
+          ],
+          "rss_kib": [
+            64672,
+            64248,
+            64656
+          ]
+        },
+        {
+          "workload": "code-load",
+          "binary": "after",
+          "policy": "eager",
+          "instructions": [
+            5967531160,
+            5969795698,
+            5970844224
+          ],
+          "setup_instructions": [
+            712609125,
+            712809769,
+            713124268
+          ],
+          "faults": [
+            18895,
+            19723,
+            20025
+          ],
+          "rss_kib": [
+            92260,
+            100616,
+            95260
+          ]
+        },
+        {
+          "workload": "code-load",
+          "binary": "after",
+          "policy": "flag",
+          "instructions": [
+            949789473,
+            949520961,
+            950141752
+          ],
+          "setup_instructions": [
+            712635210,
+            712596487,
+            712850525
+          ],
+          "faults": [
+            6615,
+            6610,
+            6678
+          ],
+          "rss_kib": [
+            62664,
+            62364,
+            62372
+          ]
+        },
+        {
+          "workload": "code-load",
+          "binary": "main",
+          "policy": "eager",
+          "instructions": [
+            5970684613,
+            5969419507,
+            5973604108
+          ],
+          "setup_instructions": [
+            712717216,
+            712792233,
+            712695200
+          ],
+          "faults": [
+            19467,
+            18604,
+            18793
+          ],
+          "rss_kib": [
+            101084,
+            94872,
+            91132
+          ]
+        },
+        {
+          "workload": "code-load",
+          "binary": "main",
+          "policy": "flag",
+          "instructions": [
+            950008400,
+            950177326,
+            949925558
+          ],
+          "setup_instructions": [
+            712700461,
+            712888527,
+            713028888
+          ],
+          "faults": [
+            6633,
+            6650,
+            6673
+          ],
+          "rss_kib": [
+            62508,
+            62768,
+            62528
+          ]
+        },
+        {
+          "workload": "code-load",
+          "binary": "quickjs",
+          "policy": "eager",
+          "instructions": [
+            118444458,
+            118445012,
+            118434928
+          ],
+          "setup_instructions": [
+            11241049,
+            11241069,
+            11241723
+          ],
+          "faults": [
+            608,
+            607,
+            607
+          ],
+          "rss_kib": [
+            16904,
+            16920,
+            16976
+          ]
+        },
+        {
+          "workload": "floor",
+          "binary": "before",
+          "policy": "eager",
+          "instructions": [
+            101889277,
+            101773087,
+            101772832
+          ],
+          "setup_instructions": [],
+          "faults": [
+            2827,
+            2806,
+            2806
+          ],
+          "rss_kib": [
+            44340,
+            44228,
+            43912
+          ]
+        },
+        {
+          "workload": "floor",
+          "binary": "before",
+          "policy": "flag",
+          "instructions": [
+            101831338,
+            101772097,
+            101770442
+          ],
+          "setup_instructions": [],
+          "faults": [
+            2807,
+            2818,
+            2810
+          ],
+          "rss_kib": [
+            44356,
+            44200,
+            43892
+          ]
+        },
+        {
+          "workload": "floor",
+          "binary": "after",
+          "policy": "eager",
+          "instructions": [
+            101920362,
+            101818593,
+            101885368
+          ],
+          "setup_instructions": [],
+          "faults": [
+            2874,
+            2873,
+            2884
+          ],
+          "rss_kib": [
+            42244,
+            42856,
+            42524
+          ]
+        },
+        {
+          "workload": "floor",
+          "binary": "after",
+          "policy": "flag",
+          "instructions": [
+            101887021,
+            101836681,
+            101846190
+          ],
+          "setup_instructions": [],
+          "faults": [
+            2869,
+            2871,
+            2876
+          ],
+          "rss_kib": [
+            42760,
+            41940,
+            42528
+          ]
+        },
+        {
+          "workload": "floor",
+          "binary": "main",
+          "policy": "eager",
+          "instructions": [
+            101893399,
+            101911852,
+            101969332
+          ],
+          "setup_instructions": [],
+          "faults": [
+            2887,
+            2892,
+            2886
+          ],
+          "rss_kib": [
+            42172,
+            42436,
+            41964
+          ]
+        },
+        {
+          "workload": "floor",
+          "binary": "main",
+          "policy": "flag",
+          "instructions": [
+            101954575,
+            101844262,
+            101950618
+          ],
+          "setup_instructions": [],
+          "faults": [
+            2893,
+            2879,
+            2886
+          ],
+          "rss_kib": [
+            42188,
+            42120,
+            42376
+          ]
+        },
+        {
+          "workload": "floor",
+          "binary": "quickjs",
+          "policy": "eager",
+          "instructions": [
+            2093468,
+            2093647,
+            2093196
+          ],
+          "setup_instructions": [],
+          "faults": [
+            200,
+            200,
+            198
+          ],
+          "rss_kib": [
+            16840,
+            16844,
+            17132
+          ]
+        },
+        {
+          "workload": "page",
+          "binary": "before",
+          "policy": "eager",
+          "instructions": [
+            1153964029,
+            1148848198,
+            1149252624
+          ],
+          "setup_instructions": [],
+          "faults": [
+            10628,
+            10671,
+            10658
+          ],
+          "rss_kib": [
+            68616,
+            68820,
+            68320
+          ]
+        },
+        {
+          "workload": "page",
+          "binary": "before",
+          "policy": "flag",
+          "instructions": [
+            1153941359,
+            1148886411,
+            1153799192
+          ],
+          "setup_instructions": [],
+          "faults": [
+            10654,
+            10635,
+            10658
+          ],
+          "rss_kib": [
+            68616,
+            68484,
+            68368
+          ]
+        },
+        {
+          "workload": "page",
+          "binary": "after",
+          "policy": "eager",
+          "instructions": [
+            1153475740,
+            1153290256,
+            1153543800
+          ],
+          "setup_instructions": [],
+          "faults": [
+            10709,
+            10769,
+            10585
+          ],
+          "rss_kib": [
+            66628,
+            66884,
+            66592
+          ]
+        },
+        {
+          "workload": "page",
+          "binary": "after",
+          "policy": "flag",
+          "instructions": [
+            1153465490,
+            1153127211,
+            1153514236
+          ],
+          "setup_instructions": [],
+          "faults": [
+            10720,
+            10679,
+            10715
+          ],
+          "rss_kib": [
+            66516,
+            67136,
+            67116
+          ]
+        },
+        {
+          "workload": "page",
+          "binary": "main",
+          "policy": "eager",
+          "instructions": [
+            1151748053,
+            1146565037,
+            1151598498
+          ],
+          "setup_instructions": [],
+          "faults": [
+            10721,
+            10694,
+            10612
+          ],
+          "rss_kib": [
+            66952,
+            66764,
+            67412
+          ]
+        },
+        {
+          "workload": "page",
+          "binary": "main",
+          "policy": "flag",
+          "instructions": [
+            1151656283,
+            1151481273,
+            1151631147
+          ],
+          "setup_instructions": [],
+          "faults": [
+            10750,
+            10804,
+            10700
+          ],
+          "rss_kib": [
+            66968,
+            66928,
+            66708
+          ]
+        },
+        {
+          "workload": "page",
+          "binary": "quickjs",
+          "policy": "eager",
+          "instructions": [
+            1787765676,
+            1787760850,
+            1787789567
+          ],
+          "setup_instructions": [],
+          "faults": [
+            7849,
+            7858,
+            7847
+          ],
+          "rss_kib": [
+            32176,
+            32220,
+            32196
+          ]
+        }
+      ]
+    },
+    "fixed-json_page": {
+      "complete": true,
+      "binaries": {
+        "before": {
+          "path": "/data/ferro-agents/agents/zoo-perf/target/zoo-promotion/ferroscript-before",
+          "sha256": "f3e576c8e948edf93919e2d6d706b8685b34fcefdefcf4bb7750001f5be83b51"
+        },
+        "after": {
+          "path": "/data/ferro-agents/agents/zoo-perf/target/release/ferroscript",
+          "sha256": "cb5426c95460afe28cbf39c4a545cecb56aeb9de9833a71be5f26572da9ca71e"
+        },
+        "main": {
+          "path": "/data/ferro-agents/probes/ferroscript-main-7f7a0309",
+          "sha256": "3b5e5455b04111f521639ebe8da976392b830264241ef6800a37829c67e594e4"
+        },
+        "quickjs": {
+          "path": "/data/ferro-agents/agents/zoo-compare/target/bench/zoo/tools/quickjs-ng/quickjs-ng",
+          "sha256": "5cf4a19adfe25e85072f1f52b495415c742e0932ea66835e236c4e15f0d4eda7"
+        }
+      },
+      "groups": [
+        {
+          "workload": "json",
+          "binary": "before",
+          "policy": "eager",
+          "instructions": [
+            4964730432,
+            4967658731,
+            4966517304
+          ],
+          "setup_instructions": [],
+          "faults": [
+            5657,
+            5138,
+            5102
+          ],
+          "rss_kib": [
+            52192,
+            51480,
+            51984
+          ]
+        },
+        {
+          "workload": "json",
+          "binary": "before",
+          "policy": "flag",
+          "instructions": [
+            110558306,
+            110530987,
+            110563476
+          ],
+          "setup_instructions": [],
+          "faults": [
+            1773,
+            1778,
+            1771
+          ],
+          "rss_kib": [
+            25696,
+            26136,
+            26032
+          ]
+        },
+        {
+          "workload": "json",
+          "binary": "after",
+          "policy": "eager",
+          "instructions": [
+            4967989664,
+            4965598793,
+            4967331932
+          ],
+          "setup_instructions": [],
+          "faults": [
+            5652,
+            5639,
+            5455
+          ],
+          "rss_kib": [
+            53320,
+            53380,
+            52976
+          ]
+        },
+        {
+          "workload": "json",
+          "binary": "after",
+          "policy": "flag",
+          "instructions": [
+            110495453,
+            110543052,
+            110533019
+          ],
+          "setup_instructions": [],
+          "faults": [
+            1746,
+            1750,
+            1744
+          ],
+          "rss_kib": [
+            26536,
+            26720,
+            26728
+          ]
+        },
+        {
+          "workload": "json",
+          "binary": "main",
+          "policy": "eager",
+          "instructions": [
+            4968351449,
+            4965457959,
+            4967417080
+          ],
+          "setup_instructions": [],
+          "faults": [
+            5519,
+            5164,
+            5234
+          ],
+          "rss_kib": [
+            53616,
+            54212,
+            54380
+          ]
+        },
+        {
+          "workload": "json",
+          "binary": "main",
+          "policy": "flag",
+          "instructions": [
+            110615232,
+            110518087,
+            110556164
+          ],
+          "setup_instructions": [],
+          "faults": [
+            1762,
+            1754,
+            1766
+          ],
+          "rss_kib": [
+            27432,
+            27440,
+            28020
+          ]
+        },
+        {
+          "workload": "json",
+          "binary": "quickjs",
+          "policy": "eager",
+          "instructions": [
+            66730211,
+            66733267,
+            66731088
+          ],
+          "setup_instructions": [],
+          "faults": [
+            217,
+            216,
+            217
+          ],
+          "rss_kib": [
+            16892,
+            17088,
+            17044
+          ]
+        },
+        {
+          "workload": "page",
+          "binary": "before",
+          "policy": "eager",
+          "instructions": [
+            342684838,
+            337934068,
+            342750781
+          ],
+          "setup_instructions": [],
+          "faults": [
+            7344,
+            7341,
+            7325
+          ],
+          "rss_kib": [
+            75580,
+            76280,
+            75864
+          ]
+        },
+        {
+          "workload": "page",
+          "binary": "before",
+          "policy": "flag",
+          "instructions": [
+            342785520,
+            342742041,
+            342666673
+          ],
+          "setup_instructions": [],
+          "faults": [
+            7352,
+            7340,
+            7327
+          ],
+          "rss_kib": [
+            75576,
+            75928,
+            75920
+          ]
+        },
+        {
+          "workload": "page",
+          "binary": "after",
+          "policy": "eager",
+          "instructions": [
+            342824260,
+            342233524,
+            337931896
+          ],
+          "setup_instructions": [],
+          "faults": [
+            7344,
+            7351,
+            7390
+          ],
+          "rss_kib": [
+            75624,
+            75352,
+            75640
+          ]
+        },
+        {
+          "workload": "page",
+          "binary": "after",
+          "policy": "flag",
+          "instructions": [
+            337929613,
+            337926110,
+            342734203
+          ],
+          "setup_instructions": [],
+          "faults": [
+            7334,
+            7362,
+            7349
+          ],
+          "rss_kib": [
+            75588,
+            75808,
+            75544
+          ]
+        },
+        {
+          "workload": "page",
+          "binary": "main",
+          "policy": "eager",
+          "instructions": [
+            335855079,
+            335903798,
+            335942575
+          ],
+          "setup_instructions": [],
+          "faults": [
+            7358,
+            7350,
+            7344
+          ],
+          "rss_kib": [
+            76316,
+            75900,
+            76224
+          ]
+        },
+        {
+          "workload": "page",
+          "binary": "main",
+          "policy": "flag",
+          "instructions": [
+            335902391,
+            340741040,
+            340744949
+          ],
+          "setup_instructions": [],
+          "faults": [
+            7352,
+            7364,
+            7347
+          ],
+          "rss_kib": [
+            76000,
+            76076,
+            75836
+          ]
+        },
+        {
+          "workload": "page",
+          "binary": "quickjs",
+          "policy": "eager",
+          "instructions": [
+            1787773216,
+            1787762436,
+            1787747176
+          ],
+          "setup_instructions": [],
+          "faults": [
+            7850,
+            7851,
+            7851
+          ],
+          "rss_kib": [
+            32196,
+            32224,
+            32192
+          ]
+        }
+      ]
+    },
+    "fixed-json-cold": {
+      "complete": true,
+      "binaries": {
+        "before": {
+          "path": "/data/ferro-agents/agents/zoo-perf/target/zoo-promotion/ferroscript-before",
+          "sha256": "f3e576c8e948edf93919e2d6d706b8685b34fcefdefcf4bb7750001f5be83b51"
+        },
+        "after": {
+          "path": "/data/ferro-agents/agents/zoo-perf/target/release/ferroscript",
+          "sha256": "cb5426c95460afe28cbf39c4a545cecb56aeb9de9833a71be5f26572da9ca71e"
+        },
+        "main": {
+          "path": "/data/ferro-agents/probes/ferroscript-main-7f7a0309",
+          "sha256": "3b5e5455b04111f521639ebe8da976392b830264241ef6800a37829c67e594e4"
+        },
+        "quickjs": {
+          "path": "/data/ferro-agents/agents/zoo-compare/target/bench/zoo/tools/quickjs-ng/quickjs-ng",
+          "sha256": "5cf4a19adfe25e85072f1f52b495415c742e0932ea66835e236c4e15f0d4eda7"
+        }
+      },
+      "groups": [
+        {
+          "workload": "json",
+          "binary": "before",
+          "policy": "eager",
+          "instructions": [
+            5066300054,
+            5067674672,
+            5067874085
+          ],
+          "setup_instructions": [],
+          "faults": [
+            5172,
+            5234,
+            5137
+          ],
+          "rss_kib": [
+            56028,
+            55436,
+            55468
+          ]
+        },
+        {
+          "workload": "json",
+          "binary": "before",
+          "policy": "flag",
+          "instructions": [
+            244591668,
+            244783346,
+            244553115
+          ],
+          "setup_instructions": [],
+          "faults": [
+            3478,
+            3490,
+            3491
+          ],
+          "rss_kib": [
+            48508,
+            48704,
+            48836
+          ]
+        },
+        {
+          "workload": "json",
+          "binary": "after",
+          "policy": "eager",
+          "instructions": [
+            5066987023,
+            5066529018,
+            5066820253
+          ],
+          "setup_instructions": [],
+          "faults": [
+            5476,
+            6329,
+            5306
+          ],
+          "rss_kib": [
+            53976,
+            50552,
+            54120
+          ]
+        },
+        {
+          "workload": "json",
+          "binary": "after",
+          "policy": "flag",
+          "instructions": [
+            244649624,
+            244867414,
+            244629827
+          ],
+          "setup_instructions": [],
+          "faults": [
+            3563,
+            3562,
+            3557
+          ],
+          "rss_kib": [
+            47152,
+            47688,
+            47160
+          ]
+        },
+        {
+          "workload": "json",
+          "binary": "main",
+          "policy": "eager",
+          "instructions": [
+            5067144138,
+            5067139495,
+            5068683373
+          ],
+          "setup_instructions": [],
+          "faults": [
+            5273,
+            5436,
+            5236
+          ],
+          "rss_kib": [
+            53404,
+            53868,
+            53864
+          ]
+        },
+        {
+          "workload": "json",
+          "binary": "main",
+          "policy": "flag",
+          "instructions": [
+            244631457,
+            244796683,
+            244637992
+          ],
+          "setup_instructions": [],
+          "faults": [
+            3577,
+            3584,
+            3571
+          ],
+          "rss_kib": [
+            47216,
+            47468,
+            47348
+          ]
+        },
+        {
+          "workload": "json",
+          "binary": "quickjs",
+          "policy": "eager",
+          "instructions": [
+            66731110,
+            66731454,
+            66732280
+          ],
+          "setup_instructions": [],
+          "faults": [
+            216,
+            217,
+            216
+          ],
+          "rss_kib": [
+            16896,
+            16924,
+            16788
+          ]
+        }
+      ]
+    },
+    "fixed-zlib": {
+      "complete": true,
+      "binaries": {
+        "before": {
+          "path": "/data/ferro-agents/agents/zoo-perf/target/zoo-promotion/ferroscript-before",
+          "sha256": "f3e576c8e948edf93919e2d6d706b8685b34fcefdefcf4bb7750001f5be83b51"
+        },
+        "after": {
+          "path": "/data/ferro-agents/agents/zoo-perf/target/release/ferroscript",
+          "sha256": "cb5426c95460afe28cbf39c4a545cecb56aeb9de9833a71be5f26572da9ca71e"
+        }
+      },
+      "groups": [
+        {
+          "workload": "zlib",
+          "binary": "before",
+          "policy": "sync",
+          "instructions": [
+            126322430542,
+            126321223069,
+            126321368098
+          ],
+          "setup_instructions": [],
+          "faults": [
+            60940,
+            55549,
+            54347
+          ],
+          "rss_kib": [
+            234944,
+            231364,
+            228960
+          ]
+        },
+        {
+          "workload": "zlib",
+          "binary": "before",
+          "policy": "det",
+          "instructions": [
+            131105399032,
+            131105279146,
+            131099988422
+          ],
+          "setup_instructions": [],
+          "faults": [
+            59141,
+            55060,
+            55124
+          ],
+          "rss_kib": [
+            230296,
+            239684,
+            237812
+          ]
+        },
+        {
+          "workload": "zlib",
+          "binary": "after",
+          "policy": "sync",
+          "instructions": [
+            125788678164,
+            125786819523,
+            125786588461
+          ],
+          "setup_instructions": [],
+          "faults": [
+            57370,
+            53340,
+            52091
+          ],
+          "rss_kib": [
+            231916,
+            229624,
+            232452
+          ]
+        },
+        {
+          "workload": "zlib",
+          "binary": "after",
+          "policy": "det",
+          "instructions": [
+            130189062307,
+            130186803795,
+            130185886061
+          ],
+          "setup_instructions": [],
+          "faults": [
+            55302,
+            56197,
+            54538
+          ],
+          "rss_kib": [
+            232592,
+            232184,
+            238028
+          ]
+        }
+      ]
+    }
+  },
+  "zoo_gate": {
+    "head": "c20e752657d62d9bc1a63488629e7250ed383b24",
+    "cpu": 27,
+    "rows": [
+      {
+        "name": "raytrace",
+        "iterations": 4,
+        "samples": {
+          "before": [
+            1382880422,
+            1382887963
+          ],
+          "after": [
+            1382890126,
+            1382883570
+          ],
+          "on": [
+            1382883759,
+            1382893963
+          ],
+          "main": [
+            1382686719,
+            1382686438
+          ]
+        },
+        "identical_wasm": true,
+        "instructions": {
+          "before": 1382884192.5,
+          "after": 1382886848.0,
+          "on": 1382888861.0,
+          "main": 1382686578.5
+        },
+        "ratio": 1.0000019202620252
+      },
+      {
+        "name": "richards",
+        "iterations": 30,
+        "samples": {
+          "before": [
+            978645567,
+            978700387
+          ],
+          "after": [
+            978658709,
+            978668550
+          ],
+          "on": [
+            978636076,
+            978675414
+          ],
+          "main": [
+            978623249,
+            978680985
+          ]
+        },
+        "identical_wasm": true,
+        "instructions": {
+          "before": 978672977.0,
+          "after": 978663629.5,
+          "on": 978655745.0,
+          "main": 978652117.0
+        },
+        "ratio": 0.9999904488013671
+      },
+      {
+        "name": "navier-stokes",
+        "iterations": 3,
+        "samples": {
+          "before": [
+            2015325236,
+            2015318337
+          ],
+          "after": [
+            2015316174,
+            2015318667
+          ],
+          "on": [
+            2015320086,
+            2015323954
+          ],
+          "main": [
+            2015319646,
+            2015320025
+          ]
+        },
+        "identical_wasm": true,
+        "instructions": {
+          "before": 2015321786.5,
+          "after": 2015317420.5,
+          "on": 2015322020.0,
+          "main": 2015319835.5
+        },
+        "ratio": 0.9999978335965853
+      },
+      {
+        "name": "deltablue",
+        "iterations": 20,
+        "samples": {
+          "before": [
+            1231589218,
+            1231613051
+          ],
+          "after": [
+            1231597626,
+            1231618422
+          ],
+          "on": [
+            1231570900,
+            1231573792
+          ],
+          "main": [
+            1231607727,
+            1231612954
+          ]
+        },
+        "identical_wasm": true,
+        "instructions": {
+          "before": 1231601134.5,
+          "after": 1231608024.0,
+          "on": 1231572346.0,
+          "main": 1231610340.5
+        },
+        "ratio": 1.0000055939376857
+      },
+      {
+        "name": "splay",
+        "iterations": 60,
+        "samples": {
+          "before": [
+            1800370495,
+            1800376767
+          ],
+          "after": [
+            1800355130,
+            1800374696
+          ],
+          "on": [
+            1800377644,
+            1800374390
+          ],
+          "main": [
+            1800347291,
+            1800376269
+          ]
+        },
+        "identical_wasm": true,
+        "instructions": {
+          "before": 1800373631.0,
+          "after": 1800364913.0,
+          "on": 1800376017.0,
+          "main": 1800361780.0
+        },
+        "ratio": 0.9999951576718021
+      },
+      {
+        "name": "crypto",
+        "iterations": 1,
+        "samples": {
+          "before": [
+            981695225,
+            981676207
+          ],
+          "after": [
+            981571278,
+            981671193
+          ],
+          "on": [
+            981656953,
+            981626171
+          ],
+          "main": [
+            981678627,
+            981703016
+          ]
+        },
+        "identical_wasm": true,
+        "instructions": {
+          "before": 981685716.0,
+          "after": 981621235.5,
+          "on": 981641562.0,
+          "main": 981690821.5
+        },
+        "ratio": 0.9999343165547292
+      }
+    ],
+    "complete": true
+  },
+  "footprint": {
+    "before": {
+      "wasm": 1572322,
+      "code_section": 933662,
+      "native_images": {
+        "runtime-v13-script-7ff-p05c570550f93577b-b44a4bf2f8a33c251-fb35690ab219bd10-aa4acceb2138bd27.cwasm": 12255600
+      },
+      "cli_bytes": 81473640
+    },
+    "after": {
+      "wasm": 1572386,
+      "code_section": 933726,
+      "native_images": {
+        "runtime-v13-script-7ff-p7f2672414e3257dc-b726653f0f2e691bf-f8273c3079f6978e-aa4acceb2138bd27.cwasm": 12255600
+      },
+      "cli_bytes": 81474688
+    }
+  },
+  "private_page": [
+    {
+      "mode": "before",
+      "visit": "cold",
+      "rep": 0,
+      "phase": "top level",
+      "Rss": 50312,
+      "Private_Clean": 16136,
+      "Private_Dirty": 31824
+    },
+    {
+      "mode": "before",
+      "visit": "cold",
+      "rep": 0,
+      "phase": "tier turn drained",
+      "Rss": 61236,
+      "Private_Clean": 23456,
+      "Private_Dirty": 35428
+    },
+    {
+      "mode": "before-on",
+      "visit": "cold",
+      "rep": 0,
+      "phase": "top level",
+      "Rss": 64040,
+      "Private_Clean": 23952,
+      "Private_Dirty": 37804
+    },
+    {
+      "mode": "before-on",
+      "visit": "cold",
+      "rep": 0,
+      "phase": "tier turn drained",
+      "Rss": 64344,
+      "Private_Clean": 23952,
+      "Private_Dirty": 38108
+    },
+    {
+      "mode": "after",
+      "visit": "cold",
+      "rep": 0,
+      "phase": "top level",
+      "Rss": 57820,
+      "Private_Clean": 18524,
+      "Private_Dirty": 36944
+    },
+    {
+      "mode": "after",
+      "visit": "cold",
+      "rep": 0,
+      "phase": "tier turn drained",
+      "Rss": 66532,
+      "Private_Clean": 25556,
+      "Private_Dirty": 38624
+    },
+    {
+      "mode": "after-on",
+      "visit": "cold",
+      "rep": 0,
+      "phase": "top level",
+      "Rss": 56568,
+      "Private_Clean": 17748,
+      "Private_Dirty": 36484
+    },
+    {
+      "mode": "after-on",
+      "visit": "cold",
+      "rep": 0,
+      "phase": "tier turn drained",
+      "Rss": 66160,
+      "Private_Clean": 25404,
+      "Private_Dirty": 38420
+    },
+    {
+      "mode": "after-on",
+      "visit": "cold",
+      "rep": 1,
+      "phase": "top level",
+      "Rss": 57900,
+      "Private_Clean": 18692,
+      "Private_Dirty": 36932
+    },
+    {
+      "mode": "after-on",
+      "visit": "cold",
+      "rep": 1,
+      "phase": "tier turn drained",
+      "Rss": 66248,
+      "Private_Clean": 25480,
+      "Private_Dirty": 38492
+    },
+    {
+      "mode": "after",
+      "visit": "cold",
+      "rep": 1,
+      "phase": "top level",
+      "Rss": 57820,
+      "Private_Clean": 17464,
+      "Private_Dirty": 38048
+    },
+    {
+      "mode": "after",
+      "visit": "cold",
+      "rep": 1,
+      "phase": "tier turn drained",
+      "Rss": 66360,
+      "Private_Clean": 25260,
+      "Private_Dirty": 38792
+    },
+    {
+      "mode": "before-on",
+      "visit": "cold",
+      "rep": 1,
+      "phase": "top level",
+      "Rss": 64324,
+      "Private_Clean": 23500,
+      "Private_Dirty": 38480
+    },
+    {
+      "mode": "before-on",
+      "visit": "cold",
+      "rep": 1,
+      "phase": "tier turn drained",
+      "Rss": 65212,
+      "Private_Clean": 24004,
+      "Private_Dirty": 38864
+    },
+    {
+      "mode": "before",
+      "visit": "cold",
+      "rep": 1,
+      "phase": "top level",
+      "Rss": 64676,
+      "Private_Clean": 24056,
+      "Private_Dirty": 38288
+    },
+    {
+      "mode": "before",
+      "visit": "cold",
+      "rep": 1,
+      "phase": "tier turn drained",
+      "Rss": 64992,
+      "Private_Clean": 24056,
+      "Private_Dirty": 38604
+    },
+    {
+      "mode": "before",
+      "visit": "cold",
+      "rep": 2,
+      "phase": "top level",
+      "Rss": 57976,
+      "Private_Clean": 17968,
+      "Private_Dirty": 37672
+    },
+    {
+      "mode": "before",
+      "visit": "cold",
+      "rep": 2,
+      "phase": "tier turn drained",
+      "Rss": 64892,
+      "Private_Clean": 23988,
+      "Private_Dirty": 38568
+    },
+    {
+      "mode": "before-on",
+      "visit": "cold",
+      "rep": 2,
+      "phase": "top level",
+      "Rss": 55744,
+      "Private_Clean": 16780,
+      "Private_Dirty": 36620
+    },
+    {
+      "mode": "before-on",
+      "visit": "cold",
+      "rep": 2,
+      "phase": "tier turn drained",
+      "Rss": 64904,
+      "Private_Clean": 23924,
+      "Private_Dirty": 38636
+    },
+    {
+      "mode": "after",
+      "visit": "cold",
+      "rep": 2,
+      "phase": "top level",
+      "Rss": 65776,
+      "Private_Clean": 25052,
+      "Private_Dirty": 38424
+    },
+    {
+      "mode": "after",
+      "visit": "cold",
+      "rep": 2,
+      "phase": "tier turn drained",
+      "Rss": 66092,
+      "Private_Clean": 25052,
+      "Private_Dirty": 38740
+    },
+    {
+      "mode": "after-on",
+      "visit": "cold",
+      "rep": 2,
+      "phase": "top level",
+      "Rss": 58180,
+      "Private_Clean": 18532,
+      "Private_Dirty": 37312
+    },
+    {
+      "mode": "after-on",
+      "visit": "cold",
+      "rep": 2,
+      "phase": "tier turn drained",
+      "Rss": 66204,
+      "Private_Clean": 25188,
+      "Private_Dirty": 38680
+    },
+    {
+      "mode": "before",
+      "visit": "warm",
+      "rep": 0,
+      "phase": "top level",
+      "Rss": 65348,
+      "Private_Clean": 17032,
+      "Private_Dirty": 46048
+    },
+    {
+      "mode": "before",
+      "visit": "warm",
+      "rep": 0,
+      "phase": "tier turn drained",
+      "Rss": 72720,
+      "Private_Clean": 23808,
+      "Private_Dirty": 46644
+    },
+    {
+      "mode": "before-on",
+      "visit": "warm",
+      "rep": 0,
+      "phase": "top level",
+      "Rss": 54204,
+      "Private_Clean": 11756,
+      "Private_Dirty": 40180
+    },
+    {
+      "mode": "before-on",
+      "visit": "warm",
+      "rep": 0,
+      "phase": "tier turn drained",
+      "Rss": 72332,
+      "Private_Clean": 23744,
+      "Private_Dirty": 46320
+    },
+    {
+      "mode": "after",
+      "visit": "warm",
+      "rep": 0,
+      "phase": "top level",
+      "Rss": 66276,
+      "Private_Clean": 18716,
+      "Private_Dirty": 45344
+    },
+    {
+      "mode": "after",
+      "visit": "warm",
+      "rep": 0,
+      "phase": "tier turn drained",
+      "Rss": 74172,
+      "Private_Clean": 25420,
+      "Private_Dirty": 46536
+    },
+    {
+      "mode": "after-on",
+      "visit": "warm",
+      "rep": 0,
+      "phase": "top level",
+      "Rss": 64860,
+      "Private_Clean": 17792,
+      "Private_Dirty": 44828
+    },
+    {
+      "mode": "after-on",
+      "visit": "warm",
+      "rep": 0,
+      "phase": "tier turn drained",
+      "Rss": 73628,
+      "Private_Clean": 24600,
+      "Private_Dirty": 46788
+    },
+    {
+      "mode": "after-on",
+      "visit": "warm",
+      "rep": 1,
+      "phase": "top level",
+      "Rss": 65076,
+      "Private_Clean": 17892,
+      "Private_Dirty": 44920
+    },
+    {
+      "mode": "after-on",
+      "visit": "warm",
+      "rep": 1,
+      "phase": "tier turn drained",
+      "Rss": 73552,
+      "Private_Clean": 24700,
+      "Private_Dirty": 46588
+    },
+    {
+      "mode": "after",
+      "visit": "warm",
+      "rep": 1,
+      "phase": "top level",
+      "Rss": 64856,
+      "Private_Clean": 17800,
+      "Private_Dirty": 44820
+    },
+    {
+      "mode": "after",
+      "visit": "warm",
+      "rep": 1,
+      "phase": "tier turn drained",
+      "Rss": 73496,
+      "Private_Clean": 24664,
+      "Private_Dirty": 46596
+    },
+    {
+      "mode": "before-on",
+      "visit": "warm",
+      "rep": 1,
+      "phase": "top level",
+      "Rss": 64680,
+      "Private_Clean": 17416,
+      "Private_Dirty": 45016
+    },
+    {
+      "mode": "before-on",
+      "visit": "warm",
+      "rep": 1,
+      "phase": "tier turn drained",
+      "Rss": 72728,
+      "Private_Clean": 23696,
+      "Private_Dirty": 46784
+    },
+    {
+      "mode": "before",
+      "visit": "warm",
+      "rep": 1,
+      "phase": "top level",
+      "Rss": 71312,
+      "Private_Clean": 22636,
+      "Private_Dirty": 46380
+    },
+    {
+      "mode": "before",
+      "visit": "warm",
+      "rep": 1,
+      "phase": "tier turn drained",
+      "Rss": 72664,
+      "Private_Clean": 23460,
+      "Private_Dirty": 46908
+    },
+    {
+      "mode": "before",
+      "visit": "warm",
+      "rep": 2,
+      "phase": "top level",
+      "Rss": 65676,
+      "Private_Clean": 17472,
+      "Private_Dirty": 45952
+    },
+    {
+      "mode": "before",
+      "visit": "warm",
+      "rep": 2,
+      "phase": "tier turn drained",
+      "Rss": 72452,
+      "Private_Clean": 23536,
+      "Private_Dirty": 46664
+    },
+    {
+      "mode": "before-on",
+      "visit": "warm",
+      "rep": 2,
+      "phase": "top level",
+      "Rss": 65164,
+      "Private_Clean": 17576,
+      "Private_Dirty": 45308
+    },
+    {
+      "mode": "before-on",
+      "visit": "warm",
+      "rep": 2,
+      "phase": "tier turn drained",
+      "Rss": 69876,
+      "Private_Clean": 23632,
+      "Private_Dirty": 43964
+    },
+    {
+      "mode": "after",
+      "visit": "warm",
+      "rep": 2,
+      "phase": "top level",
+      "Rss": 61660,
+      "Private_Clean": 25856,
+      "Private_Dirty": 33568
+    },
+    {
+      "mode": "after",
+      "visit": "warm",
+      "rep": 2,
+      "phase": "tier turn drained",
+      "Rss": 71804,
+      "Private_Clean": 34324,
+      "Private_Dirty": 35236
+    },
+    {
+      "mode": "after-on",
+      "visit": "warm",
+      "rep": 2,
+      "phase": "top level",
+      "Rss": 65432,
+      "Private_Clean": 18316,
+      "Private_Dirty": 44872
+    },
+    {
+      "mode": "after-on",
+      "visit": "warm",
+      "rep": 2,
+      "phase": "tier turn drained",
+      "Rss": 74140,
+      "Private_Clean": 25168,
+      "Private_Dirty": 46728
+    }
+  ],
+  "excluded_private_page": "target/zoo-promotion/private.json shares executable inodes with concurrent processes; excluded from memory evidence",
+  "correctness": {
+    "whole_module": "8/8 default/unoptimized cases",
+    "threshold_2": "8 cases, 88 entries, 37 compilations; encode checked",
+    "independent_inf": "8 cases, no regressions or promotion; encode checked",
+    "eval_policy": "native callers/scopes/constructors/source/worker publication passed",
+    "note": "An initial libtest filter was before --; the wrapper instead ran all 22 ignored library tests (13 passed, 9 missing external-fixture/configuration failures), including conformance probes. That accidental run is excluded; focused commands put filters after --. No Test262 runner command was invoked."
+  },
+  "profiles": {
+    "period": 5000003,
+    "background_tier0_loop_self_percent": 11.34,
+    "sync_tier0_loop_self_percent": 2.85,
+    "map_redirect": "target/zoo-zlib/redirect.so redirects /tmp/perf-* to worktree; no /tmp scratch"
+  },
+  "scores": {
+    "head": "c20e752657d62d9bc1a63488629e7250ed383b24",
+    "kind": "score",
+    "binaries": {
+      "before": {
+        "path": "/data/ferro-agents/agents/zoo-perf/target/zoo-promotion/ferroscript-before",
+        "sha256": "f3e576c8e948edf93919e2d6d706b8685b34fcefdefcf4bb7750001f5be83b51"
+      },
+      "after": {
+        "path": "/data/ferro-agents/agents/zoo-perf/target/release/ferroscript",
+        "sha256": "cb5426c95460afe28cbf39c4a545cecb56aeb9de9833a71be5f26572da9ca71e"
+      },
+      "quickjs": {
+        "path": "/data/ferro-agents/agents/zoo-compare/target/bench/zoo/tools/quickjs-ng/quickjs-ng",
+        "sha256": "5cf4a19adfe25e85072f1f52b495415c742e0932ea66835e236c4e15f0d4eda7"
+      }
+    },
+    "rows": [
+      {
+        "binary": "before",
+        "policy": "eager",
+        "rss_kib": 124560,
+        "faults": 120022,
+        "user": 14.45,
+        "sys": 0.36,
+        "stdout": "CodeLoad: 147\n",
+        "scores": {
+          "CodeLoad": 147.0
+        },
+        "name": "code-load",
+        "tag": "run",
+        "rep": 0
+      },
+      {
+        "binary": "before",
+        "policy": "flag",
+        "rss_kib": 76964,
+        "faults": 10573,
+        "user": 1.16,
+        "sys": 0.05,
+        "stdout": "CodeLoad: 710\n",
+        "scores": {
+          "CodeLoad": 710.0
+        },
+        "name": "code-load",
+        "tag": "run",
+        "rep": 0
+      },
+      {
+        "binary": "after",
+        "policy": "eager",
+        "rss_kib": 131528,
+        "faults": 109827,
+        "user": 14.39,
+        "sys": 0.32,
+        "stdout": "CodeLoad: 92.3\n",
+        "scores": {
+          "CodeLoad": 92.3
+        },
+        "name": "code-load",
+        "tag": "run",
+        "rep": 0
+      },
+      {
+        "binary": "after",
+        "policy": "flag",
+        "rss_kib": 82520,
+        "faults": 11992,
+        "user": 1.6,
+        "sys": 0.05,
+        "stdout": "CodeLoad: 1795\n",
+        "scores": {
+          "CodeLoad": 1795.0
+        },
+        "name": "code-load",
+        "tag": "run",
+        "rep": 0
+      },
+      {
+        "binary": "quickjs",
+        "policy": "eager",
+        "rss_kib": 39164,
+        "faults": 9852,
+        "user": 1.68,
+        "sys": 0.06,
+        "stdout": "CodeLoad: 9653\n",
+        "scores": {
+          "CodeLoad": 9653.0
+        },
+        "name": "code-load",
+        "tag": "run",
+        "rep": 0
+      },
+      {
+        "binary": "quickjs",
+        "policy": "eager",
+        "rss_kib": 36948,
+        "faults": 9093,
+        "user": 1.3,
+        "sys": 0.03,
+        "stdout": "CodeLoad: 7083\n",
+        "scores": {
+          "CodeLoad": 7083.0
+        },
+        "name": "code-load",
+        "tag": "run",
+        "rep": 1
+      },
+      {
+        "binary": "after",
+        "policy": "flag",
+        "rss_kib": 83244,
+        "faults": 12058,
+        "user": 1.69,
+        "sys": 0.05,
+        "stdout": "CodeLoad: 1840\n",
+        "scores": {
+          "CodeLoad": 1840.0
+        },
+        "name": "code-load",
+        "tag": "run",
+        "rep": 1
+      },
+      {
+        "binary": "after",
+        "policy": "eager",
+        "rss_kib": 131288,
+        "faults": 110410,
+        "user": 13.71,
+        "sys": 0.35,
+        "stdout": "CodeLoad: 162\n",
+        "scores": {
+          "CodeLoad": 162.0
+        },
+        "name": "code-load",
+        "tag": "run",
+        "rep": 1
+      },
+      {
+        "binary": "before",
+        "policy": "flag",
+        "rss_kib": 86184,
+        "faults": 12901,
+        "user": 1.71,
+        "sys": 0.06,
+        "stdout": "CodeLoad: 2059\n",
+        "scores": {
+          "CodeLoad": 2059.0
+        },
+        "name": "code-load",
+        "tag": "run",
+        "rep": 1
+      },
+      {
+        "binary": "before",
+        "policy": "eager",
+        "rss_kib": 127108,
+        "faults": 101949,
+        "user": 14.35,
+        "sys": 0.31,
+        "stdout": "CodeLoad: 166\n",
+        "scores": {
+          "CodeLoad": 166.0
+        },
+        "name": "code-load",
+        "tag": "run",
+        "rep": 1
+      },
+      {
+        "binary": "before",
+        "policy": "eager",
+        "rss_kib": 128756,
+        "faults": 109479,
+        "user": 14.3,
+        "sys": 0.38,
+        "stdout": "CodeLoad: 191\n",
+        "scores": {
+          "CodeLoad": 191.0
+        },
+        "name": "code-load",
+        "tag": "run",
+        "rep": 2
+      },
+      {
+        "binary": "before",
+        "policy": "flag",
+        "rss_kib": 88948,
+        "faults": 13565,
+        "user": 1.9,
+        "sys": 0.06,
+        "stdout": "CodeLoad: 2411\n",
+        "scores": {
+          "CodeLoad": 2411.0
+        },
+        "name": "code-load",
+        "tag": "run",
+        "rep": 2
+      },
+      {
+        "binary": "after",
+        "policy": "eager",
+        "rss_kib": 126952,
+        "faults": 95375,
+        "user": 12.94,
+        "sys": 0.27,
+        "stdout": "CodeLoad: 216\n",
+        "scores": {
+          "CodeLoad": 216.0
+        },
+        "name": "code-load",
+        "tag": "run",
+        "rep": 2
+      },
+      {
+        "binary": "after",
+        "policy": "flag",
+        "rss_kib": 100748,
+        "faults": 16616,
+        "user": 1.94,
+        "sys": 0.06,
+        "stdout": "CodeLoad: 3834\n",
+        "scores": {
+          "CodeLoad": 3834.0
+        },
+        "name": "code-load",
+        "tag": "run",
+        "rep": 2
+      },
+      {
+        "binary": "quickjs",
+        "policy": "eager",
+        "rss_kib": 82436,
+        "faults": 21474,
+        "user": 2.07,
+        "sys": 0.06,
+        "stdout": "CodeLoad: 18923\n",
+        "scores": {
+          "CodeLoad": 18923.0
+        },
+        "name": "code-load",
+        "tag": "run",
+        "rep": 2
+      },
+      {
+        "binary": "before",
+        "policy": "eager",
+        "rss_kib": 61944,
+        "faults": 6473,
+        "user": 1.28,
+        "sys": 0.01,
+        "stdout": "Gameboy: 8170\n",
+        "scores": {
+          "Gameboy": 8170.0
+        },
+        "name": "gbemu",
+        "tag": "run",
+        "rep": 0
+      },
+      {
+        "binary": "before",
+        "policy": "flag",
+        "rss_kib": 63984,
+        "faults": 7207,
+        "user": 2.29,
+        "sys": 0.02,
+        "stdout": "Gameboy: 8004\n",
+        "scores": {
+          "Gameboy": 8004.0
+        },
+        "name": "gbemu",
+        "tag": "run",
+        "rep": 0
+      },
+      {
+        "binary": "after",
+        "policy": "eager",
+        "rss_kib": 62072,
+        "faults": 6458,
+        "user": 1.35,
+        "sys": 0.01,
+        "stdout": "Gameboy: 7801\n",
+        "scores": {
+          "Gameboy": 7801.0
+        },
+        "name": "gbemu",
+        "tag": "run",
+        "rep": 0
+      },
+      {
+        "binary": "after",
+        "policy": "flag",
+        "rss_kib": 63736,
+        "faults": 7216,
+        "user": 2.24,
+        "sys": 0.02,
+        "stdout": "Gameboy: 8135\n",
+        "scores": {
+          "Gameboy": 8135.0
+        },
+        "name": "gbemu",
+        "tag": "run",
+        "rep": 0
+      },
+      {
+        "binary": "quickjs",
+        "policy": "eager",
+        "rss_kib": 11964,
+        "faults": 3332,
+        "user": 2.17,
+        "sys": 0.01,
+        "stdout": "Gameboy: 5668\n",
+        "scores": {
+          "Gameboy": 5668.0
+        },
+        "name": "gbemu",
+        "tag": "run",
+        "rep": 0
+      },
+      {
+        "binary": "quickjs",
+        "policy": "eager",
+        "rss_kib": 12016,
+        "faults": 3333,
+        "user": 2.39,
+        "sys": 0.01,
+        "stdout": "Gameboy: 7735\n",
+        "scores": {
+          "Gameboy": 7735.0
+        },
+        "name": "gbemu",
+        "tag": "run",
+        "rep": 1
+      },
+      {
+        "binary": "after",
+        "policy": "flag",
+        "rss_kib": 64016,
+        "faults": 7205,
+        "user": 2.28,
+        "sys": 0.01,
+        "stdout": "Gameboy: 8050\n",
+        "scores": {
+          "Gameboy": 8050.0
+        },
+        "name": "gbemu",
+        "tag": "run",
+        "rep": 1
+      },
+      {
+        "binary": "after",
+        "policy": "eager",
+        "rss_kib": 62348,
+        "faults": 6868,
+        "user": 2.26,
+        "sys": 0.02,
+        "stdout": "Gameboy: 8053\n",
+        "scores": {
+          "Gameboy": 8053.0
+        },
+        "name": "gbemu",
+        "tag": "run",
+        "rep": 1
+      },
+      {
+        "binary": "before",
+        "policy": "flag",
+        "rss_kib": 63912,
+        "faults": 7209,
+        "user": 2.29,
+        "sys": 0.01,
+        "stdout": "Gameboy: 7997\n",
+        "scores": {
+          "Gameboy": 7997.0
+        },
+        "name": "gbemu",
+        "tag": "run",
+        "rep": 1
+      },
+      {
+        "binary": "before",
+        "policy": "eager",
+        "rss_kib": 61788,
+        "faults": 6825,
+        "user": 2.31,
+        "sys": 0.02,
+        "stdout": "Gameboy: 7946\n",
+        "scores": {
+          "Gameboy": 7946.0
+        },
+        "name": "gbemu",
+        "tag": "run",
+        "rep": 1
+      },
+      {
+        "binary": "before",
+        "policy": "eager",
+        "rss_kib": 61528,
+        "faults": 6841,
+        "user": 2.27,
+        "sys": 0.02,
+        "stdout": "Gameboy: 8060\n",
+        "scores": {
+          "Gameboy": 8060.0
+        },
+        "name": "gbemu",
+        "tag": "run",
+        "rep": 2
+      },
+      {
+        "binary": "before",
+        "policy": "flag",
+        "rss_kib": 63404,
+        "faults": 7202,
+        "user": 2.23,
+        "sys": 0.01,
+        "stdout": "Gameboy: 8234\n",
+        "scores": {
+          "Gameboy": 8234.0
+        },
+        "name": "gbemu",
+        "tag": "run",
+        "rep": 2
+      },
+      {
+        "binary": "after",
+        "policy": "eager",
+        "rss_kib": 61720,
+        "faults": 6842,
+        "user": 2.29,
+        "sys": 0.01,
+        "stdout": "Gameboy: 7844\n",
+        "scores": {
+          "Gameboy": 7844.0
+        },
+        "name": "gbemu",
+        "tag": "run",
+        "rep": 2
+      },
+      {
+        "binary": "after",
+        "policy": "flag",
+        "rss_kib": 64028,
+        "faults": 7214,
+        "user": 2.28,
+        "sys": 0.02,
+        "stdout": "Gameboy: 8008\n",
+        "scores": {
+          "Gameboy": 8008.0
+        },
+        "name": "gbemu",
+        "tag": "run",
+        "rep": 2
+      },
+      {
+        "binary": "quickjs",
+        "policy": "eager",
+        "rss_kib": 12044,
+        "faults": 3329,
+        "user": 2.13,
+        "sys": 0.01,
+        "stdout": "Gameboy: 7454\n",
+        "scores": {
+          "Gameboy": 7454.0
+        },
+        "name": "gbemu",
+        "tag": "run",
+        "rep": 2
+      },
+      {
+        "binary": "before",
+        "policy": "eager",
+        "rss_kib": 250944,
+        "faults": 62569,
+        "user": 82.69,
+        "sys": 0.15,
+        "stdout": "zlib: 1830\n",
+        "scores": {
+          "zlib": 1830.0
+        },
+        "name": "zlib",
+        "tag": "run",
+        "rep": 0
+      },
+      {
+        "binary": "before",
+        "policy": "flag",
+        "rss_kib": 229300,
+        "faults": 66650,
+        "user": 93.76,
+        "sys": 0.22,
+        "stdout": "zlib: 1259\n",
+        "scores": {
+          "zlib": 1259.0
+        },
+        "name": "zlib",
+        "tag": "run",
+        "rep": 0
+      }
+    ]
+  }
+}
