@@ -80,8 +80,17 @@ pub(crate) fn direct_split(unit: bool) -> &'static str {
     }
 }
 
+/// A unit's own result split (`direct_split`), for direct calls whose
+/// callee returns ordinary values.
+pub(crate) fn install_local_split(module: &mut WatModule) {
+    let name = direct_split(true);
+    if module.get_function(name.trim_start_matches('$')).is_none() {
+        module.add_function(split_function(name));
+    }
+}
+
 fn local_returns(module: &mut WatModule) {
-    module.add_function(split_function(direct_split(true)));
+    install_local_split(module);
     let mut number = WatFunction::new("fs_local_return_number");
     number.add_param("$number", &T::F64);
     number.add_result(T::Anyref);

@@ -522,6 +522,48 @@ fn function_facts(f: &Function<'_, '_>) -> (bool, bool) {
 
 fn has_direct_eval(f: &Function<'_, '_>) -> bool { function_facts(f).0 }
 
+/// Whether `f` holds a direct eval of its own: in its parameters or body,
+/// including classes there (computed keys and heritage evaluate in `f`'s
+/// environment; their initializers are counted too, conservatively), but not
+/// in nested functions, which make their own check.
+fn own_direct_eval(f: &Function<'_, '_>) -> bool {
+    use oxc_ast_visit::{Visit, walk};
+    struct Eval(bool);
+    impl<'a> Visit<'a> for Eval {
+        fn visit_function(&mut self, _: &oxc_ast::ast::Function<'a>, _: oxc_syntax::scope::ScopeFlags) {}
+        fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) {}
+        fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+            self.0 |= matches!(call.callee.without_parentheses().get_inner_expression(), Expression::Identifier(id) if id.name == "eval");
+            if !self.0 { walk::walk_call_expression(self, call); }
+        }
+    }
+    let mut eval = Eval(false);
+    eval.visit_formal_parameters(f.params);
+    if let Some(body) = f.body { eval.visit_function_body(body); }
+    if let Some(expression) = f.expression { eval.visit_expression(expression); }
+    eval.0
+}
+
+/// Whether a direct eval in a class field initializer or static block that
+/// `class_body` evaluates (the class is walked whole, conservatively). Such
+/// an eval declares its vars in that initializer's own environment.
+fn class_body_direct_eval(class_body: &ClassBody<'_, '_>) -> bool {
+    use oxc_ast_visit::{Visit, walk};
+    struct Eval(bool);
+    impl<'a> Visit<'a> for Eval {
+        fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+            self.0 |= matches!(call.callee.without_parentheses().get_inner_expression(), Expression::Identifier(id) if id.name == "eval");
+            if !self.0 { walk::walk_call_expression(self, call); }
+        }
+    }
+    let mut eval = Eval(false);
+    match class_body {
+        ClassBody::Fields(class, ..) => eval.visit_class(class),
+        ClassBody::StaticBlock(block) => eval.visit_static_block(block),
+    }
+    eval.0
+}
+
 fn body_lexical_arguments(body: Option<&FunctionBody<'_>>) -> bool {
     use oxc_ast_visit::Visit;
     struct Binding(bool);
@@ -768,6 +810,7 @@ impl WasmTranslator {
         self.oxc_templates = Vec::new();
         self.oxc_captured = Default::default();
         self.nested_names = None;
+        self.eval_subtrees = false;
         self.undefined_reads = None;
     }
 
@@ -811,6 +854,8 @@ impl WasmTranslator {
         context: Option<&crate::lazy::BodyContext>,
     ) -> String {
         debug_assert!(supports(f));
+        // Deferred bodies hold no direct eval in or above them (lazy selection).
+        let previous_eval_subtrees = std::mem::replace(&mut self.eval_subtrees, false);
         let previous_nested = std::mem::replace(
             &mut self.nested_names,
             env.non_global.take().map(|names| {
@@ -858,6 +903,7 @@ impl WasmTranslator {
         self.oxc_templates = previous_templates;
         self.oxc_captured = previous_captured;
         self.nested_names = previous_nested;
+        self.eval_subtrees = previous_eval_subtrees;
         self.undefined_reads = previous_undefined;
         name
     }
@@ -866,6 +912,19 @@ impl WasmTranslator {
     }
 
     fn oxc_body_with_fields(&mut self, f: &Function<'_, '_>, env: Environment<'_>, class_body: Option<ClassBody<'_, '_>>) -> String {
+        // In a script whose functions hold direct eval (`eval_subtrees`), a
+        // function with its own direct eval (in its parameters or body, not
+        // in nested functions) can gain var bindings in its environments:
+        // nothing in its subtree may assume the global environment.
+        let outer_global_proof = (self.eval_subtrees && self.nested_names.is_some()
+            && (own_direct_eval(f) || class_body.as_ref().is_some_and(class_body_direct_eval)))
+            .then(|| self.nested_names.take());
+        let name = self.oxc_body_checked(f, env, class_body);
+        if let Some(names) = outer_global_proof { self.nested_names = names; }
+        name
+    }
+
+    fn oxc_body_checked(&mut self, f: &Function<'_, '_>, env: Environment<'_>, class_body: Option<ClassBody<'_, '_>>) -> String {
         let (direct_eval, block_functions) = function_facts(f);
         // A creator's finally/resource regions cannot protect a child call.
         let outer_barrier = std::mem::replace(&mut self.tail_call_barrier_depth, 0);

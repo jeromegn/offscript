@@ -705,6 +705,26 @@ impl<'s, 'a: 's, const DESCRIPTORS: bool> Visit<'a> for Build<'s, 'a, DESCRIPTOR
 }
 
 impl FunctionCatalog {
+    /// Whether references to names outside `non_global_names` may start at
+    /// the global environment. `with` anywhere, or a direct eval the catalog
+    /// attributes to the script itself (top-level code, class field
+    /// initializers and static blocks of top-level classes), rules that out
+    /// for the whole script. A direct eval inside a function can only add
+    /// bindings to that function's environments, which enclose nothing but
+    /// its own subtree: the translator drops the global proof for any
+    /// function whose subtree holds one (jawsm `oxc_body_with_fields`), and
+    /// lazy selection rejects such functions and their descendants.
+    pub fn global_resolution(&self) -> bool {
+        !self.functions.iter().any(|f| f.with)
+            && self.functions.first().is_none_or(|root| !root.direct_eval)
+    }
+
+    /// Whether some function below the script holds a direct eval: its
+    /// subtree must then keep resolving names by scope walk.
+    pub fn nested_direct_eval(&self) -> bool {
+        self.functions.iter().skip(1).any(|f| f.direct_eval)
+    }
+
     /// Names which may resolve below the script's global environment.
     pub fn non_global_names(&self) -> impl Iterator<Item = &str> {
         self.bindings.iter().filter(|binding| binding.scope != 0)
