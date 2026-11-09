@@ -151,8 +151,12 @@ struct SweepPolicy {
     verify: bool,
     /// Prefetch referents while tracing (`FERROSCRIPT_GC_PREFETCH=0`: no).
     prefetch: bool,
-    /// Print a line per full collection to stderr (`FERROSCRIPT_GC_LOG=1`).
+    /// Print a line per full collection to stderr (`FERROSCRIPT_GC_LOG=1`);
+    /// `=2` also prints one per pause of any kind (`log_pause`).
     log: bool,
+    log_pauses: bool,
+    /// `MARK_START_DIVISOR` (`FERROSCRIPT_GC_MARK_START`).
+    mark_start_divisor: u64,
 }
 
 fn sweep_policy() -> SweepPolicy {
@@ -168,6 +172,8 @@ fn sweep_policy() -> SweepPolicy {
         verify: false,
         prefetch: true,
         log: false,
+        log_pauses: false,
+        mark_start_divisor: MARK_START_DIVISOR,
     };
     #[cfg(feature = "std")]
     {
@@ -192,7 +198,15 @@ fn sweep_policy() -> SweepPolicy {
             }
             policy.verify = std::env::var("FERROSCRIPT_GC_VERIFY").as_deref() == Ok("1");
             policy.prefetch = std::env::var("FERROSCRIPT_GC_PREFETCH").as_deref() != Ok("0");
-            policy.log = std::env::var("FERROSCRIPT_GC_LOG").as_deref() == Ok("1");
+            let log = std::env::var("FERROSCRIPT_GC_LOG");
+            policy.log = matches!(log.as_deref(), Ok("1" | "2"));
+            policy.log_pauses = log.as_deref() == Ok("2");
+            if let Some(divisor) = std::env::var("FERROSCRIPT_GC_MARK_START")
+                .ok()
+                .and_then(|v| v.parse::<u64>().ok())
+            {
+                policy.mark_start_divisor = divisor.max(1);
+            }
             if let Some(bytes) = std::env::var("FERROSCRIPT_GC_MIN_HOLE")
                 .ok()
                 .and_then(|v| v.parse::<u32>().ok())
@@ -208,14 +222,23 @@ fn sweep_policy() -> SweepPolicy {
 
 /// Incremental marking (a generational heap, while swept, if the sweep kept
 /// at least `INCREMENTAL_MIN_LIVE` bytes: smaller heaps mark quickly in one
-/// pause) starts as late as lets it finish before the free space runs out:
-/// when what is left is twice what tracing the live set at
-/// `SLICE_TRACE_FACTOR` takes, plus `PRECLEAN_MARGIN_SLICES` slices. Objects
-/// allocated while it runs survive the cycle, so the shorter it is the less
-/// floating garbage; it finishes as soon as the mark stack is empty and the
-/// dirty cards were precleaned once.
+/// pause) starts when the free space left is `1 / MARK_START_DIVISOR` of what
+/// the sweep freed, or twice what tracing the live set at
+/// `SLICE_TRACE_FACTOR` takes plus `PRECLEAN_MARGIN_SLICES` slices if that is
+/// more. Objects allocated while it runs survive the cycle (floating
+/// garbage), so a later start collects more per cycle, but the slices are
+/// then denser: at a factor of 8, splay's runs took 15 ms instead of 1 while
+/// marking, which costs its latency score about what one 50 ms pause does.
+/// It finishes as soon as the mark stack is empty and the dirty cards were
+/// precleaned once.
 const INCREMENTAL_MIN_LIVE: u32 = 4 << 20;
 const PRECLEAN_MARGIN_SLICES: u64 = 8;
+const MARK_START_DIVISOR: u64 = 3;
+
+/// Slices trace the live set and what is allocated while marking runs
+/// within this share (percent) of the free space at the start
+/// (`StartMarking`).
+const MARK_FINISH_PERCENT: u64 = 75;
 
 /// While a swept generational heap allocates, compiled code takes the
 /// allocation slow path at least every this many bytes (the space's end is
@@ -223,10 +246,9 @@ const PRECLEAN_MARGIN_SLICES: u64 = 8;
 /// slices.
 const SLICE_BYTES: u32 = 256 << 10;
 
-/// A slice traces at least this many times the bytes allocated between
-/// slices (fewer new objects to trace while marking runs), and as many as
-/// finish the live set the sweep kept, twice over, before the free space
-/// runs out.
+/// The latest start of incremental marking lets slices that trace this many
+/// times the bytes allocated between them finish the live set the sweep
+/// kept, twice over, before the free space runs out.
 const SLICE_TRACE_FACTOR: u64 = 8;
 
 /// Once the mark stack is empty, slices rescan the dirty cards in one pass,
@@ -585,6 +607,9 @@ struct IncrementalMark {
     deferred: Vec<u32>,
     /// Bytes of objects a slice traces.
     slice_budget: u64,
+    /// `allocated_bytes` at the last slice, and at the start of marking.
+    allocated_at_slice: u64,
+    allocated_at_start: u64,
     /// Where precleaning continues: a card index.
     card_cursor: usize,
 }
@@ -696,6 +721,29 @@ struct Statistics {
 /// A clock for the statistics, where there is one.
 #[derive(Clone, Copy)]
 struct Clock(#[cfg(feature = "std")] std::time::Instant);
+
+/// The live set a full collection reports for growth decisions: what it
+/// kept, without what was allocated while incremental marking ran (at most
+/// half of it).
+fn live_for_growth(kept: u32, marking_allocated: u64) -> u32 {
+    let floating = u32::try_from(marking_allocated).unwrap_or(u32::MAX);
+    kept - floating.min(kept / 2)
+}
+
+/// With `FERROSCRIPT_GC_LOG=2`: one stderr line per pause, its kind, its end
+/// (microseconds since the Unix epoch, to match against a program's
+/// `Date.now()`) and its length (microseconds).
+fn log_pause(policy: &SweepPolicy, kind: &str, nanoseconds: u64) {
+    #[cfg(feature = "std")]
+    if policy.log_pauses {
+        let end = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_micros());
+        std::eprintln!("FERROSCRIPT_GC_PAUSE {kind} {end} {}", nanoseconds / 1000);
+    }
+    #[cfg(not(feature = "std"))]
+    let _ = (policy, kind, nanoseconds);
+}
 
 impl Clock {
     fn start() -> Self {
@@ -931,7 +979,20 @@ impl MarkCompactHeap {
     /// in the current run or a later one, and cap the space's end again.
     fn allocate_swept(&mut self, size: u32) -> Result<Option<u32>> {
         if self.marking.is_some() && !self.collect_due {
-            self.mark_slice()?;
+            // Slices keep pace with allocation: one per `slice_bytes`
+            // allocated, tracing in proportion. In a fragmented heap every
+            // move to the next free run takes this path too, and a fixed
+            // budget each time made marking catch up within a few small
+            // runs: one long pause in all but name.
+            let allocated = self.allocated_bytes() as u64;
+            let m = self.marking.as_deref().unwrap();
+            let due = allocated.saturating_sub(m.allocated_at_slice);
+            let slice = u64::from(self.sweep_policy.slice_bytes);
+            if due >= slice {
+                let budget = m.slice_budget.saturating_mul(due) / slice;
+                self.mark_slice(budget)?;
+                self.marking.as_deref_mut().unwrap().allocated_at_slice = allocated;
+            }
         }
         let run_end = self.run_end();
         self.vmctx_data.set_active_space_end(run_end);
@@ -948,6 +1009,7 @@ impl MarkCompactHeap {
                 let slice = u64::from(self.sweep_policy.slice_bytes);
                 let start = (2 * u64::from(h.live) / SLICE_TRACE_FACTOR
                     + PRECLEAN_MARGIN_SLICES * slice)
+                    .max(h.free_at_sweep / self.sweep_policy.mark_start_divisor)
                     .min(h.free_at_sweep / 4 * 3);
                 if self.nursery.is_some()
                     && h.live >= self.sweep_policy.incremental_min_live
@@ -960,6 +1022,46 @@ impl MarkCompactHeap {
         }
         self.cap_space_end();
         Ok(index)
+    }
+
+    /// A minor collection stopped the nursery (survival is high) of a dense
+    /// heap: until the next full collection, allocate in one free run, as if
+    /// a sweep had kept everything below it. The run starts at the first
+    /// object, so its allocated prefix is the whole old space (`walk_objects`,
+    /// with an empty mark bitmap); marking treats that prefix as it treats
+    /// the objects a sweep kept. The next full collection then sweeps (or
+    /// compacts) as after a sweep, and may mark incrementally
+    /// (`allocate_swept`) instead of pausing for the whole marking, as it did
+    /// after every nursery retry.
+    fn stop_nursery_in_one_run(&mut self) {
+        let capacity = self.capacity();
+        let n = self.nursery.as_deref_mut().unwrap();
+        debug_assert!(n.pretenure && self.holes.is_none() && self.marking.is_none());
+        let old_end = n.old_end.max(ALIGN);
+        // As after a sweep: no crossing map, no cards (incremental marking
+        // clears them when it starts), and the free run is the young space
+        // for `externref` lists.
+        n.start = old_end;
+        n.old_end = old_end;
+        n.crossing_valid = false;
+        n.cards.clear_range(0, capacity);
+        self.live.clear();
+        let free = capacity - old_end;
+        self.holes = Some(Box::new(Holes {
+            runs: vec![Run {
+                start: ALIGN,
+                next: old_end,
+                end: capacity,
+            }],
+            current: 0,
+            free_after: 0,
+            free_at_sweep: u64::from(free),
+            // Marking traces at most the old space.
+            live: old_end,
+        }));
+        self.vmctx_data.set_active_space_end(capacity);
+        self.set_bump_ptr(old_end);
+        self.cap_space_end();
     }
 
     /// The end of a swept heap's current run.
@@ -991,7 +1093,7 @@ impl MarkCompactHeap {
     /// An incremental marking slice: mark the objects allocated before the
     /// previous slice, then trace a budget of the mark stack. When it is
     /// empty, the next allocation libcall finishes the marking.
-    fn mark_slice(&mut self) -> Result<()> {
+    fn mark_slice(&mut self, budget: u64) -> Result<()> {
         let clock = Clock::start();
         let bump = self.bump_ptr();
         let end = self.objects_end();
@@ -1026,7 +1128,7 @@ impl MarkCompactHeap {
         }
         let defer_every = self.sweep_policy.defer_every;
         let mut remaining =
-            marker.drain_slice(m.slice_budget, ool_offsets, &mut m.deferred, defer_every)?;
+            marker.drain_slice(budget, ool_offsets, &mut m.deferred, defer_every)?;
         if !remaining {
             // Preclean: rescan some dirty cards now rather than in the final
             // pause, and trace what they reach.
@@ -1035,13 +1137,14 @@ impl MarkCompactHeap {
             m.card_cursor = cursor;
             self.stats.cards_precleaned += rescanned;
             remaining =
-                marker.drain_slice(m.slice_budget, ool_offsets, &mut m.deferred, defer_every)?;
+                marker.drain_slice(budget, ool_offsets, &mut m.deferred, defer_every)?;
             let count = (end as usize).div_ceil(CARD_SIZE as usize);
             if !remaining && cursor >= count {
                 self.collect_due = true;
             }
         }
         let nanoseconds = clock.nanoseconds();
+        log_pause(&self.sweep_policy, "slice", nanoseconds);
         let s = &mut self.stats;
         s.slices += 1;
         s.slice_nanoseconds += nanoseconds;
@@ -1262,10 +1365,14 @@ impl MarkCompactHeap {
         }
         self.set_bump_ptr(young_start);
         self.place_nursery();
+        if self.nursery.as_deref().unwrap().pretenure && self.sweep_policy.incremental_min_live != u32::MAX {
+            self.stop_nursery_in_one_run();
+        }
         let s = &mut self.stats;
         s.minor_collections += 1;
         s.promoted_bytes += u64::from(promoted_end - old_end);
         let nanoseconds = clock.nanoseconds();
+        log_pause(&self.sweep_policy, "minor", nanoseconds);
         s.minor_nanoseconds += nanoseconds;
         s.max_minor_nanoseconds = s.max_minor_nanoseconds.max(nanoseconds);
         log::trace!("End minor collection");
@@ -2682,6 +2789,7 @@ unsafe impl GcHeap for MarkCompactHeap {
             may_sweep,
             swept: None,
             incremental: false,
+            marking_allocated: 0,
             swept_log: false,
         })
     }
@@ -2767,19 +2875,27 @@ impl GarbageCollection for StartMarking<'_> {
             .collect();
         let free = h.free_after + u64::from(h.runs[h.current].end - bump);
         let slice_bytes = u64::from(heap.sweep_policy.slice_bytes);
-        let slice_budget =
-            (2 * u64::from(h.live) * slice_bytes / free.max(1)).max(SLICE_TRACE_FACTOR * slice_bytes);
+        // Every live and new object, within `MARK_FINISH_PERCENT` of the
+        // free space.
+        let slice_budget = ((u64::from(h.live) + free) * slice_bytes * 100
+            / (free * MARK_FINISH_PERCENT).max(1))
+        .max(slice_bytes);
+        let allocated_at_slice = heap.allocated_bytes() as u64;
+        let first_run = heap.holes.as_deref().unwrap().current;
         heap.marking = Some(Box::new(IncrementalMark {
             traced: nexts.clone(),
             seen: nexts,
-            first_run: h.current,
+            first_run,
             deferred: Vec::new(),
             slice_budget,
+            allocated_at_slice,
+            allocated_at_start: allocated_at_slice,
             card_cursor: 0,
         }));
         heap.collect_due = false;
         heap.cap_space_end();
         let nanoseconds = clock.nanoseconds();
+        log_pause(&heap.sweep_policy, "start", nanoseconds);
         let s = &mut heap.stats;
         s.incremental_marks += 1;
         s.slices += 1;
@@ -2990,6 +3106,12 @@ struct MarkCompactCollection<'a, 'b> {
     swept: Option<(Vec<Run>, u64, u64)>,
     /// The collection finishes incremental marking.
     incremental: bool,
+    /// Bytes allocated while incremental marking ran: marked, so kept by
+    /// this collection, but not counted in the live set its growth
+    /// decisions use (`major_live`). Floating garbage otherwise grew splay's
+    /// heap from 256 to 320 MiB once its counted live set crossed the
+    /// utilization threshold.
+    marking_allocated: u64,
     /// The collection swept (for `FERROSCRIPT_GC_LOG`).
     swept_log: bool,
 }
@@ -3044,6 +3166,7 @@ impl MarkCompactCollection<'_, '_> {
         words: usize,
     ) -> Result<GcProgress> {
         self.incremental = true;
+        self.marking_allocated = (self.heap.allocated_bytes() as u64).saturating_sub(m.allocated_at_start);
         let heap = &mut *self.heap;
         // Nothing is marked above the objects' end.
         heap.live.truncate(words);
@@ -3406,6 +3529,7 @@ impl MarkCompactCollection<'_, '_> {
         let s = &mut self.heap.stats;
         s.full_collections += 1;
         let nanoseconds = self.clock.nanoseconds();
+        log_pause(&self.heap.sweep_policy, "full", nanoseconds);
         s.full_nanoseconds += nanoseconds;
         s.max_full_nanoseconds = s.max_full_nanoseconds.max(nanoseconds);
         if self.incremental {
@@ -3442,7 +3566,7 @@ impl MarkCompactCollection<'_, '_> {
             // The nursery stays stopped: the old space is everything.
             n.old_end = top.max(ALIGN);
             n.start = top;
-            n.major_live = live;
+            n.major_live = live_for_growth(live, self.marking_allocated);
             n.minors_since_major = 0;
             n.promoted_extern_refs = 0;
             n.full_requested = false;
@@ -3482,7 +3606,7 @@ impl MarkCompactCollection<'_, '_> {
         if let Some(n) = self.heap.nursery.as_deref_mut() {
             // Everything live is now old, below `new_end`.
             n.old_end = new_end.max(ALIGN);
-            n.major_live = new_end;
+            n.major_live = live_for_growth(new_end, self.marking_allocated);
             n.minors_since_major = 0;
             n.promoted_extern_refs = 0;
             n.full_requested = false;
