@@ -277,22 +277,26 @@ def report(result, label, previous, baseline):
     for row in result['workloads'].values():
         guest.update(row.get('guest', {}))
     runtime = set(re.findall(r'\bfn (\w+)\(', (ROOT / 'vendor/jawsm/src/wasm.rs').read_text()))
-    helpers = {k: v for k, v in guest.items() if k in runtime or k.startswith('fs_')
+    runtime_counted = set(result.get('counted_runtime_helpers', []))
+    helpers = {k: v for k, v in guest.items() if k in runtime or k in runtime_counted or k.startswith('fs_')
                and not k.startswith(('fs_scalar_body_', 'fs_local_'))}
     total = sum(guest.values())
     calls = result.get('helper_entries', {})
-    runtime_counted = set(result.get('counted_runtime_helpers', []))
+    count_failures = result.get('helper_entry_failures', {})
+    coverage = ('Entry counts omit ' + ', '.join(count_failures) + '; every shown count is a lower bound. '
+                if count_failures else 'Handwritten runtime entries are complete. ')
     lines = ['# Fixed-work guest profile: ' + label, '',
              'Self instructions are sampling estimates; entries come from a separate instrumented run '
-             'when --counts-cli is supplied. Runtime entries are complete; unit helpers count only '
-             'the initial unit (lower bounds, shown with >=). Instructions/entry divide native self '
+             'when --counts-cli is supplied. ' + coverage + 'Generated helpers '
+             'may also occur in dynamic units, so their counts are lower bounds (shown with >=). '
+             'The counted runtime name list also includes JS prelude bodies. Instructions/entry divide native self '
              'samples by logical entries; inlining affects attribution. Whole-process perf stat is exact; '
              'its deltas require matching host build profiles.', '',
              '| Runtime helper | Guest share | Estimated instructions | Calls | Instructions/call |',
              '| --- | ---: | ---: | ---: | ---: |']
     for name, count in sorted(helpers.items(), key=lambda x: -x[1])[:50]:
         entries = calls.get(name)
-        complete = name in runtime_counted
+        complete = name in runtime and not count_failures
         entry_text = f'{"" if complete else ">="}{entries:,}' if entries is not None else 'N/A'
         per_entry = f'{"" if complete else "<="}{count / entries:,.1f}' if entries else 'N/A'
         lines.append(f'| {name} | {count / max(total, 1):.2%} | {count:,} | {entry_text} | {per_entry} |')
@@ -332,6 +336,8 @@ def report(result, label, previous, baseline):
         lines.append(f'| {name} | {helper_delta(previous)} | {helper_delta(baseline)} |')
     text = '\n'.join(lines) + '\n'
     (WORK / label / 'report.md').write_text(text)
+    if count_failures:
+        print('Incomplete entry counts (all counts are lower bounds): ' + ', '.join(count_failures), flush=True)
     if result.get('native'):
         print('Runtime code:', json.dumps(result['native']), flush=True)
     print('\n'.join(lines[matrix_start:matrix_end]), flush=True)
@@ -367,21 +373,29 @@ def count_entries(probe, result, sources, args):
         name, source = item
         cpu = cpus.get()
         try:
-            run(['taskset', '-c', cpu, probe, 'run', directory, source,
-                 *(['tiered'] if name == 'page' else [])], directory, name, env, args.timeout)
+            try:
+                run(['taskset', '-c', cpu, probe, 'run', directory, source,
+                     *(['tiered'] if name == 'page' else [])], directory, name, env, args.timeout)
+            except subprocess.CalledProcessError:
+                return name, None, (directory / (name + '.stderr')).read_text()[-2000:]
             row = json.loads((directory / (name + '.stdout')).read_text())
             expected = (WORK / args.label / name / 'count-0.stdout').read_text()
             if row['stdout'] != expected:
                 raise ValueError(f'{name}: instrumented output differs from measured output')
-            return row['entries']
+            return name, row['entries'], None
         finally:
             cpus.put(cpu)
 
     entries = collections.Counter()
+    failures = {}
     with ThreadPoolExecutor(max_workers=cpus.qsize()) as pool:
-        for row in pool.map(one, sources.items()):
-            entries.update(row)
+        for name, row, error in pool.map(one, sources.items()):
+            if error:
+                failures[name] = error
+            else:
+                entries.update(row)
     result['helper_entries'] = dict(entries)
+    result['helper_entry_failures'] = failures
     result['counted_runtime_helpers'] = json.loads((directory / 'names.json').read_text())
     (WORK / args.label / 'results.json').write_text(json.dumps(result, indent=1) + '\n')
 
@@ -404,6 +418,8 @@ def main():
     p.add_argument('--no-profile', action='store_true')
     p.add_argument('--counts-cli', type=Path,
                    help='runtime_helper_counts example built from the same source as --cli')
+    p.add_argument('--allow-partial-counts', action='store_true',
+                   help='report entry lower bounds if the diagnostic host cannot run a workload')
     args = p.parse_args()
     if args.cli is None:
         args.cli = ROOT / ('target/release/ferroscript' if args.release else 'target/runtime-loop/ferroscript')
@@ -443,9 +459,12 @@ def main():
         previous = None
     result = measure(args.cli.resolve(), args.label, sources, args,
                      'release' if args.release else 'runtime-loop')
+    result['baseline_binary_sha256'] = baseline['binary_sha256']
     if args.counts_cli and not any('error' in r for r in result['workloads'].values()):
         count_entries(args.counts_cli, result, sources, args)
     report(result, args.label, previous, baseline)
+    if result.get('helper_entry_failures') and not args.allow_partial_counts:
+        raise SystemExit('Entry probe failed; see entry-counts/*.stderr or explicitly allow partial counts')
     if any('error' in r for r in result['workloads'].values()):
         raise SystemExit(1)
     previous_path.write_text(json.dumps(result, indent=1) + '\n')
