@@ -4,7 +4,7 @@
 //! 64-bit, bulk or `memory.grow` memory operations. All act on memory 0, the
 //! runtime's `memory`.
 use anyhow::{Context, Result};
-use tarnik_ast::{WasmType as T, WatInstruction as W, WatModule};
+use tarnik_ast::{Signature, WasmType as T, WatInstruction as W, WatModule};
 
 fn replace(module: &mut WatModule, name: &str, params: &[(&str, T)], result: Option<T>, body: &str) -> Result<()> {
     let mut function = tarnik_ast::WatFunction::new(name);
@@ -302,6 +302,111 @@ fn element_paths(module: &mut WatModule) -> Result<()> {
     Ok(())
 }
 
+/// Boxed numeric element reads retain the general property operation, but
+/// dense Arrays and arguments validate their index once. Cast branches reuse
+/// the successful reference; Number construction remains visible to pooling.
+fn numeric_index_read(module: &mut WatModule) -> Result<()> {
+    let mut read = tarnik_ast::WatFunction::new("fs_get_numeric_index");
+    read.add_param("$target", &T::Anyref);
+    read.add_param("$index", &T::F64);
+    read.add_result(T::Anyref);
+    for (name, ty) in [
+        ("$args", T::r#ref("$ArgumentsObject")),
+        ("$array", T::r#ref("$Array")),
+        ("$view", T::r#ref("$Uint8ArrayRecord")),
+        ("$i", T::I32),
+        ("$flags", T::I32),
+        ("$unit", T::I32),
+        ("$number", T::F64),
+        ("$value", T::Anyref),
+    ] {
+        read.add_local_exact(name, ty);
+    }
+    let mut paths = vec![W::Identifier(crate::allocator::flat_body(
+        "block $miss
+           block $not_arguments
+             block $arguments_case (result (ref $ArgumentsObject))
+               local.get $target br_on_cast $arguments_case anyref (ref $ArgumentsObject)
+               drop br $not_arguments
+             end
+             local.tee $args struct.get $ArgumentsObject $properties ref.is_null i32.eqz br_if $miss
+             local.get $index i32.trunc_sat_f64_s local.tee $i
+             local.get $args struct.get $ArgumentsObject $values array.len i32.ge_u br_if $miss
+             local.get $i f64.convert_i32_s local.get $index f64.ne br_if $miss
+             local.get $args local.get $i call $fs_arguments_index_value return
+           end
+           block $not_array
+             block $array_case (result (ref $Array))
+               local.get $target br_on_cast $array_case anyref (ref $Array)
+               drop br $not_array
+             end
+             local.set $array
+             local.get $index i32.trunc_sat_f64_s local.tee $i
+             local.get $array struct.get $Array $length i32.ge_u br_if $miss
+             local.get $i f64.convert_i32_s local.get $index f64.ne br_if $miss
+             block $hole
+               block $boxed
+                 local.get $array struct.get $Array $numbers br_on_null $boxed
+                 local.get $i array.get $F64Array local.tee $number
+                 i64.reinterpret_f64 i64.const 9219994337134247937 i64.eq br_if $hole
+                 br $number_result
+               end
+               local.get $array struct.get $Array $array local.get $i array.get $AnyrefArray
+               local.tee $value call $is_empty br_if $hole
+               local.get $value return
+             end
+             local.get $array call $fs_array_plain_hole_safe
+             if ref.null any return end
+             local.get $target local.get $i call $fs_apply_get_index return
+           end
+           block $not_object
+             block $object_case (result (ref $Object))
+               local.get $target br_on_cast $object_case anyref (ref $Object)
+               drop br $not_object
+             end
+             struct.get $Object $value
+             block $view_case (param anyref) (result (ref $Uint8ArrayRecord))
+               br_on_cast $view_case anyref (ref $Uint8ArrayRecord)
+               drop br $miss
+             end
+             local.tee $view struct.get $Uint8ArrayRecord $length_tracking local.set $flags
+             local.get $flags i32.const 776 i32.and i32.eqz
+             if
+               local.get $view local.get $index call $fs_typedarray_get_f64_fast local.tee $number
+               local.get $number f64.eq
+               if br $number_result end
+             end
+             local.get $flags i32.const 8 i32.and br_if $miss
+             local.get $view local.get $index call $fs_uint8array_get_index return
+           end
+           local.get $target ref.test (ref $String)
+           local.get $target ref.test (ref $StaticString) i32.or
+           if
+             local.get $target local.get $index call $fs_string_element_code local.tee $unit
+             i32.const 0 i32.ge_s
+             if local.get $unit call $fs_char_string return end
+           end
+         end",
+    ))];
+    paths.extend([
+        W::local_get("$target"),
+        W::local_get("$index"),
+        W::StructNew("$Number".into()),
+        W::call("$get_property_or_array_value"),
+        W::Return,
+    ]);
+    read.add_instruction(W::block(
+        "$number_result",
+        Signature::default(),
+        paths,
+    ));
+    read.add_instruction(W::local_get("$number"));
+    read.add_instruction(W::StructNew("$Number".into()));
+    module.get_function_mut("fs_get_numeric_index")
+        .context("missing numeric element read")?.replace(read);
+    Ok(())
+}
+
 /// The linear-storage fast path inside a fused `element | 0` helper. It
 /// returns f64 from that helper, or falls through to its general typed read.
 /// Requires `$view`, `$index` and i32 locals `$flags`, `$i`, `$length`, `$base`.
@@ -354,6 +459,7 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
         return Ok(());
     }
     element_paths(module)?;
+    numeric_index_read(module)?;
     replace(module, "fs_linear_grow", &[("$pages", T::I32)], Some(T::I32), "local.get $pages memory.grow")?;
     replace(
         module,
