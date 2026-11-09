@@ -251,10 +251,13 @@ fn element_paths(module: &mut WatModule) -> Result<()> {
         ("$numbers", T::r#ref("$F64Array")),
         ("$view", T::r#ref("$Uint8ArrayRecord")),
         ("$i", T::I32),
+        ("$flags", T::I32),
+        ("$length", T::I32),
+        ("$base", T::I32),
     ] {
         store.add_local_exact(name, ty);
     }
-    store.add_instruction(W::Identifier(crate::allocator::flat_body(
+    store.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
         "block $fallback
            block $not_array
              block $array_case (result (ref $Array))
@@ -287,12 +290,44 @@ fn element_paths(module: &mut WatModule) -> Result<()> {
              br_on_cast $view_case anyref (ref $Uint8ArrayRecord)
              drop br $fallback
            end
-           local.tee $view struct.get $Uint8ArrayRecord $length_tracking
+           local.tee $view struct.get $Uint8ArrayRecord $length_tracking local.tee $flags
            i32.const 776 i32.and br_if $fallback
+           block $general_store
+             local.get $view struct.get $Uint8ArrayRecord $byte_length local.tee $length
+             global.get $fs_linear_threshold i32.lt_u br_if $general_store
+             local.get $flags i32.const 17 i32.and br_if $general_store
+             local.get $index i32.trunc_sat_f64_s local.tee $i
+             f64.convert_i32_s local.get $index f64.ne br_if $general_store
+             block $buffer_case (result (ref $ArrayBufferRecord))
+               local.get $view struct.get $Uint8ArrayRecord $buffer struct.get $Object $value
+               br_on_cast $buffer_case anyref (ref $ArrayBufferRecord)
+               drop br $general_store
+             end
+             struct.get $ArrayBufferRecord $storage
+             block $linear_case (param anyref) (result (ref $LinearBytes))
+               br_on_cast $linear_case anyref (ref $LinearBytes)
+               drop br $general_store
+             end
+             struct.get $LinearBytes $address
+             local.get $view struct.get $Uint8ArrayRecord $byte_offset i32.add local.set $base
+             local.get $flags i32.const 2032 i32.and i32.eqz
+             if
+               local.get $i local.get $length i32.ge_u if return end
+               local.get $base local.get $i i32.add {byte_bits} i32.store8 return
+             end
+             local.get $flags i32.const 96 i32.and
+             if
+               local.get $i local.get $length i32.const 2 i32.shr_u i32.ge_u if return end
+               local.get $base local.get $i i32.const 2 i32.shl i32.add {word_bits} i32.store return
+             end
+             local.get $flags i32.const 128 i32.and i32.eqz br_if $general_store
+             local.get $i local.get $length i32.const 3 i32.shr_u i32.ge_u if return end
+             local.get $base local.get $i i32.const 3 i32.shl i32.add local.get $value f64.store return
+           end
            local.get $view local.get $index local.get $value call $fs_typedarray_set_f64_fast return
          end
          local.get $target local.get $index local.get $value",
-    )));
+    ))));
     // Keep construction visible to constant_numbers::pool. A raw call to
     // new_number adds a wrapper frame in runtimes with inlining disabled.
     store.add_instruction(W::StructNew("$Number".into()));
