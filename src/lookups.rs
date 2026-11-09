@@ -726,10 +726,12 @@ pub(crate) const INLINE_SITE: &str = "$fs_inline_site";
 /// runs only when the guard fails.
 pub(crate) const INLINE_COPY: &str = "$fs_inline_copy";
 
-fn inline_split_locals() -> [(&'static str, WasmType); 7] {
+fn inline_split_locals() -> [(&'static str, WasmType); 9] {
     use tarnik_ast::Nullable;
     [
         (INLINE_SITE, WasmType::I32),
+        ("$fs_inline_split_hint", WasmType::I32),
+        ("$fs_inline_split_entry", WasmType::Ref("$Property".into(), Nullable::True)),
         ("$fs_inline_split_target", WasmType::Anyref),
         ("$fs_inline_split_name", WasmType::I32),
         ("$fs_inline_split_object", WasmType::Ref("$Object".into(), Nullable::True)),
@@ -751,11 +753,81 @@ fn inline_split_locals() -> [(&'static str, WasmType); 7] {
 fn inline_split_at(address: W, split: bool) -> Vec<W> {
     use tarnik_ast::{Nullable, Signature};
     let reference = |name: &str| WasmType::Ref(name.into(), Nullable::False);
+    // The found value on the stack: the result locals, then out. A split
+    // read takes a Number's value out of its box; anything else misses.
+    let found = |split: bool| {
+        if !split {
+            return vec![W::local_set("$fs_inline_result_r"), W::br("$fs_split_done")];
+        }
+        vec![
+            W::local_tee("$fs_inline_split_value"),
+            W::ref_test(reference("$Number")),
+            W::I32Eqz,
+            W::br_if("$fs_split_miss"),
+            W::local_get("$fs_inline_split_value"),
+            W::ref_cast(reference("$Number")),
+            W::struct_get("$Number", "$value"),
+            W::local_set("$fs_inline_result_f"),
+            W::ref_null_any(),
+            W::local_set("$fs_inline_result_r"),
+            W::br("$fs_split_done"),
+        ]
+    };
     let cell = |offset: i32| vec![W::local_get(INLINE_SITE), W::I32Const(offset), W::I32Add, W::I32Load(None)];
     // A cell that never recorded an own shape (a dictionary's site, such as
-    // gbemu's large objects) misses before the receiver tests.
-    let mut hit = cell(24);
-    hit.extend([W::I32Eqz, W::br_if("$fs_split_miss")]);
+    // gbemu's large objects) tries a dictionary's own data property at the
+    // cell's entry hint, as the unit's read entry does (a call of the
+    // runtime's costs about 70 instructions).
+    let mut dictionary = vec![
+        W::local_get("$fs_inline_split_target"),
+        W::ref_test(reference("$Object")),
+        W::I32Eqz,
+        W::br_if("$fs_split_miss"),
+        W::local_get("$fs_inline_split_target"),
+        W::ref_cast(reference("$Object")),
+        W::local_tee("$fs_inline_split_object"),
+        W::struct_get("$Object", "$value"),
+        W::ref_test(WasmType::NullRef),
+        W::I32Eqz,
+        W::br_if("$fs_split_miss"),
+        W::local_get("$fs_inline_split_object"),
+        W::struct_get("$PropertyMap", "$shape"),
+        W::ref_test(WasmType::NullRef),
+        W::I32Eqz,
+        W::br_if("$fs_split_miss"),
+        W::local_get("$fs_inline_split_object"),
+        W::struct_get("$PropertyMap", "$size"),
+    ];
+    dictionary.extend(cell(0));
+    dictionary.extend([
+        W::local_tee("$fs_inline_split_hint"),
+        W::I32LeU,
+        W::br_if("$fs_split_miss"),
+        W::local_get("$fs_inline_split_object"),
+        W::struct_get("$PropertyMap", "$entries"),
+        W::local_get("$fs_inline_split_hint"),
+        W::array_get("$PropertyEntriesArray"),
+        W::local_tee("$fs_inline_split_entry"),
+        W::ref_test(WasmType::NullRef),
+        W::br_if("$fs_split_miss"),
+        W::local_get("$fs_inline_split_entry"),
+        W::struct_get("$Property", "$key"),
+        W::local_get("$fs_inline_split_name"),
+        W::I32Ne,
+        W::br_if("$fs_split_miss"),
+        W::local_get("$fs_inline_split_entry"),
+        W::struct_get("$Property", "$flags"),
+        W::I32Const(24),
+        W::I32And,
+        W::br_if("$fs_split_miss"),
+        W::local_get("$fs_inline_split_entry"),
+        W::struct_get("$Property", "$value"),
+    ]);
+    dictionary.extend(found(split));
+    let mut own = cell(24);
+    own.extend([W::br_if("$fs_split_own")]);
+    own.extend(dictionary);
+    let mut hit = vec![W::block("$fs_split_own", Signature::default(), own)];
     hit.extend([
         W::local_get("$fs_inline_split_target"),
         W::ref_test(reference("$Object")),
@@ -769,7 +841,7 @@ fn inline_split_at(address: W, split: bool) -> Vec<W> {
         W::I32Eqz,
         W::br_if("$fs_split_miss"),
         // A null shape (a dictionary) never matches: ids + 1 are positive
-        // and an empty cell holds 0, which this test rejects first.
+        // and an empty cell holds 0, which took the dictionary path.
         W::local_get("$fs_inline_split_object"),
         W::struct_get("$PropertyMap", "$shape"),
         W::ref_test(reference("$PropertyShape")),
@@ -785,13 +857,10 @@ fn inline_split_at(address: W, split: bool) -> Vec<W> {
     hit.extend([W::I32Ne, W::br_if("$fs_split_miss")]);
     hit.extend([W::local_get("$fs_inline_split_object"), W::struct_get("$PropertyMap", "$values")]);
     hit.extend(cell(28));
+    // A compact slot under a recorded positive shape id is plain data.
+    hit.push(W::array_get("$PropertyValuesArray"));
+    hit.extend(found(split));
     if !split {
-        // A compact slot under a recorded positive shape id is plain data.
-        hit.extend([
-            W::array_get("$PropertyValuesArray"),
-            W::local_set("$fs_inline_result_r"),
-            W::br("$fs_split_done"),
-        ]);
         return vec![
             W::local_set("$fs_inline_split_name"),
             W::local_set("$fs_inline_split_target"),
@@ -812,20 +881,6 @@ fn inline_split_at(address: W, split: bool) -> Vec<W> {
             W::local_get("$fs_inline_result_r"),
         ];
     }
-    hit.extend([
-        W::array_get("$PropertyValuesArray"),
-        W::local_tee("$fs_inline_split_value"),
-        W::ref_test(reference("$Number")),
-        W::I32Eqz,
-        W::br_if("$fs_split_miss"),
-        W::local_get("$fs_inline_split_value"),
-        W::ref_cast(reference("$Number")),
-        W::struct_get("$Number", "$value"),
-        W::local_set("$fs_inline_result_f"),
-        W::ref_null_any(),
-        W::local_set("$fs_inline_result_r"),
-        W::br("$fs_split_done"),
-    ]);
     vec![
         W::local_set("$fs_inline_split_name"),
         W::local_set("$fs_inline_split_target"),
