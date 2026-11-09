@@ -1651,7 +1651,7 @@ fn finish_unit(
     // read entry, whose inlining into every small function costs compile
     // time there (the page: +2.3% instructions).
     let tiered = direct_policy.or_else(|| lazy.as_ref().and_then(|lazy| lazy.options.tier_threshold)).is_some_and(|t| t != 0);
-    crate::timings::time("inline loop reads", || crate::lookups::inline_loop_reads(&mut module, !tiered));
+    crate::timings::time("inline loop reads", || crate::lookups::inline_loop_reads(&mut module, !tiered, !tiered));
     let tier_policy = direct_policy.or_else(|| lazy.as_ref().and_then(|lazy| lazy.options.tier_threshold));
     let lazy_program = if let Some(direct) = direct { Some(direct.program) } else { match lazy {
         Some(lazy) => Some(crate::timings::time("lazy program", || {
@@ -4458,7 +4458,9 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
         // unit-local entries' compile cost is small there, and without
         // them tiered code ran up to 13% more instructions than eager
         // (richards, the Zoo tiering gate).
-        time("inline loop reads", || crate::lookups::inline_loop_reads(&mut module, true));
+        // Not the split entry: its inlining's compile cost outweighed its
+        // hits there (the page +1%).
+        time("inline loop reads", || crate::lookups::inline_loop_reads(&mut module, true, false));
     }
     // As a program unit's: its bodies are the program's functions, and
     // marked ones count their own calls (docs/stack-overflow.md).

@@ -494,9 +494,15 @@ fn sites(cursor: &mut InstructionsCursor<'_>, next: &mut usize, relocatable:bool
 /// `local_reads`, the reads of small functions call a unit-local entry
 /// instead (`local_read_entry`), which Wasmtime inlines into them; without
 /// it they keep the runtime's. After the sites are placed.
-pub(crate) fn inline_loop_reads(module: &mut WatModule, local_reads: bool) -> usize {
+pub(crate) fn inline_loop_reads(module: &mut WatModule, local_reads: bool, local_splits: bool) -> usize {
     let mut total = 0;
-    let (mut local_entry, mut local_store) = (false, false);
+    let (mut local_entry, mut local_store, mut local_split) = (false, false, false);
+    // `s.length` split reads mostly see strings and arrays, which miss the
+    // local entry's Object test: they keep the runtime's entry.
+    let length = local_splits
+        .then(|| module.data_offset_of(&"length".encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>()))
+        .flatten()
+        .and_then(|offset| i32::try_from(offset).ok());
     for function in module.functions_mut() {
         let small = crate::global_records::instruction_count(&function.body.borrow()) < crate::global_records::INLINE_CALLER_SIZE;
         // Wasmtime inlines the unit's own entries into a small function,
@@ -518,12 +524,15 @@ pub(crate) fn inline_loop_reads(module: &mut WatModule, local_reads: bool) -> us
             total += reads + stores;
         }
         if small && local_reads {
-            let (reads, stores) = local_site_calls(&mut function.body.borrow_mut());
+            let splits = local_splits.then_some(length);
+            let (reads, stores, split) = local_site_calls(&mut function.body.borrow_mut(), splits);
             local_entry |= reads;
             local_store |= stores;
+            local_split |= split;
         }
     }
     if local_entry { module.add_function(local_read_entry()); }
+    if local_split { module.add_function(local_split_entry()); }
     if local_store { module.add_function(local_store_entry()); }
     total
 }
@@ -531,10 +540,17 @@ pub(crate) fn inline_loop_reads(module: &mut WatModule, local_reads: bool) -> us
 const LOCAL_READ: &str = "$fs_unit_read_at";
 
 /// Calls of the runtime's read and store entries in `list` call the unit's
-/// own (`local_read_entry`, `local_store_entry`) instead. Whether any did.
-fn local_site_calls(list: &mut tarnik_ast::InstructionsList) -> (bool, bool) {
-    let (mut reads, mut stores) = (false, false);
-    for instruction in list.iter_mut() {
+/// own (`local_read_entry`, `local_store_entry`) instead, and with
+/// `splits`, its split reads other than of the name `splits` holds
+/// (`local_split_entry`). Whether any did, per entry.
+fn local_site_calls(list: &mut tarnik_ast::InstructionsList, splits: Option<Option<i32>>) -> (bool, bool, bool) {
+    let (mut reads, mut stores, mut split) = (false, false, false);
+    for index in 0..list.len() {
+        let name = match index.checked_sub(2).map(|i| &list[i]) {
+            Some(W::I32Const(name)) => i32::try_from(*name).ok(),
+            _ => None,
+        };
+        let instruction = &mut list[index];
         match instruction {
             W::Call(callee) if callee == "$fs_read_named_property_at" => {
                 *instruction = W::call(LOCAL_READ);
@@ -544,17 +560,23 @@ fn local_site_calls(list: &mut tarnik_ast::InstructionsList) -> (bool, bool) {
                 *instruction = W::call(LOCAL_STORE);
                 stores = true;
             }
+            W::Call(callee) if callee == crate::element_reads::PROPERTY_SPLIT_AT
+                && splits.is_some_and(|skip| skip.is_none() || name != skip) => {
+                *instruction = W::call(LOCAL_SPLIT);
+                split = true;
+            }
             // An inline hit's miss (`inline_split_at`, `inline_store_at`)
             // already failed the local entry's test.
             W::Block { label, .. } if label.as_str() == "$fs_split_done" || label.as_str() == "$fs_store_done" => {}
             _ => crate::late_cleanup::for_each_list(instruction, |nested| {
-                let (r, s) = local_site_calls(nested);
+                let (r, s, p) = local_site_calls(nested, splits);
                 reads |= r;
                 stores |= s;
+                split |= p;
             }),
         }
     }
-    (reads, stores)
+    (reads, stores, split)
 }
 
 const LOCAL_STORE: &str = "$fs_unit_store_at";
@@ -643,6 +665,56 @@ fn local_read_entry() -> tarnik_ast::WatFunction {
     )));
     // As tree instructions: import selection sees the call.
     for instruction in [W::local_get("$target"), W::local_get("$name"), W::local_get("$site"), W::return_call("$fs_read_named_property_at")] {
+        f.add_instruction(instruction);
+    }
+    f
+}
+
+const LOCAL_SPLIT: &str = "$fs_unit_split_at";
+
+/// The unit's own split read entry (`o.x` feeding arithmetic): the hits of
+/// `local_read_entry` with the value split as `$fs_property_split_at` splits
+/// it, and that runtime entry otherwise (tail call). Inlined into small
+/// functions, where the imported entry's call costs about 45 instructions.
+fn local_split_entry() -> tarnik_ast::WatFunction {
+    let mut f = tarnik_ast::WatFunction::new(LOCAL_SPLIT.trim_start_matches('$'));
+    f.add_param("$target", &WasmType::Anyref);
+    f.add_param("$name", &WasmType::I32);
+    f.add_param("$site", &WasmType::I32);
+    f.results = vec![WasmType::F64, WasmType::Anyref];
+    f.add_local_exact("$object", WasmType::Ref("$Object".into(), tarnik_ast::Nullable::False));
+    f.add_local_exact("$slot", WasmType::I32);
+    f.add_local_exact("$property", WasmType::Ref("$Property".into(), tarnik_ast::Nullable::True));
+    f.add_local_exact("$value", WasmType::Anyref);
+    f.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
+        "(block $miss
+           (block $object_case (result (ref $Object))
+             local.get $target
+             br_on_cast $object_case anyref (ref $Object)
+             drop br $miss)
+           local.tee $object struct.get $Object $value ref.is_null i32.eqz br_if $miss
+           (block $found (result anyref)
+             local.get $object
+             (block $compact (param (ref $PropertyMap)) (result (ref $PropertyShape))
+               struct.get $PropertyMap $shape br_on_non_null $compact
+               local.get $object struct.get $PropertyMap $size
+               local.get $site i32.load local.tee $slot i32.le_u br_if $miss
+               local.get $object struct.get $PropertyMap $entries local.get $slot
+               array.get $PropertyEntriesArray br_on_null $miss local.tee $property
+               struct.get $Property $key local.get $name i32.ne br_if $miss
+               local.get $property struct.get $Property $flags i32.const 24 i32.and br_if $miss
+               local.get $property struct.get $Property $value br $found)
+             struct.get $PropertyShape $id i32.const 1 i32.add
+             local.get $site i32.load offset=24 i32.ne br_if $miss
+             local.get $object struct.get $PropertyMap $values
+             local.get $site i32.load offset=28 array.get $PropertyValuesArray)
+           {value} return)",
+        value = crate::element_reads::split_value()
+    ))));
+    for instruction in [
+        W::local_get("$target"), W::local_get("$name"), W::local_get("$site"),
+        W::return_call(crate::element_reads::PROPERTY_SPLIT_AT),
+    ] {
         f.add_instruction(instruction);
     }
     f
