@@ -901,7 +901,13 @@ fn site_paths(module: &mut WatModule, inline_own: bool) -> Result<()> {
          local.get $map struct.get $PropertyMap $values local.get $slot array.get $PropertyValuesArray return)";
     // Keep the own-read entry within the existing inlining budget. Prototype
     // checks belong in a typed tail helper, not in every monomorphic caller.
-    if inline_own {
+    // Runtimes split too (measured): with the other paths in the entry,
+    // their live values took callee-saved registers, which every own hit
+    // saved and restored.
+    let split_read = true;
+    // Whole modules install the paths twice (the runtime's, then their own);
+    // the helper is the same in both.
+    if (inline_own || split_read) && module.get_function("fs_read_other_shape_at").is_none() {
         let mut f = WatFunction::new("fs_read_other_shape_at");
         f.add_param("$object", &reference("$Object"));
         f.add_param("$name", &WasmType::I32);
@@ -925,7 +931,7 @@ local.get $object local.get $name local.get $site return_call $fs_read_named_pro
     // descriptor payload, installed through set_property/propertymap_set;
     // it cannot escape an ordinary JS read. Test it in the generic runtime
     // stores, rather than on every lowered assignment and constructor field.
-    let read_entry = if inline_own {
+    let read_entry = if inline_own || split_read {
         format!(
                 "(block $miss
                    {}
@@ -939,10 +945,20 @@ local.get $object local.get $name local.get $site return_call $fs_read_named_pro
                  local.get $target local.get $name local.get $site
                  return_call $fs_read_named_property_miss",
                 receiver.split_once("local.get $object local.tee $map").unwrap().0,
-                format!("local.get $object local.tee $map{}", receiver.split_once("local.get $object local.tee $map").unwrap().1)
-                    .replace("br_on_null $miss", "br_on_null $other"),
+                // A runtime keeps the dictionary entry read in the entry, so
+                // dictionaries (gbemu's large objects) need no second call;
+                // its misses are the runtime's misses, as before the split.
+                if inline_own {
+                    format!("local.get $object local.tee $map{}", receiver.split_once("local.get $object local.tee $map").unwrap().1)
+                        .replace("br_on_null $miss", "br_on_null $other")
+                } else {
+                    dictionary.to_string()
+                },
+                // An own accessor takes the miss: its getter call, inlined
+                // from fs_compact_value, would bring the register saves back.
                 own("local.get $map struct.get $PropertyMap $values local.get $slot array.get $PropertyValuesArray return")
                     .replace("br_if $miss", "br_if $other")
+                    .replace("local.get $map local.get $site i32.load offset=28 local.get $target\n               return_call $fs_compact_value", "br $miss")
             )
     } else {
         let reader = format!("{}{}", receiver.split_once("local.get $object local.tee $map").unwrap().0, dictionary);
