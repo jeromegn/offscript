@@ -549,6 +549,16 @@ def main():
         previous = None
     result = measure(args.cli.resolve(), args.label, sources, args,
                      'release' if args.release else 'runtime-loop')
+    for name in args.bench_iterations:
+        for key in (name, name + '-setup'):
+            row = result['workloads'].get(key, {})
+            old = baseline['workloads'].get(key, {})
+            if (row.get('source_sha256') and row.get('source_sha256') == old.get('source_sha256')
+                    and 'error' not in row and 'error' not in old):
+                output = (WORK / args.label / key / 'prime.stdout').read_bytes()
+                expected = (WORK / baseline_label / key / 'prime.stdout').read_bytes()
+                if not output or output != expected:
+                    raise ValueError(f'{key}: fixed-work digest differs from main')
     result['baseline_binary_sha256'] = baseline['binary_sha256']
     (WORK / args.label / 'results.json').write_text(json.dumps(result, indent=1) + '\n')
     if args.counts_cli and not any('error' in r for r in result['workloads'].values()):
