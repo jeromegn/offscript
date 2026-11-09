@@ -333,7 +333,7 @@
     "src/runtime/vm/vmcontext/vm_host_func_context.rs",
     "src/runtime/vm/libcalls.rs"
   ],
-  "patch_sha256": "c427af9bfd7cdf48f9a88f56207c0885b2f24b3a50a66fb22a79c4f3bb7b66ca",
+  "patch_sha256": "12a0795387ba7c6abf46b10daeb89a6a3946ee577c175362ddfa668eeadcd0d6",
   "patched_sha256": {
     "src/compile.rs": "70d3fc8d1a012d54aca75aeb4cf4306a554071854fb3bfc5ff519e4dcaa2802f",
     "src/compile/code_builder.rs": "32baee0238b350436a85018c6c271d7d79077fef9eab60ccad613dc8ae1755eb",
@@ -362,7 +362,7 @@
     "src/runtime/vm/gc.rs": "e93989f80afa029a4220def04bab5beb4772cc6911c45a0e1d065f2d33bad5f0",
     "src/runtime/vm/gc/enabled.rs": "3c58a69ab9846317991821645a0edd227b9cc18ff23ea75e66561dcc4d5f08c3",
     "src/runtime/vm/gc/enabled/copying.rs": "94229527766c74d7a5de93a88b6674aae94f23bab89e0b45343d9924ef22ccef",
-    "src/runtime/vm/gc/enabled/mark_compact.rs": "1bc1e62e7a9e31e609c3aa7cff3bd69b134a0bcf3297c9525223b8660ca9196b",
+    "src/runtime/vm/gc/enabled/mark_compact.rs": "b9b97402e1865228475e1fdb3d7c70bfaf1a1f71fb0ce023e88fc414871763a4",
     "src/runtime/vm/gc/func_ref.rs": "07b6c15b9c06d8626dfafb7f3d54a23a0bfd4b867dba05331db269b435dcef31",
     "src/runtime/vm/gc/gc_ref.rs": "94a79687117c22bb0076491afe2f75b9f7e5f515734d2118ab0081b3a00fd9a2",
     "src/runtime/vm/gc/gc_runtime.rs": "7397180e333a938f673809469f926326224db47d34218114f6d5ba02322ee45a",
