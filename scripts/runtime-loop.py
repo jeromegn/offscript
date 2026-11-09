@@ -11,7 +11,6 @@ import os
 from pathlib import Path
 import queue
 import re
-import shutil
 import subprocess
 import time
 
@@ -109,7 +108,9 @@ def measure(cli, label, sources, args):
         digest = hashlib.file_digest(binary, 'sha256').hexdigest()
     snapshot = directory / 'ferroscript'
     if not snapshot.exists():
-        shutil.copyfile(cli, snapshot)
+        # COW snapshots stay immutable even when the linker rewrites its output.
+        # Hard links would expose mapped benchmark processes to those writes.
+        subprocess.run(['cp', '--reflink=auto', str(cli), str(snapshot)], check=True)
         snapshot.chmod(0o755)
     with snapshot.open('rb') as binary:
         snapshot_digest = hashlib.file_digest(binary, 'sha256').hexdigest()
