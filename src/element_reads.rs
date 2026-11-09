@@ -109,6 +109,10 @@ pub(crate) fn function(name: &str) -> WatFunction {
     function.add_local_exact("$index", T::F64);
     function.add_local_exact("$number", T::F64);
     function.add_local_exact("$i", T::I32);
+    function.add_local_exact("$flags", T::I32);
+    function.add_local_exact("$length", T::I32);
+    function.add_local_exact("$base", T::I32);
+    function.add_local_exact("$word", T::I32);
     function.add_local_exact("$value", T::Anyref);
     function.add_local_exact("$array", T::r#ref("$Array"));
     function.add_local_exact("$view", T::r#ref("$Uint8ArrayRecord"));
@@ -116,6 +120,9 @@ pub(crate) fn function(name: &str) -> WatFunction {
     // a typed read does not repeat Object/record tests in an intermediary helper.
     // Array lengths fit in signed i32: the unsigned bound rejects negative and
     // saturated indices, and the round-trip rejects NaN/fractions (accepting -0).
+    // Large fixed linear views avoid a second helper frame. The size guard
+    // leaves small GC-backed views on the compact shared path. Successful
+    // floating loads return a numeric pair even for NaN; no box is needed.
     let key = if index {
         "local.get $key local.set $index"
     } else {
@@ -161,8 +168,48 @@ pub(crate) fn function(name: &str) -> WatFunction {
              br_on_cast $record_case anyref (ref $Uint8ArrayRecord)
              drop br $miss
            end
-           local.tee $view struct.get $Uint8ArrayRecord $length_tracking
+           local.tee $view struct.get $Uint8ArrayRecord $length_tracking local.tee $flags
            i32.const 776 i32.and br_if $miss
+           block $general_load
+             local.get $view struct.get $Uint8ArrayRecord $byte_length local.tee $length
+             global.get $fs_linear_threshold i32.lt_u br_if $general_load
+             local.get $flags i32.const 17 i32.and br_if $general_load
+             local.get $index i32.trunc_sat_f64_s local.tee $i
+             f64.convert_i32_s local.get $index f64.ne br_if $general_load
+             block $buffer_case (result (ref $ArrayBufferRecord))
+               local.get $view struct.get $Uint8ArrayRecord $buffer struct.get $Object $value
+               br_on_cast $buffer_case anyref (ref $ArrayBufferRecord)
+               drop br $general_load
+             end
+             struct.get $ArrayBufferRecord $storage
+             block $linear_case (param anyref) (result (ref $LinearBytes))
+               br_on_cast $linear_case anyref (ref $LinearBytes)
+               drop br $general_load
+             end
+             struct.get $LinearBytes $address
+             local.get $view struct.get $Uint8ArrayRecord $byte_offset i32.add local.set $base
+             local.get $flags i32.const 2032 i32.and i32.eqz
+             if
+               local.get $i local.get $length i32.ge_u br_if $general_load
+               local.get $base local.get $i i32.add local.set $base
+               local.get $flags i32.const 2 i32.and
+               if local.get $base i32.load8_s f64.convert_i32_s ref.null any return end
+               local.get $base i32.load8_u f64.convert_i32_u ref.null any return
+             end
+             local.get $flags i32.const 96 i32.and
+             if
+               local.get $i local.get $length i32.const 2 i32.shr_u i32.ge_u br_if $general_load
+               local.get $base local.get $i i32.const 2 i32.shl i32.add i32.load local.set $word
+               local.get $flags i32.const 64 i32.and
+               if local.get $word f32.reinterpret_i32 f64.promote_f32 ref.null any return end
+               local.get $flags i32.const 2 i32.and
+               if local.get $word f64.convert_i32_s ref.null any return end
+               local.get $word f64.convert_i32_u ref.null any return
+             end
+             local.get $flags i32.const 128 i32.and i32.eqz br_if $general_load
+             local.get $i local.get $length i32.const 3 i32.shr_u i32.ge_u br_if $general_load
+             local.get $base local.get $i i32.const 3 i32.shl i32.add f64.load ref.null any return
+           end
            local.get $view local.get $index call $fs_typedarray_get_f64_fast local.tee $number
            local.get $number f64.ne br_if $miss
            local.get $number ref.null any return
