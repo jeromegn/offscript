@@ -24829,6 +24829,9 @@ pub fn generate_module() -> WatModule {
                 let existing_property: Property = property as Property;
                 if !ref_test!(existing_property.value, AccessorMethod) {
                     existing_property.value = AccessorMethod { get: null, set: null };
+                    // A data record became an accessor in place: global
+                    // records (src/global_records.rs) hold data records only.
+                    fs_global_read_epoch += 1;
                     existing_property.flags = PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE;
                 }
                 let accessor: AccessorMethod = existing_property.value as AccessorMethod;
@@ -24856,6 +24859,9 @@ pub fn generate_module() -> WatModule {
                 let existing_property: Property = property as Property;
                 if !ref_test!(existing_property.value, AccessorMethod) {
                     existing_property.value = AccessorMethod { get: null, set: null };
+                    // A data record became an accessor in place: global
+                    // records (src/global_records.rs) hold data records only.
+                    fs_global_read_epoch += 1;
                     existing_property.flags = PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE;
                 }
                 let accessor: AccessorMethod = existing_property.value as AccessorMethod;
@@ -24884,6 +24890,9 @@ pub fn generate_module() -> WatModule {
                 let existing_property: Property = property as Property;
                 if !ref_test!(existing_property.value, AccessorMethod) {
                     existing_property.value = AccessorMethod { get: null, set: null };
+                    // A data record became an accessor in place: global
+                    // records (src/global_records.rs) hold data records only.
+                    fs_global_read_epoch += 1;
                     existing_property.flags = PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE;
                 }
                 let accessor: AccessorMethod = existing_property.value as AccessorMethod;
@@ -24912,6 +24921,9 @@ pub fn generate_module() -> WatModule {
                 let existing_property: Property = property as Property;
                 if !ref_test!(existing_property.value, AccessorMethod) {
                     existing_property.value = AccessorMethod { get: null, set: null };
+                    // A data record became an accessor in place: global
+                    // records (src/global_records.rs) hold data records only.
+                    fs_global_read_epoch += 1;
                     existing_property.flags = PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE;
                 }
                 let accessor: AccessorMethod = existing_property.value as AccessorMethod;

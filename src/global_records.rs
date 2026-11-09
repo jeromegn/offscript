@@ -387,10 +387,10 @@ fn miss(name: i32) -> String {
 /// call of `miss_function` otherwise. With no value live across a call,
 /// the reader saves no callee-saved registers (the miss function's frame
 /// saves four), about a third of a hit that Wasmtime does not inline.
+/// The hit is about 20 instructions.
 fn read_function(name: i32) -> WatFunction {
     let mut function = WatFunction::new(reader(name));
     function.add_result(T::Anyref);
-    function.add_local_exact("$value", T::Anyref);
     function.add_local_exact("$record", T::ref_null("$Property"));
     function.set_body(vec![
         W::global_get(epoch(name)),
@@ -402,15 +402,9 @@ fn read_function(name: i32) -> WatFunction {
                 W::local_tee("$record"),
                 W::ref_test(T::NullRef),
                 W::I32Eqz,
+                // A current record is a data property's (`take_record`).
                 W::r#if(
-                    vec![
-                        W::local_get("$record"),
-                        W::struct_get("$Property", "$value"),
-                        W::local_tee("$value"),
-                        W::ref_test(T::r#ref("$AccessorMethod")),
-                        W::I32Eqz,
-                        W::r#if(vec![W::local_get("$value"), W::Return], None),
-                    ],
+                    vec![W::local_get("$record"), W::struct_get("$Property", "$value"), W::Return],
                     None,
                 ),
             ],
@@ -485,13 +479,40 @@ fn miss_function(name: i32) -> WatFunction {
         W::i32_const(name),
         W::call(READ),
         // After the read, which fills the runtime's cache.
+        W::local_set("$value"),
+    ]);
+    function.add_instructions(take_record(name));
+    function.add_instruction(W::local_get("$value"));
+    function
+}
+
+/// Take the runtime cache's record for the name in the current epoch, kept
+/// only for a data property (null otherwise, so the reader's hit needs no
+/// accessor test). A record never turns into an accessor in place without
+/// an epoch change (`create_get_property` and siblings in
+/// vendor/jawsm/src/wasm.rs bump it; other conversions replace the record).
+/// Uses the function's `$record` local.
+fn take_record(name: i32) -> Vec<W> {
+    vec![
         W::i32_const(name),
         W::call("$fs_global_record"),
+        W::local_tee("$record"),
+        W::ref_test(T::NullRef),
+        W::I32Eqz,
+        W::r#if(
+            vec![
+                W::local_get("$record"),
+                W::struct_get("$Property", "$value"),
+                W::ref_test(T::r#ref("$AccessorMethod")),
+                W::r#if(vec![W::ref_null(T::ref_null("$Property")), W::local_set("$record")], None),
+            ],
+            None,
+        ),
+        W::local_get("$record"),
         W::global_set(record(name)),
         W::global_get(EPOCH),
         W::global_set(epoch(name)),
-    ]);
-    function
+    ]
 }
 
 /// `() -> (ref null $Scope)`: the reference of an assignment to the name.
@@ -607,12 +628,8 @@ fn write_function(name: i32) -> WatFunction {
         W::local_get("$value"),
         W::call(REFERENCE_PUT),
         // A write the runtime cached (fs_global_write_fill) has a record now.
-        W::i32_const(name),
-        W::call("$fs_global_record"),
-        W::global_set(record(name)),
-        W::global_get(EPOCH),
-        W::global_set(epoch(name)),
     ]);
+    function.add_instructions(take_record(name));
     function
 }
 
