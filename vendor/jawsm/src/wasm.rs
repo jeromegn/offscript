@@ -9983,8 +9983,6 @@ pub fn generate_module() -> WatModule {
         // valid again if the resizable buffer grows back.
         fn fs_uint8array_length_for(view: Uint8ArrayRecord, buffer: ArrayBufferRecord) -> i32 {
             if buffer.detached != 0 { return -1; }
-            let size: i32 = fs_buffer_byte_length(buffer);
-            if view.byte_offset > size { return -1; }
             // Every element width is a power of two. Available byte counts
             // are nonnegative after the offset check, so shifts give the same
             // quotient without a variable integer division.
@@ -9993,6 +9991,11 @@ pub fn generate_module() -> WatModule {
             if flags & 896 != 0 { shift = 3; }
             else if flags & 96 != 0 { shift = 2; }
             else if flags & 16 != 0 { shift = 1; }
+            // Construction validates fixed-buffer views once. Their extent
+            // cannot change while attached, even if storage is reinterpreted.
+            if buffer.resizable == 0 { return view.byte_length >> shift; }
+            let size: i32 = fs_buffer_byte_length(buffer);
+            if view.byte_offset > size { return -1; }
             if flags & 1 != 0 { return (size - view.byte_offset) >> shift; }
             if view.byte_length > size - view.byte_offset { return -1; }
             return view.byte_length >> shift;

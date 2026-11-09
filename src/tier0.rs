@@ -234,6 +234,7 @@ enum Op {
     ArgumentSet,
     DeleteSuper,
     Int32,
+    Uint32,
 }
 
 struct LexicalBinding { key: u32, flags: u32, release: bool }
@@ -1691,10 +1692,10 @@ impl<'a> Emitter<'a, '_> {
                 self.expr(&b.left)?;
                 // Only a literal zero can be omitted: a computed RHS may
                 // mutate the left operand before ToNumeric runs.
-                if matches!(op, Op::BitOr)
+                if matches!(op, Op::BitOr | Op::Ushr)
                     && matches!(b.right.get_inner_expression(), Expression::NumericLiteral(n) if n.value == 0.)
                 {
-                    self.op(Op::Int32);
+                    self.op(if matches!(op, Op::Ushr) { Op::Uint32 } else { Op::Int32 });
                 } else {
                     let left = self.temp()?;
                     self.reg_op(Op::Store, left);

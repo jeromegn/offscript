@@ -6,7 +6,7 @@ function check(actual, expected, label) {
 var numeric = [1.25, -0, NaN, Infinity, -Infinity];
 for (var i = 0; i < numeric.length; i++) check(read(numeric, i), numeric[i], 'numeric Array');
 var object = {}, symbol = Symbol('value');
-var mixed = [object, symbol, null, undefined, 'text', 7];
+var mixed = [object, symbol, null, undefined, 'text', 7, false, true, 3, 0n];
 for (var i = 0; i < mixed.length; i++) check(read(mixed, i), mixed[i], 'boxed identity');
 check(read(numeric, -0), 1.25, 'negative zero index');
 check(read(numeric, 0.5), undefined, 'fractional index');
@@ -43,6 +43,19 @@ for (var i = 0; i < unusual.length; i++) {
     Object.defineProperty(arguments, '0', {get: function () { calls++; return 29; }});
     check(read(arguments, 0), 29, 'argument getter');
     check(calls, 2, 'argument getter once');
+})(17);
+
+// Strict arguments are unmapped: parameter assignment must not replace the
+// stored element, and an indexed write must not replace the parameter.
+(function (first) {
+    'use strict';
+    first = 31;
+    check(read(arguments, 0), 17, 'unmapped arguments');
+    arguments[0] = object;
+    check(read(arguments, 0), object, 'unmapped argument identity');
+    check(first, 31, 'unmapped parameter independence');
+    Object.defineProperty(arguments, '0', {get: function () { return symbol; }});
+    check(read(arguments, 0), symbol, 'unmapped argument descriptor');
 })(17);
 
 var kinds = [Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array,

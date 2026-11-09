@@ -1861,7 +1861,7 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     digest.update(format!("ferroscript lazy {VERSION} {} {:03x} {} {}", variant.name(), option_bits(options), lazy.batch_bytes, lazy.min_bytes));
     // Keep the frontend revision separate from shared policy revisions so
     // parallel lanes can invalidate their caches without replacing this tag.
-    digest.update(b" tier0-landed-small-script-3a6697e7-0-v18-int32-op\0");
+    digest.update(b" tier0-landed-zoo-perf-d7e5f6fe-0-v2\0");
     digest.update(b" mapped-arguments-prologue-v5\0");
     digest.update(b" constructor-guard-cold-exit-v1\0");
     digest.update(b" constructor-site-eligibility-v1\0");

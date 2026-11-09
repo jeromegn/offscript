@@ -749,19 +749,21 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
     handlers.push("call $fs_delete_super_reference local.set $acc".into());
     // The Number path needs no zero box or temporary register. Other values
     // retain the ordinary ToNumeric order and mixed-BigInt exception.
-    handlers.push("block $int32_done
-        block $int32_number (result (ref $Number))
-          local.get $acc br_on_cast $int32_number anyref (ref $Number)
-          drop
-          local.get $acc f64.const 0 call $new_number call $fs_bit_or
-          local.set $acc br $int32_done
-        end
-        struct.get $Number $value call $fs_number_int32 local.set $count
-        local.get $acc ref.cast (ref $Number) struct.get $Number $value i64.reinterpret_f64
-        local.get $count f64.convert_i32_s i64.reinterpret_f64 i64.eq
-        if br $int32_done end
-        local.get $count f64.convert_i32_s call $new_number local.set $acc
-      end".into());
+    for (kind, sign, fallback) in [("int32", "s", "or"), ("uint32", "u", "ushr")] {
+        handlers.push(format!("block ${kind}_done
+            block ${kind}_number (result (ref $Number))
+              local.get $acc br_on_cast ${kind}_number anyref (ref $Number)
+              drop
+              local.get $acc f64.const 0 call $new_number call $fs_bit_{fallback}
+              local.set $acc br ${kind}_done
+            end
+            struct.get $Number $value call $fs_number_int32 local.set $count
+            local.get $acc ref.cast (ref $Number) struct.get $Number $value i64.reinterpret_f64
+            local.get $count f64.convert_i32_{sign} i64.reinterpret_f64 i64.eq
+            if br ${kind}_done end
+            local.get $count f64.convert_i32_{sign} call $new_number local.set $acc
+          end"));
+    }
     let lengths = [
         1, 1, 1, 1, 1, 9, 3, 3, 1, 5, 7, 5 + crate::lookups::SITE_BYTES, 8, 3, 3, 3, 3, 3, 3, 1, 5, 5, 5, 5, 3, 3, 3, 3, 3, 3,
         3, 3, 3, 3, 3, 3, 3, 1, 1, 1, 1, 1, 5, 1, 1, 1, 9, 5, 5, 7, 5, 3, 7, 3, 7, 5, 3, 1, 7, 3,
@@ -775,7 +777,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         5, 5, 5, 5, 18, 5, 3, 4, 5, 1, 1, 5, 5, 5, 1, 5,
         1, 3, 4, 5, 9, 17,
         1, 5, 5, 5, 5, 7, 7, 5, 3, 5,
-        5, 7, 1, 1,
+        5, 7, 1, 1, 1,
     ];
     debug_assert_eq!(lengths.len(), handlers.len());
     let dispatch = if tarnik_ast::keep_body("fs_tier0_loop") {
