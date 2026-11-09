@@ -1,0 +1,5849 @@
+{
+  "base": "ee40188e",
+  "binaries": {
+    "before": {
+      "path": "/data/ferro-agents/agents/zoo-perf/target/zoo-eval-key/ferroscript-before",
+      "sha256": "4a3c83b1f5207ff8e8c74c337f72ba1334dfe164c82ce2e17a08bcf778939bf0",
+      "bytes": 81415544
+    },
+    "final": {
+      "path": "/data/ferro-agents/agents/zoo-perf/target/zoo-eval-key/final/ferroscript-final",
+      "sha256": "2c2b133a1b7469c76d6ed5418ca5f3554613b90283bd44f67eae43272428bed8",
+      "bytes": 81416176
+    },
+    "main": {
+      "path": "/data/ferro-agents/probes/ferroscript-main-3759cba8",
+      "sha256": "7093ff1356d68339ca5b45e1bc01b6a949f7a603b2e0ce02c036d413c1759094",
+      "bytes": 81241832
+    }
+  },
+  "runtime_primed": true,
+  "compiler_threads": 1,
+  "measurement": "instructions primary; CPU 24/25/27; scores CPU 15 under both locks; host shared",
+  "source_iterations": 64,
+  "source_cases": {
+    "before": [
+      {
+        "policy": "off",
+        "size": 4096,
+        "shape": "ascii",
+        "rep": 0,
+        "instructions": 97774363,
+        "rss_kib": 45344,
+        "faults": 4393
+      },
+      {
+        "policy": "off",
+        "size": 4096,
+        "shape": "ascii",
+        "rep": 1,
+        "instructions": 97784251,
+        "rss_kib": 45228,
+        "faults": 4382
+      },
+      {
+        "policy": "off",
+        "size": 4096,
+        "shape": "ascii",
+        "rep": 2,
+        "instructions": 97830289,
+        "rss_kib": 45896,
+        "faults": 4394
+      },
+      {
+        "policy": "off",
+        "size": 4096,
+        "shape": "front",
+        "rep": 0,
+        "instructions": 99491775,
+        "rss_kib": 44280,
+        "faults": 4396
+      },
+      {
+        "policy": "off",
+        "size": 4096,
+        "shape": "front",
+        "rep": 1,
+        "instructions": 99483762,
+        "rss_kib": 44496,
+        "faults": 4410
+      },
+      {
+        "policy": "off",
+        "size": 4096,
+        "shape": "front",
+        "rep": 2,
+        "instructions": 99531793,
+        "rss_kib": 44136,
+        "faults": 4410
+      },
+      {
+        "policy": "off",
+        "size": 4096,
+        "shape": "tail",
+        "rep": 0,
+        "instructions": 98881291,
+        "rss_kib": 44100,
+        "faults": 4416
+      },
+      {
+        "policy": "off",
+        "size": 4096,
+        "shape": "tail",
+        "rep": 1,
+        "instructions": 98913972,
+        "rss_kib": 44520,
+        "faults": 4415
+      },
+      {
+        "policy": "off",
+        "size": 4096,
+        "shape": "tail",
+        "rep": 2,
+        "instructions": 98859314,
+        "rss_kib": 44756,
+        "faults": 4420
+      },
+      {
+        "policy": "off",
+        "size": 4096,
+        "shape": "dense",
+        "rep": 0,
+        "instructions": 110031894,
+        "rss_kib": 44592,
+        "faults": 4411
+      },
+      {
+        "policy": "off",
+        "size": 4096,
+        "shape": "dense",
+        "rep": 1,
+        "instructions": 110016994,
+        "rss_kib": 44448,
+        "faults": 4412
+      },
+      {
+        "policy": "off",
+        "size": 4096,
+        "shape": "dense",
+        "rep": 2,
+        "instructions": 110037021,
+        "rss_kib": 44640,
+        "faults": 4412
+      },
+      {
+        "policy": "off",
+        "size": 4096,
+        "shape": "mixed4",
+        "rep": 0,
+        "instructions": 103336891,
+        "rss_kib": 44780,
+        "faults": 4418
+      },
+      {
+        "policy": "off",
+        "size": 4096,
+        "shape": "mixed4",
+        "rep": 1,
+        "instructions": 103361517,
+        "rss_kib": 44160,
+        "faults": 4405
+      },
+      {
+        "policy": "off",
+        "size": 4096,
+        "shape": "mixed4",
+        "rep": 2,
+        "instructions": 103391105,
+        "rss_kib": 44212,
+        "faults": 4404
+      },
+      {
+        "policy": "off",
+        "size": 1048576,
+        "shape": "ascii",
+        "rep": 0,
+        "instructions": 2250929294,
+        "rss_kib": 50880,
+        "faults": 5975
+      },
+      {
+        "policy": "off",
+        "size": 1048576,
+        "shape": "ascii",
+        "rep": 1,
+        "instructions": 2250997461,
+        "rss_kib": 50812,
+        "faults": 5966
+      },
+      {
+        "policy": "off",
+        "size": 1048576,
+        "shape": "ascii",
+        "rep": 2,
+        "instructions": 2250954339,
+        "rss_kib": 50820,
+        "faults": 5976
+      },
+      {
+        "policy": "off",
+        "size": 1048576,
+        "shape": "front",
+        "rep": 0,
+        "instructions": 2642859559,
+        "rss_kib": 51672,
+        "faults": 6235
+      },
+      {
+        "policy": "off",
+        "size": 1048576,
+        "shape": "front",
+        "rep": 1,
+        "instructions": 2642946078,
+        "rss_kib": 51512,
+        "faults": 6242
+      },
+      {
+        "policy": "off",
+        "size": 1048576,
+        "shape": "front",
+        "rep": 2,
+        "instructions": 2642892127,
+        "rss_kib": 52028,
+        "faults": 6228
+      },
+      {
+        "policy": "off",
+        "size": 1048576,
+        "shape": "tail",
+        "rep": 0,
+        "instructions": 2492074276,
+        "rss_kib": 51856,
+        "faults": 6239
+      },
+      {
+        "policy": "off",
+        "size": 1048576,
+        "shape": "tail",
+        "rep": 1,
+        "instructions": 2492076276,
+        "rss_kib": 51604,
+        "faults": 6233
+      },
+      {
+        "policy": "off",
+        "size": 1048576,
+        "shape": "tail",
+        "rep": 2,
+        "instructions": 2492112483,
+        "rss_kib": 51816,
+        "faults": 6237
+      },
+      {
+        "policy": "off",
+        "size": 1048576,
+        "shape": "dense",
+        "rep": 0,
+        "instructions": 5297385512,
+        "rss_kib": 55432,
+        "faults": 7160
+      },
+      {
+        "policy": "off",
+        "size": 1048576,
+        "shape": "dense",
+        "rep": 1,
+        "instructions": 5297477554,
+        "rss_kib": 55164,
+        "faults": 7168
+      },
+      {
+        "policy": "off",
+        "size": 1048576,
+        "shape": "dense",
+        "rep": 2,
+        "instructions": 5297504247,
+        "rss_kib": 55684,
+        "faults": 7159
+      },
+      {
+        "policy": "off",
+        "size": 1048576,
+        "shape": "mixed4",
+        "rep": 0,
+        "instructions": 3639520082,
+        "rss_kib": 50684,
+        "faults": 5973
+      },
+      {
+        "policy": "off",
+        "size": 1048576,
+        "shape": "mixed4",
+        "rep": 1,
+        "instructions": 3639439239,
+        "rss_kib": 50480,
+        "faults": 5973
+      },
+      {
+        "policy": "off",
+        "size": 1048576,
+        "shape": "mixed4",
+        "rep": 2,
+        "instructions": 3639409797,
+        "rss_kib": 50732,
+        "faults": 5976
+      },
+      {
+        "policy": "on",
+        "size": 4096,
+        "shape": "ascii",
+        "rep": 0,
+        "instructions": 98295153,
+        "rss_kib": 45532,
+        "faults": 4358
+      },
+      {
+        "policy": "on",
+        "size": 4096,
+        "shape": "ascii",
+        "rep": 1,
+        "instructions": 98266368,
+        "rss_kib": 45728,
+        "faults": 4359
+      },
+      {
+        "policy": "on",
+        "size": 4096,
+        "shape": "ascii",
+        "rep": 2,
+        "instructions": 98286218,
+        "rss_kib": 45536,
+        "faults": 4361
+      },
+      {
+        "policy": "on",
+        "size": 4096,
+        "shape": "front",
+        "rep": 0,
+        "instructions": 99961065,
+        "rss_kib": 45280,
+        "faults": 4371
+      },
+      {
+        "policy": "on",
+        "size": 4096,
+        "shape": "front",
+        "rep": 1,
+        "instructions": 99978125,
+        "rss_kib": 44900,
+        "faults": 4361
+      },
+      {
+        "policy": "on",
+        "size": 4096,
+        "shape": "front",
+        "rep": 2,
+        "instructions": 100030831,
+        "rss_kib": 45096,
+        "faults": 4377
+      },
+      {
+        "policy": "on",
+        "size": 4096,
+        "shape": "tail",
+        "rep": 0,
+        "instructions": 99365947,
+        "rss_kib": 44500,
+        "faults": 4354
+      },
+      {
+        "policy": "on",
+        "size": 4096,
+        "shape": "tail",
+        "rep": 1,
+        "instructions": 99364367,
+        "rss_kib": 44500,
+        "faults": 4364
+      },
+      {
+        "policy": "on",
+        "size": 4096,
+        "shape": "tail",
+        "rep": 2,
+        "instructions": 99394444,
+        "rss_kib": 45064,
+        "faults": 4365
+      },
+      {
+        "policy": "on",
+        "size": 4096,
+        "shape": "dense",
+        "rep": 0,
+        "instructions": 110534598,
+        "rss_kib": 44700,
+        "faults": 4367
+      },
+      {
+        "policy": "on",
+        "size": 4096,
+        "shape": "dense",
+        "rep": 1,
+        "instructions": 110530680,
+        "rss_kib": 45068,
+        "faults": 4367
+      },
+      {
+        "policy": "on",
+        "size": 4096,
+        "shape": "dense",
+        "rep": 2,
+        "instructions": 110580432,
+        "rss_kib": 45252,
+        "faults": 4373
+      },
+      {
+        "policy": "on",
+        "size": 4096,
+        "shape": "mixed4",
+        "rep": 0,
+        "instructions": 103847737,
+        "rss_kib": 45208,
+        "faults": 4364
+      },
+      {
+        "policy": "on",
+        "size": 4096,
+        "shape": "mixed4",
+        "rep": 1,
+        "instructions": 103837188,
+        "rss_kib": 45108,
+        "faults": 4380
+      },
+      {
+        "policy": "on",
+        "size": 4096,
+        "shape": "mixed4",
+        "rep": 2,
+        "instructions": 103851848,
+        "rss_kib": 45508,
+        "faults": 4367
+      },
+      {
+        "policy": "on",
+        "size": 1048576,
+        "shape": "ascii",
+        "rep": 0,
+        "instructions": 2251425157,
+        "rss_kib": 51112,
+        "faults": 5937
+      },
+      {
+        "policy": "on",
+        "size": 1048576,
+        "shape": "ascii",
+        "rep": 1,
+        "instructions": 2251622458,
+        "rss_kib": 51236,
+        "faults": 5945
+      },
+      {
+        "policy": "on",
+        "size": 1048576,
+        "shape": "ascii",
+        "rep": 2,
+        "instructions": 2251567967,
+        "rss_kib": 51040,
+        "faults": 5929
+      },
+      {
+        "policy": "on",
+        "size": 1048576,
+        "shape": "front",
+        "rep": 0,
+        "instructions": 2643368542,
+        "rss_kib": 52304,
+        "faults": 6188
+      },
+      {
+        "policy": "on",
+        "size": 1048576,
+        "shape": "front",
+        "rep": 1,
+        "instructions": 2643418596,
+        "rss_kib": 52108,
+        "faults": 6194
+      },
+      {
+        "policy": "on",
+        "size": 1048576,
+        "shape": "front",
+        "rep": 2,
+        "instructions": 2643474028,
+        "rss_kib": 52184,
+        "faults": 6189
+      },
+      {
+        "policy": "on",
+        "size": 1048576,
+        "shape": "tail",
+        "rep": 0,
+        "instructions": 2492609819,
+        "rss_kib": 51988,
+        "faults": 6183
+      },
+      {
+        "policy": "on",
+        "size": 1048576,
+        "shape": "tail",
+        "rep": 1,
+        "instructions": 2492596544,
+        "rss_kib": 52428,
+        "faults": 6205
+      },
+      {
+        "policy": "on",
+        "size": 1048576,
+        "shape": "tail",
+        "rep": 2,
+        "instructions": 2492584941,
+        "rss_kib": 52064,
+        "faults": 6188
+      },
+      {
+        "policy": "on",
+        "size": 1048576,
+        "shape": "dense",
+        "rep": 0,
+        "instructions": 5297909310,
+        "rss_kib": 55920,
+        "faults": 7121
+      },
+      {
+        "policy": "on",
+        "size": 1048576,
+        "shape": "dense",
+        "rep": 1,
+        "instructions": 5297950332,
+        "rss_kib": 55944,
+        "faults": 7123
+      },
+      {
+        "policy": "on",
+        "size": 1048576,
+        "shape": "dense",
+        "rep": 2,
+        "instructions": 5297939476,
+        "rss_kib": 56080,
+        "faults": 7143
+      },
+      {
+        "policy": "on",
+        "size": 1048576,
+        "shape": "mixed4",
+        "rep": 0,
+        "instructions": 3639907940,
+        "rss_kib": 50888,
+        "faults": 5929
+      },
+      {
+        "policy": "on",
+        "size": 1048576,
+        "shape": "mixed4",
+        "rep": 1,
+        "instructions": 3639948563,
+        "rss_kib": 51148,
+        "faults": 5942
+      },
+      {
+        "policy": "on",
+        "size": 1048576,
+        "shape": "mixed4",
+        "rep": 2,
+        "instructions": 3639888892,
+        "rss_kib": 51168,
+        "faults": 5916
+      },
+      {
+        "policy": "off",
+        "size": 4096,
+        "shape": "space",
+        "rep": 0,
+        "instructions": 95936308,
+        "rss_kib": 44528,
+        "faults": 4356
+      },
+      {
+        "policy": "off",
+        "size": 4096,
+        "shape": "space",
+        "rep": 1,
+        "instructions": 95960837,
+        "rss_kib": 45792,
+        "faults": 4359
+      },
+      {
+        "policy": "off",
+        "size": 4096,
+        "shape": "space",
+        "rep": 2,
+        "instructions": 95983477,
+        "rss_kib": 45464,
+        "faults": 4359
+      },
+      {
+        "policy": "off",
+        "size": 1048576,
+        "shape": "space",
+        "rep": 0,
+        "instructions": 1801629034,
+        "rss_kib": 50684,
+        "faults": 5658
+      },
+      {
+        "policy": "off",
+        "size": 1048576,
+        "shape": "space",
+        "rep": 1,
+        "instructions": 1801682924,
+        "rss_kib": 50724,
+        "faults": 5662
+      },
+      {
+        "policy": "off",
+        "size": 1048576,
+        "shape": "space",
+        "rep": 2,
+        "instructions": 1801636138,
+        "rss_kib": 50680,
+        "faults": 5660
+      },
+      {
+        "policy": "on",
+        "size": 4096,
+        "shape": "space",
+        "rep": 0,
+        "instructions": 96489334,
+        "rss_kib": 44852,
+        "faults": 4360
+      },
+      {
+        "policy": "on",
+        "size": 4096,
+        "shape": "space",
+        "rep": 1,
+        "instructions": 96456982,
+        "rss_kib": 45016,
+        "faults": 4360
+      },
+      {
+        "policy": "on",
+        "size": 4096,
+        "shape": "space",
+        "rep": 2,
+        "instructions": 96490405,
+        "rss_kib": 45568,
+        "faults": 4367
+      },
+      {
+        "policy": "on",
+        "size": 1048576,
+        "shape": "space",
+        "rep": 0,
+        "instructions": 1802131731,
+        "rss_kib": 50712,
+        "faults": 5658
+      },
+      {
+        "policy": "on",
+        "size": 1048576,
+        "shape": "space",
+        "rep": 1,
+        "instructions": 1802134409,
+        "rss_kib": 50376,
+        "faults": 5659
+      },
+      {
+        "policy": "on",
+        "size": 1048576,
+        "shape": "space",
+        "rep": 2,
+        "instructions": 1802106670,
+        "rss_kib": 50520,
+        "faults": 5659
+      },
+      {
+        "policy": "on",
+        "size": 4096,
+        "shape": "leadspace",
+        "rep": 0,
+        "instructions": 100776129,
+        "rss_kib": 45004,
+        "faults": 4383
+      },
+      {
+        "policy": "on",
+        "size": 4096,
+        "shape": "leadspace",
+        "rep": 1,
+        "instructions": 100810378,
+        "rss_kib": 45048,
+        "faults": 4389
+      },
+      {
+        "policy": "on",
+        "size": 4096,
+        "shape": "leadspace",
+        "rep": 2,
+        "instructions": 100784362,
+        "rss_kib": 44804,
+        "faults": 4368
+      },
+      {
+        "policy": "on",
+        "size": 1048576,
+        "shape": "leadspace",
+        "rep": 0,
+        "instructions": 2892697079,
+        "rss_kib": 50692,
+        "faults": 5734
+      },
+      {
+        "policy": "on",
+        "size": 1048576,
+        "shape": "leadspace",
+        "rep": 1,
+        "instructions": 2892735403,
+        "rss_kib": 50784,
+        "faults": 5750
+      },
+      {
+        "policy": "on",
+        "size": 1048576,
+        "shape": "leadspace",
+        "rep": 2,
+        "instructions": 2892746572,
+        "rss_kib": 50428,
+        "faults": 5741
+      }
+    ],
+    "final": [
+      {
+        "policy": "off",
+        "size": 4096,
+        "shape": "ascii",
+        "rep": 0,
+        "instructions": 94876624,
+        "rss_kib": 49200,
+        "faults": 4238
+      },
+      {
+        "policy": "off",
+        "size": 4096,
+        "shape": "ascii",
+        "rep": 1,
+        "instructions": 94851928,
+        "rss_kib": 49360,
+        "faults": 4277
+      },
+      {
+        "policy": "off",
+        "size": 4096,
+        "shape": "ascii",
+        "rep": 2,
+        "instructions": 94944664,
+        "rss_kib": 48636,
+        "faults": 4242
+      },
+      {
+        "policy": "off",
+        "size": 4096,
+        "shape": "front",
+        "rep": 0,
+        "instructions": 95893853,
+        "rss_kib": 48924,
+        "faults": 4233
+      },
+      {
+        "policy": "off",
+        "size": 4096,
+        "shape": "front",
+        "rep": 1,
+        "instructions": 95894207,
+        "rss_kib": 48744,
+        "faults": 4253
+      },
+      {
+        "policy": "off",
+        "size": 4096,
+        "shape": "front",
+        "rep": 2,
+        "instructions": 95857984,
+        "rss_kib": 49540,
+        "faults": 4233
+      },
+      {
+        "policy": "off",
+        "size": 4096,
+        "shape": "tail",
+        "rep": 0,
+        "instructions": 95866543,
+        "rss_kib": 49268,
+        "faults": 4263
+      },
+      {
+        "policy": "off",
+        "size": 4096,
+        "shape": "tail",
+        "rep": 1,
+        "instructions": 95871547,
+        "rss_kib": 49276,
+        "faults": 4258
+      },
+      {
+        "policy": "off",
+        "size": 4096,
+        "shape": "tail",
+        "rep": 2,
+        "instructions": 95795542,
+        "rss_kib": 48652,
+        "faults": 4240
+      },
+      {
+        "policy": "off",
+        "size": 4096,
+        "shape": "dense",
+        "rep": 0,
+        "instructions": 95930170,
+        "rss_kib": 49280,
+        "faults": 4237
+      },
+      {
+        "policy": "off",
+        "size": 4096,
+        "shape": "dense",
+        "rep": 1,
+        "instructions": 95932536,
+        "rss_kib": 48744,
+        "faults": 4250
+      },
+      {
+        "policy": "off",
+        "size": 4096,
+        "shape": "dense",
+        "rep": 2,
+        "instructions": 95898624,
+        "rss_kib": 49944,
+        "faults": 4262
+      },
+      {
+        "policy": "off",
+        "size": 4096,
+        "shape": "mixed4",
+        "rep": 0,
+        "instructions": 95052657,
+        "rss_kib": 50280,
+        "faults": 4262
+      },
+      {
+        "policy": "off",
+        "size": 4096,
+        "shape": "mixed4",
+        "rep": 1,
+        "instructions": 95043303,
+        "rss_kib": 48988,
+        "faults": 4244
+      },
+      {
+        "policy": "off",
+        "size": 4096,
+        "shape": "mixed4",
+        "rep": 2,
+        "instructions": 95009988,
+        "rss_kib": 48908,
+        "faults": 4243
+      },
+      {
+        "policy": "off",
+        "size": 4096,
+        "shape": "space",
+        "rep": 0,
+        "instructions": 94942366,
+        "rss_kib": 49452,
+        "faults": 4255
+      },
+      {
+        "policy": "off",
+        "size": 4096,
+        "shape": "space",
+        "rep": 1,
+        "instructions": 94966915,
+        "rss_kib": 49068,
+        "faults": 4243
+      },
+      {
+        "policy": "off",
+        "size": 4096,
+        "shape": "space",
+        "rep": 2,
+        "instructions": 94994584,
+        "rss_kib": 49100,
+        "faults": 4218
+      },
+      {
+        "policy": "off",
+        "size": 1048576,
+        "shape": "ascii",
+        "rep": 0,
+        "instructions": 1527322689,
+        "rss_kib": 54608,
+        "faults": 5572
+      },
+      {
+        "policy": "off",
+        "size": 1048576,
+        "shape": "ascii",
+        "rep": 1,
+        "instructions": 1527334849,
+        "rss_kib": 54504,
+        "faults": 5557
+      },
+      {
+        "policy": "off",
+        "size": 1048576,
+        "shape": "ascii",
+        "rep": 2,
+        "instructions": 1527336080,
+        "rss_kib": 54416,
+        "faults": 5554
+      },
+      {
+        "policy": "off",
+        "size": 1048576,
+        "shape": "front",
+        "rep": 0,
+        "instructions": 1770427088,
+        "rss_kib": 56676,
+        "faults": 6087
+      },
+      {
+        "policy": "off",
+        "size": 1048576,
+        "shape": "front",
+        "rep": 1,
+        "instructions": 1770396312,
+        "rss_kib": 56536,
+        "faults": 6082
+      },
+      {
+        "policy": "off",
+        "size": 1048576,
+        "shape": "front",
+        "rep": 2,
+        "instructions": 1770418424,
+        "rss_kib": 56468,
+        "faults": 6066
+      },
+      {
+        "policy": "off",
+        "size": 1048576,
+        "shape": "tail",
+        "rep": 0,
+        "instructions": 1768228313,
+        "rss_kib": 56700,
+        "faults": 6085
+      },
+      {
+        "policy": "off",
+        "size": 1048576,
+        "shape": "tail",
+        "rep": 1,
+        "instructions": 1768244743,
+        "rss_kib": 56664,
+        "faults": 6091
+      },
+      {
+        "policy": "off",
+        "size": 1048576,
+        "shape": "tail",
+        "rep": 2,
+        "instructions": 1768261035,
+        "rss_kib": 56072,
+        "faults": 6072
+      },
+      {
+        "policy": "off",
+        "size": 1048576,
+        "shape": "dense",
+        "rep": 0,
+        "instructions": 1797266337,
+        "rss_kib": 61204,
+        "faults": 7248
+      },
+      {
+        "policy": "off",
+        "size": 1048576,
+        "shape": "dense",
+        "rep": 1,
+        "instructions": 1797279661,
+        "rss_kib": 61568,
+        "faults": 7259
+      },
+      {
+        "policy": "off",
+        "size": 1048576,
+        "shape": "dense",
+        "rep": 2,
+        "instructions": 1797324535,
+        "rss_kib": 62232,
+        "faults": 7284
+      },
+      {
+        "policy": "off",
+        "size": 1048576,
+        "shape": "mixed4",
+        "rep": 0,
+        "instructions": 1563834459,
+        "rss_kib": 55676,
+        "faults": 5896
+      },
+      {
+        "policy": "off",
+        "size": 1048576,
+        "shape": "mixed4",
+        "rep": 1,
+        "instructions": 1563786738,
+        "rss_kib": 55640,
+        "faults": 5869
+      },
+      {
+        "policy": "off",
+        "size": 1048576,
+        "shape": "mixed4",
+        "rep": 2,
+        "instructions": 1563807245,
+        "rss_kib": 55900,
+        "faults": 5895
+      },
+      {
+        "policy": "off",
+        "size": 1048576,
+        "shape": "space",
+        "rep": 0,
+        "instructions": 1548053794,
+        "rss_kib": 54648,
+        "faults": 5556
+      },
+      {
+        "policy": "off",
+        "size": 1048576,
+        "shape": "space",
+        "rep": 1,
+        "instructions": 1548063895,
+        "rss_kib": 54144,
+        "faults": 5571
+      },
+      {
+        "policy": "off",
+        "size": 1048576,
+        "shape": "space",
+        "rep": 2,
+        "instructions": 1548028633,
+        "rss_kib": 54180,
+        "faults": 5559
+      },
+      {
+        "policy": "on",
+        "size": 4096,
+        "shape": "ascii",
+        "rep": 0,
+        "instructions": 95356114,
+        "rss_kib": 45756,
+        "faults": 4361
+      },
+      {
+        "policy": "on",
+        "size": 4096,
+        "shape": "ascii",
+        "rep": 1,
+        "instructions": 95345972,
+        "rss_kib": 45916,
+        "faults": 4380
+      },
+      {
+        "policy": "on",
+        "size": 4096,
+        "shape": "ascii",
+        "rep": 2,
+        "instructions": 95362043,
+        "rss_kib": 45644,
+        "faults": 4366
+      },
+      {
+        "policy": "on",
+        "size": 4096,
+        "shape": "front",
+        "rep": 0,
+        "instructions": 96284332,
+        "rss_kib": 45452,
+        "faults": 4360
+      },
+      {
+        "policy": "on",
+        "size": 4096,
+        "shape": "front",
+        "rep": 1,
+        "instructions": 96332735,
+        "rss_kib": 45960,
+        "faults": 4377
+      },
+      {
+        "policy": "on",
+        "size": 4096,
+        "shape": "front",
+        "rep": 2,
+        "instructions": 96355262,
+        "rss_kib": 46024,
+        "faults": 4393
+      },
+      {
+        "policy": "on",
+        "size": 4096,
+        "shape": "tail",
+        "rep": 0,
+        "instructions": 96303907,
+        "rss_kib": 45180,
+        "faults": 4382
+      },
+      {
+        "policy": "on",
+        "size": 4096,
+        "shape": "tail",
+        "rep": 1,
+        "instructions": 96354247,
+        "rss_kib": 44212,
+        "faults": 4390
+      },
+      {
+        "policy": "on",
+        "size": 4096,
+        "shape": "tail",
+        "rep": 2,
+        "instructions": 96320103,
+        "rss_kib": 44676,
+        "faults": 4394
+      },
+      {
+        "policy": "on",
+        "size": 4096,
+        "shape": "dense",
+        "rep": 0,
+        "instructions": 96337986,
+        "rss_kib": 44500,
+        "faults": 4398
+      },
+      {
+        "policy": "on",
+        "size": 4096,
+        "shape": "dense",
+        "rep": 1,
+        "instructions": 96450675,
+        "rss_kib": 44460,
+        "faults": 4390
+      },
+      {
+        "policy": "on",
+        "size": 4096,
+        "shape": "dense",
+        "rep": 2,
+        "instructions": 96352454,
+        "rss_kib": 44356,
+        "faults": 4385
+      },
+      {
+        "policy": "on",
+        "size": 4096,
+        "shape": "mixed4",
+        "rep": 0,
+        "instructions": 95534508,
+        "rss_kib": 45032,
+        "faults": 4384
+      },
+      {
+        "policy": "on",
+        "size": 4096,
+        "shape": "mixed4",
+        "rep": 1,
+        "instructions": 95508111,
+        "rss_kib": 44856,
+        "faults": 4393
+      },
+      {
+        "policy": "on",
+        "size": 4096,
+        "shape": "mixed4",
+        "rep": 2,
+        "instructions": 95544113,
+        "rss_kib": 44248,
+        "faults": 4381
+      },
+      {
+        "policy": "on",
+        "size": 4096,
+        "shape": "space",
+        "rep": 0,
+        "instructions": 95471823,
+        "rss_kib": 44940,
+        "faults": 4389
+      },
+      {
+        "policy": "on",
+        "size": 4096,
+        "shape": "space",
+        "rep": 1,
+        "instructions": 95481362,
+        "rss_kib": 44732,
+        "faults": 4387
+      },
+      {
+        "policy": "on",
+        "size": 4096,
+        "shape": "space",
+        "rep": 2,
+        "instructions": 95406902,
+        "rss_kib": 44800,
+        "faults": 4394
+      },
+      {
+        "policy": "on",
+        "size": 1048576,
+        "shape": "ascii",
+        "rep": 0,
+        "instructions": 1527831318,
+        "rss_kib": 49436,
+        "faults": 5695
+      },
+      {
+        "policy": "on",
+        "size": 1048576,
+        "shape": "ascii",
+        "rep": 1,
+        "instructions": 1527825587,
+        "rss_kib": 49884,
+        "faults": 5687
+      },
+      {
+        "policy": "on",
+        "size": 1048576,
+        "shape": "ascii",
+        "rep": 2,
+        "instructions": 1527830017,
+        "rss_kib": 49952,
+        "faults": 5713
+      },
+      {
+        "policy": "on",
+        "size": 1048576,
+        "shape": "front",
+        "rep": 0,
+        "instructions": 1770928081,
+        "rss_kib": 52380,
+        "faults": 6237
+      },
+      {
+        "policy": "on",
+        "size": 1048576,
+        "shape": "front",
+        "rep": 1,
+        "instructions": 1770913874,
+        "rss_kib": 52160,
+        "faults": 6219
+      },
+      {
+        "policy": "on",
+        "size": 1048576,
+        "shape": "front",
+        "rep": 2,
+        "instructions": 1770915818,
+        "rss_kib": 51624,
+        "faults": 6232
+      },
+      {
+        "policy": "on",
+        "size": 1048576,
+        "shape": "tail",
+        "rep": 0,
+        "instructions": 1768780601,
+        "rss_kib": 52188,
+        "faults": 6211
+      },
+      {
+        "policy": "on",
+        "size": 1048576,
+        "shape": "tail",
+        "rep": 1,
+        "instructions": 1768794505,
+        "rss_kib": 51824,
+        "faults": 6222
+      },
+      {
+        "policy": "on",
+        "size": 1048576,
+        "shape": "tail",
+        "rep": 2,
+        "instructions": 1768786748,
+        "rss_kib": 52208,
+        "faults": 6234
+      },
+      {
+        "policy": "on",
+        "size": 1048576,
+        "shape": "dense",
+        "rep": 0,
+        "instructions": 1797809717,
+        "rss_kib": 56040,
+        "faults": 7396
+      },
+      {
+        "policy": "on",
+        "size": 1048576,
+        "shape": "dense",
+        "rep": 1,
+        "instructions": 1797773419,
+        "rss_kib": 56840,
+        "faults": 7411
+      },
+      {
+        "policy": "on",
+        "size": 1048576,
+        "shape": "dense",
+        "rep": 2,
+        "instructions": 1797777274,
+        "rss_kib": 56660,
+        "faults": 7406
+      },
+      {
+        "policy": "on",
+        "size": 1048576,
+        "shape": "mixed4",
+        "rep": 0,
+        "instructions": 1564314350,
+        "rss_kib": 50960,
+        "faults": 6020
+      },
+      {
+        "policy": "on",
+        "size": 1048576,
+        "shape": "mixed4",
+        "rep": 1,
+        "instructions": 1564315615,
+        "rss_kib": 50740,
+        "faults": 6014
+      },
+      {
+        "policy": "on",
+        "size": 1048576,
+        "shape": "mixed4",
+        "rep": 2,
+        "instructions": 1564337413,
+        "rss_kib": 51196,
+        "faults": 6010
+      },
+      {
+        "policy": "on",
+        "size": 1048576,
+        "shape": "space",
+        "rep": 0,
+        "instructions": 1548512411,
+        "rss_kib": 49980,
+        "faults": 5700
+      },
+      {
+        "policy": "on",
+        "size": 1048576,
+        "shape": "space",
+        "rep": 1,
+        "instructions": 1548547126,
+        "rss_kib": 50072,
+        "faults": 5699
+      },
+      {
+        "policy": "on",
+        "size": 1048576,
+        "shape": "space",
+        "rep": 2,
+        "instructions": 1548550180,
+        "rss_kib": 49604,
+        "faults": 5691
+      },
+      {
+        "policy": "on",
+        "size": 4096,
+        "shape": "leadspace",
+        "rep": 0,
+        "instructions": 99917532,
+        "rss_kib": 45632,
+        "faults": 4399
+      },
+      {
+        "policy": "on",
+        "size": 4096,
+        "shape": "leadspace",
+        "rep": 1,
+        "instructions": 99779086,
+        "rss_kib": 45332,
+        "faults": 4385
+      },
+      {
+        "policy": "on",
+        "size": 4096,
+        "shape": "leadspace",
+        "rep": 2,
+        "instructions": 99737423,
+        "rss_kib": 45636,
+        "faults": 4388
+      },
+      {
+        "policy": "on",
+        "size": 1048576,
+        "shape": "leadspace",
+        "rep": 0,
+        "instructions": 2639107073,
+        "rss_kib": 50856,
+        "faults": 5756
+      },
+      {
+        "policy": "on",
+        "size": 1048576,
+        "shape": "leadspace",
+        "rep": 1,
+        "instructions": 2639085867,
+        "rss_kib": 50900,
+        "faults": 5756
+      },
+      {
+        "policy": "on",
+        "size": 1048576,
+        "shape": "leadspace",
+        "rep": 2,
+        "instructions": 2639080254,
+        "rss_kib": 51068,
+        "faults": 5752
+      }
+    ],
+    "main": [
+      {
+        "policy": "on",
+        "size": 4096,
+        "shape": "ascii",
+        "rep": 0,
+        "instructions": 97585542,
+        "rss_kib": 43692,
+        "faults": 4308
+      },
+      {
+        "policy": "on",
+        "size": 4096,
+        "shape": "ascii",
+        "rep": 1,
+        "instructions": 97594636,
+        "rss_kib": 43860,
+        "faults": 4351
+      },
+      {
+        "policy": "on",
+        "size": 4096,
+        "shape": "ascii",
+        "rep": 2,
+        "instructions": 97577298,
+        "rss_kib": 43900,
+        "faults": 4365
+      },
+      {
+        "policy": "on",
+        "size": 4096,
+        "shape": "front",
+        "rep": 0,
+        "instructions": 105882111,
+        "rss_kib": 43708,
+        "faults": 4354
+      },
+      {
+        "policy": "on",
+        "size": 4096,
+        "shape": "front",
+        "rep": 1,
+        "instructions": 105904750,
+        "rss_kib": 44124,
+        "faults": 4353
+      },
+      {
+        "policy": "on",
+        "size": 4096,
+        "shape": "front",
+        "rep": 2,
+        "instructions": 105942768,
+        "rss_kib": 43920,
+        "faults": 4359
+      },
+      {
+        "policy": "on",
+        "size": 4096,
+        "shape": "tail",
+        "rep": 0,
+        "instructions": 107478153,
+        "rss_kib": 44472,
+        "faults": 4366
+      },
+      {
+        "policy": "on",
+        "size": 4096,
+        "shape": "tail",
+        "rep": 1,
+        "instructions": 107513873,
+        "rss_kib": 44136,
+        "faults": 4362
+      },
+      {
+        "policy": "on",
+        "size": 4096,
+        "shape": "tail",
+        "rep": 2,
+        "instructions": 107456405,
+        "rss_kib": 43928,
+        "faults": 4360
+      },
+      {
+        "policy": "on",
+        "size": 4096,
+        "shape": "dense",
+        "rep": 0,
+        "instructions": 111305102,
+        "rss_kib": 44176,
+        "faults": 4376
+      },
+      {
+        "policy": "on",
+        "size": 4096,
+        "shape": "dense",
+        "rep": 1,
+        "instructions": 111290562,
+        "rss_kib": 43924,
+        "faults": 4368
+      },
+      {
+        "policy": "on",
+        "size": 4096,
+        "shape": "dense",
+        "rep": 2,
+        "instructions": 111316699,
+        "rss_kib": 44680,
+        "faults": 4373
+      },
+      {
+        "policy": "on",
+        "size": 4096,
+        "shape": "mixed4",
+        "rep": 0,
+        "instructions": 105895614,
+        "rss_kib": 44232,
+        "faults": 4350
+      },
+      {
+        "policy": "on",
+        "size": 4096,
+        "shape": "mixed4",
+        "rep": 1,
+        "instructions": 105883812,
+        "rss_kib": 44796,
+        "faults": 4370
+      },
+      {
+        "policy": "on",
+        "size": 4096,
+        "shape": "mixed4",
+        "rep": 2,
+        "instructions": 106050499,
+        "rss_kib": 43836,
+        "faults": 4360
+      },
+      {
+        "policy": "on",
+        "size": 1048576,
+        "shape": "ascii",
+        "rep": 0,
+        "instructions": 2250693687,
+        "rss_kib": 50388,
+        "faults": 5913
+      },
+      {
+        "policy": "on",
+        "size": 1048576,
+        "shape": "ascii",
+        "rep": 1,
+        "instructions": 2250751253,
+        "rss_kib": 50828,
+        "faults": 5952
+      },
+      {
+        "policy": "on",
+        "size": 1048576,
+        "shape": "ascii",
+        "rep": 2,
+        "instructions": 2250695653,
+        "rss_kib": 50356,
+        "faults": 5928
+      },
+      {
+        "policy": "on",
+        "size": 1048576,
+        "shape": "front",
+        "rep": 0,
+        "instructions": 4278101899,
+        "rss_kib": 54852,
+        "faults": 6964
+      },
+      {
+        "policy": "on",
+        "size": 1048576,
+        "shape": "front",
+        "rep": 1,
+        "instructions": 4278132376,
+        "rss_kib": 54712,
+        "faults": 6957
+      },
+      {
+        "policy": "on",
+        "size": 1048576,
+        "shape": "front",
+        "rep": 2,
+        "instructions": 4278113521,
+        "rss_kib": 54452,
+        "faults": 6954
+      },
+      {
+        "policy": "on",
+        "size": 1048576,
+        "shape": "tail",
+        "rep": 0,
+        "instructions": 4681004435,
+        "rss_kib": 54932,
+        "faults": 6961
+      },
+      {
+        "policy": "on",
+        "size": 1048576,
+        "shape": "tail",
+        "rep": 1,
+        "instructions": 4681006215,
+        "rss_kib": 54220,
+        "faults": 6955
+      },
+      {
+        "policy": "on",
+        "size": 1048576,
+        "shape": "tail",
+        "rep": 2,
+        "instructions": 4681030528,
+        "rss_kib": 54644,
+        "faults": 6957
+      },
+      {
+        "policy": "on",
+        "size": 1048576,
+        "shape": "dense",
+        "rep": 0,
+        "instructions": 5623208969,
+        "rss_kib": 59472,
+        "faults": 8143
+      },
+      {
+        "policy": "on",
+        "size": 1048576,
+        "shape": "dense",
+        "rep": 1,
+        "instructions": 5623184536,
+        "rss_kib": 59336,
+        "faults": 8141
+      },
+      {
+        "policy": "on",
+        "size": 1048576,
+        "shape": "dense",
+        "rep": 2,
+        "instructions": 5623198365,
+        "rss_kib": 59260,
+        "faults": 8138
+      },
+      {
+        "policy": "on",
+        "size": 1048576,
+        "shape": "mixed4",
+        "rep": 0,
+        "instructions": 4280658213,
+        "rss_kib": 53628,
+        "faults": 6754
+      },
+      {
+        "policy": "on",
+        "size": 1048576,
+        "shape": "mixed4",
+        "rep": 1,
+        "instructions": 4280609589,
+        "rss_kib": 53760,
+        "faults": 6761
+      },
+      {
+        "policy": "on",
+        "size": 1048576,
+        "shape": "mixed4",
+        "rep": 2,
+        "instructions": 4280572839,
+        "rss_kib": 54160,
+        "faults": 6777
+      }
+    ]
+  },
+  "small_iterations": 8192,
+  "small_cases": {
+    "before": [
+      {
+        "policy": "off",
+        "size": 16,
+        "shape": "ascii",
+        "rep": 0,
+        "instructions": 130301513,
+        "rss_kib": 47352,
+        "faults": 4579
+      },
+      {
+        "policy": "off",
+        "size": 16,
+        "shape": "ascii",
+        "rep": 1,
+        "instructions": 130235274,
+        "rss_kib": 47084,
+        "faults": 4583
+      },
+      {
+        "policy": "off",
+        "size": 16,
+        "shape": "ascii",
+        "rep": 2,
+        "instructions": 130285079,
+        "rss_kib": 47164,
+        "faults": 4564
+      },
+      {
+        "policy": "off",
+        "size": 16,
+        "shape": "space",
+        "rep": 0,
+        "instructions": 126153889,
+        "rss_kib": 46856,
+        "faults": 4579
+      },
+      {
+        "policy": "off",
+        "size": 16,
+        "shape": "space",
+        "rep": 1,
+        "instructions": 126152738,
+        "rss_kib": 47180,
+        "faults": 4575
+      },
+      {
+        "policy": "off",
+        "size": 16,
+        "shape": "space",
+        "rep": 2,
+        "instructions": 126076996,
+        "rss_kib": 46800,
+        "faults": 4566
+      },
+      {
+        "policy": "off",
+        "size": 256,
+        "shape": "ascii",
+        "rep": 0,
+        "instructions": 194510671,
+        "rss_kib": 47276,
+        "faults": 4575
+      },
+      {
+        "policy": "off",
+        "size": 256,
+        "shape": "ascii",
+        "rep": 1,
+        "instructions": 194553241,
+        "rss_kib": 47056,
+        "faults": 4570
+      },
+      {
+        "policy": "off",
+        "size": 256,
+        "shape": "ascii",
+        "rep": 2,
+        "instructions": 194587039,
+        "rss_kib": 47076,
+        "faults": 4570
+      },
+      {
+        "policy": "off",
+        "size": 256,
+        "shape": "space",
+        "rep": 0,
+        "instructions": 176613986,
+        "rss_kib": 47284,
+        "faults": 4578
+      },
+      {
+        "policy": "off",
+        "size": 256,
+        "shape": "space",
+        "rep": 1,
+        "instructions": 176642304,
+        "rss_kib": 47148,
+        "faults": 4590
+      },
+      {
+        "policy": "off",
+        "size": 256,
+        "shape": "space",
+        "rep": 2,
+        "instructions": 176628613,
+        "rss_kib": 46836,
+        "faults": 4572
+      },
+      {
+        "policy": "on",
+        "size": 16,
+        "shape": "ascii",
+        "rep": 0,
+        "instructions": 84887184,
+        "rss_kib": 28636,
+        "faults": 3204
+      },
+      {
+        "policy": "on",
+        "size": 16,
+        "shape": "ascii",
+        "rep": 1,
+        "instructions": 84886045,
+        "rss_kib": 29436,
+        "faults": 3222
+      },
+      {
+        "policy": "on",
+        "size": 16,
+        "shape": "ascii",
+        "rep": 2,
+        "instructions": 84885291,
+        "rss_kib": 29132,
+        "faults": 3211
+      },
+      {
+        "policy": "on",
+        "size": 16,
+        "shape": "space",
+        "rep": 0,
+        "instructions": 80740199,
+        "rss_kib": 29520,
+        "faults": 3217
+      },
+      {
+        "policy": "on",
+        "size": 16,
+        "shape": "space",
+        "rep": 1,
+        "instructions": 80744016,
+        "rss_kib": 29252,
+        "faults": 3221
+      },
+      {
+        "policy": "on",
+        "size": 16,
+        "shape": "space",
+        "rep": 2,
+        "instructions": 80744418,
+        "rss_kib": 29436,
+        "faults": 3211
+      },
+      {
+        "policy": "on",
+        "size": 256,
+        "shape": "ascii",
+        "rep": 0,
+        "instructions": 149197454,
+        "rss_kib": 29060,
+        "faults": 3209
+      },
+      {
+        "policy": "on",
+        "size": 256,
+        "shape": "ascii",
+        "rep": 1,
+        "instructions": 149204351,
+        "rss_kib": 29764,
+        "faults": 3222
+      },
+      {
+        "policy": "on",
+        "size": 256,
+        "shape": "ascii",
+        "rep": 2,
+        "instructions": 149200446,
+        "rss_kib": 29168,
+        "faults": 3209
+      },
+      {
+        "policy": "on",
+        "size": 256,
+        "shape": "space",
+        "rep": 0,
+        "instructions": 131243314,
+        "rss_kib": 29756,
+        "faults": 3228
+      },
+      {
+        "policy": "on",
+        "size": 256,
+        "shape": "space",
+        "rep": 1,
+        "instructions": 131241760,
+        "rss_kib": 29048,
+        "faults": 3205
+      },
+      {
+        "policy": "on",
+        "size": 256,
+        "shape": "space",
+        "rep": 2,
+        "instructions": 131247100,
+        "rss_kib": 26316,
+        "faults": 3231
+      }
+    ],
+    "final": [
+      {
+        "policy": "off",
+        "size": 16,
+        "shape": "ascii",
+        "rep": 0,
+        "instructions": 124350757,
+        "rss_kib": 47148,
+        "faults": 4620
+      },
+      {
+        "policy": "off",
+        "size": 16,
+        "shape": "ascii",
+        "rep": 1,
+        "instructions": 124340367,
+        "rss_kib": 46864,
+        "faults": 4615
+      },
+      {
+        "policy": "off",
+        "size": 16,
+        "shape": "ascii",
+        "rep": 2,
+        "instructions": 124345461,
+        "rss_kib": 47156,
+        "faults": 4611
+      },
+      {
+        "policy": "off",
+        "size": 16,
+        "shape": "space",
+        "rep": 0,
+        "instructions": 123703297,
+        "rss_kib": 46796,
+        "faults": 4611
+      },
+      {
+        "policy": "off",
+        "size": 16,
+        "shape": "space",
+        "rep": 1,
+        "instructions": 123710350,
+        "rss_kib": 46988,
+        "faults": 4610
+      },
+      {
+        "policy": "off",
+        "size": 16,
+        "shape": "space",
+        "rep": 2,
+        "instructions": 123753085,
+        "rss_kib": 46688,
+        "faults": 4613
+      },
+      {
+        "policy": "off",
+        "size": 256,
+        "shape": "ascii",
+        "rep": 0,
+        "instructions": 165497954,
+        "rss_kib": 46612,
+        "faults": 4605
+      },
+      {
+        "policy": "off",
+        "size": 256,
+        "shape": "ascii",
+        "rep": 1,
+        "instructions": 165552095,
+        "rss_kib": 46672,
+        "faults": 4615
+      },
+      {
+        "policy": "off",
+        "size": 256,
+        "shape": "ascii",
+        "rep": 2,
+        "instructions": 165548164,
+        "rss_kib": 46888,
+        "faults": 4614
+      },
+      {
+        "policy": "off",
+        "size": 256,
+        "shape": "space",
+        "rep": 0,
+        "instructions": 164836678,
+        "rss_kib": 46988,
+        "faults": 4608
+      },
+      {
+        "policy": "off",
+        "size": 256,
+        "shape": "space",
+        "rep": 1,
+        "instructions": 164873959,
+        "rss_kib": 46964,
+        "faults": 4600
+      },
+      {
+        "policy": "off",
+        "size": 256,
+        "shape": "space",
+        "rep": 2,
+        "instructions": 164937442,
+        "rss_kib": 46940,
+        "faults": 4622
+      },
+      {
+        "policy": "on",
+        "size": 16,
+        "shape": "ascii",
+        "rep": 0,
+        "instructions": 78948130,
+        "rss_kib": 27436,
+        "faults": 3220
+      },
+      {
+        "policy": "on",
+        "size": 16,
+        "shape": "ascii",
+        "rep": 1,
+        "instructions": 78946537,
+        "rss_kib": 27660,
+        "faults": 3215
+      },
+      {
+        "policy": "on",
+        "size": 16,
+        "shape": "ascii",
+        "rep": 2,
+        "instructions": 78949499,
+        "rss_kib": 27816,
+        "faults": 3215
+      },
+      {
+        "policy": "on",
+        "size": 16,
+        "shape": "space",
+        "rep": 0,
+        "instructions": 78330129,
+        "rss_kib": 27872,
+        "faults": 3227
+      },
+      {
+        "policy": "on",
+        "size": 16,
+        "shape": "space",
+        "rep": 1,
+        "instructions": 78324491,
+        "rss_kib": 28024,
+        "faults": 3217
+      },
+      {
+        "policy": "on",
+        "size": 16,
+        "shape": "space",
+        "rep": 2,
+        "instructions": 78327833,
+        "rss_kib": 28032,
+        "faults": 3221
+      },
+      {
+        "policy": "on",
+        "size": 256,
+        "shape": "ascii",
+        "rep": 0,
+        "instructions": 120185165,
+        "rss_kib": 27992,
+        "faults": 3223
+      },
+      {
+        "policy": "on",
+        "size": 256,
+        "shape": "ascii",
+        "rep": 1,
+        "instructions": 120175010,
+        "rss_kib": 27576,
+        "faults": 3214
+      },
+      {
+        "policy": "on",
+        "size": 256,
+        "shape": "ascii",
+        "rep": 2,
+        "instructions": 120177292,
+        "rss_kib": 28204,
+        "faults": 3227
+      },
+      {
+        "policy": "on",
+        "size": 256,
+        "shape": "space",
+        "rep": 0,
+        "instructions": 119550861,
+        "rss_kib": 27740,
+        "faults": 3211
+      },
+      {
+        "policy": "on",
+        "size": 256,
+        "shape": "space",
+        "rep": 1,
+        "instructions": 119540611,
+        "rss_kib": 28000,
+        "faults": 3226
+      },
+      {
+        "policy": "on",
+        "size": 256,
+        "shape": "space",
+        "rep": 2,
+        "instructions": 119545776,
+        "rss_kib": 28100,
+        "faults": 3221
+      }
+    ]
+  },
+  "regexp": [
+    {
+      "binary": "before",
+      "size": 16,
+      "count": 8192,
+      "rep": 0,
+      "instructions": 489731747
+    },
+    {
+      "binary": "before",
+      "size": 16,
+      "count": 8192,
+      "rep": 1,
+      "instructions": 489942469
+    },
+    {
+      "binary": "before",
+      "size": 16,
+      "count": 8192,
+      "rep": 2,
+      "instructions": 488346325
+    },
+    {
+      "binary": "final",
+      "size": 16,
+      "count": 8192,
+      "rep": 0,
+      "instructions": 490218498
+    },
+    {
+      "binary": "final",
+      "size": 16,
+      "count": 8192,
+      "rep": 1,
+      "instructions": 490128319
+    },
+    {
+      "binary": "final",
+      "size": 16,
+      "count": 8192,
+      "rep": 2,
+      "instructions": 489973030
+    },
+    {
+      "binary": "before",
+      "size": 65536,
+      "count": 64,
+      "rep": 0,
+      "instructions": 4214483084
+    },
+    {
+      "binary": "before",
+      "size": 65536,
+      "count": 64,
+      "rep": 1,
+      "instructions": 4214428107
+    },
+    {
+      "binary": "before",
+      "size": 65536,
+      "count": 64,
+      "rep": 2,
+      "instructions": 4214849137
+    },
+    {
+      "binary": "final",
+      "size": 65536,
+      "count": 64,
+      "rep": 0,
+      "instructions": 4214509393
+    },
+    {
+      "binary": "final",
+      "size": 65536,
+      "count": 64,
+      "rep": 1,
+      "instructions": 4214500459
+    },
+    {
+      "binary": "final",
+      "size": 65536,
+      "count": 64,
+      "rep": 2,
+      "instructions": 4214732510
+    }
+  ],
+  "workloads": {
+    "fixed": [
+      {
+        "mode": "before",
+        "visit": "cold",
+        "rep": 0,
+        "name": "zero",
+        "counts": {
+          "instructions:u": 715182716,
+          "page-faults:u": 4482
+        },
+        "rss_kib": 49744,
+        "faults": 4585
+      },
+      {
+        "mode": "before",
+        "visit": "cold",
+        "rep": 0,
+        "name": "once",
+        "counts": {
+          "instructions:u": 5981927668,
+          "page-faults:u": 18172
+        },
+        "rss_kib": 95544,
+        "faults": 19254
+      },
+      {
+        "mode": "before-on",
+        "visit": "cold",
+        "rep": 0,
+        "name": "zero",
+        "counts": {
+          "instructions:u": 715135478,
+          "page-faults:u": 4521
+        },
+        "rss_kib": 49812,
+        "faults": 4634
+      },
+      {
+        "mode": "before-on",
+        "visit": "cold",
+        "rep": 0,
+        "name": "once",
+        "counts": {
+          "instructions:u": 952284089,
+          "page-faults:u": 6644
+        },
+        "rss_kib": 62088,
+        "faults": 6786
+      },
+      {
+        "mode": "after",
+        "visit": "cold",
+        "rep": 0,
+        "name": "zero",
+        "counts": {
+          "instructions:u": 714977434,
+          "page-faults:u": 4518
+        },
+        "rss_kib": 50872,
+        "faults": 4564
+      },
+      {
+        "mode": "after",
+        "visit": "cold",
+        "rep": 0,
+        "name": "once",
+        "counts": {
+          "instructions:u": 5982065647,
+          "page-faults:u": 18151
+        },
+        "rss_kib": 105028,
+        "faults": 18489
+      },
+      {
+        "mode": "after-on",
+        "visit": "cold",
+        "rep": 0,
+        "name": "zero",
+        "counts": {
+          "instructions:u": 714737336,
+          "page-faults:u": 4498
+        },
+        "rss_kib": 50884,
+        "faults": 4572
+      },
+      {
+        "mode": "after-on",
+        "visit": "cold",
+        "rep": 0,
+        "name": "once",
+        "counts": {
+          "instructions:u": 952141472,
+          "page-faults:u": 6671
+        },
+        "rss_kib": 63736,
+        "faults": 6770
+      },
+      {
+        "mode": "quickjs",
+        "visit": "cold",
+        "rep": 0,
+        "name": "zero",
+        "counts": {
+          "instructions:u": 11241096,
+          "page-faults:u": 280
+        },
+        "rss_kib": 3536,
+        "faults": 311
+      },
+      {
+        "mode": "quickjs",
+        "visit": "cold",
+        "rep": 0,
+        "name": "once",
+        "counts": {
+          "instructions:u": 118438047,
+          "page-faults:u": 607
+        },
+        "rss_kib": 5092,
+        "faults": 636
+      },
+      {
+        "mode": "main",
+        "visit": "cold",
+        "rep": 0,
+        "name": "zero",
+        "counts": {
+          "instructions:u": 714190776,
+          "page-faults:u": 4487
+        },
+        "rss_kib": 50284,
+        "faults": 4602
+      },
+      {
+        "mode": "main",
+        "visit": "cold",
+        "rep": 0,
+        "name": "once",
+        "counts": {
+          "instructions:u": 5972434651,
+          "page-faults:u": 17588
+        },
+        "rss_kib": 104208,
+        "faults": 18647
+      },
+      {
+        "mode": "main",
+        "visit": "cold",
+        "rep": 1,
+        "name": "zero",
+        "counts": {
+          "instructions:u": 714378052,
+          "page-faults:u": 4505
+        },
+        "rss_kib": 49852,
+        "faults": 4559
+      },
+      {
+        "mode": "main",
+        "visit": "cold",
+        "rep": 1,
+        "name": "once",
+        "counts": {
+          "instructions:u": 5972154057,
+          "page-faults:u": 17193
+        },
+        "rss_kib": 102604,
+        "faults": 17295
+      },
+      {
+        "mode": "quickjs",
+        "visit": "cold",
+        "rep": 1,
+        "name": "zero",
+        "counts": {
+          "instructions:u": 11241680,
+          "page-faults:u": 279
+        },
+        "rss_kib": 3620,
+        "faults": 311
+      },
+      {
+        "mode": "quickjs",
+        "visit": "cold",
+        "rep": 1,
+        "name": "once",
+        "counts": {
+          "instructions:u": 118447229,
+          "page-faults:u": 608
+        },
+        "rss_kib": 4912,
+        "faults": 636
+      },
+      {
+        "mode": "after-on",
+        "visit": "cold",
+        "rep": 1,
+        "name": "zero",
+        "counts": {
+          "instructions:u": 714778746,
+          "page-faults:u": 4452
+        },
+        "rss_kib": 51116,
+        "faults": 4549
+      },
+      {
+        "mode": "after-on",
+        "visit": "cold",
+        "rep": 1,
+        "name": "once",
+        "counts": {
+          "instructions:u": 952362649,
+          "page-faults:u": 6694
+        },
+        "rss_kib": 62808,
+        "faults": 6718
+      },
+      {
+        "mode": "after",
+        "visit": "cold",
+        "rep": 1,
+        "name": "zero",
+        "counts": {
+          "instructions:u": 714928769,
+          "page-faults:u": 4469
+        },
+        "rss_kib": 51280,
+        "faults": 4614
+      },
+      {
+        "mode": "after",
+        "visit": "cold",
+        "rep": 1,
+        "name": "once",
+        "counts": {
+          "instructions:u": 5981969026,
+          "page-faults:u": 17407
+        },
+        "rss_kib": 102176,
+        "faults": 18930
+      },
+      {
+        "mode": "before-on",
+        "visit": "cold",
+        "rep": 1,
+        "name": "zero",
+        "counts": {
+          "instructions:u": 714750330,
+          "page-faults:u": 4493
+        },
+        "rss_kib": 49776,
+        "faults": 4608
+      },
+      {
+        "mode": "before-on",
+        "visit": "cold",
+        "rep": 1,
+        "name": "once",
+        "counts": {
+          "instructions:u": 952092997,
+          "page-faults:u": 6703
+        },
+        "rss_kib": 61976,
+        "faults": 6755
+      },
+      {
+        "mode": "before",
+        "visit": "cold",
+        "rep": 1,
+        "name": "zero",
+        "counts": {
+          "instructions:u": 714576812,
+          "page-faults:u": 4480
+        },
+        "rss_kib": 49820,
+        "faults": 4626
+      },
+      {
+        "mode": "before",
+        "visit": "cold",
+        "rep": 1,
+        "name": "once",
+        "counts": {
+          "instructions:u": 5981881392,
+          "page-faults:u": 17258
+        },
+        "rss_kib": 103976,
+        "faults": 18532
+      },
+      {
+        "mode": "before",
+        "visit": "cold",
+        "rep": 2,
+        "name": "zero",
+        "counts": {
+          "instructions:u": 714766307,
+          "page-faults:u": 4526
+        },
+        "rss_kib": 49752,
+        "faults": 4605
+      },
+      {
+        "mode": "before",
+        "visit": "cold",
+        "rep": 2,
+        "name": "once",
+        "counts": {
+          "instructions:u": 5981533680,
+          "page-faults:u": 18440
+        },
+        "rss_kib": 101092,
+        "faults": 17398
+      },
+      {
+        "mode": "before-on",
+        "visit": "cold",
+        "rep": 2,
+        "name": "zero",
+        "counts": {
+          "instructions:u": 714765693,
+          "page-faults:u": 4510
+        },
+        "rss_kib": 49616,
+        "faults": 4551
+      },
+      {
+        "mode": "before-on",
+        "visit": "cold",
+        "rep": 2,
+        "name": "once",
+        "counts": {
+          "instructions:u": 952050076,
+          "page-faults:u": 6680
+        },
+        "rss_kib": 61756,
+        "faults": 6779
+      },
+      {
+        "mode": "after",
+        "visit": "cold",
+        "rep": 2,
+        "name": "zero",
+        "counts": {
+          "instructions:u": 714589703,
+          "page-faults:u": 4505
+        },
+        "rss_kib": 50924,
+        "faults": 4547
+      },
+      {
+        "mode": "after",
+        "visit": "cold",
+        "rep": 2,
+        "name": "once",
+        "counts": {
+          "instructions:u": 5981458846,
+          "page-faults:u": 17491
+        },
+        "rss_kib": 107700,
+        "faults": 18392
+      },
+      {
+        "mode": "after-on",
+        "visit": "cold",
+        "rep": 2,
+        "name": "zero",
+        "counts": {
+          "instructions:u": 714765003,
+          "page-faults:u": 4475
+        },
+        "rss_kib": 51224,
+        "faults": 4590
+      },
+      {
+        "mode": "after-on",
+        "visit": "cold",
+        "rep": 2,
+        "name": "once",
+        "counts": {
+          "instructions:u": 952184591,
+          "page-faults:u": 6708
+        },
+        "rss_kib": 63172,
+        "faults": 6776
+      },
+      {
+        "mode": "quickjs",
+        "visit": "cold",
+        "rep": 2,
+        "name": "zero",
+        "counts": {
+          "instructions:u": 11241594,
+          "page-faults:u": 280
+        },
+        "rss_kib": 3552,
+        "faults": 308
+      },
+      {
+        "mode": "quickjs",
+        "visit": "cold",
+        "rep": 2,
+        "name": "once",
+        "counts": {
+          "instructions:u": 118452932,
+          "page-faults:u": 606
+        },
+        "rss_kib": 4900,
+        "faults": 635
+      },
+      {
+        "mode": "main",
+        "visit": "cold",
+        "rep": 2,
+        "name": "zero",
+        "counts": {
+          "instructions:u": 714283401,
+          "page-faults:u": 4506
+        },
+        "rss_kib": 50180,
+        "faults": 4576
+      },
+      {
+        "mode": "main",
+        "visit": "cold",
+        "rep": 2,
+        "name": "once",
+        "counts": {
+          "instructions:u": 5972246585,
+          "page-faults:u": 18353
+        },
+        "rss_kib": 104496,
+        "faults": 17994
+      },
+      {
+        "mode": "before",
+        "visit": "warm",
+        "rep": 0,
+        "name": "zero",
+        "counts": {
+          "instructions:u": 30392542,
+          "page-faults:u": 1284
+        },
+        "rss_kib": 18076,
+        "faults": 1324
+      },
+      {
+        "mode": "before",
+        "visit": "warm",
+        "rep": 0,
+        "name": "once",
+        "counts": {
+          "instructions:u": 5336803412,
+          "page-faults:u": 19469
+        },
+        "rss_kib": 96420,
+        "faults": 19817
+      },
+      {
+        "mode": "before-on",
+        "visit": "warm",
+        "rep": 0,
+        "name": "zero",
+        "counts": {
+          "instructions:u": 30394077,
+          "page-faults:u": 1295
+        },
+        "rss_kib": 18196,
+        "faults": 1327
+      },
+      {
+        "mode": "before-on",
+        "visit": "warm",
+        "rep": 0,
+        "name": "once",
+        "counts": {
+          "instructions:u": 306709219,
+          "page-faults:u": 5989
+        },
+        "rss_kib": 56772,
+        "faults": 6006
+      },
+      {
+        "mode": "after",
+        "visit": "warm",
+        "rep": 0,
+        "name": "zero",
+        "counts": {
+          "instructions:u": 30380341,
+          "page-faults:u": 1293
+        },
+        "rss_kib": 17604,
+        "faults": 1326
+      },
+      {
+        "mode": "after",
+        "visit": "warm",
+        "rep": 0,
+        "name": "once",
+        "counts": {
+          "instructions:u": 5337913213,
+          "page-faults:u": 20647
+        },
+        "rss_kib": 92816,
+        "faults": 19647
+      },
+      {
+        "mode": "after-on",
+        "visit": "warm",
+        "rep": 0,
+        "name": "zero",
+        "counts": {
+          "instructions:u": 30390873,
+          "page-faults:u": 1296
+        },
+        "rss_kib": 18144,
+        "faults": 1323
+      },
+      {
+        "mode": "after-on",
+        "visit": "warm",
+        "rep": 0,
+        "name": "once",
+        "counts": {
+          "instructions:u": 306994611,
+          "page-faults:u": 6025
+        },
+        "rss_kib": 57736,
+        "faults": 6025
+      },
+      {
+        "mode": "quickjs",
+        "visit": "warm",
+        "rep": 0,
+        "name": "zero",
+        "counts": {
+          "instructions:u": 11241430,
+          "page-faults:u": 281
+        },
+        "rss_kib": 3484,
+        "faults": 308
+      },
+      {
+        "mode": "quickjs",
+        "visit": "warm",
+        "rep": 0,
+        "name": "once",
+        "counts": {
+          "instructions:u": 118440723,
+          "page-faults:u": 607
+        },
+        "rss_kib": 4992,
+        "faults": 635
+      },
+      {
+        "mode": "main",
+        "visit": "warm",
+        "rep": 0,
+        "name": "zero",
+        "counts": {
+          "instructions:u": 30320612,
+          "page-faults:u": 1276
+        },
+        "rss_kib": 17508,
+        "faults": 1308
+      },
+      {
+        "mode": "main",
+        "visit": "warm",
+        "rep": 0,
+        "name": "once",
+        "counts": {
+          "instructions:u": 5328014052,
+          "page-faults:u": 18840
+        },
+        "rss_kib": 99128,
+        "faults": 19068
+      },
+      {
+        "mode": "main",
+        "visit": "warm",
+        "rep": 1,
+        "name": "zero",
+        "counts": {
+          "instructions:u": 30341347,
+          "page-faults:u": 1277
+        },
+        "rss_kib": 17436,
+        "faults": 1338
+      },
+      {
+        "mode": "main",
+        "visit": "warm",
+        "rep": 1,
+        "name": "once",
+        "counts": {
+          "instructions:u": 5328906807,
+          "page-faults:u": 19922
+        },
+        "rss_kib": 99132,
+        "faults": 19549
+      },
+      {
+        "mode": "quickjs",
+        "visit": "warm",
+        "rep": 1,
+        "name": "zero",
+        "counts": {
+          "instructions:u": 11241460,
+          "page-faults:u": 281
+        },
+        "rss_kib": 3572,
+        "faults": 311
+      },
+      {
+        "mode": "quickjs",
+        "visit": "warm",
+        "rep": 1,
+        "name": "once",
+        "counts": {
+          "instructions:u": 118444884,
+          "page-faults:u": 606
+        },
+        "rss_kib": 5088,
+        "faults": 639
+      },
+      {
+        "mode": "after-on",
+        "visit": "warm",
+        "rep": 1,
+        "name": "zero",
+        "counts": {
+          "instructions:u": 30386535,
+          "page-faults:u": 1291
+        },
+        "rss_kib": 18492,
+        "faults": 1330
+      },
+      {
+        "mode": "after-on",
+        "visit": "warm",
+        "rep": 1,
+        "name": "once",
+        "counts": {
+          "instructions:u": 306894336,
+          "page-faults:u": 6017
+        },
+        "rss_kib": 57572,
+        "faults": 6059
+      },
+      {
+        "mode": "after",
+        "visit": "warm",
+        "rep": 1,
+        "name": "zero",
+        "counts": {
+          "instructions:u": 30374506,
+          "page-faults:u": 1291
+        },
+        "rss_kib": 17628,
+        "faults": 1318
+      },
+      {
+        "mode": "after",
+        "visit": "warm",
+        "rep": 1,
+        "name": "once",
+        "counts": {
+          "instructions:u": 5340323075,
+          "page-faults:u": 19760
+        },
+        "rss_kib": 90452,
+        "faults": 19670
+      },
+      {
+        "mode": "before-on",
+        "visit": "warm",
+        "rep": 1,
+        "name": "zero",
+        "counts": {
+          "instructions:u": 30394730,
+          "page-faults:u": 1290
+        },
+        "rss_kib": 18376,
+        "faults": 1333
+      },
+      {
+        "mode": "before-on",
+        "visit": "warm",
+        "rep": 1,
+        "name": "once",
+        "counts": {
+          "instructions:u": 306816324,
+          "page-faults:u": 5992
+        },
+        "rss_kib": 56992,
+        "faults": 6034
+      },
+      {
+        "mode": "before",
+        "visit": "warm",
+        "rep": 1,
+        "name": "zero",
+        "counts": {
+          "instructions:u": 30380946,
+          "page-faults:u": 1285
+        },
+        "rss_kib": 18052,
+        "faults": 1325
+      },
+      {
+        "mode": "before",
+        "visit": "warm",
+        "rep": 1,
+        "name": "once",
+        "counts": {
+          "instructions:u": 5337842959,
+          "page-faults:u": 19898
+        },
+        "rss_kib": 95492,
+        "faults": 19608
+      },
+      {
+        "mode": "before",
+        "visit": "warm",
+        "rep": 2,
+        "name": "zero",
+        "counts": {
+          "instructions:u": 30375017,
+          "page-faults:u": 1280
+        },
+        "rss_kib": 18240,
+        "faults": 1351
+      },
+      {
+        "mode": "before",
+        "visit": "warm",
+        "rep": 2,
+        "name": "once",
+        "counts": {
+          "instructions:u": 5339191292,
+          "page-faults:u": 19543
+        },
+        "rss_kib": 95840,
+        "faults": 19328
+      },
+      {
+        "mode": "before-on",
+        "visit": "warm",
+        "rep": 2,
+        "name": "zero",
+        "counts": {
+          "instructions:u": 30408814,
+          "page-faults:u": 1290
+        },
+        "rss_kib": 17756,
+        "faults": 1325
+      },
+      {
+        "mode": "before-on",
+        "visit": "warm",
+        "rep": 2,
+        "name": "once",
+        "counts": {
+          "instructions:u": 306668868,
+          "page-faults:u": 6026
+        },
+        "rss_kib": 56656,
+        "faults": 5998
+      },
+      {
+        "mode": "after",
+        "visit": "warm",
+        "rep": 2,
+        "name": "zero",
+        "counts": {
+          "instructions:u": 30376937,
+          "page-faults:u": 1292
+        },
+        "rss_kib": 18324,
+        "faults": 1330
+      },
+      {
+        "mode": "after",
+        "visit": "warm",
+        "rep": 2,
+        "name": "once",
+        "counts": {
+          "instructions:u": 5337363334,
+          "page-faults:u": 20160
+        },
+        "rss_kib": 88452,
+        "faults": 19855
+      },
+      {
+        "mode": "after-on",
+        "visit": "warm",
+        "rep": 2,
+        "name": "zero",
+        "counts": {
+          "instructions:u": 30391746,
+          "page-faults:u": 1297
+        },
+        "rss_kib": 18668,
+        "faults": 1333
+      },
+      {
+        "mode": "after-on",
+        "visit": "warm",
+        "rep": 2,
+        "name": "once",
+        "counts": {
+          "instructions:u": 306886035,
+          "page-faults:u": 5966
+        },
+        "rss_kib": 57232,
+        "faults": 6041
+      },
+      {
+        "mode": "quickjs",
+        "visit": "warm",
+        "rep": 2,
+        "name": "zero",
+        "counts": {
+          "instructions:u": 11242819,
+          "page-faults:u": 280
+        },
+        "rss_kib": 3532,
+        "faults": 307
+      },
+      {
+        "mode": "quickjs",
+        "visit": "warm",
+        "rep": 2,
+        "name": "once",
+        "counts": {
+          "instructions:u": 118436918,
+          "page-faults:u": 609
+        },
+        "rss_kib": 4896,
+        "faults": 635
+      },
+      {
+        "mode": "main",
+        "visit": "warm",
+        "rep": 2,
+        "name": "zero",
+        "counts": {
+          "instructions:u": 30342195,
+          "page-faults:u": 1276
+        },
+        "rss_kib": 17452,
+        "faults": 1335
+      },
+      {
+        "mode": "main",
+        "visit": "warm",
+        "rep": 2,
+        "name": "once",
+        "counts": {
+          "instructions:u": 5328941128,
+          "page-faults:u": 20147
+        },
+        "rss_kib": 90692,
+        "faults": 20284
+      }
+    ],
+    "page": [
+      {
+        "mode": "before",
+        "visit": "cold",
+        "rep": 0,
+        "name": "page",
+        "counts": {
+          "instructions:u": 1152009188,
+          "page-faults:u": 10578
+        },
+        "rss_kib": 66588,
+        "faults": 11383
+      },
+      {
+        "mode": "before-on",
+        "visit": "cold",
+        "rep": 0,
+        "name": "page",
+        "counts": {
+          "instructions:u": 1152106550,
+          "page-faults:u": 10689
+        },
+        "rss_kib": 65704,
+        "faults": 11354
+      },
+      {
+        "mode": "after",
+        "visit": "cold",
+        "rep": 0,
+        "name": "page",
+        "counts": {
+          "instructions:u": 1152334449,
+          "page-faults:u": 10779
+        },
+        "rss_kib": 68628,
+        "faults": 11355
+      },
+      {
+        "mode": "after-on",
+        "visit": "cold",
+        "rep": 0,
+        "name": "page",
+        "counts": {
+          "instructions:u": 1147363469,
+          "page-faults:u": 10707
+        },
+        "rss_kib": 67400,
+        "faults": 11383
+      },
+      {
+        "mode": "quickjs",
+        "visit": "cold",
+        "rep": 0,
+        "name": "page",
+        "counts": {
+          "instructions:u": 1788681419,
+          "page-faults:u": 7859
+        },
+        "rss_kib": 32404,
+        "faults": 7888
+      },
+      {
+        "mode": "main",
+        "visit": "cold",
+        "rep": 0,
+        "name": "page",
+        "counts": {
+          "instructions:u": 1149175374,
+          "page-faults:u": 10656
+        },
+        "rss_kib": 66028,
+        "faults": 11271
+      },
+      {
+        "mode": "main",
+        "visit": "cold",
+        "rep": 1,
+        "name": "page",
+        "counts": {
+          "instructions:u": 1154004316,
+          "page-faults:u": 10684
+        },
+        "rss_kib": 66352,
+        "faults": 11266
+      },
+      {
+        "mode": "quickjs",
+        "visit": "cold",
+        "rep": 1,
+        "name": "page",
+        "counts": {
+          "instructions:u": 1788603819,
+          "page-faults:u": 7857
+        },
+        "rss_kib": 32344,
+        "faults": 7887
+      },
+      {
+        "mode": "after-on",
+        "visit": "cold",
+        "rep": 1,
+        "name": "page",
+        "counts": {
+          "instructions:u": 1151490839,
+          "page-faults:u": 10660
+        },
+        "rss_kib": 66988,
+        "faults": 11380
+      },
+      {
+        "mode": "after",
+        "visit": "cold",
+        "rep": 1,
+        "name": "page",
+        "counts": {
+          "instructions:u": 1151945763,
+          "page-faults:u": 10671
+        },
+        "rss_kib": 67284,
+        "faults": 11339
+      },
+      {
+        "mode": "before-on",
+        "visit": "cold",
+        "rep": 1,
+        "name": "page",
+        "counts": {
+          "instructions:u": 1152026012,
+          "page-faults:u": 10694
+        },
+        "rss_kib": 66304,
+        "faults": 11368
+      },
+      {
+        "mode": "before",
+        "visit": "cold",
+        "rep": 1,
+        "name": "page",
+        "counts": {
+          "instructions:u": 1147266123,
+          "page-faults:u": 10699
+        },
+        "rss_kib": 66768,
+        "faults": 11341
+      },
+      {
+        "mode": "before",
+        "visit": "cold",
+        "rep": 2,
+        "name": "page",
+        "counts": {
+          "instructions:u": 1152075474,
+          "page-faults:u": 10702
+        },
+        "rss_kib": 66544,
+        "faults": 11394
+      },
+      {
+        "mode": "before-on",
+        "visit": "cold",
+        "rep": 2,
+        "name": "page",
+        "counts": {
+          "instructions:u": 1152136521,
+          "page-faults:u": 10698
+        },
+        "rss_kib": 66232,
+        "faults": 11377
+      },
+      {
+        "mode": "after",
+        "visit": "cold",
+        "rep": 2,
+        "name": "page",
+        "counts": {
+          "instructions:u": 1147289907,
+          "page-faults:u": 10682
+        },
+        "rss_kib": 67212,
+        "faults": 11358
+      },
+      {
+        "mode": "after-on",
+        "visit": "cold",
+        "rep": 2,
+        "name": "page",
+        "counts": {
+          "instructions:u": 1151746317,
+          "page-faults:u": 10651
+        },
+        "rss_kib": 67640,
+        "faults": 11374
+      },
+      {
+        "mode": "quickjs",
+        "visit": "cold",
+        "rep": 2,
+        "name": "page",
+        "counts": {
+          "instructions:u": 1788644248,
+          "page-faults:u": 7873
+        },
+        "rss_kib": 32152,
+        "faults": 7887
+      },
+      {
+        "mode": "main",
+        "visit": "cold",
+        "rep": 2,
+        "name": "page",
+        "counts": {
+          "instructions:u": 1149587549,
+          "page-faults:u": 10681
+        },
+        "rss_kib": 67136,
+        "faults": 11386
+      },
+      {
+        "mode": "before",
+        "visit": "warm",
+        "rep": 0,
+        "name": "page",
+        "counts": {
+          "instructions:u": 343483081,
+          "page-faults:u": 7404
+        },
+        "rss_kib": 73412,
+        "faults": 9624
+      },
+      {
+        "mode": "before-on",
+        "visit": "warm",
+        "rep": 0,
+        "name": "page",
+        "counts": {
+          "instructions:u": 343523370,
+          "page-faults:u": 7388
+        },
+        "rss_kib": 74392,
+        "faults": 9646
+      },
+      {
+        "mode": "after",
+        "visit": "warm",
+        "rep": 0,
+        "name": "page",
+        "counts": {
+          "instructions:u": 338726972,
+          "page-faults:u": 7408
+        },
+        "rss_kib": 74320,
+        "faults": 9632
+      },
+      {
+        "mode": "after-on",
+        "visit": "warm",
+        "rep": 0,
+        "name": "page",
+        "counts": {
+          "instructions:u": 343549935,
+          "page-faults:u": 7405
+        },
+        "rss_kib": 74268,
+        "faults": 9620
+      },
+      {
+        "mode": "quickjs",
+        "visit": "warm",
+        "rep": 0,
+        "name": "page",
+        "counts": {
+          "instructions:u": 1788627128,
+          "page-faults:u": 7861
+        },
+        "rss_kib": 32268,
+        "faults": 7886
+      },
+      {
+        "mode": "main",
+        "visit": "warm",
+        "rep": 0,
+        "name": "page",
+        "counts": {
+          "instructions:u": 338795842,
+          "page-faults:u": 7333
+        },
+        "rss_kib": 76440,
+        "faults": 9570
+      },
+      {
+        "mode": "main",
+        "visit": "warm",
+        "rep": 1,
+        "name": "page",
+        "counts": {
+          "instructions:u": 343612550,
+          "page-faults:u": 7354
+        },
+        "rss_kib": 74660,
+        "faults": 9573
+      },
+      {
+        "mode": "quickjs",
+        "visit": "warm",
+        "rep": 1,
+        "name": "page",
+        "counts": {
+          "instructions:u": 1788690927,
+          "page-faults:u": 7859
+        },
+        "rss_kib": 32272,
+        "faults": 7888
+      },
+      {
+        "mode": "after-on",
+        "visit": "warm",
+        "rep": 1,
+        "name": "page",
+        "counts": {
+          "instructions:u": 343480008,
+          "page-faults:u": 7407
+        },
+        "rss_kib": 74716,
+        "faults": 9615
+      },
+      {
+        "mode": "after",
+        "visit": "warm",
+        "rep": 1,
+        "name": "page",
+        "counts": {
+          "instructions:u": 343565109,
+          "page-faults:u": 7421
+        },
+        "rss_kib": 74348,
+        "faults": 9620
+      },
+      {
+        "mode": "before-on",
+        "visit": "warm",
+        "rep": 1,
+        "name": "page",
+        "counts": {
+          "instructions:u": 343520031,
+          "page-faults:u": 7369
+        },
+        "rss_kib": 74052,
+        "faults": 9615
+      },
+      {
+        "mode": "before",
+        "visit": "warm",
+        "rep": 1,
+        "name": "page",
+        "counts": {
+          "instructions:u": 343501619,
+          "page-faults:u": 7408
+        },
+        "rss_kib": 73344,
+        "faults": 9651
+      },
+      {
+        "mode": "before",
+        "visit": "warm",
+        "rep": 2,
+        "name": "page",
+        "counts": {
+          "instructions:u": 343530438,
+          "page-faults:u": 7392
+        },
+        "rss_kib": 73636,
+        "faults": 9652
+      },
+      {
+        "mode": "before-on",
+        "visit": "warm",
+        "rep": 2,
+        "name": "page",
+        "counts": {
+          "instructions:u": 338684086,
+          "page-faults:u": 7385
+        },
+        "rss_kib": 74100,
+        "faults": 9617
+      },
+      {
+        "mode": "after",
+        "visit": "warm",
+        "rep": 2,
+        "name": "page",
+        "counts": {
+          "instructions:u": 343503354,
+          "page-faults:u": 7397
+        },
+        "rss_kib": 74176,
+        "faults": 9621
+      },
+      {
+        "mode": "after-on",
+        "visit": "warm",
+        "rep": 2,
+        "name": "page",
+        "counts": {
+          "instructions:u": 343506813,
+          "page-faults:u": 7402
+        },
+        "rss_kib": 74312,
+        "faults": 9628
+      },
+      {
+        "mode": "quickjs",
+        "visit": "warm",
+        "rep": 2,
+        "name": "page",
+        "counts": {
+          "instructions:u": 1788616039,
+          "page-faults:u": 7857
+        },
+        "rss_kib": 32336,
+        "faults": 7889
+      },
+      {
+        "mode": "main",
+        "visit": "warm",
+        "rep": 2,
+        "name": "page",
+        "counts": {
+          "instructions:u": 343677256,
+          "page-faults:u": 7347
+        },
+        "rss_kib": 75864,
+        "faults": 9575
+      }
+    ],
+    "floor": [
+      {
+        "mode": "before",
+        "visit": "cold",
+        "rep": 0,
+        "name": "floor",
+        "counts": {
+          "instructions:u": 101711314,
+          "page-faults:u": 2895
+        },
+        "rss_kib": 41800,
+        "faults": 2918
+      },
+      {
+        "mode": "before-on",
+        "visit": "cold",
+        "rep": 0,
+        "name": "floor",
+        "counts": {
+          "instructions:u": 101795035,
+          "page-faults:u": 2891
+        },
+        "rss_kib": 41756,
+        "faults": 2919
+      },
+      {
+        "mode": "after",
+        "visit": "cold",
+        "rep": 0,
+        "name": "floor",
+        "counts": {
+          "instructions:u": 101733776,
+          "page-faults:u": 2869
+        },
+        "rss_kib": 42952,
+        "faults": 2898
+      },
+      {
+        "mode": "after-on",
+        "visit": "cold",
+        "rep": 0,
+        "name": "floor",
+        "counts": {
+          "instructions:u": 101772309,
+          "page-faults:u": 2868
+        },
+        "rss_kib": 42920,
+        "faults": 2898
+      },
+      {
+        "mode": "quickjs",
+        "visit": "cold",
+        "rep": 0,
+        "name": "floor",
+        "counts": {
+          "instructions:u": 2093514,
+          "page-faults:u": 200
+        },
+        "rss_kib": 3232,
+        "faults": 228
+      },
+      {
+        "mode": "main",
+        "visit": "cold",
+        "rep": 0,
+        "name": "floor",
+        "counts": {
+          "instructions:u": 101315736,
+          "page-faults:u": 2886
+        },
+        "rss_kib": 41468,
+        "faults": 2914
+      },
+      {
+        "mode": "main",
+        "visit": "cold",
+        "rep": 1,
+        "name": "floor",
+        "counts": {
+          "instructions:u": 101283669,
+          "page-faults:u": 2876
+        },
+        "rss_kib": 41604,
+        "faults": 2901
+      },
+      {
+        "mode": "quickjs",
+        "visit": "cold",
+        "rep": 1,
+        "name": "floor",
+        "counts": {
+          "instructions:u": 2093170,
+          "page-faults:u": 198
+        },
+        "rss_kib": 3364,
+        "faults": 228
+      },
+      {
+        "mode": "after-on",
+        "visit": "cold",
+        "rep": 1,
+        "name": "floor",
+        "counts": {
+          "instructions:u": 101831013,
+          "page-faults:u": 2865
+        },
+        "rss_kib": 43136,
+        "faults": 2898
+      },
+      {
+        "mode": "after",
+        "visit": "cold",
+        "rep": 1,
+        "name": "floor",
+        "counts": {
+          "instructions:u": 101789935,
+          "page-faults:u": 2872
+        },
+        "rss_kib": 42984,
+        "faults": 2903
+      },
+      {
+        "mode": "before-on",
+        "visit": "cold",
+        "rep": 1,
+        "name": "floor",
+        "counts": {
+          "instructions:u": 101832692,
+          "page-faults:u": 2893
+        },
+        "rss_kib": 41920,
+        "faults": 2923
+      },
+      {
+        "mode": "before",
+        "visit": "cold",
+        "rep": 1,
+        "name": "floor",
+        "counts": {
+          "instructions:u": 101763334,
+          "page-faults:u": 2887
+        },
+        "rss_kib": 41808,
+        "faults": 2917
+      },
+      {
+        "mode": "before",
+        "visit": "cold",
+        "rep": 2,
+        "name": "floor",
+        "counts": {
+          "instructions:u": 101781452,
+          "page-faults:u": 2895
+        },
+        "rss_kib": 41728,
+        "faults": 2916
+      },
+      {
+        "mode": "before-on",
+        "visit": "cold",
+        "rep": 2,
+        "name": "floor",
+        "counts": {
+          "instructions:u": 101831182,
+          "page-faults:u": 2892
+        },
+        "rss_kib": 42064,
+        "faults": 2923
+      },
+      {
+        "mode": "after",
+        "visit": "cold",
+        "rep": 2,
+        "name": "floor",
+        "counts": {
+          "instructions:u": 101852336,
+          "page-faults:u": 2876
+        },
+        "rss_kib": 42972,
+        "faults": 2889
+      },
+      {
+        "mode": "after-on",
+        "visit": "cold",
+        "rep": 2,
+        "name": "floor",
+        "counts": {
+          "instructions:u": 101811485,
+          "page-faults:u": 2868
+        },
+        "rss_kib": 43040,
+        "faults": 2897
+      },
+      {
+        "mode": "quickjs",
+        "visit": "cold",
+        "rep": 2,
+        "name": "floor",
+        "counts": {
+          "instructions:u": 2092934,
+          "page-faults:u": 202
+        },
+        "rss_kib": 3064,
+        "faults": 227
+      },
+      {
+        "mode": "main",
+        "visit": "cold",
+        "rep": 2,
+        "name": "floor",
+        "counts": {
+          "instructions:u": 101301406,
+          "page-faults:u": 2887
+        },
+        "rss_kib": 41584,
+        "faults": 2909
+      },
+      {
+        "mode": "before",
+        "visit": "warm",
+        "rep": 0,
+        "name": "floor",
+        "counts": {
+          "instructions:u": 26387172,
+          "page-faults:u": 1165
+        },
+        "rss_kib": 15916,
+        "faults": 1164
+      },
+      {
+        "mode": "before-on",
+        "visit": "warm",
+        "rep": 0,
+        "name": "floor",
+        "counts": {
+          "instructions:u": 26400905,
+          "page-faults:u": 1164
+        },
+        "rss_kib": 16536,
+        "faults": 1166
+      },
+      {
+        "mode": "after",
+        "visit": "warm",
+        "rep": 0,
+        "name": "floor",
+        "counts": {
+          "instructions:u": 26388911,
+          "page-faults:u": 1164
+        },
+        "rss_kib": 16632,
+        "faults": 1158
+      },
+      {
+        "mode": "after-on",
+        "visit": "warm",
+        "rep": 0,
+        "name": "floor",
+        "counts": {
+          "instructions:u": 26414359,
+          "page-faults:u": 1163
+        },
+        "rss_kib": 17488,
+        "faults": 1175
+      },
+      {
+        "mode": "quickjs",
+        "visit": "warm",
+        "rep": 0,
+        "name": "floor",
+        "counts": {
+          "instructions:u": 2094788,
+          "page-faults:u": 198
+        },
+        "rss_kib": 3284,
+        "faults": 226
+      },
+      {
+        "mode": "main",
+        "visit": "warm",
+        "rep": 0,
+        "name": "floor",
+        "counts": {
+          "instructions:u": 26332399,
+          "page-faults:u": 1131
+        },
+        "rss_kib": 21752,
+        "faults": 1157
+      },
+      {
+        "mode": "main",
+        "visit": "warm",
+        "rep": 1,
+        "name": "floor",
+        "counts": {
+          "instructions:u": 26340251,
+          "page-faults:u": 1133
+        },
+        "rss_kib": 21896,
+        "faults": 1155
+      },
+      {
+        "mode": "quickjs",
+        "visit": "warm",
+        "rep": 1,
+        "name": "floor",
+        "counts": {
+          "instructions:u": 2093370,
+          "page-faults:u": 200
+        },
+        "rss_kib": 3052,
+        "faults": 226
+      },
+      {
+        "mode": "after-on",
+        "visit": "warm",
+        "rep": 1,
+        "name": "floor",
+        "counts": {
+          "instructions:u": 26399232,
+          "page-faults:u": 1158
+        },
+        "rss_kib": 16672,
+        "faults": 1191
+      },
+      {
+        "mode": "after",
+        "visit": "warm",
+        "rep": 1,
+        "name": "floor",
+        "counts": {
+          "instructions:u": 26386691,
+          "page-faults:u": 1160
+        },
+        "rss_kib": 16728,
+        "faults": 1188
+      },
+      {
+        "mode": "before-on",
+        "visit": "warm",
+        "rep": 1,
+        "name": "floor",
+        "counts": {
+          "instructions:u": 26403362,
+          "page-faults:u": 1162
+        },
+        "rss_kib": 16148,
+        "faults": 1192
+      },
+      {
+        "mode": "before",
+        "visit": "warm",
+        "rep": 1,
+        "name": "floor",
+        "counts": {
+          "instructions:u": 26386797,
+          "page-faults:u": 1160
+        },
+        "rss_kib": 16324,
+        "faults": 1185
+      },
+      {
+        "mode": "before",
+        "visit": "warm",
+        "rep": 2,
+        "name": "floor",
+        "counts": {
+          "instructions:u": 26389176,
+          "page-faults:u": 1156
+        },
+        "rss_kib": 16324,
+        "faults": 1182
+      },
+      {
+        "mode": "before-on",
+        "visit": "warm",
+        "rep": 2,
+        "name": "floor",
+        "counts": {
+          "instructions:u": 26406177,
+          "page-faults:u": 1162
+        },
+        "rss_kib": 16852,
+        "faults": 1192
+      },
+      {
+        "mode": "after",
+        "visit": "warm",
+        "rep": 2,
+        "name": "floor",
+        "counts": {
+          "instructions:u": 26389020,
+          "page-faults:u": 1161
+        },
+        "rss_kib": 16344,
+        "faults": 1186
+      },
+      {
+        "mode": "after-on",
+        "visit": "warm",
+        "rep": 2,
+        "name": "floor",
+        "counts": {
+          "instructions:u": 26400695,
+          "page-faults:u": 1161
+        },
+        "rss_kib": 16660,
+        "faults": 1186
+      },
+      {
+        "mode": "quickjs",
+        "visit": "warm",
+        "rep": 2,
+        "name": "floor",
+        "counts": {
+          "instructions:u": 2092935,
+          "page-faults:u": 200
+        },
+        "rss_kib": 3368,
+        "faults": 228
+      },
+      {
+        "mode": "main",
+        "visit": "warm",
+        "rep": 2,
+        "name": "floor",
+        "counts": {
+          "instructions:u": 26335651,
+          "page-faults:u": 1131
+        },
+        "rss_kib": 21972,
+        "faults": 1154
+      }
+    ],
+    "json": [
+      {
+        "mode": "before",
+        "visit": "cold",
+        "rep": 0,
+        "name": "json-template",
+        "counts": {
+          "instructions:u": 5066057519,
+          "page-faults:u": 5268
+        },
+        "rss_kib": 53268,
+        "faults": 5286
+      },
+      {
+        "mode": "before-on",
+        "visit": "cold",
+        "rep": 0,
+        "name": "json-template",
+        "counts": {
+          "instructions:u": 244461972,
+          "page-faults:u": 3570
+        },
+        "rss_kib": 46224,
+        "faults": 3601
+      },
+      {
+        "mode": "after",
+        "visit": "cold",
+        "rep": 0,
+        "name": "json-template",
+        "counts": {
+          "instructions:u": 5065808302,
+          "page-faults:u": 5222
+        },
+        "rss_kib": 54496,
+        "faults": 5338
+      },
+      {
+        "mode": "after-on",
+        "visit": "cold",
+        "rep": 0,
+        "name": "json-template",
+        "counts": {
+          "instructions:u": 244923722,
+          "page-faults:u": 3554
+        },
+        "rss_kib": 47668,
+        "faults": 3593
+      },
+      {
+        "mode": "quickjs",
+        "visit": "cold",
+        "rep": 0,
+        "name": "json-template",
+        "counts": {
+          "instructions:u": 66731728,
+          "page-faults:u": 217
+        },
+        "rss_kib": 3404,
+        "faults": 248
+      },
+      {
+        "mode": "main",
+        "visit": "cold",
+        "rep": 0,
+        "name": "json-template",
+        "counts": {
+          "instructions:u": 5017937660,
+          "page-faults:u": 5248
+        },
+        "rss_kib": 53352,
+        "faults": 5334
+      },
+      {
+        "mode": "main",
+        "visit": "cold",
+        "rep": 1,
+        "name": "json-template",
+        "counts": {
+          "instructions:u": 5018352238,
+          "page-faults:u": 5259
+        },
+        "rss_kib": 53448,
+        "faults": 5313
+      },
+      {
+        "mode": "quickjs",
+        "visit": "cold",
+        "rep": 1,
+        "name": "json-template",
+        "counts": {
+          "instructions:u": 66732487,
+          "page-faults:u": 218
+        },
+        "rss_kib": 3280,
+        "faults": 248
+      },
+      {
+        "mode": "after-on",
+        "visit": "cold",
+        "rep": 1,
+        "name": "json-template",
+        "counts": {
+          "instructions:u": 244685200,
+          "page-faults:u": 3561
+        },
+        "rss_kib": 47592,
+        "faults": 3581
+      },
+      {
+        "mode": "after",
+        "visit": "cold",
+        "rep": 1,
+        "name": "json-template",
+        "counts": {
+          "instructions:u": 5066155188,
+          "page-faults:u": 5262
+        },
+        "rss_kib": 54460,
+        "faults": 5200
+      },
+      {
+        "mode": "before-on",
+        "visit": "cold",
+        "rep": 1,
+        "name": "json-template",
+        "counts": {
+          "instructions:u": 244740750,
+          "page-faults:u": 3596
+        },
+        "rss_kib": 46572,
+        "faults": 3617
+      },
+      {
+        "mode": "before",
+        "visit": "cold",
+        "rep": 1,
+        "name": "json-template",
+        "counts": {
+          "instructions:u": 5066295665,
+          "page-faults:u": 5313
+        },
+        "rss_kib": 53196,
+        "faults": 5246
+      },
+      {
+        "mode": "before",
+        "visit": "cold",
+        "rep": 2,
+        "name": "json-template",
+        "counts": {
+          "instructions:u": 5067578976,
+          "page-faults:u": 5232
+        },
+        "rss_kib": 53672,
+        "faults": 5291
+      },
+      {
+        "mode": "before-on",
+        "visit": "cold",
+        "rep": 2,
+        "name": "json-template",
+        "counts": {
+          "instructions:u": 244553253,
+          "page-faults:u": 3566
+        },
+        "rss_kib": 46936,
+        "faults": 3610
+      },
+      {
+        "mode": "after",
+        "visit": "cold",
+        "rep": 2,
+        "name": "json-template",
+        "counts": {
+          "instructions:u": 5069341811,
+          "page-faults:u": 5211
+        },
+        "rss_kib": 53892,
+        "faults": 5217
+      },
+      {
+        "mode": "after-on",
+        "visit": "cold",
+        "rep": 2,
+        "name": "json-template",
+        "counts": {
+          "instructions:u": 244842596,
+          "page-faults:u": 3557
+        },
+        "rss_kib": 47748,
+        "faults": 3583
+      },
+      {
+        "mode": "quickjs",
+        "visit": "cold",
+        "rep": 2,
+        "name": "json-template",
+        "counts": {
+          "instructions:u": 66729999,
+          "page-faults:u": 218
+        },
+        "rss_kib": 3396,
+        "faults": 246
+      },
+      {
+        "mode": "main",
+        "visit": "cold",
+        "rep": 2,
+        "name": "json-template",
+        "counts": {
+          "instructions:u": 5023160715,
+          "page-faults:u": 5279
+        },
+        "rss_kib": 53192,
+        "faults": 5317
+      },
+      {
+        "mode": "before",
+        "visit": "warm",
+        "rep": 0,
+        "name": "json-template",
+        "counts": {
+          "instructions:u": 4971041906,
+          "page-faults:u": 5479
+        },
+        "rss_kib": 49516,
+        "faults": 5227
+      },
+      {
+        "mode": "before-on",
+        "visit": "warm",
+        "rep": 0,
+        "name": "json-template",
+        "counts": {
+          "instructions:u": 110426515,
+          "page-faults:u": 1767
+        },
+        "rss_kib": 23580,
+        "faults": 1780
+      },
+      {
+        "mode": "after",
+        "visit": "warm",
+        "rep": 0,
+        "name": "json-template",
+        "counts": {
+          "instructions:u": 4970621013,
+          "page-faults:u": 5136
+        },
+        "rss_kib": 50404,
+        "faults": 5759
+      },
+      {
+        "mode": "after-on",
+        "visit": "warm",
+        "rep": 0,
+        "name": "json-template",
+        "counts": {
+          "instructions:u": 110661813,
+          "page-faults:u": 1782
+        },
+        "rss_kib": 23948,
+        "faults": 1787
+      },
+      {
+        "mode": "quickjs",
+        "visit": "warm",
+        "rep": 0,
+        "name": "json-template",
+        "counts": {
+          "instructions:u": 66732113,
+          "page-faults:u": 218
+        },
+        "rss_kib": 3340,
+        "faults": 246
+      },
+      {
+        "mode": "main",
+        "visit": "warm",
+        "rep": 0,
+        "name": "json-template",
+        "counts": {
+          "instructions:u": 4921614649,
+          "page-faults:u": 5185
+        },
+        "rss_kib": 53444,
+        "faults": 5131
+      },
+      {
+        "mode": "main",
+        "visit": "warm",
+        "rep": 1,
+        "name": "json-template",
+        "counts": {
+          "instructions:u": 4920320487,
+          "page-faults:u": 5221
+        },
+        "rss_kib": 53984,
+        "faults": 5140
+      },
+      {
+        "mode": "quickjs",
+        "visit": "warm",
+        "rep": 1,
+        "name": "json-template",
+        "counts": {
+          "instructions:u": 66731524,
+          "page-faults:u": 217
+        },
+        "rss_kib": 3368,
+        "faults": 245
+      },
+      {
+        "mode": "after-on",
+        "visit": "warm",
+        "rep": 1,
+        "name": "json-template",
+        "counts": {
+          "instructions:u": 110656679,
+          "page-faults:u": 1779
+        },
+        "rss_kib": 24328,
+        "faults": 1785
+      },
+      {
+        "mode": "after",
+        "visit": "warm",
+        "rep": 1,
+        "name": "json-template",
+        "counts": {
+          "instructions:u": 4970585741,
+          "page-faults:u": 5264
+        },
+        "rss_kib": 50400,
+        "faults": 5250
+      },
+      {
+        "mode": "before-on",
+        "visit": "warm",
+        "rep": 1,
+        "name": "json-template",
+        "counts": {
+          "instructions:u": 110484542,
+          "page-faults:u": 1778
+        },
+        "rss_kib": 24052,
+        "faults": 1785
+      },
+      {
+        "mode": "before",
+        "visit": "warm",
+        "rep": 1,
+        "name": "json-template",
+        "counts": {
+          "instructions:u": 4970135894,
+          "page-faults:u": 5252
+        },
+        "rss_kib": 50484,
+        "faults": 5248
+      },
+      {
+        "mode": "before",
+        "visit": "warm",
+        "rep": 2,
+        "name": "json-template",
+        "counts": {
+          "instructions:u": 4970490948,
+          "page-faults:u": 5327
+        },
+        "rss_kib": 49552,
+        "faults": 5230
+      },
+      {
+        "mode": "before-on",
+        "visit": "warm",
+        "rep": 2,
+        "name": "json-template",
+        "counts": {
+          "instructions:u": 110486806,
+          "page-faults:u": 1784
+        },
+        "rss_kib": 23304,
+        "faults": 1805
+      },
+      {
+        "mode": "after",
+        "visit": "warm",
+        "rep": 2,
+        "name": "json-template",
+        "counts": {
+          "instructions:u": 4965105791,
+          "page-faults:u": 5175
+        },
+        "rss_kib": 50524,
+        "faults": 5193
+      },
+      {
+        "mode": "after-on",
+        "visit": "warm",
+        "rep": 2,
+        "name": "json-template",
+        "counts": {
+          "instructions:u": 110686525,
+          "page-faults:u": 1776
+        },
+        "rss_kib": 23784,
+        "faults": 1781
+      },
+      {
+        "mode": "quickjs",
+        "visit": "warm",
+        "rep": 2,
+        "name": "json-template",
+        "counts": {
+          "instructions:u": 66732459,
+          "page-faults:u": 218
+        },
+        "rss_kib": 3324,
+        "faults": 245
+      },
+      {
+        "mode": "main",
+        "visit": "warm",
+        "rep": 2,
+        "name": "json-template",
+        "counts": {
+          "instructions:u": 4919360577,
+          "page-faults:u": 5149
+        },
+        "rss_kib": 53144,
+        "faults": 5150
+      }
+    ],
+    "scores": [
+      {
+        "mode": "before",
+        "visit": "cold",
+        "rep": 0,
+        "name": "code-load",
+        "rss_kib": 135872,
+        "faults": 88671,
+        "scores": {
+          "CodeLoad": 289.0
+        }
+      },
+      {
+        "mode": "before-on",
+        "visit": "cold",
+        "rep": 0,
+        "name": "code-load",
+        "rss_kib": 97380,
+        "faults": 17008,
+        "scores": {
+          "CodeLoad": 3383.0
+        }
+      },
+      {
+        "mode": "after",
+        "visit": "cold",
+        "rep": 0,
+        "name": "code-load",
+        "rss_kib": 136384,
+        "faults": 77832,
+        "scores": {
+          "CodeLoad": 323.0
+        }
+      },
+      {
+        "mode": "after-on",
+        "visit": "cold",
+        "rep": 0,
+        "name": "code-load",
+        "rss_kib": 101364,
+        "faults": 16694,
+        "scores": {
+          "CodeLoad": 3612.0
+        }
+      },
+      {
+        "mode": "quickjs",
+        "visit": "cold",
+        "rep": 0,
+        "name": "code-load",
+        "rss_kib": 83820,
+        "faults": 21923,
+        "scores": {
+          "CodeLoad": 18913.0
+        }
+      },
+      {
+        "mode": "main",
+        "visit": "cold",
+        "rep": 0,
+        "name": "code-load",
+        "rss_kib": 134400,
+        "faults": 81595,
+        "scores": {
+          "CodeLoad": 352.0
+        }
+      },
+      {
+        "mode": "main",
+        "visit": "cold",
+        "rep": 1,
+        "name": "code-load",
+        "rss_kib": 136664,
+        "faults": 84921,
+        "scores": {
+          "CodeLoad": 326.0
+        }
+      },
+      {
+        "mode": "quickjs",
+        "visit": "cold",
+        "rep": 1,
+        "name": "code-load",
+        "rss_kib": 73496,
+        "faults": 19197,
+        "scores": {
+          "CodeLoad": 16827.0
+        }
+      },
+      {
+        "mode": "after-on",
+        "visit": "cold",
+        "rep": 1,
+        "name": "code-load",
+        "rss_kib": 98704,
+        "faults": 15978,
+        "scores": {
+          "CodeLoad": 3304.0
+        }
+      },
+      {
+        "mode": "after",
+        "visit": "cold",
+        "rep": 1,
+        "name": "code-load",
+        "rss_kib": 138796,
+        "faults": 88631,
+        "scores": {
+          "CodeLoad": 321.0
+        }
+      },
+      {
+        "mode": "before-on",
+        "visit": "cold",
+        "rep": 1,
+        "name": "code-load",
+        "rss_kib": 101012,
+        "faults": 17351,
+        "scores": {
+          "CodeLoad": 3776.0
+        }
+      },
+      {
+        "mode": "before",
+        "visit": "cold",
+        "rep": 1,
+        "name": "code-load",
+        "rss_kib": 133820,
+        "faults": 80989,
+        "scores": {
+          "CodeLoad": 333.0
+        }
+      },
+      {
+        "mode": "before",
+        "visit": "cold",
+        "rep": 2,
+        "name": "code-load",
+        "rss_kib": 133932,
+        "faults": 86658,
+        "scores": {
+          "CodeLoad": 322.0
+        }
+      },
+      {
+        "mode": "before-on",
+        "visit": "cold",
+        "rep": 2,
+        "name": "code-load",
+        "rss_kib": 98212,
+        "faults": 16281,
+        "scores": {
+          "CodeLoad": 3415.0
+        }
+      },
+      {
+        "mode": "after",
+        "visit": "cold",
+        "rep": 2,
+        "name": "code-load",
+        "rss_kib": 136448,
+        "faults": 72921,
+        "scores": {
+          "CodeLoad": 324.0
+        }
+      },
+      {
+        "mode": "after-on",
+        "visit": "cold",
+        "rep": 2,
+        "name": "code-load",
+        "rss_kib": 99244,
+        "faults": 16171,
+        "scores": {
+          "CodeLoad": 3390.0
+        }
+      },
+      {
+        "mode": "quickjs",
+        "visit": "cold",
+        "rep": 2,
+        "name": "code-load",
+        "rss_kib": 75352,
+        "faults": 19663,
+        "scores": {
+          "CodeLoad": 16187.0
+        }
+      },
+      {
+        "mode": "main",
+        "visit": "cold",
+        "rep": 2,
+        "name": "code-load",
+        "rss_kib": 133252,
+        "faults": 90641,
+        "scores": {
+          "CodeLoad": 315.0
+        }
+      },
+      {
+        "mode": "before",
+        "visit": "warm",
+        "rep": 0,
+        "name": "code-load",
+        "rss_kib": 134220,
+        "faults": 75522,
+        "scores": {
+          "CodeLoad": 316.0
+        }
+      },
+      {
+        "mode": "before-on",
+        "visit": "warm",
+        "rep": 0,
+        "name": "code-load",
+        "rss_kib": 94124,
+        "faults": 16157,
+        "scores": {
+          "CodeLoad": 3324.0
+        }
+      },
+      {
+        "mode": "after",
+        "visit": "warm",
+        "rep": 0,
+        "name": "code-load",
+        "rss_kib": 137992,
+        "faults": 85662,
+        "scores": {
+          "CodeLoad": 314.0
+        }
+      },
+      {
+        "mode": "after-on",
+        "visit": "warm",
+        "rep": 0,
+        "name": "code-load",
+        "rss_kib": 96768,
+        "faults": 16143,
+        "scores": {
+          "CodeLoad": 3555.0
+        }
+      },
+      {
+        "mode": "quickjs",
+        "visit": "warm",
+        "rep": 0,
+        "name": "code-load",
+        "rss_kib": 78636,
+        "faults": 20539,
+        "scores": {
+          "CodeLoad": 18768.0
+        }
+      },
+      {
+        "mode": "main",
+        "visit": "warm",
+        "rep": 0,
+        "name": "code-load",
+        "rss_kib": 131564,
+        "faults": 79999,
+        "scores": {
+          "CodeLoad": 310.0
+        }
+      },
+      {
+        "mode": "main",
+        "visit": "warm",
+        "rep": 1,
+        "name": "code-load",
+        "rss_kib": 139928,
+        "faults": 80924,
+        "scores": {
+          "CodeLoad": 319.0
+        }
+      },
+      {
+        "mode": "quickjs",
+        "visit": "warm",
+        "rep": 1,
+        "name": "code-load",
+        "rss_kib": 78892,
+        "faults": 20538,
+        "scores": {
+          "CodeLoad": 18019.0
+        }
+      },
+      {
+        "mode": "after-on",
+        "visit": "warm",
+        "rep": 1,
+        "name": "code-load",
+        "rss_kib": 96660,
+        "faults": 16405,
+        "scores": {
+          "CodeLoad": 3475.0
+        }
+      },
+      {
+        "mode": "after",
+        "visit": "warm",
+        "rep": 1,
+        "name": "code-load",
+        "rss_kib": 136244,
+        "faults": 84060,
+        "scores": {
+          "CodeLoad": 322.0
+        }
+      },
+      {
+        "mode": "before-on",
+        "visit": "warm",
+        "rep": 1,
+        "name": "code-load",
+        "rss_kib": 96472,
+        "faults": 16211,
+        "scores": {
+          "CodeLoad": 3660.0
+        }
+      },
+      {
+        "mode": "before",
+        "visit": "warm",
+        "rep": 1,
+        "name": "code-load",
+        "rss_kib": 129680,
+        "faults": 85568,
+        "scores": {
+          "CodeLoad": 314.0
+        }
+      },
+      {
+        "mode": "before",
+        "visit": "warm",
+        "rep": 2,
+        "name": "code-load",
+        "rss_kib": 133316,
+        "faults": 97593,
+        "scores": {
+          "CodeLoad": 329.0
+        }
+      },
+      {
+        "mode": "before-on",
+        "visit": "warm",
+        "rep": 2,
+        "name": "code-load",
+        "rss_kib": 94552,
+        "faults": 16188,
+        "scores": {
+          "CodeLoad": 3404.0
+        }
+      },
+      {
+        "mode": "after",
+        "visit": "warm",
+        "rep": 2,
+        "name": "code-load",
+        "rss_kib": 132392,
+        "faults": 76954,
+        "scores": {
+          "CodeLoad": 321.0
+        }
+      },
+      {
+        "mode": "after-on",
+        "visit": "warm",
+        "rep": 2,
+        "name": "code-load",
+        "rss_kib": 96200,
+        "faults": 16269,
+        "scores": {
+          "CodeLoad": 3412.0
+        }
+      },
+      {
+        "mode": "quickjs",
+        "visit": "warm",
+        "rep": 2,
+        "name": "code-load",
+        "rss_kib": 78380,
+        "faults": 20393,
+        "scores": {
+          "CodeLoad": 18555.0
+        }
+      },
+      {
+        "mode": "main",
+        "visit": "warm",
+        "rep": 2,
+        "name": "code-load",
+        "rss_kib": 129196,
+        "faults": 95346,
+        "scores": {
+          "CodeLoad": 333.0
+        }
+      }
+    ],
+    "latency": [
+      {
+        "mode": "before",
+        "visit": "cold",
+        "rep": 0,
+        "name": "dynamic-unused",
+        "rss_kib": 56416,
+        "faults": 6236,
+        "stdout": "eval create ms: 35\neval result: -179591076\neval first ms: 0\nFunction create ms: 29\nFunction result: -179591076\nFunction first ms: 0\n"
+      },
+      {
+        "mode": "before",
+        "visit": "cold",
+        "rep": 0,
+        "name": "first-call",
+        "rss_kib": 115152,
+        "faults": 21473,
+        "stdout": "Closure first ms: 36\nClosure second ms: 35\njQuery first ms: 522\njQuery second ms: 500\n"
+      },
+      {
+        "mode": "before-on",
+        "visit": "cold",
+        "rep": 0,
+        "name": "dynamic-unused",
+        "rss_kib": 45008,
+        "faults": 3395,
+        "stdout": "eval create ms: 4\neval result: -179591076\neval first ms: 0\nFunction create ms: 0\nFunction result: -179591076\nFunction first ms: 1\n"
+      },
+      {
+        "mode": "before-on",
+        "visit": "cold",
+        "rep": 0,
+        "name": "first-call",
+        "rss_kib": 64284,
+        "faults": 7450,
+        "stdout": "Closure first ms: 9\nClosure second ms: 8\njQuery first ms: 25\njQuery second ms: 21\n"
+      },
+      {
+        "mode": "after",
+        "visit": "cold",
+        "rep": 0,
+        "name": "dynamic-unused",
+        "rss_kib": 57500,
+        "faults": 6220,
+        "stdout": "eval create ms: 35\neval result: -179591076\neval first ms: 0\nFunction create ms: 28\nFunction result: -179591076\nFunction first ms: 0\n"
+      },
+      {
+        "mode": "after",
+        "visit": "cold",
+        "rep": 0,
+        "name": "first-call",
+        "rss_kib": 116056,
+        "faults": 21207,
+        "stdout": "Closure first ms: 35\nClosure second ms: 35\njQuery first ms: 509\njQuery second ms: 491\n"
+      },
+      {
+        "mode": "after-on",
+        "visit": "cold",
+        "rep": 0,
+        "name": "dynamic-unused",
+        "rss_kib": 46064,
+        "faults": 3388,
+        "stdout": "eval create ms: 3\neval result: -179591076\neval first ms: 0\nFunction create ms: 0\nFunction result: -179591076\nFunction first ms: 1\n"
+      },
+      {
+        "mode": "after-on",
+        "visit": "cold",
+        "rep": 0,
+        "name": "first-call",
+        "rss_kib": 65148,
+        "faults": 7298,
+        "stdout": "Closure first ms: 8\nClosure second ms: 8\njQuery first ms: 23\njQuery second ms: 19\n"
+      },
+      {
+        "mode": "quickjs",
+        "visit": "cold",
+        "rep": 0,
+        "name": "dynamic-unused",
+        "rss_kib": 3372,
+        "faults": 264,
+        "stdout": "eval create ms: 0\neval result: -179591076\neval first ms: 0\nFunction create ms: 1\nFunction result: -179591076\nFunction first ms: 0\n"
+      },
+      {
+        "mode": "quickjs",
+        "visit": "cold",
+        "rep": 0,
+        "name": "first-call",
+        "rss_kib": 5364,
+        "faults": 763,
+        "stdout": "Closure first ms: 0\nClosure second ms: 1\njQuery first ms: 8\njQuery second ms: 9\n"
+      },
+      {
+        "mode": "main",
+        "visit": "cold",
+        "rep": 0,
+        "name": "dynamic-unused",
+        "rss_kib": 56144,
+        "faults": 6172,
+        "stdout": "eval create ms: 35\neval result: -179591076\neval first ms: 0\nFunction create ms: 29\nFunction result: -179591076\nFunction first ms: 0\n"
+      },
+      {
+        "mode": "main",
+        "visit": "cold",
+        "rep": 0,
+        "name": "first-call",
+        "rss_kib": 111292,
+        "faults": 20621,
+        "stdout": "Closure first ms: 35\nClosure second ms: 37\njQuery first ms: 497\njQuery second ms: 503\n"
+      },
+      {
+        "mode": "main",
+        "visit": "cold",
+        "rep": 1,
+        "name": "dynamic-unused",
+        "rss_kib": 56300,
+        "faults": 6097,
+        "stdout": "eval create ms: 34\neval result: -179591076\neval first ms: 0\nFunction create ms: 27\nFunction result: -179591076\nFunction first ms: 0\n"
+      },
+      {
+        "mode": "main",
+        "visit": "cold",
+        "rep": 1,
+        "name": "first-call",
+        "rss_kib": 116260,
+        "faults": 21288,
+        "stdout": "Closure first ms: 36\nClosure second ms: 36\njQuery first ms: 538\njQuery second ms: 495\n"
+      },
+      {
+        "mode": "quickjs",
+        "visit": "cold",
+        "rep": 1,
+        "name": "dynamic-unused",
+        "rss_kib": 3360,
+        "faults": 261,
+        "stdout": "eval create ms: 0\neval result: -179591076\neval first ms: 0\nFunction create ms: 0\nFunction result: -179591076\nFunction first ms: 0\n"
+      },
+      {
+        "mode": "quickjs",
+        "visit": "cold",
+        "rep": 1,
+        "name": "first-call",
+        "rss_kib": 5492,
+        "faults": 765,
+        "stdout": "Closure first ms: 1\nClosure second ms: 0\njQuery first ms: 9\njQuery second ms: 10\n"
+      },
+      {
+        "mode": "after-on",
+        "visit": "cold",
+        "rep": 1,
+        "name": "dynamic-unused",
+        "rss_kib": 46152,
+        "faults": 3390,
+        "stdout": "eval create ms: 3\neval result: -179591076\neval first ms: 0\nFunction create ms: 1\nFunction result: -179591076\nFunction first ms: 0\n"
+      },
+      {
+        "mode": "after-on",
+        "visit": "cold",
+        "rep": 1,
+        "name": "first-call",
+        "rss_kib": 64896,
+        "faults": 7473,
+        "stdout": "Closure first ms: 9\nClosure second ms: 8\njQuery first ms: 25\njQuery second ms: 21\n"
+      },
+      {
+        "mode": "after",
+        "visit": "cold",
+        "rep": 1,
+        "name": "dynamic-unused",
+        "rss_kib": 56812,
+        "faults": 6154,
+        "stdout": "eval create ms: 35\neval result: -179591076\neval first ms: 0\nFunction create ms: 30\nFunction result: -179591076\nFunction first ms: 0\n"
+      },
+      {
+        "mode": "after",
+        "visit": "cold",
+        "rep": 1,
+        "name": "first-call",
+        "rss_kib": 113420,
+        "faults": 20692,
+        "stdout": "Closure first ms: 35\nClosure second ms: 35\njQuery first ms: 527\njQuery second ms: 521\n"
+      },
+      {
+        "mode": "before-on",
+        "visit": "cold",
+        "rep": 1,
+        "name": "dynamic-unused",
+        "rss_kib": 45280,
+        "faults": 3409,
+        "stdout": "eval create ms: 3\neval result: -179591076\neval first ms: 0\nFunction create ms: 0\nFunction result: -179591076\nFunction first ms: 1\n"
+      },
+      {
+        "mode": "before-on",
+        "visit": "cold",
+        "rep": 1,
+        "name": "first-call",
+        "rss_kib": 64108,
+        "faults": 7413,
+        "stdout": "Closure first ms: 9\nClosure second ms: 8\njQuery first ms: 25\njQuery second ms: 22\n"
+      },
+      {
+        "mode": "before",
+        "visit": "cold",
+        "rep": 1,
+        "name": "dynamic-unused",
+        "rss_kib": 56224,
+        "faults": 6392,
+        "stdout": "eval create ms: 37\neval result: -179591076\neval first ms: 0\nFunction create ms: 33\nFunction result: -179591076\nFunction first ms: 0\n"
+      },
+      {
+        "mode": "before",
+        "visit": "cold",
+        "rep": 1,
+        "name": "first-call",
+        "rss_kib": 115760,
+        "faults": 21411,
+        "stdout": "Closure first ms: 38\nClosure second ms: 42\njQuery first ms: 568\njQuery second ms: 524\n"
+      },
+      {
+        "mode": "before",
+        "visit": "cold",
+        "rep": 2,
+        "name": "dynamic-unused",
+        "rss_kib": 55852,
+        "faults": 6086,
+        "stdout": "eval create ms: 60\neval result: -179591076\neval first ms: 0\nFunction create ms: 41\nFunction result: -179591076\nFunction first ms: 0\n"
+      },
+      {
+        "mode": "before",
+        "visit": "cold",
+        "rep": 2,
+        "name": "first-call",
+        "rss_kib": 112564,
+        "faults": 20787,
+        "stdout": "Closure first ms: 45\nClosure second ms: 44\njQuery first ms: 553\njQuery second ms: 524\n"
+      },
+      {
+        "mode": "before-on",
+        "visit": "cold",
+        "rep": 2,
+        "name": "dynamic-unused",
+        "rss_kib": 45208,
+        "faults": 3413,
+        "stdout": "eval create ms: 2\neval result: -179591076\neval first ms: 1\nFunction create ms: 0\nFunction result: -179591076\nFunction first ms: 0\n"
+      },
+      {
+        "mode": "before-on",
+        "visit": "cold",
+        "rep": 2,
+        "name": "first-call",
+        "rss_kib": 64800,
+        "faults": 7500,
+        "stdout": "Closure first ms: 9\nClosure second ms: 8\njQuery first ms: 24\njQuery second ms: 20\n"
+      },
+      {
+        "mode": "after",
+        "visit": "cold",
+        "rep": 2,
+        "name": "dynamic-unused",
+        "rss_kib": 57444,
+        "faults": 6195,
+        "stdout": "eval create ms: 35\neval result: -179591076\neval first ms: 0\nFunction create ms: 29\nFunction result: -179591076\nFunction first ms: 0\n"
+      },
+      {
+        "mode": "after",
+        "visit": "cold",
+        "rep": 2,
+        "name": "first-call",
+        "rss_kib": 115368,
+        "faults": 20657,
+        "stdout": "Closure first ms: 38\nClosure second ms: 48\njQuery first ms: 546\njQuery second ms: 493\n"
+      },
+      {
+        "mode": "after-on",
+        "visit": "cold",
+        "rep": 2,
+        "name": "dynamic-unused",
+        "rss_kib": 46308,
+        "faults": 3386,
+        "stdout": "eval create ms: 3\neval result: -179591076\neval first ms: 0\nFunction create ms: 0\nFunction result: -179591076\nFunction first ms: 1\n"
+      },
+      {
+        "mode": "after-on",
+        "visit": "cold",
+        "rep": 2,
+        "name": "first-call",
+        "rss_kib": 64564,
+        "faults": 7260,
+        "stdout": "Closure first ms: 9\nClosure second ms: 8\njQuery first ms: 24\njQuery second ms: 19\n"
+      },
+      {
+        "mode": "quickjs",
+        "visit": "cold",
+        "rep": 2,
+        "name": "dynamic-unused",
+        "rss_kib": 3084,
+        "faults": 261,
+        "stdout": "eval create ms: 1\neval result: -179591076\neval first ms: 0\nFunction create ms: 0\nFunction result: -179591076\nFunction first ms: 0\n"
+      },
+      {
+        "mode": "quickjs",
+        "visit": "cold",
+        "rep": 2,
+        "name": "first-call",
+        "rss_kib": 5404,
+        "faults": 767,
+        "stdout": "Closure first ms: 1\nClosure second ms: 0\njQuery first ms: 9\njQuery second ms: 9\n"
+      },
+      {
+        "mode": "main",
+        "visit": "cold",
+        "rep": 2,
+        "name": "dynamic-unused",
+        "rss_kib": 56992,
+        "faults": 6218,
+        "stdout": "eval create ms: 34\neval result: -179591076\neval first ms: 0\nFunction create ms: 30\nFunction result: -179591076\nFunction first ms: 0\n"
+      },
+      {
+        "mode": "main",
+        "visit": "cold",
+        "rep": 2,
+        "name": "first-call",
+        "rss_kib": 112108,
+        "faults": 21321,
+        "stdout": "Closure first ms: 35\nClosure second ms: 35\njQuery first ms: 515\njQuery second ms: 508\n"
+      },
+      {
+        "mode": "before",
+        "visit": "warm",
+        "rep": 0,
+        "name": "dynamic-unused",
+        "rss_kib": 53364,
+        "faults": 6116,
+        "stdout": "eval create ms: 48\neval result: -179591076\neval first ms: 0\nFunction create ms: 29\nFunction result: -179591076\nFunction first ms: 0\n"
+      },
+      {
+        "mode": "before",
+        "visit": "warm",
+        "rep": 0,
+        "name": "first-call",
+        "rss_kib": 111312,
+        "faults": 21619,
+        "stdout": "Closure first ms: 46\nClosure second ms: 34\njQuery first ms: 497\njQuery second ms: 533\n"
+      },
+      {
+        "mode": "before-on",
+        "visit": "warm",
+        "rep": 0,
+        "name": "dynamic-unused",
+        "rss_kib": 37328,
+        "faults": 2901,
+        "stdout": "eval create ms: 11\neval result: -179591076\neval first ms: 0\nFunction create ms: 1\nFunction result: -179591076\nFunction first ms: 0\n"
+      },
+      {
+        "mode": "before-on",
+        "visit": "warm",
+        "rep": 0,
+        "name": "first-call",
+        "rss_kib": 60660,
+        "faults": 6677,
+        "stdout": "Closure first ms: 18\nClosure second ms: 9\njQuery first ms: 26\njQuery second ms: 21\n"
+      },
+      {
+        "mode": "after",
+        "visit": "warm",
+        "rep": 0,
+        "name": "dynamic-unused",
+        "rss_kib": 58488,
+        "faults": 6501,
+        "stdout": "eval create ms: 44\neval result: -179591076\neval first ms: 0\nFunction create ms: 32\nFunction result: -179591076\nFunction first ms: 0\n"
+      },
+      {
+        "mode": "after",
+        "visit": "warm",
+        "rep": 0,
+        "name": "first-call",
+        "rss_kib": 109244,
+        "faults": 20428,
+        "stdout": "Closure first ms: 45\nClosure second ms: 36\njQuery first ms: 524\njQuery second ms: 480\n"
+      },
+      {
+        "mode": "after-on",
+        "visit": "warm",
+        "rep": 0,
+        "name": "dynamic-unused",
+        "rss_kib": 40944,
+        "faults": 2894,
+        "stdout": "eval create ms: 11\neval result: -179591076\neval first ms: 0\nFunction create ms: 1\nFunction result: -179591076\nFunction first ms: 0\n"
+      },
+      {
+        "mode": "after-on",
+        "visit": "warm",
+        "rep": 0,
+        "name": "first-call",
+        "rss_kib": 64104,
+        "faults": 6588,
+        "stdout": "Closure first ms: 17\nClosure second ms: 8\njQuery first ms: 24\njQuery second ms: 18\n"
+      },
+      {
+        "mode": "quickjs",
+        "visit": "warm",
+        "rep": 0,
+        "name": "dynamic-unused",
+        "rss_kib": 3404,
+        "faults": 262,
+        "stdout": "eval create ms: 1\neval result: -179591076\neval first ms: 0\nFunction create ms: 0\nFunction result: -179591076\nFunction first ms: 0\n"
+      },
+      {
+        "mode": "quickjs",
+        "visit": "warm",
+        "rep": 0,
+        "name": "first-call",
+        "rss_kib": 5604,
+        "faults": 764,
+        "stdout": "Closure first ms: 0\nClosure second ms: 1\njQuery first ms: 8\njQuery second ms: 9\n"
+      },
+      {
+        "mode": "main",
+        "visit": "warm",
+        "rep": 0,
+        "name": "dynamic-unused",
+        "rss_kib": 59268,
+        "faults": 5838,
+        "stdout": "eval create ms: 44\neval result: -179591076\neval first ms: 0\nFunction create ms: 29\nFunction result: -179591076\nFunction first ms: 0\n"
+      },
+      {
+        "mode": "main",
+        "visit": "warm",
+        "rep": 0,
+        "name": "first-call",
+        "rss_kib": 116840,
+        "faults": 20886,
+        "stdout": "Closure first ms: 46\nClosure second ms: 36\njQuery first ms: 519\njQuery second ms: 513\n"
+      },
+      {
+        "mode": "main",
+        "visit": "warm",
+        "rep": 1,
+        "name": "dynamic-unused",
+        "rss_kib": 58896,
+        "faults": 6346,
+        "stdout": "eval create ms: 60\neval result: -179591076\neval first ms: 0\nFunction create ms: 46\nFunction result: -179591076\nFunction first ms: 0\n"
+      },
+      {
+        "mode": "main",
+        "visit": "warm",
+        "rep": 1,
+        "name": "first-call",
+        "rss_kib": 115916,
+        "faults": 21217,
+        "stdout": "Closure first ms: 58\nClosure second ms: 48\njQuery first ms: 596\njQuery second ms: 491\n"
+      },
+      {
+        "mode": "quickjs",
+        "visit": "warm",
+        "rep": 1,
+        "name": "dynamic-unused",
+        "rss_kib": 3316,
+        "faults": 264,
+        "stdout": "eval create ms: 1\neval result: -179591076\neval first ms: 0\nFunction create ms: 0\nFunction result: -179591076\nFunction first ms: 0\n"
+      },
+      {
+        "mode": "quickjs",
+        "visit": "warm",
+        "rep": 1,
+        "name": "first-call",
+        "rss_kib": 5412,
+        "faults": 763,
+        "stdout": "Closure first ms: 1\nClosure second ms: 0\njQuery first ms: 9\njQuery second ms: 9\n"
+      },
+      {
+        "mode": "after-on",
+        "visit": "warm",
+        "rep": 1,
+        "name": "dynamic-unused",
+        "rss_kib": 40632,
+        "faults": 2876,
+        "stdout": "eval create ms: 12\neval result: -179591076\neval first ms: 0\nFunction create ms: 0\nFunction result: -179591076\nFunction first ms: 1\n"
+      },
+      {
+        "mode": "after-on",
+        "visit": "warm",
+        "rep": 1,
+        "name": "first-call",
+        "rss_kib": 64076,
+        "faults": 6594,
+        "stdout": "Closure first ms: 18\nClosure second ms: 8\njQuery first ms: 23\njQuery second ms: 19\n"
+      },
+      {
+        "mode": "after",
+        "visit": "warm",
+        "rep": 1,
+        "name": "dynamic-unused",
+        "rss_kib": 58528,
+        "faults": 5833,
+        "stdout": "eval create ms: 45\neval result: -179591076\neval first ms: 0\nFunction create ms: 31\nFunction result: -179591076\nFunction first ms: 0\n"
+      },
+      {
+        "mode": "after",
+        "visit": "warm",
+        "rep": 1,
+        "name": "first-call",
+        "rss_kib": 116424,
+        "faults": 21441,
+        "stdout": "Closure first ms: 45\nClosure second ms: 40\njQuery first ms: 538\njQuery second ms: 485\n"
+      },
+      {
+        "mode": "before-on",
+        "visit": "warm",
+        "rep": 1,
+        "name": "dynamic-unused",
+        "rss_kib": 37444,
+        "faults": 2915,
+        "stdout": "eval create ms: 9\neval result: -179591076\neval first ms: 1\nFunction create ms: 0\nFunction result: -179591076\nFunction first ms: 1\n"
+      },
+      {
+        "mode": "before-on",
+        "visit": "warm",
+        "rep": 1,
+        "name": "first-call",
+        "rss_kib": 60212,
+        "faults": 6651,
+        "stdout": "Closure first ms: 16\nClosure second ms: 8\njQuery first ms: 22\njQuery second ms: 18\n"
+      },
+      {
+        "mode": "before",
+        "visit": "warm",
+        "rep": 1,
+        "name": "dynamic-unused",
+        "rss_kib": 52444,
+        "faults": 6325,
+        "stdout": "eval create ms: 43\neval result: -179591076\neval first ms: 0\nFunction create ms: 28\nFunction result: -179591076\nFunction first ms: 0\n"
+      },
+      {
+        "mode": "before",
+        "visit": "warm",
+        "rep": 1,
+        "name": "first-call",
+        "rss_kib": 110252,
+        "faults": 20606,
+        "stdout": "Closure first ms: 46\nClosure second ms: 35\njQuery first ms: 514\njQuery second ms: 493\n"
+      },
+      {
+        "mode": "before",
+        "visit": "warm",
+        "rep": 2,
+        "name": "dynamic-unused",
+        "rss_kib": 53040,
+        "faults": 6131,
+        "stdout": "eval create ms: 44\neval result: -179591076\neval first ms: 0\nFunction create ms: 30\nFunction result: -179591076\nFunction first ms: 0\n"
+      },
+      {
+        "mode": "before",
+        "visit": "warm",
+        "rep": 2,
+        "name": "first-call",
+        "rss_kib": 111644,
+        "faults": 21054,
+        "stdout": "Closure first ms: 45\nClosure second ms: 35\njQuery first ms: 530\njQuery second ms: 495\n"
+      },
+      {
+        "mode": "before-on",
+        "visit": "warm",
+        "rep": 2,
+        "name": "dynamic-unused",
+        "rss_kib": 37704,
+        "faults": 2940,
+        "stdout": "eval create ms: 10\neval result: -179591076\neval first ms: 0\nFunction create ms: 1\nFunction result: -179591076\nFunction first ms: 0\n"
+      },
+      {
+        "mode": "before-on",
+        "visit": "warm",
+        "rep": 2,
+        "name": "first-call",
+        "rss_kib": 60228,
+        "faults": 6675,
+        "stdout": "Closure first ms: 17\nClosure second ms: 8\njQuery first ms: 24\njQuery second ms: 19\n"
+      },
+      {
+        "mode": "after",
+        "visit": "warm",
+        "rep": 2,
+        "name": "dynamic-unused",
+        "rss_kib": 58536,
+        "faults": 6031,
+        "stdout": "eval create ms: 45\neval result: -179591076\neval first ms: 0\nFunction create ms: 29\nFunction result: -179591076\nFunction first ms: 0\n"
+      },
+      {
+        "mode": "after",
+        "visit": "warm",
+        "rep": 2,
+        "name": "first-call",
+        "rss_kib": 114944,
+        "faults": 21412,
+        "stdout": "Closure first ms: 45\nClosure second ms: 35\njQuery first ms: 512\njQuery second ms: 508\n"
+      },
+      {
+        "mode": "after-on",
+        "visit": "warm",
+        "rep": 2,
+        "name": "dynamic-unused",
+        "rss_kib": 41216,
+        "faults": 2880,
+        "stdout": "eval create ms: 10\neval result: -179591076\neval first ms: 1\nFunction create ms: 0\nFunction result: -179591076\nFunction first ms: 1\n"
+      },
+      {
+        "mode": "after-on",
+        "visit": "warm",
+        "rep": 2,
+        "name": "first-call",
+        "rss_kib": 64012,
+        "faults": 6546,
+        "stdout": "Closure first ms: 17\nClosure second ms: 8\njQuery first ms: 25\njQuery second ms: 20\n"
+      },
+      {
+        "mode": "quickjs",
+        "visit": "warm",
+        "rep": 2,
+        "name": "dynamic-unused",
+        "rss_kib": 3356,
+        "faults": 264,
+        "stdout": "eval create ms: 0\neval result: -179591076\neval first ms: 0\nFunction create ms: 1\nFunction result: -179591076\nFunction first ms: 0\n"
+      },
+      {
+        "mode": "quickjs",
+        "visit": "warm",
+        "rep": 2,
+        "name": "first-call",
+        "rss_kib": 5400,
+        "faults": 763,
+        "stdout": "Closure first ms: 1\nClosure second ms: 1\njQuery first ms: 8\njQuery second ms: 9\n"
+      },
+      {
+        "mode": "main",
+        "visit": "warm",
+        "rep": 2,
+        "name": "dynamic-unused",
+        "rss_kib": 59344,
+        "faults": 6075,
+        "stdout": "eval create ms: 43\neval result: -179591076\neval first ms: 0\nFunction create ms: 29\nFunction result: -179591076\nFunction first ms: 0\n"
+      },
+      {
+        "mode": "main",
+        "visit": "warm",
+        "rep": 2,
+        "name": "first-call",
+        "rss_kib": 114220,
+        "faults": 21223,
+        "stdout": "Closure first ms: 44\nClosure second ms: 34\njQuery first ms: 517\njQuery second ms: 496\n"
+      }
+    ]
+  },
+  "zoo_native": {
+    "head": "ee40188e388c5993a230589ec5c6c489e65b7fb9",
+    "cpu": 27,
+    "rows": [
+      {
+        "name": "raytrace",
+        "iterations": 4,
+        "samples": {
+          "before": [
+            1386306720,
+            1386306435
+          ],
+          "after": [
+            1386278873,
+            1386325265
+          ],
+          "on": [
+            1386275197,
+            1386318422
+          ],
+          "main": [
+            1432447927,
+            1432478870
+          ]
+        },
+        "identical_wasm": true,
+        "instructions": {
+          "before": 1386306577.5,
+          "after": 1386302069.0,
+          "on": 1386296809.5,
+          "main": 1432463398.5
+        },
+        "ratio": 0.999996747833363
+      },
+      {
+        "name": "richards",
+        "iterations": 30,
+        "samples": {
+          "before": [
+            980158517,
+            980177170
+          ],
+          "after": [
+            980148855,
+            980183250
+          ],
+          "on": [
+            980154776,
+            980144960
+          ],
+          "main": [
+            994299347,
+            994302936
+          ]
+        },
+        "identical_wasm": true,
+        "instructions": {
+          "before": 980167843.5,
+          "after": 980166052.5,
+          "on": 980149868.0,
+          "main": 994301141.5
+        },
+        "ratio": 0.9999981727619286
+      },
+      {
+        "name": "navier-stokes",
+        "iterations": 3,
+        "samples": {
+          "before": [
+            2048430580,
+            2048475657
+          ],
+          "after": [
+            2048484973,
+            2048478738
+          ],
+          "on": [
+            2048478030,
+            2048478072
+          ],
+          "main": [
+            2201631415,
+            2201600927
+          ]
+        },
+        "identical_wasm": true,
+        "instructions": {
+          "before": 2048453118.5,
+          "after": 2048481855.5,
+          "on": 2048478051.0,
+          "main": 2201616171.0
+        },
+        "ratio": 1.000014028634456
+      },
+      {
+        "name": "deltablue",
+        "iterations": 20,
+        "samples": {
+          "before": [
+            1226092551,
+            1226116811
+          ],
+          "after": [
+            1226092780,
+            1226118429
+          ],
+          "on": [
+            1226127064,
+            1226114340
+          ],
+          "main": [
+            1241688957,
+            1241687402
+          ]
+        },
+        "identical_wasm": true,
+        "instructions": {
+          "before": 1226104681.0,
+          "after": 1226105604.5,
+          "on": 1226120702.0,
+          "main": 1241688179.5
+        },
+        "ratio": 1.0000007531983315
+      },
+      {
+        "name": "splay",
+        "iterations": 60,
+        "samples": {
+          "before": [
+            1704283235,
+            1704282504
+          ],
+          "after": [
+            1704288804,
+            1704283333
+          ],
+          "on": [
+            1704288978,
+            1704284818
+          ],
+          "main": [
+            1751799229,
+            1751791914
+          ]
+        },
+        "identical_wasm": true,
+        "instructions": {
+          "before": 1704282869.5,
+          "after": 1704286068.5,
+          "on": 1704286898.0,
+          "main": 1751795571.5
+        },
+        "ratio": 1.0000018770358239
+      },
+      {
+        "name": "crypto",
+        "iterations": 1,
+        "samples": {
+          "before": [
+            1133104728,
+            1133068510
+          ],
+          "after": [
+            1132998074,
+            1133142357
+          ],
+          "on": [
+            1133142841,
+            1133120676
+          ],
+          "main": [
+            1198744893,
+            1198779482
+          ]
+        },
+        "identical_wasm": true,
+        "instructions": {
+          "before": 1133086619.0,
+          "after": 1133070215.5,
+          "on": 1133131758.5,
+          "main": 1198762187.5
+        },
+        "ratio": 0.9999855231720816
+      }
+    ],
+    "complete": true
+  },
+  "checks": {
+    "cli_semantics": [
+      {
+        "mode": "off",
+        "name": "eval-source-cache",
+        "code": 0,
+        "match": true
+      },
+      {
+        "mode": "off",
+        "name": "eval-unicode-source",
+        "code": 0,
+        "match": true
+      },
+      {
+        "mode": "off",
+        "name": "eval-tier0-policy",
+        "code": 0,
+        "match": true
+      },
+      {
+        "mode": "off",
+        "name": "tier0-direct-eval",
+        "code": 0,
+        "match": true
+      },
+      {
+        "mode": "off",
+        "name": "tier0-function-constructors",
+        "code": 0,
+        "match": true
+      },
+      {
+        "mode": "off",
+        "name": "tier0-eval-release",
+        "code": 0,
+        "match": true
+      },
+      {
+        "mode": "off",
+        "name": "tier0-eval-cache-bound",
+        "code": 0,
+        "match": true
+      },
+      {
+        "mode": "off",
+        "name": "native-lazy-eval",
+        "code": 0,
+        "match": true
+      },
+      {
+        "mode": "0",
+        "name": "eval-source-cache",
+        "code": 0,
+        "match": true
+      },
+      {
+        "mode": "0",
+        "name": "eval-unicode-source",
+        "code": 0,
+        "match": true
+      },
+      {
+        "mode": "0",
+        "name": "eval-tier0-policy",
+        "code": 0,
+        "match": true
+      },
+      {
+        "mode": "0",
+        "name": "tier0-direct-eval",
+        "code": 0,
+        "match": true
+      },
+      {
+        "mode": "0",
+        "name": "tier0-function-constructors",
+        "code": 0,
+        "match": true
+      },
+      {
+        "mode": "0",
+        "name": "tier0-eval-release",
+        "code": 0,
+        "match": true
+      },
+      {
+        "mode": "0",
+        "name": "tier0-eval-cache-bound",
+        "code": 0,
+        "match": true
+      },
+      {
+        "mode": "0",
+        "name": "native-lazy-eval",
+        "code": 0,
+        "match": true
+      },
+      {
+        "mode": "2",
+        "name": "eval-source-cache",
+        "code": 0,
+        "match": true
+      },
+      {
+        "mode": "2",
+        "name": "eval-unicode-source",
+        "code": 0,
+        "match": true
+      },
+      {
+        "mode": "2",
+        "name": "eval-tier0-policy",
+        "code": 0,
+        "match": true
+      },
+      {
+        "mode": "2",
+        "name": "tier0-direct-eval",
+        "code": 0,
+        "match": true
+      },
+      {
+        "mode": "2",
+        "name": "tier0-function-constructors",
+        "code": 0,
+        "match": true
+      },
+      {
+        "mode": "2",
+        "name": "tier0-eval-release",
+        "code": 0,
+        "match": true
+      },
+      {
+        "mode": "2",
+        "name": "tier0-eval-cache-bound",
+        "code": 0,
+        "match": true
+      },
+      {
+        "mode": "2",
+        "name": "native-lazy-eval",
+        "code": 0,
+        "match": true
+      },
+      {
+        "mode": "inf",
+        "name": "eval-source-cache",
+        "code": 0,
+        "match": true
+      },
+      {
+        "mode": "inf",
+        "name": "eval-unicode-source",
+        "code": 0,
+        "match": true
+      },
+      {
+        "mode": "inf",
+        "name": "eval-tier0-policy",
+        "code": 0,
+        "match": true
+      },
+      {
+        "mode": "inf",
+        "name": "tier0-direct-eval",
+        "code": 0,
+        "match": true
+      },
+      {
+        "mode": "inf",
+        "name": "tier0-function-constructors",
+        "code": 0,
+        "match": true
+      },
+      {
+        "mode": "inf",
+        "name": "tier0-eval-release",
+        "code": 0,
+        "match": true
+      },
+      {
+        "mode": "inf",
+        "name": "tier0-eval-cache-bound",
+        "code": 0,
+        "match": true
+      },
+      {
+        "mode": "inf",
+        "name": "native-lazy-eval",
+        "code": 0,
+        "match": true
+      }
+    ],
+    "whole_modules": 6,
+    "focused_policy": "thresholds 2 and inf passed",
+    "library_before_final_guard": {
+      "passed": 470,
+      "ignored": 22
+    },
+    "linked_2": {
+      "cases": 18,
+      "entries": 971,
+      "compilations": 221,
+      "encode_checked": true
+    },
+    "linked_inf": {
+      "cases": 18
+    },
+    "test262_run": false
+  },
+  "state_bytes": 768
+}

@@ -1609,14 +1609,16 @@ fn compile_expression<T: crate::embedding::Host>(
 }
 
 /// The reuse map's key for a source: SHA-256 over its kind and flags, the
-/// length of its parameters, its parameters and its body.
-fn source_digest(kind_and_flags: i32, parameters: &str, body: &str) -> [u8; 32] {
+/// byte length of its parameters, then its parameters and body as little-endian
+/// UTF-16. Hash the borrowed guest bytes so a hit needs no decoded source.
+/// This key is Store-local; it is not a persistent unit/cache identity.
+fn source_digest(kind_and_flags: i32, parameters: &[u8], body: &[u8]) -> [u8; 32] {
     use sha2::Digest as _;
     let mut hasher = sha2::Sha256::new();
     hasher.update(kind_and_flags.to_le_bytes());
     hasher.update((parameters.len() as u64).to_le_bytes());
-    hasher.update(parameters.as_bytes());
-    hasher.update(body.as_bytes());
+    hasher.update(parameters);
+    hasher.update(body);
     hasher.finalize().into()
 }
 
@@ -1705,6 +1707,17 @@ pub(crate) fn eval_tier0_enabled() -> bool {
         || *ENV.get_or_init(|| std::env::var("FERROSCRIPT_EVAL_TIER0").as_deref() == Ok("1"))
 }
 
+// This control does not participate in lazy::forced. Parse it once per Store;
+// dynamic requests read the existing State field without another conversion.
+fn eval_tier0_threshold() -> Result<u32> {
+    match std::env::var("FERROSCRIPT_EVAL_TIER_THRESHOLD").ok() {
+        Some(value) if value == "inf" => Ok(u32::MAX),
+        Some(value) => value.parse()
+            .context("FERROSCRIPT_EVAL_TIER_THRESHOLD must be an unsigned integer or inf"),
+        None => Ok(crate::tier0::threshold()?.unwrap_or(1000)),
+    }
+}
+
 fn configure_eval_tier0<T: crate::embedding::Host>(
     store: &mut wasmtime::Store<T>, threshold: u32,
 ) -> Result<()> {
@@ -1731,7 +1744,7 @@ pub fn enable<T: crate::embedding::Host>(
     state.lazy = lazy;
     store.data_mut().ferroscript_mut().dynamic = Some(Box::new(state));
     if eval_tier0_enabled() {
-        configure_eval_tier0(store, crate::tier0::threshold()?.unwrap_or(1000))?;
+        configure_eval_tier0(store, eval_tier0_threshold()?)?;
     }
     let compiler = wasmtime::Func::wrap(
         &mut *store,
@@ -1799,19 +1812,62 @@ fn read_units(memory: &[u8], at: usize, count: usize) -> Result<Vec<u16>> {
 /// ASCII text (most page scripts) narrowed directly, which compiles to
 /// vector code.
 fn utf16_string(bytes: &[u8]) -> Option<String> {
-    let slow = || String::from_utf16(&read_units(bytes, 0, bytes.len() / 2).ok()?).ok();
+    // Keep the narrowed prefix and decode the remaining units in place. A
+    // non-ASCII unit used to discard that work and allocate both a complete
+    // u16 copy and a second output buffer while the prefix was still live.
+    let slow = |mut text: Vec<u8>, mut tail: &[u8]| {
+        // Keep streaming when Unicode leaves too few consecutive ASCII units
+        // to amortize the word test. Inspect at most 32 units without copying.
+        let units = (tail.len() / 2).min(32);
+        let (mut wide, mut run, mut longest) = (0, 0, 0);
+        for pair in tail.chunks_exact(2).take(32) {
+            if pair[1] == 0 && pair[0] < 0x80 {
+                run += 1;
+                longest = longest.max(run);
+            } else {
+                wide += 1;
+                run = 0;
+            }
+        }
+        // Require four consecutive bulk steps to amortize scalar boundaries.
+        if wide * 4 >= units || longest < 16 {
+            let mut text = String::from_utf8(text).ok()?;
+            for character in char::decode_utf16(tail.chunks_exact(2)
+                .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))) {
+                text.push(character.ok()?);
+            }
+            return Some(text);
+        }
+        while tail.len() >= 2 {
+            // Resume bulk narrowing after each Unicode character as well:
+            // a non-ASCII comment need not scalar-decode the whole script.
+            if tail.len() >= 8
+                && u64::from_le_bytes(tail[..8].try_into().unwrap()) & 0xff80_ff80_ff80_ff80 == 0 {
+                text.extend_from_slice(&[tail[0], tail[2], tail[4], tail[6]]);
+                tail = &tail[8..];
+                continue;
+            }
+            let character = char::decode_utf16(tail.chunks_exact(2)
+                .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))).next()?.ok()?;
+            text.extend_from_slice(character.encode_utf8(&mut [0; 4]).as_bytes());
+            tail = &tail[character.len_utf16() * 2..];
+        }
+        String::from_utf8(text).ok()
+    };
     let mut ascii = Vec::with_capacity(bytes.len() / 2);
     // Four units a step: each ASCII unit is a byte below 0x80, then 0.
     let mut words = bytes.chunks_exact(8);
     for word in &mut words {
         if u64::from_le_bytes(word.try_into().unwrap()) & 0xff80_ff80_ff80_ff80 != 0 {
-            return slow();
+            let tail = &bytes[ascii.len() * 2..];
+            return slow(ascii, tail);
         }
         ascii.extend_from_slice(&[word[0], word[2], word[4], word[6]]);
     }
     for pair in words.remainder().chunks_exact(2) {
         if pair[1] != 0 || pair[0] >= 0x80 {
-            return slow();
+            let tail = &bytes[ascii.len() * 2..];
+            return slow(ascii, tail);
         }
         ascii.push(pair[0]);
     }
@@ -1952,16 +2008,19 @@ fn compile<T: crate::embedding::Host>(
         .get_memory(&mut *caller, "memory")
         .context("runtime memory")?;
     let (at, parameters, body) = (at as usize, parameters as usize, body as usize);
-    let (parameters, body) = {
+    let (key, parameters, body) = {
         let data = memory.data(&*caller);
         let parameters = data.get(at..at + parameters * 2).context("source out of bounds")?;
         let body = data.get(at + parameters.len()..at + parameters.len() + body * 2).context("source out of bounds")?;
         // A regexp literal must begin with '/'. Probe in place before
-        // materializing UTF-16: ordinary eval otherwise copied its complete
-        // source into a temporary vector that was immediately discarded.
+        // materializing UTF-16 or hashing. Comments cannot be regexp literals;
+        // large comment-prefixed evals need no temporary unit vector either.
         if matches!(kind, DynamicKind::Eval | DynamicKind::DirectEval)
-            && body.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
-                .find(|unit| !is_white_space(*unit)) == Some(u16::from(b'/')) {
+            && {
+                let mut units = body.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]]));
+                units.find(|unit| !is_white_space(*unit)) == Some(u16::from(b'/'))
+                    && !matches!(units.next(), Some(0x2f | 0x2a))
+            } {
             let units = read_units(body, 0, body.len() / 2)?;
             if let Some((pattern, flags)) = regexp_literal(&units) {
                 // Validate before the value-only fast path, including patterns
@@ -1973,7 +2032,21 @@ fn compile<T: crate::embedding::Host>(
                 return literal_entry(caller, runtime, literal);
             }
         }
-        (utf16_string(parameters), utf16_string(body))
+        // Modules are resolved/canonicalized below and never enter the reuse
+        // map. Other units depend on source and caller flags, not the particular
+        // scope object: the returned entry receives that scope on every call.
+        let key = (!matches!(kind, DynamicKind::Module | DynamicKind::ModuleLoad))
+            .then(|| source_digest(kind_and_flags, parameters, body));
+        let state = caller.data().ferroscript().dynamic.as_ref().unwrap();
+        if let Some(linked) = key.as_ref().and_then(|key| state.linked.get(key)).copied() {
+            return if linked.root == 0 { Ok(linked.entry) } else { root_entry(caller, linked.root) };
+        }
+        if kind == DynamicKind::Eval && state.tiered {
+            if let Some(record) = key.as_ref().and_then(|key| state.expressions.as_ref()?.entries.get(key)).copied() {
+                return expression_entry(caller, record);
+            }
+        }
+        (key, utf16_string(parameters), utf16_string(body))
     };
     let (Some(parameters), Some(body)) = (parameters, body)
     else {
@@ -1982,7 +2055,7 @@ fn compile<T: crate::embedding::Host>(
     };
     // Modules: the host resolves and reads imported modules, and compiles
     // each key once per store; an import of a compiled module gets its key.
-    let (kind, kind_and_flags, parameters, body) = match kind {
+    let (kind, parameters, body) = match kind {
         DynamicKind::Module => {
             // Absolute keys are files (Test262, run); a linked bundle's
             // embedded modules keep their keys relative to its entry.
@@ -1994,7 +2067,7 @@ fn compile<T: crate::embedding::Host>(
                 parameters
             };
             caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().modules.insert(key.clone());
-            (kind, kind_and_flags, key, body)
+            (kind, key, body)
         }
         DynamicKind::ModuleLoad => {
             let path = resolve_module(&parameters, &body).ok_or(Failure::Report(NOT_FOUND))?;
@@ -2023,23 +2096,9 @@ fn compile<T: crate::embedding::Host>(
             };
             state.modules.insert(key.clone());
             let kind = DynamicKind::Module;
-            (kind, kind as i32 | (kind_and_flags & !0xff), key, source)
+            (kind, key, source)
         }
-        _ => (kind, kind_and_flags, parameters, body),
-    };
-    let reusable = kind != DynamicKind::Module;
-    let key = {
-        let state = caller.data().ferroscript().dynamic.as_ref().unwrap();
-        let key = reusable.then(|| source_digest(kind_and_flags, &parameters, &body));
-        if let Some(linked) = key.as_ref().and_then(|key| state.linked.get(key)).copied() {
-            return if linked.root == 0 { Ok(linked.entry) } else { root_entry(caller, linked.root) };
-        }
-        if kind == DynamicKind::Eval && state.tiered {
-            if let Some(record) = key.as_ref().and_then(|key| state.expressions.as_ref()?.entries.get(key)).copied() {
-                return expression_entry(caller, record);
-            }
-        }
-        key
+        _ => (kind, parameters, body),
     };
     if matches!(kind, DynamicKind::Eval | DynamicKind::DirectEval) {
         if let Some(literal) = literal(&body, kind == DynamicKind::DirectEval, flags & 1 != 0) {
@@ -4089,6 +4148,28 @@ mod tests {
     use crate::embedding::Host as _;
 
     #[test]
+    fn dynamic_source_decode_preserves_unicode_and_rejects_surrogates() {
+        for prefix in 0..17 {
+            for tail in ["", "\0", "é", "日本語", "😀", "a😀z", "é日本語😀",
+                "éxxxxxxxxxxxx😀yyyyyyyyyyyy日本語zzzzzzzzzzzz",
+                "éxxxéxxxéxxxéxxxéxxxéxxxéxxxéxxxéxxxéxxxéxxxéxxx",
+                "éxxxxéxxxxéxxxxéxxxxéxxxxéxxxxéxxxxéxxxxéxxxx"] {
+                let source = format!("{}{}", "x".repeat(prefix), tail);
+                let units: Vec<_> = source.encode_utf16().collect();
+                let bytes: Vec<_> = units.iter().flat_map(|unit| unit.to_le_bytes()).collect();
+                assert_eq!(super::utf16_string(&bytes), Some(source));
+            }
+            for tail in [vec![0xd800], vec![0xdc00], vec![0xd800, 0x61], vec![0xdc00, 0xd800],
+                std::iter::once(0xd800).chain(std::iter::repeat_n(0x61, 40)).collect()] {
+                let mut units = vec![0x78u16; prefix];
+                units.extend(tail);
+                let bytes: Vec<_> = units.iter().flat_map(|unit| unit.to_le_bytes()).collect();
+                assert_eq!(super::utf16_string(&bytes), None);
+            }
+        }
+    }
+
+    #[test]
     fn eval_functions_use_shared_namespaces_and_release_with_units() {
         use crate::units::{Variant, testing};
         eprintln!("eval layout: state={} releasable={} namespace={} expressions={} program={}",
@@ -4177,6 +4258,8 @@ mod tests {
                 (include_str!("../tests/js/tier0-direct-eval.js"), include_str!("../tests/js/tier0-direct-eval.stdout")),
                 (include_str!("../tests/js/tier0-function-constructors.js"), include_str!("../tests/js/tier0-function-constructors.stdout")),
                 (include_str!("../tests/js/eval-tier0-policy.js"), "eval tier0 policy ok\n"),
+                (include_str!("../tests/js/eval-unicode-source.js"), "eval unicode source ok\n"),
+                (include_str!("../tests/js/eval-source-cache.js"), "eval source cache ok\n"),
             ] {
                 store.data_mut().stdout.clear();
                 let source = format!("{source}\n__fsDrain(); if (typeof evalPolicyAvailable !== 'undefined' && evalPolicyAvailable && (!policyAsyncDone || !policyAsyncGeneratorDone)) throw Error('async policy did not finish');");

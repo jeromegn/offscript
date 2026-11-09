@@ -28,4 +28,13 @@ for (var exponent = 0; exponent <= 1023; exponent++) {
     check(power - step / 2); check(-power + step / 2);
     check(power + step); check(-power - step);
 }
+// Exercise the significand bits that survive modulo 2^32 at exponents
+// 63..83. Include mixed mantissas and the exponent boundaries on both sides.
+var mantissas = [1, 3, 255, 65537, 1431655765, 2147483648, 4294967295];
+for (var exponent = 62; exponent <= 84; exponent++) {
+    for (var j = 0; j < mantissas.length; j++) {
+        var value = Math.pow(2, exponent) + mantissas[j] * Math.pow(2, exponent - 52);
+        check(value); check(-value);
+    }
+}
 print('runtime int32 exponents ok');
