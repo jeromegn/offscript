@@ -1307,7 +1307,8 @@ pub fn generate_module() -> WatModule {
             site.record = null;
             if fs_realm_count != 0 || constructor.builtin & 16 != 0 { return; }
             let map: PropertyMap = fs_function_properties(constructor);
-            if !ref_test!(map.shape, null) { return; }
+            // This cache keeps a live descriptor, unlike ordinary named reads.
+            fs_materialize_propertymap(map);
             let entries: PropertyEntriesArray = map.entries;
             let i: i32 = fs_dictionary_slot(map, data!("prototype"));
             if i < 0 { return; }
@@ -25582,9 +25583,16 @@ pub fn generate_module() -> WatModule {
         // functions, built-ins and non-constructible functions keep inheriting.
         fn fs_add_sloppy_function_caller_properties(function: Function, properties: PropertyMap) {
             if function.builtin & 15 == 0 && function.strict & 1 == 0 {
-                propertymap_set(properties, data!("arguments"), Property { value: null, flags: 0, key: 0 });
-                propertymap_set(properties, data!("caller"), Property { value: null, flags: 0, key: 0 });
+                fs_function_define_data(properties, data!("arguments"), null, 0);
+                fs_function_define_data(properties, data!("caller"), null, 0);
             }
+        }
+
+        // Store metadata directly in a compact map; construct descriptors only
+        // when a general representation is required (including shape limits).
+        fn fs_function_define_data(map: PropertyMap, name: i32, value: anyref, flags: i32) {
+            if fs_compact_define(map, name, value, flags) { return; }
+            propertymap_set(map, name, Property { value: value, flags: flags, key: 0 });
         }
 
         fn fs_function_properties(function: Function) -> PropertyMap {
@@ -25595,28 +25603,28 @@ pub fn generate_module() -> WatModule {
                 }
                 let lazy_name: anyref = function.properties;
                 let properties: PropertyMap = create_propertymap();
-                // Constructor and function-site caches hold mutable Property records.
-                fs_materialize_propertymap(properties);
+                // Named reads can use shared shapes. Reflection and caches
+                // requiring live Property records materialize on demand.
                 function.properties = properties;
                 if function.builtin & 32 != 0 {
                     let length: i32 = (function.builtin >> 6) & 8388607;
                     // A closure with source text keeps its arity in the descriptor.
                     if function.strict & 16 != 0 { length = memory[function.source + 12]; }
-                    propertymap_set(properties, data!("length"), Property { value: new_number(length as f64), flags: PROPERTY_CONFIGURABLE, key: 0 });
+                    fs_function_define_data(properties, data!("length"), new_number(length as f64), PROPERTY_CONFIGURABLE);
                 } else if function.builtin & 4 != 0 {
-                    propertymap_set(properties, data!("length"), Property { value: new_number(1.0), flags: PROPERTY_CONFIGURABLE, key: 0 });
+                    fs_function_define_data(properties, data!("length"), new_number(1.0), PROPERTY_CONFIGURABLE);
                 }
-                let function_name: anyref = new_static_string(data!(""), 0);
-                if !ref_test!(lazy_name, null) { function_name = lazy_name; }
-                propertymap_set(properties, data!("name"), Property { value: function_name, flags: PROPERTY_CONFIGURABLE, key: 0 });
+                let function_name: anyref = lazy_name;
+                if ref_test!(function_name, null) { function_name = new_static_string(data!(""), 0); }
+                fs_function_define_data(properties, data!("name"), function_name, PROPERTY_CONFIGURABLE);
                 if function.builtin & (1 << 30) != 0 {
                     let prototype: Object = create_object();
                     prototype.own_prototype = fs_generator_instance_prototype(function);
-                    propertymap_set(properties, data!("prototype"), Property { value: prototype, flags: PROPERTY_WRITABLE, key: 0 });
+                    fs_function_define_data(properties, data!("prototype"), prototype, PROPERTY_WRITABLE);
                 } else if function.builtin & 4 == 0 && function.builtin & 8 == 0 {
                     fs_add_sloppy_function_caller_properties(function, properties);
                     let prototype: Object = create_object();
-                    propertymap_set(properties, data!("prototype"), Property { value: prototype, flags: PROPERTY_WRITABLE, key: 0 });
+                    fs_function_define_data(properties, data!("prototype"), prototype, PROPERTY_WRITABLE);
                     let constructor_flags: i32 = PROPERTY_WRITABLE | PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE;
                     if function.builtin & 2 == 0 { constructor_flags = PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE; }
                     propertymap_set(prototype, data!("constructor"), Property { value: function, flags: constructor_flags, key: 0 });
@@ -25632,9 +25640,9 @@ pub fn generate_module() -> WatModule {
                     let prototype: Object = create_object();
                     if function.builtin & (1 << 30) != 0 {
                         prototype.own_prototype = fs_generator_instance_prototype(function);
-                        propertymap_set(properties, data!("prototype"), Property { value: prototype, flags: PROPERTY_WRITABLE, key: 0 });
+                        fs_function_define_data(properties, data!("prototype"), prototype, PROPERTY_WRITABLE);
                     } else {
-                        propertymap_set(properties, data!("prototype"), Property { value: prototype, flags: PROPERTY_WRITABLE, key: 0 });
+                        fs_function_define_data(properties, data!("prototype"), prototype, PROPERTY_WRITABLE);
                         let constructor_flags_deferred: i32 = PROPERTY_WRITABLE | PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE;
                         if function.builtin & 2 == 0 { constructor_flags_deferred = PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE; }
                         propertymap_set(prototype, data!("constructor"), Property { value: function, flags: constructor_flags_deferred, key: 0 });
@@ -30155,44 +30163,57 @@ pub fn generate_module() -> WatModule {
             return fs_read_inherited_fill(object, FS_DICTIONARY_RECEIVER, name, site);
         }
 
-        // A non-Proxy function's own property through the site's entry hint,
-        // once its map exists (fs_function_properties creates it, with any
-        // lazily created prototype, on the complete lookup). An inherited
-        // name (call, apply, bind) whose absence the map's key filter proves
-        // comes from the function's prototype through the site's holder
-        // record, marked -5 in the receiver word.
+        // A non-Proxy function's own property through the site's entry hint.
+        // An unmaterialized map proves absence outside the lazy metadata keys;
+        // a materialized dictionary proves it with its key filter. Both can
+        // reuse the inherited holder hint without allocating receiver metadata.
         fn fs_read_function_at(function: Function, name: i32, site: i32) -> anyref {
             let properties: anyref = function.properties;
-            if ref_test!(properties, PropertyMap) && !ref_test!(function.home_object, ProxyRecord) && (function.builtin & 96) != 64 {
-                let map: PropertyMap = properties as PropertyMap;
-                if ref_test!(map.shape, null) {
-                    if (map.key_filter & fs_map_key_bit(name)) == 0 {
-                        let holder: anyref = function.own_prototype;
-                        if memory::<i32>[site + 8] == -5 {
-                            let held: anyref = fs_read_holder_at(holder, name, site);
-                            if !ref_test!(held, Number) { return held; }
-                            if !((held as Number) == fs_inherited_miss) { return held; }
+            if !ref_test!(function.home_object, ProxyRecord) {
+                let inherited: i32 = 0;
+                if ref_test!(properties, PropertyMap) {
+                    if (function.builtin & 96) != 64 {
+                        let map: PropertyMap = properties as PropertyMap;
+                        if ref_test!(map.shape, null) {
+                            if (map.key_filter & fs_map_key_bit(name)) == 0 {
+                                inherited = 1;
+                            } else {
+                                let found: anyref = fs_read_own_entry_at(map, function, name, site);
+                                if !ref_test!(found, Number) { return found; }
+                                if !((found as Number) == fs_inherited_miss) { return found; }
+                            }
+                        } else if name > 0 {
+                            let slot: i32 = fs_compact_slot(map, name);
+                            if slot >= 0 { return fs_compact_value(map, slot, function); }
+                            inherited = 1;
                         }
-                        if ref_test!(holder, Object) {
-                            let holder_object: Object = holder as Object;
-                            let holder_map: PropertyMap = holder_object;
-                            if ref_test!(holder_object.value, null) && ref_test!(holder_map.shape, null) {
-                                let index: i32 = fs_dictionary_index(holder_map, name);
-                                if index >= 0 {
-                                    let holder_entries: PropertyEntriesArray = holder_map.entries;
-                                    let property: Property = fs_live_entry(holder_entries[index]);
-                                    if (property.flags & (PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) == 0 {
-                                        memory::<i32>[site + 4] = index;
-                                        memory::<i32>[site + 8] = -5;
-                                        return property.value;
-                                    }
+                    }
+                } else if name > 0 && name != data!("name") && name != data!("length")
+                    && name != data!("prototype") && name != data!("caller") && name != data!("arguments") {
+                    inherited = 1;
+                }
+                if inherited {
+                    let holder: anyref = function.own_prototype;
+                    if memory::<i32>[site + 8] == -5 {
+                        let held: anyref = fs_read_holder_at(holder, name, site);
+                        if !ref_test!(held, Number) { return held; }
+                        if !((held as Number) == fs_inherited_miss) { return held; }
+                    }
+                    if ref_test!(holder, Object) {
+                        let holder_object: Object = holder as Object;
+                        let holder_map: PropertyMap = holder_object;
+                        if ref_test!(holder_object.value, null) && ref_test!(holder_map.shape, null) {
+                            let index: i32 = fs_dictionary_index(holder_map, name);
+                            if index >= 0 {
+                                let holder_entries: PropertyEntriesArray = holder_map.entries;
+                                let property: Property = fs_live_entry(holder_entries[index]);
+                                if (property.flags & (PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) == 0 {
+                                    memory::<i32>[site + 4] = index;
+                                    memory::<i32>[site + 8] = -5;
+                                    return property.value;
                                 }
                             }
                         }
-                    } else {
-                        let found: anyref = fs_read_own_entry_at(map, function, name, site);
-                        if !ref_test!(found, Number) { return found; }
-                        if !((found as Number) == fs_inherited_miss) { return found; }
                     }
                 }
             }
@@ -30669,13 +30690,25 @@ pub fn generate_module() -> WatModule {
                         continue;
                     }
                 } else if ref_test!(current, Function) && name != data!("name") {
-                    // Methods such as call/apply are inherited by functions.
-                    // Apart from a lazily stored name, a non-Proxy function's
-                    // own properties are its map.
+                    // An unmaterialized function has only the lazy metadata
+                    // keys. Reading an inherited name such as call/apply must
+                    // not allocate its map, descriptors and prototype first.
+                    // Unknown computed names and metadata keep the complete
+                    // path; mutations/reflection already materialize the map.
                     let function: Function = current as Function;
                     if !ref_test!(function.home_object, ProxyRecord) {
-                        let own_function_property: Nullable<Property> = propertymap_get(fs_function_properties(function), name);
-                        if !ref_test!(own_function_property, null) { return get_value_of_property(own_function_property, target); }
+                        if ref_test!(function.properties, PropertyMap) || name <= 0
+                            || name == data!("length") || name == data!("prototype")
+                            || name == data!("caller") || name == data!("arguments") {
+                            let map: PropertyMap = fs_function_properties(function);
+                            if name > 0 && !ref_test!(map.shape, null) {
+                                let slot: i32 = fs_compact_slot(map, name);
+                                if slot >= 0 { return fs_compact_value(map, slot, target); }
+                            } else {
+                                let own_function_property: Nullable<Property> = propertymap_get(map, name);
+                                if !ref_test!(own_function_property, null) { return get_value_of_property(own_function_property, target); }
+                            }
+                        }
                         current = function.own_prototype;
                         continue;
                     }
