@@ -398,6 +398,19 @@ fn bitwise_helper_name(name: &str, mask: u8) -> String {
     format!("$fs_unboxed_{}_{mask}", name.trim_start_matches('$'))
 }
 
+/// Only a literal's two adjacent, pure instructions may be removed. Keep
+/// this a local check rather than adding constant state to every stack Value.
+fn zero_literal(value: Value, groups: &[Group<'_>]) -> Option<usize> {
+    if !value.literal
+        || !matches!(groups[value.producer].as_ref(), [W::Call(name)] if name == "$new_number")
+    {
+        return None;
+    }
+    let constant = value.producer.checked_sub(1)?;
+    matches!(groups[constant].as_ref(), [W::F64Const(value)] if *value == 0.0)
+        .then_some(constant)
+}
+
 fn numeric_result(name: &str) -> bool {
     matches!(name, "$sub" | "$mul" | "$div")
 }
@@ -1156,6 +1169,27 @@ impl Pass<'_> {
                         // eliminate the input box as it did before updates.
                         code = Cow::Borrowed(&[]);
                         alias_producer = Some(args[0].producer);
+                    } else if self.rewrite
+                        && name == "$fs_bit_or"
+                        && args[0].element
+                        && let Some(zero) = zero_literal(args[1], &groups)
+                        && zero == args[0].producer + 1
+                        && let [W::Call(read)] = groups[args[0].producer].as_ref()
+                        && let Some(fused) = crate::element_reads::int32_name(read)
+                    {
+                        // The right operand is an adjacent pure literal, with
+                        // no intervening RHS effects. Read and coerce
+                        // at the original read site, without a split pair and
+                        // a second helper call. General reads retain `| 0`.
+                        groups[args[0].producer] = vec![W::call(fused)].into();
+                        groups[zero] = Cow::Borrowed(&[]);
+                        groups[args[1].producer] = Cow::Borrowed(&[]);
+                        code = vec![W::call("$new_number")].into();
+                        self.needed_elements.insert(fused);
+                        self.stats.unboxed_elements += 1;
+                        self.stats.integer_conversions += 1;
+                        self.stats.arithmetic += 1;
+                        self.stats.removed_boxes += 2;
                     } else if self.rewrite
                         && let Some((operation, conversion)) = bitwise(name)
                         && args.iter().any(|v| v.number)

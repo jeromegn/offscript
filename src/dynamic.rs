@@ -1298,7 +1298,7 @@ pub(crate) struct State {
     lazy_next: u32,
     /// Capacity of the host-grown interpreter directory; zero borrows the initial unit.
     tier0_capacity: u32,
-    /// Positive-tier realms may load guarded eval expressions as data. The
+    /// Positive-tier or eval-only-tier realms may load guarded eval expressions as data. The
     /// cache is allocated only after the first supported expression.
     tiered: bool,
     expressions: Option<Box<ExpressionCache>>,
@@ -1687,6 +1687,36 @@ fn code_count(wasm: &[u8]) -> Option<u32> {
     Some(count)
 }
 
+// Process policy is read once; the CLI sets its switch before opening a Store.
+static EVAL_TIER0: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Opt in to interpreter-first eval and Function constructors for future Stores.
+/// Ordinary script preparation remains eager unless separately configured.
+pub fn set_eval_tier0() {
+    EVAL_TIER0.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub(crate) fn eval_tier0_enabled() -> bool {
+    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    EVAL_TIER0.load(std::sync::atomic::Ordering::Relaxed)
+        || *ENV.get_or_init(|| std::env::var("FERROSCRIPT_EVAL_TIER0").as_deref() == Ok("1"))
+}
+
+fn configure_eval_tier0<T: crate::embedding::Host>(
+    store: &mut wasmtime::Store<T>, threshold: u32,
+) -> Result<()> {
+    let state = store.data().ferroscript().dynamic.as_ref().context("dynamic compiler not enabled")?;
+    // Unindexed Function wrappers retain their established native fallback.
+    if !state.options.optimize_function_tables || state.tiered || threshold == 0 { return Ok(()); }
+    let runtime = state.runtime;
+    runtime.get_global(&mut *store, "global/fs_tier0_policy_threshold")
+        .context("runtime without tier 0 policy")?
+        .set(&mut *store, wasmtime::Val::I32(threshold as i32))
+        .map_err(|error| anyhow::anyhow!("{error:#}"))?;
+    store.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().tiered = true;
+    Ok(())
+}
+
 /// Let `runtime` compile dynamic source by storing the host's compiler in its
 /// global. Call once per store after instantiating the runtime.
 pub fn enable<T: crate::embedding::Host>(
@@ -1701,6 +1731,9 @@ pub fn enable<T: crate::embedding::Host>(
     state.tiered = lazy.as_ref().is_some_and(|program| program.tiered);
     state.lazy = lazy;
     store.data_mut().ferroscript_mut().dynamic = Some(Box::new(state));
+    if eval_tier0_enabled() {
+        configure_eval_tier0(store, crate::tier0::threshold()?.unwrap_or(1000))?;
+    }
     let compiler = wasmtime::Func::wrap(
         &mut *store,
         |mut caller: wasmtime::Caller<'_, T>,
@@ -1737,7 +1770,9 @@ pub fn enable<T: crate::embedding::Host>(
     global
         .set(&mut *store, wasmtime::Val::FuncRef(Some(compiler)))
         .map_err(convert)?;
-    if std::env::var("FERROSCRIPT_TIER_ASYNC").as_deref() == Ok("1") {
+    let asynchronous = std::env::var("FERROSCRIPT_TIER_ASYNC");
+    if asynchronous.as_deref() == Ok("1")
+        || (eval_tier0_enabled() && asynchronous.as_deref() != Ok("0")) {
         background::enable_from_env(store, None)?;
     }
     Ok(())
@@ -2033,7 +2068,6 @@ fn compile<T: crate::embedding::Host>(
     // its source's UTF-8 bytes for the YouTube inline scripts, and pages it
     // leaves untouched cost no memory. A unit that does not fit is compiled
     // again for a larger region.
-    let mut reserve = 16 * 1024 + 3 * body.len();
     let mut request = DynamicRequest {
             kind,
             strict_caller: flags & 1 != 0,
@@ -2056,6 +2090,12 @@ fn compile<T: crate::embedding::Host>(
     let threshold = if matches!(kind, DynamicKind::Eval | DynamicKind::DirectEval | DynamicKind::Function | DynamicKind::Generator | DynamicKind::AsyncFunction | DynamicKind::AsyncGenerator) && options.optimize_function_tables && caller.data().ferroscript().dynamic.as_ref().unwrap().tiered {
         Some(global_i32(caller, runtime, RuntimeGlobal::Tier0PolicyThreshold)? as u32)
     } else { None };
+    // Bytecode and its descriptors can exceed three source bytes per byte
+    // (CodeLoad's jQuery: 345 KiB of data for about 95 KiB of source). Avoid
+    // translating the same unit twice. Extra arena pages stay untouched and
+    // unit_arena reuses their tail; only actual linked data advances the cursor.
+    let factor = if threshold.is_some_and(|n| n != 0) { 4 } else { 3 };
+    let mut reserve = 16 * 1024 + factor * request.body.len();
     let mut compiled = loop {
         request.data_start = unit_arena(caller, memory, reserve)?;
         let mut unit = match crate::timings::time("dynamic unit", || compiler(variant, options, &request, threshold))? {
@@ -4094,6 +4134,43 @@ mod tests {
                 assert_eq!(super::global_i32(&mut store, runtime, RuntimeGlobal::Tier0Top).unwrap(), 0);
                 assert_eq!(super::global_i32(&mut store, runtime, RuntimeGlobal::Tier0EvalActive).unwrap(), 0);
             }
+        }
+    }
+
+    #[test]
+    fn eval_only_tiering_keeps_ordinary_scripts_native() {
+        use crate::units::{Variant, testing};
+        for threshold in [u32::MAX, 2] {
+            let options = crate::JavascriptOptions::default();
+            let empty = testing::units(Variant::Script, options, &[""]).remove(0);
+            let (mut store, runtime, result) = testing::start(options, &empty, true);
+            assert_eq!(result.unwrap(), 0);
+            super::configure_eval_tier0(&mut store, threshold).unwrap();
+            store.data_mut().ferroscript_mut().enable_lazy_profiling(true);
+            super::background::enable_background_tier_up_workers(&mut store, 64, 1, true,
+                |engine, wasm, full| crate::units::script_module(engine, wasm, full)).unwrap();
+            for (source, expected) in [
+                (include_str!("../tests/js/tier0-direct-eval.js"), include_str!("../tests/js/tier0-direct-eval.stdout")),
+                (include_str!("../tests/js/tier0-function-constructors.js"), include_str!("../tests/js/tier0-function-constructors.stdout")),
+                (include_str!("../tests/js/eval-tier0-policy.js"), "eval tier0 policy ok\n"),
+            ] {
+                store.data_mut().stdout.clear();
+                let source = format!("{source}\n__fsDrain(); if (typeof evalPolicyAvailable !== 'undefined' && evalPolicyAvailable && (!policyAsyncDone || !policyAsyncGeneratorDone)) throw Error('async policy did not finish');");
+                let unit = super::compile_script_unit(&mut store, &source).unwrap();
+                let module = crate::units::quick_module(testing::engine(), &unit.wasm).unwrap();
+                let entry = super::link_script_unit(&mut store, &unit, &module).unwrap();
+                entry.call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]).unwrap();
+                super::background::finish_tier_up(&mut store).unwrap();
+                assert_eq!(String::from_utf8_lossy(&store.data().stdout), expected);
+            }
+            let state = store.data().ferroscript().dynamic.as_ref().unwrap();
+            assert!(state.lazy.is_none(), "ordinary scripts must stay native");
+            assert!(state.lazy_scripts.iter().any(|script| script.dynamic_key.is_some()), "dynamic bodies use tier 0 namespaces");
+            let totals = super::background::take_tier_up_totals(&mut store);
+            if threshold == 2 { assert!(totals.installations > 0, "hot dynamic bodies promote"); }
+            else { assert_eq!(totals.requests, 0, "interpreter-only bodies never compile"); }
+            assert_eq!(super::global_i32(&mut store, runtime, RuntimeGlobal::Tier0Top).unwrap(), 0);
+            assert_eq!(super::global_i32(&mut store, runtime, RuntimeGlobal::Tier0EvalActive).unwrap(), 0);
         }
     }
 
