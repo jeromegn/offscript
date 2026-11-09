@@ -1,122 +1,96 @@
 # Zoo performance lane
 
-Session base `4268339b`. Implementation commit **`99b19663`** fuses immediate
-integer coercions of element reads. No execution defaults changed; no Test262
-run, merges, pushes or protected-file edits. Full method, costs and evidence:
-[zoo-zlib-int32.md](zoo-zlib-int32.md). Earlier completed work remains linked below.
+Current session base `1fa5910c`. The requested eval-only tier 0 flag is already
+implemented in `56a18f52`, with guarded arena reuse in `074140e1` and independent
+script-threshold handling in `2450964a`. Defaults remain unchanged. This session
+validates that policy against the integrated release build and completes its
+measurement handoff. `4309981f` adds an independent eval-only heat control;
+`23740c5d` records the integrated release measurements. No Test262, merges,
+pushes or protected-file edits.
 
-## Current zlib result
+## Eval-only tier 0
 
-An adjacent pure `read | 0` uses one unit-local helper, including a direct
-integer load for fixed linear typed-array storage. RHS effects, getters,
-proxies, other backing stores, floating kinds and mixed BigInts keep correct
-fallbacks. No cache, copied payload or retained root is added. Compiler stack
-Value layout and the shared runtime are unchanged. Lazy cache identity is bumped.
+Use `ferroscript run --eval-tier0 file.js` or `FERROSCRIPT_EVAL_TIER0=1`.
+Supported direct/indirect eval and all Function-constructor kinds begin in the
+interpreter; hot bodies use bounded background workers. Ordinary scripts stay
+on their selected native policy. Strictness, caller scope/arguments and source
+reflection retain the existing dynamic compiler protocol; unsupported bodies
+keep their native fallback. `FERROSCRIPT_EVAL_TIER_THRESHOLD=2|32|inf|0` tunes
+dynamic code without selecting interpretation for ordinary scripts. The old
+`FERROSCRIPT_TIER_THRESHOLD` retains its global forcing behavior.
+[Contract](eval-tier0-policy.md).
 
-Runtime and top-level caches primed untimed; two interleaved instruction
-repetitions, CPU 24. Steady counts subtract one call from two. Memory is the
-whole one-call process, including dynamic compilation: least RSS / median
-faults of three repetitions. Standard scores: three interleaved runs, CPU 14
-under both host locks. The host is shared; score/RSS variability is material.
+Own current release SHA-256:
+`5a2c2a3349ee3ed71004ffe38fe67f4367cb7b38461265da6bde5dc4f80d9a43`.
+Runtime primed untimed per binary/configuration. Cold means empty unit caches
+with a ready runtime; warm adds cached units. One compiler/worker. Counts use
+CPU 24, scores CPU 15 under both host locks; host is shared. Three interleaved
+repetitions. Full protocol, raw-file locations and limitations:
+[release validation](zoo-eval-tier0-validation.md).
 
-| Release CLI | Steady G instructions | Least peak MiB | Minor faults | zlib score |
-| --- | ---: | ---: | ---: | ---: |
-| Session baseline | 142.247574 | 249.55 | 70,063 | 1296 |
-| Candidate | 136.842182 | 257.28 | 66,461 | 1431 |
-| Frozen main `8b7618cf` | 170.949809 | 268.24 | 72,203 | 1312 |
-| Exact Zoo QuickJS-NG | 86.515051 | 5.95 | 1,144 | 2246 |
+| Current release | Eager cold / warm | Flag cold / warm | QuickJS cold / warm |
+| --- | ---: | ---: | ---: |
+| CodeLoad score | 279 / 334 | 2964 / 3632 | 14455 / 18298 |
+| Fixed Closure+jQuery net G instructions | 5.2555 / 5.2949 | 0.2388 / 0.2775 | 0.1072 / 0.1072 |
+| Fixed pair peak MiB | 94.26 / 102.52 | 60.48 / 57.73 | 4.71 / 4.75 |
+| Fixed pair minor faults | 18444 / 18498 | 6828 / 6045 | 637 / 638 |
+| Page G instructions | 1.153861 / 0.343416 | 1.153885 / 0.338619 | 1.788619 / 1.788641 |
+| Startup M instructions | 101.374 / 26.335 | 101.425 / 26.349 | 2.091 / 2.091 |
+| JSON/template G instructions | 5.021471 / 4.921851 | 0.247228 / 0.113416 | 0.066730 / 0.066732 |
 
-The isolated instruction saving is **3.80%**; faults fall **5.14%**. The candidate
-is **19.95% below frozen main**, including other changes already in the session
-base. It still needs **1.582 times** QuickJS's steady instructions.
-RSS ranges are 249.55-275.69 / 257.28-269.91 MiB: **no RSS win established**.
-Score ranges before/after are 1007-1600 /
-1246-1977; the score difference is weaker evidence than instructions.
+CodeLoad score improves **10.62x / 10.87x** and fixed instructions fall
+**95.46% / 94.76%**, still **2.23x / 2.59x QuickJS**. Page faults and private
+memory establish no policy-related change; startup instructions add about
+0.05%. JSON/template instructions fall 95–98%. Do not pool adaptive Zoo score
+memory with the fixed-pair memory samples. No small-script RSS win is claimed.
 
-The dynamic unit shrinks **1.07%** (845,464 to 836,401 bytes), its serialized
-quick native image **0.95%** (5,952,160 to 5,895,376). The host CLI grows
-**109,336 bytes / 0.135%**. All twelve modules in the six Zoo instruction
-drivers are byte-identical; largest measured increase **0.00010%**.
-An unshipped precompiled-runtime helper saved 5.94%; final code keeps the runtime
-unchanged. Prototype results are not pooled with the final measurements.
+All 17 scores finish. Other-16 flag/eager geometric means: **1.015 cold /
+0.977 warm**; native-only wall scores vary materially. Estimated all-17 ratios
+versus QuickJS are **1.133 -> 1.320 cold**, **1.197 -> 1.347 warm**. Twelve
+fixed one-pass inputs add at most 0.029% instructions, but Gameboy adds
+**2.216%** and zlib **14.082%**. Shared-cache controls reproduce Gameboy's cost.
+[Complete scores, instructions and counterexample memory](zoo-eval-tier0-results.md).
 
-## Correctness and remaining costs
+Current main probe **3759cba8** has native CodeLoad/page/startup/JSON baselines
+within 0.08% of this build. Six fixed Zoo gate-style drivers are 0.5–6.8% below
+that main's instructions, including other integrated runtime work. Selecting
+the flag leaves all twelve measured native Wasm artifacts byte-identical.
 
-- Whole-module regressions: **8/8**, default and unoptimized.
-- Encode-checked threshold 2: **6/6**, 69 interpreter entries, 37 compilations.
-- Independently linked threshold inf: **6/6**, zero regressions.
-- Encode-checked CLI covers RHS conversion order, typed kinds, both storage
-  sizes, offsets, detachment, resizing, shared buffers and general fallbacks.
-- `agents.py check --path .` and whitespace checks pass. No Test262 run.
+Correctness: focused policy and dynamic-unit retention Rust tests pass;
+whole-module JS **8/8**; encode-checked threshold-2 corpus **14 cases / 88
+entries / 21 compilations**; linked inf corpus **14 cases / 2459 entries / zero
+compilations**. Independent eval-only thresholds 2 and inf pass **14/14 release
+CLI semantic cases**, including native callers; zero and invalid-value checks
+also pass. Test State layout remains 768 bytes.
 
-Final sampled whole-call shares: fused element helper **12.98%**, generic
-bitwise OR **7.36%**. Receiver/record/index checks, generic Number arithmetic
-and native compilation remain. No new roots or payload copies; helpers live
-with their unit. Native compilation still makes peak RSS much larger than
-QuickJS. Raw data, scripts, binary hashes and profiles: `target/zoo-zlib/final/`
-and `target/zoo-zlib/`. All scratch stays in this worktree.
+The policy adds no source cache/copy. Its optional threshold occupies four bytes
+in Store state. Existing bounded expression caching, worker queues and dynamic
+unit census retain their lifetimes; escaped closures keep their source/scope.
+Remaining costs include parsing, names, bytecode/dispatch, unsupported native
+bodies and promotion; active loops have no OSR. Keep defaults unchanged while
+a separate user decision. The default 1000 is a real tradeoff: lowering it to
+32 raises fixed CodeLoad work from **0.278G to 0.420G** without helping Gameboy.
+Three paired fresh-release zlib repeats are **137.594G eager / 165.334G
+background / 131.139G synchronous**. Synchronous saves 4.69% versus eager,
+but its interactive latency tradeoff is unmeasured. The final validation report records repeats and exact settings.
+Recommendation: **keep eval tier 0 opt-in**; all-other-workload flatness is not
+established. The remaining QuickJS gap and cold promotion costs are next work.
 
-## CodeLoad and opt-in native eval
+## Earlier standing deliverables
 
-This change's fixed Closure+jQuery work: eager **5.190041 -> 5.193243G**
-(+0.062%), native lazy **3.340665 -> 3.342597G** (+0.058%). Three interleaved
-repetitions, CPU 26, primed runtime, setup-only counts subtracted. Eager dynamic
-units are byte-identical excluding debug names. Peak RSS is noisy: eager least
-98.85/102.23 MiB, lazy 74.75/76.59; no memory improvement is established.
+zlib is finite; the original 90-second timeout was insufficient. The fused
+integer element-read change `99b19663` saved **3.80%** steady instructions and
+**5.14%** faults versus its session baseline; **19.95%** fewer instructions than
+frozen main `8b7618cf`. Scores 1296 -> 1431 versus QuickJS 2246; no RSS win was
+established. [Detailed study](zoo-zlib-int32.md).
 
-Existing opt-in operation is `FERROSCRIPT_LAZY_EVAL=1
-FERROSCRIPT_LAZY_BATCH_BYTES=1`, without `--lazy`. Eval roots/IIFEs stay native
-and eager; eligible children compile at first call. Function constructors and
-excluded/private/with contexts stay eager. Tiered dynamic compilation takes
-precedence. [Feature contract](native-lazy-eval.md).
+Native-only lazy eval remains available with `FERROSCRIPT_LAZY_EVAL=1
+FERROSCRIPT_LAZY_BATCH_BYTES=1`: prior CodeLoad **364 -> 524**, versus QuickJS
+19648. It cannot close the gap; it defers native work rather than avoiding it.
+[Native lazy release study](zoo-eval-release.md).
 
-The prior release study measured CodeLoad **364 -> 524** (+44%; QuickJS 19,648),
-still a large loss. Unused 350-operation eval creation **37 -> 10 ms**, its first
-call **0 -> 29 ms**; Function creation/first-call stays **25/0 vs 24/0 ms**.
-First Closure/jQuery load **41/437 -> 28/331 ms**. Full setup and caveats:
-[zoo-eval-release.md](zoo-eval-release.md), [hasher study](zoo-eval-hash.md).
-
-## Prior release flag-off/on study: all 17 scores
-
-These are the earlier pre-hasher three-repetition medians, not this session's
-new zlib series. CPU 14 under both locks; dagger rows include extra repeats.
-
-| Score | Eager | Native eval | Ratio | QuickJS-NG |
-| --- | ---: | ---: | ---: | ---: |
-| Richards | 1882 | 1926 | 1.023 | 1190 |
-| DeltaBlue | 1988 | 1986 | 0.999 | 1168 |
-| Crypto | 2449 | 2513 | 1.026 | 1225 |
-| RayTrace | 3891 | 3829 | 0.984 | 2462 |
-| EarleyBoyer† | 6337 | 6362 | 1.004 | 2018.5 |
-| RegExp | 211 | 207 | 0.981 | 265 |
-| Splay | 3349 | 3276 | 0.978 | 2133 |
-| SplayLatency | 2787 | 2734 | 0.981 | 4636 |
-| NavierStokes | 1507 | 1681 | 1.115 | 1154 |
-| PdfJS† | 5517.5 | 5944.5 | 1.077 | 5048.5 |
-| Mandreel | 964 | 935 | 0.970 | 955 |
-| MandreelLatency | 6517 | 6857 | 1.052 | 5678 |
-| Gameboy | 6799 | 6664 | 0.980 | 7239 |
-| CodeLoad | 364 | 524 | 1.440 | 19648 |
-| Box2D | 4232 | 4683 | 1.107 | 5145 |
-| zlib | 1270 | 1568 | 1.235 | 2162 |
-| Typescript | 23049 | 22531 | 0.978 | 11634 |
-
-Geometric means native/eager: **1.028 other 16**, **1.049 all 17**. EarleyBoyer's
-initial noisy gain disappeared on repeat. No broader policy gain is established.
-zlib was finite: the original 90-second timeout was insufficient.
-
-## Tiered large programs: report only
-
-Current workers promote in the background at full native optimization. Tier 0
-pays opcode dispatch until promotion; back-edges record heat for a later entry
-and cannot accelerate an active loop. No OSR. Workers compete for the CPU.
-The prior paired release scores give tiered/default **0.576 Box2D, 0.567 Gameboy,
-0.552 MandreelLatency, 0.616 PdfJS**; Mandreel throughput improved 1.188 times.
-[Measurements, source references and limits](zoo-tiered-losses.md).
-
-CodeLoad's prior profile still puts about 49% of lazy sampled instructions in
-native generation/register allocation. Single-pass allocation is diagnostic,
-unsupported for untrusted code. Lazy remains about 31 times QuickJS's fixed-pair
-instructions. Avoiding native compilation of short-lived bodies remains the
-large next experiment; changing interpretation/tiering defaults requires the
-user's decision. Those defaults remain unchanged.
+The report-only large-program tiering study found tiered/native ratios of
+**0.576 Box2D, 0.567 Gameboy, 0.552 MandreelLatency, 0.616 PdfJS**. Dispatch,
+next-entry promotion, worker competition and lack of OSR explain the policy
+limitations. No ordinary-script tiering change is proposed.
+[Evidence and limits](zoo-tiered-losses.md).

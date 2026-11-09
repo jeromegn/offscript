@@ -1705,6 +1705,17 @@ pub(crate) fn eval_tier0_enabled() -> bool {
         || *ENV.get_or_init(|| std::env::var("FERROSCRIPT_EVAL_TIER0").as_deref() == Ok("1"))
 }
 
+// This control does not participate in lazy::forced. Parse it once per Store;
+// dynamic requests read the existing State field without another conversion.
+fn eval_tier0_threshold() -> Result<u32> {
+    match std::env::var("FERROSCRIPT_EVAL_TIER_THRESHOLD").ok() {
+        Some(value) if value == "inf" => Ok(u32::MAX),
+        Some(value) => value.parse()
+            .context("FERROSCRIPT_EVAL_TIER_THRESHOLD must be an unsigned integer or inf"),
+        None => Ok(crate::tier0::threshold()?.unwrap_or(1000)),
+    }
+}
+
 fn configure_eval_tier0<T: crate::embedding::Host>(
     store: &mut wasmtime::Store<T>, threshold: u32,
 ) -> Result<()> {
@@ -1731,7 +1742,7 @@ pub fn enable<T: crate::embedding::Host>(
     state.lazy = lazy;
     store.data_mut().ferroscript_mut().dynamic = Some(Box::new(state));
     if eval_tier0_enabled() {
-        configure_eval_tier0(store, crate::tier0::threshold()?.unwrap_or(1000))?;
+        configure_eval_tier0(store, eval_tier0_threshold()?)?;
     }
     let compiler = wasmtime::Func::wrap(
         &mut *store,
@@ -1799,19 +1810,52 @@ fn read_units(memory: &[u8], at: usize, count: usize) -> Result<Vec<u16>> {
 /// ASCII text (most page scripts) narrowed directly, which compiles to
 /// vector code.
 fn utf16_string(bytes: &[u8]) -> Option<String> {
-    let slow = || String::from_utf16(&read_units(bytes, 0, bytes.len() / 2).ok()?).ok();
+    // Keep the narrowed prefix and decode the remaining units in place. A
+    // non-ASCII unit used to discard that work and allocate both a complete
+    // u16 copy and a second output buffer while the prefix was still live.
+    let slow = |mut text: Vec<u8>, mut tail: &[u8]| {
+        // Keep the ordinary streaming decoder for dense Unicode. Probing at
+        // most 32 units avoids an ASCII word test for every wide character.
+        let sample = tail.chunks_exact(2).take(32);
+        let units = sample.len();
+        if sample.filter(|pair| pair[1] != 0 || pair[0] >= 0x80).count() * 4 > units {
+            let mut text = String::from_utf8(text).ok()?;
+            for character in char::decode_utf16(tail.chunks_exact(2)
+                .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))) {
+                text.push(character.ok()?);
+            }
+            return Some(text);
+        }
+        while tail.len() >= 2 {
+            // Resume bulk narrowing after each Unicode character as well:
+            // a non-ASCII comment need not scalar-decode the whole script.
+            if tail.len() >= 8
+                && u64::from_le_bytes(tail[..8].try_into().unwrap()) & 0xff80_ff80_ff80_ff80 == 0 {
+                text.extend_from_slice(&[tail[0], tail[2], tail[4], tail[6]]);
+                tail = &tail[8..];
+                continue;
+            }
+            let character = char::decode_utf16(tail.chunks_exact(2)
+                .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))).next()?.ok()?;
+            text.extend_from_slice(character.encode_utf8(&mut [0; 4]).as_bytes());
+            tail = &tail[character.len_utf16() * 2..];
+        }
+        String::from_utf8(text).ok()
+    };
     let mut ascii = Vec::with_capacity(bytes.len() / 2);
     // Four units a step: each ASCII unit is a byte below 0x80, then 0.
     let mut words = bytes.chunks_exact(8);
     for word in &mut words {
         if u64::from_le_bytes(word.try_into().unwrap()) & 0xff80_ff80_ff80_ff80 != 0 {
-            return slow();
+            let tail = &bytes[ascii.len() * 2..];
+            return slow(ascii, tail);
         }
         ascii.extend_from_slice(&[word[0], word[2], word[4], word[6]]);
     }
     for pair in words.remainder().chunks_exact(2) {
         if pair[1] != 0 || pair[0] >= 0x80 {
-            return slow();
+            let tail = &bytes[ascii.len() * 2..];
+            return slow(ascii, tail);
         }
         ascii.push(pair[0]);
     }
@@ -4089,6 +4133,26 @@ mod tests {
     use crate::embedding::Host as _;
 
     #[test]
+    fn dynamic_source_decode_preserves_unicode_and_rejects_surrogates() {
+        for prefix in 0..17 {
+            for tail in ["", "\0", "é", "日本語", "😀", "a😀z", "é日本語😀",
+                "éxxxxxxxxxxxx😀yyyyyyyyyyyy日本語zzzzzzzzzzzz"] {
+                let source = format!("{}{}", "x".repeat(prefix), tail);
+                let units: Vec<_> = source.encode_utf16().collect();
+                let bytes: Vec<_> = units.iter().flat_map(|unit| unit.to_le_bytes()).collect();
+                assert_eq!(super::utf16_string(&bytes), Some(source));
+            }
+            for tail in [vec![0xd800], vec![0xdc00], vec![0xd800, 0x61], vec![0xdc00, 0xd800],
+                std::iter::once(0xd800).chain(std::iter::repeat_n(0x61, 40)).collect()] {
+                let mut units = vec![0x78u16; prefix];
+                units.extend(tail);
+                let bytes: Vec<_> = units.iter().flat_map(|unit| unit.to_le_bytes()).collect();
+                assert_eq!(super::utf16_string(&bytes), None);
+            }
+        }
+    }
+
+    #[test]
     fn eval_functions_use_shared_namespaces_and_release_with_units() {
         use crate::units::{Variant, testing};
         eprintln!("eval layout: state={} releasable={} namespace={} expressions={} program={}",
@@ -4177,6 +4241,7 @@ mod tests {
                 (include_str!("../tests/js/tier0-direct-eval.js"), include_str!("../tests/js/tier0-direct-eval.stdout")),
                 (include_str!("../tests/js/tier0-function-constructors.js"), include_str!("../tests/js/tier0-function-constructors.stdout")),
                 (include_str!("../tests/js/eval-tier0-policy.js"), "eval tier0 policy ok\n"),
+                (include_str!("../tests/js/eval-unicode-source.js"), "eval unicode source ok\n"),
             ] {
                 store.data_mut().stdout.clear();
                 let source = format!("{source}\n__fsDrain(); if (typeof evalPolicyAvailable !== 'undefined' && evalPolicyAvailable && (!policyAsyncDone || !policyAsyncGeneratorDone)) throw Error('async policy did not finish');");

@@ -3955,6 +3955,11 @@ impl WasmTranslator {
             return None;
         }
         let mut keys = Vec::with_capacity(o.properties.len());
+        // The cache slot is only a hint: the runtime still verifies every
+        // relocated key and the shape's attributes. Hash names here so each
+        // execution avoids repeating a six-key hash, and identical layouts
+        // in separately linked units use the same slot.
+        let mut hash = 2_166_136_261u32;
         for property in &o.properties {
             let ObjectPropertyKind::ObjectProperty(p) = property else { return None };
             if p.method || p.kind != PropertyKind::Init || p.computed {
@@ -3968,6 +3973,11 @@ impl WasmTranslator {
                 return None;
             }
             keys.push(key);
+            for unit in p.key.static_name()?.as_js_str().encode_utf16() {
+                hash = (hash ^ u32::from(unit)).wrapping_mul(16_777_619);
+            }
+            // A separator outside UTF-16 distinguishes key boundaries.
+            hash = (hash ^ 65_536).wrapping_mul(16_777_619);
         }
         let mut code = Vec::new();
         let mut values = Vec::with_capacity(keys.len());
@@ -3995,7 +4005,20 @@ impl WasmTranslator {
             values.push(value);
         }
         code.extend(values.iter().map(W::local_get));
-        code.push(W::ArrayNewFixed("$PropertyValuesArray".into(), values.len() as u16));
+        // GC allocations align to eight bytes, while a reference uses four.
+        // Expose the already-paid slot only where subsequent growth rejoins
+        // the old capacity sequence (1 -> 2 -> 4, 3 -> 4 -> 6). Padding five
+        // to six would later double to twelve instead of ten and retain more.
+        let capacity = match values.len() {
+            1 | 3 => values.len() + 1,
+            count => count,
+        };
+        if capacity != values.len() {
+            code.push(W::ref_null_any());
+        }
+        code.push(W::ArrayNewFixed("$PropertyValuesArray".into(), capacity as u16));
+        let slot = (hash ^ (hash >> 8) ^ (hash >> 16)) & 255;
+        code.push(W::i32_const((values.len() as u32 | (slot << 3)) as i32));
         for slot in 0..6 {
             code.push(match keys.get(slot) {
                 Some(key) => self.module.data_address(*key),
