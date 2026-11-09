@@ -30,4 +30,13 @@ check(wide, 'ab\u0100');
 check(latin, 'abé');
 check(narrow, 'abc');
 check(JSON.stringify([saved, narrow, wide, latin]), '["ab","abc","abĀ","abé"]');
+check(/^ab$/.test(saved), true);
+check(/\u0000/.test(saved), false);
+check(saved.replace(/$/, '!'), 'ab!');
+check(saved.match(/./g).join(','), 'a,b');
+check(saved.toUpperCase(), 'AB');
+if (typeof TextEncoder === 'function') {
+  check(new TextEncoder().encode(saved).length, 2);
+  check(new TextEncoder().encode('\ud800' + String.fromCharCode(120)).length, 4);
+}
 console.log('small append aliases ok');
