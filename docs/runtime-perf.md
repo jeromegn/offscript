@@ -1,6 +1,6 @@
 # Numeric runtime performance
 
-Source baseline: `011a1204`. Retained change: bitwise zero masks use IEEE magnitude bits, preserving both signed zeros, NaNs and general coercion fallbacks.
+Source baseline: `011a1204`. Retained changes: bitwise zero masks use IEEE magnitude bits; truthiness dispatch separates undefined and non-null immediates. All general coercion/kind fallbacks remain.
 
 ## Iteration tooling and dispatch evidence
 
@@ -73,10 +73,14 @@ Fresh zero-mask trial profile with untimed runtime/unit preparation, CPUs 20–2
 | --- | --- | --- |
 | Truthiness operand bins | known-count fixture and 19 workload outputs pass | diagnostic only |
 | Integer zero masks in OR/unsigned shift | matrix 221.740368 -> 221.628177G (-0.0506%); zlib -0.0972% | retained |
+| Direct truthiness immediate/null branches | matrix 221.628177 -> 221.188309G (-0.1985%); native text -32 KiB | retained |
 | Prior addition identity/equality dispatch trials | no reproducible aggregate benefit | removed in prior session |
 
 No Test262 run. Shared Number boxes remain immutable; no cache ABI or unit format change. Preparation RSS/fault and QuickJS gaps remain open. Scratch receipts: `target/runtime-loop-work/numbers10-*`.
 
 The zero-mask drivers save 1 instruction for OR with zero, 3 with nonzero masks; unsigned shift saves 3 with zero, 5 with nonzero counts. Three repetitions, initialization-subtracted, identical outputs. OR wrapper fallback is unchanged; unsigned-shift wrapper saves about 2 instructions.
-Both compiler modes pass `runtime-bitwise-zero`, including signed zeros, NaN payloads, subnormals, infinities, wide integers and ordered object coercion. Focused tier-0 corpus is queued behind shared unit slots.
+Both compiler modes pass `runtime-bitwise-zero`, including signed zeros, NaN payloads, subnormals, infinities, wide integers and ordered object coercion. A six-variant tier-0 selection passes. Final encode-checked threshold-2 corpus with both retained changes: eight variants, 42 interpreter entries, 22 compilations, no failures.
 Native OR body stays 992 B; unsigned-shift body 1,448 -> 1,416 B. Whole runtime text stays 8,597,504 B; runtime Wasm 1,575,184 -> 1,575,188 B. No new allocations, retained roots, caches, capacity, conversions or copies. No resident-memory improvement claimed. Page/startup repetitions and final release checks remain pending.
+
+Truthiness drivers save 4 instructions for Numbers/strings/objects, 6 for booleans/null, and 8 for undefined (three initialization-subtracted repetitions). Four whole-module variants pass for general truthiness/Number edge cases. The direct tiered CLI regression passes with encoding verification.
+Truthiness native body 680 -> 664 B; runtime text 8,597,504 -> 8,564,736 B, serialized image 12,286,032 -> 12,249,168 B, Wasm size unchanged. Combined matrix vs untouched control: -0.2490%. Seven-run zero-mask repetition: zlib -116.6M instructions, Richards -0.43M, page +0.17%, startup +0.0014% (effectively unchanged). Final release checks remain pending.

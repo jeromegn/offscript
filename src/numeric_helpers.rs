@@ -87,6 +87,11 @@ pub(crate) fn inline(module: &mut WatModule) -> Result<Stats> {
             compact_int32_guard(function);
         }
     }
+    if !module.is_frozen("cast_ref_to_i32_bool") {
+        if let Some(function) = module.get_function_mut("cast_ref_to_i32_bool") {
+            compact_truthiness_guard(function);
+        }
+    }
     let keys = module.function_keys();
     let mut cursor = module.cursor();
     let mut stats = Stats::default();
@@ -95,6 +100,31 @@ pub(crate) fn inline(module: &mut WatModule) -> Result<Stats> {
         rewrite(&mut cursor, &mut None, &mut stats);
     }
     Ok(stats)
+}
+
+/// Separate undefined from non-null i31 immediates. The nullable i31 test
+/// otherwise materializes `is_null | is_i31` before branching, even for every
+/// ordinary heap value. Keep the readable runtime contract and all other kinds.
+fn compact_truthiness_guard(function: &mut tarnik_ast::WatFunction) {
+    let mut body = function.body.borrow_mut();
+    if !body.starts_with(&[W::local_get("$arg"), W::ref_test(T::I31Ref)]) {
+        return;
+    }
+    let Some(W::If { then, r#else: None }) = body.get(2) else { return; };
+    let immediate = then.borrow();
+    if !immediate.starts_with(&[W::local_get("$arg"), W::ref_test(T::NullRef)]) {
+        return;
+    }
+    let Some(W::If { then, r#else: None }) = immediate.get(2) else { return; };
+    if *then.borrow() != [W::I32Const(0), W::Return] { return; }
+    let mut prefix = immediate[..3].to_vec();
+    prefix.extend([
+        W::local_get("$arg"),
+        W::ref_test(T::r#ref("i31")),
+        W::r#if(immediate[3..].to_vec(), None),
+    ]);
+    drop(immediate);
+    body.splice(..3, prefix);
 }
 
 /// Compare the IEEE magnitude directly, as unit-local ToInt32 already does.
