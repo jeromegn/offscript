@@ -66,6 +66,25 @@ The transition change leaves these allocation sites and layouts unchanged.
 An Object is 48 bytes; a two-slot values array is 24 bytes with the current GC
 layout. No resident-memory improvement is claimed for this instruction-only win.
 
+## Compact-map initial capacity
+
+Initial growth is 4 slots (32 bytes, the same allocation as 3); the next growth
+retains 6, followed by doubling up to 64. Both the JAWSM helpers and generated
+store-cache growth use this policy. The new raw control fragment uses flat_body;
+encode-checked tier 0 caught and now passes the legacy WAT formatting path.
+
+100,000 four-field constructions: 506,336 -> 406,324 dynamic allocation operators
+(-19.75%, including fixed startup); property backing arrays fall from two to one
+per constructed object. Holding 10,000 objects: incremental live bytes
+880,616 -> 800,616 (8 bytes saved per object, ~9.1%). Object size remains 48 bytes;
+its retained backing array drops from 40 to 32 bytes. No additional cache/roots.
+100,000 constructions use 263.89 -> 246.84M instructions (-6.46%). Two/three-field
+cases cost +0.26–0.30%, five/six/eight fields +0.66–0.78%; five/six retain their
+previous final capacity. Full matrix: Splay 4.332350 -> 4.366607G (+0.79% versus
+copy4; -0.33% versus session start), earley-boyer +0.49%; other workloads flat or
+improved. This is a measured allocation/live-memory tradeoff, not a blanket speed
+win. Raw data: alloc-grow46, growth-four-six, growth-census-normal-{before,after}.
+
 ## Correctness and next work
 
 New object-literal-transition regression passes default and unoptimized variants:
@@ -83,7 +102,8 @@ Next: fs_string_write spends ~862M sampled instructions in Splay alone, versus
 Native disassembly shows per-unit checks on copies up to 16 units. The smaller inline
 threshold is validated. Two direct literal-initialization variants were discarded:
 binarytrees improved 0.6–1.1%, but Splay regressed 0.13–0.31% over three runs.
-The next target is compact-map growth without increasing five/six-field capacity. Allocation reduction remains
+Compact-map growth now avoids a second array on four-field construction.
+Next: unroll the UTF-16 memory-to-string copy loop; it remains a large Splay cost. Allocation reduction remains
 needed: Splay also spends ~1.7G sampled instructions in mark-compact GC.
 Release/page private-memory measurements and timed Zoo scores remain to be run
 for the completed batch. No changes outside this helper family are proposed.

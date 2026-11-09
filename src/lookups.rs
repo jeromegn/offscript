@@ -757,6 +757,11 @@ fn site_paths(module: &mut WatModule, inline_own: bool) -> Result<()> {
     // holds (fs_watched_chain_holds) gets the shape's last transition, if it
     // is by `name`, and the value in the next slot of its values array,
     // which grows as in fs_compact_append; anything else misses.
+    let grown_capacity = crate::allocator::flat_body(
+        "local.tee $slot i32.const 8 i32.eq
+         if i32.const 6 local.set $slot end
+         local.get $slot",
+    );
     let add = format!(
         "local.get $site i32.load offset=8
          local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add
@@ -779,14 +784,15 @@ fn site_paths(module: &mut WatModule, inline_own: bool) -> Result<()> {
          local.get $map struct.get $PropertyMap $size local.tee $hint
          i32.le_u
          if
-           ;; Grow as fs_compact_append does: 3, then twice, at most {keys}.
+           ;; Grow as fs_compact_append does: 4, 6, then twice, at most {keys}.
+           ;; Four slots occupy the same 32-byte allocation as three.
            local.get $values array.len i32.eqz
            if (result i32)
-             i32.const 3
+             i32.const 4
            else
              local.get $values array.len i32.const 1 i32.shl
            end
-           local.tee $slot i32.const {keys} i32.gt_u
+           {grown_capacity} i32.const {keys} i32.gt_u
            if
              i32.const {keys} local.set $slot
            end

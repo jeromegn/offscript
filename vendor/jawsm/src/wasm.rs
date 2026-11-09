@@ -32932,7 +32932,10 @@ pub fn generate_module() -> WatModule {
             let capacity: i32 = len!(values);
             if size >= capacity {
                 let new_capacity: i32 = capacity * 2;
-                if new_capacity == 0 { new_capacity = 3; }
+                // Four slots fit where three did; retain six on the next
+                // growth so five/six-field objects keep their old footprint.
+                if new_capacity == 8 { new_capacity = 6; }
+                if new_capacity == 0 { new_capacity = 4; }
                 if new_capacity > FS_SHAPE_KEYS { new_capacity = FS_SHAPE_KEYS; }
                 let grown: PropertyValuesArray = [null; new_capacity];
                 array_copy(PropertyValuesArray, PropertyValuesArray, grown, 0, values, 0, size);
@@ -32967,7 +32970,10 @@ pub fn generate_module() -> WatModule {
             let capacity: i32 = len!(values);
             if size >= capacity {
                 let new_capacity: i32 = capacity * 2;
-                if new_capacity == 0 { new_capacity = 3; }
+                // Four slots fit where three did; retain six on the next
+                // growth so five/six-field objects keep their old footprint.
+                if new_capacity == 8 { new_capacity = 6; }
+                if new_capacity == 0 { new_capacity = 4; }
                 if new_capacity > FS_SHAPE_KEYS { new_capacity = FS_SHAPE_KEYS; }
                 let grown: PropertyValuesArray = [null; new_capacity];
                 array_copy(PropertyValuesArray, PropertyValuesArray, grown, 0, values, 0, size);
@@ -33009,7 +33015,10 @@ pub fn generate_module() -> WatModule {
             let capacity: i32 = len!(values);
             if size >= capacity {
                 let new_capacity: i32 = capacity * 2;
-                if new_capacity == 0 { new_capacity = 3; }
+                // Four slots fit where three did; retain six on the next
+                // growth so five/six-field objects keep their old footprint.
+                if new_capacity == 8 { new_capacity = 6; }
+                if new_capacity == 0 { new_capacity = 4; }
                 if new_capacity > FS_SHAPE_KEYS { new_capacity = FS_SHAPE_KEYS; }
                 let grown: PropertyValuesArray = [null; new_capacity];
                 array_copy(PropertyValuesArray, PropertyValuesArray, grown, 0, values, 0, size);
