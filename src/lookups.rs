@@ -904,10 +904,11 @@ fn inline_split_at(address: W, split: bool) -> Vec<W> {
     ]
 }
 
-fn inline_store_locals() -> [(&'static str, WasmType); 7] {
+fn inline_store_locals() -> [(&'static str, WasmType); 8] {
     use tarnik_ast::Nullable;
     [
         (INLINE_SITE, WasmType::I32),
+        ("$fs_inline_store_entry", WasmType::Ref("$Property".into(), Nullable::True)),
         ("$fs_inline_store_target", WasmType::Anyref),
         ("$fs_inline_store_name", WasmType::I32),
         ("$fs_inline_store_value", WasmType::Anyref),
@@ -926,16 +927,72 @@ fn inline_store_at(address: W) -> Vec<W> {
     use tarnik_ast::{Nullable, Signature};
     let reference = |name: &str| WasmType::Ref(name.into(), Nullable::False);
     let miss = "$fs_store_miss";
-    let hit = vec![
-        // A site that stored to a dictionary (set_property_value_miss marks
-        // offset 24, which store sites do not otherwise use) calls at once.
+    let general = "$fs_store_general";
+    // A site that stored to a dictionary (set_property_value_miss marks
+    // offset 24, which store sites do not otherwise use): an existing
+    // writable data property at the cell's entry hint, as the miss takes
+    // it, and the miss otherwise (gbemu's emulator object).
+    let dictionary = vec![
         W::local_get(INLINE_SITE),
         W::I32Const(24),
         W::I32Add,
         W::I32Load(None),
         W::I32Const(0),
-        W::I32LtS,
-        W::br_if("$fs_store_general"),
+        W::I32GeS,
+        W::br_if("$fs_store_compact"),
+        W::local_get("$fs_inline_store_target"),
+        W::ref_test(reference("$Object")),
+        W::I32Eqz,
+        W::br_if(general),
+        W::local_get("$fs_inline_store_target"),
+        W::ref_cast(reference("$Object")),
+        W::local_tee("$fs_inline_store_object"),
+        W::struct_get("$Object", "$value"),
+        W::ref_test(WasmType::NullRef),
+        W::I32Eqz,
+        W::br_if(general),
+        W::local_get("$fs_inline_store_object"),
+        W::struct_get("$PropertyMap", "$shape"),
+        W::ref_test(WasmType::NullRef),
+        W::I32Eqz,
+        W::br_if(general),
+        W::local_get("$fs_inline_store_object"),
+        W::struct_get("$PropertyMap", "$size"),
+        W::local_get(INLINE_SITE),
+        W::I32Load(None),
+        W::local_tee("$fs_inline_store_slot"),
+        W::I32LeU,
+        W::br_if(general),
+        W::local_get("$fs_inline_store_object"),
+        W::struct_get("$PropertyMap", "$entries"),
+        W::local_get("$fs_inline_store_slot"),
+        W::array_get("$PropertyEntriesArray"),
+        W::local_tee("$fs_inline_store_entry"),
+        W::ref_test(WasmType::NullRef),
+        W::br_if(general),
+        W::local_get("$fs_inline_store_entry"),
+        W::struct_get("$Property", "$key"),
+        W::local_get("$fs_inline_store_name"),
+        W::I32Ne,
+        W::br_if(general),
+        // Writable, neither getter nor setter (PROPERTY_* in jawsm).
+        W::local_get("$fs_inline_store_entry"),
+        W::struct_get("$Property", "$flags"),
+        W::I32Const(25),
+        W::I32And,
+        W::I32Const(1),
+        W::I32Ne,
+        W::br_if(general),
+        W::local_get("$fs_inline_store_value"),
+        W::ref_test(reference("$AccessorMethod")),
+        W::br_if(general),
+        W::local_get("$fs_inline_store_entry"),
+        W::local_get("$fs_inline_store_value"),
+        W::struct_set("$Property", "$value"),
+        W::br("$fs_store_done"),
+    ];
+    let hit = vec![
+        W::block("$fs_store_compact", Signature::default(), dictionary),
         W::local_get("$fs_inline_store_target"),
         W::ref_test(reference("$Object")),
         W::I32Eqz,
@@ -989,9 +1046,9 @@ fn inline_store_at(address: W) -> Vec<W> {
             "$fs_store_done",
             Signature::default(),
             vec![
-                // A dictionary-marked site goes straight to the runtime's
-                // general store (as the unit's store entry does), without the
-                // runtime entry's own tests (gbemu's emulator object).
+                // A dictionary-marked site's miss goes straight to the
+                // runtime's general store (as the unit's store entry does),
+                // without the runtime entry's own tests.
                 W::block(
                     "$fs_store_general",
                     Signature::default(),
