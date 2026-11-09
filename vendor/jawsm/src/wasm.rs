@@ -32938,7 +32938,7 @@ pub fn generate_module() -> WatModule {
                 if new_capacity == 0 { new_capacity = 4; }
                 if new_capacity > FS_SHAPE_KEYS { new_capacity = FS_SHAPE_KEYS; }
                 let grown: PropertyValuesArray = [null; new_capacity];
-                array_copy(PropertyValuesArray, PropertyValuesArray, grown, 0, values, 0, size);
+                if size != 0 { array_copy(PropertyValuesArray, PropertyValuesArray, grown, 0, values, 0, size); }
                 map.values = grown;
                 values = grown;
             }
@@ -32976,7 +32976,7 @@ pub fn generate_module() -> WatModule {
                 if new_capacity == 0 { new_capacity = 4; }
                 if new_capacity > FS_SHAPE_KEYS { new_capacity = FS_SHAPE_KEYS; }
                 let grown: PropertyValuesArray = [null; new_capacity];
-                array_copy(PropertyValuesArray, PropertyValuesArray, grown, 0, values, 0, size);
+                if size != 0 { array_copy(PropertyValuesArray, PropertyValuesArray, grown, 0, values, 0, size); }
                 map.values = grown;
                 values = grown;
             }
@@ -33021,7 +33021,7 @@ pub fn generate_module() -> WatModule {
                 if new_capacity == 0 { new_capacity = 4; }
                 if new_capacity > FS_SHAPE_KEYS { new_capacity = FS_SHAPE_KEYS; }
                 let grown: PropertyValuesArray = [null; new_capacity];
-                array_copy(PropertyValuesArray, PropertyValuesArray, grown, 0, values, 0, size);
+                if size != 0 { array_copy(PropertyValuesArray, PropertyValuesArray, grown, 0, values, 0, size); }
                 map.values = grown;
                 values = grown;
             }

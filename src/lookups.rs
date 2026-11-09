@@ -762,6 +762,13 @@ fn site_paths(module: &mut WatModule, inline_own: bool) -> Result<()> {
          if i32.const 6 local.set $slot end
          local.get $slot",
     );
+    let copy_values = crate::allocator::flat_body(
+        "local.get $hint
+         if
+           local.get $grown i32.const 0 local.get $values i32.const 0 local.get $hint
+           array.copy $PropertyValuesArray $PropertyValuesArray
+         end",
+    );
     let add = format!(
         "local.get $site i32.load offset=8
          local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add
@@ -796,9 +803,8 @@ fn site_paths(module: &mut WatModule, inline_own: bool) -> Result<()> {
            if
              i32.const {keys} local.set $slot
            end
-           local.get $slot array.new_default $PropertyValuesArray local.tee $grown
-           i32.const 0 local.get $values i32.const 0 local.get $hint
-           array.copy $PropertyValuesArray $PropertyValuesArray
+           local.get $slot array.new_default $PropertyValuesArray local.set $grown
+           {copy_values}
            local.get $map local.get $grown struct.set $PropertyMap $values
            local.get $grown local.set $values
          end

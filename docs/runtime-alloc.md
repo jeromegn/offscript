@@ -85,6 +85,17 @@ copy4; -0.33% versus session start), earley-boyer +0.49%; other workloads flat o
 improved. This is a measured allocation/live-memory tradeoff, not a blanket speed
 win. Raw data: alloc-grow46, growth-four-six, growth-census-normal-{before,after}.
 
+## Skip empty growth copies
+
+Fresh compact maps now skip array.copy when size is zero, in both JAWSM growth
+and the generated store cache. Nonempty growth still copies every live slot.
+Allocations, copied bytes and retention are unchanged by this step. Construction
+instructions improve another 0.63–1.30% across 2/3/4/5/6/8 fields; four-field
+construction is now 244.14M versus the original 263.89M (-7.48%). In the full
+matrix, RayTrace improves 0.48% and earley-boyer 0.62% versus the prior step;
+other kernels are effectively flat. Warm-page counts vary ~1%, so release cold
+page measurements below are the relevant end-to-end check.
+
 ## Correctness and next work
 
 New object-literal-transition regression passes default and unoptimized variants:
@@ -103,7 +114,10 @@ Native disassembly shows per-unit checks on copies up to 16 units. The smaller i
 threshold is validated. Two direct literal-initialization variants were discarded:
 binarytrees improved 0.6–1.1%, but Splay regressed 0.13–0.31% over three runs.
 Compact-map growth now avoids a second array on four-field construction.
-Next: unroll the UTF-16 memory-to-string copy loop; it remains a large Splay cost. Allocation reduction remains
+A four-way UTF-16 memory-copy unroll was tested and discarded: short copies
+regressed 1–3% and Splay +0.19%. Native code retains a bounds check and 32-bit
+heap-address overflow check per GC store; unrolling did not remove them. This is
+evidence for a later Wasmtime GC code-generation investigation, outside this lane. Allocation reduction remains
 needed: Splay also spends ~1.7G sampled instructions in mark-compact GC.
 Release/page private-memory measurements and timed Zoo scores remain to be run
 for the completed batch. No changes outside this helper family are proposed.
