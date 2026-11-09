@@ -121,7 +121,9 @@ pub(crate) fn reads(
     while let Some((found, block)) = cursor.next_with(|instruction| {
         let found = match instruction {
             W::LocalSet(name) | W::LocalTee(name) if name == parameter => 2,
-            W::Identifier(_) => 2,
+            // Raw code that names the parameter (an inline integer
+            // conversion of a typed entry does not).
+            W::Identifier(text) if raw_tokens(text).any(|token| token == parameter) => 2,
             W::LocalGet(name) if name == parameter => 1,
             _ => 0,
         };
@@ -197,6 +199,11 @@ pub(crate) fn reads(
         }
     }
     Some(count)
+}
+
+/// The tokens of a raw instruction fragment.
+pub(crate) fn raw_tokens(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| c.is_whitespace() || c == '(' || c == ')').filter(|token| !token.is_empty())
 }
 
 fn replace_dispatch(cursor: &mut InstructionsCursor<'_>, explicit: bool) {
@@ -924,6 +931,23 @@ mod tests {
             cursor.set_current_function("probe").unwrap();
             assert_eq!(reads(&mut cursor, "$args", false, &mut 0, WIDTH), None);
         }
+    }
+
+    #[test]
+    fn argument_escape_proof_accepts_raw_code_without_the_parameter() {
+        let mut module = WatModule::default();
+        let mut function = WatFunction::new("probe");
+        function.set_body(vec![
+            W::local_get("$args"),
+            W::i32_const(0),
+            W::call("$get_arguments_element"),
+            W::Drop,
+            W::Identifier("f64.abs f64.const 9223372036854775807 f64.lt call $args_helper\n".into()),
+        ]);
+        module.add_function(function);
+        let mut cursor = module.cursor();
+        cursor.set_current_function("probe").unwrap();
+        assert_eq!(reads(&mut cursor, "$args", false, &mut 0, WIDTH), Some(1));
     }
 
     #[test]

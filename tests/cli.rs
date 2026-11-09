@@ -150,6 +150,7 @@ fn native_automatic_linking_uses_only_ready_runtimes() {
     let stderr = run(&["run", "app.ts"]);
     assert!(stderr.contains("native TypeScript: runtime linking"));
     assert_eq!(stderr.matches("runtime manifest").count(), 1, "reuse readiness metadata: {stderr}");
+    assert!(!stderr.contains("runtime view"), "closed native units need no general compiler view: {stderr}");
     assert!(!run(&["run", "app.ts"]).contains("runtime manifest"), "source hits need no compiler metadata");
     assert!(run(&["run", "app.ts", "--fuel", "1000000000"])
         .contains("native TypeScript: whole linking"));
