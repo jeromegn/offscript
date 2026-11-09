@@ -323,8 +323,11 @@ Instructions against trunk `324fdf6`, starting heap 8 MiB / 1 GiB:
 units and 25% above, so a long-lived result wastes at most a quarter of its
 units while appends stay amortized linear (the perf gate's scaling ratio is
 4.11). Names that an object's property map interns, which live as long as the
-object, are stored compacted (`fs_string_compact`): neither an append
-buffer's spare capacity nor a slice's larger array is retained by a key.
+object, are stored compacted (`fs_string_compact`): a key retains no more
+backing bytes than an exact copy would allocate. A buffer or slice within
+that same eight-byte GC allocation bucket can be reused; larger backings
+are copied. This preserves the bound while avoiding an array and wrapper
+allocation when alignment padding already pays for the unused units.
 There is no hook for other long-lived values (a builder result stored in an
 object or array keeps its capacity), because checking every property store
 would tax all code. Live heap: 200,000 template appends plus 2,000 keys built
