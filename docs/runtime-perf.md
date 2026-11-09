@@ -242,3 +242,68 @@ private peaks 62.36/62.33 MiB. Direct QuickJS page: 163/180 ms, 64.1/35.0 MiB,
 11,395/8,680 faults. Memory and startup still trail QuickJS. All 467 library
 tests, 14 focused JS variants and both final 20-case tier-0 selections pass.
 No Test262 runner was used. No new cache, global root, pool or unit format.
+
+## Function-call lane final release (49c01d6d)
+
+Compiled five-formal calls save 746–874 instructions/invocation (21.31–32.28%).
+Shared interpreter handles save another 909–1,011 (9.52–12.11%) versus scope wrappers.
+Same-profile matrix is flat (+0.0068%). Release versus frozen main:
+265.810771 -> 252.256681G (-5.10%, includes inherited changes).
+Native text stays 8,585,216 B; runtime image +96 B; no resident-memory win.
+Startup RSS shows +4.37 MiB, predominantly file backed in sampled processes.
+Details: [runtime-calls.md](runtime-calls.md). Raw: calls4-shipped.
+
+Self instruction estimates from instruction-period samples; calls and instructions/call are unavailable from sampling (N/A). Whole-process perf stat is exact; its deltas require matching host build profiles.
+
+| Runtime helper | Guest share | Estimated instructions | Calls | Instructions/call |
+| --- | ---: | ---: | ---: | ---: |
+| fs_element_int32_index | 8.44% | 18,937,181,950 | N/A | N/A |
+| fs_get_numeric_index | 5.39% | 12,094,506,840 | N/A | N/A |
+| get_variable | 5.02% | 11,261,131,223 | N/A | N/A |
+| fs_typedarray_get_f64_fast | 4.13% | 9,281,574,779 | N/A | N/A |
+| get_property_or_array_value | 3.39% | 7,613,014,378 | N/A | N/A |
+| fs_box_number | 3.39% | 7,601,802,534 | N/A | N/A |
+| fs_bit_or | 3.35% | 7,526,032,562 | N/A | N/A |
+| fs_read_named_property_at | 2.89% | 6,491,296,188 | N/A | N/A |
+| fs_typedarray_set_f64_fast | 2.51% | 5,630,509,480 | N/A | N/A |
+| fs_set_numeric_number | 2.40% | 5,379,536,273 | N/A | N/A |
+| fs_set_numeric_index | 2.31% | 5,175,245,598 | N/A | N/A |
+| fs_element_split_index | 2.15% | 4,817,118,300 | N/A | N/A |
+| add | 1.62% | 3,645,792,451 | N/A | N/A |
+| cast_ref_to_i32_bool | 1.18% | 2,641,951,939 | N/A | N/A |
+| set_property_value_at | 1.00% | 2,240,996,991 | N/A | N/A |
+| fs_lazy_value | 0.76% | 1,708,875,127 | N/A | N/A |
+| fs_pair_add_rn_split | 0.73% | 1,634,052,549 | N/A | N/A |
+| fs_pair_add_ns_split | 0.68% | 1,533,729,666 | N/A | N/A |
+| fs_call_scalar1_split | 0.68% | 1,528,673,423 | N/A | N/A |
+| fs_bit_ushr | 0.65% | 1,465,850,361 | N/A | N/A |
+| fs_read_method_at | 0.62% | 1,390,997,528 | N/A | N/A |
+| fs_pair_add_ln_split | 0.53% | 1,198,094,434 | N/A | N/A |
+| fs_property_split_at | 0.53% | 1,195,667,451 | N/A | N/A |
+| fs_bit_shl | 0.49% | 1,108,782,626 | N/A | N/A |
+| is_null_or_undefined | 0.49% | 1,101,526,320 | N/A | N/A |
+| set_property_or_array_value | 0.49% | 1,101,152,858 | N/A | N/A |
+| loose_equal | 0.45% | 1,019,550,850 | N/A | N/A |
+| fs_string_write | 0.45% | 1,009,291,361 | N/A | N/A |
+| fs_pair_local_box | 0.40% | 906,548,136 | N/A | N/A |
+| ToNumeric | 0.38% | 845,890,544 | N/A | N/A |
+| fs_read_named_property_miss | 0.37% | 828,336,204 | N/A | N/A |
+| fs_call_scalar1 | 0.35% | 793,565,025 | N/A | N/A |
+| set_property_value_miss | 0.35% | 787,646,953 | N/A | N/A |
+| fs_call_scalar0 | 0.35% | 786,539,054 | N/A | N/A |
+| fs_lazy_box | 0.32% | 729,442,857 | N/A | N/A |
+| ToPrimitive | 0.31% | 685,479,997 | N/A | N/A |
+| IsLessThan | 0.30% | 677,674,582 | N/A | N/A |
+| fs_is_uint8array | 0.29% | 651,334,661 | N/A | N/A |
+| fs_pair_add_rr_split | 0.29% | 641,023,280 | N/A | N/A |
+| fs_bitwise | 0.28% | 635,962,564 | N/A | N/A |
+| ToNumber | 0.27% | 611,689,096 | N/A | N/A |
+| fs_bit_and | 0.23% | 516,169,410 | N/A | N/A |
+| sub | 0.21% | 472,478,835 | N/A | N/A |
+| fs_call_scalar3 | 0.21% | 466,575,251 | N/A | N/A |
+| fs_pair_add_lr_split | 0.20% | 455,816,174 | N/A | N/A |
+| strict_equal | 0.19% | 436,621,857 | N/A | N/A |
+| is_primitive | 0.18% | 411,030,166 | N/A | N/A |
+| fs_compact_append | 0.18% | 406,736,194 | N/A | N/A |
+| fs_scalar_function_call | 0.18% | 401,310,725 | N/A | N/A |
+| fs_scalar_fallback | 0.17% | 375,869,397 | N/A | N/A |
