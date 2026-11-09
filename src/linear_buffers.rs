@@ -112,6 +112,10 @@ fn element_paths(module: &mut WatModule) -> Result<()> {
     };
     let get_words = words("array.get $I64Array f64.reinterpret_i64 return");
     let set_words = words("local.get $value i64.reinterpret_f64 array.set $I64Array return");
+    // Construction bounds offset + byte_length by an i32-sized buffer.
+    // That immutable extent cannot wrap, even after a resizable buffer shrinks.
+    // Validate the entire fixed view with one unsigned end check; the element
+    // bound below still rejects empty views and negative/saturated indices.
     let get = format!(
         "block $fs_slow
         {get_prefix}
@@ -159,8 +163,7 @@ fn element_paths(module: &mut WatModule) -> Result<()> {
           local.get $storage br_on_cast $fs_bytes anyref (ref $ArrayBufferBytes)
           drop br $fs_slow)
         local.tee $bytes array.len local.set $base
-        local.get $offset local.get $base i32.gt_u br_if $fs_slow
-        local.get $length local.get $base local.get $offset i32.sub i32.gt_u br_if $fs_slow
+        local.get $offset local.get $length i32.add local.get $base i32.gt_u br_if $fs_slow
         local.get $i local.get $length i32.ge_u br_if $fs_slow
         local.get $offset local.get $i i32.add local.set $base
         local.get $flags i32.const 2 i32.and
@@ -216,8 +219,7 @@ fn element_paths(module: &mut WatModule) -> Result<()> {
           local.get $storage br_on_cast $fs_bytes anyref (ref $ArrayBufferBytes)
           drop br $fs_slow)
         local.tee $bytes array.len local.set $base
-        local.get $offset local.get $base i32.gt_u br_if $fs_slow
-        local.get $length local.get $base local.get $offset i32.sub i32.gt_u br_if $fs_slow
+        local.get $offset local.get $length i32.add local.get $base i32.gt_u br_if $fs_slow
         local.get $i local.get $length i32.ge_u br_if $fs_slow
         local.get $bytes local.get $offset local.get $i i32.add
         {byte_bits} array.set $ArrayBufferBytes return
