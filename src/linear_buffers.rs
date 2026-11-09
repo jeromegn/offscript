@@ -34,7 +34,7 @@ const WORD_NUMBER: &str = "local.get $flags i32.const 64 i32.and
 /// second null/tag check or helper result materialization. The trailing nop
 /// keeps a following branch off a new legacy-EH formatter line; it emits no
 /// native instruction.
-const BOXED_HOLE_TEST: &str = "block $fs_boxed_hole (param anyref) (result i32)
+pub(crate) const BOXED_HOLE_TEST: &str = "block $fs_boxed_hole (param anyref) (result i32)
     block $fs_boxed_i31 (param anyref) (result (ref i31))
       br_on_cast $fs_boxed_i31 anyref (ref i31)
       drop i32.const 0 br $fs_boxed_hole

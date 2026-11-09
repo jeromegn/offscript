@@ -13,6 +13,16 @@ for (var a of [[], [3.5], [object], new Array(16)]) {
         check(numeric(a, index), NaN, 'numeric missing element');
     }
 }
+for (var holey of [new Array(16), [object]]) {
+    holey.length = 16;
+    check(boxed(holey, 5), undefined, 'in-bounds hole');
+    check(integer(holey, 5), 0, 'integer in-bounds hole');
+    check(numeric(holey, 5), NaN, 'numeric in-bounds hole');
+}
+var nonfinite = [NaN, -0, Infinity];
+check(numeric(nonfinite, 0), NaN, 'NaN is populated');
+check(boxed(nonfinite, 1), -0, 'negative zero is populated');
+check(numeric(nonfinite, 2), Infinity, 'infinity is populated');
 var a = [object, 2];
 check(boxed(a, 0), object, 'boxed identity');
 check(integer(a, 1), 2, 'populated integer');

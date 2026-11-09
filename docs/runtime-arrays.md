@@ -4,15 +4,19 @@ Current baseline: merge 651429b1; warm runtime and units; instructions:u on CPUs
 Receipts: target/runtime-loop-work/arrays-s8-* and target/arrays-s8-*.
 Main probe moved during this session; subsequent runs pin the 3b5e5455b04111f5 snapshot.
 
-## Accepted change
+## Accepted changes
 
-Boxed numeric Array reads reuse the existing hole/prototype guard for out-of-range nonnegative exact i32 indices.
-Negative, fractional, larger and descriptor-backed keys retain the general fallback.
+8095d7e8: boxed numeric Array reads reuse the hole/prototype guard for out-of-range nonnegative exact i32 indices.
 Missing-element micros: integer -9.87%, numeric -10.50–10.51%, boxed -14.76–14.82%.
-Populated numeric Array reads are flat; negative-key controls +0.15–0.18%; fractional controls -0.11–0.13%.
-No new allocations, copies, caches, roots or object fields. The new path avoids general key materialization.
-Direct CLI regressions and an encode-checked threshold-2 corpus (4 variants) pass.
-Whole-module default/unoptimized checks are queued behind shared test slots. Full matrix and memory checks follow.
+Full matrix 235.759118→235.814499G (+0.023%); native text and cwasm bytes unchanged, core Wasm +7 B.
+Generated split/int32 readers now handle pristine Array holes/out-of-range elements inline, checking current prototype state.
+Second-step micros: missing integers -23.34–23.92%, numeric split reads -4.45–5.36%; populated numeric reads flat.
+Combined integer out-of-range micros -30.90–30.91%; core Wasm +199 B total; native text remains 8,577,024 B.
+Negative/fractional/larger keys, descriptor-backed properties, prototype getters and custom prototypes retain their fallback.
+The inline guard adds no helper call, cache, allocation, copy, root or object field. Its generated buffer reservation includes the new text.
+Default/unoptimized modules, encode-checked threshold-2 corpus (4 variants), and independent-inf corpus (4 variants) pass.
+The expanded regression also covers in-bounds numeric/boxed holes, NaN, signed zero, and prototype mutation.
+Full matrix, release/library and memory checks continue; Mandreel cold-unit priming is the last slow loop task.
 
 ## Fixed-work matrix
 
@@ -99,6 +103,6 @@ Current sampled self instructions; calls are uninstrumented in this receipt. Pre
 
 Inlining small GC integer reads saved 7.0–7.3% in byte/int32 micros, but added a saved register and regressed Zlib ~0.25%.
 A shared helper saved 5.1–5.3% in the micros, but the full matrix increased 235.759118→235.903961G (+0.061%), Zlib +0.12%; discarded.
-Next: generated split/int32 Array missing-element paths; then release matrix, preparation/page/startup memory and Zoo scores.
+Next: finish release matrix, preparation/page/startup memory and Zoo scores; broader brand-check codegen remains outside this lane.
 The first ignored-library command misplaced its filter before --: it ran unrelated manual probes, nine lacked required inputs.
 The exact filtered rerun passes. No Test262 runner or suite was run; an incidental source-audit unit test was selected by that mistake.
