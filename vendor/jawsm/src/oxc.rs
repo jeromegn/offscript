@@ -522,17 +522,16 @@ fn function_facts(f: &Function<'_, '_>) -> (bool, bool) {
 
 fn has_direct_eval(f: &Function<'_, '_>) -> bool { function_facts(f).0 }
 
-/// Whether a direct eval call appears anywhere in `f`, including its nested
-/// functions and classes (and, for a field initializer or static block, the
-/// class body it evaluates). Such an eval can add bindings to environments
-/// that enclose every reference in the subtree, so none of them may assume
-/// the global environment. Stops at the first eval.
-fn subtree_direct_eval(f: &Function<'_, '_>, class_body: Option<&ClassBody<'_, '_>>) -> bool {
+/// Whether `f` holds a direct eval of its own: in its parameters or body,
+/// including classes there (computed keys and heritage evaluate in `f`'s
+/// environment; their initializers are counted too, conservatively), but not
+/// in nested functions, which make their own check.
+fn own_direct_eval(f: &Function<'_, '_>) -> bool {
     use oxc_ast_visit::{Visit, walk};
     struct Eval(bool);
     impl<'a> Visit<'a> for Eval {
-        fn visit_statement(&mut self, s: &Statement<'a>) { if !self.0 { walk::walk_statement(self, s); } }
-        fn visit_expression(&mut self, e: &Expression<'a>) { if !self.0 { walk::walk_expression(self, e); } }
+        fn visit_function(&mut self, _: &oxc_ast::ast::Function<'a>, _: oxc_syntax::scope::ScopeFlags) {}
+        fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) {}
         fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
             self.0 |= matches!(call.callee.without_parentheses().get_inner_expression(), Expression::Identifier(id) if id.name == "eval");
             if !self.0 { walk::walk_call_expression(self, call); }
@@ -542,10 +541,25 @@ fn subtree_direct_eval(f: &Function<'_, '_>, class_body: Option<&ClassBody<'_, '
     eval.visit_formal_parameters(f.params);
     if let Some(body) = f.body { eval.visit_function_body(body); }
     if let Some(expression) = f.expression { eval.visit_expression(expression); }
+    eval.0
+}
+
+/// Whether a direct eval in a class field initializer or static block that
+/// `class_body` evaluates (the class is walked whole, conservatively). Such
+/// an eval declares its vars in that initializer's own environment.
+fn class_body_direct_eval(class_body: &ClassBody<'_, '_>) -> bool {
+    use oxc_ast_visit::{Visit, walk};
+    struct Eval(bool);
+    impl<'a> Visit<'a> for Eval {
+        fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+            self.0 |= matches!(call.callee.without_parentheses().get_inner_expression(), Expression::Identifier(id) if id.name == "eval");
+            if !self.0 { walk::walk_call_expression(self, call); }
+        }
+    }
+    let mut eval = Eval(false);
     match class_body {
-        Some(ClassBody::Fields(class, ..)) => eval.visit_class(class),
-        Some(ClassBody::StaticBlock(block)) => eval.visit_static_block(block),
-        None => {}
+        ClassBody::Fields(class, ..) => eval.visit_class(class),
+        ClassBody::StaticBlock(block) => eval.visit_static_block(block),
     }
     eval.0
 }
@@ -898,19 +912,15 @@ impl WasmTranslator {
     }
 
     fn oxc_body_with_fields(&mut self, f: &Function<'_, '_>, env: Environment<'_>, class_body: Option<ClassBody<'_, '_>>) -> String {
-        // In a script whose functions hold direct eval (`eval_subtrees`), the
-        // first function on each path decides for its whole subtree: one with
-        // an eval anywhere below resolves every name by scope walk, one
-        // without needs no further checks below it.
-        let outer_global_proof = (self.eval_subtrees && self.nested_names.is_some()).then(|| {
-            self.eval_subtrees = false;
-            if subtree_direct_eval(f, class_body.as_ref()) { self.nested_names.take() } else { None }
-        });
+        // In a script whose functions hold direct eval (`eval_subtrees`), a
+        // function with its own direct eval (in its parameters or body, not
+        // in nested functions) can gain var bindings in its environments:
+        // nothing in its subtree may assume the global environment.
+        let outer_global_proof = (self.eval_subtrees && self.nested_names.is_some()
+            && (own_direct_eval(f) || class_body.as_ref().is_some_and(class_body_direct_eval)))
+            .then(|| self.nested_names.take());
         let name = self.oxc_body_checked(f, env, class_body);
-        if let Some(names) = outer_global_proof {
-            if names.is_some() { self.nested_names = names; }
-            self.eval_subtrees = true;
-        }
+        if let Some(names) = outer_global_proof { self.nested_names = names; }
         name
     }
 

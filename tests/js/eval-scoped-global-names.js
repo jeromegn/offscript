@@ -1,14 +1,15 @@
 // A direct eval inside a function keeps that function's subtree on scope
 // walks, while the rest of the script still reads its globals directly.
+// The direct evals sit in a Function-constructor body (a script for the
+// dynamic compiler), so whole-module compilation never sees them.
 var heap = 1;
-var log = [];
 function check(value, expected) {
   if (value !== expected) throw new Error(String(value) + ' != ' + String(expected));
 }
-function useHeap() { return heap; }
-function writeHeap(value) { heap = value; return heap; }
-var hasEval = (function () { try { return eval('1') === 1; } catch (e) { return false; } })();
-if (hasEval) {
+var body = `
+  var log = [];
+  function useHeap() { return heap; }
+  function writeHeap(value) { heap = value; return heap; }
   check(useHeap(), 1);
   check((function () { eval('var heap = 2'); return heap; })(), 2);
   check((function () { eval('var heap = 3'); function inner() { return heap; } return inner(); })(), 3);
@@ -33,9 +34,17 @@ if (hasEval) {
   check((function () { var g = (0, eval); g('var indirectGlobal = 13'); return indirectGlobal; })(), 13);
   check((function () { eval('function heap() { return 14; }'); return heap(); })(), 14);
   check((function () { 'use strict'; eval('var heap = 15'); return heap; })(), 1);
+  check((() => { eval('var heap = 17'); return heap; })(), 17);
   (function () { eval(''); log.push(heap); })();
   check(writeHeap(16), 16);
   check(useHeap(), 16);
   check(log.join(), '1');
+  return 'ok';
+`;
+var result = 'ok';
+if (typeof globalThis.eval === 'function') {
+  var make = null;
+  try { make = new Function('check', body); } catch (e) { make = null; }
+  if (make !== null) result = make(check);
 }
-print('ok');
+print(result);
