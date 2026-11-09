@@ -131,3 +131,8 @@ Reproduce source cases with explicit binaries:
 python3 bench/tier0/eval-source-cache.py --cli target/release/ferroscript \
   --label after --cpu 24
 ```
+
+The [frozen policy refresh](zoo-eval-source-cache-validation.md) records all
+17 scores, first use and corrected runtime-primed page private-memory samples.
+The later [compiler arena retirement](zoo-compile-arena-retirement.md) is a
+separate measured fix for the lane's whole-module Crypto compile-RSS rejection.
