@@ -11,6 +11,8 @@ flock 9
 # limits around that passthrough. Do not modify the shared agent wrapper.
 profile=runtime-loop
 if [[ " ${*} " == *" --release "* ]]; then profile=release; fi
+build_target=(--bin ferroscript)
+if [[ " ${*} " == *" --prepare-probe "* ]]; then build_target=(--example tier0_prepare); fi
 if [[ " ${*} " != *" --skip-build "* ]]; then
     root="${FERROSCRIPT_AGENT_ROOT:-/data/ferro-agents}"
     acquired=
@@ -26,7 +28,7 @@ if [[ " ${*} " != *" --skip-build "* ]]; then
         --property="MemoryMax=${FERROSCRIPT_AGENT_BUILD_MEMORY_MAX:-4G}" --property=MemorySwapMax=0 \
         taskset -c "${FERROSCRIPT_AGENT_CPUS:-0,1,4-17,20-31}" \
         scripts/agent-cargo.sh rustc --locked --offline --profile "$profile" \
-        --features test262-cache --bin ferroscript \
+        --features test262-cache "${build_target[@]}" \
         > "target/runtime-loop-work/build-$profile.log" 2>&1
     exec {build_fd}>&-
 fi
