@@ -625,6 +625,9 @@ pub struct WasmTranslator {
     /// declares at its top level: its references to them keep the runtime's
     /// global reads (src/global_records.rs).
     pub global_lexical_names: std::collections::BTreeSet<i32>,
+    /// Those of `global_lexical_names` declared `const`: once initialized,
+    /// their value never changes (src/global_records.rs caches it).
+    pub global_const_names: std::collections::BTreeSet<i32>,
     /// Host-supplied type hints keyed by the address of a parsed function
     /// body; translation records each matched function under its Wasm name
     /// in `translated_function_hints`.
@@ -837,6 +840,7 @@ impl WasmTranslator {
             translated_functions: Vec::new(),
             program_functions: None,
             global_lexical_names: Default::default(),
+            global_const_names: Default::default(),
             function_hints: HashMap::new(),
             translated_function_hints: HashMap::new(),
             strict_hinted_functions: HashSet::new(),

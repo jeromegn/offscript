@@ -1644,7 +1644,7 @@ fn finish_unit(
         |name| manifest.globals.get(name).is_some(),
     ) {
         crate::timings::time("global records", || {
-            crate::global_records::run(&mut module, None, &translator.global_lexical_names)
+            crate::global_records::run(&mut module, None, &translator.global_lexical_names, &translator.global_const_names)
         });
     }
     let tier_policy = direct_policy.or_else(|| lazy.as_ref().and_then(|lazy| lazy.options.tier_threshold));
@@ -1849,7 +1849,7 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     digest.update(format!("ferroscript lazy {VERSION} {} {:03x} {} {}", variant.name(), option_bits(options), lazy.batch_bytes, lazy.min_bytes));
     // Keep the frontend revision separate from shared policy revisions so
     // parallel lanes can invalidate their caches without replacing this tag.
-    digest.update(b" tier0-landed-small-script-3a6697e7-0-v14\0");
+    digest.update(b" tier0-landed-small-script-3a6697e7-0-v17-element-int32\0");
     if let Some(threshold) = lazy.tier_threshold {
         digest.update(b" tier0-landed-hints-v2-df1edbc4-0-v124\0");
         digest.update(threshold.to_le_bytes());

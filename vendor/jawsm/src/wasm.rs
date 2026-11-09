@@ -980,6 +980,8 @@ pub fn generate_module() -> WatModule {
         // slots; unknown shapes fall back when full, and ancestors cannot
         // accumulate outside it.
         static mut fs_property_shape_hints: PropertyShapes = [];
+        // Object literal shapes by key sequence (fs_new_literal).
+        static mut fs_literal_shapes: PropertyShapes = [];
         // Holders of deep inherited reads (fs_read_inherited_at): entry i,
         // direct-mapped by site, says that in the watch epoch of its key
         // (12 bytes at fs_holder_cache_offset + 12i: the site, the epoch,
@@ -25222,6 +25224,72 @@ pub fn generate_module() -> WatModule {
 
         fn create_object() -> Object {
             return fs_new_object(global_object_prototype, null);
+        }
+
+        // An object literal of plain data properties with distinct named keys
+        // (oxc_shaped_literal): `values` in order, the keys k0.. (0 past
+        // the last). Its compact shape comes from a small cache by key
+        // sequence; a shape fixes its keys and attributes, so any cached
+        // shape with exactly these keys, all plain data, is the literal's.
+        fn fs_new_literal(values: PropertyValuesArray, k0: i32, k1: i32, k2: i32, k3: i32, k4: i32, k5: i32) -> Object {
+            let count: i32 = len!(values);
+            if fs_compact_properties_enabled {
+                if len!(fs_literal_shapes) == 0 { fs_literal_shapes = [null; 256]; }
+                let hash: i32 = k0 * 31 + k1;
+                hash = hash * 31 + k2;
+                hash = hash * 31 + k3;
+                hash = hash * 31 + k4;
+                hash = hash * 31 + k5;
+                let at: i32 = (hash ^ (hash >> 8) ^ (hash >> 16)) & 255;
+                let cached: Nullable<PropertyShape> = fs_literal_shapes[at];
+                let shape: Nullable<PropertyShape> = null;
+                if !ref_test!(cached, null) {
+                    let found: PropertyShape = cached as PropertyShape;
+                    if (found.count & 127) == count && ref_test!(found.attributes, null) {
+                        let keys: I32Array = found.keys;
+                        let same: i32 = keys[0] == k0;
+                        if count > 1 { same = same && keys[1] == k1; }
+                        if count > 2 { same = same && keys[2] == k2; }
+                        if count > 3 { same = same && keys[3] == k3; }
+                        if count > 4 { same = same && keys[4] == k4; }
+                        if count > 5 { same = same && keys[5] == k5; }
+                        if same { shape = found; }
+                    }
+                }
+                if ref_test!(shape, null) {
+                    let next: Nullable<PropertyShape> = fs_property_transition(fs_empty_property_shape as PropertyShape, k0);
+                    if count > 1 && !ref_test!(next, null) { next = fs_property_transition(next as PropertyShape, k1); }
+                    if count > 2 && !ref_test!(next, null) { next = fs_property_transition(next as PropertyShape, k2); }
+                    if count > 3 && !ref_test!(next, null) { next = fs_property_transition(next as PropertyShape, k3); }
+                    if count > 4 && !ref_test!(next, null) { next = fs_property_transition(next as PropertyShape, k4); }
+                    if count > 5 && !ref_test!(next, null) { next = fs_property_transition(next as PropertyShape, k5); }
+                    if !ref_test!(next, null) {
+                        fs_literal_shapes[at] = next;
+                        shape = next;
+                    }
+                }
+                if !ref_test!(shape, null) {
+                    return Object {
+                        key_filter: 0,
+                        entries: fs_empty_property_entries,
+                        size: count,
+                        interner: null,
+                        identity: 0,
+                        shape: shape,
+                        values: values,
+                        own_prototype: global_object_prototype,
+                        value: null,
+                    };
+                }
+            }
+            let object: Object = create_object_literal(count);
+            fs_define_literal_named(object, k0, values[0]);
+            if count > 1 { fs_define_literal_named(object, k1, values[1]); }
+            if count > 2 { fs_define_literal_named(object, k2, values[2]); }
+            if count > 3 { fs_define_literal_named(object, k3, values[3]); }
+            if count > 4 { fs_define_literal_named(object, k4, values[4]); }
+            if count > 5 { fs_define_literal_named(object, k5, values[5]); }
+            return object;
         }
 
         fn create_object_literal(capacity: i32) -> Object {

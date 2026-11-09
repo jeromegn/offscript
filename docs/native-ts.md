@@ -1,104 +1,137 @@
 # Native TypeScript compilation
 
-Closed native units now prepare a small primitive compiler view instead of
-regenerating, fingerprinting and forking the general JavaScript runtime view.
-The shared runtime is already compiled before any cold or cached benchmark.
-This replaces the earlier handoff’s ambiguous runtime-included “cold” rows.
+Code: `47bbd61a` (compact compiler view), `18f1883c` (baseline entry bytes).
+Closed native units no longer regenerate, fingerprint and fork the general
+JavaScript compiler runtime. Five primitive types, checked constructor bodies,
+canonical name lookups and the portable exception boundary suffice. Primitive
+pooling, cleanup and normal linking remain. Escaping records and old manifests
+without an entry recipe keep the general path. Native rejection is unchanged.
 
-## Change and lifetime
+The small view lives for one compile and avoids initializing the process-wide
+portable compiler baseline. No new cache or retention roots were added. Shared
+immutable names remain lazy; source/runtime disk caches stay build-bound and
+limited to 512 MiB. Small-number/ASCII metadata is still built by the passes.
 
-The new view has five primitive types, constructor bodies checked against the
-real runtime in a unit test, and the existing portable exception boundary.
-Native IR already resolves bindings, numeric representations and control flow;
-primitive pooling and the ordinary unit linker, final cleanup and exception
-handling remain. Final primitive types are checked against the runtime manifest.
-Escaping records and manifests without an entry recipe keep the general path.
-Native rejection and generic compilation settings are unchanged.
+## Build verification and correctness
 
-Each source compile owns this small view. Canonical names are shared immutable
-lookups; no runtime-body copies, new process cache or retention roots are added.
-The existing source/runtime cache remains versioned, build-bound and limited
-to 512 MiB. The primitive passes still construct temporary small-number and
-ASCII pool metadata; TypeScript checking is now the main preparation cost.
+These figures supersede the initial agent-profile measurements. Package-level
+environment overrides were ignored there (root opt3, dependencies opt2, JAWSM
+opt0, debug checks on). The corrected builds use `agent-cargo.sh` with Cargo
+config: test262 inherits release; opt-level 3; thin LTO; 16 codegen units;
+wildcard and JAWSM package opt-level 3. Cargo artifact records verify opt3 with
+debug/overflow checks off for the application, JAWSM, Wasmtime, Cranelift and
+TypeScript checker/compiler. The wrapper keeps its standard incremental mode.
+No wrapper, target-directory variable, gate or Cargo.toml was changed.
 
-## Validation
+Before is the integrated baseline `26147df8`; the shared main probe
+`ferroscript-main-8b7618cf` rejects binarytrees (unknown alias). The measured
+candidate is this worktree’s `target/release/ferroscript`; both binaries’ source
+identities were verified against their exact compiler bytes. Full profiles,
+identities and raw numbers: [native-ts-release.json](benchmarks/native-ts-release.json).
 
-18 focused native regressions, three CLI/cache tests, the new primitive ABI
-test and an encode-checked tier-0 syntax corpus at threshold 2 pass (two cases,
-44 interpreter entries, 40 compilations). The added linked checks cover Unicode
-concatenation, operand effects, negative zero, NaN and numeric string coercion.
-Binarytrees output matches independently calculated expectations at 6, 15 and 18.
-All five runnable examples agree; Navier–Stokes keeps its existing rejection.
-The binary/text encoder comparison passes; a generic JS smoke has identical
-Wasm before and after. Agent check and diff check pass. No Test262 was run.
+18 native regressions, three CLI/cache tests, a primitive ABI unit test and an
+encode-checked threshold-2 tier0 corpus pass in the standard test profile (two
+cases, 44 interpreter entries, 40 compilations); three linked-native tests pass
+again after the entry follow-up. Release CLI probes pass cache replay, damage
+recovery, source invalidation, link modes, mode isolation and unavailable
+storage. An extra release Rust-test rerun built but remained queued for a
+shared test slot and was cancelled; it is not claimed as a completed run.
+Binarytrees release output matches exactly at 6, 15 and 18. Final linked Wasm
+is byte-identical to baseline for input 6, all five runnable examples and the
+spectral numeric probe. Generic JS is identical; Navier–Stokes rejection is
+unchanged. Binary/text encoding passes. No Test262, merge, rebase or push ran.
+
+Cached instruction counts for all runnable examples and the spectral probe
+are flat (three CPU-20 samples), matching their identical generated Wasm.
 
 ## Program measurements
 
-Before is this lane’s integrated baseline `26147df8`; the shared main probe
-`ferroscript-main-8b7618cf` still rejects the source (`unknown type alias`).
-The candidate is this worktree’s `target/release/ferroscript`. Its embedded
-source identity was verified against the exact compiler bytes. The build uses
-`agent-cargo.sh` with release-equivalent profile overrides because that wrapper
-fixes `--profile test262` and cannot also accept `--release`. Identities and
-numbers are in [native-ts-program.json](benchmarks/native-ts-program.json).
-
-Three alternating samples, CPU 14 under both documented locks; instructions
-are separate `perf stat -e instructions:u` samples. The host was heavily shared;
-wall times are noisy. Cold clears source units with a ready runtime. Cached
-also retains the source unit. RSS is actual process peak, in MiB.
+Wall: three alternating CPU-14 samples under both documented locks; separate
+instruction samples use CPU 20, alternating RSS/fault samples CPU 21. Runtime
+priming is untimed, once per binary/config. Cold clears source units; cached
+retains them. The host is shared; wall results are noisy. RSS is MiB.
 
 | Input | Stage | Wall s, before → after | Peak MiB | Faults | G instructions |
 | ---: | --- | ---: | ---: | ---: | ---: |
-| 15 | cold | 0.093 → 0.085 | 58.8 → 50.6 | 6,305 → 5,071 | 1.181479 → 1.130357 |
-| 15 | cached | 0.068 → 0.061 | 25.7 → 25.7 | 3,383 → 3,375 | 0.963392 → 0.963378 |
-| 18 | cold | 0.636 → 0.626 | 121.1 → 113.4 | 22,280 → 21,008 | 11.700671 → 11.649491 |
-| 18 | cached | 0.622 → 0.625 | 87.7 → 87.8 | 19,322 → 19,317 | 11.482521 → 11.482510 |
+| 15 | cold | 0.093 → 0.078 | 53.6 → 46.9 | 5,990 → 4,895 | 1.059602 → 1.013278 |
+| 15 | cached | 0.090 → 0.060 | 23.2 → 23.2 | 3,231 → 3,225 | 0.883325 → 0.883326 |
+| 18 | cold | 0.628 → 0.603 | 115.8 → 109.4 | 21,912 → 20,829 | 10.591894 → 10.545588 |
+| 18 | cached | 0.608 → 0.626 | 85.2 → 85.6 | 19,163 → 19,158 | 10.415615 → 10.415613 |
 
-Source-cold runs save about 51.1M instructions and 1,250 faults. Subtracting
-the cached process, preparation/startup instructions fall about 23.4%. Cached
-instructions are flat at both sizes. Cold peak RSS falls 7.8–8.2 MiB in the
-repeat; the first batch showed 4–7 MiB. No cached RSS win is claimed.
+Cold saves about 46.3M instructions: subtracting cached processes, preparation
+overhead falls about 26%. Cached instructions are flat. Latest paired cold RSS
+falls 6–7 MiB; cached RSS is flat within 0.4 MiB. Earlier cohorts varied, so
+instruction/fault reductions are stronger evidence than small RSS differences.
 
-The nonescaping examples and spectral numeric probe save 50.9–51.3M cold
-instructions and roughly 1,250 faults each. Their cached instructions are flat
-(within 0.03%). `records.ts` takes the general fallback and is flat.
-
-Separate phase medians on CPU 15 (instrumented; not additive to normal wall):
+Separate instrumented phase medians (three samples; not additive to wall):
 
 | Input | Stage | Check + IR ms | Prepare total ms | Wasmtime ms | Execution ms |
 | ---: | --- | ---: | ---: | ---: | ---: |
-| 15 | cold | 14.5 | 20.8 | 5.8 | 50.8 |
-| 15 | cached | 0.0 | 0.0 | 0.0 | 53.3 |
-| 18 | cold | 22.0 | 30.6 | 8.3 | 678.5 |
-| 18 | cached | 0.0 | 0.0 | 0.0 | 684.6 |
+| 15 | cold | 9.7 | 14.3 | 4.3 | 44.3 |
+| 15 | cached | 0.0 | 0.0 | 0.0 | 44.0 |
+| 18 | cold | 10.0 | 15.0 | 4.3 | 535.0 |
+| 18 | cached | 0.0 | 0.0 | 0.0 | 525.6 |
 
-Input-6 unit Wasm falls 3,702 → 3,537 bytes. Its five program functions remain
-446 body bytes; the five helper/entry functions fall 320 → 312 body bytes.
-The 1,562,908-byte shared runtime (4,034 functions, 928,115 body bytes) is
-mapped, not compiled per source. Runtime code and Wasmtime defaults are unchanged.
+Input-6 unit stays 3,702 Wasm bytes: five program functions / 446 body bytes,
+five helper/entry functions / 320 bytes. Serialized code and padded native
+`.text` sizes are equal. Host binary size falls about 0.1%. This changes
+preparation rather than generated runtime code; no steady-state win is claimed.
 
 ## One-time runtime compile
 
-`precompile --config cli --target native`, with an empty output/private cache,
-costs about 69.96G instructions before and after (under 0.01% difference).
-This is the complete CLI distribution, including optional engines and entry
-modules, not just the script runtime. Three samples peak at about 230–233 MiB;
-median wall is 9.35 s before / 7.06 s after on the noisy host. Instruction
-counts show no compilation improvement; the wall difference is not a win.
+Full `precompile --config cli --target native` is an install/build cost, never
+included in the cold program rows. A paired study on locked CPUs 14 and 15:
 
-Single-core runs use `RAYON_NUM_THREADS=1`; sampled compilation appears on the
-guest thread. Function parallelism remains enabled; no allocator, optimizer or
-generic compiler setting changed. The source compile is only about 6–8 ms;
-current stack sampling is too sparse for reliable pass attribution. Prior
-whole-module profiling and rejected register-allocation settings remain in
-[native-ts-cold.json](benchmarks/native-ts-cold.json), with runtime compile
-kept separate from cold program costs.
+| Workers / cores | Wall s | CPU s | Peak MiB | Faults | G instructions |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | 6.346 | 5.831 | 237.4 | 66,495 | 50.566 |
+| 2 | 3.128 | 5.118 | 249.8 | 82,490 | 50.571 |
 
-## Remaining costs
+Two workers roughly halve measured median wall, with about 12 MiB extra peak
+compile RSS and more faults. Instructions differ under 0.01%. CPU/wall rises
+from 0.92 to 1.64, demonstrating use of both cores. This is a producer environment
+choice; engine defaults and chunking policy remain unchanged. Host load varied.
 
-Ready-runtime input 15 is below 100 ms total in the repeat; the program compile
-itself is well below the 300 ms target. Input 18 is dominated by execution.
-Further gains should target the TypeScript check and small primitive metadata
-builders. One-time package compilation still needs separate helper/engine
-profiling and a multicore study. No lazy compiler or custom Cranelift mode was
-added. Nothing was pushed.
+Separate library Module::new compile diagnostics (three samples, ready CLI
+engine; excludes serialization; library link/entry errors after compile expected):
+
+| Artifact | Wasm bytes | Compile ms |
+| --- | ---: | ---: |
+| script runtime | 1,562,908 | 3474.9 |
+| regex | 350,163 | 218.6 |
+| normalizer | 122,850 | 31.4 |
+| Temporal | 295,384 | 288.6 |
+| Intl | 345,961 | 363.0 |
+
+The script runtime has 4,034 functions / 928,115 body bytes versus five program
+functions / 446 bytes. Compiler-symbol self samples put regalloc near 29%,
+safepoints 3% and machine lowering 4%. These exclude common allocators, inlined
+and unknown code; they are not inclusive pass timings. Function parallelism
+already existed. Earlier optimizer/regalloc experiments raised cached
+instructions and remain rejected. All functions in these numeric workloads
+are used, so lazy compilation cannot remove their measured 4–5 ms compile.
+
+## Reference comparison
+
+PLB, verified release CLI, three output-checked samples on locked CPU 14; ready
+runtime and cold source units. Instructions are separate CPU-20 samples.
+Host load was high; cross-engine wall comparisons need caution. RSS is MiB.
+
+| Engine | Input | Wall s | Peak MiB | Faults | G instructions |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| ferro-native | 15 | 0.082 | 54.2 | 4,811 | 1.013 |
+| ferro-ts-hints | 15 | 0.569 | 78.8 | 9,123 | 9.841 |
+| ferro-js | 15 | 0.530 | 79.6 | 10,588 | 10.264 |
+| quickjs-ng | 15 | 1.027 | 31.3 | 7,561 | 13.719 |
+| deno | 15 | 0.143 | 90.3 | 11,536 | 1.518 |
+| ferro-native | 18 | 0.642 | 115.4 | 20,749 | 10.546 |
+| ferro-ts-hints | 18 | 5.640 | 259.3 | 56,092 | 105.148 |
+| ferro-js | 18 | 5.596 | 269.8 | 59,384 | 110.178 |
+| quickjs-ng | 18 | 14.211 | 259.3 | 65,931 | 145.169 |
+| deno | 18 | 0.995 | 533.4 | 125,363 | 11.255 |
+
+Ready-runtime input 15 is below 100 ms total; input 18 is dominated by execution.
+Cold input-15 RSS still exceeds QuickJS. Next targets are TypeScript checking
+and primitive metadata builders. A native-only runtime package could reduce
+the dominant install cost, but needs an ABI/built-in correctness study. Native
+rejection, generic defaults and cache bounds are unchanged. Nothing was pushed.
