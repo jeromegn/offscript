@@ -2720,9 +2720,6 @@ pub(crate) fn optimize(
 /// Inlines the fast paths of `helpers`' calls in `function`
 /// (`addition_pairs::inline_calls`); returns how many.
 fn inline_pair_calls(function: &mut WatFunction, helpers: &BTreeSet<PairHelper>, whole: bool) -> usize {
-    if helpers.is_empty() {
-        return 0;
-    }
     let helpers: std::collections::BTreeMap<String, PairHelper> =
         helpers.iter().map(|helper| (helper.name(), helper.clone())).collect();
     let mut locals = std::collections::BTreeMap::new();

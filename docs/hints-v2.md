@@ -5,104 +5,123 @@ Lane goal: hinted generic code (Bowser running sourcemapped TypeScript with
 representations behind guards with exact JS semantics. Background and the
 existing facts: docs/typescript-hints.md.
 
-## Benchmark
+## Results (instructions:u, runtime precompiled, cached unit unless noted)
 
-PLB nbody `6.ts` with `bodies[i]!` assertions (tsrs enables
-`noUncheckedIndexedAccess`) and `n` substituted; 100k `advance` steps,
-`ferroscript run --mode js`, cached unit, `perf stat -e instructions:u`.
-The source is `agents/plb/target/plb/upstream/.../nbody/6.ts`; the copy and
-sizes live in `target/hv2/` (not committed). Output checked against the
-untyped run (`-0.169075164` / `-0.169079859`).
+PLB nbody `6.ts` with `bodies[i]!` (tsrs enables `noUncheckedIndexedAccess`),
+100k `advance` steps; copies in `target/hv2/` (not committed). Output checked
+(`-0.169075164` / `-0.169079859`).
 
 | Build | hinted | `--no-type-hints` |
 | --- | ---: | ---: |
-| main `3d99435a` (probe `ferroscript-main`) | 5.03 G | 4.79 G |
-| + split property reads (commit 1) | 4.92 G | 4.60 G |
-| + pair locals in guarded specializations (commit 2) | 4.30 G | 4.60 G |
+| main `8b7618cf` (probe `ferroscript-main`) | 5.028 G | 4.794 G |
+| session start (merge `9b659950`) | 4.642 G * | 4.651 G * |
+| + inline pair helpers (`d4f053d7`) | 4.219 G * | 4.651 G * |
+| + inline split reads and stores (`e38980ac`) | 3.865 G * | 4.651 G * |
+| + typed copy only, inline boxes (`df1edbc4`) | 3.126 G | 4.342 G |
+| + const reads, unboxed branch tests (next commit) | 2.815 G | 4.085 G |
 
-On main, hints made nbody about 5% *slower* than no hints; now they make it
-7% faster. Start-up plus compile of the cached run is about 0.12 G.
+\* measured without the unit cache (each run recompiled; about 0.55 G of
+compile for hinted, 0.3 G unhinted), so only differences within those rows
+compare. Hints went from 5% *slower* than none on main to 31% faster.
 
-Other workloads, same method (main -> branch, hinted / `--no-type-hints`):
-spectral-norm 7.ts at 1000: 58.27 G -> 58.27 G / 70.18 G -> 70.18 G (no
-property arithmetic). binarytrees 1.ts at 15: 9.81 G -> 9.88 G / 10.41 G ->
-10.48 G (+0.65%; start-up is equal, so it is in the run, about 5
-instructions per node; cause not found yet, though no property read there
-feeds an operator). Perf gate against main (CPU 15, 3 score repetitions):
-Zoo instructions raytrace +0.4%, richards +0.3%, navier-stokes 0.0%,
-deltablue -0.1%, splay +0.4%, crypto 0.0%; output +0.1-0.2%; no failures.
-The stock Zoo files are time-based: their raw `run` instruction counts are
-not comparable.
+Cold (empty unit cache), 7 steps: main 423 M hinted / 408 M unhinted; branch
+543 M / 425 M. The hinted unit is 30.2 KB Wasm (main 20.8 KB) and compiles in
+24 ms in Wasmtime (main 16 ms): inline fast paths cost code. Unhinted output
+is unaffected by the hinted-only changes.
 
-## What changed
+Other workloads (main -> branch, hinted / unhinted, cached): spectral-norm
+7.ts at 1000: 58.26 G / 70.17 G -> 31.81 G / 35.26 G (mostly trunk's
+typed-array work); binarytrees 1.ts at 15: 9.81 G / 10.41 G -> 9.20 G / 9.93 G.
 
-1. **Split property reads** (`src/element_reads.rs`, `src/lookups.rs`,
-   `src/numeric_locals.rs`). `o.name` feeding an operator becomes
-   `$fs_property_split` (like an element read, `Repr::Element`): `(number,
-   null)` for a Number. The site pass gives it a cell
-   (`$fs_property_split_at`): the cached own compact data slot is read inline
-   and a Number unboxed; anything else runs `fs_read_named_property_at` with
-   the same cell. Cells key on shape id only, never on the name, so a cell
-   must never be shared across keys: tier 0's creator sharing
-   (`src/tier0/creators.rs`, `class_recipes.rs`) lists the new calls as site
-   calls, and the 2-parameter fallback helper (used only without read sites)
-   reads uncached. An equality test against a value not proven a Number
-   (`queue.link == null`) keeps the boxed read: splitting it made richards
-   and deltablue 1.6–1.8% more instructions, since the pair helper only
-   materializes it again. `fs_element_other` is inline in the helper (a
-   `select`; no `;;` comments in `flat_body` text, which joins lines).
-2. **Pair locals in guarded inline specializations** (`numeric_locals.rs`,
-   `analyze`). Arithmetic/lazy pair locals were limited to plain bodies;
-   the hinted inline specialization (`boxed` parameters, typed-array
-   `views`) got none, so `dx`, `vxi` and friends boxed on every write. Boxed
-   hinted parameters are proven Numbers and never pair candidates; locals
-   holding `undefined`-as-NaN already disqualify themselves. Separate typed
-   functions (`tagged_return`) still get none.
+## What changed (this session)
 
-Tests: `tests/js/property-split-reads.js` (accessors own and inherited,
-valueOf, evaluation order, Proxy, primitives, functions, arrays, BigInt,
-strings, undefined, added/deleted/redefined/frozen/dictionary shapes);
-`tests/modules.rs` `hinted_field_arithmetic_keeps_untyped_behavior` (string,
-getter, deleted field, string `dt`, BigInt bodies against `number` fields).
-`units::tests::lazy_scalar_bodies_keep_property_sites` now expects the split
-cached read.
+1. **Inline pair helpers** (`addition_pairs.rs` `Helper::inline`,
+   `inline_calls`; `numeric_locals.rs` `inline_pair_calls`). A pair helper
+   call costs 20-30 instructions of frame setup around one f64 op, and
+   Wasmtime never inlines into callers over its 2,000-byte sum threshold
+   (`vendor/wasmtime/src/compile.rs`), which hinted loop bodies always
+   exceed. Hinted bodies take the helper's checks and op on scratch locals
+   (`$fs_inline_*`) and call it only when the checks fail.
+2. **Inline property sites** (`lookups.rs` `inline_split_at`,
+   `inline_store_at`). numeric_locals adds `$fs_inline_site` (i32) to hinted
+   bodies; the read-site pass expands split reads (cell shape id at +24,
+   slot at +28, Number value) and replacing stores (slot hint at +0, key and
+   all-default attributes) there. Structured instructions only.
+3. **Typed copy only** (`type_hints.rs` `TYPED_COPY`). An inline entry is
+   guard, `if (block $fs_typed_copy ...)`, original rest. Inlining applies
+   only inside the labelled block (`$fs_inline_copy` marks such functions);
+   separate typed functions inline everywhere. `constant_numbers.rs` leaves
+   hinted bodies' `struct.new $Number` inline (no small-integer pool call).
+4. **Const reads** (`global_records.rs` `const_function`; translator
+   `global_const_names` in `vendor/jawsm/src/{lib,oxc}.rs`). Reads of the
+   script's own top-level `const` call `$fs_global_const_<name>`, which keeps
+   the value in a global once a read returns it. Exact: an initialized const
+   never changes; TDZ reads throw in the runtime; `undefined` is not cached;
+   redeclaration is rejected (also in the REPL). Applies to all code. Not
+   done for deferred lazy batches (their translator lacks the names).
+5. **Unboxed branch tests** (`late_cleanup.rs` `boolean_i32`): `f64.lt
+   ref.i31 call $cast_ref_to_i32_bool` and the other f64/i32/i64 compares
+   now drop the box and call, as i32 compares already did. All code.
 
-## Where nbody's time goes now (hinted, perf with `FERROSCRIPT_PERF_MAP=1`)
+Tests: `tests/modules.rs` hint tests (8) pass after each step; `cargo test
+--lib` passed after step 2; `tests/js/global-const-read-cache.js` (TDZ,
+undefined, mutation, global property of the same name, assignment, closures,
+shadowing, eval).
 
-Before commit 2: `set_property_value_at` 13%, `fs_pair_mul_sn_value` 12%,
-`fs_property_split_at` 11%, `fs_pair_mul_rr_split` 11%, the body 10%,
-`fs_box_number` 7.5%. Remaining per-step costs, in order:
+## Where nbody's time goes now (hinted, `FERROSCRIPT_PERF_MAP=1`)
 
-- **Field writes box** (`bodyj.vx += ...`: 60 boxes per step) and go through
-  `set_property_value_at` (~100 instructions). Lever 1 proper: f64 field
-  storage. Every reader of `$PropertyMap $values` (about 140 sites in
-  `vendor/jawsm/src/wasm.rs` and `src/`) would have to know a new slot kind,
-  so the practical route is a V8-style *mutable box owned by the slot* that
-  never escapes: generic reads copy it out (one allocation per generic read),
-  typed reads and writes use the f64 in place. Wasm GC field mutability is
-  invariant, so it must be a separate struct type, not a `$Number` subtype.
-- **Site calls are not inlined** into the unit: `fs_property_split_at` is
-  imported from the runtime (the runtime build defines it, so units import
-  it by name). A unit-local copy, or a shape guard hoisted to loop entry for
-  receivers that are `const` in the loop, would make each read a few loads.
-- **`fs_pair_mul_sn_value`/`rr_split`**: products of pair locals still call
-  helpers; with both operands Numbers the helper is a check and an `f64.mul`.
-  Inline the null-companion test at the use.
+Before steps 4-5: body 43%, `fs_get_numeric_index` 6.6% (`bodies[j]`),
+`fs_pair_local_box` 6.3% and `fs_lazy_box` 3.1% (pair values boxed for
+stores), global reads ~14% (`bodies` through `fs_global_read`; `Math` through
+`fs_global_read_8320`, `variablemap_get`, `get_variable_slow`),
+`fs_read_method_at` 3.6% (`Math.sqrt`), `fs_read_named_property_at` 3.2%.
+
+## Lever 1 and the native layout (not built yet; analysis)
+
+Native records (`src/lower.rs` `record_type`): `$fs_record_N`, a flat struct
+of the shape's fields, f64 for `number`, mutable for classes, no header. A
+record reaching generic code (`escapes`, `src/shapes.rs`) is a generic object
+instead. Generic objects: `$Object` = `$PropertyMap` (9 fields: key_filter,
+entries, size, interner, identity, shape, values, own_prototype, value),
+compact properties in `values: [mut anyref]` by shape slot, Numbers boxed.
+
+Measured: once the hit paths are inline, a hinted field read is a shape
+check, two loads, a Number cast and a load; a write adds one nursery box.
+Boxing is now a few percent of nbody; call overhead was most of it. So the
+representation change is second-order for speed today, but it is what lets
+native islands and generic code share objects. A shared layout would be
+`(sub $Object (struct <the 9 fields> (field (mut f64))...))`. Required:
+
+- Generic side: `$Object`/`$PropertyMap` become non-final, still identical
+  so they stay one type; measure `ref.test $Object` (subtype check instead of
+  exact). A typed slot needs a marker in `values` and every reader of
+  `$PropertyMap $values` (about 67 in `vendor/jawsm/src/wasm.rs`, plus
+  `lookups.rs`, `element_reads.rs`, `compact_properties.rs`, construction)
+  must read the struct field; writes of non-numbers transition the slot back.
+- Native side: records carry the 48-byte header (shape, shared empty values
+  array, prototype); field access is unchanged (`struct.get` on the
+  subtype); an escaping record is the same object, so no copy.
 
 ## Next steps
 
-1. Inline the split read's hit path into the unit (or a unit-local helper);
-   then the same for `set_property_value_at` with an f64 value.
-2. Owned mutable field boxes for objects whose declared fields are numbers
-   (lever 1 proper), behind the shape guard.
-3. Find binarytrees' +0.65% (perf diff of `checksum`/`createTree`).
-4. Full plb-compare tables (QuickJS-NG, V8 jitless, native) for nbody once
-   field writes stop boxing; nbody needs the `bodies[i]!` edit above.
+1. Land steps 4-5 (perf gate run in progress at handoff).
+2. Global object reads in loops (`Math`): cache the record per name in
+   hinted bodies; `Math.sqrt` method read (`fs_read_method_at`).
+3. Inline the pair value box for stores (`fs_pair_local_box`) and
+   `fs_get_numeric_index` for dense Arrays in the typed copy.
+4. Shrink inline sequences (one cast via `br_on_cast` text, shared miss
+   paths) to win back cold compile time; consider loop-only inlining.
+5. Lever 1 representation per the analysis above; lever 3 (pre-shaped
+   construction).
 
 ## Notes
 
-- Build the release CLI with `scripts/cargo.sh build --release --locked
-  --offline --bin ferroscript -j 8` (own `target/`); `agent-cargo.sh build
-  --release` is rejected by the wrapper (fixed test262 profile).
-- This worktree's `target/` started empty; the pinned Test262 suite was
-  reflink-copied from `agents/full-check/target/tools/`.
+- Release CLI: `scripts/cargo.sh build --release --locked --offline --bin
+  ferroscript -j 8`; `agent-cargo.sh` forces the test262 profile.
+- Measuring: `FERROSCRIPT_CACHE_DIR` must be absolute and its `runtimes`
+  directory 0700 or created by ferroscript; otherwise nothing is cached and
+  every run recompiles. Key precompiled dirs on the binary's hash.
+- `src/lookups.rs` replaces the DSL bodies of `set_property_value_at` and
+  friends (`site_paths`); edit there, not in `vendor/jawsm/src/wasm.rs`.
+- WAT of a unit: `FERROSCRIPT_UNITS_WASM_DUMP=DIR`, then a wasmprinter-based
+  printer (`target/hv2/watp`, scratch).

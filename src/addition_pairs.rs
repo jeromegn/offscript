@@ -291,6 +291,129 @@ impl Helper {
     }
 }
 
+/// A pair's box (src/numeric_locals.rs `pair_helpers`) at a call site,
+/// `(number, other)` on the stack: a Number when `other` is null, boxed
+/// here; otherwise `$fs_pair_local_box` gives `other` and `$fs_lazy_box`
+/// runs (it maps the element marker). `$fs_lazy_box` leaves the box twice:
+/// the value and the pair's new companion.
+fn inline_box(name: &str, locals: &mut std::collections::BTreeMap<String, T>) -> InstructionsList {
+    let lazy = name == "$fs_lazy_box";
+    for (local, ty) in [
+        ("$fs_inline_box_f", T::F64),
+        ("$fs_inline_box_other", T::Anyref),
+        ("$fs_inline_result_r", T::Anyref),
+        ("$fs_inline_result_r2", T::Anyref),
+    ] {
+        if lazy || local != "$fs_inline_result_r2" {
+            locals.insert(local.into(), ty);
+        }
+    }
+    let mut fast = vec![W::local_get("$fs_inline_box_f"), W::StructNew("$Number".into()), W::local_set("$fs_inline_result_r")];
+    let slow = if lazy {
+        fast.extend([W::local_get("$fs_inline_result_r"), W::local_set("$fs_inline_result_r2")]);
+        vec![
+            W::local_get("$fs_inline_box_f"),
+            W::local_get("$fs_inline_box_other"),
+            W::call(name),
+            W::local_set("$fs_inline_result_r2"),
+            W::local_set("$fs_inline_result_r"),
+        ]
+    } else {
+        vec![W::local_get("$fs_inline_box_other"), W::local_set("$fs_inline_result_r")]
+    };
+    let mut code = vec![
+        W::local_set("$fs_inline_box_other"),
+        W::local_set("$fs_inline_box_f"),
+        W::local_get("$fs_inline_box_other"),
+        W::ref_test(T::NullRef),
+        W::r#if(fast, Some(slow)),
+        W::local_get("$fs_inline_result_r"),
+    ];
+    if lazy {
+        code.push(W::local_get("$fs_inline_result_r2"));
+    }
+    code
+}
+
+/// `$fs_get_numeric_index`'s dense Array hit (vendor/jawsm/src/wasm.rs) at
+/// a call site, the target and an f64 index on the stack: an Array whose
+/// elements are cells, an integral index below its length, and an element
+/// that is not an i31 (holes are i31 3) give the element without a call.
+/// Anything else calls the function, which repeats the checks.
+fn inline_element(locals: &mut std::collections::BTreeMap<String, T>) -> InstructionsList {
+    use tarnik_ast::{Nullable, Signature};
+    let array = T::Ref("$Array".into(), Nullable::False);
+    for (local, ty) in [
+        ("$fs_inline_element_target", T::Anyref),
+        ("$fs_inline_element_index", T::F64),
+        ("$fs_inline_element_array", T::Ref("$Array".into(), Nullable::True)),
+        ("$fs_inline_element_slot", T::I32),
+        ("$fs_inline_result_r", T::Anyref),
+    ] {
+        locals.insert(local.into(), ty);
+    }
+    let miss = "$fs_element_miss";
+    let hit = vec![
+        W::local_get("$fs_inline_element_target"),
+        W::ref_test(array.clone()),
+        W::I32Eqz,
+        W::br_if(miss),
+        W::local_get("$fs_inline_element_target"),
+        W::ref_cast(array),
+        W::local_tee("$fs_inline_element_array"),
+        W::struct_get("$Array", "$numbers"),
+        W::ref_test(T::NullRef),
+        W::I32Eqz,
+        W::br_if(miss),
+        // 0 <= index < length (false for NaN), then integral; the
+        // truncation cannot trap in that range.
+        W::local_get("$fs_inline_element_index"),
+        W::F64Const(0.0),
+        W::F64Ge,
+        W::I32Eqz,
+        W::br_if(miss),
+        W::local_get("$fs_inline_element_index"),
+        W::local_get("$fs_inline_element_array"),
+        W::struct_get("$Array", "$length"),
+        W::F64ConvertI32S,
+        W::F64Lt,
+        W::I32Eqz,
+        W::br_if(miss),
+        W::local_get("$fs_inline_element_index"),
+        W::I32TruncF64S,
+        W::local_tee("$fs_inline_element_slot"),
+        W::F64ConvertI32S,
+        W::local_get("$fs_inline_element_index"),
+        W::F64Ne,
+        W::br_if(miss),
+        W::local_get("$fs_inline_element_array"),
+        W::struct_get("$Array", "$array"),
+        W::local_get("$fs_inline_element_slot"),
+        W::array_get("$AnyrefArray"),
+        W::local_tee("$fs_inline_result_r"),
+        // Holes (i31 3) and undefined (null) both take the call.
+        W::ref_test(T::I31Ref),
+        W::br_if(miss),
+        W::br("$fs_element_done"),
+    ];
+    vec![
+        W::local_set("$fs_inline_element_index"),
+        W::local_set("$fs_inline_element_target"),
+        W::block(
+            "$fs_element_done",
+            Signature::default(),
+            vec![
+                W::block(miss, Signature::default(), hit),
+                W::local_get("$fs_inline_element_target"),
+                W::local_get("$fs_inline_element_index"),
+                W::call("$fs_get_numeric_index"),
+                W::local_set("$fs_inline_result_r"),
+            ],
+        ),
+        W::local_get("$fs_inline_result_r"),
+    ]
+}
+
 /// Replaces calls to `helpers` in `list` and its blocks with their inline
 /// fast paths (`Helper::inline`). Rewritten blocks get new lists: unchanged
 /// child lists may be shared with other bodies. Returns the new list when
@@ -311,6 +434,10 @@ pub(crate) fn inline_calls(
             inline_calls(&inner.borrow(), helpers, locals, count, within, typed_copy).map(|new| Rc::new(RefCell::new(new)))
         };
         let replacement: Option<InstructionsList> = match instruction {
+            W::Call(name) if within && (name == "$fs_pair_local_box" || name == "$fs_lazy_box") => {
+                Some(inline_box(name.as_str(), locals))
+            }
+            W::Call(name) if within && name == "$fs_get_numeric_index" => Some(inline_element(locals)),
             W::Call(name) if within => helpers.get(name.as_str()).and_then(|helper| helper.inline(locals)),
             W::Block { label, signature, instructions } => {
                 nested(instructions, count, locals, within || label == typed_copy).map(|instructions| {
