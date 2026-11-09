@@ -1850,7 +1850,7 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     // Keep the frontend revision separate from shared policy revisions so
     // parallel lanes can invalidate their caches without replacing this tag.
     digest.update(b" tier0-landed-small-script-3a6697e7-0-v17-element-int32\0");
-    digest.update(b" mapped-arguments-prologue-v3\0");
+    digest.update(b" mapped-arguments-prologue-v5\0");
     if let Some(threshold) = lazy.tier_threshold {
         digest.update(b" tier0-landed-hints-v2-df1edbc4-0-v124\0");
         digest.update(threshold.to_le_bytes());

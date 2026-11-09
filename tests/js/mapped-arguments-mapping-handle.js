@@ -35,6 +35,8 @@ same(complete[0], 1); same(complete[1], 2);
 same(complete[2], 20); same(complete[3], 21);
 function shadow(arguments, a) { a = 22; return arguments; }
 same(shadow(value, 1), value);
+same(shadow(full.args, 1), full.args);
+full.args[1] = 31; same(full.get()[1], 31);
 
 function strict(a) { 'use strict'; var args = arguments; a = 23; return args; }
 function defaulted(a = 1) { var args = arguments; a = 24; return args; }

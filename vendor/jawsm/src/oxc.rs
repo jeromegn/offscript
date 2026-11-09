@@ -1078,7 +1078,7 @@ impl WasmTranslator {
             self.current_function().add_instructions(vec![
                 W::local_get("$scope"),
                 W::i32_const(f.params.items.len() as i32),
-                W::call("$fs_create_mapped_arguments"),
+                W::call("$fs_init_mapped_arguments"),
                 W::local_set(&mapping),
             ]);
             let mut mapped = std::collections::HashSet::new();
@@ -1094,7 +1094,7 @@ impl WasmTranslator {
                         W::ref_cast(WasmType::r#ref("$MappedArguments")),
                         W::i32_const(index as i32),
                         self.module.data_address(key),
-                        W::call("$fs_map_argument_mapping"),
+                        W::call("$fs_map_argument"),
                     ]);
                 }
             }
@@ -1106,7 +1106,7 @@ impl WasmTranslator {
             ]);
             if mapped.len() < f.params.items.len() {
                 self.current_function().add_instructions(vec![
-                    W::local_get("$scope"),
+                    W::local_get(&mapping),
                     W::call("$fs_finish_mapped_arguments"),
                 ]);
             }

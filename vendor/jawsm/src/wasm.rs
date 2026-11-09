@@ -26167,14 +26167,9 @@ pub fn generate_module() -> WatModule {
         // the index table no larger than the formal list; excess actual
         // arguments are never mapped. -1 means a duplicate-name position is
         // intentionally unmapped.
-        fn fs_init_mapped_arguments(scope: Scope, formal_count: i32) {
-            fs_create_mapped_arguments(scope, formal_count);
-        }
-
-        // Compiled prologues keep this mapping only while installing their
+        // Both execution tiers keep this mapping only while installing their
         // parameter slots, avoiding an arguments-binding lookup per formal.
-        // The interpreter and older frontend helpers keep the scope ABI.
-        fn fs_create_mapped_arguments(scope: Scope, formal_count: i32) -> Nullable<MappedArguments> {
+        fn fs_init_mapped_arguments(scope: Scope, formal_count: i32) -> Nullable<MappedArguments> {
             let entries: EntriesArray = scope.entries;
             let resolved: Nullable<ArgumentsObject> = null;
             // Ordinary compiled prologues declare arguments before formals.
@@ -26208,28 +26203,7 @@ pub fn generate_module() -> WatModule {
             return null;
         }
 
-        fn fs_map_argument(scope: Scope, index: i32, name: i32) {
-            let slot: i32 = variablemap_get(scope, data!("arguments"));
-            if slot < 0 { return; }
-            let entries: EntriesArray = scope.entries;
-            let stored: anyref = entries[slot * 2 + 1];
-            let resolved: Nullable<ArgumentsObject> = null;
-            // Function prologues normally hold the arguments object directly.
-            // A direct object is neither TDZ nor a module binding. Global
-            // property aliases and indirect bindings retain the general read.
-            if scope != (global_scope as Scope) && ref_test!(stored, ArgumentsObject) {
-                resolved = stored as ArgumentsObject;
-            } else {
-                let args_value: anyref = fs_scope_read(scope, slot);
-                if !ref_test!(args_value, ArgumentsObject) { return; }
-                resolved = args_value as ArgumentsObject;
-            }
-            let args: ArgumentsObject = resolved as ArgumentsObject;
-            if ref_test!(args.mapping, null) { return; }
-            fs_map_argument_mapping(args.mapping as MappedArguments, index, name);
-        }
-
-        fn fs_map_argument_mapping(mapping: MappedArguments, index: i32, name: i32) {
+        fn fs_map_argument(mapping: MappedArguments, index: i32, name: i32) {
             let mapped: I32Array = mapping.slots as I32Array;
             if index < 0 || index >= len!(mapped) { return; }
             let scope: Scope = mapping.scope as Scope;
@@ -26239,15 +26213,17 @@ pub fn generate_module() -> WatModule {
             mapped[index] = parameter_slot;
         }
 
-        fn fs_finish_mapped_arguments(scope: Scope) {
+        fn fs_finish_mapped_arguments(value: Nullable<MappedArguments>) {
+            if ref_test!(value, null) { return; }
+            let mapping: MappedArguments = value as MappedArguments;
+            if mapping.live_count != 0 { return; }
+            let scope: Scope = mapping.scope as Scope;
             let slot: i32 = variablemap_get(scope, data!("arguments"));
             if slot < 0 { return; }
             let args_value: anyref = fs_scope_read(scope, slot);
             if !ref_test!(args_value, ArgumentsObject) { return; }
             let args: ArgumentsObject = args_value as ArgumentsObject;
-            if ref_test!(args.mapping, null) { return; }
-            let mapping: MappedArguments = args.mapping as MappedArguments;
-            if mapping.live_count == 0 { args.mapping = null; }
+            if args.mapping == value { args.mapping = null; }
         }
 
         fn fs_arguments_mapped_slot(args: ArgumentsObject, index: i32) -> i32 {
