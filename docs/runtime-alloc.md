@@ -44,6 +44,12 @@ unchanged; portable runtime +16 B. No allocation or capacity-policy changes.
 All 82 array-related whole-module variants and 12 encode-checked tier-0 cases
 pass (494 interpreter entries / 236 compiled bodies).
 
+Literal shape-cache validation now nests count guards: small objects skip
+checks for nonexistent later fields. One/two/three/four-field probes improve
+1.25/0.91/0.58/0.28%; five/six fields stay flat. Binarytrees10 improves 1.026%,
+Splay 0.195%. Native helper/text, cwasm, and portable runtime sizes unchanged.
+All 34 literal-related whole-module variants pass. Allocation paths unchanged.
+
 ## Allocation, layout and retention
 
 Wide sharing first proves that the slice cannot narrow to Latin-1. Its source

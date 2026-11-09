@@ -1101,3 +1101,12 @@ Native text/cwasm unchanged, raw runtime +16 B; no allocation/capacity change.
 82 array-related whole-module variants and 12 encode-checked threshold-2 cases
 pass (494 entries / 236 compiled bodies). Receipts: alloc-s6-empty-growth and
 alloc-s6-array-micro-{before,after}.
+
+Object-literal cache validation: nest the count guards so small literals stop
+after their final key. Every supplied key is still checked, including relocated
+unit keys and cache collisions. One/two/three/four-field probes save
+1.25/0.91/0.58/0.28%; five/six fields flat. Binarytrees10 0.158342 -> 0.156718G
+(-1.026%); Splay -0.195%, TypeScript -0.001%. 34 literal-related whole-module
+variants pass. No allocation, retention, copied-byte, ABI, or size change.
+Native fs_new_literal remains 3,510 B; only branch destinations change.
+Receipts: alloc-s6-literal-guards, alloc-s6-literal-micro-{before,after}.

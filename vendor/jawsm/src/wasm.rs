@@ -25347,11 +25347,22 @@ pub fn generate_module() -> WatModule {
                     if (found.count & 127) == count && ref_test!(found.attributes, null) {
                         let keys: I32Array = found.keys;
                         let same: i32 = keys[0] == k0;
-                        if count > 1 { same = same && keys[1] == k1; }
-                        if count > 2 { same = same && keys[2] == k2; }
-                        if count > 3 { same = same && keys[3] == k3; }
-                        if count > 4 { same = same && keys[4] == k4; }
-                        if count > 5 { same = same && keys[5] == k5; }
+                        // A small literal has no later keys to validate. Nest
+                        // the count guards so one/two-field objects do not
+                        // execute all five guards on every cache hit.
+                        if count > 1 {
+                            same = same && keys[1] == k1;
+                            if count > 2 {
+                                same = same && keys[2] == k2;
+                                if count > 3 {
+                                    same = same && keys[3] == k3;
+                                    if count > 4 {
+                                        same = same && keys[4] == k4;
+                                        if count > 5 { same = same && keys[5] == k5; }
+                                    }
+                                }
+                            }
+                        }
                         if same { shape = found; }
                     }
                 }
