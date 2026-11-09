@@ -13,6 +13,7 @@ profile=runtime-loop
 if [[ " ${*} " == *" --release "* ]]; then profile=release; fi
 build_target=(--bin ferroscript)
 if [[ " ${*} " == *" --prepare-probe "* ]]; then build_target=(--example tier0_prepare); fi
+if [[ " ${*} " == *" --count-probe "* ]]; then build_target=(--example runtime_helper_counts); fi
 if [[ " ${*} " != *" --skip-build "* ]]; then
     root="${FERROSCRIPT_AGENT_ROOT:-/data/ferro-agents}"
     acquired=
@@ -22,7 +23,14 @@ if [[ " ${*} " != *" --skip-build "* ]]; then
             if flock -n "$build_fd"; then acquired=1; break; fi
             exec {build_fd}>&-
         done
-        if [[ -z "$acquired" ]]; then sleep 1; fi
+        if [[ -z "$acquired" ]]; then
+            # Queue on a slot instead of repeatedly losing races to other
+            # polling builders on this shared host. Spread waiters by PID.
+            slot=$((BASHPID % ${FERROSCRIPT_AGENT_BUILD_SLOTS:-4}))
+            exec {build_fd}>"$root/slots/${FERROSCRIPT_AGENT_SLOT_POOL:-}build.$slot"
+            flock "$build_fd"
+            acquired=1
+        fi
     done
     CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}" systemd-run --user --scope --quiet \
         --property="MemoryMax=${FERROSCRIPT_AGENT_BUILD_MEMORY_MAX:-4G}" --property=MemorySwapMax=0 \
