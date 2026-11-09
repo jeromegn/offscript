@@ -512,6 +512,60 @@ attempt("0.5");
 }
 
 #[test]
+fn typed_programs_inline_small_methods_exactly() {
+    // In a program with type hints, small functions without a typed copy
+    // (methods, whose parameters are objects) take the inline fast paths
+    // throughout (src/numeric_locals.rs `inline_everywhere`). Strings,
+    // accessors, missing fields, BigInts, frozen objects, proxies, valueOf,
+    // inherited fields and foreign receivers contradict the declared types.
+    let p = Project::new(&[(
+        "main.ts",
+        r#"
+class Vec {
+  x: number; y: number;
+  constructor(x: number, y: number) { this.x = x; this.y = y; }
+  add(o: Vec): Vec { return new Vec(this.x + o.x, this.y * o.y); }
+  scaleInto(o: Vec, k: Vec): void { o.x = this.x * k.x; o.y -= k.y; }
+  norm(): number { return this.x * this.x + this.y * this.y; }
+}
+function run(n: number): string {
+  let acc = new Vec(1, 1);
+  const step = new Vec(0.5, 2);
+  for (let i = 0; i < n; i++) acc = acc.add(step);
+  return acc.x + "," + acc.y + "," + acc.norm();
+}
+const show = (v: any) => String(v.x) + "/" + String(v.y);
+console.log(run(3));
+const base = new Vec(2, 3);
+const odd: any[] = [
+  { x: "1", y: "2" },
+  { get x() { return 4; }, y: 1 },
+  { y: 5 },
+  { x: 1n, y: 2n },
+  Object.freeze({ x: 1, y: 2 }),
+  new Proxy({ x: 3, y: 4 }, {}),
+  { x: { valueOf() { return 7; } }, y: [3] },
+];
+for (const o of odd) {
+  try { console.log(show(base.add(o)), String(base.norm())); } catch (e) { console.log((e as Error).constructor.name); }
+}
+for (const o of odd) {
+  const target: any = { x: 0, y: 10 };
+  try { base.scaleInto(target, o); console.log(show(target)); } catch (e) { console.log((e as Error).constructor.name, show(target)); }
+}
+const strange: any = Object.create({ x: 9 });
+strange.y = 1;
+console.log(show(base.add(strange)), (Vec.prototype.norm as any).call({ x: "3", y: 4 }));
+"#,
+    )]);
+    let (output, _) = hinted_and_plain(&p, "main.ts");
+    assert_eq!(output, "2.5,8,70.25\n21/6 13\n6/3 13\nNaN/15 13\nTypeError\n3/6 13\n5/12 13\n9/9 13\n2/8\n8/9\nNaN/5\nTypeError 0/10\n2/8\n6/6\n14/7\n11/3 25\n");
+    let bundle = p.bundle("main.ts").unwrap();
+    let hinted = ferroscript::compile_javascript_with_hints(&bundle.javascript, Default::default(), &bundle.hints).unwrap();
+    assert!(reported(&hinted.wat, "inline_pair_calls") > 0, "no inline fast paths");
+}
+
+#[test]
 fn type_hints_follow_functions_across_typed_and_untyped_modules() {
     let p = Project::new(&[
         (

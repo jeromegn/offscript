@@ -430,15 +430,18 @@ pub(crate) fn inline_calls(
     use std::{cell::RefCell, rc::Rc};
     let mut output: Option<InstructionsList> = None;
     for (index, instruction) in list.iter().enumerate() {
+        // `call $box; return` and `call $pair_value; return` stay calls:
+        // numeric returns (src/numeric_returns.rs) return their pair unboxed.
+        let call = within && list.get(index + 1) != Some(&W::Return);
         let nested = |inner: &tarnik_ast::InstructionsListWrapped, count: &mut usize, locals: &mut std::collections::BTreeMap<String, T>, within: bool| {
             inline_calls(&inner.borrow(), helpers, locals, count, within, typed_copy).map(|new| Rc::new(RefCell::new(new)))
         };
         let replacement: Option<InstructionsList> = match instruction {
-            W::Call(name) if within && (name == "$fs_pair_local_box" || name == "$fs_lazy_box") => {
+            W::Call(name) if call && (name == "$fs_pair_local_box" || name == "$fs_lazy_box") => {
                 Some(inline_box(name.as_str(), locals))
             }
-            W::Call(name) if within && name == "$fs_get_numeric_index" => Some(inline_element(locals)),
-            W::Call(name) if within => helpers.get(name.as_str()).and_then(|helper| helper.inline(locals)),
+            W::Call(name) if call && name == "$fs_get_numeric_index" => Some(inline_element(locals)),
+            W::Call(name) if call => helpers.get(name.as_str()).and_then(|helper| helper.inline(locals)),
             W::Block { label, signature, instructions } => {
                 nested(instructions, count, locals, within || label == typed_copy).map(|instructions| {
                     vec![W::Block { label: label.clone(), signature: signature.clone(), instructions }]
