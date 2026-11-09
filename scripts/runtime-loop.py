@@ -147,7 +147,9 @@ def measure(cli, label, sources, args):
         saved = work / 'result.json'
         if saved.exists():
             row = json.loads(saved.read_text())
-            if row.get('period') == PERIOD and row.get('source_sha256') == hashlib.sha256(source.read_bytes()).hexdigest():
+            if (row.get('period') == PERIOD and len(row.get('counts', [])) >= args.reps
+                    and (args.no_profile or row.get('guest'))
+                    and row.get('source_sha256') == hashlib.sha256(source.read_bytes()).hexdigest()):
                 cpus.put(cpu)
                 return name, row
         local = dict(env)
@@ -267,9 +269,9 @@ def main():
         previous = None
     result = measure(args.cli.resolve(), args.label, sources, args)
     report(result, args.label, previous, baseline)
-    previous_path.write_text(json.dumps(result, indent=1) + '\n')
     if any('error' in r for r in result['workloads'].values()):
         raise SystemExit(1)
+    previous_path.write_text(json.dumps(result, indent=1) + '\n')
 
 
 if __name__ == '__main__':
