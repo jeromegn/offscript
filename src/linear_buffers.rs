@@ -50,12 +50,15 @@ fn element_paths(module: &mut WatModule) -> Result<()> {
         ("$storage", T::Anyref),
         ("$bytes", T::ref_null("$ArrayBufferBytes")),
     ];
-    // Shared prefix: flags, a valid integer index below 2^31, an
-    // ArrayBufferRecord's storage, and the view's offset and length.
+    // Shared prefix: flags, an exact signed-i32 index, an ArrayBufferRecord's
+    // storage, and the view's offset and length. Every storage path bounds the
+    // index with ge_u against a byte/element length below 2^31. That also rejects
+    // negative indices (including i32::MIN) without a separate sign test. The
+    // signed saturating conversion avoids unsigned conversion's x86 split at
+    // 2^31; its round-trip rejects NaN, fractions and values outside i32 range.
     let prefix = |shared: &str| "local.get $view struct.get $Uint8ArrayRecord $length_tracking local.set $flags
         local.get $flags i32.const 1 i32.and br_if $fs_slow
-        local.get $index i32.trunc_sat_f64_u local.tee $i f64.convert_i32_u local.get $index f64.ne br_if $fs_slow
-        local.get $i i32.const 0 i32.lt_s br_if $fs_slow
+        local.get $index i32.trunc_sat_f64_s local.tee $i f64.convert_i32_s local.get $index f64.ne br_if $fs_slow
         (block $fs_record (result (ref $ArrayBufferRecord))
           local.get $view struct.get $Uint8ArrayRecord $buffer struct.get $Object $value
           br_on_cast $fs_record anyref (ref $ArrayBufferRecord)
