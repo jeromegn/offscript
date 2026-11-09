@@ -114,3 +114,30 @@ the whole loop are split around every denser local range. The options left
 are structural: a small call-free loop for runs of simple opcodes that
 returns to this one for the rest, or a register pinned to pc
 (`enable_pinned_reg`, one register taken from every function).
+
+## Run lengths of simple opcodes (2026-11-09)
+
+An instrumented loop counted every dispatch and the lengths of runs of
+opcodes a call-free loop could execute (constants, register load and store,
+`this`, jumps, number comparisons), interpreter only, on main 80e67c0e.
+
+| Workload | Dispatches | Simple opcodes | Mean run | In runs of 3 or more | `Store` | `Load` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| tooling-acorn | 314 M | 65.7% | 2.41 | 42.4% | 24.1% | 13.7% |
+| app-vdom | 276 M | 65.5% | 2.55 | 43.6% | 23.9% | 20.2% |
+| zoo-richards | 339 M | 56.8% | 1.88 | 26.6% | 22.2% | 5.8% |
+| app-objects | 172 M | 53.5% | 1.79 | 21.8% | 24.9% | 11.4% |
+| app-classes | 255 M | 53.0% | 1.90 | 22.7% | 27.5% | 10.6% |
+| app-functional | 290 M | 46.0% | 1.59 | 15.4% | 25.4% | 9.7% |
+
+Counting number arithmetic as simple too (it would be with small integers)
+adds 1–7 points and 0.1 to the mean run.
+
+A separate call-free loop is not worth building. Modeled at 18 instructions
+saved per opcode in it and 30 per entry, it saves between −0.4 and +4.1
+instructions per dispatch, against about 113 instructions per dispatch in
+total on tooling-acorn: at most 4%, and about 1% on four of the six.
+
+What the counts do show is that `Store` is 22–28% of all dispatches: the
+accumulator's results are moved to a register by a bytecode of their own.
+The probe is scratch only (not in the tree).
