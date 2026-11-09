@@ -887,3 +887,142 @@ wide improves 0.57/1.28/3.30/6.49/8.71%; late-wide improves 1.06–6.38%.
 Matching-profile selection: RegExp -0.064%, PDF.js -0.004%, Splay +0.012%, page
 -0.193%, startup -0.112%. All eight focused whole-module variants pass. Allocation
 counts, copy bounds, fallback decisions and retained sizes are unchanged.
+
+## Allocation release batch at e09babff
+
+All five helper changes are isolated against merge 7c84daa1 in matching
+runtime-loop hosts; final release also compares with frozen main SHA256 prefix
+7093ff1356d68339. Runtimes are prepared untimed; units are warm for this matrix.
+Exact whole-process instructions; shared host, CPUs 20–29, two counts each.
+
+| Workload | Own baseline G | Final fast G | Isolated change | Main release G | Final release G | Release/main |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| box2d | 1.954264 | 1.954246 | -0.001% | 1.940248 | 1.911826 | -1.465% |
+| code-load | 5.794336 | 5.793563 | -0.013% | 5.328202 | 5.358670 | +0.572% |
+| crypto | 1.102802 | 1.102804 | +0.000% | 1.144660 | 1.099350 | -3.958% |
+| deltablue | 1.459266 | 1.459262 | -0.000% | 1.475802 | 1.454301 | -1.457% |
+| earley-boyer | 1.229512 | 1.229518 | +0.001% | 1.149370 | 1.138675 | -0.930% |
+| gbemu | 9.411910 | 9.411907 | -0.000% | 9.659134 | 9.324070 | -3.469% |
+| mandreel | 57.981444 | 57.981456 | +0.000% | 61.061862 | 57.934254 | -5.122% |
+| navier-stokes | 1.981337 | 1.981336 | -0.000% | 2.136530 | 1.981658 | -7.249% |
+| pdfjs | 3.938262 | 3.938151 | -0.003% | 3.748433 | 3.640884 | -2.869% |
+| raytrace | 1.486486 | 1.486483 | -0.000% | 1.527486 | 1.484561 | -2.810% |
+| regexp | 4.416642 | 4.394414 | -0.503% | 4.443296 | 4.374160 | -1.556% |
+| richards | 1.201156 | 1.201142 | -0.001% | 1.215171 | 1.198481 | -1.374% |
+| splay | 4.983154 | 4.983741 | +0.012% | 4.015661 | 4.170037 | +3.844% |
+| typescript | 18.508598 | 18.507477 | -0.006% | 17.604661 | 17.593771 | -0.062% |
+| zlib | 135.265771 | 135.267908 | +0.002% | 148.022877 | 134.641621 | -9.040% |
+| plb-binarytrees | 0.173706 | 0.173702 | -0.002% | 0.172822 | 0.170738 | -1.206% |
+| plb-nbody | 0.413656 | 0.413646 | -0.002% | 0.419078 | 0.412667 | -1.530% |
+| plb-spectral-norm | 0.375697 | 0.375687 | -0.002% | 0.384924 | 0.374543 | -2.697% |
+| page | 0.447867 | 0.447741 | -0.028% | 0.343447 | 0.340550 | -0.844% |
+| startup | 0.026887 | 0.026845 | -0.157% | 0.026071 | 0.026156 | +0.325% |
+
+Aggregate isolated: 252.152750 -> 252.131031G (-0.00861%).
+Release/main: 265.819736 -> 248.630975G (-6.466%); includes inherited changes.
+Native text 8,589,312 B and cwasm 12,272,208 B stay unchanged across this batch.
+Raw runtime Wasm 1,572,280 -> 1,572,445 B (+165 B). Runtime Wasm/native text match
+iteration/release. Earlier final-four build also matched all 20 common unit Wasm
+files and 38 native unit text sections; the final-five unit comparison is separate.
+
+### Current allocation-batch top 50
+
+Sampled native self instructions, including inlined code. Entry counts are
+logical lower bounds from a separate instrumented run. 19/20 workload coverage:
+spectral-norm lacks diagnostic SharedArrayBuffer support; the normal CLI passes.
+Generated dynamic-unit-local helper entries are uninstrumented. Zero entries
+mean unavailable, not unused. Share denominator includes all guest code.
+
+| Runtime helper | Guest share | Estimated instructions | Entry lower bound | Instructions/entry upper estimate |
+| --- | ---: | ---: | ---: | ---: |
+| fs_get_numeric_index | 8.59% | 18,946,760,759 | >=114,759,052 | <=165.1 |
+| fs_element_int32_index | 8.25% | 18,199,129,172 | >=0 | N/A |
+| get_variable | 5.53% | 12,192,365,366 | >=144,864,509 | <=84.2 |
+| fs_bit_or | 3.67% | 8,083,991,271 | >=75,327,183 | <=107.3 |
+| get_property_or_array_value | 3.02% | 6,663,051,391 | >=44,473,728 | <=149.8 |
+| fs_box_number | 2.91% | 6,410,303,061 | >=302,621,835 | <=21.2 |
+| fs_read_named_property_at | 2.85% | 6,280,342,330 | >=97,411,814 | <=64.5 |
+| fs_typedarray_set_f64_fast | 2.62% | 5,787,667,351 | >=80,619,234 | <=71.8 |
+| fs_set_numeric_number | 2.45% | 5,398,719,518 | >=71,374,114 | <=75.6 |
+| fs_element_split_index | 1.97% | 4,348,552,610 | >=37,331,859 | <=116.5 |
+| fs_set_numeric_index | 1.82% | 4,012,830,280 | >=53,018,869 | <=75.7 |
+| fs_typedarray_get_f64_fast | 1.72% | 3,795,419,687 | >=45,024,048 | <=84.3 |
+| add | 1.72% | 3,789,765,034 | >=65,260,888 | <=58.1 |
+| cast_ref_to_i32_bool | 1.38% | 3,041,732,341 | >=86,450,107 | <=35.2 |
+| set_property_value_at | 1.11% | 2,445,656,096 | >=24,326,112 | <=100.5 |
+| fs_pair_add_rn_split | 0.97% | 2,129,382,045 | >=44,238,883 | <=48.1 |
+| fs_call_scalar1_split | 0.83% | 1,824,912,817 | >=12,727,247 | <=143.4 |
+| fs_lazy_value | 0.82% | 1,801,388,923 | >=18,910,303 | <=95.3 |
+| fs_pair_add_ns_split | 0.81% | 1,779,016,964 | >=13,779,647 | <=129.1 |
+| fs_read_method_at | 0.73% | 1,605,437,751 | >=16,802,257 | <=95.5 |
+| fs_string_write | 0.58% | 1,283,465,933 | >=2,895,474 | <=443.3 |
+| fs_bit_shl | 0.57% | 1,260,389,948 | >=14,426,851 | <=87.4 |
+| fs_property_split_at | 0.50% | 1,105,795,723 | >=18,123,550 | <=61.0 |
+| set_property_or_array_value | 0.48% | 1,058,679,616 | >=11,528,961 | <=91.8 |
+| loose_equal | 0.45% | 995,060,660 | >=16,154,312 | <=61.6 |
+| fs_pair_add_ln_split | 0.45% | 991,613,707 | >=14,994,211 | <=66.1 |
+| set_property_value_miss | 0.43% | 956,211,868 | >=6,755,024 | <=141.6 |
+| fs_is_uint8array | 0.41% | 908,238,044 | >=51,112,863 | <=17.8 |
+| fs_pair_local_box | 0.34% | 760,292,332 | >=12,513,490 | <=60.8 |
+| fs_bit_ushr | 0.34% | 739,382,457 | >=13,325,058 | <=55.5 |
+| fs_call_scalar1 | 0.31% | 692,014,502 | >=5,950,602 | <=116.3 |
+| fs_pair_add_rr_split | 0.30% | 661,292,032 | >=14,548,790 | <=45.5 |
+| fs_pair_add_nr_split | 0.30% | 652,121,319 | >=12,738,732 | <=51.2 |
+| fs_call_scalar0 | 0.29% | 642,524,746 | >=7,128,444 | <=90.1 |
+| fs_read_named_property_miss | 0.29% | 639,730,333 | >=7,087,262 | <=90.3 |
+| ToNumber | 0.29% | 635,381,780 | >=12,612,806 | <=50.4 |
+| fs_call_scalar3 | 0.27% | 603,526,155 | >=1,365,859 | <=441.9 |
+| ToPrimitive | 0.27% | 599,469,863 | >=12,300,698 | <=48.7 |
+| fs_lazy_box | 0.27% | 589,661,778 | >=17,760,140 | <=33.2 |
+| fs_bit_and | 0.25% | 552,393,786 | >=8,577,745 | <=64.4 |
+| is_null_or_undefined | 0.25% | 542,327,571 | >=58,714,994 | <=9.2 |
+| fs_scalar_fallback | 0.21% | 472,042,325 | >=1,071,766 | <=440.4 |
+| is_primitive | 0.21% | 470,908,453 | >=12,803,397 | <=36.8 |
+| fs_bitwise | 0.21% | 457,764,452 | >=3,786,053 | <=120.9 |
+| ToNumeric | 0.21% | 455,033,435 | >=12,209,063 | <=37.3 |
+| is_false | 0.18% | 395,653,495 | >=7,413,953 | <=53.4 |
+| fs_pair_less_than_ne_value | 0.18% | 386,699,332 | >=3,797,953 | <=101.8 |
+| fs_call_scalar2 | 0.17% | 385,236,245 | >=3,267,792 | <=117.9 |
+| sub | 0.17% | 380,045,636 | >=5,080,452 | <=74.8 |
+| fs_call_scalar | 0.17% | 371,827,175 | >=32,320,895 | <=11.5 |
+
+Focused memory, guard tradeoffs, correctness and remaining work:
+[runtime-alloc.md](runtime-alloc.md). Artifacts: target/runtime-loop-work/alloc-*
+and the immutable binaries recorded in each results.json. No Test262 was run.
+
+### Allocation-batch final preparation, memory and wall samples
+
+Runtime/code equivalence and all final correctness checks pass; see runtime-alloc.md.
+Ready-runtime preparation versus main: base +0.025%, TypeScript -0.016%, startup +0.095%.
+Default cached cold-page sampled private peaks: 62,908 -> 64,928 KiB; a noisy ~2 MiB delta.
+The own-profile isolated page remained flat (63,836 -> 63,892 KiB private).
+Corrected head-to-head instructions/RSS/faults and focused memory tables are in the lane handoff.
+
+Original Zoo suites, runtime/unit primed, three alternating samples on leased CPU 15.
+Rows label the measured candidate: d5a3c653 predates only the final load reuse.
+Wall samples are noisy on this shared host; original Gameboy varied 3,091–8,230
+with the identical own baseline. Fixed-work instructions remain the primary speed evidence.
+
+| Score | Main | Candidate | Change | Candidate version |
+| --- | ---: | ---: | ---: | --- |
+| Richards | 1940 | 1848 | -4.74% | d5a3c653 |
+| DeltaBlue | 1931 | 1927 | -0.21% | d5a3c653 |
+| Crypto | 2377 | 2382 | +0.21% | d5a3c653 |
+| RayTrace | 3297 | 3635 | +10.25% | d5a3c653 |
+| EarleyBoyer | 6325 | 6379 | +0.85% | d5a3c653 |
+| RegExp | 796 | 785 | -1.38% | d5a3c653 |
+| Splay | 4827 | 5623 | +16.49% | d5a3c653 |
+| SplayLatency | 4062 | 5009 | +23.31% | d5a3c653 |
+| NavierStokes | 5137 | 5469 | +6.46% | d5a3c653 |
+| PdfJS | 7344 | 7486 | +1.93% | d5a3c653 |
+| Mandreel | 725 | 685 | -5.52% | d5a3c653 |
+| MandreelLatency | 5231 | 5145 | -1.64% | d5a3c653 |
+| Gameboy | 4271 | 4422 | +3.54% | e09babff |
+| CodeLoad | 360 | 355 | -1.39% | d5a3c653 |
+| Box2D | 2974 | 2986 | +0.40% | e09babff |
+| Typescript | 14529 | 17476 | +20.28% | e09babff |
+| zlib | N/A | N/A | Timed sample stopped | Full fixed-work count passes |
+
+No complete timed Zoo mean is claimed. Isolated own-profile repeats: Richards -0.05%,
+Mandreel +2.35%, latency -0.70%; Gameboy median -9.64% is inconclusive given the 2.7x
+baseline spread and final main repeat +3.54%. No Wasmtime/property-access change was made.
