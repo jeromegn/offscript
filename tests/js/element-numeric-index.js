@@ -58,6 +58,15 @@ for (var k = 0; k < kinds.length; k++) {
         check(read(view, size), undefined, 'typed out of bounds');
         check(read(view, 0.5), undefined, 'typed fractional');
         check(read(view, NaN), undefined, 'typed NaN index');
+        check(read(view, -0), view[0], 'typed negative zero');
+        for (var key of [-2147483649, -2147483648, 2147483647,
+            2147483648, 4294967296, Infinity, -Infinity]) {
+            check(read(view, key), undefined, 'typed exact signed index');
+        }
+        if (typeof view.buffer.transfer === 'function') {
+            view.buffer.transfer();
+            check(read(view, 0), undefined, 'detached boxed read');
+        }
     }
 }
 check(read(new BigInt64Array([7n]), 0), 7n, 'BigInt fallback');
