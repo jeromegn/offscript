@@ -302,6 +302,55 @@ fn element_paths(module: &mut WatModule) -> Result<()> {
     Ok(())
 }
 
+/// The linear-storage fast path inside a fused `element | 0` helper. It
+/// returns f64 from that helper, or falls through to its general typed read.
+/// Requires `$view`, `$index` and i32 locals `$flags`, `$i`, `$length`, `$base`.
+pub(crate) fn int32_body() -> W {
+    // Number typed-array elements immediately coerced with | 0 need their low 32 bits,
+    // including for Uint32Array. Avoid a round trip through f64 and the
+    // general Number-to-int32 guard. Fixed linear buffers cannot shrink;
+    // detachment removes their LinearBytes storage. Other representations,
+    // floating kinds, tracking views and unusual indices keep the f64 path.
+    // The caller excludes DataView and BigInt records before calling this.
+    W::Identifier(crate::allocator::flat_body(
+        "block $fs_slow
+          local.get $view struct.get $Uint8ArrayRecord $length_tracking local.tee $flags
+          i32.const 1217 i32.and br_if $fs_slow
+          local.get $index i32.trunc_sat_f64_u local.tee $i f64.convert_i32_u local.get $index f64.ne br_if $fs_slow
+          local.get $i i32.const 0 i32.lt_s br_if $fs_slow
+          (block $fs_record (result (ref $ArrayBufferRecord))
+            local.get $view struct.get $Uint8ArrayRecord $buffer struct.get $Object $value
+            br_on_cast $fs_record anyref (ref $ArrayBufferRecord)
+            drop br $fs_slow)
+          struct.get $ArrayBufferRecord $storage
+          (block $fs_linear (param anyref) (result (ref $LinearBytes))
+            br_on_cast $fs_linear anyref (ref $LinearBytes)
+            drop br $fs_slow)
+          struct.get $LinearBytes $address
+          local.get $view struct.get $Uint8ArrayRecord $byte_offset i32.add local.set $base
+          local.get $view struct.get $Uint8ArrayRecord $byte_length local.set $length
+          local.get $flags i32.const 32 i32.and
+          if
+            local.get $i local.get $length i32.const 2 i32.shr_u i32.ge_u br_if $fs_slow
+            local.get $base local.get $i i32.const 2 i32.shl i32.add i32.load f64.convert_i32_s return
+          end
+          local.get $flags i32.const 16 i32.and
+          if
+            local.get $i local.get $length i32.const 1 i32.shr_u i32.ge_u br_if $fs_slow
+            local.get $base local.get $i i32.const 1 i32.shl i32.add local.set $base
+            local.get $flags i32.const 2 i32.and
+            if local.get $base i32.load16_s f64.convert_i32_s return end
+            local.get $base i32.load16_u f64.convert_i32_s return
+          end
+          local.get $i local.get $length i32.ge_u br_if $fs_slow
+          local.get $base local.get $i i32.add local.set $base
+          local.get $flags i32.const 2 i32.and
+          if local.get $base i32.load8_s f64.convert_i32_s return end
+          local.get $base i32.load8_u f64.convert_i32_s return
+        end",
+    ))
+}
+
 pub(crate) fn install(module: &mut WatModule) -> Result<()> {
     if module.get_function("fs_linear_load").is_none() {
         return Ok(());
