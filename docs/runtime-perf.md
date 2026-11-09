@@ -657,3 +657,108 @@ lookup. Five-formal 200k-call probes save 20/35/50/65 instructions at actual
 arities 1/2/3/4, zero-actual control flat. Aliased reads/writes save 65/call.
 Native text/serialized image unchanged, portable Wasm +80 B. Fourteen focused
 variants and 40-actual encode checks pass. Details: [runtime-calls.md](runtime-calls.md).
+
+## Function-call lane session 5: final release
+
+Runtime precompiled; units warm. CPUs 20–29; two exact process-count samples per
+workload. Helper self-instructions are sampled estimates, classified against the
+4,186 function names in the runtime Wasm. Calls are unavailable from sampling.
+Frozen main probe resolves to 3759cba8; main comparisons include inherited work.
+
+| Runtime helper | Guest share | Estimated instructions | Calls | Instructions/call |
+| --- | ---: | ---: | ---: | ---: |
+| fs_get_numeric_index | 6.64% | 14,773,215,375 | N/A | N/A |
+| get_variable | 5.15% | 11,460,200,143 | N/A | N/A |
+| fs_box_number | 3.74% | 8,317,193,245 | N/A | N/A |
+| fs_bit_or | 3.14% | 6,998,471,859 | N/A | N/A |
+| fs_read_named_property_at | 2.94% | 6,543,565,619 | N/A | N/A |
+| get_property_or_array_value | 2.89% | 6,429,699,864 | N/A | N/A |
+| fs_typedarray_set_f64_fast | 2.55% | 5,677,129,974 | N/A | N/A |
+| fs_set_numeric_number | 2.46% | 5,481,281,867 | N/A | N/A |
+| fs_set_numeric_index | 2.08% | 4,636,681,939 | N/A | N/A |
+| fs_typedarray_get_f64_fast | 1.95% | 4,330,915,195 | N/A | N/A |
+| fs_element_split_index | 1.86% | 4,137,084,875 | N/A | N/A |
+| add | 1.85% | 4,111,347,989 | N/A | N/A |
+| set_property_value_at | 1.10% | 2,456,011,515 | N/A | N/A |
+| cast_ref_to_i32_bool | 1.05% | 2,338,344,871 | N/A | N/A |
+| fs_pair_add_rn_split | 1.02% | 2,278,308,191 | N/A | N/A |
+| fs_pair_add_ns_split | 0.99% | 2,214,728,187 | N/A | N/A |
+| fs_lazy_value | 0.80% | 1,788,628,798 | N/A | N/A |
+| fs_read_method_at | 0.80% | 1,783,822,852 | N/A | N/A |
+| fs_bit_shl | 0.78% | 1,740,708,283 | N/A | N/A |
+| is_null_or_undefined | 0.63% | 1,396,485,075 | N/A | N/A |
+| fs_bit_ushr | 0.60% | 1,329,725,859 | N/A | N/A |
+| set_property_or_array_value | 0.57% | 1,276,214,686 | N/A | N/A |
+| fs_property_split_at | 0.55% | 1,227,111,957 | N/A | N/A |
+| fs_call_scalar1_split | 0.53% | 1,183,181,537 | N/A | N/A |
+| fs_string_write | 0.51% | 1,136,961,125 | N/A | N/A |
+| loose_equal | 0.47% | 1,043,643,508 | N/A | N/A |
+| fs_read_named_property_miss | 0.43% | 948,090,206 | N/A | N/A |
+| fs_bitwise | 0.39% | 869,722,159 | N/A | N/A |
+| set_property_value_miss | 0.37% | 824,578,125 | N/A | N/A |
+| fs_pair_add_ln_split | 0.37% | 820,632,456 | N/A | N/A |
+| fs_lazy_box | 0.36% | 808,771,722 | N/A | N/A |
+| fs_is_uint8array | 0.35% | 768,158,439 | N/A | N/A |
+| ToNumber | 0.34% | 750,631,566 | N/A | N/A |
+| sub | 0.31% | 682,974,893 | N/A | N/A |
+| fs_call_scalar1 | 0.30% | 668,812,599 | N/A | N/A |
+| IsLessThan | 0.29% | 651,838,630 | N/A | N/A |
+| is_primitive | 0.29% | 636,513,689 | N/A | N/A |
+| fs_call_scalar0 | 0.28% | 621,892,290 | N/A | N/A |
+| fs_pair_local_box | 0.26% | 577,338,856 | N/A | N/A |
+| fs_bit_and | 0.26% | 571,346,907 | N/A | N/A |
+| fs_pair_add_rr_split | 0.25% | 552,934,941 | N/A | N/A |
+| ToPrimitive | 0.24% | 536,755,233 | N/A | N/A |
+| strict_equal | 0.23% | 509,539,149 | N/A | N/A |
+| ToNumeric | 0.22% | 500,342,729 | N/A | N/A |
+| fs_get_property_value_walk | 0.21% | 460,723,166 | N/A | N/A |
+| is_false | 0.20% | 445,642,118 | N/A | N/A |
+| fs_pair_less_than_ee_value | 0.16% | 365,545,982 | N/A | N/A |
+| fs_call_scalar3 | 0.16% | 360,809,936 | N/A | N/A |
+| fs_bit_shr | 0.16% | 360,500,102 | N/A | N/A |
+| fs_scalar_fallback | 0.16% | 347,247,440 | N/A | N/A |
+
+Exact process instruction matrix (host release profile on both sides):
+
+| Workload | Main G | Final G | Change |
+| --- | ---: | ---: | ---: |
+| box2d | 1.940244 | 1.909639 | -1.58% |
+| code-load | 5.326910 | 5.331437 | +0.08% |
+| crypto | 1.144790 | 1.100263 | -3.89% |
+| deltablue | 1.475799 | 1.453518 | -1.51% |
+| earley-boyer | 1.149368 | 1.118661 | -2.67% |
+| gbemu | 9.659057 | 9.431583 | -2.36% |
+| mandreel | 61.061854 | 58.027440 | -4.97% |
+| navier-stokes | 2.136541 | 1.981723 | -7.25% |
+| pdfjs | 3.748432 | 3.649906 | -2.63% |
+| raytrace | 1.527487 | 1.481966 | -2.98% |
+| regexp | 4.443285 | 4.392236 | -1.15% |
+| richards | 1.215172 | 1.200969 | -1.17% |
+| splay | 4.015649 | 3.935117 | -2.01% |
+| typescript | 17.604606 | 17.533366 | -0.40% |
+| zlib | 148.017691 | 136.446284 | -7.82% |
+| plb-binarytrees | 0.172818 | 0.170890 | -1.12% |
+| plb-nbody | 0.419078 | 0.413173 | -1.41% |
+| plb-spectral-norm | 0.384930 | 0.374554 | -2.70% |
+| page | 0.340990 | 0.340622 | -0.11% |
+| startup | 0.026071 | 0.026215 | +0.55% |
+
+The isolated session matrix is 253.806371 -> 253.781412G (-0.0098%, flat).
+Release/main is 265.810771 -> 250.319562G (-5.83%, includes inherited work).
+Runtime Wasm/native text and all 19 matching unit Wasm/native pairs are byte-identical
+between runtime-loop and release. Four call changes and validation: [runtime-calls.md](runtime-calls.md).
+
+Final validation: 470 library tests pass (22 ignored), 32 focused JS variants,
+26-case encode-checked threshold-2 and independent-inf corpora, 8 production
+CLI encode checks. No Test262. agents.py check passes.
+Warm Zoo scores/main (locked CPU 14, shared host, three paired medians except
+five RayTrace pairs): Richards -0.73%, DeltaBlue +2.64%, Crypto -2.04%,
+RayTrace -0.80%, NavierStokes +8.60%, Splay +12.96%, SplayLatency +24.70%.
+Initial 3-pair RayTrace was -6.36%; repeat included a 1,554 candidate outlier
+versus its 3,718 median. Instructions remain primary.
+Cold page: 1.153600/1.153251G main/final, 64.92/65.39 MiB peak RSS,
+62.82/63.13 MiB private peaks, 11,319/11,321 faults. No resident-memory win.
+Locked QuickJS comparison: base prepare 160/179 ms, TS 269/259 ms, page
+175/232 ms (F/Q). Fresh F/Q instructions improve 42.3%/41.0%/30.5% for
+base/TS/page. Print preparation, peak RSS and faults remain behind QuickJS.
+Complete measurements and remaining work: [runtime-calls.md](runtime-calls.md).
