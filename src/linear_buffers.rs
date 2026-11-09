@@ -155,14 +155,24 @@ fn element_paths(module: &mut WatModule) -> Result<()> {
         end
         local.get $view local.get $index call $fs_typedarray_get_f64_slow"
     );
-    // Stores convert with the kind's conversion, as the general path does.
-    // An integer kind's common case is ToInt32's truncation, inline: a
-    // magnitude below 2^63 (not NaN) truncates exactly and keeps the low
-    // bits; clamped, float and other values call the conversion.
-    let bits = "local.get $value f64.abs f64.const 9223372036854775808 f64.lt
-        local.get $flags i32.const 1092 i32.and i32.eqz i32.and
+    // The storage branches already establish the element width. Keep the
+    // integer conversion independent of flags so its uncommon fallback cannot
+    // inline float/clamped/binary16 handling into every integer store.
+    // Below 2^63, truncation preserves the low bits; the general conversion
+    // handles NaN, infinities and larger magnitudes with the original modulo.
+    let integer_bits = "local.get $value f64.abs f64.const 9223372036854775808 f64.lt
         if (result i32) local.get $value i64.trunc_f64_s i32.wrap_i64
-        else local.get $value local.get $flags call $fs_typedarray_number_bits i32.wrap_i64 end";
+        else local.get $value i32.const 0 call $fs_typedarray_number_bits i32.wrap_i64 end";
+    let byte_bits = format!(
+        "local.get $flags i32.const 4 i32.and
+         if (result i32) local.get $value i32.const 4 call $fs_typedarray_number_bits i32.wrap_i64
+         else {integer_bits} end"
+    );
+    let word_bits = format!(
+        "local.get $flags i32.const 64 i32.and
+         if (result i32) local.get $value f32.demote_f64 i32.reinterpret_f32
+         else {integer_bits} end"
+    );
     let set = format!(
         "block $fs_slow
         {set_prefix}
@@ -174,12 +184,12 @@ fn element_paths(module: &mut WatModule) -> Result<()> {
           local.get $flags i32.const 2032 i32.and i32.eqz
           if
             local.get $i local.get $length i32.ge_u br_if $fs_slow
-            local.get $base local.get $i i32.add {bits} i32.store8 return
+            local.get $base local.get $i i32.add {byte_bits} i32.store8 return
           end
           local.get $flags i32.const 96 i32.and
           if
             local.get $i local.get $length i32.const 2 i32.shr_u i32.ge_u br_if $fs_slow
-            local.get $base local.get $i i32.const 2 i32.shl i32.add {bits} i32.store return
+            local.get $base local.get $i i32.const 2 i32.shl i32.add {word_bits} i32.store return
           end
           local.get $flags i32.const 128 i32.and
           if
@@ -188,7 +198,7 @@ fn element_paths(module: &mut WatModule) -> Result<()> {
           end
           local.get $flags i32.const 1040 i32.and i32.const 16 i32.ne br_if $fs_slow
           local.get $i local.get $length i32.const 1 i32.shr_u i32.ge_u br_if $fs_slow
-          local.get $base local.get $i i32.const 1 i32.shl i32.add {bits} i32.store16 return)
+          local.get $base local.get $i i32.const 1 i32.shl i32.add {integer_bits} i32.store16 return)
         {set_words}
         (block $fs_bytes_other
           (block $fs_quads (result (ref $I32Array))
@@ -196,7 +206,7 @@ fn element_paths(module: &mut WatModule) -> Result<()> {
             drop br $fs_bytes_other)
           local.get $flags i32.const 96 i32.and i32.eqz br_if $fs_slow
           local.get $i local.get $length i32.const 2 i32.shr_u i32.ge_u br_if $fs_slow
-          local.get $offset i32.const 2 i32.shr_u local.get $i i32.add {bits} array.set $I32Array return)
+          local.get $offset i32.const 2 i32.shr_u local.get $i i32.add {word_bits} array.set $I32Array return)
         local.get $flags i32.const 2032 i32.and br_if $fs_slow
         (block $fs_bytes (result (ref $ArrayBufferBytes))
           local.get $storage br_on_cast $fs_bytes anyref (ref $ArrayBufferBytes)
@@ -206,7 +216,7 @@ fn element_paths(module: &mut WatModule) -> Result<()> {
         local.get $length local.get $base local.get $offset i32.sub i32.gt_u br_if $fs_slow
         local.get $i local.get $length i32.ge_u br_if $fs_slow
         local.get $bytes local.get $offset local.get $i i32.add
-        {bits} array.set $ArrayBufferBytes return
+        {byte_bits} array.set $ArrayBufferBytes return
         end
         local.get $view local.get $index local.get $value call $fs_typedarray_set_f64_slow"
     );
