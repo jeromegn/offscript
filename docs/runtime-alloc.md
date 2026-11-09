@@ -1,99 +1,119 @@
 # Runtime allocation and strings lane
 
-Session baseline c262e4b4. Retained changes:
+Session at 8ec2354f: compact private JSON reviver records and delayed token
+source strings. Earlier landed empty JSON/join allocation work is preserved
+in git history; the private-memory baseline and ownership breakdown remain in
+[mem-private.md](mem-private.md).
 
-| Commit | Change | Isolated evidence |
-| --- | --- | --- |
-| 3e5122a3 | Share empty substring / JSON results | 100k JSON parses: -1.257% instructions |
-| 911195d5, 93adc1e4 | Allocation probe supports both String layouts | Focused test passes with and without string optimization |
-| pending | Remove redundant Array.join allocations | Empty: -19.844%; 12 nonempty controls: -1.447 to -3.325% |
+## Cost, representation and lifetime
 
-## Cost and ownership
+A tracked parse previously allocated an ordinary Object (48 B) and its values
+backing (32 B) per parsed value, plus a primitive source String/backing held
+through the entire walk. A private JSONParseNode now stores value, children,
+shared input and token offsets in one 32 B GC allocation. Source strings are
+created when visiting unchanged primitives. All public context objects remain
+fresh, with ordinary writable/enumerable/configurable source data properties.
 
-Empty substring/JSON results reuse the existing flat empty primitive. Bootstrap
-construction and other placeholders retain their old paths. The pool was already
-rooted, has no rope or append ownership, cannot grow or retain application data,
-and keeps boxed String objects independent.
+Nodes are immutable, internal and inaccessible to callbacks. Child arrays,
+like child objects, have null prototypes: extending the result array cannot
+run user getters against the private tree. Captured accessors read records;
+the existing JS traversal preserves key snapshots, array lengths, current-value
+reads, SameValue, holder identity, deletion and CreateDataProperty behavior.
+A cached SameValue result is safe across recursion because only containers
+recurse, and their node identity does not change when their children mutate.
 
-Array.join converts its separator before the empty return. It uses the existing
-bounded character pool for the default comma and carries a nullable conversion
-local until refining it after the branch. This avoids a discarded placeholder;
-a non-null local assigned only inside branches fails Wasm lexical validation.
-Empty joins return before allocating the result's backing array. Receiver length
-conversion, separator hooks/errors, element order and the general path remain.
+The shared input remains rooted for the active reviver walk, including after
+reentrant parses or nested parser errors. A large ToString-produced input may
+therefore live longer than its eager token copies did.
+No cache or permanent root is added. Normal return or exception releases the
+walk and its tree. Returned source substrings use the existing copy/view rule
+(at most 4x retained units for long views); tiny contexts cannot retain arbitrary
+large inputs. Input strings keep ordinary immutable-string aliasing semantics.
+No unit format change, added host crossing or collector policy change.
 
-## Equivalent-work measurements
+## Private memory and instructions
 
-Ready runtimes, warm units, CPUs 20–29, shared host. Baseline has three counts;
-final matrix one plus instruction profiles; focused probes have three counts.
-All 20 fixed-work drivers pass. Total process instructions:
-226.170222 -> 226.174729G (+0.0020%, flat).
+Own release binaries: before 040590499f377410, final 7c62711842c7f11a;
+supplied main: 3b5e5455b04111f5. Ready runtimes were primed untimed per binary;
+units were primed for warm runs. Private peak is sampled max(Anonymous,
+Private_Dirty), avoiding overlap; unit files were fsynced untimed. Three warm
+samples, three cold app-json samples, CPUs 20–29 on the shared host. No wall
+or cycle claim. `trial` receipts are the fresh session baseline, as recorded
+in manifest.json; the stale `before` receipt is excluded.
 
-| Workload | Own before G | Own final G | Change |
+| Warm private peak, MiB | Own before | Final | Supplied main |
 | --- | ---: | ---: | ---: |
-| splay | 4.943296 | 4.942100 | -0.024% |
-| pdfjs | 3.489166 | 3.489147 | -0.001% |
-| earley-boyer | 1.061486 | 1.061495 | +0.001% |
-| typescript | 17.215270 | 17.215223 | -0.000% |
-| page | 0.454928 | 0.455663 | +0.162% |
-| startup | 0.026877 | 0.026880 | +0.011% |
+| app-json | 69.64 | 51.67 | 64.50 |
+| app-mapset | 15.39 | 15.42 | 15.15 |
+| app-objects | 11.63 | 11.65 | 11.61 |
+| app-functional | 15.15 | 15.21 | 15.15 |
+| tooling-uglify | 34.79 | 35.20 | 35.11 |
+| octane-gbemu | 21.29 | 21.30 | 21.26 |
+| octane-mandreel | 43.16 | 43.11 | 42.19 |
+| octane-typescript | 90.41 | 90.73 | 90.39 |
+| page | 34.43 | 34.40 | 34.39 |
 
-Nonempty join controls cover byte/wide strings of 1/8/128 units with default
-and explicit separators. Every case improves, from -1.447 to -3.325%. Empty
-100k joins: 0.192078 -> 0.153961G (-19.844%); empty JSON parses:
-0.238571 -> 0.235572G (-1.257%).
+Empty-control private peaks are 3.31 / 2.85 MiB (before / after); subtracting
+them gives app-json incremental private 66.33 -> 48.82 MiB (-17.50 MiB).
+App-json saves 17.97 MiB raw warm (25.8%) and 17.43 MiB cold
+(80.34 -> 62.91 MiB). Against supplied main, warm saves 12.83 MiB.
+GC capacity/residency falls 63.81 -> 46.38 MiB; peak post-GC occupancy
+51.76 -> 41.76 MiB. Collections increase 304 -> 476 with the smaller heap.
+Warm instructions: 54.240093 -> 54.354796G (+0.211%), versus main
+55.679478G (-2.379%). Other private-memory differences are below 0.42 MiB;
+no improvement is claimed for those targets or the shared runtime mappings.
 
-Final runtime native text / cwasm remain 8,593,408 / 12,273,616 B.
-Raw Wasm: 1,574,956 -> 1,574,976 B (+20 B). Release/matching-host equivalence,
-main comparisons, page private memory and preparation measurements are pending.
+## Zoo instruction set and startup
 
-## Allocation and live heap
+Three warm counts per kernel, same binaries and fixed work; process instructions.
 
-Whole-module allocation-operator census excludes global initializers. String
-wrappers are 32 B including the compiler's optional cached-length field.
+| Kernel | Before G | Final G | vs own | vs main |
+| --- | ---: | ---: | ---: | ---: |
+| crypto | 0.903061 | 0.903110 | +0.005% | -1.728% |
+| deltablue | 1.301862 | 1.309719 | +0.604% | -9.942% |
+| navier-stokes | 1.944677 | 1.944726 | +0.003% | -1.784% |
+| raytrace | 1.459404 | 1.410247 | -3.368% | -4.852% |
+| richards | 0.983741 | 0.983852 | +0.011% | -17.889% |
+| splay | 4.014100 | 4.021223 | +0.177% | -4.554% |
+| page | 0.341367 | 0.343024 | +0.485% | +0.779% |
+| startup | 0.026156 | 0.026203 | +0.181% | +0.117% |
 
-| Probe | Allocations before / after | Live objects before / after | Live B before / after |
-| --- | ---: | ---: | ---: |
-| 1k held empty JSON parses | 15,475 / 14,475 | 6,641 / 5,641 | 273,448 / 241,448 |
-| 1k held empty joins | 13,474 / 9,474 | 7,642 / 6,642 | 289,480 / 273,480 |
-
-Per default empty join, a placeholder wrapper, comma wrapper/backing and result
-backing disappear. Only the result backing was retained with the returned value;
-the other three were temporary. The returned empty wrapper remains independent.
-The census's named-property-free Array literal uses boxed storage. Numeric empty
-arrays also skip their general-path temporary list; that extra saving is expected.
-Final workload census is pending. No resident-memory improvement is claimed.
+Page median faults: 7,327 -> 7,243; startup: 1,066 -> 1,043.
+Runtime text remains 8,597,504 B; cwasm 12,277,744 -> 12,279,536 B
+(+0.015%); Wasm 1,575,962 -> 1,580,934 B (+0.315%). Changes in unrelated
+kernels can reflect code layout; only the JSON memory result is the targeted win.
 
 ## Correctness and audit
 
-474 library tests pass / 22 ignored. Eight final whole-module string variants
-pass in shipping and unoptimized modes. Final threshold-2 encode-checked and
-threshold-inf independently linked selections pass, eight variants each.
-The expanded regression covers empty aliases, boxed identity, getter/ToString
-order, separator exceptions and absence of element reads on an empty receiver.
+All seven JSON scripts pass directly with the final ready-runtime release CLI.
+All eight application workload digests match baseline/main. Cold app-json's
+six digests also match. Focused whole-module regression run: 14 variants pass
+(default and unoptimized), including retained contexts, reentry, parser errors,
+exact byte/wide/escaped source, negative zero, duplicate keys, mutation,
+replacement/deletion, root primitives, holder identity and inherited getters.
+The 1,000-record reviver probe (5,001 tracked values, 1,000 retained public
+contexts) drops 121,349 -> 116,350 allocation operators (-4.12%). After a full
+GC, live data is 933,072 -> 933,208 B (+136 B / four objects); no private
+parse nodes remain. This small retained-data control is not a resident-memory
+win. 474 library tests pass, 22 ignored. Threshold-2 encode-checked and
+threshold-inf independently linked corpus selections each pass 14 cases;
+the former records 150 interpreter entries and 15 compilations. Remaining
+already-built checks used a blocking wait on the existing unit.0 lock, with
+the same 8 GiB/four-thread scope limit, to avoid polling-slot starvation.
 
-No object layout, unit format, host crossing, cache growth or copied-byte count
-changes. The existing character/empty pools bound retention exactly as before.
-Nonempty joins still copy their output once. The new conversion local holds only
-an already-needed separator until the call returns. No test262, merge, stash or
-push. Final agents.py check remains to run.
+No Test262, merge, rebase, stash or push. agents.py check and diff checks pass.
 
-## Discarded trials and remaining costs
+## Remaining costs and receipts
 
-Universal create_empty_string pooling removed only 320 of 5,129,891 Splay
-allocations, including nine bootstrap wrappers / 288 live B. Splay improved
-3.42%, but Earley-Boyer cost 2.66%, PDF.js 0.42% and tiered page 6.3–7.1%.
-A corrected same-host native-image overlay reproduced these effects. Early
-overlays with relocated executable cache keys / incorrect permissions were
-invalidated by perf-map symbol-size checks. No universal pooling ships.
+Unchanged costs include parsed object/value arrays, private child containers,
+fresh public contexts, returned source copies and reviver call scopes. The
+collector still dominates JSON/TypeScript; its policy remains gc-major's area.
+The page/Uglify native allocation ownership needs a separate profile before
+changing malloc retention; their breakdown is in mem-private.md. Mandreel's
+linear memory and cold compilation are separate from this GC record change.
 
-Unrolling tiny copies grew fs_string_write's frame from 0x60 to 0x70 B and
-raised most 1/2/3/5/8/32/128-unit byte/wide probes by 0.7–1.4%; discarded.
-Ordinary objects still allocate a separate values backing. Other placeholder
-callers remain outside this change; broad replacement is not justified by the
-GC results above. The prep/RSS gap to QuickJS remains an architectural target.
-
-Receipts: target/runtime-loop-work/alloc-s9-{before,join-packed,release,
-empty-micro-packed,join-controls-packed}; s9-{json-census,packed-join-census,
-packed-census,matched-v2,final-prepare,page-rss,vsq}. Historic matrices and earlier
-landed allocation work: runtime-perf.md.
+Receipts: target/runtime-loop-work/private-s2/{manifest.json,measure.py,
+trial/,after/,main/,cold-results.json,cli-correctness.json,*census*.log};
+private-s2-{current,after}-gate/results.json and their precompiled runtime images.
+Final checks: private-s2/{js-final,tier0-final,independent-final,lib-final}.log;
+Mandreel controls: private-s2/{current,after,main}-mandreel/.

@@ -2207,3 +2207,71 @@ guest instructions as the denominator.
 | fs_new_literal | 0.17% | 372,396,753 | N/A | N/A |
 | fs_pair_less_than_ee_value | 0.16% | 356,995,367 | N/A | N/A |
 | fs_call_scalar2 | 0.16% | 347,134,975 | N/A | N/A |
+
+## Allocation batch at 5f9f8753
+
+Empty substring/JSON results share the existing empty primitive. Array.join
+reuses its comma, omits a discarded placeholder, and skips empty result backing.
+100k empty JSON parses: -1.257%; empty joins: -19.844%; twelve nonempty join
+controls: -1.447 to -3.325%. Held-1k probes remove 1,000 wrappers / 32,000 live B
+and 4,000 allocations / 16,000 live B respectively.
+All 20 matching-fast workloads: 226.170222 -> 226.174729G (+0.0020%, flat).
+Native text / cwasm unchanged; raw runtime +20 B. Runtime and all 20 unit Wasm
+files plus 38 native text sections match release. Full measured effects, bounds,
+private-memory retarget and rejected experiments: [runtime-alloc.md](runtime-alloc.md).
+
+Fresh release top 50 below: self samples are estimates, entries lower bounds
+from 19 workloads; spectral-norm lacks SharedArrayBuffer in the diagnostic host.
+
+| Runtime helper | Guest share | Estimated instructions | Calls | Instructions/call |
+| --- | ---: | ---: | ---: | ---: |
+| fs_element_int32_index | 9.60% | 18,587,727,070 | >=0 | N/A |
+| fs_get_numeric_index | 4.78% | 9,246,517,486 | >=74,538,968 | <=124.0 |
+| fs_box_number | 3.69% | 7,145,339,496 | >=302,621,827 | <=23.6 |
+| fs_typedarray_set_f64_fast | 3.22% | 6,233,652,852 | >=80,619,234 | <=77.3 |
+| fs_bit_or | 3.11% | 6,018,562,995 | >=75,327,181 | <=79.9 |
+| fs_typedarray_get_f64_fast | 2.99% | 5,795,242,695 | >=82,296,176 | <=70.4 |
+| get_property_or_array_value | 2.86% | 5,529,345,307 | >=44,473,729 | <=124.3 |
+| fs_set_numeric_number | 2.67% | 5,170,657,677 | >=71,374,131 | <=72.4 |
+| fs_set_numeric_index | 2.59% | 5,012,218,325 | >=53,018,869 | <=94.5 |
+| fs_element_split_index | 2.45% | 4,740,397,812 | >=37,331,860 | <=127.0 |
+| add | 1.92% | 3,719,470,961 | >=65,260,888 | <=57.0 |
+| cast_ref_to_i32_bool | 1.29% | 2,500,264,732 | >=86,450,107 | <=28.9 |
+| fs_pair_add_rn_split | 1.14% | 2,215,825,570 | >=44,238,883 | <=50.1 |
+| fs_set_property_add_at | 0.78% | 1,510,606,004 | >=4,835,119 | <=312.4 |
+| fs_read_method_at | 0.76% | 1,475,354,324 | >=16,802,259 | <=87.8 |
+| fs_pair_add_ns_split | 0.75% | 1,449,031,374 | >=13,779,647 | <=105.2 |
+| set_property_or_array_value | 0.69% | 1,327,085,891 | >=11,528,960 | <=115.1 |
+| fs_unit_read_at | 0.62% | 1,202,007,484 | >=51,903,317 | <=23.2 |
+| fs_string_write | 0.59% | 1,137,288,137 | >=2,895,472 | <=392.8 |
+| fs_bit_shl | 0.58% | 1,129,280,691 | >=14,426,851 | <=78.3 |
+| fs_property_split_at | 0.53% | 1,022,056,304 | >=14,334,693 | <=71.3 |
+| fs_pair_add_ln_split | 0.53% | 1,018,892,546 | >=14,994,211 | <=68.0 |
+| fs_call_scalar0 | 0.51% | 989,604,405 | >=7,128,444 | <=138.8 |
+| fs_bitwise | 0.44% | 847,789,814 | >=3,786,053 | <=223.9 |
+| loose_equal | 0.43% | 834,781,180 | >=16,154,312 | <=51.7 |
+| fs_pair_local_box | 0.41% | 791,034,751 | >=12,513,488 | <=63.2 |
+| fs_pair_add_rr_split | 0.39% | 756,007,076 | >=14,548,790 | <=52.0 |
+| fs_read_named_property_at | 0.36% | 701,354,924 | >=22,751,995 | <=30.8 |
+| fs_bit_ushr | 0.35% | 680,725,758 | >=13,325,058 | <=51.1 |
+| fs_bit_and | 0.33% | 640,364,712 | >=8,577,745 | <=74.7 |
+| fs_lazy_box | 0.33% | 637,347,321 | >=17,760,142 | <=35.9 |
+| fs_call_scalar3 | 0.33% | 629,445,962 | >=1,365,859 | <=460.8 |
+| fs_read_named_property_miss | 0.32% | 620,462,701 | >=6,627,136 | <=93.6 |
+| fs_lazy_value | 0.30% | 574,444,441 | >=18,910,305 | <=30.4 |
+| fs_pair_greater_than_or_equal_ee_value | 0.30% | 572,862,354 | >=4,373,946 | <=131.0 |
+| ToNumber | 0.29% | 567,985,954 | >=7,725,038 | <=73.5 |
+| ToNumeric | 0.25% | 492,144,825 | >=12,209,100 | <=40.3 |
+| fs_call_scalar1 | 0.25% | 481,775,585 | >=5,391,001 | <=89.4 |
+| is_primitive | 0.24% | 459,393,666 | >=7,915,627 | <=58.0 |
+| ToPrimitive | 0.21% | 402,662,345 | >=7,412,930 | <=54.3 |
+| fs_get_property_value_walk | 0.20% | 395,844,157 | >=1,167,538 | <=339.0 |
+| is_false | 0.20% | 378,761,737 | >=7,413,953 | <=51.1 |
+| fs_new_literal | 0.19% | 374,193,657 | >=970,967 | <=385.4 |
+| fs_pair_less_than_ne_value | 0.19% | 371,385,922 | >=3,797,953 | <=97.8 |
+| strict_equal | 0.19% | 361,879,182 | >=4,980,556 | <=72.7 |
+| fs_call_scalar | 0.18% | 354,255,020 | >=19,415,937 | <=18.2 |
+| fs_read_other_shape_at | 0.17% | 333,036,688 | >=7,453,661 | <=44.7 |
+| fs_pair_less_than_ee_value | 0.17% | 324,463,051 | >=3,512,925 | <=92.4 |
+| sub | 0.16% | 313,830,654 | >=5,080,452 | <=61.8 |
+| fs_is_uint8array | 0.15% | 294,644,361 | >=10,892,778 | <=27.0 |

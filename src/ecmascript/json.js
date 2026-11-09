@@ -6,18 +6,19 @@ JSON.parse = (function () {
   // CreateDataProperty fast paths: an Array's element, or an existing own
   // default data property of a plain Object (false: not done, define it).
   var tryDefineElement = __es.try_define_array_data_property, tryRedefine = __es.json_redefine_data_property;
+  var nodeValue = __es.json_node_value, nodeChildren = __es.json_node_children, nodeSource = __es.json_node_source;
   var objectKeys = Object.keys;
   var defineProperty = Reflect.defineProperty, deleteProperty = Reflect.deleteProperty;
   var arrayIsArray = Array.isArray;
   var floor = Math.floor;
   return ({ parse(source, reviver) {
   // The runtime parses the text (fs_json_parse, docs/json.md). With a
-  // reviver it returns the root of a tree of {value, source, children}
-  // nodes, built only then: a container's children are an array or a
-  // null-prototype object of nodes, a primitive's source is its text.
+  // reviver it returns a tree of private compact records: a container's
+  // children are an array or a null-prototype object of nodes. Primitive
+  // source text is sliced from the shared input when the callback needs it.
   // parseText performs ToString(source) itself, before parsing starts.
   if (typeof reviver !== 'function') return parseText(source, false);
-  var rootNode = parseText(source, true), result = rootNode.value;
+  var rootNode = parseText(source, true), result = nodeValue(rootNode);
 
   // InternalizeJSONProperty walks children before invoking the reviver on
   // their containing value. Snapshot each object's own enumerable keys and
@@ -25,7 +26,8 @@ JSON.parse = (function () {
   // when its turn is reached so earlier callbacks can mutate later values.
   function internalize(holder, key, node) {
     var current = holder[key];
-    var children = node !== undefined && sameValue(current, node.value) ? node.children : undefined;
+    var matches = node !== undefined && sameValue(current, nodeValue(node));
+    var children = matches ? nodeChildren(node) : undefined;
     if (current !== null && (typeof current === 'object' || typeof current === 'function')) {
       if (arrayIsArray(current)) {
         var length = +current.length;
@@ -57,8 +59,9 @@ JSON.parse = (function () {
       }
     }
     var context = {};
-    if (node !== undefined && node.source !== undefined && sameValue(current, node.value)) {
-      defineDataProperty(context, 'source', node.source);
+    if (matches) {
+      var source = nodeSource(node);
+      if (source !== undefined) defineDataProperty(context, 'source', source);
     }
     return invoke(reviver, holder, key, current, context);
   }

@@ -119,6 +119,16 @@ pub fn generate_module() -> WatModule {
             right: anyref,
             info: i32,
         }
+        // Private JSON reviver bookkeeping, never exposed as a JS object.
+        // Primitive source text is materialized only during the reviver walk;
+        // all nodes share the parse's immutable input instead of token copies.
+        struct JSONParseNode {
+            value: anyref,
+            children: anyref,
+            text: Nullable<String>,
+            start: i32,
+            end: i32,
+        }
         type StringArray = [mut Nullable<String>];
         struct ForInSeen {
             keys: mut StringArray,
@@ -22915,7 +22925,7 @@ pub fn generate_module() -> WatModule {
         static mut fs_json_end: i32 = 0;
         static mut fs_json_base: i32 = 0;
         static mut fs_json_text: Nullable<String> = null;
-        // Reviver parses build {value, source, children} nodes as well.
+        // Reviver parses build compact private JSONParseNode records as well.
         static mut fs_json_track: i32 = 0;
         static mut fs_json_node: anyref = null;
         // The member stack: values, their key strings (null when only the
@@ -23488,14 +23498,21 @@ pub fn generate_module() -> WatModule {
             fs_json_pos = pos + count;
         }
 
-        fn fs_json_tracked(value: anyref, start: i32, children: anyref) -> Object {
-            let node: Object = create_object_literal(3);
-            fs_define_literal_named(node, data!("value"), value);
-            let source: anyref = null;
-            if ref_test!(children, null) { source = fs_json_token(start, fs_json_pos); }
-            fs_define_literal_named(node, data!("source"), source);
-            fs_define_literal_named(node, data!("children"), children);
-            return node;
+        fn fs_json_tracked(value: anyref, start: i32, children: anyref) -> JSONParseNode {
+            let text: Nullable<String> = null;
+            if ref_test!(children, null) { text = fs_json_text; }
+            return JSONParseNode {
+                value: value,
+                children: children,
+                text: text,
+                start: start - fs_json_base,
+                end: fs_json_pos - fs_json_base,
+            };
+        }
+
+        fn fs_json_node_source(node: JSONParseNode) -> anyref {
+            if ref_test!(node.text, null) { return null; }
+            return fs_string_substring(node.text as String, node.start, node.end);
         }
 
         // One value at the cursor, nested `depth` values deep (128 at most,
@@ -23571,12 +23588,14 @@ pub fn generate_module() -> WatModule {
                     children = [hole; count | 3];
                     array_copy(AnyrefArray, AnyrefArray, children, 0, fs_json_nodes, base, count);
                 }
+                // Private bookkeeping must not consult user-installed array
+                // prototype getters when a callback extends the result array.
                 let child_nodes: Array = Array {
                     array: children,
                     length: count,
                     length_writable: 1,
                     properties: null,
-                    own_prototype: global_array_prototype,
+                    own_prototype: null,
                     numbers: null
                 };
                 fs_json_node = fs_json_tracked(array, start, child_nodes);
@@ -23703,7 +23722,7 @@ pub fn generate_module() -> WatModule {
         }
 
         // JSON.parse of a string: the value, or with `track` the root node
-        // {value, source, children} for the reviver walk in json.js.
+        // JSONParseNode for the reviver walk in json.js.
         fn fs_json_parse(text: String, track: i32) -> anyref {
             let data: anyref = fs_string_flat(text);
             let base: i32 = text.info & FS_STRING_START;
