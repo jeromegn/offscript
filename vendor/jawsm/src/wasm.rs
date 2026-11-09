@@ -31506,6 +31506,54 @@ pub fn generate_module() -> WatModule {
         }
 
         fn get_property_or_array_value(target: anyref, prop_name: anyref) -> anyref {
+            // A Number key on an Array or typed array, the common computed
+            // reads (`a[i]`, `heap32[p >> 2]`): neither receiver is null or
+            // undefined, and a Number's property key is its canonical numeric
+            // index, so these skip the receiver check and key conversion.
+            if ref_test!(prop_name, Number) {
+                // Numeric in-bounds indices need no property-key conversion. Check
+                // the range before this path's i32 conversion. Other keys retain
+                // the generic runtime's behavior and compatibility limits.
+                if ref_test!(target, Array) {
+                    let fast_array: Array = target as Array;
+                    let fast_index: f64 = (prop_name as Number).value;
+                    if fast_index >= 0.0 && fast_index < fast_array.length as f64 && fast_index == floor!(fast_index) {
+                        let fast_numbers: Nullable<F64Array> = fast_array.numbers;
+                        if !ref_test!(fast_numbers, null) {
+                            let fast_stored: Nullable<F64Array> = fast_numbers;
+                            let fast_number: f64 = fast_stored[fast_index as i32];
+                            if !fs_is_number_hole(fast_number) { return new_number(fast_number); }
+                            if fs_array_plain_hole_safe(fast_array) { return null; }
+                            return fs_apply_get_index(target, fast_index as i32);
+                        }
+                        let fast_data: AnyrefArray = fast_array.array;
+                        let fast_value: anyref = fast_data[fast_index as i32];
+                        if is_empty(fast_value) {
+                            if fs_array_plain_hole_safe(fast_array) { return null; }
+                            return fs_apply_get_index(target, fast_index as i32);
+                        }
+                        return fast_value;
+                    }
+                    let dense_limit: f64 = 2147483647.0;
+                    if fast_index >= 0.0 && fast_index < dense_limit && fast_index == floor!(fast_index) {
+                        return get_array_element(target, fast_index as i32);
+                    }
+                }
+                if ref_test!(target, Object) {
+                    let typed: anyref = (target as Object).value;
+                    if ref_test!(typed, Uint8ArrayRecord) {
+                        // As fs_get_numeric_index: a non-NaN fast result is an
+                        // element; NaN and BigInt kinds take the general path.
+                        let view: Uint8ArrayRecord = typed as Uint8ArrayRecord;
+                        let typed_index: f64 = (prop_name as Number).value;
+                        if view.length_tracking & 776 == 0 {
+                            let typed_number: f64 = fs_typedarray_get_f64_fast(view, typed_index);
+                            if typed_number == typed_number { return new_number(typed_number); }
+                        }
+                        if view.length_tracking & 8 == 0 { return fs_uint8array_get_index(view, typed_index); }
+                    }
+                }
+            }
             // A plain Object read by a name (`table[key]`): the ordinary walk
             // with the key's name offset.
             if ref_test!(target, Object) {
@@ -31551,34 +31599,6 @@ pub fn generate_module() -> WatModule {
             // they must never enter numeric-index conversion.
             if ref_test!(prop_name, Symbol) {
                 return get_property_value_sym(target, prop_name as Symbol);
-            }
-            // Numeric in-bounds indices need no property-key conversion. Check
-            // the range before this path's i32 conversion. Other keys retain
-            // the generic runtime's behavior and compatibility limits.
-            if ref_test!(target, Array) && ref_test!(prop_name, Number) {
-                let fast_array: Array = target as Array;
-                let fast_index: f64 = (prop_name as Number).value;
-                if fast_index >= 0.0 && fast_index < fast_array.length as f64 && fast_index == floor!(fast_index) {
-                    let fast_numbers: Nullable<F64Array> = fast_array.numbers;
-                    if !ref_test!(fast_numbers, null) {
-                        let fast_stored: Nullable<F64Array> = fast_numbers;
-                        let fast_number: f64 = fast_stored[fast_index as i32];
-                        if !fs_is_number_hole(fast_number) { return new_number(fast_number); }
-                        if fs_array_plain_hole_safe(fast_array) { return null; }
-                        return fs_apply_get_index(target, fast_index as i32);
-                    }
-                    let fast_data: AnyrefArray = fast_array.array;
-                    let fast_value: anyref = fast_data[fast_index as i32];
-                    if is_empty(fast_value) {
-                        if fs_array_plain_hole_safe(fast_array) { return null; }
-                        return fs_apply_get_index(target, fast_index as i32);
-                    }
-                    return fast_value;
-                }
-                let dense_limit: f64 = 2147483647.0;
-                if fast_index >= 0.0 && fast_index < dense_limit && fast_index == floor!(fast_index) {
-                    return get_array_element(target, fast_index as i32);
-                }
             }
             // `s[i]`: a string's unit at an integral Number index in range
             // is its own element, a one-unit string.
