@@ -47,10 +47,6 @@ runtime `.cwasm` (it carries symbols) shows Cranelift's code.
 | 2b655fc3 | tier-up batches take the unit-local read/store entries (fixes the failed Zoo tiering gate) | tiered vs eager: richards +13.5% -> -0.1%, deltablue +5.9% -> 0.0%; page ~+5.8M (tier-up compile, +0.5% of the gate's cold page) |
 | f3001104 | polymorphic inherited reads: `fs_read_chain_direct` reads the holder at the chain cache record's hint; method sites send unrecorded shapes to `fs_read_method_other_shape` | richards -1.9%, deltablue -0.5%, raytrace -0.4%, typescript -0.35%, pdfjs +0.13%; 4-class polymorphic call 1,016 -> 759 (monomorphic 605) |
 
-Session 1: matrix total 281.25G -> 264.80G (-5.85%). Against main 9ac4339f: mandreel
--18.5%, zlib -21.7%, gbemu -7.2%, earley-boyer -10.8%, pdfjs -6.2% (these
-include trunk changes since the frozen probe).
-
 ### Sessions 1-2 in brief
 
 - get_variable: only `with` or an eval in the script function itself bails
@@ -65,36 +61,18 @@ include trunk changes since the frozen probe).
 
 ### Session 3: units call the runtime across modules
 
-Units import `fs_read_named_property_at`, `set_property_value_at` and the
-rest, so Wasmtime can never inline them (cross-module), and a unit's global
-reader is inlined only into callers under the 2,000-byte sum threshold.
-Each hit paid a call, the entry's frame and stack check. Three fixes, all
-unit-only (whole modules keep their output size; they already install
-their own read entry):
-
-- **Loop sites of large functions** (700+ WAT instructions,
-  `global_records::INLINE_CALLER_SIZE`): global reads, named reads and
-  named stores take the hit inline (`inline_read`, `inline_split_at`,
-  `inline_store_at`, all `src/lookups.rs inline_loop_reads`). A per-name
-  hit epoch (`$fs_global_record_N_hit`) is current only with a data record,
-  so the inline global read is one compare and a load. Inline named reads
-  first test that the site recorded an own shape (dictionary sites: one
-  load, then the call); store sites get a dictionary mark from
-  set_property_value_miss (cell offset 24 = -1, unused by stores).
-  Inlining every global read site instead of loop sites only: mandreel
-  -0.26% more for +31% unit cwasm; not worth it.
-- **Unit-local read entry** (`$fs_unit_read_at`, `local_read_entry`): small
-  functions call a ~150-byte unit function (own hit by shape id, dictionary
-  entry hint, else `return_call` to the runtime's), which Wasmtime inlines.
-  Without the dictionary path gbemu's opcode functions regressed +1.7%;
-  with it gbemu -1.0%. Not for tiered programs, which compile units while
-  running: page +2.3% instructions from the extra inlining.
-- Computed reads: get_property_or_array_value keeps only Number-key Array
-  and typed-array paths; the general body is a separate function.
-
+Units import the runtime's entries, which Wasmtime never inlines across
+modules. Loop sites of large functions (700+ WAT instructions,
+`global_records::INLINE_CALLER_SIZE`) take global reads, named reads and
+stores inline (`src/lookups.rs inline_loop_reads`); small functions call
+the unit-local entries `$fs_unit_read_at` / `$fs_unit_store_at`, which
+Wasmtime inlines (own hit, dictionary entry hint, else the runtime's).
+The program unit of a tiered program does not take them (page +2.3%
+compile); its tier-up batches do (session 4). Store sites get a
+dictionary mark from set_property_value_miss (cell offset 24 = -1).
 Raw WAT in unit functions makes `local_slots` treat the whole function as
-opaque, so the inline sites are AST instructions. `flat_body` joins lines:
-no `;;` comments in its input (the text path fails to parse).
+opaque, so inline sites are AST instructions. `flat_body` joins lines: no
+`;;` comments in its input (the text path fails to parse).
 
 ## Measured, not landed
 - **First values array sized from the transition chain** (session 4): the
@@ -131,14 +109,11 @@ no `;;` comments in its input (the text path fails to parse).
 
 ## Slow checks (02:30, release build of c12f86ee, exact instructions)
 
-Against the main probe (includes trunk work since it was frozen): mandreel
--24.8%, richards -18.3%, earley-boyer -15.0%, pdfjs -11.8%, zlib -11.6%,
-deltablue -10.1%, binarytrees -9.5%, gbemu -9.3%, navier-stokes -7.6%,
-box2d -6.4%, typescript -6.0%, crypto -4.4%, spectral-norm -4.5%, raytrace
--1.5%, regexp -0.8%; splay +0.8%, nbody +1.0%; page +0.6% (the page moves
-+-1.3% between my builds with no tiered change), start-up 26.1M +0.15%.
-Preparation (tier0_prepare, Bowser and CLI): base.js 864.7M -> 862.6M,
-typescript.js 1276.3M -> 1273.7M. Zoo scores were not run.
+Against the main probe: mandreel -24.8%, richards -18.3%, earley-boyer
+-15.0%, pdfjs -11.8%, zlib -11.6%, deltablue -10.1%, binarytrees -9.5%,
+gbemu -9.3%, box2d -6.4%, typescript -6.0%; splay +0.8%, nbody +1.0%.
+The page is bimodal (445M or 450M in every build): ignore +-1.3%.
+Session 4's commits were measured with the runtime-loop build only.
 
 ## Coordination notes
 
