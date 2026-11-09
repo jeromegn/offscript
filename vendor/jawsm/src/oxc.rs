@@ -1082,6 +1082,7 @@ impl WasmTranslator {
                 W::local_set(&mapping),
             ]);
             let mut mapped = std::collections::HashSet::new();
+            let mut install_mapping = Vec::new();
             for (index, parameter) in f.params.items.iter().enumerate().rev() {
                 let BindingPattern::BindingIdentifier(id) = &parameter.pattern else {
                     unreachable!()
@@ -1090,13 +1091,20 @@ impl WasmTranslator {
                     let key = self.oxc_key(id.name.as_str());
                     let code = vec![
                         W::local_get(&mapping),
+                        W::ref_cast(WasmType::r#ref("$MappedArguments")),
                         W::i32_const(index as i32),
                         self.module.data_address(key),
                         W::call("$fs_map_argument_mapping"),
                     ];
-                    self.current_function().add_instructions(code);
+                    install_mapping.extend(code);
                 }
             }
+            self.current_function().add_instructions(vec![
+                W::local_get(&mapping),
+                W::ref_test(WasmType::NullRef),
+                W::I32Eqz,
+                W::r#if(install_mapping, None),
+            ]);
             if mapped.len() < f.params.items.len() {
                 self.current_function().add_instructions(vec![
                     W::local_get("$scope"),

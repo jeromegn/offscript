@@ -46,6 +46,15 @@ native text SHA-256 d5180f620337a351, unchanged frames (112 bytes for arity 0/1;
 128 bytes for arity 4), and less than 0.11 instruction/call difference.
 The uncommitted experiment is kept only as a patch in the session scratch dir.
 
+The non-null prologue guard skips all parameter-installation calls when no
+mapping exists, and gives the inner helper a non-null reference. This saves
+135.06 instructions/invocation with zero actuals, and 23.02–23.06 with 1–4.
+Five-formal totals after both changes: 385.057 / 488.049 / 515.260 / 542.792 /
+569.196M instructions at actual arities 0–4. The inner helper shrinks from
+334 to 297 native bytes, with the same 32-byte stack reservation.
+Its ABI change bumps the lazy identity again. Encode-checked CLI aliasing
+regression passes; whole-module and linked corpus checks are queued.
+
 ## Correctness and memory audit
 
 Ten focused whole-module default/unoptimized variants pass. Direct CLI aliasing

@@ -26212,12 +26212,11 @@ pub fn generate_module() -> WatModule {
                 resolved = args_value as ArgumentsObject;
             }
             let args: ArgumentsObject = resolved as ArgumentsObject;
-            fs_map_argument_mapping(args.mapping, index, name);
+            if ref_test!(args.mapping, null) { return; }
+            fs_map_argument_mapping(args.mapping as MappedArguments, index, name);
         }
 
-        fn fs_map_argument_mapping(value: Nullable<MappedArguments>, index: i32, name: i32) {
-            if ref_test!(value, null) { return; }
-            let mapping: MappedArguments = value as MappedArguments;
+        fn fs_map_argument_mapping(mapping: MappedArguments, index: i32, name: i32) {
             let mapped: I32Array = mapping.slots as I32Array;
             if index < 0 || index >= len!(mapped) { return; }
             let scope: Scope = mapping.scope as Scope;
