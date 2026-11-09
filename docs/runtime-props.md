@@ -1,9 +1,12 @@
 # runtime-props lane: property and variable access, call protocol
 
-Family: get_variable, get_property_or_array_value, fs_read_named_property_at
-(+ _miss), set_property_value_at (+ _miss), fs_read_method_at,
-fs_property_split_at, set_property_or_array_value, is_null_or_undefined and
-the fs_call_scalar* call protocol.
+Family (integrator, 21:00): property and variable access only: named reads
+and writes (fs_read_named_property_at, set_property_value_at and their
+misses, fs_property_split_at), get_property_or_array_value,
+set_property_or_array_value, get_variable and global reads, method lookup
+(fs_read_method_at). The call protocol moved to runtime-calls and object
+creation/shapes/strings to runtime-alloc; the direct-call commit below was
+finished before the split, and its notes are for runtime-calls.
 
 ## Measuring
 
@@ -34,7 +37,7 @@ runtime `.cwasm` (it carries symbols) shows Cranelift's code.
 | d77992f6 | direct eval bailout scoped to the eval's function subtree | mandreel -7.1%, earley-boyer -10.5%, pdfjs -6.2%; get_variable 10.5G -> ~0 over the matrix |
 | 8893d70d | get_property_or_array_value: Number keys on Array/typed array first | mandreel -7.4%, zlib -4.0%, gbemu -4.4%, pdfjs -2.5%, deltablue -1.9%; matrix -4.2% |
 | aa2f0dc5 | eval proof dropped only below functions with their own eval | neutral; precise and tested |
-| (next) | direct calls: unit-local guard, numeric consumers of plain bodies, operand slicing | mandreel -0.94%, page ~-1%, PLB binarytrees -1.2%, spectral-norm -1.6%; `uint(i)` 334 -> 219, `s + id(i)` 292 -> 196, `id()` 90 -> 76 instructions per call |
+| 6498f4e9 | direct calls: unit-local guard, numeric consumers of plain bodies, operand slicing | mandreel -0.94%, page ~-1%, PLB binarytrees -1.2%, spectral-norm -1.6%; `uint(i)` 334 -> 219, `s + id(i)` 292 -> 196, `id()` 90 -> 76 instructions per call |
 
 Matrix total 281.25G -> 264.80G (-5.85%). Against main 9ac4339f: mandreel
 -18.5%, zlib -21.7%, gbemu -7.2%, earley-boyer -10.8%, pdfjs -6.2% (these
@@ -111,6 +114,16 @@ with the call), budget enter/leave (~10), loop and assignment.
   vmctx type table, `sete/movzx/test/jne` instead of a fused branch.
 - Small functions with a tail call still save rbx, r12-r15.
 
+## Slow checks (21:20, release build)
+
+Runtime `.cwasm` from the runtime-loop profile and from release are
+byte-identical (all 9 files), so loop numbers hold for release. Against the
+current main CLI (exact instructions): page 0.3439G -> 0.3393G (-1.3%),
+richards -0.9%, deltablue -1.8%; start-up 26.1M vs 26.3M, flat across this
+lane's builds (a build-feature difference). vs-quickjs (CPU 22, 3 reps,
+shared host): page peak RSS 66.0 MB and 11.3k faults, as main. Zoo scores
+were not run this session.
+
 ## Coordination notes
 
 - runtime-arrays: typed-array element reads cost ~320 instructions each
@@ -121,7 +134,8 @@ with the call), budget enter/leave (~10), loop and assignment.
 
 ## Next
 
-1. Unit-local copy of `fs_direct_target` (inlinable; saves the import call).
+1. (runtime-calls) remaining call costs: budget enter/leave and argument
+   boxing (~50 per non-pooled Number argument).
 2. Global readers' accessor test (~10 of ~30 instructions; readers are ~15%
    of mandreel by samples): needs every in-place data->accessor conversion
    (`create_get_property_str` and siblings, defineProperty flag rewrites) to
