@@ -1,17 +1,18 @@
 # Numeric runtime performance
 
-Post-merge fixed-work matrix: **252.528 -> 252.217G instructions (-0.1232%)**.
+Post-merge fixed-work matrix: **252.528 -> 252.123G instructions (-0.1602%)**.
 Same runtime-loop host profile; final release and entry-count matrix remain to be recorded.
 
 | Change | Isolated measurement |
 | --- | --- |
 | 0ee975f5: entry probe, comparable receipts, queued build-slot wait | exact 200,000 unsigned-shift entries on the known-count driver |
 | 01ba57b8: direct Number comparisons in `>`, `<=`, `>=` | matrix -0.0713%; 34–40 instructions saved/comparison |
-| Unsigned zero-shift operand reuse | matrix -0.0520%; zero-shift driver -7.74% (15 instructions/op); nonzero +3.05% (6/op) |
+| e7cb4dfe: unsigned zero-shift operand reuse | matrix -0.0520%; zero-shift driver -7.74% (15 instructions/op); nonzero +3.05% (6/op) |
+| Nullable-immediate truthiness guard | matrix -0.0370%; heap values save 2 instructions/branch; undefined costs 6 more |
 
 Runtime native text +4 KiB; portable Wasm +161 B. Unchanged unsigned operands avoid one 24-byte box outside the small-number pool; no new roots or retained capacity. Native allocation code confirms 0x18 bytes/Number.
 Non-Numbers keep IsLessThan and its coercion order; IEEE comparisons preserve NaN, infinities and signed zero.
-Two runtime-number-relations JS variants and six direct CLI regressions pass, including unsigned identity, bitwise coercions and numeric-pair operators; other checks are queued. No Test262.
+Both compiler variants pass runtime relations, unsigned identity and truthiness; six direct CLI regressions also pass. Other checks remain queued. No Test262.
 
 ## Method and tools
 
@@ -84,28 +85,28 @@ Self instructions/share are sampling estimates. Entry counts will be filled from
 
 | Workload | Start G | Current G | Change |
 | --- | ---: | ---: | ---: |
-| box2d | 1.9223 | 1.9201 | -0.110% |
-| code-load | 5.7532 | 5.7575 | +0.076% |
-| crypto | 1.1031 | 1.1022 | -0.074% |
+| box2d | 1.9223 | 1.9201 | -0.113% |
+| code-load | 5.7532 | 5.7418 | -0.198% |
+| crypto | 1.1031 | 1.1023 | -0.066% |
 | deltablue | 1.4557 | 1.4557 | +0.000% |
-| earley-boyer | 1.1518 | 1.1517 | -0.009% |
-| gbemu | 9.4082 | 9.3576 | -0.537% |
-| mandreel | 58.9473 | 58.9187 | -0.048% |
+| earley-boyer | 1.1518 | 1.1517 | -0.010% |
+| gbemu | 9.4082 | 9.3570 | -0.544% |
+| mandreel | 58.9473 | 58.9183 | -0.049% |
 | navier-stokes | 1.9865 | 1.9865 | +0.000% |
-| pdfjs | 3.8400 | 3.8384 | -0.041% |
-| raytrace | 1.5014 | 1.5014 | +0.002% |
-| regexp | 4.4257 | 4.4257 | +0.001% |
-| richards | 1.2007 | 1.2007 | -0.000% |
-| splay | 4.0096 | 4.0096 | +0.000% |
-| typescript | 17.5587 | 17.5426 | -0.092% |
-| zlib | 136.8315 | 136.6156 | -0.158% |
-| plb-binarytrees | 0.1730 | 0.1730 | +0.001% |
-| plb-nbody | 0.4134 | 0.4134 | +0.000% |
+| pdfjs | 3.8400 | 3.8384 | -0.042% |
+| raytrace | 1.5014 | 1.4995 | -0.125% |
+| regexp | 4.4257 | 4.4264 | +0.016% |
+| richards | 1.2007 | 1.2007 | +0.000% |
+| splay | 4.0096 | 4.0083 | -0.033% |
+| typescript | 17.5587 | 17.5380 | -0.118% |
+| zlib | 136.8315 | 136.5496 | -0.206% |
+| plb-binarytrees | 0.1730 | 0.1729 | -0.073% |
+| plb-nbody | 0.4134 | 0.4134 | +0.001% |
 | plb-spectral-norm | 0.3756 | 0.3756 | -0.000% |
-| page | 0.4435 | 0.4437 | +0.028% |
-| startup | 0.0267 | 0.0268 | +0.071% |
+| page | 0.4435 | 0.4403 | -0.725% |
+| startup | 0.0267 | 0.0268 | +0.066% |
 
-Warm page counts are bimodal; small deltas need cold-page confirmation. Warm startup +0.066%; cold confirmation remains.
+Warm page counts are bimodal; small deltas need cold-page confirmation. Warm startup +0.061%; cold confirmation remains.
 Final release proof, page/private memory, preparation, Zoo gate kernels and scores remain for the batch handoff.
 Property/call helpers and indexed/typed-array helpers remain with their owning lanes.
 Next numeric candidates: direct unsigned Number guards, nullable-immediate truthiness guard and boxed pair guards.

@@ -16,6 +16,11 @@ def drivers(count):
             result[f'{name}-{case}'] = (
                 f'function run(a,b){{var out;for(var i=0;i<{count};i++)out={operation};return out;}}\n'
                 f'var args={{a:{left},b:{right}}};print(run(args.a,args.b));\n')
+    for case, value in [('number', '65537'), ('boolean', 'true'), ('null', 'null'),
+                        ('undefined', 'undefined'), ('string', "'value'"), ('object', '{}')]:
+        result[f'truth-{case}'] = (
+            f'function run(a){{var out;for(var i=0;i<{count};i++)out=a?1:0;return out;}}\n'
+            f'var args={{a:{value}}};print(run(args.a));\n')
     return result
 
 

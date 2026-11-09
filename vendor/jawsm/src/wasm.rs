@@ -25774,8 +25774,10 @@ pub fn generate_module() -> WatModule {
             // truthiness conversion. Test the immediate representation once:
             // false is 0, true is 1 and null is 2. Other private sentinels keep
             // their existing truthy behavior.
-            if ref_test!(arg, null) { return 0; }
             if ref_test!(arg, i31ref) {
+                // i31ref is nullable: handle undefined inside this arm so
+                // heap values skip a separate null test.
+                if ref_test!(arg, null) { return 0; }
                 let immediate: i32 = (arg as i31ref) as i32;
                 // Only false (0) and null (2) become zero when bit 1 is
                 // cleared. Other private immediates retain their truthiness.
