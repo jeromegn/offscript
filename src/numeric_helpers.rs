@@ -82,6 +82,11 @@ pub(crate) fn validate(module: &WatModule) -> Result<()> {
 
 pub(crate) fn inline(module: &mut WatModule) -> Result<Stats> {
     validate(module)?;
+    if !module.is_frozen("fs_number_int32") {
+        if let Some(function) = module.get_function_mut("fs_number_int32") {
+            compact_int32_guard(function);
+        }
+    }
     let keys = module.function_keys();
     let mut cursor = module.cursor();
     let mut stats = Stats::default();
@@ -90,6 +95,31 @@ pub(crate) fn inline(module: &mut WatModule) -> Result<Stats> {
         rewrite(&mut cursor, &mut None, &mut stats);
     }
     Ok(stats)
+}
+
+/// Compare the IEEE magnitude directly, as unit-local ToInt32 already does.
+/// The exponent local is dead after this guard; retain the original cold path.
+fn compact_int32_guard(function: &mut tarnik_ast::WatFunction) {
+    use tarnik_ast::rewrite::nested_lists;
+    let prefix = [
+        W::local_get("$value"), W::I64ReinterpretF64, W::I32Const(52), W::I64ExtendI32S, W::I64ShrS,
+        W::I32WrapI64, W::I32Const(2047), W::I32And, W::local_set("$exponent"),
+        W::local_get("$exponent"), W::I32Const(1086), W::I32LtS,
+    ];
+    fn reads_exponent(list: &[W]) -> bool {
+        list.iter().any(|instruction| {
+            matches!(instruction, W::LocalGet(name) if name == "$exponent")
+                || nested_lists(instruction).iter().any(|child| reads_exponent(&child.borrow()))
+        })
+    }
+    let mut body = function.body.borrow_mut();
+    if !body.starts_with(&prefix) || reads_exponent(&body[prefix.len()..]) {
+        return;
+    }
+    body.splice(..prefix.len(), [
+        W::local_get("$value"), W::I64ReinterpretF64, W::I64Const(1), W::I64Shl,
+        W::I64Const((0x43e0_0000_0000_0000_u64 << 1) as i64), W::I64LtU,
+    ]);
 }
 
 /// Branch directly on the runtime's two-Number guard, preserving its numeric
