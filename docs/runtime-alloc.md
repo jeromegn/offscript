@@ -3,7 +3,7 @@
 ## Current session
 
 The fast one-to-six-field literal creator now receives its logical count
-separately from backing capacity. Odd reference arrays expose the slot already
+separately from backing capacity. One- and three-field reference arrays expose the slot already
 paid for by eight-byte GC alignment. A subsequent own-property append can reuse
 it. There is no new cache, root, descriptor, representation or retained capacity
 in physical bytes; shape verification and dictionary fallbacks are unchanged.
@@ -67,6 +67,18 @@ fs_new_literal from 3,711 to 3,510 bytes (-201). Total native runtime text stays
 8,593,408 bytes across the hash change; cwasm shrinks 4,096 bytes. Raw Wasm
 adds 216 bytes, mostly larger packed constants in runtime literal callers.
 Current fs_string_write remains larger at 1.095G sampled matrix instructions.
+
+## Follow-up growth guard
+
+Restrict the new padding to widths 1 and 3. Their later growth rejoins the old
+sequence (1 -> 2 -> 4 and 3 -> 4 -> 6); five padded to six would double to twelve
+instead of ten after a second append, retaining eight additional bytes. The
+five-field row above describes the prototype, not the final allocation policy.
+Against the hash commit, guarded five-field probes improve 0.59% without append,
+cost 12.50% with one append (restoring the baseline allocation), and improve
+0.81% with two appends. One-/three-field probes remain within 0.01%. Targeted
+Splay and binarytrees instruction counts are unchanged. Encode-checked threshold-2
+CLI capacity/collision regressions pass. The cache-hint ABI is unchanged.
 
 ## Previous delivered work
 

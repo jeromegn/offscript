@@ -3947,9 +3947,13 @@ impl WasmTranslator {
         }
         code.extend(values.iter().map(W::local_get));
         // GC allocations align to eight bytes, while a reference uses four.
-        // Expose the already-paid padding slot of an odd-sized backing so
-        // the next own property can be appended without another allocation.
-        let capacity = (values.len() + 1) & !1;
+        // Expose the already-paid slot only where subsequent growth rejoins
+        // the old capacity sequence (1 -> 2 -> 4, 3 -> 4 -> 6). Padding five
+        // to six would later double to twelve instead of ten and retain more.
+        let capacity = match values.len() {
+            1 | 3 => values.len() + 1,
+            count => count,
+        };
         if capacity != values.len() {
             code.push(W::ref_null_any());
         }
