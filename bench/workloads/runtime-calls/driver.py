@@ -77,6 +77,15 @@ print(held.length, held[0][0], held[255][0]);
         ('native-args4', 'var p=new Proxy({},{set:function(t,k,v,r){return true;}}),v;', 'p.x=i'),
     ]:
         result[name] = setup + f'for(var i=0;i<{count};i++){{{operation};}}print(typeof v);\n'
+    for arity in [0, 1, 4]:
+        actual = ','.join(str(i + 1) for i in range(arity))
+        # PLAIN does not imply a scalar body: reading formal five requires
+        # the generic JSArgs entry even for a narrow apply list.
+        result[f'apply-wide-body{arity}'] = (
+            'function f(a,b,c,d,e){return e;}\n'
+            'if(f.apply(null,[1,2,3,4,5])!==5)throw new Error("wide apply");\n'
+            f'var args=[{actual}],v;for(var i=0;i<{count};i++)v=f.apply(null,args);\n'
+            'if(v!==undefined)throw new Error("missing formal");print(typeof v);\n')
     return result
 
 
