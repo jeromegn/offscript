@@ -363,6 +363,11 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>, program: Option
             table.push(format!("${INVOKE_ENTRY}"));
             continue;
         }
+        if base.is_none() && name == "$BoundFunction_invoke" {
+            stats.fallback += 1;
+            table.push(format!("${BOUND_ENTRY}"));
+            continue;
+        }
         let Some(read_count) = eligible else {
             stats.fallback += 1;
             table.push(FALLBACK.into());
@@ -534,6 +539,9 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>, program: Option
     module.get_function_mut("fs_call_scalar").unwrap().replace(frontend);
     module.add_function(frontend_named("fs_call_scalar_this", false));
     module.add_function(call_entry());
+    if module.get_function("BoundFunction_invoke").is_some() {
+        module.add_function(bound_entry());
+    }
     if module.get_function("Function_invoke").is_some() {
         module.add_function(invoke_entry());
     }
@@ -670,6 +678,73 @@ fn frontend_named(name: &str, missing: bool) -> WatFunction {
          return_call_ref {THROW_TYPE}
 "
     )));
+    function
+}
+
+/// Ordinary bound calls can concatenate their arguments in the scalar ABI.
+/// The existing explicit frontend still owns the bound function's execution
+/// context and call-depth budget. Construction and wider lists use the original
+/// implementation, including its new.target substitution and overflow check.
+const BOUND_ENTRY: &str = "fs_scalar_bound_invoke";
+
+fn bound_entry() -> WatFunction {
+    let mut function = WatFunction::new(BOUND_ENTRY);
+    function.add_param("$scope", &T::r#ref("$Scope"));
+    function.add_param("$this", &T::Anyref);
+    scalar_params(&mut function);
+    function.add_param("$meta", &T::Anyref);
+    function.add_result(T::Anyref);
+    function.add_local_exact("$bound", T::r#ref("$BoundFunctionRecord"));
+    function.add_local_exact("$bound_args", T::r#ref("$JSArgs"));
+    function.add_local_exact("$bound_count", T::I32);
+    let mut body = String::from(
+        "local.get $scope struct.get $Scope $entries
+         i32.const 0 array.get $EntriesArray
+         ref.cast (ref $BoundFunctionRecord) local.tee $bound
+         struct.get $BoundFunctionRecord $bound_arguments local.tee $bound_args
+         array.len local.set $bound_count
+         block $fallback
+           local.get $meta ref.is_null i32.eqz br_if $fallback
+           local.get $bound_count i32.const 4 i32.gt_u br_if $fallback
+           local.get $fs_scalar_count i32.const 4 local.get $bound_count i32.sub
+           i32.gt_u br_if $fallback ",
+    );
+    for i in 0..=WIDTH {
+        body.push_str(&format!("block $bound_{i} "));
+    }
+    body.push_str("local.get $bound_count br_table ");
+    for i in 0..=WIDTH {
+        body.push_str(&format!("$bound_{i} "));
+    }
+    body.push_str("$bound_4 ");
+    for count in (0..=WIDTH).rev() {
+        body.push_str("end ");
+        body.push_str("local.get $bound struct.get $BoundFunctionRecord $target ");
+        body.push_str("local.get $bound struct.get $BoundFunctionRecord $bound_this ");
+        for i in 0..WIDTH {
+            if i < count {
+                body.push_str(&format!("local.get $bound_args i32.const {i} array.get $JSArgs "));
+            } else {
+                body.push_str(&format!("local.get {} ", arg(i - count)));
+            }
+        }
+        body.push_str(
+            "local.get $bound_count local.get $fs_scalar_count i32.add
+             ref.null any return_call $fs_call_scalar_this ",
+        );
+    }
+    body.push_str("end ");
+    let mut code = vec![W::Identifier(crate::allocator::flat_body(&body))];
+    code.extend(buffer(&mut function));
+    code.extend([
+        W::local_get("$scope"),
+        W::local_get("$this"),
+        W::local_get("$fs_scalar_buffer"),
+        W::ref_cast(T::r#ref("$JSArgs")),
+        W::local_get("$meta"),
+        W::return_call("$BoundFunction_invoke"),
+    ]);
+    function.set_body(code);
     function
 }
 
