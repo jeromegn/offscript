@@ -347,6 +347,11 @@ def count_entries(probe, result, sources, args):
                XDG_CACHE_HOME=str(directory / 'xdg'), XDG_CONFIG_HOME=str(directory / 'config'))
     probe = probe.resolve()
     digest = hashlib.sha256(probe.read_bytes()).hexdigest()
+    snapshot = directory / ('probe-' + digest[:16])
+    if not snapshot.exists():
+        subprocess.run(['cp', '--reflink=auto', str(probe), str(snapshot)], check=True)
+        snapshot.chmod(0o755)
+    probe = snapshot
     ready = directory / 'binary.sha256'
     if not ready.exists() or ready.read_text() != digest:
         run([probe, 'prepare', directory], directory, 'prepare', env, 600)

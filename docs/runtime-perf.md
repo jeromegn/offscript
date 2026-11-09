@@ -18,7 +18,7 @@ Two runtime-number-relations JS variants and six direct CLI regressions pass, in
 `scripts/runtime-loop.sh --label NAME --reps 2 --previous target/runtime-loop-work/OLD/results.json` uses ready runtimes and primed units on CPUs 20–29.
 `--no-profile` gives exact process counts only. Build `--count-probe --build-only`, then pass `--counts-cli target/runtime-loop/examples/runtime_helper_counts` for separate entry counts.
 The entry probe injects bounded i64 globals after normal compilation; counted code is never used for speed/memory measurements or normal native caches.
-Runtime entries include dynamic callers; unit-local entries cover the initial unit and are lower bounds. Native self samples include inlining, so instructions/entry are estimates.
+Runtime entries include dynamic callers; unit-local entries cover the initial unit and are lower bounds. Native self samples include inlining, so instructions/entry are estimates. Probe binaries use immutable snapshots; the startup smoke passes with 4,186 counted names.
 Counter checks: 200,000 fs_bit_ushr entries and 200,000 less_than_or_equal entries; the latter makes zero IsLessThan calls.
 Frozen main probe SHA: 7093ff1356d68339. Process comparisons across host profiles are rejected; helper comparisons require matching inputs.
 Build-slot acquisition took over ten minutes with polling; a queued wait acquired a slot and the baseline build itself took 94 s.
@@ -84,28 +84,28 @@ Self instructions/share are sampling estimates. Entry counts will be filled from
 
 | Workload | Start G | Current G | Change |
 | --- | ---: | ---: | ---: |
-| box2d | 1.9223 | 1.9201 | -0.109% |
-| code-load | 5.7532 | 5.7417 | -0.199% |
-| crypto | 1.1031 | 1.1024 | -0.062% |
+| box2d | 1.9223 | 1.9201 | -0.110% |
+| code-load | 5.7532 | 5.7575 | +0.076% |
+| crypto | 1.1031 | 1.1022 | -0.074% |
 | deltablue | 1.4557 | 1.4557 | +0.000% |
-| earley-boyer | 1.1518 | 1.1517 | -0.011% |
-| gbemu | 9.4082 | 9.3569 | -0.545% |
-| mandreel | 58.9473 | 58.9186 | -0.049% |
+| earley-boyer | 1.1518 | 1.1517 | -0.009% |
+| gbemu | 9.4082 | 9.3576 | -0.537% |
+| mandreel | 58.9473 | 58.9187 | -0.048% |
 | navier-stokes | 1.9865 | 1.9865 | +0.000% |
 | pdfjs | 3.8400 | 3.8384 | -0.041% |
-| raytrace | 1.5014 | 1.5014 | +0.000% |
-| regexp | 4.4257 | 4.4257 | +0.000% |
+| raytrace | 1.5014 | 1.5014 | +0.002% |
+| regexp | 4.4257 | 4.4257 | +0.001% |
 | richards | 1.2007 | 1.2007 | -0.000% |
 | splay | 4.0096 | 4.0096 | +0.000% |
-| typescript | 17.5587 | 17.5425 | -0.092% |
-| zlib | 136.8315 | 136.7668 | -0.047% |
-| plb-binarytrees | 0.1730 | 0.1730 | -0.000% |
-| plb-nbody | 0.4134 | 0.4134 | +0.001% |
+| typescript | 17.5587 | 17.5426 | -0.092% |
+| zlib | 136.8315 | 136.6156 | -0.158% |
+| plb-binarytrees | 0.1730 | 0.1730 | +0.001% |
+| plb-nbody | 0.4134 | 0.4134 | +0.000% |
 | plb-spectral-norm | 0.3756 | 0.3756 | -0.000% |
-| page | 0.4435 | 0.4402 | -0.747% |
-| startup | 0.0267 | 0.0267 | +0.005% |
+| page | 0.4435 | 0.4437 | +0.028% |
+| startup | 0.0267 | 0.0268 | +0.071% |
 
-Warm page counts are bimodal; small deltas need cold-page confirmation. Startup is flat (+0.005%).
+Warm page counts are bimodal; small deltas need cold-page confirmation. Warm startup +0.066%; cold confirmation remains.
 Final release proof, page/private memory, preparation, Zoo gate kernels and scores remain for the batch handoff.
 Property/call helpers and indexed/typed-array helpers remain with their owning lanes.
 Next numeric candidates: direct unsigned Number guards, nullable-immediate truthiness guard and boxed pair guards.
