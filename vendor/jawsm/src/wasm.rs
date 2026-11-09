@@ -13305,9 +13305,11 @@ pub fn generate_module() -> WatModule {
         // ToInt32 of a Number value; numeric_locals copies this body as the
         // units' fs_number_to_int32.
         fn fs_number_int32(value: f64) -> i32 {
-            // Guard the trapping conversion. Truncate once, then retain the
-            // low 32 bits; all excluded values keep the modulo slow path.
-            if (value >= -9223372036854775808.0) && (value < 9223372036854775808.0) {
+            // The IEEE exponent tests |value| < 2^63 in one integer guard,
+            // also rejecting NaNs and infinities. Truncate once and retain
+            // the low 32 bits. -2^63 takes the modulo path (still zero).
+            let exponent: i32 = ((f64_to_bits!(value) >> (52 as i64)) & (2047 as i64)) as i32;
+            if exponent < 1086 {
                 return value as i64 as i32;
             }
             if (value > -19342813113834066795298816.0) && (value < 19342813113834066795298816.0) {
@@ -25766,11 +25768,15 @@ pub fn generate_module() -> WatModule {
             if ref_test!(arg, null) { return 0; }
             if ref_test!(arg, i31ref) {
                 let immediate: i32 = (arg as i31ref) as i32;
-                return immediate != 0 && immediate != 2;
+                // Only false (0) and null (2) become zero when bit 1 is
+                // cleared. Other private immediates retain their truthiness.
+                return (immediate & -3) != 0;
             }
             if ref_test!(arg, Number) {
                 let number: f64 = (arg as Number).value;
-                return number != 0.0 && number == number;
+                // Ordered comparisons exclude NaN and both signed zeros,
+                // without an unordered != followed by a separate NaN check.
+                return number > 0.0 || number < 0.0;
             }
             if ref_test!(arg, String) {
                 return (arg as String).length != 0;
@@ -31872,6 +31878,7 @@ pub fn generate_module() -> WatModule {
         // `target[index] = value` for a Number index and a Number value the
         // compiler holds unboxed (src/numeric_locals.rs): a numeric Array
         // stores it without a box.
+        // src/linear_buffers.rs installs its exact signed-index fast path.
         fn fs_set_numeric_number(target: anyref, index: f64, value: f64) {
             if ref_test!(target, Array) {
                 let array: Array = target as Array;

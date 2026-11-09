@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import queue
 import re
+import statistics
 import struct
 import subprocess
 import time
@@ -145,7 +146,7 @@ def symbolize(directory, env):
     return guest, host
 
 
-def measure(cli, label, sources, args):
+def measure(cli, label, sources, args, host_profile):
     directory = WORK / label
     directory.mkdir(parents=True, exist_ok=True)
     source_cli = str(cli)
@@ -250,13 +251,28 @@ def measure(cli, label, sources, args):
 
     with ThreadPoolExecutor(max_workers=cpus.qsize()) as pool:
         rows = dict(pool.map(one, sources.items()))
-    result = dict(cli=str(cli), source_cli=source_cli, binary_sha256=digest, workloads=rows, period=PERIOD,
+    result = dict(cli=str(cli), source_cli=source_cli, host_profile=host_profile, binary_sha256=digest, workloads=rows, period=PERIOD,
                   runtime_target=RUNTIME_TARGET, runtime_loading=RUNTIME_LOADING, native=native_stats(directory))
     (directory / 'results.json').write_text(json.dumps(result, indent=1) + '\n')
     return result
 
 
 def report(result, label, previous, baseline):
+    def counter(row, event):
+        return statistics.median(sample[event] for sample in row['counts'])
+
+    def profile(data):
+        if not data:
+            return None
+        if data.get('host_profile'):
+            return data['host_profile']
+        # Older receipts recorded the build output path before snapshotting.
+        source = data.get('source_cli', '')
+        for name in ('runtime-loop', 'release'):
+            if f'/target/{name}/' in source:
+                return name
+        return None
+
     guest = collections.Counter()
     for row in result['workloads'].values():
         guest.update(row.get('guest', {}))
@@ -266,12 +282,14 @@ def report(result, label, previous, baseline):
     total = sum(guest.values())
     lines = ['# Fixed-work guest profile: ' + label, '',
              'Self instruction estimates from instruction-period samples; calls and instructions/call '
-             'are unavailable from sampling (N/A). Whole-process perf stat is exact.', '',
+             'are unavailable from sampling (N/A). Whole-process perf stat is exact; its deltas '
+             'require matching host build profiles.', '',
              '| Runtime helper | Guest share | Estimated instructions | Calls | Instructions/call |',
              '| --- | ---: | ---: | ---: | ---: |']
     for name, count in sorted(helpers.items(), key=lambda x: -x[1])[:50]:
         lines.append(f'| {name} | {count / max(total, 1):.2%} | {count:,} | N/A | N/A |')
-    lines += ['', '| Workload | Guest G (sampled) | Previous | Main | Process G | Faults |',
+    matrix_start = len(lines)
+    lines += ['', '| Workload | Process G | Previous | Main | Guest G (sampled) | Faults |',
               '| --- | ---: | ---: | ---: | ---: | ---: |']
     for name, row in result['workloads'].items():
         if 'error' in row:
@@ -279,11 +297,17 @@ def report(result, label, previous, baseline):
             continue
         count = sum(row['guest'].values())
         def delta(other):
-            old = sum(other.get('workloads', {}).get(name, {}).get('guest', {}).values()) if other else 0
-            return f'{count / old - 1:+.2%}' if old and count else 'N/A'
+            old = other.get('workloads', {}).get(name, {}) if other else {}
+            if 'counts' not in old:
+                return 'N/A'
+            if profile(result) is None or profile(result) != profile(other):
+                return 'N/A (host profile)'
+            return f'{counter(row, "instructions:u") / counter(old, "instructions:u") - 1:+.2%}'
         stat = row['counts'][0]
-        lines.append(f'| {name} | {count / 1e9:.4f} | {delta(previous)} | {delta(baseline)} | '
-                     f'{stat["instructions:u"] / 1e9:.4f} | {stat.get("page-faults:u", stat.get("page-faults", 0)):,} |')
+        faults = next((event for event in ('page-faults:u', 'page-faults') if event in stat), None)
+        lines.append(f'| {name} | {counter(row, "instructions:u") / 1e9:.4f} | {delta(previous)} | {delta(baseline)} | '
+                     f'{count / 1e9:.4f} | {counter(row, faults) if faults else 0:,.0f} |')
+    matrix_end = len(lines)
     lines += ['', '| Helper | Previous | Main |', '| --- | ---: | ---: |']
     for name, count in sorted(helpers.items(), key=lambda x: -x[1])[:50]:
         def helper_delta(other):
@@ -294,7 +318,7 @@ def report(result, label, previous, baseline):
     (WORK / label / 'report.md').write_text(text)
     if result.get('native'):
         print('Runtime code:', json.dumps(result['native']), flush=True)
-    print('\n'.join(lines[-52:-37]), flush=True)
+    print('\n'.join(lines[matrix_start:matrix_end]), flush=True)
 
 
 def main():
@@ -338,13 +362,15 @@ def main():
                 or any(n not in baseline['workloads'] or 'error' in baseline['workloads'][n]
                        or baseline['workloads'][n].get('source_sha256') != hashlib.sha256(p.read_bytes()).hexdigest()
                        for n, p in sources.items())):
-            baseline = measure(args.baseline, baseline_label, sources, args)
+            baseline = measure(args.baseline, baseline_label, sources, args, 'release')
+    baseline['host_profile'] = 'release'  # Frozen main is a release probe.
     previous_path = WORK / 'latest.json'
     previous = json.loads(previous_path.read_text()) if previous_path.exists() else None
     if previous and (previous.get('period') != PERIOD or previous.get('runtime_target') != RUNTIME_TARGET
                      or previous.get('runtime_loading') != RUNTIME_LOADING):
         previous = None
-    result = measure(args.cli.resolve(), args.label, sources, args)
+    result = measure(args.cli.resolve(), args.label, sources, args,
+                     'release' if args.release else 'runtime-loop')
     report(result, args.label, previous, baseline)
     if any('error' in r for r in result['workloads'].values()):
         raise SystemExit(1)
