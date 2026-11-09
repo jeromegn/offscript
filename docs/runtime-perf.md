@@ -11,7 +11,8 @@ Runtime-loop and release process counts are never compared directly.
 | 414b4052 | Added addition and wide ToInt32 fixed-work drivers and regressions |
 | cfe393f2: ToInt32 significand extraction | 7–8 instructions saved/large conversion; common driver flat |
 | Inline ToInt32 bit guard | 251.619602 -> 249.514777G (-0.8365%); unboxed driver ~3 instructions/iteration saved |
-| ToNumeric Number bypass | 249.514777 -> 249.005352G (-0.2042%); Number/string driver saves ~81 instructions/iteration |
+| ToNumeric Number bypass | 249.514777 -> 249.005352G (-0.2042%); Number/string driver saves ~98 instructions/iteration |
+| ToNumeric BigInt bypass | 249.005352 -> 249.072093G (+0.0268%); BigInt driver -254 instructions/iteration |
 | Current matrix | 251.700268 -> 249.514777G (-0.8683%) |
 | Native runtime text | 8,581,120 -> 8,568,832 B |
 | Helper code | fs_number_int32 320 -> 224 native B |
@@ -113,4 +114,5 @@ Addition guard trial was discarded: native code was identical despite the differ
 The first significand trial added common-path moves; discarded in favor of the current cold-only computation.
 Raw data: target/runtime-loop-work/numbers5-*, micro-{int32-sunk,inline,tonumeric}.
 Next: final release/memory/preparation measurements, fresh entry counts and Zoo scores.
+BigInt follow-up costs 6–16 extra instructions per mixed Number iteration versus the Number-only guard, while retaining an 82–103 instruction saving versus baseline; BigInt pairs save 224 versus baseline.
 No resident-memory improvement established; the small-script and page RSS gap remains.

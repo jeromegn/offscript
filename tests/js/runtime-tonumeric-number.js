@@ -35,4 +35,10 @@ Number.prototype[Symbol.toPrimitive] = function () { throw new Error('primitive 
 same(subtract(8, '3'), 5);
 if (old === undefined) delete Number.prototype[Symbol.toPrimitive];
 else Number.prototype[Symbol.toPrimitive] = old;
+same(subtract(Object(7n), 2n), 5n);
+var oldBigInt = BigInt.prototype[Symbol.toPrimitive];
+BigInt.prototype[Symbol.toPrimitive] = function () { throw new Error('BigInt primitive hook'); };
+same(subtract(7n, 2n), 5n);
+if (oldBigInt === undefined) delete BigInt.prototype[Symbol.toPrimitive];
+else BigInt.prototype[Symbol.toPrimitive] = oldBigInt;
 print('ToNumeric numbers ok');

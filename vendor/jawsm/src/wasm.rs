@@ -13346,6 +13346,9 @@ pub fn generate_module() -> WatModule {
             // Existing Numbers need neither primitive conversion nor the
             // second Number check in ToNumber. Preserve the immutable box.
             if ref_test!(target, Number) { return target; }
+            // BigInt is the other already-numeric primitive. It needs
+            // neither object coercion nor conversion through ToNumber.
+            if ref_test!(target, BigInt) { return target; }
             let mut result: anyref = ToPrimitive(target, TO_PRIMITIVE_NUMBER);
             if ref_test!(result, BigInt) {
                 return result;
