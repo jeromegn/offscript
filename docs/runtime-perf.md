@@ -1,22 +1,25 @@
 # Numeric runtime performance
 
-Current isolated matrix: **245.554592 -> 245.503024G instructions (-0.0210%)** across 20 fixed workloads. Runtime native text stays **8,568,832 B**.
+Current isolated matrix: **245.554592 -> 245.003359G instructions (-0.2245%)** across 20 fixed workloads. Runtime native text stays **8,568,832 B**.
 Source baseline: 651d9376. Its runtime Wasm/native text matches the prior session byte for byte. All runtimes and units are primed before counters; CPUs 20–29 on a shared host.
 
 | Step | Isolated matrix | Evidence |
 | --- | ---: | --- |
 | Reuse unchanged Number for nonzero bitwise OR | -0.0210% | zlib -0.055%; TypeScript +0.133% |
+| Decode ToNumber immediate payload once | -0.2035% | zlib -0.360%; Box2D -0.238%; 117 fewer native bytes |
+| Rejected: integer-first OR reuse test | +0.1163% | common micros 4–7 instructions worse; reverted |
+| Rejected: single-dispatch primitive addition | +0.0744% | Number/string micro saves 57/op; zlib +0.133%; reverted |
 | Rejected: direct cast guards for four other bitwise helpers | -0.0022% | identical hot native bodies and flat micros; reverted |
 
 Five-run repeats: zlib -76.25M instructions (-0.0582%); TypeScript +24.63M (+0.1332%); Mandreel -1.16M (-0.0021%). Page repeats vary with cache/priming; no page win claimed.
 Micro kernels, setup subtracted: unchanged nonzero OR saves 34 instructions/op; changed and fractional results cost 2/op; OR-zero saves 1/op; wrapper fallback saves about 2/op. Native fs_bit_or shrinks 2 instruction slots.
 
-Four focused whole-module JS variants pass. Encode-checked threshold-2 corpus: four variants, 32 interpreter entries, zero failures (warm compiled-unit cache). Independent inf corpus: four variants, zero failures. No Test262 run.
+Six focused conversion whole-module JS variants pass, including the new immediate/wrapper/error regression; four bitwise variants pass. Conversion encode-checked threshold-2 corpus: six variants, 58 interpreter entries, 14 compilations, zero failures. Encode-checked threshold-2 corpus: four variants, 32 interpreter entries, zero failures (warm compiled-unit cache). Independent inf corpus: four variants, zero failures. No Test262 run.
 A misplaced Rust filter also ran unrelated ignored diagnostics and failed nine missing-input probes; corrected exact selections pass.
 
-No new per-operation allocation, copy, conversion, root, cache, queue, or host crossing. Successful reuse avoids boxing an immutable primitive; changed values still box normally. Allocation and resident-memory effects have not yet been quantified. Signed zero and fractional truncation still use exact IEEE comparisons.
+ToNumber micros: false saves 47 instructions/op, true 72, null 19, strings 77, wrappers 81; Number costs 1, undefined 2. No new per-operation allocation, copy, conversion, root, cache, queue, or host crossing. Successful reuse avoids boxing an immutable primitive; changed values still box normally. Allocation and resident-memory effects have not yet been quantified. Signed zero and fractional truncation still use exact IEEE comparisons.
 
-## Top 50 runtime helpers, current loop build
+## Top 50 runtime helpers, OR milestone profile
 
 Self instructions are sampled; inlining affects attribution. Updated call counts follow with final release validation. Indexed/typed-array helpers belong to runtime-arrays; named/scope/call helpers to runtime-props.
 
@@ -77,26 +80,26 @@ Self instructions are sampled; inlining affects attribution. Updated call counts
 
 | Workload | Baseline G | Current G | Isolated delta |
 | --- | ---: | ---: | ---: |
-| box2d | 1.8997 | 1.8996 | -0.003% |
-| code-load | 5.7691 | 5.7684 | -0.012% |
-| crypto | 0.9226 | 0.9225 | -0.007% |
-| deltablue | 1.4600 | 1.4600 | +0.000% |
-| earley-boyer | 1.2296 | 1.2296 | -0.002% |
-| gbemu | 9.1171 | 9.1169 | -0.002% |
-| mandreel | 56.4232 | 56.4220 | -0.002% |
+| box2d | 1.8997 | 1.8951 | -0.241% |
+| code-load | 5.7691 | 5.7585 | -0.184% |
+| crypto | 0.9226 | 0.9226 | +0.001% |
+| deltablue | 1.4600 | 1.4600 | -0.000% |
+| earley-boyer | 1.2296 | 1.2296 | -0.001% |
+| gbemu | 9.1171 | 9.1166 | -0.005% |
+| mandreel | 56.4232 | 56.4089 | -0.025% |
 | navier-stokes | 1.9238 | 1.9238 | -0.000% |
-| pdfjs | 3.8890 | 3.8892 | +0.005% |
-| raytrace | 1.4724 | 1.4724 | -0.000% |
-| regexp | 4.4150 | 4.4150 | -0.000% |
+| pdfjs | 3.8890 | 3.8886 | -0.011% |
+| raytrace | 1.4724 | 1.4724 | +0.001% |
+| regexp | 4.4150 | 4.4150 | +0.000% |
 | richards | 1.1987 | 1.1991 | +0.036% |
 | splay | 4.9802 | 4.9808 | +0.012% |
-| typescript | 18.4863 | 18.5109 | +0.133% |
-| zlib | 130.9879 | 130.9160 | -0.055% |
-| plb-binarytrees | 0.1577 | 0.1577 | -0.004% |
-| plb-nbody | 0.3998 | 0.3998 | -0.000% |
-| plb-spectral-norm | 0.3451 | 0.3451 | -0.002% |
-| page | 0.4505 | 0.4472 | -0.729% |
-| startup | 0.0269 | 0.0269 | -0.028% |
+| typescript | 18.4863 | 18.5106 | +0.132% |
+| zlib | 130.9879 | 130.4450 | -0.414% |
+| plb-binarytrees | 0.1577 | 0.1577 | +0.002% |
+| plb-nbody | 0.3998 | 0.3999 | +0.001% |
+| plb-spectral-norm | 0.3451 | 0.3451 | +0.000% |
+| page | 0.4505 | 0.4471 | -0.738% |
+| startup | 0.0269 | 0.0269 | +0.001% |
 
 The runtime-loop/release code-equivalence check from the previous session remains valid for the byte-identical baseline. Release, current call counters, page memory, preparation, startup and Zoo scores will be refreshed after this numeric batch.
 Receipts: `target/runtime-loop-work/numbers8-*`. No merge/rebase/push.

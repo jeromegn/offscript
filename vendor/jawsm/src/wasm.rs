@@ -13276,12 +13276,13 @@ pub fn generate_module() -> WatModule {
                 return target as Number;
             }
 
-            if is_null(target) || is_false(target) {
-                return new_number(0);
-            }
-
-            if is_true(target) {
-                return new_number(1);
+            // The immediate payloads are false=0, true=1 and null=2.
+            // Inspect this representation once instead of repeating three
+            // generic predicates. Other internal immediates keep the fallback.
+            if ref_test!(target, i31ref) {
+                let immediate: i32 = (target as i31ref) as i32;
+                if (immediate & -3) == 0 { return new_number(0); }
+                if immediate == 1 { return new_number(1); }
             }
 
             if ref_test!(target, Symbol) {
