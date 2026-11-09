@@ -114,6 +114,18 @@ Crypto's five-run repeat is +7.34%; Raytrace earlier repeated -4.03% -> +4.32%.
 Use instruction counts as the primary speed evidence. Score JSON/stdout are in
 target/runtime-calls/scores-final5 and scores-crypto-repeat.
 
+Direct QuickJS-NG comparison, CPU 14 lock, runtime ready, three medians:
+
+| Workload | Wall ms F / Q | RSS MiB F / Q | Faults F / Q |
+| --- | ---: | ---: | ---: |
+| base preparation | 115 / 146 | 55.5 / 34.9 | 10,041 / 8,630 |
+| TypeScript preparation | 171 / 212 | 78.4 / 66.2 | 17,249 / 16,665 |
+| Cold page | 134 / 157 | 64.4 / 35.1 | 11,397 / 8,677 |
+
+Large-workload time wins include inherited changes. Startup and overall RSS still
+trail QuickJS; this lane does not meet the overnight goal on every axis.
+Full five-workload data: target/runtime-calls/vsq-final5/vs-quickjs.json.
+
 ## Correctness and remaining costs
 
 Final code: 466 Rust library tests pass; 22 intentionally ignored. Twelve focused
