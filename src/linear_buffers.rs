@@ -450,6 +450,7 @@ fn numeric_index_read(module: &mut WatModule) -> Result<()> {
 /// Boxed numeric stores use one exact signed index and retain the successful
 /// Array/Object/typed-record casts. Numeric arrays keep fs_numbers_store's
 /// callback, growth and frozen handling; boxed cells load their old value once.
+/// Frozen own numeric cells reject before materializing boxed backing storage.
 fn numeric_index_store(module: &mut WatModule) -> Result<()> {
     let mut store = tarnik_ast::WatFunction::new("fs_set_numeric_index");
     store.add_param("$target", &T::Anyref);
@@ -486,6 +487,16 @@ fn numeric_index_store(module: &mut WatModule) -> Result<()> {
                  struct.get $Number $value local.set $number
                  local.get $array local.get $i local.get $number call $fs_numbers_store
                  if return end
+               end
+               local.get $array struct.get $Array $length_writable i32.const 2 i32.and
+               if
+                 local.get $i local.get $array struct.get $Array $length i32.lt_u
+                 if
+                   local.get $array struct.get $Array $numbers ref.as_non_null
+                   local.get $i array.get $F64Array i64.reinterpret_f64
+                   i64.const 9219994337134247937 i64.ne
+                   if call $fs_assignment_rejected return end
+                 end
                end
                local.get $array call $fs_array_box_numbers
              end

@@ -56,6 +56,22 @@ function strictPut(a, i, v) { 'use strict'; a[+i] = v; }
 var threw = false;
 try { strictPut(Object.freeze([1]), 0, object); } catch (e) { threw = e instanceof TypeError; }
 check(threw, true, 'strict frozen rejection');
+var frozen = Object.freeze([1.25, -0, NaN]), frozenAlias = frozen;
+put(frozen, 0, object);
+check(frozenAlias[0], 1.25, 'frozen numeric alias');
+check(frozenAlias[1], -0, 'frozen negative zero');
+check(frozenAlias[2], NaN, 'frozen NaN');
+check(Object.getOwnPropertyDescriptor(frozen, '0').writable, false, 'frozen descriptor');
+check(Object.isFrozen(frozen), true, 'still frozen');
+var frozenHole = [0, , 2], frozenProto = Object.create(Array.prototype), holeCalls = 0;
+Object.defineProperty(frozenProto, '1', {set: function (v) {
+    holeCalls++; check(v, object, 'frozen hole setter value');
+}});
+Object.setPrototypeOf(frozenHole, frozenProto);
+Object.freeze(frozenHole);
+put(frozenHole, 1, object);
+check(holeCalls, 1, 'frozen hole uses inherited setter');
+check(Object.prototype.hasOwnProperty.call(frozenHole, '1'), false, 'frozen hole stays absent');
 (function (v) { put(arguments, 0, object); check(v, object, 'argument alias'); })(1);
 for (var Kind of [Int8Array, Uint8Array, Int16Array, Uint16Array, Int32Array,
     Uint32Array, Float32Array, Float64Array]) {
