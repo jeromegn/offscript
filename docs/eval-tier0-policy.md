@@ -10,7 +10,11 @@ The existing dynamic compiler, scope and source-descriptor protocol handles
 these units. Unsupported interpreter bodies retain their native fallback.
 Unindexed runtime configurations retain their native path. The flag also
 permits the existing bounded, data-only indirect-eval expression cache.
-No eval text is put into a new cache or copied by policy selection.
+No eval text is put into a new cache or copied by policy selection. The eval-only
+threshold is a four-byte `Option<NonZeroU32>` in Store-owned state (the test
+State layout is 768 bytes, including existing test counters). It survives
+independent script links, avoids a repeated Wasmtime global lookup, and does
+not set the ordinary script threshold. Already tiered scripts keep their policy.
 
 The default dynamic threshold is 1000; `FERROSCRIPT_TIER_THRESHOLD=2`, `inf`
 or `0` selects an early promotion, interpretation only or eager compilation.

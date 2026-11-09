@@ -1301,6 +1301,8 @@ pub(crate) struct State {
     /// Positive-tier or eval-only-tier realms may load guarded eval expressions as data. The
     /// cache is allocated only after the first supported expression.
     tiered: bool,
+    /// Eval-only policy survives script links without changing their threshold.
+    eval_threshold: Option<std::num::NonZeroU32>,
     expressions: Option<Box<ExpressionCache>>,
     /// Stable runtime handles, allocated only after the first data-only root.
     eval_entry: Option<Box<(wasmtime::Global, wasmtime::Func)>>,
@@ -1374,6 +1376,7 @@ impl State {
             lazy_next: 0,
             tier0_capacity: 0,
             tiered: false,
+            eval_threshold: None,
             expressions: None,
             eval_entry: None,
             releasable: Vec::new(),
@@ -1705,15 +1708,11 @@ pub(crate) fn eval_tier0_enabled() -> bool {
 fn configure_eval_tier0<T: crate::embedding::Host>(
     store: &mut wasmtime::Store<T>, threshold: u32,
 ) -> Result<()> {
-    let state = store.data().ferroscript().dynamic.as_ref().context("dynamic compiler not enabled")?;
-    // Unindexed Function wrappers retain their established native fallback.
+    let state = store.data_mut().ferroscript_mut().dynamic.as_mut().context("dynamic compiler not enabled")?;
+    // Unindexed wrappers and an already tiered script keep their policy.
     if !state.options.optimize_function_tables || state.tiered || threshold == 0 { return Ok(()); }
-    let runtime = state.runtime;
-    runtime.get_global(&mut *store, "global/fs_tier0_policy_threshold")
-        .context("runtime without tier 0 policy")?
-        .set(&mut *store, wasmtime::Val::I32(threshold as i32))
-        .map_err(|error| anyhow::anyhow!("{error:#}"))?;
-    store.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().tiered = true;
+    state.eval_threshold = std::num::NonZeroU32::new(threshold);
+    state.tiered = true;
     Ok(())
 }
 
@@ -2088,7 +2087,11 @@ fn compile<T: crate::embedding::Host>(
             table_length,
         };
     let threshold = if matches!(kind, DynamicKind::Eval | DynamicKind::DirectEval | DynamicKind::Function | DynamicKind::Generator | DynamicKind::AsyncFunction | DynamicKind::AsyncGenerator) && options.optimize_function_tables && caller.data().ferroscript().dynamic.as_ref().unwrap().tiered {
-        Some(global_i32(caller, runtime, RuntimeGlobal::Tier0PolicyThreshold)? as u32)
+        let eval_threshold = caller.data().ferroscript().dynamic.as_ref().unwrap().eval_threshold;
+        Some(match eval_threshold {
+            Some(threshold) => threshold.get(),
+            None => global_i32(caller, runtime, RuntimeGlobal::Tier0PolicyThreshold)? as u32,
+        })
     } else { None };
     let mut reserve = 16 * 1024 + 3 * request.body.len();
     let mut compiled = loop {
@@ -4147,7 +4150,13 @@ mod tests {
             let empty = testing::units(Variant::Script, options, &[""]).remove(0);
             let (mut store, runtime, result) = testing::start(options, &empty, true);
             assert_eq!(result.unwrap(), 0);
+            let script_threshold = super::global_i32(&mut store, runtime, RuntimeGlobal::Tier0PolicyThreshold).unwrap();
             super::configure_eval_tier0(&mut store, threshold).unwrap();
+            assert_eq!(super::global_i32(&mut store, runtime, RuntimeGlobal::Tier0PolicyThreshold).unwrap(), script_threshold,
+                "eval-only policy must not change the ordinary script threshold");
+            // Independently linked script records can overwrite this global.
+            super::set_global_i32(&mut store, runtime, RuntimeGlobal::Tier0PolicyThreshold, 0).unwrap();
+            eprintln!("eval policy State layout: {} bytes", std::mem::size_of::<super::State>());
             store.data_mut().ferroscript_mut().enable_lazy_profiling(true);
             super::background::enable_background_tier_up_workers(&mut store, 64, 1, true,
                 |engine, wasm, full| crate::units::script_module(engine, wasm, full)).unwrap();
