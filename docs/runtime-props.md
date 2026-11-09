@@ -131,7 +131,7 @@ with the call), budget enter/leave (~10), loop and assignment.
   vmctx type table, `sete/movzx/test/jne` instead of a fused branch.
 - Small functions with a tail call still save rbx, r12-r15.
 
-## Slow checks (23:40, release build of 246616eb, exact instructions)
+## Slow checks (23:15, release build of 246616eb, exact instructions)
 
 Against main 3759cba8 (3 reps for page/start-up): page 0.3386G -> 0.3380G,
 faults 7.3k -> 7.0k; start-up 26.1M flat, faults 1.06k -> 1.01k; typescript
