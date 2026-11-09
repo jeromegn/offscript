@@ -145,6 +145,13 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
             vec![T::Anyref, T::I32, T::Anyref],
             "local.get $a0 local.get $a1 local.get $a2 call $fs_try_create_array_data_property_any call $new_boolean",
         ),
+        // CreateDataProperty on an existing own default data property of a
+        // plain compact Object; false (nothing done) otherwise.
+        (
+            "json_redefine_data_property",
+            vec![T::Anyref, T::Anyref, T::Anyref],
+            "local.get $a0 local.get $a1 local.get $a2 call $fs_json_redefine_data call $new_boolean",
+        ),
         (
             "json_define_data_property",
             vec![T::Anyref, T::Anyref, T::Anyref],

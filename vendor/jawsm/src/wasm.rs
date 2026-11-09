@@ -24738,6 +24738,28 @@ pub fn generate_module() -> WatModule {
             set_property(target, key, create_property(value));
         }
 
+        // CreateDataProperty(target, key, value) when target is a plain
+        // compact Object that already has `key` as an own default (writable,
+        // enumerable, configurable) data property: the define's whole effect
+        // is the value store. 0 for anything else, which takes the complete
+        // define (JSON.parse's reviver walk, src/ecmascript/json.js).
+        fn fs_json_redefine_data(target: anyref, key: anyref, value: anyref) -> i32 {
+            if !ref_test!(target, Object) || !ref_test!(key, String) { return 0; }
+            let object: Object = target as Object;
+            if !ref_test!(object.value, null) { return 0; }
+            let map: PropertyMap = object;
+            let shape: Nullable<PropertyShape> = map.shape;
+            if ref_test!(shape, null) { return 0; }
+            if !ref_test!((shape as PropertyShape).attributes, null) { return 0; }
+            let offset: i32 = get_data_offset_str(key as String);
+            if offset <= 0 { return 0; }
+            let slot: i32 = fs_compact_slot(map, offset);
+            if slot < 0 { return 0; }
+            let values: PropertyValuesArray = map.values;
+            values[slot] = value;
+            return 1;
+        }
+
         fn fs_define_literal_property(target: Object, key: anyref, value: anyref) {
             if ref_test!(key, String) {
                 let offset: i32 = get_data_offset_str(key as String);
