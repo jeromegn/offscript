@@ -761,6 +761,7 @@ dependencies = [
  "tsrs_vfs",
  "wasm-encoder 0.262.0",
  "wasmparser 0.262.0",
+ "wasmprinter",
  "wasmtime",
  "wasmtime-environ",
  "wast 262.0.0",

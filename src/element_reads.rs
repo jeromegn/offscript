@@ -149,49 +149,9 @@ pub(crate) fn function(name: &str) -> WatFunction {
         "ref.null any return"
     };
     let linear = if int32 {
-        crate::linear_buffers::int32_body()
+        crate::linear_buffers::int32_body().to_owned()
     } else {
-        "block $general_load
-             local.get $view struct.get $Uint8ArrayRecord $byte_length local.tee $length
-             global.get $fs_linear_threshold i32.lt_u br_if $general_load
-             local.get $flags i32.const 17 i32.and br_if $general_load
-             local.get $index i32.trunc_sat_f64_s local.tee $i
-             f64.convert_i32_s local.get $index f64.ne br_if $general_load
-             block $buffer_case (result (ref $ArrayBufferRecord))
-               local.get $view struct.get $Uint8ArrayRecord $buffer struct.get $Object $value
-               br_on_cast $buffer_case anyref (ref $ArrayBufferRecord)
-               drop br $general_load
-             end
-             struct.get $ArrayBufferRecord $storage
-             block $linear_case (param anyref) (result (ref $LinearBytes))
-               br_on_cast $linear_case anyref (ref $LinearBytes)
-               drop br $general_load
-             end
-             struct.get $LinearBytes $address
-             local.get $view struct.get $Uint8ArrayRecord $byte_offset i32.add local.set $base
-             local.get $flags i32.const 2032 i32.and i32.eqz
-             if
-               local.get $i local.get $length i32.ge_u br_if $general_load
-               local.get $base local.get $i i32.add local.set $base
-               local.get $flags i32.const 2 i32.and
-               if local.get $base i32.load8_s f64.convert_i32_s ref.null any return end
-               local.get $base i32.load8_u f64.convert_i32_u ref.null any return
-             end
-             local.get $flags i32.const 96 i32.and
-             if
-               local.get $i local.get $length i32.const 2 i32.shr_u i32.ge_u br_if $general_load
-               local.get $base local.get $i i32.const 2 i32.shl i32.add i32.load local.set $word
-               local.get $flags i32.const 64 i32.and
-               if local.get $word f32.reinterpret_i32 f64.promote_f32 ref.null any return end
-               local.get $flags i32.const 2 i32.and
-               if local.get $word f64.convert_i32_s ref.null any return end
-               local.get $word f64.convert_i32_u ref.null any return
-             end
-             local.get $flags i32.const 128 i32.and i32.eqz br_if $general_load
-             local.get $i local.get $length i32.const 3 i32.shr_u i32.ge_u br_if $general_load
-             local.get $base local.get $i i32.const 3 i32.shl i32.add f64.load ref.null any return
-           end
-"
+        crate::linear_buffers::number_load_body("ref.null any return")
     };
     let original = if index { "$fs_get_numeric_index" } else { "$get_property_or_array_value" };
     function.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(

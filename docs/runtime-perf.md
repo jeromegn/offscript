@@ -146,3 +146,4 @@ Three-run medians, original harness, locked CPU 15 on the shared host. Large dis
 Direct truthiness-cast trial: helper 688 -> 624 native B and full native text -8 KiB, but fixed-driver instructions flat; discarded before the full matrix.
 Splay still spends ~1.7G sampled instructions in two mark-compact routines. Property/call and indexed/typed-array hotspots remain with their owners.
 Next: add/pair arithmetic, generated-helper counts across dynamic units and diagnostic shared-memory services; fixed-memory/GC work remains with its owners.
+Integration: merged test262/trunk for the current numbers session; retained this lane report.
