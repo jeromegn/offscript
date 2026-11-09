@@ -147,3 +147,12 @@ Direct truthiness-cast trial: helper 688 -> 624 native B and full native text -8
 Splay still spends ~1.7G sampled instructions in two mark-compact routines. Property/call and indexed/typed-array hotspots remain with their owners.
 Next: add/pair arithmetic, generated-helper counts across dynamic units and diagnostic shared-memory services; fixed-memory/GC work remains with its owners.
 Integration: merged test262/trunk for the current numbers session; retained this lane report.
+
+## Runtime arrays: kind-first storage dispatch
+
+| Change | Before G | After G | Isolated effect |
+| --- | ---: | ---: | ---: |
+
+
+Gameboy -1.60%, PdfJS -0.75%; Array/Float64/linear controls flat. Core Wasm/native text size unchanged.
+[Runtime arrays report](runtime-arrays.md) contains the matrix, top 50 and correctness evidence.

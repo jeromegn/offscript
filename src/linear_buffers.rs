@@ -82,14 +82,17 @@ fn element_paths(module: &mut WatModule) -> Result<()> {
         "i32.const 7 local.get $base local.get $i i32.const 3 i32.shl i32.add
          local.get $value i64.reinterpret_f64 i64.const 0 call $fs_shared_op drop return",
     );
+    // Dispatch GC storage by the view kind before testing its backing type.
+    // Byte/quad views avoid failed wide-storage casts; reinterpreted storage
+    // still has to match, otherwise the unchanged general path handles it.
     // Float64Array views of 8-byte storage (`new Float64Array(n)`).
     let words = |access: &str| {
         format!(
             "(block $fs_words_other
+          local.get $flags i32.const 128 i32.and i32.eqz br_if $fs_words_other
           (block $fs_words (result (ref $I64Array))
             local.get $storage br_on_cast $fs_words anyref (ref $I64Array)
-            drop br $fs_words_other)
-          local.get $flags i32.const 128 i32.and i32.eqz br_if $fs_slow
+            drop br $fs_slow)
           local.get $i local.get $length i32.const 3 i32.shr_u i32.ge_u br_if $fs_slow
           local.get $offset i32.const 3 i32.shr_u local.get $i i32.add {access})"
         )
@@ -131,10 +134,10 @@ fn element_paths(module: &mut WatModule) -> Result<()> {
           local.get $base i32.load16_u f64.convert_i32_u return)
         {get_words}
         (block $fs_bytes_other
+          local.get $flags i32.const 96 i32.and i32.eqz br_if $fs_bytes_other
           (block $fs_quads (result (ref $I32Array))
             local.get $storage br_on_cast $fs_quads anyref (ref $I32Array)
-            drop br $fs_bytes_other)
-          local.get $flags i32.const 96 i32.and i32.eqz br_if $fs_slow
+            drop br $fs_slow)
           local.get $i local.get $length i32.const 2 i32.shr_u i32.ge_u br_if $fs_slow
           local.get $offset i32.const 2 i32.shr_u local.get $i i32.add array.get $I32Array local.set $word
           {WORD_NUMBER})
@@ -189,10 +192,10 @@ fn element_paths(module: &mut WatModule) -> Result<()> {
           local.get $base local.get $i i32.const 1 i32.shl i32.add {integer_bits} i32.store16 return)
         {set_words}
         (block $fs_bytes_other
+          local.get $flags i32.const 96 i32.and i32.eqz br_if $fs_bytes_other
           (block $fs_quads (result (ref $I32Array))
             local.get $storage br_on_cast $fs_quads anyref (ref $I32Array)
-            drop br $fs_bytes_other)
-          local.get $flags i32.const 96 i32.and i32.eqz br_if $fs_slow
+            drop br $fs_slow)
           local.get $i local.get $length i32.const 2 i32.shr_u i32.ge_u br_if $fs_slow
           local.get $offset i32.const 2 i32.shr_u local.get $i i32.add {word_bits} array.set $I32Array return)
         local.get $flags i32.const 2032 i32.and br_if $fs_slow
