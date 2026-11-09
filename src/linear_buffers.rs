@@ -73,9 +73,8 @@ fn element_paths(module: &mut WatModule) -> Result<()> {
         local.get $flags i32.const 1 i32.and br_if $fs_slow
         local.get $index i32.trunc_sat_f64_s local.tee $i f64.convert_i32_s local.get $index f64.ne br_if $fs_slow
         (block $fs_record (result (ref $ArrayBufferRecord))
-          local.get $view struct.get $Uint8ArrayRecord $buffer struct.get $Object $value
-          br_on_cast $fs_record anyref (ref $ArrayBufferRecord)
-          local.set $storage
+          local.get $view struct.get $Uint8ArrayRecord $owner br_on_non_null $fs_record
+          local.get $view struct.get $Uint8ArrayRecord $buffer struct.get $Object $value local.set $storage
           local.get $flags i32.const 128 i32.and i32.eqz br_if $fs_slow
           (block $fs_shared (result (ref $SharedArrayBufferRecord))
             local.get $storage br_on_cast $fs_shared anyref (ref $SharedArrayBufferRecord)
@@ -330,7 +329,7 @@ fn numeric_index_read(module: &mut WatModule) -> Result<()> {
     ] {
         read.add_local_exact(name, ty);
     }
-    let linear = number_load_body("local.set $number br $number_result");
+    let linear = number_load_body("local.set $number br $number_result", true);
     let mut paths = vec![W::Identifier(crate::allocator::flat_body(&format!(
         "block $miss
            block $not_object
@@ -469,9 +468,7 @@ fn number_store_body(value: &str) -> String {
              local.get $index i32.trunc_sat_f64_s local.tee $i
              f64.convert_i32_s local.get $index f64.ne br_if $general_store
              block $buffer_case (result (ref $ArrayBufferRecord))
-               local.get $view struct.get $Uint8ArrayRecord $buffer struct.get $Object $value
-               br_on_cast $buffer_case anyref (ref $ArrayBufferRecord)
-               drop br $general_store
+               local.get $view struct.get $Uint8ArrayRecord $owner br_on_null $general_store
              end
              struct.get $ArrayBufferRecord $storage
              block $linear_case (param anyref) (result (ref $LinearBytes))
@@ -610,17 +607,25 @@ fn numeric_index_store(module: &mut WatModule) -> Result<()> {
 /// `finish` consumes the loaded f64 and leaves the enclosing producer.
 /// Small GC views, tracking/shared/detached buffers and binary16 use the caller's
 /// existing general typed read; no backing storage or wrapper is allocated.
-pub(crate) fn number_load_body(finish: &str) -> String {
-    "block $general_load
+pub(crate) fn number_load_body(finish: &str, cached_owner: bool) -> String {
+    // Keep split reads' old register allocation: caching here adds a saved
+    // register to every ordinary Array read (Navier-Stokes +1%). The boxed
+    // reader can use the cached record without increasing its saved set.
+    let buffer_record = if cached_owner {
+        "local.get $view struct.get $Uint8ArrayRecord $owner br_on_null $general_load"
+    } else {
+        "local.get $view struct.get $Uint8ArrayRecord $buffer struct.get $Object $value
+         br_on_cast $buffer_case anyref (ref $ArrayBufferRecord)
+         drop br $general_load"
+    };
+    format!("block $general_load
              local.get $view struct.get $Uint8ArrayRecord $byte_length local.tee $length
              global.get $fs_linear_threshold i32.lt_u br_if $general_load
              local.get $flags i32.const 1 i32.and br_if $general_load
              local.get $index i32.trunc_sat_f64_s local.tee $i
              f64.convert_i32_s local.get $index f64.ne br_if $general_load
              block $buffer_case (result (ref $ArrayBufferRecord))
-               local.get $view struct.get $Uint8ArrayRecord $buffer struct.get $Object $value
-               br_on_cast $buffer_case anyref (ref $ArrayBufferRecord)
-               drop br $general_load
+               {buffer_record}
              end
              struct.get $ArrayBufferRecord $storage
              block $linear_case (param anyref) (result (ref $LinearBytes))
@@ -659,7 +664,7 @@ pub(crate) fn number_load_body(finish: &str) -> String {
              if local.get $base i32.load16_s f64.convert_i32_s {finish} end
              local.get $base i32.load16_u f64.convert_i32_u {finish}
            end
-    ".replace("{finish}", finish)
+    ")
 }
 
 /// The linear-storage fast path inside a fused `element | 0` helper. It
@@ -680,9 +685,7 @@ pub(crate) fn int32_body() -> &'static str {
           local.get $flags i32.const 1993 i32.and br_if $fs_slow
           local.get $index i32.trunc_sat_f64_s local.tee $i f64.convert_i32_s local.get $index f64.ne br_if $fs_slow
           (block $fs_record (result (ref $ArrayBufferRecord))
-            local.get $view struct.get $Uint8ArrayRecord $buffer struct.get $Object $value
-            br_on_cast $fs_record anyref (ref $ArrayBufferRecord)
-            drop br $fs_slow)
+            local.get $view struct.get $Uint8ArrayRecord $owner br_on_null $fs_slow)
           struct.get $ArrayBufferRecord $storage
           (block $fs_linear (param anyref) (result (ref $LinearBytes))
             br_on_cast $fs_linear anyref (ref $LinearBytes)
@@ -715,6 +718,21 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
     if module.get_function("fs_linear_load").is_none() {
         return Ok(());
     }
+    // The view's ordinary owner is immutable; shared views retain the same
+    // fs_arraybuffer_record fallback. Shared records already report -1 to
+    // ordinary length-for code; skip constructing that sentinel path. Branch
+    // with the typed reference on the
+    // stack so this adds no local or second length-for body.
+    replace(module, "fs_uint8array_length", &[("$view", T::r#ref("$Uint8ArrayRecord"))], Some(T::I32),
+        "local.get $view
+         block $owner (result (ref $ArrayBufferRecord))
+           local.get $view struct.get $Uint8ArrayRecord $owner br_on_non_null $owner
+           local.get $view struct.get $Uint8ArrayRecord $buffer struct.get $Object $value
+           ref.test (ref $SharedArrayBufferRecord)
+           if i32.const -1 return end
+           local.get $view struct.get $Uint8ArrayRecord $buffer call $fs_arraybuffer_record
+         end
+         call $fs_uint8array_length_for")?;
     element_paths(module)?;
     numeric_index_read(module)?;
     numeric_index_store(module)?;

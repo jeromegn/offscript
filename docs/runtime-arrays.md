@@ -1,131 +1,74 @@
 # Runtime arrays lane
 
-Requested merge: 08d456f8. Release CLI fb4dc495e40ccbf1; frozen main CLI 7093ff1356d68339, probe a11343bd9b4fa00e. Ready runtimes; matching fixed drivers, CPUs 20–29, three release/main counts. Wall samples use leased CPU 14; host is shared.
+**Parked at the integrator’s request (07:25).** Indexed access is no longer a top loss; no new items are planned. The final trunk merge is `bcaecdd3`. The only conflict was the lazy cache identity; the trunk frontend revision and an independent view-owner revision are both retained.
 
-| Commit | Change | Isolated result |
+Isolated batch: **213.904391 → 207.901356G instructions (-2.806%)**. This is after the initial requested merge, before the final trunk merge. Baseline has three counts; final has one. All 20 fixed-work sources and outputs match. Runtime precompiled and units primed untimed; CPUs 20–29, shared host. Whole-process counts compare the same runtime-loop host profile.
+
+| Commit | Change | Evidence |
 | --- | --- | --- |
-| 205e1406 | Mixed Array Number stores and fixed byte-view extent regressions | Both pass baseline |
-| ee1055b7 | One unsigned end check for fixed GC byte views | Three fewer instructions/access |
+| `3dd38d67` | Resolve initial trunk merge | Preserve indexed/int32 cache revisions |
+| `54ad9ade` | Typed integer read regressions | Small/large and alternate storage, invalid indices, resize/detach, BigInt |
+| `f9f6e4e2` | Cache immutable ordinary buffer owners in view padding | Guarded matrix -2.782%; views remain 32 B |
+| `4896dae7` | Reuse owners for length, including shared sentinel shortcut | ~44 instructions/ordinary length read and ~111/shared read saved |
 
-Construction bounds the immutable offset + byte length by i32::MAX, so the sum cannot wrap. Validate the whole view after a shrink; preserve index checks and general tracking/detached/other-storage fallbacks. No new allocations, copies, fields, caches, roots, retention, crossings or unit format.
+Each view keeps an immutable nullable ArrayBufferRecord reference, null for shared buffers. All production constructors initialize it. Buffer identity is stable; resize, reinterpretation and transfer mutate that same record, and reads still fetch live storage/length/detachment. Shared/tracking/detached/alternate-storage fallbacks and the DataView/typed-array structural alias plus bit-3 brand are preserved. The added field has a cache-identity revision.
 
-200k-operation micros: byte reads -0.242–0.258%, writes -0.266%; other representations within 0.003%. Own matrix 235.747466→235.742802G (-0.00198%, flat); Gameboy -0.1252%, PdfJS -0.0816%. Get/set native sizes 1,871/4,240→1,852/4,224 B; raw Wasm -14 B. Core text 8,577,024 B and cwasm 12,259,952 B unchanged. Nine native packages and four shared units match loop/release byte for byte.
+Use the cached owner in boxed numeric reads, Number stores, integer reads, typed-array fast helpers and length. Non-integer split readers retain their original buffer lookup: the first trial added a saved register and raised Navier-Stokes 1.002%. The guard restores its 1,848 B native helper and original saved-register set; final Navier is flat.
 
-474 library tests pass (22 ignored); 12 default/unoptimized module variants pass. Encode-checked threshold-2 corpus: four variants, 26 entries, 10 compilations, zero failures; independent-inf: four variants pass. All 20 release/main source hashes and outputs match. agents.py check passes. No Test262 runner/suite was invoked.
-
-Rejected boxed-cell stores: mixed-store micros -5.4%, but inline/normal helper variants raise the matrix 0.1822/0.1856%. Three extra saved/restored registers predict ~428M extra instructions from 71.4M setter entries; observed +430M. Typed controls rise 0.5–0.9%; tail calls are also inlined. Discarded all variants; setter unchanged. Early uncommitted local/block-result forms failed Wasm validation; nullable/call forms validated.
-
-## Release versus supplied main
-
-Total 265.809213→232.219009G (-12.637%), including inherited trunk changes. This is not the isolated byte-view gain.
-
-| Workload | Main G | Release G | Delta |
+| Workload | Baseline G | Final G | Delta |
 | --- | ---: | ---: | ---: |
-| box2d | 1.940239 | 1.883269 | -2.936% |
-| code-load | 5.326820 | 5.357150 | +0.569% |
-| crypto | 1.144724 | 0.914179 | -20.140% |
-| deltablue | 1.475798 | 1.453634 | -1.502% |
-| earley-boyer | 1.149365 | 1.137704 | -1.015% |
-| gbemu | 9.659102 | 8.769216 | -9.213% |
-| mandreel | 61.061849 | 52.365113 | -14.243% |
-| navier-stokes | 2.136536 | 1.955458 | -8.475% |
-| pdfjs | 3.748428 | 3.530773 | -5.807% |
-| raytrace | 1.527493 | 1.481817 | -2.990% |
-| regexp | 4.443290 | 4.365488 | -1.751% |
-| richards | 1.215175 | 1.197461 | -1.458% |
-| splay | 4.015655 | 4.148447 | +3.307% |
-| typescript | 17.604641 | 17.563691 | -0.233% |
-| zlib | 148.016012 | 124.790498 | -15.691% |
-| plb-binarytrees | 0.172822 | 0.153642 | -11.098% |
-| plb-nbody | 0.419077 | 0.411103 | -1.903% |
-| plb-spectral-norm | 0.384929 | 0.372075 | -3.339% |
-| page | 0.341189 | 0.342160 | +0.285% |
-| startup | 0.026070 | 0.026131 | +0.237% |
+| box2d | 1.754668 | 1.754932 | +0.015% |
+| code-load | 5.796775 | 5.808979 | +0.211% |
+| crypto | 0.906587 | 0.906655 | +0.008% |
+| deltablue | 1.307084 | 1.307096 | +0.001% |
+| earley-boyer | 1.060748 | 1.060835 | +0.008% |
+| gbemu | 7.546845 | 7.383736 | -2.161% |
+| mandreel | 39.736929 | 38.042833 | -4.263% |
+| navier-stokes | 1.944301 | 1.944406 | +0.005% |
+| pdfjs | 3.467408 | 3.447376 | -0.578% |
+| raytrace | 1.461329 | 1.461374 | +0.003% |
+| regexp | 4.364867 | 4.365479 | +0.014% |
+| richards | 0.986474 | 0.986474 | +0.000% |
+| splay | 4.986045 | 4.984862 | -0.024% |
+| typescript | 17.209544 | 17.209918 | +0.002% |
+| zlib | 119.993303 | 115.857808 | -3.446% |
+| plb-binarytrees | 0.140939 | 0.140960 | +0.015% |
+| plb-nbody | 0.397956 | 0.398107 | +0.038% |
+| plb-spectral-norm | 0.366078 | 0.362028 | -1.106% |
+| page | 0.449633 | 0.450611 | +0.218% |
+| startup | 0.026879 | 0.026887 | +0.029% |
 
-Page is noisy: nine alternating release/main runs give 343.657→337.615M (-1.758%). Nine isolated before/after pairs on leased CPU 15 give 446.133→445.544M (-0.132%); cycles 206.887→206.855M (flat). No causal wall/cycle gain is claimed.
+All 15 Zoo fixed-work drivers (17 scores), three PLB kernels, page and startup are covered. These are instruction measurements, not timed Zoo scores. The planned release/main and QuickJS score sweeps were not started after the parking note; release CLI, preparation probe and diagnostic counter were built. No new call-count sweep was run. The latest sampled helper profile is `target/runtime-loop-work/arrays-s10-length/report.md` (before the final shared-length shortcut); baseline top 50 is in `arrays-s10-baseline/report.md`.
 
-## Preparation and memory
-
-Cold units/ready runtime, five alternating page/startup repeats; warm startup seven, Bowser three. Faults/RSS use child rusage. RSS is the least; private dirty peaks sampled at 2 ms are approximate. Differences under 3 MiB are host noise. No RSS win established; isolated code/guest layouts are unchanged.
-
-| Workload | Instructions G main→release | Faults main→release | Peak RSS MiB main→release |
+| 200k length reads | Before M | Final M | Instructions/read saved |
 | --- | ---: | ---: | ---: |
-| Cold page | 1.149847→1.152814 | 11,267→11,268 | 61.1→65.3 |
-| Cold startup | 0.101175→0.101799 | 2,850→2,827 | 38.3→41.6 |
-| Warm startup | 0.026242→0.026301 | 1,098→1,114 | 21.2→19.4 |
-| Bowser base | 0.933355→0.933336 | 9,971→9,948 | 57.3→58.7 |
-| Bowser TypeScript | 1.351354→1.351094 | 17,220→17,156 | 79.2→80.0 |
+| Uint8Array | 294.350 | 285.544 | 44.03 |
+| Float64Array | 256.156 | 247.349 | 44.03 |
+| Array | 185.936 | 185.932 | 0.02 |
+| tracking | 300.597 | 291.784 | 44.06 |
+| shared | 354.912 | 332.694 | 111.09 |
 
-Cold-page private dirty: 40.668→40.977 MiB. Cold-startup RSS is 3.4 MiB higher than frozen main; whole-branch deltas include the merge.
+Ownership-cache micros (before the split-reader guard), 200k reads: small/large Int32 save 6.007/2.801M instructions; Uint8 6.010/2.809M; Float64 3.217/3.208M. Ordinary integer Array controls are flat.
 
-## Top 50 runtime helpers
+Existing layout test allocates 1,000 records: both DataView and typed-array records use **32,000 B before and after**. The new reference fills padding. No new objects, backing copies, host crossings, queues or global caches. One additional constructor store/GC edge per view remains; retention is unchanged because the view already retained its buffer and record.
 
-Sampled self instructions, including inlining effects. Logical entry counts are lower bounds: diagnostic SharedArrayBuffer support omits spectral-norm, and dynamic-unit entries are uninstrumented. Counted original Wasm SHA matches release exactly.
+All nine runtime packages: native text **10,944,512 → 10,944,512 B**; serialized cwasm **15,520,896 → 15,520,904 B (+8 B)**. Core runtime Wasm 1,575,482 → 1,575,543 B (+61 B). All nine release/runtime-loop native text sections match byte for byte. This proves runtime code identity, not equality of whole-process host counts.
 
-| Runtime helper | Guest share | Estimated instructions | Calls | Instructions/call |
+Earlier ownership-cache trial, before the split guard and length changes: cold units/ready engines, three alternating repeats; private peaks sampled at 2 ms are approximate.
+
+| Workload | Instructions G before→trial | Faults | Least RSS MiB | Private dirty MiB |
 | --- | ---: | ---: | ---: | ---: |
-| fs_get_numeric_index | 9.62% | 19,623,402,100 | >=114,645,800 | <=171.2 |
-| fs_element_int32_index | 6.87% | 14,008,929,725 | >=0 | N/A |
-| get_variable | 4.64% | 9,463,540,601 | >=144,864,515 | <=65.3 |
-| fs_set_numeric_index | 3.73% | 7,601,345,199 | >=53,018,850 | <=143.4 |
-| fs_bit_or | 3.69% | 7,520,652,559 | >=75,327,183 | <=99.8 |
-| get_property_or_array_value | 3.15% | 6,421,768,542 | >=44,473,716 | <=144.4 |
-| fs_box_number | 3.03% | 6,188,048,517 | >=302,621,811 | <=20.4 |
-| fs_read_named_property_at | 2.80% | 5,719,675,022 | >=97,411,799 | <=58.7 |
-| fs_set_numeric_number | 2.73% | 5,571,174,550 | >=71,374,118 | <=78.1 |
-| fs_element_split_index | 1.80% | 3,676,071,127 | >=37,331,818 | <=98.5 |
-| add | 1.77% | 3,609,769,000 | >=65,260,888 | <=55.3 |
-| cast_ref_to_i32_bool | 1.22% | 2,486,708,229 | >=86,450,099 | <=28.8 |
-| set_property_value_at | 1.19% | 2,428,642,241 | >=24,326,105 | <=99.8 |
-| fs_pair_add_rn_split | 1.07% | 2,191,421,248 | >=44,238,883 | <=49.5 |
-| fs_read_method_at | 0.85% | 1,725,619,868 | >=16,802,257 | <=102.7 |
-| fs_call_scalar1_split | 0.75% | 1,533,394,356 | >=12,727,247 | <=120.5 |
-| fs_bit_shl | 0.73% | 1,496,796,343 | >=14,426,851 | <=103.8 |
-| fs_is_uint8array | 0.60% | 1,233,164,050 | >=51,112,863 | <=24.1 |
-| loose_equal | 0.59% | 1,195,161,986 | >=16,154,314 | <=74.0 |
-| fs_string_write | 0.57% | 1,164,643,166 | >=2,895,472 | <=402.2 |
-| set_property_or_array_value | 0.57% | 1,161,395,692 | >=11,528,948 | <=100.7 |
-| fs_property_split_at | 0.55% | 1,117,680,555 | >=18,123,506 | <=61.7 |
-| set_property_value_miss | 0.54% | 1,103,777,074 | >=6,755,023 | <=163.4 |
-| fs_pair_add_ns_split | 0.49% | 996,538,390 | >=13,779,647 | <=72.3 |
-| fs_lazy_value | 0.49% | 995,836,246 | >=18,910,303 | <=52.7 |
-| fs_call_scalar0 | 0.48% | 971,146,751 | >=7,128,444 | <=136.2 |
-| fs_bit_ushr | 0.47% | 953,467,132 | >=13,325,058 | <=71.6 |
-| fs_call_scalar1 | 0.43% | 871,459,828 | >=5,950,602 | <=146.4 |
-| fs_read_named_property_miss | 0.39% | 795,875,302 | >=7,087,253 | <=112.3 |
-| fs_pair_add_ln_split | 0.38% | 773,651,068 | >=14,994,211 | <=51.6 |
-| fs_lazy_box | 0.37% | 756,310,884 | >=17,760,140 | <=42.6 |
-| fs_typedarray_get_f64_fast | 0.36% | 735,084,525 | >=5,227,582 | <=140.6 |
-| fs_pair_add_rr_split | 0.35% | 711,728,758 | >=14,548,790 | <=48.9 |
-| fs_pair_local_box | 0.35% | 707,672,723 | >=12,513,455 | <=56.6 |
-| fs_bit_and | 0.31% | 637,109,720 | >=8,577,725 | <=74.3 |
-| is_null_or_undefined | 0.26% | 526,102,093 | >=58,714,969 | <=9.0 |
-| ToNumeric | 0.25% | 514,703,392 | >=12,209,099 | <=42.2 |
-| fs_call_scalar3 | 0.24% | 499,820,847 | >=1,365,859 | <=365.9 |
-| fs_call_scalar2 | 0.24% | 491,304,134 | >=3,267,792 | <=150.3 |
-| fs_pair_add_nr_split | 0.24% | 490,762,260 | >=12,738,732 | <=38.5 |
-| fs_get_property_value_walk | 0.23% | 475,454,228 | >=1,167,537 | <=407.2 |
-| fs_bitwise | 0.23% | 468,393,867 | >=3,786,053 | <=123.7 |
-| ToPrimitive | 0.22% | 445,765,422 | >=7,412,930 | <=60.1 |
-| ToNumber | 0.21% | 432,678,863 | >=7,725,038 | <=56.0 |
-| less_than | 0.21% | 421,498,537 | >=6,883,679 | <=61.2 |
-| sub | 0.19% | 389,773,880 | >=5,080,452 | <=76.7 |
-| fs_string_concat | 0.18% | 364,895,068 | >=1,612,503 | <=226.3 |
-| fs_pair_mul_rr_split | 0.17% | 355,644,913 | >=4,150,911 | <=85.7 |
-| fs_pair_add_lr_split | 0.17% | 341,355,950 | >=10,044,758 | <=34.0 |
-| fs_call_scalar | 0.16% | 330,612,090 | >=32,320,895 | <=10.2 |
+| Page | 1.272076→1.267015 | 11,525→11,475 | 66.2→68.3 | 41.72→42.26 |
+| Startup | 0.107396→0.107431 | 3,075→3,006 | 41.7→44.2 | 13.98→14.57 |
 
-## QuickJS-NG head-to-head
+No RSS win established; deltas below 3 MiB are host noise. Warm page instruction counts depend on cache population: the same baseline rose from 449.6 to 455.3M after extra scripts populated its cache. Nine paired warm controls give 455.250→455.867M (+0.135%) and startup 27.166→27.161M (flat). Treat small warm-page differences cautiously.
 
-Three-run wall medians and least RSS, ready runtimes/cold units on leased CPU 14. Load-sensitive, not an isolated lane comparison. The planned two-repetition Zoo sweep could not obtain a quiet core before the 06:30 cutoff.
+Validation completed on `4896dae7` before the final trunk merge: **474 library tests pass, 22 ignored**; four default/unoptimized module variants pass with text/binary encode checking. Threshold-2 corpus: four variants, 60 interpreter entries, 38 compilations, zero failures. Threshold-inf: four variants, 9,056 entries, zero compilations/failures. Fixed/tracking, small/large, byte/wide/reinterpreted, detached, growable-shared, aliasing and buffer identity are covered. `scripts/agents.py check --path .` passes after the merge. No Test262 archive/campaign was run.
 
-| Workload | Wall s F/Q | RSS MiB F/Q | Faults F/Q |
-| --- | ---: | ---: | ---: |
-| prepare print(0) | 0.013/0.002 | 30.6/3.4 | 1,578/259 |
-| prepare base.js | 0.169/0.156 | 60.1/35.0 | 9,952/8,631 |
-| prepare typescript.js | 0.200/0.240 | 81.3/66.1 | 16,972/16,665 |
-| page (prepare + run) | 0.153/0.169 | 64.2/35.0 | 11,388/8,680 |
+An initial lib filter was put before the wrapper separator, starting unrelated ignored diagnostics including a synthetic batch-conformance probe; that run was stopped and discarded. The corrected selections above pass. An initial JS filter selected zero cases; corrected runs pass.
 
-Timed Zoo scores were not obtained: both designated quiet cores remained leased. The queued run was stopped before execution. All 15 fixed-work Zoo drivers (17 scores) are covered by the three-run instruction matrix above.
+Rejected inline GC integer loads: small Int32 reads -7.5%, but byte/16-bit support added a saved register and +0.25% Zlib; direct missing-element returns still cost +0.13%. All those source changes were removed.
 
-Remaining: RSS/fault gap versus QuickJS; indexed reads dominate. Preserve cold allocation boundaries in a future codegen investigation: native before/trial disassemblies prove three extra saved registers. Seven-run isolated repeats: Splay +0.0003%, CodeLoad +0.1774% (over 99% host/compiler work, zero calls to either changed helper). Retain that cost; no causal compiler attribution was established. Receipts: target/runtime-loop-work/arrays-s9-*; target/arrays-s9-{final-memory,final-prepare,page-quiet,page-release,final-vsq,final-zoo}; native/micro logs under target/arrays-s9-*.
+Remaining: RSS/fault gap to QuickJS, extra view GC edge/store, and generic/shared/slow lookups outside the selected fast paths. Native dispatch still materializes type-test booleans and repeats null/i31 guards; investigate Wasmtime only if a future profile warrants it. The lane is parked; broader compiler/loading/memory work belongs elsewhere. Final merged-state gating is the integrator’s responsibility.
+
+Binary SHAs (pre-final-merge): baseline loop `e522f660cd756563`, final loop `31a8e6c8c9e45f4b`, release `5462137df2f82c83`. Receipts: `target/runtime-loop-work/arrays-s10-*`, `target/arrays-s10-{micro,length-micro,isolated-memory,controls,native-proof}*`.
