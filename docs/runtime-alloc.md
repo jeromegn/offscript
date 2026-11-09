@@ -1,64 +1,114 @@
 # Runtime allocation and strings lane
 
-Session baseline 2fbf8bea (merged by integrator); ready runtimes, warm units,
-three instruction counts pinned to CPUs 20–29. No Test262.
+Session baseline 2fbf8bea, merged by integrator. Two optimizations:
 
-## Direct literal backing construction
+| Commit | Change | Isolated evidence |
+| --- | --- | --- |
+| 35c4e0a1 | Construct literals with final backing | Empty/1/4/8-field probes: -1.86/-1.14/-0.83/-0.60% instructions |
+| ecd6c838 | Byte backing before rope dispatch | Byte concatenation: -2.82 to -3.70%; wide controls -0.87 to -1.43% |
 
-`create_object_literal` now chooses its final compact-values or entries backing
-before allocating the Object. Previously it called `fs_new_object`, inspected
-its empty shape, replaced its backing, and materialized the empty map on the
-entries fallback. New objects have no watched identity or observable properties.
-Initial field values, property ordering, prototype, capacities and fallback
-selection are unchanged. The shared empty shape is a nonnull global initializer.
+## Equivalent-work matrix
 
-| Probe | Before instructions | After | Change |
+Runtimes prepared untimed, warm units, three counts, CPUs 20–29. Full matrix,
+current top 50, calls and primary Zoo kernels are in runtime-perf.md. Matched
+fast host profiles isolate these changes; release/main includes inherited work.
+
+| Workload | Before fast G | Final fast G | Isolated | Release/main |
+| --- | ---: | ---: | ---: | ---: |
+| pdfjs | 3.503633 | 3.489152 | -0.413% | -11.403% |
+| regexp | 4.370537 | 4.364998 | -0.127% | -1.167% |
+| splay | 4.968535 | 4.948492 | -0.403% | -1.590% |
+| typescript | 17.215664 | 17.215203 | -0.003% | -7.363% |
+| plb-binarytrees | 0.140984 | 0.140967 | -0.012% | -11.275% |
+| page | 0.450831 | 0.450738 | -0.021% | +2.002% |
+| startup | 0.026875 | 0.026870 | -0.017% | -0.137% |
+
+All 20: 226.223493 -> 226.180769G (-0.0189%) isolated; release/main 223.394723/246.029083G (-9.200%).
+Do not attribute the large release/main difference to these two changes.
+Code-load is +0.84% and warm tiered page +2.00% versus main; isolated rows are
+-0.007/-0.021%. Tiered compile scheduling contributes process-count variation.
+All six Zoo gate instruction kernels are lower than supplied main. Isolated
+Splay is -0.403%; the other five kernels are within 0.013%.
+
+Binary SHAs (prefixes): before d687a10260abf585, final fast 8828dcdf887c1b36,
+release de16040cea221dbb, supplied main 3b5e5455b04111f5. Fast/release runtime
+Wasm/native text match exactly, as do 20 common unit Wasm files and 38 unit native
+text sections. Runtime native text/cwasm stay 8,593,408 / 12,273,616 B; raw
+runtime Wasm grows only 30 B (17 B constructor, 13 B string dispatch).
+
+## Allocation and memory
+
+Whole-module allocation-operator census, excluding global initializers:
+
+| Probe | Allocations before / after | Live bytes before / after |
+| --- | ---: | ---: |
+| 1k held empty literals | 9,475 / 9,475 | 289,480 / 289,480 |
+| 1k held computed 4-field literals | 10,481 / 10,481 | 321,736 / 321,736 |
+| 1k held computed 65-field literals | 79,475 / 79,475 | 2,665,480 / 2,665,480 |
+| Binarytrees10 | 347,350 / 347,350 | 236,984 / 236,984 |
+| Splay | 5,129,891 / 5,129,891 | 338,352 / 338,352 |
+| Page | 114,985 / 114,985 | 2,894,792 / 2,894,792 |
+
+Cold page with ready runtime/engines, five release/main runs on CPU 28:
+least RSS 64.6/65.0 MiB; median faults 11,324/11,322. No memory win claimed.
+Own-profile five-run private sampling: page RSS 67,096 -> 68,184 KiB,
+private peak 64,816 -> 65,984 KiB; faults 11,597 -> 11,593 (flat).
+Warm CLI floor, five runs: release/main median RSS 17,224/15,608 KiB,
+faults 1,207/1,210. Small-process RSS differences under 3 MiB are inconclusive.
+Fast-host startup RSS was 17,452 -> 22,380 KiB; direct-only is 16,204 KiB.
+The shipping release is 17,224 KiB despite identical guest machine code, so
+that transient fast-host difference is not evidence of increased guest storage.
+
+Ready Bowser-config preparation, three runs, release/main:
+base instructions 0.932291/0.933635G, faults 9,851/9,917, least RSS
+62,152/59,240 KiB; TypeScript 1.349784/1.351521G, faults 17,150/17,182,
+RSS 83,312/79,760 KiB. These include inherited host changes and do not prove
+an allocation-memory improvement.
+
+## Direct QuickJS comparison
+
+Ready runtimes, cold page units, three direct instruction counts on CPU 28.
+
+| Workload | Instructions G F / Q | RSS MiB F / Q | Faults F / Q |
 | --- | ---: | ---: | ---: |
-| 100k empty literals | 64,484,677 | 63,283,174 | -1.863% |
-| 100k computed 1-field literals | 140,536,229 | 138,933,101 | -1.141% |
-| 100k computed 4-field literals | 192,149,560 | 190,548,627 | -0.833% |
-| 100k computed 8-field literals | 266,594,482 | 264,993,192 | -0.601% |
-| 10k computed 64-field literals | 153,689,904 | 153,510,235 | -0.117% |
-| 10k computed 65-field literals | 1,110,716,842 | 1,109,663,161 | -0.095% |
+| base | 0.9324 / 1.6175 | 59.6 / 35.0 | 9,944 / 8,559 |
+| typescript | 1.3498 / 2.2924 | 81.0 / 66.2 | 17,144 / 16,593 |
+| page | 1.1567 / 1.6570 | 63.4 / 35.0 | 11,318 / 8,606 |
 
-All probes verify the result's logical key count. 14 focused JS variants pass
-(default and unoptimized): object-literal cases, object-compact-forms and
-shape-key-padding. The held 0/4/65-field probes have identical allocation counts and live bytes.
-Binarytrees10 is also identical: 347,350 allocations / 236,984 live B. Receipts:
-`target/runtime-loop-work/alloc-s8-{before,direct,literal-before,literal-direct}`.
+The RSS gap remains. Both quiet cores were leased at two attempts; no new wall
+or timed Zoo scores were taken. All 20 fixed-work instruction workloads pass,
+including Zlib. Wall-time Zoo scores from prior sessions remain historical.
 
-## Cost model and remaining work
+## Correctness and cost audit
 
-Construction still allocates one object and, for nonempty capacity, one backing
-array of the same size. Expected allocation traffic and retained data are equal;
-this is an instruction optimization, not a claimed RSS improvement. No cache,
-new roots, host crossings, per-property descriptors, temporary arrays or copied
-bytes are introduced. Array allocation moves before object allocation.
+474 library tests pass / 22 ignored. 14 literal/shape and eight string
+whole-module JS variants pass (shipping and unoptimized). Eight threshold-2
+encode-checked corpus cases and eight independent-link threshold-inf cases
+pass. agents.py check and git diff --check pass. No Test262, merge, stash or push.
+The fresh helper-entry diagnostic covers 19/20 workloads; spectral-norm needs
+SharedArrayBuffer unavailable in that diagnostic host; ordinary CLI case passes.
+Call figures are lower bounds and sampled self instructions are estimates.
 
-Latest baseline profile: string writes are 28.75% of Splay sampled guest
-instructions and 11.89% of PDF.js; literal construction itself is much smaller.
-Byte-first string writes now skip that failed rope test on flat byte backing.
-Ropes flatten with the existing helper and retry with updated data/info; wide
-arrays keep the general path. Copy units, overlap rules, ownership, allocation
-counts and retention policies are unchanged; there are no new roots or caches.
+Direct construction still allocates one Object and its same-size nonempty
+backing, just in the opposite order. Empty backing, shape, field defaults,
+prototype, fallback capacities and property ordering are unchanged. There are
+no properties or watched identity to materialize on the old empty-map path.
+The shared empty shape is initialized nonnull before execution.
 
-| String probe | Instruction change |
-| --- | ---: |
-| Byte concatenation, 1/4/8/32/128-unit pieces | -3.26/-3.70/-2.93/-2.91/-2.82% |
-| Wide controls, same sizes | -1.38/-0.87/-1.43/-1.39/-1.30% |
-| Splay | -0.379% |
-| PDF.js | -0.410% |
-| RegExp | -0.127% |
-| TypeScript | -0.003% |
+Flat-byte writes skip the failed rope test. Non-byte ropes flatten through the
+existing helper, then retry against updated data/info; the retry sees flat
+backing and cannot repeat flattening. Wide and StaticString fallbacks remain.
+Copy bounds/overlap, wrapper/view ownership, copied bytes, lifetime, alignment,
+caches, roots and retention are unchanged. No new allocations or host crossings.
+No unit format change. GC layout and measured live bytes are unchanged.
 
-The 20-workload matrix is complete; final release/main checks are running.
-Eight focused whole-module string variants and eight encode-checked threshold-2
-corpus cases pass. Native runtime text and cwasm remain 8,593,408 / 12,273,616 B;
-raw runtime Wasm is +30 B for both changes. String receipts:
-`alloc-s8-{byte-first,write-before,write-after}` under `target/runtime-loop-work`.
+## Remaining costs
 
-Earlier landed allocation changes and measurements are retained in
-`docs/runtime-perf.md`: pooled character storage, shape alignment padding and
-permanent-view compaction guards. Those do not establish a broad application
-RSS win. Binarytrees still has a separate 24 B values array per two-field node;
-inline values require property-access/layout coordination. No unit format change.
+Binarytrees still allocates a 24 B values array per two-field node. An inline
+subtype could save an estimated net 16 B/node of allocation traffic, but needs
+property-access/layout coordination; this is not an RSS result. String writes
+remain prominent in Splay/PDF.js despite the dispatch reduction. No broader
+architecture change or general memory win is established by these small changes.
+
+Receipts: target/runtime-loop-work/{alloc-s8-*,s8-*}. Older landed character
+pool, shape padding and permanent-view compaction evidence: runtime-perf.md.
