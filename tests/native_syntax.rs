@@ -579,11 +579,11 @@ fn native_numeric_string_coercion_preserves_runtime_conversion() {
         console.log(convert(""));
         console.log(convert("no"));
     "#;
-    let artifact = ferroscript::compile_native(source).unwrap();
-    assert_eq!(
-        ferroscript::execute(&artifact.wasm).unwrap().stdout,
-        "15\n42\n16\n0\nNaN\n"
-    );
+    for artifact in [ferroscript::compile_native(source).unwrap(),
+        ferroscript::compile_native_linked(source).unwrap()] {
+        assert_eq!(ferroscript::run_program(&artifact.wasm, Default::default()).unwrap(),
+            "15\n42\n16\n0\nNaN\n");
+    }
 }
 
 #[test]
@@ -597,7 +597,9 @@ fn native_string_concat_preserves_operand_effects_and_number_formatting() {
         console.log(0 / 0 + "x");
         console.log("a" + "b");
     "#;
-    let artifact = ferroscript::compile_native(source).unwrap();
-    assert_eq!(ferroscript::execute(&artifact.wasm).unwrap().stdout,
-        "right\n12😀\nnumber\nxInfinity\n0\nNaNx\nab\n");
+    for artifact in [ferroscript::compile_native(source).unwrap(),
+        ferroscript::compile_native_linked(source).unwrap()] {
+        assert_eq!(ferroscript::run_program(&artifact.wasm, Default::default()).unwrap(),
+            "right\n12😀\nnumber\nxInfinity\n0\nNaNx\nab\n");
+    }
 }

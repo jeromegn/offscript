@@ -1175,7 +1175,7 @@ fn compile_oxc_unit(runtime: &Runtime, sources: &[&str], hook: &mut impl FnMut(&
     })?;
     drop(arena);
     let lazy = policy.map(|options| LazyUnit { selection, scripts: facts, options, identities });
-    finish_unit(translator, runtime, runtime.baseline_globals()?, page.then(|| sources.len() - 1), lazy, sources, None)
+    finish_unit(translator, runtime, runtime.baseline_globals()?, page.then(|| sources.len() - 1), lazy, sources, None, false)
 }
 
 struct DirectProgram {
@@ -1263,7 +1263,7 @@ fn compile_direct_program(runtime: &Runtime, sources: &[&str], policy: &crate::l
     let program = crate::lazy::register_verified(program).context("direct program identity collision")?;
     let no_globals = HashSet::new();
     finish_unit(translator, runtime, if minimal { &no_globals } else { runtime.baseline_globals()? }, page.then(|| sources.len() - 1), None,
-        sources, Some(DirectProgram { minimal, directory: at, threshold, program })).map(Some)
+        sources, Some(DirectProgram { minimal, directory: at, threshold, program }), false).map(Some)
 }
 
 /// What lazy compilation of a program unit carries from its translation to
@@ -1484,11 +1484,12 @@ fn finish_unit(
     mut lazy: Option<LazyUnit<'_>>,
     sources: &[&str],
     direct: Option<DirectProgram>,
+    native: bool,
 ) -> Result<crate::Artifact> {
     let manifest = &runtime.manifest;
     let options = runtime.options;
     let direct_mode = direct.is_some();
-    let minimal = direct.as_ref().is_some_and(|direct| direct.minimal);
+    let minimal = native || direct.as_ref().is_some_and(|direct| direct.minimal);
     let direct_policy = direct.as_ref().map(|d| d.threshold);
     let stubs = std::mem::take(&mut translator.lazy_stubs);
     let tier0_owners = crate::timings::time("tier0 owners", || lazy.as_ref().map_or_else(BTreeMap::new, |lazy| crate::tier0::owners(&mut translator, &stubs, &lazy.selection.tier0_bodies)));
@@ -1504,7 +1505,25 @@ fn finish_unit(
         outer: BTreeMap::new(),
         tier0_owners,
     };
-    let (mut module, site_functions, resolved, early_sources) = if direct_mode && translator.translated_functions.is_empty() {
+    let (mut module, site_functions, resolved, early_sources) = if native {
+        translator.exit_function();
+        let mut module = std::mem::take(&mut translator.module);
+        // Preserve the ordinary unit's entry and import/type ordering exactly.
+        // Cranelift removes this unused local; changing the entry need not be
+        // part of avoiding the general compiler view.
+        let scope_type = T::r#ref("$Scope");
+        let init = module.get_function_mut("init").context("native unit init")?;
+        init.add_local_exact("$scope", scope_type.clone());
+        init.prepend_instructions(vec![
+            W::global_get("$global_scope"),
+            // The runtime import is already (ref null $Scope); the general
+            // unit's type-aware cleanup reduces its cast to this assertion.
+            W::RefAsNonNull,
+            W::local_set("$scope"),
+        ]);
+        crate::native_runtime::unit_passes(&mut module, options)?;
+        (module, Vec::new(), crate::lazy::Resolved::new(), false)
+    } else if direct_mode && translator.translated_functions.is_empty() {
         translator.exit_function();
         // Match the runtime's cached-length String layout. There are only
         // entry calls here; no source function IR exists to transform.
@@ -1625,7 +1644,7 @@ fn finish_unit(
         |name| manifest.globals.get(name).is_some(),
     ) {
         crate::timings::time("global records", || {
-            crate::global_records::run(&mut module, None, &translator.global_lexical_names)
+            crate::global_records::run(&mut module, None, &translator.global_lexical_names, &translator.global_const_names)
         });
     }
     let tier_policy = direct_policy.or_else(|| lazy.as_ref().and_then(|lazy| lazy.options.tier_threshold));
@@ -5178,10 +5197,22 @@ pub(crate) fn compile_native_unit(
         Some(seed) => runtime_view_seeded(Variant::Script, options, false, Some(seed))?,
         None => runtime_metadata(Variant::Script, options)?,
     };
+    if !program.records.iter().any(|record| record.escapes) {
+        if let Some(entry) = &runtime.manifest.entry {
+            let mut module = crate::native_runtime::unit_module();
+            module.add_function(entry.restore());
+            module.freeze_functions();
+            module.shared_data_lookups.push(runtime.compact_names()?);
+            module.data_offset = runtime.manifest.data_end as usize;
+            let mut translator = WasmTranslator::new(Interner::default(), module);
+            crate::lower::lower_native(program, &mut translator)?;
+            return finish_unit(translator, &runtime, &HashSet::new(), None, None, &[], None, true);
+        }
+    }
     let mut translator = runtime.baseline()?.fork_unit(Interner::default());
     detach_runtime_bodies(&mut translator.module);
     crate::lower::lower_native(program, &mut translator)?;
-    finish_unit(translator, &runtime, runtime.baseline_globals()?, None, None, &[], None)
+    finish_unit(translator, &runtime, runtime.baseline_globals()?, None, None, &[], None, false)
 }
 
 /// Prepare fixed tier-0 entry code alongside the shared runtime/engines. This
@@ -6115,6 +6146,25 @@ pub(crate) mod testing {
 mod tests {
     use crate::embedding::Host as _;
     use super::*;
+
+    #[test]
+    fn native_unit_primitives_match_the_runtime_compiler_view() {
+        on_compiler_thread(|| {
+            let runtime = runtime(Variant::Script, Default::default())?;
+            let baseline = runtime.baseline()?;
+            let primitives = crate::native_runtime::unit_module();
+            for definition in &primitives.types {
+                for name in type_names(definition) {
+                    assert_eq!(primitives.get_type_by_name(&name), baseline.module.get_type_by_name(&name), "{name}");
+                }
+            }
+            for name in ["new_number", "new_static_string"] {
+                assert_eq!(primitives.get_function(name).unwrap().to_string(),
+                    baseline.module.get_function(name).unwrap().to_string(), "{name}");
+            }
+            Ok(())
+        }).unwrap();
+    }
 
     #[test]
     #[cfg(target_os = "linux")]

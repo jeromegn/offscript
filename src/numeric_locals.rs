@@ -2698,6 +2698,12 @@ pub(crate) fn optimize(
             stats.inline_pair_calls += inline_pair_calls(function, &outcome.needed_pairs, false);
             function.add_local_exact(crate::lookups::INLINE_SITE, T::I32);
             function.add_local_exact(crate::lookups::INLINE_COPY, T::I32);
+        } else if !hints.is_empty() && inline_everywhere(&function.body.borrow()) {
+            // A typed program's loops and small functions (methods, which
+            // hints give no Number parameter) take the same fast paths
+            // throughout; the large loop-free rest keeps its calls.
+            stats.inline_pair_calls += inline_pair_calls(function, &outcome.needed_pairs, true);
+            function.add_local_exact(crate::lookups::INLINE_SITE, T::I32);
         }
         needed_pair_box |= outcome.needed_pair_box;
         needed.extend(outcome.needed);
@@ -2751,12 +2757,19 @@ pub(crate) fn optimize(
     Ok((stats, typed_entries))
 }
 
+/// Bodies of up to this many instructions take the fast paths inline in a
+/// program with type hints, whether or not they loop.
+const SMALL_INLINE_BODY: usize = 300;
+
+/// Whether a function of a typed program without a typed copy takes the
+/// hinted fast paths inline: it loops, or it is small.
+fn inline_everywhere(body: &[W]) -> bool {
+    crate::type_hints::contains_loop(body) || tarnik_ast::instruction_count(body) <= SMALL_INLINE_BODY
+}
+
 /// Inlines the fast paths of `helpers`' calls in `function`
 /// (`addition_pairs::inline_calls`); returns how many.
 fn inline_pair_calls(function: &mut WatFunction, helpers: &BTreeSet<PairHelper>, whole: bool) -> usize {
-    if helpers.is_empty() {
-        return 0;
-    }
     let helpers: std::collections::BTreeMap<String, PairHelper> =
         helpers.iter().map(|helper| (helper.name(), helper.clone())).collect();
     let mut locals = std::collections::BTreeMap::new();
