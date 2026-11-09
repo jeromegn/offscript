@@ -1,0 +1,3896 @@
+{
+  "code_commits": [
+    "47bbd61a",
+    "18f1883c"
+  ],
+  "baseline_commit": "26147df8",
+  "identities": {
+    "before": {
+      "build_id": "a3508239e48a69b308b2ec2121ffe5ef2fd493564e923f31e4bc1bb9e8b8e8c4",
+      "binary_sha256": "dc3215cb24ca4b4ea16ec685fa8c8b3aa2db440d6217ccbb91bb9641c4a4261c",
+      "sources": {},
+      "profiles": {
+        "cranelift_codegen": {
+          "opt_level": "3",
+          "debuginfo": 0,
+          "debug_assertions": false,
+          "overflow_checks": false,
+          "test": false
+        },
+        "tsrs_checker": {
+          "opt_level": "3",
+          "debuginfo": 0,
+          "debug_assertions": false,
+          "overflow_checks": false,
+          "test": false
+        },
+        "wasmtime": {
+          "opt_level": "3",
+          "debuginfo": 0,
+          "debug_assertions": false,
+          "overflow_checks": false,
+          "test": false
+        },
+        "tsrs_compiler": {
+          "opt_level": "3",
+          "debuginfo": 0,
+          "debug_assertions": false,
+          "overflow_checks": false,
+          "test": false
+        },
+        "jawsm": {
+          "opt_level": "3",
+          "debuginfo": 0,
+          "debug_assertions": false,
+          "overflow_checks": false,
+          "test": false
+        },
+        "ferroscript": {
+          "opt_level": "3",
+          "debuginfo": 0,
+          "debug_assertions": false,
+          "overflow_checks": false,
+          "test": false
+        }
+      }
+    },
+    "after": {
+      "build_id": "7a7e492ca57125b3cac1a4eed3b9c191c9165dd26919b5b30b206c7f1a36ed40",
+      "binary_sha256": "b8ceb98e36a712c58d0666aedff72fde60236c83df03b9797b14044e7dc9ac7d",
+      "sources": {
+        "src/units.rs": "1e1ec5fb8c8202725a5abbf71c37dd5b020adc8ce7de858f89aa7d6e92391d44",
+        "src/native_runtime.rs": "b273ac8a18ffdfb0fffd88754f18c3f68c6bd0b2e67d3759d7421e0d4d52820a",
+        "src/lib.rs": "32da3b8a6809228f922fc155355fef3b2faa71e57592ec3df1acaab163045eeb",
+        "src/precompiled.rs": "baf8822bc772a79319a71faaecb2119e5311a0e98d5fd8b1fb811bf347856393"
+      },
+      "profiles": {
+        "cranelift_codegen": {
+          "opt_level": "3",
+          "debuginfo": 0,
+          "debug_assertions": false,
+          "overflow_checks": false,
+          "test": false
+        },
+        "tsrs_checker": {
+          "opt_level": "3",
+          "debuginfo": 0,
+          "debug_assertions": false,
+          "overflow_checks": false,
+          "test": false
+        },
+        "jawsm": {
+          "opt_level": "3",
+          "debuginfo": 0,
+          "debug_assertions": false,
+          "overflow_checks": false,
+          "test": false
+        },
+        "wasmtime": {
+          "opt_level": "3",
+          "debuginfo": 0,
+          "debug_assertions": false,
+          "overflow_checks": false,
+          "test": false
+        },
+        "tsrs_compiler": {
+          "opt_level": "3",
+          "debuginfo": 0,
+          "debug_assertions": false,
+          "overflow_checks": false,
+          "test": false
+        },
+        "ferroscript": {
+          "opt_level": "3",
+          "debuginfo": 0,
+          "debug_assertions": false,
+          "overflow_checks": false,
+          "test": false
+        }
+      }
+    }
+  },
+  "method": {
+    "build": "Verified release optimization settings through agent-cargo.sh; profile.test262 inherits release, opt-level=3, lto=thin, codegen-units=16, wildcard/JAWMS package overrides opt-level=3. Wrapper retains its standard incremental setting.",
+    "config_args": [
+      "profile.test262.inherits=\"release\"",
+      "profile.test262.opt-level=3",
+      "profile.test262.lto=\"thin\"",
+      "profile.test262.codegen-units=16",
+      "profile.test262.package.\"*\".opt-level=3",
+      "profile.test262.package.jawsm.opt-level=3"
+    ],
+    "wall_cpu": 14,
+    "counter_cpu": 20,
+    "memory_cpu": 21,
+    "repetitions": 3,
+    "runtime": "Primed once per binary/configuration, untimed. Cold clears source units; cached retains them.",
+    "host": "Shared. Both documented core locks for wall studies; separate instruction and RSS/fault samples.",
+    "raw": "target/native-release/",
+    "prior_profile": "docs/benchmarks/native-ts-program.json: root opt3/dependencies opt2/JAWSM opt0 with debug/overflow checks. Superseded, not release measurements."
+  },
+  "rows": [
+    {
+      "binary": "before",
+      "input": 15,
+      "stage": "cold",
+      "wall_s": 0.09327174397185445,
+      "cpu_s": 0.09042,
+      "instructions": 1059602319,
+      "rss_kib": 54872,
+      "minflt": 5990,
+      "wall_samples": [
+        {
+          "status": "ok",
+          "wall_s": 0.11711301212199032,
+          "rss_kib": 58984,
+          "minflt": 5878,
+          "user_s": 0.074787,
+          "sys_s": 0.021733,
+          "cpu_s": 0.09652
+        },
+        {
+          "status": "ok",
+          "wall_s": 0.09327174397185445,
+          "rss_kib": 59228,
+          "minflt": 5927,
+          "user_s": 0.071746,
+          "sys_s": 0.018674,
+          "cpu_s": 0.09042
+        },
+        {
+          "status": "ok",
+          "wall_s": 0.09030936588533223,
+          "rss_kib": 59180,
+          "minflt": 5908,
+          "user_s": 0.068625,
+          "sys_s": 0.018863,
+          "cpu_s": 0.087488
+        }
+      ],
+      "instruction_samples": [
+        1059602319,
+        1059628048,
+        1059515003
+      ],
+      "memory_samples": [
+        {
+          "rss_kib": 54872,
+          "minflt": 5990
+        },
+        {
+          "rss_kib": 54580,
+          "minflt": 5990
+        },
+        {
+          "rss_kib": 55060,
+          "minflt": 5998
+        }
+      ]
+    },
+    {
+      "binary": "after",
+      "input": 15,
+      "stage": "cold",
+      "wall_s": 0.07780139590613544,
+      "cpu_s": 0.075101,
+      "instructions": 1013278058,
+      "rss_kib": 47988,
+      "minflt": 4895,
+      "wall_samples": [
+        {
+          "status": "ok",
+          "wall_s": 0.07681608782149851,
+          "rss_kib": 54976,
+          "minflt": 4821,
+          "user_s": 0.061296,
+          "sys_s": 0.012883,
+          "cpu_s": 0.074179
+        },
+        {
+          "status": "ok",
+          "wall_s": 0.08020072407089174,
+          "rss_kib": 54940,
+          "minflt": 4824,
+          "user_s": 0.060108,
+          "sys_s": 0.016948,
+          "cpu_s": 0.077056
+        },
+        {
+          "status": "ok",
+          "wall_s": 0.07780139590613544,
+          "rss_kib": 55176,
+          "minflt": 4831,
+          "user_s": 0.069158,
+          "sys_s": 0.005943,
+          "cpu_s": 0.075101
+        }
+      ],
+      "instruction_samples": [
+        1013278461,
+        1013278058,
+        1013276308
+      ],
+      "memory_samples": [
+        {
+          "rss_kib": 47988,
+          "minflt": 4895
+        },
+        {
+          "rss_kib": 47920,
+          "minflt": 4889
+        },
+        {
+          "rss_kib": 48472,
+          "minflt": 4899
+        }
+      ]
+    },
+    {
+      "binary": "before",
+      "input": 15,
+      "stage": "cached",
+      "wall_s": 0.09003643598407507,
+      "cpu_s": 0.087084,
+      "instructions": 883325037,
+      "rss_kib": 23716,
+      "minflt": 3231,
+      "wall_samples": [
+        {
+          "status": "ok",
+          "wall_s": 0.07924255589023232,
+          "rss_kib": 25240,
+          "minflt": 3208,
+          "user_s": 0.060519,
+          "sys_s": 0.015878,
+          "cpu_s": 0.076397
+        },
+        {
+          "status": "ok",
+          "wall_s": 0.09191813808865845,
+          "rss_kib": 25028,
+          "minflt": 3202,
+          "user_s": 0.077841,
+          "sys_s": 0.010861,
+          "cpu_s": 0.088702
+        },
+        {
+          "status": "ok",
+          "wall_s": 0.09003643598407507,
+          "rss_kib": 25424,
+          "minflt": 3209,
+          "user_s": 0.072299,
+          "sys_s": 0.014785,
+          "cpu_s": 0.087084
+        }
+      ],
+      "instruction_samples": [
+        883325037,
+        883320893,
+        883328413
+      ],
+      "memory_samples": [
+        {
+          "rss_kib": 23860,
+          "minflt": 3228
+        },
+        {
+          "rss_kib": 23692,
+          "minflt": 3231
+        },
+        {
+          "rss_kib": 23716,
+          "minflt": 3234
+        }
+      ]
+    },
+    {
+      "binary": "after",
+      "input": 15,
+      "stage": "cached",
+      "wall_s": 0.06027158605866134,
+      "cpu_s": 0.057583,
+      "instructions": 883325670,
+      "rss_kib": 23756,
+      "minflt": 3225,
+      "wall_samples": [
+        {
+          "status": "ok",
+          "wall_s": 0.06027158605866134,
+          "rss_kib": 25064,
+          "minflt": 3214,
+          "user_s": 0.046659,
+          "sys_s": 0.010924,
+          "cpu_s": 0.057583
+        },
+        {
+          "status": "ok",
+          "wall_s": 0.05756503599695861,
+          "rss_kib": 25020,
+          "minflt": 3221,
+          "user_s": 0.046159,
+          "sys_s": 0.008854,
+          "cpu_s": 0.055013
+        },
+        {
+          "status": "ok",
+          "wall_s": 0.08919397508725524,
+          "rss_kib": 24920,
+          "minflt": 3217,
+          "user_s": 0.075057,
+          "sys_s": 0.011028,
+          "cpu_s": 0.086085
+        }
+      ],
+      "instruction_samples": [
+        883327791,
+        883325670,
+        883319607
+      ],
+      "memory_samples": [
+        {
+          "rss_kib": 23988,
+          "minflt": 3227
+        },
+        {
+          "rss_kib": 23756,
+          "minflt": 3225
+        },
+        {
+          "rss_kib": 23596,
+          "minflt": 3221
+        }
+      ]
+    },
+    {
+      "binary": "before",
+      "input": 18,
+      "stage": "cold",
+      "wall_s": 0.6280762581154704,
+      "cpu_s": 0.622826,
+      "instructions": 10591893657,
+      "rss_kib": 118568,
+      "minflt": 21912,
+      "wall_samples": [
+        {
+          "status": "ok",
+          "wall_s": 1.083597966004163,
+          "rss_kib": 121940,
+          "minflt": 21987,
+          "user_s": 1.003633,
+          "sys_s": 0.068436,
+          "cpu_s": 1.072069
+        },
+        {
+          "status": "ok",
+          "wall_s": 0.6116479118354619,
+          "rss_kib": 121728,
+          "minflt": 21957,
+          "user_s": 0.55699,
+          "sys_s": 0.049669,
+          "cpu_s": 0.606659
+        },
+        {
+          "status": "ok",
+          "wall_s": 0.6280762581154704,
+          "rss_kib": 121996,
+          "minflt": 21978,
+          "user_s": 0.579057,
+          "sys_s": 0.043769,
+          "cpu_s": 0.622826
+        }
+      ],
+      "instruction_samples": [
+        10591893657,
+        10591856393,
+        10591898839
+      ],
+      "memory_samples": [
+        {
+          "rss_kib": 118568,
+          "minflt": 21886
+        },
+        {
+          "rss_kib": 118080,
+          "minflt": 21912
+        },
+        {
+          "rss_kib": 118640,
+          "minflt": 22014
+        }
+      ]
+    },
+    {
+      "binary": "after",
+      "input": 18,
+      "stage": "cold",
+      "wall_s": 0.603093379875645,
+      "cpu_s": 0.597971,
+      "instructions": 10545588371,
+      "rss_kib": 112016,
+      "minflt": 20829,
+      "wall_samples": [
+        {
+          "status": "ok",
+          "wall_s": 1.057042564963922,
+          "rss_kib": 113296,
+          "minflt": 20791,
+          "user_s": 0.986241,
+          "sys_s": 0.061591,
+          "cpu_s": 1.047832
+        },
+        {
+          "status": "ok",
+          "wall_s": 0.603093379875645,
+          "rss_kib": 113700,
+          "minflt": 20787,
+          "user_s": 0.559211,
+          "sys_s": 0.03876,
+          "cpu_s": 0.597971
+        },
+        {
+          "status": "ok",
+          "wall_s": 0.599454120034352,
+          "rss_kib": 113004,
+          "minflt": 20799,
+          "user_s": 0.554653,
+          "sys_s": 0.039724,
+          "cpu_s": 0.594377
+        }
+      ],
+      "instruction_samples": [
+        10545591793,
+        10545585185,
+        10545588371
+      ],
+      "memory_samples": [
+        {
+          "rss_kib": 112016,
+          "minflt": 20831
+        },
+        {
+          "rss_kib": 112016,
+          "minflt": 20829
+        },
+        {
+          "rss_kib": 111848,
+          "minflt": 20829
+        }
+      ]
+    },
+    {
+      "binary": "before",
+      "input": 18,
+      "stage": "cached",
+      "wall_s": 0.608332356903702,
+      "cpu_s": 0.602609,
+      "instructions": 10415615401,
+      "rss_kib": 87216,
+      "minflt": 19163,
+      "wall_samples": [
+        {
+          "status": "ok",
+          "wall_s": 0.7095788889564574,
+          "rss_kib": 89048,
+          "minflt": 19141,
+          "user_s": 0.653287,
+          "sys_s": 0.042617,
+          "cpu_s": 0.695904
+        },
+        {
+          "status": "ok",
+          "wall_s": 0.589928493835032,
+          "rss_kib": 89140,
+          "minflt": 19143,
+          "user_s": 0.545602,
+          "sys_s": 0.038854,
+          "cpu_s": 0.584456
+        },
+        {
+          "status": "ok",
+          "wall_s": 0.608332356903702,
+          "rss_kib": 89252,
+          "minflt": 19145,
+          "user_s": 0.558821,
+          "sys_s": 0.043788,
+          "cpu_s": 0.602609
+        }
+      ],
+      "instruction_samples": [
+        10415615401,
+        10415618667,
+        10415607094
+      ],
+      "memory_samples": [
+        {
+          "rss_kib": 87216,
+          "minflt": 19159
+        },
+        {
+          "rss_kib": 87340,
+          "minflt": 19166
+        },
+        {
+          "rss_kib": 87152,
+          "minflt": 19163
+        }
+      ]
+    },
+    {
+      "binary": "after",
+      "input": 18,
+      "stage": "cached",
+      "wall_s": 0.6264726740773767,
+      "cpu_s": 0.619349,
+      "instructions": 10415612800,
+      "rss_kib": 87624,
+      "minflt": 19158,
+      "wall_samples": [
+        {
+          "status": "ok",
+          "wall_s": 0.6264726740773767,
+          "rss_kib": 88372,
+          "minflt": 19152,
+          "user_s": 0.576743,
+          "sys_s": 0.042606,
+          "cpu_s": 0.619349
+        },
+        {
+          "status": "ok",
+          "wall_s": 0.5918296000454575,
+          "rss_kib": 88356,
+          "minflt": 19144,
+          "user_s": 0.546016,
+          "sys_s": 0.039787,
+          "cpu_s": 0.585803
+        },
+        {
+          "status": "ok",
+          "wall_s": 0.6273801617790014,
+          "rss_kib": 88140,
+          "minflt": 19149,
+          "user_s": 0.579526,
+          "sys_s": 0.041863,
+          "cpu_s": 0.621389
+        }
+      ],
+      "instruction_samples": [
+        10415612800,
+        10415616378,
+        10415611737
+      ],
+      "memory_samples": [
+        {
+          "rss_kib": 87416,
+          "minflt": 19158
+        },
+        {
+          "rss_kib": 87680,
+          "minflt": 19158
+        },
+        {
+          "rss_kib": 87624,
+          "minflt": 19163
+        }
+      ]
+    }
+  ],
+  "phases": {
+    "cpu": 15,
+    "threads": 1,
+    "rows": [
+      {
+        "binary": "before",
+        "input": 15,
+        "stage": "cold",
+        "phases": {
+          "native TypeScript check": {
+            "wall_ms": 9.7,
+            "cpu_ms": 9.7
+          },
+          "native TypeScript IR": {
+            "wall_ms": 0.2,
+            "cpu_ms": 0.2
+          },
+          "native scalar replacement": {
+            "wall_ms": 0.0,
+            "cpu_ms": 0.0
+          },
+          "native TypeScript prepare": {
+            "wall_ms": 28.4,
+            "cpu_ms": 23.6
+          },
+          "Wasmtime compile": {
+            "wall_ms": 4.6,
+            "cpu_ms": 4.6
+          },
+          "run": {
+            "wall_ms": 45.4,
+            "cpu_ms": 45.1
+          }
+        },
+        "samples": [
+          {
+            "runtime manifest": {
+              "wall_ms": 4.1,
+              "cpu_ms": 1.3
+            },
+            "native TypeScript check": {
+              "wall_ms": 26.0,
+              "cpu_ms": 12.3
+            },
+            "native TypeScript IR": {
+              "wall_ms": 1.4,
+              "cpu_ms": 0.5
+            },
+            "native scalar replacement": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "generate": {
+              "wall_ms": 4.2,
+              "cpu_ms": 2.4
+            },
+            "install": {
+              "wall_ms": 2.0,
+              "cpu_ms": 1.1
+            },
+            "runtime view": {
+              "wall_ms": 8.2,
+              "cpu_ms": 4.9
+            },
+            "runtime fingerprint": {
+              "wall_ms": 0.8,
+              "cpu_ms": 0.6
+            },
+            "tier0 owners": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "hoisting": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "construction": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "environments: analysis": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "environments: plan": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "environments: rewrite": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "lexical locals and bindings": {
+              "wall_ms": 1.6,
+              "cpu_ms": 0.6
+            },
+            "generators, async, await": {
+              "wall_ms": 0.5,
+              "cpu_ms": 0.3
+            },
+            "numeric locals": {
+              "wall_ms": 0.2,
+              "cpu_ms": 0.2
+            },
+            "local numeric helpers": {
+              "wall_ms": 0.3,
+              "cpu_ms": 0.1
+            },
+            "function local pipeline": {
+              "wall_ms": 0.1,
+              "cpu_ms": 0.0
+            },
+            "constant numbers": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "constant strings": {
+              "wall_ms": 0.4,
+              "cpu_ms": 0.1
+            },
+            "string lengths": {
+              "wall_ms": 0.5,
+              "cpu_ms": 0.2
+            },
+            "small index names": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "check runtime bodies": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "passes": {
+              "wall_ms": 5.7,
+              "cpu_ms": 3.0
+            },
+            "ordered names": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "name index": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "source descriptors": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "share lazy stubs": {
+              "wall_ms": 0.1,
+              "cpu_ms": 0.0
+            },
+            "read site cells": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "configuration": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "function tables": {
+              "wall_ms": 0.5,
+              "cpu_ms": 0.4
+            },
+            "scalar call arguments": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "local slots before call protocol": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "call protocol: facts": {
+              "wall_ms": 0.1,
+              "cpu_ms": 0.1
+            },
+            "call protocol": {
+              "wall_ms": 0.1,
+              "cpu_ms": 0.1
+            },
+            "tier0 creator code cells": {
+              "wall_ms": 0.1,
+              "cpu_ms": 0.0
+            },
+            "names, sources, tables": {
+              "wall_ms": 2.6,
+              "cpu_ms": 1.6
+            },
+            "global records": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "function splitting": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "local slots": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "late cleanup": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "landing pads": {
+              "wall_ms": 0.2,
+              "cpu_ms": 0.2
+            },
+            "print": {
+              "wall_ms": 0.5,
+              "cpu_ms": 0.4
+            },
+            "encode": {
+              "wall_ms": 1.1,
+              "cpu_ms": 0.4
+            },
+            "drop module": {
+              "wall_ms": 0.1,
+              "cpu_ms": 0.1
+            },
+            "prune names": {
+              "wall_ms": 0.1,
+              "cpu_ms": 0.1
+            },
+            "native TypeScript prepare": {
+              "wall_ms": 53.2,
+              "cpu_ms": 28.3
+            },
+            "Wasmtime compile": {
+              "wall_ms": 17.6,
+              "cpu_ms": 6.5
+            },
+            "native TypeScript serialize": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "load runtime and instantiate": {
+              "wall_ms": 1.8,
+              "cpu_ms": 0.8
+            },
+            "run": {
+              "wall_ms": 54.4,
+              "cpu_ms": 49.8
+            }
+          },
+          {
+            "runtime manifest": {
+              "wall_ms": 0.6,
+              "cpu_ms": 0.6
+            },
+            "native TypeScript check": {
+              "wall_ms": 9.7,
+              "cpu_ms": 9.7
+            },
+            "native TypeScript IR": {
+              "wall_ms": 0.2,
+              "cpu_ms": 0.2
+            },
+            "native scalar replacement": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "generate": {
+              "wall_ms": 1.6,
+              "cpu_ms": 1.6
+            },
+            "install": {
+              "wall_ms": 0.9,
+              "cpu_ms": 0.9
+            },
+            "runtime view": {
+              "wall_ms": 4.6,
+              "cpu_ms": 4.2
+            },
+            "runtime fingerprint": {
+              "wall_ms": 0.6,
+              "cpu_ms": 0.6
+            },
+            "tier0 owners": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "hoisting": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "construction": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "environments: analysis": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "environments: plan": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "environments: rewrite": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "lexical locals and bindings": {
+              "wall_ms": 0.2,
+              "cpu_ms": 0.2
+            },
+            "generators, async, await": {
+              "wall_ms": 0.2,
+              "cpu_ms": 0.2
+            },
+            "numeric locals": {
+              "wall_ms": 0.2,
+              "cpu_ms": 0.2
+            },
+            "local numeric helpers": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "function local pipeline": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "constant numbers": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "constant strings": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "string lengths": {
+              "wall_ms": 0.2,
+              "cpu_ms": 0.2
+            },
+            "small index names": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "check runtime bodies": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "passes": {
+              "wall_ms": 1.9,
+              "cpu_ms": 1.9
+            },
+            "ordered names": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "name index": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "source descriptors": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "share lazy stubs": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "read site cells": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "configuration": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "function tables": {
+              "wall_ms": 0.2,
+              "cpu_ms": 0.2
+            },
+            "scalar call arguments": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "local slots before call protocol": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "call protocol: facts": {
+              "wall_ms": 0.1,
+              "cpu_ms": 0.1
+            },
+            "call protocol": {
+              "wall_ms": 0.4,
+              "cpu_ms": 0.2
+            },
+            "tier0 creator code cells": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "names, sources, tables": {
+              "wall_ms": 2.7,
+              "cpu_ms": 1.7
+            },
+            "global records": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "function splitting": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "local slots": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "late cleanup": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "landing pads": {
+              "wall_ms": 0.2,
+              "cpu_ms": 0.2
+            },
+            "print": {
+              "wall_ms": 0.4,
+              "cpu_ms": 0.4
+            },
+            "encode": {
+              "wall_ms": 0.3,
+              "cpu_ms": 0.3
+            },
+            "drop module": {
+              "wall_ms": 0.1,
+              "cpu_ms": 0.1
+            },
+            "prune names": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "native TypeScript prepare": {
+              "wall_ms": 27.5,
+              "cpu_ms": 23.6
+            },
+            "Wasmtime compile": {
+              "wall_ms": 4.6,
+              "cpu_ms": 4.6
+            },
+            "native TypeScript serialize": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "load runtime and instantiate": {
+              "wall_ms": 0.6,
+              "cpu_ms": 0.6
+            },
+            "run": {
+              "wall_ms": 45.0,
+              "cpu_ms": 44.7
+            }
+          },
+          {
+            "runtime manifest": {
+              "wall_ms": 0.6,
+              "cpu_ms": 0.6
+            },
+            "native TypeScript check": {
+              "wall_ms": 9.3,
+              "cpu_ms": 9.3
+            },
+            "native TypeScript IR": {
+              "wall_ms": 0.2,
+              "cpu_ms": 0.2
+            },
+            "native scalar replacement": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "generate": {
+              "wall_ms": 1.8,
+              "cpu_ms": 1.8
+            },
+            "install": {
+              "wall_ms": 0.8,
+              "cpu_ms": 0.8
+            },
+            "runtime view": {
+              "wall_ms": 4.3,
+              "cpu_ms": 4.0
+            },
+            "runtime fingerprint": {
+              "wall_ms": 0.6,
+              "cpu_ms": 0.6
+            },
+            "tier0 owners": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "hoisting": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "construction": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "environments: analysis": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "environments: plan": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "environments: rewrite": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "lexical locals and bindings": {
+              "wall_ms": 1.0,
+              "cpu_ms": 0.6
+            },
+            "generators, async, await": {
+              "wall_ms": 0.2,
+              "cpu_ms": 0.2
+            },
+            "numeric locals": {
+              "wall_ms": 0.2,
+              "cpu_ms": 0.2
+            },
+            "local numeric helpers": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "function local pipeline": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "constant numbers": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "constant strings": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "string lengths": {
+              "wall_ms": 0.2,
+              "cpu_ms": 0.2
+            },
+            "small index names": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "check runtime bodies": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "passes": {
+              "wall_ms": 3.5,
+              "cpu_ms": 2.6
+            },
+            "ordered names": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "name index": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "source descriptors": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "share lazy stubs": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "read site cells": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "configuration": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "function tables": {
+              "wall_ms": 0.2,
+              "cpu_ms": 0.2
+            },
+            "scalar call arguments": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "local slots before call protocol": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "call protocol: facts": {
+              "wall_ms": 0.1,
+              "cpu_ms": 0.1
+            },
+            "call protocol": {
+              "wall_ms": 0.4,
+              "cpu_ms": 0.2
+            },
+            "tier0 creator code cells": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "names, sources, tables": {
+              "wall_ms": 1.8,
+              "cpu_ms": 1.3
+            },
+            "global records": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "function splitting": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "local slots": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "late cleanup": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "landing pads": {
+              "wall_ms": 0.2,
+              "cpu_ms": 0.2
+            },
+            "print": {
+              "wall_ms": 0.4,
+              "cpu_ms": 0.4
+            },
+            "encode": {
+              "wall_ms": 0.3,
+              "cpu_ms": 0.3
+            },
+            "drop module": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "prune names": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "native TypeScript prepare": {
+              "wall_ms": 28.4,
+              "cpu_ms": 23.6
+            },
+            "Wasmtime compile": {
+              "wall_ms": 4.3,
+              "cpu_ms": 4.3
+            },
+            "native TypeScript serialize": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "load runtime and instantiate": {
+              "wall_ms": 0.5,
+              "cpu_ms": 0.5
+            },
+            "run": {
+              "wall_ms": 45.4,
+              "cpu_ms": 45.1
+            }
+          }
+        ]
+      },
+      {
+        "binary": "after",
+        "input": 15,
+        "stage": "cold",
+        "phases": {
+          "native TypeScript check": {
+            "wall_ms": 9.5,
+            "cpu_ms": 9.4
+          },
+          "native TypeScript IR": {
+            "wall_ms": 0.2,
+            "cpu_ms": 0.2
+          },
+          "native scalar replacement": {
+            "wall_ms": 0.0,
+            "cpu_ms": 0.0
+          },
+          "native TypeScript prepare": {
+            "wall_ms": 14.3,
+            "cpu_ms": 13.4
+          },
+          "Wasmtime compile": {
+            "wall_ms": 4.3,
+            "cpu_ms": 4.3
+          },
+          "run": {
+            "wall_ms": 44.3,
+            "cpu_ms": 43.9
+          }
+        },
+        "samples": [
+          {
+            "runtime manifest": {
+              "wall_ms": 3.3,
+              "cpu_ms": 1.2
+            },
+            "native TypeScript check": {
+              "wall_ms": 25.5,
+              "cpu_ms": 13.7
+            },
+            "native TypeScript IR": {
+              "wall_ms": 1.7,
+              "cpu_ms": 0.4
+            },
+            "native scalar replacement": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "tier0 owners": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "native primitive helpers": {
+              "wall_ms": 0.5,
+              "cpu_ms": 0.1
+            },
+            "constant numbers": {
+              "wall_ms": 0.1,
+              "cpu_ms": 0.0
+            },
+            "constant strings": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "string lengths": {
+              "wall_ms": 0.4,
+              "cpu_ms": 0.1
+            },
+            "ordered names": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "name index": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "source descriptors": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "share lazy stubs": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "read site cells": {
+              "wall_ms": 0.2,
+              "cpu_ms": 0.0
+            },
+            "tier0 creator code cells": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "names, sources, tables": {
+              "wall_ms": 1.0,
+              "cpu_ms": 0.6
+            },
+            "global records": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "function splitting": {
+              "wall_ms": 0.1,
+              "cpu_ms": 0.0
+            },
+            "local slots": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "late cleanup": {
+              "wall_ms": 0.2,
+              "cpu_ms": 0.0
+            },
+            "landing pads": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "print": {
+              "wall_ms": 0.4,
+              "cpu_ms": 0.3
+            },
+            "encode": {
+              "wall_ms": 2.1,
+              "cpu_ms": 0.6
+            },
+            "drop module": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "prune names": {
+              "wall_ms": 0.2,
+              "cpu_ms": 0.0
+            },
+            "native TypeScript prepare": {
+              "wall_ms": 40.1,
+              "cpu_ms": 19.6
+            },
+            "Wasmtime compile": {
+              "wall_ms": 15.8,
+              "cpu_ms": 5.9
+            },
+            "native TypeScript serialize": {
+              "wall_ms": 0.1,
+              "cpu_ms": 0.0
+            },
+            "load runtime and instantiate": {
+              "wall_ms": 1.9,
+              "cpu_ms": 0.8
+            },
+            "run": {
+              "wall_ms": 51.0,
+              "cpu_ms": 46.6
+            }
+          },
+          {
+            "runtime manifest": {
+              "wall_ms": 0.6,
+              "cpu_ms": 0.6
+            },
+            "native TypeScript check": {
+              "wall_ms": 9.5,
+              "cpu_ms": 9.4
+            },
+            "native TypeScript IR": {
+              "wall_ms": 0.2,
+              "cpu_ms": 0.2
+            },
+            "native scalar replacement": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "tier0 owners": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "native primitive helpers": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "constant numbers": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "constant strings": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "string lengths": {
+              "wall_ms": 0.1,
+              "cpu_ms": 0.1
+            },
+            "ordered names": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "name index": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "source descriptors": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "share lazy stubs": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "read site cells": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "tier0 creator code cells": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "names, sources, tables": {
+              "wall_ms": 0.3,
+              "cpu_ms": 0.3
+            },
+            "global records": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "function splitting": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "local slots": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "late cleanup": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "landing pads": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "print": {
+              "wall_ms": 0.3,
+              "cpu_ms": 0.3
+            },
+            "encode": {
+              "wall_ms": 0.3,
+              "cpu_ms": 0.3
+            },
+            "drop module": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "prune names": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "native TypeScript prepare": {
+              "wall_ms": 14.3,
+              "cpu_ms": 13.4
+            },
+            "Wasmtime compile": {
+              "wall_ms": 4.3,
+              "cpu_ms": 4.3
+            },
+            "native TypeScript serialize": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "load runtime and instantiate": {
+              "wall_ms": 0.4,
+              "cpu_ms": 0.4
+            },
+            "run": {
+              "wall_ms": 44.3,
+              "cpu_ms": 43.9
+            }
+          },
+          {
+            "runtime manifest": {
+              "wall_ms": 0.6,
+              "cpu_ms": 0.6
+            },
+            "native TypeScript check": {
+              "wall_ms": 9.4,
+              "cpu_ms": 9.3
+            },
+            "native TypeScript IR": {
+              "wall_ms": 0.2,
+              "cpu_ms": 0.2
+            },
+            "native scalar replacement": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "tier0 owners": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "native primitive helpers": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "constant numbers": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "constant strings": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "string lengths": {
+              "wall_ms": 0.1,
+              "cpu_ms": 0.1
+            },
+            "ordered names": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "name index": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "source descriptors": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "share lazy stubs": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "read site cells": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "tier0 creator code cells": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "names, sources, tables": {
+              "wall_ms": 0.3,
+              "cpu_ms": 0.3
+            },
+            "global records": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "function splitting": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "local slots": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "late cleanup": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "landing pads": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "print": {
+              "wall_ms": 0.3,
+              "cpu_ms": 0.3
+            },
+            "encode": {
+              "wall_ms": 0.3,
+              "cpu_ms": 0.3
+            },
+            "drop module": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "prune names": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "native TypeScript prepare": {
+              "wall_ms": 14.2,
+              "cpu_ms": 13.3
+            },
+            "Wasmtime compile": {
+              "wall_ms": 4.3,
+              "cpu_ms": 4.2
+            },
+            "native TypeScript serialize": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "load runtime and instantiate": {
+              "wall_ms": 0.4,
+              "cpu_ms": 0.4
+            },
+            "run": {
+              "wall_ms": 44.0,
+              "cpu_ms": 43.7
+            }
+          }
+        ]
+      },
+      {
+        "binary": "before",
+        "input": 15,
+        "stage": "cached",
+        "phases": {
+          "native TypeScript check": {
+            "wall_ms": 0,
+            "cpu_ms": 0
+          },
+          "native TypeScript IR": {
+            "wall_ms": 0,
+            "cpu_ms": 0
+          },
+          "native scalar replacement": {
+            "wall_ms": 0,
+            "cpu_ms": 0
+          },
+          "native TypeScript prepare": {
+            "wall_ms": 0,
+            "cpu_ms": 0
+          },
+          "Wasmtime compile": {
+            "wall_ms": 0,
+            "cpu_ms": 0
+          },
+          "run": {
+            "wall_ms": 45.2,
+            "cpu_ms": 44.8
+          }
+        },
+        "samples": [
+          {
+            "load runtime and instantiate": {
+              "wall_ms": 1.0,
+              "cpu_ms": 0.8
+            },
+            "run": {
+              "wall_ms": 45.6,
+              "cpu_ms": 45.2
+            }
+          },
+          {
+            "load runtime and instantiate": {
+              "wall_ms": 1.0,
+              "cpu_ms": 0.8
+            },
+            "run": {
+              "wall_ms": 45.2,
+              "cpu_ms": 44.8
+            }
+          },
+          {
+            "load runtime and instantiate": {
+              "wall_ms": 1.0,
+              "cpu_ms": 0.7
+            },
+            "run": {
+              "wall_ms": 45.1,
+              "cpu_ms": 44.8
+            }
+          }
+        ]
+      },
+      {
+        "binary": "after",
+        "input": 15,
+        "stage": "cached",
+        "phases": {
+          "native TypeScript check": {
+            "wall_ms": 0,
+            "cpu_ms": 0
+          },
+          "native TypeScript IR": {
+            "wall_ms": 0,
+            "cpu_ms": 0
+          },
+          "native scalar replacement": {
+            "wall_ms": 0,
+            "cpu_ms": 0
+          },
+          "native TypeScript prepare": {
+            "wall_ms": 0,
+            "cpu_ms": 0
+          },
+          "Wasmtime compile": {
+            "wall_ms": 0,
+            "cpu_ms": 0
+          },
+          "run": {
+            "wall_ms": 44.0,
+            "cpu_ms": 43.6
+          }
+        },
+        "samples": [
+          {
+            "load runtime and instantiate": {
+              "wall_ms": 1.1,
+              "cpu_ms": 0.8
+            },
+            "run": {
+              "wall_ms": 44.7,
+              "cpu_ms": 44.3
+            }
+          },
+          {
+            "load runtime and instantiate": {
+              "wall_ms": 1.1,
+              "cpu_ms": 0.8
+            },
+            "run": {
+              "wall_ms": 44.0,
+              "cpu_ms": 43.6
+            }
+          },
+          {
+            "load runtime and instantiate": {
+              "wall_ms": 1.0,
+              "cpu_ms": 0.7
+            },
+            "run": {
+              "wall_ms": 43.7,
+              "cpu_ms": 43.4
+            }
+          }
+        ]
+      },
+      {
+        "binary": "before",
+        "input": 18,
+        "stage": "cold",
+        "phases": {
+          "native TypeScript check": {
+            "wall_ms": 9.5,
+            "cpu_ms": 9.5
+          },
+          "native TypeScript IR": {
+            "wall_ms": 0.2,
+            "cpu_ms": 0.2
+          },
+          "native scalar replacement": {
+            "wall_ms": 0.0,
+            "cpu_ms": 0.0
+          },
+          "native TypeScript prepare": {
+            "wall_ms": 25.9,
+            "cpu_ms": 22.6
+          },
+          "Wasmtime compile": {
+            "wall_ms": 4.3,
+            "cpu_ms": 4.3
+          },
+          "run": {
+            "wall_ms": 552.7,
+            "cpu_ms": 549.8
+          }
+        },
+        "samples": [
+          {
+            "runtime manifest": {
+              "wall_ms": 0.6,
+              "cpu_ms": 0.6
+            },
+            "native TypeScript check": {
+              "wall_ms": 9.5,
+              "cpu_ms": 9.5
+            },
+            "native TypeScript IR": {
+              "wall_ms": 0.2,
+              "cpu_ms": 0.2
+            },
+            "native scalar replacement": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "generate": {
+              "wall_ms": 1.6,
+              "cpu_ms": 1.6
+            },
+            "install": {
+              "wall_ms": 0.8,
+              "cpu_ms": 0.8
+            },
+            "runtime view": {
+              "wall_ms": 4.3,
+              "cpu_ms": 3.9
+            },
+            "runtime fingerprint": {
+              "wall_ms": 0.6,
+              "cpu_ms": 0.6
+            },
+            "tier0 owners": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "hoisting": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "construction": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "environments: analysis": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "environments: plan": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "environments: rewrite": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "lexical locals and bindings": {
+              "wall_ms": 1.0,
+              "cpu_ms": 0.5
+            },
+            "generators, async, await": {
+              "wall_ms": 0.2,
+              "cpu_ms": 0.2
+            },
+            "numeric locals": {
+              "wall_ms": 0.2,
+              "cpu_ms": 0.2
+            },
+            "local numeric helpers": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "function local pipeline": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "constant numbers": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "constant strings": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "string lengths": {
+              "wall_ms": 0.2,
+              "cpu_ms": 0.2
+            },
+            "small index names": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "check runtime bodies": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "passes": {
+              "wall_ms": 5.3,
+              "cpu_ms": 3.4
+            },
+            "ordered names": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "name index": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "source descriptors": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "share lazy stubs": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "read site cells": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "configuration": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "function tables": {
+              "wall_ms": 0.2,
+              "cpu_ms": 0.2
+            },
+            "scalar call arguments": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "local slots before call protocol": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "call protocol: facts": {
+              "wall_ms": 0.1,
+              "cpu_ms": 0.1
+            },
+            "call protocol": {
+              "wall_ms": 0.1,
+              "cpu_ms": 0.1
+            },
+            "tier0 creator code cells": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "names, sources, tables": {
+              "wall_ms": 1.0,
+              "cpu_ms": 1.0
+            },
+            "global records": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "function splitting": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "local slots": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "late cleanup": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "landing pads": {
+              "wall_ms": 0.2,
+              "cpu_ms": 0.2
+            },
+            "print": {
+              "wall_ms": 0.4,
+              "cpu_ms": 0.4
+            },
+            "encode": {
+              "wall_ms": 0.3,
+              "cpu_ms": 0.3
+            },
+            "drop module": {
+              "wall_ms": 0.1,
+              "cpu_ms": 0.0
+            },
+            "prune names": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "native TypeScript prepare": {
+              "wall_ms": 25.9,
+              "cpu_ms": 22.6
+            },
+            "Wasmtime compile": {
+              "wall_ms": 4.3,
+              "cpu_ms": 4.3
+            },
+            "native TypeScript serialize": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "load runtime and instantiate": {
+              "wall_ms": 0.6,
+              "cpu_ms": 0.5
+            },
+            "run": {
+              "wall_ms": 564.6,
+              "cpu_ms": 561.6
+            }
+          },
+          {
+            "runtime manifest": {
+              "wall_ms": 0.6,
+              "cpu_ms": 0.6
+            },
+            "native TypeScript check": {
+              "wall_ms": 9.5,
+              "cpu_ms": 9.5
+            },
+            "native TypeScript IR": {
+              "wall_ms": 0.2,
+              "cpu_ms": 0.2
+            },
+            "native scalar replacement": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "generate": {
+              "wall_ms": 1.7,
+              "cpu_ms": 1.6
+            },
+            "install": {
+              "wall_ms": 0.8,
+              "cpu_ms": 0.8
+            },
+            "runtime view": {
+              "wall_ms": 4.2,
+              "cpu_ms": 3.8
+            },
+            "runtime fingerprint": {
+              "wall_ms": 0.6,
+              "cpu_ms": 0.6
+            },
+            "tier0 owners": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "hoisting": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "construction": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "environments: analysis": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "environments: plan": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "environments: rewrite": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "lexical locals and bindings": {
+              "wall_ms": 0.2,
+              "cpu_ms": 0.2
+            },
+            "generators, async, await": {
+              "wall_ms": 0.2,
+              "cpu_ms": 0.2
+            },
+            "numeric locals": {
+              "wall_ms": 0.2,
+              "cpu_ms": 0.2
+            },
+            "local numeric helpers": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "function local pipeline": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "constant numbers": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "constant strings": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "string lengths": {
+              "wall_ms": 0.2,
+              "cpu_ms": 0.2
+            },
+            "small index names": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "check runtime bodies": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "passes": {
+              "wall_ms": 2.1,
+              "cpu_ms": 2.0
+            },
+            "ordered names": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "name index": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "source descriptors": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "share lazy stubs": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "read site cells": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "configuration": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "function tables": {
+              "wall_ms": 0.2,
+              "cpu_ms": 0.2
+            },
+            "scalar call arguments": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "local slots before call protocol": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "call protocol: facts": {
+              "wall_ms": 0.1,
+              "cpu_ms": 0.1
+            },
+            "call protocol": {
+              "wall_ms": 0.1,
+              "cpu_ms": 0.1
+            },
+            "tier0 creator code cells": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "names, sources, tables": {
+              "wall_ms": 0.9,
+              "cpu_ms": 0.9
+            },
+            "global records": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "function splitting": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "local slots": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "late cleanup": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "landing pads": {
+              "wall_ms": 0.1,
+              "cpu_ms": 0.1
+            },
+            "print": {
+              "wall_ms": 0.4,
+              "cpu_ms": 0.4
+            },
+            "encode": {
+              "wall_ms": 0.3,
+              "cpu_ms": 0.3
+            },
+            "drop module": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "prune names": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "native TypeScript prepare": {
+              "wall_ms": 24.8,
+              "cpu_ms": 22.0
+            },
+            "Wasmtime compile": {
+              "wall_ms": 4.3,
+              "cpu_ms": 4.2
+            },
+            "native TypeScript serialize": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "load runtime and instantiate": {
+              "wall_ms": 0.5,
+              "cpu_ms": 0.5
+            },
+            "run": {
+              "wall_ms": 539.4,
+              "cpu_ms": 537.2
+            }
+          },
+          {
+            "runtime manifest": {
+              "wall_ms": 0.6,
+              "cpu_ms": 0.6
+            },
+            "native TypeScript check": {
+              "wall_ms": 10.2,
+              "cpu_ms": 10.2
+            },
+            "native TypeScript IR": {
+              "wall_ms": 0.2,
+              "cpu_ms": 0.2
+            },
+            "native scalar replacement": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "generate": {
+              "wall_ms": 1.9,
+              "cpu_ms": 1.9
+            },
+            "install": {
+              "wall_ms": 0.8,
+              "cpu_ms": 0.8
+            },
+            "runtime view": {
+              "wall_ms": 4.5,
+              "cpu_ms": 4.2
+            },
+            "runtime fingerprint": {
+              "wall_ms": 0.6,
+              "cpu_ms": 0.6
+            },
+            "tier0 owners": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "hoisting": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "construction": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "environments: analysis": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "environments: plan": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "environments: rewrite": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "lexical locals and bindings": {
+              "wall_ms": 0.6,
+              "cpu_ms": 0.4
+            },
+            "generators, async, await": {
+              "wall_ms": 0.2,
+              "cpu_ms": 0.2
+            },
+            "numeric locals": {
+              "wall_ms": 0.2,
+              "cpu_ms": 0.2
+            },
+            "local numeric helpers": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "function local pipeline": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "constant numbers": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "constant strings": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "string lengths": {
+              "wall_ms": 0.2,
+              "cpu_ms": 0.2
+            },
+            "small index names": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "check runtime bodies": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "passes": {
+              "wall_ms": 4.1,
+              "cpu_ms": 2.9
+            },
+            "ordered names": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "name index": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "source descriptors": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "share lazy stubs": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "read site cells": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "configuration": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "function tables": {
+              "wall_ms": 0.2,
+              "cpu_ms": 0.2
+            },
+            "scalar call arguments": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "local slots before call protocol": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "call protocol: facts": {
+              "wall_ms": 0.1,
+              "cpu_ms": 0.1
+            },
+            "call protocol": {
+              "wall_ms": 0.1,
+              "cpu_ms": 0.1
+            },
+            "tier0 creator code cells": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "names, sources, tables": {
+              "wall_ms": 2.0,
+              "cpu_ms": 1.4
+            },
+            "global records": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "function splitting": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "local slots": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "late cleanup": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "landing pads": {
+              "wall_ms": 0.2,
+              "cpu_ms": 0.2
+            },
+            "print": {
+              "wall_ms": 0.4,
+              "cpu_ms": 0.4
+            },
+            "encode": {
+              "wall_ms": 0.3,
+              "cpu_ms": 0.3
+            },
+            "drop module": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "prune names": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "native TypeScript prepare": {
+              "wall_ms": 28.8,
+              "cpu_ms": 24.6
+            },
+            "Wasmtime compile": {
+              "wall_ms": 4.4,
+              "cpu_ms": 4.3
+            },
+            "native TypeScript serialize": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "load runtime and instantiate": {
+              "wall_ms": 0.5,
+              "cpu_ms": 0.5
+            },
+            "run": {
+              "wall_ms": 552.7,
+              "cpu_ms": 549.8
+            }
+          }
+        ]
+      },
+      {
+        "binary": "after",
+        "input": 18,
+        "stage": "cold",
+        "phases": {
+          "native TypeScript check": {
+            "wall_ms": 9.8,
+            "cpu_ms": 9.7
+          },
+          "native TypeScript IR": {
+            "wall_ms": 0.2,
+            "cpu_ms": 0.2
+          },
+          "native scalar replacement": {
+            "wall_ms": 0.0,
+            "cpu_ms": 0.0
+          },
+          "native TypeScript prepare": {
+            "wall_ms": 15.0,
+            "cpu_ms": 13.9
+          },
+          "Wasmtime compile": {
+            "wall_ms": 4.3,
+            "cpu_ms": 4.3
+          },
+          "run": {
+            "wall_ms": 535.0,
+            "cpu_ms": 532.7
+          }
+        },
+        "samples": [
+          {
+            "runtime manifest": {
+              "wall_ms": 0.6,
+              "cpu_ms": 0.6
+            },
+            "native TypeScript check": {
+              "wall_ms": 9.5,
+              "cpu_ms": 9.5
+            },
+            "native TypeScript IR": {
+              "wall_ms": 0.2,
+              "cpu_ms": 0.2
+            },
+            "native scalar replacement": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "tier0 owners": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "native primitive helpers": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "constant numbers": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "constant strings": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "string lengths": {
+              "wall_ms": 0.1,
+              "cpu_ms": 0.1
+            },
+            "ordered names": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "name index": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "source descriptors": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "share lazy stubs": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "read site cells": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "tier0 creator code cells": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "names, sources, tables": {
+              "wall_ms": 0.3,
+              "cpu_ms": 0.3
+            },
+            "global records": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "function splitting": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "local slots": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "late cleanup": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "landing pads": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "print": {
+              "wall_ms": 0.3,
+              "cpu_ms": 0.3
+            },
+            "encode": {
+              "wall_ms": 0.3,
+              "cpu_ms": 0.3
+            },
+            "drop module": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "prune names": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "native TypeScript prepare": {
+              "wall_ms": 14.1,
+              "cpu_ms": 13.3
+            },
+            "Wasmtime compile": {
+              "wall_ms": 4.3,
+              "cpu_ms": 4.3
+            },
+            "native TypeScript serialize": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "load runtime and instantiate": {
+              "wall_ms": 0.5,
+              "cpu_ms": 0.5
+            },
+            "run": {
+              "wall_ms": 535.0,
+              "cpu_ms": 532.7
+            }
+          },
+          {
+            "runtime manifest": {
+              "wall_ms": 0.7,
+              "cpu_ms": 0.6
+            },
+            "native TypeScript check": {
+              "wall_ms": 9.8,
+              "cpu_ms": 9.7
+            },
+            "native TypeScript IR": {
+              "wall_ms": 0.2,
+              "cpu_ms": 0.2
+            },
+            "native scalar replacement": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "tier0 owners": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "native primitive helpers": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "constant numbers": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "constant strings": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "string lengths": {
+              "wall_ms": 0.1,
+              "cpu_ms": 0.1
+            },
+            "ordered names": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "name index": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "source descriptors": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "share lazy stubs": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "read site cells": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "tier0 creator code cells": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "names, sources, tables": {
+              "wall_ms": 0.3,
+              "cpu_ms": 0.3
+            },
+            "global records": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "function splitting": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "local slots": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "late cleanup": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "landing pads": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "print": {
+              "wall_ms": 0.3,
+              "cpu_ms": 0.3
+            },
+            "encode": {
+              "wall_ms": 0.3,
+              "cpu_ms": 0.3
+            },
+            "drop module": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "prune names": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "native TypeScript prepare": {
+              "wall_ms": 15.3,
+              "cpu_ms": 14.0
+            },
+            "Wasmtime compile": {
+              "wall_ms": 4.3,
+              "cpu_ms": 4.3
+            },
+            "native TypeScript serialize": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "load runtime and instantiate": {
+              "wall_ms": 0.4,
+              "cpu_ms": 0.4
+            },
+            "run": {
+              "wall_ms": 546.1,
+              "cpu_ms": 543.7
+            }
+          },
+          {
+            "runtime manifest": {
+              "wall_ms": 0.7,
+              "cpu_ms": 0.7
+            },
+            "native TypeScript check": {
+              "wall_ms": 10.0,
+              "cpu_ms": 9.9
+            },
+            "native TypeScript IR": {
+              "wall_ms": 0.2,
+              "cpu_ms": 0.2
+            },
+            "native scalar replacement": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "tier0 owners": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "native primitive helpers": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "constant numbers": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "constant strings": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "string lengths": {
+              "wall_ms": 0.1,
+              "cpu_ms": 0.1
+            },
+            "ordered names": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "name index": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "source descriptors": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "share lazy stubs": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "read site cells": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "tier0 creator code cells": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "names, sources, tables": {
+              "wall_ms": 0.4,
+              "cpu_ms": 0.4
+            },
+            "global records": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "function splitting": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "local slots": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "late cleanup": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "landing pads": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "print": {
+              "wall_ms": 0.3,
+              "cpu_ms": 0.3
+            },
+            "encode": {
+              "wall_ms": 0.3,
+              "cpu_ms": 0.3
+            },
+            "drop module": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "prune names": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "native TypeScript prepare": {
+              "wall_ms": 15.0,
+              "cpu_ms": 13.9
+            },
+            "Wasmtime compile": {
+              "wall_ms": 5.7,
+              "cpu_ms": 4.6
+            },
+            "native TypeScript serialize": {
+              "wall_ms": 0.0,
+              "cpu_ms": 0.0
+            },
+            "load runtime and instantiate": {
+              "wall_ms": 0.7,
+              "cpu_ms": 0.6
+            },
+            "run": {
+              "wall_ms": 534.2,
+              "cpu_ms": 531.8
+            }
+          }
+        ]
+      },
+      {
+        "binary": "before",
+        "input": 18,
+        "stage": "cached",
+        "phases": {
+          "native TypeScript check": {
+            "wall_ms": 0,
+            "cpu_ms": 0
+          },
+          "native TypeScript IR": {
+            "wall_ms": 0,
+            "cpu_ms": 0
+          },
+          "native scalar replacement": {
+            "wall_ms": 0,
+            "cpu_ms": 0
+          },
+          "native TypeScript prepare": {
+            "wall_ms": 0,
+            "cpu_ms": 0
+          },
+          "Wasmtime compile": {
+            "wall_ms": 0,
+            "cpu_ms": 0
+          },
+          "run": {
+            "wall_ms": 552.8,
+            "cpu_ms": 550.6
+          }
+        },
+        "samples": [
+          {
+            "load runtime and instantiate": {
+              "wall_ms": 1.0,
+              "cpu_ms": 0.8
+            },
+            "run": {
+              "wall_ms": 552.8,
+              "cpu_ms": 550.6
+            }
+          },
+          {
+            "load runtime and instantiate": {
+              "wall_ms": 1.1,
+              "cpu_ms": 0.9
+            },
+            "run": {
+              "wall_ms": 553.9,
+              "cpu_ms": 551.1
+            }
+          },
+          {
+            "load runtime and instantiate": {
+              "wall_ms": 1.0,
+              "cpu_ms": 0.8
+            },
+            "run": {
+              "wall_ms": 539.9,
+              "cpu_ms": 537.6
+            }
+          }
+        ]
+      },
+      {
+        "binary": "after",
+        "input": 18,
+        "stage": "cached",
+        "phases": {
+          "native TypeScript check": {
+            "wall_ms": 0,
+            "cpu_ms": 0
+          },
+          "native TypeScript IR": {
+            "wall_ms": 0,
+            "cpu_ms": 0
+          },
+          "native scalar replacement": {
+            "wall_ms": 0,
+            "cpu_ms": 0
+          },
+          "native TypeScript prepare": {
+            "wall_ms": 0,
+            "cpu_ms": 0
+          },
+          "Wasmtime compile": {
+            "wall_ms": 0,
+            "cpu_ms": 0
+          },
+          "run": {
+            "wall_ms": 525.6,
+            "cpu_ms": 523.4
+          }
+        },
+        "samples": [
+          {
+            "load runtime and instantiate": {
+              "wall_ms": 1.1,
+              "cpu_ms": 0.8
+            },
+            "run": {
+              "wall_ms": 525.6,
+              "cpu_ms": 523.4
+            }
+          },
+          {
+            "load runtime and instantiate": {
+              "wall_ms": 1.0,
+              "cpu_ms": 0.8
+            },
+            "run": {
+              "wall_ms": 530.1,
+              "cpu_ms": 527.3
+            }
+          },
+          {
+            "load runtime and instantiate": {
+              "wall_ms": 1.0,
+              "cpu_ms": 0.8
+            },
+            "run": {
+              "wall_ms": 525.4,
+              "cpu_ms": 523.2
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "verification": {
+    "rows": [
+      {
+        "source": "target/native-release/binarytrees-6.ts",
+        "before": {
+          "stdout": "stretch tree of depth 7\t check: 255\n64\t trees of depth 4\t check: 1984\n16\t trees of depth 6\t check: 2032\nlong lived tree of depth 6\t check: 127\n",
+          "bytes": 3702,
+          "sha256": "03b71039472a9244fa68f886f50297f71bff909ca34ac70bf0858a7bd3210e0c",
+          "stats": {
+            "path": "/data/ferro-agents/agents/native-ts/target/native-release/verify-before-binarytrees-6.wasm",
+            "bytes": 3702,
+            "functions": 10,
+            "function_body_bytes": 766,
+            "program_functions": 5,
+            "program_body_bytes": 446,
+            "runtime_functions": 5,
+            "runtime_body_bytes": 320,
+            "exports": [
+              "wasi:cli/run@0.2.1#run",
+              "memory"
+            ]
+          }
+        },
+        "after": {
+          "stdout": "stretch tree of depth 7\t check: 255\n64\t trees of depth 4\t check: 1984\n16\t trees of depth 6\t check: 2032\nlong lived tree of depth 6\t check: 127\n",
+          "bytes": 3702,
+          "sha256": "03b71039472a9244fa68f886f50297f71bff909ca34ac70bf0858a7bd3210e0c",
+          "stats": {
+            "path": "/data/ferro-agents/agents/native-ts/target/native-release/verify-after-binarytrees-6.wasm",
+            "bytes": 3702,
+            "functions": 10,
+            "function_body_bytes": 766,
+            "program_functions": 5,
+            "program_body_bytes": 446,
+            "runtime_functions": 5,
+            "runtime_body_bytes": 320,
+            "exports": [
+              "wasi:cli/run@0.2.1#run",
+              "memory"
+            ]
+          }
+        },
+        "identical_wasm": true
+      },
+      {
+        "source": "examples/hybrid.ts",
+        "before": {
+          "stdout": "result: 43\n",
+          "bytes": 2842,
+          "sha256": "5f9f9b83044550f662fab08874eb691325275c6f45c80ebc5f9593fb126c71ca",
+          "stats": {
+            "path": "/data/ferro-agents/agents/native-ts/target/native-release/verify-before-hybrid.wasm",
+            "bytes": 2842,
+            "functions": 6,
+            "function_body_bytes": 379,
+            "program_functions": 2,
+            "program_body_bytes": 74,
+            "runtime_functions": 4,
+            "runtime_body_bytes": 305,
+            "exports": [
+              "wasi:cli/run@0.2.1#run",
+              "memory"
+            ]
+          }
+        },
+        "after": {
+          "stdout": "result: 43\n",
+          "bytes": 2842,
+          "sha256": "5f9f9b83044550f662fab08874eb691325275c6f45c80ebc5f9593fb126c71ca",
+          "stats": {
+            "path": "/data/ferro-agents/agents/native-ts/target/native-release/verify-after-hybrid.wasm",
+            "bytes": 2842,
+            "functions": 6,
+            "function_body_bytes": 379,
+            "program_functions": 2,
+            "program_body_bytes": 74,
+            "runtime_functions": 4,
+            "runtime_body_bytes": 305,
+            "exports": [
+              "wasi:cli/run@0.2.1#run",
+              "memory"
+            ]
+          }
+        },
+        "identical_wasm": true
+      },
+      {
+        "source": "examples/loop.ts",
+        "before": {
+          "stdout": "loop: 100\n",
+          "bytes": 3042,
+          "sha256": "a8f6b514bd697875e37fdc16f183a191baccc9ec19be5672a6b046cfc3504a6b",
+          "stats": {
+            "path": "/data/ferro-agents/agents/native-ts/target/native-release/verify-before-loop.wasm",
+            "bytes": 3042,
+            "functions": 8,
+            "function_body_bytes": 553,
+            "program_functions": 4,
+            "program_body_bytes": 248,
+            "runtime_functions": 4,
+            "runtime_body_bytes": 305,
+            "exports": [
+              "wasi:cli/run@0.2.1#run",
+              "memory"
+            ]
+          }
+        },
+        "after": {
+          "stdout": "loop: 100\n",
+          "bytes": 3042,
+          "sha256": "a8f6b514bd697875e37fdc16f183a191baccc9ec19be5672a6b046cfc3504a6b",
+          "stats": {
+            "path": "/data/ferro-agents/agents/native-ts/target/native-release/verify-after-loop.wasm",
+            "bytes": 3042,
+            "functions": 8,
+            "function_body_bytes": 553,
+            "program_functions": 4,
+            "program_body_bytes": 248,
+            "runtime_functions": 4,
+            "runtime_body_bytes": 305,
+            "exports": [
+              "wasi:cli/run@0.2.1#run",
+              "memory"
+            ]
+          }
+        },
+        "identical_wasm": true
+      },
+      {
+        "source": "examples/navier-stokes.ts",
+        "before": {
+          "error": "error: native TypeScript compilation (use --mode js explicitly for the broader checked mode): bounds proof in addFields: buffer has no proven allocation length\n"
+        },
+        "after": {
+          "error": "error: native TypeScript compilation (use --mode js explicitly for the broader checked mode): bounds proof in addFields: buffer has no proven allocation length\n"
+        }
+      },
+      {
+        "source": "examples/records.ts",
+        "before": {
+          "stdout": "[object Object]\nvalue=12\n",
+          "bytes": 3422,
+          "sha256": "b4e0c8fbd023e39c9c66ce45df548450731adb522da06278b3a3f30398f4cd23",
+          "stats": {
+            "path": "/data/ferro-agents/agents/native-ts/target/native-release/verify-before-records.wasm",
+            "bytes": 3422,
+            "functions": 5,
+            "function_body_bytes": 384,
+            "program_functions": 1,
+            "program_body_bytes": 79,
+            "runtime_functions": 4,
+            "runtime_body_bytes": 305,
+            "exports": [
+              "wasi:cli/run@0.2.1#run",
+              "memory"
+            ]
+          }
+        },
+        "after": {
+          "stdout": "[object Object]\nvalue=12\n",
+          "bytes": 3422,
+          "sha256": "b4e0c8fbd023e39c9c66ce45df548450731adb522da06278b3a3f30398f4cd23",
+          "stats": {
+            "path": "/data/ferro-agents/agents/native-ts/target/native-release/verify-after-records.wasm",
+            "bytes": 3422,
+            "functions": 5,
+            "function_body_bytes": 384,
+            "program_functions": 1,
+            "program_body_bytes": 79,
+            "runtime_functions": 4,
+            "runtime_body_bytes": 305,
+            "exports": [
+              "wasi:cli/run@0.2.1#run",
+              "memory"
+            ]
+          }
+        },
+        "identical_wasm": true
+      },
+      {
+        "source": "examples/retained.ts",
+        "before": {
+          "stdout": "retained: 290\n",
+          "bytes": 3340,
+          "sha256": "ae294e483aa4428f0f63b81fcef33960e984751443dc8ee7911aac4d8b1b0fdb",
+          "stats": {
+            "path": "/data/ferro-agents/agents/native-ts/target/native-release/verify-before-retained.wasm",
+            "bytes": 3340,
+            "functions": 11,
+            "function_body_bytes": 667,
+            "program_functions": 5,
+            "program_body_bytes": 240,
+            "runtime_functions": 6,
+            "runtime_body_bytes": 427,
+            "exports": [
+              "wasi:cli/run@0.2.1#run",
+              "memory"
+            ]
+          }
+        },
+        "after": {
+          "stdout": "retained: 290\n",
+          "bytes": 3340,
+          "sha256": "ae294e483aa4428f0f63b81fcef33960e984751443dc8ee7911aac4d8b1b0fdb",
+          "stats": {
+            "path": "/data/ferro-agents/agents/native-ts/target/native-release/verify-after-retained.wasm",
+            "bytes": 3340,
+            "functions": 11,
+            "function_body_bytes": 667,
+            "program_functions": 5,
+            "program_body_bytes": 240,
+            "runtime_functions": 6,
+            "runtime_body_bytes": 427,
+            "exports": [
+              "wasi:cli/run@0.2.1#run",
+              "memory"
+            ]
+          }
+        },
+        "identical_wasm": true
+      },
+      {
+        "source": "examples/roundtrip.ts",
+        "before": {
+          "stdout": "roundtrip: 86\n",
+          "bytes": 2857,
+          "sha256": "ce86de1dcd8f8e18e1ae7851bdd158b7d1907b3a1fa9abf6aab859d6f2923715",
+          "stats": {
+            "path": "/data/ferro-agents/agents/native-ts/target/native-release/verify-before-roundtrip.wasm",
+            "bytes": 2857,
+            "functions": 6,
+            "function_body_bytes": 385,
+            "program_functions": 2,
+            "program_body_bytes": 80,
+            "runtime_functions": 4,
+            "runtime_body_bytes": 305,
+            "exports": [
+              "wasi:cli/run@0.2.1#run",
+              "memory"
+            ]
+          }
+        },
+        "after": {
+          "stdout": "roundtrip: 86\n",
+          "bytes": 2857,
+          "sha256": "ce86de1dcd8f8e18e1ae7851bdd158b7d1907b3a1fa9abf6aab859d6f2923715",
+          "stats": {
+            "path": "/data/ferro-agents/agents/native-ts/target/native-release/verify-after-roundtrip.wasm",
+            "bytes": 2857,
+            "functions": 6,
+            "function_body_bytes": 385,
+            "program_functions": 2,
+            "program_body_bytes": 80,
+            "runtime_functions": 4,
+            "runtime_body_bytes": 305,
+            "exports": [
+              "wasi:cli/run@0.2.1#run",
+              "memory"
+            ]
+          }
+        },
+        "identical_wasm": true
+      },
+      {
+        "source": "target/native-release/spectral-numeric.ts",
+        "before": {
+          "stdout": "9.708176162111782\n",
+          "bytes": 2616,
+          "sha256": "9465beffb6dd1578042df253562bc61d96fcc74d6a65187b62974dfd4b8ff487",
+          "stats": {
+            "path": "/data/ferro-agents/agents/native-ts/target/native-release/verify-before-spectral-numeric.wasm",
+            "bytes": 2616,
+            "functions": 6,
+            "function_body_bytes": 478,
+            "program_functions": 3,
+            "program_body_bytes": 187,
+            "runtime_functions": 3,
+            "runtime_body_bytes": 291,
+            "exports": [
+              "wasi:cli/run@0.2.1#run",
+              "memory"
+            ]
+          }
+        },
+        "after": {
+          "stdout": "9.708176162111782\n",
+          "bytes": 2616,
+          "sha256": "9465beffb6dd1578042df253562bc61d96fcc74d6a65187b62974dfd4b8ff487",
+          "stats": {
+            "path": "/data/ferro-agents/agents/native-ts/target/native-release/verify-after-spectral-numeric.wasm",
+            "bytes": 2616,
+            "functions": 6,
+            "function_body_bytes": 478,
+            "program_functions": 3,
+            "program_body_bytes": 187,
+            "runtime_functions": 3,
+            "runtime_body_bytes": 291,
+            "exports": [
+              "wasi:cli/run@0.2.1#run",
+              "memory"
+            ]
+          }
+        },
+        "identical_wasm": true
+      },
+      {
+        "source": "target/native-release/generic.js",
+        "before": {
+          "stdout": "45\n",
+          "bytes": 6683,
+          "sha256": "f102a7abecd872d0e46fbcdc0078ad1e7adb006299c6cec6f5da6fe5497e79f1",
+          "stats": {
+            "path": "/data/ferro-agents/agents/native-ts/target/native-release/verify-before-generic.wasm",
+            "bytes": 6683,
+            "functions": 10,
+            "function_body_bytes": 988,
+            "program_functions": 0,
+            "program_body_bytes": 0,
+            "runtime_functions": 10,
+            "runtime_body_bytes": 988,
+            "exports": [
+              "wasi:cli/run@0.2.1#run",
+              "memory"
+            ]
+          }
+        },
+        "after": {
+          "stdout": "45\n",
+          "bytes": 6683,
+          "sha256": "f102a7abecd872d0e46fbcdc0078ad1e7adb006299c6cec6f5da6fe5497e79f1",
+          "stats": {
+            "path": "/data/ferro-agents/agents/native-ts/target/native-release/verify-after-generic.wasm",
+            "bytes": 6683,
+            "functions": 10,
+            "function_body_bytes": 988,
+            "program_functions": 0,
+            "program_body_bytes": 0,
+            "runtime_functions": 10,
+            "runtime_body_bytes": 988,
+            "exports": [
+              "wasi:cli/run@0.2.1#run",
+              "memory"
+            ]
+          }
+        },
+        "identical_wasm": true
+      }
+    ]
+  },
+  "parallel_runtime_compile": {
+    "binary": "/data/ferro-agents/agents/native-ts/target/native-release/ferroscript-after",
+    "rows": [
+      {
+        "threads": 1,
+        "cpus": [
+          15
+        ],
+        "median": {
+          "wall_s": 6.345565143972635,
+          "cpu_s": 5.830847,
+          "rss_kib": 243120,
+          "minflt": 66495,
+          "instructions": 50566226341
+        },
+        "samples": [
+          {
+            "status": "ok",
+            "wall_s": 5.60955884703435,
+            "rss_kib": 244376,
+            "minflt": 66495,
+            "user_s": 5.267791,
+            "sys_s": 0.216406,
+            "cpu_s": 5.484197
+          },
+          {
+            "status": "ok",
+            "wall_s": 6.345565143972635,
+            "rss_kib": 243120,
+            "minflt": 62047,
+            "user_s": 5.656911,
+            "sys_s": 0.173936,
+            "cpu_s": 5.830847
+          },
+          {
+            "status": "ok",
+            "wall_s": 12.141037507914007,
+            "rss_kib": 227588,
+            "minflt": 79088,
+            "user_s": 8.149843,
+            "sys_s": 0.266987,
+            "cpu_s": 8.41683
+          }
+        ],
+        "instructions": [
+          50573900237,
+          50563907749,
+          50566226341
+        ]
+      },
+      {
+        "threads": 2,
+        "cpus": [
+          14,
+          15
+        ],
+        "median": {
+          "wall_s": 3.12799051287584,
+          "cpu_s": 5.117586,
+          "rss_kib": 255832,
+          "minflt": 82490,
+          "instructions": 50570677669
+        },
+        "samples": [
+          {
+            "status": "ok",
+            "wall_s": 3.121998032089323,
+            "rss_kib": 255476,
+            "minflt": 81283,
+            "user_s": 4.88297,
+            "sys_s": 0.234616,
+            "cpu_s": 5.117586
+          },
+          {
+            "status": "ok",
+            "wall_s": 3.12799051287584,
+            "rss_kib": 264248,
+            "minflt": 82490,
+            "user_s": 4.87626,
+            "sys_s": 0.20123,
+            "cpu_s": 5.07749
+          },
+          {
+            "status": "ok",
+            "wall_s": 5.3369646379724145,
+            "rss_kib": 255832,
+            "minflt": 86089,
+            "user_s": 6.279946,
+            "sys_s": 0.24109,
+            "cpu_s": 6.521036
+          }
+        ],
+        "instructions": [
+          50573093181,
+          50566097220,
+          50570677669
+        ]
+      }
+    ]
+  },
+  "runtime_parts": {
+    "cpu": 15,
+    "threads": 1,
+    "method": "Module::new compilation of each library Wasm with the normal CLI engine, empty private cache each attempt; three timed phase samples. Library entry/link errors occur after compilation and are expected. Includes native loading; excludes serialization. This is a runtime-compile diagnostic, not a program cold benchmark.",
+    "rows": [
+      {
+        "artifact": "script runtime",
+        "wasm_bytes": 1562908,
+        "median": {
+          "wall_ms": 3474.9,
+          "cpu_ms": 3459.3
+        },
+        "samples": [
+          {
+            "wall_ms": 5820.0,
+            "cpu_ms": 4886.3,
+            "exit_status": 0
+          },
+          {
+            "wall_ms": 3474.9,
+            "cpu_ms": 3459.3,
+            "exit_status": 0
+          },
+          {
+            "wall_ms": 3408.1,
+            "cpu_ms": 3394.1,
+            "exit_status": 0
+          }
+        ]
+      },
+      {
+        "artifact": "regex",
+        "wasm_bytes": 350163,
+        "median": {
+          "wall_ms": 218.6,
+          "cpu_ms": 217.6
+        },
+        "samples": [
+          {
+            "wall_ms": 218.6,
+            "cpu_ms": 217.6,
+            "exit_status": 1
+          },
+          {
+            "wall_ms": 217.5,
+            "cpu_ms": 216.4,
+            "exit_status": 1
+          },
+          {
+            "wall_ms": 222.6,
+            "cpu_ms": 221.5,
+            "exit_status": 1
+          }
+        ]
+      },
+      {
+        "artifact": "normalizer",
+        "wasm_bytes": 122850,
+        "median": {
+          "wall_ms": 31.4,
+          "cpu_ms": 31.1
+        },
+        "samples": [
+          {
+            "wall_ms": 31.4,
+            "cpu_ms": 31.1,
+            "exit_status": 1
+          },
+          {
+            "wall_ms": 32.3,
+            "cpu_ms": 32.0,
+            "exit_status": 1
+          },
+          {
+            "wall_ms": 31.1,
+            "cpu_ms": 30.9,
+            "exit_status": 1
+          }
+        ]
+      },
+      {
+        "artifact": "Temporal",
+        "wasm_bytes": 295384,
+        "median": {
+          "wall_ms": 288.6,
+          "cpu_ms": 287.3
+        },
+        "samples": [
+          {
+            "wall_ms": 294.1,
+            "cpu_ms": 292.8,
+            "exit_status": 1
+          },
+          {
+            "wall_ms": 288.6,
+            "cpu_ms": 287.3,
+            "exit_status": 1
+          },
+          {
+            "wall_ms": 288.3,
+            "cpu_ms": 287.0,
+            "exit_status": 1
+          }
+        ]
+      },
+      {
+        "artifact": "Intl",
+        "wasm_bytes": 345961,
+        "median": {
+          "wall_ms": 363.0,
+          "cpu_ms": 361.4
+        },
+        "samples": [
+          {
+            "wall_ms": 361.8,
+            "cpu_ms": 360.2,
+            "exit_status": 1
+          },
+          {
+            "wall_ms": 363.0,
+            "cpu_ms": 361.4,
+            "exit_status": 1
+          },
+          {
+            "wall_ms": 365.5,
+            "cpu_ms": 363.8,
+            "exit_status": 1
+          }
+        ]
+      }
+    ]
+  },
+  "compiler_symbol_profile": {
+    "raw_percent": {
+      "compiler_symbol_self_percent": 81.1900000000002,
+      "regalloc_symbol_self_percent": 23.919999999999998,
+      "safepoint_symbol_self_percent": 2.75,
+      "machine_lowering_symbol_self_percent": 3.5799999999999974
+    },
+    "fraction_of_compiler_symbols": {
+      "regalloc_symbol_self_percent": 0.29461756373937603,
+      "safepoint_symbol_self_percent": 0.03387116639980285,
+      "machine_lowering_symbol_self_percent": 0.0440941002586524
+    },
+    "method": "Instruction sampling, CPU23, Rayon1, full CLI precompile. Leaf-symbol self percentages, printed rows >=0.01%; excludes common allocators and unknown/inlined code; not inclusive pass timings."
+  },
+  "reference_comparison": {
+    "binary": {
+      "path": "/data/ferro-agents/agents/native-ts/target/release/ferroscript",
+      "sha256": "b8ceb98e36a712c58d0666aedff72fde60236c83df03b9797b14044e7dc9ac7d"
+    },
+    "cpu": 14,
+    "harness_sha256": "2492281e4cd66cfe4a38a402b2620f3b18172e6d72ed01af0b8c371fb61ca95a",
+    "cache_policy": "fresh process; runtime cache retained; script/native-unit caches cleared before each Ferro invocation",
+    "rows": [
+      {
+        "engine": "ferro-native",
+        "input": "15",
+        "median": {
+          "wall_s": 0.08206564909778535,
+          "rss_kib": 55500,
+          "minflt": 4811,
+          "user_s": 0.06478,
+          "sys_s": 0.015628,
+          "cpu_s": 0.078546
+        },
+        "instructions": 1013316840
+      },
+      {
+        "engine": "ferro-ts-hints",
+        "input": "15",
+        "median": {
+          "wall_s": 0.5692510649096221,
+          "rss_kib": 80660,
+          "minflt": 9123,
+          "user_s": 0.533653,
+          "sys_s": 0.025803,
+          "cpu_s": 0.563425
+        },
+        "instructions": 9841061661
+      },
+      {
+        "engine": "ferro-js",
+        "input": "15",
+        "median": {
+          "wall_s": 0.5300678159110248,
+          "rss_kib": 81500,
+          "minflt": 10588,
+          "user_s": 0.494939,
+          "sys_s": 0.025768,
+          "cpu_s": 0.525716
+        },
+        "instructions": 10264000000
+      },
+      {
+        "engine": "quickjs-ng",
+        "input": "15",
+        "median": {
+          "wall_s": 1.0267235168721527,
+          "rss_kib": 32044,
+          "minflt": 7561,
+          "user_s": 1.001565,
+          "sys_s": 0.019825,
+          "cpu_s": 1.018398
+        },
+        "instructions": 13718550441
+      },
+      {
+        "engine": "deno",
+        "input": "15",
+        "median": {
+          "wall_s": 0.14318263810127974,
+          "rss_kib": 92504,
+          "minflt": 11536,
+          "user_s": 0.094412,
+          "sys_s": 0.031427,
+          "cpu_s": 0.125396
+        },
+        "instructions": 1518011961
+      },
+      {
+        "engine": "ferro-native",
+        "input": "18",
+        "median": {
+          "wall_s": 0.6420860141515732,
+          "rss_kib": 118164,
+          "minflt": 20749,
+          "user_s": 0.591908,
+          "sys_s": 0.044496,
+          "cpu_s": 0.63656
+        },
+        "instructions": 10545557214
+      },
+      {
+        "engine": "ferro-ts-hints",
+        "input": "18",
+        "median": {
+          "wall_s": 5.63984481501393,
+          "rss_kib": 265528,
+          "minflt": 56092,
+          "user_s": 5.456182,
+          "sys_s": 0.130312,
+          "cpu_s": 5.602734
+        },
+        "instructions": 105148027514
+      },
+      {
+        "engine": "ferro-js",
+        "input": "18",
+        "median": {
+          "wall_s": 5.596299770986661,
+          "rss_kib": 276256,
+          "minflt": 59384,
+          "user_s": 5.427975,
+          "sys_s": 0.139295,
+          "cpu_s": 5.56727
+        },
+        "instructions": 110177529502
+      },
+      {
+        "engine": "quickjs-ng",
+        "input": "18",
+        "median": {
+          "wall_s": 14.211068452103063,
+          "rss_kib": 265500,
+          "minflt": 65931,
+          "user_s": 13.96732,
+          "sys_s": 0.16802,
+          "cpu_s": 14.13534
+        },
+        "instructions": 145169085057
+      },
+      {
+        "engine": "deno",
+        "input": "18",
+        "median": {
+          "wall_s": 0.9946433149743825,
+          "rss_kib": 546232,
+          "minflt": 125363,
+          "user_s": 0.710028,
+          "sys_s": 0.283811,
+          "cpu_s": 0.963613
+        },
+        "instructions": 11254619844
+      }
+    ]
+  },
+  "validation": {
+    "standard_profile": "18 native, 3 CLI, primitive ABI, 3 final linked tests, filtered encode-checked tier0 corpus: PASS",
+    "release_cli": "Release CLI cache replay, damage recovery, source invalidation, link modes, mode isolation and unavailable storage: PASS",
+    "release_outputs": [
+      6,
+      15,
+      18
+    ],
+    "release_byte_identical": true,
+    "optional_release_rust_rerun": "Built, but shared unit slot remained occupied; queued rerun cancelled. Release CLI probes performed instead."
+  },
+  "host_code_sizes": [
+    {
+      "binary": "before",
+      "file_bytes": 80368280,
+      "sections": {
+        ".rela.dyn": 3552,
+        ".rodata": 15346944,
+        ".text": 40825568
+      }
+    },
+    {
+      "binary": "after",
+      "file_bytes": 80285296,
+      "sections": {
+        ".rela.dyn": 3552,
+        ".rodata": 15347840,
+        ".text": 40779232
+      }
+    }
+  ],
+  "native_code_sizes": [
+    {
+      "binary": "before",
+      "serialized_bytes": 26656,
+      "text_bytes": 12288
+    },
+    {
+      "binary": "after",
+      "serialized_bytes": 26656,
+      "text_bytes": 12288
+    }
+  ],
+  "example_instruction_counts": {
+    "cpu": 20,
+    "method": "Ready runtime and cached unit, three independent instructions:u samples, equal workloads; stdout checked",
+    "rows": [
+      {
+        "binary": "before",
+        "source": "hybrid.ts",
+        "instructions": [
+          26982866,
+          26985577,
+          26985249
+        ],
+        "median": 26985249,
+        "stdout": "result: 43\n"
+      },
+      {
+        "binary": "before",
+        "source": "loop.ts",
+        "instructions": [
+          26988936,
+          26987714,
+          26983512
+        ],
+        "median": 26987714,
+        "stdout": "loop: 100\n"
+      },
+      {
+        "binary": "before",
+        "source": "records.ts",
+        "instructions": [
+          27020313,
+          27025819,
+          27022090
+        ],
+        "median": 27022090,
+        "stdout": "[object Object]\nvalue=12\n"
+      },
+      {
+        "binary": "before",
+        "source": "retained.ts",
+        "instructions": [
+          27066063,
+          27068081,
+          27067700
+        ],
+        "median": 27067700,
+        "stdout": "retained: 290\n"
+      },
+      {
+        "binary": "before",
+        "source": "roundtrip.ts",
+        "instructions": [
+          26992036,
+          26985981,
+          26986475
+        ],
+        "median": 26986475,
+        "stdout": "roundtrip: 86\n"
+      },
+      {
+        "binary": "before",
+        "source": "spectral-numeric.ts",
+        "instructions": [
+          27157675,
+          27150975,
+          27159304
+        ],
+        "median": 27157675,
+        "stdout": "9.708176162111782\n"
+      },
+      {
+        "binary": "after",
+        "source": "hybrid.ts",
+        "instructions": [
+          26982161,
+          26983690,
+          26975861
+        ],
+        "median": 26982161,
+        "stdout": "result: 43\n"
+      },
+      {
+        "binary": "after",
+        "source": "loop.ts",
+        "instructions": [
+          26990350,
+          26988552,
+          26987372
+        ],
+        "median": 26988552,
+        "stdout": "loop: 100\n"
+      },
+      {
+        "binary": "after",
+        "source": "records.ts",
+        "instructions": [
+          27016445,
+          27017558,
+          27021527
+        ],
+        "median": 27017558,
+        "stdout": "[object Object]\nvalue=12\n"
+      },
+      {
+        "binary": "after",
+        "source": "retained.ts",
+        "instructions": [
+          27065218,
+          27071177,
+          27069005
+        ],
+        "median": 27069005,
+        "stdout": "retained: 290\n"
+      },
+      {
+        "binary": "after",
+        "source": "roundtrip.ts",
+        "instructions": [
+          26989740,
+          26987416,
+          26985326
+        ],
+        "median": 26987416,
+        "stdout": "roundtrip: 86\n"
+      },
+      {
+        "binary": "after",
+        "source": "spectral-numeric.ts",
+        "instructions": [
+          27156364,
+          27153474,
+          27156697
+        ],
+        "median": 27156364,
+        "stdout": "9.708176162111782\n"
+      }
+    ]
+  }
+}

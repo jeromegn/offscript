@@ -22,6 +22,16 @@ pub(crate) fn split_name(original: &str) -> Option<&'static str> {
     }
 }
 
+/// An element read immediately coerced by `| 0`. The fallback preserves the
+/// original bitwise operation, including ToNumeric and mixed-BigInt errors.
+pub(crate) fn int32_name(original: &str) -> Option<&'static str> {
+    match original {
+        "$fs_get_numeric_index" => Some("$fs_element_int32_index"),
+        "$get_property_or_array_value" => Some("$fs_element_int32_key"),
+        _ => None,
+    }
+}
+
 /// FS_ARRAY_HOLE in vendor/jawsm/src/wasm.rs: the bits of a numeric Array's hole.
 const ARRAY_HOLE: i64 = 0x7FF4_0000_0000_0001;
 
@@ -101,24 +111,36 @@ pub(crate) fn function(name: &str) -> WatFunction {
     if name == PROPERTY_SPLIT {
         return property_split();
     }
-    let index = name == "$fs_element_split_index";
+    let int32 = matches!(name, "$fs_element_int32_index" | "$fs_element_int32_key");
+    let index = matches!(name, "$fs_element_split_index" | "$fs_element_int32_index");
     let mut function = WatFunction::new(name.trim_start_matches('$'));
     function.add_param("$target", &T::Anyref);
     function.add_param("$key", &if index { T::F64 } else { T::Anyref });
-    function.results = vec![T::F64, T::Anyref];
+    function.results = if int32 {
+        vec![T::F64]
+    } else {
+        vec![T::F64, T::Anyref]
+    };
     function.add_local_exact("$index", T::F64);
     function.add_local_exact("$number", T::F64);
     function.add_local_exact("$value", T::Anyref);
     function.add_local_exact("$array", T::ref_null("$Array"));
     function.add_local_exact("$numbers", T::ref_null("$F64Array"));
+    let finish = || {
+        if int32 {
+            vec![W::call("$fs_number_to_int32"), W::F64ConvertI32S, W::Return]
+        } else {
+            vec![W::ref_null_any(), W::Return]
+        }
+    };
     let number = || {
-        vec![
+        let mut code = vec![
             W::local_get("$value"),
             W::ref_cast(T::r#ref("$Number")),
             W::struct_get("$Number", "$value"),
-            W::ref_null_any(),
-            W::Return,
-        ]
+        ];
+        code.extend(finish());
+        code
     };
     // A dense Array element that holds a Number: the value the general read
     // would return (holes, accessors and other values take that read).
@@ -164,10 +186,7 @@ pub(crate) fn function(name: &str) -> WatFunction {
                             W::I64ReinterpretF64,
                             W::I64Const(ARRAY_HOLE),
                             W::I64Ne,
-                            W::r#if(
-                                vec![W::local_get("$number"), W::ref_null_any(), W::Return],
-                                None,
-                            ),
+                            W::r#if([vec![W::local_get("$number")], finish()].concat(), None),
                         ],
                         Some(vec![
                             W::local_get("$array"),
@@ -188,25 +207,69 @@ pub(crate) fn function(name: &str) -> WatFunction {
     ));
     // A non-BigInt typed array: its element without a box (NaN defers to
     // the general read, which tells a NaN element from no element).
-    let typed = vec![
-        W::local_get("$target"),
-        W::ref_test(T::r#ref("$Object")),
-        W::r#if(
-            vec![
-                W::local_get("$target"),
-                W::local_get("$index"),
-                W::call("$fs_typedarray_index_number"),
-                W::local_tee("$number"),
-                W::local_get("$number"),
-                W::F64Eq,
-                W::r#if(
-                    vec![W::local_get("$number"), W::ref_null_any(), W::Return],
-                    None,
-                ),
-            ],
-            None,
-        ),
-    ];
+    let typed = if int32 {
+        function.add_local_exact("$view", T::ref_null("$Uint8ArrayRecord"));
+        function.add_local_exact("$record", T::Anyref);
+        for local in ["$flags", "$i", "$length", "$base"] {
+            function.add_local_exact(local, T::I32);
+        }
+        vec![
+            W::local_get("$target"),
+            W::ref_test(T::r#ref("$Object")),
+            W::r#if(
+                vec![
+                    W::local_get("$target"),
+                    W::ref_cast(T::r#ref("$Object")),
+                    W::struct_get("$Object", "$value"),
+                    W::local_tee("$record"),
+                    W::ref_test(T::r#ref("$Uint8ArrayRecord")),
+                    W::r#if(
+                        vec![
+                            W::local_get("$record"),
+                            W::ref_cast(T::r#ref("$Uint8ArrayRecord")),
+                            W::local_tee("$view"),
+                            W::struct_get("$Uint8ArrayRecord", "$length_tracking"),
+                            W::I32Const(776),
+                            W::I32And,
+                            W::I32Eqz,
+                            W::r#if(
+                                vec![
+                                    crate::linear_buffers::int32_body(),
+                                    W::local_get("$view"),
+                                    W::RefAsNonNull,
+                                    W::local_get("$index"),
+                                    W::call("$fs_typedarray_get_f64_fast"),
+                                    W::call("$fs_number_to_int32"),
+                                    W::F64ConvertI32S,
+                                    W::Return,
+                                ],
+                                None,
+                            ),
+                        ],
+                        None,
+                    ),
+                ],
+                None,
+            ),
+        ]
+    } else {
+        vec![
+            W::local_get("$target"),
+            W::ref_test(T::r#ref("$Object")),
+            W::r#if(
+                vec![
+                    W::local_get("$target"),
+                    W::local_get("$index"),
+                    W::call("$fs_typedarray_index_number"),
+                    W::local_tee("$number"),
+                    W::local_get("$number"),
+                    W::F64Eq,
+                    W::r#if([vec![W::local_get("$number")], finish()].concat(), None),
+                ],
+                None,
+            ),
+        ]
+    };
     let fast = vec![
         W::local_get("$target"),
         W::ref_test(T::r#ref("$Array")),
@@ -237,6 +300,18 @@ pub(crate) fn function(name: &str) -> WatFunction {
         } else {
             "$get_property_or_array_value"
         }),
+    ]);
+    if int32 {
+        function.add_instructions(vec![
+            W::F64Const(0.0),
+            W::call("$new_number"),
+            W::call("$fs_bit_or"),
+            W::ref_cast(T::r#ref("$Number")),
+            W::struct_get("$Number", "$value"),
+        ]);
+        return function;
+    }
+    function.add_instructions(vec![
         W::local_tee("$value"),
         W::ref_test(T::r#ref("$Number")),
         W::r#if(number(), None),

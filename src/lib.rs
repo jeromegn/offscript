@@ -60,11 +60,13 @@ mod linear_buffers;
 pub mod load_timings;
 mod lookups;
 mod lower;
+mod native_runtime;
 pub mod modules;
 mod musl_math;
 mod musl_math_tables;
 pub mod native_allocator;
 mod numeric_helpers;
+mod numeric_arguments;
 mod numeric_locals;
 mod numeric_returns;
 mod wide_calls;
@@ -120,6 +122,7 @@ pub use quickjs::{QuickJsBenchmark, benchmark_quickjs};
 pub use stateful::{StateSnapshot, capture_state};
 pub use type_hints::TypeHints;
 pub use parallel::{set_compiler_threads, compiler_threads};
+pub use dynamic::set_eval_tier0;
 
 use anyhow::{Context, Result};
 
@@ -399,19 +402,19 @@ fn compile_native_with_link(
             .spawn_scoped(scope, move || {
                 let region = tsrs_core::arena::Region::new(1 << 20);
                 let _scope = region.enter();
-                let checked = frontend::check(source)?;
+                let checked = timings::time("native TypeScript check", || frontend::check(source))?;
                 let mut checker = checked
                     .program
                     .get_type_checker_for_file(&checked.context, checked.file);
-                let program = ir::build(checked.file, &mut checker)?;
+                let program = timings::time("native TypeScript IR", || ir::build(checked.file, &mut checker))?;
                 drop(checker);
-                let program = scalar::replace(&program)?;
+                let program = timings::time("native scalar replacement", || scalar::replace(&program))?;
                 if linked {
                     return units::compile_native_unit(&program, runtime);
                 }
-                let mut translator = backend::start("")?;
+                let mut translator = native_runtime::start(&program)?;
                 lower::lower_native(&program, &mut translator)?;
-                backend::finish(translator)
+                backend::finish_native(translator)
             })?
             .join()
             .unwrap_or_else(|p| std::panic::resume_unwind(p))

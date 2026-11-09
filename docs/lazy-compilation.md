@@ -418,7 +418,9 @@ descriptors below), and `units::compile_program_lazy` /
 program unit lazily that is compiled and run in the same process (the CLI's
 `run`, the Test262 batch executor, the library's tests): a test
 configuration. Pages, linked script units, modules and dynamic units stay
-eager. Code: `src/lazy.rs` (selection, descriptors, the runtime's helpers,
+eager. The separate `FERROSCRIPT_LAZY_EVAL=1` native-only experiment can defer
+eligible eval bodies; see [native-lazy-eval.md](native-lazy-eval.md). Code:
+`src/lazy.rs` (selection, descriptors, the runtime's helpers,
 the descriptor cache format), `vendor/jawsm/src/lazy.rs` (stubs, the batch
 translator's entry), `units::compile_lazy_unit` (a batch),
 `dynamic::compile_lazy` (the host side of a first call) and
