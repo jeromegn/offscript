@@ -1089,14 +1089,13 @@ impl WasmTranslator {
                 };
                 if mapped.insert(id.name.as_str()) {
                     let key = self.oxc_key(id.name.as_str());
-                    let code = vec![
+                    install_mapping.extend([
                         W::local_get(&mapping),
                         W::ref_cast(WasmType::r#ref("$MappedArguments")),
                         W::i32_const(index as i32),
                         self.module.data_address(key),
                         W::call("$fs_map_argument_mapping"),
-                    ];
-                    install_mapping.extend(code);
+                    ]);
                 }
             }
             self.current_function().add_instructions(vec![

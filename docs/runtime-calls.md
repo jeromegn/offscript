@@ -64,6 +64,14 @@ at actual arities 0–4. Creation helper grows 1,041 -> 1,505 native bytes;
 its 96-byte stack reservation and the 8,585,216-byte text section are unchanged.
 Encode-checked CLI aliasing assertions pass. Release and broader tests follow.
 
+The host prologue builder extends its grouped instruction body from fixed
+arrays rather than building a temporary Vec per mapped formal. That removes
+five explicit temporary Vec constructions for a five-formal function; no
+isolated host CPU/RSS benefit is claimed. Runtime Wasm and native text hashes
+are identical before/after this cleanup, and micro deltas are under 0.1
+instruction/call. The full final runtime-loop matrix is 254.085249G (+0.0061%
+versus session start, effectively flat).
+
 ## Correctness and memory audit
 
 Ten focused whole-module default/unoptimized variants pass. Direct CLI aliasing
