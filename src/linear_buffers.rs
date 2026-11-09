@@ -411,9 +411,14 @@ fn store_number_bits() -> (&'static str, String, String) {
     let integer_bits = "local.get $value f64.abs f64.const 9223372036854775808 f64.lt
         if (result i32) local.get $value i64.trunc_f64_s i32.wrap_i64
         else local.get $value i32.const 0 call $fs_typedarray_number_bits i32.wrap_i64 end";
+    // ToUint8Clamp: cap at 255, then nearest ties-to-even. Saturating unsigned
+    // conversion maps negative values and NaNs to zero without extra branches.
     let byte_bits = format!(
         "local.get $flags i32.const 4 i32.and
-         if (result i32) local.get $value i32.const 4 call $fs_typedarray_number_bits i32.wrap_i64
+         if (result i32)
+           local.get $value f64.const 255 f64.ge
+           if (result i32) i32.const 255
+           else local.get $value f64.nearest i32.trunc_sat_f64_u end
          else {integer_bits} end"
     );
     let word_bits = format!(
