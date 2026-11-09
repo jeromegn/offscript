@@ -39,47 +39,64 @@ runtime `.cwasm` (it carries symbols) shows Cranelift's code.
 | aa2f0dc5 | eval proof dropped only below functions with their own eval | neutral; precise and tested |
 | 6498f4e9 | direct calls: unit-local guard, numeric consumers of plain bodies, operand slicing | mandreel -0.94%, page ~-1%, PLB binarytrees -1.2%, spectral-norm -1.6%; `uint(i)` 334 -> 219, `s + id(i)` 292 -> 196, `id()` 90 -> 76 instructions per call |
 
-Matrix total 281.25G -> 264.80G (-5.85%). Against main 9ac4339f: mandreel
+| d50e93cf | global readers: hit only; miss through a funcref (`call_ref`), which Wasmtime cannot inline | mandreel -2.4%, page guest ~-1%; reader hit ~50 -> ~32 instructions |
+| f599745b | global records hold data properties only; reader drops the accessor test | mandreel -3.5%, richards -1.5%, earley-boyer -2.0%, binarytrees -2.2% |
+| bdab9cce | runtime fs_read_named_property_at: own hit split from the other-shape paths | richards -2.3%, gbemu -1.8%, deltablue -1.3%, earley-boyer -1.1%, typescript -0.9%, box2d -0.9% |
+
+Earlier session: matrix total 281.25G -> 264.80G (-5.85%). Against main 9ac4339f: mandreel
 -18.5%, zlib -21.7%, gbemu -7.2%, earley-boyer -10.8%, pdfjs -6.2% (these
 include trunk changes since the frozen probe).
 
-### get_variable (5.3% of matrix guest instructions)
+### get_variable (5.3% of matrix guest instructions, session 1)
 
-Almost all of it was mandreel: one `eval(next)` in `Mandreel_flushTimeouts`
-made `FunctionCatalog`'s dynamic flag propagate to the script root, so every
-global read in the whole script (`heap32`, `uint`, ...) walked
-`get_variable` instead of `fs_global_get` / per-name records. A direct eval
-can only add `var` bindings to its own function's environments (class code is
-strict, so class computed keys and initializers cannot leak). Now:
+Mandreel's one `eval(next)` made every global read in the script walk
+`get_variable`. Now only `with` or an eval in the script function itself
+bails the whole script; a function whose own body holds a direct eval drops
+the global proof for its subtree (`FunctionCatalog::global_resolution`,
+jawsm `oxc_body_with_fields`). tests/js/eval-scoped-global-names.js.
 
-- `FunctionCatalog::global_resolution`: whole-script bailout only for `with`
-  or an eval attributed to the script function itself.
-- jawsm `oxc_body_with_fields`: in a script with nested evals
-  (`eval_subtrees`), a function whose own parameters/body (classes there
-  included) hold a direct eval drops the global proof for its subtree.
-- lazy selection keeps eval functions and every descendant eager.
-- tests/js/eval-scoped-global-names.js puts its evals in a Function body (the
-  whole-module harness cannot lower direct eval); it fails if the check is
-  disabled. Tier 0 is unchanged and still bails per script.
+### Direct calls (6498f4e9, now runtime-calls' area)
 
-### Direct calls (call_protocol `direct_calls`)
+Unit-local `fs_local_direct_target` guard; numeric consumers of plain
+bodies go direct; `operand_slices` slices operands exactly (a lazy pair's
+`local.set` used to shift every later slice); pair-local reads are
+duplicable operands (kept through the trunk merge 7ba54430).
 
-- Units get their own `fs_local_direct_target` (from `localize_budget`), so
-  Wasmtime can inline the guard instead of an imported call.
-- A numeric consumer's call (`fs_call_scalar_split`) to a body without a
-  numeric return now goes direct too: the ordinary scalar body, then the
-  unit's result split. Before, `uint()` in `uint(a) >= uint(b)` always took
-  the generic frontend.
-- `operand_slices`: each operand is the shortest run ending with its value,
-  with multi-value calls counted correctly (`stack_effect` caps call results
-  at one), and the rewrite replaces exactly those instructions. The generic
-  slicer attached a lazy pair's `local.set` to the next operand, which
-  shifted every slice after a previous call left its two results on the
-  stack: mandreel's second `uint(...)` of each comparison never went direct.
-- Pair-local reads (`fs_lazy_box` + companion set, `fs_pair_local_box`) are
-  duplicable operands.
+### Global readers (src/global_records.rs), session 2
+
+- Wasmtime inlines a small local callee even through `return_call`, so a
+  hit/miss split by tail call was folded back (no change). The miss goes
+  through an immutable funcref global and `call_ref` instead (one global
+  and one function per name; mandreel's unit +0.6%).
+- `take_record` keeps the runtime cache's record only for a data property.
+  Records never turn into accessors in place without an epoch change:
+  redefinitions replace the record (`fs_global_read_replace` bumps it), and
+  the four in-place conversions in `create_get_property` and siblings
+  (apparently unused, but exported) now bump `fs_global_read_epoch`.
+  tests/js/global-reader-data-records.js covers accessor <-> data changes.
+- Reader hit now: stack check (6), frame (5), epoch (4), record (5).
+  mandreel's readers: 8.73G -> 5.95G sampled self.
+
+### Named reads (src/lookups.rs `site_paths`)
+
+The runtime's entries are generated WAT (`site_paths`), not the DSL stubs
+in wasm.rs. Cranelift saves callee-saved registers in the prologue for the
+whole function (no shrink-wrapping), so cold paths with many live values
+make every hit pay ~10 instructions. Splitting helps only when the entry's
+own live set is small, and the tail callee must exceed Wasmtime's
+250-byte callee ceiling or it is inlined back.
 
 ## Measured, not landed
+
+- **call_ref to fs_compact_value from the site paths** (to stop its getter
+  call being inlined): no change in saves, and the call protocol's graph
+  treats an unknown `call_ref` as observing the protocol, which unmarked
+  most callees (`fs_call_scalar_explicit` +3.6G on typescript). Any raw
+  `call_ref` in runtime code needs `call_protocol::enters_code` to know it.
+- **set_property_value_at add path split out** (tail call to a helper):
+  entry still saved 4; raytrace +2.1%, earley-boyer +2.2%.
+- **fs_read_method_at split** (entry: dictionary + direct holder): entry
+  still saved 4; deltablue +1.9%, raytrace +1.3%.
 
 - **Hit-only entries for fs_read_named_property_at / set_property_value_at**
   (tail-call the full body on a miss). Minimal entry: richards -4.4%, box2d
@@ -114,15 +131,13 @@ with the call), budget enter/leave (~10), loop and assignment.
   vmctx type table, `sete/movzx/test/jne` instead of a fused branch.
 - Small functions with a tail call still save rbx, r12-r15.
 
-## Slow checks (21:20, release build)
+## Slow checks (23:40, release build of 246616eb, exact instructions)
 
-Runtime `.cwasm` from the runtime-loop profile and from release are
-byte-identical (all 9 files), so loop numbers hold for release. Against the
-current main CLI (exact instructions): page 0.3439G -> 0.3393G (-1.3%),
-richards -0.9%, deltablue -1.8%; start-up 26.1M vs 26.3M, flat across this
-lane's builds (a build-feature difference). vs-quickjs (CPU 22, 3 reps,
-shared host): page peak RSS 66.0 MB and 11.3k faults, as main. Zoo scores
-were not run this session.
+Against main 3759cba8 (3 reps for page/start-up): page 0.3386G -> 0.3380G,
+faults 7.3k -> 7.0k; start-up 26.1M flat, faults 1.06k -> 1.01k; typescript
+-2.8%. Full matrix -12.1% (mandreel -21.6%, earley-boyer -13.4%, zlib
+-11.3%, pdfjs -10.8%, gbemu -8.5%; includes trunk work since 9ac4339f).
+Zoo scores were not run this session.
 
 ## Coordination notes
 
@@ -134,11 +149,12 @@ were not run this session.
 
 ## Next
 
-1. (runtime-calls) remaining call costs: budget enter/leave and argument
-   boxing (~50 per non-pooled Number argument).
-2. Global readers' accessor test (~10 of ~30 instructions; readers are ~15%
-   of mandreel by samples): needs every in-place data->accessor conversion
-   (`create_get_property_str` and siblings, defineProperty flag rewrites) to
-   bump `fs_global_read_epoch` for the global object. Audit first.
-3. typescript/gbemu: fs_read_named_property_at is 22% of each; look at
-   miss rates per path rather than the hit path.
+1. get_property_or_array_value (6.3G, zlib 4.0G): the hot path is its
+   typed-array branch (fs_typedarray_get_f64_fast + boxing), i.e.
+   runtime-arrays' area; recorded for them.
+2. fs_global_read_N still 5.95G on mandreel: the remaining cost is the
+   non-inlined call frame. Inlining the hit at loop sites in WAT would trade
+   unit size (perf gate: output +2%) for ~10 instructions per read.
+3. set_property_value_at (2.1G) and fs_read_method_at (1.2G): saves come from
+   register pressure, not calls; try fewer live locals (reuse locals across
+   paths) rather than splits.
