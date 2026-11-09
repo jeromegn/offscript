@@ -14,7 +14,17 @@ if [[ " ${*} " == *" --release "* ]]; then profile=release; fi
 build_target=(--bin ferroscript)
 if [[ " ${*} " == *" --prepare-probe "* ]]; then build_target=(--example tier0_prepare); fi
 if [[ " ${*} " == *" --count-probe "* ]]; then build_target=(--example runtime_helper_counts); fi
+source_fingerprint() {
+    # Include untracked sources too. Refuse an ambiguous baseline when an edit
+    # arrives while waiting for a build slot or while rustc reads the sources.
+    {
+        rg --files src crates vendor/jawsm vendor/tarnik vendor/tarnik-ast examples \
+            -0 | sort -z | xargs -0 sha256sum
+        sha256sum Cargo.toml Cargo.lock build.rs
+    } | sha256sum
+}
 if [[ " ${*} " != *" --skip-build "* ]]; then
+    source_before=$(source_fingerprint)
     root="${FERROSCRIPT_AGENT_ROOT:-/data/ferro-agents}"
     acquired=
     until [[ -n "$acquired" ]]; do
@@ -39,6 +49,10 @@ if [[ " ${*} " != *" --skip-build "* ]]; then
         --features test262-cache "${build_target[@]}" \
         > "target/runtime-loop-work/build-$profile.log" 2>&1
     exec {build_fd}>&-
+    if [[ "$source_before" != "$(source_fingerprint)" ]]; then
+        echo "runtime-loop: sources changed during the build; rerun before measuring" >&2
+        exit 1
+    fi
 fi
 if [[ " ${*} " == *" --build-only "* ]]; then exit 0; fi
 exec python3 scripts/runtime-loop.py "$@"

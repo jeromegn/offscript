@@ -106,6 +106,16 @@ pub fn instrument(wasm: &[u8], runtime: bool) -> Result<Counted> {
     let mut names: Vec<_> = named.values().cloned().collect();
     let mut box_bins = BTreeMap::new();
     let mut arithmetic_bins = BTreeMap::new();
+    let mut truth_bins = BTreeMap::new();
+    for (&index, name) in &named {
+        if name == "cast_ref_to_i32_bool" {
+            truth_bins.insert(index, names.len() as u32);
+            names.extend(
+                ["number", "immediate", "undefined", "falsy-number"]
+                    .map(|bin| format!("{name}/{bin}")),
+            );
+        }
+    }
     for (&index, name) in &named {
         let labels: &[&str] = match name.as_str() {
             "fs_box_number" => &[
@@ -129,7 +139,7 @@ pub fn instrument(wasm: &[u8], runtime: bool) -> Result<Counted> {
         }
     }
     ensure!(
-        arithmetic_bins.is_empty() || number_type.is_some(),
+        (arithmetic_bins.is_empty() && truth_bins.is_empty()) || number_type.is_some(),
         "Number type name in helper diagnostic"
     );
     let slots = named
@@ -143,6 +153,7 @@ pub fn instrument(wasm: &[u8], runtime: bool) -> Result<Counted> {
         function: imports,
         box_bins,
         arithmetic_bins,
+        truth_bins,
         number_type,
         counters: names.len() as u32,
     };
@@ -160,6 +171,7 @@ struct Counters {
     function: u32,
     box_bins: BTreeMap<u32, (u32, bool)>,
     arithmetic_bins: BTreeMap<u32, (u32, String)>,
+    truth_bins: BTreeMap<u32, u32>,
     number_type: Option<u32>,
     counters: u32,
 }
@@ -206,6 +218,7 @@ impl Reencode for Counters {
         let slot = self.slots.get(&self.function).copied();
         let box_bin = self.box_bins.get(&self.function).copied();
         let arithmetic_bin = self.arithmetic_bins.get(&self.function).cloned();
+        let truth_bin = self.truth_bins.get(&self.function).copied();
         self.function += 1;
         let Some(slot) = slot else {
             return reencode::utils::parse_function_body(self, code, body);
@@ -216,6 +229,70 @@ impl Reencode for Counters {
             .instruction(&I::I64Const(1))
             .instruction(&I::I64Add)
             .instruction(&I::GlobalSet(self.global_base + slot));
+        if let Some(bin) = truth_bin {
+            let number_type = self.number_type.expect("validated Number type name");
+            function
+                .instruction(&I::LocalGet(0))
+                .instruction(&I::RefTestNonNull(wasm_encoder::HeapType::Concrete(
+                    number_type,
+                )))
+                .instruction(&I::If(wasm_encoder::BlockType::Empty))
+                .instruction(&I::GlobalGet(self.global_base + bin))
+                .instruction(&I::I64Const(1))
+                .instruction(&I::I64Add)
+                .instruction(&I::GlobalSet(self.global_base + bin));
+            for _ in 0..2 {
+                function
+                    .instruction(&I::LocalGet(0))
+                    .instruction(&I::RefCastNonNull(wasm_encoder::HeapType::Concrete(
+                        number_type,
+                    )))
+                    .instruction(&I::StructGet {
+                        struct_type_index: number_type,
+                        field_index: 0,
+                    });
+            }
+            function
+                .instruction(&I::F64Ne)
+                .instruction(&I::LocalGet(0))
+                .instruction(&I::RefCastNonNull(wasm_encoder::HeapType::Concrete(
+                    number_type,
+                )))
+                .instruction(&I::StructGet {
+                    struct_type_index: number_type,
+                    field_index: 0,
+                })
+                .instruction(&I::F64Const(0.0.into()))
+                .instruction(&I::F64Eq)
+                .instruction(&I::I32Or)
+                .instruction(&I::If(wasm_encoder::BlockType::Empty))
+                .instruction(&I::GlobalGet(self.global_base + bin + 3))
+                .instruction(&I::I64Const(1))
+                .instruction(&I::I64Add)
+                .instruction(&I::GlobalSet(self.global_base + bin + 3))
+                .instruction(&I::End)
+                .instruction(&I::End);
+            for (offset, predicate) in [
+                (
+                    1,
+                    I::RefTestNonNull(wasm_encoder::HeapType::Abstract {
+                        shared: false,
+                        ty: wasm_encoder::AbstractHeapType::I31,
+                    }),
+                ),
+                (2, I::RefIsNull),
+            ] {
+                function
+                    .instruction(&I::LocalGet(0))
+                    .instruction(&predicate)
+                    .instruction(&I::If(wasm_encoder::BlockType::Empty))
+                    .instruction(&I::GlobalGet(self.global_base + bin + offset))
+                    .instruction(&I::I64Const(1))
+                    .instruction(&I::I64Add)
+                    .instruction(&I::GlobalSet(self.global_base + bin + offset))
+                    .instruction(&I::End);
+            }
+        }
         if let Some((bin, operation)) = arithmetic_bin {
             let number_type = self.number_type.expect("validated Number type name");
             for operand in 0..2 {
