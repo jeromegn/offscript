@@ -51,7 +51,16 @@ if (typeof SharedArrayBuffer === 'function') {
 var resizable = new ArrayBuffer(1 << 19, { maxByteLength: 1 << 20 });
 if (typeof resizable.resize === 'function') {
     var tracking = new Int32Array(resizable), fixed = new Int32Array(resizable, 4, 8);
+    var fixedLarge = new Int32Array(resizable, 4, ((1 << 19) - 4) / 4);
+    put(fixedLarge, 65536, 21); check(tracking[65537], 21, 'large fixed alias');
     put(tracking, 4, 17); check(fixed[3], 17, 'tracking store');
+    put(tracking, 1, 23);
+    resizable.resize(256);
+    put(fixedLarge, 0, 22);
+    check(fixedLarge[0], undefined, 'large fixed out of bounds');
+    check(tracking[1], 23, 'out of bounds fixed view leaves buffer alone');
+    resizable.resize(1 << 19);
+    put(fixedLarge, 65536, 24); check(tracking[65537], 24, 'large fixed regrow');
     resizable.resize(0);
     put(tracking, 0, 18); put(fixed, 0, 19);
     check(tracking[0], undefined, 'tracking shrink');
