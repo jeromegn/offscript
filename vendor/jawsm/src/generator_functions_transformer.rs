@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use tarnik_ast::{
     cursor::InstructionsCursor, FunctionKey, IndexMap, InstructionsList, Nullable, VecDebug,
-    WasmType, WatFunction, WatInstruction as W, WatModule,
+    StructField, WasmType, WatFunction, WatInstruction as W, WatModule,
 };
 use velcro::vec;
 
@@ -72,6 +72,26 @@ fn replace_returns(cursor: &mut InstructionsCursor) {
     }
 }
 
+fn local_uses(code: &[W], reads: &mut std::collections::HashSet<String>, writes: &mut std::collections::HashSet<String>) {
+    for op in code {
+        match op {
+            W::LocalGet(name) => { reads.insert(name.to_string()); }
+            W::LocalSet(name) | W::LocalTee(name) => { writes.insert(name.to_string()); }
+            W::Block { instructions, .. } | W::Loop { instructions, .. } => local_uses(&instructions.borrow(), reads, writes),
+            W::If { then, r#else } => {
+                local_uses(&then.borrow(), reads, writes);
+                if let Some(arm) = r#else { local_uses(&arm.borrow(), reads, writes); }
+            }
+            W::Try { try_block, catches, catch_all } => {
+                local_uses(&try_block.borrow(), reads, writes);
+                for (_, arm) in catches { local_uses(&arm.borrow(), reads, writes); }
+                if let Some(arm) = catch_all { local_uses(&arm.borrow(), reads, writes); }
+            }
+            _ => {}
+        }
+    }
+}
+
 // TODO: what do we do here?
 // We have to return a generator instance here. It has to keep the callback function inside.
 // When someone calls next, it should call the function until it yields. Yield will be return
@@ -116,15 +136,52 @@ fn transform_generator_function(
     while cursor.next().is_some() {}
     let end = cursor.current_position();
 
+    // Binding optimization runs before the coroutine split. Values prepared
+    // before arguments_declared must survive until the first next(), just as
+    // later suspensions save their locals. Capture only initialized locals
+    // read by the body; the scope itself travels through Function.scope.
+    let source = cursor.current_function().body.borrow();
+    let mut reads = std::collections::HashSet::new();
+    let mut initialized = std::collections::HashSet::new();
+    local_uses(&source[start..], &mut reads, &mut Default::default());
+    local_uses(&source[..start], &mut Default::default(), &mut initialized);
+    let owns_scope = initialized.contains("$scope");
+    let mut fields: Vec<StructField> = function.locals.iter()
+        .filter(|(name, _)| name.as_str() != "$scope" && initialized.contains(name.as_str()) && reads.contains(name.as_str()))
+        .map(|(name, ty)| StructField { name: Some(name.clone()), ty: ty.clone(), mutable: false })
+        .collect();
+    drop(source);
+    let initial_type = format!("${callback_name}-initial");
+    let mut initial_value = vec![W::local_get("$this")];
+    let mut initial_restore = vec![];
+    if !fields.is_empty() {
+        for (name, ty) in &cursor.current_function().params {
+            let name = name.as_ref().unwrap();
+            if name == "$this" || reads.contains(name.as_str()) {
+                fields.push(StructField { name: Some(name.clone()), ty: ty.clone(), mutable: false });
+            }
+        }
+        initial_value = fields.iter().map(|field| W::local_get(field.name.clone().unwrap())).collect();
+        initial_value.push(W::struct_new(&initial_type));
+        // Restore the source receiver last: it currently carries this packet.
+        for field in fields.iter().filter(|f| f.name.as_ref().unwrap() != "$this")
+            .chain(fields.iter().filter(|f| f.name.as_ref().unwrap() == "$this")) {
+            let name = field.name.as_ref().unwrap();
+            initial_restore.extend([W::local_get("$this"), W::ref_cast(WasmType::r#ref(&initial_type)),
+                W::struct_get(&initial_type, name), W::local_set(name)]);
+        }
+        cursor.module_mut().add_type(&initial_type, WasmType::Struct(fields));
+    }
+
     let new_generator_instructions = vec![
-        W::local_get("$scope"),
+        W::local_get(if owns_scope { "$scope" } else { "$parentScope" }),
         W::ref_func(format!("${callback_name}")),
         // The callback is resumed later through call_function with a null
         // receiver, which selects the function's captured receiver. Preserve
         // the generator invocation's already-normalized `this` here so that
         // strict and sloppy generator bodies observe the same receiver after
         // every suspension.
-        W::local_get("$this"),
+        ..initial_value,
         W::call("$new_function"),
         W::global_get("$current_home_object"),
         W::call("$fs_set_function_execution_context"),
@@ -149,6 +206,7 @@ fn transform_generator_function(
             W::local_set(name),
         ]);
     }
+    callback_body.extend(initial_restore);
     callback_body.extend(old_body);
     // if nothing was returned, return an empty generator result
     callback_body.push(W::return_call("$empty_generator_callback"));

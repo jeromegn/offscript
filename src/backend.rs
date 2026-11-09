@@ -648,15 +648,13 @@ fn finish_partition(
     });
     let binding_phase = crate::timings::phase("lexical locals and bindings");
     let binding_stats = options.optimize_bindings.then(|| {
-        // Native HTTP continuations spill Wasm locals into their GC frame.
-        // Legacy async/generator lowering still requires lexical-scope storage.
+        // Native async and generator continuations preserve binding locals.
+        // Only legacy async lowering still requires lexical-scope storage.
         let native_async = module.get_function("fs_http_async_start").is_some();
         let suspended = translator
             .async_functions
             .iter()
             .filter(|_| !native_async)
-            .chain(&translator.generator_functions)
-            .chain(&translator.async_generator_functions)
             .cloned()
             .collect();
         if crate::binding_report::enabled() {
