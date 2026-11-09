@@ -16,14 +16,23 @@ State layout is 768 bytes, including existing test counters). It survives
 independent script links, avoids a repeated Wasmtime global lookup, and does
 not set the ordinary script threshold. Already tiered scripts keep their policy.
 
-The default dynamic threshold is 1000; `FERROSCRIPT_TIER_THRESHOLD=2`, `inf`
-or `0` selects an early promotion, interpretation only or eager compilation.
-An already tiered script keeps its own threshold. Hot functions use the
+The default dynamic threshold is 1000; `FERROSCRIPT_EVAL_TIER_THRESHOLD=2`,
+`inf` or `0` selects early promotion, interpretation only or eager dynamic
+compilation while ordinary scripts keep their selected policy. The existing
+`FERROSCRIPT_TIER_THRESHOLD` retains its global meaning: setting it also forces
+ordinary-script tiering. It supplies the dynamic threshold when the eval-only
+control is absent. An already tiered script keeps its own threshold. Hot functions use the
 [managed background workers](tier0-background-tierup.md); the existing
 `FERROSCRIPT_TIER_ASYNC=0` diagnostic selects synchronous promotion. Pools
 start on the first hot request, hold at most the existing bounded queue and
 in-flight jobs, and are dropped with the Store. Pending compiles are drained
 at the CLI turn boundary. There is no on-stack replacement.
+
+The eval-only threshold is read once when enabling a Store and kept in its
+existing four-byte optional field. It adds no per-eval conversion or retained
+representation. The focused Rust policy check and seven CLI semantic fixtures
+pass with the independent control at 2 and inf; 0 uses native dynamic code and
+an invalid value reports the named configuration error. No unit format changes.
 
 Expected benefit: avoid frontend/native emission, Wasmtime compilation and
 native-code retention for eval bodies that never become hot, especially the
