@@ -342,6 +342,53 @@ mod tests {
     use super::*;
 
     #[test]
+    fn small_string_append_reuses_padding_without_more_live_storage() {
+        for optimize_strings in [false, true] {
+            let artifact = crate::compile_javascript_with_options("", crate::JavascriptOptions {
+                optimize_strings, ..Default::default()
+            }).unwrap();
+            let mut wat = artifact.wat;
+            wat.insert_str(wat.rfind(')').unwrap(), r#"
+                (global $test_text (mut (ref null $String)) (ref.null $String))
+                (func (export "append") (param $code i32) (param $length i32)
+                    (local $unit (ref null $String)) (local $i i32)
+                    local.get $code call $fs_char_string local.tee $unit global.set $test_text
+                    i32.const 1 local.set $i
+                    loop $again
+                        global.get $test_text local.get $unit call $fs_string_concat global.set $test_text
+                        local.get $i i32.const 1 i32.add local.tee $i local.get $length i32.lt_u br_if $again
+                    end)
+                (func (export "exact") (param $wide i32) (param $length i32)
+                    local.get $length local.get $wide call $fs_string_alloc
+                    local.get $length i32.const 0 call $fs_string_wrap global.set $test_text)
+            "#);
+            let wat = wasmprinter::print_bytes(wat::parse_str(wat).unwrap()).unwrap();
+            let engine = host::engine(false).unwrap();
+            let module = Module::new(&engine, instrument_allocations(&wat)).unwrap();
+            let (mut store, instance) = host::initialize(&engine, &module, false).unwrap();
+            let append = instance.get_typed_func::<(i32, i32), ()>(&mut store, "append").unwrap();
+            let exact = instance.get_typed_func::<(i32, i32), ()>(&mut store, "exact").unwrap();
+            let counter = instance.get_global(&mut store, "ferroscript.allocations").unwrap();
+            let before = counter.get(&mut store).i64().unwrap();
+            append.call(&mut store, (65, 64)).unwrap();
+            let allocations = counter.get(&mut store).i64().unwrap() - before;
+            assert!(allocations < 80, "64-unit builder: {allocations} allocations");
+            println!("64-unit append strings={optimize_strings}: {allocations} allocations");
+            for length in [2, 3, 4, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64] {
+                for code in [65, 233, 256, 0xd800] {
+                    exact.call(&mut store, ((code >= 256) as i32, length)).unwrap();
+                    store.gc(None).unwrap();
+                    let exact_bytes = store.gc_heap_allocated_bytes();
+                    append.call(&mut store, (code, length)).unwrap();
+                    store.gc(None).unwrap();
+                    assert!(store.gc_heap_allocated_bytes() <= exact_bytes,
+                        "strings={optimize_strings}, length={length}, code={code}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn freezing_dense_arrays_has_constant_gc_allocation_count() {
         let artifact = crate::compile_javascript("").unwrap();
         let mut wat = artifact.wat;

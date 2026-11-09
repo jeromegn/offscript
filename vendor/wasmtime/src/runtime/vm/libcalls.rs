@@ -524,7 +524,11 @@ fn gc_alloc_raw(
     // Fast path: when the GC store already exists, try to allocate directly to
     // skip the async/fiber machinery.
     let opaque = store.store_opaque_mut();
-    if let Some(gc_store) = opaque.try_gc_store_mut() {
+    // Ferroscript: unless the collector asks for a collection first.
+    let due = opaque
+        .try_gc_store_mut()
+        .is_some_and(|gc_store| gc_store.gc_heap.collection_due());
+    if !due && let Some(gc_store) = opaque.try_gc_store_mut() {
         if let Ok(gc_ref) = gc_store.alloc_raw(header, layout)? {
             let raw = gc_store.expose_gc_ref_to_wasm(gc_ref)?;
             return Ok(raw);
@@ -533,6 +537,9 @@ fn gc_alloc_raw(
 
     let (mut limiter, store) = store.resource_limiter_and_store_opaque();
     block_on!(store, async |store, asyncness| {
+        if due {
+            store.gc(limiter.as_mut(), None, None, asyncness).await?;
+        }
         let gc_ref = store
             .retry_after_gc_async(limiter.as_mut(), (), asyncness, |store, ()| {
                 store

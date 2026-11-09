@@ -112,6 +112,7 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
         let body = module.get_function_by_key_unchecked(key).body.clone();
         visit(module, &body, &mut counts, Some(&pool));
     }
+    memory_kind(module);
     // Use the dynamic primitive representation for indexed ASCII characters:
     // charCodeAt/to_string can then read them without allocating a converted
     // String plus backing array on every access. These private arrays are only
@@ -187,8 +188,83 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
     Ok(())
 }
 
+/// Scan complete groups of four UTF-16 units with one linear-memory load.
+/// This creates no wrappers or decoded representation. The scalar tail keeps
+/// short strings and the last memory page safe without an over-read.
+fn memory_kind(module: &mut WatModule) {
+    if module.is_frozen("fs_memory_kind") { return; }
+    let Some(helper) = module.get_function_mut("fs_memory_kind") else { return; };
+    helper.add_local_exact("$fs_chunk", T::I64);
+    helper.add_local_exact("$fs_units", T::I64);
+    helper.set_body(vec![W::Identifier(crate::allocator::flat_body(r#"
+        local.get $length i32.const 4 i32.ge_s
+        if
+            loop $fs_chunks
+                local.get $offset local.get $i i32.const 1 i32.shl i32.add
+                i64.load align=2 local.tee $fs_chunk
+                i64.const -71777214294589696 i64.and i64.eqz
+                i32.eqz if i32.const 2 return end
+                local.get $fs_units local.get $fs_chunk i64.or local.set $fs_units
+                local.get $i i32.const 4 i32.add local.tee $i
+                local.get $length i32.const 4 i32.sub i32.le_s br_if $fs_chunks
+            end
+            local.get $fs_units local.get $fs_units i64.const 32 i64.shr_u i64.or
+            i32.wrap_i64 local.tee $bits
+            local.get $bits i32.const 16 i32.shr_u i32.or i32.const 128 i32.and
+            local.set $bits
+        end
+        block $fs_done
+            loop $fs_tail
+                local.get $i local.get $length i32.ge_s br_if $fs_done
+                local.get $offset local.get $i i32.const 1 i32.shl i32.add
+                i32.load16_u local.tee $code
+                i32.const 256 i32.ge_u if i32.const 2 return end
+                local.get $bits local.get $code i32.or local.set $bits
+                local.get $i i32.const 1 i32.add local.set $i br $fs_tail
+            end
+        end
+        local.get $bits i32.const 128 i32.ge_u
+    "#))]);
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn memory_kind_scans_utf16_chunks_without_reading_past_the_tail() {
+        for optimize_strings in [false, true] {
+            let artifact = crate::compile_javascript_with_options("", crate::JavascriptOptions {
+                optimize_strings, ..Default::default()
+            }).unwrap();
+            let mut wat = artifact.wat;
+            wat.insert_str(wat.rfind(')').unwrap(), r#"
+                (export "test_memory" (memory $memory))
+                (export "test_kind" (func $fs_memory_kind))
+            "#);
+            let engine = crate::host::engine(false).unwrap();
+            let module = wasmtime::Module::new(&engine, wat::parse_str(wat).unwrap()).unwrap();
+            let (mut store, instance) = crate::host::initialize(&engine, &module, false).unwrap();
+            let memory = instance.get_memory(&mut store, "test_memory").unwrap();
+            let kind = instance.get_typed_func::<(i32, i32), i32>(&mut store, "test_kind").unwrap();
+            let end = memory.data_size(&store);
+            // Place every tail at the memory boundary, where an extra load
+            // would trap. Include every unit position within a chunk.
+            for length in 0..17 {
+                for position in 0..length.max(1) {
+                    for code in [0u16, 65, 127, 128, 255, 256, 0xd800, 0xdfff, 0xffff] {
+                        let at = end - length * 2;
+                        let mut units = vec![65u16; length];
+                        if length != 0 { units[position] = code; }
+                        let bytes: Vec<_> = units.iter().flat_map(|unit| unit.to_le_bytes()).collect();
+                        memory.write(&mut store, at, &bytes).unwrap();
+                        let expected = if length == 0 || code < 128 { 0 } else if code < 256 { 1 } else { 2 };
+                        assert_eq!(kind.call(&mut store, (at as i32, length as i32)).unwrap(), expected,
+                            "strings={optimize_strings}, length={length}, position={position}, code={code}");
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn ascii_literal_conversion_reuses_primitives_without_allocating() {
         for optimize_strings in [false, true] {
