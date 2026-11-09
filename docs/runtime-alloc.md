@@ -22,7 +22,9 @@ reads, SameValue, holder identity, deletion and CreateDataProperty behavior.
 A cached SameValue result is safe across recursion because only containers
 recurse, and their node identity does not change when their children mutate.
 
-The input is rooted by the records through reentrant parses and parser errors.
+The shared input remains rooted for the active reviver walk, including after
+reentrant parses or nested parser errors. A large ToString-produced input may
+therefore live longer than its eager token copies did.
 No cache or permanent root is added. Normal return or exception releases the
 walk and its tree. Returned source substrings use the existing copy/view rule
 (at most 4x retained units for long views); tiny contexts cannot retain arbitrary
@@ -47,10 +49,13 @@ in manifest.json; the stale `before` receipt is excluded.
 | app-functional | 15.15 | 15.21 | 15.15 |
 | tooling-uglify | 34.79 | 35.20 | 35.11 |
 | octane-gbemu | 21.29 | 21.30 | 21.26 |
+| octane-mandreel | 43.16 | 43.11 | 42.19 |
 | octane-typescript | 90.41 | 90.73 | 90.39 |
 | page | 34.43 | 34.40 | 34.39 |
 
-App-json saves 17.97 MiB warm (25.8%) and 17.43 MiB cold
+Empty-control private peaks are 3.31 / 2.85 MiB (before / after); subtracting
+them gives app-json incremental private 66.33 -> 48.82 MiB (-17.50 MiB).
+App-json saves 17.97 MiB raw warm (25.8%) and 17.43 MiB cold
 (80.34 -> 62.91 MiB). Against supplied main, warm saves 12.83 MiB.
 GC capacity/residency falls 63.81 -> 46.38 MiB; peak post-GC occupancy
 51.76 -> 41.76 MiB. Collections increase 304 -> 476 with the smaller heap.
@@ -73,6 +78,7 @@ Three warm counts per kernel, same binaries and fixed work; process instructions
 | page | 0.341367 | 0.343024 | +0.485% | +0.779% |
 | startup | 0.026156 | 0.026203 | +0.181% | +0.117% |
 
+Page median faults: 7,327 -> 7,243; startup: 1,066 -> 1,043.
 Runtime text remains 8,597,504 B; cwasm 12,277,744 -> 12,279,536 B
 (+0.015%); Wasm 1,575,962 -> 1,580,934 B (+0.315%). Changes in unrelated
 kernels can reflect code layout; only the JSON memory result is the targeted win.
@@ -80,12 +86,20 @@ kernels can reflect code layout; only the JSON memory result is the targeted win
 ## Correctness and audit
 
 All seven JSON scripts pass directly with the final ready-runtime release CLI.
-All seven application workload digests match baseline/main. Cold app-json's
+All eight application workload digests match baseline/main. Cold app-json's
 six digests also match. Focused whole-module regression run: 14 variants pass
 (default and unoptimized), including retained contexts, reentry, parser errors,
 exact byte/wide/escaped source, negative zero, duplicate keys, mutation,
 replacement/deletion, root primitives, holder identity and inherited getters.
-Further library/corpus and allocation census results are pending.
+The 1,000-record reviver probe (5,001 tracked values, 1,000 retained public
+contexts) drops 121,349 -> 116,350 allocation operators (-4.12%). After a full
+GC, live data is 933,072 -> 933,208 B (+136 B / four objects); no private
+parse nodes remain. This small retained-data control is not a resident-memory
+win. 474 library tests pass, 22 ignored. Threshold-2 encode-checked and
+threshold-inf independently linked corpus selections each pass 14 cases;
+the former records 150 interpreter entries and 15 compilations. Remaining
+already-built checks used a blocking wait on the existing unit.0 lock, with
+the same 8 GiB/four-thread scope limit, to avoid polling-slot starvation.
 
 No Test262, merge, rebase, stash or push. agents.py check and diff checks pass.
 
@@ -101,3 +115,5 @@ linear memory and cold compilation are separate from this GC record change.
 Receipts: target/runtime-loop-work/private-s2/{manifest.json,measure.py,
 trial/,after/,main/,cold-results.json,cli-correctness.json,*census*.log};
 private-s2-{current,after}-gate/results.json and their precompiled runtime images.
+Final checks: private-s2/{js-final,tier0-final,independent-final,lib-final}.log;
+Mandreel controls: private-s2/{current,after,main}-mandreel/.

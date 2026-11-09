@@ -145,12 +145,14 @@ three warm private samples, three source-cold samples, CPUs 20–29; shared host
 | Peak post-GC occupied, MiB | 51.76 | 41.76 | not sampled |
 | Warm process instructions, G | 54.240093 | 54.354796 | 55.679478 |
 
+Empty-control subtraction gives incremental app-json private 66.33 ->
+48.82 MiB (-17.50 MiB); the empty samples are 3.31 / 2.85 MiB.
 Warm private falls 17.97 MiB (25.8%) against this session and 12.83 MiB
 against supplied main. Cold falls 17.43 MiB. Instructions cost 0.21% against
 the session and improve 2.38% against main. Collections increase 304 -> 476
 with the smaller heap; this is an observed cost, not a collector change.
-Other target medians change by less than 0.42 MiB. All seven application
+Other target medians change by less than 0.42 MiB. All eight application
 benchmark digests match baseline/main, including cold app-json repeats.
 Zoo/page/startup evidence and correctness are in runtime-alloc.md.
-Receipts: target/runtime-loop-work/private-s2/{manifest,results via label
-subdirectories,cold-results}.json and private-s2-{current,after}-gate/.
+Receipts: target/runtime-loop-work/private-s2/manifest.json, label-specific
+results.json files, cold-results.json and private-s2-{current,after}-gate/.
