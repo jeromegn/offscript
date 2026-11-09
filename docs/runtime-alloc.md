@@ -16,6 +16,15 @@ allocation bucket. 10k held matches remove 10k allocations / 240–320k live byt
 cases pass; iteration RSS rises despite lower faults, so no process RSS win is
 claimed. Artifacts: alloc-small-slices, alloc-small-slice-{probes,census}.
 
+Interned names reuse strings within the exact-copy allocation bucket. At 10k
+held objects: six-unit keys save 20k allocations / 560k live bytes; 71-unit
+views save 20k / 1.2M. Matrix -0.00096%; native size unchanged. Five repeats:
+71-unit ASCII -0.25%, wide +2.35%; 127-unit wide -16.64%. Matching faults
+-28–50%; nonmatches +0.3–0.5% instructions. GC host work accounts for the
+wide-71 tradeoff; no blanket speed claim. Expanded JS variants and six
+independent inf cases pass. Artifacts: alloc-intern-{padding,long-probes,repeat,
+long-census,census,profiles}.
+
 ## Delivered
 
 * 4d2fe2da: initialize small application array literals once after evaluating

@@ -22567,13 +22567,18 @@ pub fn generate_module() -> WatModule {
             return String { data: chars, info: 0, length: length };
         }
 
-        // `text` itself when its array holds just its units, otherwise an
-        // exact copy, for strings that are kept long-term.
+        // Keep long-lived names within the physical size of an exact copy.
+        // Padding and a slice's small prefix need not cause another array
+        // and wrapper allocation when both arrays occupy the same GC bucket.
         fn fs_string_compact(text: String) -> String {
             let data: anyref = fs_string_flat(text);
             let start: i32 = text.info & FS_STRING_START;
             let length: i32 = text.length;
-            if start == 0 && fs_units_capacity(data) == length { return text; }
+            let capacity: i32 = fs_units_capacity(data);
+            if start == 0 && capacity == length { return text; }
+            let padding: i32 = 7;
+            if ref_test!(data, StringChars) { padding = 3; }
+            if capacity <= ((length + padding) & (0 - padding - 1)) { return text; }
             let output: anyref = fs_string_alloc(length, ref_test!(data, StringChars));
             fs_string_write(output, 0, text, 0, length);
             return fs_string_wrap(output, length, (text.info & FS_STRING_ASCII) != 0 && ref_test!(data, StringBytes));

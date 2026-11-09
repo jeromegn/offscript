@@ -851,3 +851,18 @@ removes 18 allocations with unchanged live bytes. Iteration process RSS rises
 ~4–5 MiB despite lower faults; this is not evidence of a whole-process RSS win.
 Native text/cwasm sizes are unchanged; portable Wasm +41 B. Six threshold-2
 encode-checked cases pass (18 interpreter entries, six compiled bodies).
+
+Interned-name follow-up: fs_string_compact reuses a padded/view string when
+its backing occupies the same GC allocation bucket as an exact copy; exact
+strings retain their previous early return. alloc-intern-padding versus
+alloc-small-slices: matrix -0.00096%, native text/cwasm unchanged, raw Wasm
++42 B. Whole-module 10k held objects with padded six-unit names remove 20k
+allocations / 560k live bytes; 71-unit view names remove 20k / 1.2M live bytes.
+Normal CLI names above 64 units exercise the same map-local interner. Five
+counts at 50k objects: ASCII 71 units -0.25%, wide 71 units +2.35%, wide 127
+units -16.64%. Matching faults fall 28–50%; adjacent nonmatching cases add
+0.3–0.5% instructions. Samples attribute the wide-71 regression to GC host
+work (+27M sampled) despite lower guest work (-19M); heap policy cliffs remain.
+Splay/binarytrees/page allocation totals are unchanged by this helper change;
+page live bytes +8 B. Expanded whole-module regressions pass both variants;
+six independently linked inf cases pass. No new cache, root or larger backing.
