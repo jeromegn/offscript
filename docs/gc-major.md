@@ -96,6 +96,24 @@ unseen part: `alloc_raw` was 2.9% of incremental splay's cycles.
 70.56 to 70.86G down to 69.44G instructions (-1.6%); the default path is
 unchanged.
 
+## Step 6: estimate survival before a nursery retry (implemented)
+
+A scheduled retry (step 2) of a stopped nursery in a swept heap no longer
+decides to compact up front: it marks with sweeping allowed, then counts
+the marked share of the last `NURSERY_BYTES` (4 MiB) allocated, walking
+the free runs back from the bump pointer (`Holes::recent_survival`,
+`marked_granules`). Above `SURVIVAL_LIMIT_PERCENT` it sweeps and the
+nursery stays stopped (`retries_skipped` counter; the retry wait does not
+double); otherwise it compacts and reruns the nursery as before. An
+incremental final always retries (allocate-black marks every new object).
+Splay fixed: all 5 steady-state retries skipped, 60.7/60.97G to
+60.16/59.86G instructions (-1.3%), longest steady-state pause about 60 ms
+instead of 86 to 101 ms, RMS 59.7k/67.4k to 45.7k/50.9k (unlocked);
+binarytrees 27.04G to 26.90G; earley-boyer unchanged (no sweeps). Zoo
+splay.js, 4 locked runs each: Splay 6136 to 6230, SplayLatency 5922 to
+6410 (+8%, noisy). A phase change to short-lived garbage still restarts
+the nursery (target/gcm/t/phase.js).
+
 ## Why incremental marking stays opt-in (measured 2026-11-09)
 
 Zoo splay.js, locked CPU 15: incremental Splay about -15%, SplayLatency
@@ -126,10 +144,9 @@ under stress and `cargo test --lib` 473 passed (step 5).
 
 ## Remaining costs and next steps
 
-- Nursery retries still compact: default 67 to 76 ms pauses on an unlocked
-  run (sweeps 44 to 50 ms); incremental finals 25 to 45 ms. Running the retry's
-  nursery in a swept heap's top run needs a crossing map built from the
-  mark bitmap and dead objects skipped in card scans.
+- Splay's longest pauses are now its setup compactions while the heap
+  grows (60 to 90 ms at 63 to 256 MiB) and sweeps (45 to 64 ms); a retry
+  that does run the nursery still compacts (incremental finals 25 to 45 ms).
 - Gaps under 4 KiB are lost until a compaction (splay: about 23 MB of
   180 MB free after a sweep).
 - **EarleyBoyer:** the CLI's 4 MiB heap holds about 0.9 MB live, so the
