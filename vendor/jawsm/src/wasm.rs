@@ -32905,17 +32905,27 @@ pub fn generate_module() -> WatModule {
 
         fn fs_compact_store(map: PropertyMap, key: i32, value: anyref) -> i32 {
             if key <= 0 || ref_test!(map.shape, null) || ref_test!(value, AccessorMethod) { return 0; }
-            let slot: i32 = fs_compact_slot(map, key);
-            let values: PropertyValuesArray = map.values;
-            if slot >= 0 {
-                if !ref_test!((map.shape as PropertyShape).attributes, null) {
-                    return fs_compact_define(map, key, value, 7);
-                }
-                values[slot] = value;
-                return 1;
+            let shape: PropertyShape = map.shape as PropertyShape;
+            let next: Nullable<PropertyShape> = shape.transition;
+            // A transition adds a key absent from its parent. Repeated literal
+            // layouts can append directly, without hashing/scanning the parent
+            // and then asking the transition helper for this same child.
+            if !ref_test!(next, null) {
+                if (next as PropertyShape).key != key || ((next as PropertyShape).count >> 7) != 7 { next = null; }
             }
-            let next: Nullable<PropertyShape> = fs_property_transition(map.shape as PropertyShape, key);
-            if ref_test!(next, null) { return 0; }
+            let values: PropertyValuesArray = map.values;
+            if ref_test!(next, null) {
+                let slot: i32 = fs_compact_slot(map, key);
+                if slot >= 0 {
+                    if !ref_test!(shape.attributes, null) {
+                        return fs_compact_define(map, key, value, 7);
+                    }
+                    values[slot] = value;
+                    return 1;
+                }
+                next = fs_property_transition(shape, key);
+                if ref_test!(next, null) { return 0; }
+            }
             // fs_compact_append, inlined: literals and constructors add here.
             let size: i32 = map.size;
             let capacity: i32 = len!(values);
