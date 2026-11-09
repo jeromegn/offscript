@@ -1740,10 +1740,10 @@ struct Marker<'h> {
     starts: &'h mut [u64],
     /// Inside the tracing loops: references whose headers are being
     /// prefetched, marked when `PREFETCH_DEPTH` newer ones follow or the
-    /// loop ends (`prefetching`).
+    /// loop ends (`prefetching`): a ring whose empty entries are 0 (never a
+    /// queued reference), so queueing needs no length.
     fifo: [u32; PREFETCH_DEPTH],
     fifo_head: usize,
-    fifo_len: usize,
     prefetching: bool,
 }
 
@@ -1769,7 +1769,6 @@ impl<'h> Marker<'h> {
             starts,
             fifo: [0; PREFETCH_DEPTH],
             fifo_head: 0,
-            fifo_len: 0,
             prefetching: false,
         }
     }
@@ -1785,23 +1784,22 @@ impl<'h> Marker<'h> {
             use core::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
             _mm_prefetch::<_MM_HINT_T0>(self.heap.base.wrapping_add(r as usize) as *const i8);
         }
-        if self.fifo_len < PREFETCH_DEPTH {
-            self.fifo[(self.fifo_head + self.fifo_len) % PREFETCH_DEPTH] = r;
-            self.fifo_len += 1;
-            return Ok(());
-        }
         let oldest = mem::replace(&mut self.fifo[self.fifo_head], r);
         self.fifo_head = (self.fifo_head + 1) % PREFETCH_DEPTH;
+        if oldest == 0 {
+            return Ok(());
+        }
         self.mark(oldest)
     }
 
     /// Mark every queued reference.
     fn flush(&mut self) -> Result<()> {
-        while self.fifo_len != 0 {
-            let r = self.fifo[self.fifo_head];
+        for _ in 0..PREFETCH_DEPTH {
+            let r = mem::take(&mut self.fifo[self.fifo_head]);
             self.fifo_head = (self.fifo_head + 1) % PREFETCH_DEPTH;
-            self.fifo_len -= 1;
-            self.mark(r)?;
+            if r != 0 {
+                self.mark(r)?;
+            }
         }
         Ok(())
     }
@@ -1860,10 +1858,10 @@ impl<'h> Marker<'h> {
         let mut count = 0u32;
         while traced < budget {
             let Some(at) = self.stack.pop() else {
-                if self.fifo_len == 0 {
+                self.flush()?;
+                if self.stack.is_empty() {
                     return Ok(());
                 }
-                self.flush()?;
                 continue;
             };
             count = count.wrapping_add(1);
@@ -1930,10 +1928,10 @@ impl<'h> Marker<'h> {
         let result = (|| {
             for _ in 0..budget {
                 let Some(at) = self.stack.pop() else {
-                    if self.fifo_len == 0 {
+                    self.flush()?;
+                    if self.stack.is_empty() {
                         return Ok(());
                     }
-                    self.flush()?;
                     continue;
                 };
                 let heap = self.heap;
