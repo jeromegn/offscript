@@ -49,7 +49,9 @@ fn computed(list: &InstructionsListWrapped) -> u8 {
                 integers |= computed(&nested);
             }
         }
-        list.swap(written, read);
+        if written != read {
+            list.swap(written, read);
+        }
         written += 1;
     }
     list.truncate(written);
@@ -101,8 +103,9 @@ fn small_integers(module: &mut WatModule) -> Result<()> {
     );
     // Positive IEEE bits sort like their values. An unsigned comparison with
     // the bits of 256 excludes large values, NaNs, infinities and all negative
-    // values (including -0) before conversion. Truncation then cannot trap;
-    // the bitwise round trip rejects fractions without another NaN/sign test.
+    // values (including -0) before conversion. Saturation matches truncation
+    // throughout this range and needs less native cold code. The bitwise
+    // round trip rejects fractions without another NaN/sign test.
     // Add this after rewriting so the fallback remains a real allocation.
     let mut helper = WatFunction::new("fs_box_number");
     helper.add_param("$value", &T::F64);
@@ -114,7 +117,7 @@ fn small_integers(module: &mut WatModule) -> Result<()> {
         local.get $value i64.reinterpret_f64 local.tee $bits
         i64.const 4643211215818981376 i64.lt_u
         if
-            local.get $value i32.trunc_f64_s local.tee $index
+            local.get $value i32.trunc_sat_f64_s local.tee $index
             f64.convert_i32_s i64.reinterpret_f64 local.get $bits i64.eq
             if global.get $fs_small_numbers local.get $index array.get $fs_small_numbers return end
         end
