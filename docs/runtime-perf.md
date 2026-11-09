@@ -242,8 +242,9 @@ Current family baseline 93c58ece. Runtime and unit caches primed; CPUs 20–29.
 | Change | Before G | After G | Isolated effect |
 | --- | ---: | ---: | ---: |
 | Typed-first int32 reads; split reads remain Array-first | 244.481554 | 240.243458 | -1.734% |
+| Direct boxed Number stores into existing numeric Array cells | 240.243458 | 240.240092 | -0.001% |
 
-Isolated total 244.481554→240.243458G (-1.734%).
+Isolated total 244.481554→240.240092G (-1.735%).
 The lane report contains the refreshed top 50, full matrix, rejected prototypes and validation details.
 No new guest allocations/copies/retained state; no resident-memory claim.
 [Runtime arrays report](runtime-arrays.md).

@@ -246,6 +246,7 @@ fn element_paths(module: &mut WatModule) -> Result<()> {
         store.add_local_exact(name, ty);
     }
     let linear_store = number_store_body("$value");
+    let dense_store = dense_number_store("$value");
     store.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
         "block $fallback
            block $not_array
@@ -256,15 +257,7 @@ fn element_paths(module: &mut WatModule) -> Result<()> {
              local.tee $array struct.get $Array $numbers br_on_null $fallback local.set $numbers
              local.get $index i32.trunc_sat_f64_s local.tee $i
              f64.convert_i32_s local.get $index f64.ne br_if $fallback
-             block $general_array
-               local.get $i local.get $array struct.get $Array $length i32.ge_u br_if $general_array
-               local.get $array struct.get $Array $length_writable i32.const 26 i32.and br_if $general_array
-               local.get $numbers local.get $i array.get $F64Array
-               i64.reinterpret_f64 i64.const 9219994337134247937 i64.eq br_if $general_array
-               local.get $value local.get $value f64.ne
-               if local.get $value call $fs_number_cell local.set $value end
-               local.get $numbers local.get $i local.get $value array.set $F64Array return
-             end
+             {dense_store}
              local.get $i i32.const 2147483647 i32.ge_u br_if $fallback
              local.get $array local.get $i local.get $value call $fs_numbers_store
              if return end
@@ -406,6 +399,22 @@ fn numeric_index_read(module: &mut WatModule) -> Result<()> {
     Ok(())
 }
 
+// A populated numeric Array cell can be written directly when no frozen or
+// callback bookkeeping flags are set. Both boxed and unboxed Number stores use
+// this path; growth, holes and descriptors retain fs_numbers_store's fallback.
+fn dense_number_store(value: &str) -> String {
+    format!(r#"             block $general_array
+               local.get $i local.get $array struct.get $Array $length i32.ge_u br_if $general_array
+               local.get $array struct.get $Array $length_writable i32.const 26 i32.and br_if $general_array
+               local.get $numbers local.get $i array.get $F64Array
+               i64.reinterpret_f64 i64.const 9219994337134247937 i64.eq br_if $general_array
+               local.get {value} local.get {value} f64.ne
+               if local.get {value} call $fs_number_cell local.set {value} end
+               local.get $numbers local.get $i local.get {value} array.set $F64Array return
+             end
+"#)
+}
+
 // Keep boxed and unboxed Number stores on the same bounded linear-buffer path.
 fn store_number_bits() -> (&'static str, String, String) {
     let integer_bits = "local.get $value f64.abs f64.const 9223372036854775808 f64.lt
@@ -485,6 +494,7 @@ fn numeric_index_store(module: &mut WatModule) -> Result<()> {
     store.add_param("$value", &T::Anyref);
     for (name, ty) in [
         ("$array", T::r#ref("$Array")),
+        ("$numbers", T::r#ref("$F64Array")),
         ("$data", T::r#ref("$AnyrefArray")),
         ("$view", T::r#ref("$Uint8ArrayRecord")),
         ("$i", T::I32),
@@ -496,6 +506,7 @@ fn numeric_index_store(module: &mut WatModule) -> Result<()> {
         store.add_local_exact(name, ty);
     }
     let linear_store = number_store_body("$number");
+    let dense_store = dense_number_store("$number");
     store.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
         "block $miss
            block $not_object
@@ -531,13 +542,14 @@ fn numeric_index_store(module: &mut WatModule) -> Result<()> {
            i32.const 2147483647 i32.ge_u br_if $miss
            local.get $i f64.convert_i32_s local.get $index f64.ne br_if $miss
            block $boxed
-             local.get $array struct.get $Array $numbers ref.is_null br_if $boxed
+             local.get $array struct.get $Array $numbers br_on_null $boxed local.set $numbers
              block $not_number
                block $number_case (result (ref $Number))
                  local.get $value br_on_cast $number_case anyref (ref $Number)
                  drop br $not_number
                end
                struct.get $Number $value local.set $number
+               {dense_store}
                local.get $array local.get $i local.get $number call $fs_numbers_store
                if return end
              end
