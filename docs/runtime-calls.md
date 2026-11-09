@@ -58,6 +58,30 @@ prototype/cache mutation, classes, nested bound/proxy constructors, revoked
 proxies, argument forwarding and new.target substitution. New encode-checked
 CLI case passes at thresholds 2 and inf.
 
+## Constructor validation
+
+Successful `fs_require_constructor` validation now has one cast/flag check and
+a frameless return. An immutable function reference tails into the original
+error body; identical failure branches share one copy. Call analysis follows
+that exact cold body, preserving its effects and the previous protocol marks.
+A Rust regression checks both observing and non-observing cold bodies. The
+lazy cache identity includes constructor-guard-cold-exit-v1.
+
+Three warm instruction medians, 100k constructions, versus receiver-dispatch
+commit: ordinary 141.877639 -> 140.687412M (-0.84%, 11.90/call); class
+164.643193 -> 163.449044M (-0.73%, 11.94/call). These include small startup
+variation; unrelated controls differ by <=0.16 instruction/call.
+Guard code: 3,238 -> 148 B; hot frame 112 -> 0 B; cold error code 1,548 B.
+Full matrix 253.800660 -> 253.782961G (-0.0070%, flat): EarleyBoyer -0.27%,
+RayTrace -0.21%, TypeScript -0.03%. Page +0.38% in this adaptive warm run.
+
+Fixed cost: one immutable function reference per runtime instance; native
+text +8,192 B (0.095%), portable Wasm +91 B, serialized image +8,488 B versus
+the previous commit. Inlining the shorter guard expands some runtime callers.
+No per-call allocation, argument copy, object field or growing cache is added.
+Eighteen default/unoptimized focused cases and linked encode checks at 2/inf
+pass. Earlier full library suite: 469 passed, 22 ignored. Final rerun pending.
+
 ## Inherited work and remaining costs
 
 Earlier commits optimized small and wide call/apply forwarding, bound-argument

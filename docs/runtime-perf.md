@@ -643,3 +643,11 @@ constructors, preserving bound/proxy traversal. Warm 100k-construction probes:
 -4.96 instructions/ordinary new; -13.01/class new. Full matrix -0.0031%;
 portable Wasm/native text unchanged. Sixteen focused variants and the new
 encode-checked linked case pass. Details: [runtime-calls.md](runtime-calls.md).
+
+Constructor validation now uses a 148-B frameless guard (formerly 3,238 B and
+112-B frame), with one shared cold error body and exact protocol-effect edges.
+Ordinary/class new save ~12 instructions each. Same-profile matrix -0.0070%;
+EarleyBoyer -0.27%, RayTrace -0.21%. Native text +8 KiB (0.095%) from inlining
+the shorter guard; one fixed immutable function reference/runtime instance.
+Eighteen focused JS variants, both linked encode checks and the protocol-edge
+unit test pass. Details: [runtime-calls.md](runtime-calls.md).

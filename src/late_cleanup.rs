@@ -383,6 +383,7 @@ pub(crate) fn check_markers(module: &WatModule) -> Result<()> {
 
 pub(crate) fn run(module: &mut WatModule) -> Result<Stats> {
     let mut stats = Stats::default();
+    crate::construction::outline_constructor_guard(module);
     // A unit sees the runtime's functions without bodies; a whole module
     // has them, and keeps a marker that is not empty.
     let removable: Vec<&str> = MARKERS

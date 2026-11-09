@@ -281,7 +281,7 @@ fn scan(body: &tarnik_ast::InstructionsListWrapped, index: &HashMap<Name, usize>
                     facts.observes = true;
                 }
             }
-            W::CallRef(signature) => facts.observes |= enters_code(signature),
+            W::CallRef(signature) => reference(signature, index, facts),
             W::CallIndirect { table, signature } => {
                 facts.observes |= enters_code(table) && enters_code(signature)
             }
@@ -304,6 +304,22 @@ fn enters_code(name: &str) -> bool {
         || name == "$fs_throw_type"
         || name == RECEIVER_TYPE
         || name == DEPTH_TYPE)
+}
+
+/// This private signature is used only with an immutable reference to the
+/// constructor guard's original failure body. Preserve its actual effects:
+/// treating the call as unknown needlessly makes callers protocol observers,
+/// while treating every cold failure as pure could miss an observable error.
+fn reference(signature: &str, index: &HashMap<Name, usize>, facts: &mut Facts) {
+    if signature == crate::construction::GUARD_TYPE {
+        if let Some(&callee) = index.get(NameText::new(crate::construction::GUARD_COLD)) {
+            facts.callees.push(callee);
+        } else {
+            facts.observes = true;
+        }
+    } else {
+        facts.observes |= enters_code(signature);
+    }
 }
 
 /// Raw instruction text (`ecmascript::raw` bodies and fragments).
@@ -338,7 +354,11 @@ fn raw(text: &str, index: &HashMap<Name, usize>, imported: &BTreeSet<String>, fa
                 }
             }
             "call_ref" | "return_call_ref" => {
-                facts.observes |= tokens.peek().is_none_or(|name| enters_code(name))
+                if let Some(signature) = tokens.peek() {
+                    reference(signature, index, facts);
+                } else {
+                    facts.observes = true;
+                }
             }
             "call_indirect" | "return_call_indirect" => {
                 // `$table (type $signature)`; either may be absent.
@@ -1331,6 +1351,31 @@ fn children(w: &W, mut f: impl FnMut(&tarnik_ast::InstructionsListWrapped)) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn constructor_guard_reference_preserves_cold_protocol_effects() {
+        for observes in [false, true] {
+            for raw in [false, true] {
+                let mut module = WatModule::new();
+                let mut cold = tarnik_ast::WatFunction::new(crate::construction::GUARD_COLD.trim_start_matches('$'));
+                cold.set_body(if observes {
+                    vec![W::global_get("$current_function"), W::Drop]
+                } else { vec![W::Nop] });
+                module.add_function(cold);
+                let mut guard = tarnik_ast::WatFunction::new("guard");
+                guard.set_body(vec![if raw {
+                    W::Identifier(format!("return_call_ref {}\n", crate::construction::GUARD_TYPE))
+                } else { W::CallRef(crate::construction::GUARD_TYPE.into()) }]);
+                module.add_function(guard);
+                assert_eq!(runtime_observers(&module).contains("$guard"), observes);
+            }
+        }
+        let mut module = WatModule::new();
+        let mut guard = tarnik_ast::WatFunction::new("guard");
+        guard.set_body(vec![W::CallRef(crate::construction::GUARD_TYPE.into())]);
+        module.add_function(guard);
+        assert!(runtime_observers(&module).contains("$guard"));
+    }
 
     #[test]
     fn retained_call_facts_and_creation_locations_match_reference_walks() {

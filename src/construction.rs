@@ -16,8 +16,9 @@
 //! (Every `new` site remembers its constructor's prototype record and
 //! metadata itself: `NewSite` in the runtime, `translate_new`.)
 //!
-//! The helpers and caches are installed only into modules with classes, so
-//! programs without classes compile as before.
+//! Field helpers and caches are installed only into modules with classes.
+//! The shared constructor guard also keeps allocating failures out of its hot
+//! path; independently linked units import that guard from their runtime.
 use tarnik_ast::{
     Global, WasmType, WatFunction, WatInstruction as W, WatModule,
 };
@@ -26,6 +27,70 @@ const INITIAL: &str = "$fs_initial_fields";
 const SHAPE: &str = "$fs_fields_shape";
 const VALUE: &str = "$fs_initial_field";
 const STATE: &str = "$fs_field_state";
+pub(crate) const GUARD_COLD: &str = "$fs_require_constructor_slow";
+pub(crate) const GUARD_TYPE: &str = "$fs_constructor_guard_type";
+
+/// Preserve the original validation/error body behind an indirect cold exit.
+/// Direct calls let Wasmtime inline both allocating error paths into every
+/// successful constructor check, giving it a large frame and GC spills. The
+/// reference keeps that code out of the guard while preserving its exceptions.
+pub(crate) fn outline_constructor_guard(module: &mut WatModule) {
+    const GUARD: &str = "fs_require_constructor";
+    const COLD: &str = "fs_require_constructor_slow";
+    const TYPE: &str = GUARD_TYPE;
+    const REFERENCE: &str = "$fs_constructor_guard_slow";
+    if module.is_frozen(GUARD) || module.get_function(COLD).is_some() { return; }
+    let Some(original) = module.get_function(GUARD) else { return; };
+    if original.params.len() != 1 || original.params[0].1 != WasmType::Anyref
+        || original.results != [WasmType::r#ref("$Function")] { return; }
+    let mut cold = original.clone();
+    cold.name = COLD.into();
+    {
+        let body = original.body.borrow();
+        // Both rejected kinds throw the same error. Keep one copy of that
+        // allocation path rather than moving two copies into the cold body.
+        if let [W::LocalGet(value), W::RefTest(ty), W::I32Eqz, W::If { then, r#else: None }, rest @ ..] = body.as_slice()
+            && original.params[0].0.as_ref() == Some(value)
+            && *ty == WasmType::r#ref("$Function")
+        {
+            let mut branches = rest.iter().filter_map(|instruction| match instruction {
+                W::If { then, r#else: None } => Some(then),
+                _ => None,
+            });
+            if let Some(other) = branches.next()
+                && branches.next().is_none() && *then.borrow() == *other.borrow()
+            {
+                cold.set_body(then.borrow().clone());
+            }
+        }
+    }
+    let mut guard = WatFunction::new(GUARD);
+    guard.add_param("$value", &WasmType::Anyref);
+    guard.add_result(WasmType::r#ref("$Function"));
+    guard.add_local_exact("$function", WasmType::r#ref("$Function"));
+    guard.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
+        "block $slow (result anyref)
+           local.get $value br_on_cast_fail $slow anyref (ref $Function)
+           local.tee $function struct.get $Function $builtin i32.const 2 i32.and
+           if local.get $function br $slow end
+           local.get $function return
+         end
+         global.get {REFERENCE} return_call_ref {TYPE}",
+    ))));
+    module.add_type(TYPE, WasmType::Func {
+        name: None,
+        signature: Box::new(tarnik_ast::Signature {
+            params: vec![(None, WasmType::Anyref)],
+            result: Some(WasmType::r#ref("$Function")),
+        }),
+    });
+    module.globals.insert(REFERENCE.into(), Global {
+        name: REFERENCE.into(), ty: WasmType::r#ref(TYPE), mutable: false,
+        init: vec![W::RefFunc(format!("${COLD}").into())],
+    });
+    module.get_function_mut(GUARD).unwrap().replace(guard);
+    module.add_function(cold);
+}
 
 #[derive(Debug, Default)]
 pub(crate) struct Stats {
