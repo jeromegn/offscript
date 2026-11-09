@@ -111,7 +111,7 @@ pub(super) fn load(store: &FileStore, name: &str) -> Option<Manifest> {
         mapping.discard_resident();
         crate::timings::size(
             "mapped manifest strings",
-            manifest.functions.text.len() + manifest.globals.text.len() + manifest.name_bytes.len()
+            manifest.functions.text.len() + manifest.globals.text.len() + manifest.name_bytes.len() + manifest.call_context.len()
                 + manifest.tables.values().map(|table| table.functions.text.len()).sum::<usize>(),
         );
         return Some(manifest);
@@ -181,6 +181,7 @@ mod tests {
             data_end: 16,
             memory_pages: 1,
             call_observers: BTreeSet::new(),
+            call_context: "$strictness_reader".to_owned().into(),
             non_collecting: BTreeSet::new(),
         };
         let encoded = postcard::to_allocvec(&manifest)?;
@@ -189,6 +190,7 @@ mod tests {
         let loaded = load(&store, file).unwrap();
         assert!(matches!(loaded.functions.text.0, Storage::Mapped { .. }));
         assert!(matches!(loaded.name_bytes.0, Storage::Mapped { .. }));
+        assert!(matches!(loaded.call_context.0, Storage::Mapped { .. }));
         assert!(matches!(loaded.tables["$table"].functions.text.0, Storage::Mapped { .. }));
         assert_eq!(postcard::to_allocvec(&loaded)?, encoded);
         let clone = loaded.clone();

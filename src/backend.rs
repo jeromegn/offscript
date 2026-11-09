@@ -827,7 +827,7 @@ fn finish_partition(
                 .into_iter()
                 .collect();
             time("call protocol", || {
-                crate::call_protocol::mark(&mut module, None, &Default::default(), false, Some(&program))
+                crate::call_protocol::mark(&mut module, None, &Default::default(), None, false, Some(&program))
             })
         })
         .transpose()?;

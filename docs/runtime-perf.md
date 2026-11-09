@@ -1818,3 +1818,13 @@ Large-payload confirmation, binarytrees input 18: two ready-runtime/warm-unit
 counts per own fast binary, CPUs 27/28: 73.574296 -> 72.754292G instructions
 (-1.115%). Allocation layout/policy stays unchanged. Receipts:
 alloc-s6-binarytrees18-{before,after}.
+
+## Call lane: source strictness independence
+
+Source closures can reuse AGNOSTIC after a transitive context proof. Known-count
+200k-call drivers save 58.0–58.1 instructions/cross-strictness identity, receiver
+or closure-factory call; nested getter drivers save 87.0. Caller contexts remain
+for nested dispatch loops; write/arithmetic/wide controls are flat. Context names
+are mapped manifest text and borrowed only while compiling units. Native runtime
+text is unchanged; portable Wasm +44 B. The policy matrix is flat (+0.0127%);
+final batch metrics and receipts are in [runtime-calls.md](runtime-calls.md).
