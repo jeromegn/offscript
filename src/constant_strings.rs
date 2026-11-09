@@ -1,6 +1,7 @@
 //! Bounded sharing of immutable string primitives, including ASCII indexing.
-//! Mutable String/Object wrappers are never pooled. StaticString fields are
-//! immutable and point into the same constant data used by ordinary literals.
+//! Boxed String objects remain independent. Shared flat primitives never own
+//! spare capacity or ropes, so internal flattening/append mutation cannot change
+//! them. StaticString fields point into the ordinary immutable constant data.
 use anyhow::{Result, ensure};
 use std::collections::BTreeMap;
 use tarnik_ast::{
@@ -162,6 +163,10 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
     if module.is_frozen("convert_static_string_to_string") {
         return Ok(());
     }
+    // Empty templates can reuse the flat primitive already rooted for literal
+    // conversion. Keep the ordinary constructor and bootstrap paths unchanged.
+    let template = module.get_function("fs_template_concat").unwrap().body.clone();
+    empty_template_results(module, &template);
     // Converting a literal to the dynamic primitive representation must not
     // create a fresh pair of GC objects for common punctuation/empty strings.
     // The existing character pool covers these without a growing literal cache.
@@ -186,6 +191,18 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
         if global.get $fs_ascii_strings local.get $code array.get $fs_ascii_strings return end
     "#)));
     Ok(())
+}
+
+fn empty_template_results(module: &WatModule, list: &InstructionsListWrapped) {
+    rewrite_list(module, list, &mut |_, instruction| {
+        if matches!(&instruction, W::Call(name) if name == "$create_empty_string") {
+            return Some(W::global_get("$fs_empty_string"));
+        }
+        for nested in nested_lists(&instruction) {
+            empty_template_results(module, &nested);
+        }
+        Some(instruction)
+    });
 }
 
 /// Scan complete groups of four UTF-16 units with one linear-memory load.
@@ -229,6 +246,33 @@ fn memory_kind(module: &mut WatModule) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn empty_templates_reuse_the_existing_primitive_pool() {
+        for optimize_strings in [false, true] {
+            let artifact = crate::compile_javascript_with_options("", crate::JavascriptOptions {
+                optimize_strings, ..Default::default()
+            }).unwrap();
+            let mut wat = artifact.wat;
+            wat.insert_str(wat.rfind(')').unwrap(), r#"
+                (global $test_parts (ref $JSArgs) (array.new_fixed $JSArgs 0))
+                (func (export "empty") (result i32)
+                    global.get $test_parts call $fs_template_concat
+                    global.get $test_parts call $fs_template_concat ref.eq)
+            "#);
+            let engine = crate::host::engine(false).unwrap();
+            let module = wasmtime::Module::new(&engine, crate::benchmark::instrument_allocations(&wat)).unwrap();
+            let (mut store, instance) = crate::host::initialize(&engine, &module, false).unwrap();
+            let empty = instance.get_typed_func::<(), i32>(&mut store, "empty").unwrap();
+            let counter = instance.get_global(&mut store, "ferroscript.allocations").unwrap();
+            for _ in 0..3 {
+                let before = counter.get(&mut store).i64().unwrap();
+                assert_eq!(empty.call(&mut store, ()).unwrap(), i32::from(optimize_strings));
+                assert_eq!(counter.get(&mut store).i64().unwrap() - before, if optimize_strings { 0 } else { 2 });
+                store.gc(None).unwrap();
+            }
+        }
+    }
+
     #[test]
     fn memory_kind_scans_utf16_chunks_without_reading_past_the_tail() {
         for optimize_strings in [false, true] {
