@@ -158,8 +158,12 @@ impl<'a> Script<'a> {
         if !catalog.classes.is_empty() { eager_class_defaults(&mut translator.module); }
         let metadata = metadata(translator, source_info, catalog, 0, None, Some(&self.program), self.retain_source, shown.map(|shown| (shown.at, shown.inserted)));
         let dynamic = catalog.scopes.iter().any(|s| s.dynamic);
-        let non_global = (!dynamic && !translator.eval_code).then(|| catalog.non_global_names()
+        // A direct eval inside a function keeps only that function's subtree
+        // on scope walks (jawsm `eval_subtrees`); the rest of the script still
+        // resolves its global names at the global environment.
+        let non_global = (catalog.global_resolution() && !translator.eval_code).then(|| catalog.non_global_names()
             .map(|name| translator.interner.get_or_intern(name)).collect());
+        translator.eval_subtrees = non_global.is_some() && catalog.nested_direct_eval();
         let undefined_constant = !dynamic && !translator.eval_code && !catalog.bindings.iter().any(|b| catalog.name(b.name) == "undefined");
         let builder = oxc_ast::builder::AstBuilder::new(arena);
         let body = FunctionBody::new(self.program.span,

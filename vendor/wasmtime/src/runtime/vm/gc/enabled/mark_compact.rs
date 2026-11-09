@@ -1740,10 +1740,10 @@ struct Marker<'h> {
     starts: &'h mut [u64],
     /// Inside the tracing loops: references whose headers are being
     /// prefetched, marked when `PREFETCH_DEPTH` newer ones follow or the
-    /// loop ends (`prefetching`).
+    /// loop ends (`prefetching`): a ring whose empty entries are 0 (never a
+    /// queued reference), so queueing needs no length.
     fifo: [u32; PREFETCH_DEPTH],
     fifo_head: usize,
-    fifo_len: usize,
     prefetching: bool,
 }
 
@@ -1769,7 +1769,6 @@ impl<'h> Marker<'h> {
             starts,
             fifo: [0; PREFETCH_DEPTH],
             fifo_head: 0,
-            fifo_len: 0,
             prefetching: false,
         }
     }
@@ -1785,23 +1784,22 @@ impl<'h> Marker<'h> {
             use core::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
             _mm_prefetch::<_MM_HINT_T0>(self.heap.base.wrapping_add(r as usize) as *const i8);
         }
-        if self.fifo_len < PREFETCH_DEPTH {
-            self.fifo[(self.fifo_head + self.fifo_len) % PREFETCH_DEPTH] = r;
-            self.fifo_len += 1;
-            return Ok(());
-        }
         let oldest = mem::replace(&mut self.fifo[self.fifo_head], r);
         self.fifo_head = (self.fifo_head + 1) % PREFETCH_DEPTH;
+        if oldest == 0 {
+            return Ok(());
+        }
         self.mark(oldest)
     }
 
     /// Mark every queued reference.
     fn flush(&mut self) -> Result<()> {
-        while self.fifo_len != 0 {
-            let r = self.fifo[self.fifo_head];
+        for _ in 0..PREFETCH_DEPTH {
+            let r = mem::take(&mut self.fifo[self.fifo_head]);
             self.fifo_head = (self.fifo_head + 1) % PREFETCH_DEPTH;
-            self.fifo_len -= 1;
-            self.mark(r)?;
+            if r != 0 {
+                self.mark(r)?;
+            }
         }
         Ok(())
     }
@@ -1860,10 +1858,10 @@ impl<'h> Marker<'h> {
         let mut count = 0u32;
         while traced < budget {
             let Some(at) = self.stack.pop() else {
-                if self.fifo_len == 0 {
+                self.flush()?;
+                if self.stack.is_empty() {
                     return Ok(());
                 }
-                self.flush()?;
                 continue;
             };
             count = count.wrapping_add(1);
@@ -1930,10 +1928,10 @@ impl<'h> Marker<'h> {
         let result = (|| {
             for _ in 0..budget {
                 let Some(at) = self.stack.pop() else {
-                    if self.fifo_len == 0 {
+                    self.flush()?;
+                    if self.stack.is_empty() {
                         return Ok(());
                     }
-                    self.flush()?;
                     continue;
                 };
                 let heap = self.heap;
@@ -2282,6 +2280,27 @@ fn next_marked(live: &[u64], granule: usize) -> Option<usize> {
         bits = *live.get(word)?;
     }
     Some(word * BLOCK_GRANULES + bits.trailing_zeros() as usize)
+}
+
+/// The first marked granule at or after `granule` and before `limit`. A
+/// dirty card's rescan looks only inside the card: the next set bit may be
+/// megabytes of free run away.
+fn next_marked_below(live: &[u64], granule: usize, limit: usize) -> Option<usize> {
+    if granule >= limit {
+        return None;
+    }
+    let mut word = granule / BLOCK_GRANULES;
+    let last = (limit - 1) / BLOCK_GRANULES;
+    let mut bits = *live.get(word)? & (!0u64 << (granule % BLOCK_GRANULES));
+    while bits == 0 {
+        if word >= last {
+            return None;
+        }
+        word += 1;
+        bits = *live.get(word)?;
+    }
+    let found = word * BLOCK_GRANULES + bits.trailing_zeros() as usize;
+    (found < limit).then_some(found)
 }
 
 /// The first unmarked granule at or after `granule` (past the bitmap if
@@ -3018,8 +3037,9 @@ fn preclean_cards(
         let low = u32::try_from(card << CARD_SHIFT)?;
         let high = low.saturating_add(CARD_SIZE).min(end);
         let low_granule = (low >> GRANULE_SHIFT) as usize;
+        let high_granule = (high as usize).div_ceil(ALIGN as usize);
         let mut next = prev_marked(marker.starts, low_granule)
-            .or_else(|| next_marked(marker.starts, low_granule));
+            .or_else(|| next_marked_below(marker.starts, low_granule, high_granule));
         while let Some(granule) = next {
             let at = u32::try_from(granule << GRANULE_SHIFT)?;
             if at >= high {
@@ -3031,7 +3051,7 @@ fn preclean_cards(
             {
                 cards.cards(card, card + 1)[0] = 1;
             }
-            next = next_marked(marker.starts, granule + 1);
+            next = next_marked_below(marker.starts, granule + 1, high_granule);
         }
     }
     Ok((cursor, rescanned))
@@ -3119,8 +3139,9 @@ fn rescan_dirty_cards(
         let low = u32::try_from(card << CARD_SHIFT)?;
         let high = low.saturating_add(CARD_SIZE).min(end);
         let low_granule = (low >> GRANULE_SHIFT) as usize;
+        let high_granule = (high as usize).div_ceil(ALIGN as usize);
         let mut next = prev_marked(marker.starts, low_granule)
-            .or_else(|| next_marked(marker.starts, low_granule));
+            .or_else(|| next_marked_below(marker.starts, low_granule, high_granule));
         while let Some(granule) = next {
             let at = u32::try_from(granule << GRANULE_SHIFT)?;
             if at >= high {
@@ -3139,7 +3160,7 @@ fn rescan_dirty_cards(
                     marker,
                 )?;
             }
-            next = next_marked(marker.starts, granule + 1);
+            next = next_marked_below(marker.starts, granule + 1, high_granule);
         }
         card += 1;
     }
