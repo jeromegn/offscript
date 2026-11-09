@@ -61,9 +61,11 @@ fn computed(list: &InstructionsListWrapped) -> u8 {
 fn small_integers(module: &mut WatModule) -> Result<()> {
     // Units retain readable contract bodies for frozen runtime helpers, but
     // never emit them. Only compact an owned runtime definition, once.
-    if !module.is_frozen("fs_bit_or") {
-        if let Some(function) = module.get_function_mut("fs_bit_or") {
-            crate::numeric_helpers::compact_number_guard(function);
+    for name in ["fs_bit_or", "fs_bit_ushr"] {
+        if !module.is_frozen(name) {
+            if let Some(function) = module.get_function_mut(name) {
+                crate::numeric_helpers::compact_number_guard(function);
+            }
         }
     }
     let mut integers = 0;

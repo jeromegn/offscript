@@ -1,6 +1,6 @@
 # Numeric runtime performance
 
-Post-merge fixed-work matrix: **252.528 -> 252.123G instructions (-0.1602%)**.
+Post-merge fixed-work matrix: **252.528 -> 251.987G instructions (-0.2141%)**.
 Same runtime-loop host profile; final release and entry-count matrix remain to be recorded.
 
 | Change | Isolated measurement |
@@ -8,9 +8,10 @@ Same runtime-loop host profile; final release and entry-count matrix remain to b
 | 0ee975f5: entry probe, comparable receipts, queued build-slot wait | exact 200,000 unsigned-shift entries on the known-count driver |
 | 01ba57b8: direct Number comparisons in `>`, `<=`, `>=` | matrix -0.0713%; 34–40 instructions saved/comparison |
 | e7cb4dfe: unsigned zero-shift operand reuse | matrix -0.0520%; zero-shift driver -7.74% (15 instructions/op); nonzero +3.05% (6/op) |
-| Nullable-immediate truthiness guard | matrix -0.0370%; heap values save 2 instructions/branch; undefined costs 6 more |
+| 7334c10e: nullable-immediate truthiness guard | matrix -0.0370%; heap values save 2 instructions/branch; undefined costs 6 more |
+| Direct cast branches for unsigned Number operands | matrix -0.0540%; zero-shift driver saves another 13 instructions/op; nonzero costs 1 more |
 
-Runtime native text +4 KiB; portable Wasm +161 B. Unchanged unsigned operands avoid one 24-byte box outside the small-number pool; no new roots or retained capacity. Native allocation code confirms 0x18 bytes/Number.
+Runtime native text +4 KiB; portable Wasm +176 B. Unchanged unsigned operands avoid one 24-byte box outside the small-number pool; no new roots or retained capacity. Native allocation code confirms 0x18 bytes/Number.
 Non-Numbers keep IsLessThan and its coercion order; IEEE comparisons preserve NaN, infinities and signed zero.
 Both compiler variants pass runtime relations, unsigned identity and truthiness; six direct CLI regressions also pass. Other checks remain queued. No Test262.
 
@@ -85,28 +86,28 @@ Self instructions/share are sampling estimates. Entry counts will be filled from
 
 | Workload | Start G | Current G | Change |
 | --- | ---: | ---: | ---: |
-| box2d | 1.9223 | 1.9201 | -0.113% |
-| code-load | 5.7532 | 5.7418 | -0.198% |
-| crypto | 1.1031 | 1.1023 | -0.066% |
-| deltablue | 1.4557 | 1.4557 | +0.000% |
-| earley-boyer | 1.1518 | 1.1517 | -0.010% |
-| gbemu | 9.4082 | 9.3570 | -0.544% |
+| box2d | 1.9223 | 1.9201 | -0.114% |
+| code-load | 5.7532 | 5.7526 | -0.010% |
+| crypto | 1.1031 | 1.1023 | -0.067% |
+| deltablue | 1.4557 | 1.4557 | -0.000% |
+| earley-boyer | 1.1518 | 1.1517 | -0.012% |
+| gbemu | 9.4082 | 9.3573 | -0.541% |
 | mandreel | 58.9473 | 58.9183 | -0.049% |
-| navier-stokes | 1.9865 | 1.9865 | +0.000% |
-| pdfjs | 3.8400 | 3.8384 | -0.042% |
+| navier-stokes | 1.9865 | 1.9865 | -0.000% |
+| pdfjs | 3.8400 | 3.8383 | -0.042% |
 | raytrace | 1.5014 | 1.4995 | -0.125% |
 | regexp | 4.4257 | 4.4264 | +0.016% |
 | richards | 1.2007 | 1.2007 | +0.000% |
-| splay | 4.0096 | 4.0083 | -0.033% |
+| splay | 4.0096 | 4.0082 | -0.034% |
 | typescript | 17.5587 | 17.5380 | -0.118% |
-| zlib | 136.8315 | 136.5496 | -0.206% |
-| plb-binarytrees | 0.1730 | 0.1729 | -0.073% |
-| plb-nbody | 0.4134 | 0.4134 | +0.001% |
-| plb-spectral-norm | 0.3756 | 0.3756 | -0.000% |
-| page | 0.4435 | 0.4403 | -0.725% |
-| startup | 0.0267 | 0.0268 | +0.066% |
+| zlib | 136.8315 | 136.4019 | -0.314% |
+| plb-binarytrees | 0.1730 | 0.1729 | -0.077% |
+| plb-nbody | 0.4134 | 0.4134 | +0.000% |
+| plb-spectral-norm | 0.3756 | 0.3756 | -0.001% |
+| page | 0.4435 | 0.4409 | -0.587% |
+| startup | 0.0267 | 0.0267 | +0.026% |
 
 Warm page counts are bimodal; small deltas need cold-page confirmation. Warm startup +0.061%; cold confirmation remains.
 Final release proof, page/private memory, preparation, Zoo gate kernels and scores remain for the batch handoff.
 Property/call helpers and indexed/typed-array helpers remain with their owning lanes.
-Next numeric candidates: direct unsigned Number guards, nullable-immediate truthiness guard and boxed pair guards.
+Next numeric candidates: direct Number branch in truthiness and boxed pair guards.
