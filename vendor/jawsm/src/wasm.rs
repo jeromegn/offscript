@@ -24468,6 +24468,23 @@ pub fn generate_module() -> WatModule {
             let kind: i32 = fs_text_kind(left);
             if right_kind > kind { kind = right_kind; }
             if total < 64 {
+                // Wasmtime aligns GC allocations to eight bytes. Expose only
+                // that existing padding as spare units: the backing object's
+                // physical size is unchanged, and following small appends can
+                // transfer ownership without allocating/copying another array.
+                // Larger suffixes rarely fit the padding. Keep those on the
+                // exact-allocation path rather than adding owner checks to
+                // ordinary one-off concatenations (notably Splay payloads).
+                if right_length <= 4 {
+                    let capacity: i32 = (total + 7) & -8;
+                    if kind == 2 { capacity = (total + 3) & -4; }
+                    let output: anyref = fs_string_alloc(capacity, kind == 2);
+                    fs_string_write(output, 0, left, 0, left_length);
+                    fs_string_write(output, left_length, right, 0, right_length);
+                    let info: i32 = FS_STRING_OWNER;
+                    if kind == 0 { info = info | FS_STRING_ASCII; }
+                    return String { data: output, info: info, length: total };
+                }
                 let output: anyref = fs_string_alloc(total, kind == 2);
                 fs_string_write(output, 0, left, 0, left_length);
                 fs_string_write(output, left_length, right, 0, right_length);

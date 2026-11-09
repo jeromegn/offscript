@@ -2,31 +2,47 @@
 
 ## Current batch
 
-The width scan reads four UTF-16 units per linear-memory load, rejects wide
+Two changes are delivered in this batch. The width scan reads four UTF-16 units per linear-memory load, rejects wide
 units with a byte mask, and combines ASCII bits before its scalar tail.
 Short strings and incomplete chunks use scalar loads; there is no over-read,
 allocation, decoded copy, cache, extra root, layout or ABI change.
 
-| Workload | Before G instructions | Width scan G | Change |
-| --- | ---: | ---: | ---: |
-| splay | 4.022864 | 3.956521 | -1.649% |
-| regexp | 4.423727 | 4.423696 | -0.001% |
-| page | 0.438438 | 0.442757 | +0.985% |
-| startup | 0.026735 | 0.026721 | -0.053% |
+| Workload | Before G | Width scan G | Both helpers G | Net change |
+| --- | ---: | ---: | ---: | ---: |
+| splay | 4.022864 | 3.956521 | 3.963377 | -1.479% |
+| pdfjs | 3.941377 | 3.940562 | 3.917705 | -0.601% |
+| gbemu | 9.687323 | 9.687032 | 9.680607 | -0.069% |
+| regexp | 4.423727 | 4.423696 | 4.422311 | -0.032% |
+| page | 0.438438 | 0.442757 | 0.437662 | -0.177% |
+| startup | 0.026735 | 0.026721 | 0.026730 | -0.020% |
 
 The other fixed-work matrix cases are within 0.2%; CodeLoad is noisy (-0.19%).
 Concatenation probes, 100,000 operations, two counts each: 4 units improve
 0.8–1.5%, 16 units 4.2–4.8%, 32 units 7.6–8.1%, 128 units 16.6–16.7%.
-One-unit probes cost 0.10–0.15% more; three units are flat. The warm page's
-+0.99% needs the cold release check before landing. Startup is flat.
+One-unit probes cost 0.10–0.15% more; three units are flat. The width scan alone adds 0.99% to the warm page; the combined batch is flat.
+Cold release checks are pending. Startup is flat.
 Raw runtime Wasm grows 71 bytes (1,568,863 -> 1,568,934); native text and
 serialized cwasm stay 8,609,792 / 12,285,816 bytes.
 
-Three string unit tests pass. The new test checks lengths 0–16, every unit
+Small string concatenations with suffixes of at most four units expose existing
+8-byte GC alignment padding as spare capacity (up to seven narrow or three wide
+units). Ownership transfers through the existing append path; larger suffixes
+keep exact allocation. No cache, root or ABI is added. At 64 units, a builder
+performs 71/73 allocations (strings on/off), versus 126/128 for fresh storage.
+10,000-builder instruction counts fall 18% at 8 units, 22–25% at 32, 24–26% at
+64, and 14–15% at 128. The first unconditional version slowed Splay 0.71%; the
+guard reduces that to 0.17% while retaining these builder wins. Across 112
+narrow/wide length cases, a retained builder uses no more live GC bytes than
+an exact-sized string. Ordinary one-shot concatenations retain their old
+physical storage size. The growth traffic benefit is separate from RSS.
+
+469 library tests pass, zero failures, 22 ignored. Six whole-module JS cases
+pass across default/unoptimized variants, covering aliases, forks, width changes,
+ropes and the 64-unit boundary. Both filtered tier 0 corpora pass six cases:
+encode-checked threshold 2 and independently linked threshold inf. Three string unit tests pass. The new test checks lengths 0–16, every unit
 position and ASCII/Latin-1/wide/surrogate values at the final memory boundary,
 in both configurations. The encode-checked threshold-2 CLI regression passes.
-Whole-module variants and filtered tier 0 corpora are queued under shared
-unit slots. No Test262 was run.
+No Test262 was run.
 
 ## Reproduction and scope
 
@@ -87,9 +103,10 @@ fs_string_write is still the largest own-family helper (~1.2G sampled matrix
 instructions). Linear-memory UTF-16 to GC-array stores pay per-unit bounds
 and heap-address checks. An earlier unroll lost 1–3% on short copies; Wasmtime
 GC code generation remains a separate follow-up, with no Wasmtime edit here.
-Next experiment: expose existing physical padding as spare capacity for small
-string appends, so immutable prefixes can share a backing array without
-increasing its physical size. Check aliases, branch appends and retained bytes.
+Next: round odd literal backing capacities to expose the existing 4-byte slot
+padding, especially for a seventh literal field followed by an eighth property.
+This needs measurement; the fast <=6-field creator derives size from array length
+and must not be padded without separating its logical count.
 Inline two-field object values could avoid a 24-byte backing array per tree
 node (~1.64 GB traffic in binarytrees18); this needs a joint access/layout design.
 RSS/fault gaps to QuickJS remain; these helper wins do not achieve the overnight
