@@ -6,7 +6,7 @@ from pathlib import Path
 
 def drivers(count):
     result = {}
-    for name, operation in [('add', 'a + b'), ('ushr', 'a >>> b'), ('le', 'a <= b'),
+    for name, operation in [('add', 'a + b'), ('or', 'a | b'), ('ushr', 'a >>> b'), ('le', 'a <= b'),
                             ('gt', 'a > b'), ('ge', 'a >= b')]:
         cases = [('zero', '65537', '0'), ('nonzero', '65537', '1')]
         if name == 'add':
@@ -15,10 +15,19 @@ def drivers(count):
         if name == 'ushr':
             cases += [('fraction', '65537.5', '0'), ('negative', '-65537', '0'),
                       ('wrapper', 'new Number(65537)', '0')]
+        if name == 'or':
+            cases += [('changed', '65536', '1'), ('negative', '-1', '65537'),
+                      ('fraction', '65537.5', '1'), ('wrapper', 'new Number(65537)', '1')]
         for case, left, right in cases:
             result[f'{name}-{case}'] = (
                 f'function run(a,b){{var out;for(var i=0;i<{count};i++)out={operation};return out;}}\n'
                 f'var args={{a:{left},b:{right}}};print(run(args.a,args.b));\n')
+    for case, operation in [('left-boxed', 'a + (i + 1)'),
+                            ('right-boxed', '(i + 1) + a'),
+                            ('both-boxed', 'a + (b + a)')]:
+        result['pair-' + case] = (
+            f'function run(a,b){{var out;for(var i=0;i<{count};i++)out={operation};return out;}}\n'
+            'var args={a:65537,b:2};print(run(args.a,args.b));\n')
     for case, left, right in [('number-string', '65537', "'2'"),
                               ('string-number', "'65537'", '2'),
                               ('number-undefined', '65537', 'undefined'),

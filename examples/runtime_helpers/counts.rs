@@ -84,10 +84,26 @@ pub fn instrument(wasm: &[u8], runtime: bool) -> Result<Counted> {
         }
     }
     if named.is_empty() {
-        return Ok(Counted { wasm: wasm.to_vec(), names: Vec::new() });
+        return Ok(Counted {
+            wasm: wasm.to_vec(),
+            names: Vec::new(),
+        });
     }
-    ensure!(has_globals && has_exports, "helper counter input needs globals and exports");
-    let names = named.values().cloned().collect();
+    ensure!(
+        has_globals && has_exports,
+        "helper counter input needs globals and exports"
+    );
+    let mut names: Vec<_> = named.values().cloned().collect();
+    let mut box_bins = BTreeMap::new();
+    for (&index, name) in &named {
+        let labels: &[&str] = match name.as_str() {
+            "fs_box_number" => &["negative-integer-256", "pooled-positive"],
+            "fs_box_int32" => &["negative-integer-256"],
+            _ => continue,
+        };
+        box_bins.insert(index, (names.len() as u32, name == "fs_box_int32"));
+        names.extend(labels.iter().map(|label| format!("{name}/{label}")));
+    }
     let slots = named
         .keys()
         .enumerate()
@@ -97,6 +113,8 @@ pub fn instrument(wasm: &[u8], runtime: bool) -> Result<Counted> {
         slots,
         global_base: globals,
         function: imports,
+        box_bins,
+        counters: names.len() as u32,
     };
     let mut module = wasm_encoder::Module::new();
     counter.parse_core_module(&mut module, wasmparser::Parser::new(0), wasm)?;
@@ -110,6 +128,8 @@ struct Counters {
     slots: BTreeMap<u32, u32>,
     global_base: u32,
     function: u32,
+    box_bins: BTreeMap<u32, (u32, bool)>,
+    counters: u32,
 }
 impl Reencode for Counters {
     type Error = Infallible;
@@ -119,7 +139,7 @@ impl Reencode for Counters {
         section: wasmparser::GlobalSectionReader<'_>,
     ) -> Result<(), reencode::Error<Self::Error>> {
         reencode::utils::parse_global_section(self, globals, section)?;
-        for _ in &self.slots {
+        for _ in 0..self.counters {
             globals.global(
                 wasm_encoder::GlobalType {
                     val_type: wasm_encoder::ValType::I64,
@@ -137,7 +157,7 @@ impl Reencode for Counters {
         section: wasmparser::ExportSectionReader<'_>,
     ) -> Result<(), reencode::Error<Self::Error>> {
         reencode::utils::parse_export_section(self, exports, section)?;
-        for &slot in self.slots.values() {
+        for slot in 0..self.counters {
             exports.export(
                 &format!("probe-helper-{slot}"),
                 wasm_encoder::ExportKind::Global,
@@ -152,6 +172,7 @@ impl Reencode for Counters {
         body: wasmparser::FunctionBody<'_>,
     ) -> Result<(), reencode::Error<Self::Error>> {
         let slot = self.slots.get(&self.function).copied();
+        let box_bin = self.box_bins.get(&self.function).copied();
         self.function += 1;
         let Some(slot) = slot else {
             return reencode::utils::parse_function_body(self, code, body);
@@ -162,6 +183,57 @@ impl Reencode for Counters {
             .instruction(&I::I64Const(1))
             .instruction(&I::I64Add)
             .instruction(&I::GlobalSet(self.global_base + slot));
+        // Extra diagnostic counters measure how much allocation a signed
+        // small-integer pool could remove. They never enter published caches.
+        if let Some((bin, integer)) = box_bin {
+            function.instruction(&I::LocalGet(0));
+            if integer {
+                function
+                    .instruction(&I::I32Const(-256))
+                    .instruction(&I::I32GeS)
+                    .instruction(&I::LocalGet(0))
+                    .instruction(&I::I32Const(0))
+                    .instruction(&I::I32LtS);
+            } else {
+                function
+                    .instruction(&I::F64Const((-256.0).into()))
+                    .instruction(&I::F64Ge)
+                    .instruction(&I::LocalGet(0))
+                    .instruction(&I::F64Const(0.0.into()))
+                    .instruction(&I::F64Lt)
+                    .instruction(&I::I32And)
+                    .instruction(&I::LocalGet(0))
+                    .instruction(&I::F64Trunc)
+                    .instruction(&I::LocalGet(0))
+                    .instruction(&I::F64Eq);
+            }
+            function
+                .instruction(&I::I32And)
+                .instruction(&I::If(wasm_encoder::BlockType::Empty))
+                .instruction(&I::GlobalGet(self.global_base + bin))
+                .instruction(&I::I64Const(1))
+                .instruction(&I::I64Add)
+                .instruction(&I::GlobalSet(self.global_base + bin))
+                .instruction(&I::End);
+            if !integer {
+                function
+                    .instruction(&I::LocalGet(0))
+                    .instruction(&I::I64ReinterpretF64)
+                    .instruction(&I::I64Const(256.0_f64.to_bits() as i64))
+                    .instruction(&I::I64LtU)
+                    .instruction(&I::LocalGet(0))
+                    .instruction(&I::F64Trunc)
+                    .instruction(&I::LocalGet(0))
+                    .instruction(&I::F64Eq)
+                    .instruction(&I::I32And)
+                    .instruction(&I::If(wasm_encoder::BlockType::Empty))
+                    .instruction(&I::GlobalGet(self.global_base + bin + 1))
+                    .instruction(&I::I64Const(1))
+                    .instruction(&I::I64Add)
+                    .instruction(&I::GlobalSet(self.global_base + bin + 1))
+                    .instruction(&I::End);
+            }
+        }
         let mut reader = body.get_operators_reader()?;
         while !reader.eof() {
             function.instruction(&self.parse_instruction(&mut reader)?);
