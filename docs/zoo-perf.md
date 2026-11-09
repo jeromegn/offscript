@@ -1,71 +1,99 @@
 # Zoo performance lane
 
-Current session base `1fa5910c`. The requested eval-only tier 0 flag is already
-implemented in `56a18f52`, with guarded arena reuse in `074140e1` and independent
-script-threshold handling in `2450964a`. Defaults remain unchanged. This session
-validates that policy against the integrated release build and completes its
-measurement handoff. No Test262, merges, pushes or protected-file edits.
+Session base `ee40188e`; source change `3e3c9235`. This session continues the already implemented opt-in
+`--eval-tier0` / `FERROSCRIPT_EVAL_TIER0=1` policy. Defaults stay unchanged.
+No Test262, merges, pushes, protected-file edits or git stash.
 
-## Eval-only tier 0
+## Current change: cached eval source
 
-Use `ferroscript run --eval-tier0 file.js` or `FERROSCRIPT_EVAL_TIER0=1`.
-Supported direct/indirect eval and all Function-constructor kinds begin in the
-interpreter; hot bodies use bounded background workers. Ordinary scripts stay
-on their selected native policy. Strictness, caller scope/arguments and source
-reflection retain the existing dynamic compiler protocol; unsupported bodies
-keep their native fallback. [Contract](eval-tier0-policy.md).
+Probe the existing Store-local linked/expression caches using borrowed UTF-16
+bytes before allocating/decoding host Strings. Kind, all caller flags and the
+parameter/body boundary remain part of the key. Misses keep the general path;
+modules keep host resolution. No new cache, source copy or persistent format.
+The regexp-literal fast path stays ahead of hashing, including raw surrogates.
+A two-unit comment guard also avoids copying a whole source just to reject it
+as a regexp. State remains **768 bytes**; existing release/closure lifetimes and
+bounded expression/worker storage are unchanged.
 
-Own current release SHA-256:
-`5a2c2a3349ee3ed71004ffe38fe67f4367cb7b38461265da6bde5dc4f80d9a43`.
-Runtime primed untimed per binary/configuration. Cold means empty unit caches
-with a ready runtime; warm adds cached units. One compiler/worker. Counts use
-CPU 24, scores CPU 15 under both host locks; host is shared. Three interleaved
-repetitions. Full protocol, raw-file locations and limitations:
-[release validation](zoo-eval-tier0-validation.md).
+Final release SHA-256:
+`2c2b133a1b7469c76d6ed5418ca5f3554613b90283bd44f67eae43272428bed8`.
+CLI **81,416,176 bytes**, **632 bytes / 0.00078%** above own before.
+[Study and reproducer](zoo-eval-source-cache.md),
+[receipt](benchmarks/zoo-eval-source-cache.json).
+Raw work: `target/zoo-eval-key/`; `final/` is the final frozen cohort.
 
-| Current release | Eager cold / warm | Flag cold / warm | QuickJS cold / warm |
+Three repetitions, precompiled/primed runtime per exact binary/configuration,
+one compiler/worker. Instructions CPU 24; scores CPU 15 under both host locks.
+Host shared. Cold empties ordinary-unit caches but keeps the ready runtime;
+warm adds ordinary units. Every process gets a fresh dynamic Store.
+
+| 64 evals, ~1 Mi UTF-16 units | Own before G instructions | Final | Saving |
 | --- | ---: | ---: | ---: |
-| CodeLoad score | 279 / 334 | 2964 / 3632 | 14455 / 18298 |
-| Fixed Closure+jQuery net G instructions | 5.2555 / 5.2949 | 0.2388 / 0.2775 | 0.1072 / 0.1072 |
-| Fixed pair peak MiB | 94.26 / 102.52 | 60.48 / 57.73 | 4.71 / 4.75 |
-| Fixed pair minor faults | 18444 / 18498 | 6828 / 6045 | 637 / 638 |
-| Page G instructions | 1.153861 / 0.343416 | 1.153885 / 0.338619 | 1.788619 / 1.788641 |
-| Startup M instructions | 101.374 / 26.335 | 101.425 / 26.349 | 2.091 / 2.091 |
-| JSON/template G instructions | 5.021471 / 4.921851 | 0.247228 / 0.113416 | 0.066730 / 0.066732 |
+| ASCII comment | 2.251568 | 1.527830 | 32.14% |
+| Unicode front / tail | 2.643419 / 2.492597 | 1.770916 / 1.768787 | 33.01% / 29.04% |
+| Dense / mixed4 Unicode | 5.297939 / 3.639908 | 1.797777 / 1.564316 | 66.07% / 57.02% |
+| Space inside expression | 1.802132 | 1.548547 | 14.07% |
+| Leading spaces | 2.892735 | 2.639086 | 8.77% |
 
-CodeLoad score improves **10.62x / 10.87x** and fixed instructions fall
-**95.46% / 94.76%**, still **2.23x / 2.59x QuickJS**. Page faults and private
-memory establish no policy-related change; startup instructions add about
-0.05%. JSON/template instructions fall 95–98%. Do not pool adaptive Zoo score
-memory with the fixed-pair memory samples. No small-script RSS win is claimed.
+Eager mode reproduces the savings. Tiny cases cover native linked and data-only
+expression hits; 4 Ki-unit and large cases pass all checksums. The initial
+hash-first regexp regression was removed before commit. Final regexp controls
+are +0.081% small / +0.0006% large. No general RSS/fault improvement is claimed:
+least source peaks differ by <3 MiB; fault changes depend on source shape.
 
-Current CLI semantic cases pass at thresholds 2 and inf; the focused Rust test
-confirms native ordinary scripts, caller scope/arguments, source reflection,
-constructor kinds, real background publication and interpreter-only behavior.
-Broader score and focused-corpus results are being consolidated separately.
+Fixed CodeLoad, own before -> final: eager **5.267115 -> 5.267040G cold**,
+**5.307462 -> 5.307536G warm**; flag **0.237327 -> 0.237420G cold**,
+**0.276314 -> 0.276503G warm**. The flag miss overhead is **0.039% / 0.068%**;
+this is a repeated-source optimization, not a unique-CodeLoad speed claim.
+Main `3759cba8` and exact published QuickJS controls are retained separately.
 
-The policy adds no source cache/copy. Its optional threshold occupies four bytes
-in Store state. Existing bounded expression caching, worker queues and dynamic
-unit census retain their lifetimes; escaped closures keep their source/scope.
-Remaining costs include parsing, names, bytecode/dispatch, unsupported native
-bodies and promotion; active loops have no OSR. Keep defaults unchanged while
-the broader score evidence accompanies a separate user decision.
+CodeLoad scores before -> final: eager **322 -> 323 cold / 316 -> 321 warm**;
+flag **3415 -> 3390 / 3404 -> 3475**; QuickJS **16827 / 18555**. Page/startup
+instructions stay flat. Final flag JSON/template adds **0.12% / 0.16%** against
+own before. Fixed flag CodeLoad is still **2.21x / 2.58x QuickJS** instructions.
+
+Correctness: **32/32 release CLI** cases at eager/eval-only 0/2/inf; final native
+caller policy test passes 2/inf. Final whole modules **6/6**. Final linked
+corpora **18 cases each**, threshold 2 encode-checked **971 entries / 221
+compilations**, inf independently linked. Earlier full library **470 passed**,
+22 ignored. Six native Zoo controls are within **0.0015%** of own before;
+flag controls within **0.0040%**. All twelve portable Wasm controls match.
+
+## Policy decision and remaining work
+
+Keep eval tier 0 opt-in. The prior full all-17 study completed every score;
+other-16 flag/eager geometric means were **1.015 cold / 0.977 warm**.
+All-workload flatness was not established. Fixed Gameboy added **2.216%**, zlib
+**14.082%**. Three zlib repeats were **137.594G eager / 165.334G background /
+131.139G synchronous**; synchronous latency remains unmeasured. Lowering heat
+from 1000 to 32 increased fixed CodeLoad **0.278G -> 0.420G**, without helping
+Gameboy. No OSR. [All scores](zoo-eval-tier0-results.md),
+[policy](eval-tier0-policy.md), [prior validation](zoo-eval-followup-validation.md).
+Fresh all-17 scores complete; other 16 were sampled once per visit, with two
+additional Box2D/TypeScript repetitions. With their medians substituted, the
+flag/eager mean is **0.975 cold / 1.011 warm**; all-workload flatness is
+still unproven. Drained page private memory adds <1 MiB against own before.
+Cold Box2D remains **0.645x** eager in three-run medians (warm **0.937x**);
+profile that dynamic path before considering a broader rollout. TypeScript's
+initial loss does not reproduce in its three-run medians.
+Final cold eval/Function creation is **35/29 -> 3/0 ms**, first call **0/0 ->
+0/1 ms** (Date.now resolution). [Refresh](zoo-eval-source-cache-validation.md).
+
+Remaining costs: guest UTF-16 staging, complete hashing and whitespace probing
+on each request; unique-source decoding/parsing; bytecode/dispatch, native
+fallbacks and promotion. Surviving closures retain required source/scope. The
+current evidence does not justify a new bridge or broader cache architecture.
 
 ## Earlier standing deliverables
 
-zlib is finite; the original 90-second timeout was insufficient. The fused
-integer element-read change `99b19663` saved **3.80%** steady instructions and
-**5.14%** faults versus its session baseline; **19.95%** fewer instructions than
-frozen main `8b7618cf`. Scores 1296 -> 1431 versus QuickJS 2246; no RSS win was
-established. [Detailed study](zoo-zlib-int32.md).
+zlib is finite; the initial 90-second timeout was insufficient. Fused integer
+element reads in `99b19663` saved **3.80%** steady instructions / **5.14%** faults
+versus its session baseline; scores **1296 -> 1431**, QuickJS **2246**.
+[Study](zoo-zlib-int32.md).
 
-Native-only lazy eval remains available with `FERROSCRIPT_LAZY_EVAL=1
-FERROSCRIPT_LAZY_BATCH_BYTES=1`: prior CodeLoad **364 -> 524**, versus QuickJS
-19648. It cannot close the gap; it defers native work rather than avoiding it.
-[Native lazy release study](zoo-eval-release.md).
+Native-only lazy eval with one-function batches scored **364 -> 524**, QuickJS
+**19648**; it cannot close the gap. [Study](zoo-eval-release.md).
 
-The report-only large-program tiering study found tiered/native ratios of
-**0.576 Box2D, 0.567 Gameboy, 0.552 MandreelLatency, 0.616 PdfJS**. Dispatch,
-next-entry promotion, worker competition and lack of OSR explain the policy
-limitations. No ordinary-script tiering change is proposed.
-[Evidence and limits](zoo-tiered-losses.md).
+Report-only large-program tiered/default ratios: **0.576 Box2D, 0.567 Gameboy,
+0.552 MandreelLatency, 0.616 PdfJS**. Dispatch, next-entry promotion, worker
+competition and no OSR explain the limitations. [Evidence](zoo-tiered-losses.md).
