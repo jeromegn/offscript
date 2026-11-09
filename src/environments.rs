@@ -243,6 +243,7 @@ fn safe_call(name: &str) -> bool {
             | "$new_boolean"
             | "$fs_box_number"
             | "$create_array"
+            | "$fs_array_from_literal"
             | "$create_object"
     )
 }
