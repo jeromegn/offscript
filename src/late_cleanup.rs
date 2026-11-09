@@ -116,7 +116,7 @@ fn use_function_at(list: &mut InstructionsList) -> usize {
 }
 
 /// The arities with a padded scalar call entry.
-const SCALAR_ARITIES: std::ops::Range<i32> = 0..4;
+const SCALAR_ARITIES: std::ops::RangeInclusive<i32> = 0..=4;
 
 fn scalar_call_name(arity: i32, split: bool) -> String {
     let suffix = if split { "_split" } else { "" };

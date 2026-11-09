@@ -39,6 +39,10 @@ The standalone fixture guards dynamic construction for the whole-module runner.
 
 ## Release measurements
 
+The integrated-build follow-up, including page/private memory, startup and
+JSON/template eval, is in [release validation](zoo-eval-tier0-validation.md).
+The series below records the earlier implementation snapshot.
+
 Three interleaved final runs, exact published Zoo QuickJS-NG, CPU 15 under both
 host measure locks. The host is shared; scores vary substantially even for
 unchanged native workloads. Scores are medians; RSS is the least process peak.

@@ -1332,29 +1332,36 @@ pub fn generate_module() -> WatModule {
             let site: NewSite = site_value as NewSite;
             let constructor: Function = constructor_value as Function;
             if site.constructor != constructor_value { fs_new_site_fill(site, constructor); }
-            let instance: Object = create_object();
-            if !ref_test!(site.fast, null) {
-                instance.own_prototype = site.prototype;
-                return instance;
-            }
-            let record: Nullable<Property> = site.record;
-            let properties: anyref = constructor.properties;
-            if !ref_test!(record, null) && fs_realm_count == 0 && ref_test!(properties, PropertyMap) {
-                let map: Nullable<PropertyMap> = properties as PropertyMap;
-                let slot: i32 = site.slot;
-                if map == site.map && slot < (map as PropertyMap).size {
-                    let entries: PropertyEntriesArray = (map as PropertyMap).entries;
-                    let held: Nullable<Property> = entries[slot];
-                    if held == record {
-                        initialize_instance_prototype(instance, (record as Property).value);
-                        return instance;
+            let prototype: anyref = null;
+            // A single-exit lookup keeps allocation in one machine-code block.
+            while 1 != 0 {
+                if !ref_test!(site.fast, null) {
+                    prototype = site.prototype;
+                    break;
+                }
+                let record: Nullable<Property> = site.record;
+                let properties: anyref = constructor.properties;
+                if !ref_test!(record, null) && fs_realm_count == 0 && ref_test!(properties, PropertyMap) {
+                    let map: Nullable<PropertyMap> = properties as PropertyMap;
+                    let slot: i32 = site.slot;
+                    if map == site.map && slot < (map as PropertyMap).size {
+                        let entries: PropertyEntriesArray = (map as PropertyMap).entries;
+                        let held: Nullable<Property> = entries[slot];
+                        if held == record {
+                            prototype = (record as Property).value;
+                            break;
+                        }
                     }
                 }
+                prototype = fs_constructor_prototype(constructor);
+                // The map changed: find the record again.
+                if !ref_test!(record, null) { fs_new_site_record(site, constructor); }
+                break;
             }
-            initialize_instance_prototype(instance, fs_constructor_prototype(constructor));
-            // The map changed: find the record again.
-            if !ref_test!(record, null) { fs_new_site_record(site, constructor); }
-            return instance;
+            if !is_object(prototype) { prototype = global_object_prototype; }
+            // One allocation after lookup avoids a prototype write barrier and
+            // keeps the receiver out of the lookup's GC root spills.
+            return fs_new_object(prototype, null);
         }
 
         fn fs_current_constructor(meta: anyref) -> anyref {
@@ -16858,6 +16865,12 @@ pub fn generate_module() -> WatModule {
             return fs_call_explicit(bound.target, bound.bound_this, forwarded, null);
         }
 
+        // The generic entry stays identical; the compiler's parallel scalar
+        // table gives this selected subset a vector-free forwarding entry.
+        fn BoundFunction_scalar_invoke(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            return BoundFunction_invoke(scope, this, arguments, meta);
+        }
+
         fn Function_bind(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             if !ref_test!(this, Function) {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("bind target is not callable")));
@@ -16876,7 +16889,15 @@ pub fn generate_module() -> WatModule {
             };
             let bound_scope: Scope = new_scope(null);
             bound_scope.entries = [bound; 1];
-            let result: Function = new_function(bound_scope, BoundFunction_invoke, null);
+            let result: Function = new_function(bound_scope, BoundFunction_scalar_invoke, null);
+            // Wide prefixes always need JSArgs. With no prefix, a target that
+            // observes the call context (notably arguments) already consumes
+            // the incoming array without copying; scalar forwarding would
+            // materialize it again through another dispatcher. Select once at
+            // bind time, using the target's immutable protocol marker.
+            if bound_count > 4 || (bound_count == 0 && target.strict & 32 == 0) {
+                result.func = BoundFunction_invoke;
+            }
             result.builtin = 1 | 8 | 16 | (target.builtin & 2);
             result.own_prototype = target.own_prototype;
             bound.bound_function = result;

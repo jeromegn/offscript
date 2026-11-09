@@ -19,9 +19,9 @@ def drivers(count):
         'function f(a){return a;}\n'
         f'function run(){{var v=0;for(var i=0;i<{count};i++) v+=f(i);return v;}}\n'
         'print(run());\n')
-    for arity in range(4):
-        params = ','.join(['a', 'b', 'c'][:arity])
-        actual = ','.join(['i', '2', '3'][:arity])
+    for arity in range(5):
+        params = ','.join(['a', 'b', 'c', 'd'][:arity])
+        actual = ','.join(['i', '2', '3', '4'][:arity])
         ret = 'stored' if arity == 0 else 'a'
         result[f'numeric-return{arity}'] = (
             f'var stored=1;function f({params}){{return {ret};}}\n'
@@ -34,6 +34,16 @@ def drivers(count):
             source = 'class P { x; constructor(x){this.x=x;} }'
         statement = 'v=p.get();' if name == 'method' else 'v=new P(i);'
         result[name] = source + f'var v;for(var i=0;i<{count // 2};i++){{{statement}}}print(typeof v);\n'
+    for bound_count in range(5):
+        for call_count in [0, 1, 4]:
+            bound = ','.join(str(i + 10) for i in range(bound_count))
+            actual = ','.join(['i', '2', '3', '4'][:call_count])
+            for kind, returned in [('bound', 'a'), ('bound-escaping', 'arguments')]:
+                result[f'{kind}{bound_count}-{call_count}'] = (
+                    f'function f(a,b,c,d,e){{return {returned};}}\n'
+                    f'var fns=[f.bind(null{"," if bound else ""}{bound})],v;\n'
+                    f'for(var i=0;i<{count};i++)v=fns[0]({actual});\n'
+                    'print(typeof v);\n')
     result['retained-closures'] = '''var held = [];
 function make(i) {
   var payload = new Uint8Array(65536);
