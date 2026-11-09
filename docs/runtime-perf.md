@@ -10,6 +10,7 @@ Previous accepted numeric batch reduced its release matrix 1.06% against frozen 
 | 94890b4e: ordered Number comparison | -0.046% | Gameboy -0.197%; PDF.js -0.151% |
 | 0b832e14: direct cast branches in fs_bit_or | -0.356% | zlib -0.642%; helper code -64 bytes |
 | Direct Number less-than wrapper | -0.100% | Avoid IsLessThan frame for two Numbers |
+| Skip frozen numeric contract bodies | avoids one arm clone and two typed-local entries per compiled unit; no guest-code change | |
 
 ## Method and correctness
 
@@ -22,7 +23,7 @@ Encode-checked threshold-2 corpus: 14 variants, 128 entries, 66 compilations, ze
 Reuse applies only to two Numbers, zero RHS and identical int32 result bits. -0, fractions, uint32 overflow and NaN keep the original boxing path.
 Primitive Numbers are immutable and contain no references. Wrappers remain independent; fallback retains operand coercion order and BigInt errors.
 No new allocations, copies, roots, caches or retained capacity. Each reused non-pool result avoids a 24-byte box; resident-memory benefit is unproven.
-Native runtime text stays 8,572,928 bytes. Number_lessThan falls from 29 to 24 static native instructions. Warm startup needs a repeat.
+Native runtime text is 8,564,736 bytes, 8 KiB below the session baseline. Number_lessThan falls from 29 to 24 static native instructions. Warm startup needs a repeat.
 
 ## Top 50 runtime helpers (current candidate)
 
