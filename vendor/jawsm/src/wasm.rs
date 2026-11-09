@@ -1332,33 +1332,36 @@ pub fn generate_module() -> WatModule {
             let site: NewSite = site_value as NewSite;
             let constructor: Function = constructor_value as Function;
             if site.constructor != constructor_value { fs_new_site_fill(site, constructor); }
-            if !ref_test!(site.fast, null) {
-                return fs_new_object(site.prototype, null);
-            }
-            let record: Nullable<Property> = site.record;
-            let properties: anyref = constructor.properties;
-            if !ref_test!(record, null) && fs_realm_count == 0 && ref_test!(properties, PropertyMap) {
-                let map: Nullable<PropertyMap> = properties as PropertyMap;
-                let slot: i32 = site.slot;
-                if map == site.map && slot < (map as PropertyMap).size {
-                    let entries: PropertyEntriesArray = (map as PropertyMap).entries;
-                    let held: Nullable<Property> = entries[slot];
-                    if held == record {
-                        let prototype: anyref = (record as Property).value;
-                        if !is_object(prototype) { prototype = global_object_prototype; }
-                        return fs_new_object(prototype, null);
+            let prototype: anyref = null;
+            // A single-exit lookup keeps allocation in one machine-code block.
+            while 1 != 0 {
+                if !ref_test!(site.fast, null) {
+                    prototype = site.prototype;
+                    break;
+                }
+                let record: Nullable<Property> = site.record;
+                let properties: anyref = constructor.properties;
+                if !ref_test!(record, null) && fs_realm_count == 0 && ref_test!(properties, PropertyMap) {
+                    let map: Nullable<PropertyMap> = properties as PropertyMap;
+                    let slot: i32 = site.slot;
+                    if map == site.map && slot < (map as PropertyMap).size {
+                        let entries: PropertyEntriesArray = (map as PropertyMap).entries;
+                        let held: Nullable<Property> = entries[slot];
+                        if held == record {
+                            prototype = (record as Property).value;
+                            break;
+                        }
                     }
                 }
+                prototype = fs_constructor_prototype(constructor);
+                // The map changed: find the record again.
+                if !ref_test!(record, null) { fs_new_site_record(site, constructor); }
+                break;
             }
-            let prototype: anyref = fs_constructor_prototype(constructor);
             if !is_object(prototype) { prototype = global_object_prototype; }
-            // Initialize the receiver with its final prototype. Allocating a
-            // default Object first kept it rooted across prototype lookup and
-            // then needed another GC reference write and barrier.
-            let instance: Object = fs_new_object(prototype, null);
-            // The map changed: find the record again.
-            if !ref_test!(record, null) { fs_new_site_record(site, constructor); }
-            return instance;
+            // One allocation after lookup avoids a prototype write barrier and
+            // keeps the receiver out of the lookup's GC root spills.
+            return fs_new_object(prototype, null);
         }
 
         fn fs_current_constructor(meta: anyref) -> anyref {

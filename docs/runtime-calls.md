@@ -70,9 +70,12 @@ fs_new_instance now allocates with the final prototype instead of allocating a
 default Object and replacing its prototype. The property/realm/cache checks stay
 in place; receiver allocation no longer roots an unfinished object across the
 slow prototype lookup. Object layout, allocation count and constructor metadata
-are unchanged. Ordinary construction: 144.761 -> 144.148M instructions for
+are unchanged. Ordinary construction: 144.761 -> 144.157M instructions for
 100,000 calls (-0.42%, ~6/call); class construction is unchanged (existing inline
-path). Data: calls2-construct-before/after. Eight construction regression variants
+path). Data: calls2-construct-before/construct3. A shared allocation block also cuts
+the helper 2,222 -> 1,566 native bytes and its frame 144 -> 128 B (the first
+version grew to 2,651 bytes/208 B). A flag-based join was 2 instructions/call
+slower and was replaced with a single-exit lookup. Eight construction regression variants
 pass with encode checking. No memory-size improvement is attributed to this.
 
 ## Earlier landed work
