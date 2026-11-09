@@ -1,7 +1,6 @@
 # Runtime arrays lane
 
-Merge baseline 651429b1. Release CLI 5968e9ab4fea4f3e; frozen main CLI 3b5e5455b04111f5; probe main a11343bd9b4fa00e.
-Ready runtime/units, instructions:u on CPUs 20–29; three reps, seven for Crypto/page/startup. Cold-unit memory uses five alternating reps. Shared host.
+Merge baseline 651429b1. Release CLI 5968e9ab4fea4f3e; frozen main CLI 3b5e5455b04111f5; probe main a11343bd9b4fa00e. Ready runtime/units, instructions:u on CPUs 20–29; three reps, seven for Crypto/page/startup. Cold-unit memory uses five alternating reps. Shared host.
 
 ## Changes
 
@@ -10,10 +9,9 @@ Ready runtime/units, instructions:u on CPUs 20–29; three reps, seven for Crypt
 | 8095d7e8 | Exact nonnegative i32 Array misses reuse the hole/prototype guard | Boxed misses -14.8%; integer misses -9.9% |
 | ea794925 | Inline missing-element results for split/int32 readers | Missing integers -23.3–23.9% in this step |
 | 040e0b23 | Reuse populated cells; keep key readers compact | Object-cell arithmetic -1.2%; Crypto restored to baseline |
-Combined numeric-index micros: holes -23.7–23.9%, out-of-range int32 -30.9%, populated controls within 0.10% (typed boxed reads +0.09%).
-Key readers retain their old path: the extra reference parameter otherwise added a saved register and Crypto +0.50%. Named negative-key controls +0.15–0.38%; all general fallbacks remain.
-No new allocations, copies, roots, caches or fields. Generation borrows format fragments and reserves their output once. Core Wasm +110 B; core text 8,577,024 B and cwasm bytes unchanged.
-All nine packaged native images and 4 shared unit images match loop/release native text. Receipts: target/runtime-loop-work/arrays-s8-* and target/arrays-s8-*.
+
+Combined numeric-index micros: holes -23.7–23.9%, out-of-range int32 -30.9%, populated controls within 0.10% (typed boxed reads +0.09%). Key readers retain their old path: the extra reference parameter otherwise added a saved register and Crypto +0.50%. Named negative-key controls +0.15–0.38%; all general fallbacks remain.
+No new allocations, copies, roots, caches or fields. Generation borrows format fragments and reserves their output once. Core Wasm +110 B; core text 8,577,024 B and cwasm bytes unchanged. All nine packaged native images and 4 shared unit images match loop/release native text. Receipts: target/runtime-loop-work/arrays-s8-* and target/arrays-s8-*.
 Rejected small GC int32 fusion: inline saved 7.0–7.3% in micros but Zlib +0.25%; shared helper saved 5.1–5.3%, full matrix +0.061%.
 
 ## Release matrix
@@ -40,6 +38,7 @@ Rejected small GC int32 fusion: inline saved 7.0–7.3% in micros but Zlib +0.25
 | plb-spectral-norm | 0.372953 | 0.372110 | -0.226% |
 | page | 0.340670 | 0.337954 | -0.797% |
 | startup | 0.026443 | 0.026446 | +0.009% |
+
 Total 246.024883→232.313116G (-5.573%) includes inherited trunk changes. Earlier two-step lane-only loop: +0.030%; final Crypto control is flat.
 Page repeats replace the initial +2.06% cached-main comparison; source hashes and all 20 outputs match main.
 
@@ -112,13 +111,14 @@ Cold units/ready runtime; private dirty peaks sampled every 2 ms (approximate). 
 | Page minimum peak RSS MiB | 63.867 | 66.031 |
 | Page private dirty MiB | 40.832 | 40.574 |
 | Cold startup instructions M | 101.799 | 101.806 |
+
 Warm startup: 26.336→26.344M instructions; faults 1111→1115; min peak RSS 18.77→18.00 MiB.
-Bowser base: 0.933355→0.933483G (+0.014%); faults 9272→9250.
-Bowser typescript: 1.351257→1.351430G (+0.013%); faults 14982→14949.
+Bowser base: 0.933355→0.933483G (+0.014%); faults 9272→9250. Bowser typescript: 1.351257→1.351430G (+0.013%); faults 14982→14949.
 
 ## QuickJS-NG
 
 Three-run medians under CPU 15 locks (comparison and Zoo); original Zoo harness, warm default Ferro. Wall scores remain load-sensitive.
+
 | Workload | Wall s (F / Q) | Peak MiB (F / Q) | Faults (F / Q) |
 | --- | ---: | ---: | ---: |
 | prepare print(0) | 0.010 / 0.002 | 29.6 / 3.5 | 1,616 / 258 |
