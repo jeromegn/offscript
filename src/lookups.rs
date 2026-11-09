@@ -1024,8 +1024,27 @@ fn site_paths(module: &mut WatModule, inline_own: bool) -> Result<()> {
          i32.const {mask} i32.and
          local.get $site i32.load offset=12 i32.const {watched} i32.or
          i32.ne br_if $miss
-         local.get $shape struct.get $PropertyShape $transition br_on_null $miss local.tee $next
-         struct.get $PropertyShape $key local.get $name i32.ne br_if $miss
+         (block $next_found (result (ref $PropertyShape))
+           (block $probe
+             local.get $shape struct.get $PropertyShape $transition local.tee $walk br_on_null $probe
+             struct.get $PropertyShape $key local.get $name i32.ne br_if $probe
+             local.get $walk ref.as_non_null br $next_found)
+           ;; Another constructor's chain from the same parent (every
+           ;; instance starts at the one empty shape, whose recent
+           ;; transition alternates): the shape hint table's first probe,
+           ;; as fs_property_transition_flags computes it for data flags.
+           global.get $fs_property_shape_hints local.tee $hints array.len local.tee $slot i32.eqz br_if $miss
+           local.get $hints
+           local.get $name local.get $name i32.const 10 i32.shr_s i32.xor
+           local.get $shape struct.get $PropertyShape $id i32.const 131 i32.mul i32.xor
+           local.get $slot i32.const 1 i32.sub i32.and
+           array.get $PropertyShapes local.tee $walk br_on_null $miss
+           struct.get $PropertyShape $key local.get $name i32.ne br_if $miss
+           local.get $walk struct.get $PropertyShape $parent local.get $shape ref.eq i32.eqz br_if $miss
+           ;; As fs_property_transition_flags: the recent transition again.
+           local.get $shape local.get $walk struct.set $PropertyShape $transition
+           local.get $walk ref.as_non_null)
+         local.set $next
          local.get $next struct.get $PropertyShape $attributes ref.is_null i32.eqz br_if $miss
          local.get $map struct.get $PropertyMap $values local.tee $values array.len
          local.get $map struct.get $PropertyMap $size local.tee $hint
@@ -1297,6 +1316,8 @@ local.get $object local.get $name local.get $site return_call $fs_read_named_pro
             ("$next", reference("$PropertyShape")),
             ("$values", reference("$PropertyValuesArray")),
             ("$grown", reference("$PropertyValuesArray")),
+            ("$walk", nullable("$PropertyShape")),
+            ("$hints", reference("$PropertyShapes")),
         ] {
             function.add_local_exact(local, ty);
         }
@@ -1337,6 +1358,8 @@ local.get $object local.get $name local.get $site return_call $fs_read_named_pro
             ("$next", reference("$PropertyShape")),
             ("$values", reference("$PropertyValuesArray")),
             ("$grown", reference("$PropertyValuesArray")),
+            ("$walk", nullable("$PropertyShape")),
+            ("$hints", reference("$PropertyShapes")),
         ] {
             function.add_local_exact(local, ty);
         }
