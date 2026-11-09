@@ -3391,7 +3391,7 @@
  /// just using scalar keys and aren't overly concerned with collision-based DoS.
 --- /dev/null
 +++ b/src/runtime/vm/gc/enabled/mark_compact.rs
-@@ -0,0 +1,2698 @@
+@@ -0,0 +1,2737 @@
 +//! The mark-compact collector (Ferroscript).
 +//!
 +//! The heap is one space. Objects are bump-allocated from `ALIGN` up to the
@@ -3493,8 +3493,12 @@
 +const SURVIVAL_MINIMUM_MINORS: u32 = 4;
 +
 +/// After a cycle that stopped the nursery, the nursery stays stopped for
-+/// this many full collections, then is measured again.
++/// this many full collections, then is measured again. Each retry that
++/// stops it again doubles the wait, up to `MAX_PRETENURE_RETRY_CYCLES`: a
++/// retry compacts and copies what the nursery promotes, which splay-like
++/// programs pay for nothing.
 +const PRETENURE_RETRY_CYCLES: u32 = 4;
++const MAX_PRETENURE_RETRY_CYCLES: u32 = 32;
 +
 +/// A sweeping full collection (one that does not compact) reuses the free
 +/// runs of at least this many bytes between the live objects; smaller gaps
@@ -3698,6 +3702,8 @@
 +    pretenure: bool,
 +    /// Full collections since survival was last measured high.
 +    pretenure_streak: u32,
++    /// Full collections between retries of the nursery while it is stopped.
++    retry_cycles: u32,
 +}
 +
 +impl Nursery {
@@ -3706,7 +3712,23 @@
 +    /// measures the nursery again only every few cycles.
 +    fn pretenure_after_full(&self) -> (bool, u32) {
 +        let streak = if self.pretenure { self.pretenure_streak + 1 } else { 0 };
-+        (self.pretenure && streak % PRETENURE_RETRY_CYCLES != 0, streak)
++        (self.pretenure && streak % self.retry_cycles != 0, streak)
++    }
++
++    /// Update the nursery's state for a full collection that just finished.
++    fn note_full(&mut self) {
++        let (pretenure, streak) = self.pretenure_after_full();
++        // The last full collection retried the nursery: wait longer before
++        // the next retry if survival stopped it again.
++        if self.pretenure_streak != 0 && self.pretenure_streak % self.retry_cycles == 0 {
++            self.retry_cycles = if self.pretenure {
++                (self.retry_cycles * 2).min(MAX_PRETENURE_RETRY_CYCLES)
++            } else {
++                PRETENURE_RETRY_CYCLES
++            };
++        }
++        self.pretenure = pretenure;
++        self.pretenure_streak = streak;
 +    }
 +
 +    fn new() -> Result<Self> {
@@ -3725,6 +3747,7 @@
 +            promoted_since_major: 0,
 +            pretenure: false,
 +            pretenure_streak: 0,
++            retry_cycles: PRETENURE_RETRY_CYCLES,
 +        })
 +    }
 +}
@@ -3910,6 +3933,10 @@
 +    sweeps: u64,
 +    /// Allocation slow paths that moved to another free run of a swept heap.
 +    hole_switches: u64,
++    /// Time in full collections' address computation (or sweep) and slide;
++    /// the rest of `full_nanoseconds` is marking.
++    forward_nanoseconds: u64,
++    slide_nanoseconds: u64,
 +}
 +
 +/// A clock for the statistics, where there is one.
@@ -5097,6 +5124,7 @@
 +            n.promoted_since_major = 0;
 +            n.pretenure = false;
 +            n.pretenure_streak = 0;
++            n.retry_cycles = PRETENURE_RETRY_CYCLES;
 +        }
 +
 +        self.set_bump_ptr(0);
@@ -5374,7 +5402,12 @@
 +                ("cards_scanned", s.cards_scanned),
 +            ]);
 +        }
-+        rows.extend([("sweeps", s.sweeps), ("hole_switches", s.hole_switches)]);
++        rows.extend([
++            ("sweeps", s.sweeps),
++            ("hole_switches", s.hole_switches),
++            ("forward_nanoseconds", s.forward_nanoseconds),
++            ("slide_nanoseconds", s.slide_nanoseconds),
++        ]);
 +        rows
 +    }
 +
@@ -5892,10 +5925,8 @@
 +            n.full_requested = false;
 +            n.collected_since_major = 0;
 +            n.promoted_since_major = 0;
-+            let (pretenure, streak) = n.pretenure_after_full();
-+            debug_assert!(pretenure);
-+            n.pretenure = pretenure;
-+            n.pretenure_streak = streak;
++            n.note_full();
++            debug_assert!(n.pretenure);
 +            n.crossing_valid = false;
 +            n.cards.clear_range(0, capacity);
 +        }
@@ -5933,9 +5964,7 @@
 +            n.full_requested = false;
 +            n.collected_since_major = 0;
 +            n.promoted_since_major = 0;
-+            let (pretenure, streak) = n.pretenure_after_full();
-+            n.pretenure = pretenure;
-+            n.pretenure_streak = streak;
++            n.note_full();
 +            n.crossing_valid = self.rebuild_crossing;
 +            n.cards.clear_range(0, capacity);
 +            n.start = self.end;
@@ -5959,8 +5988,18 @@
 +        match self.phase {
 +            Phase::MarkRoots => self.mark_roots(),
 +            Phase::Mark => self.mark_increment(),
-+            Phase::Forward => self.forward(),
-+            Phase::Slide => self.slide_increment(),
++            Phase::Forward => {
++                let clock = Clock::start();
++                let result = self.forward();
++                self.heap.stats.forward_nanoseconds += clock.nanoseconds();
++                result
++            }
++            Phase::Slide => {
++                let clock = Clock::start();
++                let result = self.slide_increment();
++                self.heap.stats.slide_nanoseconds += clock.nanoseconds();
++                result
++            }
 +            Phase::Done => Ok(GcProgress::Complete),
 +        }
 +    }
