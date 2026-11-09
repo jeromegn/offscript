@@ -52,6 +52,7 @@ mod ir;
 mod javascript;
 mod global_records;
 mod late_cleanup;
+mod class_self;
 pub mod lazy;
 pub mod tier0;
 pub mod layout;

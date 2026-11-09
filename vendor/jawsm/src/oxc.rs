@@ -697,6 +697,9 @@ pub struct Metadata {
     pub classes: Vec<ClassSite>,
     pub templates: Vec<(u32, u32)>,
     pub captured: std::collections::HashSet<u32>,
+    /// Source starts of references to a class's own name from functions
+    /// nested in the class (`FunctionCatalog::class_self_references`).
+    pub class_self: std::collections::HashSet<u32>,
 }
 
 /// Catalog-owned instantiation facts. Captured cells retain the normal Scope
@@ -763,6 +766,7 @@ impl WasmTranslator {
         self.oxc_classes = metadata.classes;
         self.oxc_templates = metadata.templates;
         self.oxc_captured = metadata.captured;
+        self.oxc_class_self = metadata.class_self;
         let arena = oxc_allocator::Allocator::default();
         let builder = oxc_ast::builder::AstBuilder::new(&arena);
         let params = FormalParameters::new(Default::default(), FormalParameterKind::FormalParameter,
@@ -809,6 +813,7 @@ impl WasmTranslator {
         self.oxc_classes = Vec::new();
         self.oxc_templates = Vec::new();
         self.oxc_captured = Default::default();
+        self.oxc_class_self = Default::default();
         self.nested_names = None;
         self.eval_subtrees = false;
         self.undefined_reads = None;
@@ -4974,6 +4979,16 @@ impl WasmTranslator {
             }
             Expression::NewTarget(_) => vec![self.new_target_value()],
             Expression::ThisExpression(_) => self.derived_this_access_value(),
+            Expression::Identifier(e) if self.with_depth == 0 && self.oxc_class_self.contains(&e.span.start) => {
+                // A class's own immutable name, read from a function nested
+                // in the class: src/class_self.rs may cache it per closure scope.
+                let label = format!("{}{}_{}", crate::CLASS_SELF_PREFIX, self.tagged_template_namespace, self.new_sites);
+                self.new_sites += 1;
+                let mut read = self.oxc_read(e.name.as_str(), false);
+                self.current_function().add_local_exact(crate::CLASS_SELF_LOCAL, WasmType::Anyref);
+                read.push(W::local_set(crate::CLASS_SELF_LOCAL));
+                vec![W::block(label, Signature::default(), read), W::local_get(crate::CLASS_SELF_LOCAL)]
+            }
             Expression::Identifier(e) => self.oxc_read(e.name.as_str(), false),
             Expression::ParenthesizedExpression(e) => self.oxc_expression(&e.expression),
             Expression::BinaryExpression(e) => {

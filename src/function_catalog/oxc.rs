@@ -601,6 +601,12 @@ impl<'s, 'a: 's, const DESCRIPTORS: bool> Visit<'a> for Build<'s, 'a, DESCRIPTOR
                     .class_symbols
                     .get(&(symbol.index() as u32))
                     .copied();
+                let nested = scope.zip(self.catalog.scopes.get(reference.scope_id().index())).is_some_and(|(class, at)| {
+                    self.catalog.scopes.get(class as usize).is_some_and(|class| class.function != at.function)
+                });
+                if nested {
+                    self.catalog.class_self_references.push(id.span.start);
+                }
             }
         }
         let mut implicit_arguments = false;

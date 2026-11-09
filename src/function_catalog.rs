@@ -163,6 +163,10 @@ pub(crate) struct FunctionCatalog {
     pub scope_bindings: Vec<u32>,
     // Only class declarations need the outer/self alias distinction.
     class_symbols: std::collections::HashMap<u32, u32>,
+    /// Source starts of identifier references to a class's own immutable
+    /// name from a function nested in the class (`class_self`): they
+    /// resolve through the closure scope chain to that binding.
+    pub class_self_references: Vec<u32>,
 }
 
 impl FunctionCatalog {
@@ -185,6 +189,7 @@ impl FunctionCatalog {
         self.names.clear();
         self.scope_bindings.clear();
         self.class_symbols.clear();
+        self.class_self_references.clear();
         if self.retained_bytes() > 2 << 20 { Self::default() } else { self }
     }
 
@@ -224,6 +229,7 @@ impl FunctionCatalog {
             + self.names.capacity() * size_of::<compact_str::CompactString>()
             + self.names.iter().filter(|s| s.is_heap_allocated()).map(|s| s.capacity()).sum::<usize>()
             + self.class_symbols.capacity() * (size_of::<(u32, u32)>() + 1)
+            + self.class_self_references.capacity() * size_of::<u32>()
             + self.field_initializers.capacity() * (size_of::<((u32, u32), u32)>() + 1)
             + self.initializer_names.capacity() * (size_of::<u32>() + 1)
             + self.native_classes.capacity() * (size_of::<u32>() + 1)

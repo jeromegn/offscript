@@ -202,7 +202,7 @@ const FIELD_SET: u8 = FIELD_GET + FIELDS.len() as u8;
 const _: () = assert!((FIELD_SET as usize + FIELDS.len()) <= 256);
 
 fn cached_global(name: &str) -> bool {
-    ["$fs_regexp_site_", "$fs_new_site_", "$fs_template_site_"].iter().any(|prefix| name.starts_with(prefix))
+    ["$fs_regexp_site_", "$fs_new_site_", "$fs_template_site_", jawsm::CLASS_SELF_PREFIX].iter().any(|prefix| name.starts_with(prefix))
 }
 
 fn supported(ty: &T) -> bool {

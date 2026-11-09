@@ -236,6 +236,7 @@ pub(crate) fn translate(
                     .collect()
             });
             let metadata = metadata(translator, source, catalog, root, Some(native), None, true, None);
+            let previous_class_self = std::mem::replace(&mut translator.oxc_class_self, metadata.class_self);
             let name = translator.translate_oxc_body(
                 native,
                 jawsm::oxc::Environment {
@@ -256,6 +257,7 @@ pub(crate) fn translate(
                 metadata.captured,
                 context,
             );
+            translator.oxc_class_self = previous_class_self;
             if matches!(
                 function.candidate.kind,
                 jawsm::lazy::LazyKind::BaseConstructor | jawsm::lazy::LazyKind::DerivedConstructor
@@ -467,6 +469,7 @@ pub(crate) fn metadata(
         .collect();
     jawsm::oxc::Metadata {
         plans, classes, captured,
+        class_self: catalog.class_self_references.iter().copied().collect(),
         templates: templates.into_iter().map(|start| (start, at(units[&start]))).collect(),
     }
 }
