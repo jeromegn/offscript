@@ -1,0 +1,4 @@
+3 | 3628800 | 1 | boom5 | object | true | 3:2 | 2 | 6 | 7 | 7 | 5000050000 | caught boom9 | RangeError | 500 | 42 | 3 | 2,3,4
+4 | f0 | g | f1 | g | a | c1 | 12d | 0 | 21 | 12 | 123456 | 23 | 3 | 2 | 1 | undefined | undefined | 42 | 5 | 9 | ab | true | in | out | deep | 2 | aBc | 10 | 20
+(a+b) | x=a | x=(a+b) | x=((a+b)+c)
+3,3,6,6,1250025000 2102101010

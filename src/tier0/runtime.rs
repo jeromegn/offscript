@@ -186,6 +186,12 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
             },
         );
     }
+    // The shared lazy trampoline's code index, published by the trampoline
+    // itself: closures still holding it are the interpreted ones.
+    module.globals.insert(
+        "$fs_tier0_trampoline_code".into(),
+        Global { name: "$fs_tier0_trampoline_code".into(), ty: T::I32, mutable: true, init: vec![W::i32_const(-2)] },
+    );
     for (name, ty) in [
         ("$fs_tier0_tail_args", T::ref_null("$JSArgs")),
         ("$fs_tier0_tail_this", T::Anyref),
@@ -285,6 +291,26 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         "local.get $value ref.test (ref $JSArgs)
          if (result (ref $JSArgs)) local.get $value ref.cast (ref $JSArgs)
          else local.get $value ref.cast (ref $Array) call $fs_spread_array_to_arguments end");
+    // The receiver `call_function` and `fs_call_explicit` would give the
+    // callee: a missing one and an arrow's are the function's own; a sloppy
+    // ordinary function gets globalThis for a nullish one and an object for
+    // any other primitive.
+    crate::ecmascript::raw(module, "fs_tier0_receiver",
+        &[("$function", T::r#ref("$Function")), ("$this", T::Anyref)], Some(T::Anyref), &[],
+        "local.get $this ref.is_null
+         local.get $function struct.get $Function $builtin i32.const 0 i32.lt_s i32.or
+         if local.get $function struct.get $Function $this local.set $this end
+         local.get $function struct.get $Function $builtin i32.const -2147483647 i32.and i32.eqz
+         local.get $function struct.get $Function $strict i32.const 1 i32.and i32.eqz i32.and
+         if
+           local.get $this call $is_null_or_undefined
+           if global.get $global_this local.set $this
+           else
+             local.get $this ref.test (ref $Object) i32.eqz
+             if local.get $this call $is_object i32.eqz if local.get $this call $ToObject local.set $this end end
+           end
+         end
+         local.get $this");
     let rd = |offset| format!("local.get $pc i32.load16_u offset={offset} local.get $base i32.add");
     let get = |offset| format!("{} table.get $fs_tier0_registers", rd(offset));
     let mut handlers = vec![
@@ -343,12 +369,112 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
            local.get $result local.get $instance ref.as_non_null call $constructor_result local.set $result
          end
          local.get $result");
+    // Direct interpreted calls. A closure still holding the shared lazy
+    // trampoline is interpreted; when its record needs no constructor,
+    // suspension or derived-class handling, this handler does what
+    // `fs_call_explicit`, the trampoline, `fs_lazy_enter` and `fs_tier0_run`
+    // would do between them and enters the loop for the callee itself. The
+    // callee's cleanup after an exception is `direct_abort`, in the handlers
+    // of the loop's try. A strict self tail call comes back from the callee's
+    // loop as the tail globals: the same function runs again in the same
+    // window, unless it has become hot. (No WAT comments below: `flat_body`
+    // joins the text into lines.)
+    let direct_cleanup =
+        "local.get $crecord i32.load offset=20 i32.const 32 i32.and
+         if
+           local.get $cbase local.get $csize i32.add i32.const 1 i32.sub table.get $fs_tier0_registers
+           ref.cast (ref $Scope) local.set $restore_scope
+           block $direct_unwound loop $direct_unwind
+             local.get $restore_scope local.get $cscope ref.eq br_if $direct_unwound
+             local.get $restore_scope ref.as_non_null call $fs_tier0_leave_scope local.set $restore_scope br $direct_unwind
+           end end
+           ref.null $Scope local.set $restore_scope
+         end
+         local.get $crecord i32.load offset=20 i32.const 24 i32.and
+         if local.get $cscope ref.as_non_null local.get $crecord call $fs_tier0_release end";
+    let direct_leave =
+        "local.get $cbase local.get $csize call $fs_tier0_pop
+         global.get $fs_call_budget i32.const 1 i32.add global.set $fs_call_budget
+         local.get $saved_strict global.set $global_strict_mode
+         local.get $saved_home global.set $current_home_object
+         local.get $function ref.cast (ref null $Function) global.set $current_function
+         i32.const 0 local.set $in_call
+         ref.null $Scope local.set $cscope ref.null any local.set $saved_home";
+    let direct_abort = format!(
+        "local.get $in_call
+         if
+           local.get $cscope ref.is_null i32.eqz if {direct_cleanup} end
+           {direct_leave}
+           ref.null $Function local.set $callee ref.null any local.set $call_this ref.null $JSArgs local.set $args
+         end");
+    let direct_call = if function_tables {
+        format!(
+            "block $ordinary_call
+               {callee} ref.test (ref $Function) i32.eqz br_if $ordinary_call
+               {callee} ref.cast (ref $Function) local.tee $callee struct.get $Function $func
+               global.get $fs_tier0_trampoline_code i32.ne br_if $ordinary_call
+               global.get $fs_tier0_directory i32.eqz br_if $ordinary_call
+               global.get $fs_realm_count
+               if local.get $callee ref.as_non_null struct.get $Function $strict global.get $fs_realm_tag i32.xor i32.const -256 i32.and br_if $ordinary_call end
+               local.get $callee ref.as_non_null struct.get $Function $strict i32.const 32 i32.and br_if $ordinary_call
+               global.get $fs_call_budget i32.const 0 i32.le_s br_if $ordinary_call
+               local.get $callee ref.as_non_null struct.get $Function $source i32.load offset=16 local.tee $cid
+               global.get $fs_tier0_count i32.ge_u br_if $ordinary_call
+               global.get $fs_tier0_directory local.get $cid i32.const 2 i32.shl i32.add i32.load local.tee $crecord
+               i32.eqz br_if $ordinary_call
+               local.get $crecord i32.load offset=20 i32.const 128 i32.ge_u br_if $ordinary_call
+               local.get $crecord i32.load offset=12 i32.const -1 i32.ne
+               if local.get $crecord call $fs_tier0_cold i32.eqz br_if $ordinary_call end
+               {copy_args}
+               local.get $callee ref.as_non_null {this} call $fs_tier0_receiver local.set $call_this
+               local.get $crecord i32.load local.tee $csize call $fs_tier0_push local.set $cbase
+               global.get $current_home_object local.set $saved_home
+               global.get $global_strict_mode local.set $saved_strict
+               global.get $fs_call_budget i32.const 1 i32.sub global.set $fs_call_budget
+               local.get $callee ref.as_non_null struct.get $Function $home_object global.set $current_home_object
+               local.get $callee global.set $current_function
+               local.get $callee ref.as_non_null struct.get $Function $strict i32.const 1 i32.and global.set $global_strict_mode
+               ref.null $Scope local.set $cscope
+               i32.const 1 local.set $in_call
+               block $direct_returned loop $direct_again
+                 global.get $fs_tier0_entries i32.const 1 i32.add global.set $fs_tier0_entries
+                 local.get $crecord local.get $callee ref.as_non_null struct.get $Function $scope
+                 local.get $args ref.as_non_null local.get $cbase local.get $csize call $fs_tier0_init local.set $cscope
+                 local.get $crecord i32.const 36 i32.add local.get $crecord local.get $cid local.get $callee
+                 local.get $cbase local.get $cscope ref.as_non_null local.get $call_this local.get $args ref.as_non_null
+                 ref.null any local.get $cscope ref.as_non_null ref.null $fs_tier0_frame ref.null any
+                 call $fs_tier0_loop local.set $acc
+                 {direct_cleanup}
+                 global.get $fs_tier0_tail_args ref.is_null br_if $direct_returned
+                 global.get $fs_tier0_tail_args local.set $args
+                 global.get $fs_tier0_tail_this local.set $call_this
+                 ref.null $JSArgs global.set $fs_tier0_tail_args
+                 ref.null any global.set $fs_tier0_tail_this
+                 local.get $cbase ref.null any local.get $csize table.fill $fs_tier0_registers
+                 ref.null $Scope local.set $cscope
+                 local.get $crecord call $fs_tier0_cold br_if $direct_again
+                 i32.const 1 local.set $hot
+               end end
+               {direct_leave}
+               local.get $hot
+               if
+                 i32.const 0 local.set $hot
+                 local.get $callee local.get $call_this local.get $args ref.as_non_null ref.null any
+                 call $call_function local.set $acc
+               end
+               ref.null $Function local.set $callee ref.null any local.set $call_this ref.null $JSArgs local.set $args
+               local.get $pc i32.const 8 i32.add local.set $pc br $dispatch
+             end",
+            callee = get(1), this = get(3))
+    } else {
+        String::new()
+    };
     handlers[12] = if scalar {
         format!(
-            "local.get $pc i32.load8_u offset=7 i32.const 4 i32.le_u if {scalar_call} else {array_call} end"
+            "{direct_call} local.get $pc i32.load8_u offset=7 i32.const 4 i32.le_u if {scalar_call} else {array_call} end"
         )
     } else {
-        array_call
+        format!("{direct_call} {array_call}")
     };
     // Two Numbers take the operation inline (the helpers' first case);
     // anything else, the helper (docs/tier0-fast-paths.md).
@@ -899,12 +1025,23 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
             ("$lhs", T::Anyref),
             ("$f", T::F64),
             ("$g", T::F64),
+            ("$callee", T::ref_null("$Function")),
+            ("$call_this", T::Anyref),
+            ("$cid", T::I32),
+            ("$crecord", T::I32),
+            ("$csize", T::I32),
+            ("$cbase", T::I32),
+            ("$cscope", T::ref_null("$Scope")),
+            ("$saved_home", T::Anyref),
+            ("$saved_strict", T::I32),
+            ("$in_call", T::I32),
+            ("$hot", T::I32),
         ],
         "",
     );
     if tarnik_ast::keep_body("fs_tier0_loop") {
         let caught = crate::allocator::flat_body(&format!(
-            "local.set $acc local.get $handler i32.eqz if local.get $acc throw $JSException end
+            "local.set $acc {direct_abort} local.get $handler i32.eqz if local.get $acc throw $JSException end
              local.get $handler_slot i32.const 2 i32.add table.get $fs_tier0_registers ref.cast (ref $Scope) local.set $restore_scope
              block $unwound loop $unwind
                local.get $scope local.get $restore_scope ref.eq br_if $unwound
@@ -930,7 +1067,9 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         module.get_function_mut("fs_tier0_loop").unwrap().add_instruction(W::block("$bad", Default::default(), vec![
             W::r#loop("$dispatch", vec![W::r#try(
                 vec![W::Identifier(crate::allocator::flat_body(&dispatch))],
-                vec![("$JSException".into(), vec![W::Identifier(caught)])], None)]),
+                vec![("$JSException".into(), vec![W::Identifier(caught)]),
+                     ("$GeneratorReturn".into(), vec![W::Identifier(crate::allocator::flat_body(&format!(
+                        "local.set $acc {direct_abort} local.get $acc throw $GeneratorReturn")))])], None)]),
         ]));
         module.get_function_mut("fs_tier0_loop").unwrap().add_instruction(W::Identifier("unreachable\n".into()));
 

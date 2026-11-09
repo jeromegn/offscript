@@ -1775,6 +1775,9 @@ pub(crate) fn install(module: &mut WatModule, function_tables: bool) -> Result<(
         trampoline.add_local_exact("$current", T::r#ref("$Function"));
         trampoline.add_instructions(vec![
             W::global_get("$current_function"), W::ref_cast(T::r#ref("$Function")), W::local_set("$current"),
+            // Tier 0 recognizes interpreted closures by this code (its
+            // in-loop calls, tier0/runtime.rs).
+            W::Identifier("local.get $current struct.get $Function $func global.set $fs_tier0_trampoline_code".into()),
             W::local_get("$scope"), W::local_get("$this"), W::local_get("$arguments"), W::local_get("$meta"),
             W::local_get("$current"),
             W::Identifier("local.get $current struct.get $Function $source i32.load offset=16".into()),
