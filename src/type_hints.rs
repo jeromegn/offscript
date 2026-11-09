@@ -335,6 +335,8 @@ const MAX_COPIED_INSTRUCTIONS: usize = 4096;
 /// as the scalar argument ABI passes in Wasm parameters.
 pub(crate) const TYPED_SLOTS: usize = 4;
 pub(crate) const TYPED_FUNCTION: &str = "$fs_typed_function";
+/// The label of the block holding an inline entry's typed copy.
+pub(crate) const TYPED_COPY: &str = "$fs_typed_copy";
 pub(crate) const TYPED_COUNT: &str = "$fs_typed_count";
 
 pub(crate) fn slot_number(index: usize) -> String {
@@ -931,7 +933,12 @@ pub(crate) fn specialize(
         }
     }
     out.extend(guard);
-    out.push(W::r#if(typed, None));
+    // The labelled block marks the typed copy: hinted fast paths go inline
+    // there only (src/lookups.rs INLINE_COPY), not in the original rest.
+    out.push(W::r#if(
+        vec![W::block(TYPED_COPY, tarnik_ast::Signature::default(), typed)],
+        None,
+    ));
     out.extend(rest.iter().cloned());
     Some(TypedEntry {
         body: out,

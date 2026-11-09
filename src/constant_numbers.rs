@@ -30,7 +30,14 @@ fn computed(list: &InstructionsListWrapped) {
 
 fn small_integers(module: &mut WatModule) -> Result<()> {
     for key in module.function_keys() {
-        let body = module.get_function_by_key_unchecked(key).body.clone();
+        let function = module.get_function_by_key_unchecked(key);
+        // Hinted bodies (src/lookups.rs INLINE_SITE) keep their boxes
+        // inline: a call costs about 25 instructions, and their computed
+        // Numbers are mostly fractions, which the table never holds.
+        if function.locals.contains_key(tarnik_ast::NameText::new(crate::lookups::INLINE_SITE)) {
+            continue;
+        }
+        let body = function.body.clone();
         computed(&body);
     }
     module.add_type(

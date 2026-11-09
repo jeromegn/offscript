@@ -15,6 +15,8 @@ pub(crate) fn split_name(original: &str) -> Option<&'static str> {
         "$fs_call_scalar" => Some(crate::numeric_returns::CALL),
         "$fs_get_numeric_index" => Some("$fs_element_split_index"),
         "$get_property_or_array_value" => Some("$fs_element_split_key"),
+        // `o.name`: the site pass gives it a cell (`PROPERTY_SPLIT_AT`).
+        "$fs_read_named_property" => Some(PROPERTY_SPLIT),
         // A call-site intrinsic's split variant (src/intrinsics.rs).
         _ => jawsm::intrinsics::split_name(original),
     }
@@ -33,7 +35,82 @@ pub(crate) fn int32_name(original: &str) -> Option<&'static str> {
 /// FS_ARRAY_HOLE in vendor/jawsm/src/wasm.rs: the bits of a numeric Array's hole.
 const ARRAY_HOLE: i64 = 0x7FF4_0000_0000_0001;
 
+/// The split producer of a named property read (`o.name` feeding an
+/// operator). Without read sites it runs the general read; the site pass
+/// renames its calls to [`PROPERTY_SPLIT_AT`] and gives each a cell.
+pub(crate) const PROPERTY_SPLIT: &str = "$fs_property_split";
+/// [`PROPERTY_SPLIT`] with a read site (`fs_read_named_property_at`).
+pub(crate) const PROPERTY_SPLIT_AT: &str = "$fs_property_split_at";
+
+/// The Number or the `(0, other)` half of a read's value on the stack, with
+/// `fs_element_other` inline: undefined travels as its marker. (No `;;`
+/// comments in this text: `flat_body` joins it into long lines.)
+fn split_value() -> &'static str {
+    "local.set $value
+     block $boxed (result (ref $Number))
+       local.get $value
+       br_on_cast $boxed anyref (ref $Number)
+       drop
+       f64.const 0
+       i32.const 7300731 ref.i31 local.get $value local.get $value ref.is_null
+       select (result anyref)
+       return
+     end
+     struct.get $Number $value ref.null any"
+}
+
+/// [`PROPERTY_SPLIT_AT`]: the own data slot the site recorded for the
+/// receiver's shape, as `fs_read_named_property_at` reads it (an Object
+/// without an internal value, a compact map whose shape id the cell holds),
+/// with a Number's value taken out of its box; everything else runs
+/// `fs_read_named_property_at` with the same cell.
+pub(crate) fn property_split_at() -> WatFunction {
+    let mut function = WatFunction::new(PROPERTY_SPLIT_AT.trim_start_matches('$'));
+    function.add_param("$target", &T::Anyref);
+    function.add_param("$name", &T::I32);
+    function.add_param("$site", &T::I32);
+    function.results = vec![T::F64, T::Anyref];
+    function.add_local_exact("$object", T::r#ref("$Object"));
+    function.add_local_exact("$value", T::Anyref);
+    function.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
+        "block $miss
+           block $object_case (result (ref $Object))
+             local.get $target
+             br_on_cast $object_case anyref (ref $Object)
+             drop br $miss
+           end
+           local.tee $object struct.get $Object $value ref.is_null i32.eqz br_if $miss
+           local.get $object struct.get $PropertyMap $shape br_on_null $miss
+           struct.get $PropertyShape $id i32.const 1 i32.add
+           local.get $site i32.load offset=24 i32.ne br_if $miss
+           local.get $object struct.get $PropertyMap $values
+           local.get $site i32.load offset=28 array.get $PropertyValuesArray
+           {value} return
+         end
+         local.get $target local.get $name local.get $site call $fs_read_named_property_at
+         {value}",
+        value = split_value()
+    ))));
+    function
+}
+
+fn property_split() -> WatFunction {
+    let mut function = WatFunction::new(PROPERTY_SPLIT.trim_start_matches('$'));
+    function.add_param("$target", &T::Anyref);
+    function.add_param("$name", &T::I32);
+    function.results = vec![T::F64, T::Anyref];
+    function.add_local_exact("$value", T::Anyref);
+    function.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
+        "local.get $target local.get $name call $fs_read_named_property {}",
+        split_value()
+    ))));
+    function
+}
+
 pub(crate) fn function(name: &str) -> WatFunction {
+    if name == PROPERTY_SPLIT {
+        return property_split();
+    }
     let int32 = matches!(name, "$fs_element_int32_index" | "$fs_element_int32_key");
     let index = matches!(name, "$fs_element_split_index" | "$fs_element_int32_index");
     let mut function = WatFunction::new(name.trim_start_matches('$'));

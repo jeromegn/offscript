@@ -57,6 +57,8 @@ pub(crate) struct Stats {
     pub direct: usize,
     /// Functions given a typed entry from TypeScript parameter hints.
     pub hinted_functions: usize,
+    /// Pair helper calls of hinted bodies replaced by inline fast paths.
+    pub inline_pair_calls: usize,
     /// Instructions those typed entries copied.
     pub hinted_instructions: usize,
     /// Of those, separate functions in the typed-call ABI.
@@ -967,6 +969,7 @@ impl Pass<'_> {
                 && matches!(groups[args[0].producer].as_ref(), [W::F64Const(_)]);
             let mut alias_producer = None;
             let element = matches!(w, W::Call(name) if name == "$get_property_or_array_value"
+                || name == "$fs_read_named_property"
                 || jawsm::intrinsics::split_name(name).is_some()
                 || (name == "$fs_call_scalar" && args[0].callee.is_some()
                     && self.calls.get(&Name::from(crate::numeric_returns::CALL)).is_some()));
@@ -1297,11 +1300,20 @@ impl Pass<'_> {
                             || !matches!(name.as_str(), "$sub" | "$mul")
                             || args.iter().any(|v| v.number))
                     {
-                        let representations = [
-                            self.representation(args[0], &mut groups, true),
-                            self.representation(args[1], &mut groups, true),
-                        ];
                         let mask = u8::from(args[0].number) | (u8::from(args[1].number) << 1);
+                        // An equality test of a named property against a
+                        // value not proven a Number (`node.next == null`)
+                        // takes the boxed read: the split would only be
+                        // materialized again by the pair helper.
+                        let equality = matches!(operation(name), Some(W::F64Eq | W::F64Ne));
+                        let split = |value: &Value| !(equality && mask == 0 && matches!(
+                            groups[value.producer].as_ref(),
+                            [W::Call(read)] if read == "$fs_read_named_property"));
+                        let splits = [split(&args[0]), split(&args[1])];
+                        let representations = [
+                            self.representation(args[0], &mut groups, splits[0]),
+                            self.representation(args[1], &mut groups, splits[1]),
+                        ];
                         if representations
                             .iter()
                             .any(|r| matches!(r, Repr::Sum | Repr::Tagged | Repr::Element | Repr::Lazy))
@@ -2107,11 +2119,12 @@ impl Context<'_> {
             .cloned()
             .collect();
         debug_assert!(undefined.iter().all(|n| unboxed.contains(n)));
-        // Pair locals, for plain bodies: the remaining locals whose every
-        // write is a Number, an arithmetic result or another pair local, and
-        // whose every read is definitely assigned. Removing one can
-        // disqualify those it copies.
-        let candidates: NameSet = if self.additions && boxed.is_none() && !tagged_return && views.is_none() {
+        // Pair locals, for plain bodies and guarded inline specializations
+        // (whose boxed parameters are Numbers, never candidates): the
+        // remaining locals whose every write is a Number, an arithmetic
+        // result or another pair local, and whose every read is definitely
+        // assigned. Removing one can disqualify those it copies.
+        let candidates: NameSet = if self.additions && !tagged_return {
             locals
                 .iter()
                 .filter(|(name, ty)| {
@@ -2580,6 +2593,8 @@ pub(crate) fn optimize(
             }
         };
         let mut separate = None;
+        // A hinted body takes its pair helpers' fast paths inline.
+        let mut hinted = false;
         if let Some(hint) = hints.get(name)
             && let Some(typed) =
                 crate::type_hints::specialize(
@@ -2616,6 +2631,8 @@ pub(crate) fn optimize(
                     for local in &specialized.unboxed {
                         typed_function.locals.insert(local.clone(), T::F64);
                     }
+                    stats.inline_pair_calls += inline_pair_calls(&mut typed_function, &specialized.needed_pairs, true);
+                    typed_function.add_local_exact(crate::lookups::INLINE_SITE, T::I32);
                     let typed_name = format!("${}", typed_function.name);
                     // Untyped callers pass Numbers boxed; forwarding them
                     // costs a call (about a hundred instructions), so only
@@ -2661,6 +2678,7 @@ pub(crate) fn optimize(
                     stats.hinted_instructions += typed.copied;
                     function.locals = locals;
                     outcome = specialized;
+                    hinted = true;
                 }
             }
         }
@@ -2674,6 +2692,12 @@ pub(crate) fn optimize(
         for name in &outcome.pairs {
             function.locals.insert(name.clone(), T::F64);
             function.add_local_exact(pair_companion(name), T::Anyref);
+        }
+        if hinted {
+            // Only the typed copy: the original rest runs when the guard fails.
+            stats.inline_pair_calls += inline_pair_calls(function, &outcome.needed_pairs, false);
+            function.add_local_exact(crate::lookups::INLINE_SITE, T::I32);
+            function.add_local_exact(crate::lookups::INLINE_COPY, T::I32);
         }
         needed_pair_box |= outcome.needed_pair_box;
         needed.extend(outcome.needed);
@@ -2725,6 +2749,33 @@ pub(crate) fn optimize(
         add(module, function);
     }
     Ok((stats, typed_entries))
+}
+
+/// Inlines the fast paths of `helpers`' calls in `function`
+/// (`addition_pairs::inline_calls`); returns how many.
+fn inline_pair_calls(function: &mut WatFunction, helpers: &BTreeSet<PairHelper>, whole: bool) -> usize {
+    if helpers.is_empty() {
+        return 0;
+    }
+    let helpers: std::collections::BTreeMap<String, PairHelper> =
+        helpers.iter().map(|helper| (helper.name(), helper.clone())).collect();
+    let mut locals = std::collections::BTreeMap::new();
+    let mut count = 0;
+    let rewritten = crate::addition_pairs::inline_calls(
+        &function.body.borrow(),
+        &helpers,
+        &mut locals,
+        &mut count,
+        whole,
+        crate::type_hints::TYPED_COPY,
+    );
+    if let Some(body) = rewritten {
+        function.set_body(body);
+        for (name, ty) in locals {
+            function.add_local_exact(name, ty);
+        }
+    }
+    count
 }
 
 /// How much more a typed function must do than the plain body before the

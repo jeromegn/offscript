@@ -1832,10 +1832,10 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     // parallel lanes can invalidate their caches without replacing this tag.
     digest.update(b" tier0-landed-small-script-3a6697e7-0-v17-element-int32\0");
     if let Some(threshold) = lazy.tier_threshold {
-        digest.update(b" tier0-number-int32-runtime-v121\0");
+        digest.update(b" tier0-landed-hints-v2-df1edbc4-0-v124\0");
         digest.update(threshold.to_le_bytes());
     } else {
-        digest.update(b" ordinary-lazy-oxc-full-check-array-targets-v11\0");
+        digest.update(b" ordinary-lazy-oxc-full-check-array-targets-v11-hv2-inline-sites\0");
     }
     if let crate::lazy::BatchPolicy::Adaptive { target_batches, max_bytes } = lazy.batch_policy {
         digest.update(b" adaptive-source-batches-v1\0");
@@ -6660,7 +6660,9 @@ print('later lexical records ok');
                 }
             }
             assert!(imports.contains("table/fs_scalar_code_table"), "scalar lowering must run");
-            for name in ["fs_read_named_property_at", "fs_read_method_at", "set_property_value_at"] {
+            // `object.field + ...` feeds an operator: its cached read is the
+            // split one (src/element_reads.rs).
+            for name in ["fs_property_split_at", "fs_read_method_at", "set_property_value_at"] {
                 assert!(imports.contains(&format!("func/{name}")), "missing cached {name}");
             }
             for name in ["fs_read_named_property", "fs_get_call_property", "set_property_value"] {
