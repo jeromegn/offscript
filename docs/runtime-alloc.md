@@ -27,8 +27,11 @@ host. Own matching runtime-loop baseline/candidate:
 
 Runtime native text / cwasm remain 8,593,408 / 12,273,616 B; raw Wasm remains
 1,574,956 B. Do not infer resident-memory savings from the instruction result.
-Focused allocation-contract and semantic checks, census, final release matrix
-and broader validation are being completed in this session.
+The held-1k-empty-JSON census measures 15,475 -> 14,475 allocations and
+6,641/273,448 -> 5,641/241,448 live objects/B: exactly 1,000 wrappers / 32,000 B.
+Both empty-string JS variants pass. The new allocation probe initially omitted
+String's compiler-added length-box field; corrected before further validation.
+Final release matrix and broader validation are being completed in this session.
 
 ## Rejected experiment
 

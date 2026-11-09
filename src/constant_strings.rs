@@ -345,7 +345,7 @@ mod tests {
                 (global $test_parts (ref $JSArgs) (array.new_fixed $JSArgs 0))
                 (global $test_text (ref $String)
                     (struct.new $String (array.new_fixed $StringBytes 1 (i32.const 97))
-                        (i32.const 536870912) (i32.const 1)))
+                        (i32.const 536870912) (i32.const 1) (ref.null $Number)))
                 (func (export "json_empty") (result i32)
                     i32.const 0 i32.const 0 i32.const 0 i32.const 0 call $fs_json_slice
                     i32.const 0 i32.const 0 i32.const 0 i32.const 0 call $fs_json_slice ref.eq)
