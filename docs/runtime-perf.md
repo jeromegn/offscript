@@ -1482,3 +1482,13 @@ three counts on CPUs 24–29: 100k empty literals 64.485 -> 63.283M instructions
 64/65-field literals -0.117/-0.095%. 14 focused JS variants pass.
 No new arrays, copies, retained roots, capacity, unit format or host crossings.
 Matrix/census receipts and final updates: [runtime-alloc.md](runtime-alloc.md).
+
+
+Allocation follow-up: `fs_string_write` tests flat byte backing before ropes.
+Matched-profile three-count medians: Splay 4.967337 -> 4.948492G (-0.379%),
+PDF.js 3.503527 -> 3.489152G (-0.410%), RegExp -0.127%, TypeScript -0.003%.
+Byte concatenation probes (1/4/8/32/128-unit pieces) save 2.82–3.70%; wide
+controls save 0.87–1.43%. Eight string JS variants and eight threshold-2
+encode-checked corpus cases pass. Existing rope flattening retries updated
+backing fields; no added allocation, copied bytes, cache, or retained state.
+Native text/cwasm are unchanged; raw runtime Wasm +13 B for this follow-up.

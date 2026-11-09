@@ -23,7 +23,8 @@ selection are unchanged. The shared empty shape is a nonnull global initializer.
 
 All probes verify the result's logical key count. 14 focused JS variants pass
 (default and unoptimized): object-literal cases, object-compact-forms and
-shape-key-padding. Matrix and allocation censuses are running; receipts:
+shape-key-padding. The held 0/4/65-field probes have identical allocation counts and live bytes.
+Binarytrees10 is also identical: 347,350 allocations / 236,984 live B. Receipts:
 `target/runtime-loop-work/alloc-s8-{before,direct,literal-before,literal-direct}`.
 
 ## Cost model and remaining work
@@ -36,7 +37,25 @@ bytes are introduced. Array allocation moves before object allocation.
 
 Latest baseline profile: string writes are 28.75% of Splay sampled guest
 instructions and 11.89% of PDF.js; literal construction itself is much smaller.
-Next investigate the failed rope test before already-flat byte backing writes.
+Byte-first string writes now skip that failed rope test on flat byte backing.
+Ropes flatten with the existing helper and retry with updated data/info; wide
+arrays keep the general path. Copy units, overlap rules, ownership, allocation
+counts and retention policies are unchanged; there are no new roots or caches.
+
+| String probe | Instruction change |
+| --- | ---: |
+| Byte concatenation, 1/4/8/32/128-unit pieces | -3.26/-3.70/-2.93/-2.91/-2.82% |
+| Wide controls, same sizes | -1.38/-0.87/-1.43/-1.39/-1.30% |
+| Splay | -0.379% |
+| PDF.js | -0.410% |
+| RegExp | -0.127% |
+| TypeScript | -0.003% |
+
+The 20-workload matrix is complete; final release/main checks are running.
+Eight focused whole-module string variants and eight encode-checked threshold-2
+corpus cases pass. Native runtime text and cwasm remain 8,593,408 / 12,273,616 B;
+raw runtime Wasm is +30 B for both changes. String receipts:
+`alloc-s8-{byte-first,write-before,write-after}` under `target/runtime-loop-work`.
 
 Earlier landed allocation changes and measurements are retained in
 `docs/runtime-perf.md`: pooled character storage, shape alignment padding and

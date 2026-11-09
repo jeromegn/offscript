@@ -22474,7 +22474,6 @@ pub fn generate_module() -> WatModule {
             }
             let text: String = value as String;
             let data: anyref = text.data;
-            if ref_test!(data, StringRope) { data = fs_string_flatten(text); }
             let from: i32 = (text.info & 536870911) + start;
             let i: i32 = 0;
             if ref_test!(data, StringBytes) {
@@ -22500,6 +22499,14 @@ pub fn generate_module() -> WatModule {
                     chars[at + i] = source[from + i];
                     i += 1;
                 }
+                return;
+            }
+            // Byte backing is the common case. Only the non-byte path
+            // needs to distinguish a rope from a flat UTF-16 array. Flattening
+            // replaces text.data/info, so retry against those updated fields.
+            if ref_test!(data, StringRope) {
+                fs_string_flatten(text);
+                fs_string_write(output, at, value, start, count);
                 return;
             }
             let source_chars: StringChars = data as StringChars;
