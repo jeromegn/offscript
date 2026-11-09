@@ -117,6 +117,15 @@ const SURVIVAL_MINIMUM_MINORS: u32 = 4;
 const PRETENURE_RETRY_CYCLES: u32 = 4;
 const MAX_PRETENURE_RETRY_CYCLES: u32 = 32;
 
+/// A retry that would compact a swept heap first estimates the nursery's
+/// survival from the full collection's marking: the share of the last
+/// `NURSERY_BYTES` allocated (in the free runs, most recent first) that is
+/// marked. Above `SURVIVAL_LIMIT_PERCENT`, the collection sweeps and the
+/// nursery stays stopped, as the retry would have stopped it again after a
+/// compaction that cost splay 30 to 50 ms more than a sweep. At least this
+/// many bytes must have been allocated for the estimate to count.
+const RETRY_ESTIMATE_MIN_BYTES: u64 = 1 << 20;
+
 /// A sweeping full collection (one that does not compact) reuses the free
 /// runs of at least this many bytes between the live objects; smaller gaps
 /// stay unused until a compaction. Compiled code bump-allocates in one run at
@@ -436,6 +445,8 @@ struct Nursery {
     pretenure_streak: u32,
     /// Full collections between retries of the nursery while it is stopped.
     retry_cycles: u32,
+    /// The last scheduled retry was skipped (`RETRY_ESTIMATE_MIN_BYTES`).
+    retry_skipped: bool,
 }
 
 impl Nursery {
@@ -447,19 +458,26 @@ impl Nursery {
         (self.pretenure && streak % self.retry_cycles != 0, streak)
     }
 
-    /// Update the nursery's state for a full collection that just finished.
-    fn note_full(&mut self) {
+    /// Update the nursery's state for a full collection that just finished;
+    /// `skipped_retry`: it was a retry that estimated survival high and kept
+    /// the nursery stopped.
+    fn note_full(&mut self, skipped_retry: bool) {
         let (pretenure, streak) = self.pretenure_after_full();
         // The last full collection retried the nursery: wait longer before
-        // the next retry if survival stopped it again.
-        if self.pretenure_streak != 0 && self.pretenure_streak % self.retry_cycles == 0 {
+        // the next retry if survival stopped it again. A skipped retry cost
+        // nothing, so it does not lengthen the wait.
+        if self.pretenure_streak != 0
+            && self.pretenure_streak % self.retry_cycles == 0
+            && !self.retry_skipped
+        {
             self.retry_cycles = if self.pretenure {
                 (self.retry_cycles * 2).min(MAX_PRETENURE_RETRY_CYCLES)
             } else {
                 PRETENURE_RETRY_CYCLES
             };
         }
-        self.pretenure = pretenure;
+        self.retry_skipped = skipped_retry;
+        self.pretenure = pretenure || skipped_retry;
         self.pretenure_streak = streak;
     }
 
@@ -481,6 +499,7 @@ impl Nursery {
             high_survival: false,
             pretenure_streak: 0,
             retry_cycles: PRETENURE_RETRY_CYCLES,
+            retry_skipped: false,
         })
     }
 }
@@ -603,6 +622,34 @@ struct Holes {
     live: u32,
 }
 
+impl Holes {
+    /// The bytes allocated in the runs, most recent first, up to `window`,
+    /// and how many of them `live` marks: the current run up to `bump`,
+    /// then the runs before it. Objects carved from later runs are large
+    /// and not counted.
+    fn recent_survival(&self, bump: u32, live: &[u64], window: u64) -> (u64, u64) {
+        let (mut allocated, mut marked) = (0u64, 0u64);
+        for (i, run) in self.runs[..=self.current].iter().enumerate().rev() {
+            let end = if i == self.current { bump } else { run.next };
+            let start = u64::from(end).saturating_sub(window - allocated).max(u64::from(run.start));
+            let end = u64::from(end);
+            if end <= start {
+                continue;
+            }
+            allocated += end - start;
+            marked += marked_granules(
+                live,
+                (start >> GRANULE_SHIFT) as usize,
+                (end >> GRANULE_SHIFT) as usize,
+            ) << GRANULE_SHIFT;
+            if allocated >= window {
+                break;
+            }
+        }
+        (allocated, marked)
+    }
+}
+
 /// Incremental marking of a swept generational heap, from the collection
 /// that starts it (it marks the roots) to the one that finishes it. In
 /// between, allocation slow paths trace slices of the mark stack and the
@@ -719,6 +766,8 @@ struct Statistics {
     hole_switches: u64,
     /// Heap growths that stopped a non-empty nursery (`resize_space`).
     growth_stops: u64,
+    /// Nursery retries that swept instead (`RETRY_ESTIMATE_MIN_BYTES`).
+    retries_skipped: u64,
     /// Time in full collections' address computation (or sweep) and slide;
     /// the rest of `full_nanoseconds` is marking.
     forward_nanoseconds: u64,
@@ -2367,6 +2416,22 @@ fn next_marked_below(live: &[u64], granule: usize, limit: usize) -> Option<usize
     (found < limit).then_some(found)
 }
 
+/// The marked granules in `from .. to` (none past the bitmap).
+fn marked_granules(live: &[u64], from: usize, to: usize) -> u64 {
+    let to = to.min(live.len() * BLOCK_GRANULES);
+    if from >= to {
+        return 0;
+    }
+    let (first, last) = (from / BLOCK_GRANULES, (to - 1) / BLOCK_GRANULES);
+    let head = !0u64 << (from % BLOCK_GRANULES);
+    let tail = !0u64 >> (BLOCK_GRANULES - 1 - (to - 1) % BLOCK_GRANULES);
+    if first == last {
+        return u64::from((live[first] & head & tail).count_ones());
+    }
+    let middle: u64 = live[first + 1..last].iter().map(|w| u64::from(w.count_ones())).sum();
+    u64::from((live[first] & head).count_ones()) + middle + u64::from((live[last] & tail).count_ones())
+}
+
 /// The first unmarked granule at or after `granule` (past the bitmap if
 /// none is).
 fn next_unmarked(live: &[u64], granule: usize) -> usize {
@@ -2481,6 +2546,7 @@ unsafe impl GcHeap for MarkCompactHeap {
             n.high_survival = false;
             n.pretenure_streak = 0;
             n.retry_cycles = PRETENURE_RETRY_CYCLES;
+            n.retry_skipped = false;
         }
 
         self.set_bump_ptr(0);
@@ -2770,6 +2836,7 @@ unsafe impl GcHeap for MarkCompactHeap {
             ("sweeps", s.sweeps),
             ("hole_switches", s.hole_switches),
             ("growth_stops", s.growth_stops),
+            ("retries_skipped", s.retries_skipped),
             ("forward_nanoseconds", s.forward_nanoseconds),
             ("slide_nanoseconds", s.slide_nanoseconds),
             ("incremental_marks", s.incremental_marks),
@@ -2920,10 +2987,15 @@ unsafe impl GcHeap for MarkCompactHeap {
             .is_some_and(|n| !n.pretenure_after_full().0);
         // A collection may sweep instead of compacting when no minor
         // collection follows it (which needs a dense old space and a crossing
-        // map) and none was requested.
-        let may_sweep = !rebuild_crossing
-            && !self.compact_requested
-            && !self.nursery.as_deref().is_some_and(|n| n.full_requested);
+        // map) and none was requested. A retry of a stopped nursery in a
+        // swept heap decides after marking (`RETRY_ESTIMATE_MIN_BYTES`).
+        let requested =
+            self.compact_requested || self.nursery.as_deref().is_some_and(|n| n.full_requested);
+        let estimate_retry = rebuild_crossing
+            && !requested
+            && self.holes.is_some()
+            && self.nursery.as_deref().is_some_and(|n| n.pretenure);
+        let may_sweep = (!rebuild_crossing || estimate_retry) && !requested;
         Box::new(MarkCompactCollection {
             roots,
             trace_state,
@@ -2937,6 +3009,7 @@ unsafe impl GcHeap for MarkCompactHeap {
             crossing_writer: CrossingWriter::new(ALIGN),
             rebuild_crossing,
             may_sweep,
+            estimate_retry,
             swept: None,
             incremental: false,
             marking_allocated: 0,
@@ -3253,6 +3326,9 @@ struct MarkCompactCollection<'a, 'b> {
     rebuild_crossing: bool,
     /// Whether the collection may sweep instead of compacting.
     may_sweep: bool,
+    /// The collection retries the nursery unless the marking estimates its
+    /// survival high (`RETRY_ESTIMATE_MIN_BYTES`); it may sweep until then.
+    estimate_retry: bool,
     /// A sweep's free runs, their bytes and the live bytes, from `forward`
     /// to `finish`.
     swept: Option<(Vec<Run>, u64, u64)>,
@@ -3433,6 +3509,27 @@ impl MarkCompactCollection<'_, '_> {
         Ok(GcProgress::Continue)
     }
 
+    /// A retry of a stopped nursery: keep it stopped and sweep when the
+    /// marked share of the latest allocation shows survival high (objects
+    /// allocated while marking incrementally are all marked, so such a
+    /// collection retries); otherwise compact and run the nursery again.
+    fn decide_retry(&mut self) {
+        let heap = &*self.heap;
+        let (allocated, marked) = match heap.holes.as_deref() {
+            Some(h) if !self.incremental => {
+                h.recent_survival(heap.bump_ptr(), &heap.live, u64::from(NURSERY_BYTES))
+            }
+            _ => (0, 0),
+        };
+        if allocated >= RETRY_ESTIMATE_MIN_BYTES && marked * 100 > allocated * SURVIVAL_LIMIT_PERCENT {
+            self.rebuild_crossing = false;
+            self.heap.stats.retries_skipped += 1;
+        } else {
+            self.may_sweep = false;
+            self.estimate_retry = false;
+        }
+    }
+
     /// Compute the block table, then update the roots and the `externref`
     /// list, and free the host data of dead `externref`s.
     fn forward(&mut self) -> Result<GcProgress> {
@@ -3445,6 +3542,9 @@ impl MarkCompactCollection<'_, '_> {
             if self.heap.sweep_policy.verify {
                 self.verify_marking()?;
             }
+        }
+        if self.estimate_retry {
+            self.decide_retry();
         }
         let heap = &mut *self.heap;
         // Sweep, leaving the live objects in place, when the free runs it
@@ -3714,6 +3814,7 @@ impl MarkCompactCollection<'_, '_> {
         let capacity = self.heap.capacity();
         let live = u32::try_from(live).unwrap();
         let top = runs[runs.len() - 1].start;
+        let skipped_retry = self.estimate_retry;
         if let Some(n) = self.heap.nursery.as_deref_mut() {
             // The nursery stays stopped: the old space is everything.
             n.old_end = top.max(ALIGN);
@@ -3724,7 +3825,7 @@ impl MarkCompactCollection<'_, '_> {
             n.full_requested = false;
             n.collected_since_major = 0;
             n.promoted_since_major = 0;
-            n.note_full();
+            n.note_full(skipped_retry);
             debug_assert!(n.pretenure);
             n.crossing_valid = false;
             n.cards.clear_range(0, capacity);
@@ -3755,6 +3856,7 @@ impl MarkCompactCollection<'_, '_> {
         let new_end = self.new_end;
         debug_assert!(new_end <= old_end);
         let capacity = self.heap.capacity();
+        let skipped_retry = self.estimate_retry;
         if let Some(n) = self.heap.nursery.as_deref_mut() {
             // Everything live is now old, below `new_end`.
             n.old_end = new_end.max(ALIGN);
@@ -3764,7 +3866,7 @@ impl MarkCompactCollection<'_, '_> {
             n.full_requested = false;
             n.collected_since_major = 0;
             n.promoted_since_major = 0;
-            n.note_full();
+            n.note_full(skipped_retry);
             n.crossing_valid = self.rebuild_crossing;
             n.cards.clear_range(0, capacity);
             n.start = self.end;
@@ -3836,6 +3938,47 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn marked_granules_counts_ranges() {
+        let mut live = vec![0u64; 4];
+        set_granules(&mut live, 3, 5);
+        set_granules(&mut live, 60, 80);
+        set_granules(&mut live, 250, 6);
+        for from in [0usize, 3, 7, 61, 64, 128, 139, 140, 255] {
+            for to in [0usize, 4, 8, 64, 65, 128, 140, 200, 256, 300] {
+                let expected = (from..to.min(256)).filter(|&g| live[g / 64] >> (g % 64) & 1 != 0).count();
+                assert_eq!(marked_granules(&live, from, to), expected as u64, "{from} {to}");
+            }
+        }
+    }
+
+    #[test]
+    fn recent_survival_walks_runs_backwards() {
+        let g = |granules: u32| granules << GRANULE_SHIFT;
+        let mut live = vec![0u64; 4];
+        // Run 0 (granules 10..50) filled to its end; run 1 (100..200) is
+        // current with the bump pointer at 150. Marked: 10 granules in run
+        // 0's 40..50, all 50 allocated granules of run 1.
+        set_granules(&mut live, 40, 10);
+        set_granules(&mut live, 100, 50);
+        let holes = Holes {
+            runs: vec![
+                Run { start: g(10), next: g(50), end: g(50) },
+                Run { start: g(100), next: g(100), end: g(200) },
+                Run { start: g(220), next: g(230), end: g(256) },
+            ],
+            current: 1,
+            free_after: 0,
+            free_at_sweep: 0,
+            live: 0,
+        };
+        let window = |granules: u32| u64::from(g(granules));
+        assert_eq!(holes.recent_survival(g(150), &live, window(30)), (window(30), window(30)));
+        assert_eq!(holes.recent_survival(g(150), &live, window(60)), (window(60), window(60)));
+        assert_eq!(holes.recent_survival(g(150), &live, window(80)), (window(80), window(60)));
+        assert_eq!(holes.recent_survival(g(150), &live, window(1000)), (window(90), window(60)));
     }
 
     #[test]
