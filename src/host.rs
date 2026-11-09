@@ -611,7 +611,8 @@ fn run_module_preloaded(
                 instantiating.take();
             }
             let instantiated = (page == 0).then(|| crate::timings::phase("run"));
-            if (tiered || crate::dynamic::eval_tier0_enabled()) && store.data().embedded.dynamic.is_some()
+            if (tiered || store.data().embedded.dynamic.as_ref().is_some_and(|state| state.is_tiered()))
+                && store.data().embedded.dynamic.is_some()
                 && std::env::var("FERROSCRIPT_TIER_ASYNC").as_deref() != Ok("0") {
                 crate::dynamic::enable_from_env(&mut store, reclaim).map_err(|e| wasmtime::format_err!("{e:#}"))?;
             }
@@ -663,7 +664,7 @@ fn run_module_preloaded(
                 crate::load_timings::mark(&format!("page {}", page + 1));
             }
             let code = result?;
-            if tiered || crate::dynamic::eval_tier0_enabled() {
+            if tiered || store.data().embedded.dynamic.as_ref().is_some_and(|state| state.is_tiered()) {
                 crate::dynamic::finish_tier_up(&mut store).map_err(|e| wasmtime::format_err!("{e:#}"))?;
                 crate::load_timings::mark("tier turn drained");
             }

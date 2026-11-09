@@ -71,9 +71,10 @@ String.prototype.normalize and localeCompare.
 functions and compiles them when hot. FERROSCRIPT_TIER_THRESHOLD=0,inf,2 selects
 eager, interpreter-only, or a low threshold. See docs/tiered-execution.md.
 
---eval-tier0 (run; experimental) interprets eval and Function constructor code
-first and promotes hot functions in the background. Ordinary scripts stay eager.
-FERROSCRIPT_EVAL_TIER0=1 enables the same policy. FERROSCRIPT_EVAL_TIER_THRESHOLD
+Eval and Function constructor code starts in tier 0 by default, promoting hot
+functions in the background. Ordinary scripts stay eager. --no-eval-tier0 (run)
+or FERROSCRIPT_EVAL_TIER0=0 selects eager native dynamic code. --eval-tier0
+overrides that opt-out. FERROSCRIPT_EVAL_TIER_THRESHOLD
 sets its promotion threshold without selecting tiering for ordinary scripts.
 
 --lazy (run and compile --link runtime, one .js script; experimental) compiles the
@@ -152,7 +153,7 @@ struct Options {
     /// (docs/lazy-compilation.md); a linked JavaScript script only.
     lazy: bool,
     tiered: bool,
-    eval_tier0: bool,
+    eval_tier0: Option<bool>,
     heap: u64,
     fuel: Option<u64>,
     microtask_budget: u32,
@@ -191,7 +192,7 @@ impl Options {
             type_hints: true,
             lazy: false,
             tiered: false,
-            eval_tier0: false,
+            eval_tier0: None,
             // Pages are committed as they are touched: a program that never
             // fills the first semi-space keeps the same floor, and one that
             // allocates holds 2 MiB more than at 2 MiB for 1-10% fewer
@@ -324,7 +325,8 @@ impl Options {
                     ensure!(args.next().is_none(), "expected one input file");
                 }
                 "--inline" if command == "run" => result.page.push((value()?.into(), true)),
-                "--eval-tier0" if command == "run" => result.eval_tier0 = true,
+                "--eval-tier0" if command == "run" => result.eval_tier0 = Some(true),
+                "--no-eval-tier0" if command == "run" => result.eval_tier0 = Some(false),
                 "--tiered" if command == "run" => { result.tiered = true; result.lazy = true; },
                 "--lazy" if command == "run" || command == "compile" => result.lazy = true,
                 _ if !arg.starts_with('-') && result.input.is_none() && command != "repl" => {
@@ -719,7 +721,7 @@ pub fn run() -> Result<()> {
         return Ok(());
     }
     let options = Options::parse(&command, args.into_iter())?;
-    if options.eval_tier0 { ferroscript::set_eval_tier0(); }
+    if let Some(enabled) = options.eval_tier0 { ferroscript::set_eval_tier0_enabled(enabled); }
     ferroscript::script_sources::set_embedding(options.embed_source);
     if matches!(command.as_str(), "run" | "repl" | "serve") {
         ferroscript::intl_use_system_locale();

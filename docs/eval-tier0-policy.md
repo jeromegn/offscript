@@ -1,14 +1,19 @@
-# Interpreter-first dynamic code (opt-in)
+# Interpreter-first dynamic code (default)
 
-`ferroscript run --eval-tier0 script.js`, or `FERROSCRIPT_EVAL_TIER0=1`,
-selects tier 0 for supported direct/indirect eval and Function,
+By default, `ferroscript run script.js` and embedding Stores select tier 0
+for supported direct/indirect eval and Function,
 GeneratorFunction, AsyncFunction and AsyncGeneratorFunction units. Ordinary
-scripts retain their existing eager compilation policy. Defaults are unchanged.
-`set_eval_tier0()` selects this process policy for future embedding Stores.
+scripts retain their existing eager compilation policy. The user approved this
+dynamic-only default on 2026-11-09 at 06:53 EST. `--no-eval-tier0` or
+`FERROSCRIPT_EVAL_TIER0=0` selects eager native dynamic compilation. An explicit
+`--eval-tier0` overrides the environment opt-out. Embedders can call
+`set_eval_tier0_enabled(false)` before enabling future Stores; the existing
+`set_eval_tier0()` API remains an explicit enable. Existing Stores retain their
+policy. Unsupported bodies and unindexed configurations retain native fallbacks.
 
 The existing dynamic compiler, scope and source-descriptor protocol handles
 these units. Unsupported interpreter bodies retain their native fallback.
-Unindexed runtime configurations retain their native path. The flag also
+Unindexed runtime configurations retain their native path. The policy also
 permits the existing bounded, data-only indirect-eval expression cache.
 No eval text is put into a new cache or copied by policy selection. The eval-only
 threshold is a four-byte `Option<NonZeroU32>` in Store-owned state (the test
@@ -21,8 +26,12 @@ The default dynamic threshold is 1000; `FERROSCRIPT_EVAL_TIER_THRESHOLD=2`,
 compilation while ordinary scripts keep their selected policy. The existing
 `FERROSCRIPT_TIER_THRESHOLD` retains its global meaning: setting it also forces
 ordinary-script tiering. It supplies the dynamic threshold when the eval-only
-control is absent. An already tiered script keeps its own threshold. Hot functions use the
-[managed background workers](tier0-background-tierup.md); the existing
+control is absent. An already tiered script keeps its own threshold. CLI hot functions use the
+[managed background workers](tier0-background-tierup.md). Embedding hosts can
+install their own queues/workers after `enable_dynamic`, or select automatic
+workers with `FERROSCRIPT_TIER_ASYNC=1`; otherwise promotion uses the existing
+synchronous fallback. Explicit interpreter-first enables retain their previous
+automatic-worker behavior. the existing
 `FERROSCRIPT_TIER_ASYNC=0` diagnostic selects synchronous promotion. Pools
 start on the first hot request, hold at most the existing bounded queue and
 in-flight jobs, and are dropped with the Store. Pending compiles are drained
@@ -47,6 +56,9 @@ promotion at threshold 2; interpreter-only mode dispatches no native work.
 The standalone fixture guards dynamic construction for the whole-module runner.
 
 ## Release measurements
+
+The tables below are historical opt-in measurements. The default-selection
+follow-up is recorded in [default validation](zoo-eval-default.md).
 
 The integrated-build follow-up, including page/private memory, startup and
 JSON/template eval, is in [release validation](zoo-eval-tier0-validation.md).

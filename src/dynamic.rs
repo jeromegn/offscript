@@ -1339,6 +1339,8 @@ impl Drop for State {
 }
 
 impl State {
+    pub(crate) fn is_tiered(&self) -> bool { self.tiered }
+
     fn eval_key(&self, base: u32) -> Option<[u8; 32]> {
         let at = self.lazy_scripts.partition_point(|script| script.base < base);
         self.lazy_scripts.get(at).filter(|script| script.base == base)?.dynamic_key
@@ -1693,19 +1695,35 @@ fn code_count(wasm: &[u8]) -> Option<u32> {
 }
 
 // Process policy is read once; the CLI sets its switch before opening a Store.
-static EVAL_TIER0: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+// 0: environment/default; 1: explicitly on; 2: explicitly off.
+static EVAL_TIER0: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
-/// Opt in to interpreter-first eval and Function constructors for future Stores.
+/// Select interpreter-first eval and Function constructors for future Stores.
 /// Ordinary script preparation remains eager unless separately configured.
 pub fn set_eval_tier0() {
-    EVAL_TIER0.store(true, std::sync::atomic::Ordering::Relaxed);
+    set_eval_tier0_enabled(true);
 }
 
-pub(crate) fn eval_tier0_enabled() -> bool {
-    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    EVAL_TIER0.load(std::sync::atomic::Ordering::Relaxed)
-        || *ENV.get_or_init(|| std::env::var("FERROSCRIPT_EVAL_TIER0").as_deref() == Ok("1"))
+/// Override the dynamic-code policy for future Stores, independently of the
+/// environment. Disabling it selects eager native eval/Function compilation.
+pub fn set_eval_tier0_enabled(enabled: bool) {
+    EVAL_TIER0.store(if enabled { 1 } else { 2 }, std::sync::atomic::Ordering::Relaxed);
 }
+
+// 3 is the interpreter-first default. Explicit enables retain their existing
+// automatic embedding-worker policy; default embedding hosts can still install
+// their own queue/workers after enable_dynamic, as before.
+fn eval_tier0_policy() -> u8 {
+    static ENV: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    match EVAL_TIER0.load(std::sync::atomic::Ordering::Relaxed) {
+        value @ (1 | 2) => value,
+        _ => *ENV.get_or_init(|| match std::env::var("FERROSCRIPT_EVAL_TIER0").as_deref() {
+            Ok("0") => 2, Ok("1") => 1, _ => 3,
+        }),
+    }
+}
+
+pub(crate) fn eval_tier0_enabled() -> bool { eval_tier0_policy() != 2 }
 
 // This control does not participate in lazy::forced. Parse it once per Store;
 // dynamic requests read the existing State field without another conversion.
@@ -1723,9 +1741,10 @@ fn configure_eval_tier0<T: crate::embedding::Host>(
 ) -> Result<()> {
     let state = store.data_mut().ferroscript_mut().dynamic.as_mut().context("dynamic compiler not enabled")?;
     // Unindexed wrappers and an already tiered script keep their policy.
-    if !state.options.optimize_function_tables || state.tiered || threshold == 0 { return Ok(()); }
+    if !state.options.optimize_function_tables
+        || (state.tiered && state.eval_threshold.is_none()) { return Ok(()); }
     state.eval_threshold = std::num::NonZeroU32::new(threshold);
-    state.tiered = true;
+    state.tiered = threshold != 0;
     Ok(())
 }
 
@@ -1743,7 +1762,8 @@ pub fn enable<T: crate::embedding::Host>(
     state.tiered = lazy.as_ref().is_some_and(|program| program.tiered);
     state.lazy = lazy;
     store.data_mut().ferroscript_mut().dynamic = Some(Box::new(state));
-    if eval_tier0_enabled() {
+    let eval_policy = eval_tier0_policy();
+    if eval_policy != 2 {
         configure_eval_tier0(store, eval_tier0_threshold()?)?;
     }
     let compiler = wasmtime::Func::wrap(
@@ -1784,7 +1804,7 @@ pub fn enable<T: crate::embedding::Host>(
         .map_err(convert)?;
     let asynchronous = std::env::var("FERROSCRIPT_TIER_ASYNC");
     if asynchronous.as_deref() == Ok("1")
-        || (eval_tier0_enabled() && asynchronous.as_deref() != Ok("0")) {
+        || (eval_policy == 1 && asynchronous.as_deref() != Ok("0")) {
         background::enable_from_env(store, None)?;
     }
     Ok(())
@@ -4232,7 +4252,11 @@ mod tests {
             let (mut store, runtime, result) = testing::start(options, &empty, true);
             assert_eq!(result.unwrap(), 0);
             let script_threshold = super::global_i32(&mut store, runtime, RuntimeGlobal::Tier0PolicyThreshold).unwrap();
+            assert_eq!(store.data().ferroscript().dynamic.as_ref().unwrap().eval_threshold.is_some(),
+                super::eval_tier0_enabled(), "embedding Store adopts the process default");
             super::configure_eval_tier0(&mut store, threshold).unwrap();
+            assert_eq!(store.data().ferroscript().dynamic.as_ref().unwrap().eval_threshold.unwrap().get(), threshold,
+                "an eval-only Store policy can replace the default threshold");
             assert_eq!(super::global_i32(&mut store, runtime, RuntimeGlobal::Tier0PolicyThreshold).unwrap(), script_threshold,
                 "eval-only policy must not change the ordinary script threshold");
             // Independently linked script records can overwrite this global.
@@ -4321,7 +4345,9 @@ mod tests {
                 assert_eq!(result.unwrap(), 0);
                 assert_eq!(store.data().stdout, include_bytes!("../tests/js/tier0-eval-data-only.stdout"));
                 let state = store.data().ferroscript().dynamic.as_ref().unwrap();
-                if threshold == 0 { assert!(state.expressions.is_none()); }
+                if threshold == 0 && !(options.optimize_function_tables && super::eval_tier0_enabled()) {
+                    assert!(state.expressions.is_none());
+                }
                 else {
                     assert_eq!(state.expressions.as_ref().unwrap().entries.len(), 5);
                     assert!(state.linked.is_empty(), "no native dynamic module was loaded");
@@ -4905,6 +4931,9 @@ mod tests {
                 assert_eq!((state.lazy_native_hits, state.lazy_translation_attempts), if visit == 0 { (0, 1) } else { (1, 0) });
                 assert_eq!(state.imports.runtime, Some(runtime));
                 assert_eq!((state.imports.exports.len(), state.imports.name_bytes), (0, 0));
+                // This regression specifically exercises native module import
+                // caching after replay; keep that coverage with the new default.
+                super::configure_eval_tier0(&mut store, 0).unwrap();
                 let driver = r#"var later = Function('x', 'return importContextClosure(x);');
                     if (later(5) !== 16 || eval('importContextClosure(6)') !== 17) throw new Error('later dynamic');
                     importContextValue = 10;
