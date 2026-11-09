@@ -151,6 +151,8 @@ struct SweepPolicy {
     verify: bool,
     /// Prefetch referents while tracing (`FERROSCRIPT_GC_PREFETCH=0`: no).
     prefetch: bool,
+    /// Print a line per full collection to stderr (`FERROSCRIPT_GC_LOG=1`).
+    log: bool,
 }
 
 fn sweep_policy() -> SweepPolicy {
@@ -165,6 +167,7 @@ fn sweep_policy() -> SweepPolicy {
         defer_every: 0,
         verify: false,
         prefetch: true,
+        log: false,
     };
     #[cfg(feature = "std")]
     {
@@ -189,6 +192,7 @@ fn sweep_policy() -> SweepPolicy {
             }
             policy.verify = std::env::var("FERROSCRIPT_GC_VERIFY").as_deref() == Ok("1");
             policy.prefetch = std::env::var("FERROSCRIPT_GC_PREFETCH").as_deref() != Ok("0");
+            policy.log = std::env::var("FERROSCRIPT_GC_LOG").as_deref() == Ok("1");
             if let Some(bytes) = std::env::var("FERROSCRIPT_GC_MIN_HOLE")
                 .ok()
                 .and_then(|v| v.parse::<u32>().ok())
@@ -2678,6 +2682,7 @@ unsafe impl GcHeap for MarkCompactHeap {
             may_sweep,
             swept: None,
             incremental: false,
+            swept_log: false,
         })
     }
 
@@ -2985,6 +2990,8 @@ struct MarkCompactCollection<'a, 'b> {
     swept: Option<(Vec<Run>, u64, u64)>,
     /// The collection finishes incremental marking.
     incremental: bool,
+    /// The collection swept (for `FERROSCRIPT_GC_LOG`).
+    swept_log: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -3389,6 +3396,7 @@ impl MarkCompactCollection<'_, '_> {
     }
 
     fn finish(&mut self) {
+        self.swept_log = self.swept.is_some();
         if self.swept.is_some() {
             self.finish_sweep();
         } else {
@@ -3403,6 +3411,22 @@ impl MarkCompactCollection<'_, '_> {
         if self.incremental {
             s.final_nanoseconds += nanoseconds;
             s.max_final_nanoseconds = s.max_final_nanoseconds.max(nanoseconds);
+        }
+        #[cfg(feature = "std")]
+        if self.heap.sweep_policy.log {
+            let kind = match (self.swept_log, self.may_sweep, self.rebuild_crossing) {
+                (true, _, _) => "sweep",
+                (false, true, _) => "compact-fragmented",
+                (false, false, true) => "compact-nursery",
+                (false, false, false) => "compact-requested",
+            };
+            std::eprintln!(
+                "FERROSCRIPT_GC_FULL {{\"kind\":\"{kind}\",\"incremental\":{},\"end\":{},\"live\":{},\"capacity\":{},\"ns\":{nanoseconds}}}",
+                self.incremental,
+                self.end,
+                self.heap.post_gc_live_bytes(),
+                self.heap.capacity(),
+            );
         }
         self.phase = Phase::Done;
     }
