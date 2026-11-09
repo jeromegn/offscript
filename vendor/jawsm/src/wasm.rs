@@ -34556,7 +34556,12 @@ pub fn generate_module() -> WatModule {
                 let bits: i32 = fs_number_int32(left);
                 // Both signed zeros convert to int32 zero without entering
                 // the second conversion's range and truncation checks.
-                if right != 0.0 { bits = bits | fs_number_int32(right); }
+                if right == 0.0 {
+                    // Number primitives are immutable. Reuse an unchanged
+                    // int32 operand instead of boxing it again; compare IEEE
+                    // bits so -0 still becomes +0 and fractions truncate.
+                    if f64_to_bits!(left) == f64_to_bits!(bits as f64) { return arg1 as Number; }
+                } else { bits = bits | fs_number_int32(right); }
                 return new_number(bits as f64);
             }
             return fs_bitwise(arg1, arg2, 1);
