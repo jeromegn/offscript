@@ -637,3 +637,9 @@ drivers, three warm instruction medians, CPUs 20–29). Native helper 415 ->
 320 B; frame 80 -> 48 B. No new allocation/layout/cache/root. Same-profile
 20-workload matrix 253.806371 -> 253.808644G (+0.00090%, flat). Runtime text
 8,597,504 B unchanged; Wasm +23 B. Details and validation: [runtime-calls.md](runtime-calls.md).
+
+Constructor receiver dispatch now skips a duplicated proxy test for ordinary
+constructors, preserving bound/proxy traversal. Warm 100k-construction probes:
+-4.96 instructions/ordinary new; -13.01/class new. Full matrix -0.0031%;
+portable Wasm/native text unchanged. Sixteen focused variants and the new
+encode-checked linked case pass. Details: [runtime-calls.md](runtime-calls.md).

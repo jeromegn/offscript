@@ -36,7 +36,27 @@ Full 20-workload same-profile matrix: 253.806371 -> 253.808644G
 (+0.00090%, flat); PDF.js -0.025%, TypeScript -0.004%, page -0.005%.
 Runtime native text stays 8,597,504 B; portable Wasm +23 B. Linked encode-
 checked CLI regression passes at thresholds 2 and inf. agents.py check passes.
-Release/memory measurements and queued Rust checks are in progress.
+The focused threshold-2 Rust corpus passes 4 cases (36 interpreter entries,
+16 compilations, zero failures). Release/memory measurements are in progress.
+
+## Constructor receiver dispatch
+
+The bound-target walk now checks the proxy record inside the bound loop.
+An ordinary constructor tests it only once after that loop. Proxies carrying
+bound flags still stop before their scope is treated as a bound record.
+No allocation, representation, cache, root or retained-capacity change.
+
+Three warm instruction medians, 100k constructions, against the fused-closure
+binary: ordinary `new P(i)` 142.373635 -> 141.877639M (-0.35%, 4.96/call);
+class construction 165.944405 -> 164.643193M (-0.78%, 13.01/call). Method/scalar
+controls differ by <=0.031 instruction/call. Native helper 293 -> 308 B;
+portable Wasm and total native text are unchanged. Full matrix versus the
+previous commit: 253.808644 -> 253.800660G (-0.0031%, flat); page -0.95%.
+
+Sixteen focused default/unoptimized cases pass, including source metadata,
+prototype/cache mutation, classes, nested bound/proxy constructors, revoked
+proxies, argument forwarding and new.target substitution. New encode-checked
+CLI case passes at thresholds 2 and inf.
 
 ## Inherited work and remaining costs
 

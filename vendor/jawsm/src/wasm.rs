@@ -1403,8 +1403,13 @@ pub fn generate_module() -> WatModule {
                // Follow bound targets only when the bound-function flag says
                // one is present.
                let mut function: Function = value;
-               while ref_test!(function.home_object, ProxyRecord) == 0 &&
-                   (function.builtin & 16) != 0 {
+               while (function.builtin & 16) != 0 {
+                   // Ordinary constructors skip this bound-target loop. Test
+                   // their proxy record once below, rather than both in the
+                   // loop condition and after it. A callable proxy may carry
+                   // copied bound-function flags, so stop before its scope is
+                   // interpreted as a BoundFunctionRecord.
+                   if ref_test!(function.home_object, ProxyRecord) { return 1; }
                    let entries: EntriesArray = function.scope.entries;
                    let bound: BoundFunctionRecord = entries[0] as BoundFunctionRecord;
                    function = bound.target;
