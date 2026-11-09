@@ -71,16 +71,24 @@ the corrected hyphen filter ran the intended cases.
 
 Three-sample setup-subtracted instruction kernels vs frozen main. Timed scores
 are original-harness medians of three alternating pairs, after untimed priming;
-both reserved cores are occupied; timed scores are still queued.
+CPU 15 measurement lock held, shared host. Timing remains noisy.
 
 | Zoo | Instructions | Timed score |
 | --- | ---: | ---: |
-| Richards | -0.000% | pending |
-| DeltaBlue | -0.076% | pending |
-| Crypto | +0.000% | pending |
-| RayTrace | -0.409% | pending |
-| NavierStokes | +0.001% | pending |
-| Splay | +0.017% | pending |
+| Richards | -0.000% | +111.38% |
+| DeltaBlue | -0.076% | +2.17% |
+| Crypto | +0.000% | -0.19% |
+| RayTrace | -0.409% | -0.08% |
+| NavierStokes | +0.001% | +4.81% |
+| Splay | +0.017% | -1.53% |
+
+SplayLatency timed score: +4.24%.
+
+Richards/Crypto use five three-build rounds on CPU 15. Initial scores were
+-22.7%/-20.4%; repeats are +111.38%/-0.19%. Session-start/final scores are
+1,315/1,634 and 2,630/3,088. Unchanged binaries vary severalfold across passes;
+the early drops did not reproduce. No timed win is claimed. Instructions
+remain the primary speed evidence.
 
 ## Preparation and memory
 
@@ -114,4 +122,5 @@ this busy-host run. Startup, RSS and faults still trail QuickJS.
 Next: the remaining ~60-instruction strictness switch, numeric argument boxes
 and padded scalar ABI spills. Metadata sharing still needs an aliasing proof:
 derived super() mutates current_constructor. Broader memory work belongs to
-the allocation/retained-memory lanes; these changes remove call work.
+the allocation/retained-memory lanes; captured startup RSS is ~18.5 MiB with
+only ~3.4 MiB anonymous, supporting investigation of fixed file/image residency.

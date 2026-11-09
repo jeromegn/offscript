@@ -1028,3 +1028,11 @@ instructions, 18.48/17.52 MiB, 1,127/1,106 faults; anonymous memory
 3,392/3,396 KiB. Initial startup +8 MiB vs main reverses on repetition; file
 residency varies and main maps 4 MiB FilePmdMapped in one captured peak. No RSS
 win is claimed. QuickJS RSS/fault and startup gaps remain.
+
+Timed Zoo, CPU 15 lock, shared host: DeltaBlue +2.17%, RayTrace -0.08%,
+NavierStokes +4.81%, Splay -1.53%, SplayLatency +4.24% (three pairs).
+Richards/Crypto initially -22.7%/-20.4%; five three-build rounds repeat at
++111.38%/-0.19%. Unchanged session-start/final medians are 1,315/1,634 and
+2,630/3,088. Absolute scores vary severalfold on unchanged binaries; no wall
+win is claimed. Their setup-subtracted instructions remain flat. No source
+change was needed after the repeated controls failed to reproduce the drops.
