@@ -548,7 +548,21 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>, program: Option
         module.add_function(forward);
         // The legacy JSArgs ABI takes the same one level as the scalar entry.
         // Its forwarding body still gives the actual target its own context.
-        counted_bound_entry(module.get_function_mut("BoundFunction_scalar_invoke").unwrap(), "BoundFunction_invoke");
+        counted_bound_entry(
+            module.get_function_mut("BoundFunction_scalar_invoke").unwrap(),
+            "BoundFunction_invoke",
+        );
+        if let Some(marker) = module.get_function_mut("fs_mark_bound_wrapper") {
+            marker.set_body(vec![
+                W::local_get("$function"),
+                W::local_get("$function"),
+                W::struct_get("$Function", "$strict"),
+                W::i32_const(96),
+                W::I32Or,
+                W::struct_set("$Function", "$strict"),
+                W::local_get("$function"),
+            ]);
+        }
         module.add_function(bound_construct_entry());
         module.globals.insert(BOUND_CONSTRUCT_REF.into(), tarnik_ast::Global {
             name: BOUND_CONSTRUCT_REF.into(), ty: T::r#ref(SIGNATURE), mutable: false,
@@ -729,8 +743,8 @@ fn frontend_named(name: &str, missing: bool) -> WatFunction {
 
 /// Small bound calls and constructions concatenate arguments in the scalar ABI.
 /// Selected wrappers take their call-depth level in their own entry; each
-/// target's frontend owns its execution context. Construction preserves the receiver and
-/// substitutes new.target at each bind layer; wider lists retain the original
+/// target's frontend owns its execution context. Construction preserves the
+/// receiver and substitutes new.target at each bind layer; wider lists retain the original
 /// implementation and overflow check.
 const BOUND_ENTRY: &str = "fs_scalar_bound_invoke";
 const BOUND_FORWARD: &str = "fs_scalar_bound_forward";

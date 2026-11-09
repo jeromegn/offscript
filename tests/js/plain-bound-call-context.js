@@ -46,6 +46,15 @@ for (var i = 0; i < 3; i++) {
   check(recurse(3), 1, 'budget restored after overflow');
 }
 check(overflows, 3, 'bounded recursion');
+// Every recursive bound iteration consumes a wrapper and a target level,
+// including configurations that keep the original JSArgs entries.
+var directDepth = 0, boundDepth = 0;
+function DirectDepth() { directDepth++; DirectDepth(); }
+function BoundDepth() { boundDepth++; depthBound(); }
+var depthBound = BoundDepth.bind(null, 1);
+try { DirectDepth(); } catch (error) { check(error instanceof RangeError, true, 'direct capacity'); }
+try { depthBound(); } catch (error) { check(error instanceof RangeError, true, 'bound capacity'); }
+check(directDepth > boundDepth * 1.8 && directDepth < boundDepth * 2.2, true, 'wrapper consumes one level');
 function Point(a, b) { this.value = a + b; this.target = new.target; }
 var PointBound = Point.bind(receiver, 2);
 check(new PointBound(3).value, 5, 'construction');

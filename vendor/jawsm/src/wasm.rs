@@ -16906,6 +16906,12 @@ pub fn generate_module() -> WatModule {
             return fs_call_explicit(bound.target, bound.bound_this, forwarded, null);
         }
 
+        // Scalar lowering enables the protocol marker only after installing
+        // counted entries for both ABIs. Unoptimized modules keep this no-op.
+        fn fs_mark_bound_wrapper(function: Function) -> Function {
+            return function;
+        }
+
         // The generic entry stays identical; the compiler's parallel scalar
         // table gives this selected subset a vector-free forwarding entry.
         fn BoundFunction_scalar_invoke(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
@@ -16943,7 +16949,7 @@ pub fn generate_module() -> WatModule {
                 // frontend and never observes the execution context. Both
                 // of its ABIs take their call-depth level in their prologue
                 // (src/call_arguments.rs), including the vector fallback.
-                result.strict = result.strict | 96;
+                result = fs_mark_bound_wrapper(result);
             }
             result.builtin = 1 | 8 | 16 | (target.builtin & 2);
             result.own_prototype = target.own_prototype;

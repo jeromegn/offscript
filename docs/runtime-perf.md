@@ -935,3 +935,8 @@ Three-sample fixed drivers save 61–68 instructions/call, 124 through two bind
 layers, and another 59 per construction. Method and wide-prefix controls are
 flat. Twelve default/unoptimized regression variants pass, including repeated
 stack overflows and recovery. No extra JS object field, allocation or root.
+
+The marker is activated only while installing the counted scalar/generic
+entries; configurations without scalar lowering keep the original protocol.
+A relative recursion-capacity regression checks two levels per bound iteration
+in default and unoptimized whole modules; both pass.

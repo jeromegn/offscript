@@ -43,7 +43,9 @@ filter selected zero cases; the corrected hyphen filter ran all four.
 ## Bound execution context
 
 Only the wrappers already selected for scalar forwarding gain PLAIN/AGNOSTIC
-flags. A counted entry holds one budget level across the forwarding call and
+flags. A no-op runtime marker is enabled only when scalar lowering installs
+the counted entries, so configurations without that pass retain their original
+protocol and budget accounting. A counted entry holds one budget level across the forwarding call and
 returns it normally; existing caller landing pads restore it on exceptions.
 The generic ABI has the same prologue, including vector fallback. A reserved
 budget local prevents automatic double counting. Target dispatch still handles
@@ -69,6 +71,8 @@ Construction drivers save another approximately 59 instructions per selected
 wrapper; unchanged entries remain flat. Twelve default/unoptimized JS variants
 pass, covering arguments aliasing and snapshots, strict/sloppy/arrow receivers,
 wide lists, construction, exceptions and repeated stack overflows with recovery.
+A relative-capacity regression also verifies that bound recursion consumes both
+a wrapper and a target level with scalar lowering enabled and disabled.
 
 ## Next work
 
