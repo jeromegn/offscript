@@ -45,6 +45,19 @@ for (var i = 0; i < unusual.length; i++) {
     check(calls, 2, 'argument getter once');
 })(17);
 
+// Strict arguments are unmapped: parameter assignment must not replace the
+// stored element, and an indexed write must not replace the parameter.
+(function (first) {
+    'use strict';
+    first = 31;
+    check(read(arguments, 0), 17, 'unmapped arguments');
+    arguments[0] = object;
+    check(read(arguments, 0), object, 'unmapped argument identity');
+    check(first, 31, 'unmapped parameter independence');
+    Object.defineProperty(arguments, '0', {get: function () { return symbol; }});
+    check(read(arguments, 0), symbol, 'unmapped argument descriptor');
+})(17);
+
 var kinds = [Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array,
     Int32Array, Uint32Array, Float32Array, Float64Array];
 if (typeof Float16Array === 'function') kinds.push(Float16Array);

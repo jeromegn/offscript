@@ -338,7 +338,8 @@ fn element_paths(module: &mut WatModule) -> Result<()> {
 }
 
 /// Boxed numeric element reads retain the general property operation, but
-/// dense Arrays and arguments validate their index once. Cast branches reuse
+/// dense Arrays and arguments validate their index once. Array/Object cases
+/// precede the rarer arguments receiver. Cast branches reuse
 /// the successful reference; Number construction remains visible to pooling.
 fn numeric_index_read(module: &mut WatModule) -> Result<()> {
     let mut read = tarnik_ast::WatFunction::new("fs_get_numeric_index");
@@ -363,17 +364,6 @@ fn numeric_index_read(module: &mut WatModule) -> Result<()> {
     let linear = number_load_body("local.set $number br $number_result");
     let mut paths = vec![W::Identifier(crate::allocator::flat_body(&format!(
         "block $miss
-           block $not_arguments
-             block $arguments_case (result (ref $ArgumentsObject))
-               local.get $target br_on_cast $arguments_case anyref (ref $ArgumentsObject)
-               drop br $not_arguments
-             end
-             local.tee $args struct.get $ArgumentsObject $properties ref.is_null i32.eqz br_if $miss
-             local.get $index i32.trunc_sat_f64_s local.tee $i
-             local.get $args struct.get $ArgumentsObject $values array.len i32.ge_u br_if $miss
-             local.get $i f64.convert_i32_s local.get $index f64.ne br_if $miss
-             local.get $args local.get $i call $fs_arguments_index_value return
-           end
            block $not_array
              block $array_case (result (ref $Array))
                local.get $target br_on_cast $array_case anyref (ref $Array)
@@ -418,6 +408,17 @@ fn numeric_index_read(module: &mut WatModule) -> Result<()> {
              end
              local.get $flags i32.const 8 i32.and br_if $miss
              local.get $view local.get $index call $fs_uint8array_get_index return
+           end
+           block $not_arguments
+             block $arguments_case (result (ref $ArgumentsObject))
+               local.get $target br_on_cast $arguments_case anyref (ref $ArgumentsObject)
+               drop br $not_arguments
+             end
+             local.tee $args struct.get $ArgumentsObject $properties ref.is_null i32.eqz br_if $miss
+             local.get $index i32.trunc_sat_f64_s local.tee $i
+             local.get $args struct.get $ArgumentsObject $values array.len i32.ge_u br_if $miss
+             local.get $i f64.convert_i32_s local.get $index f64.ne br_if $miss
+             local.get $args local.get $i call $fs_arguments_index_value return
            end
            local.get $target ref.test (ref $String)
            local.get $target ref.test (ref $StaticString) i32.or
