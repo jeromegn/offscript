@@ -113,6 +113,20 @@ remaining long pauses were compactions (heap growth during setup, nursery
 retries). Later paired runs on the saturated host were all about 100k with
 compaction pauses of 160 to 350 ms, so they show nothing.
 
+## Step 4: prefetching while tracing (implemented)
+
+The tracing loops (`Marker::drain`, `drain_slice`) hold each reference in an
+8-entry FIFO after prefetching its object's header, and mark it when 8 newer
+ones follow (`enqueue`, `flush`); a mark reads the header for the object's
+size and trace information, a cache miss on large heaps. Only for heaps whose
+objects span at least 128 MiB (`PREFETCH_MIN_HEAP`), a heuristic from two
+programs: paired runs (same binary, `FERROSCRIPT_GC_PREFETCH=0` against on, at
+the same time on neighbouring CPUs) on splay-fixed shortened full
+collections by about 12% and lowered cycles in every pair (e.g. 26.8 against
+27.1G, 29.1 against 32.1G), at 2G (3%) more instructions for the FIFO; on
+binarytrees (81 MB heap, objects marked almost in address order) it
+lengthened collections (313 against 261 ms), so it is off there.
+
 ## Measurements
 
 Release builds, runtime precompiled (`ferroscript precompile --config cli`),
