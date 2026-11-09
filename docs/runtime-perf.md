@@ -152,17 +152,12 @@ Splay still spends ~1.7G sampled instructions in two mark-compact routines. Prop
 Next: add/pair arithmetic, generated-helper counts across dynamic units and diagnostic shared-memory services; fixed-memory/GC work remains with its owners.
 Integration: merged test262/trunk for the current numbers session; retained this lane report.
 
-## Runtime arrays: storage, fixed lengths and boxed holes
+## Runtime arrays: numeric misses and loaded cells
 
-| Commit / change | Before G | After G | Isolated |
-| --- | ---: | ---: | ---: |
-| 73a44634: kind-first GC storage dispatch | 238.576948 | 238.411141 | -0.069% |
-| 7cdff362: attached fixed-buffer lengths | 238.411141 | 238.396053 | -0.006% |
-| ab3df377: boxed Array hole cast branches | 238.396053 | 238.374228 | -0.009% |
-
-Lane-only 238.576948→238.374228G (-0.085%); Gameboy -1.676%, PdfJS -0.885%.
-Release vs frozen main 265.814629→234.899562G (-11.630%), including inherited changes.
-Native text unchanged; +72 core Wasm B / +32 cwasm B; no new guest state. No RSS win.
-473 library tests and both 16-variant tier 0 corpora pass; no Test262 runner invoked.
-Entry instrumentation covers 19/20 cases; dynamic-unit entries remain lower bounds.
-[Runtime arrays report](runtime-arrays.md) has the matrix, top 50 with entry bounds, memory/preparation numbers and refreshed Zoo scores.
+8095d7e8 / ea794925 / 040e0b23: boxed Array misses reuse the prototype guard; proven-index split/int32 reads return missing results inline and reuse loaded cells.
+Combined micros: hole-to-int32 -23.7–23.9%, out-of-range int32 -30.9%, object-cell arithmetic -1.2%; populated controls within 0.10%.
+Key readers stay compact after native inspection found a saved-register cost (Crypto +0.50%); the final control returns to baseline.
+Release/main fixed matrix 246.024883→232.313116G (-5.573%), including inherited changes; no broad lane-only gain claimed.
+Core Wasm +110 B, native text/cwasm size unchanged; nine native packages and four shared units match loop/release. No new guest state; no RSS win established.
+473 library tests plus both focused module configurations and both linked corpora pass. No Test262 runner/suite invoked.
+[Runtime arrays report](runtime-arrays.md) contains the full matrix, top 50 with entry bounds, page/preparation/memory receipts and Zoo scores.

@@ -43,6 +43,13 @@ for (var key of [-1, -2147483648, 0.5, 2147483648, 4294967295, NaN, Infinity, -I
     check(integer(custom, key), 29, 'custom inherited integer result');
     check(numeric(custom, key), 43.5, 'custom inherited numeric result');
 }
+// Named numeric keys do not invalidate the clean indexed-prototype flag.
+var named = [1];
+Object.defineProperty(Array.prototype, '-1', { configurable: true, value: 31 });
+Object.defineProperty(Array.prototype, '0.5', { configurable: true, value: 41 });
+check(boxed(named, -1), 31, 'negative inherited name');
+check(boxed(named, 0.5), 41, 'fractional inherited name');
+delete Array.prototype[-1]; delete Array.prototype[0.5];
 var calls = 0;
 Object.defineProperty(Array.prototype, '1337', {
     configurable: true,
@@ -58,11 +65,7 @@ check(boxed(inherited, 1337), undefined, 'prototype deletion');
 Object.defineProperty(Object.prototype, '1337', { configurable: true, value: object });
 check(boxed(inherited, 1337), object, 'Object prototype out of bounds');
 delete Object.prototype[1337];
-Object.defineProperty(Array.prototype, '-1', { configurable: true, value: 31 });
-Object.defineProperty(Array.prototype, '0.5', { configurable: true, value: 41 });
-check(boxed(inherited, -1), 31, 'negative inherited name');
-check(boxed(inherited, 0.5), 41, 'fractional inherited name');
-delete Array.prototype[-1]; delete Array.prototype[0.5];
+
 
 // Reuse populated non-Number cells without changing observable coercion.
 var conversions = 0;
