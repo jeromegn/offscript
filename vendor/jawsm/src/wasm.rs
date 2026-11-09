@@ -13343,6 +13343,9 @@ pub fn generate_module() -> WatModule {
         }
 
         fn ToNumeric(target: anyref) -> anyref {
+            // Existing Numbers need neither primitive conversion nor the
+            // second Number check in ToNumber. Preserve the immutable box.
+            if ref_test!(target, Number) { return target; }
             let mut result: anyref = ToPrimitive(target, TO_PRIMITIVE_NUMBER);
             if ref_test!(result, BigInt) {
                 return result;

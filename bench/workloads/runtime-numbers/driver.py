@@ -19,6 +19,14 @@ def drivers(count):
             result[f'{name}-{case}'] = (
                 f'function run(a,b){{var out;for(var i=0;i<{count};i++)out={operation};return out;}}\n'
                 f'var args={{a:{left},b:{right}}};print(run(args.a,args.b));\n')
+    for case, left, right in [('number-string', '65537', "'2'"),
+                              ('string-number', "'65537'", '2'),
+                              ('number-undefined', '65537', 'undefined'),
+                              ('wrapper-number', 'new Number(65537)', '2'),
+                              ('bigints', '65537n', '2n')]:
+        result[f'numeric-{case}'] = (
+            f'function run(a,b){{var out;for(var i=0;i<{count};i++)out=a-b;return out;}}\n'
+            f'var args={{a:{left},b:{right}}};print(run(args.a,args.b));\n')
     for name, operation in [('int32-boxed', 'a | 0'), ('int32-unboxed', '+a | 0')]:
         for case, value in [('ordinary', '65537.5'), ('negative', '-65537.5'),
                             ('large-positive', '1e19'), ('large-negative', '-1e19'),
