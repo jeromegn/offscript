@@ -830,3 +830,63 @@ Semantics, validation and memory limitations: [runtime-calls.md](runtime-calls.m
 Isolated 100k-construction medians save 159–470 instructions per eligible construction (6.4–16.7%). Ordinary zero/one-prefix calls stay flat (-0.084%/+0.002%). Constructor misses add 91–96 instructions (up to 3.25%); generic-entry controls stay flat.
 Native text +8 KiB; portable Wasm +664 B. Immutable private-reference dispatch keeps metadata allocation out of the ordinary entry. Incoming and prefix-copy vectors disappear for plain scalar targets; metadata allocation and genuine argument snapshots remain.
 Validation and measurements: [runtime-calls.md](runtime-calls.md). Full release matrix follows.
+
+## Call lane: final release validation
+
+Isolated loop: 252.135309 -> 252.240283G (+0.0416%, flat); release/frozen main: 265.810771 -> 248.731533G (-6.43%, includes inherited work).
+Runtime and all 19 matching unit native/Wasm pairs agree across host profiles. Code +24 KiB, portable Wasm +2,052 B. Cold page -0.40% instructions, peak RSS unchanged at 65.19 MiB, faults 11,330/11,329. No memory win.
+Splay +7.61% vs frozen main is inherited: own session-start/final release 2.001762156/2.001623607G (-0.0069%, seven samples). Timed Crypto fluctuated -38.7% to +5.94%; instructions are primary.
+474 lib tests, 14 JS variants, both 14-case corpora and 14 production CLI cases pass. No Test262. Full numbers, fixed costs, constructor miss costs and remaining work: [runtime-calls.md](runtime-calls.md).
+
+| Runtime helper | Guest share | Estimated instructions | Calls | Instructions/call |
+| --- | ---: | ---: | ---: | ---: |
+| fs_get_numeric_index | 8.86% | 19,563,955,746 | N/A | N/A |
+| fs_element_int32_index | 8.49% | 18,744,434,613 | N/A | N/A |
+| get_variable | 5.75% | 12,693,360,242 | N/A | N/A |
+| fs_typedarray_set_f64_fast | 3.31% | 7,297,238,423 | N/A | N/A |
+| fs_read_named_property_at | 3.13% | 6,907,348,047 | N/A | N/A |
+| fs_bit_or | 2.95% | 6,520,063,183 | N/A | N/A |
+| get_property_or_array_value | 2.86% | 6,317,268,133 | N/A | N/A |
+| fs_set_numeric_number | 2.83% | 6,238,675,884 | N/A | N/A |
+| fs_box_number | 2.79% | 6,165,975,618 | N/A | N/A |
+| fs_element_split_index | 2.14% | 4,733,195,131 | N/A | N/A |
+| fs_typedarray_get_f64_fast | 1.91% | 4,221,823,499 | N/A | N/A |
+| fs_set_numeric_index | 1.87% | 4,127,888,370 | N/A | N/A |
+| cast_ref_to_i32_bool | 1.36% | 3,005,169,071 | N/A | N/A |
+| fs_pair_add_ns_split | 1.08% | 2,386,828,313 | N/A | N/A |
+| fs_pair_add_rn_split | 1.06% | 2,330,100,905 | N/A | N/A |
+| add | 1.04% | 2,306,139,030 | N/A | N/A |
+| set_property_value_at | 0.93% | 2,060,904,048 | N/A | N/A |
+| fs_lazy_value | 0.79% | 1,743,305,190 | N/A | N/A |
+| fs_read_method_at | 0.66% | 1,462,094,770 | N/A | N/A |
+| fs_call_scalar1_split | 0.63% | 1,392,737,209 | N/A | N/A |
+| fs_is_uint8array | 0.51% | 1,118,477,369 | N/A | N/A |
+| fs_string_write | 0.50% | 1,107,816,607 | N/A | N/A |
+| fs_property_split_at | 0.46% | 1,025,377,987 | N/A | N/A |
+| fs_pair_add_ln_split | 0.45% | 997,808,824 | N/A | N/A |
+| fs_bit_shl | 0.43% | 948,791,750 | N/A | N/A |
+| set_property_value_miss | 0.43% | 945,713,352 | N/A | N/A |
+| loose_equal | 0.41% | 906,575,781 | N/A | N/A |
+| fs_call_scalar0 | 0.40% | 892,795,841 | N/A | N/A |
+| fs_pair_add_rr_split | 0.40% | 890,563,455 | N/A | N/A |
+| ToNumber | 0.40% | 876,756,420 | N/A | N/A |
+| fs_lazy_box | 0.38% | 847,216,011 | N/A | N/A |
+| set_property_or_array_value | 0.37% | 820,324,212 | N/A | N/A |
+| fs_read_named_property_miss | 0.34% | 743,780,932 | N/A | N/A |
+| fs_pair_local_box | 0.33% | 725,340,395 | N/A | N/A |
+| is_null_or_undefined | 0.32% | 717,364,714 | N/A | N/A |
+| fs_bitwise | 0.30% | 667,429,124 | N/A | N/A |
+| fs_bit_and | 0.29% | 648,595,901 | N/A | N/A |
+| fs_call_scalar | 0.28% | 618,975,687 | N/A | N/A |
+| fs_call_scalar1 | 0.26% | 564,357,320 | N/A | N/A |
+| fs_call_scalar3 | 0.25% | 552,417,089 | N/A | N/A |
+| ToNumeric | 0.25% | 543,139,856 | N/A | N/A |
+| strict_equal | 0.23% | 517,140,046 | N/A | N/A |
+| ToPrimitive | 0.22% | 488,265,147 | N/A | N/A |
+| fs_pair_less_than_ee_value | 0.20% | 443,735,765 | N/A | N/A |
+| fs_bit_ushr | 0.20% | 436,171,710 | N/A | N/A |
+| fs_pair_add_lr_split | 0.18% | 392,595,482 | N/A | N/A |
+| fs_compact_append | 0.18% | 390,821,276 | N/A | N/A |
+| fs_pair_mul_rr_split | 0.18% | 386,350,355 | N/A | N/A |
+| fs_scalar_fallback | 0.17% | 366,672,433 | N/A | N/A |
+| is_false | 0.17% | 364,800,198 | N/A | N/A |
