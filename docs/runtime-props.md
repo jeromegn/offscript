@@ -43,6 +43,9 @@ runtime `.cwasm` (it carries symbols) shows Cranelift's code.
 | e49558c9 | unit named stores in loops of large functions: own store inline; dictionary store sites marked (cell offset 24 = -1) | box2d -0.93%, typescript -0.19%, gbemu flat |
 | ab16cc9f | unit-local read entry `$fs_unit_read_at` (own hit, dictionary hint) inlined into small functions; not for tiered programs | richards -9.5%, deltablue -4.8%, binarytrees -3.9%, earley-boyer -2.3%, typescript -1.7%, gbemu -1.0%, crypto -0.5%, box2d -0.4%; nbody +0.9%, splay +0.5% |
 | c12f86ee | unit-local store entry `$fs_unit_store_at`; adds go to the runtime's add path (`fs_set_property_add_at`), other misses to set_property_value_miss | typescript -1.06%, richards -2.2%, deltablue -0.6%, box2d -0.3%; earley-boyer +0.8%, splay +0.6%, raytrace +0.5%, nbody +0.5% |
+| 56f97afc | add path: on a transition-key mismatch, the shape hint table's first probe (every instance starts at one empty shape whose recent transition flips when constructors alternate) | raytrace -0.60%, deltablue -0.46%, typescript -0.42%, earley-boyer +0.13%; alternating-constructor micro 2,536 -> 1,947 per iteration |
+| 2b655fc3 | tier-up batches take the unit-local read/store entries (fixes the failed Zoo tiering gate) | tiered vs eager: richards +13.5% -> -0.1%, deltablue +5.9% -> 0.0%; page ~+5.8M (tier-up compile, +0.5% of the gate's cold page) |
+| f3001104 | polymorphic inherited reads: `fs_read_chain_direct` reads the holder at the chain cache record's hint; method sites send unrecorded shapes to `fs_read_method_other_shape` | richards -1.9%, deltablue -0.5%, raytrace -0.4%, typescript -0.35%, pdfjs +0.13%; 4-class polymorphic call 1,016 -> 759 (monomorphic 605) |
 
 Session 1: matrix total 281.25G -> 264.80G (-5.85%). Against main 9ac4339f: mandreel
 -18.5%, zlib -21.7%, gbemu -7.2%, earley-boyer -10.8%, pdfjs -6.2% (these
@@ -94,6 +97,14 @@ opaque, so the inline sites are AST instructions. `flat_body` joins lines:
 no `;;` comments in its input (the text path fails to parse).
 
 ## Measured, not landed
+- **First values array sized from the transition chain** (session 4): the
+  shape's most recent transitions predict a constructor's later fields
+  (5- and 7-field micros -7% and -13%, no 4 -> 6 regrowth), but shared
+  prefixes continue into longer branches than most objects reach.
+  Exact length (cap 24): typescript -1% instructions but +8k faults,
+  earley-boyer +3.4% (more GC). Rounded to the policy sizes 4/6/12:
+  typescript +3.5% and +11k faults, raytrace +1.7%. Needs a per-site or
+  per-constructor record of final sizes (object creation: runtime-alloc).
 
 - **call_ref to fs_compact_value from the site paths**: no change in
   saves, and the call protocol treats an unknown `call_ref` as entering
@@ -108,12 +119,6 @@ no `;;` comments in its input (the text path fails to parse).
   but deltablue +0.9%, raytrace +0.8%, nbody +1.2%, typescript +0.2%.
   Reverted: most method sites take the runtime's other paths, so the
   inlined test is mostly overhead.
-
-## Per-operation costs (exact, session 1)
-
-Guarded direct call to an empty global function ~90 instructions (+51
-boxing a non-pooled Number argument); mandreel's `uint(i)` ~334; typed
-array read `heap32[i & 1023]` ~320 (runtime-arrays' helpers).
 
 ## Evidence for a Wasmtime lane (not changed here)
 
@@ -143,18 +148,37 @@ typescript.js 1276.3M -> 1273.7M. Zoo scores were not run.
   (`--tiered` prints 42 for the K case that script mode gets right as 2).
   Pre-existing; not in this family.
 
+## Session 4 notes (02:35-03:50)
+
+- **Zoo tiering gate** (`bench/tier0/steady.py`) compares threshold 2
+  with eager *in the same build*: speeding up eager units alone fails it.
+  Unit-level wins must reach tier-up batches too (2b655fc3).
+  `target/props/steady.py PROBE CPU names` reruns it for a few drivers
+  with a runtime-loop-profile `tier0_steady` (6-60 s build).
+- Per-operation costs (micro, exact): a non-growing constructor add ~177
+  instructions (fs_set_property_add_at ~120 of them: prologue saves,
+  prototype cast, watch epoch, card-marking stores); first add ~320
+  (values array); each regrowth ~+200. `new` of an empty constructor
+  ~530 (call protocol, runtime-calls). Monomorphic `o.m()` ~605 per
+  loop iteration, `o.x` ~156. Top-level script loops cost ~2,400 per
+  iteration (per-iteration `let` bindings, variablemap_get,
+  get_variable_slow): absent from the matrix except plb-nbody.
+- Micro tools under target/props (not committed): `micro.sh LABEL js N`
+  (N vs 0 iterations, exact), `prof.py LABEL js` (perf-map profile).
+  Use absolute cache paths: a relative FERROSCRIPT_CACHE_DIR recompiles
+  the runtime on every run (43G instructions). Kernel sampling caps at
+  3,000/s, so per-offset profiles need long runs.
+
 ## Next
 
-1. The store entry still costs earley-boyer/splay/raytrace about +0.6%
-   (constructor adds pay the local receiver test, then the runtime's add
-   function): an add path in the local entry, if it fits 250 bytes.
-2. Typescript's remaining named-read cost is polymorphic sites
-   (fs_read_other_shape_at, the miss): a second shape in the cell.
-3. Wasmtime's inlining size is CLIF values (callee <= 250, caller + callee
-   <= 2,000, the caller growing with each inline), so a small function
-   with many reads stops inlining the local entry after a few sites:
-   typescript still runs 0.87G of `fs_unit_read_at` out of line. Unit
-   machine code grew up to +17% for some units (tiered programs are not
-   affected).
+1. Add path cost (raytrace 12.9%, earley-boyer 11.8%, typescript 8.3%
+   self in fs_set_property_add_at): split the grow/allocation path out so
+   the common add saves fewer registers; or an add fast path in the
+   unit-local store entry if it fits Wasmtime's 250-value callee budget.
+2. fs_read_method_at monomorphic hit (~85 instructions: 5 register saves,
+   the target spilled, two Object casts): deltablue/richards ~14% self.
+3. fs_property_split_at (box2d 10.6%, nbody 6.5%) and fs_unit_read_at
+   out of line (earley-boyer 17.5%: Wasmtime stops inlining after a few
+   sites per function).
 4. get_property_or_array_value's typed-array branch (zlib, mandreel) is
    runtime-arrays' area.
