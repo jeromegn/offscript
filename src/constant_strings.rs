@@ -188,6 +188,18 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
     if module.is_frozen("convert_static_string_to_string") {
         return Ok(());
     }
+    // Compaction cannot release a permanent pool's already-rooted backing.
+    // Keep these single-character names directly rather than allocating an
+    // independent array and wrapper for every object's interner.
+    let compact = module.get_function_mut("fs_string_compact").unwrap();
+    compact.body.borrow_mut().insert(0, W::Identifier(crate::allocator::flat_body(r#"
+        local.get $text struct.get $String $length i32.const 1 i32.eq
+        if
+            local.get $text struct.get $String $data ref.cast (ref eq)
+            global.get $fs_ascii_backing ref.eq
+            if local.get $text return end
+        end
+    "#)));
     // Empty templates can reuse the flat primitive already rooted for literal
     // conversion. Keep the ordinary constructor and bootstrap paths unchanged.
     let template = module.get_function("fs_template_concat").unwrap().body.clone();
@@ -405,6 +417,9 @@ mod tests {
                     global.get $test_empty call $convert_static_string_to_string
                     struct.get $String $length i32.add
                 )
+                (func (export "compact") (param $char i32) (result i32)
+                    local.get $char call $fs_char_string call $fs_string_compact
+                    i32.const 0 call $fs_string_code)
             "#);
             // Raw helper bodies can place multiple operators on one line.
             // Normalize them before the line-based allocation instrumenter.
@@ -420,6 +435,7 @@ mod tests {
             let counter = instance
                 .get_global(&mut store, "ferroscript.allocations")
                 .unwrap();
+            let compact = instance.get_typed_func::<i32, i32>(&mut store, "compact").unwrap();
             for i in (0..256).chain([55357, 56832]) {
                 let before = counter.get(&mut store).i64().unwrap();
                 assert_eq!(run.call(&mut store, i).unwrap(), i);
@@ -441,6 +457,11 @@ mod tests {
                 assert_eq!(run.call(&mut store, i).unwrap(), i);
                 let repeated = if optimize_strings && i < 256 { 0 } else { expected };
                 assert_eq!(counter.get(&mut store).i64().unwrap() - before, repeated);
+                store.gc(None).unwrap();
+                let before = counter.get(&mut store).i64().unwrap();
+                assert_eq!(compact.call(&mut store, i).unwrap(), i);
+                let compacted = if optimize_strings && i < 256 { 0 } else { 2 };
+                assert_eq!(counter.get(&mut store).i64().unwrap() - before, compacted);
                 store.gc(None).unwrap();
             }
         }

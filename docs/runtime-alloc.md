@@ -98,7 +98,16 @@ allocation count stays 6,948. Native text stays unchanged; raw runtime +6 B.
 The bounded metadata-word budget counts the exposed slots; parent prefixes,
 attributes, reflection, deletion and dictionary fallbacks remain valid.
 
-Final checks: 474 library tests pass / 22 ignored; eight focused JS variants
+4. Pool-backed character names bypass interner compaction: the backing is
+already rooted independently, so a smaller copy cannot release anything.
+Allocation checks across all byte values show zero compaction allocations
+(instead of a new wrapper/array). The 50k-key saturated-name-table probe
+improves 4.424%; a wide-key control adds 0.216%. The 20-case matrix is flat
+(+0.00172% vs the preceding step), native text unchanged, raw Wasm +30 B.
+No new roots, capacity, caches or host calls are introduced by this guard.
+UTF-8 encoder tests also verify pooled offsets and writable-output independence.
+
+Checks before this final guard: 474 library tests pass / 22 ignored; eight focused JS variants
 pass. Encode-checked linked corpus passes eight variants at threshold 2
 (32 entries / 14 compilations) and inf (33,098 entries / no compilations).
 Binarytrees still pays a 24-byte values backing per two-field node; inline

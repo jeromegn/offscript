@@ -50,6 +50,21 @@ ordered[characters[65]] = 4;
 check(Object.keys(ordered).join(','), 'é,Ā,A');
 check(ordered[characters[233]], 2);
 
+// Byte encoders must honor the pooled view's offset and produce independent
+// writable storage, including characters at both ends of the shared backing.
+if (typeof TextEncoder === 'function') {
+  const encoder = new TextEncoder();
+  for (const code of [0, 65, 127, 128, 233, 255]) {
+    const encoded = encoder.encode(characters[code]);
+    check(encoded.length, code < 128 ? 1 : 2);
+    check(encoded[0], code < 128 ? code : 192 | (code >> 6));
+    if (code >= 128) check(encoded[1], 128 | (code & 63));
+    encoded[0] = 42;
+    check(characters[code].charCodeAt(0), code);
+    check(String.fromCharCode(code).charCodeAt(0), code);
+  }
+}
+
 // Uncached UTF-16, lone surrogates and coercion keep the general behavior.
 for (const code of [256, 1024, 55296, 56320, 65535]) {
   const character = String.fromCharCode(code);
