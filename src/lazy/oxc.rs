@@ -31,7 +31,7 @@ fn select_mode(
     script: usize, identity: (u64, u32), options: &LazyOptions, interner: &mut Interner,
     selection: &mut Selection, dynamic: bool,
 ) -> HashMap<u32, OxcLazyCandidate> {
-    let static_scope = !dynamic && !catalog.scopes.iter().any(|scope| scope.dynamic);
+    let static_scope = !dynamic && catalog.global_resolution();
     selection.nested.push(static_scope);
     if script < options.eager_prefix || options.eager_scripts.as_ref().is_some_and(|scripts| scripts.contains(&script))
         || options.tier_threshold == Some(0) { return HashMap::new(); }
@@ -56,6 +56,18 @@ fn select_mode(
         f.direct_eval || f.with || f.super_property || f.super_call).collect();
     for class in &catalog.classes {
         unsafe_body[catalog.scopes[class.scope as usize].function as usize] = true;
+    }
+    // A direct eval can add bindings to its function's environments: keep
+    // every function below one eager, under the creator's scope walks.
+    if static_scope && catalog.nested_direct_eval() {
+        let mut below_eval = vec![false; unsafe_body.len()];
+        for index in 1..unsafe_body.len() {
+            if let Some(parent) = catalog.functions[index].parent.map(|p| p as usize) {
+                debug_assert!(parent < index);
+                below_eval[index] = below_eval[parent] || catalog.functions[parent].direct_eval;
+                unsafe_body[index] |= below_eval[index];
+            }
+        }
     }
     for index in (1..unsafe_body.len()).rev() {
         if unsafe_body[index] {
