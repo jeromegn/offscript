@@ -16789,20 +16789,15 @@ pub fn generate_module() -> WatModule {
                 fs_call_target_not_callable();
             }
             let mut new_this: anyref = null;
-            let mut rest: JSArgs = [null; 0];
+            let mut rest: JSArgs = create_arguments_0();
             let args_length: i32 = len!(arguments);
-            let mut i: i32 = 0;
 
             if args_length > 0 {
                 new_this = arguments[0];
             }
             if args_length > 1 {
                 rest = [null; args_length - 1];
-                i = 1;
-                while i < args_length {
-                    rest[i - 1] = arguments[i];
-                    i += 1;
-                }
+                array_copy(JSArgs, JSArgs, rest, 0, arguments, 1, args_length - 1);
             }
 
             // fn call_function(func: anyref, this: anyref, arguments: JSArgs, meta:
@@ -16823,14 +16818,10 @@ pub fn generate_module() -> WatModule {
             }
             let new_this: anyref = null;
             if args_length > 1 { new_this = arguments[1]; }
-            let rest: JSArgs = [null; 0];
+            let rest: JSArgs = create_arguments_0();
             if args_length > 2 {
                 rest = [null; args_length - 2];
-                let i: i32 = 2;
-                while i < args_length {
-                    rest[i - 2] = arguments[i];
-                    i += 1;
-                }
+                array_copy(JSArgs, JSArgs, rest, 0, arguments, 2, args_length - 2);
             }
             return fs_call_explicit(target as Function, new_this, rest, null);
         }

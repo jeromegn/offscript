@@ -59,6 +59,17 @@ for (var i = 0; i < 256; i++) held.push(make(i));
 JAWSM.collectGarbage();
 print(held.length, held[0][0], held[255][0]);
 '''
+    for arity in [0, 1, 4, 8, 32]:
+        actual = ','.join(str(i + 1) for i in range(arity))
+        result[f'call-wide{arity}'] = (
+            'function f(a){return a;}var v;\n'
+            f'for(var i=0;i<{count};i++)v=f.call(null{"," if actual else ""}{actual});\n'
+            'print(typeof v);\n')
+        for kind, returned in [('apply', 'a'), ('apply-escaping', 'arguments')]:
+            result[f'{kind}{arity}'] = (
+                f'function f(a){{return {returned};}}var args=[{actual}],v;\n'
+                f'for(var i=0;i<{count};i++)v=f.apply(null,args);\n'
+                'print(typeof v);\n')
     return result
 
 
