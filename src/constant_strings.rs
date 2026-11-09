@@ -160,6 +160,19 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
             ],
         },
     );
+    // ASCII stays on its existing direct path. Other Latin-1 primitives are
+    // allocated only on first use, then shared for this runtime's lifetime.
+    // At most 128 entries retain two small objects each; none is an append
+    // owner, a rope, or a view retaining a larger input string.
+    module.globals.insert(
+        "$fs_latin1_strings".into(),
+        Global {
+            name: "$fs_latin1_strings".into(),
+            ty: T::r#ref("$StringArray"),
+            mutable: false,
+            init: vec![W::RefNull(T::r#ref("$String")), W::I32Const(128), W::ArrayNew("$StringArray".into())],
+        },
+    );
     // A separately compiled unit links the runtime's rewritten functions.
     if module.is_frozen("convert_static_string_to_string") {
         return Ok(());
@@ -187,9 +200,22 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
     "#)));
     // Single-unit strings (indexing, charAt, fromCharCode) share the pool.
     let f = module.get_function_mut("fs_char_string").unwrap();
+    f.add_local_exact("$fs_character", T::ref_null("$String"));
     f.body.borrow_mut().insert(0, W::Identifier(crate::allocator::flat_body(r#"
         local.get $code i32.const 128 i32.lt_u
         if global.get $fs_ascii_strings local.get $code array.get $fs_ascii_strings return end
+        local.get $code i32.const 256 i32.lt_u
+        if
+            global.get $fs_latin1_strings local.get $code i32.const 128 i32.sub
+            array.get $StringArray local.tee $fs_character ref.is_null
+            if
+                local.get $code array.new_fixed $StringBytes 1
+                i32.const 0 i32.const 1 struct.new $String local.set $fs_character
+                global.get $fs_latin1_strings local.get $code i32.const 128 i32.sub
+                local.get $fs_character array.set $StringArray
+            end
+            local.get $fs_character ref.as_non_null return
+        end
     "#)));
     Ok(())
 }
@@ -369,6 +395,9 @@ mod tests {
                     struct.get $String $length i32.add
                 )
             "#);
+            // Raw helper bodies can place multiple operators on one line.
+            // Normalize them before the line-based allocation instrumenter.
+            let wat = wasmprinter::print_bytes(wat::parse_str(wat).unwrap()).unwrap();
             let engine = crate::host::engine(false).unwrap();
             let module =
                 wasmtime::Module::new(&engine, crate::benchmark::instrument_allocations(&wat))
@@ -380,7 +409,7 @@ mod tests {
             let counter = instance
                 .get_global(&mut store, "ferroscript.allocations")
                 .unwrap();
-            for i in (0..128).chain([233, 55357, 56832]) {
+            for i in (0..256).chain([55357, 56832]) {
                 let before = counter.get(&mut store).i64().unwrap();
                 assert_eq!(run.call(&mut store, i).unwrap(), i);
                 // A one-unit string is its array and struct; the empty one is
@@ -393,6 +422,11 @@ mod tests {
                     2
                 };
                 assert_eq!(counter.get(&mut store).i64().unwrap() - before, expected);
+                store.gc(None).unwrap();
+                let before = counter.get(&mut store).i64().unwrap();
+                assert_eq!(run.call(&mut store, i).unwrap(), i);
+                let repeated = if optimize_strings && i < 256 { 0 } else { expected };
+                assert_eq!(counter.get(&mut store).i64().unwrap() - before, repeated);
                 store.gc(None).unwrap();
             }
         }

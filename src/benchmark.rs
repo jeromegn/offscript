@@ -374,6 +374,9 @@ mod tests {
             let allocations = counter.get(&mut store).i64().unwrap() - before;
             assert!(allocations < 80, "64-unit builder: {allocations} allocations");
             println!("64-unit append strings={optimize_strings}: {allocations} allocations");
+            // The bounded character pool materializes Latin-1 on first use.
+            // Compare append backing after that permanent cache entry exists.
+            append.call(&mut store, (233, 2)).unwrap();
             for length in [2, 3, 4, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64] {
                 for code in [65, 233, 256, 0xd800] {
                     exact.call(&mut store, ((code >= 256) as i32, length)).unwrap();
