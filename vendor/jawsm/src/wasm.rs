@@ -26129,6 +26129,18 @@ pub fn generate_module() -> WatModule {
                 // No element can be mutated in a fixed-length empty buffer.
                 // Index additions materialize each arguments object's map.
                 values = create_arguments_0();
+            } else if length <= 4 {
+                // Small snapshots can initialize all references at allocation
+                // instead of null-filling and invoking a general array.copy.
+                if length == 1 {
+                    values = [arguments[0]];
+                } else if length == 2 {
+                    values = [arguments[0], arguments[1]];
+                } else if length == 3 {
+                    values = [arguments[0], arguments[1], arguments[2]];
+                } else {
+                    values = [arguments[0], arguments[1], arguments[2], arguments[3]];
+                }
             } else {
                 values = [null; length];
                 array_copy(JSArgs, JSArgs, values, 0, arguments, 0, length);

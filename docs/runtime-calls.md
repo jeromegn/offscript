@@ -84,9 +84,23 @@ reduction is inferred. Raw candidate: calls3-native-after and calls3-native-matr
 The new native-call-argument-storage regression passes through the CLI with
 encode checking; default/unoptimized whole-module checks are queued.
 
+## Small arguments snapshots
+
+Snapshots of 1–4 references now use fixed array literals; zero uses the shared
+empty buffer and larger lists keep bulk allocation/copy. Snapshot storage is
+still independent, with the same length and shared element values. This removes
+null fill and the general copy call without changing allocation count or size.
+200k escaping calls at arities 1/2/3/4: 684.616/710.827/737.361/763.163 ->
+672.636/699.249/726.180/751.984M instructions, saving 60/58/56/56 per call.
+Zero is flat (594.430 -> 594.446M). Native text stays at the merged-start size;
+portable Wasm +131 B versus the preceding commit. No resident-memory claim.
+Twelve whole-module default/unoptimized cases pass with encode checking.
+Raw: calls3-snapshot-after and calls3-snapshot-matrix.
+
 ## Next costs
 
-Arguments snapshots still use a null-filled array plus a bulk copy even for
-1–4 references; try fixed literals with a general bulk fallback next.
+Mapped arguments repeatedly resolve the arguments binding and each formal's
+slot in fs_map_argument. A compact mapping plan could reuse that stable work;
+its aliasing and scope-growth rules need a separate measured implementation.
 Numeric argument boxing and split-dispatch frames remain; property lookup
 belongs to props.
