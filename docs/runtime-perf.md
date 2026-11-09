@@ -1092,3 +1092,12 @@ page +0.17% scheduling-sensitive. Native text/cwasm unchanged, portable runtime
 +14 B. No allocations/copies/retention changed. Six whole-module variants and
 eight threshold-2 encode-checked cases pass. Receipts: alloc-s6-leading-wide,
 alloc-s6-wide-width-{before,after}.
+
+Array growth follow-up: omit a zero-length array.copy when growing from empty
+storage, for both reference and numeric backings. 1/2/4/8-element empty-literal
+push probes save about 0.77/0.64/0.44/0.25%; 128 elements flat. Matching-profile
+Splay -0.024%, TypeScript -0.009%, RegExp flat. Page +1.0% is scheduling-sensitive.
+Native text/cwasm unchanged, raw runtime +16 B; no allocation/capacity change.
+82 array-related whole-module variants and 12 encode-checked threshold-2 cases
+pass (494 entries / 236 compiled bodies). Receipts: alloc-s6-empty-growth and
+alloc-s6-array-micro-{before,after}.

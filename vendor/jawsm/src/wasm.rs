@@ -8691,7 +8691,7 @@ pub fn generate_module() -> WatModule {
             let new_array: AnyrefArray = [empty; new_capacity];
             let stop: i32 = old_length;
             if new_length < old_length { stop = new_length; }
-            array_copy(AnyrefArray, AnyrefArray, new_array, 0, old_array, 0, stop);
+            if stop != 0 { array_copy(AnyrefArray, AnyrefArray, new_array, 0, old_array, 0, stop); }
             array.array = new_array;
             array.length = new_length;
             return array;
@@ -8727,7 +8727,7 @@ pub fn generate_module() -> WatModule {
             let new_numbers: F64Array = [hole; new_capacity];
             let stop: i32 = old_length;
             if new_length < old_length { stop = new_length; }
-            array_copy(F64Array, F64Array, new_numbers, 0, old_numbers, 0, stop);
+            if stop != 0 { array_copy(F64Array, F64Array, new_numbers, 0, old_numbers, 0, stop); }
             array.numbers = new_numbers;
             array.length = new_length;
         }

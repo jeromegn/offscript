@@ -36,6 +36,14 @@ improve 0.27–0.51%. Matching-profile Splay/RegExp/TypeScript stay flat. Native
 text/cwasm unchanged; portable runtime +14 B. No allocation path changes.
 Six whole-module variants and eight encode-checked tier-0 cases pass.
 
+Array growth now skips zero-length backing copies, for both reference and
+numeric storage. Empty-literal push probes (1/2/4/8 elements) save about
+0.77/0.64/0.44/0.25%; 128-element results are flat. Splay improves 0.024%,
+TypeScript 0.009%; page +1.0% remains scheduling-sensitive. Native text/cwasm
+unchanged; portable runtime +16 B. No allocation or capacity-policy changes.
+All 82 array-related whole-module variants and 12 encode-checked tier-0 cases
+pass (494 interpreter entries / 236 compiled bodies).
+
 ## Allocation, layout and retention
 
 Wide sharing first proves that the slice cannot narrow to Latin-1. Its source
