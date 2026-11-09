@@ -48,6 +48,17 @@ def drivers(count):
         result[f'truth-{case}'] = (
             f'function run(a){{var out;for(var i=0;i<{count};i++)out=a?1:0;return out;}}\n'
             f'var args={{a:{value}}};print(run(args.a));\n')
+    for case, left, right in [('numbers', '65537', '65537'),
+                               ('strings', "'same'", "['sa','me'].join('')"),
+                               ('number-string', '65537', "'65537'"),
+                               ('boolean-number', 'true', '1'),
+                               ('symbols', "Symbol.for('s')", "Symbol.for('s')"),
+                               ('bigints', '65537n', '65537n'),
+                               ('objects', '{}', '{}'), ('arrays', '[]', '[]'),
+                               ('wrapper-number', 'new Number(65537)', '65537')]:
+        result['eq-' + case] = (
+            f'function run(a,b){{var out;for(var i=0;i<{count};i++)out=a==b;return out;}}\n'
+            f'var args={{a:{left},b:{right}}};print(run(args.a,args.b));\n')
     return result
 
 

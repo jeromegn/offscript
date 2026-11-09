@@ -42,6 +42,7 @@ pub fn instrument(wasm: &[u8], runtime: bool) -> Result<Counted> {
     let mut imports = 0;
     let mut globals = 0;
     let mut named = BTreeMap::new();
+    let mut number_type = None;
     let (mut has_globals, mut has_exports) = (false, false);
     for payload in wasmparser::Parser::new(0).parse_all(wasm) {
         match payload? {
@@ -66,7 +67,16 @@ pub fn instrument(wasm: &[u8], runtime: bool) -> Result<Counted> {
                     section.data(),
                     section.data_offset(),
                 )) {
-                    if let wasmparser::Name::Function(functions) = subsection? {
+                    let subsection = subsection?;
+                    if let wasmparser::Name::Type(types) = &subsection {
+                        for entry in types.clone() {
+                            let entry = entry?;
+                            if entry.name == "Number" {
+                                number_type = Some(entry.index);
+                            }
+                        }
+                    }
+                    if let wasmparser::Name::Function(functions) = subsection {
                         for entry in functions {
                             let entry = entry?;
                             if runtime
@@ -95,15 +105,33 @@ pub fn instrument(wasm: &[u8], runtime: bool) -> Result<Counted> {
     );
     let mut names: Vec<_> = named.values().cloned().collect();
     let mut box_bins = BTreeMap::new();
+    let mut arithmetic_bins = BTreeMap::new();
     for (&index, name) in &named {
         let labels: &[&str] = match name.as_str() {
-            "fs_box_number" => &["negative-integer-256", "pooled-positive", "positive-zero", "one"],
+            "fs_box_number" => &[
+                "negative-integer-256",
+                "pooled-positive",
+                "positive-zero",
+                "one",
+            ],
             "fs_box_int32" => &["negative-integer-256", "positive-zero", "one"],
             _ => continue,
         };
         box_bins.insert(index, (names.len() as u32, name == "fs_box_int32"));
         names.extend(labels.iter().map(|label| format!("{name}/{label}")));
     }
+    // Result-identity counters justify reuse guards before adding their cost
+    // to every operation. Only this diagnostic module contains these roots.
+    for (&index, name) in &named {
+        if matches!(name.as_str(), "add" | "sub" | "mul" | "div") {
+            arithmetic_bins.insert(index, (names.len() as u32, name.clone()));
+            names.extend(["numbers", "same-left", "same-right"].map(|bin| format!("{name}/{bin}")));
+        }
+    }
+    ensure!(
+        arithmetic_bins.is_empty() || number_type.is_some(),
+        "Number type name in helper diagnostic"
+    );
     let slots = named
         .keys()
         .enumerate()
@@ -114,6 +142,8 @@ pub fn instrument(wasm: &[u8], runtime: bool) -> Result<Counted> {
         global_base: globals,
         function: imports,
         box_bins,
+        arithmetic_bins,
+        number_type,
         counters: names.len() as u32,
     };
     let mut module = wasm_encoder::Module::new();
@@ -129,6 +159,8 @@ struct Counters {
     global_base: u32,
     function: u32,
     box_bins: BTreeMap<u32, (u32, bool)>,
+    arithmetic_bins: BTreeMap<u32, (u32, String)>,
+    number_type: Option<u32>,
     counters: u32,
 }
 impl Reencode for Counters {
@@ -173,6 +205,7 @@ impl Reencode for Counters {
     ) -> Result<(), reencode::Error<Self::Error>> {
         let slot = self.slots.get(&self.function).copied();
         let box_bin = self.box_bins.get(&self.function).copied();
+        let arithmetic_bin = self.arithmetic_bins.get(&self.function).cloned();
         self.function += 1;
         let Some(slot) = slot else {
             return reencode::utils::parse_function_body(self, code, body);
@@ -183,6 +216,63 @@ impl Reencode for Counters {
             .instruction(&I::I64Const(1))
             .instruction(&I::I64Add)
             .instruction(&I::GlobalSet(self.global_base + slot));
+        if let Some((bin, operation)) = arithmetic_bin {
+            let number_type = self.number_type.expect("validated Number type name");
+            for operand in 0..2 {
+                function
+                    .instruction(&I::LocalGet(operand))
+                    .instruction(&I::RefTestNonNull(wasm_encoder::HeapType::Concrete(
+                        number_type,
+                    )));
+            }
+            function
+                .instruction(&I::I32And)
+                .instruction(&I::If(wasm_encoder::BlockType::Empty));
+            function
+                .instruction(&I::GlobalGet(self.global_base + bin))
+                .instruction(&I::I64Const(1))
+                .instruction(&I::I64Add)
+                .instruction(&I::GlobalSet(self.global_base + bin));
+            for operand in 0..2 {
+                for input in 0..2 {
+                    function
+                        .instruction(&I::LocalGet(input))
+                        .instruction(&I::RefCastNonNull(wasm_encoder::HeapType::Concrete(
+                            number_type,
+                        )))
+                        .instruction(&I::StructGet {
+                            struct_type_index: number_type,
+                            field_index: 0,
+                        });
+                }
+                function
+                    .instruction(&match operation.as_str() {
+                        "add" => I::F64Add,
+                        "sub" => I::F64Sub,
+                        "mul" => I::F64Mul,
+                        "div" => I::F64Div,
+                        _ => unreachable!(),
+                    })
+                    .instruction(&I::I64ReinterpretF64)
+                    .instruction(&I::LocalGet(operand))
+                    .instruction(&I::RefCastNonNull(wasm_encoder::HeapType::Concrete(
+                        number_type,
+                    )))
+                    .instruction(&I::StructGet {
+                        struct_type_index: number_type,
+                        field_index: 0,
+                    })
+                    .instruction(&I::I64ReinterpretF64)
+                    .instruction(&I::I64Eq)
+                    .instruction(&I::If(wasm_encoder::BlockType::Empty))
+                    .instruction(&I::GlobalGet(self.global_base + bin + operand + 1))
+                    .instruction(&I::I64Const(1))
+                    .instruction(&I::I64Add)
+                    .instruction(&I::GlobalSet(self.global_base + bin + operand + 1))
+                    .instruction(&I::End);
+            }
+            function.instruction(&I::End);
+        }
         // Extra diagnostic counters measure how much allocation a signed
         // small-integer pool could remove. They never enter published caches.
         if let Some((bin, integer)) = box_bin {
@@ -239,7 +329,9 @@ impl Reencode for Counters {
             for value in 0..2 {
                 function.instruction(&I::LocalGet(0));
                 if integer {
-                    function.instruction(&I::I32Const(value)).instruction(&I::I32Eq);
+                    function
+                        .instruction(&I::I32Const(value))
+                        .instruction(&I::I32Eq);
                 } else {
                     function
                         .instruction(&I::I64ReinterpretF64)
