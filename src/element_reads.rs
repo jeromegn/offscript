@@ -161,6 +161,12 @@ pub(crate) fn function(name: &str) -> WatFunction {
     } else {
         crate::linear_buffers::number_load_body("ref.null any return")
     };
+    // Integer storage can reject all non-integer kinds in one guard. Only
+    // after that direct load declines do we distinguish ordinary Number
+    // views from BigInt/DataView records for the shared numeric fallback.
+    let kind_guard = "local.get $flags i32.const 776 i32.and br_if $miss";
+    let kind_guard_before = if int32 { "" } else { kind_guard };
+    let kind_guard_after = if int32 { kind_guard } else { "" };
     let original = if index { "$fs_get_numeric_index" } else { "$get_property_or_array_value" };
     function.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
         "block $miss
@@ -197,9 +203,10 @@ pub(crate) fn function(name: &str) -> WatFunction {
              br_on_cast $record_case anyref (ref $Uint8ArrayRecord)
              drop br $miss
            end
-           local.tee $view struct.get $Uint8ArrayRecord $length_tracking local.tee $flags
-           i32.const 776 i32.and br_if $miss
+           local.tee $view struct.get $Uint8ArrayRecord $length_tracking local.set $flags
+           {kind_guard_before}
            {linear}
+           {kind_guard_after}
            local.get $view local.get $index call $fs_typedarray_get_f64_fast
            {typed_finish}
          end

@@ -9,19 +9,22 @@ CPUs 20–29, perf stat instructions:u. All scratch is under target/. No Test262
 | --- | ---: | ---: | ---: | ---: |
 | 2fa26f03 inline indexed ToInt32 | 252.406025 | 252.115103 | -0.115% | int32 index 1,536→1,936 |
 | Common receivers before arguments | 252.115103 | 250.228927 | -0.748% | boxed getter 3,120→3,128 |
+| Combine integer kind checks (zlib) | 136.428348 | 135.377890 | -0.770% | int32 index 1,936→1,896 |
 
 Array integer-read micro, three reps: 87.684→84.483M instructions (-3.65%).
 Large Int32 typed-read micro: 103.309→103.305M (flat). First change: zlib -0.212%.
 Getter reorder: boxed typed reads -1.05%; boxed Array reads -1.18%; aliased strict arguments +5.03%.
 The getter removes a brand check from Array/Object reads; arguments now pay two extra brand checks.
+Combined kind guard: large integer micro -2.35%; Array integer micro +0.44% (still -3.22% from baseline).
 NaN, infinities and magnitudes >= 2^63 retain the imported modulo helper.
 No guest allocations, copies, caches, roots, backing layouts or lifetime changes.
 Distributed core native .text size (8,577,024), cwasm (12,258,416) and Wasm (1,570,166) stay flat.
-Unit int32 helper grows 400 bytes; boxed getter grows 8 bytes (shipping core variant).
+Final unit int32 helper grows 360 bytes from baseline; boxed getter grows 8 bytes (shipping core variant).
 
 ## Fixed-work matrix
 
-Matching runtime-loop host profiles; the release-vs-main check follows after the batch.
+Matching runtime-loop host profiles; table is the complete getter matrix.
+Kind guard: five relevant workloads pass; full matrix and release-vs-main follow.
 
 | Workload | Before G | Current G | Change |
 | --- | ---: | ---: | ---: |
@@ -56,6 +59,7 @@ New conversion boundaries plus existing element-int32: four default/unoptimized 
 Void-tail candidate: encode-checked threshold-2 corpus, four cases, 20 compilations, zero failures.
 Reordered getter: default/unoptimized boxed index regressions pass, including strict/mapped argument aliasing.
 Combined encode-checked threshold-2 / independent-inf corpora queued behind shared unit slots.
+Expanded Float16/DataView/BigInt integer regression passes the lane CLI, including dynamic compilation.
 A misplaced Rust filter started unrelated ignored diagnostics; stopped and corrected.
 The Test262 source audit failed on its missing fixture; no Test262 runner or suite was invoked.
 
@@ -67,6 +71,6 @@ Wasmtime gc.rs translate_ref_test tests the i31 tag for every Any-hierarchy targ
 rather than consulting the input type. A Wasmtime lane could improve this with that evidence.
 Shared conversion tail: helper 1,936→1,608 bytes, but zlib 137.047→137.337G; discarded.
 The structured block-result encoder ignores result signatures; void-block workaround checked and discarded with it.
-Next: fuse integer kind/storage dispatch, then final release checks.
+Final release, full-library checks, full matrix, page/startup memory and Zoo scores are next.
 Calls and instructions/call are unavailable from sampling (N/A). Current profiles:
 target/runtime-loop-work/arrays-s4-inline-int32/. Fresh top 50 and Zoo scores follow the release build.
