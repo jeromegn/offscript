@@ -85,9 +85,49 @@ def inputs(args):
     for source in sorted(args.zoo.glob('*.js')):
         if source.stem == 'seed':
             continue
+        if args.bench_workloads and source.stem not in gate.ITERATIONS:
+            continue
         target = directory / source.name
         target.write_text(gate.driver(source.read_text(), gate.ITERATIONS.get(source.stem, 1)))
         result[source.stem] = target
+    args.bench_iterations = {}
+    if args.bench_workloads:
+        bench = load('runtime_bench_inputs', ROOT / 'scripts/bench.py')
+        bench.WORK = WORK / 'bench-workloads'
+        for workload in bench.load_workloads(args.bench_workloads.split(',')):
+            sources = bench.fetch_workload(workload)
+            args.bench_iterations[workload.id] = workload.iterations
+            for count in (0, workload.iterations):
+                source = bench.assemble(workload, count, sources)
+                driver = (bench.DRIVER_ASYNC if workload.is_async else bench.DRIVER_SYNC)
+                driver = driver.replace('__BENCH_ITERATIONS__', str(count))
+                if not source.endswith(driver):
+                    raise ValueError('Benchmark driver changed; cannot form fixed-work input')
+                # Keep the library/setup and fixed work, with deterministic
+                # digest output so counted and uninstrumented runs can agree.
+                wait = 'await ' if workload.is_async else ''
+                fixed = ('var B=__bench; if(typeof B.setup==="function") '
+                         + wait + 'B.setup(); '
+                         + f'var value; for(var i=0;i<{count};i++) value={wait}B.run(); '
+                         + (f'print(typeof B.check==="function" ? {wait}B.check(value) : String(value));'
+                            if count else 'print("setup");'))
+                if workload.is_async:
+                    fixed = '(async function(){' + fixed + '})().catch(function(e){throw e;});'
+                else:
+                    fixed = '(function(){' + fixed + '})();'
+                name = workload.id + ('-setup' if count == 0 else '')
+                target = directory / (name + '.js')
+                target.write_text(source[:-len(driver)] + fixed + '\n')
+                result[name] = target
+        startup = directory / 'startup.js'
+        startup.write_text('print(0);\n')
+        result['startup'] = startup
+        if args.filter:
+            names = set(args.filter.split(','))
+            if missing := names - result.keys():
+                raise ValueError(f'Unknown workloads: {sorted(missing)}')
+            result = {k: v for k, v in result.items() if k in names}
+        return result
     plb = load('runtime_plb', ROOT / 'scripts/plb-compare.py')
     for name, filename, count in [('binarytrees', '1.js', '10'), ('nbody', '6.js', '10000'),
                                   ('spectral-norm', '7-erased.js', '100')]:
@@ -267,7 +307,8 @@ def measure(cli, label, sources, args, host_profile):
 
     with ThreadPoolExecutor(max_workers=cpus.qsize()) as pool:
         rows = dict(pool.map(one, sources.items()))
-    result = dict(cli=str(cli), source_cli=source_cli, host_profile=host_profile, binary_sha256=digest, workloads=rows, period=PERIOD,
+    result = dict(cli=str(cli), source_cli=source_cli, host_profile=host_profile, binary_sha256=digest, workloads=rows,
+                  bench_iterations=getattr(args, 'bench_iterations', {}), period=PERIOD,
                   runtime_target=RUNTIME_TARGET, runtime_loading=RUNTIME_LOADING, native=native_stats(directory))
     (directory / 'results.json').write_text(json.dumps(result, indent=1) + '\n')
     return result
@@ -339,6 +380,29 @@ def report(result, label, previous, baseline):
         lines.append(f'| {name} | {counter(row, "instructions:u") / 1e9:.4f} | {delta(previous)} | {delta(baseline)} | '
                      f'{count / 1e9:.4f} | {counter(row, faults) if faults else 0:,.0f} |')
     matrix_end = len(lines)
+    if result.get('bench_iterations'):
+        lines += ['', '| Target kernel | Instructions/iteration G | Previous | Main |',
+                  '| --- | ---: | ---: | ---: |']
+        for name, count in result['bench_iterations'].items():
+            def kernel(data):
+                rows = data.get('workloads', {}) if data else {}
+                full, setup = rows.get(name, {}), rows.get(name + '-setup', {})
+                if 'counts' not in full or 'counts' not in setup:
+                    return None
+                return (counter(full, 'instructions:u') - counter(setup, 'instructions:u')) / count
+            value = kernel(result)
+            if value is None:
+                continue
+            def change(other):
+                old = kernel(other)
+                if old is None or not other or profile(result) != profile(other):
+                    return 'N/A'
+                for key in (name, name + '-setup'):
+                    if result['workloads'][key].get('source_sha256') != other['workloads'][key].get('source_sha256'):
+                        return 'N/A (input changed)'
+                return f'{value / old - 1:+.3%}'
+            lines.append(f'| {name} | {value / 1e9:.6f} | {change(previous)} | {change(baseline)} |')
+        matrix_end = len(lines)
     lines += ['', '| Helper | Previous | Main |', '| --- | ---: | ---: |']
     for name, count in sorted(helpers.items(), key=lambda x: -x[1])[:50]:
         def helper_delta(other):
@@ -430,6 +494,8 @@ def main():
     p.add_argument('--plb', type=Path, default=Path('/data/ferro-agents/agents/plb/target/plb'))
     p.add_argument('--cpus', default=','.join(map(str, range(20, 30))))
     p.add_argument('--filter')
+    p.add_argument('--bench-workloads',
+                   help='comma-separated bench/workloads IDs; fixed work plus zero-iteration controls, Zoo gate set and startup')
     p.add_argument('--timeout', type=int, default=300)
     p.add_argument('--reps', type=int, default=1)
     p.add_argument('--no-profile', action='store_true')
@@ -455,6 +521,13 @@ def main():
     with args.baseline.open('rb') as binary:
         baseline_digest = hashlib.file_digest(binary, 'sha256').hexdigest()[:16]
     baseline_label = 'main-workload-' + baseline_digest
+    if args.bench_workloads:
+        # Keep immutable legacy and other target-set receipts independent.
+        fingerprint = hashlib.sha256()
+        for name, path in sorted(sources.items()):
+            fingerprint.update(name.encode())
+            fingerprint.update(hashlib.sha256(path.read_bytes()).digest())
+        baseline_label += '-bench-' + fingerprint.hexdigest()[:12]
     baseline_path = WORK / baseline_label / 'results.json'
     with (WORK / (baseline_label + '.lock')).open('a') as baseline_lock:
         fcntl.flock(baseline_lock, fcntl.LOCK_EX)
