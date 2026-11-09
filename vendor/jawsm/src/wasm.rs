@@ -25269,18 +25269,15 @@ pub fn generate_module() -> WatModule {
 
         // An object literal of plain data properties with distinct named keys
         // (oxc_shaped_literal): `values` in order, the keys k0.. (0 past
-        // the last). Its compact shape comes from a small cache by key
-        // sequence; a shape fixes its keys and attributes, so any cached
-        // shape with exactly these keys, all plain data, is the literal's.
-        fn fs_new_literal(values: PropertyValuesArray, count: i32, k0: i32, k1: i32, k2: i32, k3: i32, k4: i32, k5: i32) -> Object {
+        // the last). `layout` packs the logical count into its low three
+        // bits and the compiler's cache slot above it. A shape fixes its
+        // keys and attributes; the slot is only a hint and every key is
+        // verified, including after separate-unit address relocation.
+        fn fs_new_literal(values: PropertyValuesArray, layout: i32, k0: i32, k1: i32, k2: i32, k3: i32, k4: i32, k5: i32) -> Object {
+            let count: i32 = layout & 7;
             if fs_compact_properties_enabled {
                 if len!(fs_literal_shapes) == 0 { fs_literal_shapes = [null; 256]; }
-                let hash: i32 = k0 * 31 + k1;
-                hash = hash * 31 + k2;
-                hash = hash * 31 + k3;
-                hash = hash * 31 + k4;
-                hash = hash * 31 + k5;
-                let at: i32 = (hash ^ (hash >> 8) ^ (hash >> 16)) & 255;
+                let at: i32 = layout >> 3;
                 let cached: Nullable<PropertyShape> = fs_literal_shapes[at];
                 let shape: Nullable<PropertyShape> = null;
                 if !ref_test!(cached, null) {

@@ -1854,7 +1854,7 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
         digest.update(b" tier0-landed-hints-v2-df1edbc4-0-v124\0");
         digest.update(threshold.to_le_bytes());
     } else {
-        digest.update(b" ordinary-lazy-oxc-full-check-array-targets-v12-literal-count\0");
+        digest.update(b" ordinary-lazy-oxc-full-check-array-targets-v13-literal-layout\0");
     }
     if let crate::lazy::BatchPolicy::Adaptive { target_batches, max_bytes } = lazy.batch_policy {
         digest.update(b" adaptive-source-batches-v1\0");

@@ -43,15 +43,30 @@ Runtime Wasm grows 797 bytes; native text grows 8,192 bytes (0.095%).
 Four whole-module regression variants pass; ordinary and encode-checked tiered
 CLI capacity cases pass. No Test262 runs. agents.py check passes.
 
-## Cost model and next helper
+## Static literal cache hints
 
 Literal values are freshly owned by each object. A compact shape is immutable
 shared metadata, and the bounded 256-entry literal cache verifies its exact
-key sequence, count and default attributes before reusing it. Each literal
-currently recomputes a six-key address hash, including zero suffix arguments.
-The current sampled matrix attributes 340M instructions to fs_new_literal;
-fs_string_write remains larger at 1.095G. Next: move immutable literal hash work
-to emission while retaining exact runtime verification and the same cache bound.
+key sequence, count and default attributes before reusing it. The compiler now hashes static UTF-16 names once per literal site and packs the
+256-entry cache hint beside its logical count. Runtime cache hits still verify
+all relocated keys, count and default attributes; collisions use shape transitions
+and the existing dictionary fallback. No cache, root or runtime allocation is
+added. The lazy unit identity changes to v13 for the packed argument.
+
+Against the padding commit: Splay 3.960588 -> 3.947176G (-0.339%), binarytrees10
+0.173762 -> 0.171726G (-1.172%). Net against merged session start: -0.237% /
+-0.742%. Other fixed cases remain essentially flat; CodeLoad/page are noisy
+(+0.20%/+0.35% net); 20-case total is +0.0027%. Startup is +0.146% in this host
+profile; release results will distinguish guest changes from host/cache effects.
+100,000-object microprobes improve 0.65–1.19% without append and 0.51–1.03%
+with append. Combined with padding, ordinary widths 1–6 are flat or better.
+The cache-collision and UTF-16 regression passes the encode-checked tiered CLI.
+
+Cranelift disassembly removes all five multiply-by-31 instructions and shrinks
+fs_new_literal from 3,711 to 3,510 bytes (-201). Total native runtime text stays
+8,593,408 bytes across the hash change; cwasm shrinks 4,096 bytes. Raw Wasm
+adds 216 bytes, mostly larger packed constants in runtime literal callers.
+Current fs_string_write remains larger at 1.095G sampled matrix instructions.
 
 ## Previous delivered work
 
