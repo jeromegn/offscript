@@ -19,9 +19,9 @@ def drivers(count):
         'function f(a){return a;}\n'
         f'function run(){{var v=0;for(var i=0;i<{count};i++) v+=f(i);return v;}}\n'
         'print(run());\n')
-    for arity in range(4):
-        params = ','.join(['a', 'b', 'c'][:arity])
-        actual = ','.join(['i', '2', '3'][:arity])
+    for arity in range(5):
+        params = ','.join(['a', 'b', 'c', 'd'][:arity])
+        actual = ','.join(['i', '2', '3', '4'][:arity])
         ret = 'stored' if arity == 0 else 'a'
         result[f'numeric-return{arity}'] = (
             f'var stored=1;function f({params}){{return {ret};}}\n'

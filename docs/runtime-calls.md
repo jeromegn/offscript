@@ -54,6 +54,16 @@ tail-bound-new-target and tier0-arguments in both options. Tests cover 0–5 bou
 and actual arguments, snapshots, strict/sloppy/arrow receivers, nested binding,
 exceptions, construction, derived construction, and evaluation order.
 
+## Four-argument entries
+
+Constant count 4/null metadata now uses fs_call_scalar4 (and its split-result
+variant), extending the existing 0–3 specialization. No argument layout or
+observable evaluation changes. Three-run medians for 200,000 calls:
+scalar4 213.191 -> 212.616M instructions (-0.27%, ~3/call); numeric-return4
+87.537 -> 86.147M (-1.59%, ~7/call). Data: calls2-four-before/after.
+Whole-module scalar-call-four passes both options with encode checking;
+threshold-2 corpus and the combined-call-cleanup Rust test pass.
+
 ## Earlier landed work
 
 | Commit | Change | Isolated effect |
