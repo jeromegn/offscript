@@ -1,127 +1,153 @@
 # Numeric runtime performance
 
-Isolated batch: **252.528 -> 251.987G instructions (-0.2141%)** on matching runtime-loop hosts.
-Final release vs supplied main: **265.808 -> 250.131G (-5.898%)**; this includes the integrator merge and other lanes.
-Native runtime text **8,572,928 -> 8,577,024 B (+4 KiB)**; portable Wasm +176 B. No resident-memory win established.
+Isolated batch: **251.700268 -> 249.072093G instructions (-1.0442%)**.
+Release vs supplied main: **265.808368 -> 245.571969G (-7.613%)**; includes the trunk integration and other lanes.
+Isolated native runtime text **8,581,120 -> 8,564,736 B (-16 KiB)**; portable runtime Wasm +51 B. No RSS win established.
 
 | Commit | Change | Isolated effect |
 | --- | --- | --- |
-| 0ee975f5, 9f15ecc9 | entry probe, immutable snapshots, comparable receipts, queued build wait | known-count probe verifies 200,000 entries |
-| 01ba57b8 | Number comparisons in >, <=, >= | matrix -0.0713%; 34–40 instructions saved/comparison |
-| e7cb4dfe | reuse unchanged unsigned zero-shift operands | matrix -0.0520%; zero shift -15 instructions/op; nonzero +6 |
-| 7334c10e | nullable-immediate truthiness guard | matrix -0.0370%; heap values -2 instructions/branch; undefined +6 |
-| f7a33c51 | direct cast branches in unsigned shifts | matrix -0.0540%; zero shift another -13 instructions/op; nonzero +1 |
-| Entry reporting (this commit) | include JS prelude names, explicit coverage and baseline identity | 19/20 count coverage; all entries reported as lower bounds |
+| b5210120, 414b4052 | resolve requested trunk merge; add fixed-work/regression coverage | source and diagnostics only |
+| cfe393f2 | wide ToInt32 significand extraction | matrix -0.0320%; large conversions save 7–8 instructions/iteration; helper 320 -> 224 native B |
+| 83baa71b | IEEE magnitude guard in unit-local ToInt32 | matrix -0.8365%; unboxed driver saves ~3 instructions/iteration |
+| 681daeb2 | primitive Number bypass in ToNumeric | matrix -0.2042%; mixed drivers save 98–109 instructions/iteration |
+| a10a2cc3 | primitive BigInt bypass too | matrix +0.0268% vs Number-only; BigInt driver saves another 254 instructions/iteration |
+
+Mixed Number drivers retain an 82–103 instruction saving vs baseline after the BigInt follow-up; BigInt pairs save 224 vs baseline.
+For exponents 63..83, significand shifts replace floating modulo. Positive zero in the cold path preserves ToInt32 semantics and prevents common-path register moves.
+Addition cast-guard trial discarded: emitted native code was identical. The first significand form added hot moves and was discarded.
 
 ## Method and correctness
 
-Merged trunk in 17d1fd60. Matrix: 15 Zoo scripts (17 scores), three PLB, page and startup; ready runtimes and primed units on CPUs 20–29. Exact process counters use medians of 2–3 runs.
-Runtime-loop/release runtime Wasm/native text, all 20 matrix unit Wasm files and 38 unit native text sections match byte for byte; extra micro-driver caches were excluded.
-Fast helper builds took 87–136 s, a CLI relink 18 s, release CLI 3m59s on the shared host. Process counts across host profiles are never compared.
-470 library tests pass (22 ignored); all 20 encode-checked threshold-2 variants pass (189 entries, 59 compilations); 20 independent inf variants pass.
-Both compiler variants pass focused relations, unsigned identity and truthiness; four constant-pool tests and six direct CLI cases pass. NaN, signed zero, BigInts, wrappers and coercion order are covered. No Test262.
-Each qualifying non-pool unsigned result avoids a 24-byte Number (native allocation code requests 0x18). No new roots, caches, copies or retained capacity; pool bounds remain 256 + 256 per module.
-Counter globals are diagnostic only; no allocation or host call per entry. Known-count shift/relational drivers each report exactly 200,000 entries.
-Runtime SHA is checked against the measured CLI. Runtime-loop --counts-cli uses a separately prepared instrumented artifact; --allow-partial-counts explicitly permits diagnostic host gaps.
+20 fixed workloads: 15 Zoo scripts (17 scores), three PLB kernels, page and startup. Ready runtimes and primed units; CPUs 20–29, no timing lock.
+Runtime-loop/release runtime Wasm/native text, all 20 unit Wasm files and 36 unit native text sections match byte for byte. Host-profile process counts are never mixed.
+472 library tests pass (22 ignored); 16 final whole-module variants pass; encode-checked threshold-2 corpus: 10 variants, 62 entries, 30 compilations.
+Threshold-inf corpus: 10 variants, 39,684 interpreter entries, zero compilations, zero failures. No Test262 runner invoked. agents.py check passes.
+Signed zero, NaN, exponent boundaries/mixed mantissas, immutable aliases, wrappers, BigInts, prototype hooks, conversion/error order and general fallbacks are covered.
+No new allocations, copies, retained roots/capacities, host crossings, cache ABI or unit format. Number and BigInt boxes are reused exactly as the old conversion returned them.
+Counter probe is separate; its runtime SHA matches the measured CLI. Diagnostic SharedArrayBuffer support is absent for spectral-norm; normal CLI spectral-norm passes.
+An initial misplaced lib filter selected ignored Rust probes; corrected focused runs pass. No Test262 runner was invoked.
 
-## Top 50 runtime helpers, final release
+## Top 50 helpers, final release
 
-Self instructions are sampling estimates, including inlined code. Calls are logical-entry lower bounds, and self instructions/entry are upper estimates.
-Entry coverage is 19/20 workloads: diagnostic SharedArrayBuffer support is absent for PLB spectral-norm. CLI spectral-norm passes. Dynamic-unit-local helpers are uninstrumented; zero counts mean unavailable, not unused.
+Self instructions are sampling estimates including inlining effects. Entries cover 19/20 workloads and are logical-entry lower bounds.
+Dynamic-unit-local helpers are uninstrumented. Zero counts mean unavailable; instructions/entry are upper estimates.
 
 | Runtime helper | Guest share | Estimated instructions | Calls | Instructions/call |
 | --- | ---: | ---: | ---: | ---: |
-| fs_element_int32_index | 8.73% | 19,452,868,508 | >=0 | N/A |
-| fs_get_numeric_index | 6.17% | 13,748,789,897 | >=114,759,053 | <=119.8 |
-| get_variable | 5.21% | 11,604,174,985 | >=144,864,509 | <=80.1 |
-| fs_typedarray_get_f64_fast | 3.98% | 8,865,945,584 | >=114,103,254 | <=77.7 |
-| get_property_or_array_value | 3.46% | 7,718,329,282 | >=44,473,728 | <=173.5 |
-| fs_set_numeric_number | 3.20% | 7,139,030,753 | >=71,374,110 | <=100.0 |
-| fs_read_named_property_at | 2.99% | 6,656,898,008 | >=97,411,813 | <=68.3 |
-| fs_typedarray_set_f64_fast | 2.85% | 6,346,294,030 | >=80,619,234 | <=78.7 |
-| fs_box_number | 2.79% | 6,220,975,538 | >=302,621,829 | <=20.6 |
-| fs_set_numeric_index | 2.78% | 6,198,027,949 | >=53,018,869 | <=116.9 |
-| fs_bit_or | 2.76% | 6,150,325,131 | >=75,327,183 | <=81.6 |
-| add | 2.64% | 5,874,856,050 | >=65,260,888 | <=90.0 |
-| fs_element_split_index | 2.51% | 5,581,024,954 | >=37,331,858 | <=149.5 |
-| set_property_value_at | 1.07% | 2,376,853,933 | >=24,326,107 | <=97.7 |
-| fs_pair_add_rn_split | 1.05% | 2,329,670,025 | >=44,238,883 | <=52.7 |
-| cast_ref_to_i32_bool | 0.98% | 2,173,863,879 | >=86,450,098 | <=25.1 |
-| fs_call_scalar1_split | 0.76% | 1,691,178,848 | >=12,727,248 | <=132.9 |
-| fs_lazy_value | 0.73% | 1,635,717,448 | >=18,910,305 | <=86.5 |
-| fs_read_method_at | 0.61% | 1,353,395,471 | >=16,802,259 | <=80.5 |
-| set_property_or_array_value | 0.54% | 1,206,193,308 | >=11,528,960 | <=104.6 |
-| fs_string_write | 0.53% | 1,170,710,282 | >=2,982,419 | <=392.5 |
-| fs_property_split_at | 0.47% | 1,036,277,809 | >=18,123,539 | <=57.2 |
-| loose_equal | 0.43% | 955,516,826 | >=16,154,312 | <=59.1 |
-| fs_pair_add_ln_split | 0.42% | 944,837,163 | >=14,994,211 | <=63.0 |
-| fs_pair_add_rr_split | 0.40% | 899,216,190 | >=14,548,790 | <=61.8 |
-| fs_bit_ushr | 0.40% | 890,774,351 | >=13,325,058 | <=66.8 |
-| fs_pair_add_ns_split | 0.39% | 865,316,315 | >=13,779,647 | <=62.8 |
-| fs_read_named_property_miss | 0.38% | 839,918,773 | >=7,087,262 | <=118.5 |
-| fs_call_scalar0 | 0.38% | 837,891,824 | >=7,128,444 | <=117.5 |
-| fs_bit_shl | 0.37% | 826,543,052 | >=14,426,851 | <=57.3 |
-| fs_pair_local_box | 0.36% | 798,345,596 | >=12,513,488 | <=63.8 |
-| set_property_value_miss | 0.34% | 761,777,210 | >=6,755,034 | <=112.8 |
-| fs_call_scalar1 | 0.33% | 739,881,747 | >=5,950,602 | <=124.3 |
-| ToPrimitive | 0.32% | 721,772,006 | >=12,300,695 | <=58.7 |
-| fs_pair_add_nr_split | 0.32% | 709,891,967 | >=12,738,732 | <=55.7 |
-| is_null_or_undefined | 0.31% | 695,094,017 | >=58,714,993 | <=11.8 |
-| fs_is_uint8array | 0.28% | 631,603,868 | >=51,112,863 | <=12.4 |
-| fs_pair_add_lr_split | 0.28% | 624,414,454 | >=10,044,758 | <=62.2 |
-| fs_lazy_box | 0.27% | 610,674,809 | >=17,760,142 | <=34.4 |
-| fs_bit_and | 0.27% | 591,108,107 | >=8,577,745 | <=68.9 |
-| fs_bitwise | 0.26% | 577,390,153 | >=3,786,053 | <=152.5 |
-| ToNumeric | 0.23% | 502,411,358 | >=12,209,060 | <=41.2 |
-| less_than | 0.21% | 476,119,359 | >=6,883,679 | <=69.2 |
-| ToNumber | 0.20% | 456,309,485 | >=12,612,803 | <=36.2 |
-| fs_get_property_value_walk | 0.20% | 446,515,323 | >=1,167,538 | <=382.4 |
-| fs_call_scalar3 | 0.19% | 422,736,726 | >=1,365,859 | <=309.5 |
-| sub | 0.19% | 420,642,668 | >=5,080,452 | <=82.8 |
-| fs_set_number_key | 0.18% | 406,843,192 | >=4,521,767 | <=90.0 |
-| fs_local_string_method_at | 0.18% | 402,016,379 | >=3,844,858 | <=104.6 |
-| fs_pair_mul_rr_split | 0.18% | 395,550,882 | >=4,150,911 | <=95.3 |
+| fs_element_int32_index | 8.97% | 19,562,010,534 | >=0 | N/A |
+| fs_get_numeric_index | 8.16% | 17,788,455,342 | >=114,759,054 | <=155.0 |
+| get_variable | 5.49% | 11,963,676,930 | >=144,864,509 | <=82.6 |
+| fs_bit_or | 3.46% | 7,540,327,584 | >=75,327,183 | <=100.1 |
+| get_property_or_array_value | 3.24% | 7,073,284,622 | >=44,473,729 | <=159.0 |
+| fs_read_named_property_at | 2.79% | 6,081,334,094 | >=97,411,820 | <=62.4 |
+| fs_box_number | 2.71% | 5,900,816,035 | >=302,621,897 | <=19.5 |
+| fs_typedarray_set_f64_fast | 2.61% | 5,690,060,793 | >=80,619,234 | <=70.6 |
+| fs_set_numeric_number | 2.33% | 5,071,893,492 | >=71,374,126 | <=71.1 |
+| fs_set_numeric_index | 2.32% | 5,068,045,743 | >=53,018,869 | <=95.6 |
+| add | 2.08% | 4,542,125,379 | >=65,260,888 | <=69.6 |
+| fs_element_split_index | 1.92% | 4,181,385,471 | >=37,331,861 | <=112.0 |
+| fs_typedarray_get_f64_fast | 1.71% | 3,719,303,273 | >=45,024,048 | <=82.6 |
+| fs_pair_add_rn_split | 1.22% | 2,648,854,287 | >=44,238,883 | <=59.9 |
+| set_property_value_at | 1.17% | 2,554,369,593 | >=24,326,110 | <=105.0 |
+| cast_ref_to_i32_bool | 1.13% | 2,473,235,646 | >=86,450,109 | <=28.6 |
+| fs_lazy_value | 0.80% | 1,737,556,777 | >=18,910,307 | <=91.9 |
+| fs_call_scalar1_split | 0.64% | 1,405,380,428 | >=12,727,248 | <=110.4 |
+| fs_read_method_at | 0.63% | 1,375,124,403 | >=16,802,261 | <=81.8 |
+| set_property_or_array_value | 0.55% | 1,208,781,899 | >=11,528,956 | <=104.8 |
+| fs_bit_ushr | 0.55% | 1,190,985,120 | >=13,325,058 | <=89.4 |
+| fs_string_write | 0.54% | 1,183,331,839 | >=2,895,472 | <=408.7 |
+| fs_property_split_at | 0.52% | 1,134,417,881 | >=18,123,537 | <=62.6 |
+| loose_equal | 0.48% | 1,047,105,572 | >=16,154,312 | <=64.8 |
+| fs_bit_shl | 0.47% | 1,015,631,937 | >=14,426,851 | <=70.4 |
+| set_property_value_miss | 0.39% | 849,049,394 | >=6,755,034 | <=125.7 |
+| fs_is_uint8array | 0.39% | 845,322,977 | >=51,112,863 | <=16.5 |
+| fs_call_scalar0 | 0.34% | 751,575,828 | >=7,128,444 | <=105.4 |
+| fs_lazy_box | 0.33% | 717,256,551 | >=17,760,144 | <=40.4 |
+| fs_pair_local_box | 0.33% | 710,408,045 | >=12,513,483 | <=56.8 |
+| fs_pair_add_ns_split | 0.32% | 704,873,614 | >=13,779,647 | <=51.2 |
+| fs_call_scalar1 | 0.32% | 697,326,006 | >=5,950,602 | <=117.2 |
+| fs_pair_add_rr_split | 0.31% | 665,300,337 | >=14,548,790 | <=45.7 |
+| fs_bit_and | 0.30% | 657,918,795 | >=8,577,745 | <=76.7 |
+| fs_bitwise | 0.27% | 592,954,666 | >=3,786,053 | <=156.6 |
+| fs_pair_add_lr_split | 0.27% | 591,246,486 | >=10,044,758 | <=58.9 |
+| fs_call_scalar3 | 0.27% | 582,284,507 | >=1,365,859 | <=426.3 |
+| fs_pair_add_ln_split | 0.26% | 574,565,173 | >=14,994,211 | <=38.3 |
+| is_null_or_undefined | 0.26% | 558,820,773 | >=58,714,990 | <=9.5 |
+| ToNumber | 0.25% | 534,120,755 | >=7,725,038 | <=69.1 |
+| ToNumeric | 0.23% | 509,349,856 | >=12,209,099 | <=41.7 |
+| fs_read_named_property_miss | 0.23% | 506,301,160 | >=7,087,262 | <=71.4 |
+| fs_pair_add_nr_split | 0.22% | 488,010,226 | >=12,738,732 | <=38.3 |
+| fs_call_scalar | 0.21% | 467,046,126 | >=32,320,896 | <=14.5 |
+| fs_get_property_value_walk | 0.20% | 444,304,388 | >=1,167,538 | <=380.5 |
+| fs_call_scalar2 | 0.20% | 427,013,083 | >=3,267,792 | <=130.7 |
+| ToPrimitive | 0.19% | 408,916,832 | >=7,412,930 | <=55.2 |
+| strict_equal | 0.18% | 389,127,929 | >=4,980,556 | <=78.1 |
+| fs_new_literal | 0.17% | 380,102,732 | >=970,967 | <=391.5 |
+| sub | 0.17% | 361,201,288 | >=5,080,452 | <=71.1 |
 
 ## Release fixed-work matrix
 
 | Workload | Main G | Final G | Change |
 | --- | ---: | ---: | ---: |
-| box2d | 1.9402 | 1.9104 | -1.540% |
-| code-load | 5.3267 | 5.3084 | -0.344% |
-| crypto | 1.1448 | 1.0992 | -3.981% |
-| deltablue | 1.4758 | 1.4535 | -1.512% |
-| earley-boyer | 1.1494 | 1.1434 | -0.521% |
-| gbemu | 9.6591 | 9.3291 | -3.417% |
-| mandreel | 61.0618 | 58.7323 | -3.815% |
-| navier-stokes | 2.1365 | 1.9846 | -7.110% |
-| pdfjs | 3.7484 | 3.6413 | -2.859% |
-| raytrace | 1.5275 | 1.4971 | -1.991% |
-| regexp | 4.4433 | 4.4205 | -0.513% |
-| richards | 1.2152 | 1.1988 | -1.345% |
-| splay | 4.0157 | 4.0065 | -0.228% |
-| typescript | 17.6046 | 17.4501 | -0.877% |
-| zlib | 148.0178 | 135.6328 | -8.367% |
-| plb-binarytrees | 0.1728 | 0.1720 | -0.475% |
-| plb-nbody | 0.4191 | 0.4125 | -1.559% |
-| plb-spectral-norm | 0.3849 | 0.3745 | -2.713% |
-| page | 0.3386 | 0.3380 | -0.188% |
-| startup | 0.0261 | 0.0261 | +0.041% |
+| box2d | 1.9402 | 1.8841 | -2.891% |
+| code-load | 5.3267 | 5.3195 | -0.135% |
+| crypto | 1.1448 | 0.9188 | -19.741% |
+| deltablue | 1.4758 | 1.4525 | -1.578% |
+| earley-boyer | 1.1494 | 1.1412 | -0.708% |
+| gbemu | 9.6591 | 9.0745 | -6.053% |
+| mandreel | 61.0618 | 57.3881 | -6.016% |
+| navier-stokes | 2.1365 | 1.9800 | -7.325% |
+| pdfjs | 3.7484 | 3.5792 | -4.513% |
+| raytrace | 1.5275 | 1.4893 | -2.502% |
+| regexp | 4.4433 | 4.3923 | -1.147% |
+| richards | 1.2152 | 1.1981 | -1.402% |
+| splay | 4.0157 | 3.9462 | -1.729% |
+| typescript | 17.6046 | 17.4197 | -1.050% |
+| zlib | 148.0178 | 133.0778 | -10.093% |
+| plb-binarytrees | 0.1728 | 0.1567 | -9.321% |
+| plb-nbody | 0.4191 | 0.4126 | -1.547% |
+| plb-spectral-norm | 0.3849 | 0.3729 | -3.120% |
+| page | 0.3386 | 0.3421 | +1.032% |
+| startup | 0.0261 | 0.0261 | +0.256% |
 
-## Page, preparation and remaining costs
+## Page, preparation and remaining memory costs
 
-Final cold page, ready engine runtimes, seven runs: 1.154554 -> 1.153755G instructions.
-Page least RSS 63.76 -> 64.12 MiB; median process faults 11,375 -> 11,427.
-Sampled CLI private peaks (least of seven, 2ms samples): 61.72 -> 60.68 MiB. Deltas are below the ~3 MiB host RSS noise floor.
-Isolated cold-unit page on runtime-loop: 1.269858 -> 1.269637G (-0.017%); cold startup +0.038%.
-Warm startup: main/final 26.070/26.080M instructions; least RSS 15.41/16.64 MiB; faults 1201/1210.
-Bowser preparation main/final: base 0.933282/0.933678G; typescript 1.351265/1.351625G. Runtime seeded untimed; three runs.
-Six setup-subtracted Zoo instruction kernels: -1.35% to -7.59% vs supplied main. Probe SHAs c22e9c6cad6c4f70/5ae3f6276e8c1f41.
-QuickJS head-to-head (seven runs, locked CPU 15): page 238/267 ms, RSS 64.5/35.0 MiB, faults 11373/8679; TS preparation 287/247 ms. Timings are descriptive on the shared host.
-CLI SHAs main/final 7093ff1356d68339/1359b300b45ab1ef. Raw receipts, proofs and profiles: target/runtime-loop-work/numbers4-*.
+Cold page, ready runtime/engines, seven runs: 1.152454 -> 1.153826G instructions; faults 11,396 -> 11,157.
+Least page RSS 63.59 -> 66.65 MiB; sampled private peaks (2ms) 38.77 -> 40.04 MiB.
+Warm startup, nine direct-RSS runs: supplied main/final 15.50/23.14 MiB, faults 1,200/1,137. Isolated runtime-loop RSS 15.42 -> 15.18 MiB.
+The release startup RSS increase vs supplied main remains unattributed; it is absent in the isolated host profile. Attribute fixed host/image residency with smaps and fault call paths before claiming a memory improvement.
+Warm startup process instructions: 26.360/26.397M main/final (+0.141%; includes integration). Isolated matrix startup stays within 0.04%.
+Bowser base preparation, ready runtime: 0.933239 -> 0.933227G; least RSS 57.5/60.6 MiB. Three runs.
+Bowser typescript preparation, ready runtime: 1.351239 -> 1.350957G; least RSS 79.4/81.4 MiB. Three runs.
+QuickJS head-to-head, seven runs on locked CPU 15: page F/Q 178/194 ms, RSS 67.6/35.0 MiB, faults 11,188/8,679. Shared-host timings describe this run only.
+Six setup-subtracted Zoo instruction kernels improve 1.16%–19.78% vs supplied main. RSS/fault gaps to QuickJS remain.
+CLI SHAs main/final: 7093ff1356d68339/24aca5dbcc21f024. Raw receipts/profiles/proofs: target/runtime-loop-work/numbers5-* and micro-{int32-sunk,inline,tonumeric,bigint}.
 
 ## Zoo scores
 
-Three-run medians, original harness, locked CPU 15 on the shared host. Large dispersion; these scores do not establish isolated timing wins.
+Three-run medians, original harness, locked CPU 14 on the shared host. Dispersion prevents claims of isolated wall-score wins.
+
+| Score | Ferroscript | QuickJS-NG | F/Q |
+| --- | ---: | ---: | ---: |
+| Richards | 2,023 | 1,168 | 1.73 |
+| DeltaBlue | 1,964 | 1,136 | 1.73 |
+| Crypto | 3,112 | 1,167 | 2.67 |
+| RayTrace | 3,996 | 2,422 | 1.65 |
+| EarleyBoyer | 6,361 | 2,336 | 2.72 |
+| RegExp | 821 | 391 | 2.10 |
+| Splay | 5,346 | 2,594 | 2.06 |
+| SplayLatency | 4,360 | 5,549 | 0.79 |
+| NavierStokes | 5,243 | 1,798 | 2.92 |
+| PdfJS | 7,052 | 4,953 | 1.42 |
+| Mandreel | 1,067 | 937 | 1.14 |
+| MandreelLatency | 7,863 | 5,633 | 1.40 |
+| Gameboy | 8,200 | 8,022 | 1.02 |
+| CodeLoad | 381 | 20,390 | 0.02 |
+| Box2D | 6,121 | 5,300 | 1.15 |
+| zlib | 2,176 | 2,227 | 0.98 |
+| Typescript | 26,432 | 14,407 | 1.83 |
+
+## Earlier function-call lane measurements
 
 | Score | Ferroscript | QuickJS-NG | F/Q |
 | --- | ---: | ---: | ---: |
