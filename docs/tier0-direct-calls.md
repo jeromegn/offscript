@@ -141,3 +141,40 @@ total on tooling-acorn: at most 4%, and about 1% on four of the six.
 What the counts do show is that `Store` is 22–28% of all dispatches: the
 accumulator's results are moved to a register by a bytecode of their own.
 The probe is scratch only (not in the tree).
+
+## Reads perform a following `Store` (2026-11-09)
+
+What precedes a `Store`, as a share of that opcode's own executions:
+
+| Workload | `Get` | `Load` | `This` | `Read` | `GetKey` |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| tooling-acorn | 61% | 37% | 46% | 61% | 68% |
+| zoo-richards | 76% | 44% | 25% | 3% | 78% |
+| app-vdom | 51% | 30% | 60% | 70% | 90% |
+| app-classes | 54% | 40% | 47% | 60% | 55% |
+| app-objects | 47% | 34% | 37% | 72% | 45% |
+| app-functional | 33% | 36% | none | 62% | 88% |
+
+The handlers of `Undefined`, `Load`, `This`, `Read`, `Get` and `GetKey` now
+look at the next opcode and, when it is `Store`, write the register and step
+over it. The bytecode is unchanged, so every jump target stays valid; a jump
+that lands on the `Store` still executes it. This removes 16–20% of
+dispatches, but the store itself remains and every such read pays the
+three-instruction look.
+
+Against main 80e67c0e, interpreter only (cycles: median of 7 alternating
+runs, CPU 14):
+
+| Workload | Instructions | Cycles |
+| --- | ---: | ---: |
+| tooling-acorn | −0.7% | −4.4% |
+| app-objects | −0.3% | −1.9% |
+| app-classes | −0.4% | −0.7% |
+| zoo-richards | −0.3% | +0.1% |
+| app-vdom | −0.4% | +0.2% |
+| app-functional | −0.2% | 0.0% |
+
+A fused bytecode emitted by the compiler would also save the look, about
+another 1% of instructions by the same counts, but the emitter records jump
+targets as raw code offsets, so it cannot tell whether one lands between the
+two.

@@ -974,6 +974,19 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         5, 7, 1, 1, 1,
     ];
     debug_assert_eq!(lengths.len(), handlers.len());
+    // A quarter of all dispatches are `Store`, and half of the reads below
+    // are followed by one (docs/tier0-direct-calls.md): these handlers look
+    // at the next opcode and do its store themselves. Executing the next
+    // instruction early is the same program, wherever jumps land.
+    for opcode in [1usize, 6, 8, 9, 11, 53] {
+        let length = lengths[opcode];
+        handlers[opcode].push_str(&format!(
+            " local.get $pc i32.load8_u offset={length} i32.const 7 i32.eq
+              if
+                local.get $pc i32.load16_u offset={} local.get $base i32.add local.get $acc table.set $fs_tier0_registers
+                local.get $pc i32.const 3 i32.add local.set $pc
+              end", length + 1));
+    }
     let dispatch = if tarnik_ast::keep_body("fs_tier0_loop") {
         let mut dispatch = format!(
             "local.get $pc i32.load8_u br_table {} $bad",
