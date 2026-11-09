@@ -1595,3 +1595,8 @@ two attempts, so no current-session wall or Zoo score measurements were made.
 All 20 fixed-work workloads, including Zlib, pass. 474 library tests, 22 JS
 variants, eight threshold-2 and eight independent-link inf corpus cases pass.
 Detailed receipts: target/runtime-loop-work/{alloc-s8-*,s8-*}.
+
+Dynamic-String-first value dispatch was tested and discarded: Splay +0.47%,
+PDF.js +0.19%, RegExp +0.07% process instructions versus the byte-first winner.
+Eight focused JS variants passed, but the performance hypothesis was wrong.
+No source from that prototype remains; artifacts: alloc-s8-string-guard.

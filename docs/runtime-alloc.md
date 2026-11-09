@@ -112,3 +112,8 @@ architecture change or general memory win is established by these small changes.
 
 Receipts: target/runtime-loop-work/{alloc-s8-*,s8-*}. Older landed character
 pool, shape padding and permanent-view compaction evidence: runtime-perf.md.
+
+Dynamic-String-first value dispatch was tested and discarded: Splay +0.47%,
+PDF.js +0.19%, RegExp +0.07% process instructions versus the byte-first winner.
+Eight focused JS variants passed, but the performance hypothesis was wrong.
+No source from that prototype remains; artifacts: alloc-s8-string-guard.
