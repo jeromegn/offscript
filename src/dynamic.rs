@@ -4258,6 +4258,7 @@ mod tests {
                 (include_str!("../tests/js/tier0-direct-eval.js"), include_str!("../tests/js/tier0-direct-eval.stdout")),
                 (include_str!("../tests/js/tier0-function-constructors.js"), include_str!("../tests/js/tier0-function-constructors.stdout")),
                 (include_str!("../tests/js/eval-tier0-policy.js"), "eval tier0 policy ok\n"),
+                (include_str!("../tests/js/tier0-uint32-coercion.js"), include_str!("../tests/js/tier0-uint32-coercion.stdout")),
                 (include_str!("../tests/js/eval-unicode-source.js"), "eval unicode source ok\n"),
                 (include_str!("../tests/js/eval-source-cache.js"), "eval source cache ok\n"),
             ] {
