@@ -4,7 +4,7 @@ function check(a, b, label) {
     if (!Object.is(a, b)) throw new Error(label + ': ' + String(a));
 }
 var object = {}, symbol = Symbol('stored');
-var values = [1.5, -0, NaN, object, symbol, null, undefined, 'text'];
+var values = [1.5, -0, NaN, object, symbol, null, undefined, 'text', false, true, 3, 0n];
 for (var k = 0; k < values.length; k++) {
     for (var a of [[0, 1], [object, 1]]) {
         check(put(a, -0, values[k]), values[k], 'assignment result');
