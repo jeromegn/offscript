@@ -146,6 +146,93 @@ Original timed harness on locked CPU 14, shared host; current head-to-head score
 | zlib | 2,146 | 2,290 | 0.94 |
 | Typescript | 26,236 | 14,909 | 1.76 |
 
+All 14 default/unoptimized JS cases and both 14-case encode-checked corpora pass.
+Threshold-2: 134 entries, 34 compilations; independent threshold-inf: zero regressions. agents.py check passes.
+An initial misplaced filter selected ignored probes (9 missing-input failures); focused reruns pass. No Test262 runner was invoked.
+Cold page: 1.155004 -> 1.154557G instructions (-0.039%); final 165 ms median on locked CPU 14.
+Page faults 11,307 -> 11,284; sampled private peaks 66.2 -> 66.3 MiB (2ms). No memory win.
+Default CLI vs QJS: 65.0/35.0 MiB, 11,377/8,678 faults, 171/192 ms (shared host).
+Bowser preparation vs main probe 8b7618cf: base 0.8620 -> 0.8649G, TS 1.2718 -> 1.2765G
+(+0.33%/+0.37%; includes other source changes). Warm startup instructions stay within 0.06%.
+No new allocations/copies/caches/roots, ABI or retained capacity. Immutable boxes, signed
+zero, coercion order, getters, BigInts and general fallbacks are covered.
+Operand reuse needs hints-v2’s numeric return-contract work; its prototype was discarded.
+Typed-array/direct-call and hinted-read hotspots stay with their owners; CodeLoad stays with zoo-perf.
+Next: call-count instrumentation, Number reuse with a proved return contract, and Splay GC/latency.
+The fixed-memory gap remains; reducing 49 KiB of code did not measurably change RSS.
+
+
+## Function-call lane follow-up (6d4e075b)
+
+Final 20-workload instruction-event matrix for the call lane; same fixed-work
+inputs as the first matrix. Samples estimate self instructions, not call counts.
+Known-count call drivers and exact deltas are in [runtime-calls.md](runtime-calls.md).
+
+This session: 267.03599 -> 266.90177G process instructions (-0.050%) with the
+same runtime-loop host profile. Final release vs frozen 3759cba8: 265.81077 ->
+265.07896G (-0.275%), including prior work. Runtime-loop/release runtime Wasm and
+native hashes match; their host-process counts must not be compared directly.
+Bound scalar targets save 258–442 instructions/call; four-argument entries 3–7;
+construction ~6, with its helper frame 144 -> 128 B and code 2,222 -> 1,566 B.
+Wide bound fallbacks cost 25–31 extra instructions/call. Total native text +0.095%.
+
+| Runtime helper | Guest share | Estimated instructions | Calls | Instructions/call |
+| --- | ---: | ---: | ---: | ---: |
+| fs_element_int32_index | 10.11% | 24,015,121,388 | N/A | N/A |
+| fs_get_numeric_index | 6.09% | 14,473,635,734 | N/A | N/A |
+| get_variable | 4.69% | 11,133,827,848 | N/A | N/A |
+| fs_typedarray_get_f64_fast | 4.66% | 11,082,333,921 | N/A | N/A |
+| fs_bit_or | 3.69% | 8,772,616,583 | N/A | N/A |
+| get_property_or_array_value | 3.45% | 8,193,223,543 | N/A | N/A |
+| fs_typedarray_set_f64_fast | 3.33% | 7,916,658,293 | N/A | N/A |
+| fs_box_number | 3.20% | 7,612,087,632 | N/A | N/A |
+| fs_read_named_property_at | 2.90% | 6,881,004,738 | N/A | N/A |
+| fs_set_numeric_index | 2.50% | 5,947,268,107 | N/A | N/A |
+| fs_set_numeric_number | 2.03% | 4,831,425,800 | N/A | N/A |
+| add | 1.73% | 4,101,952,109 | N/A | N/A |
+| fs_element_split_index | 1.69% | 4,009,293,275 | N/A | N/A |
+| cast_ref_to_i32_bool | 1.13% | 2,678,440,825 | N/A | N/A |
+| set_property_value_at | 1.04% | 2,482,441,445 | N/A | N/A |
+| fs_bit_shl | 0.88% | 2,093,253,520 | N/A | N/A |
+| fs_pair_add_rn_split | 0.82% | 1,936,659,777 | N/A | N/A |
+| fs_lazy_value | 0.72% | 1,716,684,535 | N/A | N/A |
+| set_property_or_array_value | 0.63% | 1,495,090,905 | N/A | N/A |
+| fs_read_method_at | 0.61% | 1,447,806,584 | N/A | N/A |
+| fs_call_scalar1_split | 0.60% | 1,419,816,443 | N/A | N/A |
+| fs_property_split_at | 0.55% | 1,312,955,220 | N/A | N/A |
+| fs_bit_ushr | 0.54% | 1,281,818,535 | N/A | N/A |
+| loose_equal | 0.50% | 1,177,801,511 | N/A | N/A |
+| fs_string_write | 0.48% | 1,130,591,388 | N/A | N/A |
+| fs_is_uint8array | 0.39% | 922,721,955 | N/A | N/A |
+| fs_pair_add_ns_split | 0.39% | 917,753,928 | N/A | N/A |
+| IsLessThan | 0.38% | 894,847,900 | N/A | N/A |
+| fs_pair_add_ln_split | 0.38% | 893,387,089 | N/A | N/A |
+| fs_read_named_property_miss | 0.37% | 888,140,057 | N/A | N/A |
+| fs_call_scalar0 | 0.37% | 877,610,135 | N/A | N/A |
+| set_property_value_miss | 0.36% | 859,669,685 | N/A | N/A |
+| is_null_or_undefined | 0.36% | 855,959,596 | N/A | N/A |
+| fs_call_scalar1 | 0.33% | 785,248,581 | N/A | N/A |
+| fs_lazy_box | 0.32% | 759,438,715 | N/A | N/A |
+| fs_bit_and | 0.31% | 734,053,207 | N/A | N/A |
+| fs_pair_add_nr_split | 0.31% | 732,613,606 | N/A | N/A |
+| fs_pair_local_box | 0.28% | 665,845,107 | N/A | N/A |
+| fs_pair_add_rr_split | 0.28% | 656,053,734 | N/A | N/A |
+| ToNumber | 0.26% | 610,547,085 | N/A | N/A |
+| ToPrimitive | 0.23% | 543,379,417 | N/A | N/A |
+| fs_bitwise | 0.20% | 483,210,549 | N/A | N/A |
+| ToNumeric | 0.20% | 474,616,322 | N/A | N/A |
+| fs_pair_add_lr_split | 0.19% | 458,873,383 | N/A | N/A |
+| strict_equal | 0.19% | 443,129,733 | N/A | N/A |
+| fs_bit_shr | 0.18% | 437,819,639 | N/A | N/A |
+| fs_call_scalar | 0.18% | 435,930,890 | N/A | N/A |
+| sub | 0.18% | 433,463,524 | N/A | N/A |
+| is_false | 0.17% | 396,795,116 | N/A | N/A |
+| fs_compact_append | 0.16% | 389,968,670 | N/A | N/A |
+
+Final warm timed Zoo scores vs current main (three paired medians, CPU-14 lock,
+shared host): Richards +1.20%, DeltaBlue +0.36%, Crypto +3.74%, Raytrace 0%,
+Navier-Stokes +3.63%, Splay -0.32%, SplayLatency +2.13%. Page peak RSS repeated
+at 64.61/65.04 MiB; no general resident-memory reduction is claimed.
 CLI page vs QuickJS-NG: 169/226 ms, 63.8/35.1 MiB, 11,388/8,680 faults (five runs, same quiet-core lock).
 
 ## Historical numbers/allocation evidence

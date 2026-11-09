@@ -2,142 +2,130 @@
 
 ## Scope and measurement
 
-Starting branch d1a48315; pinned main/probes 9ac4339f. Main comparisons include
-inherited work. Before/after within this branch isolates this lane.
-`runtime-loop.sh` builds through agent-cargo with the shared build limits. The
-20 fixed-work workloads run concurrently on CPUs 20–29: 15 Zoo drivers (17
-scores), PLB binarytrees/nbody/spectral-norm, page and print(0). Every binary/config
-has its runtime prepared untimed; warm measurements also prime script units.
-Exact instructions: perf stat. Helper self instructions: 997-Hz instruction-event
-sampling with perf-map symbols. Sampling does not supply calls/instructions per
-call. Microbenchmarks supply known call counts and exact instruction deltas.
-Runtime-loop and final release emit identical runtime Wasm, native text hash and
-serialized-image sizes. Host load is shared; no iteration wall-time claim.
+Session starts at 71afafdf. Frozen current-main probes are **3759cba8**;
+9ac4339f is the older overnight reference. Current-main comparisons include this
+lane's earlier unlanded work; same-profile starting-build comparisons isolate
+this session. No merges, pushes, protected-path changes or Test262 runs.
 
-Generate fixed-work drivers with:
-`python3 bench/workloads/runtime-calls/driver.py --out target/runtime-calls/drivers`.
-Scalar/escaping/numeric drivers make 200,000 calls; construction/method drivers
-make 100,000. Array-selected callees avoid named-call specialization. Merely
-reading a fifth formal does not force allocation: wide_calls specializes it.
-Numeric-return drivers deliberately use named parameter-returning functions,
-which reach the ordinary split-result helper rather than private numeric entries.
+Build through scripts/runtime-loop.sh/agent-cargo and the shared host slots.
+Every binary/configuration has its runtime prepared untimed; warm measurements
+also prime units. Runtime-loop and final release emit identical runtime Wasm,
+native text hashes and serialized-image sizes (verified for final code).
+Instruction counts are perf-stat medians on CPUs 20–29, no timing lock. Helper
+self instructions use 997-Hz instruction-event samples with perf-map symbols;
+sampling cannot supply call counts or instructions/call. Microbenchmarks have
+known call counts. Wall/score measurements hold the CPU-14 lock; host is shared.
 
-Raw data, snapshots, caches and profiles are inside this worktree's target/:
-`runtime-loop-work/{calls-before,calls-fixed2,calls-returns,calls-arity,calls-empty}`.
-Final release: calls-release-empty. Family probes/results: target/runtime-calls/.
-Baseline complete top 50: calls-before/report.md; final: calls-empty/report.md.
-Baseline family self instructions, millions: scalar_split 5,019; scalar0 1,039;
-scalar1 625; scalar 589; scalar3 518; scalar2 305; scalar_function_call 317;
-scalar_fallback 222; new_instance 204; new_scope 37.
+Generate drivers with:
+`python3 bench/workloads/runtime-calls/driver.py --out DIR`.
+Scalar/numeric/bound drivers make 200,000 calls; construction makes 100,000.
+Array-selected callees avoid named-call specialization. Data and immutable
+binary snapshots: target/runtime-loop-work/calls2-*; scripts/logs and final
+memory/score data: target/runtime-calls/session2/. Complete final top 50:
+calls2-final-guard/report.md, also recorded in docs/runtime-perf.md.
 
-## Delivered changes
+## Commits and costs
 
-| Commit | Change | Isolated measurement |
+| Commit | Change | Measured isolated effect |
 | --- | --- | --- |
-| 978bdeb7 | Initialize fallback JSArgs with array.new_fixed | 45/60/75/90 instructions saved per escaping call with 1/2/3/4 arguments |
-| fbce0403 | Split ordinary numeric results without private-tag test | 17 instructions/call saved; numeric driver -3.55% |
-| bf3783aa | Small-arity split-return entry points | Another 16/19/15/11 instructions saved for arities 0/1/2/3 |
-| 1cd6e78c | Unmapped arguments retain a realm intrinsic | Releases otherwise retained callee closures and captured data |
-| 2c9b0b09 | Share empty arguments snapshots | 82 instructions and one GC array allocation saved per empty object |
+| 460da6d1 | Scalar forwarding of small bound calls | 258/442 instructions saved per call with zero/one prefix argument |
+| a3ffb32a | Four-argument ordinary/split entries | ~3/7 instructions saved per call |
+| 61197232 | Allocate receivers with their final prototype | ~6 instructions saved per ordinary construction |
+| 1c0d591e | Share the receiver allocation block | Keeps that saving; helper 2,222 -> 1,566 native B, frame 144 -> 128 B |
+| 6d4e075b | Select bound fallback once at bind time | Removes an observed +2.16% regression for zero-prefix arguments targets |
 
-Fallback arrays remain independent, with the general path for wider counts.
-Zero retains the existing empty call-buffer helper. Argument evaluation, aliasing,
-exceptions, property ordering and reflection retain their ordinary paths.
-Ordinary numeric ABI adapters materialize private numeric tags before returning;
-guarded direct numeric callers retain their tagged splitter. Disassembly of the
-full split helper shrinks 757 -> 706 bytes; its 144-byte frame/root spills remain.
-Small-arity entries require matching signatures and constant null padding;
-unknown counts/metadata keep the full entry. They add one native text page.
-Unmapped arguments store the realm's existing %ThrowTypeError% Function instead
-of current_function. Lazy reflection still switches to that Function's realm;
-mapped arguments keep their observable callee. Object layout is unchanged.
-Empty snapshots share the existing fixed-length empty array. Each observable
-arguments object/map remains independent, including index additions/descriptors.
-Nonempty snapshots pay ~3 extra instructions for the empty check; they still
-copy because native callers may reuse buffers and parameter initialization must
-remain independent. No new pool, queue, cache, wrapper or unbounded root is added.
+Bound results use the old entry for prefixes wider than four or zero-prefix
+targets without the immutable PLAIN marker. Other results use a generic alias
+whose scalar entry concatenates up to four references in parameters. Choice
+happens before the function escapes. Existing protocol dispatch owns context,
+realm switching and call depth; the target uses the explicit-receiver frontend.
+Construction/non-null metadata and wider lists retain BoundFunction_invoke,
+its overflow check and new.target handling. Scalar targets avoid one incoming
+array and, with a prefix, a concatenation array. Targets exposing arguments
+still materialize a buffer/snapshot. No layout, retained root, pool or cache is
+added. Prefixes and observable argument snapshots remain independent.
 
-## Effects within the branch
-
-| Stage | All 20, G process instructions |
-| --- | ---: |
-| Starting build | 277.06819 |
-| Fixed argument initialization | 277.01891 |
-| Ordinary numeric result split | 276.79417 |
-| Small-arity split entries | 276.46107 |
-| Realm anchor | 276.46581 |
-| Empty snapshots | 276.48942 |
-
-Overall -0.21%. Changes under ~0.01% in this aggregate are not a speed claim.
-Mandreel 61.61878 -> 61.11087G (-0.82%); DeltaBlue 1.47848 -> 1.46661G (-0.80%);
-PDF.js 3.95548 -> 3.92357G (-0.81%); Raytrace 1.53013 -> 1.51287G (-1.13%).
-Warm tiered page 0.44352 -> 0.43924G (-0.97%); startup 0.026944 -> 0.026917G.
-Native text 8,589,312 -> 8,593,408 B (+0.048%); portable Wasm +404 B;
-serialized native image +9,200 B. Lower allocation traffic is not an RSS claim.
-
-The retained-closures probe keeps 256 strict arguments objects whose callees
-captured 64-KiB buffers. Measured around 1cd6e78c, CPU 20, runtime/units ready:
-
-| Metric | Before | After |
-| --- | ---: | ---: |
-| Live guest heap after full GC | 17,205,064 B | 354,024 B |
-| Least peak RSS, five runs | 49.98 MiB | 30.36 MiB |
-| Median process faults, five runs | 6,590 | 1,639 |
-| Median instructions, three runs | 44.934M | 37.085M |
-
-Live heap drops 98%; RSS drops 39%. This is a retention workload, not a general
-page-memory claim. The exact source is emitted by driver.py. Census uses the
-existing exact ignored gc_census_probe under standard unit slots.
-
-## Final release versus pinned main
-
-Runtime ready; Bowser preparation uses the release tier0_prepare example.
-Instruction medians: three runs. RSS: least of five; faults: rusage medians.
-
-| Workload | Instructions G main / final | Peak RSS MiB main / final | Faults main / final |
+| 200k-call driver | Before/after M instructions | Delta | Saved/call |
 | --- | ---: | ---: | ---: |
-| print(0), preparation probe | .07834 / .06159 | 30.8 / 29.5 | 2,223 / 1,579 |
-| base preparation | .93173 / .93238 | 75.9 / 58.6 | 19,197 / 9,989 |
-| TypeScript preparation | 1.38575 / 1.34695 | 99.8 / 79.8 | 26,503 / 17,209 |
-| Cold tiered page | 1.15937 / 1.14764 | 64.7 / 65.2 | 17,044 / 11,310 |
+| Scalar target, no prefix, one actual | 297.417 / 245.820 | -17.35% | 258 |
+| Scalar target, one prefix, one actual | 336.021 / 247.627 | -26.31% | 442 |
+| Arguments target, no prefix, one actual | 689.352 / 689.493 | +0.02% | noise |
+| Arguments target, one prefix, one actual | 749.195 / 730.472 | -2.50% | 94 |
+| Scalar target, four prefix/four actual | 368.989 / 374.010 | +1.36% | -25 |
+| Arguments target, four prefix/four actual | 845.747 / 851.914 | +0.73% | -31 |
 
-These improvements include inherited work. Small RSS differences are noise.
-Private-page RSS sampled at 1 ms: median peaks 63.3 / 61.3 MiB; private-dirty
-peaks 50.1 / 42.1 MiB. Earlier private totals varied with concurrent page sharing;
-no private-page improvement is attributed to this lane. Raw component samples:
-target/runtime-calls/page-private-components.json.
+General-fallback inspection is a measured tradeoff. A reference-call fallback
+saved another 5–6 instructions on small calls but cost 84 on wide calls; rejected.
+Four-argument scalar/numeric-return drivers: 213.191 -> 212.616M (-0.27%) and
+87.537 -> 86.147M (-1.59%). Ordinary construction: 144.761 -> 144.157M (-0.42%);
+class construction is unchanged (existing inline path). Prototype checks,
+cache invalidation and realm fallback stay intact. Allocation now follows
+prototype lookup, with one final prototype initialization. The first version's
+2,651-byte/208-byte-frame helper was replaced by a single-exit lookup; a
+flag-based join was ~2 instructions/call slower and was rejected.
 
-Original timed Zoo, CPU 15 measurement lock held, three paired warm medians:
-Richards +6.47%, DeltaBlue -4.81%, Crypto -5.91%, Raytrace -1.20%, Navier-Stokes
-+1.08%, Splay +12.92%, SplayLatency +2.96%. Scores are noisy on this shared host:
-Crypto's five-run repeat is +7.34%; Raytrace earlier repeated -4.03% -> +4.32%.
-Use instruction counts as the primary speed evidence. Score JSON/stdout are in
-target/runtime-calls/scores-final5 and scores-crypto-repeat.
+## Matrix and memory
 
-Direct QuickJS-NG comparison, CPU 14 lock, runtime ready, three medians:
+The matrix is 15 Zoo drivers (17 scores), three PLB kernels, page and startup.
+Same-profile process total: **267.03599 -> 266.90177G (-0.050%)**. Zlib -0.093%,
+Raytrace -0.103%; most workloads are effectively flat. Warm page varies with
+tiering: .44063 -> .44158G (+0.22%). Runtime-loop host compilation is slower than
+release; compare its process counts only within that profile, not against main.
+Final release versus main: **265.81077 -> 265.07896G (-0.275%)**, including prior
+work; warm page .340990 -> .341015G, startup .026071 -> .026072G (both flat).
+Native text +8,192 B (+0.095%); serialized image +9,208 B; portable Wasm +248 B.
+Fewer transient argument arrays do not establish a general RSS reduction.
 
-| Workload | Wall ms F / Q | RSS MiB F / Q | Faults F / Q |
+Release, runtime ready, three instruction medians, versus frozen 3759cba8:
+
+| Workload | G instructions main/final | MiB least RSS main/final | Median faults main/final |
 | --- | ---: | ---: | ---: |
-| base preparation | 115 / 146 | 55.5 / 34.9 | 10,041 / 8,630 |
-| TypeScript preparation | 171 / 212 | 78.4 / 66.2 | 17,249 / 16,665 |
-| Cold page | 134 / 157 | 64.4 / 35.1 | 11,397 / 8,677 |
+| print preparation | .060825/.060764 | 27.70/27.67 | 1,584/1,580 |
+| base preparation | .933371/.933335 | 57.37/57.52 | 9,964/9,955 |
+| TypeScript preparation | 1.351131/1.351464 | 78.91/78.66 | 17,173/17,169 |
+| Cold tiered page | 1.149212/1.148921 | 64.61/65.04 | 11,260/11,140 |
+| CLI print startup | .026105/.026098 | 17.14/19.54 | 1,109/1,096 |
 
-Large-workload time wins include inherited changes. Startup and overall RSS still
-trail QuickJS; this lane does not meet the overnight goal on every axis.
-Full five-workload data: target/runtime-calls/vsq-final5/vs-quickjs.json.
+Page RSS/faults are a seven-pair repeat: an initial three-pair run showed
+64.75/69.05 MiB, which did not persist. Initial private-peak medians sampled at
+1 ms were 50.12/48.46 MiB; no private-memory improvement is attributed here.
+Small RSS differences below ~3 MiB are noise. Raw: metrics/results.json and
+page-repeat.json under the session directory.
 
-## Correctness and remaining costs
+Batch 300 rejected old head 8f6ba90c for Crypto compile RSS +6.5%; another trial
+was +2.4%. Twenty-one paired final-release compiles of the exact Crypto source,
+runtime ready, versus 3759cba8: least 114,880/117,844 KiB (+2.58%); medians
+121,336/122,288 KiB (+0.78%); median faults 22,808/22,606. Instructions are ~0.4%
+higher. The over-budget RSS regression did not reproduce; no allocator/compiler
+change is inferred from these noisy peaks. Samples: crypto-memory{,-repeat}/.
 
-Final code: 466 Rust library tests pass; 22 intentionally ignored. Twelve focused
-JS cases pass with default/unoptimized options, including independent empty
-arguments mutation. Encode-checked tier-0: threshold 2, 12 cases, 165 interpreter
-entries/66 promotions; threshold inf, 14 cases, 1,351 entries; no failures.
-All four Rust realm tests pass, including foreign-realm arguments reflection.
-The initial misplaced libtest filter ran unrelated ignored developer probes;
-those results are excluded. Correct invocation: `test --lib -- FILTER ...`.
-No Test262 suite was run. agents.py check passes; protected paths are unchanged.
-Rejected receiver short-circuit: +1–4 instructions/call and +1.3% page; reverted.
-Remaining: nonempty observable arguments snapshots/objects, argument Number
-boxing, and the full dispatcher's frame/spills. Method lookup belongs to props.
-The typed/direct ABI could avoid more crossings, but needs separate profiling;
-these changes do not establish a general page RSS reduction.
+## Scores and QuickJS
+
+Original timed Zoo, three paired warm medians, locked CPU 14: Richards +1.20%,
+DeltaBlue +0.36%, Crypto +3.74%, Raytrace 0%, Navier-Stokes +3.63%, Splay -0.32%,
+SplayLatency +2.13%. Shared-host scores are secondary to instruction counts.
+Raw: scores/results.json. Final direct QuickJS-NG comparison, same harness,
+three medians, CPU-14 lock, runtimes ready (includes inherited work):
+
+| Workload | Wall ms F/Q | MiB RSS F/Q | Faults F/Q |
+| --- | ---: | ---: | ---: |
+| base preparation | 146/179 | 60.2/35.0 | 9,945/8,636 |
+| TypeScript preparation | 223/258 | 78.8/66.2 | 17,039/16,666 |
+| Cold page | 194/215 | 65.9/35.0 | 11,309/8,680 |
+
+Startup and overall RSS still trail QuickJS; the overnight goal is not met on
+every axis. Raw: vsq/vs-quickjs.json.
+
+## Validation and next costs
+
+Final code: 467 library tests pass, 22 intentionally ignored; scalar regressions
+and eight construction variants pass default/unoptimized with encode checking.
+Bound coverage includes 0–5 prefix/actual arguments, snapshots, strict/sloppy/
+arrow receivers, nesting, exceptions, proxies/revocation, builtins, strict poison
+properties, construction, derived construction, and evaluation order.
+Encode-checked tier-0: threshold 2, 14 cases, 208 entries/80 promotions; threshold
+inf, 14 cases, 1,306 entries, no promotions. No failures; no Test262 suite run.
+Remaining costs: nonempty arguments snapshots, Number boxing on call arguments,
+and the full split dispatcher's 144-byte frame/root spills. Method lookup belongs
+to props. Prior retention win (1cd6e78c): strict arguments live heap
+17,205,064 -> 354,024 B; least RSS 49.98 -> 30.36 MiB in its captured-buffer probe.
