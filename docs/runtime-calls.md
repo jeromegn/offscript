@@ -57,3 +57,14 @@ Remaining costs include numeric argument boxing, padded scalar ABI spills,
 wide argument vectors and construction metadata. Sharing constructor metadata
 still requires an aliasing proof because derived super() mutates it. Fixed
 runtime/image residency remains a separate memory concern.
+
+## Rejected generic forwarding trial
+
+A typed generic frontend for call/apply/bound targets saved 67–90 instructions
+per plain-target call, but added 18–40 for arguments observers. A caller marker
+guard still added 19–31 on those controls. The trial, including its compiler
+whitelist change, was restored before final builds. No generic frontend ships.
+The precise miss cost needs native-code inspection; selecting a distinct bound
+entry once at bind time could keep existing argument-observing entries intact.
+The generic-call-context.js regression remains: explicit receivers, arrows,
+throws, proxies, new.target, snapshot independence and 256-argument lists.
