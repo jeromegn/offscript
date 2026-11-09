@@ -13312,9 +13312,11 @@ pub fn generate_module() -> WatModule {
         // ToInt32 of a Number value; numeric_locals copies this body as the
         // units' fs_number_to_int32.
         fn fs_number_int32(value: f64) -> i32 {
-            // Guard the trapping conversion. Truncate once, then retain the
-            // low 32 bits; all excluded values keep the modulo slow path.
-            if (value >= -9223372036854775808.0) && (value < 9223372036854775808.0) {
+            // The IEEE exponent tests |value| < 2^63 in one integer guard,
+            // also rejecting NaNs and infinities. Truncate once and retain
+            // the low 32 bits. -2^63 takes the modulo path (still zero).
+            let exponent: i32 = ((f64_to_bits!(value) >> (52 as i64)) & (2047 as i64)) as i32;
+            if exponent < 1086 {
                 return value as i64 as i32;
             }
             if (value > -19342813113834066795298816.0) && (value < 19342813113834066795298816.0) {
@@ -25761,11 +25763,15 @@ pub fn generate_module() -> WatModule {
             if ref_test!(arg, null) { return 0; }
             if ref_test!(arg, i31ref) {
                 let immediate: i32 = (arg as i31ref) as i32;
-                return immediate != 0 && immediate != 2;
+                // Only false (0) and null (2) become zero when bit 1 is
+                // cleared. Other private immediates retain their truthiness.
+                return (immediate & -3) != 0;
             }
             if ref_test!(arg, Number) {
                 let number: f64 = (arg as Number).value;
-                return number != 0.0 && number == number;
+                // Ordered comparisons exclude NaN and both signed zeros,
+                // without an unordered != followed by a separate NaN check.
+                return number > 0.0 || number < 0.0;
             }
             if ref_test!(arg, String) {
                 return (arg as String).length != 0;
@@ -26102,11 +26108,23 @@ pub fn generate_module() -> WatModule {
             // Native callees may reuse their JSArgs buffer after returning.
             // Snapshot the references, not the values they point to.
             let length: i32 = len!(arguments);
-            let values: JSArgs = [null; length];
-            // Unmapped objects keep it only for its realm: their callee
-            // property is %ThrowTypeError% of the callee's realm.
+            // Non-defaultable Wasm locals need an initial value; both paths
+            // below replace it before the arguments object can observe it.
+            let values: JSArgs = arguments;
+            if length == 0 {
+                // No element can be mutated in a fixed-length empty buffer.
+                // Index additions materialize each arguments object's map.
+                values = create_arguments_0();
+            } else {
+                values = [null; length];
+                array_copy(JSArgs, JSArgs, values, 0, arguments, 0, length);
+            }
+            // Unmapped objects need only their realm's poison pill, not the
+            // callee closure and its captured environment. This intrinsic is
+            // also a Function of that realm, so lazy property materialization
+            // still switches realms correctly. Mapped objects expose callee.
             let callee: Nullable<Function> = current_function;
-            array_copy(JSArgs, JSArgs, values, 0, arguments, 0, length);
+            if unmapped != 0 { callee = fs_throw_type_error_function; }
             return ArgumentsObject {
                 values: values,
                 // The callee descriptor is uncommon, so defer both its

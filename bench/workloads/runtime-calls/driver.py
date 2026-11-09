@@ -1,0 +1,66 @@
+#!/usr/bin/env python3
+"""Emit fixed-work function-call drivers. Run with scripts/runtime-loop.py's precompiled runtime or prime once before perf stat."""
+import argparse
+from pathlib import Path
+
+
+def drivers(count):
+    result = {}
+    for arity in range(5):
+        actual = ','.join(['i', '2', '3', '4'][:arity])
+        for kind, ret in [('scalar', 'a'), ('escaping', 'arguments')]:
+            params = 'a,b,c,d' if kind == 'scalar' else 'a,b,c,d,e'
+            # Array lookup prevents guarded direct named-call specialization.
+            result[f'{kind}{arity}'] = (
+                f'function f({params}) {{ return {ret}; }}\n'
+                f'var fs=[f,f], v; for(var i=0;i<{count};i++) v=fs[i&1]({actual});\n'
+                'print(typeof v);\n')
+    result['numeric-return'] = (
+        'function f(a){return a;}\n'
+        f'function run(){{var v=0;for(var i=0;i<{count};i++) v+=f(i);return v;}}\n'
+        'print(run());\n')
+    for arity in range(4):
+        params = ','.join(['a', 'b', 'c'][:arity])
+        actual = ','.join(['i', '2', '3'][:arity])
+        ret = 'stored' if arity == 0 else 'a'
+        result[f'numeric-return{arity}'] = (
+            f'var stored=1;function f({params}){{return {ret};}}\n'
+            f'function run(){{var v=0;for(var i=0;i<{count};i++)v+=f({actual});return v;}}\n'
+            'print(run());\n')
+    for name in ['method', 'construct', 'class']:
+        source = ('function P(x){this.x=x;} P.prototype.get=function(){return this.x;};'
+                  'var p=new P(1);')
+        if name == 'class':
+            source = 'class P { x; constructor(x){this.x=x;} }'
+        statement = 'v=p.get();' if name == 'method' else 'v=new P(i);'
+        result[name] = source + f'var v;for(var i=0;i<{count // 2};i++){{{statement}}}print(typeof v);\n'
+    result['retained-closures'] = '''var held = [];
+function make(i) {
+  var payload = new Uint8Array(65536);
+  payload[0] = i & 255;
+  function strictRetainer(value) {
+    'use strict';
+    if (payload[0] !== (i & 255)) throw new Error('capture');
+    return arguments;
+  }
+  return strictRetainer(i);
+}
+for (var i = 0; i < 256; i++) held.push(make(i));
+JAWSM.collectGarbage();
+print(held.length, held[0][0], held[255][0]);
+'''
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--out', type=Path, required=True)
+    parser.add_argument('--iterations', type=int, default=200000)
+    args = parser.parse_args()
+    args.out.mkdir(parents=True, exist_ok=True)
+    for name, source in drivers(args.iterations).items():
+        (args.out / (name + '.js')).write_text(source)
+
+
+if __name__ == '__main__':
+    main()
