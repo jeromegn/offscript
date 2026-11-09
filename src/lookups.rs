@@ -1168,6 +1168,35 @@ local.get $object local.set $map
 local.get $object local.get $name local.get $site return_call $fs_read_named_property_miss")));
         module.add_function(f);
     }
+    // A method site's plain compact receiver of a shape its cell did not
+    // record first tries the chain cache's record for that shape
+    // (fs_read_chain_direct: a polymorphic site, `this.task.run()` in
+    // richards), without the general miss's frame and own-slot search;
+    // anything else takes the general miss.
+    if module.get_function("fs_read_method_other_shape").is_none() {
+        let mut f = WatFunction::new("fs_read_method_other_shape");
+        f.add_param("$object", &reference("$Object"));
+        f.add_param("$name", &WasmType::I32);
+        f.add_param("$site", &WasmType::I32);
+        f.add_result(WasmType::Anyref);
+        f.add_local_exact("$found", WasmType::Anyref);
+        f.add_instruction(W::Identifier(crate::allocator::flat_body(
+            "(block $miss
+               (block $hit (result anyref)
+                 local.get $object
+                 local.get $object struct.get $PropertyMap $shape br_on_null $miss
+                 struct.get $PropertyShape $id i32.const 1 i32.add
+                 local.get $name local.get $site
+                 call $fs_read_chain_direct local.tee $found
+                 br_on_cast_fail $hit anyref (ref $Number)
+                 global.get $fs_inherited_miss ref.eq br_if $miss
+                 local.get $found)
+               return)
+             local.get $object local.get $name local.get $site
+             return_call $fs_read_named_property_miss",
+        )));
+        module.add_function(f);
+    }
     // Site stores receive JavaScript values. AccessorMethod is an internal
     // descriptor payload, installed through set_property/propertymap_set;
     // it cannot escape an ordinary JS read. Test it in the generic runtime
@@ -1291,13 +1320,19 @@ local.get $object local.get $name local.get $site return_call $fs_read_named_pro
                    (block $inherited
                      {}
                    )
-                   {own_hint}
-                   {inherited}
+                   (block $other_shape
+                     {own_hint}
+                     {}
+                   )
+                   local.get $object local.get $name local.get $site
+                   return_call $fs_read_method_other_shape
                  )
                  local.get $target local.get $name local.get $site
                  return_call $fs_read_named_property_miss",
                 own("local.get $map struct.get $PropertyMap $values local.get $slot
-                     array.get $PropertyValuesArray return").replace("br_if $miss", "br_if $inherited")
+                     array.get $PropertyValuesArray return").replace("br_if $miss", "br_if $inherited"),
+                // A shape the cell did not record: fs_read_method_other_shape.
+                inherited.replacen("i32.ne br_if $miss", "i32.ne br_if $other_shape", 1)
             ),
         ),
     ];

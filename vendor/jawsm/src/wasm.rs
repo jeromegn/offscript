@@ -29967,6 +29967,9 @@ pub fn generate_module() -> WatModule {
                                 }
                                 // Inherited: another site may have recorded
                                 // the chain for this shape and prototype.
+                                let direct: anyref = fs_read_chain_direct(object, shape.id + 1, name, site);
+                                if !ref_test!(direct, Number) { return direct; }
+                                if !((direct as Number) == fs_inherited_miss) { return direct; }
                                 if fs_chain_lookup(object, shape.id + 1, name, site) > 0 {
                                     let shared: anyref = fs_read_inherited_at(object, name, site);
                                     if !ref_test!(shared, Number) { return shared; }
@@ -30112,6 +30115,71 @@ pub fn generate_module() -> WatModule {
             if mode == 257 { memory::<i32>[site + 20] = 1; memory::<i32>[site + 16] = 0; }
             else { memory::<i32>[site + 20] = mode; }
             return mode;
+        }
+
+        // A receiver of a shape the site did not record (a polymorphic
+        // site: `this.task.run()` in richards), by the chain cache's record
+        // for its shape, first prototype and `name` (fs_watch_levels): while
+        // the epoch holds, the record proves the shape lacks `name` and
+        // every recorded level is as it was, so the holder's live entry at
+        // the recorded hint is read directly (or undefined for a chain that
+        // lacks `name`). The record is copied to the cell as fs_chain_lookup
+        // and fs_cache_compact_holder would, without their calls and the
+        // general inherited read. fs_inherited_miss for anything else.
+        fn fs_read_chain_direct(object: Object, shape_word: i32, name: i32, site: i32) -> anyref {
+            if fs_watch_epoch <= 0 { return fs_inherited_miss; }
+            let first: anyref = object.own_prototype;
+            if !ref_test!(first, Object) { return fs_inherited_miss; }
+            let identity: i32 = (first as Object).identity;
+            if (identity & FS_MAP_WATCHED) == 0 { return fs_inherited_miss; }
+            let id: i32 = identity & FS_MAP_ID_MASK;
+            let entry: i32 = fs_chain_entry(shape_word, id, name);
+            if memory::<i32>[entry] != shape_word || memory::<i32>[entry + 4] != id { return fs_inherited_miss; }
+            if memory::<i32>[entry + 8] != name || memory::<i32>[entry + 12] != fs_watch_epoch { return fs_inherited_miss; }
+            let mode: i32 = memory::<i32>[entry + 16];
+            let hint: i32 = memory::<i32>[entry + 20];
+            let value: anyref = null;
+            let shape_mark: i32 = fs_watch_epoch;
+            if mode >= 512 {
+                if mode >= 1024 { return fs_inherited_miss; }
+            } else {
+                if mode <= 256 { return fs_inherited_miss; }
+                let current: anyref = first;
+                let level: i32 = 257;
+                while level < mode {
+                    current = (current as Object).own_prototype;
+                    if !ref_test!(current, Object) { return fs_inherited_miss; }
+                    level += 1;
+                }
+                let holder: Object = current as Object;
+                if !ref_test!(holder.value, null) { return fs_inherited_miss; }
+                let held: PropertyMap = holder;
+                if hint >= held.size { return fs_inherited_miss; }
+                let held_shape: Nullable<PropertyShape> = held.shape;
+                if !ref_test!(held_shape, null) {
+                    let keys: I32Array = (held_shape as PropertyShape).keys;
+                    if keys[hint] != name { return fs_inherited_miss; }
+                    let values: PropertyValuesArray = held.values;
+                    value = values[hint];
+                    if ref_test!(value, AccessorMethod) { return fs_inherited_miss; }
+                    if mode == 257 { shape_mark = (held_shape as PropertyShape).id + 1; }
+                } else {
+                    let entries: PropertyEntriesArray = held.entries;
+                    let property: Property = fs_live_entry(entries[hint]);
+                    if property.key != name { return fs_inherited_miss; }
+                    if (property.flags & (PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) != 0 { return fs_inherited_miss; }
+                    value = property.value;
+                    if mode == 257 { shape_mark = 0; }
+                }
+            }
+            memory::<i32>[site + 4] = hint;
+            memory::<i32>[site + 8] = shape_word;
+            memory::<i32>[site + 12] = id;
+            memory::<i32>[site + 16] = shape_mark;
+            // A direct prototype's holder needs no chain: the site's
+            // cheapest record (mode 1) validates it on every read.
+            if mode == 257 { memory::<i32>[site + 20] = 1; } else { memory::<i32>[site + 20] = mode; }
+            return value;
         }
 
         // Whether the chain recorded at `site` (fs_watch_chain) still holds
