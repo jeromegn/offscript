@@ -35,6 +35,13 @@ for (var k = 0; k < kinds.length; k++) {
     check(readIndex(offset, -1), 0, 'linear negative index');
     check(readIndex(offset, 7), 0, 'linear out of bounds');
     check(readIndex(offset, 0.5), 0, 'linear fractional index');
+    check(readIndex(offset, -0), a[0] | 0, 'linear negative zero index');
+    check(readIndex(offset, -2147483648), 0, 'linear signed minimum index');
+    check(readIndex(offset, 2147483647), 0, 'linear signed maximum index');
+    check(readIndex(offset, 2147483648), 0, 'linear unsigned index');
+    check(readIndex(offset, 4294967296), 0, 'linear overflow index');
+    check(readIndex(offset, NaN), 0, 'linear NaN index');
+    check(readIndex(offset, Infinity), 0, 'linear infinite index');
 }
 if (typeof ArrayBuffer.prototype.transfer === 'function') {
     var detached = new Int32Array(new ArrayBuffer(262144));
@@ -61,6 +68,20 @@ if (typeof SharedArrayBuffer === 'function') {
 }
 var dense = [123, -1, 1.5, NaN, Infinity, 4294967297, -4294967297];
 for (var i = 0; i < dense.length; i++) check(readIndex(dense, i), dense[i] | 0, 'dense');
+// Saturating index conversion must defer to ordinary property lookup for
+// fractions, NaN, infinities and values outside the signed index range.
+var unusual = [-2147483649, -2147483648, -1, -0, 0.5, 2147483647,
+    2147483648, 4294967295, 4294967296, NaN, Infinity, -Infinity];
+for (var i = 0; i < unusual.length; i++) {
+    var key = unusual[i];
+    var named = [17];
+    var proto = Object.create(Array.prototype);
+    if (key !== 0) Object.defineProperty(proto, String(key), {value: 29, configurable: true});
+    Object.setPrototypeOf(named, proto);
+    check(readIndex(named, key), key === 0 ? 17 : 29, 'unusual Array index');
+}
+var mixed = [123, '19', null, undefined, false, -0, NaN, Infinity];
+for (var i = 0; i < mixed.length; i++) check(readIndex(mixed, i), mixed[i] | 0, 'boxed Array');
 check(readIndex([], 0), 0, 'hole');
 check(readZero({0: '19'}), 19, 'string value');
 check(readZero({0: null}), 0, 'null value');
