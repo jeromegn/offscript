@@ -4454,7 +4454,11 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
         record_census = reads.map(|reads| (reads, stats));
     }
     if program.batch_full_tier(request.batch) {
-        time("inline loop reads", || crate::lookups::inline_loop_reads(&mut module, !program.tiered));
+        // Tier-up batches hold a tiered program's hot functions: the
+        // unit-local entries' compile cost is small there, and without
+        // them tiered code ran up to 13% more instructions than eager
+        // (richards, the Zoo tiering gate).
+        time("inline loop reads", || crate::lookups::inline_loop_reads(&mut module, true));
     }
     // As a program unit's: its bodies are the program's functions, and
     // marked ones count their own calls (docs/stack-overflow.md).
