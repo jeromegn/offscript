@@ -252,6 +252,7 @@ fn rewrite(module: &mut WatModule, program: Option<&BTreeSet<String>>, lexical: 
         // A reference read is the reader's read.
         if uses.read || uses.assign {
             module.add_function(read_function(name));
+            add_miss(module, name);
         }
         if uses.assign {
             module.add_function(resolve_function(name));
@@ -378,8 +379,85 @@ impl Rewrite<'_> {
     }
 }
 
+fn miss(name: i32) -> String {
+    format!("fs_global_miss_{name}")
+}
+
+/// The reader: only the hit, a current record of a data property, and a
+/// call of `miss_function` otherwise. With no value live across a call,
+/// the reader saves no callee-saved registers (the miss function's frame
+/// saves four), about a third of a hit that Wasmtime does not inline.
 fn read_function(name: i32) -> WatFunction {
     let mut function = WatFunction::new(reader(name));
+    function.add_result(T::Anyref);
+    function.add_local_exact("$value", T::Anyref);
+    function.add_local_exact("$record", T::ref_null("$Property"));
+    function.set_body(vec![
+        W::global_get(epoch(name)),
+        W::global_get(EPOCH),
+        W::I32Eq,
+        W::r#if(
+            vec![
+                W::global_get(record(name)),
+                W::local_tee("$record"),
+                W::ref_test(T::NullRef),
+                W::I32Eqz,
+                W::r#if(
+                    vec![
+                        W::local_get("$record"),
+                        W::struct_get("$Property", "$value"),
+                        W::local_tee("$value"),
+                        W::ref_test(T::r#ref("$AccessorMethod")),
+                        W::I32Eqz,
+                        W::r#if(vec![W::local_get("$value"), W::Return], None),
+                    ],
+                    None,
+                ),
+            ],
+            None,
+        ),
+        // Through a reference, which Wasmtime cannot inline: an inlined
+        // miss brings back its frame's register saves.
+        W::global_get(miss_ref(name)),
+        W::CallRef(MISS_TYPE.into()),
+    ]);
+    function
+}
+
+/// The type of the miss functions, `() -> anyref`.
+const MISS_TYPE: &str = "$fs_global_miss_type";
+
+fn miss_ref(name: i32) -> String {
+    format!("$fs_global_miss_ref_{name}")
+}
+
+/// The miss function and the reference the reader calls it through.
+fn add_miss(module: &mut WatModule, name: i32) {
+    if module.get_type_by_name(MISS_TYPE).is_none() {
+        module.add_type(
+            MISS_TYPE,
+            T::Func {
+                name: None,
+                signature: Box::new(tarnik_ast::Signature { params: vec![], result: Some(T::Anyref) }),
+            },
+        );
+    }
+    module.globals.insert(
+        miss_ref(name).into(),
+        Global {
+            name: miss_ref(name).into(),
+            ty: T::r#ref(MISS_TYPE),
+            init: vec![W::RefFunc(format!("${}", miss(name)).into())],
+            mutable: false,
+        },
+    );
+    module.add_function(miss_function(name));
+}
+
+/// Everything but the reader's hit: the runtime's read, and the refill of the
+/// name's record after it.
+fn miss_function(name: i32) -> WatFunction {
+    let mut function = WatFunction::new(miss(name));
     function.add_result(T::Anyref);
     function.add_local_exact("$value", T::Anyref);
     function.add_local_exact("$record", T::ref_null("$Property"));
@@ -569,8 +647,8 @@ mod tests {
         let mut deferred = fixture(true);
         let stats = loop_reads(&mut deferred, &lexical);
         assert_eq!((stats.names, stats.sites, stats.assignments), (1, 2, 0));
-        assert_eq!(deferred.globals.len(), 2);
-        assert_eq!(deferred.functions().len(), 2, "one original function and one reader");
+        assert_eq!(deferred.globals.len(), 3, "record, epoch and miss reference");
+        assert_eq!(deferred.functions().len(), 3, "one original function, one reader and its miss");
         assert!(deferred.get_function(&reader(37)).is_some());
         assert!(deferred.get_function(&reader(41)).is_none());
         assert!(deferred.get_function(&reader(43)).is_none());
@@ -603,8 +681,8 @@ mod tests {
         let mut module = fixture(false);
         let stats = hot_reads(&mut module, &BTreeSet::from([43]));
         assert_eq!((stats.names, stats.sites, stats.assignments), (2, 3, 0));
-        assert_eq!(module.globals.len(), 4, "two globals per distinct read name");
-        assert_eq!(module.functions().len(), 3, "one reader shared across repeated sites");
+        assert_eq!(module.globals.len(), 6, "three globals per distinct read name");
+        assert_eq!(module.functions().len(), 5, "one reader and miss shared across repeated sites");
         assert!(module.get_function(&reader(37)).is_some());
         assert!(module.get_function(&reader(41)).is_some());
         assert!(module.get_function(&reader(43)).is_none(), "lexical reads stay generic");
