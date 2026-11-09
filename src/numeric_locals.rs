@@ -398,6 +398,19 @@ fn bitwise_helper_name(name: &str, mask: u8) -> String {
     format!("$fs_unboxed_{}_{mask}", name.trim_start_matches('$'))
 }
 
+/// Only a literal's two adjacent, pure instructions may be removed. Keep
+/// this a local check rather than adding constant state to every stack Value.
+fn zero_literal(value: Value, groups: &[Group<'_>]) -> Option<usize> {
+    if !value.literal
+        || !matches!(groups[value.producer].as_ref(), [W::Call(name)] if name == "$new_number")
+    {
+        return None;
+    }
+    let constant = value.producer.checked_sub(1)?;
+    matches!(groups[constant].as_ref(), [W::F64Const(value)] if *value == 0.0)
+        .then_some(constant)
+}
+
 fn numeric_result(name: &str) -> bool {
     matches!(name, "$sub" | "$mul" | "$div")
 }
@@ -921,9 +934,12 @@ impl Pass<'_> {
                             "$set_property_or_array_value"
                                 | "$set_property"
                                 | "$set_property_value"
-                        ) && !(name == "$set_property_or_array_value"
-                            && args[1].number
-                            && self.view(&args[0], &groups, &assigned).is_some()) =>
+                        // A Number stored by element is always rewritten to
+                        // an unboxed store (ELEMENT_SET, NUMBER_SET or
+                        // NUMBER_KEY_SET below), which boxes it itself when
+                        // the receiver needs a box: a shared box would only
+                        // be unboxed again.
+                        ) && !(name == "$set_property_or_array_value" && args[2].number) =>
                     {
                         if let Some(name) = args.last().and_then(assignment) {
                             self.sharing.property_values.insert(name);
@@ -1153,6 +1169,27 @@ impl Pass<'_> {
                         // eliminate the input box as it did before updates.
                         code = Cow::Borrowed(&[]);
                         alias_producer = Some(args[0].producer);
+                    } else if self.rewrite
+                        && name == "$fs_bit_or"
+                        && args[0].element
+                        && let Some(zero) = zero_literal(args[1], &groups)
+                        && zero == args[0].producer + 1
+                        && let [W::Call(read)] = groups[args[0].producer].as_ref()
+                        && let Some(fused) = crate::element_reads::int32_name(read)
+                    {
+                        // The right operand is an adjacent pure literal, with
+                        // no intervening RHS effects. Read and coerce
+                        // at the original read site, without a split pair and
+                        // a second helper call. General reads retain `| 0`.
+                        groups[args[0].producer] = vec![W::call(fused)].into();
+                        groups[zero] = Cow::Borrowed(&[]);
+                        groups[args[1].producer] = Cow::Borrowed(&[]);
+                        code = vec![W::call("$new_number")].into();
+                        self.needed_elements.insert(fused);
+                        self.stats.unboxed_elements += 1;
+                        self.stats.integer_conversions += 1;
+                        self.stats.arithmetic += 1;
+                        self.stats.removed_boxes += 2;
                     } else if self.rewrite
                         && let Some((operation, conversion)) = bitwise(name)
                         && args.iter().any(|v| v.number)
@@ -1793,33 +1830,21 @@ fn bitwise_helper(name: &str, mask: u8) -> WatFunction {
 }
 
 pub(crate) fn integer_conversion_helper(module: &WatModule) -> Result<WatFunction> {
-    let original = module.get_function("ToInt32").unwrap();
-    let body = original.body.borrow();
-    let prefix = [
-        W::local_get("$target"),
-        W::call("$ToNumber"),
-        W::struct_get("$Number", "$value"),
-        W::local_set("$value"),
-    ];
+    let original = module.get_function("fs_number_int32").unwrap();
     ensure!(
-        original.params == [(Some("$target".into()), T::Anyref)]
-            && original.results == [T::I32]
-            && original.locals.get(tarnik_ast::NameText::new("$value")) == Some(&T::F64)
-            && body.starts_with(&prefix),
+        original.params == [(Some("$value".into()), T::F64)] && original.results == [T::I32],
         "ToInt32 conversion contract changed"
     );
-    // Derive the helper from the actual runtime conversion instead of maintaining
-    // another copy of its modulo, truncation, and nonfinite-value logic. The
-    // generic helper remains unchanged, with no extra call on its slow path.
+    // Copy the actual runtime conversion instead of maintaining another copy
+    // of its modulo, truncation, and nonfinite-value logic. Units get their
+    // own copy so that Wasmtime can inline it (`localize`, `inline_int32`).
     let mut helper = WatFunction::new("fs_number_to_int32");
     helper.add_param("$value", &T::F64);
     helper.add_result(T::I32);
     for (name, ty) in &original.locals {
-        if name != "$value" {
-            helper.add_local_exact(name, ty.clone());
-        }
+        helper.add_local_exact(name, ty.clone());
     }
-    helper.add_instructions(body[prefix.len()..].to_vec());
+    helper.add_instructions(original.body.borrow().clone());
     Ok(helper)
 }
 

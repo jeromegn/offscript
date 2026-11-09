@@ -676,6 +676,13 @@ fn direct_calls(
             .map(|(_, scalar)| scalar.clone()).collect()
     } else { BTreeSet::new() };
     let mut numeric_used = BTreeSet::new();
+    // Bodies with an entry for Number arguments, and the slots it takes
+    // unboxed (`numeric_arguments`); the entries sites call.
+    let number_slots: HashMap<String, u8> = targets
+        .values()
+        .filter_map(|(_, scalar)| crate::numeric_arguments::slots(module, scalar).map(|slots| (scalar.clone(), slots)))
+        .collect();
+    let mut number_entries: BTreeSet<(String, bool)> = BTreeSet::new();
     let split_result = crate::numeric_returns::direct_split(base != 0);
     let names: Vec<tarnik_ast::Name> = scalar_functions
         .iter()
@@ -742,17 +749,36 @@ fn direct_calls(
                             W::struct_get("$Function", "$scope"),
                             W::ref_null_any(),
                         ];
+                        // Every argument the Number entry takes unboxed is
+                        // a local Number boxed here: pass the f64.
+                        let boxed = |operand: &[W]| matches!(operand, [W::LocalGet(_), W::Call(name)] if name == "$fs_box_number");
+                        let numbers = number_slots.get(scalar).copied().filter(|slots| {
+                            (0..4).all(|slot| slots & (1 << slot) == 0 || arguments.get(2 + slot).is_some_and(|operand| boxed(operand)))
+                        });
                         // The operands after the callee and the receiver.
-                        direct.extend(arguments[2..].iter().flat_map(|operand| operand.iter().cloned()));
+                        for (slot, operand) in arguments[2..].iter().enumerate() {
+                            if numbers.is_some_and(|slots| slot < 4 && slots & (1 << slot) != 0) {
+                                direct.push(operand[0].clone());
+                            } else {
+                                direct.extend(operand.iter().cloned());
+                            }
+                        }
+                        let callee = |body: String| match numbers {
+                            Some(_) => format!("${}", crate::numeric_arguments::entry_name(&body)),
+                            None => format!("${body}"),
+                        };
+                        if numbers.is_some() {
+                            number_entries.insert((scalar.clone(), split));
+                        }
                         if split {
                             numeric_used.insert(scalar.clone());
                             direct.extend([
-                                W::call(format!("${}", crate::numeric_returns::body_name(scalar))),
+                                W::call(callee(crate::numeric_returns::body_name(scalar))),
                                 W::call(split_result),
                                 W::local_set(DIRECT_RESULT), W::local_set(DIRECT_NUMBER),
                             ]);
                         } else {
-                            direct.extend([W::call(format!("${scalar}")), W::local_set(DIRECT_RESULT)]);
+                            direct.extend([W::call(callee(scalar.clone())), W::local_set(DIRECT_RESULT)]);
                         }
                         let mut code_list = arguments[0].to_vec();
                         code_list.extend([
@@ -780,6 +806,16 @@ fn direct_calls(
             function.add_local_exact(DIRECT_NUMBER, tarnik_ast::WasmType::F64);
             total += sites;
         }
+    }
+    // From the scalar bodies as the sites saw them, before `lower` moves
+    // the numeric-return ones.
+    for (scalar, split) in number_entries {
+        let mut entry = crate::numeric_arguments::build(module, &scalar).expect("planned Number entry");
+        if split {
+            crate::numeric_returns::return_numbers(module, &entry, base != 0);
+            entry.name = crate::numeric_arguments::entry_name(&crate::numeric_returns::body_name(&scalar)).into();
+        }
+        module.add_function(entry);
     }
     crate::numeric_returns::lower(module, &numeric_used, base != 0);
     total

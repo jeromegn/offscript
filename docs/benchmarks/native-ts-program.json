@@ -1,0 +1,3021 @@
+{
+  "baseline_commit": "26147df8",
+  "code_commit": "18f1883c",
+  "initial_commit": "47bbd61a",
+  "identity": {
+    "build_id": "7a7e492ca57125b3cac1a4eed3b9c191c9165dd26919b5b30b206c7f1a36ed40",
+    "binary_sha256": "929bd32ff4a0fc3936cbe6f2c01970638a5842ef1c6aced878618fb5460b109c",
+    "sources": {
+      "src/units.rs": "1e1ec5fb8c8202725a5abbf71c37dd5b020adc8ce7de858f89aa7d6e92391d44",
+      "src/native_runtime.rs": "b273ac8a18ffdfb0fffd88754f18c3f68c6bd0b2e67d3759d7421e0d4d52820a",
+      "src/lib.rs": "32da3b8a6809228f922fc155355fef3b2faa71e57592ec3df1acaab163045eeb",
+      "src/precompiled.rs": "baf8822bc772a79319a71faaecb2119e5311a0e98d5fd8b1fb811bf347856393"
+    }
+  },
+  "binaries": {
+    "before": {
+      "path": "/data/ferro-agents/agents/native-ts/target/native-program/ferroscript-before",
+      "sha256": "d3c88c2a3b103ad66382e4f5f361b85e27e1da73608963a4e5156cb7421c4229"
+    },
+    "after": {
+      "path": "/data/ferro-agents/agents/native-ts/target/release/ferroscript",
+      "sha256": "929bd32ff4a0fc3936cbe6f2c01970638a5842ef1c6aced878618fb5460b109c"
+    }
+  },
+  "method": {
+    "cpu": 14,
+    "samples": 3,
+    "primary_metric": "Separate perf stat instructions:u medians",
+    "runtime": "Untimed runtime prime once per binary/configuration. Cold clears source units; cached retains them.",
+    "host": "Shared; both documented CPU locks. Repeated noisy series; do not infer universal wall or RSS improvements.",
+    "build": "Verified agent profile: Ferroscript opt-level 3, dependencies 2, JAWSM 0; debug assertions and overflow checks enabled. Package-level environment overrides were ignored. These are not full-release results.",
+    "raw": "target/native-program/",
+    "reference_probe": "ferroscript-main-8b7618cf rejects binarytrees with unknown type alias",
+    "counter_cpu": 20,
+    "memory_cpu": 21,
+    "primary_table": "Wall from CPU14 locked samples; instructions from independent CPU20 samples; RSS/faults from alternating independent CPU21 samples."
+  },
+  "rows": [
+    {
+      "binary": "before",
+      "source": "target/native-program/binarytrees-15.ts",
+      "stage": "cold",
+      "median": {
+        "wall_s": 0.08701864304021001,
+        "cpu_s": 0.084497,
+        "rss_kib": 60076,
+        "minflt": 6276,
+        "instructions": 1181470456
+      },
+      "wall_samples_cpu14": [
+        {
+          "status": "ok",
+          "wall_s": 0.11678782198578119,
+          "rss_kib": 58124,
+          "minflt": 6303,
+          "user_s": 0.090944,
+          "sys_s": 0.022768,
+          "cpu_s": 0.113712
+        },
+        {
+          "status": "ok",
+          "wall_s": 0.08701864304021001,
+          "rss_kib": 58124,
+          "minflt": 6311,
+          "user_s": 0.06956,
+          "sys_s": 0.014937,
+          "cpu_s": 0.084497
+        },
+        {
+          "status": "ok",
+          "wall_s": 0.0847530709579587,
+          "rss_kib": 58208,
+          "minflt": 6282,
+          "user_s": 0.068438,
+          "sys_s": 0.013902,
+          "cpu_s": 0.08234
+        }
+      ],
+      "instruction_crosscheck_cpu14": [
+        1181521017,
+        1181471662,
+        1181489796
+      ],
+      "instructions_cpu20": [
+        1181470456,
+        1181459875,
+        1181501774
+      ],
+      "memory_samples_cpu21": [
+        {
+          "rss_kib": 59984,
+          "minflt": 6273
+        },
+        {
+          "rss_kib": 60108,
+          "minflt": 6276
+        },
+        {
+          "rss_kib": 60076,
+          "minflt": 6302
+        }
+      ]
+    },
+    {
+      "binary": "after",
+      "source": "target/native-program/binarytrees-15.ts",
+      "stage": "cold",
+      "median": {
+        "wall_s": 0.08308980404399335,
+        "cpu_s": 0.080585,
+        "rss_kib": 52508,
+        "minflt": 5065,
+        "instructions": 1130709172
+      },
+      "wall_samples_cpu14": [
+        {
+          "status": "ok",
+          "wall_s": 0.08410517987795174,
+          "rss_kib": 57384,
+          "minflt": 5040,
+          "user_s": 0.069568,
+          "sys_s": 0.011944,
+          "cpu_s": 0.081512
+        },
+        {
+          "status": "ok",
+          "wall_s": 0.08308980404399335,
+          "rss_kib": 57540,
+          "minflt": 5045,
+          "user_s": 0.068632,
+          "sys_s": 0.011953,
+          "cpu_s": 0.080585
+        },
+        {
+          "status": "ok",
+          "wall_s": 0.07768244296312332,
+          "rss_kib": 57328,
+          "minflt": 5036,
+          "user_s": 0.064348,
+          "sys_s": 0.01089,
+          "cpu_s": 0.075238
+        }
+      ],
+      "instruction_crosscheck_cpu14": [
+        1130716704,
+        1130717704,
+        1130717723
+      ],
+      "instructions_cpu20": [
+        1130709172,
+        1130723105,
+        1130704039
+      ],
+      "memory_samples_cpu21": [
+        {
+          "rss_kib": 52088,
+          "minflt": 5060
+        },
+        {
+          "rss_kib": 52508,
+          "minflt": 5065
+        },
+        {
+          "rss_kib": 52820,
+          "minflt": 5069
+        }
+      ]
+    },
+    {
+      "binary": "before",
+      "source": "target/native-program/binarytrees-15.ts",
+      "stage": "cached",
+      "median": {
+        "wall_s": 0.057124430080875754,
+        "cpu_s": 0.054862,
+        "rss_kib": 26208,
+        "minflt": 3376,
+        "instructions": 963393258
+      },
+      "wall_samples_cpu14": [
+        {
+          "status": "ok",
+          "wall_s": 0.056617652997374535,
+          "rss_kib": 26128,
+          "minflt": 3377,
+          "user_s": 0.047388,
+          "sys_s": 0.007064,
+          "cpu_s": 0.054452
+        },
+        {
+          "status": "ok",
+          "wall_s": 0.057828685035929084,
+          "rss_kib": 26016,
+          "minflt": 3376,
+          "user_s": 0.047589,
+          "sys_s": 0.007938,
+          "cpu_s": 0.055527
+        },
+        {
+          "status": "ok",
+          "wall_s": 0.057124430080875754,
+          "rss_kib": 26264,
+          "minflt": 3377,
+          "user_s": 0.043872,
+          "sys_s": 0.01099,
+          "cpu_s": 0.054862
+        }
+      ],
+      "instruction_crosscheck_cpu14": [
+        963383575,
+        963396625,
+        963395847
+      ],
+      "instructions_cpu20": [
+        963393258,
+        963382770,
+        963395556
+      ],
+      "memory_samples_cpu21": [
+        {
+          "rss_kib": 26208,
+          "minflt": 3378
+        },
+        {
+          "rss_kib": 26028,
+          "minflt": 3376
+        },
+        {
+          "rss_kib": 26220,
+          "minflt": 3376
+        }
+      ]
+    },
+    {
+      "binary": "after",
+      "source": "target/native-program/binarytrees-15.ts",
+      "stage": "cached",
+      "median": {
+        "wall_s": 0.0584645529743284,
+        "cpu_s": 0.056161,
+        "rss_kib": 26776,
+        "minflt": 3369,
+        "instructions": 963389511
+      },
+      "wall_samples_cpu14": [
+        {
+          "status": "ok",
+          "wall_s": 0.056622782023623586,
+          "rss_kib": 31284,
+          "minflt": 3332,
+          "user_s": 0.045481,
+          "sys_s": 0.008901,
+          "cpu_s": 0.054382
+        },
+        {
+          "status": "ok",
+          "wall_s": 0.059047621907666326,
+          "rss_kib": 30856,
+          "minflt": 3334,
+          "user_s": 0.048539,
+          "sys_s": 0.007935,
+          "cpu_s": 0.056474
+        },
+        {
+          "status": "ok",
+          "wall_s": 0.0584645529743284,
+          "rss_kib": 31404,
+          "minflt": 3334,
+          "user_s": 0.048132,
+          "sys_s": 0.008029,
+          "cpu_s": 0.056161
+        }
+      ],
+      "instruction_crosscheck_cpu14": [
+        963392973,
+        963385640,
+        963391135
+      ],
+      "instructions_cpu20": [
+        963393494,
+        963384074,
+        963389511
+      ],
+      "memory_samples_cpu21": [
+        {
+          "rss_kib": 26776,
+          "minflt": 3369
+        },
+        {
+          "rss_kib": 26868,
+          "minflt": 3376
+        },
+        {
+          "rss_kib": 26480,
+          "minflt": 3365
+        }
+      ]
+    },
+    {
+      "binary": "before",
+      "source": "target/native-program/binarytrees-18.ts",
+      "stage": "cold",
+      "median": {
+        "wall_s": 0.6226542808581144,
+        "cpu_s": 0.61738,
+        "rss_kib": 123636,
+        "minflt": 22311,
+        "instructions": 11700633817
+      },
+      "wall_samples_cpu14": [
+        {
+          "status": "ok",
+          "wall_s": 0.6226542808581144,
+          "rss_kib": 124424,
+          "minflt": 22216,
+          "user_s": 0.566791,
+          "sys_s": 0.050589,
+          "cpu_s": 0.61738
+        },
+        {
+          "status": "ok",
+          "wall_s": 0.6106880770530552,
+          "rss_kib": 124296,
+          "minflt": 22268,
+          "user_s": 0.573249,
+          "sys_s": 0.032794,
+          "cpu_s": 0.606043
+        },
+        {
+          "status": "ok",
+          "wall_s": 0.635539969895035,
+          "rss_kib": 124068,
+          "minflt": 22276,
+          "user_s": 0.587709,
+          "sys_s": 0.042712,
+          "cpu_s": 0.630421
+        }
+      ],
+      "instruction_crosscheck_cpu14": [
+        11700869460,
+        11700610264,
+        11700651227
+      ],
+      "instructions_cpu20": [
+        11700633817,
+        11700615966,
+        11700705678
+      ],
+      "memory_samples_cpu21": [
+        {
+          "rss_kib": 122276,
+          "minflt": 22362
+        },
+        {
+          "rss_kib": 124596,
+          "minflt": 22311
+        },
+        {
+          "rss_kib": 123636,
+          "minflt": 22269
+        }
+      ]
+    },
+    {
+      "binary": "after",
+      "source": "target/native-program/binarytrees-18.ts",
+      "stage": "cold",
+      "median": {
+        "wall_s": 0.6055741750169545,
+        "cpu_s": 0.600982,
+        "rss_kib": 116708,
+        "minflt": 20955,
+        "instructions": 11649859992
+      },
+      "wall_samples_cpu14": [
+        {
+          "status": "ok",
+          "wall_s": 0.6055741750169545,
+          "rss_kib": 120628,
+          "minflt": 20911,
+          "user_s": 0.566215,
+          "sys_s": 0.034767,
+          "cpu_s": 0.600982
+        },
+        {
+          "status": "ok",
+          "wall_s": 0.6012871260754764,
+          "rss_kib": 120568,
+          "minflt": 20911,
+          "user_s": 0.556967,
+          "sys_s": 0.039722,
+          "cpu_s": 0.596689
+        },
+        {
+          "status": "ok",
+          "wall_s": 0.6179733460303396,
+          "rss_kib": 120368,
+          "minflt": 20901,
+          "user_s": 0.569543,
+          "sys_s": 0.04378,
+          "cpu_s": 0.613323
+        }
+      ],
+      "instruction_crosscheck_cpu14": [
+        11649886283,
+        11649880590,
+        11649855701
+      ],
+      "instructions_cpu20": [
+        11649856721,
+        11649859992,
+        11649874081
+      ],
+      "memory_samples_cpu21": [
+        {
+          "rss_kib": 116772,
+          "minflt": 20956
+        },
+        {
+          "rss_kib": 116316,
+          "minflt": 20951
+        },
+        {
+          "rss_kib": 116708,
+          "minflt": 20955
+        }
+      ]
+    },
+    {
+      "binary": "before",
+      "source": "target/native-program/binarytrees-18.ts",
+      "stage": "cached",
+      "median": {
+        "wall_s": 0.5972831500694156,
+        "cpu_s": 0.592603,
+        "rss_kib": 89660,
+        "minflt": 19314,
+        "instructions": 11482517465
+      },
+      "wall_samples_cpu14": [
+        {
+          "status": "ok",
+          "wall_s": 0.6040470979642123,
+          "rss_kib": 89944,
+          "minflt": 19315,
+          "user_s": 0.56145,
+          "sys_s": 0.037703,
+          "cpu_s": 0.599153
+        },
+        {
+          "status": "ok",
+          "wall_s": 0.5972831500694156,
+          "rss_kib": 89980,
+          "minflt": 19309,
+          "user_s": 0.553865,
+          "sys_s": 0.038738,
+          "cpu_s": 0.592603
+        },
+        {
+          "status": "ok",
+          "wall_s": 0.5951674890238792,
+          "rss_kib": 89668,
+          "minflt": 19314,
+          "user_s": 0.553623,
+          "sys_s": 0.036653,
+          "cpu_s": 0.590276
+        }
+      ],
+      "instruction_crosscheck_cpu14": [
+        11482518184,
+        11482520559,
+        11482528155
+      ],
+      "instructions_cpu20": [
+        11482517465,
+        11482508062,
+        11482525547
+      ],
+      "memory_samples_cpu21": [
+        {
+          "rss_kib": 89780,
+          "minflt": 19315
+        },
+        {
+          "rss_kib": 89524,
+          "minflt": 19314
+        },
+        {
+          "rss_kib": 89660,
+          "minflt": 19309
+        }
+      ]
+    },
+    {
+      "binary": "after",
+      "source": "target/native-program/binarytrees-18.ts",
+      "stage": "cached",
+      "median": {
+        "wall_s": 0.6055144569836557,
+        "cpu_s": 0.600319,
+        "rss_kib": 90592,
+        "minflt": 19305,
+        "instructions": 11482520076
+      },
+      "wall_samples_cpu14": [
+        {
+          "status": "ok",
+          "wall_s": 0.6253341909032315,
+          "rss_kib": 95156,
+          "minflt": 19270,
+          "user_s": 0.583404,
+          "sys_s": 0.03678,
+          "cpu_s": 0.620184
+        },
+        {
+          "status": "ok",
+          "wall_s": 0.6055144569836557,
+          "rss_kib": 94596,
+          "minflt": 19266,
+          "user_s": 0.561591,
+          "sys_s": 0.038728,
+          "cpu_s": 0.600319
+        },
+        {
+          "status": "ok",
+          "wall_s": 0.598192207980901,
+          "rss_kib": 94824,
+          "minflt": 19270,
+          "user_s": 0.55957,
+          "sys_s": 0.03388,
+          "cpu_s": 0.59345
+        }
+      ],
+      "instruction_crosscheck_cpu14": [
+        11482530095,
+        11482520994,
+        11482520788
+      ],
+      "instructions_cpu20": [
+        11482512079,
+        11482520076,
+        11482530202
+      ],
+      "memory_samples_cpu21": [
+        {
+          "rss_kib": 90640,
+          "minflt": 19305
+        },
+        {
+          "rss_kib": 90592,
+          "minflt": 19306
+        },
+        {
+          "rss_kib": 90432,
+          "minflt": 19303
+        }
+      ]
+    }
+  ],
+  "profiles": [
+    {
+      "binary": "before",
+      "source": "binarytrees-15.ts",
+      "stage": "cold",
+      "phases": {
+        "runtime manifest": {
+          "wall_ms": 0.7,
+          "cpu_ms": 0.6
+        },
+        "native TypeScript check": {
+          "wall_ms": 11.6,
+          "cpu_ms": 11.6
+        },
+        "native TypeScript IR": {
+          "wall_ms": 0.3,
+          "cpu_ms": 0.2
+        },
+        "native scalar replacement": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "generate": {
+          "wall_ms": 1.9,
+          "cpu_ms": 1.9
+        },
+        "install": {
+          "wall_ms": 0.8,
+          "cpu_ms": 0.8
+        },
+        "runtime view": {
+          "wall_ms": 4.6,
+          "cpu_ms": 4.3
+        },
+        "runtime fingerprint": {
+          "wall_ms": 0.6,
+          "cpu_ms": 0.6
+        },
+        "tier0 owners": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "hoisting": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "construction": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "environments: analysis": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "environments: plan": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "environments: rewrite": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "lexical locals and bindings": {
+          "wall_ms": 0.2,
+          "cpu_ms": 0.2
+        },
+        "generators, async, await": {
+          "wall_ms": 0.2,
+          "cpu_ms": 0.2
+        },
+        "numeric locals": {
+          "wall_ms": 0.2,
+          "cpu_ms": 0.2
+        },
+        "local numeric helpers": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "function local pipeline": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "constant numbers": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "constant strings": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "string lengths": {
+          "wall_ms": 0.2,
+          "cpu_ms": 0.2
+        },
+        "small index names": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "check runtime bodies": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "passes": {
+          "wall_ms": 4.3,
+          "cpu_ms": 2.9
+        },
+        "ordered names": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "name index": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "source descriptors": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "share lazy stubs": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "read site cells": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "configuration": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "function tables": {
+          "wall_ms": 0.3,
+          "cpu_ms": 0.3
+        },
+        "scalar call arguments": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "local slots before call protocol": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "call protocol: facts": {
+          "wall_ms": 0.1,
+          "cpu_ms": 0.1
+        },
+        "call protocol": {
+          "wall_ms": 0.1,
+          "cpu_ms": 0.1
+        },
+        "tier0 creator code cells": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "names, sources, tables": {
+          "wall_ms": 2.4,
+          "cpu_ms": 1.6
+        },
+        "global records": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "function splitting": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "local slots": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "late cleanup": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "landing pads": {
+          "wall_ms": 0.2,
+          "cpu_ms": 0.2
+        },
+        "print": {
+          "wall_ms": 0.5,
+          "cpu_ms": 0.5
+        },
+        "encode": {
+          "wall_ms": 0.3,
+          "cpu_ms": 0.3
+        },
+        "drop module": {
+          "wall_ms": 0.1,
+          "cpu_ms": 0.1
+        },
+        "prune names": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "native TypeScript prepare": {
+          "wall_ms": 28.9,
+          "cpu_ms": 25.6
+        },
+        "Wasmtime compile": {
+          "wall_ms": 5.3,
+          "cpu_ms": 5.2
+        },
+        "native TypeScript serialize": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "load runtime and instantiate": {
+          "wall_ms": 0.6,
+          "cpu_ms": 0.6
+        },
+        "run": {
+          "wall_ms": 46.9,
+          "cpu_ms": 46.6
+        }
+      }
+    },
+    {
+      "binary": "after",
+      "source": "binarytrees-15.ts",
+      "stage": "cold",
+      "phases": {
+        "runtime manifest": {
+          "wall_ms": 0.7,
+          "cpu_ms": 0.7
+        },
+        "native TypeScript check": {
+          "wall_ms": 12.3,
+          "cpu_ms": 12.2
+        },
+        "native TypeScript IR": {
+          "wall_ms": 0.2,
+          "cpu_ms": 0.2
+        },
+        "native scalar replacement": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "tier0 owners": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "native primitive helpers": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "constant numbers": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "constant strings": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "string lengths": {
+          "wall_ms": 0.1,
+          "cpu_ms": 0.1
+        },
+        "ordered names": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "name index": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "source descriptors": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "share lazy stubs": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "read site cells": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "tier0 creator code cells": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "names, sources, tables": {
+          "wall_ms": 0.4,
+          "cpu_ms": 0.4
+        },
+        "global records": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "function splitting": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "local slots": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "late cleanup": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "landing pads": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "print": {
+          "wall_ms": 0.3,
+          "cpu_ms": 0.3
+        },
+        "encode": {
+          "wall_ms": 0.3,
+          "cpu_ms": 0.3
+        },
+        "drop module": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "prune names": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "native TypeScript prepare": {
+          "wall_ms": 17.5,
+          "cpu_ms": 16.5
+        },
+        "Wasmtime compile": {
+          "wall_ms": 5.2,
+          "cpu_ms": 5.2
+        },
+        "native TypeScript serialize": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "load runtime and instantiate": {
+          "wall_ms": 0.5,
+          "cpu_ms": 0.5
+        },
+        "run": {
+          "wall_ms": 46.9,
+          "cpu_ms": 46.6
+        }
+      }
+    },
+    {
+      "binary": "before",
+      "source": "binarytrees-15.ts",
+      "stage": "cached",
+      "phases": {
+        "load runtime and instantiate": {
+          "wall_ms": 1.2,
+          "cpu_ms": 0.9
+        },
+        "run": {
+          "wall_ms": 47.3,
+          "cpu_ms": 46.9
+        }
+      }
+    },
+    {
+      "binary": "after",
+      "source": "binarytrees-15.ts",
+      "stage": "cached",
+      "phases": {
+        "load runtime and instantiate": {
+          "wall_ms": 1.2,
+          "cpu_ms": 0.9
+        },
+        "run": {
+          "wall_ms": 47.5,
+          "cpu_ms": 47.1
+        }
+      }
+    },
+    {
+      "binary": "before",
+      "source": "binarytrees-18.ts",
+      "stage": "cold",
+      "phases": {
+        "runtime manifest": {
+          "wall_ms": 0.7,
+          "cpu_ms": 0.7
+        },
+        "native TypeScript check": {
+          "wall_ms": 12.4,
+          "cpu_ms": 12.2
+        },
+        "native TypeScript IR": {
+          "wall_ms": 0.2,
+          "cpu_ms": 0.2
+        },
+        "native scalar replacement": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "generate": {
+          "wall_ms": 2.2,
+          "cpu_ms": 2.1
+        },
+        "install": {
+          "wall_ms": 0.9,
+          "cpu_ms": 0.9
+        },
+        "runtime view": {
+          "wall_ms": 5.0,
+          "cpu_ms": 4.7
+        },
+        "runtime fingerprint": {
+          "wall_ms": 0.6,
+          "cpu_ms": 0.6
+        },
+        "tier0 owners": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "hoisting": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "construction": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "environments: analysis": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "environments: plan": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "environments: rewrite": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "lexical locals and bindings": {
+          "wall_ms": 0.2,
+          "cpu_ms": 0.2
+        },
+        "generators, async, await": {
+          "wall_ms": 0.2,
+          "cpu_ms": 0.2
+        },
+        "numeric locals": {
+          "wall_ms": 0.2,
+          "cpu_ms": 0.2
+        },
+        "local numeric helpers": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "function local pipeline": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "constant numbers": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "constant strings": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "string lengths": {
+          "wall_ms": 0.2,
+          "cpu_ms": 0.2
+        },
+        "small index names": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "check runtime bodies": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "passes": {
+          "wall_ms": 2.4,
+          "cpu_ms": 2.2
+        },
+        "ordered names": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "name index": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "source descriptors": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "share lazy stubs": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "read site cells": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "configuration": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "function tables": {
+          "wall_ms": 0.3,
+          "cpu_ms": 0.3
+        },
+        "scalar call arguments": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "local slots before call protocol": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "call protocol: facts": {
+          "wall_ms": 0.1,
+          "cpu_ms": 0.1
+        },
+        "call protocol": {
+          "wall_ms": 0.2,
+          "cpu_ms": 0.2
+        },
+        "tier0 creator code cells": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "names, sources, tables": {
+          "wall_ms": 3.9,
+          "cpu_ms": 2.3
+        },
+        "global records": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "function splitting": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "local slots": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "late cleanup": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "landing pads": {
+          "wall_ms": 0.2,
+          "cpu_ms": 0.2
+        },
+        "print": {
+          "wall_ms": 0.5,
+          "cpu_ms": 0.5
+        },
+        "encode": {
+          "wall_ms": 0.3,
+          "cpu_ms": 0.3
+        },
+        "drop module": {
+          "wall_ms": 0.1,
+          "cpu_ms": 0.1
+        },
+        "prune names": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "native TypeScript prepare": {
+          "wall_ms": 30.7,
+          "cpu_ms": 27.0
+        },
+        "Wasmtime compile": {
+          "wall_ms": 5.4,
+          "cpu_ms": 5.4
+        },
+        "native TypeScript serialize": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "load runtime and instantiate": {
+          "wall_ms": 0.6,
+          "cpu_ms": 0.6
+        },
+        "run": {
+          "wall_ms": 569.6,
+          "cpu_ms": 566.8
+        }
+      }
+    },
+    {
+      "binary": "after",
+      "source": "binarytrees-18.ts",
+      "stage": "cold",
+      "phases": {
+        "runtime manifest": {
+          "wall_ms": 0.7,
+          "cpu_ms": 0.7
+        },
+        "native TypeScript check": {
+          "wall_ms": 11.7,
+          "cpu_ms": 11.6
+        },
+        "native TypeScript IR": {
+          "wall_ms": 0.2,
+          "cpu_ms": 0.2
+        },
+        "native scalar replacement": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "tier0 owners": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "native primitive helpers": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "constant numbers": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "constant strings": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "string lengths": {
+          "wall_ms": 0.1,
+          "cpu_ms": 0.1
+        },
+        "ordered names": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "name index": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "source descriptors": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "share lazy stubs": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "read site cells": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "tier0 creator code cells": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "names, sources, tables": {
+          "wall_ms": 0.8,
+          "cpu_ms": 0.6
+        },
+        "global records": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "function splitting": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "local slots": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "late cleanup": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "landing pads": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "print": {
+          "wall_ms": 0.3,
+          "cpu_ms": 0.3
+        },
+        "encode": {
+          "wall_ms": 0.3,
+          "cpu_ms": 0.3
+        },
+        "drop module": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "prune names": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "native TypeScript prepare": {
+          "wall_ms": 17.4,
+          "cpu_ms": 16.2
+        },
+        "Wasmtime compile": {
+          "wall_ms": 5.4,
+          "cpu_ms": 5.3
+        },
+        "native TypeScript serialize": {
+          "wall_ms": 0.0,
+          "cpu_ms": 0.0
+        },
+        "load runtime and instantiate": {
+          "wall_ms": 0.7,
+          "cpu_ms": 0.6
+        },
+        "run": {
+          "wall_ms": 568.7,
+          "cpu_ms": 565.9
+        }
+      }
+    },
+    {
+      "binary": "before",
+      "source": "binarytrees-18.ts",
+      "stage": "cached",
+      "phases": {
+        "load runtime and instantiate": {
+          "wall_ms": 1.1,
+          "cpu_ms": 0.9
+        },
+        "run": {
+          "wall_ms": 618.7,
+          "cpu_ms": 615.2
+        }
+      }
+    },
+    {
+      "binary": "after",
+      "source": "binarytrees-18.ts",
+      "stage": "cached",
+      "phases": {
+        "load runtime and instantiate": {
+          "wall_ms": 1.2,
+          "cpu_ms": 0.9
+        },
+        "run": {
+          "wall_ms": 594.0,
+          "cpu_ms": 590.8
+        }
+      }
+    }
+  ],
+  "verification": [
+    {
+      "source": "target/native-program/binarytrees-6.ts",
+      "before": {
+        "stdout": "stretch tree of depth 7\t check: 255\n64\t trees of depth 4\t check: 1984\n16\t trees of depth 6\t check: 2032\nlong lived tree of depth 6\t check: 127\n",
+        "bytes": 3702,
+        "sha256": "03b71039472a9244fa68f886f50297f71bff909ca34ac70bf0858a7bd3210e0c",
+        "stats": {
+          "path": "/data/ferro-agents/agents/native-ts/target/native-program/verify-before-binarytrees-6.wasm",
+          "bytes": 3702,
+          "functions": 10,
+          "function_body_bytes": 766,
+          "program_functions": 5,
+          "program_body_bytes": 446,
+          "runtime_functions": 5,
+          "runtime_body_bytes": 320,
+          "exports": [
+            "wasi:cli/run@0.2.1#run",
+            "memory"
+          ]
+        }
+      },
+      "after": {
+        "stdout": "stretch tree of depth 7\t check: 255\n64\t trees of depth 4\t check: 1984\n16\t trees of depth 6\t check: 2032\nlong lived tree of depth 6\t check: 127\n",
+        "bytes": 3702,
+        "sha256": "03b71039472a9244fa68f886f50297f71bff909ca34ac70bf0858a7bd3210e0c",
+        "stats": {
+          "path": "/data/ferro-agents/agents/native-ts/target/native-program/verify-after-binarytrees-6.wasm",
+          "bytes": 3702,
+          "functions": 10,
+          "function_body_bytes": 766,
+          "program_functions": 5,
+          "program_body_bytes": 446,
+          "runtime_functions": 5,
+          "runtime_body_bytes": 320,
+          "exports": [
+            "wasi:cli/run@0.2.1#run",
+            "memory"
+          ]
+        }
+      },
+      "identical_wasm": true
+    },
+    {
+      "source": "examples/hybrid.ts",
+      "before": {
+        "stdout": "result: 43\n",
+        "bytes": 2842,
+        "sha256": "5f9f9b83044550f662fab08874eb691325275c6f45c80ebc5f9593fb126c71ca",
+        "stats": {
+          "path": "/data/ferro-agents/agents/native-ts/target/native-program/verify-before-hybrid.wasm",
+          "bytes": 2842,
+          "functions": 6,
+          "function_body_bytes": 379,
+          "program_functions": 2,
+          "program_body_bytes": 74,
+          "runtime_functions": 4,
+          "runtime_body_bytes": 305,
+          "exports": [
+            "wasi:cli/run@0.2.1#run",
+            "memory"
+          ]
+        }
+      },
+      "after": {
+        "stdout": "result: 43\n",
+        "bytes": 2842,
+        "sha256": "5f9f9b83044550f662fab08874eb691325275c6f45c80ebc5f9593fb126c71ca",
+        "stats": {
+          "path": "/data/ferro-agents/agents/native-ts/target/native-program/verify-after-hybrid.wasm",
+          "bytes": 2842,
+          "functions": 6,
+          "function_body_bytes": 379,
+          "program_functions": 2,
+          "program_body_bytes": 74,
+          "runtime_functions": 4,
+          "runtime_body_bytes": 305,
+          "exports": [
+            "wasi:cli/run@0.2.1#run",
+            "memory"
+          ]
+        }
+      },
+      "identical_wasm": true
+    },
+    {
+      "source": "examples/loop.ts",
+      "before": {
+        "stdout": "loop: 100\n",
+        "bytes": 3042,
+        "sha256": "a8f6b514bd697875e37fdc16f183a191baccc9ec19be5672a6b046cfc3504a6b",
+        "stats": {
+          "path": "/data/ferro-agents/agents/native-ts/target/native-program/verify-before-loop.wasm",
+          "bytes": 3042,
+          "functions": 8,
+          "function_body_bytes": 553,
+          "program_functions": 4,
+          "program_body_bytes": 248,
+          "runtime_functions": 4,
+          "runtime_body_bytes": 305,
+          "exports": [
+            "wasi:cli/run@0.2.1#run",
+            "memory"
+          ]
+        }
+      },
+      "after": {
+        "stdout": "loop: 100\n",
+        "bytes": 3042,
+        "sha256": "a8f6b514bd697875e37fdc16f183a191baccc9ec19be5672a6b046cfc3504a6b",
+        "stats": {
+          "path": "/data/ferro-agents/agents/native-ts/target/native-program/verify-after-loop.wasm",
+          "bytes": 3042,
+          "functions": 8,
+          "function_body_bytes": 553,
+          "program_functions": 4,
+          "program_body_bytes": 248,
+          "runtime_functions": 4,
+          "runtime_body_bytes": 305,
+          "exports": [
+            "wasi:cli/run@0.2.1#run",
+            "memory"
+          ]
+        }
+      },
+      "identical_wasm": true
+    },
+    {
+      "source": "examples/navier-stokes.ts",
+      "before": {
+        "error": "error: native TypeScript compilation (use --mode js explicitly for the broader checked mode): bounds proof in addFields: buffer has no proven allocation length\n"
+      },
+      "after": {
+        "error": "error: native TypeScript compilation (use --mode js explicitly for the broader checked mode): bounds proof in addFields: buffer has no proven allocation length\n"
+      }
+    },
+    {
+      "source": "examples/records.ts",
+      "before": {
+        "stdout": "[object Object]\nvalue=12\n",
+        "bytes": 3422,
+        "sha256": "b4e0c8fbd023e39c9c66ce45df548450731adb522da06278b3a3f30398f4cd23",
+        "stats": {
+          "path": "/data/ferro-agents/agents/native-ts/target/native-program/verify-before-records.wasm",
+          "bytes": 3422,
+          "functions": 5,
+          "function_body_bytes": 384,
+          "program_functions": 1,
+          "program_body_bytes": 79,
+          "runtime_functions": 4,
+          "runtime_body_bytes": 305,
+          "exports": [
+            "wasi:cli/run@0.2.1#run",
+            "memory"
+          ]
+        }
+      },
+      "after": {
+        "stdout": "[object Object]\nvalue=12\n",
+        "bytes": 3422,
+        "sha256": "b4e0c8fbd023e39c9c66ce45df548450731adb522da06278b3a3f30398f4cd23",
+        "stats": {
+          "path": "/data/ferro-agents/agents/native-ts/target/native-program/verify-after-records.wasm",
+          "bytes": 3422,
+          "functions": 5,
+          "function_body_bytes": 384,
+          "program_functions": 1,
+          "program_body_bytes": 79,
+          "runtime_functions": 4,
+          "runtime_body_bytes": 305,
+          "exports": [
+            "wasi:cli/run@0.2.1#run",
+            "memory"
+          ]
+        }
+      },
+      "identical_wasm": true
+    },
+    {
+      "source": "examples/retained.ts",
+      "before": {
+        "stdout": "retained: 290\n",
+        "bytes": 3340,
+        "sha256": "ae294e483aa4428f0f63b81fcef33960e984751443dc8ee7911aac4d8b1b0fdb",
+        "stats": {
+          "path": "/data/ferro-agents/agents/native-ts/target/native-program/verify-before-retained.wasm",
+          "bytes": 3340,
+          "functions": 11,
+          "function_body_bytes": 667,
+          "program_functions": 5,
+          "program_body_bytes": 240,
+          "runtime_functions": 6,
+          "runtime_body_bytes": 427,
+          "exports": [
+            "wasi:cli/run@0.2.1#run",
+            "memory"
+          ]
+        }
+      },
+      "after": {
+        "stdout": "retained: 290\n",
+        "bytes": 3340,
+        "sha256": "ae294e483aa4428f0f63b81fcef33960e984751443dc8ee7911aac4d8b1b0fdb",
+        "stats": {
+          "path": "/data/ferro-agents/agents/native-ts/target/native-program/verify-after-retained.wasm",
+          "bytes": 3340,
+          "functions": 11,
+          "function_body_bytes": 667,
+          "program_functions": 5,
+          "program_body_bytes": 240,
+          "runtime_functions": 6,
+          "runtime_body_bytes": 427,
+          "exports": [
+            "wasi:cli/run@0.2.1#run",
+            "memory"
+          ]
+        }
+      },
+      "identical_wasm": true
+    },
+    {
+      "source": "examples/roundtrip.ts",
+      "before": {
+        "stdout": "roundtrip: 86\n",
+        "bytes": 2857,
+        "sha256": "ce86de1dcd8f8e18e1ae7851bdd158b7d1907b3a1fa9abf6aab859d6f2923715",
+        "stats": {
+          "path": "/data/ferro-agents/agents/native-ts/target/native-program/verify-before-roundtrip.wasm",
+          "bytes": 2857,
+          "functions": 6,
+          "function_body_bytes": 385,
+          "program_functions": 2,
+          "program_body_bytes": 80,
+          "runtime_functions": 4,
+          "runtime_body_bytes": 305,
+          "exports": [
+            "wasi:cli/run@0.2.1#run",
+            "memory"
+          ]
+        }
+      },
+      "after": {
+        "stdout": "roundtrip: 86\n",
+        "bytes": 2857,
+        "sha256": "ce86de1dcd8f8e18e1ae7851bdd158b7d1907b3a1fa9abf6aab859d6f2923715",
+        "stats": {
+          "path": "/data/ferro-agents/agents/native-ts/target/native-program/verify-after-roundtrip.wasm",
+          "bytes": 2857,
+          "functions": 6,
+          "function_body_bytes": 385,
+          "program_functions": 2,
+          "program_body_bytes": 80,
+          "runtime_functions": 4,
+          "runtime_body_bytes": 305,
+          "exports": [
+            "wasi:cli/run@0.2.1#run",
+            "memory"
+          ]
+        }
+      },
+      "identical_wasm": true
+    },
+    {
+      "source": "target/native-program/spectral-numeric.ts",
+      "before": {
+        "stdout": "9.708176162111782\n",
+        "bytes": 2616,
+        "sha256": "9465beffb6dd1578042df253562bc61d96fcc74d6a65187b62974dfd4b8ff487",
+        "stats": {
+          "path": "/data/ferro-agents/agents/native-ts/target/native-program/verify-before-spectral-numeric.wasm",
+          "bytes": 2616,
+          "functions": 6,
+          "function_body_bytes": 478,
+          "program_functions": 3,
+          "program_body_bytes": 187,
+          "runtime_functions": 3,
+          "runtime_body_bytes": 291,
+          "exports": [
+            "wasi:cli/run@0.2.1#run",
+            "memory"
+          ]
+        }
+      },
+      "after": {
+        "stdout": "9.708176162111782\n",
+        "bytes": 2616,
+        "sha256": "9465beffb6dd1578042df253562bc61d96fcc74d6a65187b62974dfd4b8ff487",
+        "stats": {
+          "path": "/data/ferro-agents/agents/native-ts/target/native-program/verify-after-spectral-numeric.wasm",
+          "bytes": 2616,
+          "functions": 6,
+          "function_body_bytes": 478,
+          "program_functions": 3,
+          "program_body_bytes": 187,
+          "runtime_functions": 3,
+          "runtime_body_bytes": 291,
+          "exports": [
+            "wasi:cli/run@0.2.1#run",
+            "memory"
+          ]
+        }
+      },
+      "identical_wasm": true
+    },
+    {
+      "source": "target/native-program/generic.js",
+      "before": {
+        "stdout": "45\n",
+        "bytes": 6683,
+        "sha256": "f102a7abecd872d0e46fbcdc0078ad1e7adb006299c6cec6f5da6fe5497e79f1",
+        "stats": {
+          "path": "/data/ferro-agents/agents/native-ts/target/native-program/verify-before-generic.wasm",
+          "bytes": 6683,
+          "functions": 10,
+          "function_body_bytes": 988,
+          "program_functions": 0,
+          "program_body_bytes": 0,
+          "runtime_functions": 10,
+          "runtime_body_bytes": 988,
+          "exports": [
+            "wasi:cli/run@0.2.1#run",
+            "memory"
+          ]
+        }
+      },
+      "after": {
+        "stdout": "45\n",
+        "bytes": 6683,
+        "sha256": "f102a7abecd872d0e46fbcdc0078ad1e7adb006299c6cec6f5da6fe5497e79f1",
+        "stats": {
+          "path": "/data/ferro-agents/agents/native-ts/target/native-program/verify-after-generic.wasm",
+          "bytes": 6683,
+          "functions": 10,
+          "function_body_bytes": 988,
+          "program_functions": 0,
+          "program_body_bytes": 0,
+          "runtime_functions": 10,
+          "runtime_body_bytes": 988,
+          "exports": [
+            "wasi:cli/run@0.2.1#run",
+            "memory"
+          ]
+        }
+      },
+      "identical_wasm": true
+    }
+  ],
+  "example_instruction_checks": [
+    {
+      "binary": "before",
+      "source": "examples/hybrid.ts",
+      "stage": "cold",
+      "median": {
+        "wall_s": 0.0425956139806658,
+        "cpu_s": 0.039931,
+        "rss_kib": 52640,
+        "minflt": 4436,
+        "instructions": 226988259
+      }
+    },
+    {
+      "binary": "after",
+      "source": "examples/hybrid.ts",
+      "stage": "cold",
+      "median": {
+        "wall_s": 0.03391427011229098,
+        "cpu_s": 0.031234,
+        "rss_kib": 45952,
+        "minflt": 3169,
+        "instructions": 176059243
+      }
+    },
+    {
+      "binary": "before",
+      "source": "examples/hybrid.ts",
+      "stage": "cached",
+      "median": {
+        "wall_s": 0.016736458986997604,
+        "cpu_s": 0.013732,
+        "rss_kib": 18324,
+        "minflt": 1488,
+        "instructions": 32552113
+      }
+    },
+    {
+      "binary": "after",
+      "source": "examples/hybrid.ts",
+      "stage": "cached",
+      "median": {
+        "wall_s": 0.016198453959077597,
+        "cpu_s": 0.013373,
+        "rss_kib": 19568,
+        "minflt": 1480,
+        "instructions": 32535869
+      }
+    },
+    {
+      "binary": "before",
+      "source": "examples/loop.ts",
+      "stage": "cold",
+      "median": {
+        "wall_s": 0.05693652108311653,
+        "cpu_s": 0.053862,
+        "rss_kib": 53120,
+        "minflt": 4468,
+        "instructions": 230713352
+      }
+    },
+    {
+      "binary": "after",
+      "source": "examples/loop.ts",
+      "stage": "cold",
+      "median": {
+        "wall_s": 0.05122899799607694,
+        "cpu_s": 0.04775,
+        "rss_kib": 46200,
+        "minflt": 3221,
+        "instructions": 179637245
+      }
+    },
+    {
+      "binary": "before",
+      "source": "examples/loop.ts",
+      "stage": "cached",
+      "median": {
+        "wall_s": 0.01587474998086691,
+        "cpu_s": 0.013187,
+        "rss_kib": 18572,
+        "minflt": 1496,
+        "instructions": 32554637
+      }
+    },
+    {
+      "binary": "after",
+      "source": "examples/loop.ts",
+      "stage": "cached",
+      "median": {
+        "wall_s": 0.015407497994601727,
+        "cpu_s": 0.012828,
+        "rss_kib": 19632,
+        "minflt": 1476,
+        "instructions": 32540404
+      }
+    },
+    {
+      "binary": "before",
+      "source": "examples/records.ts",
+      "stage": "cold",
+      "median": {
+        "wall_s": 0.045791760087013245,
+        "cpu_s": 0.042456,
+        "rss_kib": 52780,
+        "minflt": 4471,
+        "instructions": 231612103
+      }
+    },
+    {
+      "binary": "after",
+      "source": "examples/records.ts",
+      "stage": "cold",
+      "median": {
+        "wall_s": 0.04331651981920004,
+        "cpu_s": 0.040551,
+        "rss_kib": 54832,
+        "minflt": 4434,
+        "instructions": 231627995
+      }
+    },
+    {
+      "binary": "before",
+      "source": "examples/records.ts",
+      "stage": "cached",
+      "median": {
+        "wall_s": 0.0126655800268054,
+        "cpu_s": 0.010339,
+        "rss_kib": 18796,
+        "minflt": 1495,
+        "instructions": 32586662
+      }
+    },
+    {
+      "binary": "after",
+      "source": "examples/records.ts",
+      "stage": "cached",
+      "median": {
+        "wall_s": 0.01202322100289166,
+        "cpu_s": 0.009678,
+        "rss_kib": 20780,
+        "minflt": 1484,
+        "instructions": 32588938
+      }
+    },
+    {
+      "binary": "before",
+      "source": "examples/retained.ts",
+      "stage": "cold",
+      "median": {
+        "wall_s": 0.047202713089063764,
+        "cpu_s": 0.044493,
+        "rss_kib": 53024,
+        "minflt": 4471,
+        "instructions": 248600847
+      }
+    },
+    {
+      "binary": "after",
+      "source": "examples/retained.ts",
+      "stage": "cold",
+      "median": {
+        "wall_s": 0.03775451914407313,
+        "cpu_s": 0.034851,
+        "rss_kib": 46220,
+        "minflt": 3211,
+        "instructions": 197294545
+      }
+    },
+    {
+      "binary": "before",
+      "source": "examples/retained.ts",
+      "stage": "cached",
+      "median": {
+        "wall_s": 0.016835523070767522,
+        "cpu_s": 0.014056,
+        "rss_kib": 18592,
+        "minflt": 1500,
+        "instructions": 32636397
+      }
+    },
+    {
+      "binary": "after",
+      "source": "examples/retained.ts",
+      "stage": "cached",
+      "median": {
+        "wall_s": 0.017228276003152132,
+        "cpu_s": 0.014227,
+        "rss_kib": 19624,
+        "minflt": 1478,
+        "instructions": 32626636
+      }
+    },
+    {
+      "binary": "before",
+      "source": "examples/roundtrip.ts",
+      "stage": "cold",
+      "median": {
+        "wall_s": 0.06205517495982349,
+        "cpu_s": 0.058839,
+        "rss_kib": 52748,
+        "minflt": 4467,
+        "instructions": 227239958
+      }
+    },
+    {
+      "binary": "after",
+      "source": "examples/roundtrip.ts",
+      "stage": "cold",
+      "median": {
+        "wall_s": 0.048175688832998276,
+        "cpu_s": 0.045232,
+        "rss_kib": 46460,
+        "minflt": 3204,
+        "instructions": 176259281
+      }
+    },
+    {
+      "binary": "before",
+      "source": "examples/roundtrip.ts",
+      "stage": "cached",
+      "median": {
+        "wall_s": 0.01628657802939415,
+        "cpu_s": 0.013497,
+        "rss_kib": 18408,
+        "minflt": 1494,
+        "instructions": 32552005
+      }
+    },
+    {
+      "binary": "after",
+      "source": "examples/roundtrip.ts",
+      "stage": "cached",
+      "median": {
+        "wall_s": 0.015699312090873718,
+        "cpu_s": 0.012889,
+        "rss_kib": 19636,
+        "minflt": 1478,
+        "instructions": 32535457
+      }
+    },
+    {
+      "binary": "before",
+      "source": "target/native-program/spectral-numeric.ts",
+      "stage": "cold",
+      "median": {
+        "wall_s": 0.061060267966240644,
+        "cpu_s": 0.057779,
+        "rss_kib": 52836,
+        "minflt": 4462,
+        "instructions": 226807278
+      }
+    },
+    {
+      "binary": "after",
+      "source": "target/native-program/spectral-numeric.ts",
+      "stage": "cold",
+      "median": {
+        "wall_s": 0.05084749613888562,
+        "cpu_s": 0.045746,
+        "rss_kib": 47152,
+        "minflt": 3206,
+        "instructions": 175796986
+      }
+    },
+    {
+      "binary": "before",
+      "source": "target/native-program/spectral-numeric.ts",
+      "stage": "cached",
+      "median": {
+        "wall_s": 0.015858941012993455,
+        "cpu_s": 0.013252,
+        "rss_kib": 18836,
+        "minflt": 1493,
+        "instructions": 32700750
+      }
+    },
+    {
+      "binary": "after",
+      "source": "target/native-program/spectral-numeric.ts",
+      "stage": "cached",
+      "median": {
+        "wall_s": 0.01688903314061463,
+        "cpu_s": 0.014041,
+        "rss_kib": 20584,
+        "minflt": 1475,
+        "instructions": 32692761
+      }
+    }
+  ],
+  "initial_identity": {
+    "build_id": "aecfe36c34a65d3045422150cc258a8836a8ef87110f0178737e92b9b5e37ace",
+    "binary_sha256": "80853ec8e0a34d7aab5dd5705e26a8606fd6ca6b65261a24c664e4f625e91a49",
+    "sources": {
+      "src/units.rs": "131428eb882c5c6995093ced3f350f82cfb0ac87d1000ffaf14590811e191bcb",
+      "src/native_runtime.rs": "b273ac8a18ffdfb0fffd88754f18c3f68c6bd0b2e67d3759d7421e0d4d52820a",
+      "src/lib.rs": "32da3b8a6809228f922fc155355fef3b2faa71e57592ec3df1acaab163045eeb"
+    }
+  },
+  "final_instruction_confirmation": {
+    "binary_sha256": "929bd32ff4a0fc3936cbe6f2c01970638a5842ef1c6aced878618fb5460b109c",
+    "cpu": 20,
+    "method": "No wall measurements; separate perf instructions:u and spawnrss peak/fault samples, ready runtime; three repetitions",
+    "rows": [
+      {
+        "input": 15,
+        "stage": "cold",
+        "median": {
+          "instructions": 1130709172,
+          "rss_kib": 56852,
+          "minflt": 5024
+        },
+        "instructions": [
+          1130709172,
+          1130723105,
+          1130704039
+        ],
+        "rss": [
+          56840,
+          57520,
+          56852
+        ],
+        "faults": [
+          5019,
+          5032,
+          5024
+        ]
+      },
+      {
+        "input": 15,
+        "stage": "cached",
+        "median": {
+          "instructions": 963389511,
+          "rss_kib": 31112,
+          "minflt": 3331
+        },
+        "instructions": [
+          963393494,
+          963384074,
+          963389511
+        ],
+        "rss": [
+          30952,
+          31112,
+          31340
+        ],
+        "faults": [
+          3329,
+          3332,
+          3331
+        ]
+      },
+      {
+        "input": 18,
+        "stage": "cold",
+        "median": {
+          "instructions": 11649859992,
+          "rss_kib": 120716,
+          "minflt": 20897
+        },
+        "instructions": [
+          11649856721,
+          11649859992,
+          11649874081
+        ],
+        "rss": [
+          120764,
+          120612,
+          120716
+        ],
+        "faults": [
+          20899,
+          20897,
+          20896
+        ]
+      },
+      {
+        "input": 18,
+        "stage": "cached",
+        "median": {
+          "instructions": 11482520076,
+          "rss_kib": 94312,
+          "minflt": 19266
+        },
+        "instructions": [
+          11482512079,
+          11482520076,
+          11482530202
+        ],
+        "rss": [
+          95152,
+          94312,
+          94028
+        ],
+        "faults": [
+          19265,
+          19275,
+          19266
+        ]
+      }
+    ]
+  },
+  "runtime_compile": [
+    {
+      "binary": "before",
+      "stage": "runtime compile (full CLI distribution including optional engines)",
+      "median": {
+        "wall_s": 9.351174579933286,
+        "cpu_s": 9.257758,
+        "rss_kib": 235120,
+        "minflt": 74606,
+        "instructions": 69962538443
+      }
+    },
+    {
+      "binary": "after",
+      "stage": "runtime compile (full CLI distribution including optional engines)",
+      "median": {
+        "wall_s": 7.061672497075051,
+        "cpu_s": 7.012251,
+        "rss_kib": 238764,
+        "minflt": 65031,
+        "instructions": 69955976872
+      }
+    }
+  ],
+  "parallel_runtime_compile": {
+    "binary": "/data/ferro-agents/agents/native-ts/target/native-program/ferroscript-after",
+    "rows": [
+      {
+        "threads": 1,
+        "cpus": [
+          15
+        ],
+        "median": {
+          "wall_s": 6.074637881014496,
+          "cpu_s": 6.035589,
+          "rss_kib": 242864,
+          "minflt": 62602,
+          "instructions": 69950256780
+        },
+        "samples": [
+          {
+            "status": "ok",
+            "wall_s": 6.25444626994431,
+            "rss_kib": 239608,
+            "minflt": 61308,
+            "user_s": 6.07989,
+            "sys_s": 0.143355,
+            "cpu_s": 6.223245
+          },
+          {
+            "status": "ok",
+            "wall_s": 6.074637881014496,
+            "rss_kib": 242864,
+            "minflt": 63608,
+            "user_s": 5.897116,
+            "sys_s": 0.138473,
+            "cpu_s": 6.035589
+          },
+          {
+            "status": "ok",
+            "wall_s": 5.97402714099735,
+            "rss_kib": 245952,
+            "minflt": 62602,
+            "user_s": 5.813721,
+            "sys_s": 0.130342,
+            "cpu_s": 5.944063
+          }
+        ],
+        "instructions": [
+          69960358696,
+          69950256780,
+          69948185429
+        ]
+      },
+      {
+        "threads": 2,
+        "cpus": [
+          14,
+          15
+        ],
+        "median": {
+          "wall_s": 3.7794179839547724,
+          "cpu_s": 6.260951,
+          "rss_kib": 265640,
+          "minflt": 84772,
+          "instructions": 69969432412
+        },
+        "samples": [
+          {
+            "status": "ok",
+            "wall_s": 3.7794179839547724,
+            "rss_kib": 268552,
+            "minflt": 84772,
+            "user_s": 6.074859,
+            "sys_s": 0.190009,
+            "cpu_s": 6.264868
+          },
+          {
+            "status": "ok",
+            "wall_s": 3.780683147953823,
+            "rss_kib": 254752,
+            "minflt": 86413,
+            "user_s": 6.078551,
+            "sys_s": 0.1824,
+            "cpu_s": 6.260951
+          },
+          {
+            "status": "ok",
+            "wall_s": 3.660028876969591,
+            "rss_kib": 265640,
+            "minflt": 84337,
+            "user_s": 5.90679,
+            "sys_s": 0.203508,
+            "cpu_s": 6.110298
+          }
+        ],
+        "instructions": [
+          69967288091,
+          69974335873,
+          69969432412
+        ]
+      }
+    ]
+  },
+  "compiler_profiles": {
+    "program": {
+      "raw_percent": {
+        "compiler_symbol_self_percent": 15.059999999999933,
+        "regalloc_symbol_self_percent": 4.829999999999991,
+        "safepoint_symbol_self_percent": 0.43000000000000005,
+        "machine_lowering_symbol_self_percent": 0.6300000000000001
+      },
+      "fraction_of_compiler_symbols": {
+        "regalloc_symbol_self_percent": 0.3207171314741044,
+        "safepoint_symbol_self_percent": 0.02855245683930956,
+        "machine_lowering_symbol_self_percent": 0.041832669322709355
+      },
+      "method": "Leaf symbol self percentages; sum of printed rows >=0.01%. Approximate attribution, excludes common allocators and incompletely symbolized code; not inclusive pass timings. 40 source-cold input-6 CLI processes, ready runtime, CPU20, Rayon1."
+    },
+    "runtime": {
+      "raw_percent": {
+        "compiler_symbol_self_percent": 79.82000000000029,
+        "regalloc_symbol_self_percent": 24.040000000000024,
+        "safepoint_symbol_self_percent": 2.3699999999999997,
+        "machine_lowering_symbol_self_percent": 3.0899999999999976
+      },
+      "fraction_of_compiler_symbols": {
+        "regalloc_symbol_self_percent": 0.30117764971185085,
+        "safepoint_symbol_self_percent": 0.02969180656477062,
+        "machine_lowering_symbol_self_percent": 0.03871210223001737
+      },
+      "method": "Leaf symbol self percentages of 34801 instruction samples; printed rows >=0.01%. Excludes common allocators/unknown symbols. No inclusive pass timing. Full runtime/engine distribution, CPU21, Rayon1."
+    }
+  },
+  "memory_diagnostics": {
+    "allocation_free": [
+      {
+        "binary": "before",
+        "peak_snapshot_kib": {
+          "executable": 10276,
+          "anonymous": 2076,
+          "native modules": 9900,
+          "other files": 2336
+        }
+      },
+      {
+        "binary": "after",
+        "peak_snapshot_kib": {
+          "executable": 10152,
+          "anonymous": 2076,
+          "native modules": 8876,
+          "other files": 2344
+        }
+      }
+    ],
+    "binarytrees_18": [
+      {
+        "binary": "before",
+        "peak_snapshot_kib": {
+          "executable": 10600,
+          "anonymous": 73312,
+          "native modules": 9076,
+          "other files": 2300
+        }
+      },
+      {
+        "binary": "after",
+        "peak_snapshot_kib": {
+          "executable": 10220,
+          "anonymous": 73316,
+          "native modules": 4916,
+          "other files": 2324
+        }
+      }
+    ]
+  },
+  "per_artifact_diagnostic": {
+    "cpu": 14,
+    "threads": 1,
+    "rows": [
+      {
+        "key": "runtime-package-5249d53ed790e06911e91eb97e5029a3ff6756943a19d3bb67bff8966ca51626-v13-script-7ff-d4123b227270d3c3",
+        "wasm_bytes": 1562908,
+        "wall_ms": 4700.6,
+        "cpu_ms": 4674.4
+      },
+      {
+        "key": "entry-full-618d430529c525028bebe611c27e629c3ce21a28e4cbbc393acbf39d57887220",
+        "wasm_bytes": 528,
+        "wall_ms": 1.2,
+        "cpu_ms": 1.2
+      },
+      {
+        "key": "entry-quick-4518a1edd63eb3cd8ee85b3b5eee393633a6625b66885b51b751106f71cedfcd-618d430529c525028bebe611c27e629c3ce21a28e4cbbc393acbf39d57887220",
+        "wasm_bytes": 528,
+        "wall_ms": 0.5,
+        "cpu_ms": 0.5
+      },
+      {
+        "key": "shell-runtime-package-5249d53ed790e06911e91eb97e5029a3ff6756943a19d3bb67bff8966ca51626-v13-script-7ff",
+        "wasm_bytes": 4420,
+        "wall_ms": 6.4,
+        "cpu_ms": 6.4
+      },
+      {
+        "key": "engine-regex-2e9653c6690f4d68c18c6d3c96efaaa955e4032c7d55312f6827240ff4945b3b",
+        "wasm_bytes": 350163,
+        "wall_ms": 279.5,
+        "cpu_ms": 278.0
+      },
+      {
+        "key": "engine-normalizer-bc56360e2b790144047eba9ada6f46754bb192835833765ca8f684f65102ea3d",
+        "wasm_bytes": 122850,
+        "wall_ms": 39.1,
+        "cpu_ms": 38.9
+      },
+      {
+        "key": "engine-Temporal-06e8586cf34ccd87d1cf799cd93c25fe09a39662fc940b36a769e537afda38e8",
+        "wasm_bytes": 295384,
+        "wall_ms": 403.7,
+        "cpu_ms": 392.9
+      },
+      {
+        "key": "engine-Intl-1a4166f191aed9764b557c665d3fc3dca71b32aac24181ffa4399de64439759e",
+        "wasm_bytes": 345961,
+        "wall_ms": 497.2,
+        "cpu_ms": 494.5
+      },
+      {
+        "key": "compatibility",
+        "wasm_bytes": 8,
+        "wall_ms": 0.1,
+        "cpu_ms": 0.1
+      }
+    ],
+    "identity": {
+      "build_id": "5249d53ed790e06911e91eb97e5029a3ff6756943a19d3bb67bff8966ca51626",
+      "binary_sha256": "4c86d3951258f2a7b3ba1814ed077cda287cec4d727866aaf70fdafa3e903011",
+      "sources": {
+        "src/units.rs": "131428eb882c5c6995093ced3f350f82cfb0ac87d1000ffaf14590811e191bcb",
+        "src/native_runtime.rs": "b273ac8a18ffdfb0fffd88754f18c3f68c6bd0b2e67d3759d7421e0d4d52820a",
+        "src/lib.rs": "32da3b8a6809228f922fc155355fef3b2faa71e57592ec3df1acaab163045eeb",
+        "src/precompiled.rs": "b4f32dbe7d70badd507bb44e632ecf155323ef27103e42b9627452a2e7d04d05"
+      }
+    },
+    "production_change": false,
+    "method": "Local timings::time around precompiled::publish compile_module_serialized; hooks removed before handoff. Initial RSS concern also persisted with the byte-identical original binary, so no causal attribution to hooks.",
+    "patch": "diff --git a/src/precompiled.rs b/src/precompiled.rs\nindex ff47d9aa..1aaee1c8 100644\n--- a/src/precompiled.rs\n+++ b/src/precompiled.rs\n@@ -509,9 +509,12 @@ pub(crate) fn publish(\n         .wasm_binary(wasm, None)\n         .map_err(|e| anyhow::anyhow!(\"{e:#}\"))?\n         .ferroscript_quick(quick);\n-    let native = builder\n-        .compile_module_serialized()\n-        .map_err(|e| anyhow::anyhow!(\"{e:#}\"))?;\n+    if crate::timings::enabled() {\n+        eprintln!(\"[timings] precompile artifact: {key} ({} Wasm bytes)\", wasm.len());\n+    }\n+    let native = crate::timings::time(\"precompile Wasmtime + serialize\", || {\n+        builder.compile_module_serialized()\n+    }).map_err(|e| anyhow::anyhow!(\"{e:#}\"))?;\n     files.write(&name, &native)?;\n     let candidates = index.entry(key.to_owned()).or_default();\n     if !candidates.contains(&name) {\n"
+  },
+  "reference_comparison": {
+    "code_commit": "47bbd61a",
+    "binary": {
+      "path": "/data/ferro-agents/agents/native-ts/target/release/ferroscript",
+      "sha256": "80853ec8e0a34d7aab5dd5705e26a8606fd6ca6b65261a24c664e4f625e91a49"
+    },
+    "cpu": 14,
+    "instruction_cpu": 20,
+    "repetitions": 3,
+    "harness_sha256": "2492281e4cd66cfe4a38a402b2620f3b18172e6d72ed01af0b8c371fb61ca95a",
+    "cache_policy": "fresh process; runtime cache retained; script/native-unit caches cleared before each Ferro invocation",
+    "note": "One output-checked cohort; host load 50\u201380. Final entry-preserving follow-up has identical baseline Wasm and flat cached instructions.",
+    "rows": [
+      {
+        "engine": "ferro-native",
+        "input": "15",
+        "median": {
+          "wall_s": 0.12981562316417694,
+          "rss_kib": 57192,
+          "minflt": 5039,
+          "user_s": 0.103072,
+          "sys_s": 0.020842,
+          "cpu_s": 0.125285
+        },
+        "instructions": 1130366272
+      },
+      {
+        "engine": "ferro-ts-hints",
+        "input": "15",
+        "median": {
+          "wall_s": 1.868120969971642,
+          "rss_kib": 81996,
+          "minflt": 9520,
+          "user_s": 0.846767,
+          "sys_s": 0.037967,
+          "cpu_s": 0.887433
+        },
+        "instructions": 10414765152
+      },
+      {
+        "engine": "ferro-js",
+        "input": "15",
+        "median": {
+          "wall_s": 1.4826028600800782,
+          "rss_kib": 83540,
+          "minflt": 10999,
+          "user_s": 0.832968,
+          "sys_s": 0.048292,
+          "cpu_s": 0.885072
+        },
+        "instructions": 10648022921
+      },
+      {
+        "engine": "quickjs-ng",
+        "input": "15",
+        "median": {
+          "wall_s": 1.4115182650275528,
+          "rss_kib": 32036,
+          "minflt": 7558,
+          "user_s": 1.374854,
+          "sys_s": 0.026734,
+          "cpu_s": 1.398625
+        },
+        "instructions": 13718551429
+      },
+      {
+        "engine": "deno",
+        "input": "15",
+        "median": {
+          "wall_s": 0.2196918639820069,
+          "rss_kib": 105784,
+          "minflt": 11278,
+          "user_s": 0.149439,
+          "sys_s": 0.044748,
+          "cpu_s": 0.194005
+        },
+        "instructions": 1331129864
+      },
+      {
+        "engine": "ferro-native",
+        "input": "18",
+        "median": {
+          "wall_s": 0.6516268979758024,
+          "rss_kib": 121148,
+          "minflt": 20971,
+          "user_s": 0.597232,
+          "sys_s": 0.045647,
+          "cpu_s": 0.646002
+        },
+        "instructions": 11649533353
+      },
+      {
+        "engine": "ferro-ts-hints",
+        "input": "18",
+        "median": {
+          "wall_s": 5.6283556669950485,
+          "rss_kib": 268660,
+          "minflt": 56515,
+          "user_s": 5.484591,
+          "sys_s": 0.125426,
+          "cpu_s": 5.602047
+        },
+        "instructions": 111057854272
+      },
+      {
+        "engine": "ferro-js",
+        "input": "18",
+        "median": {
+          "wall_s": 5.808354347012937,
+          "rss_kib": 278916,
+          "minflt": 59868,
+          "user_s": 5.623612,
+          "sys_s": 0.148024,
+          "cpu_s": 5.776678
+        },
+        "instructions": 114322236134
+      },
+      {
+        "engine": "quickjs-ng",
+        "input": "18",
+        "median": {
+          "wall_s": 14.603546353057027,
+          "rss_kib": 265528,
+          "minflt": 65933,
+          "user_s": 13.842447,
+          "sys_s": 0.154306,
+          "cpu_s": 13.996586
+        },
+        "instructions": 145159194844
+      },
+      {
+        "engine": "deno",
+        "input": "18",
+        "median": {
+          "wall_s": 0.828510969877243,
+          "rss_kib": 275460,
+          "minflt": 54221,
+          "user_s": 0.66226,
+          "sys_s": 0.137658,
+          "cpu_s": 0.801517
+        },
+        "instructions": 11217266503
+      }
+    ]
+  },
+  "baseline_instruction_confirmation": {
+    "binary_sha256": "d3c88c2a3b103ad66382e4f5f361b85e27e1da73608963a4e5156cb7421c4229",
+    "cpu": 20,
+    "method": "No wall measurements; separate perf instructions:u and spawnrss peak/fault samples, ready runtime; three repetitions",
+    "rows": [
+      {
+        "input": 15,
+        "stage": "cold",
+        "median": {
+          "instructions": 1181470456,
+          "rss_kib": 66508,
+          "minflt": 6237
+        },
+        "instructions": [
+          1181470456,
+          1181459875,
+          1181501774
+        ],
+        "rss": [
+          66532,
+          66080,
+          66508
+        ],
+        "faults": [
+          6251,
+          6237,
+          6220
+        ]
+      },
+      {
+        "input": 15,
+        "stage": "cached",
+        "median": {
+          "instructions": 963393258,
+          "rss_kib": 32172,
+          "minflt": 3346
+        },
+        "instructions": [
+          963393258,
+          963382770,
+          963395556
+        ],
+        "rss": [
+          32172,
+          31888,
+          32452
+        ],
+        "faults": [
+          3346,
+          3345,
+          3347
+        ]
+      },
+      {
+        "input": 18,
+        "stage": "cold",
+        "median": {
+          "instructions": 11700633817,
+          "rss_kib": 130604,
+          "minflt": 22243
+        },
+        "instructions": [
+          11700633817,
+          11700615966,
+          11700705678
+        ],
+        "rss": [
+          130604,
+          130360,
+          130824
+        ],
+        "faults": [
+          22243,
+          22152,
+          22255
+        ]
+      },
+      {
+        "input": 18,
+        "stage": "cached",
+        "median": {
+          "instructions": 11482517465,
+          "rss_kib": 95916,
+          "minflt": 19281
+        },
+        "instructions": [
+          11482517465,
+          11482508062,
+          11482525547
+        ],
+        "rss": [
+          95656,
+          95916,
+          95928
+        ],
+        "faults": [
+          19273,
+          19291,
+          19281
+        ]
+      }
+    ]
+  },
+  "memory_confirmation": {
+    "cpu": 21,
+    "rows": [
+      {
+        "binary": "before",
+        "input": 15,
+        "stage": "cold",
+        "median": {
+          "rss_kib": 60076,
+          "minflt": 6276
+        },
+        "samples": [
+          {
+            "rss_kib": 59984,
+            "minflt": 6273
+          },
+          {
+            "rss_kib": 60108,
+            "minflt": 6276
+          },
+          {
+            "rss_kib": 60076,
+            "minflt": 6302
+          }
+        ]
+      },
+      {
+        "binary": "after",
+        "input": 15,
+        "stage": "cold",
+        "median": {
+          "rss_kib": 52508,
+          "minflt": 5065
+        },
+        "samples": [
+          {
+            "rss_kib": 52088,
+            "minflt": 5060
+          },
+          {
+            "rss_kib": 52508,
+            "minflt": 5065
+          },
+          {
+            "rss_kib": 52820,
+            "minflt": 5069
+          }
+        ]
+      },
+      {
+        "binary": "before",
+        "input": 15,
+        "stage": "cached",
+        "median": {
+          "rss_kib": 26208,
+          "minflt": 3376
+        },
+        "samples": [
+          {
+            "rss_kib": 26208,
+            "minflt": 3378
+          },
+          {
+            "rss_kib": 26028,
+            "minflt": 3376
+          },
+          {
+            "rss_kib": 26220,
+            "minflt": 3376
+          }
+        ]
+      },
+      {
+        "binary": "after",
+        "input": 15,
+        "stage": "cached",
+        "median": {
+          "rss_kib": 26776,
+          "minflt": 3369
+        },
+        "samples": [
+          {
+            "rss_kib": 26776,
+            "minflt": 3369
+          },
+          {
+            "rss_kib": 26868,
+            "minflt": 3376
+          },
+          {
+            "rss_kib": 26480,
+            "minflt": 3365
+          }
+        ]
+      },
+      {
+        "binary": "before",
+        "input": 18,
+        "stage": "cold",
+        "median": {
+          "rss_kib": 123636,
+          "minflt": 22311
+        },
+        "samples": [
+          {
+            "rss_kib": 122276,
+            "minflt": 22362
+          },
+          {
+            "rss_kib": 124596,
+            "minflt": 22311
+          },
+          {
+            "rss_kib": 123636,
+            "minflt": 22269
+          }
+        ]
+      },
+      {
+        "binary": "after",
+        "input": 18,
+        "stage": "cold",
+        "median": {
+          "rss_kib": 116708,
+          "minflt": 20955
+        },
+        "samples": [
+          {
+            "rss_kib": 116772,
+            "minflt": 20956
+          },
+          {
+            "rss_kib": 116316,
+            "minflt": 20951
+          },
+          {
+            "rss_kib": 116708,
+            "minflt": 20955
+          }
+        ]
+      },
+      {
+        "binary": "before",
+        "input": 18,
+        "stage": "cached",
+        "median": {
+          "rss_kib": 89660,
+          "minflt": 19314
+        },
+        "samples": [
+          {
+            "rss_kib": 89780,
+            "minflt": 19315
+          },
+          {
+            "rss_kib": 89524,
+            "minflt": 19314
+          },
+          {
+            "rss_kib": 89660,
+            "minflt": 19309
+          }
+        ]
+      },
+      {
+        "binary": "after",
+        "input": 18,
+        "stage": "cached",
+        "median": {
+          "rss_kib": 90592,
+          "minflt": 19305
+        },
+        "samples": [
+          {
+            "rss_kib": 90640,
+            "minflt": 19305
+          },
+          {
+            "rss_kib": 90592,
+            "minflt": 19306
+          },
+          {
+            "rss_kib": 90432,
+            "minflt": 19303
+          }
+        ]
+      }
+    ],
+    "method": "No wall timing; alternating labels, source cold with ready runtime, independent spawnrss peak/fault samples"
+  },
+  "earlier_memory_cohort": {
+    "cpu": 21,
+    "rows": [
+      {
+        "binary": "before",
+        "input": 15,
+        "stage": "cold",
+        "median": {
+          "rss_kib": 58156,
+          "minflt": 6302
+        },
+        "samples": [
+          {
+            "rss_kib": 58156,
+            "minflt": 6302
+          },
+          {
+            "rss_kib": 58056,
+            "minflt": 6272
+          },
+          {
+            "rss_kib": 58280,
+            "minflt": 6310
+          }
+        ]
+      },
+      {
+        "binary": "after",
+        "input": 15,
+        "stage": "cold",
+        "median": {
+          "rss_kib": 58076,
+          "minflt": 4986
+        },
+        "samples": [
+          {
+            "rss_kib": 55928,
+            "minflt": 4963
+          },
+          {
+            "rss_kib": 58076,
+            "minflt": 4997
+          },
+          {
+            "rss_kib": 58528,
+            "minflt": 4986
+          }
+        ]
+      },
+      {
+        "binary": "before",
+        "input": 15,
+        "stage": "cached",
+        "median": {
+          "rss_kib": 25716,
+          "minflt": 3377
+        },
+        "samples": [
+          {
+            "rss_kib": 25928,
+            "minflt": 3378
+          },
+          {
+            "rss_kib": 25364,
+            "minflt": 3372
+          },
+          {
+            "rss_kib": 25716,
+            "minflt": 3377
+          }
+        ]
+      },
+      {
+        "binary": "after",
+        "input": 15,
+        "stage": "cached",
+        "median": {
+          "rss_kib": 31800,
+          "minflt": 3352
+        },
+        "samples": [
+          {
+            "rss_kib": 31800,
+            "minflt": 3352
+          },
+          {
+            "rss_kib": 31952,
+            "minflt": 3353
+          },
+          {
+            "rss_kib": 31656,
+            "minflt": 3344
+          }
+        ]
+      },
+      {
+        "binary": "before",
+        "input": 18,
+        "stage": "cold",
+        "median": {
+          "rss_kib": 122276,
+          "minflt": 22300
+        },
+        "samples": [
+          {
+            "rss_kib": 121812,
+            "minflt": 22219
+          },
+          {
+            "rss_kib": 122276,
+            "minflt": 22300
+          },
+          {
+            "rss_kib": 122516,
+            "minflt": 22322
+          }
+        ]
+      },
+      {
+        "binary": "after",
+        "input": 18,
+        "stage": "cold",
+        "median": {
+          "rss_kib": 122072,
+          "minflt": 20978
+        },
+        "samples": [
+          {
+            "rss_kib": 121460,
+            "minflt": 20955
+          },
+          {
+            "rss_kib": 122340,
+            "minflt": 20984
+          },
+          {
+            "rss_kib": 122072,
+            "minflt": 20978
+          }
+        ]
+      },
+      {
+        "binary": "before",
+        "input": 18,
+        "stage": "cached",
+        "median": {
+          "rss_kib": 89292,
+          "minflt": 19312
+        },
+        "samples": [
+          {
+            "rss_kib": 89592,
+            "minflt": 19313
+          },
+          {
+            "rss_kib": 89240,
+            "minflt": 19312
+          },
+          {
+            "rss_kib": 89292,
+            "minflt": 19312
+          }
+        ]
+      },
+      {
+        "binary": "after",
+        "input": 18,
+        "stage": "cached",
+        "median": {
+          "rss_kib": 95036,
+          "minflt": 19244
+        },
+        "samples": [
+          {
+            "rss_kib": 95316,
+            "minflt": 19279
+          },
+          {
+            "rss_kib": 95036,
+            "minflt": 19241
+          },
+          {
+            "rss_kib": 94900,
+            "minflt": 19244
+          }
+        ]
+      }
+    ],
+    "method": "No wall timing; alternating labels, source cold with ready runtime, independent spawnrss peak/fault samples"
+  },
+  "host_code_sizes": [
+    {
+      "binary": "before",
+      "file_bytes": 89573440,
+      "sections": {
+        ".rela.dyn": 3552,
+        ".rodata": 16804960,
+        ".text": 44127920
+      }
+    },
+    {
+      "binary": "after",
+      "file_bytes": 89581696,
+      "sections": {
+        ".rela.dyn": 3552,
+        ".rodata": 16805600,
+        ".text": 44133424
+      }
+    }
+  ],
+  "native_code_sizes": [
+    {
+      "binary": "before",
+      "serialized_bytes": 26656,
+      "text_bytes": 12288
+    },
+    {
+      "binary": "after",
+      "serialized_bytes": 26656,
+      "text_bytes": 12288
+    }
+  ],
+  "verified_build_profiles": {
+    "cranelift_codegen": {
+      "opt_level": "2",
+      "debuginfo": 0,
+      "debug_assertions": true,
+      "overflow_checks": true,
+      "test": false
+    },
+    "tsrs_checker": {
+      "opt_level": "2",
+      "debuginfo": 0,
+      "debug_assertions": true,
+      "overflow_checks": true,
+      "test": false
+    },
+    "wasmtime": {
+      "opt_level": "2",
+      "debuginfo": 0,
+      "debug_assertions": true,
+      "overflow_checks": true,
+      "test": false
+    },
+    "jawsm": {
+      "opt_level": "0",
+      "debuginfo": 0,
+      "debug_assertions": true,
+      "overflow_checks": true,
+      "test": false
+    },
+    "ferroscript": {
+      "opt_level": "3",
+      "debuginfo": 0,
+      "debug_assertions": true,
+      "overflow_checks": true,
+      "test": false
+    }
+  }
+}
