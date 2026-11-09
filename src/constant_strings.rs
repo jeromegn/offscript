@@ -200,10 +200,12 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
             if local.get $text return end
         end
     "#)));
-    // Empty templates can reuse the flat primitive already rooted for literal
-    // conversion. Keep the ordinary constructor and bootstrap paths unchanged.
-    let template = module.get_function("fs_template_concat").unwrap().body.clone();
-    empty_template_results(module, &template);
+    // Empty application results share the existing flat primitive. Keep
+    // bootstrap construction and temporary placeholders on their old paths.
+    for name in ["fs_template_concat", "fs_string_substring", "fs_json_slice"] {
+        let body = module.get_function(name).unwrap().body.clone();
+        empty_template_results(module, &body);
+    }
     // Converting a literal to the dynamic primitive representation must not
     // create a fresh pair of GC objects for common punctuation/empty strings.
     // The existing character pool covers these without a growing literal cache.
@@ -333,7 +335,7 @@ fn memory_write(module: &mut WatModule) {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn empty_templates_reuse_the_existing_primitive_pool() {
+    fn empty_results_reuse_the_existing_primitive_pool() {
         for optimize_strings in [false, true] {
             let artifact = crate::compile_javascript_with_options("", crate::JavascriptOptions {
                 optimize_strings, ..Default::default()
@@ -341,6 +343,15 @@ mod tests {
             let mut wat = artifact.wat;
             wat.insert_str(wat.rfind(')').unwrap(), r#"
                 (global $test_parts (ref $JSArgs) (array.new_fixed $JSArgs 0))
+                (global $test_text (ref $String)
+                    (struct.new $String (array.new_fixed $StringBytes 1 (i32.const 97))
+                        (i32.const 536870912) (i32.const 1)))
+                (func (export "json_empty") (result i32)
+                    i32.const 0 i32.const 0 i32.const 0 i32.const 0 call $fs_json_slice
+                    i32.const 0 i32.const 0 i32.const 0 i32.const 0 call $fs_json_slice ref.eq)
+                (func (export "substring_empty") (result i32)
+                    global.get $test_text i32.const 0 i32.const 0 call $fs_string_substring
+                    global.get $test_text i32.const 0 i32.const 0 call $fs_string_substring ref.eq)
                 (func (export "empty") (result i32)
                     global.get $test_parts call $fs_template_concat
                     global.get $test_parts call $fs_template_concat ref.eq)
@@ -348,13 +359,15 @@ mod tests {
             let engine = crate::host::engine(false).unwrap();
             let module = wasmtime::Module::new(&engine, crate::benchmark::instrument_allocations(&wat)).unwrap();
             let (mut store, instance) = crate::host::initialize(&engine, &module, false).unwrap();
-            let empty = instance.get_typed_func::<(), i32>(&mut store, "empty").unwrap();
             let counter = instance.get_global(&mut store, "ferroscript.allocations").unwrap();
-            for _ in 0..3 {
-                let before = counter.get(&mut store).i64().unwrap();
-                assert_eq!(empty.call(&mut store, ()).unwrap(), i32::from(optimize_strings));
-                assert_eq!(counter.get(&mut store).i64().unwrap() - before, if optimize_strings { 0 } else { 2 });
-                store.gc(None).unwrap();
+            for name in ["empty", "json_empty", "substring_empty"] {
+                let empty = instance.get_typed_func::<(), i32>(&mut store, name).unwrap();
+                for _ in 0..3 {
+                    let before = counter.get(&mut store).i64().unwrap();
+                    assert_eq!(empty.call(&mut store, ()).unwrap(), i32::from(optimize_strings));
+                    assert_eq!(counter.get(&mut store).i64().unwrap() - before, if optimize_strings { 0 } else { 2 });
+                    store.gc(None).unwrap();
+                }
             }
         }
     }

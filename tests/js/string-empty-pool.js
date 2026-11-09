@@ -20,6 +20,18 @@ for (var i = 0; i < 100; i++) {
         eq(JSON.stringify(empty), '""', 'JSON');
     }
 }
+// Appends from shared empties must never grant them mutable spare capacity.
+for (var unit of ['x', '\u00e9', '\u0100', '\ud800']) {
+    var fromSlice = 'abc'.slice(9);
+    var fromJoin = [].join();
+    var appended = fromSlice + unit;
+    var other = fromJoin + unit + unit;
+    eq(appended, unit, 'append from empty');
+    eq(other, unit.repeat(2), 'independent empty append');
+    eq(fromSlice, '', 'empty slice survives append');
+    eq(fromJoin, '', 'empty join survives append');
+    eq(saved, '', 'saved empty survives append');
+}
 var first = new String(saved);
 var second = new String('abc'.slice(8));
 eq(first === second, false, 'boxed identity');
