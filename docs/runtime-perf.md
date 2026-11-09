@@ -925,3 +925,13 @@ three, ready runtime, CPUs 20–29) save 33.9–34.1 instructions per constructi
 Four unchanged-entry controls move by <=0.07 instructions/call. Four bound-call
 and construction JS variants pass. No allocation, retained root or layout change.
 See docs/runtime-calls.md for receipts and the baseline identity correction.
+
+## Call lane: skip selected bound wrappers' context setup
+
+Selected small-prefix wrappers now take their own call-depth level and forward
+through each target's frontend. The wrapper observes no execution context;
+ordinary, generic and constructor entries retain one budget level per wrapper.
+Three-sample fixed drivers save 61–68 instructions/call, 124 through two bind
+layers, and another 59 per construction. Method and wide-prefix controls are
+flat. Twelve default/unoptimized regression variants pass, including repeated
+stack overflows and recovery. No extra JS object field, allocation or root.

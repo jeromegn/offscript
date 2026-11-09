@@ -6,7 +6,8 @@ preserving both lane reports. No Test262 runs. Scratch, inputs and receipts:
 
 | Change | Isolated instructions saved | Memory effect |
 | --- | ---: | --- |
-| Bound constructor handoff before reading its record | 33.9–34.1 per construction | No layout, cache or allocation change |
+| 06f63b79: constructor handoff before reading its record | 33.9–34.1 per construction | No layout, cache or allocation change |
+| Selected bound wrappers own only their call-depth level | 61–68 per call; 59 per construction | No new object field, allocation or retained root |
 
 ## Cost and validation
 
@@ -39,10 +40,39 @@ controls differ by at most 0.07 instructions/call. Four focused bound-call and
 construction variants pass (default and unoptimized). An initial underscore
 filter selected zero cases; the corrected hyphen filter ran all four.
 
+## Bound execution context
+
+Only the wrappers already selected for scalar forwarding gain PLAIN/AGNOSTIC
+flags. A counted entry holds one budget level across the forwarding call and
+returns it normally; existing caller landing pads restore it on exceptions.
+The generic ABI has the same prologue, including vector fallback. A reserved
+budget local prevents automatic double counting. Target dispatch still handles
+current_function, home object, strictness, receiver conversion and realm entry.
+Wide prefixes and zero-prefix arguments observers keep their original entry.
+
+200,000 calls; same precompilation, CPU and three-sample protocol as above.
+`calls7-boundcall-before` (deduplicated constructor lookup) versus
+`calls7-boundcall-context`:
+
+| Driver | Before M | After M | Saved/outer call |
+| --- | ---: | ---: | ---: |
+| Bound, no prefix | 177.397 | 164.999 | 61.99 |
+| Bound, one prefix | 179.203 | 166.808 | 61.97 |
+| Bound, four prefixes | 176.813 | 164.614 | 60.99 |
+| Arguments observer | 337.406 | 325.002 | 62.02 |
+| Generic/wide actual list | 348.890 | 335.346 | 67.72 |
+| Two bind layers | 234.829 | 210.019 | 124.05 |
+| Wide prefix control | 298.757 | 298.761 | -0.02 |
+| Method control | 160.796 | 160.799 | -0.01 |
+
+Construction drivers save another approximately 59 instructions per selected
+wrapper; unchanged entries remain flat. Twelve default/unoptimized JS variants
+pass, covering arguments aliasing and snapshots, strict/sloppy/arrow receivers,
+wide lists, construction, exceptions and repeated stack overflows with recovery.
+
 ## Next work
 
-The complete isolated matrix is running. Next trial: selected bound wrappers
-avoid execution-context setup while retaining their own call-depth level; their
-targets keep full context dispatch when needed. Final release, Zoo, page,
-preparation and startup checks follow the batch. Numeric argument boxes, scalar
-ABI spills and the QuickJS startup/RSS/fault gap remain.
+Final matrix, release, Zoo, preparation/page/startup and filtered tier 0 checks
+are in progress. Numeric argument boxes, scalar ABI spills and the QuickJS
+startup/RSS/fault gap remain. Metadata reuse needs an aliasing proof: derived
+super() mutates current_constructor, so unrestricted sharing is unsafe.

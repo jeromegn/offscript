@@ -540,7 +540,15 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>, program: Option
     module.add_function(frontend_named("fs_call_scalar_this", false));
     module.add_function(call_entry());
     if module.get_function("BoundFunction_scalar_invoke").is_some() {
-        module.add_function(bound_entry());
+        let forward = bound_entry();
+        let mut entry = forward.clone();
+        entry.name = BOUND_ENTRY.into();
+        counted_bound_entry(&mut entry, BOUND_FORWARD);
+        module.add_function(entry);
+        module.add_function(forward);
+        // The legacy JSArgs ABI takes the same one level as the scalar entry.
+        // Its forwarding body still gives the actual target its own context.
+        counted_bound_entry(module.get_function_mut("BoundFunction_scalar_invoke").unwrap(), "BoundFunction_invoke");
         module.add_function(bound_construct_entry());
         module.globals.insert(BOUND_CONSTRUCT_REF.into(), tarnik_ast::Global {
             name: BOUND_CONSTRUCT_REF.into(), ty: T::r#ref(SIGNATURE), mutable: false,
@@ -720,16 +728,32 @@ fn frontend_named(name: &str, missing: bool) -> WatFunction {
 }
 
 /// Small bound calls and constructions concatenate arguments in the scalar ABI.
-/// The existing explicit frontend still owns the bound function's execution
-/// context and call-depth budget. Construction preserves the receiver and
+/// Selected wrappers take their call-depth level in their own entry; each
+/// target's frontend owns its execution context. Construction preserves the receiver and
 /// substitutes new.target at each bind layer; wider lists retain the original
 /// implementation and overflow check.
 const BOUND_ENTRY: &str = "fs_scalar_bound_invoke";
+const BOUND_FORWARD: &str = "fs_scalar_bound_forward";
 const BOUND_CONSTRUCT: &str = "fs_scalar_bound_construct";
 const BOUND_CONSTRUCT_REF: &str = "$fs_scalar_bound_construct_ref";
 
+/// A selected bound wrapper observes none of the caller's execution context.
+/// Keep its call-depth level live across forwarding, as the ordinary protocol
+/// does, and let the target's frontend install any context it observes. Shared
+/// forwarding keeps allocation and constructor branches out of this wrapper.
+fn counted_bound_entry(function: &mut WatFunction, forward: &str) {
+    const LEVEL: &str = "$fs_frame_budget";
+    function.locals.clear();
+    function.locals_counters.clear();
+    function.add_local_exact(LEVEL, T::I32);
+    let mut body = vec![W::call("$fs_call_enter"), W::local_set(LEVEL)];
+    body.extend(function.params.iter().map(|(name, _)| W::local_get(name.as_ref().unwrap())));
+    body.extend([W::call(format!("${forward}")), W::local_get(LEVEL), W::call("$fs_call_leave")]);
+    function.set_body(body);
+}
+
 fn bound_entry() -> WatFunction {
-    let mut function = WatFunction::new(BOUND_ENTRY);
+    let mut function = WatFunction::new(BOUND_FORWARD);
     function.add_param("$scope", &T::r#ref("$Scope"));
     function.add_param("$this", &T::Anyref);
     scalar_params(&mut function);

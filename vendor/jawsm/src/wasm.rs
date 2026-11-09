@@ -16938,6 +16938,12 @@ pub fn generate_module() -> WatModule {
             // bind time, using the target's immutable protocol marker.
             if bound_count > 4 || (bound_count == 0 && target.strict & 32 == 0) {
                 result.func = BoundFunction_invoke;
+            } else {
+                // This selected wrapper forwards through the target's own
+                // frontend and never observes the execution context. Both
+                // of its ABIs take their call-depth level in their prologue
+                // (src/call_arguments.rs), including the vector fallback.
+                result.strict = result.strict | 96;
             }
             result.builtin = 1 | 8 | 16 | (target.builtin & 2);
             result.own_prototype = target.own_prototype;
