@@ -234,3 +234,34 @@ shared host): Richards +1.20%, DeltaBlue +0.36%, Crypto +3.74%, Raytrace 0%,
 Navier-Stokes +3.63%, Splay -0.32%, SplayLatency +2.13%. Page peak RSS repeated
 at 64.61/65.04 MiB; no general resident-memory reduction is claimed.
 CLI page vs QuickJS-NG: 169/226 ms, 63.8/35.1 MiB, 11,388/8,680 faults (five runs, same quiet-core lock).
+
+## Typed-array and indexed-element batch
+
+Family baseline 381d8098; release CLI `5fce7cd55135952f`, frozen main `7093ff1356d68339`.
+Same-host-profile, ready-runtime/ready-unit fixed work: **249.047719→242.929144G (-2.457%)**.
+Release matrix vs frozen main: **265.814629→241.109979G (-9.294%)**, including inherited work.
+
+| Commit | Change | Isolated matrix effect |
+| --- | --- | ---: |
+| ab86f152 | fuse boxed linear typed stores | -0.276% |
+| 563bc3c5 | Wasm ToUint8Clamp | -0.085% |
+| ed02be25 | fuse linear Int16/Uint16 Number loads/stores | -1.186% |
+| 276f2b7d | Object-first boxed stores | -0.068% |
+| b7e3b9d7 | Object-first boxed reads | -0.860% |
+
+All 20 fixed-work outputs match. Loop/release native code matches for 9 distributed and 44 private-cache objects.
+All 9 distributed native images remain at 10,928,128 text / 15,498,384 cwasm bytes; core Wasm +644 bytes.
+No new guest allocations, copies, caches or roots. No resident-memory reduction established.
+Dispatch tradeoff: Array read/store micros each +1.06%; aggregate wins concentrate in Mandreel (-6.817%) and zlib (-1.597%).
+Library: 467 passed; 22 default/unoptimized JS executions and both 22-case encode-checked corpora pass.
+6fb676a8 extends large fixed-view resize/regrow coverage: two module executions and two cases per corpus pass.
+Warm print(0), seven reps: release/main minimum 14.88/14.63 MiB, equal medians; faults 1,132/1,128.
+Cold page: instructions 1.153881→1.153288G; faults 11,320→11,416; minimum RSS 63.66→64.23 MiB.
+Ready-runtime Bowser prep: base 0.933315→0.933428G; TypeScript 1.351108→1.351272G, essentially flat.
+[Lane report](runtime-arrays.md) has the full matrix, refreshed top 50 runtime-helper samples, source/fixture caveat,
+private memory and preparation measurements, targeted Zoo scores, tradeoffs and next opportunities.
+
+Two timing passes on locked CPU 15: page F 0.179–0.219 s / QuickJS 0.187–0.320 s, with substantial variability.
+Default warm Zoo score ranges: Gameboy 6,558–6,718 (Q 3,626–5,963), Mandreel 978–1,079 (Q 707–979),
+zlib 2,182 (Q 1,963), NavierStokes 4,927 (Q 1,703). Tiered Gameboy and Mandreel latency still trail QuickJS.
+Page RSS stays ~64 MiB versus QuickJS ~35 MiB. The instruction wins do not establish a memory win.
