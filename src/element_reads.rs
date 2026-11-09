@@ -108,141 +108,68 @@ pub(crate) fn function(name: &str) -> WatFunction {
     function.results = vec![T::F64, T::Anyref];
     function.add_local_exact("$index", T::F64);
     function.add_local_exact("$number", T::F64);
+    function.add_local_exact("$i", T::I32);
     function.add_local_exact("$value", T::Anyref);
-    function.add_local_exact("$array", T::ref_null("$Array"));
-    function.add_local_exact("$numbers", T::ref_null("$F64Array"));
-    let number = || {
-        vec![
-            W::local_get("$value"),
-            W::ref_cast(T::r#ref("$Number")),
-            W::struct_get("$Number", "$value"),
-            W::ref_null_any(),
-            W::Return,
-        ]
-    };
-    // A dense Array element that holds a Number: the value the general read
-    // would return (holes, accessors and other values take that read).
-    let mut dense = vec![
-        W::local_get("$target"),
-        W::ref_cast(T::r#ref("$Array")),
-        W::local_set("$array"),
-        W::local_get("$index"),
-        W::F64Const(0.0),
-        W::F64Ge,
-        W::local_get("$index"),
-        W::local_get("$array"),
-        W::struct_get("$Array", "$length"),
-        W::F64ConvertI32S,
-        W::F64Lt,
-        W::I32And,
-    ];
-    dense.push(W::r#if(
-        vec![
-            W::local_get("$index"),
-            W::local_get("$index"),
-            W::F64Floor,
-            W::F64Eq,
-            W::r#if(
-                vec![
-                    // A numeric Array (Array.numbers): the f64 itself, unless
-                    // it is the hole (FS_ARRAY_HOLE), which the general read
-                    // resolves.
-                    W::local_get("$array"),
-                    W::struct_get("$Array", "$numbers"),
-                    W::local_tee("$numbers"),
-                    W::ref_test(T::NullRef),
-                    W::I32Eqz,
-                    W::r#if(
-                        vec![
-                            // array.get takes the nullable reference: a
-                            // concrete cast would be a full subtype check.
-                            W::local_get("$numbers"),
-                            W::local_get("$index"),
-                            W::I32TruncF64S,
-                            W::array_get("$F64Array"),
-                            W::local_tee("$number"),
-                            W::I64ReinterpretF64,
-                            W::I64Const(ARRAY_HOLE),
-                            W::I64Ne,
-                            W::r#if(
-                                vec![W::local_get("$number"), W::ref_null_any(), W::Return],
-                                None,
-                            ),
-                        ],
-                        Some(vec![
-                            W::local_get("$array"),
-                            W::struct_get("$Array", "$array"),
-                            W::local_get("$index"),
-                            W::I32TruncF64S,
-                            W::array_get("$AnyrefArray"),
-                            W::local_tee("$value"),
-                            W::ref_test(T::r#ref("$Number")),
-                            W::r#if(number(), None),
-                        ]),
-                    ),
-                ],
-                None,
-            ),
-        ],
-        None,
-    ));
-    // A non-BigInt typed array: its element without a box (NaN defers to
-    // the general read, which tells a NaN element from no element).
-    let typed = vec![
-        W::local_get("$target"),
-        W::ref_test(T::r#ref("$Object")),
-        W::r#if(
-            vec![
-                W::local_get("$target"),
-                W::local_get("$index"),
-                W::call("$fs_typedarray_index_number"),
-                W::local_tee("$number"),
-                W::local_get("$number"),
-                W::F64Eq,
-                W::r#if(
-                    vec![W::local_get("$number"), W::ref_null_any(), W::Return],
-                    None,
-                ),
-            ],
-            None,
-        ),
-    ];
-    let fast = vec![
-        W::local_get("$target"),
-        W::ref_test(T::r#ref("$Array")),
-        W::r#if(dense, Some(typed)),
-    ];
-    if index {
-        function.add_instructions(vec![W::local_get("$key"), W::local_set("$index")]);
-        function.add_instructions(fast);
+    function.add_local_exact("$array", T::r#ref("$Array"));
+    function.add_local_exact("$view", T::r#ref("$Uint8ArrayRecord"));
+    // Cast branches keep the successful reference on the stack. In particular,
+    // a typed read does not repeat Object/record tests in an intermediary helper.
+    // Array lengths fit in signed i32: the unsigned bound rejects negative and
+    // saturated indices, and the round-trip rejects NaN/fractions (accepting -0).
+    let key = if index {
+        "local.get $key local.set $index"
     } else {
-        let mut key = vec![
-            W::local_get("$key"),
-            W::ref_cast(T::r#ref("$Number")),
-            W::struct_get("$Number", "$value"),
-            W::local_set("$index"),
-        ];
-        key.extend(fast);
-        function.add_instructions(vec![
-            W::local_get("$key"),
-            W::ref_test(T::r#ref("$Number")),
-            W::r#if(key, None),
-        ]);
-    }
-    function.add_instructions(vec![
-        W::local_get("$target"),
-        W::local_get("$key"),
-        W::call(if index {
-            "$fs_get_numeric_index"
-        } else {
-            "$get_property_or_array_value"
-        }),
-        W::local_tee("$value"),
-        W::ref_test(T::r#ref("$Number")),
-        W::r#if(number(), None),
-        W::F64Const(0.0),
-        W::local_get("$value"),
-        W::call("$fs_element_other"),
-    ]);
+        "block $number_key (result (ref $Number))
+           local.get $key br_on_cast $number_key anyref (ref $Number)
+           drop br $miss
+         end
+         struct.get $Number $value local.set $index"
+    };
+    let original = if index { "$fs_get_numeric_index" } else { "$get_property_or_array_value" };
+    function.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
+        "block $miss
+           {key}
+           block $not_array
+             block $array_case (result (ref $Array))
+               local.get $target br_on_cast $array_case anyref (ref $Array)
+               drop br $not_array
+             end
+             local.set $array
+             local.get $index i32.trunc_sat_f64_s local.tee $i
+             local.get $array struct.get $Array $length i32.ge_u br_if $miss
+             local.get $i f64.convert_i32_s local.get $index f64.ne br_if $miss
+             block $boxed_array
+               local.get $array struct.get $Array $numbers br_on_null $boxed_array
+               local.get $i array.get $F64Array local.tee $number
+               i64.reinterpret_f64 i64.const {ARRAY_HOLE} i64.eq br_if $miss
+               local.get $number ref.null any return
+             end
+             block $boxed_number (result (ref $Number))
+               local.get $array struct.get $Array $array
+               local.get $i array.get $AnyrefArray
+               br_on_cast $boxed_number anyref (ref $Number)
+               drop br $miss
+             end
+             struct.get $Number $value ref.null any return
+           end
+           block $object_case (result (ref $Object))
+             local.get $target br_on_cast $object_case anyref (ref $Object)
+             drop br $miss
+           end
+           struct.get $Object $value
+           block $record_case (param anyref) (result (ref $Uint8ArrayRecord))
+             br_on_cast $record_case anyref (ref $Uint8ArrayRecord)
+             drop br $miss
+           end
+           local.tee $view struct.get $Uint8ArrayRecord $length_tracking
+           i32.const 776 i32.and br_if $miss
+           local.get $view local.get $index call $fs_typedarray_get_f64_fast local.tee $number
+           local.get $number f64.ne br_if $miss
+           local.get $number ref.null any return
+         end
+         local.get $target local.get $key call {original}
+         {value}",
+        value = split_value()
+    ))));
     function
 }
