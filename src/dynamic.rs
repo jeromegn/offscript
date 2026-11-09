@@ -1814,11 +1814,21 @@ fn utf16_string(bytes: &[u8]) -> Option<String> {
     // non-ASCII unit used to discard that work and allocate both a complete
     // u16 copy and a second output buffer while the prefix was still live.
     let slow = |mut text: Vec<u8>, mut tail: &[u8]| {
-        // Keep the ordinary streaming decoder for dense Unicode. Probing at
-        // most 32 units avoids an ASCII word test for every wide character.
-        let sample = tail.chunks_exact(2).take(32);
-        let units = sample.len();
-        if sample.filter(|pair| pair[1] != 0 || pair[0] >= 0x80).count() * 4 > units {
+        // Keep streaming when Unicode leaves too few consecutive ASCII units
+        // to amortize the word test. Inspect at most 32 units without copying.
+        let units = (tail.len() / 2).min(32);
+        let (mut wide, mut run, mut longest) = (0, 0, 0);
+        for pair in tail.chunks_exact(2).take(32) {
+            if pair[1] == 0 && pair[0] < 0x80 {
+                run += 1;
+                longest = longest.max(run);
+            } else {
+                wide += 1;
+                run = 0;
+            }
+        }
+        // Require four consecutive bulk steps to amortize scalar boundaries.
+        if wide * 4 >= units || longest < 16 {
             let mut text = String::from_utf8(text).ok()?;
             for character in char::decode_utf16(tail.chunks_exact(2)
                 .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))) {
@@ -4136,7 +4146,9 @@ mod tests {
     fn dynamic_source_decode_preserves_unicode_and_rejects_surrogates() {
         for prefix in 0..17 {
             for tail in ["", "\0", "é", "日本語", "😀", "a😀z", "é日本語😀",
-                "éxxxxxxxxxxxx😀yyyyyyyyyyyy日本語zzzzzzzzzzzz"] {
+                "éxxxxxxxxxxxx😀yyyyyyyyyyyy日本語zzzzzzzzzzzz",
+                "éxxxéxxxéxxxéxxxéxxxéxxxéxxxéxxxéxxxéxxxéxxxéxxx",
+                "éxxxxéxxxxéxxxxéxxxxéxxxxéxxxxéxxxxéxxxxéxxxx"] {
                 let source = format!("{}{}", "x".repeat(prefix), tail);
                 let units: Vec<_> = source.encode_utf16().collect();
                 let bytes: Vec<_> = units.iter().flat_map(|unit| unit.to_le_bytes()).collect();
