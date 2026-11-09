@@ -394,7 +394,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
          if local.get $cscope ref.as_non_null local.get $crecord call $fs_tier0_release end";
     let direct_leave =
         "local.get $cbase local.get $csize call $fs_tier0_pop
-         global.get $fs_call_budget i32.const 1 i32.add global.set $fs_call_budget
+         local.get $saved_budget global.set $fs_call_budget
          local.get $saved_strict global.set $global_strict_mode
          local.get $saved_home global.set $current_home_object
          local.get $function ref.cast (ref null $Function) global.set $current_function
@@ -430,7 +430,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
                local.get $crecord i32.load local.tee $csize call $fs_tier0_push local.set $cbase
                global.get $current_home_object local.set $saved_home
                global.get $global_strict_mode local.set $saved_strict
-               global.get $fs_call_budget i32.const 1 i32.sub global.set $fs_call_budget
+               global.get $fs_call_budget local.tee $saved_budget i32.const 1 i32.sub global.set $fs_call_budget
                local.get $callee ref.as_non_null struct.get $Function $home_object global.set $current_home_object
                local.get $callee global.set $current_function
                local.get $callee ref.as_non_null struct.get $Function $strict i32.const 1 i32.and global.set $global_strict_mode
@@ -1034,6 +1034,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
             ("$cscope", T::ref_null("$Scope")),
             ("$saved_home", T::Anyref),
             ("$saved_strict", T::I32),
+            ("$saved_budget", T::I32),
             ("$in_call", T::I32),
             ("$hot", T::I32),
         ],
