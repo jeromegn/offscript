@@ -21,7 +21,9 @@ Number allocation behavior matches the existing helper. Fixed interpreter code
 increases, while admitted bytecode and temporary-register use can decrease.
 Lazy unit identity advances from v18 to v19 for the new opcode.
 The CLI grows 1,136 bytes (0.0014%) against the matched before binary.
-Lower dispatch work is not a resident-memory claim.
+The shared runtime Wasm grows 88 bytes and its manifest 8 bytes. The serialized
+runtime file and mapped `.text` span stay at 12,259,920 / 8,577,024 bytes
+(page-aligned sections). Lower dispatch work is not a resident-memory claim.
 
 ## Validation
 
@@ -130,6 +132,88 @@ That distinguishes capacity, final residency and temporary peak; it does not
 by itself attribute every peak allocation. Source staging, parsing on misses,
 bytecode dispatch, native fallback/promotion, surviving source/closures and
 compiler/runtime working sets remain costs.
+
+## Current policy instructions
+
+G user instructions in the current candidate:
+
+| Workload | Eager cold / warm | Flag cold / warm | QuickJS cold / warm |
+| --- | ---: | ---: | ---: |
+| CodeLoad pair | 5.294683 / 5.335281 | 0.237515 / 0.276250 | 0.107196 / 0.107195 |
+| print(0) | 0.101788 / 0.026425 | 0.101830 / 0.026438 | 0.002093 / 0.002094 |
+| Page | 1.147817 / 0.342367 | 1.152747 / 0.342400 | 1.787761 / 1.787735 |
+| JSON/template eval | 5.064369 / 4.964252 | 0.244389 / 0.110214 | 0.066732 / 0.066733 |
+
+CodeLoad flag/eager instructions fall about 95%, but flag work remains
+2.22x / 2.58x QuickJS cold / warm. This is the existing policy benefit;
+the unsigned opcode itself leaves CodeLoad fixed work effectively flat.
+
+## Adaptive scores and first use
+
+This is a new visit, separate from the earlier policy and signed-coercion
+cohorts. Exact published Zoo inputs and QuickJS-NG, three interleaved samples,
+locked CPU14; the host is shared. Fixed-work counts above isolate the opcode
+more closely than these adaptive clock-based scores.
+
+| Score / visit | Before eager / flag | After eager / flag | QuickJS |
+| --- | ---: | ---: | ---: |
+| CodeLoad cold | 338 / 3537 | 317 / 3323 | 17996 |
+| CodeLoad warm | 273 / 3067 | 329 / 4063 | 20296 |
+| zlib warm | 1754 / 1973 | 1846 / 2420 | 2191 |
+
+Whole adaptive CodeLoad score processes, least peak MiB / median minor faults:
+
+| Visit | Before eager | Before flag | After eager | After flag | QuickJS |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| cold | 128.05 / 82365 | 93.81 / 17213 | 127.19 / 88868 | 88.16 / 15980 | 62.53 / 19692 |
+| warm | 129.79 / 84392 | 90.36 / 14980 | 130.03 / 88709 | 93.20 / 17232 | 66.55 / 22937 |
+
+The score ranges are retained in the receipt. They do not establish a causal
+score improvement from this opcode: CodeLoad fixed work is flat, and normal
+zlib publication changes the work split. The flag still substantially improves
+CodeLoad over eager compilation while trailing QuickJS. Whole adaptive score
+RSS reflects different iteration counts and is retained separately from fixed
+one-pair samples.
+
+First-use medians, milliseconds from Date.now (zero is below clock resolution):
+
+| Operation / visit | Before eager / flag | After eager / flag | QuickJS |
+| --- | ---: | ---: | ---: |
+| Eval function creation, cold | 100 / 12 | 86 / 10 | 3 |
+| Eval first call, cold | 0 / 0 | 0 / 0 | 0 |
+| Function creation, cold | 113 / 1 | 100 / 2 | 0 |
+| Function first call, cold | 0 / 1 | 0 / 1 | 0 |
+| First Closure load, cold | 79 / 32 | 179 / 30 | 3 |
+| First jQuery load, cold | 2041 / 84 | 3018 / 89 | 31 |
+| Eval function creation, warm | 41 / 10 | 42 / 10 | 0 |
+| Eval first call, warm | 0 / 0 | 0 / 0 | 0 |
+| Function creation, warm | 27 / 1 | 28 / 0 | 1 |
+| Function first call, warm | 0 / 1 | 0 / 1 | 0 |
+| First Closure load, warm | 45 / 16 | 44 / 16 | 1 |
+| First jQuery load, warm | 500 / 22 | 499 / 23 | 9 |
+
+All first-use scripts complete with matching result checks. Hot bodies still
+pay promotion; an active interpreter frame has no OSR. The existing all-17
+score sweep remains separately labelled in the policy study, and the current
+Gameboy fixed-work and ordinary Zoo controls do not prove every other score
+is flat or better.
+
+CLI startup wall medians in ms, seven interleaved processes per cell, CPU14
+under both host locks. The clock includes the spawnrss/taskset/exec harness.
+Runtime artifacts are prepared untimed; cold empties units and warm adds units.
+
+| Visit | Before eager / flag | After eager / flag | QuickJS |
+| --- | ---: | ---: | ---: |
+| cold | 19.474 / 21.014 | 19.682 / 20.800 | 2.444 |
+| warm | 7.558 / 7.946 | 7.618 / 7.732 | 2.552 |
+
+An initial startup attempt hard-linked runtime artifacts. The private-cache
+link-count check rejected them, so those samples compiled the runtime and are
+excluded in full. Final trials use private 0600 copies and ready native images;
+all final startup samples take less than 31 ms. A separate elapsed job cap
+interrupted an unfinished zlib score sample. The completed sample matrix was
+resumed from missing cells; the interrupted raw output is separately retained
+and excluded. The receipt records both exclusions.
 
 ## Policy recommendation
 

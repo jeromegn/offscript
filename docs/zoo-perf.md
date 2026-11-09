@@ -1,6 +1,6 @@
 # Zoo performance lane
 
-Source base `ae5a4d5c`. This session adds unsigned literal-zero coercion in tier
+Source base `ae5a4d5c`; runtime commit `d7e5f6fe`. This session adds unsigned literal-zero coercion in tier
 0. Eval-only interpretation and all policy defaults remain unchanged. No push,
 merge/rebase, stash, protected-file edits or Test262 runs.
 
@@ -51,7 +51,7 @@ established. Original file-residency and THP controls remain labelled.
 Whole-module new fixture passes default/unoptimized. Native-caller policy test
 passes 2/inf, with actual worker promotion. Encode-checked threshold 2: 8 cases,
 107 entries, 42 compilations. Independently linked inf: 8 cases, 880 entries,
-no native compilations. Release CLI passes 0/2/inf. State remains 768 bytes.
+no native compilations. Release CLI passes 0/2/inf. The test State remains 768 bytes.
 `agents.py check --path .` and `git diff --check` pass.
 
 ## Policy and remaining costs
@@ -61,8 +61,35 @@ and all constructor kinds, with bounded managed workers and native fallbacks.
 Keep it opt-in. The completed original cold/warm CodeLoad, all-17, first-use,
 startup, JSON/template and page study remains labelled separately in
 [source-cache validation](zoo-eval-source-cache-validation.md).
-This visit's adaptive CodeLoad/zlib scores and refreshed first-use samples are
-still running; they will be recorded in a following measurement commit.
+This visit is complete, including adaptive CodeLoad/zlib and first use.
+Three interleaved medians, release, ready runtime, CPU14 under both host locks:
+
+| Score | Current eager | Current flag | QuickJS |
+| --- | ---: | ---: | ---: |
+| CodeLoad cold | 317 | 3323 | 17996 |
+| CodeLoad warm | 329 | 4063 | 20296 |
+| zlib warm | 1846 | 2420 | 2191 |
+
+The opcode leaves fixed CodeLoad instructions flat; these score differences
+are not an isolated opcode gain. CodeLoad flag instructions remain 2.22x /
+2.58x QuickJS cold / warm. The existing policy cuts eager work about 95%.
+Adaptive CodeLoad flag peaks: 88.16 / 93.20 MiB cold / warm, versus eager
+127.19 / 130.03; adaptive iteration counts differ, so fixed-work samples remain
+separate. Warm first jQuery load: 499 -> 23 ms; unused Function creation:
+28 -> 0 ms, first call 0 -> 1 ms (Date.now resolution). Results match.
+CLI startup: 19.682 / 20.800 ms cold eager/flag, 7.618 / 7.732 warm, seven
+interleaved samples including spawnrss/taskset/exec. Host shared.
+
+One unfinished zlib score hit a job-level cap; only missing cells were resumed.
+The complete matrices have no duplicate cells. An initial hard-link startup
+trial invalidated the private runtime cache and is excluded in full. Final
+startup uses valid 0600 copies and ready native images. Exclusions and all
+raw receipts remain labelled; no runtime-compile timing enters reported data.
+
+The wrapper hardwires the test profile. Release builds used its existing `b`
+alias with `--release --locked --offline --features test262-cache --bin
+ferroscript -j4`, under a host build-slot flock, 4-GiB scope and CPU budget.
+No agent script or RUSTC_WRAPPER/CARGO_TARGET_DIR setting changed.
 
 Earlier standing deliverables remain complete: zlib is finite (the old timeout
 was insufficient); native-lazy eval cannot close CodeLoad's compile gap;
