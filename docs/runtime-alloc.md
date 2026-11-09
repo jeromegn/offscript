@@ -1,110 +1,130 @@
 # Runtime allocation and shapes lane
 
-## Current session
+## Delivered this session
 
-The fast one-to-six-field literal creator now receives its logical count
-separately from backing capacity. One- and three-field reference arrays expose the slot already
-paid for by eight-byte GC alignment. A subsequent own-property append can reuse
-it. There is no new cache, root, descriptor, representation or retained capacity
-in physical bytes; shape verification and dictionary fallbacks are unchanged.
-The lazy unit identity changes with the helper ABI.
+| Commit | Change |
+| --- | --- |
+| e4738c60 | Separate literal count from backing capacity; reuse alignment padding. |
+| 62a6f726 | Compute a verified literal cache hint once per static site. |
+| 22ff786f | Keep five-field backings on their previous later-growth sequence. |
 
-Two-count fixed-work matrix, same runtime-loop host profile, runtime and units
-primed untimed, CPUs 20–29. Isolated baseline is merged HEAD 928f8b00.
-Candidate snapshot `alloc-next-before` contains the count/padding change despite
-its initial label; its binary contains the v12 literal-count identity. Unchanged
-baseline is `alloc-count-baseline`. All artifacts are under target/runtime-loop-work/.
+Final policy pads only one- and three-field fast literals. Four-byte references
+already pay for an even slot count under eight-byte GC alignment. A subsequent
+own-property append reuses that slot. Logical size is explicit, so reflection,
+ordering, descriptors and dictionary fallback ignore spare capacity. Values stay
+fresh per object; no new wrapper, map, cache or GC root is introduced.
 
-| Workload | Baseline G | Padded G | Change |
+Five fields stay exact: padding five to six would later double to twelve instead
+of ten after two appends, retaining eight more bytes. The guard removes that
+tradeoff. Generic large-literal padding from the previous batch is unchanged.
+An unused padded slot adds a null store/GC trace until filled; later growth of
+widths 1/3 rejoins the old sequence (1 -> 2 -> 4, 3 -> 4 -> 6).
+
+Static UTF-16 names are hashed at compile time. The slot and count share one
+immediate argument. The existing store-local 256-entry cache still verifies all
+relocated keys, count and default attributes; collisions take normal shape
+transitions and the general fallback. The lazy-unit identity is v13 for the
+packed ABI. No runtime conversion, copy or retained metadata is added.
+
+## Isolated measurements
+
+Merged starting point 928f8b00; initial/final snapshots alloc-count-baseline /
+alloc-guard-full. Two exact process instruction counts per case, same runtime-loop
+host profile, runtime and units primed untimed, CPUs 20–29, no timing lock.
+
+| Workload | Initial G | Final G | Change |
 | --- | ---: | ---: | ---: |
-| Splay | 3.956543 | 3.960588 | +0.102% |
-| PdfJS | 3.836520 | 3.837619 | +0.029% |
-| binarytrees10 | 0.173009 | 0.173762 | +0.435% |
-| page warm | 0.441211 | 0.440083 | -0.256% |
-| startup | 0.026716 | 0.026729 | +0.050% |
-| aggregate, 20 cases | 253.948918 | 253.965795 | +0.0066% |
+| splay | 3.956543 | 3.947623 | -0.225% |
+| plb-binarytrees | 0.173009 | 0.171728 | -0.740% |
+| page | 0.441211 | 0.443413 | +0.499% |
+| startup | 0.026716 | 0.026752 | +0.138% |
+| Aggregate, 20 cases | 253.948918 | 253.960719 | +0.0046% |
 
-One-shot literals pay an extra count argument and null-slot initialization.
-100,000 constructions: odd widths cost 0.68–0.79% more without append, and
-improve 7.93%/10.13%/10.95% with append at widths 1/3/5. Even widths cost
-0.12–0.31%. This is an allocation-pattern win, not a broad matrix speed win.
+The aggregate is flat; page warm counts vary with tiered scheduling. All Zoo
+fixed-work cases complete. Full matrix and the current top 50 are in runtime-perf.md.
 
-200,000 held objects, three counts each, runtime/unit warm, CPU 28:
+100,000 constructions: final one-/three-field literals plus one append improve
+about 8.9%/10.9% instructions. Five-field plus one append retains baseline
+allocation behavior and improves about 0.4% from hashing. The final guard alone
+improves five fields + two appends 0.81% and no-append 0.59%; it gives up the
+prototype's one-append win. No-append widths 1–6 remain flat or better overall.
 
-| Fields + append | Baseline / padded G | Median RSS KiB | Median process faults |
+200,000 held three-field objects plus append, three counts per binary, CPU 28:
+642.254 -> 609.225M instructions (-5.14%); faults 8,581 -> 7,624 (-11.15%).
+Median RSS 46,340 -> 43,516 KiB (45.3 -> 42.5 MiB). This 2.8 MiB delta is
+within the user's stated RSS noise range; do not present it as a robust RSS win.
+The initial padding-only run showed a larger 4.7 MiB median difference.
+
+10,000 held objects, whole-module GC census: 56,328 -> 46,328 allocation
+operations (-17.75%). After full GC: 1,396,208 -> 1,316,208 live bytes (-80,000);
+both retain 35,503 live objects. Each object's retained backing shrinks 40 -> 32
+bytes, while a backing allocation/copy disappears. Linked CLI collector counters
+fall two minor collections -> one; resident GC heap 2,404,352 -> 1,806,336 bytes.
+These allocation/live-byte results are separate from peak resident memory.
+
+Whole-module fixed-work census: binarytrees10 stays 347,191 allocations and
+238,920 live bytes; Splay 5,129,726 -> 5,129,689 allocations, unchanged 340,160
+live bytes. The Splay unit is byte-identical across the final growth guard.
+
+## Release, preparation and QuickJS
+
+Own release CLI/probe built with agent-cargo. Runtime Wasm/native text and all
+20 common unit Wasm files agree across iteration/release profiles. All 38 common native
+unit text sections also match. The helper loses all five
+multiply-by-31 instructions, shrinking 3,711 -> 3,510 native bytes. Runtime raw
+Wasm grows 1,013 bytes; native text/cwasm grow 8,192 bytes (text +0.095%).
+
+Frozen main CLI SHA256 7093ff1356d68339; prepare probe c22e9c6cad6c4f70. Release
+vs main includes changes integrated before this session: Splay -1.726%,
+binarytrees10 -1.136%, warm page -1.575%, startup -0.026% instructions.
+Bowser preparation vs main: base +0.0033%, TypeScript +0.0259%, startup -0.15%.
+These are effectively flat preparation results, not isolated lane improvements.
+
+Seven-run head-to-head, CPU 14 lease, shared host, runtimes primed untimed;
+wall medians, least RSS, median process faults:
+
+| Workload | Wall s F / Q | RSS MiB F / Q | Faults F / Q |
 | --- | ---: | ---: | ---: |
-| 3 + 1 | 0.642260 / 0.612024 | 48,348 / 43,552 | 8,573 / 7,592 |
-| 5 + 1 | 0.657465 / 0.630562 | 52,572 / 46,120 | 9,677 / 8,137 |
+| prepare base.js | 0.119 / 0.153 | 60.7 / 34.9 | 9906 / 8630 |
+| prepare typescript.js | 0.211 / 0.241 | 81.8 / 66.2 | 17136 / 16665 |
+| page (prepare + run) | 0.154 / 0.164 | 68.8 / 35.1 | 11236 / 8681 |
 
-The held-object RSS differences exceed the user's 3 MiB small-process noise
-threshold. They do not establish a page memory improvement. Allocation census
-and final batch checks will be recorded after the queued runs finish.
-Runtime Wasm grows 797 bytes; native text grows 8,192 bytes (0.095%).
-Four whole-module regression variants pass; ordinary and encode-checked tiered
-CLI capacity cases pass. No Test262 runs. agents.py check passes.
+Ferroscript still loses page/preparation RSS and faults. The broad overnight
+QuickJS goal is not achieved. Page private-memory samples depend on shared code
+mappings; they do not establish a causal memory win. Exact direct instruction
+head-to-head and sampled private data are in runtime-perf.md.
 
-## Static literal cache hints
+All 17 Zoo suites (19 scores with latency) completed three alternating wall runs
+before the final growth guard. Geomean and individual scores are in runtime-perf.md;
+large wall swings remain despite the CPU lease. Final instruction matrix is the
+primary speed evidence. No wall-score gate exception is requested.
 
-Literal values are freshly owned by each object. A compact shape is immutable
-shared metadata, and the bounded 256-entry literal cache verifies its exact
-key sequence, count and default attributes before reusing it. The compiler now hashes static UTF-16 names once per literal site and packs the
-256-entry cache hint beside its logical count. Runtime cache hits still verify
-all relocated keys, count and default attributes; collisions use shape transitions
-and the existing dictionary fallback. No cache, root or runtime allocation is
-added. The lazy unit identity changes to v13 for the packed argument.
+## Correctness and reproduction
 
-Against the padding commit: Splay 3.960588 -> 3.947176G (-0.339%), binarytrees10
-0.173762 -> 0.171726G (-1.172%). Net against merged session start: -0.237% /
--0.742%. Other fixed cases remain essentially flat; CodeLoad/page are noisy
-(+0.20%/+0.35% net); 20-case total is +0.0027%. Startup is +0.146% in this host
-profile; release results will distinguish guest changes from host/cache effects.
-100,000-object microprobes improve 0.65–1.19% without append and 0.51–1.03%
-with append. Combined with padding, ordinary widths 1–6 are flat or better.
-The cache-collision and UTF-16 regression passes the encode-checked tiered CLI.
+469 library tests pass (before the final allocation-only guard), 22 ignored.
+After the guard, six focused whole-module variants pass; encode-checked threshold-2
+CLI capacity/collision cases pass. Filtered corpus: threshold 2, four cases,
+14 native compilations, zero failures; independent inf, six cases, zero failures.
+A shared-cache baseline -> new-ABI CLI replay passes. No Test262 was run.
+agents.py check and git diff --check pass. No merge/rebase, stash, push, protected
+file edits, or landing signal this session.
 
-Cranelift disassembly removes all five multiply-by-31 instructions and shrinks
-fs_new_literal from 3,711 to 3,510 bytes (-201). Total native runtime text stays
-8,593,408 bytes across the hash change; cwasm shrinks 4,096 bytes. Raw Wasm
-adds 216 bytes, mostly larger packed constants in runtime literal callers.
-Current fs_string_write remains larger at 1.095G sampled matrix instructions.
+All scratch and measurement artifacts are under target/runtime-loop-work/:
+alloc-guard-{full,release,prepare,vsq,private,head-instructions}, alloc-growth-memory,
+small-literal-memory, alloc-final-census, alloc-final-zoo-scores. Loops precompile
+and prime each binary/configuration untimed. Compilation is excluded from runtime
+numbers. Helper instruction estimates are samples; call counts remain unavailable.
 
-## Follow-up growth guard
+## Remaining costs
 
-Restrict the new padding to widths 1 and 3. Their later growth rejoins the old
-sequence (1 -> 2 -> 4 and 3 -> 4 -> 6); five padded to six would double to twelve
-instead of ten after a second append, retaining eight additional bytes. The
-five-field row above describes the prototype, not the final allocation policy.
-Against the hash commit, guarded five-field probes improve 0.59% without append,
-cost 12.50% with one append (restoring the baseline allocation), and improve
-0.81% with two appends. One-/three-field probes remain within 0.01%. Targeted
-Splay and binarytrees instruction counts are unchanged. Encode-checked threshold-2
-CLI capacity/collision regressions pass. The cache-hint ABI is unchanged.
-
-## Previous delivered work
-
-599e1fdb reuses matching compact shape children (binarytrees18 -8.75%
-instructions). b4af7a75 uses bulk matching-width string copies; c09c0072 fixes
-the allocation census. 6d776587 fits four properties in initial compact storage;
-1ccdec2e skips empty growth copies. Four-field objects retain 80 vs 88 bytes.
-
-bc073142 scans literal width four UTF-16 units at a time; b5b6215f reuses physical
-GC padding for short string appends; 31e3a34e reuses odd large-literal padding.
-Prior isolated Splay/PdfJS improvements were 1.456%/0.598%. A 64-unit builder
-performs 71/73 allocations vs 126/128, strings enabled/disabled. 10,000 builders
-fall 1,286,556 -> 736,556 allocations, unchanged live bytes. Seven-field objects
-plus append fall 2 -> 1 backing allocations and 120 -> 96 retained bytes.
-Historical full matrix, release checks and Zoo scores are in runtime-perf.md.
-
-The prior bounded StaticString wrapper cache was discarded: linked units already
-pool hot literals, so allocation reduction did not improve linked Splay and the
-page regressed 5.82%. No such cache is delivered.
-
-## Remaining costs and limitations
-
-Linear-memory UTF-16 to GC-array copies retain per-unit bounds/address checks;
-previous unrolling lost 1–3% on short copies. No Wasmtime edits in this lane.
-Inline two-field values could remove a 24-byte backing per binarytrees node,
-but need a joint object-access/layout design. Extending shaped literals beyond
-six fields is still open. No merge/rebase, stash or push this session.
-QuickJS preparation/page RSS and fault gaps remain; the overnight goal is not
-yet achieved. Wall scores on this shared host require quiet-core measurements.
+fs_string_write is still the largest family helper: linear-memory UTF-16 to GC
+stores retain per-unit bounds/address checks. Prior short-copy unrolling lost
+1–3%; no Wasmtime edits here. The six-field shaped-literal limit remains.
+Binarytrees10 creates 135,854 two-reference backings: 3,260,496 allocated bytes
+in array headers/payload. Inlining two references would remove each 24-byte array
+but add eight bytes to Object, an expected net 16-byte saving per node. That
+needs a joint property-access/layout design and measurement, not extra flags on
+hot reads. It is a traffic estimate, not a measured resident-memory reduction.
+Previous bulk-copy, shape-transition and string-padding wins remain delivered;
+full historical evidence is in runtime-perf.md. Generic odd-capacity later-growth
+tradeoffs should be measured before extending this padding policy further.
