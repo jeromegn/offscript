@@ -59,6 +59,15 @@ fn computed(list: &InstructionsListWrapped) -> u8 {
 }
 
 fn small_integers(module: &mut WatModule) -> Result<()> {
+    // Units retain readable contract bodies for frozen runtime helpers, but
+    // never emit them. Only compact an owned runtime definition, once.
+    for name in ["fs_bit_or", "fs_bit_ushr"] {
+        if !module.is_frozen(name) {
+            if let Some(function) = module.get_function_mut(name) {
+                crate::numeric_helpers::compact_number_guard(function);
+            }
+        }
+    }
     let mut integers = 0;
     for key in module.function_keys() {
         let function = module.get_function_by_key_unchecked(key);
@@ -334,6 +343,24 @@ mod tests {
         let mut large = module(false, (0..1024).map(f64::from));
         assert_eq!(pool(&mut large).unwrap().constants, MAX_CONSTANTS);
         assert_eq!(large.globals.len(), MAX_CONSTANTS + 1);
+    }
+
+    #[test]
+    fn pooling_keeps_frozen_runtime_guards_unchanged() {
+        let mut module = module(false, []);
+        let mut helper = WatFunction::new("fs_bit_or");
+        let mut body = vec![W::local_get("$arg1"), W::ref_cast(T::r#ref("$Number")), W::Return];
+        for arg in ["$arg2", "$arg1"] {
+            body = vec![W::local_get(arg), W::ref_test(T::r#ref("$Number")), W::r#if(body, None)];
+        }
+        let original = tarnik_ast::deep_clone_instructions(&body);
+        helper.set_body(body);
+        module.add_function(helper);
+        module.freeze_functions();
+        pool(&mut module).unwrap();
+        let helper = module.get_function("fs_bit_or").unwrap();
+        assert!(helper.locals.is_empty());
+        assert_eq!(*helper.body.borrow(), original);
     }
 
     #[test]

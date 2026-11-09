@@ -291,7 +291,10 @@
     "Record changes that were in the vendored tree but not in this patch (the instance-release and GC-census embedding API of agent/builtin-fast-paths): src/runtime/ferroscript.rs and src/runtime/store/release.rs (releasing instances before their store is dropped, and a census of an i32 field across a type's objects), with their hooks in src/runtime.rs, src/runtime/store.rs, src/runtime/store/gc.rs, src/runtime/store/func_refs.rs, src/runtime/externals/global.rs and table.rs, src/runtime/module/registry.rs, src/runtime/vm/gc/func_ref.rs, src/runtime/vm/gc/gc_runtime.rs (GcHeap::visit_objects, forget_trace_infos), src/runtime/vm/gc/enabled/copying.rs and src/runtime/vm/instance.rs",
     "Infer bounded non-collecting Wasm call graphs, validate import effect requirements against actual linked functions, omit GC spills and reloads for proven callees, and assert in debug builds before any collection in those callees (docs/compile-calls.md)",
     "Wasm pre-translation cache: standalone no-inlining dependency fingerprints; exact-module inlining keys; CacheStore index records sharing Cranelift stencils; validation and verification; optional phase telemetry.",
-    "Mark-compact and generational collectors: full collections that no minor collection follows sweep instead of compacting when fragmentation is low (free runs of at least 4 KiB between marked objects; compiled code bump-allocates in one run at a time, the allocation slow path moves to the next run or carves large objects); FERROSCRIPT_GC_SWEEP and FERROSCRIPT_GC_MIN_HOLE overrides; sweeps and hole_switches statistics"
+    "Mark-compact and generational collectors: full collections that no minor collection follows sweep instead of compacting when fragmentation is low (free runs of at least 4 KiB between marked objects; compiled code bump-allocates in one run at a time, the allocation slow path moves to the next run or carves large objects); FERROSCRIPT_GC_SWEEP and FERROSCRIPT_GC_MIN_HOLE overrides; sweeps and hole_switches statistics",
+    "Generational collector: nursery retries back off (4, 8, 16, up to 32 full collections) while each retry stops the nursery again; full-collection phase timers (forward_nanoseconds, slide_nanoseconds)",
+    "Generational collector: incremental marking of swept heaps (opt-in, FERROSCRIPT_GC_INCREMENTAL=1): GcHeap::collection_due lets the gc_alloc_raw libcall collect before allocating; slices from the allocation slow path (capped space end) trace the mark stack and new objects without the store's trace state (cached out-of-line offsets, deferral); card precleaning; final pause re-marks roots, new objects and dirty cards' marked objects (object-start bitmap); FERROSCRIPT_GC_VERIFY=1 checks each incremental marking against a full one; dealloc_uninit marks the object reference-free",
+    "Mark-compact collector: tracing prefetches referents' headers through an 8-entry FIFO in heaps of at least 128 MiB (FERROSCRIPT_GC_PREFETCH=0 disables)"
   ],
   "dropped_patch": "Cranelift context cache cap; upstream 50 releases cached contexts between compilations",
   "modified_files": [
@@ -327,9 +330,10 @@
     "src/runtime/vm/memory.rs",
     "src/runtime/vm/traphandlers.rs",
     "src/runtime/vm/vmcontext.rs",
-    "src/runtime/vm/vmcontext/vm_host_func_context.rs"
+    "src/runtime/vm/vmcontext/vm_host_func_context.rs",
+    "src/runtime/vm/libcalls.rs"
   ],
-  "patch_sha256": "8e9fb54d2465fd0431746493b8b7c4d777d6c46ddae32b897d9d65f840b8c97e",
+  "patch_sha256": "12a0795387ba7c6abf46b10daeb89a6a3946ee577c175362ddfa668eeadcd0d6",
   "patched_sha256": {
     "src/compile.rs": "70d3fc8d1a012d54aca75aeb4cf4306a554071854fb3bfc5ff519e4dcaa2802f",
     "src/compile/code_builder.rs": "32baee0238b350436a85018c6c271d7d79077fef9eab60ccad613dc8ae1755eb",
@@ -358,15 +362,16 @@
     "src/runtime/vm/gc.rs": "e93989f80afa029a4220def04bab5beb4772cc6911c45a0e1d065f2d33bad5f0",
     "src/runtime/vm/gc/enabled.rs": "3c58a69ab9846317991821645a0edd227b9cc18ff23ea75e66561dcc4d5f08c3",
     "src/runtime/vm/gc/enabled/copying.rs": "94229527766c74d7a5de93a88b6674aae94f23bab89e0b45343d9924ef22ccef",
-    "src/runtime/vm/gc/enabled/mark_compact.rs": "7f46e5e322db925b9a45d19b787cdaacf2c5ad707226f37fd2eff19d1b546d73",
+    "src/runtime/vm/gc/enabled/mark_compact.rs": "b9b97402e1865228475e1fdb3d7c70bfaf1a1f71fb0ce023e88fc414871763a4",
     "src/runtime/vm/gc/func_ref.rs": "07b6c15b9c06d8626dfafb7f3d54a23a0bfd4b867dba05331db269b435dcef31",
     "src/runtime/vm/gc/gc_ref.rs": "94a79687117c22bb0076491afe2f75b9f7e5f515734d2118ab0081b3a00fd9a2",
-    "src/runtime/vm/gc/gc_runtime.rs": "4122e5624861496f8f09934d2c8cdd36725cd46cd337eb2b7a720851dab9fd43",
+    "src/runtime/vm/gc/gc_runtime.rs": "7397180e333a938f673809469f926326224db47d34218114f6d5ba02322ee45a",
     "src/runtime/vm/instance.rs": "fffe350b4051eef8c471532bedce065e5e7489e595e0f81948cc3d1ea31148be",
     "src/runtime/vm/memory.rs": "400db242a3346e749fe3102b69e949d910c7ae44707b05a9c25253145547bdea",
     "src/runtime/vm/traphandlers.rs": "efa7040d54853061f74a1cc12330a51782479e52c430ed1fe64056202bb63409",
     "src/runtime/vm/vmcontext.rs": "6234411980aa6aea84f611b4fee5caa0a891d759da0558eb71698854134eef69",
-    "src/runtime/vm/vmcontext/vm_host_func_context.rs": "a659c8902e20280a78ee4834a8b43521aafaa2a39c4d3faf8e1e3c7a5f7ad7dc"
+    "src/runtime/vm/vmcontext/vm_host_func_context.rs": "a659c8902e20280a78ee4834a8b43521aafaa2a39c4d3faf8e1e3c7a5f7ad7dc",
+    "src/runtime/vm/libcalls.rs": "97da6dfaccfde64f170ff4212b3c20c01774ba7c10940332368838239a7504c8"
   },
   "added_files": [
     "src/runtime/ferroscript.rs",

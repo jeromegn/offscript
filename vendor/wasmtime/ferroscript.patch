@@ -1803,11 +1803,10 @@
              Val::FuncRef(f) => {
 --- a/src/runtime/vm/gc/gc_runtime.rs
 +++ b/src/runtime/vm/gc/gc_runtime.rs
-@@ -364,6 +364,77 @@
-     ///
+@@ -365,6 +365,77 @@
      /// This is distinct from the heap capacity.
      fn allocated_bytes(&self) -> usize;
-+
+ 
 +    /// Optional active/reserve semi-space offsets and capacities for diagnostics.
 +    fn space_ranges(&self) -> Option<[(usize, usize); 2]> {
 +        None
@@ -1878,13 +1877,31 @@
 +    /// collections (`Store::gc`), which are expected to find every
 +    /// unreachable object; collectors without partial collections ignore it.
 +    fn request_full_collection(&mut self) {}
-
++
      /// Whether a GC should be performed before the next heap growth.
      ///
-@@ -687,6 +758,16 @@
+     /// Some collectors (e.g. the copying collector) need to perform a GC before
+@@ -376,6 +447,16 @@
+         false
+     }
+ 
++    /// Ferroscript: whether the collector asks for a collection at the next
++    /// allocation libcall, although the heap has room (the generational
++    /// collector starts and finishes incremental marking this way). The
++    /// libcall then collects (`StoreOpaque::gc`) before it allocates.
++    ///
++    /// Defaults to `false`.
++    fn collection_due(&self) -> bool {
++        false
++    }
++
+     /// Start a new garbage collection process.
+     ///
+     /// The given `roots` are GC roots and should not be collected (nor anything
+@@ -687,6 +768,16 @@
      index: usize,
  }
-
+ 
 +impl GcRootsIter<'_> {
 +    /// Ferroscript: start over from the first root, for collectors that
 +    /// visit the roots twice (the mark-compact collector marks from them,
@@ -1897,7 +1914,7 @@
 +
  impl<'a> Iterator for GcRootsIter<'a> {
      type Item = GcRoot<'a>;
-
+ 
 --- a/src/runtime/vm/gc.rs
 +++ b/src/runtime/vm/gc.rs
 @@ -133,6 +133,18 @@
@@ -3391,7 +3408,7 @@
  /// just using scalar keys and aren't overly concerned with collision-based DoS.
 --- /dev/null
 +++ b/src/runtime/vm/gc/enabled/mark_compact.rs
-@@ -0,0 +1,2698 @@
+@@ -0,0 +1,3655 @@
 +//! The mark-compact collector (Ferroscript).
 +//!
 +//! The heap is one space. Objects are bump-allocated from `ALIGN` up to the
@@ -3469,6 +3486,16 @@
 +    assert!(MIN_OBJECT_SIZE >= ALIGN);
 +};
 +
++/// References a tracing loop holds after prefetching their objects' headers
++/// and before marking them: a mark reads the header (the object's size and
++/// trace information), usually a cache miss on a large heap.
++const PREFETCH_DEPTH: usize = 8;
++
++/// Tracing prefetches only in heaps whose objects span at least this many
++/// bytes: on splay (269 MB) it shortens collections by about 12%, while on
++/// binarytrees (81 MB, marked almost in address order) it lengthens them.
++const PREFETCH_MIN_HEAP: u32 = 128 << 20;
++
 +/// Objects marked or moved per collection increment.
 +const OBJECTS_PER_INCREMENT: usize = 16_384;
 +
@@ -3493,8 +3520,12 @@
 +const SURVIVAL_MINIMUM_MINORS: u32 = 4;
 +
 +/// After a cycle that stopped the nursery, the nursery stays stopped for
-+/// this many full collections, then is measured again.
++/// this many full collections, then is measured again. Each retry that
++/// stops it again doubles the wait, up to `MAX_PRETENURE_RETRY_CYCLES`: a
++/// retry compacts and copies what the nursery promotes, which splay-like
++/// programs pay for nothing.
 +const PRETENURE_RETRY_CYCLES: u32 = 4;
++const MAX_PRETENURE_RETRY_CYCLES: u32 = 32;
 +
 +/// A sweeping full collection (one that does not compact) reuses the free
 +/// runs of at least this many bytes between the live objects; smaller gaps
@@ -3508,14 +3539,31 @@
 +
 +/// The sweep thresholds, with overrides for tuning and stress tests:
 +/// `FERROSCRIPT_GC_SWEEP=0` never sweeps; `=1` sweeps whenever a collection
-+/// may, and stops a generational heap's nursery after every minor collection
-+/// (a stress mode: sweeps, compactions and nursery cycles alternate);
++/// may, stops a generational heap's nursery after every minor collection
++/// and marks swept heaps of any size incrementally, in slices every 16 KiB
++/// (a stress mode: sweeps, compactions, nursery cycles and incremental
++/// marking alternate); `FERROSCRIPT_GC_INCREMENTAL=1` marks swept heaps of
++/// at least `INCREMENTAL_MIN_LIVE` bytes incrementally, `=0` never;
++/// `FERROSCRIPT_GC_VERIFY=1` checks each incremental marking against a full
++/// one;
 +/// `FERROSCRIPT_GC_MIN_HOLE=BYTES` sets `MIN_HOLE_BYTES`.
 +#[derive(Clone, Copy)]
 +struct SweepPolicy {
 +    min_hole: u32,
 +    usable_percent: u64,
 +    force_pretenure: bool,
++    incremental_min_live: u32,
++    slice_bytes: u32,
++    /// Stress: slices defer every this many objects to the final pause
++    /// (0: none).
++    defer_every: u32,
++    /// Check every incremental marking against a full marking from the
++    /// roots (`FERROSCRIPT_GC_VERIFY=1`).
++    verify: bool,
++    /// Prefetch referents while tracing (`FERROSCRIPT_GC_PREFETCH=0`: no).
++    prefetch: bool,
++    /// Print a line per full collection to stderr (`FERROSCRIPT_GC_LOG=1`).
++    log: bool,
 +}
 +
 +fn sweep_policy() -> SweepPolicy {
@@ -3523,6 +3571,14 @@
 +        min_hole: MIN_HOLE_BYTES,
 +        usable_percent: SWEEP_MIN_USABLE_PERCENT,
 +        force_pretenure: false,
++        // Incremental marking is opt-in until its pauses are measured on a
++        // quiet host (docs/gc-major.md).
++        incremental_min_live: u32::MAX,
++        slice_bytes: SLICE_BYTES,
++        defer_every: 0,
++        verify: false,
++        prefetch: true,
++        log: false,
 +    };
 +    #[cfg(feature = "std")]
 +    {
@@ -3534,9 +3590,20 @@
 +                Ok("1") => {
 +                    policy.usable_percent = 0;
 +                    policy.force_pretenure = true;
++                    policy.incremental_min_live = 0;
++                    policy.slice_bytes = 16 << 10;
++                    policy.defer_every = 7;
 +                }
 +                _ => {}
 +            }
++            match std::env::var("FERROSCRIPT_GC_INCREMENTAL").as_deref() {
++                Ok("0") => policy.incremental_min_live = u32::MAX,
++                Ok("1") => policy.incremental_min_live = INCREMENTAL_MIN_LIVE,
++                _ => {}
++            }
++            policy.verify = std::env::var("FERROSCRIPT_GC_VERIFY").as_deref() == Ok("1");
++            policy.prefetch = std::env::var("FERROSCRIPT_GC_PREFETCH").as_deref() != Ok("0");
++            policy.log = std::env::var("FERROSCRIPT_GC_LOG").as_deref() == Ok("1");
 +            if let Some(bytes) = std::env::var("FERROSCRIPT_GC_MIN_HOLE")
 +                .ok()
 +                .and_then(|v| v.parse::<u32>().ok())
@@ -3549,6 +3616,34 @@
 +    #[cfg(not(feature = "std"))]
 +    default
 +}
++
++/// Incremental marking (a generational heap, while swept, if the sweep kept
++/// at least `INCREMENTAL_MIN_LIVE` bytes: smaller heaps mark quickly in one
++/// pause) starts as late as lets it finish before the free space runs out:
++/// when what is left is twice what tracing the live set at
++/// `SLICE_TRACE_FACTOR` takes, plus `PRECLEAN_MARGIN_SLICES` slices. Objects
++/// allocated while it runs survive the cycle, so the shorter it is the less
++/// floating garbage; it finishes as soon as the mark stack is empty and the
++/// dirty cards were precleaned once.
++const INCREMENTAL_MIN_LIVE: u32 = 4 << 20;
++const PRECLEAN_MARGIN_SLICES: u64 = 8;
++
++/// While a swept generational heap allocates, compiled code takes the
++/// allocation slow path at least every this many bytes (the space's end is
++/// capped), which checks when to start incremental marking and runs its
++/// slices.
++const SLICE_BYTES: u32 = 256 << 10;
++
++/// A slice traces at least this many times the bytes allocated between
++/// slices (fewer new objects to trace while marking runs), and as many as
++/// finish the live set the sweep kept, twice over, before the free space
++/// runs out.
++const SLICE_TRACE_FACTOR: u64 = 8;
++
++/// Once the mark stack is empty, slices rescan the dirty cards in one pass,
++/// this many a slice (precleaning), and the final pause follows the pass: it
++/// finds only the cards dirtied since.
++const PRECLEAN_CARDS: usize = 1024;
 +
 +/// Runs after the current one that a swept heap's allocation slow path
 +/// searches for room, before it tries the top run.
@@ -3653,6 +3748,15 @@
 +        }
 +    }
 +
++    /// Clear the cards entirely inside the heap bytes `start .. end`.
++    fn clear_inside(&mut self, start: u32, end: u32) {
++        let first = (start as usize).div_ceil(CARD_SIZE as usize);
++        let end = (end >> CARD_SHIFT) as usize;
++        if first < end {
++            self.cards(first, end).fill(0);
++        }
++    }
++
 +    /// Clear the cards of the heap bytes `start .. end` (whole cards).
 +    fn clear_range(&mut self, start: u32, end: u32) {
 +        let first = (start >> CARD_SHIFT) as usize;
@@ -3698,6 +3802,8 @@
 +    pretenure: bool,
 +    /// Full collections since survival was last measured high.
 +    pretenure_streak: u32,
++    /// Full collections between retries of the nursery while it is stopped.
++    retry_cycles: u32,
 +}
 +
 +impl Nursery {
@@ -3706,7 +3812,23 @@
 +    /// measures the nursery again only every few cycles.
 +    fn pretenure_after_full(&self) -> (bool, u32) {
 +        let streak = if self.pretenure { self.pretenure_streak + 1 } else { 0 };
-+        (self.pretenure && streak % PRETENURE_RETRY_CYCLES != 0, streak)
++        (self.pretenure && streak % self.retry_cycles != 0, streak)
++    }
++
++    /// Update the nursery's state for a full collection that just finished.
++    fn note_full(&mut self) {
++        let (pretenure, streak) = self.pretenure_after_full();
++        // The last full collection retried the nursery: wait longer before
++        // the next retry if survival stopped it again.
++        if self.pretenure_streak != 0 && self.pretenure_streak % self.retry_cycles == 0 {
++            self.retry_cycles = if self.pretenure {
++                (self.retry_cycles * 2).min(MAX_PRETENURE_RETRY_CYCLES)
++            } else {
++                PRETENURE_RETRY_CYCLES
++            };
++        }
++        self.pretenure = pretenure;
++        self.pretenure_streak = streak;
 +    }
 +
 +    fn new() -> Result<Self> {
@@ -3725,6 +3847,7 @@
 +            promoted_since_major: 0,
 +            pretenure: false,
 +            pretenure_streak: 0,
++            retry_cycles: PRETENURE_RETRY_CYCLES,
 +        })
 +    }
 +}
@@ -3839,10 +3962,42 @@
 +    current: usize,
 +    /// The free bytes of the runs after the current one.
 +    free_after: u64,
++    /// The free bytes of all runs after the sweep.
++    free_at_sweep: u64,
 +    /// The bytes of the objects the sweep kept, without the gaps between
 +    /// them too small to reuse: the heap's growth decisions use this live
 +    /// set, as after a compaction.
 +    live: u32,
++}
++
++/// Incremental marking of a swept generational heap, from the collection
++/// that starts it (it marks the roots) to the one that finishes it. In
++/// between, allocation slow paths trace slices of the mark stack and the
++/// objects allocated since, and the write barrier marks the cards of every
++/// reference store. The final collection marks the roots again, traces the
++/// rest of the new objects and the marked objects of dirty cards (found from
++/// `MarkCompactHeap::starts`), then finishes as a full collection: an
++/// incremental update scheme, so objects that die during marking survive
++/// until the next cycle.
++struct IncrementalMark {
++    /// For each run, the end of its allocated prefix whose objects are
++    /// marked and traced (or queued): what the run held when marking
++    /// started, then what slices traced.
++    traced: Vec<u32>,
++    /// For each run, the end of its allocated prefix at the previous slice.
++    /// A slice traces new objects only up to there: by then every object
++    /// below is initialized, even one a host allocation fills in after the
++    /// next allocation.
++    seen: Vec<u32>,
++    /// The first run allocated in since marking started.
++    first_run: usize,
++    /// Marked objects with out-of-line trace information that the heap has
++    /// not cached (`ool_offsets`); the final collection traces them.
++    deferred: Vec<u32>,
++    /// Bytes of objects a slice traces.
++    slice_budget: u64,
++    /// Where precleaning continues: a card index.
++    card_cursor: usize,
 +}
 +
 +/// A mark-compact heap.
@@ -3889,6 +4044,22 @@
 +    /// The next full collection compacts (`request_full_collection`).
 +    compact_requested: bool,
 +
++    /// Incremental marking in progress (`IncrementalMark`).
++    marking: Option<Box<IncrementalMark>>,
++
++    /// The next allocation libcall collects first (`collection_due`): to
++    /// start incremental marking, or to finish it.
++    collect_due: bool,
++
++    /// During incremental marking, a bit for the first granule of each
++    /// object marked (the layout of `live`): dirty cards' objects.
++    starts: Vec<u64>,
++
++    /// The reference offsets of types with out-of-line trace information,
++    /// for incremental marking slices, which run without the store's trace
++    /// state. Filled by the collections that finish incremental marking.
++    ool_offsets: crate::hash_map::HashMap<u32, Box<[u32]>>,
++
 +    sweep_policy: SweepPolicy,
 +
 +    /// Event counters (`statistics`).
@@ -3910,6 +4081,27 @@
 +    sweeps: u64,
 +    /// Allocation slow paths that moved to another free run of a swept heap.
 +    hole_switches: u64,
++    /// Time in full collections' address computation (or sweep) and slide;
++    /// the rest of `full_nanoseconds` is marking.
++    forward_nanoseconds: u64,
++    slide_nanoseconds: u64,
++    /// Incremental marking: cycles started, slices, their time and the
++    /// longest, objects deferred to the final collection, and the dirty
++    /// cards it rescanned.
++    incremental_marks: u64,
++    slices: u64,
++    slice_nanoseconds: u64,
++    max_slice_nanoseconds: u64,
++    deferred_objects: u64,
++    cards_rescanned: u64,
++    cards_precleaned: u64,
++    /// The final collections' marking (from the roots to the end of the
++    /// mark stack).
++    final_mark_nanoseconds: u64,
++    /// The final collections of incremental marking (part of the full
++    /// collections' counts and times).
++    final_nanoseconds: u64,
++    max_final_nanoseconds: u64,
 +}
 +
 +/// A clock for the statistics, where there is one.
@@ -3954,6 +4146,10 @@
 +            nursery,
 +            holes: None,
 +            compact_requested: false,
++            marking: None,
++            collect_due: false,
++            starts: Vec::new(),
++            ool_offsets: Default::default(),
 +            sweep_policy: sweep_policy(),
 +            stats: Statistics::default(),
 +        })
@@ -4084,11 +4280,15 @@
 +        debug_assert!(top.end <= capacity);
 +        let grown = capacity - top.end;
 +        top.end = capacity;
-+        if h.current == last {
-+            self.vmctx_data.set_active_space_end(capacity);
-+        } else {
++        if h.current != last {
 +            h.free_after += u64::from(grown);
 +        }
++        if self.marking.is_some() {
++            let words = (capacity as usize).div_ceil(1 << BLOCK_SHIFT);
++            self.live.resize(words, 0);
++            self.starts.resize(words, 0);
++        }
++        self.cap_space_end();
 +    }
 +
 +    /// The end of the allocated objects: the bump pointer, unless a swept
@@ -4134,6 +4334,141 @@
 +        self.vmctx_data.set_active_space_end(run.end);
 +        self.set_bump_ptr(run.next);
 +        self.allocate(size)
++    }
++
++    /// A swept heap's allocation slow path: an object does not fit below the
++    /// space's end, which may be a cap below the current run's end. Run an
++    /// incremental marking slice, or decide to start marking; then allocate
++    /// in the current run or a later one, and cap the space's end again.
++    fn allocate_swept(&mut self, size: u32) -> Result<Option<u32>> {
++        if self.marking.is_some() && !self.collect_due {
++            self.mark_slice()?;
++        }
++        let run_end = self.run_end();
++        self.vmctx_data.set_active_space_end(run_end);
++        let index = match self.allocate(size) {
++            Some(index) => Some(index),
++            None => self.allocate_in_holes(size),
++        };
++        match index {
++            // A collection follows; it is a full one (or finishes marking).
++            None => self.collect_due = false,
++            Some(_) if self.marking.is_none() && !self.collect_due => {
++                let h = self.holes.as_deref().unwrap();
++                let free = h.free_after + u64::from(self.run_end() - self.bump_ptr());
++                let slice = u64::from(self.sweep_policy.slice_bytes);
++                let start = (2 * u64::from(h.live) / SLICE_TRACE_FACTOR
++                    + PRECLEAN_MARGIN_SLICES * slice)
++                    .min(h.free_at_sweep / 4 * 3);
++                if self.nursery.is_some()
++                    && h.live >= self.sweep_policy.incremental_min_live
++                    && free <= start
++                {
++                    self.collect_due = true;
++                }
++            }
++            Some(_) => {}
++        }
++        self.cap_space_end();
++        Ok(index)
++    }
++
++    /// The end of a swept heap's current run.
++    fn run_end(&self) -> u32 {
++        let h = self.holes.as_deref().unwrap();
++        h.runs[h.current].end
++    }
++
++    /// A swept generational heap that may mark incrementally has its space
++    /// end at most `slice_bytes` above the bump pointer, so that compiled code takes the allocation slow path
++    /// regularly; or at the bump pointer while a collection is due, so that
++    /// the next allocation takes the libcall that collects.
++    fn cap_space_end(&mut self) {
++        let run_end = self.run_end();
++        let bump = self.bump_ptr();
++        let incremental = self.nursery.is_some()
++            && (self.marking.is_some()
++                || self.holes.as_deref().unwrap().live >= self.sweep_policy.incremental_min_live);
++        let end = if !incremental {
++            run_end
++        } else if self.collect_due {
++            bump
++        } else {
++            run_end.min(bump.saturating_add(self.sweep_policy.slice_bytes))
++        };
++        self.vmctx_data.set_active_space_end(end);
++    }
++
++    /// An incremental marking slice: mark the objects allocated before the
++    /// previous slice, then trace a budget of the mark stack. When it is
++    /// empty, the next allocation libcall finishes the marking.
++    fn mark_slice(&mut self) -> Result<()> {
++        let clock = Clock::start();
++        let bump = self.bump_ptr();
++        let end = self.objects_end();
++        let raw = self.raw_heap(end);
++        let MarkCompactHeap {
++            live,
++            starts,
++            mark_stack,
++            marking,
++            holes,
++            ool_offsets,
++            nursery,
++            ..
++        } = self;
++        let m = marking.as_deref_mut().unwrap();
++        let h = holes.as_deref().unwrap();
++        let cards = &mut nursery.as_deref_mut().unwrap().cards;
++        let mut marker = Marker::with_starts(raw, live, mark_stack, starts);
++        for j in m.first_run..h.runs.len() {
++            let now = if j == h.current { bump } else { h.runs[j].next };
++            let upto = m.seen[j];
++            let from = m.traced[j];
++            let mut at = from;
++            while at < upto {
++                at += marker.mark_new(at)?;
++            }
++            // The stores into these objects so far are in what will be
++            // traced: their cards need no rescan.
++            cards.clear_inside(from, at);
++            m.traced[j] = at.max(m.traced[j]);
++            m.seen[j] = now;
++        }
++        let defer_every = self.sweep_policy.defer_every;
++        let mut remaining =
++            marker.drain_slice(m.slice_budget, ool_offsets, &mut m.deferred, defer_every)?;
++        if !remaining {
++            // Preclean: rescan some dirty cards now rather than in the final
++            // pause, and trace what they reach.
++            let (cursor, rescanned) =
++                preclean_cards(&mut marker, cards, end, m.card_cursor, ool_offsets)?;
++            m.card_cursor = cursor;
++            self.stats.cards_precleaned += rescanned;
++            remaining =
++                marker.drain_slice(m.slice_budget, ool_offsets, &mut m.deferred, defer_every)?;
++            let count = (end as usize).div_ceil(CARD_SIZE as usize);
++            if !remaining && cursor >= count {
++                self.collect_due = true;
++            }
++        }
++        let nanoseconds = clock.nanoseconds();
++        let s = &mut self.stats;
++        s.slices += 1;
++        s.slice_nanoseconds += nanoseconds;
++        s.max_slice_nanoseconds = s.max_slice_nanoseconds.max(nanoseconds);
++        Ok(())
++    }
++
++    /// An allocated object that will never be initialized stays in the heap
++    /// as garbage: mark it as having no references, since incremental
++    /// marking walks the objects allocated while it runs.
++    fn forget_uninit(&mut self, gc_ref: &VMGcRef) -> Result<()> {
++        let object = self.index_mut(copying_ref(gc_ref))?;
++        object
++            .header
++            .set_reserved_u26(InlineTraceInfo::NO_GC_EDGES.encode());
++        Ok(())
 +    }
 +
 +    /// Allocate `size` bytes from the bump pointer, if they fit.
@@ -4359,6 +4694,9 @@
 +    ) -> Result<()> {
 +        if !self.is_attached() {
 +            return Ok(());
++        }
++        if self.marking.is_some() {
++            bail!("the heap is being marked");
 +        }
 +        if let Some(h) = self.holes.as_deref() {
 +            // A swept heap: the objects the sweep kept, marked in the bitmap,
@@ -4637,13 +4975,149 @@
 +    heap: RawHeap,
 +    live: &'h mut [u64],
 +    stack: &'h mut Vec<u32>,
++    /// Incremental marking's object starts (empty otherwise).
++    starts: &'h mut [u64],
++    /// Inside the tracing loops: references whose headers are being
++    /// prefetched, marked when `PREFETCH_DEPTH` newer ones follow or the
++    /// loop ends (`prefetching`).
++    fifo: [u32; PREFETCH_DEPTH],
++    fifo_head: usize,
++    fifo_len: usize,
++    prefetching: bool,
 +}
 +
 +impl<'h> Marker<'h> {
 +    fn new(heap: RawHeap, live: &'h mut [u64], stack: &'h mut Vec<u32>) -> Self {
-+        // The bitmap covers the collected objects (`mark`'s unchecked reads).
-+        assert_eq!(live.len(), (heap.end as usize).div_ceil(1 << BLOCK_SHIFT));
-+        Marker { heap, live, stack }
++        Self::with_starts(heap, live, stack, &mut [])
++    }
++
++    fn with_starts(
++        heap: RawHeap,
++        live: &'h mut [u64],
++        stack: &'h mut Vec<u32>,
++        starts: &'h mut [u64],
++    ) -> Self {
++        // The bitmaps cover the collected objects (`mark`'s unchecked reads).
++        let words = (heap.end as usize).div_ceil(1 << BLOCK_SHIFT);
++        assert!(live.len() >= words);
++        assert!(starts.is_empty() || starts.len() >= words);
++        Marker {
++            heap,
++            live,
++            stack,
++            starts,
++            fifo: [0; PREFETCH_DEPTH],
++            fifo_head: 0,
++            fifo_len: 0,
++            prefetching: false,
++        }
++    }
++
++    /// Queue `r` (a non-null, non-`i31` reference) for marking after
++    /// prefetching its header; mark the oldest queued reference if the queue
++    /// is full.
++    #[inline(always)]
++    fn enqueue(&mut self, r: u32) -> Result<()> {
++        #[cfg(target_arch = "x86_64")]
++        // Safety: prefetching has no effect on memory and does not fault.
++        unsafe {
++            use core::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
++            _mm_prefetch::<_MM_HINT_T0>(self.heap.base.wrapping_add(r as usize) as *const i8);
++        }
++        if self.fifo_len < PREFETCH_DEPTH {
++            self.fifo[(self.fifo_head + self.fifo_len) % PREFETCH_DEPTH] = r;
++            self.fifo_len += 1;
++            return Ok(());
++        }
++        let oldest = mem::replace(&mut self.fifo[self.fifo_head], r);
++        self.fifo_head = (self.fifo_head + 1) % PREFETCH_DEPTH;
++        self.mark(oldest)
++    }
++
++    /// Mark every queued reference.
++    fn flush(&mut self) -> Result<()> {
++        while self.fifo_len != 0 {
++            let r = self.fifo[self.fifo_head];
++            self.fifo_head = (self.fifo_head + 1) % PREFETCH_DEPTH;
++            self.fifo_len -= 1;
++            self.mark(r)?;
++        }
++        Ok(())
++    }
++
++    /// Mark a newly allocated object and queue it for tracing: incremental
++    /// marking treats the objects allocated while it runs as live. An object
++    /// already marked through a reference is traced again: the caller clears
++    /// the cards of the new objects, which may record stores into it since
++    /// it was traced.
++    fn mark_new(&mut self, at: u32) -> Result<u32> {
++        let (word, size) = self.heap.object(at)?;
++        let granule = (at >> GRANULE_SHIFT) as usize;
++        if self.live[granule / BLOCK_GRANULES] >> (granule % BLOCK_GRANULES) & 1 == 0 {
++            self.set_marked(granule, size);
++        }
++        if has_gc_edges(word) {
++            self.stack.push(at);
++        }
++        Ok(size)
++    }
++
++    #[inline(always)]
++    fn set_marked(&mut self, granule: usize, size: u32) {
++        set_granules(self.live, granule, (size >> GRANULE_SHIFT) as usize);
++        if !self.starts.is_empty() {
++            self.starts[granule / BLOCK_GRANULES] |= 1 << (granule % BLOCK_GRANULES);
++        }
++    }
++
++    /// Trace objects of the mark stack, about `budget` bytes of them,
++    /// without the store's trace state (an incremental marking slice): an
++    /// object whose trace information is out of line and not in `offsets`
++    /// moves to `deferred`. Returns whether objects remain.
++    fn drain_slice(
++        &mut self,
++        budget: u64,
++        offsets: &crate::hash_map::HashMap<u32, Box<[u32]>>,
++        deferred: &mut Vec<u32>,
++        defer_every: u32,
++    ) -> Result<bool> {
++        self.prefetching = sweep_policy().prefetch && self.heap.end >= PREFETCH_MIN_HEAP;
++        let result = self.drain_slice_inner(budget, offsets, deferred, defer_every);
++        self.prefetching = false;
++        result?;
++        Ok(!self.stack.is_empty())
++    }
++
++    fn drain_slice_inner(
++        &mut self,
++        budget: u64,
++        offsets: &crate::hash_map::HashMap<u32, Box<[u32]>>,
++        deferred: &mut Vec<u32>,
++        defer_every: u32,
++    ) -> Result<()> {
++        let mut traced = 0u64;
++        let mut count = 0u32;
++        while traced < budget {
++            let Some(at) = self.stack.pop() else {
++                if self.fifo_len == 0 {
++                    return Ok(());
++                }
++                self.flush()?;
++                continue;
++            };
++            count = count.wrapping_add(1);
++            if defer_every != 0 && count % defer_every == 0 {
++                deferred.push(at);
++                continue;
++            }
++            let heap = self.heap;
++            let object = heap.object(at)?;
++            traced += u64::from(object.1);
++            if !for_each_gc_ref_slot_cached(&heap, at, object, offsets, self)? {
++                deferred.push(at);
++            }
++        }
++        self.flush()
 +    }
 +
 +    /// Mark the object `r` refers to (a non-null, non-`i31` reference) and
@@ -4661,7 +5135,7 @@
 +            return Ok(());
 +        }
 +        let (word, size) = self.heap.object(r)?;
-+        set_granules(self.live, granule, (size >> GRANULE_SHIFT) as usize);
++        self.set_marked(granule, size);
 +        if has_gc_edges(word) {
 +            self.stack.push(r);
 +        }
@@ -4677,6 +5151,9 @@
 +        if raw == 0 || raw & VMGcRef::I31_REF_DISCRIMINANT != 0 {
 +            return Ok(());
 +        }
++        if self.prefetching {
++            return self.enqueue(raw);
++        }
 +        self.mark(raw)
 +    }
 +
@@ -4688,14 +5165,24 @@
 +        trace_infos: &mut TraceInfos,
 +        trace_state: &mut GcStoreTraceState<'_>,
 +    ) -> Result<bool> {
-+        for _ in 0..budget {
-+            let Some(at) = self.stack.pop() else {
-+                return Ok(false);
-+            };
-+            let heap = self.heap;
-+            let object = heap.object(at)?;
-+            for_each_gc_ref_slot(&heap, at, object, trace_infos, trace_state, self)?;
-+        }
++        self.prefetching = sweep_policy().prefetch && self.heap.end >= PREFETCH_MIN_HEAP;
++        let result = (|| {
++            for _ in 0..budget {
++                let Some(at) = self.stack.pop() else {
++                    if self.fifo_len == 0 {
++                        return Ok(());
++                    }
++                    self.flush()?;
++                    continue;
++                };
++                let heap = self.heap;
++                let object = heap.object(at)?;
++                for_each_gc_ref_slot(&heap, at, object, trace_infos, trace_state, self)?;
++            }
++            self.flush()
++        })();
++        self.prefetching = false;
++        result?;
 +        Ok(!self.stack.is_empty())
 +    }
 +}
@@ -4792,6 +5279,75 @@
 +    Ok(())
 +}
 +
++/// `for_each_gc_ref_slot` without the store's trace state: out-of-line trace
++/// information comes from `offsets`. Returns `false`, visiting nothing, for
++/// a type that is not there.
++fn for_each_gc_ref_slot_cached<V: SlotVisitor>(
++    heap: &RawHeap,
++    at: u32,
++    (word, size): (u32, u32),
++    offsets: &crate::hash_map::HashMap<u32, Box<[u32]>>,
++    visitor: &mut V,
++) -> Result<bool> {
++    if let InlineTraceInfo::OutOfLine = InlineTraceInfo::decode(word & VMGcKind::UNUSED_MASK) {
++        // Safety: the type index is inside the header.
++        let ty = unsafe { heap.read_in_object(at + TYPE_INDEX_OFFSET) };
++        let Some(gc_ref_offsets) = offsets.get(&ty) else {
++            return Ok(false);
++        };
++        for &offset in gc_ref_offsets.iter() {
++            if offset + 4 > size {
++                bail_bug!("GC reference field outside its object");
++            }
++            visitor.visit(at + offset)?;
++        }
++        return Ok(true);
++    }
++    for_each_inline_gc_ref_slot(heap, at, (word, size), visitor)?;
++    Ok(true)
++}
++
++/// The inline-trace-information cases of `for_each_gc_ref_slot`.
++#[inline(always)]
++fn for_each_inline_gc_ref_slot<V: SlotVisitor>(
++    heap: &RawHeap,
++    at: u32,
++    (word, size): (u32, u32),
++    visitor: &mut V,
++) -> Result<()> {
++    match InlineTraceInfo::decode(word & VMGcKind::UNUSED_MASK) {
++        InlineTraceInfo::Struct { gc_ref_bitmap } => {
++            let mut remaining = gc_ref_bitmap;
++            while remaining != 0 {
++                let offset = HEADER_SIZE + remaining.trailing_zeros() * 4;
++                if offset + 4 > size {
++                    bail_bug!("GC reference field outside its object");
++                }
++                visitor.visit(at + offset)?;
++                remaining &= remaining - 1;
++            }
++        }
++        InlineTraceInfo::Array { elems_are_gc_refs } => {
++            if elems_are_gc_refs {
++                // Safety: the length is inside the minimum object size.
++                let len = unsafe { heap.read_in_object(at + ARRAY_LENGTH_OFFSET) };
++                let bytes = u64::from(len) * 4 + u64::from(GC_REF_ARRAY_ELEMS_OFFSET);
++                if bytes > u64::from(size) {
++                    bail_bug!("array elements outside the array");
++                }
++                let mut field = at + GC_REF_ARRAY_ELEMS_OFFSET;
++                let end = at + u32::try_from(bytes)?;
++                while field < end {
++                    visitor.visit(field)?;
++                    field += 4;
++                }
++            }
++        }
++        InlineTraceInfo::OutOfLine => bail_bug!("out-of-line trace info"),
++    }
++    Ok(())
++}
++
 +/// Visit the heap offset of each reference field of the object at `at` that
 +/// lies in `low .. high` (one card): for an array, only the elements there.
 +#[inline(always)]
@@ -4810,25 +5366,7 @@
 +            if !elems_are_gc_refs {
 +                return Ok(());
 +            }
-+            // Safety: the length is inside the minimum object size.
-+            let len = unsafe { heap.read_in_object(at + ARRAY_LENGTH_OFFSET) };
-+            let bytes = u64::from(len) * 4 + u64::from(GC_REF_ARRAY_ELEMS_OFFSET);
-+            if bytes > u64::from(size) {
-+                bail_bug!("array elements outside the array");
-+            }
-+            let first = at + GC_REF_ARRAY_ELEMS_OFFSET;
-+            let end = (at + u32::try_from(bytes)?).min(high);
-+            // The first element at or after `low`.
-+            let mut field = if low > first {
-+                first + (low - first).next_multiple_of(4)
-+            } else {
-+                first
-+            };
-+            while field < end {
-+                visitor.visit(field)?;
-+                field += 4;
-+            }
-+            Ok(())
++            array_slots_between(heap, at, size, low, high, visitor)
 +        }
 +        _ => {
 +            let mut filter = Between {
@@ -5097,6 +5635,7 @@
 +            n.promoted_since_major = 0;
 +            n.pretenure = false;
 +            n.pretenure_streak = 0;
++            n.retry_cycles = PRETENURE_RETRY_CYCLES;
 +        }
 +
 +        self.set_bump_ptr(0);
@@ -5117,6 +5656,10 @@
 +            nursery: _,
 +            holes: _,
 +            compact_requested: _,
++            marking,
++            collect_due,
++            starts,
++            ool_offsets,
 +            sweep_policy: _,
 +            stats: _,
 +        } = self;
@@ -5128,6 +5671,10 @@
 +        *live = Vec::new();
 +        *block_base = Vec::new();
 +        *mark_stack = Vec::new();
++        *marking = None;
++        *collect_due = false;
++        *starts = Vec::new();
++        ool_offsets.clear();
 +
 +        memory.take().unwrap()
 +    }
@@ -5248,7 +5795,7 @@
 +            // A swept heap allocates in its free runs.
 +            _ if self.holes.is_some() => match self.allocate(size) {
 +                Some(index) => Some(index),
-+                None => self.allocate_in_holes(size),
++                None => self.allocate_swept(size)?,
 +            },
 +            None => self.allocate(size),
 +            // Generational: large objects (and every object while the heap
@@ -5305,8 +5852,8 @@
 +        self.alloc_raw(header, layout.layout())
 +    }
 +
-+    fn dealloc_uninit_struct_or_exn(&mut self, _gcref: VMGcRef) -> Result<()> {
-+        Ok(())
++    fn dealloc_uninit_struct_or_exn(&mut self, gcref: VMGcRef) -> Result<()> {
++        self.forget_uninit(&gcref)
 +    }
 +
 +    fn alloc_uninit_array(
@@ -5329,8 +5876,8 @@
 +        Ok(Ok(gc_ref.into_arrayref_unchecked()))
 +    }
 +
-+    fn dealloc_uninit_array(&mut self, _arrayref: VMArrayRef) -> Result<()> {
-+        Ok(())
++    fn dealloc_uninit_array(&mut self, arrayref: VMArrayRef) -> Result<()> {
++        self.forget_uninit(arrayref.as_gc_ref())
 +    }
 +
 +    fn array_len(&self, arrayref: &VMArrayRef) -> Result<u32> {
@@ -5341,7 +5888,7 @@
 +    fn allocated_bytes(&self) -> usize {
 +        if let Some(h) = self.holes.as_deref() {
 +            // A swept heap: what is not free in the current and later runs.
-+            let free = h.free_after + u64::from(self.space_end() - self.bump_ptr());
++            let free = h.free_after + u64::from(h.runs[h.current].end - self.bump_ptr());
 +            return usize::try_from(u64::from(self.capacity()) - free).unwrap();
 +        }
 +        match self.nursery.as_deref() {
@@ -5374,8 +5921,27 @@
 +                ("cards_scanned", s.cards_scanned),
 +            ]);
 +        }
-+        rows.extend([("sweeps", s.sweeps), ("hole_switches", s.hole_switches)]);
++        rows.extend([
++            ("sweeps", s.sweeps),
++            ("hole_switches", s.hole_switches),
++            ("forward_nanoseconds", s.forward_nanoseconds),
++            ("slide_nanoseconds", s.slide_nanoseconds),
++            ("incremental_marks", s.incremental_marks),
++            ("slices", s.slices),
++            ("slice_nanoseconds", s.slice_nanoseconds),
++            ("max_slice_nanoseconds", s.max_slice_nanoseconds),
++            ("deferred_objects", s.deferred_objects),
++            ("cards_rescanned", s.cards_rescanned),
++            ("cards_precleaned", s.cards_precleaned),
++            ("final_mark_nanoseconds", s.final_mark_nanoseconds),
++            ("final_nanoseconds", s.final_nanoseconds),
++            ("max_final_nanoseconds", s.max_final_nanoseconds),
++        ]);
 +        rows
++    }
++
++    fn collection_due(&self) -> bool {
++        self.collect_due
 +    }
 +
 +    fn request_full_collection(&mut self) {
@@ -5434,6 +6000,7 @@
 +
 +    fn forget_trace_infos(&mut self) -> bool {
 +        self.trace_infos.clear();
++        self.ool_offsets.clear();
 +        true
 +    }
 +
@@ -5478,6 +6045,21 @@
 +        'b: 'a,
 +    {
 +        assert_eq!(self.no_gc_count, 0, "Cannot GC inside a no-GC scope!");
++        // An allocation libcall asked for this collection to start
++        // incremental marking (`allocate_swept`).
++        if self.collect_due
++            && self.marking.is_none()
++            && self.holes.is_some()
++            && !self.compact_requested
++            && !self.nursery.as_deref().is_some_and(|n| n.full_requested)
++        {
++            return Box::new(StartMarking {
++                roots,
++                heap: self,
++                done: false,
++            });
++        }
++        self.collect_due = false;
 +        if self.minor_collection_suffices() {
 +            return Box::new(MinorCollection {
 +                roots,
@@ -5510,6 +6092,8 @@
 +            rebuild_crossing,
 +            may_sweep,
 +            swept: None,
++            incremental: false,
++            swept_log: false,
 +        })
 +    }
 +
@@ -5549,6 +6133,247 @@
 +    }
 +}
 +
++/// The collection that starts incremental marking of a swept generational
++/// heap: it clears the cards and marks the roots (`IncrementalMark`).
++struct StartMarking<'a> {
++    roots: GcRootsIter<'a>,
++    heap: &'a mut MarkCompactHeap,
++    done: bool,
++}
++
++impl GarbageCollection for StartMarking<'_> {
++    fn collect_increment(&mut self) -> Result<GcProgress> {
++        if self.done {
++            return Ok(GcProgress::Complete);
++        }
++        let clock = Clock::start();
++        let heap = &mut *self.heap;
++        let capacity = heap.capacity();
++        let words = (capacity as usize).div_ceil(1 << BLOCK_SHIFT);
++        heap.live.clear();
++        heap.live.resize(words, 0);
++        heap.starts.clear();
++        heap.starts.resize(words, 0);
++        heap.mark_stack.clear();
++        // From now on the cards record the stores into objects that slices
++        // may already have traced.
++        heap.nursery.as_deref_mut().unwrap().cards.clear_range(0, capacity);
++        let raw = heap.raw_heap(heap.objects_end());
++        let bump = heap.bump_ptr();
++        let mut marker =
++            Marker::with_starts(raw, &mut heap.live, &mut heap.mark_stack, &mut heap.starts);
++        for root in self.roots.by_ref() {
++            let gc_ref = root.get()?;
++            if gc_ref.is_i31() {
++                continue;
++            }
++            marker.mark(gc_ref.as_raw_u32())?;
++        }
++        let h = heap.holes.as_deref().unwrap();
++        let nexts: Vec<u32> = h
++            .runs
++            .iter()
++            .enumerate()
++            .map(|(j, r)| if j == h.current { bump } else { r.next })
++            .collect();
++        let free = h.free_after + u64::from(h.runs[h.current].end - bump);
++        let slice_bytes = u64::from(heap.sweep_policy.slice_bytes);
++        let slice_budget =
++            (2 * u64::from(h.live) * slice_bytes / free.max(1)).max(SLICE_TRACE_FACTOR * slice_bytes);
++        heap.marking = Some(Box::new(IncrementalMark {
++            traced: nexts.clone(),
++            seen: nexts,
++            first_run: h.current,
++            deferred: Vec::new(),
++            slice_budget,
++            card_cursor: 0,
++        }));
++        heap.collect_due = false;
++        heap.cap_space_end();
++        let nanoseconds = clock.nanoseconds();
++        let s = &mut heap.stats;
++        s.incremental_marks += 1;
++        s.slices += 1;
++        s.slice_nanoseconds += nanoseconds;
++        s.max_slice_nanoseconds = s.max_slice_nanoseconds.max(nanoseconds);
++        self.done = true;
++        Ok(GcProgress::Complete)
++    }
++}
++
++/// The last granule set in `bits` at or before `granule`.
++fn prev_marked(bits: &[u64], granule: usize) -> Option<usize> {
++    let mut word = granule / BLOCK_GRANULES;
++    let mut w = if word >= bits.len() {
++        word = bits.len().checked_sub(1)?;
++        bits[word]
++    } else {
++        bits[word] & (u64::MAX >> (BLOCK_GRANULES - 1 - granule % BLOCK_GRANULES))
++    };
++    loop {
++        if w != 0 {
++            return Some(word * BLOCK_GRANULES + (BLOCK_GRANULES - 1) - w.leading_zeros() as usize);
++        }
++        word = word.checked_sub(1)?;
++        w = bits[word];
++    }
++}
++
++/// Precleaning: from card `cursor` on, up to the card of `end`, clear up
++/// to `PRECLEAN_CARDS` dirty cards and mark the referents of the reference
++/// fields in each card of the marked objects that overlap it, which the
++/// caller then traces. A card with an object whose trace information is not
++/// cached stays dirty. Returns the next cursor and the cards rescanned.
++fn preclean_cards(
++    marker: &mut Marker<'_>,
++    cards: &mut CardTable,
++    end: u32,
++    mut cursor: usize,
++    offsets: &crate::hash_map::HashMap<u32, Box<[u32]>>,
++) -> Result<(usize, u64)> {
++    let count = (end as usize).div_ceil(CARD_SIZE as usize);
++    let raw = marker.heap;
++    let mut rescanned = 0;
++    while rescanned < PRECLEAN_CARDS as u64 && cursor < count {
++        let Some(i) = cards.cards(cursor, count).iter().position(|&c| c != 0) else {
++            cursor = count;
++            break;
++        };
++        let card = cursor + i;
++        cursor = card + 1;
++        rescanned += 1;
++        cards.cards(card, card + 1)[0] = 0;
++        let low = u32::try_from(card << CARD_SHIFT)?;
++        let high = low.saturating_add(CARD_SIZE).min(end);
++        let low_granule = (low >> GRANULE_SHIFT) as usize;
++        let mut next = prev_marked(marker.starts, low_granule)
++            .or_else(|| next_marked(marker.starts, low_granule));
++        while let Some(granule) = next {
++            let at = u32::try_from(granule << GRANULE_SHIFT)?;
++            if at >= high {
++                break;
++            }
++            let object = raw.object(at)?;
++            if at + object.1 > low
++                && !for_each_gc_ref_slot_between_cached(&raw, at, object, low, high, offsets, marker)?
++            {
++                cards.cards(card, card + 1)[0] = 1;
++            }
++            next = next_marked(marker.starts, granule + 1);
++        }
++    }
++    Ok((cursor, rescanned))
++}
++
++/// `for_each_gc_ref_slot_between` without the store's trace state, as
++/// `for_each_gc_ref_slot_cached`.
++fn for_each_gc_ref_slot_between_cached<V: SlotVisitor>(
++    heap: &RawHeap,
++    at: u32,
++    object: (u32, u32),
++    low: u32,
++    high: u32,
++    offsets: &crate::hash_map::HashMap<u32, Box<[u32]>>,
++    visitor: &mut V,
++) -> Result<bool> {
++    if let InlineTraceInfo::Array { elems_are_gc_refs } =
++        InlineTraceInfo::decode(object.0 & VMGcKind::UNUSED_MASK)
++    {
++        if elems_are_gc_refs {
++            array_slots_between(heap, at, object.1, low, high, visitor)?;
++        }
++        return Ok(true);
++    }
++    let mut filter = Between {
++        low,
++        high,
++        visitor,
++    };
++    for_each_gc_ref_slot_cached(heap, at, object, offsets, &mut filter)
++}
++
++/// Visit the reference elements of the array at `at` (of `size` bytes)
++/// between the heap offsets `low` and `high`.
++fn array_slots_between<V: SlotVisitor>(
++    heap: &RawHeap,
++    at: u32,
++    size: u32,
++    low: u32,
++    high: u32,
++    visitor: &mut V,
++) -> Result<()> {
++    // Safety: the length is inside the minimum object size.
++    let len = unsafe { heap.read_in_object(at + ARRAY_LENGTH_OFFSET) };
++    let bytes = u64::from(len) * 4 + u64::from(GC_REF_ARRAY_ELEMS_OFFSET);
++    if bytes > u64::from(size) {
++        bail_bug!("array elements outside the array");
++    }
++    let first = at + GC_REF_ARRAY_ELEMS_OFFSET;
++    let end = (at + u32::try_from(bytes)?).min(high);
++    // The first element at or after `low`.
++    let mut field = if low > first {
++        first + (low - first).next_multiple_of(4)
++    } else {
++        first
++    };
++    while field < end {
++        visitor.visit(field)?;
++        field += 4;
++    }
++    Ok(())
++}
++
++/// Incremental marking's final rescan: for every dirty card below `end`,
++/// mark the referents of the reference fields in the card of the marked
++/// objects (those with a bit in `marker.starts`) that overlap it. Returns the
++/// number of dirty cards.
++fn rescan_dirty_cards(
++    marker: &mut Marker<'_>,
++    cards: &mut CardTable,
++    end: u32,
++    trace_infos: &mut TraceInfos,
++    trace_state: &mut GcStoreTraceState<'_>,
++) -> Result<u64> {
++    let count = (end as usize).div_ceil(CARD_SIZE as usize);
++    let raw = marker.heap;
++    let mut rescanned = 0;
++    let mut card = 0;
++    while card < count {
++        let Some(i) = cards.cards(card, count).iter().position(|&c| c != 0) else {
++            break;
++        };
++        card += i;
++        rescanned += 1;
++        let low = u32::try_from(card << CARD_SHIFT)?;
++        let high = low.saturating_add(CARD_SIZE).min(end);
++        let low_granule = (low >> GRANULE_SHIFT) as usize;
++        let mut next = prev_marked(marker.starts, low_granule)
++            .or_else(|| next_marked(marker.starts, low_granule));
++        while let Some(granule) = next {
++            let at = u32::try_from(granule << GRANULE_SHIFT)?;
++            if at >= high {
++                break;
++            }
++            let object = raw.object(at)?;
++            if at + object.1 > low {
++                for_each_gc_ref_slot_between(
++                    &raw,
++                    at,
++                    object,
++                    low,
++                    high,
++                    trace_infos,
++                    trace_state,
++                    marker,
++                )?;
++            }
++            next = next_marked(marker.starts, granule + 1);
++        }
++        card += 1;
++    }
++    Ok(rescanned)
++}
++
 +struct MarkCompactCollection<'a, 'b> {
 +    roots: GcRootsIter<'a>,
 +    trace_state: &'a mut GcStoreTraceState<'b>,
@@ -5574,6 +6399,10 @@
 +    /// A sweep's free runs, their bytes and the live bytes, from `forward`
 +    /// to `finish`.
 +    swept: Option<(Vec<Run>, u64, u64)>,
++    /// The collection finishes incremental marking.
++    incremental: bool,
++    /// The collection swept (for `FERROSCRIPT_GC_LOG`).
++    swept_log: bool,
 +}
 +
 +#[derive(Clone, Copy, PartialEq, Eq)]
@@ -5593,6 +6422,9 @@
 +        assert!(end <= self.heap.capacity());
 +        self.end = end;
 +        let words = (end as usize).div_ceil(1 << BLOCK_SHIFT);
++        if let Some(marking) = self.heap.marking.take() {
++            return self.finish_incremental_marking(marking, words);
++        }
 +        self.heap.live.clear();
 +        self.heap.live.resize(words, 0);
 +        self.heap.mark_stack.clear();
@@ -5611,6 +6443,114 @@
 +        }
 +        self.phase = Phase::Mark;
 +        Ok(GcProgress::Continue)
++    }
++
++    /// The final collection of incremental marking: mark the roots again,
++    /// the new objects no slice traced and the referents of the marked
++    /// objects in dirty cards, and queue the deferred objects; the mark phase
++    /// then traces the rest.
++    fn finish_incremental_marking(
++        &mut self,
++        mut m: Box<IncrementalMark>,
++        words: usize,
++    ) -> Result<GcProgress> {
++        self.incremental = true;
++        let heap = &mut *self.heap;
++        // Nothing is marked above the objects' end.
++        heap.live.truncate(words);
++        heap.starts.truncate(words);
++        let raw = heap.raw_heap(self.end);
++        let bump = heap.bump_ptr();
++        let MarkCompactHeap {
++            live,
++            starts,
++            mark_stack,
++            holes,
++            nursery,
++            trace_infos,
++            ool_offsets,
++            stats,
++            ..
++        } = heap;
++        let mut marker = Marker::with_starts(raw, live, mark_stack, starts);
++        for root in self.roots.by_ref() {
++            let gc_ref = root.get()?;
++            if gc_ref.is_i31() {
++                continue;
++            }
++            marker.mark(gc_ref.as_raw_u32())?;
++        }
++        let h = holes.as_deref().unwrap();
++        let n = nursery.as_deref_mut().unwrap();
++        for j in m.first_run..h.runs.len() {
++            let now = if j == h.current { bump } else { h.runs[j].next };
++            let from = m.traced[j];
++            let mut at = from;
++            while at < now {
++                at += marker.mark_new(at)?;
++            }
++            n.cards.clear_inside(from, at);
++        }
++        stats.cards_rescanned +=
++            rescan_dirty_cards(&mut marker, &mut n.cards, self.end, trace_infos, self.trace_state)?;
++        stats.deferred_objects += m.deferred.len() as u64;
++        for at in m.deferred.drain(..) {
++            // Cache an out-of-line type's trace information for the next
++            // slices.
++            let (word, _) = raw.object(at)?;
++            // Safety: the type index is inside the header.
++            let ty = unsafe { raw.read_in_object(at + TYPE_INDEX_OFFSET) };
++            if matches!(
++                InlineTraceInfo::decode(word & VMGcKind::UNUSED_MASK),
++                InlineTraceInfo::OutOfLine
++            ) && !ool_offsets.contains_key(&ty)
++            {
++                if let TraceInfo::Struct { gc_ref_offsets } =
++                    trace_infos.trace_info(&VMSharedTypeIndex::new(ty), self.trace_state)?
++                {
++                    ool_offsets.insert(ty, gc_ref_offsets.to_vec().into_boxed_slice());
++                }
++            }
++            marker.stack.push(at);
++        }
++        self.phase = Phase::Mark;
++        Ok(GcProgress::Continue)
++    }
++
++    /// `FERROSCRIPT_GC_VERIFY=1`: mark everything reachable from the roots
++    /// again, into a scratch bitmap, and fail if incremental marking missed
++    /// any of it.
++    fn verify_marking(&mut self) -> Result<()> {
++        let heap = &mut *self.heap;
++        let mut scratch = alloc::vec![0u64; heap.live.len()];
++        let mut stack = Vec::new();
++        let mut trace_infos = mem::take(&mut heap.trace_infos);
++        let raw = heap.raw_heap(self.end);
++        let mut marker = Marker::new(raw, &mut scratch, &mut stack);
++        self.roots.rewind();
++        for root in self.roots.by_ref() {
++            let gc_ref = root.get()?;
++            if !gc_ref.is_i31() {
++                marker.mark(gc_ref.as_raw_u32())?;
++            }
++        }
++        let result = loop {
++            match marker.drain(usize::MAX, &mut trace_infos, self.trace_state) {
++                Ok(true) => continue,
++                Ok(false) => break Ok(()),
++                Err(e) => break Err(e),
++            }
++        };
++        heap.trace_infos = trace_infos;
++        result?;
++        for (word, (&full, &incremental)) in scratch.iter().zip(&heap.live).enumerate() {
++            let missed = full & !incremental;
++            if missed != 0 {
++                let at = (word * BLOCK_GRANULES + missed.trailing_zeros() as usize) << GRANULE_SHIFT;
++                bail_bug!("incremental marking missed the live object at {at:#x}");
++            }
++        }
++        Ok(())
 +    }
 +
 +    /// Trace up to `OBJECTS_PER_INCREMENT` objects of the mark stack.
@@ -5635,6 +6575,12 @@
 +        log::trace!("Mark-compact collection: computing new addresses");
 +        if self.heap.mark_stack.capacity() > RETAINED_MARK_STACK_ENTRIES {
 +            self.heap.mark_stack = Vec::new();
++        }
++        if self.incremental {
++            self.heap.stats.final_mark_nanoseconds += self.clock.nanoseconds();
++            if self.heap.sweep_policy.verify {
++                self.verify_marking()?;
++            }
 +        }
 +        let heap = &mut *self.heap;
 +        // Sweep, leaving the live objects in place, when the free runs it
@@ -5861,6 +6807,7 @@
 +    }
 +
 +    fn finish(&mut self) {
++        self.swept_log = self.swept.is_some();
 +        if self.swept.is_some() {
 +            self.finish_sweep();
 +        } else {
@@ -5872,6 +6819,26 @@
 +        let nanoseconds = self.clock.nanoseconds();
 +        s.full_nanoseconds += nanoseconds;
 +        s.max_full_nanoseconds = s.max_full_nanoseconds.max(nanoseconds);
++        if self.incremental {
++            s.final_nanoseconds += nanoseconds;
++            s.max_final_nanoseconds = s.max_final_nanoseconds.max(nanoseconds);
++        }
++        #[cfg(feature = "std")]
++        if self.heap.sweep_policy.log {
++            let kind = match (self.swept_log, self.may_sweep, self.rebuild_crossing) {
++                (true, _, _) => "sweep",
++                (false, true, _) => "compact-fragmented",
++                (false, false, true) => "compact-nursery",
++                (false, false, false) => "compact-requested",
++            };
++            std::eprintln!(
++                "FERROSCRIPT_GC_FULL {{\"kind\":\"{kind}\",\"incremental\":{},\"end\":{},\"live\":{},\"capacity\":{},\"ns\":{nanoseconds}}}",
++                self.incremental,
++                self.end,
++                self.heap.post_gc_live_bytes(),
++                self.heap.capacity(),
++            );
++        }
 +        self.phase = Phase::Done;
 +    }
 +
@@ -5892,10 +6859,8 @@
 +            n.full_requested = false;
 +            n.collected_since_major = 0;
 +            n.promoted_since_major = 0;
-+            let (pretenure, streak) = n.pretenure_after_full();
-+            debug_assert!(pretenure);
-+            n.pretenure = pretenure;
-+            n.pretenure_streak = streak;
++            n.note_full();
++            debug_assert!(n.pretenure);
 +            n.crossing_valid = false;
 +            n.cards.clear_range(0, capacity);
 +        }
@@ -5906,14 +6871,15 @@
 +        }
 +        let first = runs[0];
 +        let free_after = usable - u64::from(first.end - first.start);
-+        self.heap.vmctx_data.set_active_space_end(first.end);
 +        self.heap.set_bump_ptr(first.start);
 +        self.heap.holes = Some(Box::new(Holes {
 +            runs,
 +            current: 0,
 +            free_after,
++            free_at_sweep: usable,
 +            live,
 +        }));
++        self.heap.cap_space_end();
 +        self.heap.stats.sweeps += 1;
 +    }
 +
@@ -5933,9 +6899,7 @@
 +            n.full_requested = false;
 +            n.collected_since_major = 0;
 +            n.promoted_since_major = 0;
-+            let (pretenure, streak) = n.pretenure_after_full();
-+            n.pretenure = pretenure;
-+            n.pretenure_streak = streak;
++            n.note_full();
 +            n.crossing_valid = self.rebuild_crossing;
 +            n.cards.clear_range(0, capacity);
 +            n.start = self.end;
@@ -5959,8 +6923,18 @@
 +        match self.phase {
 +            Phase::MarkRoots => self.mark_roots(),
 +            Phase::Mark => self.mark_increment(),
-+            Phase::Forward => self.forward(),
-+            Phase::Slide => self.slide_increment(),
++            Phase::Forward => {
++                let clock = Clock::start();
++                let result = self.forward();
++                self.heap.stats.forward_nanoseconds += clock.nanoseconds();
++                result
++            }
++            Phase::Slide => {
++                let clock = Clock::start();
++                let result = self.slide_increment();
++                self.heap.stats.slide_nanoseconds += clock.nanoseconds();
++                result
++            }
 +            Phase::Done => Ok(GcProgress::Complete),
 +        }
 +    }
@@ -7160,3 +8134,28 @@
 @@ -561 +561 @@
 -pub use wasmtime_cranelift::compilation_progress;
 +pub use wasmtime_cranelift::{compilation_progress, function_cache_stats};
+--- a/src/runtime/vm/libcalls.rs
++++ b/src/runtime/vm/libcalls.rs
+@@ -524,7 +524,11 @@
+     // Fast path: when the GC store already exists, try to allocate directly to
+     // skip the async/fiber machinery.
+     let opaque = store.store_opaque_mut();
+-    if let Some(gc_store) = opaque.try_gc_store_mut() {
++    // Ferroscript: unless the collector asks for a collection first.
++    let due = opaque
++        .try_gc_store_mut()
++        .is_some_and(|gc_store| gc_store.gc_heap.collection_due());
++    if !due && let Some(gc_store) = opaque.try_gc_store_mut() {
+         if let Ok(gc_ref) = gc_store.alloc_raw(header, layout)? {
+             let raw = gc_store.expose_gc_ref_to_wasm(gc_ref)?;
+             return Ok(raw);
+@@ -533,6 +537,9 @@
+ 
+     let (mut limiter, store) = store.resource_limiter_and_store_opaque();
+     block_on!(store, async |store, asyncness| {
++        if due {
++            store.gc(limiter.as_mut(), None, None, asyncness).await?;
++        }
+         let gc_ref = store
+             .retry_after_gc_async(limiter.as_mut(), (), asyncness, |store, ()| {
+                 store
