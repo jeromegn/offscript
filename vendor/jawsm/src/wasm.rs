@@ -36130,6 +36130,9 @@ pub fn generate_module() -> WatModule {
         }
 
         fn less_than_or_equal(arg1: anyref, arg2: anyref) -> i31ref {
+            if ref_test!(arg1, Number) && ref_test!(arg2, Number) {
+                return ((arg1 as Number).value <= (arg2 as Number).value) as i31ref;
+            }
             let result: i32 = IsLessThan(arg2, arg1, 0) == 0;
             return result as i31ref;
         }
@@ -36145,11 +36148,17 @@ pub fn generate_module() -> WatModule {
         }
 
         fn greater_than(arg1: anyref, arg2: anyref) -> i31ref {
+            if ref_test!(arg1, Number) && ref_test!(arg2, Number) {
+                return ((arg1 as Number).value > (arg2 as Number).value) as i31ref;
+            }
             let result: i32 = IsLessThan(arg2, arg1, 0) == 1;
             return result as i31ref;
         }
 
         fn greater_than_or_equal(arg1: anyref, arg2: anyref) -> i31ref {
+            if ref_test!(arg1, Number) && ref_test!(arg2, Number) {
+                return ((arg1 as Number).value >= (arg2 as Number).value) as i31ref;
+            }
             let result: i32 = IsLessThan(arg1, arg2, 1) == 0;
             return result as i31ref;
         }
