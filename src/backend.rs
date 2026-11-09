@@ -923,7 +923,16 @@ fn finish_partition(
     } else {
         (String::new(), String::new())
     };
+    // A whole-module compiler has finished with its large syntax trees. Return
+    // unused pages before linking/validation needs more buffers; retaining both
+    // phases' capacity raises the process peak. Unit runtimes use their host's
+    // existing preparation/idle policy, and small artifacts keep their reserve.
+    let retire_arena = !text && matches!(partition, Partition::Whole)
+        && encoded.as_ref().is_some_and(|wasm| wasm.len() >= 512 * 1024);
     time("drop module", || drop(module));
+    if retire_arena {
+        time("release retired compiler pages", || crate::native_allocator::release_unused_memory());
+    }
     if text {
         // Lines in the order they precede the module.
         let mut header = Vec::new();

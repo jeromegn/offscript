@@ -3653,6 +3653,45 @@ impl WasmTranslator {
         }
     }
     fn oxc_array(&mut self, a: &ArrayExpression<'_>) -> InstructionsList {
+        // Evaluate before allocating, as with shaped object literals. The
+        // unfinished Array cannot escape, and array.new_fixed initializes its
+        // backing once instead of filling holes and then storing every value.
+        // Bound the extra value locals; spreads retain their iterator path.
+        if !self.prelude && !a.elements.is_empty() && a.elements.len() <= 16
+            && !a.elements.iter().any(|e| matches!(e, ArrayExpressionElement::SpreadElement(_)))
+        {
+            let mut code = Vec::new();
+            let mut values = Vec::with_capacity(a.elements.len());
+            for element in &a.elements {
+                if matches!(element, ArrayExpressionElement::Elision(_)) {
+                    values.push(None);
+                } else {
+                    let value = self.current_function().add_local("$literal_element", WasmType::Anyref);
+                    code.extend(self.oxc_expression(element.as_expression().unwrap()));
+                    code.push(W::local_set(&value));
+                    values.push(Some(value));
+                }
+            }
+            // Preserve the existing capacity/growth policy, including holes
+            // beyond the logical length. No later resize can reveal nulls.
+            let capacity = values.len() | 3;
+            for index in 0..capacity {
+                if let Some(Some(value)) = values.get(index) {
+                    code.push(W::local_get(value));
+                } else {
+                    code.extend([W::i32_const(3), W::ref_i31()]);
+                }
+            }
+            code.extend([
+                W::ArrayNewFixed("$AnyrefArray".into(), capacity as u16),
+                W::i32_const(values.len() as i32),
+                W::call("$fs_array_from_literal"),
+            ]);
+            for value in values.iter().flatten() {
+                code.extend([W::ref_null_any(), W::local_set(value)]);
+            }
+            return code;
+        }
         let spread = a
             .elements
             .iter()

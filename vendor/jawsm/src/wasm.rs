@@ -8685,13 +8685,14 @@ pub fn generate_module() -> WatModule {
                     new_capacity = grown as i32;
                 }
             }
-            // Wasmtime's 20-byte header and 16-byte allocation alignment leave
-            // room for these extra reference slots without more physical bytes.
+            // Retain four-slot growth buckets to amortize incremental pushes.
+            // With the current 16-byte header and eight-byte GC alignment,
+            // this can retain up to 16 bytes beyond the exact allocation bucket.
             new_capacity = new_capacity | 3;
             let new_array: AnyrefArray = [empty; new_capacity];
             let stop: i32 = old_length;
             if new_length < old_length { stop = new_length; }
-            array_copy(AnyrefArray, AnyrefArray, new_array, 0, old_array, 0, stop);
+            if stop != 0 { array_copy(AnyrefArray, AnyrefArray, new_array, 0, old_array, 0, stop); }
             array.array = new_array;
             array.length = new_length;
             return array;
@@ -8727,7 +8728,7 @@ pub fn generate_module() -> WatModule {
             let new_numbers: F64Array = [hole; new_capacity];
             let stop: i32 = old_length;
             if new_length < old_length { stop = new_length; }
-            array_copy(F64Array, F64Array, new_numbers, 0, old_numbers, 0, stop);
+            if stop != 0 { array_copy(F64Array, F64Array, new_numbers, 0, old_numbers, 0, stop); }
             array.numbers = new_numbers;
             array.length = new_length;
         }
@@ -22486,6 +22487,8 @@ pub fn generate_module() -> WatModule {
                     // Keep only tiny copies inline: each array get/set checks
                     // its bounds, so longer pieces amortize array.copy's setup.
                     if count <= 4 {
+                        bytes[at] = source[from];
+                        i = 1;
                         while i < count {
                             bytes[at + i] = source[from + i];
                             i += 1;
@@ -22506,6 +22509,8 @@ pub fn generate_module() -> WatModule {
             if ref_test!(output, StringChars) {
                 let output_chars: StringChars = output as StringChars;
                 if count <= 4 {
+                    output_chars[at] = source_chars[from];
+                    i = 1;
                     while i < count {
                         output_chars[at + i] = source_chars[from + i];
                         i += 1;
@@ -22543,9 +22548,21 @@ pub fn generate_module() -> WatModule {
         // A string of the UTF-16 units in linear memory, one-byte when they
         // allow it. The common one-byte case reads memory once.
         fn fs_memory_utf16_string(offset: i32, length: i32) -> String {
-            let bytes: StringBytes = [0; length];
+            // A leading wide unit already proves that byte storage cannot
+            // represent the result. Skip the speculative byte array and its
+            // full scan/copy; keep one-byte text on the existing single pass.
             let bits: i32 = 0;
+            if length > 0 {
+                bits = memory::<u16>[offset];
+                if bits >= 256 {
+                    let wide: StringChars = [0; length];
+                    fs_string_write_memory(wide, 0, offset, length);
+                    return String { data: wide, info: 0, length: length };
+                }
+            }
+            let bytes: StringBytes = [0; length];
             let i: i32 = 0;
+            if length > 0 { bytes[0] = bits; i = 1; }
             while i < length {
                 let code: i32 = memory::<u16>[offset + i * 2];
                 bits = bits | code;
@@ -22584,13 +22601,18 @@ pub fn generate_module() -> WatModule {
             return String { data: chars, info: 0, length: length };
         }
 
-        // `text` itself when its array holds just its units, otherwise an
-        // exact copy, for strings that are kept long-term.
+        // Keep long-lived names within the physical size of an exact copy.
+        // Padding and a slice's small prefix need not cause another array
+        // and wrapper allocation when both arrays occupy the same GC bucket.
         fn fs_string_compact(text: String) -> String {
             let data: anyref = fs_string_flat(text);
             let start: i32 = text.info & FS_STRING_START;
             let length: i32 = text.length;
-            if start == 0 && fs_units_capacity(data) == length { return text; }
+            let capacity: i32 = fs_units_capacity(data);
+            if start == 0 && capacity == length { return text; }
+            let padding: i32 = 7;
+            if ref_test!(data, StringChars) { padding = 3; }
+            if capacity <= ((length + padding) & (0 - padding - 1)) { return text; }
             let output: anyref = fs_string_alloc(length, ref_test!(data, StringChars));
             fs_string_write(output, 0, text, 0, length);
             return fs_string_wrap(output, length, (text.info & FS_STRING_ASCII) != 0 && ref_test!(data, StringBytes));
@@ -22615,9 +22637,18 @@ pub fn generate_module() -> WatModule {
             }
             if ref_test!(data, StringBytes) {
                 let source: StringBytes = data as StringBytes;
+                // A small slice can keep the source without retaining more
+                // backing bytes than an exact copy would allocate: both
+                // arrays occupy the same eight-byte GC allocation bucket.
+                // Appends write beyond the source's length, so these views
+                // remain immutable even when the source owns spare capacity.
+                if len!(source) <= ((count + 7) & -8) {
+                    return String { data: source, info: from | (text.info & FS_STRING_ASCII), length: count };
+                }
                 let bytes: StringBytes = [0; count];
-                if count <= 16 {
-                    // array.copy is a memmove call; short words copy faster inline.
+                if count <= 4 {
+                    // As in fs_string_write, only tiny copies amortize the
+                    // per-unit bounds checks better than array.copy's setup.
                     let k: i32 = 0;
                     while k < count {
                         bytes[k] = source[from + k];
@@ -22629,11 +22660,15 @@ pub fn generate_module() -> WatModule {
                 return fs_string_wrap(bytes, count, (text.info & FS_STRING_ASCII) != 0);
             }
             let chars: StringChars = data as StringChars;
-            let bits: i32 = 0;
-            let i: i32 = 0;
-            while i < count {
-                bits = bits | chars[from + i];
-                i += 1;
+            // A leading wide unit already rules out narrowing. Otherwise
+            // retain the single scan that distinguishes ASCII from Latin-1.
+            let bits: i32 = chars[from];
+            let i: i32 = 1;
+            if bits < 256 {
+                while i < count {
+                    bits = bits | chars[from + i];
+                    i += 1;
+                }
             }
             if bits < 256 {
                 let narrow: StringBytes = [0; count];
@@ -22643,6 +22678,12 @@ pub fn generate_module() -> WatModule {
                     i += 1;
                 }
                 return fs_string_wrap(narrow, count, bits < 128);
+            }
+            // Keep UTF-16 only after proving the slice cannot narrow. As for
+            // byte strings above, sharing within the exact copy's allocation
+            // bucket retains no additional physical backing bytes.
+            if len!(chars) <= ((count + 3) & -4) {
+                return String { data: chars, info: from, length: count };
             }
             let wide: StringChars = [0; count];
             array_copy(StringChars, StringChars, wide, 0, chars, from, count);
@@ -25310,11 +25351,22 @@ pub fn generate_module() -> WatModule {
                     if (found.count & 127) == count && ref_test!(found.attributes, null) {
                         let keys: I32Array = found.keys;
                         let same: i32 = keys[0] == k0;
-                        if count > 1 { same = same && keys[1] == k1; }
-                        if count > 2 { same = same && keys[2] == k2; }
-                        if count > 3 { same = same && keys[3] == k3; }
-                        if count > 4 { same = same && keys[4] == k4; }
-                        if count > 5 { same = same && keys[5] == k5; }
+                        // A small literal has no later keys to validate. Nest
+                        // the count guards so one/two-field objects do not
+                        // execute all five guards on every cache hit.
+                        if count > 1 {
+                            same = same && keys[1] == k1;
+                            if count > 2 {
+                                same = same && keys[2] == k2;
+                                if count > 3 {
+                                    same = same && keys[3] == k3;
+                                    if count > 4 {
+                                        same = same && keys[4] == k4;
+                                        if count > 5 { same = same && keys[5] == k5; }
+                                    }
+                                }
+                            }
+                        }
                         if same { shape = found; }
                     }
                 }
@@ -25479,6 +25531,19 @@ pub fn generate_module() -> WatModule {
             if !ref_test!(numbers, null) { return fs_number_cell_value(numbers, k); }
             let cells: AnyrefArray = array.array;
             return cells[k];
+        }
+
+        // A small non-spread literal's values and holes, initialized in one
+        // array.new_fixed by the compiler; its spare cells are already holes.
+        fn fs_array_from_literal(elements: AnyrefArray, size: i32) -> Array {
+            return Array {
+                array: elements,
+                length: size,
+                length_writable: 1,
+                properties: null,
+                own_prototype: global_array_prototype,
+                numbers: null
+            };
         }
 
         fn create_array(size: i32) -> Array {
