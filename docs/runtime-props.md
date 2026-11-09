@@ -50,6 +50,8 @@ WORKLOAD [period]`, `offsets.py`, `callers.py`, `steady.py`.
 | 433d1a7c | functions under 700 instructions with 8+ split/store loop sites take all loop sites inline; dictionary-marked inline stores call set_property_value_miss directly | plb-nbody -4.83%, gbemu -1.71%, box2d -1.13%, splay -0.15%, crypto -0.15% |
 | 1bb2391d | inline reads at sites without a recorded own shape: a dictionary's entry hint inline | gbemu -4.29%, typescript -0.97%; page +0-0.17% (compile) |
 | a2522bd4 | inline stores at dictionary-marked sites: the entry hint store inline | gbemu -1.77%; plb-nbody +0.16% |
+| c2d5d63a | fs_read_method_at: non-Object receivers tail-call `fs_read_method_nonobject` (smaller body) | deltablue -0.73%, richards -0.61%, typescript -0.24%; pdfjs +0.17%, raytrace +0.11% |
+| 56252f22 | fs_read_method_at: holder cache before the own hint; unrecorded shapes tail-call `fs_read_method_hint_at` | deltablue -1.07%, richards -0.10%, typescript -0.07% |
 
 ### Design in brief
 
@@ -133,7 +135,17 @@ splay +0.8%, nbody +1.0%. The page is bimodal (~450M or ~455M).
 - The tarnik AST has no `br_on_cast`: inline sites pay `ref.test` +
   `ref.cast` (~20 instructions per type test pair).
 
-## Session 6 cost notes (2026-11-09, exact micros, s6base = 1f706038)
+## Session 6 notes (2026-11-09, s6base = 1f706038)
+
+Session total (exact, fixed-work matrix): deltablue -1.79%, richards
+-0.71%, typescript -0.30%, nbody -0.15%, box2d -0.06%, crypto -0.06%;
+pdfjs +0.13%; page flat (5 reps: 0.4499G low mode vs 0.4505G, faults
+7.2-7.3k). Correctness: tests/js `method` (12), `class` (41), `string`
+(31), `prototype` (12), `primitive` (2) pass; polymorphic/own/dictionary
+method micro matches main. Shrinking fs_read_method_at's body pays where
+an entry split did not: cold paths moved out by tail call stop taxing
+the hit paths' registers without a second test on misses.
+
 
 - `new V(i,1,2)` with an empty body: 627 instructions (require_constructor,
   new site, create_object, three fs_box_number, the call): runtime-calls /
@@ -153,10 +165,10 @@ splay +0.8%, nbody +1.0%. The page is bimodal (~450M or ~455M).
 
 ## Next
 
-1. Method reads: make the full body's hit paths cheaper instead of
-   splitting (fewer spills: e.g. move the string/function cases, own hint
-   and other-shape tails into separate tail-called functions so the
-   remaining body is small), then re-measure deltablue/richards/raytrace.
+1. Method reads: keep shrinking fs_read_method_at's body (done: non-Object
+   cases, own hint/other shape). Candidates: the direct holder's key-hint
+   refill and accessor sub-paths; the same treatment for
+   fs_read_named_property_at's and set_property_value_at's runtime bodies.
    Attribute raytrace's and pdfjs's method-site paths first.
 2. gbemu: fs_read_named_property_at is still 1.1G (14%); sites with a
    recorded own shape see the dictionary; set_property_value_miss 5.6%.
