@@ -26028,9 +26028,12 @@ pub fn generate_module() -> WatModule {
             // Snapshot the references, not the values they point to.
             let length: i32 = len!(arguments);
             let values: JSArgs = [null; length];
-            // Unmapped objects keep it only for its realm: their callee
-            // property is %ThrowTypeError% of the callee's realm.
+            // Unmapped objects need only their realm's poison pill, not the
+            // callee closure and its captured environment. This intrinsic is
+            // also a Function of that realm, so lazy property materialization
+            // still switches realms correctly. Mapped objects expose callee.
             let callee: Nullable<Function> = current_function;
+            if unmapped != 0 { callee = fs_throw_type_error_function; }
             array_copy(JSArgs, JSArgs, values, 0, arguments, 0, length);
             return ArgumentsObject {
                 values: values,

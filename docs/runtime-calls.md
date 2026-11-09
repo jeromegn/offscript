@@ -113,3 +113,29 @@ Release verification after the first two changes: runtime-loop/release Wasm,
 native text hash, and serialized image match exactly. Cold release page versus
 main 9ac: faults 17,060 -> 11,193; least RSS 65.9 -> 68.3 MiB (five runs).
 These main deltas include inherited changes; no RSS improvement claimed.
+
+### Unmapped arguments retain a realm intrinsic, not their callee closure
+
+Unmapped arguments formerly retained current_function just to recover its realm
+at lazy reflection. They now retain that realm's existing %ThrowTypeError%
+Function; mapped arguments keep their observable callee. Field layout, object
+identity, descriptors and realm switching are unchanged. No new allocation or
+copy. The retained-closures driver keeps 256 strict arguments objects whose
+callees captured 64-KiB buffers. Before -> final, runtime ready, warm units:
+
+| Metric | Before | Final |
+| --- | ---: | ---: |
+| Live guest heap after full GC | 17,205,064 B | 354,024 B |
+| Least peak RSS, five runs | 49.98 MiB | 30.36 MiB |
+| Median process faults, five runs | 6,590 | 1,639 |
+| Median instructions, three runs | 44.934M | 37.085M |
+
+CPU 20, shared host. Census uses the existing exact ignored gc_census_probe under
+standard unit slots; separate process metrics use the iteration CLI. This is a
+retention workload, not a general page-memory claim. The matrix is flat (+0.002%).
+Mapped arguments pay a small branch; their callee remains observable. Twelve JS
+regression cases pass, plus all four Rust realm tests, including foreign-realm
+arguments reflection. Full library and final release checks follow below.
+
+Rejected receiver short-circuit experiment: +1–4 instructions/call and +1.3% warm
+page despite fewer source-level tests. Reverted; no receiver-selection change.
