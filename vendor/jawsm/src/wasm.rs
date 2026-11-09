@@ -13323,19 +13323,33 @@ pub fn generate_module() -> WatModule {
             // The IEEE exponent tests |value| < 2^63 in one integer guard,
             // also rejecting NaNs and infinities. Truncate once and retain
             // the low 32 bits. -2^63 takes the modulo path (still zero).
-            let exponent: i32 = ((f64_to_bits!(value) >> (52 as i64)) & (2047 as i64)) as i32;
+            let exponent: i32 = ((f64_to_bits!(value) >> (52 as i64)) as i32) & 2047;
             if exponent < 1086 {
                 return value as i64 as i32;
             }
-            if (value > -19342813113834066795298816.0) && (value < 19342813113834066795298816.0) {
-                let quotient: f64 = value / 4294967296.0;
-                let reduced: f64 = value - trunc!(quotient) * 4294967296.0;
-                return reduced as i64 as i32;
+            // At exponents 63..83 the low 32 bits come directly from
+            // the significand. Its implicit bit 52 is already above them.
+            // Larger finite values, infinities and NaNs all convert to zero.
+            // All values reaching this branch are either nonzero or NaN.
+            // Positive zero preserves them for ToInt32, while keeping the
+            // cold significand computation independent of the hot guard.
+            let bits: i64 = f64_to_bits!(value + 0.0);
+            let large_exponent: i32 = ((bits >> (52 as i64)) as i32) & 2047;
+            if large_exponent < 1107 {
+                let low: i32 = (bits as i32) << (large_exponent - 1075);
+                if value < 0.0 { return 0 - low; }
+                return low;
             }
             return 0;
         }
 
         fn ToNumeric(target: anyref) -> anyref {
+            // Existing Numbers need neither primitive conversion nor the
+            // second Number check in ToNumber. Preserve the immutable box.
+            if ref_test!(target, Number) { return target; }
+            // BigInt is the other already-numeric primitive. It needs
+            // neither object coercion nor conversion through ToNumber.
+            if ref_test!(target, BigInt) { return target; }
             let mut result: anyref = ToPrimitive(target, TO_PRIMITIVE_NUMBER);
             if ref_test!(result, BigInt) {
                 return result;
