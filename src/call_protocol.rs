@@ -823,11 +823,13 @@ fn direct_calls(
 
 /// An operand both branches of a direct call site can evaluate (one runs):
 /// a local or a global (pooled constants are), a constant, or a local
-/// Number boxed, which is unobservable.
+/// Number boxed, which is unobservable (hinted bodies box with `struct.new`,
+/// src/constant_numbers.rs).
 fn duplicable(operand: &[W]) -> bool {
     match operand {
         [W::LocalGet(_) | W::GlobalGet(_) | W::RefNull(_) | W::I32Const(_)] => true,
         [W::LocalGet(_), W::Call(name)] => name == "$fs_box_number",
+        [W::LocalGet(_), W::StructNew(name)] => name == "$Number",
         _ => false,
     }
 }

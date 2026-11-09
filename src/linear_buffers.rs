@@ -4,7 +4,7 @@
 //! 64-bit, bulk or `memory.grow` memory operations. All act on memory 0, the
 //! runtime's `memory`.
 use anyhow::{Context, Result};
-use tarnik_ast::{WasmType as T, WatInstruction as W, WatModule};
+use tarnik_ast::{Signature, WasmType as T, WatInstruction as W, WatModule};
 
 fn replace(module: &mut WatModule, name: &str, params: &[(&str, T)], result: Option<T>, body: &str) -> Result<()> {
     let mut function = tarnik_ast::WatFunction::new(name);
@@ -50,12 +50,15 @@ fn element_paths(module: &mut WatModule) -> Result<()> {
         ("$storage", T::Anyref),
         ("$bytes", T::ref_null("$ArrayBufferBytes")),
     ];
-    // Shared prefix: flags, a valid integer index below 2^31, an
-    // ArrayBufferRecord's storage, and the view's offset and length.
+    // Shared prefix: flags, an exact signed-i32 index, an ArrayBufferRecord's
+    // storage, and the view's offset and length. Every storage path bounds the
+    // index with ge_u against a byte/element length below 2^31. That also rejects
+    // negative indices (including i32::MIN) without a separate sign test. The
+    // signed saturating conversion avoids unsigned conversion's x86 split at
+    // 2^31; its round-trip rejects NaN, fractions and values outside i32 range.
     let prefix = |shared: &str| "local.get $view struct.get $Uint8ArrayRecord $length_tracking local.set $flags
         local.get $flags i32.const 1 i32.and br_if $fs_slow
-        local.get $index i32.trunc_sat_f64_u local.tee $i f64.convert_i32_u local.get $index f64.ne br_if $fs_slow
-        local.get $i i32.const 0 i32.lt_s br_if $fs_slow
+        local.get $index i32.trunc_sat_f64_s local.tee $i f64.convert_i32_s local.get $index f64.ne br_if $fs_slow
         (block $fs_record (result (ref $ArrayBufferRecord))
           local.get $view struct.get $Uint8ArrayRecord $buffer struct.get $Object $value
           br_on_cast $fs_record anyref (ref $ArrayBufferRecord)
@@ -152,14 +155,24 @@ fn element_paths(module: &mut WatModule) -> Result<()> {
         end
         local.get $view local.get $index call $fs_typedarray_get_f64_slow"
     );
-    // Stores convert with the kind's conversion, as the general path does.
-    // An integer kind's common case is ToInt32's truncation, inline: a
-    // magnitude below 2^63 (not NaN) truncates exactly and keeps the low
-    // bits; clamped, float and other values call the conversion.
-    let bits = "local.get $value f64.abs f64.const 9223372036854775808 f64.lt
-        local.get $flags i32.const 1092 i32.and i32.eqz i32.and
+    // The storage branches already establish the element width. Keep the
+    // integer conversion independent of flags so its uncommon fallback cannot
+    // inline float/clamped/binary16 handling into every integer store.
+    // Below 2^63, truncation preserves the low bits; the general conversion
+    // handles NaN, infinities and larger magnitudes with the original modulo.
+    let integer_bits = "local.get $value f64.abs f64.const 9223372036854775808 f64.lt
         if (result i32) local.get $value i64.trunc_f64_s i32.wrap_i64
-        else local.get $value local.get $flags call $fs_typedarray_number_bits i32.wrap_i64 end";
+        else local.get $value i32.const 0 call $fs_typedarray_number_bits i32.wrap_i64 end";
+    let byte_bits = format!(
+        "local.get $flags i32.const 4 i32.and
+         if (result i32) local.get $value i32.const 4 call $fs_typedarray_number_bits i32.wrap_i64
+         else {integer_bits} end"
+    );
+    let word_bits = format!(
+        "local.get $flags i32.const 64 i32.and
+         if (result i32) local.get $value f32.demote_f64 i32.reinterpret_f32
+         else {integer_bits} end"
+    );
     let set = format!(
         "block $fs_slow
         {set_prefix}
@@ -171,12 +184,12 @@ fn element_paths(module: &mut WatModule) -> Result<()> {
           local.get $flags i32.const 2032 i32.and i32.eqz
           if
             local.get $i local.get $length i32.ge_u br_if $fs_slow
-            local.get $base local.get $i i32.add {bits} i32.store8 return
+            local.get $base local.get $i i32.add {byte_bits} i32.store8 return
           end
           local.get $flags i32.const 96 i32.and
           if
             local.get $i local.get $length i32.const 2 i32.shr_u i32.ge_u br_if $fs_slow
-            local.get $base local.get $i i32.const 2 i32.shl i32.add {bits} i32.store return
+            local.get $base local.get $i i32.const 2 i32.shl i32.add {word_bits} i32.store return
           end
           local.get $flags i32.const 128 i32.and
           if
@@ -185,7 +198,7 @@ fn element_paths(module: &mut WatModule) -> Result<()> {
           end
           local.get $flags i32.const 1040 i32.and i32.const 16 i32.ne br_if $fs_slow
           local.get $i local.get $length i32.const 1 i32.shr_u i32.ge_u br_if $fs_slow
-          local.get $base local.get $i i32.const 1 i32.shl i32.add {bits} i32.store16 return)
+          local.get $base local.get $i i32.const 1 i32.shl i32.add {integer_bits} i32.store16 return)
         {set_words}
         (block $fs_bytes_other
           (block $fs_quads (result (ref $I32Array))
@@ -193,7 +206,7 @@ fn element_paths(module: &mut WatModule) -> Result<()> {
             drop br $fs_bytes_other)
           local.get $flags i32.const 96 i32.and i32.eqz br_if $fs_slow
           local.get $i local.get $length i32.const 2 i32.shr_u i32.ge_u br_if $fs_slow
-          local.get $offset i32.const 2 i32.shr_u local.get $i i32.add {bits} array.set $I32Array return)
+          local.get $offset i32.const 2 i32.shr_u local.get $i i32.add {word_bits} array.set $I32Array return)
         local.get $flags i32.const 2032 i32.and br_if $fs_slow
         (block $fs_bytes (result (ref $ArrayBufferBytes))
           local.get $storage br_on_cast $fs_bytes anyref (ref $ArrayBufferBytes)
@@ -203,7 +216,7 @@ fn element_paths(module: &mut WatModule) -> Result<()> {
         local.get $length local.get $base local.get $offset i32.sub i32.gt_u br_if $fs_slow
         local.get $i local.get $length i32.ge_u br_if $fs_slow
         local.get $bytes local.get $offset local.get $i i32.add
-        {bits} array.set $ArrayBufferBytes return
+        {byte_bits} array.set $ArrayBufferBytes return
         end
         local.get $view local.get $index local.get $value call $fs_typedarray_set_f64_slow"
     );
@@ -226,7 +239,256 @@ fn element_paths(module: &mut WatModule) -> Result<()> {
         anyhow::ensure!(stub.params.len() == function.params.len(), "typed-array stub {name} changed");
         stub.replace(function);
     }
+    // Ordinary numeric Array stores use the same exact signed index check as
+    // split reads. Validate against the live length before the populated-cell
+    // fast path; growth, holes and callback/frozen state keep fs_numbers_store.
+    let mut store = tarnik_ast::WatFunction::new("fs_set_numeric_number");
+    store.add_param("$target", &T::Anyref);
+    store.add_param("$index", &T::F64);
+    store.add_param("$value", &T::F64);
+    for (name, ty) in [
+        ("$array", T::r#ref("$Array")),
+        ("$numbers", T::r#ref("$F64Array")),
+        ("$view", T::r#ref("$Uint8ArrayRecord")),
+        ("$i", T::I32),
+        ("$flags", T::I32),
+        ("$length", T::I32),
+        ("$base", T::I32),
+    ] {
+        store.add_local_exact(name, ty);
+    }
+    store.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
+        "block $fallback
+           block $not_array
+             block $array_case (result (ref $Array))
+               local.get $target br_on_cast $array_case anyref (ref $Array)
+               drop br $not_array
+             end
+             local.tee $array struct.get $Array $numbers br_on_null $fallback local.set $numbers
+             local.get $index i32.trunc_sat_f64_s local.tee $i
+             f64.convert_i32_s local.get $index f64.ne br_if $fallback
+             block $general_array
+               local.get $i local.get $array struct.get $Array $length i32.ge_u br_if $general_array
+               local.get $array struct.get $Array $length_writable i32.const 26 i32.and br_if $general_array
+               local.get $numbers local.get $i array.get $F64Array
+               i64.reinterpret_f64 i64.const 9219994337134247937 i64.eq br_if $general_array
+               local.get $value local.get $value f64.ne
+               if local.get $value call $fs_number_cell local.set $value end
+               local.get $numbers local.get $i local.get $value array.set $F64Array return
+             end
+             local.get $i i32.const 2147483647 i32.ge_u br_if $fallback
+             local.get $array local.get $i local.get $value call $fs_numbers_store
+             if return end
+             br $fallback
+           end
+           block $object_case (result (ref $Object))
+             local.get $target br_on_cast $object_case anyref (ref $Object)
+             drop br $fallback
+           end
+           struct.get $Object $value
+           block $view_case (param anyref) (result (ref $Uint8ArrayRecord))
+             br_on_cast $view_case anyref (ref $Uint8ArrayRecord)
+             drop br $fallback
+           end
+           local.tee $view struct.get $Uint8ArrayRecord $length_tracking local.tee $flags
+           i32.const 776 i32.and br_if $fallback
+           block $general_store
+             local.get $view struct.get $Uint8ArrayRecord $byte_length local.tee $length
+             global.get $fs_linear_threshold i32.lt_u br_if $general_store
+             local.get $flags i32.const 17 i32.and br_if $general_store
+             local.get $index i32.trunc_sat_f64_s local.tee $i
+             f64.convert_i32_s local.get $index f64.ne br_if $general_store
+             block $buffer_case (result (ref $ArrayBufferRecord))
+               local.get $view struct.get $Uint8ArrayRecord $buffer struct.get $Object $value
+               br_on_cast $buffer_case anyref (ref $ArrayBufferRecord)
+               drop br $general_store
+             end
+             struct.get $ArrayBufferRecord $storage
+             block $linear_case (param anyref) (result (ref $LinearBytes))
+               br_on_cast $linear_case anyref (ref $LinearBytes)
+               drop br $general_store
+             end
+             struct.get $LinearBytes $address
+             local.get $view struct.get $Uint8ArrayRecord $byte_offset i32.add local.set $base
+             local.get $flags i32.const 2032 i32.and i32.eqz
+             if
+               local.get $i local.get $length i32.ge_u if return end
+               local.get $base local.get $i i32.add {byte_bits} i32.store8 return
+             end
+             local.get $flags i32.const 96 i32.and
+             if
+               local.get $i local.get $length i32.const 2 i32.shr_u i32.ge_u if return end
+               local.get $base local.get $i i32.const 2 i32.shl i32.add {word_bits} i32.store return
+             end
+             local.get $flags i32.const 128 i32.and i32.eqz br_if $general_store
+             local.get $i local.get $length i32.const 3 i32.shr_u i32.ge_u if return end
+             local.get $base local.get $i i32.const 3 i32.shl i32.add local.get $value f64.store return
+           end
+           local.get $view local.get $index local.get $value call $fs_typedarray_set_f64_fast return
+         end
+         local.get $target local.get $index local.get $value",
+    ))));
+    // Keep construction visible to constant_numbers::pool. A raw call to
+    // new_number adds a wrapper frame in runtimes with inlining disabled.
+    store.add_instruction(W::StructNew("$Number".into()));
+    store.add_instruction(W::call("$fs_set_numeric_index"));
+    module.get_function_mut("fs_set_numeric_number")
+        .context("missing numeric element store")?.replace(store);
     Ok(())
+}
+
+/// Boxed numeric element reads retain the general property operation, but
+/// dense Arrays and arguments validate their index once. Cast branches reuse
+/// the successful reference; Number construction remains visible to pooling.
+fn numeric_index_read(module: &mut WatModule) -> Result<()> {
+    let mut read = tarnik_ast::WatFunction::new("fs_get_numeric_index");
+    read.add_param("$target", &T::Anyref);
+    read.add_param("$index", &T::F64);
+    read.add_result(T::Anyref);
+    for (name, ty) in [
+        ("$args", T::r#ref("$ArgumentsObject")),
+        ("$array", T::r#ref("$Array")),
+        ("$view", T::r#ref("$Uint8ArrayRecord")),
+        ("$i", T::I32),
+        ("$flags", T::I32),
+        ("$unit", T::I32),
+        ("$number", T::F64),
+        ("$value", T::Anyref),
+    ] {
+        read.add_local_exact(name, ty);
+    }
+    let mut paths = vec![W::Identifier(crate::allocator::flat_body(
+        "block $miss
+           block $not_arguments
+             block $arguments_case (result (ref $ArgumentsObject))
+               local.get $target br_on_cast $arguments_case anyref (ref $ArgumentsObject)
+               drop br $not_arguments
+             end
+             local.tee $args struct.get $ArgumentsObject $properties ref.is_null i32.eqz br_if $miss
+             local.get $index i32.trunc_sat_f64_s local.tee $i
+             local.get $args struct.get $ArgumentsObject $values array.len i32.ge_u br_if $miss
+             local.get $i f64.convert_i32_s local.get $index f64.ne br_if $miss
+             local.get $args local.get $i call $fs_arguments_index_value return
+           end
+           block $not_array
+             block $array_case (result (ref $Array))
+               local.get $target br_on_cast $array_case anyref (ref $Array)
+               drop br $not_array
+             end
+             local.set $array
+             local.get $index i32.trunc_sat_f64_s local.tee $i
+             local.get $array struct.get $Array $length i32.ge_u br_if $miss
+             local.get $i f64.convert_i32_s local.get $index f64.ne br_if $miss
+             block $hole
+               block $boxed
+                 local.get $array struct.get $Array $numbers br_on_null $boxed
+                 local.get $i array.get $F64Array local.tee $number
+                 i64.reinterpret_f64 i64.const 9219994337134247937 i64.eq br_if $hole
+                 br $number_result
+               end
+               local.get $array struct.get $Array $array local.get $i array.get $AnyrefArray
+               local.tee $value call $is_empty br_if $hole
+               local.get $value return
+             end
+             local.get $array call $fs_array_plain_hole_safe
+             if ref.null any return end
+             local.get $target local.get $i call $fs_apply_get_index return
+           end
+           block $not_object
+             block $object_case (result (ref $Object))
+               local.get $target br_on_cast $object_case anyref (ref $Object)
+               drop br $not_object
+             end
+             struct.get $Object $value
+             block $view_case (param anyref) (result (ref $Uint8ArrayRecord))
+               br_on_cast $view_case anyref (ref $Uint8ArrayRecord)
+               drop br $miss
+             end
+             local.tee $view struct.get $Uint8ArrayRecord $length_tracking local.set $flags
+             local.get $flags i32.const 776 i32.and i32.eqz
+             if
+               local.get $view local.get $index call $fs_typedarray_get_f64_fast local.tee $number
+               local.get $number f64.eq
+               if br $number_result end
+             end
+             local.get $flags i32.const 8 i32.and br_if $miss
+             local.get $view local.get $index call $fs_uint8array_get_index return
+           end
+           local.get $target ref.test (ref $String)
+           local.get $target ref.test (ref $StaticString) i32.or
+           if
+             local.get $target local.get $index call $fs_string_element_code local.tee $unit
+             i32.const 0 i32.ge_s
+             if local.get $unit call $fs_char_string return end
+           end
+         end",
+    ))];
+    paths.extend([
+        W::local_get("$target"),
+        W::local_get("$index"),
+        W::StructNew("$Number".into()),
+        W::call("$get_property_or_array_value"),
+        W::Return,
+    ]);
+    read.add_instruction(W::block(
+        "$number_result",
+        Signature::default(),
+        paths,
+    ));
+    read.add_instruction(W::local_get("$number"));
+    read.add_instruction(W::StructNew("$Number".into()));
+    module.get_function_mut("fs_get_numeric_index")
+        .context("missing numeric element read")?.replace(read);
+    Ok(())
+}
+
+/// The linear-storage fast path inside a fused `element | 0` helper. It
+/// returns f64 from that helper, or falls through to its general typed read.
+/// Requires `$view`, `$index` and i32 locals `$flags`, `$i`, `$length`, `$base`.
+pub(crate) fn int32_body() -> &'static str {
+    // Number typed-array elements immediately coerced with | 0 need their low 32 bits,
+    // including for Uint32Array. Avoid a round trip through f64 and the
+    // general Number-to-int32 guard. Fixed linear buffers cannot shrink;
+    // detachment removes their LinearBytes storage. Other representations,
+    // floating kinds, tracking views and unusual indices keep the f64 path.
+    // The caller excludes DataView and BigInt records before calling this.
+    // Every width bounds with ge_u, rejecting negative signed indices too.
+    // Signed conversion avoids the unsigned x86 conversion sequence and the
+    // separate sign test; the round trip still rejects fractions and NaN.
+    "block $fs_slow
+          local.get $view struct.get $Uint8ArrayRecord $length_tracking local.tee $flags
+          i32.const 1217 i32.and br_if $fs_slow
+          local.get $index i32.trunc_sat_f64_s local.tee $i f64.convert_i32_s local.get $index f64.ne br_if $fs_slow
+          (block $fs_record (result (ref $ArrayBufferRecord))
+            local.get $view struct.get $Uint8ArrayRecord $buffer struct.get $Object $value
+            br_on_cast $fs_record anyref (ref $ArrayBufferRecord)
+            drop br $fs_slow)
+          struct.get $ArrayBufferRecord $storage
+          (block $fs_linear (param anyref) (result (ref $LinearBytes))
+            br_on_cast $fs_linear anyref (ref $LinearBytes)
+            drop br $fs_slow)
+          struct.get $LinearBytes $address
+          local.get $view struct.get $Uint8ArrayRecord $byte_offset i32.add local.set $base
+          local.get $view struct.get $Uint8ArrayRecord $byte_length local.set $length
+          local.get $flags i32.const 32 i32.and
+          if
+            local.get $i local.get $length i32.const 2 i32.shr_u i32.ge_u br_if $fs_slow
+            local.get $base local.get $i i32.const 2 i32.shl i32.add i32.load f64.convert_i32_s return
+          end
+          local.get $flags i32.const 16 i32.and
+          if
+            local.get $i local.get $length i32.const 1 i32.shr_u i32.ge_u br_if $fs_slow
+            local.get $base local.get $i i32.const 1 i32.shl i32.add local.set $base
+            local.get $flags i32.const 2 i32.and
+            if local.get $base i32.load16_s f64.convert_i32_s return end
+            local.get $base i32.load16_u f64.convert_i32_s return
+          end
+          local.get $i local.get $length i32.ge_u br_if $fs_slow
+          local.get $base local.get $i i32.add local.set $base
+          local.get $flags i32.const 2 i32.and
+          if local.get $base i32.load8_s f64.convert_i32_s return end
+          local.get $base i32.load8_u f64.convert_i32_s return
+        end"
 }
 
 pub(crate) fn install(module: &mut WatModule) -> Result<()> {
@@ -234,6 +496,7 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
         return Ok(());
     }
     element_paths(module)?;
+    numeric_index_read(module)?;
     replace(module, "fs_linear_grow", &[("$pages", T::I32)], Some(T::I32), "local.get $pages memory.grow")?;
     replace(
         module,
