@@ -50,8 +50,9 @@ capacity minus the runs: counting fragments as live grew splay's heap from
 269 to 340 MB. Peak RSS is unchanged (VmHWM 289 against 290 MB, sampled).
 
 **Knobs** (read once per process): `FERROSCRIPT_GC_SWEEP=0` never sweeps;
-`=1` sweeps whenever allowed and stops the nursery after every minor
-collection (stress: sweeps, compactions and nursery retries alternate);
+`=1` sweeps whenever allowed, stops the nursery after every minor collection
+and marks every swept heap incrementally in 16 KiB slices, deferring every
+seventh object (stress);
 `FERROSCRIPT_GC_MIN_HOLE=BYTES` (stress: 16). `statistics()` (and
 `FERROSCRIPT_TIMINGS=1`) report `sweeps` and `hole_switches`.
 
@@ -62,6 +63,55 @@ collections one compacts and runs the nursery again to measure survival. On
 splay every retry fails, so a quarter of the full collections were
 compactions with the longest pauses. Each failed retry now doubles the wait,
 up to 32 (`Nursery::note_full`); a retry that keeps the nursery resets it.
+
+## Step 3: incremental marking (implemented, opt-in)
+
+`FERROSCRIPT_GC_INCREMENTAL=1` marks a swept generational heap that kept at
+least 4 MiB incrementally; it is off by default until its pauses are measured
+on a quiet host (tonight's host made wall times meaningless). Design
+(`IncrementalMark`, `StartMarking`, `mark_slice`, `finish_incremental_marking`):
+
+- **Trigger without failing allocations.** While such a heap allocates, its
+  space's end is capped 256 KiB above the bump pointer, so compiled code takes
+  the allocation slow path regularly. When the free space left is
+  `2 * live / 8 + 8 slices`, the slow path sets `collect_due`; the next
+  `gc_alloc_raw` libcall sees `GcHeap::collection_due()` and runs a store
+  collection (`StoreOpaque::gc`) before it allocates. Failing an allocation
+  instead would let Wasmtime grow the heap rather than collect.
+- **Start**: that collection clears the cards and marks the roots (with an
+  object-start bitmap, `starts`), and returns.
+- **Slices** (each slow path): mark and queue the objects allocated before
+  the previous slice (one slice of lag, so every object is initialized), and
+  clear the cards inside them; trace 8 times the bytes allocated per slice
+  (`drain_slice`, without the store's trace state: out-of-line trace infos
+  come from `ool_offsets`, else the object is deferred to the final pause).
+  When the stack is empty, one pass rescans and clears the dirty cards
+  (precleaning, 1024 a slice); then `collect_due` asks for the final pause.
+- **Final pause**: mark the roots again, the remaining new objects and the
+  marked objects of dirty cards (found with `starts`), trace the deferred
+  objects (caching their offsets), drain, then sweep or compact as usual.
+  Incremental update with the generational card barrier, which marks a card
+  on every compiled and host reference store; objects allocated while marking
+  runs survive the cycle.
+- `FERROSCRIPT_GC_VERIFY=1` re-marks from the roots after each incremental
+  marking and fails with `WasmtimeBug` if it missed a live object. It found a
+  real bug during development (a slice cleared the cards of new objects that
+  were already marked and traced, losing stores made since; `mark_new` now
+  queues them again) and reports it when the bug is reintroduced (2 of 6
+  splay runs).
+- `dealloc_uninit_*` now marks the object as having no references, since
+  incremental marking walks new objects linearly.
+
+Fixed-work splay (one run each, CPU 28, shared host): default 61.4G
+instructions, 26 full collections; incremental 63.7G (+4%), 29 full
+collections of which 20 sweeps after incremental marking, 707 slices; peak
+RSS unchanged (VmHWM 290 MB), faults 70.9k vs 72.8k. Pauses: on a calmer host
+an earlier version (before the bug fix, which retraces some new objects)
+measured splay's RMS of sample pauses at 40.3k against 73.6k without
+incremental marking, slices up to 4 ms and finals' own marking about 1 ms; the
+remaining long pauses were compactions (heap growth during setup, nursery
+retries). Later paired runs on the saturated host were all about 100k with
+compaction pauses of 160 to 350 ms, so they show nothing.
 
 ## Measurements
 
@@ -94,7 +144,9 @@ compactions). A cycle profile of the bo build agrees: marking 29% of cycles
 (base 20%), slide 3.6% (base 9.9%). Larger minimum holes (16 and 64 KiB)
 leave too little reusable space, so collections compact again.
 
-LOCKED-RESULTS
+The Zoo comparison on "locked" CPU 15 was as noisy as unlocked runs (trunk
+splay 1.4k to 5.9k): agent builds also use CPU 15. Programs other than splay
+never sweep (their nursery stays on), so steps 1 to 3 leave them unchanged.
 
 ## Correctness checks
 
@@ -106,16 +158,15 @@ LOCKED-RESULTS
 
 ## Remaining costs and next steps
 
-- Marking is still a full-heap pause (splay about 40 ms for 89 MB live).
-  Next: incremental marking for swept heaps. The generational barrier already
-  marks a card for every reference store, so an incremental-update scheme
-  fits: mark roots at a collection started early, trace in slices from the
-  allocation slow path (cap the space's end so compiled code takes it every
-  few hundred KiB), trace the objects allocated since each slice, and at the
-  final pause re-mark from the roots and rescan the marked objects of dirty
-  cards (object starts from a start bitmap, as swept heaps have no crossing
-  map), then sweep. Out-of-line trace infos need the store's trace state:
-  slices defer such objects to the final pause.
-- Retries and requested collections still compact the whole heap.
+- Measure incremental marking's pauses (SplayLatency, splay-fixed RMS) on a
+  quiet host, and enable it by default if they hold up; its cost is about 4%
+  more instructions on splay (new objects are traced while marking runs).
+- Compactions are now the longest pauses: setup-phase collections while the
+  heap grows (the nursery is still on), nursery retries, requested and
+  fragmented collections.
 - Gaps under 4 KiB are lost until a compaction (splay: about 23 MB of 180 MB
-  free after a sweep).
+  free after a sweep); a swept heap marks about 11% slower per collection
+  than a compacted one.
+- The vendored wasmtime patch was already stale for other files (code
+  builder, config, engine) before this lane; only the files this lane changes
+  were regenerated.
