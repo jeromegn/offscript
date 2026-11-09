@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import queue
 import re
+import statistics
 import struct
 import subprocess
 import time
@@ -257,6 +258,9 @@ def measure(cli, label, sources, args):
 
 
 def report(result, label, previous, baseline):
+    def counter(row, event):
+        return statistics.median(sample[event] for sample in row['counts'])
+
     guest = collections.Counter()
     for row in result['workloads'].values():
         guest.update(row.get('guest', {}))
@@ -271,7 +275,8 @@ def report(result, label, previous, baseline):
              '| --- | ---: | ---: | ---: | ---: |']
     for name, count in sorted(helpers.items(), key=lambda x: -x[1])[:50]:
         lines.append(f'| {name} | {count / max(total, 1):.2%} | {count:,} | N/A | N/A |')
-    lines += ['', '| Workload | Guest G (sampled) | Previous | Main | Process G | Faults |',
+    matrix_start = len(lines)
+    lines += ['', '| Workload | Process G | Previous | Main | Guest G (sampled) | Faults |',
               '| --- | ---: | ---: | ---: | ---: | ---: |']
     for name, row in result['workloads'].items():
         if 'error' in row:
@@ -279,11 +284,15 @@ def report(result, label, previous, baseline):
             continue
         count = sum(row['guest'].values())
         def delta(other):
-            old = sum(other.get('workloads', {}).get(name, {}).get('guest', {}).values()) if other else 0
-            return f'{count / old - 1:+.2%}' if old and count else 'N/A'
+            old = other.get('workloads', {}).get(name, {}) if other else {}
+            if 'counts' not in old:
+                return 'N/A'
+            return f'{counter(row, "instructions:u") / counter(old, "instructions:u") - 1:+.2%}'
         stat = row['counts'][0]
-        lines.append(f'| {name} | {count / 1e9:.4f} | {delta(previous)} | {delta(baseline)} | '
-                     f'{stat["instructions:u"] / 1e9:.4f} | {stat.get("page-faults:u", stat.get("page-faults", 0)):,} |')
+        faults = next((event for event in ('page-faults:u', 'page-faults') if event in stat), None)
+        lines.append(f'| {name} | {counter(row, "instructions:u") / 1e9:.4f} | {delta(previous)} | {delta(baseline)} | '
+                     f'{count / 1e9:.4f} | {counter(row, faults) if faults else 0:,.0f} |')
+    matrix_end = len(lines)
     lines += ['', '| Helper | Previous | Main |', '| --- | ---: | ---: |']
     for name, count in sorted(helpers.items(), key=lambda x: -x[1])[:50]:
         def helper_delta(other):
@@ -294,7 +303,7 @@ def report(result, label, previous, baseline):
     (WORK / label / 'report.md').write_text(text)
     if result.get('native'):
         print('Runtime code:', json.dumps(result['native']), flush=True)
-    print('\n'.join(lines[-52:-37]), flush=True)
+    print('\n'.join(lines[matrix_start:matrix_end]), flush=True)
 
 
 def main():
