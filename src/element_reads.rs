@@ -196,6 +196,8 @@ pub(crate) fn function(name: &str) -> WatFunction {
              {typed_finish}
            end
 ");
+    // A boxed non-Number cell can flow straight to the existing result
+    // coercion; rereading the Array through the general helper repeats work.
     // Check mutable realm/prototype state at the read itself. No cache or
     // helper call is needed for a missing own element of a pristine Array.
     let missing_finish = if int32 { "return" } else { "i32.const 7300731 ref.i31 return" };
@@ -210,7 +212,33 @@ pub(crate) fn function(name: &str) -> WatFunction {
                drop br $miss
              end
              ref.eq i32.eqz br_if $miss";
-    let array = format_args!("           block $not_array
+    // The extra reference parameter makes inline hole guards spill a saved
+    // register in key readers (Crypto +0.5%). Keep their compact Array path.
+    let general_array = format_args!("           block $not_array
+             block $array_case (result (ref $Array))
+               local.get $target br_on_cast $array_case anyref (ref $Array)
+               drop br $not_array
+             end
+             local.set $array
+             local.get $index i32.trunc_sat_f64_s local.tee $i
+             local.get $array struct.get $Array $length i32.ge_u br_if $miss
+             local.get $i f64.convert_i32_s local.get $index f64.ne br_if $miss
+             block $boxed_array
+               local.get $array struct.get $Array $numbers br_on_null $boxed_array
+               local.get $i array.get $F64Array local.tee $number
+               i64.reinterpret_f64 i64.const {ARRAY_HOLE} i64.eq br_if $miss
+               local.get $number {finish}
+             end
+             block $boxed_number (result (ref $Number))
+               local.get $array struct.get $Array $array
+               local.get $i array.get $AnyrefArray
+               br_on_cast $boxed_number anyref (ref $Number)
+               drop br $miss
+             end
+             struct.get $Number $value {finish}
+           end
+");
+    let indexed_array = format_args!("           block $not_array
              block $array_case (result (ref $Array))
                local.get $target br_on_cast $array_case anyref (ref $Array)
                drop br $not_array
@@ -230,8 +258,8 @@ pub(crate) fn function(name: &str) -> WatFunction {
                local.get $array struct.get $Array $array
                local.get $i array.get $AnyrefArray
                br_on_cast $boxed_number anyref (ref $Number)
-               {boxed_hole} br_if $array_hole
-               br $miss
+               local.tee $value {boxed_hole} br_if $array_hole
+               local.get $value br $read_result
              end
              struct.get $Number $value {finish}
              end
@@ -239,22 +267,27 @@ pub(crate) fn function(name: &str) -> WatFunction {
              f64.const 0 {missing_finish}
            end
 ");
-    let (first, second) = if int32 { (&typed, &array) } else { (&array, &typed) };
+    let array = if index { &indexed_array } else { &general_array };
+    let (first, second) = if int32 { (&typed, array) } else { (array, &typed) };
+    let result_start = if index { "block $read_result (result anyref)" } else { "" };
+    let result_end = if index { "end" } else { "" };
     // Formatting borrowed fragments writes their pieces incrementally. Reserve
     // the fixed dispatch text plus variable fragments once, avoiding geometric
     // buffer growth and copies while generating each unit's helper.
     use std::fmt::Write as _;
     let mut body = String::with_capacity(
         2500 + key.len() + linear.len() + 2 * finish.len() + typed_finish.len()
-            + missing_guard.len() + boxed_hole.len() + missing_finish.len(),
+            + if index { missing_guard.len() + boxed_hole.len() + missing_finish.len() } else { 0 },
     );
     write!(body,
-        "block $miss
+        "{result_start}
+         block $miss
            {key}
            {first}
            {second}
          end
-         local.get $target local.get $key call {original}",
+         local.get $target local.get $key call {original}
+         {result_end}",
     ).expect("format element dispatch");
     function.add_instruction(W::Identifier(crate::allocator::flat_body(&body)));
     if int32 {

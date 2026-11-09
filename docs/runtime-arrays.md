@@ -14,9 +14,11 @@ Second-step micros: missing integers -23.34–23.92%, numeric split reads -4.45�
 Combined integer out-of-range micros -30.90–30.91%; core Wasm +199 B total; native text remains 8,577,024 B.
 Negative/fractional/larger keys, descriptor-backed properties, prototype getters and custom prototypes retain their fallback.
 The inline guard adds no helper call, cache, allocation, copy, root or object field. Its generated buffer reservation includes the new text.
-Default/unoptimized modules, encode-checked threshold-2 corpus (4 variants), and independent-inf corpus (4 variants) pass.
+Default/unoptimized modules and the encode-checked threshold-2 corpus (4 variants) pass; independent-inf checks continue after the final adjustment.
 The expanded regression also covers in-bounds numeric/boxed holes, NaN, signed zero, and prototype mutation.
-Full matrix, release/library and memory checks continue; Mandreel cold-unit priming is the last slow loop task.
+Third-step adjustment: keep key readers compact after native code showed an extra saved register (Crypto +0.50%).
+The proven-numeric-index paths retain inline missing reads and reuse populated non-Number cells before coercion.
+Crypto returns to its baseline (~0.9176G); two 473-test library runs passed. Release and memory checks continue.
 
 ## Fixed-work matrix
 

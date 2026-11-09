@@ -63,3 +63,22 @@ Object.defineProperty(Array.prototype, '0.5', { configurable: true, value: 41 })
 check(boxed(inherited, -1), 31, 'negative inherited name');
 check(boxed(inherited, 0.5), 41, 'fractional inherited name');
 delete Array.prototype[-1]; delete Array.prototype[0.5];
+
+// Reuse populated non-Number cells without changing observable coercion.
+var conversions = 0;
+var operand = { valueOf: function () { conversions++; return 17; } };
+var cells = [operand, '19', true, false, null, undefined];
+check(integer(cells, 0), 17, 'object cell integer conversion');
+check(conversions, 1, 'object cell coerced once');
+check(numeric(cells, 0), 25.5, 'object cell numeric conversion');
+check(conversions, 2, 'second read coerced once');
+for (var i = 1; i < cells.length; i++) {
+    var number = Number(cells[i]);
+    check(integer(cells, i), number | 0, 'primitive cell integer conversion');
+    check(numeric(cells, i), number * 1.5, 'primitive cell numeric conversion');
+}
+for (var value of [1n, Symbol('cell')]) {
+    var threw = false;
+    try { integer([value], 0); } catch (e) { threw = e instanceof TypeError; }
+    check(threw, true, 'cell mixed bitwise TypeError');
+}
