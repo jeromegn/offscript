@@ -3204,9 +3204,14 @@ fn inline_int32(list: &tarnik_ast::InstructionsListWrapped) -> bool {
             }
             out.extend([
                 W::local_tee(INT32_VALUE),
-                W::Identifier("f64.abs".into()),
-                W::F64Const(9_223_372_036_854_775_808.0),
-                W::F64Lt,
+                // Shift away the sign bit. Positive IEEE bits sort by
+                // magnitude; the unsigned guard excludes NaNs/infinities
+                // without materializing a floating-point comparison result.
+                W::I64ReinterpretF64,
+                W::I64Const(1),
+                W::I64Shl,
+                W::I64Const((0x43e0_0000_0000_0000_u64 << 1) as i64),
+                W::I64LtU,
                 W::r#if(
                     vec![
                         W::local_get(INT32_VALUE),
