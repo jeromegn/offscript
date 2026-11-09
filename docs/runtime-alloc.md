@@ -1,65 +1,99 @@
 # Runtime allocation and strings lane
 
-Session baseline c262e4b4, supplied main probe tracked separately. No Test262.
-Current change: empty substring and JSON-slice results share the existing flat
-empty primitive, as empty templates already did. Bootstrap construction and
-placeholder allocations retain their existing paths.
+Session baseline c262e4b4. Retained changes:
 
-## Cost and measurements
+| Commit | Change | Isolated evidence |
+| --- | --- | --- |
+| 3e5122a3 | Share empty substring / JSON results | 100k JSON parses: -1.257% instructions |
+| 911195d5, 93adc1e4 | Allocation probe supports both String layouts | Focused test passes with and without string optimization |
+| pending | Remove redundant Array.join allocations | Empty: -19.844%; 12 nonempty controls: -1.447 to -3.325% |
 
-A returned empty primitive previously allocated a String wrapper (32 B in the
-GC census). The shared value is already rooted: no new globals, cache entries,
-capacity or backing arrays. It has neither rope data nor append ownership.
-Boxed String objects remain independent; ASCII, Latin-1, wide and surrogate
-append aliases are covered by the JS regression.
+## Cost and ownership
 
-Ready runtimes, warm units, three process instruction counts, CPUs 20–29, shared
-host. Own matching runtime-loop baseline/candidate:
+Empty substring/JSON results reuse the existing flat empty primitive. Bootstrap
+construction and other placeholders retain their old paths. The pool was already
+rooted, has no rope or append ownership, cannot grow or retain application data,
+and keeps boxed String objects independent.
 
-| Workload | Before G | Scoped pooling G | Change |
+Array.join converts its separator before the empty return. It uses the existing
+bounded character pool for the default comma and carries a nullable conversion
+local until refining it after the branch. This avoids a discarded placeholder;
+a non-null local assigned only inside branches fails Wasm lexical validation.
+Empty joins return before allocating the result's backing array. Receiver length
+conversion, separator hooks/errors, element order and the general path remain.
+
+## Equivalent-work measurements
+
+Ready runtimes, warm units, CPUs 20–29, shared host. Baseline has three counts;
+final matrix one plus instruction profiles; focused probes have three counts.
+All 20 fixed-work drivers pass. Total process instructions:
+226.170222 -> 226.174729G (+0.0020%, flat).
+
+| Workload | Own before G | Own final G | Change |
 | --- | ---: | ---: | ---: |
-| 100k empty JSON parses | 0.238571 | 0.235575 | -1.256% |
-| Earley-Boyer | 1.061486 | 1.0615 | flat |
-| PDF.js | 3.489166 | 3.4892 | flat |
-| Splay | 4.943296 | 4.9421 | -0.024% |
-| Tiered page | 0.454928 | 0.4499 | -1.10%; scheduling-sensitive |
-| Startup | 0.026877 | 0.0269 | flat |
+| splay | 4.943296 | 4.942100 | -0.024% |
+| pdfjs | 3.489166 | 3.489147 | -0.001% |
+| earley-boyer | 1.061486 | 1.061495 | +0.001% |
+| typescript | 17.215270 | 17.215223 | -0.000% |
+| page | 0.454928 | 0.455663 | +0.162% |
+| startup | 0.026877 | 0.026880 | +0.011% |
 
-Runtime native text / cwasm remain 8,593,408 / 12,273,616 B; raw Wasm remains
-1,574,956 B. Do not infer resident-memory savings from the instruction result.
-The held-1k-empty-JSON census measures 15,475 -> 14,475 allocations and
-6,641/273,448 -> 5,641/241,448 live objects/B: exactly 1,000 wrappers / 32,000 B.
-Both empty-string JS variants and the focused allocation-contract test pass.
-The latter constructs its input through the runtime helper so both optional
-String layouts are covered. Final release matrix and broader validation are
-being completed in this session.
+Nonempty join controls cover byte/wide strings of 1/8/128 units with default
+and explicit separators. Every case improves, from -1.447 to -3.325%. Empty
+100k joins: 0.192078 -> 0.153961G (-19.844%); empty JSON parses:
+0.238571 -> 0.235572G (-1.257%).
 
-## Rejected experiment
+Final runtime native text / cwasm remain 8,593,408 / 12,273,616 B.
+Raw Wasm: 1,574,956 -> 1,574,976 B (+20 B). Release/matching-host equivalence,
+main comparisons, page private memory and preparation measurements are pending.
+
+## Allocation and live heap
+
+Whole-module allocation-operator census excludes global initializers. String
+wrappers are 32 B including the compiler's optional cached-length field.
+
+| Probe | Allocations before / after | Live objects before / after | Live B before / after |
+| --- | ---: | ---: | ---: |
+| 1k held empty JSON parses | 15,475 / 14,475 | 6,641 / 5,641 | 273,448 / 241,448 |
+| 1k held empty joins | 13,474 / 9,474 | 7,642 / 6,642 | 289,480 / 273,480 |
+
+Per default empty join, a placeholder wrapper, comma wrapper/backing and result
+backing disappear. Only the result backing was retained with the returned value;
+the other three were temporary. The returned empty wrapper remains independent.
+The census's named-property-free Array literal uses boxed storage. Numeric empty
+arrays also skip their general-path temporary list; that extra saving is expected.
+Final workload census is pending. No resident-memory improvement is claimed.
+
+## Correctness and audit
+
+474 library tests pass / 22 ignored. Eight final whole-module string variants
+pass in shipping and unoptimized modes. Final threshold-2 encode-checked and
+threshold-inf independently linked selections pass, eight variants each.
+The expanded regression covers empty aliases, boxed identity, getter/ToString
+order, separator exceptions and absence of element reads on an empty receiver.
+
+No object layout, unit format, host crossing, cache growth or copied-byte count
+changes. The existing character/empty pools bound retention exactly as before.
+Nonempty joins still copy their output once. The new conversion local holds only
+an already-needed separator until the call returns. No test262, merge, stash or
+push. Final agents.py check remains to run.
+
+## Discarded trials and remaining costs
 
 Universal create_empty_string pooling removed only 320 of 5,129,891 Splay
-allocations, including nine bootstrap wrappers / 288 live B. It changed GC
-behavior enough to save 3.42% Splay instructions but cost 2.66% Earley-Boyer,
-0.42% PDF.js and 6.3–7.1% tiered page instructions. A same-host comparison of
-the two runtime images, with native helper sizes verified through perf maps,
-reproduced those effects. No universal constructor pooling ships.
+allocations, including nine bootstrap wrappers / 288 live B. Splay improved
+3.42%, but Earley-Boyer cost 2.66%, PDF.js 0.42% and tiered page 6.3–7.1%.
+A corrected same-host native-image overlay reproduced these effects. Early
+overlays with relocated executable cache keys / incorrect permissions were
+invalidated by perf-map symbol-size checks. No universal pooling ships.
 
-The first overlay attempts were invalid: relocated executables changed private
-cache keys, and then copied files lacked the required 0600 permissions. Both
-were detected by checking the loaded create_empty_string symbol size; only the
-corrected s9-matched-v2 run established a same-host comparison.
+Unrolling tiny copies grew fs_string_write's frame from 0x60 to 0x70 B and
+raised most 1/2/3/5/8/32/128-unit byte/wide probes by 0.7–1.4%; discarded.
+Ordinary objects still allocate a separate values backing. Other placeholder
+callers remain outside this change; broad replacement is not justified by the
+GC results above. The prep/RSS gap to QuickJS remains an architectural target.
 
-## Remaining costs and audit
-
-Empty placeholders in joins, property setters and JSON stringify still allocate.
-Changing all of them together is not justified by the matrix above. Ordinary
-objects still allocate a values backing in addition to their struct. These are
-future targets, not measured resident-memory wins.
-
-No unit format, object layout, host crossing, copied-byte count, property
-ordering or string observable identity changes. The pool cannot retain any
-application input or grow. Append can mutate an owner only; flattening can
-mutate rope data only, so neither operation can alter the shared flat empty.
-
-Receipts: target/runtime-loop-work/alloc-s9-{before,empty-results,
-empty-micro-before,empty-micro-results}; s9-matched-v2; s9-json-census.
-Earlier landed allocation work and complete historic matrices: runtime-perf.md.
+Receipts: target/runtime-loop-work/alloc-s9-{before,join-packed,release,
+empty-micro-packed,join-controls-packed}; s9-{json-census,packed-join-census,
+packed-census,matched-v2,final-prepare,page-rss,vsq}. Historic matrices and earlier
+landed allocation work: runtime-perf.md.

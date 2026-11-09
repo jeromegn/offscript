@@ -32,6 +32,21 @@ for (var unit of ['x', '\u00e9', '\u0100', '\ud800']) {
     eq(fromJoin, '', 'empty join survives append');
     eq(saved, '', 'saved empty survives append');
 }
+var joinOrder = '';
+var emptyLike = {
+    get length() { joinOrder += 'length;'; return 0; },
+    get 0() { throw new Error('empty join read an element'); }
+};
+var separator = { toString: function () { joinOrder += 'separator;'; return ','; } };
+eq(Array.prototype.join.call(emptyLike, separator), '', 'empty array-like join');
+eq(joinOrder, 'length;separator;', 'empty join conversion order');
+var separatorError = {};
+try {
+    [].join({ toString: function () { throw separatorError; } });
+    throw new Error('empty join skipped separator conversion');
+} catch (error) {
+    eq(error, separatorError, 'empty join propagates separator exception');
+}
 var first = new String(saved);
 var second = new String('abc'.slice(8));
 eq(first === second, false, 'boxed identity');

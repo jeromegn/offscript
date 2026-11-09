@@ -4737,13 +4737,20 @@ pub fn generate_module() -> WatModule {
             let length: i32 = length_value as i32;
 
             let maybe_separator: anyref = first_argument_or_null(arguments);
-            let separator: String = create_empty_string();
+            // Wasm validates non-null locals lexically across branch joins.
+            // Carry a nullable value through conversion, then refine it once.
+            let converted_separator: Nullable<String> = null;
             if ref_test!(maybe_separator, null) {
-                separator = create_string_from_array(",");
+                // Reuse the bounded character pool in the shipping runtime.
+                converted_separator = fs_char_string(44);
             } else {
-                separator = ToString(maybe_separator);
+                converted_separator = ToString(maybe_separator);
             }
+            let separator: String = converted_separator as String;
             let separator_length: i32 = separator.length;
+            // Separator conversion is observable even for an empty receiver.
+            // No elements or result-building arrays are needed after it.
+            if length == 0 { return create_empty_string(); }
             if ref_test!(target, Array) {
                 let fast: anyref = fs_join_dense_strings(target as Array, length, separator);
                 if !ref_test!(fast, null) { return fast; }
