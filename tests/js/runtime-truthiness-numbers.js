@@ -19,8 +19,18 @@ if (calls !== 0) throw new Error('coercion');
 var buffer = new ArrayBuffer(8);
 var view = new DataView(buffer);
 for (var sign = 0; sign < 2; sign++) {
-    view.setUint32(0, sign ? 0xfff00000 : 0x7ff00000);
-    view.setUint32(4, 1);
-    check(view.getFloat64(0), 0);
+    // Zero, subnormal boundaries, the largest finite value, infinity,
+    // and signaling/quiet NaNs with low and high payload bits.
+    var patterns = [
+        [0, 0, 0], [0, 1, 1], [0x000fffff, 0xffffffff, 1],
+        [0x00100000, 0, 1], [0x7fefffff, 0xffffffff, 1],
+        [0x7ff00000, 0, 1], [0x7ff00000, 1, 0],
+        [0x7ff80000, 0, 0], [0x7fffffff, 0xffffffff, 0]
+    ];
+    for (var k = 0; k < patterns.length; k++) {
+        view.setUint32(0, patterns[k][0] + (sign ? 0x80000000 : 0));
+        view.setUint32(4, patterns[k][1]);
+        check(view.getFloat64(0), patterns[k][2]);
+    }
 }
 print('runtime truthiness numbers ok');

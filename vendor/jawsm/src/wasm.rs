@@ -25832,9 +25832,14 @@ pub fn generate_module() -> WatModule {
             }
             if ref_test!(arg, Number) {
                 let number: f64 = (arg as Number).value;
-                // Ordered comparisons exclude NaN and both signed zeros,
-                // without an unordered != followed by a separate NaN check.
-                return number > 0.0 || number < 0.0;
+                // IEEE magnitudes sort from zero through infinity to NaNs.
+                // Shift away the sign and subtract one: zero wraps above
+                // infinity, so a single unsigned comparison rejects both
+                // zeros and every NaN while accepting either infinity.
+                // Flip the sign bit to express that ordering with signed i64.
+                let magnitude: i64 = (f64_to_bits!(number) << (1 as i64)) - (1 as i64);
+                let limit: i64 = 0x7fe0000000000000;
+                return (magnitude ^ ((1 as i64) << (63 as i64))) < limit;
             }
             if ref_test!(arg, String) {
                 return (arg as String).length != 0;
