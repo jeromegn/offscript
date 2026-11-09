@@ -982,6 +982,9 @@ pub fn generate_module() -> WatModule {
         static mut fs_property_shape_hints: PropertyShapes = [];
         // Object literal shapes by key sequence (fs_new_literal).
         static mut fs_literal_shapes: PropertyShapes = [];
+        // One immutable layout, populated on the first iterator result. The
+        // values and result object are always fresh; no yielded value is rooted.
+        static mut fs_iterator_result_shape: Nullable<PropertyShape> = null;
         // Holders of deep inherited reads (fs_read_inherited_at): entry i,
         // direct-mapped by site, says that in the watch epoch of its key
         // (12 bytes at fs_holder_cache_offset + 12i: the site, the epoch,
@@ -11831,9 +11834,24 @@ pub fn generate_module() -> WatModule {
         fn fs_iterator_result(value: anyref, done: i32) -> Object {
             // A result object must be distinct on each call. Compact own
             // properties avoid materializing descriptors in the common case.
+            if fs_compact_properties_enabled && !ref_test!(fs_iterator_result_shape, null) {
+                let values: PropertyValuesArray = [value, new_boolean(done)];
+                return Object {
+                    key_filter: 0,
+                    entries: fs_empty_property_entries,
+                    size: 2,
+                    interner: null,
+                    identity: 0,
+                    shape: fs_iterator_result_shape,
+                    values: values,
+                    own_prototype: global_object_prototype,
+                    value: null,
+                };
+            }
             let result: Object = create_object();
             fs_define_literal_named(result, data!("value"), value);
             fs_define_literal_named(result, data!("done"), new_boolean(done));
+            fs_iterator_result_shape = result.shape;
             return result;
         }
         fn fs_array_iterator(target: anyref, kind: i32) -> Object {
