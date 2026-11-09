@@ -799,9 +799,15 @@ impl SafepointSpiller {
     /// included in stack maps and is live across any safepoints.
     ///
     /// The given cursor must point just after this value's definition.
-    fn rewrite_def(&mut self, pos: &mut FuncCursor<'_>, val: ir::Value, pointer_type: ir::Type) {
+    fn rewrite_def(
+        &mut self,
+        pos: &mut FuncCursor<'_>,
+        val: ir::Value,
+        pointer_type: ir::Type,
+    ) -> Option<(ir::StackSlot, Inst)> {
         debug_assert!(!pos.func.dfg.value_is_alias(val));
-        if let Some(slot) = self.stack_slots.get(val) {
+        let slot = self.stack_slots.get(val)?;
+        {
             let ty = pos.func.dfg.value_type(val);
 
             let mut flags = ir::MemFlagsData::trusted();
@@ -825,7 +831,206 @@ impl SafepointSpiller {
             // of it, and therefore this stack slot is now available for reuse.
             let size = SlotSize::try_from(ty).unwrap();
             self.stack_slots.free_stack_slot(size, slot);
+            Some((slot, inst))
         }
+    }
+
+    /// Ferroscript: move block parameters' spills onto the edges that change
+    /// them.
+    ///
+    /// A block parameter that is live across a safepoint is stored to its
+    /// slot at the head of its block, on every entry. Every use of it is a
+    /// reload from that slot, including the use that passes it back around a
+    /// loop, so on such an edge the head store writes the slot's own
+    /// contents back. An interpreter's dispatch loop carries its state this
+    /// way and paid one store, and one register or stack move, per value per
+    /// dispatch.
+    ///
+    /// For each such parameter with at least one edge that passes a reload of
+    /// its own slot, taken just before the branch, the store moves to the
+    /// other edges (splitting those that leave a conditional branch) and the
+    /// parameter, which then has no use left, is removed. The slot holds the
+    /// parameter's value at every point where it did before: each entry edge
+    /// either stores it or found it there.
+    fn sink_param_spills(
+        &mut self,
+        func: &mut Function,
+        pointer_type: ir::Type,
+        spills: &[(ir::Block, ir::Value, ir::StackSlot, Inst)],
+    ) {
+        if spills.is_empty() || !sink_param_spills_enabled() {
+            return;
+        }
+        // Predecessor edges of the blocks concerned: (source, terminator,
+        // destination index).
+        let mut edges: HashMap<ir::Block, SmallVec<[(ir::Block, Inst, usize); 4]>> =
+            HashMap::default();
+        for (block, ..) in spills {
+            edges.entry(*block).or_default();
+        }
+        for source in func.layout.blocks() {
+            let Some(terminator) = func.layout.last_inst(source) else { continue };
+            let dests = func.dfg.insts[terminator]
+                .branch_destination(&func.dfg.jump_tables, &func.dfg.exception_tables);
+            for (index, call) in dests.iter().enumerate() {
+                if let Some(list) = edges.get_mut(&call.block(&func.dfg.value_lists)) {
+                    list.push((source, terminator, index));
+                }
+            }
+        }
+
+        for &(block, param, slot, store) in spills {
+            let Some(position) = func.dfg.block_params(block).iter().position(|p| *p == param)
+            else {
+                continue;
+            };
+            let list = edges[&block].clone();
+            if list.is_empty() {
+                continue;
+            }
+            // Per edge: the argument, and whether it is a reload of `slot`.
+            let mut plan: SmallVec<[(ir::Value, bool); 4]> = SmallVec::new();
+            let mut possible = true;
+            let mut any_same = false;
+            for &(_, terminator, index) in &list {
+                let call = func.dfg.insts[terminator]
+                    .branch_destination(&func.dfg.jump_tables, &func.dfg.exception_tables)[index];
+                let Some(ir::BlockArg::Value(arg)) = call.args(&func.dfg.value_lists).nth(position)
+                else {
+                    possible = false;
+                    break;
+                };
+                let arg = func.dfg.resolve_aliases(arg);
+                let same = Self::reloads_slot_before(func, arg, slot, terminator);
+                if !same
+                    && !matches!(
+                        func.dfg.insts[terminator].opcode(),
+                        ir::Opcode::Jump | ir::Opcode::Brif
+                    )
+                {
+                    possible = false;
+                    break;
+                }
+                any_same |= same;
+                plan.push((arg, same));
+            }
+            if !possible || !any_same {
+                continue;
+            }
+
+            let ty = func.dfg.value_type(param);
+            let list_len = list.len();
+            for edge in 0..list_len {
+                let (source, terminator, index) = edges[&block][edge];
+                let (arg, same) = plan[edge];
+                if same {
+                    continue;
+                }
+                let mut flags = ir::MemFlagsData::trusted();
+                flags.set_notrap();
+                if let Some(make_alias_region) = &self.make_alias_region {
+                    if let Some(region) = make_alias_region(&mut func.dfg.alias_regions, ty, slot, 0)
+                    {
+                        flags.set_alias_region(Some(region));
+                    }
+                }
+                if func.dfg.insts[terminator].opcode() == ir::Opcode::Jump {
+                    let mut pos = FuncCursor::new(func).at_inst(terminator);
+                    let addr = pos.ins().stack_addr(pointer_type, slot, 0);
+                    pos.ins().store(flags, arg, addr, 0);
+                } else {
+                    // A conditional branch: the store belongs to this edge only.
+                    let call = func.dfg.insts[terminator]
+                        .branch_destination(&func.dfg.jump_tables, &func.dfg.exception_tables)
+                        [index];
+                    let args: SmallVec<[ir::BlockArg; 8]> =
+                        call.args(&func.dfg.value_lists).collect();
+                    let landing = func.dfg.make_block();
+                    func.layout.insert_block_after(landing, source);
+                    if func.layout.is_cold(block) {
+                        func.layout.set_cold(landing);
+                    }
+                    let mut pos = FuncCursor::new(func).at_bottom(landing);
+                    let addr = pos.ins().stack_addr(pointer_type, slot, 0);
+                    pos.ins().store(flags, arg, addr, 0);
+                    let jump = pos.ins().jump(block, &args);
+                    let new_call = ir::BlockCall::new(landing, [], &mut func.dfg.value_lists);
+                    let dfg = &mut func.dfg;
+                    dfg.insts[terminator]
+                        .branch_destination_mut(&mut dfg.jump_tables, &mut dfg.exception_tables)
+                        [index] = new_call;
+                    edges.get_mut(&block).unwrap()[edge] = (landing, jump, 0);
+                }
+            }
+
+            // Every use of the parameter was rewritten to a reload, so with
+            // its store gone nothing names it: drop it and its arguments.
+            func.layout.remove_inst(store);
+            for edge in 0..list_len {
+                let (_, terminator, index) = edges[&block][edge];
+                let dfg = &mut func.dfg;
+                let mut call = dfg.insts[terminator]
+                    .branch_destination(&dfg.jump_tables, &dfg.exception_tables)[index];
+                call.remove(position, &mut dfg.value_lists);
+                dfg.insts[terminator]
+                    .branch_destination_mut(&mut dfg.jump_tables, &mut dfg.exception_tables)
+                    [index] = call;
+            }
+            func.dfg.remove_block_param(param);
+        }
+    }
+
+    /// Whether `value` is a load of `slot` in `terminator`'s block with only
+    /// other reloads between it and `terminator`.
+    fn reloads_slot_before(
+        func: &Function,
+        value: ir::Value,
+        slot: ir::StackSlot,
+        terminator: Inst,
+    ) -> bool {
+        let ir::ValueDef::Result(load, 0) = func.dfg.value_def(value) else {
+            return false;
+        };
+        let ir::InstructionData::Load { opcode: ir::Opcode::Load, arg, offset, .. } =
+            func.dfg.insts[load]
+        else {
+            return false;
+        };
+        if i32::from(offset) != 0 {
+            return false;
+        }
+        let ir::ValueDef::Result(addr, 0) = func.dfg.value_def(func.dfg.resolve_aliases(arg))
+        else {
+            return false;
+        };
+        match func.dfg.insts[addr] {
+            ir::InstructionData::StackAddr {
+                opcode: ir::Opcode::StackAddr,
+                stack_slot,
+                offset,
+            } if stack_slot == slot && i32::from(offset) == 0 => {}
+            _ => return false,
+        }
+        if func.layout.inst_block(load) != func.layout.inst_block(terminator) {
+            return false;
+        }
+        let mut next = func.layout.next_inst(load);
+        for _ in 0..256 {
+            match next {
+                Some(inst) if inst == terminator => return true,
+                Some(inst) => {
+                    if !matches!(
+                        func.dfg.insts[inst].opcode(),
+                        ir::Opcode::Load | ir::Opcode::StackAddr
+                    ) {
+                        return false;
+                    }
+                    next = func.layout.next_inst(inst);
+                }
+                None => return false,
+            }
+        }
+        false
     }
 
     /// Add a stack map entry for each needs-stack-map value that is live across
@@ -1010,6 +1215,7 @@ impl SafepointSpiller {
 
         // Shared temporary storage for operand and result lists.
         let mut vals: SmallVec<[_; 8]> = Default::default();
+        let mut param_spills: Vec<(ir::Block, ir::Value, ir::StackSlot, Inst)> = Vec::new();
 
         // Rewrite the function's instructions in post-order. This ensures that
         // we rewrite uses before defs, and therefore once we see a def we know
@@ -1093,9 +1299,26 @@ impl SafepointSpiller {
             vals.clear();
             vals.extend_from_slice(pos.func.dfg.block_params(block));
             for val in vals.drain(..) {
-                self.rewrite_def(&mut pos, val, pointer_type);
+                if let Some((slot, store)) = self.rewrite_def(&mut pos, val, pointer_type) {
+                    param_spills.push((block, val, slot, store));
+                }
             }
         }
+        self.sink_param_spills(func, pointer_type, &param_spills);
+    }
+}
+
+/// Ferroscript measurement switch: `FERROSCRIPT_SINK_PARAM_SPILLS=0` keeps
+/// every block parameter's spill at the head of its block.
+fn sink_param_spills_enabled() -> bool {
+    #[cfg(feature = "std")]
+    {
+        static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ENABLED.get_or_init(|| std::env::var("FERROSCRIPT_SINK_PARAM_SPILLS").as_deref() != Ok("0"))
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        true
     }
 }
 
