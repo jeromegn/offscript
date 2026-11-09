@@ -916,3 +916,12 @@ Splay +7.61% vs frozen main is inherited: own session-start/final release 2.0017
 | fs_pair_mul_rr_split | 0.18% | 386,350,355 | N/A | N/A |
 | fs_scalar_fallback | 0.17% | 366,672,433 | N/A | N/A |
 | is_false | 0.17% | 364,800,198 | N/A | N/A |
+
+## Call lane: avoid a duplicate bound constructor lookup
+
+Move the constructor handoff before reading the bound record in the ordinary
+scalar entry. Sixteen fixed drivers (100,000 calls; instructions:u medians of
+three, ready runtime, CPUs 20–29) save 33.9–34.1 instructions per construction.
+Four unchanged-entry controls move by <=0.07 instructions/call. Four bound-call
+and construction JS variants pass. No allocation, retained root or layout change.
+See docs/runtime-calls.md for receipts and the baseline identity correction.

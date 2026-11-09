@@ -739,12 +739,7 @@ fn bound_entry() -> WatFunction {
     function.add_local_exact("$bound_args", T::r#ref("$JSArgs"));
     function.add_local_exact("$bound_count", T::I32);
     let mut body = String::from(
-        "local.get $scope struct.get $Scope $entries
-         i32.const 0 array.get $EntriesArray
-         ref.cast (ref $BoundFunctionRecord) local.tee $bound
-         struct.get $BoundFunctionRecord $bound_arguments local.tee $bound_args
-         array.len local.set $bound_count
-         block $fallback
+        "block $fallback
            local.get $meta ref.is_null i32.eqz
            if
              local.get $scope local.get $this
@@ -754,6 +749,11 @@ fn bound_entry() -> WatFunction {
              global.get $fs_scalar_bound_construct_ref
              return_call_ref $fs_scalar_signature
            end
+           local.get $scope struct.get $Scope $entries
+           i32.const 0 array.get $EntriesArray
+           ref.cast (ref $BoundFunctionRecord) local.tee $bound
+           struct.get $BoundFunctionRecord $bound_arguments local.tee $bound_args
+           array.len local.set $bound_count
            local.get $bound_count i32.const 4 i32.gt_u br_if $fallback
            local.get $fs_scalar_count i32.const 4 local.get $bound_count i32.sub
            i32.gt_u br_if $fallback ",
