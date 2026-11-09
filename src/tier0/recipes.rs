@@ -80,6 +80,7 @@ const CALLS: &[&str] = &[
     "$fs_regexp_from_record",
     "$fs_new_site",
     "$fs_new_instance",
+    "$fs_new_site_defer_receiver",
     "$fs_should_defer_receiver_allocation",
     "$fs_create_constructor_metadata",
     "$constructor_result",

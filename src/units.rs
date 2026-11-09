@@ -1852,6 +1852,7 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     digest.update(b" tier0-landed-small-script-3a6697e7-0-v17-element-int32\0");
     digest.update(b" mapped-arguments-prologue-v5\0");
     digest.update(b" constructor-guard-cold-exit-v1\0");
+    digest.update(b" constructor-site-eligibility-v1\0");
     if let Some(threshold) = lazy.tier_threshold {
         digest.update(b" tier0-landed-hints-v2-df1edbc4-0-v124\0");
         digest.update(threshold.to_le_bytes());

@@ -1894,6 +1894,7 @@ impl WasmTranslator {
     /// mutable-prototype invalidation keep the runtime's general fallback.
     fn cached_new_setup(
         &mut self,
+        value: &str,
         constructor: &str,
         new_instance: &str,
         metadata: &str,
@@ -1914,11 +1915,13 @@ impl WasmTranslator {
         // The hit for a constructor whose prototype never changes (a class's)
         // is inline: compare the constructor, allocate, set the prototype.
         vec![
-            W::call("$fs_require_constructor"),
-            W::local_tee(constructor),
-            W::ref_cast(WasmType::r#ref("$Function")),
-            W::call("$fs_should_defer_receiver_allocation"),
+            W::global_get(&site),
+            W::local_get(value),
+            W::call("$fs_new_site_defer_receiver"),
             W::local_set(defer_receiver),
+            W::local_get(value),
+            W::ref_cast(WasmType::r#ref("$Function")),
+            W::local_set(constructor),
             W::local_get(defer_receiver),
             W::I32Eqz,
             W::r#if(

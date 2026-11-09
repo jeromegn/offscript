@@ -1291,6 +1291,19 @@ pub fn generate_module() -> WatModule {
             return NewSite { constructor: null, fast: null, metadata: null, prototype: null, map: null, record: null, slot: 0 };
         }
 
+        fn fs_new_site_defer_receiver(site: Nullable<NewSite>, value: anyref) -> i32 {
+            // Only validated, non-deferred constructors enter this cache.
+            // Their identity and receiver eligibility are immutable. Proxies,
+            // including bound targets that can be revoked, never enter it.
+            // Prototype values remain subject to fs_new_instance's guards.
+            if !ref_test!(site, null) {
+                if ref_test!(value, Function) {
+                    if (site as NewSite).constructor == (value as Nullable<Function>) { return 0; }
+                }
+            }
+            return fs_should_defer_receiver_allocation(fs_require_constructor(value));
+        }
+
         // The site's cache for `constructor`, which fs_should_defer_receiver_
         // allocation let through (not derived, not a Proxy).
         fn fs_new_site_fill(site: NewSite, constructor: Function) {

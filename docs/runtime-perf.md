@@ -763,3 +763,64 @@ Direct truthiness-cast trial: helper 688 -> 624 native B and full native text -8
 Splay still spends ~1.7G sampled instructions in two mark-compact routines. Property/call and indexed/typed-array hotspots remain with their owners.
 Next: add/pair arithmetic, generated-helper counts across dynamic units and diagnostic shared-memory services; fixed-memory/GC work remains with its owners.
 Integration: merged test262/trunk for the current numbers session; retained this lane report.
+
+## Call lane: cached constructor eligibility
+
+20-workload matrix after cd6234cc: 252.135309 -> 252.238200G (+0.0408%, flat).
+200k-construction medians save 10.84/15.85/45.85 instructions per ordinary/class/bound construction; derived/proxy misses add 17.14/13.13. Native text +16 KiB.
+Ready runtimes and warm units; same runtime-loop host profile. Self instructions below are sampled estimates; entry counts were not collected this session.
+Semantics, validation and memory limitations: [runtime-calls.md](runtime-calls.md).
+
+| Runtime helper | Guest share | Estimated instructions | Calls | Instructions/call |
+| --- | ---: | ---: | ---: | ---: |
+| fs_element_int32_index | 8.84% | 19,524,324,100 | N/A | N/A |
+| fs_get_numeric_index | 8.01% | 17,682,564,991 | N/A | N/A |
+| get_variable | 4.91% | 10,841,328,433 | N/A | N/A |
+| fs_bit_or | 3.59% | 7,931,082,098 | N/A | N/A |
+| fs_typedarray_set_f64_fast | 3.12% | 6,890,359,438 | N/A | N/A |
+| fs_read_named_property_at | 3.11% | 6,871,577,903 | N/A | N/A |
+| fs_box_number | 2.92% | 6,440,330,409 | N/A | N/A |
+| get_property_or_array_value | 2.81% | 6,203,600,244 | N/A | N/A |
+| fs_set_numeric_number | 2.47% | 5,462,153,255 | N/A | N/A |
+| fs_set_numeric_index | 2.30% | 5,079,551,165 | N/A | N/A |
+| add | 1.95% | 4,299,622,333 | N/A | N/A |
+| fs_element_split_index | 1.73% | 3,824,793,808 | N/A | N/A |
+| fs_typedarray_get_f64_fast | 1.59% | 3,513,737,630 | N/A | N/A |
+| cast_ref_to_i32_bool | 1.20% | 2,657,686,397 | N/A | N/A |
+| set_property_value_at | 1.06% | 2,351,988,662 | N/A | N/A |
+| fs_pair_add_rn_split | 1.04% | 2,286,220,709 | N/A | N/A |
+| fs_lazy_value | 0.81% | 1,797,245,628 | N/A | N/A |
+| fs_read_method_at | 0.69% | 1,526,048,430 | N/A | N/A |
+| fs_call_scalar1_split | 0.65% | 1,434,727,795 | N/A | N/A |
+| fs_property_split_at | 0.61% | 1,338,441,303 | N/A | N/A |
+| fs_pair_add_ln_split | 0.60% | 1,322,721,764 | N/A | N/A |
+| fs_bit_shl | 0.59% | 1,298,784,506 | N/A | N/A |
+| set_property_or_array_value | 0.52% | 1,151,102,964 | N/A | N/A |
+| loose_equal | 0.50% | 1,107,284,284 | N/A | N/A |
+| fs_bit_ushr | 0.49% | 1,073,502,937 | N/A | N/A |
+| fs_pair_add_ns_split | 0.45% | 984,787,294 | N/A | N/A |
+| fs_string_write | 0.43% | 953,834,162 | N/A | N/A |
+| fs_is_uint8array | 0.41% | 904,826,554 | N/A | N/A |
+| fs_call_scalar0 | 0.36% | 795,957,513 | N/A | N/A |
+| fs_call_scalar1 | 0.35% | 764,231,348 | N/A | N/A |
+| fs_pair_local_box | 0.34% | 741,456,634 | N/A | N/A |
+| fs_read_named_property_miss | 0.33% | 720,564,648 | N/A | N/A |
+| fs_pair_add_rr_split | 0.32% | 713,653,281 | N/A | N/A |
+| set_property_value_miss | 0.32% | 698,637,547 | N/A | N/A |
+| fs_pair_add_nr_split | 0.29% | 650,677,598 | N/A | N/A |
+| ToNumber | 0.28% | 616,765,193 | N/A | N/A |
+| ToPrimitive | 0.27% | 599,273,312 | N/A | N/A |
+| fs_bitwise | 0.27% | 590,580,748 | N/A | N/A |
+| fs_lazy_box | 0.25% | 560,732,419 | N/A | N/A |
+| fs_pair_mul_rr_split | 0.24% | 532,255,211 | N/A | N/A |
+| fs_bit_and | 0.22% | 491,595,286 | N/A | N/A |
+| less_than | 0.22% | 480,404,762 | N/A | N/A |
+| is_null_or_undefined | 0.21% | 470,353,392 | N/A | N/A |
+| sub | 0.20% | 452,759,580 | N/A | N/A |
+| strict_equal | 0.20% | 451,055,801 | N/A | N/A |
+| fs_call_scalar3 | 0.20% | 433,131,004 | N/A | N/A |
+| ToNumeric | 0.18% | 408,245,629 | N/A | N/A |
+| fs_compact_append | 0.18% | 405,575,611 | N/A | N/A |
+| fs_call_scalar2 | 0.18% | 404,447,921 | N/A | N/A |
+| fs_call_scalar | 0.16% | 361,009,384 | N/A | N/A |
+

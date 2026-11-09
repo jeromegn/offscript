@@ -4699,8 +4699,7 @@ impl WasmTranslator {
         let metadata = self.current_function().add_local("$metadata", WasmType::ref_null("$FunctionMetadata"));
         let deferred = self.current_function().add_local("$defer_receiver", WasmType::I32);
         let site = self.current_function().add_local("$new_site", WasmType::ref_null("$NewSite"));
-        code.push(W::local_get(&callee));
-        code.extend(self.cached_new_setup(&constructor, &instance, &metadata, &deferred, &site));
+        code.extend(self.cached_new_setup(&callee, &constructor, &instance, &metadata, &deferred, &site));
         code.extend([W::local_get(&constructor), W::local_get(&instance)]);
         if let Some(args) = streamed {
             code.extend(Self::oxc_take_arguments(&args));

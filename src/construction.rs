@@ -90,6 +90,29 @@ pub(crate) fn outline_constructor_guard(module: &mut WatModule) {
     });
     module.get_function_mut(GUARD).unwrap().replace(guard);
     module.add_function(cold);
+    if let Some(cached) = module.get_function_mut("fs_new_site_defer_receiver") {
+        // Identity needs only an eq reference, not a second concrete Function
+        // type test. Extern/undefined values and null still reach the original
+        // constructor validator. The cached constructor itself is non-null.
+        // A tail exit also keeps receiver traversal out of this guard's frame.
+        cached.locals.clear();
+        cached.locals_counters.clear();
+        cached.set_body(vec![W::Identifier(crate::allocator::flat_body(
+            "block $miss
+               local.get $site ref.is_null br_if $miss
+               block $not_eq (result anyref)
+                 local.get $value br_on_cast_fail $not_eq anyref (ref eq)
+                 local.get $site ref.as_non_null struct.get $NewSite $constructor
+                 ref.eq
+                 if i32.const 0 return end
+                 br $miss
+               end
+               drop
+             end
+             local.get $value call $fs_require_constructor
+             return_call $fs_should_defer_receiver_allocation",
+        ))]);
+    }
 }
 
 #[derive(Debug, Default)]
