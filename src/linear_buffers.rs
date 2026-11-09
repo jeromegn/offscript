@@ -442,6 +442,92 @@ fn numeric_index_read(module: &mut WatModule) -> Result<()> {
     Ok(())
 }
 
+/// Boxed numeric stores use one exact signed index and retain the successful
+/// Array/Object/typed-record casts. Numeric arrays keep fs_numbers_store's
+/// callback, growth and frozen handling; boxed cells load their old value once.
+fn numeric_index_store(module: &mut WatModule) -> Result<()> {
+    let mut store = tarnik_ast::WatFunction::new("fs_set_numeric_index");
+    store.add_param("$target", &T::Anyref);
+    store.add_param("$index", &T::F64);
+    store.add_param("$value", &T::Anyref);
+    for (name, ty) in [
+        ("$array", T::r#ref("$Array")),
+        ("$data", T::r#ref("$AnyrefArray")),
+        ("$view", T::r#ref("$Uint8ArrayRecord")),
+        ("$i", T::I32),
+        ("$flags", T::I32),
+        ("$number", T::F64),
+    ] {
+        store.add_local_exact(name, ty);
+    }
+    store.add_instruction(W::Identifier(crate::allocator::flat_body(
+        "block $miss
+           block $not_array
+             block $array_case (result (ref $Array))
+               local.get $target br_on_cast $array_case anyref (ref $Array)
+               drop br $not_array
+             end
+             local.set $array
+             local.get $index i32.trunc_sat_f64_s local.tee $i
+             i32.const 2147483647 i32.ge_u br_if $miss
+             local.get $i f64.convert_i32_s local.get $index f64.ne br_if $miss
+             block $boxed
+               local.get $array struct.get $Array $numbers ref.is_null br_if $boxed
+               block $not_number
+                 block $number_case (result (ref $Number))
+                   local.get $value br_on_cast $number_case anyref (ref $Number)
+                   drop br $not_number
+                 end
+                 struct.get $Number $value local.set $number
+                 local.get $array local.get $i local.get $number call $fs_numbers_store
+                 if return end
+               end
+               local.get $array call $fs_array_box_numbers
+             end
+             local.get $i local.get $array struct.get $Array $length i32.ge_u br_if $miss
+             local.get $array struct.get $Array $array local.tee $data
+             local.get $i array.get $AnyrefArray call $is_empty
+             if
+               local.get $array call $fs_array_plain_hole_safe i32.eqz br_if $miss
+             else
+               local.get $array struct.get $Array $length_writable i32.const 2 i32.and
+               if call $fs_assignment_rejected return end
+             end
+             local.get $data local.get $i local.get $value array.set $AnyrefArray return
+           end
+           block $object_case (result (ref $Object))
+             local.get $target br_on_cast $object_case anyref (ref $Object)
+             drop br $miss
+           end
+           struct.get $Object $value
+           block $view_case (param anyref) (result (ref $Uint8ArrayRecord))
+             br_on_cast $view_case anyref (ref $Uint8ArrayRecord)
+             drop br $miss
+           end
+           local.tee $view struct.get $Uint8ArrayRecord $length_tracking local.set $flags
+           block $general_typed
+             local.get $flags i32.const 776 i32.and br_if $general_typed
+             block $value_case (result (ref $Number))
+               local.get $value br_on_cast $value_case anyref (ref $Number)
+               drop br $general_typed
+             end
+             struct.get $Number $value local.set $number
+             local.get $view local.get $index local.get $number call $fs_typedarray_set_f64_fast return
+           end
+           local.get $flags i32.const 8 i32.and br_if $miss
+           local.get $view local.get $index local.get $value call $fs_uint8array_set_index return
+         end
+         local.get $target local.get $index",
+    )));
+    // Preserve visible Number construction for constant pooling.
+    store.add_instruction(W::StructNew("$Number".into()));
+    store.add_instruction(W::local_get("$value"));
+    store.add_instruction(W::call("$set_property_or_array_value"));
+    module.get_function_mut("fs_set_numeric_index")
+        .context("missing boxed numeric element store")?.replace(store);
+    Ok(())
+}
+
 /// The linear-storage fast path inside a fused `element | 0` helper. It
 /// returns f64 from that helper, or falls through to its general typed read.
 /// Requires `$view`, `$index` and i32 locals `$flags`, `$i`, `$length`, `$base`.
@@ -497,6 +583,7 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
     }
     element_paths(module)?;
     numeric_index_read(module)?;
+    numeric_index_store(module)?;
     replace(module, "fs_linear_grow", &[("$pages", T::I32)], Some(T::I32), "local.get $pages memory.grow")?;
     replace(
         module,
