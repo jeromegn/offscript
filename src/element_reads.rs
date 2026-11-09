@@ -176,7 +176,9 @@ pub(crate) fn function(name: &str) -> WatFunction {
         "local.tee $number local.get $number f64.ne br_if $miss
              local.get $number ref.null any return"
     };
-    let typed = format!("           block $not_object
+    // Borrow format fragments; render once into the final body rather than
+    // allocating two temporary Strings for every generated helper.
+    let typed = format_args!("           block $not_object
              block $object_case (result (ref $Object))
                local.get $target br_on_cast $object_case anyref (ref $Object)
                drop br $not_object
@@ -194,7 +196,7 @@ pub(crate) fn function(name: &str) -> WatFunction {
              {typed_finish}
            end
 ");
-    let array = format!("           block $not_array
+    let array = format_args!("           block $not_array
              block $array_case (result (ref $Array))
                local.get $target br_on_cast $array_case anyref (ref $Array)
                drop br $not_array
