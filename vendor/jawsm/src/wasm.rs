@@ -22598,6 +22598,14 @@ pub fn generate_module() -> WatModule {
             }
             if ref_test!(data, StringBytes) {
                 let source: StringBytes = data as StringBytes;
+                // A small slice can keep the source without retaining more
+                // backing bytes than an exact copy would allocate: both
+                // arrays occupy the same eight-byte GC allocation bucket.
+                // Appends write beyond the source's length, so these views
+                // remain immutable even when the source owns spare capacity.
+                if len!(source) <= ((count + 7) & -8) {
+                    return String { data: source, info: from | (text.info & FS_STRING_ASCII), length: count };
+                }
                 let bytes: StringBytes = [0; count];
                 if count <= 4 {
                     // As in fs_string_write, only tiny copies amortize the

@@ -838,3 +838,16 @@ are unchanged. 100k ASCII slices of 5/8/16 units save 5.78/11.96/24.92%
 instructions; 2/4/17+ units are flat. Allocations and backing sizes unchanged.
 Linked and tiered CLI copy-range/small-slice regressions pass; Cargo regression
 is queued behind shared unit slots. No Test262. Follow-up: runtime-alloc.md.
+
+Small-slice follow-up: share one-byte arrays when their capacity fits the exact
+copy's eight-byte allocation bucket. This adds no retained backing bytes over
+copying and preserves owner/view immutability. alloc-small-slices versus
+alloc-substring-bulk: matrix +0.00249%, Splay -0.0002%, page +0.19%, startup
++0.03%; CodeLoad +0.19% includes dynamic compilation. 100k held slices from
+3/5/7/13-unit sources save 4.28/6.39/4.78/4.05% instructions. Nonmatching slices
+cost 0.1–0.2% more. 10k held matching slices remove exactly 10k allocations and
+240–320k live bytes; nonmatching widths and binarytrees are unchanged. Splay
+removes 18 allocations with unchanged live bytes. Iteration process RSS rises
+~4–5 MiB despite lower faults; this is not evidence of a whole-process RSS win.
+Native text/cwasm sizes are unchanged; portable Wasm +41 B. Six threshold-2
+encode-checked cases pass (18 interpreter entries, six compiled bodies).

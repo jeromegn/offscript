@@ -9,6 +9,13 @@ sizes and allocation counts unchanged. CLI linked/tiered regressions pass;
 Cargo run queued behind shared unit slots. Artifacts: alloc-current-baseline,
 alloc-substring-bulk and alloc-substring-bulk-probes in target/runtime-loop-work.
 
+Small slices now share their one-byte backing only within the same physical
+allocation bucket. 10k held matches remove 10k allocations / 240–320k live bytes;
+100k held matches save 4.1–6.4% instructions, nonmatches add 0.1–0.2%. Matrix
++0.00249%, native size unchanged, raw Wasm +41 B. Six encode-checked threshold-2
+cases pass; iteration RSS rises despite lower faults, so no process RSS win is
+claimed. Artifacts: alloc-small-slices, alloc-small-slice-{probes,census}.
+
 ## Delivered
 
 * 4d2fe2da: initialize small application array literals once after evaluating
