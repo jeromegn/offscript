@@ -13312,10 +13312,7 @@ pub fn generate_module() -> WatModule {
             if exponent < 1086 {
                 return value as i64 as i32;
             }
-            // Below 2^84 the modulo may have nonzero low bits. At and above
-            // it, every finite double is a multiple of 2^32; nonfinite values
-            // also map to zero. Reuse the exponent instead of testing twice.
-            if exponent < 1107 {
+            if (value > -19342813113834066795298816.0) && (value < 19342813113834066795298816.0) {
                 let quotient: f64 = value / 4294967296.0;
                 let reduced: f64 = value - trunc!(quotient) * 4294967296.0;
                 return reduced as i64 as i32;
