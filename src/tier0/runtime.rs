@@ -756,8 +756,11 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
           local.get $acc f64.const 0 call $new_number call $fs_bit_or
           local.set $acc br $int32_done
         end
-        struct.get $Number $value call $fs_number_int32
-        f64.convert_i32_s call $new_number local.set $acc
+        struct.get $Number $value call $fs_number_int32 local.set $count
+        local.get $acc ref.cast (ref $Number) struct.get $Number $value i64.reinterpret_f64
+        local.get $count f64.convert_i32_s i64.reinterpret_f64 i64.eq
+        if br $int32_done end
+        local.get $count f64.convert_i32_s call $new_number local.set $acc
       end".into());
     let lengths = [
         1, 1, 1, 1, 1, 9, 3, 3, 1, 5, 7, 5 + crate::lookups::SITE_BYTES, 8, 3, 3, 3, 3, 3, 3, 1, 5, 5, 5, 5, 3, 3, 3, 3, 3, 3,
