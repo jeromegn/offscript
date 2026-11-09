@@ -109,6 +109,11 @@ flag/eager geometric mean of **0.975 cold / 1.011 warm**.
 The cold Box2D loss persists in these repetitions; its dynamic path needs
 profiling before a broader rollout. TypeScript's initial loss does not
 reproduce in the three-run medians.
+The later [Box2D recheck](zoo-box2d-policy-recheck.md) repeats the exact frozen
+executable near parity and finds no eval/Function construction in this input.
+Equivalent fixed-work counts are flat across policies. The old cold ratio
+therefore remains a historical measurement, without an established causal
+link to dynamic interpretation.
 Neither the point sweep nor these partial repeats establishes that every
 workload is flat or better. The earlier repeated fixed-work study found
 Gameboy +2.216% instructions and zlib +14.082%, with asynchronous promotion
