@@ -34,6 +34,19 @@ A matching cached default-data child proves the key absent from its parent,
 so fs_compact_store skips hashing/scanning and the transition helper call.
 Attribute mismatches, replacements, misses and dictionary form retain fallback.
 
+## String copy threshold
+
+Second change: copies of matching GC string-array widths use array.copy above
+four units, retaining inline loops for 1–4 and conversion loops for mixed widths.
+Two-repetition fixed-work concatenation probes (100,000 operations, runtime and
+units primed) improve 8-unit Latin-1/UTF-16 cases by 11.66%/11.51%, and 16-unit
+cases by 24.66%/24.30%. The 1-, 4-, and 32-unit cases are flat (within 0.04%).
+RegExp goes 4.436824 -> 4.427418G (-0.21%); pdfjs 3.953091 -> 3.950228G
+(-0.07%); Splay 4.333425 -> 4.332350G (-0.02%). No allocations or layouts
+change. Native text section size is unchanged. Literal memory-to-array copies
+remain per-unit and account for much of Splay: this threshold does not affect them.
+Raw runs: alloc-copy4 and copy-{before,four}.
+
 ## Allocation evidence
 
 Existing `host::gc_census_probe::measure` with `FERROSCRIPT_CENSUS_SITES=1`,
@@ -55,10 +68,14 @@ setters, accessor replacement, deletion/re-addition and integrity transitions.
 All eight nonignored compact_properties unit tests pass. Encode-checked threshold-2
 corpus selection (new regression and object-compact-forms) passes four cases.
 
+The new string-copy-ranges regression passes both compiler variants and its
+encode-checked threshold-2 selection passes two cases. It covers copy boundaries,
+sliced starts, Latin-1/UTF-16/surrogates, mixed widths, joins, owner aliasing and ropes.
+
 Next: fs_string_write spends ~862M sampled instructions in Splay alone, versus
 170M in literal creation, 147M in compact stores and 103M in transitions.
-Native disassembly shows per-unit checks on copies up to 16 units. Test a smaller
-inline threshold, then initialize literal backing storage before allocating its
+Native disassembly shows per-unit checks on copies up to 16 units. The smaller inline
+threshold is validated; next initialize literal backing storage before allocating its
 Object to avoid patching the empty object's fields. Allocation reduction remains
 needed: Splay also spends ~1.7G sampled instructions in mark-compact GC.
 Release/page private-memory measurements and timed Zoo scores remain to be run

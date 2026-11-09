@@ -22433,8 +22433,9 @@ pub fn generate_module() -> WatModule {
                 let source: StringBytes = data as StringBytes;
                 if ref_test!(output, StringBytes) {
                     let bytes: StringBytes = output as StringBytes;
-                    // array.copy is a memmove call; short pieces copy faster inline.
-                    if count <= 16 {
+                    // Keep only tiny copies inline: each array get/set checks
+                    // its bounds, so longer pieces amortize array.copy's setup.
+                    if count <= 4 {
                         while i < count {
                             bytes[at + i] = source[from + i];
                             i += 1;
@@ -22454,7 +22455,7 @@ pub fn generate_module() -> WatModule {
             let source_chars: StringChars = data as StringChars;
             if ref_test!(output, StringChars) {
                 let output_chars: StringChars = output as StringChars;
-                if count <= 16 {
+                if count <= 4 {
                     while i < count {
                         output_chars[at + i] = source_chars[from + i];
                         i += 1;
