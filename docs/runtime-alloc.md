@@ -1,5 +1,14 @@
 # Runtime allocation and shapes lane
 
+## Current session
+
+Merge 7c84daa1 resolves runtime-perf.md by preserving both lanes’ evidence.
+Substring bulk-copy threshold 16 -> 4: RegExp -0.4265%, 20-case aggregate
+-0.00964%; focused 5/8/16-unit slices -5.78/-11.96/-24.92%. Runtime/code
+sizes and allocation counts unchanged. CLI linked/tiered regressions pass;
+Cargo run queued behind shared unit slots. Artifacts: alloc-current-baseline,
+alloc-substring-bulk and alloc-substring-bulk-probes in target/runtime-loop-work.
+
 ## Delivered
 
 * 4d2fe2da: initialize small application array literals once after evaluating

@@ -825,3 +825,16 @@ Direct truthiness-cast trial: helper 688 -> 624 native B and full native text -8
 Splay still spends ~1.7G sampled instructions in two mark-compact routines. Property/call and indexed/typed-array hotspots remain with their owners.
 Next: add/pair arithmetic, generated-helper counts across dynamic units and diagnostic shared-memory services; fixed-memory/GC work remains with its owners.
 Integration: merged test262/trunk for the current numbers session; retained this lane report.
+
+## Allocation follow-up: substring copies
+
+After merge 7c84daa1, keep only copies of at most four units inline in
+fs_string_substring, matching fs_string_write. Runtime-loop baseline/current:
+alloc-current-baseline / alloc-substring-bulk, ready runtimes, two counts on
+CPUs 20–29. RegExp 4.416642 -> 4.397804G (-0.4265%); 20-case aggregate
+252.152750 -> 252.128440G (-0.00964%). Page -0.60% is scheduler-sensitive;
+Splay +0.012%, startup -0.126%. Native text and serialized/raw runtime sizes
+are unchanged. 100k ASCII slices of 5/8/16 units save 5.78/11.96/24.92%
+instructions; 2/4/17+ units are flat. Allocations and backing sizes unchanged.
+Linked and tiered CLI copy-range/small-slice regressions pass; Cargo regression
+is queued behind shared unit slots. No Test262. Follow-up: runtime-alloc.md.

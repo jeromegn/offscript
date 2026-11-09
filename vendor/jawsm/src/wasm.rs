@@ -22599,8 +22599,9 @@ pub fn generate_module() -> WatModule {
             if ref_test!(data, StringBytes) {
                 let source: StringBytes = data as StringBytes;
                 let bytes: StringBytes = [0; count];
-                if count <= 16 {
-                    // array.copy is a memmove call; short words copy faster inline.
+                if count <= 4 {
+                    // As in fs_string_write, only tiny copies amortize the
+                    // per-unit bounds checks better than array.copy's setup.
                     let k: i32 = 0;
                     while k < count {
                         bytes[k] = source[from + k];
