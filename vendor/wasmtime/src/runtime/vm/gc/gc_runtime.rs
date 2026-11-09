@@ -447,6 +447,16 @@ pub unsafe trait GcHeap: 'static + Send + Sync {
         false
     }
 
+    /// Ferroscript: whether the collector asks for a collection at the next
+    /// allocation libcall, although the heap has room (the generational
+    /// collector starts and finishes incremental marking this way). The
+    /// libcall then collects (`StoreOpaque::gc`) before it allocates.
+    ///
+    /// Defaults to `false`.
+    fn collection_due(&self) -> bool {
+        false
+    }
+
     /// Start a new garbage collection process.
     ///
     /// The given `roots` are GC roots and should not be collected (nor anything
