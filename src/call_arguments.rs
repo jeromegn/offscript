@@ -440,11 +440,14 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>, program: Option
         let scalar_name = format!("fs_scalar_body_{}", scalar.name);
         scalar.name = scalar_name.clone().into();
         change_params(&mut scalar);
-        // A deep copy: the clone shares its instruction lists with the
-        // generic entry, whose body the adapter replaces below.
-        let mut body = scalar.body.borrow().iter().map(W::deep_clone).collect::<Vec<_>>();
-        if scalar_self_calls(&mut body, &name, Some(&format!("${scalar_name}"))) {
-            scalar.set_body(body);
+        // Only a body with self tail calls changes. A deep copy: the clone
+        // shares its instruction lists with the generic entry, whose body the
+        // adapter replaces below.
+        if contains_self_return_call(&scalar.body.borrow(), &name) {
+            let mut body = scalar.body.borrow().iter().map(W::deep_clone).collect::<Vec<_>>();
+            if scalar_self_calls(&mut body, &name, Some(&format!("${scalar_name}"))) {
+                scalar.set_body(body);
+            }
         }
         // Move the sole implementation to the scalar entry. The generic entry
         // now reads the first four elements (missing => undefined) and length.

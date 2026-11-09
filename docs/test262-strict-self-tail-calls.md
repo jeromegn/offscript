@@ -86,3 +86,74 @@ exceptions observed by enclosing handlers. This changes eligibility at compile
 time and uses the existing tail-call path; no new per-call allocation is
 introduced by the barrier change. Runtime memory and performance were not
 independently measured for this extension.
+
+## Plain calls and the scalar ABI for self-tail functions (2026-11-09)
+
+The dynamic guard above made every strict function with a call in return
+position slow to call, whether or not it ever called itself.
+
+- **It made the function a protocol observer.**
+  `fs_is_current_function` reads the protocol's `current_function`.
+  `call_protocol.rs` therefore never marked these closures plain, and every
+  call to them took `fs_call_scalar_explicit`.
+- **It kept the generic ABI.** A body with a self `return_call` kept the
+  generic JSArgs ABI (`call_arguments::lower`), so every call built an
+  arguments array through `fs_scalar_fallback`.
+
+Hot parser functions are affected (acorn: 131 of 372 functions; babel-parser:
+403 of 1,197), and so are the runtime's own JSON and Date code.
+
+Three changes keep the guard and remove that cost:
+
+1. **The guard compares code and scope.** `call_protocol::code_guards`
+   rewrites the guard to `fs_is_same_code(callee, $parentScope, own code)`:
+   the callee must be a Function with this function's code index and this
+   closure's scope. A closure that can reach the guard is its code and its
+   scope: arrows and derived constructors are not candidates, and methods
+   using `super` read the protocol anyway. So taking the own entry with
+   `$parentScope` is that callee's call. A reassigned binding, or another
+   closure of the same code with a different scope, takes the ordinary call
+   (`tests/js/strict-self-tail-code-guard.js`).
+2. **A self tail call no longer counts as "called directly".** A body called
+   directly cannot count its call budget (docs/call-protocol.md). A self
+   `return_call` gives its level back before it re-enters
+   (`leave_before_returns`), so it no longer disqualifies the body. A plain
+   self `call` still does.
+3. **The scalar ABI is kept.** A self tail call with at most four plain
+   operands now calls the scalar body with scalar arguments
+   (`call_arguments::scalar_self_calls`), so the function takes the scalar
+   ABI.
+
+Results, instructions per iteration (test262 profile, linked units, warm
+cache) against main aa6756d1:
+
+| Workload | Change | Digest |
+| --- | ---: | --- |
+| tooling-acorn | −6.5% | same |
+| tooling-esprima | −5.0% | same |
+| app-number | −2.6% | same |
+| tooling-babel-parser | −2.6% | same |
+| tooling-terser | −2.3% | same |
+| tooling-prettier | −2.3% | same |
+| app-json | −1.9% | same |
+| richards, app-objects, app-generators, octane-typescript | within ±0.1% | same |
+
+A strict `return h(x)` costs 323 instructions per call, against 626 before
+and 277 for the same call outside tail position. Self recursion 1,000,000
+deep still runs in constant stack.
+
+Method intrinsics in tail position (`return s.charCodeAt(i)` behind the
+guard) were tried and reverted: acorn +3.35%, esprima −0.19%, terser −0.61%.
+
+Compile cost, instructions of `compile --link runtime` with a warm runtime:
+
+| Workload | Compile instructions | Unit size | Wasmtime compile of the unit |
+| --- | ---: | ---: | ---: |
+| tooling-acorn | +3.0% | +0.9% | |
+| tooling-esprima | +2.2% | +0.5% | |
+| tooling-babel-parser | +4.6% | +3.6% | 2,069 → 2,111 ms (+2.0%) |
+| octane-typescript | +0.5% | −0.1% | |
+
+The affected functions now get a scalar body and an adapter, as every other
+eligible function does. Only bodies with self tail calls are copied for the
+rewrite.
