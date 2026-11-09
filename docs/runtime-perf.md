@@ -824,3 +824,9 @@ Semantics, validation and memory limitations: [runtime-calls.md](runtime-calls.m
 | fs_call_scalar2 | 0.18% | 404,447,921 | N/A | N/A |
 | fs_call_scalar | 0.16% | 361,009,384 | N/A | N/A |
 
+
+## Call lane: scalar bound construction
+
+Isolated 100k-construction medians save 159–470 instructions per eligible construction (6.4–16.7%). Ordinary zero/one-prefix calls stay flat (-0.084%/+0.002%). Constructor misses add 91–96 instructions (up to 3.25%); generic-entry controls stay flat.
+Native text +8 KiB; portable Wasm +664 B. Immutable private-reference dispatch keeps metadata allocation out of the ordinary entry. Incoming and prefix-copy vectors disappear for plain scalar targets; metadata allocation and genuine argument snapshots remain.
+Validation and measurements: [runtime-calls.md](runtime-calls.md). Full release matrix follows.

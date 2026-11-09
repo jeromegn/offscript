@@ -541,6 +541,11 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>, program: Option
     module.add_function(call_entry());
     if module.get_function("BoundFunction_scalar_invoke").is_some() {
         module.add_function(bound_entry());
+        module.add_function(bound_construct_entry());
+        module.globals.insert(BOUND_CONSTRUCT_REF.into(), tarnik_ast::Global {
+            name: BOUND_CONSTRUCT_REF.into(), ty: T::r#ref(SIGNATURE), mutable: false,
+            init: vec![W::RefFunc(format!("${BOUND_CONSTRUCT}").into())],
+        });
     }
     if module.get_function("Function_invoke").is_some() {
         module.add_function(invoke_entry());
@@ -714,11 +719,14 @@ fn frontend_named(name: &str, missing: bool) -> WatFunction {
     function
 }
 
-/// Ordinary bound calls can concatenate their arguments in the scalar ABI.
+/// Small bound calls and constructions concatenate arguments in the scalar ABI.
 /// The existing explicit frontend still owns the bound function's execution
-/// context and call-depth budget. Construction and wider lists use the original
-/// implementation, including its new.target substitution and overflow check.
+/// context and call-depth budget. Construction preserves the receiver and
+/// substitutes new.target at each bind layer; wider lists retain the original
+/// implementation and overflow check.
 const BOUND_ENTRY: &str = "fs_scalar_bound_invoke";
+const BOUND_CONSTRUCT: &str = "fs_scalar_bound_construct";
+const BOUND_CONSTRUCT_REF: &str = "$fs_scalar_bound_construct_ref";
 
 fn bound_entry() -> WatFunction {
     let mut function = WatFunction::new(BOUND_ENTRY);
@@ -737,7 +745,15 @@ fn bound_entry() -> WatFunction {
          struct.get $BoundFunctionRecord $bound_arguments local.tee $bound_args
          array.len local.set $bound_count
          block $fallback
-           local.get $meta ref.is_null i32.eqz br_if $fallback
+           local.get $meta ref.is_null i32.eqz
+           if
+             local.get $scope local.get $this
+             local.get $fs_scalar_arg0 local.get $fs_scalar_arg1
+             local.get $fs_scalar_arg2 local.get $fs_scalar_arg3
+             local.get $fs_scalar_count local.get $meta
+             global.get $fs_scalar_bound_construct_ref
+             return_call_ref $fs_scalar_signature
+           end
            local.get $bound_count i32.const 4 i32.gt_u br_if $fallback
            local.get $fs_scalar_count i32.const 4 local.get $bound_count i32.sub
            i32.gt_u br_if $fallback ",
@@ -776,6 +792,85 @@ fn bound_entry() -> WatFunction {
         W::ref_cast(T::r#ref("$JSArgs")),
         W::local_get("$meta"),
         W::return_call("$BoundFunction_invoke"),
+    ]);
+    function.set_body(code);
+    function
+}
+
+// Keep allocating constructor metadata behind a reference: inlining it into
+// the ordinary entry adds spills even when the metadata is null. Width and
+// target guards select scalar forwarding; other constructions keep vectors.
+fn bound_construct_entry() -> WatFunction {
+    let mut function = WatFunction::new(BOUND_CONSTRUCT);
+    function.add_param("$scope", &T::r#ref("$Scope"));
+    function.add_param("$this", &T::Anyref);
+    scalar_params(&mut function);
+    function.add_param("$meta", &T::Anyref);
+    function.add_result(T::Anyref);
+    function.add_local_exact("$bound", T::r#ref("$BoundFunctionRecord"));
+    function.add_local_exact("$bound_args", T::r#ref("$JSArgs"));
+    function.add_local_exact("$bound_count", T::I32);
+    function.add_local_exact("$new_target", T::Anyref);
+    let mut body = String::from(
+        "local.get $scope struct.get $Scope $entries
+         i32.const 0 array.get $EntriesArray
+         ref.cast (ref $BoundFunctionRecord) local.tee $bound
+         struct.get $BoundFunctionRecord $bound_arguments local.tee $bound_args
+         array.len local.set $bound_count
+         block $fallback
+           local.get $bound_count i32.const 4 i32.gt_u br_if $fallback
+           local.get $fs_scalar_count i32.const 4 local.get $bound_count i32.sub
+           i32.gt_u br_if $fallback
+           local.get $bound struct.get $BoundFunctionRecord $target
+           struct.get $Function $strict i32.const 32 i32.and i32.eqz br_if $fallback
+           local.get $meta call $is_new_target
+           if
+             local.get $meta ref.cast (ref $FunctionMetadata)
+             struct.get $FunctionMetadata $new_target local.set $new_target
+             local.get $new_target ref.cast (ref $Function)
+             local.get $bound struct.get $BoundFunctionRecord $bound_function ref.eq
+             if
+               local.get $bound struct.get $BoundFunctionRecord $target local.set $new_target
+             end
+             local.get $new_target
+             local.get $bound struct.get $BoundFunctionRecord $target
+             call $fs_create_function_metadata local.set $meta
+           else
+             local.get $bound struct.get $BoundFunctionRecord $bound_this local.set $this
+             ref.null any local.set $meta
+           end ",
+    );
+    for i in 0..=WIDTH {
+        body.push_str(&format!("block $bound_{i} "));
+    }
+    body.push_str("local.get $bound_count br_table ");
+    for i in 0..=WIDTH {
+        body.push_str(&format!("$bound_{i} "));
+    }
+    body.push_str("$bound_4 ");
+    for count in (0..=WIDTH).rev() {
+        body.push_str("end ");
+        body.push_str("local.get $bound struct.get $BoundFunctionRecord $target ");
+        body.push_str("local.get $this ");
+        for i in 0..WIDTH {
+            if i < count {
+                body.push_str(&format!("local.get $bound_args i32.const {i} array.get $JSArgs "));
+            } else {
+                body.push_str(&format!("local.get {} ", arg(i - count)));
+            }
+        }
+        body.push_str(
+            "local.get $bound_count local.get $fs_scalar_count i32.add
+             local.get $meta return_call $fs_call_scalar_this ",
+        );
+    }
+    body.push_str("end ");
+    let mut code = vec![W::Identifier(crate::allocator::flat_body(&body))];
+    code.extend(buffer(&mut function));
+    code.extend([
+        W::local_get("$scope"), W::local_get("$this"),
+        W::local_get("$fs_scalar_buffer"), W::ref_cast(T::r#ref("$JSArgs")),
+        W::local_get("$meta"), W::return_call("$BoundFunction_invoke"),
     ]);
     function.set_body(code);
     function

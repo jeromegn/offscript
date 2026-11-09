@@ -36,11 +36,52 @@ Full-profile top 50 and workload rows: docs/runtime-perf.md.
 
 Validation: 10 default/unoptimized JS variants, plus 10 production CLI
 encode-checked threshold-2/inf cases pass. The earlier checked implementation
-also passed both 10-case Rust corpora. Final raw-guard corpora are queued.
+also passed both 10-case Rust corpora. Final raw guard also passes both 10-case Rust corpora.
 A misplaced Rust filter selected unrelated ignored probes; stopped and corrected;
 no Test262 cases ran. agents.py check and diff whitespace checks pass.
 
-Next: eliminate small bound-construction argument vectors, preserving receiver,
-new.target substitution, argument order and the wide/general fallback.
-Numeric call-argument boxes and split-result spills remain. Startup, resident
-memory and faults still need broader work; these call wins do not solve them.
+## Scalar bound construction
+
+Keep ordinary bound calls in their existing entry. Non-null call metadata tail
+calls an immutable private reference, preserving ordinary bound-call costs.
+For marked targets with at most four combined actual/prefix arguments, the
+constructor entry forwards scalar slots, preserves the allocated receiver and
+applies bound new.target substitution. Argument-observing/wide targets retain
+the original generic ABI. A new metadata object is still required per bind
+layer, as before. No metadata identity is exposed to JS.
+
+Fixed-work 100k-construction medians (same rules as above):
+
+| Target, prefix/actual | Before M | After M | Saved/construction |
+| --- | ---: | ---: | ---: |
+| plain0-0 | 248.285331 | 232.401702 | 158.84 |
+| plain0-1 | 255.088974 | 235.299559 | 197.89 |
+| plain1-0 | 261.496324 | 233.258254 | 282.38 |
+| plain1-1 | 274.368547 | 236.154053 | 382.14 |
+| plain1-3 | 285.456637 | 240.759098 | 446.98 |
+| plain2-2 | 281.761797 | 234.764009 | 469.98 |
+| plain4-0 | 268.809916 | 231.258749 | 375.51 |
+| arguments1-1 | 399.405342 | 409.008265 | -96.03 |
+| plain4-1 | 280.063473 | 289.172738 | -91.09 |
+
+Eligible plain constructions improve 6.4–16.7%; ordinary bound calls stay flat
+(-0.084%/0.002% for zero/one-prefix controls). Constructor misses add 91–96
+instructions (up to 3.25% in these drivers); prefixes already using the generic
+entry are flat. This preserves the more frequent ordinary-call path at the
+cost of the constructor forwarding hop. Combining allocation into the ordinary
+entry was rejected: ordinary bound calls +50 instructions and page +1.3%.
+
+Runtime text +8,192 B; portable Wasm +664 B. One immutable function reference
+per runtime instance is added. Plain scalar targets avoid the incoming JSArgs
+and, for non-empty prefixes, its combined copy; a zero-length incoming vector
+was already shared. Real arguments snapshots and their independence are kept.
+No object fields, caches, retained argument vectors or persistent JS roots are
+added. Resident-memory benefit is unproven; actual peak measurements follow.
+
+Validation: 12 focused JS variants and 14 encode-checked production CLI 2/inf
+cases pass; broader checks are running. The fixed-work full matrix and release
+validation are underway. No Test262 cases ran.
+
+Remaining: duplicate bound-record lookup on constructor misses, per-layer
+metadata allocation, numeric call-argument boxes, split-call spills and receiver
+selection. The all-axes QuickJS goal remains open, especially RSS and faults.
