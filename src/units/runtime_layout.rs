@@ -242,6 +242,7 @@ const BOOTSTRAP: &[&str] = &[
     "fs_read_named_property_at",
     "fs_read_named_property_miss",
     "fs_read_named_property_slow",
+    "fs_read_other_shape_at",
     "fs_read_own_entry_at",
     "fs_record_add",
     "fs_regex_getter",
