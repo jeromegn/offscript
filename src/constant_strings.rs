@@ -115,10 +115,22 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
     }
     memory_kind(module);
     memory_write(module);
-    // Use the dynamic primitive representation for indexed ASCII characters:
-    // charCodeAt/to_string can then read them without allocating a converted
-    // String plus backing array on every access. These private arrays are only
-    // written during construction, and JS boxed String objects stay distinct.
+    // Character primitives are views into one dedicated, bounded backing.
+    // Its units are initialized once and never written again; no view owns
+    // append capacity or retains an application's input. This replaces 128
+    // one-byte ASCII arrays and avoids another array per used Latin-1 unit.
+    let mut units: Vec<_> = (0..256).map(W::I32Const).collect();
+    units.push(W::ArrayNewFixed("$StringBytes".into(), 256));
+    // Globals emit in name order; the backing must precede fs_ascii_strings.
+    module.globals.insert(
+        "$fs_ascii_backing".into(),
+        Global {
+            name: "$fs_ascii_backing".into(),
+            ty: T::r#ref("$StringBytes"),
+            mutable: false,
+            init: units,
+        },
+    );
     module.add_type(
         "$fs_ascii_strings",
         T::Array {
@@ -129,9 +141,8 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
     let mut init = Vec::new();
     for i in 0u16..128 {
         init.extend([
-            W::I32Const(i32::from(i)),
-            W::ArrayNewFixed("$StringBytes".into(), 1),
-            W::I32Const(STRING_ASCII),
+            W::global_get("$fs_ascii_backing"),
+            W::I32Const(STRING_ASCII | i32::from(i)),
             W::I32Const(1),
             W::StructNew("$String".into()),
         ]);
@@ -162,7 +173,7 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
     );
     // ASCII stays on its existing direct path. Other Latin-1 primitives are
     // allocated only on first use, then shared for this runtime's lifetime.
-    // At most 128 entries retain two small objects each; none is an append
+    // At most 128 entries retain one small wrapper each; none is an append
     // owner, a rope, or a view retaining a larger input string.
     module.globals.insert(
         "$fs_latin1_strings".into(),
@@ -209,8 +220,8 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
             global.get $fs_latin1_strings local.get $code i32.const 128 i32.sub
             array.get $StringArray local.tee $fs_character ref.is_null
             if
-                local.get $code array.new_fixed $StringBytes 1
-                i32.const 0 i32.const 1 struct.new $String local.set $fs_character
+                global.get $fs_ascii_backing local.get $code
+                i32.const 1 struct.new $String local.set $fs_character
                 global.get $fs_latin1_strings local.get $code i32.const 128 i32.sub
                 local.get $fs_character array.set $StringArray
             end
@@ -412,12 +423,15 @@ mod tests {
             for i in (0..256).chain([55357, 56832]) {
                 let before = counter.get(&mut store).i64().unwrap();
                 assert_eq!(run.call(&mut store, i).unwrap(), i);
-                // A one-unit string is its array and struct; the empty one is
-                // a struct over a shared empty array.
+                // Optimized Latin-1 allocates one cached view on first use;
+                // uncached UTF-16 needs an array and struct. Without pooling,
+                // the empty conversion also needs a struct.
                 let expected = if !optimize_strings {
                     3
                 } else if i < 128 {
                     0
+                } else if i < 256 {
+                    1
                 } else {
                     2
                 };

@@ -34,6 +34,22 @@ check(first.valueOf(), 'A');
 check(Object.getOwnPropertyDescriptor(first, '0').writable, false);
 check(Object.keys(first).join(','), '0,extra');
 
+// Short pooled views used as interned property names must retain their own
+// unit and ordering through shape growth and dictionary materialization.
+const keyed = {};
+for (let code = 0; code < 256; code++) keyed[characters[code]] = code;
+for (let code = 0; code < 256; code++) check(keyed[String.fromCharCode(code)], code);
+check(Object.keys(keyed).length, 256);
+const ordered = {};
+ordered[characters[65]] = 1;
+ordered[characters[233]] = 2;
+ordered[String.fromCharCode(256)] = 3;
+check(Object.keys(ordered).join(','), 'A,é,Ā');
+delete ordered[characters[65]];
+ordered[characters[65]] = 4;
+check(Object.keys(ordered).join(','), 'é,Ā,A');
+check(ordered[characters[233]], 2);
+
 // Uncached UTF-16, lone surrogates and coercion keep the general behavior.
 for (const code of [256, 1024, 55296, 56320, 65535]) {
   const character = String.fromCharCode(code);

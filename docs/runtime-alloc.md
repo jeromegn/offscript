@@ -72,11 +72,25 @@ selection: six variants, 20 interpreter entries, six compilations, zero failures
 Threshold-inf: six variants / 29,950 entries / zero compilations, all pass.
 Full-library, final release/matrix, page/startup and Zoo checks follow.
 
-## Next measured step and remaining costs
+## Shared backing and remaining costs
 
-The existing eager ASCII pool allocates 128 separate one-byte arrays. Share a
-dedicated bounded backing to reduce fixed object count without changing the
-direct ASCII lookup. Measure initialization and the general compacting fallback.
+2. All 256 byte characters now share a dedicated 272-byte backing. ASCII
+keeps its direct table and Latin-1 miss allocation drops from two to one.
+The layout removes 127 eager arrays / 2,800 live bytes per pool; with all
+Latin-1 populated it saves a further 128 arrays / 3,072 bytes. No input
+retention is added; interned-name compaction keeps its general fallback.
+Five focused Rust tests pass, including all 256 values across collections.
+Splay instructions fall another 0.27%; startup stays flat. Runtime native
+text drops 12,288 B and cwasm 20,448 B; raw Wasm grows 180 B.
+
+Combined 400k held-character loop, five alternating ready-runtime/warm-unit
+runs on CPU 28: median instructions 1,082.533 -> 846.552M (-21.8%), RSS
+48,236 -> 25,464 KiB and process faults 8,784 -> 2,555. This includes GC
+capacity changes, not only live data; it is a focused workload, not a broad
+application RSS claim. All scratch/receipts remain under target/.
+
+Next helper: expose alignment padding in property-shape branch key copies
+to avoid a later growth allocation at unchanged physical backing size.
 Binarytrees still pays a 24-byte values backing per two-field node; inline
 storage requires coordinated property access/layout work. Fixed runtime/code
 residency and collector policy remain larger RSS levers than these caches.
