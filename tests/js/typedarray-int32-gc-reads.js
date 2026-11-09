@@ -47,16 +47,23 @@ for (var kind = 0; kind < kinds.length; kind++) {
   check(fixed, expected[kind], 'resizable fixed ' + kind);
   buffer.resize(5 * C.BYTES_PER_ELEMENT);
   equal(indexed(fixed, 1), 0, 'partially out of bounds fixed');
+  equal(fixed.length, 0, 'out of bounds fixed length');
+  equal(tracking.length, 3, 'short tracking length');
   equal(indexed(tracking, 1), expected[kind][1], 'short tracking');
   buffer.resize(2 * C.BYTES_PER_ELEMENT);
   equal(indexed(fixed, 0), 0, 'out of bounds fixed');
   equal(indexed(tracking, 0), 0, 'empty tracking');
+  equal(tracking.length, 0, 'empty tracking length');
   buffer.resize((values.length + 4) * C.BYTES_PER_ELEMENT);
   equal(indexed(fixed, 1), 0, 'regrown fixed');
   equal(indexed(tracking, 1), 0, 'regrown tracking');
+  equal(fixed.length, values.length, 'regrown fixed length');
+  equal(tracking.length, values.length + 2, 'regrown tracking length');
   if (typeof buffer.transfer === 'function') {
     buffer.transfer();
     equal(indexed(fixed, 0), 0, 'detached');
+    equal(fixed.length, 0, 'detached fixed length');
+    equal(tracking.length, 0, 'detached tracking length');
   }
 }
 // Cached ownership must preserve buffer identity, aliasing, and shared views.
@@ -76,6 +83,18 @@ for (var b = 0; b < buffers.length; b++) {
   equal(numberRead(words, 4), 4294967295, 'unsigned read aliases DataView');
   equal(numberStore(floats, 0, 1.25), 1.25, 'float store and read');
   equal(data.getFloat64(0, true), 1.25, 'float write aliases DataView');
+}
+if (typeof SharedArrayBuffer === 'function') {
+  var growable = new SharedArrayBuffer(8, {maxByteLength: 16});
+  var sharedTracking = new Uint8Array(growable);
+  var sharedFixed = new Uint8Array(growable, 0, 4);
+  equal(sharedTracking.length, 8, 'shared tracking length');
+  equal(sharedFixed.length, 4, 'shared fixed length');
+  if (typeof growable.grow === 'function') {
+    growable.grow(16);
+    equal(sharedTracking.length, 16, 'shared grown length');
+    equal(sharedFixed.length, 4, 'shared fixed grown length');
+  }
 }
 check(new Float64Array([NaN, Infinity, -Infinity, 1.9, -1.9, 4294967297]), [0,0,0,1,-1,1], 'float fallback');
 var big = new BigInt64Array(1);

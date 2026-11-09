@@ -2,7 +2,7 @@
 
 Ownership-cache batch: **213.904391 → 207.954000G process instructions (-2.782%)**, isolated after the requested trunk merge. Baseline: three counts; candidate: one count. Ready runtimes and warm units; fixed drivers, CPUs 20–29, shared host. Release/main validation follows.
 
-Commits: `3dd38d67` resolves the requested merge and preserves both cache revisions; `54ad9ade` adds integer-view regression coverage. The cache change follows those commits.
+Commits: `3dd38d67` resolves the requested merge and preserves both cache revisions; `54ad9ade` adds integer-view regression coverage. Ownership cache: `f9f6e4e2`; measurement report: `013daca7`.
 
 The immutable `owner` field caches an ordinary ArrayBuffer record, null for shared buffers. Buffer identity does not change after construction; resizing and transfer mutate the same record. Reads still fetch live storage, flags and lengths. Shared, tracking, detached and alternate-storage fallbacks remain. Lazy cache identity is bumped for the added field.
 
@@ -46,3 +46,15 @@ Rejected inline GC integer loads: small Int32 reads -7.5%, but byte/16-bit suppo
 Remaining: RSS/fault gap to QuickJS; shared/slow and length helpers still repeat buffer lookups. Native dispatch still materializes type-test booleans and repeats null/i31 guards; a Wasmtime investigation belongs in another lane.
 
 Receipts: `target/runtime-loop-work/arrays-s10-*`, `target/arrays-s10-{micro,isolated-memory,controls}*`; source and native trial backups remain under target only. Warm page counts depend on cache population: the same baseline rose from 449.6 to 455.3M after additional scripts populated its cache. Treat small warm-page changes cautiously; use paired cold-cache checks.
+
+Length follow-up: ordinary and tracking views use the cached owner once; shared views return the same -1 sentinel result after checking their brand, preserving the general fallback for other buffers. No new locals, second length-for body, allocations or metadata.
+
+| 200k length reads | Before M | Final M | Instructions/read saved |
+| --- | ---: | ---: | ---: |
+| Uint8Array | 294.350 | 285.544 | 44.03 |
+| Float64Array | 256.156 | 247.349 | 44.03 |
+| Array | 185.936 | 185.932 | 0.02 |
+| tracking | 300.597 | 291.784 | 44.06 |
+| shared | 354.912 | 332.694 | 111.09 |
+
+The full matrix before the shared shortcut is 207.954000→207.892702G (-0.0295%); Gameboy improves another 0.44%. Final shared shortcut retains the Gameboy result within 0.013%, with 111 fewer instructions/shared length read. New fixed/tracking/resized/detached/growable-shared assertions pass the encode-checked CLI; final module/corpus/library checks are running.

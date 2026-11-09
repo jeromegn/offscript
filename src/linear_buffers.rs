@@ -718,6 +718,21 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
     if module.get_function("fs_linear_load").is_none() {
         return Ok(());
     }
+    // The view's ordinary owner is immutable; shared views retain the same
+    // fs_arraybuffer_record fallback. Shared records already report -1 to
+    // ordinary length-for code; skip constructing that sentinel path. Branch
+    // with the typed reference on the
+    // stack so this adds no local or second length-for body.
+    replace(module, "fs_uint8array_length", &[("$view", T::r#ref("$Uint8ArrayRecord"))], Some(T::I32),
+        "local.get $view
+         block $owner (result (ref $ArrayBufferRecord))
+           local.get $view struct.get $Uint8ArrayRecord $owner br_on_non_null $owner
+           local.get $view struct.get $Uint8ArrayRecord $buffer struct.get $Object $value
+           ref.test (ref $SharedArrayBufferRecord)
+           if i32.const -1 return end
+           local.get $view struct.get $Uint8ArrayRecord $buffer call $fs_arraybuffer_record
+         end
+         call $fs_uint8array_length_for")?;
     element_paths(module)?;
     numeric_index_read(module)?;
     numeric_index_store(module)?;
