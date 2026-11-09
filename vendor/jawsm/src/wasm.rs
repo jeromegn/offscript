@@ -22529,16 +22529,18 @@ pub fn generate_module() -> WatModule {
             // A leading wide unit already proves that byte storage cannot
             // represent the result. Skip the speculative byte array and its
             // full scan/copy; keep one-byte text on the existing single pass.
+            let bits: i32 = 0;
             if length > 0 {
-                if memory::<u16>[offset] >= 256 {
+                bits = memory::<u16>[offset];
+                if bits >= 256 {
                     let wide: StringChars = [0; length];
                     fs_string_write_memory(wide, 0, offset, length);
                     return String { data: wide, info: 0, length: length };
                 }
             }
             let bytes: StringBytes = [0; length];
-            let bits: i32 = 0;
             let i: i32 = 0;
+            if length > 0 { bytes[0] = bits; i = 1; }
             while i < length {
                 let code: i32 = memory::<u16>[offset + i * 2];
                 bits = bits | code;

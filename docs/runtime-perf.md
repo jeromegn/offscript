@@ -876,3 +876,14 @@ unchanged, raw Wasm +55 B. At 50k static slices, lengths 2/8/32/128/512 save
 unchanged after GC. Page removes one allocation; Splay/binarytrees unchanged.
 Eight encode-checked threshold-2 cases pass after correcting a new test's
 clamped-slice expectations. Full lib before this helper: 474 pass / 22 ignored.
+
+First-unit follow-up: retain the leading-width probe in `bits`, store it once,
+and start the byte loop at unit one. This removes the duplicate first load and
+improves register allocation in the inlined copy loops: byte loop 24 -> 23
+assembly lines, wide loop 20 -> 18 (fewer stack reloads). Helper native size
++18 B; total native text/cwasm unchanged; portable Wasm +27 B. At 50k calls,
+ASCII lengths 2/8/32/128/512 improve another 0.76/1.08/1.89/3.06/3.79%; leading
+wide improves 0.57/1.28/3.30/6.49/8.71%; late-wide improves 1.06–6.38%.
+Matching-profile selection: RegExp -0.064%, PDF.js -0.004%, Splay +0.012%, page
+-0.193%, startup -0.112%. All eight focused whole-module variants pass. Allocation
+counts, copy bounds, fallback decisions and retained sizes are unchanged.

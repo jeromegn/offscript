@@ -10,7 +10,14 @@ retaining both lanes’ evidence. Prior allocation wins remain in git history.
 | e999a21e | Bulk substring copies above four units | RegExp -0.4265%; matrix -0.00964% |
 | 86bcaeb5 | Share small one-byte slices within the exact-copy allocation bucket | 10k matches: -10k allocations / -240–320k live B |
 | fc34fd2f | Reuse interned names within that same physical-size bound | 10k 71-unit names: -20k allocations / -1.2M live B |
-| This commit | Skip speculative byte storage when the first UTF-16 unit is wide | 10k results: -10k allocations; unchanged live bytes |
+| d5a3c653 | Skip speculative byte storage when the first UTF-16 unit is wide | 10k results: -10k allocations; unchanged live bytes |
+
+First-unit follow-up (current commit) reuses the width probe and seeds byte
+unit zero, removing one input load and native stack reloads. At 50k calls:
+ASCII -0.76–3.79%, leading wide -0.57–8.71%, late-wide -1.06–6.38% relative
+to d5a3c653. Native helper +18 B; full native/cwasm sizes stay unchanged; raw
+Wasm +27 B. Eight focused whole-module variants pass; allocation decisions
+and retained sizes do not change. Full release refresh is pending.
 
 ## Fixed-work instructions
 
