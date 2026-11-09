@@ -73,7 +73,8 @@ eager, interpreter-only, or a low threshold. See docs/tiered-execution.md.
 
 --eval-tier0 (run; experimental) interprets eval and Function constructor code
 first and promotes hot functions in the background. Ordinary scripts stay eager.
-FERROSCRIPT_EVAL_TIER0=1 enables the same policy; tier threshold controls apply.
+FERROSCRIPT_EVAL_TIER0=1 enables the same policy. FERROSCRIPT_EVAL_TIER_THRESHOLD
+sets its promotion threshold without selecting tiering for ordinary scripts.
 
 --lazy (run and compile --link runtime, one .js script; experimental) compiles the
 script's top level and the functions that may run at load, and every other
