@@ -104,6 +104,12 @@ def inputs(args):
     startup = directory / 'startup.js'
     startup.write_text('print(0);\n')
     result['startup'] = startup
+    if args.bench:
+        bench = load('runtime_bench', ROOT / 'scripts/bench.py')
+        for workload in bench.load_workloads(args.bench.split(',')):
+            target = directory / (workload.id + '.js')
+            target.write_text(bench.assemble(workload, workload.iterations))
+            result[workload.id] = target
     if args.filter:
         names = set(args.filter.split(','))
         missing = names - result.keys()
@@ -413,6 +419,7 @@ def main():
     p.add_argument('--plb', type=Path, default=Path('/data/ferro-agents/agents/plb/target/plb'))
     p.add_argument('--cpus', default=','.join(map(str, range(20, 30))))
     p.add_argument('--filter')
+    p.add_argument('--bench', help='also include named bench/workloads with their fixed iteration counts')
     p.add_argument('--timeout', type=int, default=300)
     p.add_argument('--reps', type=int, default=1)
     p.add_argument('--no-profile', action='store_true')
