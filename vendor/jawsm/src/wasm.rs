@@ -22656,11 +22656,15 @@ pub fn generate_module() -> WatModule {
                 return fs_string_wrap(bytes, count, (text.info & FS_STRING_ASCII) != 0);
             }
             let chars: StringChars = data as StringChars;
-            let bits: i32 = 0;
-            let i: i32 = 0;
-            while i < count {
-                bits = bits | chars[from + i];
-                i += 1;
+            // A leading wide unit already rules out narrowing. Otherwise
+            // retain the single scan that distinguishes ASCII from Latin-1.
+            let bits: i32 = chars[from];
+            let i: i32 = 1;
+            if bits < 256 {
+                while i < count {
+                    bits = bits | chars[from + i];
+                    i += 1;
+                }
             }
             if bits < 256 {
                 let narrow: StringBytes = [0; count];

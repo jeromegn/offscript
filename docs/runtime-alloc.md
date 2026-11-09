@@ -10,7 +10,7 @@ No ABI or dynamic-unit format changes. No Test262 run.
 | --- | --- |
 | f4d25ea1: share small UTF-16 slices within the exact-copy allocation bucket | Matching probes -22.9–31.0%; 10k slices remove 10k arrays / 240–320k live B |
 | 0041d904: seed unit zero of tiny same-width copies | Four-unit byte/wide probes -0.55/-0.45%; Splay -0.017%, RegExp -0.012% |
-| Advancing UTF-16 source, bottom-tested memory-copy loop | Splay -0.214%, RegExp -0.046%; 8–129-unit literal-copy probes -0.29–3.12% |
+| 9d38f25b: advancing UTF-16 source, bottom-tested memory-copy loop | Splay -0.214%, RegExp -0.046%; 8–129-unit literal-copy probes -0.29–3.12% |
 
 Own runtime-loop binaries, runtimes prepared untimed, units primed. Three
 instruction counts on CPUs 20–29 for selected changes, two for the full slice
@@ -28,6 +28,13 @@ The loop native body is 411 -> 444 B, with a conditional backedge and one fewer
 source-address operation per unit. Total native text 8,572,928 -> 8,577,024 B;
 cwasm 12,255,824 -> 12,259,920 B. Portable runtime -3 B for that loop change.
 Tiny copies grow their helper 205 B within unchanged total text/cwasm pages.
+
+Leading-wide slice follow-up: the first unit proves narrowing impossible;
+otherwise the existing scan starts at unit one. Long-source wide slice probes
+(2/8/16/31 units) improve 1.45/6.12/11.69/20.47%; narrowable/late-wide probes
+improve 0.27–0.51%. Matching-profile Splay/RegExp/TypeScript stay flat. Native
+text/cwasm unchanged; portable runtime +14 B. No allocation path changes.
+Six whole-module variants and eight encode-checked tier-0 cases pass.
 
 ## Allocation, layout and retention
 

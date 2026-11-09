@@ -1083,3 +1083,12 @@ TypeScript -0.0048%, startup +0.029%. 8–129-unit ASCII/wide probes improve
 copied-byte change. Native helper 411 -> 444 B; total text/cwasm +4 KiB; raw
 runtime -3 B. First advancing-destination prototype regressed wide copies and
 was discarded. Receipts: alloc-s6-memory-write-index and alloc-s6-write-*-micro-*.
+
+UTF-16 substring follow-up: seed the width scan with unit zero, skipping the
+rest when that unit already proves wide storage is required. 2/8/16/31-unit
+wide slices from long backing improve 1.45/6.12/11.69/20.47%; narrowable and
+late-wide cases improve 0.27–0.51%. Splay/RegExp/TypeScript flat, startup -0.09%,
+page +0.17% scheduling-sensitive. Native text/cwasm unchanged, portable runtime
++14 B. No allocations/copies/retention changed. Six whole-module variants and
+eight threshold-2 encode-checked cases pass. Receipts: alloc-s6-leading-wide,
+alloc-s6-wide-width-{before,after}.
