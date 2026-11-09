@@ -13305,9 +13305,11 @@ pub fn generate_module() -> WatModule {
         // ToInt32 of a Number value; numeric_locals copies this body as the
         // units' fs_number_to_int32.
         fn fs_number_int32(value: f64) -> i32 {
-            // Guard the trapping conversion. Truncate once, then retain the
-            // low 32 bits; all excluded values keep the modulo slow path.
-            if (value >= -9223372036854775808.0) && (value < 9223372036854775808.0) {
+            // The IEEE exponent tests |value| < 2^63 in one integer guard,
+            // also rejecting NaNs and infinities. Truncate once and retain
+            // the low 32 bits. -2^63 takes the modulo path (still zero).
+            let exponent: i32 = ((f64_to_bits!(value) >> (52 as i64)) & (2047 as i64)) as i32;
+            if exponent < 1086 {
                 return value as i64 as i32;
             }
             if (value > -19342813113834066795298816.0) && (value < 19342813113834066795298816.0) {
