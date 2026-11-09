@@ -53,7 +53,10 @@ capacity minus the runs: counting fragments as live grew splay's heap from
 `=1` sweeps whenever allowed, stops the nursery after every minor collection
 and marks every swept heap incrementally in 16 KiB slices, deferring every
 seventh object (stress);
-`FERROSCRIPT_GC_MIN_HOLE=BYTES` (stress: 16). `statistics()` (and
+`FERROSCRIPT_GC_MIN_HOLE=BYTES` (stress: 16); `FERROSCRIPT_GC_LOG=1` prints a
+`FERROSCRIPT_GC_FULL` line per full collection (kind: sweep, or compaction
+for fragmentation, a following nursery, or a request; incremental; live
+bytes; time). `statistics()` (and
 `FERROSCRIPT_TIMINGS=1`) report `sweeps` and `hole_switches`.
 
 ## Step 2: back off nursery retries (implemented)
@@ -181,6 +184,16 @@ never sweep (their nursery stays on), so steps 1 to 3 leave them unchanged.
 - Gaps under 4 KiB are lost until a compaction (splay: about 23 MB of 180 MB
   free after a sweep); a swept heap marks about 11% slower per collection
   than a compacted one.
+- Tried and dropped: transparent huge pages for heaps above 32 MiB (the
+  kernel fell back for almost every 2 MiB fault on this host: faults
+  unchanged, and `defrag=madvise` risks compaction stalls); a nursery that
+  shrinks to keep collections minor when the old space is short (EarleyBoyer
+  faults 5.5k to 213k and peak RSS 37 to 232 MB, box2d RSS 28 to 104 MB:
+  something outside the collector scales with minor collections; not
+  investigated).
+- EarleyBoyer runs about 150 full collections on a 15 MB heap with 3 MB
+  live: a minor collection needs old-space room for the whole nursery, so a
+  full one follows once the gap is under the nursery's size.
 - The vendored wasmtime patch was already stale for other files (code
   builder, config, engine) before this lane; only the files this lane changes
   were regenerated.
