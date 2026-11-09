@@ -81,6 +81,7 @@ pub use crate::machinst::{
 };
 
 mod alias_analysis;
+mod branch_facts;
 mod branch_to_trap;
 mod constant_hash;
 mod context;

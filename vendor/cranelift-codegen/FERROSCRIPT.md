@@ -23,3 +23,10 @@ Effect: instruction counts are unchanged, and only cycles move.
   median cycles fall 2.99 G -> 2.47 G (min 2.65 G -> 2.29 G).
 - AoT units showed no measurable change (2026-11-09, six workloads): their
   hot runtime calls are inlined or pass every argument in registers.
+
+- `src/branch_facts.rs` (new), `src/context.rs`, `src/lib.rs`: a
+  branch-fact pass run before and after the egraph pass at every
+  optimization level but `none`. It folds branches and conditional traps
+  whose outcome an earlier branch decided and threads edges past blocks that
+  only re-test a known condition. Design and measurements:
+  docs/branch-facts.md. This file is not in `ferroscript.patch` yet.

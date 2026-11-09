@@ -948,6 +948,21 @@ pub fn runtime_config() -> Config {
     // FERROSCRIPT_PERF_MAP=1 writes /tmp/perf-<pid>.map, so `perf record` can
     // name the Wasm functions of the program and runtime it samples
     // (scripts/bench.py profile).
+    // Experiment hooks: Wasmtime's inlining thresholds.
+    for (variable, flag) in [("FERROSCRIPT_INLINE_SMALL", "wasmtime_inlining_small_callee_size"),
+        ("FERROSCRIPT_INLINE_SUM", "wasmtime_inlining_sum_size_threshold")] {
+        if let Ok(value) = std::env::var(variable) {
+            unsafe { config.cranelift_flag_set(flag, &value); }
+        }
+    }
+    // Experiment hook: run Cranelift's IR verifier between passes.
+    if std::env::var_os("FERROSCRIPT_VERIFY_CLIF").is_some() {
+        config.cranelift_debug_verifier(true);
+    }
+    // Experiment hook: write every compiled function's CLIF into this directory.
+    if let Some(directory) = std::env::var_os("FERROSCRIPT_EMIT_CLIF") {
+        config.emit_clif(std::path::Path::new(&directory));
+    }
     if std::env::var_os("FERROSCRIPT_PERF_MAP").is_some_and(|value| value != "0") {
         config.profiler(wasmtime::ProfilingStrategy::PerfMap);
     }

@@ -1174,7 +1174,12 @@ the use case.
         // large helpers into many small callers. Keep those helpers shared,
         // while preserving small-callee inlining and the existing total budget.
         // This also bounds expansion through nested helper calls.
-        let inline = callee_size <= INLINING_CALLEE_CEILING;
+        let ceiling = {
+            static CEILING: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+            *CEILING.get_or_init(|| std::env::var("FERROSCRIPT_INLINE_CEILING").ok()
+                .and_then(|value| value.parse().ok()).unwrap_or(INLINING_CALLEE_CEILING))
+        };
+        let inline = callee_size <= ceiling;
         log::trace!("  --> inlining = {inline}: callee-size ceiling of {INLINING_CALLEE_CEILING}");
         inline
     }
