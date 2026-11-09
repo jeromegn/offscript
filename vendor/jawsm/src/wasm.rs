@@ -25463,6 +25463,19 @@ pub fn generate_module() -> WatModule {
             return cells[k];
         }
 
+        // A small non-spread literal's values and holes, initialized in one
+        // array.new_fixed by the compiler; its spare cells are already holes.
+        fn fs_array_from_literal(elements: AnyrefArray, size: i32) -> Array {
+            return Array {
+                array: elements,
+                length: size,
+                length_writable: 1,
+                properties: null,
+                own_prototype: global_array_prototype,
+                numbers: null
+            };
+        }
+
         fn create_array(size: i32) -> Array {
             let empty: i31ref = 3 as i31ref;
             let elements: AnyrefArray = fs_empty_array_elements;
