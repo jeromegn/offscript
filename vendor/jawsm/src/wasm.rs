@@ -4743,13 +4743,20 @@ pub fn generate_module() -> WatModule {
             let length: i32 = length_value as i32;
 
             let maybe_separator: anyref = first_argument_or_null(arguments);
-            let separator: String = create_empty_string();
+            // Wasm validates non-null locals lexically across branch joins.
+            // Carry a nullable value through conversion, then refine it once.
+            let converted_separator: Nullable<String> = null;
             if ref_test!(maybe_separator, null) {
-                separator = create_string_from_array(",");
+                // Reuse the bounded character pool in the shipping runtime.
+                converted_separator = fs_char_string(44);
             } else {
-                separator = ToString(maybe_separator);
+                converted_separator = ToString(maybe_separator);
             }
+            let separator: String = converted_separator as String;
             let separator_length: i32 = separator.length;
+            // Separator conversion is observable even for an empty receiver.
+            // No elements or result-building arrays are needed after it.
+            if length == 0 { return create_empty_string(); }
             if ref_test!(target, Array) {
                 let fast: anyref = fs_join_dense_strings(target as Array, length, separator);
                 if !ref_test!(fast, null) { return fast; }
@@ -22485,7 +22492,6 @@ pub fn generate_module() -> WatModule {
             }
             let text: String = value as String;
             let data: anyref = text.data;
-            if ref_test!(data, StringRope) { data = fs_string_flatten(text); }
             let from: i32 = (text.info & 536870911) + start;
             let i: i32 = 0;
             if ref_test!(data, StringBytes) {
@@ -22511,6 +22517,14 @@ pub fn generate_module() -> WatModule {
                     chars[at + i] = source[from + i];
                     i += 1;
                 }
+                return;
+            }
+            // Byte backing is the common case. Only the non-byte path
+            // needs to distinguish a rope from a flat UTF-16 array. Flattening
+            // replaces text.data/info, so retry against those updated fields.
+            if ref_test!(data, StringRope) {
+                fs_string_flatten(text);
+                fs_string_write(output, at, value, start, count);
                 return;
             }
             let source_chars: StringChars = data as StringChars;
@@ -25427,20 +25441,30 @@ pub fn generate_module() -> WatModule {
         }
 
         fn create_object_literal(capacity: i32) -> Object {
-            let object: Object = fs_new_object(global_object_prototype, null);
-            // A compressed reference takes four bytes, while GC allocations
-            // align to eight. An odd count already pays for the next slot:
-            // expose it so a subsequent property does not grow the backing.
-            // Logical size is separate from the padded backing capacity.
-            // A literal supplies an upper bound on its own property count.
-            // Empty literals retain the shared zero-length entries array.
-            if !ref_test!(object.shape, null) && capacity <= FS_SHAPE_KEYS {
-                if capacity != 0 { object.values = [null; (capacity + 1) & -2]; }
+            let shape: Nullable<PropertyShape> = null;
+            let values: PropertyValuesArray = fs_empty_property_values;
+            let entries: PropertyEntriesArray = fs_empty_property_entries;
+            // Construct with the final backing rather than allocating an empty
+            // Object and then replacing its fields. No property can be observed
+            // before the literal is returned, including on the entries fallback.
+            // Odd capacities expose only existing eight-byte alignment padding.
+            if fs_compact_properties_enabled && capacity <= FS_SHAPE_KEYS {
+                shape = fs_empty_property_shape;
+                if capacity != 0 { values = [null; (capacity + 1) & -2]; }
             } else {
-                fs_materialize_propertymap(object);
-                if capacity != 0 { object.entries = [null; (capacity + 1) & -2]; }
+                if capacity != 0 { entries = [null; (capacity + 1) & -2]; }
             }
-            return object;
+            return Object {
+                key_filter: 0,
+                entries: entries,
+                size: 0,
+                interner: null,
+                identity: 0,
+                shape: shape,
+                values: values,
+                own_prototype: global_object_prototype,
+                value: null,
+            };
         }
 
         fn create_interner() -> Interner {
@@ -33230,11 +33254,15 @@ pub fn generate_module() -> WatModule {
             // free (a chain's first child claims it; keys are never 0), else
             // a copy of the parent's keys. A full array is copied with room
             // for the chain to continue; a taken entry (a second child: a
-            // branch) is copied exactly.
+            // branch) is copied with only its physical alignment padding.
             let previous_keys: I32Array = parent.keys;
             let capacity: i32 = 0;
             if size < len!(previous_keys) {
-                if previous_keys[size] != 0 { capacity = size + 1; }
+                // I32 arrays align to eight bytes. A branch copy with an odd
+                // number of keys already pays for the following slot; expose
+                // it so the chain's next child can share instead of allocating
+                // and copying another backing. Budget the exposed words too.
+                if previous_keys[size] != 0 { capacity = (size + 2) & -2; }
             } else {
                 capacity = (size + 1) * 2;
                 if capacity > FS_SHAPE_KEYS { capacity = FS_SHAPE_KEYS; }

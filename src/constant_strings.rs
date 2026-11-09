@@ -115,10 +115,22 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
     }
     memory_kind(module);
     memory_write(module);
-    // Use the dynamic primitive representation for indexed ASCII characters:
-    // charCodeAt/to_string can then read them without allocating a converted
-    // String plus backing array on every access. These private arrays are only
-    // written during construction, and JS boxed String objects stay distinct.
+    // Character primitives are views into one dedicated, bounded backing.
+    // Its units are initialized once and never written again; no view owns
+    // append capacity or retains an application's input. This replaces 128
+    // one-byte ASCII arrays and avoids another array per used Latin-1 unit.
+    let mut units: Vec<_> = (0..256).map(W::I32Const).collect();
+    units.push(W::ArrayNewFixed("$StringBytes".into(), 256));
+    // Globals emit in name order; the backing must precede fs_ascii_strings.
+    module.globals.insert(
+        "$fs_ascii_backing".into(),
+        Global {
+            name: "$fs_ascii_backing".into(),
+            ty: T::r#ref("$StringBytes"),
+            mutable: false,
+            init: units,
+        },
+    );
     module.add_type(
         "$fs_ascii_strings",
         T::Array {
@@ -129,9 +141,8 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
     let mut init = Vec::new();
     for i in 0u16..128 {
         init.extend([
-            W::I32Const(i32::from(i)),
-            W::ArrayNewFixed("$StringBytes".into(), 1),
-            W::I32Const(STRING_ASCII),
+            W::global_get("$fs_ascii_backing"),
+            W::I32Const(STRING_ASCII | i32::from(i)),
             W::I32Const(1),
             W::StructNew("$String".into()),
         ]);
@@ -160,14 +171,41 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
             ],
         },
     );
+    // ASCII stays on its existing direct path. Other Latin-1 primitives are
+    // allocated only on first use, then shared for this runtime's lifetime.
+    // At most 128 entries retain one small wrapper each; none is an append
+    // owner, a rope, or a view retaining a larger input string.
+    module.globals.insert(
+        "$fs_latin1_strings".into(),
+        Global {
+            name: "$fs_latin1_strings".into(),
+            ty: T::r#ref("$StringArray"),
+            mutable: false,
+            init: vec![W::RefNull(T::r#ref("$String")), W::I32Const(128), W::ArrayNew("$StringArray".into())],
+        },
+    );
     // A separately compiled unit links the runtime's rewritten functions.
     if module.is_frozen("convert_static_string_to_string") {
         return Ok(());
     }
-    // Empty templates can reuse the flat primitive already rooted for literal
-    // conversion. Keep the ordinary constructor and bootstrap paths unchanged.
-    let template = module.get_function("fs_template_concat").unwrap().body.clone();
-    empty_template_results(module, &template);
+    // Compaction cannot release a permanent pool's already-rooted backing.
+    // Keep these single-character names directly rather than allocating an
+    // independent array and wrapper for every object's interner.
+    let compact = module.get_function_mut("fs_string_compact").unwrap();
+    compact.body.borrow_mut().insert(0, W::Identifier(crate::allocator::flat_body(r#"
+        local.get $text struct.get $String $length i32.const 1 i32.eq
+        if
+            local.get $text struct.get $String $data ref.cast (ref eq)
+            global.get $fs_ascii_backing ref.eq
+            if local.get $text return end
+        end
+    "#)));
+    // Empty application results share the existing flat primitive. Keep
+    // bootstrap construction and temporary placeholders on their old paths.
+    for name in ["fs_template_concat", "fs_string_substring", "fs_json_slice"] {
+        let body = module.get_function(name).unwrap().body.clone();
+        empty_template_results(module, &body);
+    }
     // Converting a literal to the dynamic primitive representation must not
     // create a fresh pair of GC objects for common punctuation/empty strings.
     // The existing character pool covers these without a growing literal cache.
@@ -187,9 +225,22 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
     "#)));
     // Single-unit strings (indexing, charAt, fromCharCode) share the pool.
     let f = module.get_function_mut("fs_char_string").unwrap();
+    f.add_local_exact("$fs_character", T::ref_null("$String"));
     f.body.borrow_mut().insert(0, W::Identifier(crate::allocator::flat_body(r#"
         local.get $code i32.const 128 i32.lt_u
         if global.get $fs_ascii_strings local.get $code array.get $fs_ascii_strings return end
+        local.get $code i32.const 256 i32.lt_u
+        if
+            global.get $fs_latin1_strings local.get $code i32.const 128 i32.sub
+            array.get $StringArray local.tee $fs_character ref.is_null
+            if
+                global.get $fs_ascii_backing local.get $code
+                i32.const 1 struct.new $String local.set $fs_character
+                global.get $fs_latin1_strings local.get $code i32.const 128 i32.sub
+                local.get $fs_character array.set $StringArray
+            end
+            local.get $fs_character ref.as_non_null return
+        end
     "#)));
     Ok(())
 }
@@ -284,7 +335,7 @@ fn memory_write(module: &mut WatModule) {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn empty_templates_reuse_the_existing_primitive_pool() {
+    fn empty_results_reuse_the_existing_primitive_pool() {
         for optimize_strings in [false, true] {
             let artifact = crate::compile_javascript_with_options("", crate::JavascriptOptions {
                 optimize_strings, ..Default::default()
@@ -292,6 +343,16 @@ mod tests {
             let mut wat = artifact.wat;
             wat.insert_str(wat.rfind(')').unwrap(), r#"
                 (global $test_parts (ref $JSArgs) (array.new_fixed $JSArgs 0))
+                (global $test_text (mut (ref null $String)) (ref.null $String))
+                (func (export "setup")
+                    i32.const 97 array.new_fixed $StringBytes 1
+                    call $create_string_from_array global.set $test_text)
+                (func (export "json_empty") (result i32)
+                    i32.const 0 i32.const 0 i32.const 0 i32.const 0 call $fs_json_slice
+                    i32.const 0 i32.const 0 i32.const 0 i32.const 0 call $fs_json_slice ref.eq)
+                (func (export "substring_empty") (result i32)
+                    global.get $test_text ref.as_non_null i32.const 0 i32.const 0 call $fs_string_substring
+                    global.get $test_text ref.as_non_null i32.const 0 i32.const 0 call $fs_string_substring ref.eq)
                 (func (export "empty") (result i32)
                     global.get $test_parts call $fs_template_concat
                     global.get $test_parts call $fs_template_concat ref.eq)
@@ -299,13 +360,17 @@ mod tests {
             let engine = crate::host::engine(false).unwrap();
             let module = wasmtime::Module::new(&engine, crate::benchmark::instrument_allocations(&wat)).unwrap();
             let (mut store, instance) = crate::host::initialize(&engine, &module, false).unwrap();
-            let empty = instance.get_typed_func::<(), i32>(&mut store, "empty").unwrap();
+            instance.get_typed_func::<(), ()>(&mut store, "setup").unwrap()
+                .call(&mut store, ()).unwrap();
             let counter = instance.get_global(&mut store, "ferroscript.allocations").unwrap();
-            for _ in 0..3 {
-                let before = counter.get(&mut store).i64().unwrap();
-                assert_eq!(empty.call(&mut store, ()).unwrap(), i32::from(optimize_strings));
-                assert_eq!(counter.get(&mut store).i64().unwrap() - before, if optimize_strings { 0 } else { 2 });
-                store.gc(None).unwrap();
+            for name in ["empty", "json_empty", "substring_empty"] {
+                let empty = instance.get_typed_func::<(), i32>(&mut store, name).unwrap();
+                for _ in 0..3 {
+                    let before = counter.get(&mut store).i64().unwrap();
+                    assert_eq!(empty.call(&mut store, ()).unwrap(), i32::from(optimize_strings));
+                    assert_eq!(counter.get(&mut store).i64().unwrap() - before, if optimize_strings { 0 } else { 2 });
+                    store.gc(None).unwrap();
+                }
             }
         }
     }
@@ -368,7 +433,13 @@ mod tests {
                     global.get $test_empty call $convert_static_string_to_string
                     struct.get $String $length i32.add
                 )
+                (func (export "compact") (param $char i32) (result i32)
+                    local.get $char call $fs_char_string call $fs_string_compact
+                    i32.const 0 call $fs_string_code)
             "#);
+            // Raw helper bodies can place multiple operators on one line.
+            // Normalize them before the line-based allocation instrumenter.
+            let wat = wasmprinter::print_bytes(wat::parse_str(wat).unwrap()).unwrap();
             let engine = crate::host::engine(false).unwrap();
             let module =
                 wasmtime::Module::new(&engine, crate::benchmark::instrument_allocations(&wat))
@@ -380,19 +451,33 @@ mod tests {
             let counter = instance
                 .get_global(&mut store, "ferroscript.allocations")
                 .unwrap();
-            for i in (0..128).chain([233, 55357, 56832]) {
+            let compact = instance.get_typed_func::<i32, i32>(&mut store, "compact").unwrap();
+            for i in (0..256).chain([55357, 56832]) {
                 let before = counter.get(&mut store).i64().unwrap();
                 assert_eq!(run.call(&mut store, i).unwrap(), i);
-                // A one-unit string is its array and struct; the empty one is
-                // a struct over a shared empty array.
+                // Optimized Latin-1 allocates one cached view on first use;
+                // uncached UTF-16 needs an array and struct. Without pooling,
+                // the empty conversion also needs a struct.
                 let expected = if !optimize_strings {
                     3
                 } else if i < 128 {
                     0
+                } else if i < 256 {
+                    1
                 } else {
                     2
                 };
                 assert_eq!(counter.get(&mut store).i64().unwrap() - before, expected);
+                store.gc(None).unwrap();
+                let before = counter.get(&mut store).i64().unwrap();
+                assert_eq!(run.call(&mut store, i).unwrap(), i);
+                let repeated = if optimize_strings && i < 256 { 0 } else { expected };
+                assert_eq!(counter.get(&mut store).i64().unwrap() - before, repeated);
+                store.gc(None).unwrap();
+                let before = counter.get(&mut store).i64().unwrap();
+                assert_eq!(compact.call(&mut store, i).unwrap(), i);
+                let compacted = if optimize_strings && i < 256 { 0 } else { 2 };
+                assert_eq!(counter.get(&mut store).i64().unwrap() - before, compacted);
                 store.gc(None).unwrap();
             }
         }
