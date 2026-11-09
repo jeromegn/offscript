@@ -26,6 +26,8 @@ Addition coercion is outlined after the existing Number/string dispatch: matrix 
 
 Range-guarded direct zero reuse: 246.346191 -> 245.747964G (-0.2428%); Zlib -0.242%, binarytrees -0.40%; nbody +0.18%, spectral-norm +0.41% from small nonzero checks. Micro zero hits save 20 instructions/Number and 7/int32; large/negative Number misses are unchanged. Native text +16 KiB, reaching the session baseline's 8,572,928 B. The measured runtime reuses its existing zero root (global count unchanged); other modules add at most one fixed immutable root. No allocation-traffic reduction: zero already came from the pool. Earlier all-value and Number-only front guards achieved only -0.117% and -0.110%. Direct CLI signed-zero/NaN/wrapper boxing regression passes with encoding cross-checks; focused threshold-2 corpus passes.
 
+Converted bitwise operands now read Number payloads directly: 245.747964 -> 245.540931G (-0.08425%); Zlib -0.1381%, Mandreel -0.0179%; native text -4 KiB. Binary string/wrapper coercions save 52 instructions/op; ordinary Number binary operations are unchanged. Numeric bit-not saves two; coerced bit-not costs one. No new allocation, copy or retained root. Final focused JS variants: 14/14; library: 473 pass, 22 ignored. Exact encode-checked threshold-2 corpus: 14 variants, 96 interpreter entries, 56 compilations; independent inf corpus: 14 variants, zero regressions.
+
 ## Validation and method
 
 Run `scripts/runtime-loop.sh --label LABEL --reps 3`: 20 fixed workloads (15 Zoo files/17 scores, three PLB kernels, page/startup), ready runtimes/primed units, CPUs 20–29.

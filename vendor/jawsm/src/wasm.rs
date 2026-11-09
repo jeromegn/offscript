@@ -34652,8 +34652,11 @@ pub fn generate_module() -> WatModule {
                 throw!(JSException, error);
             }
             if ref_test!(arg1, Number) && ref_test!(arg2, Number) {
-                let a: i32 = ToInt32(arg1);
-                let b: i32 = ToInt32(arg2);
+                // Both ToNumeric calls and Number guards have completed.
+                // Read the immutable payloads directly instead of rechecking
+                // their kinds through two more generic conversion calls.
+                let a: i32 = fs_number_int32((arg1 as Number).value);
+                let b: i32 = fs_number_int32((arg2 as Number).value);
                 let result: i32;
                 if operation == 0 { result = a & b; }
                 else if operation == 1 { result = a | b; }
@@ -34736,7 +34739,9 @@ pub fn generate_module() -> WatModule {
             if ref_test!(arg1, Number) { return new_number((fs_number_int32((arg1 as Number).value) ^ -1) as f64); }
             let numeric: anyref = ToNumeric(arg1);
             if ref_test!(numeric, BigInt) { return fs_bigint_not(numeric as BigInt); }
-            return new_number((ToInt32(numeric) ^ -1) as f64);
+            // ToNumeric returns only Number or BigInt; the BigInt arm above
+            // has already returned, so no generic ToNumber conversion remains.
+            return new_number((fs_number_int32((numeric as Number).value) ^ -1) as f64);
         }
 
         fn fs_bigint_sum_signed(left: BigInt, right: BigInt, right_negative: i32) -> BigInt {
