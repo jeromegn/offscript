@@ -54,6 +54,27 @@ tail-bound-new-target and tier0-arguments in both options. Tests cover 0–5 bou
 and actual arguments, snapshots, strict/sloppy/arrow receivers, nested binding,
 exceptions, construction, derived construction, and evaluation order.
 
+## Bind-time fallback selection
+
+The bind result uses the existing entry for prefixes wider than four, or for
+zero-prefix targets without the immutable PLAIN marker. Eligible targets use a
+new generic alias whose scalar table entry forwards directly. Choice happens
+once before the result escapes; no field, cache or per-call flag is added.
+This fixes a measured 2.16% regression for zero-prefix targets exposing arguments:
+689.352 -> 689.493M instructions (+0.02%, noise). One-prefix escaping targets:
+749.195 -> 730.472M (-2.50%, 94 instructions/call). Scalar targets still save
+258/442 instructions per call; the eight-argument fallback costs 25–31 extra.
+Data: calls2-guard3 and calls2-bound-escape-before. Final 467 library tests pass;
+expanded scalar-bound-calls passes both options, including proxies/revocation,
+builtins and strict arguments reflection. Runtime-loop/release Wasm and native
+text hashes and serialized sizes match exactly for this final code.
+
+The old batch-300 rejection at 8f6ba90c was Crypto compile RSS +6.5% (another
+trial +2.4%). Twenty-one paired final-release compiles against frozen 3759cba8:
+least 114,880/117,844 KiB (+2.58%); medians 121,336/122,288 KiB (+0.78%);
+median faults 22,808/22,606. No persistent over-budget RSS regression reproduced.
+Raw samples: target/runtime-calls/session2/crypto-memory{,-repeat}/results.json.
+
 ## Four-argument entries
 
 Constant count 4/null metadata now uses fs_call_scalar4 (and its split-result

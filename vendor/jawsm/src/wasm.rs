@@ -16856,6 +16856,12 @@ pub fn generate_module() -> WatModule {
             return fs_call_explicit(bound.target, bound.bound_this, forwarded, null);
         }
 
+        // The generic entry stays identical; the compiler's parallel scalar
+        // table gives this selected subset a vector-free forwarding entry.
+        fn BoundFunction_scalar_invoke(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            return BoundFunction_invoke(scope, this, arguments, meta);
+        }
+
         fn Function_bind(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             if !ref_test!(this, Function) {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("bind target is not callable")));
@@ -16874,7 +16880,15 @@ pub fn generate_module() -> WatModule {
             };
             let bound_scope: Scope = new_scope(null);
             bound_scope.entries = [bound; 1];
-            let result: Function = new_function(bound_scope, BoundFunction_invoke, null);
+            let result: Function = new_function(bound_scope, BoundFunction_scalar_invoke, null);
+            // Wide prefixes always need JSArgs. With no prefix, a target that
+            // observes the call context (notably arguments) already consumes
+            // the incoming array without copying; scalar forwarding would
+            // materialize it again through another dispatcher. Select once at
+            // bind time, using the target's immutable protocol marker.
+            if bound_count > 4 || (bound_count == 0 && target.strict & 32 == 0) {
+                result.func = BoundFunction_invoke;
+            }
             result.builtin = 1 | 8 | 16 | (target.builtin & 2);
             result.own_prototype = target.own_prototype;
             bound.bound_function = result;

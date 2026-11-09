@@ -363,7 +363,7 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>, program: Option
             table.push(format!("${INVOKE_ENTRY}"));
             continue;
         }
-        if base.is_none() && name == "$BoundFunction_invoke" {
+        if base.is_none() && name == "$BoundFunction_scalar_invoke" {
             stats.fallback += 1;
             table.push(format!("${BOUND_ENTRY}"));
             continue;
@@ -539,7 +539,7 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>, program: Option
     module.get_function_mut("fs_call_scalar").unwrap().replace(frontend);
     module.add_function(frontend_named("fs_call_scalar_this", false));
     module.add_function(call_entry());
-    if module.get_function("BoundFunction_invoke").is_some() {
+    if module.get_function("BoundFunction_scalar_invoke").is_some() {
         module.add_function(bound_entry());
     }
     if module.get_function("Function_invoke").is_some() {

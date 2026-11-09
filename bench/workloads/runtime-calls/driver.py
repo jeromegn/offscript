@@ -38,11 +38,12 @@ def drivers(count):
         for call_count in [0, 1, 4]:
             bound = ','.join(str(i + 10) for i in range(bound_count))
             actual = ','.join(['i', '2', '3', '4'][:call_count])
-            result[f'bound{bound_count}-{call_count}'] = (
-                'function f(a,b,c,d,e){return a;}\n'
-                f'var fns=[f.bind(null{"," if bound else ""}{bound})],v;\n'
-                f'for(var i=0;i<{count};i++)v=fns[0]({actual});\n'
-                'print(typeof v);\n')
+            for kind, returned in [('bound', 'a'), ('bound-escaping', 'arguments')]:
+                result[f'{kind}{bound_count}-{call_count}'] = (
+                    f'function f(a,b,c,d,e){{return {returned};}}\n'
+                    f'var fns=[f.bind(null{"," if bound else ""}{bound})],v;\n'
+                    f'for(var i=0;i<{count};i++)v=fns[0]({actual});\n'
+                    'print(typeof v);\n')
     result['retained-closures'] = '''var held = [];
 function make(i) {
   var payload = new Uint8Array(65536);
