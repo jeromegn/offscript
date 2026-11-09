@@ -280,14 +280,22 @@ def report(result, label, previous, baseline):
     helpers = {k: v for k, v in guest.items() if k in runtime or k.startswith('fs_')
                and not k.startswith(('fs_scalar_body_', 'fs_local_'))}
     total = sum(guest.values())
+    calls = result.get('helper_entries', {})
+    runtime_counted = set(result.get('counted_runtime_helpers', []))
     lines = ['# Fixed-work guest profile: ' + label, '',
-             'Self instruction estimates from instruction-period samples; calls and instructions/call '
-             'are unavailable from sampling (N/A). Whole-process perf stat is exact; its deltas '
-             'require matching host build profiles.', '',
+             'Self instructions are sampling estimates; entries come from a separate instrumented run '
+             'when --counts-cli is supplied. Runtime entries are complete; unit helpers count only '
+             'the initial unit (lower bounds, shown with >=). Instructions/entry divide native self '
+             'samples by logical entries; inlining affects attribution. Whole-process perf stat is exact; '
+             'its deltas require matching host build profiles.', '',
              '| Runtime helper | Guest share | Estimated instructions | Calls | Instructions/call |',
              '| --- | ---: | ---: | ---: | ---: |']
     for name, count in sorted(helpers.items(), key=lambda x: -x[1])[:50]:
-        lines.append(f'| {name} | {count / max(total, 1):.2%} | {count:,} | N/A | N/A |')
+        entries = calls.get(name)
+        complete = name in runtime_counted
+        entry_text = f'{"" if complete else ">="}{entries:,}' if entries is not None else 'N/A'
+        per_entry = f'{"" if complete else "<="}{count / entries:,.1f}' if entries else 'N/A'
+        lines.append(f'| {name} | {count / max(total, 1):.2%} | {count:,} | {entry_text} | {per_entry} |')
     matrix_start = len(lines)
     lines += ['', '| Workload | Process G | Previous | Main | Guest G (sampled) | Faults |',
               '| --- | ---: | ---: | ---: | ---: | ---: |']
@@ -300,6 +308,8 @@ def report(result, label, previous, baseline):
             old = other.get('workloads', {}).get(name, {}) if other else {}
             if 'counts' not in old:
                 return 'N/A'
+            if old.get('source_sha256') != row.get('source_sha256'):
+                return 'N/A (input changed)'
             if profile(result) is None or profile(result) != profile(other):
                 return 'N/A (host profile)'
             return f'{counter(row, "instructions:u") / counter(old, "instructions:u") - 1:+.2%}'
@@ -311,14 +321,64 @@ def report(result, label, previous, baseline):
     lines += ['', '| Helper | Previous | Main |', '| --- | ---: | ---: |']
     for name, count in sorted(helpers.items(), key=lambda x: -x[1])[:50]:
         def helper_delta(other):
-            old = sum(r.get('guest', {}).get(name, 0) for r in other['workloads'].values()) if other else 0
-            return f'{count / old - 1:+.2%}' if old else 'N/A'
+            pairs = [(row, other.get('workloads', {}).get(workload, {}))
+                     for workload, row in result['workloads'].items()] if other else []
+            pairs = [(row, old) for row, old in pairs if row.get('source_sha256')
+                     and row.get('source_sha256') == old.get('source_sha256')
+                     and row.get('guest') and old.get('guest')]
+            before = sum(old['guest'].get(name, 0) for _, old in pairs)
+            after = sum(row['guest'].get(name, 0) for row, _ in pairs)
+            return f'{after / before - 1:+.2%}' if before else 'N/A'
         lines.append(f'| {name} | {helper_delta(previous)} | {helper_delta(baseline)} |')
     text = '\n'.join(lines) + '\n'
     (WORK / label / 'report.md').write_text(text)
     if result.get('native'):
         print('Runtime code:', json.dumps(result['native']), flush=True)
     print('\n'.join(lines[matrix_start:matrix_end]), flush=True)
+
+
+def count_entries(probe, result, sources, args):
+    """Count separately: never benchmark instrumented code or publish it to normal caches."""
+    directory = WORK / args.label / 'entry-counts'
+    directory.mkdir(exist_ok=True)
+    env = {k: v for k, v in os.environ.items() if not k.startswith('FERROSCRIPT_')}
+    env.update(TMPDIR=str(WORK / 'tmp'), FERROSCRIPT_COMPILER_THREADS='1', RAYON_NUM_THREADS='1',
+               FERROSCRIPT_CACHE_DIR=str(directory / 'cache'),
+               XDG_CACHE_HOME=str(directory / 'xdg'), XDG_CONFIG_HOME=str(directory / 'config'))
+    probe = probe.resolve()
+    digest = hashlib.sha256(probe.read_bytes()).hexdigest()
+    ready = directory / 'binary.sha256'
+    if not ready.exists() or ready.read_text() != digest:
+        run([probe, 'prepare', directory], directory, 'prepare', env, 600)
+        ready.write_text(digest)
+    # Refuse to silently count a stale probe built before the helper edit.
+    if hashlib.sha256((directory / 'original.wasm').read_bytes()).hexdigest() != result['native']['wasm_sha256']:
+        raise ValueError('Count probe runtime differs from measured CLI; rebuild --count-probe')
+    cpus = queue.Queue()
+    for cpu in args.cpus.split(','):
+        cpus.put(cpu)
+
+    def one(item):
+        name, source = item
+        cpu = cpus.get()
+        try:
+            run(['taskset', '-c', cpu, probe, 'run', directory, source,
+                 *(['tiered'] if name == 'page' else [])], directory, name, env, args.timeout)
+            row = json.loads((directory / (name + '.stdout')).read_text())
+            expected = (WORK / args.label / name / 'count-0.stdout').read_text()
+            if row['stdout'] != expected:
+                raise ValueError(f'{name}: instrumented output differs from measured output')
+            return row['entries']
+        finally:
+            cpus.put(cpu)
+
+    entries = collections.Counter()
+    with ThreadPoolExecutor(max_workers=cpus.qsize()) as pool:
+        for row in pool.map(one, sources.items()):
+            entries.update(row)
+    result['helper_entries'] = dict(entries)
+    result['counted_runtime_helpers'] = json.loads((directory / 'names.json').read_text())
+    (WORK / args.label / 'results.json').write_text(json.dumps(result, indent=1) + '\n')
 
 
 def main():
@@ -328,6 +388,8 @@ def main():
     p.add_argument('--cli', type=Path)
     p.add_argument('--baseline', type=Path, default=Path('/data/ferro-agents/probes/ferroscript-main'))
     p.add_argument('--label', default=time.strftime('%Y%m%d-%H%M%S'))
+    p.add_argument('--previous', type=Path,
+                   help='explicit results.json to compare, instead of the last completed loop')
     p.add_argument('--zoo', type=Path, default=Path('/data/ferro-agents/agents/zoo-compare/target/zoo-compare/first/scripts'))
     p.add_argument('--plb', type=Path, default=Path('/data/ferro-agents/agents/plb/target/plb'))
     p.add_argument('--cpus', default=','.join(map(str, range(20, 30))))
@@ -335,6 +397,8 @@ def main():
     p.add_argument('--timeout', type=int, default=300)
     p.add_argument('--reps', type=int, default=1)
     p.add_argument('--no-profile', action='store_true')
+    p.add_argument('--counts-cli', type=Path,
+                   help='runtime_helper_counts example built from the same source as --cli')
     args = p.parse_args()
     if args.cli is None:
         args.cli = ROOT / ('target/release/ferroscript' if args.release else 'target/runtime-loop/ferroscript')
@@ -365,12 +429,17 @@ def main():
             baseline = measure(args.baseline, baseline_label, sources, args, 'release')
     baseline['host_profile'] = 'release'  # Frozen main is a release probe.
     previous_path = WORK / 'latest.json'
-    previous = json.loads(previous_path.read_text()) if previous_path.exists() else None
+    comparison_path = args.previous or previous_path
+    previous = json.loads(comparison_path.read_text()) if comparison_path.exists() else None
+    if args.previous and previous is None:
+        p.error(f'previous receipt does not exist: {args.previous}')
     if previous and (previous.get('period') != PERIOD or previous.get('runtime_target') != RUNTIME_TARGET
                      or previous.get('runtime_loading') != RUNTIME_LOADING):
         previous = None
     result = measure(args.cli.resolve(), args.label, sources, args,
                      'release' if args.release else 'runtime-loop')
+    if args.counts_cli and not any('error' in r for r in result['workloads'].values()):
+        count_entries(args.counts_cli, result, sources, args)
     report(result, args.label, previous, baseline)
     if any('error' in r for r in result['workloads'].values()):
         raise SystemExit(1)
