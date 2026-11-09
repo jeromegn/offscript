@@ -498,27 +498,30 @@ pub(crate) fn inline_loop_reads(module: &mut WatModule, local_reads: bool) -> us
     let mut total = 0;
     let (mut local_entry, mut local_store) = (false, false);
     for function in module.functions_mut() {
-        if crate::global_records::instruction_count(&function.body.borrow()) < crate::global_records::INLINE_CALLER_SIZE {
-            // Wasmtime inlines the unit's own read entry here.
-            if local_reads {
-                let (reads, stores) = local_site_calls(&mut function.body.borrow_mut());
-                local_entry |= reads;
-                local_store |= stores;
+        let small = crate::global_records::instruction_count(&function.body.borrow()) < crate::global_records::INLINE_CALLER_SIZE;
+        // Wasmtime inlines the unit's own entries into a small function,
+        // but only the first few calls of one with many loop sites: their
+        // loop sites go inline too (plain reads as well: an inline site's
+        // growth leaves fewer entry calls inlined).
+        if !small || loop_sites(&function.body.borrow(), false) >= INLINE_LOOP_SITES {
+            let (reads, stores) = inline_loop_list(&mut function.body.borrow_mut(), false);
+            if reads > 0 {
+                for (name, ty) in inline_split_locals() {
+                    function.add_local_exact(name, ty);
+                }
             }
-            continue;
-        }
-        let (reads, stores) = inline_loop_list(&mut function.body.borrow_mut(), false);
-        if reads > 0 {
-            for (name, ty) in inline_split_locals() {
-                function.add_local_exact(name, ty);
+            if stores > 0 {
+                for (name, ty) in inline_store_locals() {
+                    function.add_local_exact(name, ty);
+                }
             }
+            total += reads + stores;
         }
-        if stores > 0 {
-            for (name, ty) in inline_store_locals() {
-                function.add_local_exact(name, ty);
-            }
+        if small && local_reads {
+            let (reads, stores) = local_site_calls(&mut function.body.borrow_mut());
+            local_entry |= reads;
+            local_store |= stores;
         }
-        total += reads + stores;
     }
     if local_entry { module.add_function(local_read_entry()); }
     if local_store { module.add_function(local_store_entry()); }
@@ -643,6 +646,34 @@ fn local_read_entry() -> tarnik_ast::WatFunction {
         f.add_instruction(instruction);
     }
     f
+}
+
+/// A function under `INLINE_CALLER_SIZE` with this many split read and
+/// store sites in loops takes all its loop sites inline: Wasmtime stops
+/// inlining the unit's entries once the caller and callee sizes pass its
+/// sum threshold (2,000 CLIF values), after a few sites (plb-nbody's
+/// `advance`: 33 loop sites, about 400 instructions). Plain reads do not
+/// count: functions of mostly plain reads miss more (earley-boyer +0.5%
+/// when they count).
+const INLINE_LOOP_SITES: usize = 8;
+
+/// The split read and store sites in loops.
+fn loop_sites(list: &[W], in_loop: bool) -> usize {
+    let mut count = 0;
+    for (index, instruction) in list.iter().enumerate() {
+        let address = in_loop
+            && index > 0
+            && matches!(&list[index - 1], W::I32Const(_))
+                | matches!(&list[index - 1], W::GlobalGet(cell) if cell.as_str().starts_with("$fs_unit_data_"));
+        match instruction {
+            W::Call(callee) if address && (callee == crate::element_reads::PROPERTY_SPLIT_AT || callee == "$set_property_value_at") => count += 1,
+            _ => {
+                let nested = in_loop || matches!(instruction, W::Loop { .. });
+                crate::late_cleanup::for_each_list(instruction, |list| count += loop_sites(list, nested));
+            }
+        }
+    }
+    count
 }
 
 fn inline_loop_list(list: &mut tarnik_ast::InstructionsList, in_loop: bool) -> (usize, usize) {
@@ -849,7 +880,7 @@ fn inline_store_at(address: W) -> Vec<W> {
         W::I32Load(None),
         W::I32Const(0),
         W::I32LtS,
-        W::br_if(miss),
+        W::br_if("$fs_store_general"),
         W::local_get("$fs_inline_store_target"),
         W::ref_test(reference("$Object")),
         W::I32Eqz,
@@ -903,12 +934,27 @@ fn inline_store_at(address: W) -> Vec<W> {
             "$fs_store_done",
             Signature::default(),
             vec![
-                W::block(miss, Signature::default(), hit),
+                // A dictionary-marked site goes straight to the runtime's
+                // general store (as the unit's store entry does), without the
+                // runtime entry's own tests (gbemu's emulator object).
+                W::block(
+                    "$fs_store_general",
+                    Signature::default(),
+                    vec![
+                        W::block(miss, Signature::default(), hit),
+                        W::local_get("$fs_inline_store_target"),
+                        W::local_get("$fs_inline_store_name"),
+                        W::local_get("$fs_inline_store_value"),
+                        W::local_get(INLINE_SITE),
+                        W::call("$set_property_value_at"),
+                        W::br("$fs_store_done"),
+                    ],
+                ),
                 W::local_get("$fs_inline_store_target"),
                 W::local_get("$fs_inline_store_name"),
                 W::local_get("$fs_inline_store_value"),
                 W::local_get(INLINE_SITE),
-                W::call("$set_property_value_at"),
+                W::call("$set_property_value_miss"),
             ],
         ),
     ]
