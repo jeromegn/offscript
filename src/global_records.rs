@@ -37,6 +37,8 @@ pub(crate) struct Stats {
     pub assignments: usize,
     /// Reads of the script's own global `const` bindings.
     pub const_sites: usize,
+    /// Reads whose hit is inline at the site (`inline_read`).
+    pub inline_sites: usize,
 }
 
 /// What a name's references need: a reader, and for assignments a resolver,
@@ -53,6 +55,12 @@ fn record(name: i32) -> String {
 
 fn epoch(name: i32) -> String {
     format!("{RECORD_PREFIX}{name}_epoch")
+}
+
+/// The epoch in which the record is a data property's, never one with a
+/// null record: a hit is this epoch's test alone (`take_record`).
+fn hit_epoch(name: i32) -> String {
+    format!("{RECORD_PREFIX}{name}_hit")
 }
 
 fn reader(name: i32) -> String {
@@ -231,8 +239,17 @@ fn rewrite(module: &mut WatModule, program: Option<&BTreeSet<String>>, lexical: 
         }
         let mut references = BTreeSet::new();
         if reads.is_none() { global_references(&function.body.borrow(), &mut references); }
-        let mut rewrite = Rewrite { names: &mut names, references: &references, lexical, consts, const_names: &mut const_names, reads, stats: &mut stats };
+        // Units only: a whole module's size is part of the output budget.
+        // Wasmtime inlines the reader itself into a caller below its size
+        // threshold (`inlining_sum_size_threshold`): only larger callers.
+        let inline = if program.is_some() || instruction_count(&function.body.borrow()) < INLINE_CALLER_SIZE {
+            Inline::Off
+        } else {
+            inline_policy()
+        };
+        let mut rewrite = Rewrite { names: &mut names, references: &references, lexical, consts, const_names: &mut const_names, reads, stats: &mut stats, inline, in_loop: false, inlined: false };
         rewrite.list(&mut function.body.borrow_mut());
+        if rewrite.inlined { function.add_local_exact(INLINE_VALUE, T::Anyref); }
     }
     for (&name, uses) in &names {
         module.globals.insert(
@@ -248,6 +265,10 @@ fn rewrite(module: &mut WatModule, program: Option<&BTreeSet<String>>, lexical: 
         module.globals.insert(
             epoch(name).into(),
             Global { name: epoch(name).into(), ty: T::I32, init: vec![W::i32_const(0)], mutable: true },
+        );
+        module.globals.insert(
+            hit_epoch(name).into(),
+            Global { name: hit_epoch(name).into(), ty: T::I32, init: vec![W::i32_const(0)], mutable: true },
         );
         // A reference read is the reader's read.
         if uses.read || uses.assign {
@@ -295,6 +316,74 @@ struct Rewrite<'a> {
     // selects read names only; assignment-reference operations stay generic.
     reads: Option<&'a BTreeSet<i32>>,
     stats: &'a mut Stats,
+    // Which read sites get the reader's hit inline (`inline_read`), whether
+    // the current list is inside a loop, and whether any site was inlined.
+    inline: Inline,
+    in_loop: bool,
+    inlined: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Inline {
+    Off,
+    Loops,
+    All,
+}
+
+fn inline_policy() -> Inline {
+    match std::env::var("FERROSCRIPT_GLOBAL_READ_INLINE").as_deref() {
+        Ok("off") => Inline::Off,
+        Ok("all") => Inline::All,
+        _ => Inline::Loops,
+    }
+}
+
+/// Instructions (about 2.5 bytes each) of a caller Wasmtime no longer
+/// inlines a reader into: its sum-size threshold is 2,000 bytes.
+const INLINE_CALLER_SIZE: usize = 700;
+
+fn instruction_count(list: &[W]) -> usize {
+    let mut count = list.len();
+    for instruction in list {
+        crate::late_cleanup::for_each_list(instruction, |nested| count += instruction_count(nested));
+    }
+    count
+}
+
+/// The function local of an inline read's value.
+const INLINE_VALUE: &str = "$fs_global_inline_value";
+const INLINE_LABEL: &str = "$fs_global_inline_hit";
+
+/// The reader's hit at the site, the reader's call otherwise (which repeats
+/// the test and takes the miss). Cranelift inlines nothing into a function
+/// above its size threshold, so a loop's read in a large function pays the
+/// reader's frame and stack check (about 20 instructions) on every hit.
+fn inline_read(name: i32) -> [W; 2] {
+    // src/encode.rs encodes every block as `[] -> []`: the value goes through
+    // a local.
+    [
+        W::block(
+            INLINE_LABEL,
+            tarnik_ast::Signature::default(),
+            vec![
+                W::global_get(hit_epoch(name)),
+                W::global_get(EPOCH),
+                W::I32Eq,
+                W::r#if(
+                    vec![
+                        W::global_get(record(name)),
+                        W::struct_get("$Property", "$value"),
+                        W::local_set(INLINE_VALUE),
+                        W::br(INLINE_LABEL),
+                    ],
+                    None,
+                ),
+                W::call(format!("${}", reader(name))),
+                W::local_set(INLINE_VALUE),
+            ],
+        ),
+        W::local_get(INLINE_VALUE),
+    ]
 }
 
 impl Rewrite<'_> {
@@ -318,7 +407,13 @@ impl Rewrite<'_> {
                         && self.reads.is_none_or(|names| names.contains(&name))
                     {
                         out.pop();
-                        out.push(W::call(format!("${}", reader(name))));
+                        if self.inline == Inline::All || (self.inline == Inline::Loops && self.in_loop) {
+                            out.extend(inline_read(name));
+                            self.inlined = true;
+                            self.stats.inline_sites += 1;
+                        } else {
+                            out.push(W::call(format!("${}", reader(name))));
+                        }
                         self.names.entry(name).or_default().read = true;
                         self.stats.sites += 1;
                         continue;
@@ -372,7 +467,10 @@ impl Rewrite<'_> {
                 }
                 _ => {}
             }
+            let outer = self.in_loop;
+            self.in_loop |= matches!(instruction, W::Loop { .. });
             crate::late_cleanup::for_each_list(&instruction, |nested| self.list(nested));
+            self.in_loop = outer;
             out.push(instruction);
         }
         *list = out;
@@ -383,33 +481,20 @@ fn miss(name: i32) -> String {
     format!("fs_global_miss_{name}")
 }
 
-/// The reader: only the hit, a current record of a data property, and a
+/// The reader: only the hit, the record of a current hit epoch, and a
 /// call of `miss_function` otherwise. With no value live across a call,
 /// the reader saves no callee-saved registers (the miss function's frame
 /// saves four), about a third of a hit that Wasmtime does not inline.
-/// The hit is about 20 instructions.
+/// The hit is about 17 instructions.
 fn read_function(name: i32) -> WatFunction {
     let mut function = WatFunction::new(reader(name));
     function.add_result(T::Anyref);
-    function.add_local_exact("$record", T::ref_null("$Property"));
     function.set_body(vec![
-        W::global_get(epoch(name)),
+        // A current hit epoch has a data property's record (`take_record`).
+        W::global_get(hit_epoch(name)),
         W::global_get(EPOCH),
         W::I32Eq,
-        W::r#if(
-            vec![
-                W::global_get(record(name)),
-                W::local_tee("$record"),
-                W::ref_test(T::NullRef),
-                W::I32Eqz,
-                // A current record is a data property's (`take_record`).
-                W::r#if(
-                    vec![W::local_get("$record"), W::struct_get("$Property", "$value"), W::Return],
-                    None,
-                ),
-            ],
-            None,
-        ),
+        W::r#if(vec![W::global_get(record(name)), W::struct_get("$Property", "$value"), W::Return], None),
         // Through a reference, which Wasmtime cannot inline: an inlined
         // miss brings back its frame's register saves.
         W::global_get(miss_ref(name)),
@@ -512,6 +597,12 @@ fn take_record(name: i32) -> Vec<W> {
         W::global_set(record(name)),
         W::global_get(EPOCH),
         W::global_set(epoch(name)),
+        // The hit epoch: current only with a record.
+        W::global_get(EPOCH),
+        W::global_set(hit_epoch(name)),
+        W::local_get("$record"),
+        W::ref_test(T::NullRef),
+        W::r#if(vec![W::i32_const(0), W::global_set(hit_epoch(name))], None),
     ]
 }
 
@@ -664,7 +755,7 @@ mod tests {
         let mut deferred = fixture(true);
         let stats = loop_reads(&mut deferred, &lexical);
         assert_eq!((stats.names, stats.sites, stats.assignments), (1, 2, 0));
-        assert_eq!(deferred.globals.len(), 3, "record, epoch and miss reference");
+        assert_eq!(deferred.globals.len(), 4, "record, epoch, hit epoch and miss reference");
         assert_eq!(deferred.functions().len(), 3, "one original function, one reader and its miss");
         assert!(deferred.get_function(&reader(37)).is_some());
         assert!(deferred.get_function(&reader(41)).is_none());
@@ -698,7 +789,7 @@ mod tests {
         let mut module = fixture(false);
         let stats = hot_reads(&mut module, &BTreeSet::from([43]));
         assert_eq!((stats.names, stats.sites, stats.assignments), (2, 3, 0));
-        assert_eq!(module.globals.len(), 6, "three globals per distinct read name");
+        assert_eq!(module.globals.len(), 8, "four globals per distinct read name");
         assert_eq!(module.functions().len(), 5, "one reader and miss shared across repeated sites");
         assert!(module.get_function(&reader(37)).is_some());
         assert!(module.get_function(&reader(41)).is_some());

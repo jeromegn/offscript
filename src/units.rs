@@ -6604,7 +6604,7 @@ mod tests {
                 assert_eq!(helpers, if full { 4 } else { 0 }, "Full: three fixture loop names plus inherited name; Quick: none");
                 assert_eq!(bytes > 0, full, "Quick emits no reader bodies");
                 let records = globals.iter().filter(|name| name.starts_with("fs_global_record_")).count();
-                assert_eq!(records, if full { 8 } else { 0 }, "Quick retains no local records or epochs");
+                assert_eq!(records, if full { 12 } else { 0 }, "Full: a record, epoch and hit epoch per name; Quick retains none");
                 Ok(())
             }).unwrap();
         }
