@@ -140,6 +140,10 @@ verifier.
   heap never reaches the 40% growth threshold; GC is about 13% of its
   cycles. A 16 MiB heap saves only 2.3% of instructions, so the policy was
   left alone.
+- Open: earley-boyer-det's peak RSS varies 142 to 248 MB between runs of the
+  same binary (instructions within 0.2%, 1525 full collections) while its GC
+  heap stays at most 15 MiB: the variance is outside the GC heap, not yet
+  attributed.
 - Tried and dropped: a lookahead prefetch in the minor collection's Cheney
   scan (EarleyBoyer +1.4% instructions); growth stops and one-run nursery
   stops without incremental marking (binarytrees +1.7%); transparent huge
