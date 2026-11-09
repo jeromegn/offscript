@@ -22007,33 +22007,25 @@ pub fn generate_module() -> WatModule {
             return arguments;
         }
 
+        // Initialize references during allocation, avoiding a null fill and
+        // separate array.set bounds checks and barriers for each argument.
         fn create_arguments_1(arg1: anyref) -> JSArgs {
-            let arguments: JSArgs = [null; 1];
-            arguments[0] = arg1;
+            let arguments: JSArgs = [arg1];
             return arguments;
         }
 
         fn create_arguments_2(arg1: anyref, arg2: anyref) -> JSArgs {
-            let arguments: JSArgs = [null; 2];
-            arguments[0] = arg1;
-            arguments[1] = arg2;
+            let arguments: JSArgs = [arg1, arg2];
             return arguments;
         }
 
         fn create_arguments_3(arg1: anyref, arg2: anyref, arg3: anyref) -> JSArgs {
-            let arguments: JSArgs = [null; 3];
-            arguments[0] = arg1;
-            arguments[1] = arg2;
-            arguments[2] = arg3;
+            let arguments: JSArgs = [arg1, arg2, arg3];
             return arguments;
         }
 
         fn create_arguments_4(arg1: anyref, arg2: anyref, arg3: anyref, arg4: anyref) -> JSArgs {
-            let arguments: JSArgs = [null; 4];
-            arguments[0] = arg1;
-            arguments[1] = arg2;
-            arguments[2] = arg3;
-            arguments[3] = arg4;
+            let arguments: JSArgs = [arg1, arg2, arg3, arg4];
             return arguments;
         }
 

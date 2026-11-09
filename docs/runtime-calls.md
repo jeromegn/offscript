@@ -25,9 +25,9 @@ Previous sessions' detailed measurements remain in git at adb71b55.
 
 Function.call and the prelude invoke helper copy the contiguous argument suffix
 with array.copy, avoiding repeated bounds checks, reference barriers and loop
-bookkeeping. The initial empty buffer is the immutable canonical empty JSArgs,
-so nonempty forwarding allocates only the final buffer. Empty calls allocate
-none. The suffix remains an independent copy, preserving native callers that
+bookkeeping. The existing empty-buffer pass already shared the initial empty buffer;
+the source now names that canonical JSArgs explicitly. Both versions allocate
+one final nonempty buffer and none for empty forwarding. The suffix remains an independent copy, preserving native callers that
 reuse buffers and observable arguments snapshots. No new cache, root or layout.
 Zero/one-argument scalar calls are unchanged (334.196/337.212 ->
 334.196/337.205M). Generic 32-argument Function_call is a prominent baseline
@@ -64,9 +64,29 @@ Raw candidate: calls3-apply-inline; matrix: calls3-apply-inline-matrix.
 Whole-module default/unoptimized and an encode-checked threshold-2 selection
 pass (12 cases, 140 entries, 68 compilations); final broader checks follow.
 
+## Native argument constructors
+
+create_arguments_1..4 use fixed array literals, initializing references during
+allocation instead of null-fill followed by per-element checked writes.
+Allocation count, object size, independence and value aliasing are unchanged.
+
+| Native call driver | Start / candidate M instructions | Saved/call |
+| --- | ---: | ---: |
+| Setter, arity 1 | 350.478 / 341.489 | 45 |
+| Proxy has, arity 2 | 312.726 / 306.341 | 32 |
+| Proxy get, arity 3 | 416.635 / 408.252 | 42 |
+| Proxy set, arity 4 | 411.630 / 401.248 | 52 |
+
+The arity-3 native helper shrinks 472 -> 323 B; its frame remains 64 B.
+Aggregate runtime native text shrinks 4,096 B versus the apply commit, returning
+to the merged start's size. Portable Wasm -82 B versus apply. No resident-memory
+reduction is inferred. Raw candidate: calls3-native-after and calls3-native-matrix.
+The new native-call-argument-storage regression passes through the CLI with
+encode checking; default/unoptimized whole-module checks are queued.
+
 ## Next costs
 
-Native create_arguments_1..4 still initialize null arrays then write every
-slot; fixed array literals should avoid those repeated barriers and checks.
+Arguments snapshots still use a null-filled array plus a bulk copy even for
+1–4 references; try fixed literals with a general bulk fallback next.
 Numeric argument boxing and split-dispatch frames remain; property lookup
 belongs to props.
