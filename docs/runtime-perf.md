@@ -22,60 +22,63 @@ Runtime, 20 unit Wasm files and 38 unit native text sections match release byte 
 Main 53bb104e and both candidates use identical private-cache priming; no distribution environment is enabled.
 `target/runtime-loop-work/private-{before,final}/` hold final counters; native-* hold code artifacts. Superseded caches were pruned.
 
-## Current top 50 (allocation batch, 20 workloads)
+## Current top 50 (allocation width scan, 20 workloads)
+
+Self instructions are sampling estimates; calls/instructions per call need separate
+instrumentation and remain N/A. Exact current deltas: [runtime-alloc.md](runtime-alloc.md).
 
 | Runtime helper | Guest share | Estimated instructions | Calls | Instructions/call |
 | --- | ---: | ---: | ---: | ---: |
-| fs_element_split_index | 7.88% | 19,479,413,172 | N/A | N/A |
-| fs_typedarray_get_f64_fast | 7.53% | 18,618,385,834 | N/A | N/A |
-| fs_get_numeric_index | 5.31% | 13,128,429,026 | N/A | N/A |
-| get_variable | 4.58% | 11,327,893,501 | N/A | N/A |
-| fs_bit_or | 3.78% | 9,351,999,480 | N/A | N/A |
-| get_property_or_array_value | 3.13% | 7,748,180,849 | N/A | N/A |
-| fs_typedarray_set_f64_fast | 3.11% | 7,688,764,586 | N/A | N/A |
-| fs_box_number | 2.89% | 7,139,207,122 | N/A | N/A |
-| fs_read_named_property_at | 2.82% | 6,964,177,357 | N/A | N/A |
-| fs_set_numeric_index | 2.19% | 5,408,614,293 | N/A | N/A |
-| fs_call_scalar_split | 1.83% | 4,522,586,861 | N/A | N/A |
-| fs_set_numeric_number | 1.83% | 4,518,966,725 | N/A | N/A |
-| cast_ref_to_i32_bool | 1.77% | 4,381,060,709 | N/A | N/A |
-| add | 1.67% | 4,132,534,396 | N/A | N/A |
-| set_property_value_at | 0.99% | 2,441,056,468 | N/A | N/A |
-| fs_pair_add_rn_split | 0.70% | 1,725,302,756 | N/A | N/A |
-| fs_lazy_value | 0.64% | 1,593,231,293 | N/A | N/A |
-| fs_read_method_at | 0.62% | 1,526,525,935 | N/A | N/A |
-| fs_bit_shl | 0.59% | 1,452,140,490 | N/A | N/A |
-| fs_string_write | 0.57% | 1,420,909,087 | N/A | N/A |
-| fs_pair_add_ns_split | 0.55% | 1,364,803,175 | N/A | N/A |
-| fs_property_split_at | 0.51% | 1,261,841,738 | N/A | N/A |
-| fs_bit_ushr | 0.50% | 1,246,419,348 | N/A | N/A |
-| set_property_or_array_value | 0.46% | 1,136,727,264 | N/A | N/A |
-| is_null_or_undefined | 0.45% | 1,111,036,845 | N/A | N/A |
-| fs_call_scalar0 | 0.38% | 936,009,637 | N/A | N/A |
-| set_property_value_miss | 0.38% | 930,560,881 | N/A | N/A |
-| loose_equal | 0.38% | 930,328,992 | N/A | N/A |
-| fs_call_scalar1 | 0.35% | 871,321,362 | N/A | N/A |
-| fs_pair_add_ln_split | 0.32% | 799,007,183 | N/A | N/A |
-| fs_pair_add_rr_split | 0.30% | 748,022,023 | N/A | N/A |
-| fs_bit_and | 0.30% | 741,634,012 | N/A | N/A |
-| fs_pair_local_box | 0.29% | 725,787,354 | N/A | N/A |
-| IsLessThan | 0.29% | 704,898,608 | N/A | N/A |
-| fs_read_named_property_miss | 0.27% | 668,856,368 | N/A | N/A |
-| fs_is_uint8array | 0.26% | 637,824,418 | N/A | N/A |
-| fs_lazy_box | 0.25% | 627,073,211 | N/A | N/A |
-| fs_set_number_key | 0.24% | 598,423,849 | N/A | N/A |
-| ToNumber | 0.23% | 561,447,826 | N/A | N/A |
-| fs_call_scalar2 | 0.22% | 540,305,911 | N/A | N/A |
-| sub | 0.21% | 529,542,615 | N/A | N/A |
-| ToPrimitive | 0.21% | 520,891,005 | N/A | N/A |
-| fs_bitwise | 0.20% | 493,744,914 | N/A | N/A |
-| fs_pair_add_lr_split | 0.19% | 464,858,488 | N/A | N/A |
-| fs_call_scalar3 | 0.19% | 459,655,081 | N/A | N/A |
-| strict_equal | 0.18% | 453,055,648 | N/A | N/A |
-| fs_get_property_value_walk | 0.16% | 395,469,537 | N/A | N/A |
-| ToNumeric | 0.15% | 382,955,667 | N/A | N/A |
-| fs_pair_add_nr_split | 0.15% | 375,976,233 | N/A | N/A |
-| fs_call_scalar | 0.15% | 364,417,762 | N/A | N/A |
+| fs_element_int32_index | 9.02% | 21,466,518,746 | N/A | N/A |
+| fs_get_numeric_index | 5.78% | 13,756,747,990 | N/A | N/A |
+| get_variable | 5.07% | 12,073,141,927 | N/A | N/A |
+| fs_typedarray_get_f64_fast | 4.66% | 11,094,508,615 | N/A | N/A |
+| fs_bit_or | 4.17% | 9,920,772,183 | N/A | N/A |
+| fs_typedarray_set_f64_fast | 3.24% | 7,697,066,681 | N/A | N/A |
+| get_property_or_array_value | 2.88% | 6,843,812,768 | N/A | N/A |
+| fs_box_number | 2.87% | 6,839,397,567 | N/A | N/A |
+| fs_read_named_property_at | 2.72% | 6,475,839,659 | N/A | N/A |
+| fs_set_numeric_index | 2.15% | 5,115,806,198 | N/A | N/A |
+| fs_call_scalar_split | 1.99% | 4,727,038,080 | N/A | N/A |
+| fs_set_numeric_number | 1.76% | 4,185,023,584 | N/A | N/A |
+| add | 1.43% | 3,413,464,823 | N/A | N/A |
+| fs_element_split_index | 1.38% | 3,285,739,936 | N/A | N/A |
+| cast_ref_to_i32_bool | 1.25% | 2,980,231,600 | N/A | N/A |
+| fs_pair_add_rn_split | 1.08% | 2,563,494,674 | N/A | N/A |
+| set_property_value_at | 0.99% | 2,361,296,796 | N/A | N/A |
+| fs_pair_add_ns_split | 0.78% | 1,860,884,390 | N/A | N/A |
+| fs_bit_ushr | 0.72% | 1,719,726,309 | N/A | N/A |
+| fs_bit_shl | 0.68% | 1,619,815,303 | N/A | N/A |
+| fs_property_split_at | 0.59% | 1,412,853,602 | N/A | N/A |
+| fs_read_method_at | 0.59% | 1,402,964,278 | N/A | N/A |
+| set_property_or_array_value | 0.56% | 1,341,732,796 | N/A | N/A |
+| fs_lazy_value | 0.52% | 1,243,412,712 | N/A | N/A |
+| fs_pair_local_box | 0.45% | 1,062,778,692 | N/A | N/A |
+| fs_call_scalar0 | 0.44% | 1,050,262,349 | N/A | N/A |
+| fs_pair_add_ln_split | 0.44% | 1,045,053,927 | N/A | N/A |
+| fs_string_write | 0.42% | 1,004,551,040 | N/A | N/A |
+| fs_is_uint8array | 0.42% | 991,916,230 | N/A | N/A |
+| loose_equal | 0.40% | 962,234,640 | N/A | N/A |
+| fs_pair_add_rr_split | 0.38% | 908,053,684 | N/A | N/A |
+| is_null_or_undefined | 0.37% | 881,016,642 | N/A | N/A |
+| IsLessThan | 0.37% | 874,452,105 | N/A | N/A |
+| fs_lazy_box | 0.32% | 754,176,289 | N/A | N/A |
+| set_property_value_miss | 0.31% | 743,464,366 | N/A | N/A |
+| fs_bit_and | 0.29% | 686,666,673 | N/A | N/A |
+| ToPrimitive | 0.28% | 664,893,116 | N/A | N/A |
+| fs_call_scalar1 | 0.28% | 656,563,339 | N/A | N/A |
+| fs_bitwise | 0.25% | 605,941,517 | N/A | N/A |
+| fs_read_named_property_miss | 0.23% | 556,766,573 | N/A | N/A |
+| fs_pair_add_nr_split | 0.23% | 545,356,999 | N/A | N/A |
+| ToNumber | 0.23% | 540,460,125 | N/A | N/A |
+| fs_call_scalar3 | 0.20% | 487,244,706 | N/A | N/A |
+| fs_get_property_value_walk | 0.20% | 477,183,245 | N/A | N/A |
+| fs_compact_append | 0.19% | 454,331,027 | N/A | N/A |
+| sub | 0.19% | 446,428,707 | N/A | N/A |
+| fs_pair_add_se_split | 0.18% | 422,487,055 | N/A | N/A |
+| is_primitive | 0.17% | 408,089,572 | N/A | N/A |
+| fs_call_scalar2 | 0.17% | 400,134,473 | N/A | N/A |
+| ToNumeric | 0.17% | 393,838,427 | N/A | N/A |
 
 ## Fixed-work matrix (numbers batch, historical)
 
