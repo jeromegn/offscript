@@ -26933,8 +26933,11 @@ pub fn generate_module() -> WatModule {
         // global lexical could shadow one or a binding is deleted, and each
         // read validates the entry index against the property's name.
         fn get_variable(scope: Scope, name: i32) -> anyref {
-            if fs_lookup_cache_enabled && !ref_test!(global_scope, null) && !ref_test!(global_this, null) {
-                if scope == (global_scope as Scope) {
+            // Scope parameters are non-null: identity already proves the
+            // global scope exists. Local reads need neither global null check
+            // nor a narrowing cast before taking the ordinary scope walk.
+            if fs_lookup_cache_enabled && (scope as Nullable<Scope>) == global_scope {
+                if !ref_test!(global_this, null) {
                     let set: i32 = (name ^ (name >> 9)) & 255;
                     let way: i32 = fs_global_reads_offset + set * 32;
                     let at: i32 = set * 2;
@@ -34573,7 +34576,15 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_bit_or(arg1: anyref, arg2: anyref) -> anyref {
-            if ref_test!(arg1, Number) && ref_test!(arg2, Number) { return new_number((fs_number_int32((arg1 as Number).value) | fs_number_int32((arg2 as Number).value)) as f64); }
+            if ref_test!(arg1, Number) && ref_test!(arg2, Number) {
+                let left: f64 = (arg1 as Number).value;
+                let right: f64 = (arg2 as Number).value;
+                let bits: i32 = fs_number_int32(left);
+                // Both signed zeros convert to int32 zero without entering
+                // the second conversion's range and truncation checks.
+                if right != 0.0 { bits = bits | fs_number_int32(right); }
+                return new_number(bits as f64);
+            }
             return fs_bitwise(arg1, arg2, 1);
         }
 
@@ -36095,27 +36106,13 @@ pub fn generate_module() -> WatModule {
         fn Number_lessThan(x: Number, y: Number) -> i32 {
             // Internal three-way result: -1 is unordered (the spec's undefined).
             // Negating false would incorrectly make NaN <= x and NaN >= x true.
-            if is_nan(x) || is_nan(y) {
+            let left: f64 = x.value;
+            let right: f64 = y.value;
+            if left != left || right != right {
                 return -1;
             }
-
-            if x.value == f64::INFINITY {
-                return 0;
-            }
-
-            if y.value == f64::INFINITY {
-                return 1;
-            }
-
-            if y.value == f64::NEG_INFINITY {
-                return 0;
-            }
-
-            if x.value == f64::NEG_INFINITY {
-                return 1;
-            }
-
-            return x.value < y.value;
+            // IEEE comparison already orders both infinities and signed zero.
+            return left < right;
         }
 
         fn less_than_or_equal(arg1: anyref, arg2: anyref) -> i31ref {
