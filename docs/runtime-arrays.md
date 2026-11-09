@@ -7,10 +7,12 @@ Runtime-loop host profile; runtime/units primed untimed. Instructions:u, CPUs 20
 
 | Change | Before G | After G | Isolated effect |
 | --- | ---: | ---: | ---: |
-| Kind-first GC storage dispatch | 238.576948 | 238.411141 | -0.069% |
+| 73a44634: kind-first GC storage dispatch | 238.576948 | 238.411141 | -0.069% |
+
+| Fixed attached-buffer view length | 238.411141 | 238.396053 | -0.006% |
 
 Byte and 32-bit views skip irrelevant backing-type tests; mismatched/reinterpreted storage keeps the general fallback.
-No added allocations, copies, caches, roots or object fields. Core Wasm and native text sizes unchanged (1,573,001 / 8,593,408 B).
+No added allocations, copies, caches, roots or object fields. Kind dispatch keeps core Wasm/native text sizes unchanged; length shortcut adds 22 Wasm B, native text remains 8,593,408 B.
 Read micros (200k operations, three reps): small byte -2.07–2.18%; Int32 -1.04–1.11%.
 Boxed store micros (600k): small byte -1.42%; Int32 -0.72%. Array, Float64 and large-linear read controls flat.
 All 20 matrix outputs match. Small-GC improvements mainly benefit Gameboy/PdfJS; zlib remains dominated by fused linear accesses.
@@ -106,8 +108,11 @@ Entry counts are not yet collected for this build; instructions/call unavailable
 16 focused default/unoptimized module variants pass, including cross-type storage aliasing.
 Fresh-cache encode-checked threshold-2 corpus: 14 variants, 85 interpreter entries, 35 compilations, zero failures.
 Initial misplaced unit filter selected unrelated ignored probes (nine missing-input failures); exact focused rerun passes.
-Full library suite is running. No Test262 runner invoked.
-Remaining: fixed-buffer length checks; release build/matrix; page/private memory and preparation probes; refreshed Zoo scores.
+Storage-dispatch library suite: 473 passed, 22 ignored. No Test262 runner invoked.
+Length shortcut: eight focused default/unoptimized module variants and eight fresh-cache encode-checked threshold-2 variants pass.
+Fixed-buffer length micros: -0.63–0.74%; resizable controls +0.07–0.08%. Detached and shared fallbacks unchanged.
+All 20 length-shortcut matrix outputs match; Gameboy -0.074%, aggregate -0.006% (too small for a broad speed claim).
+Remaining: unboxed store dispatch; release build/matrix; page/private memory and preparation probes; refreshed Zoo scores.
 Previous session: int32 dispatch and boxed numeric Array stores reduced fixed-work instructions 1.735%.
 Last complete release/QuickJS comparison: Gameboy 1.01x, zlib 0.82x, CodeLoad 0.02x; timing is noisy on the shared host.
 No RSS improvement is inferred from reduced dynamic instruction traffic.
