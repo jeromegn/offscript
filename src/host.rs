@@ -1615,8 +1615,13 @@ mod gc_census_probe {
             }
             return;
         }
-        let artifact = crate::compile_javascript(&source).unwrap();
-        let mut wat = artifact.wat;
+        // A frozen whole-module artifact permits allocation comparisons with
+        // an older compiler without rebuilding that compiler's test harness.
+        let mut wat = if let Some(path) = std::env::var_os("FERROSCRIPT_CENSUS_WASM") {
+            wasmprinter::print_bytes(std::fs::read(path).unwrap()).unwrap()
+        } else {
+            crate::compile_javascript(&source).unwrap().wat
+        };
         if let Some(path) = std::env::var_os("FERROSCRIPT_CENSUS_WAT") {
             std::fs::write(path, &wat).unwrap();
         }
@@ -1646,6 +1651,9 @@ mod gc_census_probe {
         let mut sites = Vec::new();
         let mut boxes = Vec::new();
         if std::env::var_os("FERROSCRIPT_CENSUS_SITES").is_some() {
+            // Raw helper bodies can contain several operators per line. The
+            // binary printer puts each on its own line so none are missed.
+            wat = wasmprinter::print_bytes(wat::parse_str(&wat).unwrap()).unwrap();
             let mut out = String::with_capacity(wat.len() * 2);
             let mut function = String::new();
             for line in wat.lines() {
@@ -1735,7 +1743,8 @@ mod gc_census_probe {
             .filter(|(count, _)| *count > 0)
             .collect();
         counts.sort_by_key(|(count, _)| std::cmp::Reverse(*count));
-        let allocations: i64 = counts.iter().map(|(count, _)| count).sum();
+        // Caller attribution is additional to the allocating struct.new site.
+        let allocations: i64 = counts.iter().filter(|(_, site)| !site.contains(" call ")).map(|(count, _)| count).sum();
         if !sites.is_empty() {
             println!("allocation sites: {allocations} allocations");
             for (count, site) in counts.iter().take(60) {

@@ -54,8 +54,14 @@ Existing `host::gc_census_probe::measure` with `FERROSCRIPT_CENSUS_SITES=1`,
 from profiling. Binarytrees(10): 136,304 Object allocations, 136,218 literal
 values arrays. Splay(60): 859,803 Objects, 806,889 literal values arrays,
 819,321 string byte arrays and 832,567 String wrappers. Startup is included.
-The probe's grand total also sums allocating-call labels, so it double-counts
-some Number boxes; use the individual allocation sites, not that total.
+Those initial unnormalized runs omit inline generated operators and their grand
+totals double-count allocating-call labels. The diagnostic now normalizes WAT
+with wasmprinter and excludes those attribution labels from the total.
+FERROSCRIPT_CENSUS_WASM accepts a frozen whole-module artifact for before/after
+comparison. A 100,000 four-field-construction baseline counts 506,336 dynamic GC
+allocation operators, including 199,998 values arrays in generated store helpers.
+Immutable global initializers are outside these dynamic counts; startup functions
+are included. This test-only dependency does not enter the CLI runtime.
 The transition change leaves these allocation sites and layouts unchanged.
 An Object is 48 bytes; a two-slot values array is 24 bytes with the current GC
 layout. No resident-memory improvement is claimed for this instruction-only win.
@@ -75,8 +81,9 @@ sliced starts, Latin-1/UTF-16/surrogates, mixed widths, joins, owner aliasing an
 Next: fs_string_write spends ~862M sampled instructions in Splay alone, versus
 170M in literal creation, 147M in compact stores and 103M in transitions.
 Native disassembly shows per-unit checks on copies up to 16 units. The smaller inline
-threshold is validated; next initialize literal backing storage before allocating its
-Object to avoid patching the empty object's fields. Allocation reduction remains
+threshold is validated. Two direct literal-initialization variants were discarded:
+binarytrees improved 0.6–1.1%, but Splay regressed 0.13–0.31% over three runs.
+The next target is compact-map growth without increasing five/six-field capacity. Allocation reduction remains
 needed: Splay also spends ~1.7G sampled instructions in mark-compact GC.
 Release/page private-memory measurements and timed Zoo scores remain to be run
 for the completed batch. No changes outside this helper family are proposed.
