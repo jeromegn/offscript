@@ -64,6 +64,17 @@ scalar4 213.191 -> 212.616M instructions (-0.27%, ~3/call); numeric-return4
 Whole-module scalar-call-four passes both options with encode checking;
 threshold-2 corpus and the combined-call-cleanup Rust test pass.
 
+## Receiver prototype initialization
+
+fs_new_instance now allocates with the final prototype instead of allocating a
+default Object and replacing its prototype. The property/realm/cache checks stay
+in place; receiver allocation no longer roots an unfinished object across the
+slow prototype lookup. Object layout, allocation count and constructor metadata
+are unchanged. Ordinary construction: 144.761 -> 144.148M instructions for
+100,000 calls (-0.42%, ~6/call); class construction is unchanged (existing inline
+path). Data: calls2-construct-before/after. Eight construction regression variants
+pass with encode checking. No memory-size improvement is attributed to this.
+
 ## Earlier landed work
 
 | Commit | Change | Isolated effect |
@@ -114,7 +125,6 @@ cases in both options; encode-checked corpus threshold 2 (12 cases) and inf
 ## Next costs
 
 Nonempty observable arguments snapshots/objects, Number boxing on call arguments,
-and dispatch frame/root spills remain. Construction also initializes the receiver
-prototype twice. Method lookup belongs to props. Shared runtime/compiler cost
+and dispatch frame/root spills remain. Method lookup belongs to props. Shared runtime/compiler cost
 and small-process RSS noise need separate accounting; fewer allocations alone
 do not establish lower resident memory.
