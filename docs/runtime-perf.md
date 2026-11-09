@@ -1,569 +1,149 @@
-# Runtime performance lane
+# Numeric runtime performance
 
-Accepted release matrix: **265.808 -> 262.996G instructions (-1.06%)** against frozen main.
-Same-profile session baseline: 267.636 -> 264.819G (-1.05%). Native runtime text falls **32 KiB**, 8,605,696 -> 8,572,928.
-Runtime Wasm falls 36 bytes. No resident-memory win established.
+Isolated batch: **252.528 -> 251.987G instructions (-0.2141%)** on matching runtime-loop hosts.
+Final release vs supplied main: **265.808 -> 250.131G (-5.898%)**; this includes the integrator merge and other lanes.
+Native runtime text **8,572,928 -> 8,577,024 B (+4 KiB)**; portable Wasm +176 B. No resident-memory win established.
 
-| Commit | Change | Isolated matrix effect |
-| --- | --- | ---: |
-| 88579a80 / f507731e | exact median counters; suppress mixed host-profile deltas | smoke checks pass |
-| 3352045d | one IEEE exponent guard for ToInt32 | -0.239% |
-| 58b701b1 | pool integer-produced boxes before f64 conversion | -0.375% |
-| 755d0d45 | reject non-pool IEEE bits before conversion | -0.330% |
-| 1039dd43 | cheaper immediate and numeric truthiness | -0.116% |
-| 69d6fa57 | smaller saturating conversion; avoid AST self-copies | +0.003%; -16 KiB text |
-
-ea9587ca was reverted by 47d2f9c4: modulo-bound reuse cost zlib **+0.0805%** in alternating five-run medians, despite 4 KiB less native text.
+| Commit | Change | Isolated effect |
+| --- | --- | --- |
+| 0ee975f5, 9f15ecc9 | entry probe, immutable snapshots, comparable receipts, queued build wait | known-count probe verifies 200,000 entries |
+| 01ba57b8 | Number comparisons in >, <=, >= | matrix -0.0713%; 34–40 instructions saved/comparison |
+| e7cb4dfe | reuse unchanged unsigned zero-shift operands | matrix -0.0520%; zero shift -15 instructions/op; nonzero +6 |
+| 7334c10e | nullable-immediate truthiness guard | matrix -0.0370%; heap values -2 instructions/branch; undefined +6 |
+| f7a33c51 | direct cast branches in unsigned shifts | matrix -0.0540%; zero shift another -13 instructions/op; nonzero +1 |
+| Entry reporting (this commit) | include JS prelude names, explicit coverage and baseline identity | 19/20 count coverage; all entries reported as lower bounds |
 
 ## Method and correctness
 
-`scripts/runtime-loop.sh --label NAME --reps 3`: shared build limits, untimed private runtime/unit cache priming, fixed kernels on CPUs 20–29.
-Pass `--release` for release host comparisons. Whole-process medians include host work; sampled guest helper counts exclude it.
-Native runtime, all **20 unit Wasm files and 38 unit native text sections match release byte for byte**. Helper rebuilds: 62–90 s; release rebuild: 84 s.
-Frozen main CLI SHA-256 `7093ff1356d68339`; accepted CLI `dce640ad328eab1e`; artifacts under `target/runtime-loop-work/`.
-Accepted source: **467 library tests**, **22 default/unoptimized runtime JS variants**, and both encode-checked 18-variant corpora pass.
-Threshold 2: 116 entries / 62 compilations; independent inf: zero regressions. No Test262. agents.py check passes.
-Pool bounds stay 256 computed integers + 256 literal constants. Number wrappers remain independent; signed zero, NaNs, fractions, BigInts and coercion order pass.
-Runtime heap paths add no allocations, copies, cache roots or retained capacity. Integer matching compacts the existing instruction Vec; its capacity is retained until module release.
+Merged trunk in 17d1fd60. Matrix: 15 Zoo scripts (17 scores), three PLB, page and startup; ready runtimes and primed units on CPUs 20–29. Exact process counters use medians of 2–3 runs.
+Runtime-loop/release runtime Wasm/native text, all 20 matrix unit Wasm files and 38 unit native text sections match byte for byte; extra micro-driver caches were excluded.
+Fast helper builds took 87–136 s, a CLI relink 18 s, release CLI 3m59s on the shared host. Process counts across host profiles are never compared.
+470 library tests pass (22 ignored); all 20 encode-checked threshold-2 variants pass (189 entries, 59 compilations); 20 independent inf variants pass.
+Both compiler variants pass focused relations, unsigned identity and truthiness; four constant-pool tests and six direct CLI cases pass. NaN, signed zero, BigInts, wrappers and coercion order are covered. No Test262.
+Each qualifying non-pool unsigned result avoids a 24-byte Number (native allocation code requests 0x18). No new roots, caches, copies or retained capacity; pool bounds remain 256 + 256 per module.
+Counter globals are diagnostic only; no allocation or host call per entry. Known-count shift/relational drivers each report exactly 200,000 entries.
+Runtime SHA is checked against the measured CLI. Runtime-loop --counts-cli uses a separately prepared instrumented artifact; --allow-partial-counts explicitly permits diagnostic host gaps.
 
-## Top 50 runtime helpers (accepted release)
+## Top 50 runtime helpers, final release
 
-Share and self instructions are sampling estimates. Calls and instructions/call require entry instrumentation and remain **N/A**.
+Self instructions are sampling estimates, including inlined code. Calls are logical-entry lower bounds, and self instructions/entry are upper estimates.
+Entry coverage is 19/20 workloads: diagnostic SharedArrayBuffer support is absent for PLB spectral-norm. CLI spectral-norm passes. Dynamic-unit-local helpers are uninstrumented; zero counts mean unavailable, not unused.
 
 | Runtime helper | Guest share | Estimated instructions | Calls | Instructions/call |
 | --- | ---: | ---: | ---: | ---: |
-| fs_element_int32_index | 8.96% | 21,102,530,431 | N/A | N/A |
-| fs_get_numeric_index | 5.38% | 12,677,364,180 | N/A | N/A |
-| get_variable | 5.00% | 11,779,832,222 | N/A | N/A |
-| fs_typedarray_get_f64_fast | 4.15% | 9,777,716,638 | N/A | N/A |
-| fs_typedarray_set_f64_fast | 3.34% | 7,868,577,796 | N/A | N/A |
-| fs_box_number | 3.15% | 7,412,806,736 | N/A | N/A |
-| fs_bit_or | 3.07% | 7,226,631,338 | N/A | N/A |
-| fs_read_named_property_at | 2.71% | 6,369,032,539 | N/A | N/A |
-| get_property_or_array_value | 2.70% | 6,367,855,211 | N/A | N/A |
-| fs_call_scalar_split | 2.21% | 5,198,065,486 | N/A | N/A |
-| fs_set_numeric_number | 2.05% | 4,826,773,116 | N/A | N/A |
-| fs_set_numeric_index | 1.92% | 4,522,656,014 | N/A | N/A |
-| add | 1.63% | 3,836,663,439 | N/A | N/A |
-| fs_element_split_index | 1.32% | 3,119,273,966 | N/A | N/A |
-| set_property_value_at | 1.07% | 2,513,777,127 | N/A | N/A |
-| cast_ref_to_i32_bool | 1.04% | 2,455,416,715 | N/A | N/A |
-| fs_pair_add_rn_split | 0.96% | 2,251,310,642 | N/A | N/A |
-| fs_lazy_value | 0.96% | 2,249,012,237 | N/A | N/A |
-| fs_read_method_at | 0.60% | 1,403,387,850 | N/A | N/A |
-| fs_bit_ushr | 0.57% | 1,335,288,103 | N/A | N/A |
-| fs_pair_add_ns_split | 0.55% | 1,302,392,486 | N/A | N/A |
-| fs_string_write | 0.55% | 1,302,232,000 | N/A | N/A |
-| fs_pair_add_ln_split | 0.50% | 1,179,605,348 | N/A | N/A |
-| is_null_or_undefined | 0.48% | 1,136,158,183 | N/A | N/A |
-| IsLessThan | 0.48% | 1,129,724,768 | N/A | N/A |
-| set_property_or_array_value | 0.47% | 1,104,052,213 | N/A | N/A |
-| fs_property_split_at | 0.45% | 1,069,797,162 | N/A | N/A |
-| set_property_value_miss | 0.45% | 1,064,962,236 | N/A | N/A |
-| fs_bitwise | 0.43% | 1,006,886,337 | N/A | N/A |
-| fs_pair_add_rr_split | 0.41% | 968,943,143 | N/A | N/A |
-| fs_pair_local_box | 0.39% | 929,504,882 | N/A | N/A |
-| loose_equal | 0.36% | 844,402,449 | N/A | N/A |
-| ToPrimitive | 0.35% | 832,568,010 | N/A | N/A |
-| fs_read_named_property_miss | 0.35% | 829,349,096 | N/A | N/A |
-| fs_is_uint8array | 0.35% | 822,133,524 | N/A | N/A |
-| fs_call_scalar0 | 0.33% | 770,455,484 | N/A | N/A |
-| fs_bit_shl | 0.30% | 703,549,076 | N/A | N/A |
-| fs_call_scalar1 | 0.26% | 615,431,383 | N/A | N/A |
-| ToNumeric | 0.26% | 610,423,374 | N/A | N/A |
-| fs_call_scalar3 | 0.24% | 559,141,375 | N/A | N/A |
-| is_primitive | 0.21% | 490,381,125 | N/A | N/A |
-| sub | 0.19% | 445,289,185 | N/A | N/A |
-| fs_get_property_value_walk | 0.19% | 437,830,317 | N/A | N/A |
-| propertymap_get | 0.18% | 429,305,182 | N/A | N/A |
-| fs_lazy_box | 0.18% | 424,772,952 | N/A | N/A |
-| fs_call_scalar | 0.16% | 371,296,838 | N/A | N/A |
-| fs_bit_and | 0.16% | 370,492,191 | N/A | N/A |
-| fs_call_scalar2 | 0.15% | 360,193,204 | N/A | N/A |
-| fs_new_literal | 0.15% | 346,993,766 | N/A | N/A |
-| strict_equal | 0.14% | 323,590,111 | N/A | N/A |
+| fs_element_int32_index | 8.73% | 19,452,868,508 | >=0 | N/A |
+| fs_get_numeric_index | 6.17% | 13,748,789,897 | >=114,759,053 | <=119.8 |
+| get_variable | 5.21% | 11,604,174,985 | >=144,864,509 | <=80.1 |
+| fs_typedarray_get_f64_fast | 3.98% | 8,865,945,584 | >=114,103,254 | <=77.7 |
+| get_property_or_array_value | 3.46% | 7,718,329,282 | >=44,473,728 | <=173.5 |
+| fs_set_numeric_number | 3.20% | 7,139,030,753 | >=71,374,110 | <=100.0 |
+| fs_read_named_property_at | 2.99% | 6,656,898,008 | >=97,411,813 | <=68.3 |
+| fs_typedarray_set_f64_fast | 2.85% | 6,346,294,030 | >=80,619,234 | <=78.7 |
+| fs_box_number | 2.79% | 6,220,975,538 | >=302,621,829 | <=20.6 |
+| fs_set_numeric_index | 2.78% | 6,198,027,949 | >=53,018,869 | <=116.9 |
+| fs_bit_or | 2.76% | 6,150,325,131 | >=75,327,183 | <=81.6 |
+| add | 2.64% | 5,874,856,050 | >=65,260,888 | <=90.0 |
+| fs_element_split_index | 2.51% | 5,581,024,954 | >=37,331,858 | <=149.5 |
+| set_property_value_at | 1.07% | 2,376,853,933 | >=24,326,107 | <=97.7 |
+| fs_pair_add_rn_split | 1.05% | 2,329,670,025 | >=44,238,883 | <=52.7 |
+| cast_ref_to_i32_bool | 0.98% | 2,173,863,879 | >=86,450,098 | <=25.1 |
+| fs_call_scalar1_split | 0.76% | 1,691,178,848 | >=12,727,248 | <=132.9 |
+| fs_lazy_value | 0.73% | 1,635,717,448 | >=18,910,305 | <=86.5 |
+| fs_read_method_at | 0.61% | 1,353,395,471 | >=16,802,259 | <=80.5 |
+| set_property_or_array_value | 0.54% | 1,206,193,308 | >=11,528,960 | <=104.6 |
+| fs_string_write | 0.53% | 1,170,710,282 | >=2,982,419 | <=392.5 |
+| fs_property_split_at | 0.47% | 1,036,277,809 | >=18,123,539 | <=57.2 |
+| loose_equal | 0.43% | 955,516,826 | >=16,154,312 | <=59.1 |
+| fs_pair_add_ln_split | 0.42% | 944,837,163 | >=14,994,211 | <=63.0 |
+| fs_pair_add_rr_split | 0.40% | 899,216,190 | >=14,548,790 | <=61.8 |
+| fs_bit_ushr | 0.40% | 890,774,351 | >=13,325,058 | <=66.8 |
+| fs_pair_add_ns_split | 0.39% | 865,316,315 | >=13,779,647 | <=62.8 |
+| fs_read_named_property_miss | 0.38% | 839,918,773 | >=7,087,262 | <=118.5 |
+| fs_call_scalar0 | 0.38% | 837,891,824 | >=7,128,444 | <=117.5 |
+| fs_bit_shl | 0.37% | 826,543,052 | >=14,426,851 | <=57.3 |
+| fs_pair_local_box | 0.36% | 798,345,596 | >=12,513,488 | <=63.8 |
+| set_property_value_miss | 0.34% | 761,777,210 | >=6,755,034 | <=112.8 |
+| fs_call_scalar1 | 0.33% | 739,881,747 | >=5,950,602 | <=124.3 |
+| ToPrimitive | 0.32% | 721,772,006 | >=12,300,695 | <=58.7 |
+| fs_pair_add_nr_split | 0.32% | 709,891,967 | >=12,738,732 | <=55.7 |
+| is_null_or_undefined | 0.31% | 695,094,017 | >=58,714,993 | <=11.8 |
+| fs_is_uint8array | 0.28% | 631,603,868 | >=51,112,863 | <=12.4 |
+| fs_pair_add_lr_split | 0.28% | 624,414,454 | >=10,044,758 | <=62.2 |
+| fs_lazy_box | 0.27% | 610,674,809 | >=17,760,142 | <=34.4 |
+| fs_bit_and | 0.27% | 591,108,107 | >=8,577,745 | <=68.9 |
+| fs_bitwise | 0.26% | 577,390,153 | >=3,786,053 | <=152.5 |
+| ToNumeric | 0.23% | 502,411,358 | >=12,209,060 | <=41.2 |
+| less_than | 0.21% | 476,119,359 | >=6,883,679 | <=69.2 |
+| ToNumber | 0.20% | 456,309,485 | >=12,612,803 | <=36.2 |
+| fs_get_property_value_walk | 0.20% | 446,515,323 | >=1,167,538 | <=382.4 |
+| fs_call_scalar3 | 0.19% | 422,736,726 | >=1,365,859 | <=309.5 |
+| sub | 0.19% | 420,642,668 | >=5,080,452 | <=82.8 |
+| fs_set_number_key | 0.18% | 406,843,192 | >=4,521,767 | <=90.0 |
+| fs_local_string_method_at | 0.18% | 402,016,379 | >=3,844,858 | <=104.6 |
+| fs_pair_mul_rr_split | 0.18% | 395,550,882 | >=4,150,911 | <=95.3 |
 
 ## Release fixed-work matrix
 
-| Workload | Frozen main G | Accepted G | Change |
+| Workload | Main G | Final G | Change |
 | --- | ---: | ---: | ---: |
-| box2d | 1.9402 | 1.9235 | -0.86% |
-| code-load | 5.3267 | 5.3342 | +0.14% |
-| crypto | 1.1448 | 1.1307 | -1.23% |
-| deltablue | 1.4758 | 1.4656 | -0.69% |
-| earley-boyer | 1.1494 | 1.1463 | -0.26% |
-| gbemu | 9.6591 | 9.5904 | -0.71% |
-| mandreel | 61.0618 | 60.6865 | -0.61% |
-| navier-stokes | 2.1365 | 2.1120 | -1.15% |
-| pdfjs | 3.7484 | 3.7181 | -0.81% |
-| raytrace | 1.5275 | 1.5181 | -0.62% |
-| regexp | 4.4433 | 4.4275 | -0.36% |
-| richards | 1.2152 | 1.2013 | -1.14% |
-| splay | 4.0157 | 4.0083 | -0.18% |
-| typescript | 17.6046 | 17.5060 | -0.56% |
-| zlib | 148.0178 | 145.8952 | -1.43% |
-| plb-binarytrees | 0.1728 | 0.1721 | -0.40% |
-| plb-nbody | 0.4191 | 0.4145 | -1.09% |
-| plb-spectral-norm | 0.3849 | 0.3809 | -1.04% |
-| page | 0.3386 | 0.3383 | -0.10% |
-| startup | 0.0261 | 0.0261 | +0.03% |
-
-All six setup-subtracted gate kernels improve against main: -1.50% to -0.11%; three-run medians, ready runtime and units.
-15 Zoo scripts produce 17 score rows including latency. PLB inputs: 10/10000/100. Warm page is bimodal (~338/343M).
+| box2d | 1.9402 | 1.9104 | -1.540% |
+| code-load | 5.3267 | 5.3084 | -0.344% |
+| crypto | 1.1448 | 1.0992 | -3.981% |
+| deltablue | 1.4758 | 1.4535 | -1.512% |
+| earley-boyer | 1.1494 | 1.1434 | -0.521% |
+| gbemu | 9.6591 | 9.3291 | -3.417% |
+| mandreel | 61.0618 | 58.7323 | -3.815% |
+| navier-stokes | 2.1365 | 1.9846 | -7.110% |
+| pdfjs | 3.7484 | 3.6413 | -2.859% |
+| raytrace | 1.5275 | 1.4971 | -1.991% |
+| regexp | 4.4433 | 4.4205 | -0.513% |
+| richards | 1.2152 | 1.1988 | -1.345% |
+| splay | 4.0157 | 4.0065 | -0.228% |
+| typescript | 17.6046 | 17.4501 | -0.877% |
+| zlib | 148.0178 | 135.6328 | -8.367% |
+| plb-binarytrees | 0.1728 | 0.1720 | -0.475% |
+| plb-nbody | 0.4191 | 0.4125 | -1.559% |
+| plb-spectral-norm | 0.3849 | 0.3745 | -2.713% |
+| page | 0.3386 | 0.3380 | -0.188% |
+| startup | 0.0261 | 0.0261 | +0.041% |
 
 ## Page, preparation and remaining costs
 
-Cold page: 1.1537 -> 1.1487G; another five-run baseline was 1.1491G (gain range 0.04–0.44%).
-Page process faults 11,400 -> 11,384; least RSS 64.02 -> 64.12 MiB.
-Sampled private peak 61.86 -> 61.98 MiB; anonymous 31.70 -> 31.81 MiB.
-Private sampling is 2ms, seven runs, unique binary inodes to avoid concurrent code sharing changing private-clean attribution. Small RSS changes remain host noise.
-Bowser preparation vs main probe: base 0.864814 -> 0.864970G (+0.018%); TS 1.276327 -> 1.276401G (+0.006%). Runtime precompiled untimed.
-Warm startup +0.03%; cold-unit startup +0.18%. Source-cold preparation is effectively flat.
-Splay samples put 46% in native host code; two mark-compact routines account for 1.71G instructions. Investigate GC in its own lane.
-Non-pool Number boxes still allocate 24 bytes. Operand reuse needs hints-v2’s proved return contract; property/call and indexed helpers stay with their owners.
+Final cold page, ready engine runtimes, seven runs: 1.154554 -> 1.153755G instructions.
+Page least RSS 63.76 -> 64.12 MiB; median process faults 11,375 -> 11,427.
+Sampled CLI private peaks (least of seven, 2ms samples): 61.72 -> 60.68 MiB. Deltas are below the ~3 MiB host RSS noise floor.
+Isolated cold-unit page on runtime-loop: 1.269858 -> 1.269637G (-0.017%); cold startup +0.038%.
+Warm startup: main/final 26.070/26.080M instructions; least RSS 15.41/16.64 MiB; faults 1201/1210.
+Bowser preparation main/final: base 0.933282/0.933678G; typescript 1.351265/1.351625G. Runtime seeded untimed; three runs.
+Six setup-subtracted Zoo instruction kernels: -1.35% to -7.59% vs supplied main. Probe SHAs c22e9c6cad6c4f70/5ae3f6276e8c1f41.
+QuickJS head-to-head (seven runs, locked CPU 15): page 238/267 ms, RSS 64.5/35.0 MiB, faults 11373/8679; TS preparation 287/247 ms. Timings are descriptive on the shared host.
+CLI SHAs main/final 7093ff1356d68339/1359b300b45ab1ef. Raw receipts, proofs and profiles: target/runtime-loop-work/numbers4-*.
 
-## Zoo scores (three-run medians; higher is better)
+## Zoo scores
 
-Original timed harness on locked CPU 14, shared host; current head-to-head scores, not isolated speedups.
+Three-run medians, original harness, locked CPU 15 on the shared host. Large dispersion; these scores do not establish isolated timing wins.
 
 | Score | Ferroscript | QuickJS-NG | F/Q |
 | --- | ---: | ---: | ---: |
-| Richards | 2,148 | 1,239 | 1.73 |
-| DeltaBlue | 2,087 | 1,211 | 1.72 |
-| Crypto | 2,682 | 1,255 | 2.14 |
-| RayTrace | 4,164 | 2,529 | 1.65 |
-| EarleyBoyer | 6,545 | 2,609 | 2.51 |
-| RegExp | 744 | 398 | 1.87 |
-| Splay | 2,757 | 2,540 | 1.09 |
-| SplayLatency | 2,451 | 4,582 | 0.53 |
-| NavierStokes | 5,463 | 1,793 | 3.05 |
-| PdfJS | 7,479 | 5,390 | 1.39 |
-| Mandreel | 987 | 974 | 1.01 |
-| MandreelLatency | 7,485 | 5,858 | 1.28 |
-| Gameboy | 7,874 | 7,925 | 0.99 |
-| CodeLoad | 351 | 18,610 | 0.02 |
-| Box2D | 5,358 | 4,903 | 1.09 |
-| zlib | 2,146 | 2,290 | 0.94 |
-| Typescript | 26,236 | 14,909 | 1.76 |
+| Richards | 1,166 | 904 | 1.29 |
+| DeltaBlue | 1,380 | 975 | 1.42 |
+| Crypto | 2,307 | 947 | 2.44 |
+| RayTrace | 2,340 | 1,675 | 1.40 |
+| EarleyBoyer | 6,459 | 2,550 | 2.53 |
+| RegExp | 741 | 377 | 1.97 |
+| Splay | 4,776 | 2,616 | 1.83 |
+| SplayLatency | 4,202 | 7,211 | 0.58 |
+| NavierStokes | 5,168 | 1,785 | 2.90 |
+| PdfJS | 7,219 | 5,157 | 1.40 |
+| Mandreel | 1,103 | 966 | 1.14 |
+| MandreelLatency | 8,226 | 5,865 | 1.40 |
+| Gameboy | 8,190 | 8,222 | 1.00 |
+| CodeLoad | 344 | 18,759 | 0.02 |
+| Box2D | 5,300 | 4,798 | 1.10 |
+| zlib | 1,476 | 2,238 | 0.66 |
+| Typescript | 24,305 | 8,975 | 2.71 |
 
-All 14 default/unoptimized JS cases and both 14-case encode-checked corpora pass.
-Threshold-2: 134 entries, 34 compilations; independent threshold-inf: zero regressions. agents.py check passes.
-An initial misplaced filter selected ignored probes (9 missing-input failures); focused reruns pass. No Test262 runner was invoked.
-Cold page: 1.155004 -> 1.154557G instructions (-0.039%); final 165 ms median on locked CPU 14.
-Page faults 11,307 -> 11,284; sampled private peaks 66.2 -> 66.3 MiB (2ms). No memory win.
-Default CLI vs QJS: 65.0/35.0 MiB, 11,377/8,678 faults, 171/192 ms (shared host).
-Bowser preparation vs main probe 8b7618cf: base 0.8620 -> 0.8649G, TS 1.2718 -> 1.2765G
-(+0.33%/+0.37%; includes other source changes). Warm startup instructions stay within 0.06%.
-No new allocations/copies/caches/roots, ABI or retained capacity. Immutable boxes, signed
-zero, coercion order, getters, BigInts and general fallbacks are covered.
-Operand reuse needs hints-v2’s numeric return-contract work; its prototype was discarded.
-Typed-array/direct-call and hinted-read hotspots stay with their owners; CodeLoad stays with zoo-perf.
-Next: call-count instrumentation, Number reuse with a proved return contract, and Splay GC/latency.
-The fixed-memory gap remains; reducing 49 KiB of code did not measurably change RSS.
-
-
-## Function-call lane follow-up (6d4e075b)
-
-Final 20-workload instruction-event matrix for the call lane; same fixed-work
-inputs as the first matrix. Samples estimate self instructions, not call counts.
-Known-count call drivers and exact deltas are in [runtime-calls.md](runtime-calls.md).
-
-This session: 267.03599 -> 266.90177G process instructions (-0.050%) with the
-same runtime-loop host profile. Final release vs frozen 3759cba8: 265.81077 ->
-265.07896G (-0.275%), including prior work. Runtime-loop/release runtime Wasm and
-native hashes match; their host-process counts must not be compared directly.
-Bound scalar targets save 258–442 instructions/call; four-argument entries 3–7;
-construction ~6, with its helper frame 144 -> 128 B and code 2,222 -> 1,566 B.
-Wide bound fallbacks cost 25–31 extra instructions/call. Total native text +0.095%.
-
-| Runtime helper | Guest share | Estimated instructions | Calls | Instructions/call |
-| --- | ---: | ---: | ---: | ---: |
-| fs_element_int32_index | 10.11% | 24,015,121,388 | N/A | N/A |
-| fs_get_numeric_index | 6.09% | 14,473,635,734 | N/A | N/A |
-| get_variable | 4.69% | 11,133,827,848 | N/A | N/A |
-| fs_typedarray_get_f64_fast | 4.66% | 11,082,333,921 | N/A | N/A |
-| fs_bit_or | 3.69% | 8,772,616,583 | N/A | N/A |
-| get_property_or_array_value | 3.45% | 8,193,223,543 | N/A | N/A |
-| fs_typedarray_set_f64_fast | 3.33% | 7,916,658,293 | N/A | N/A |
-| fs_box_number | 3.20% | 7,612,087,632 | N/A | N/A |
-| fs_read_named_property_at | 2.90% | 6,881,004,738 | N/A | N/A |
-| fs_set_numeric_index | 2.50% | 5,947,268,107 | N/A | N/A |
-| fs_set_numeric_number | 2.03% | 4,831,425,800 | N/A | N/A |
-| add | 1.73% | 4,101,952,109 | N/A | N/A |
-| fs_element_split_index | 1.69% | 4,009,293,275 | N/A | N/A |
-| cast_ref_to_i32_bool | 1.13% | 2,678,440,825 | N/A | N/A |
-| set_property_value_at | 1.04% | 2,482,441,445 | N/A | N/A |
-| fs_bit_shl | 0.88% | 2,093,253,520 | N/A | N/A |
-| fs_pair_add_rn_split | 0.82% | 1,936,659,777 | N/A | N/A |
-| fs_lazy_value | 0.72% | 1,716,684,535 | N/A | N/A |
-| set_property_or_array_value | 0.63% | 1,495,090,905 | N/A | N/A |
-| fs_read_method_at | 0.61% | 1,447,806,584 | N/A | N/A |
-| fs_call_scalar1_split | 0.60% | 1,419,816,443 | N/A | N/A |
-| fs_property_split_at | 0.55% | 1,312,955,220 | N/A | N/A |
-| fs_bit_ushr | 0.54% | 1,281,818,535 | N/A | N/A |
-| loose_equal | 0.50% | 1,177,801,511 | N/A | N/A |
-| fs_string_write | 0.48% | 1,130,591,388 | N/A | N/A |
-| fs_is_uint8array | 0.39% | 922,721,955 | N/A | N/A |
-| fs_pair_add_ns_split | 0.39% | 917,753,928 | N/A | N/A |
-| IsLessThan | 0.38% | 894,847,900 | N/A | N/A |
-| fs_pair_add_ln_split | 0.38% | 893,387,089 | N/A | N/A |
-| fs_read_named_property_miss | 0.37% | 888,140,057 | N/A | N/A |
-| fs_call_scalar0 | 0.37% | 877,610,135 | N/A | N/A |
-| set_property_value_miss | 0.36% | 859,669,685 | N/A | N/A |
-| is_null_or_undefined | 0.36% | 855,959,596 | N/A | N/A |
-| fs_call_scalar1 | 0.33% | 785,248,581 | N/A | N/A |
-| fs_lazy_box | 0.32% | 759,438,715 | N/A | N/A |
-| fs_bit_and | 0.31% | 734,053,207 | N/A | N/A |
-| fs_pair_add_nr_split | 0.31% | 732,613,606 | N/A | N/A |
-| fs_pair_local_box | 0.28% | 665,845,107 | N/A | N/A |
-| fs_pair_add_rr_split | 0.28% | 656,053,734 | N/A | N/A |
-| ToNumber | 0.26% | 610,547,085 | N/A | N/A |
-| ToPrimitive | 0.23% | 543,379,417 | N/A | N/A |
-| fs_bitwise | 0.20% | 483,210,549 | N/A | N/A |
-| ToNumeric | 0.20% | 474,616,322 | N/A | N/A |
-| fs_pair_add_lr_split | 0.19% | 458,873,383 | N/A | N/A |
-| strict_equal | 0.19% | 443,129,733 | N/A | N/A |
-| fs_bit_shr | 0.18% | 437,819,639 | N/A | N/A |
-| fs_call_scalar | 0.18% | 435,930,890 | N/A | N/A |
-| sub | 0.18% | 433,463,524 | N/A | N/A |
-| is_false | 0.17% | 396,795,116 | N/A | N/A |
-| fs_compact_append | 0.16% | 389,968,670 | N/A | N/A |
-
-Final warm timed Zoo scores vs current main (three paired medians, CPU-14 lock,
-shared host): Richards +1.20%, DeltaBlue +0.36%, Crypto +3.74%, Raytrace 0%,
-Navier-Stokes +3.63%, Splay -0.32%, SplayLatency +2.13%. Page peak RSS repeated
-at 64.61/65.04 MiB; no general resident-memory reduction is claimed.
-CLI page vs QuickJS-NG: 169/226 ms, 63.8/35.1 MiB, 11,388/8,680 faults (five runs, same quiet-core lock).
-
-## Typed-array and indexed-element batch
-
-Family baseline 93c58ece; ready runtime/units, CPUs 20–29.
-
-| Commit | Change | Before G | After G | Isolated effect |
-| --- | --- | ---: | ---: | ---: |
-| 4adaada1 | typed-first int32 reads; split reads Array-first | 244.481554 | 240.243458 | -1.734% |
-| dd2d22cc | direct boxed Number stores into populated numeric Arrays | 240.243458 | 240.240092 | -0.001% |
-
-Lane-only 244.481554→240.240092G (-1.735%).
-Release vs frozen main 265.814629→236.771295G (-10.926%), including inherited changes.
-a33bb234 removes two transient host Strings per generated helper; native code remains identical.
-20 module executions, both 14-case tier 0 corpora and 469 library tests pass. No Test262.
-Core Wasm +82 bytes; native text/core image size unchanged; no new guest allocations or retained state.
-Cold-page RSS/faults stay flat. Warm startup RSS depends on clean cache-file mappings; diagnostics are recorded.
-[Runtime arrays report](runtime-arrays.md) contains the full matrix, refreshed top 50, caveats and Zoo scores.
-
-## Historical numbers/allocation evidence
-
-## Numbers-lane validation after integration
-
-All 14 default/unoptimized JS cases and both 14-case encode-checked corpora pass.
-Threshold-2: 134 entries, 34 compilations; independent threshold-inf: zero regressions. agents.py check passes.
-An initial misplaced filter selected ignored probes (9 missing-input failures); focused reruns pass. No Test262 runner was invoked.
-Cold page: 1.155004 -> 1.154557G instructions (-0.039%); final 165 ms median on locked CPU 14.
-Page faults 11,307 -> 11,284; sampled private peaks 66.2 -> 66.3 MiB (2ms). No memory win.
-Default CLI vs QJS: 65.0/35.0 MiB, 11,377/8,678 faults, 171/192 ms (shared host).
-Bowser preparation vs main probe 8b7618cf: base 0.8620 -> 0.8649G, TS 1.2718 -> 1.2765G
-(+0.33%/+0.37%; includes other source changes). Warm startup instructions stay within 0.06%.
-No new allocations/copies/caches/roots, ABI or retained capacity. Immutable boxes, signed
-zero, coercion order, getters, BigInts and general fallbacks are covered.
-Operand reuse needs hints-v2’s numeric return-contract work; its prototype was discarded.
-Typed-array/direct-call and hinted-read hotspots stay with their owners; CodeLoad stays with zoo-perf.
-Next: call-count instrumentation, Number reuse with a proved return contract, and Splay GC/latency.
-The fixed-memory gap remains; reducing 49 KiB of code did not measurably change RSS.
-
-The pool uses signed saturation and an unsigned index <256 check. Negative indices,
-fractions, non-finite values and negative zero keep the existing fallback. Number
-fields are immutable. No new allocations, copies, tables, retained roots or cache
-entries are added; allocation traffic and pool size are unchanged. Signed conversion
-removes the x86 unsigned 2^31 conversion path; the unchanged raw Wasm size is 1,574,774.
-
-Four focused default/unoptimized whole-module regressions pass. The encode-checked
-threshold-2 CLI fixture and independently linked threshold-inf corpus pass. An initial
-libtest filter placed before `--` accidentally selected all ignored Rust probes: nine
-failed for missing external inputs; the intended threshold-2 corpus passed 4 cases.
-Corrected encode-checked threshold-2 Rust corpus: 4 cases, zero failures. No Test262 runner
-was invoked. Raw logs and before/after disassembly are under target/runtime-loop-work/.
-
-Scope identity proves the non-null global scope exists, so get_variable skips two
-null guards and a narrowing cast before local fallback. Six global/cache/closure
-regressions and its 6-case encode-checked threshold-2 selection pass. No state or
-allocation was added. OR-zero passes 4 whole-module cases across both variants.
-Number operand reuse needs numeric-locals return-contract work owned by hints-v2;
-that prototype was discarded. OR-zero only skips a pure RHS conversion. IEEE
-comparison orders infinities directly; two Number loads plus NaN checks retain the
-internal unordered -1 result. Its 81-pair regression passes both compiler variants;
-the combined OR/comparison encode-checked corpus passes 6 cases (zero failures).
-
-Typed-array/direct calls, hinted property reads, compile/eval and native TypeScript
-remain with their owning lanes. Boxing, variable lookup and generic bitwise operations
-remain sizeable costs. Peak RSS/private-memory improvement is not yet established.
-
-## Allocation batch: latest measurements
-
-See [runtime-alloc.md](runtime-alloc.md) for allocation/layout evidence and limits.
-Iteration and release again emit byte-identical runtime Wasm and native text.
-Below are exact process instructions; helper values above are sampled estimates.
-All workloads have a ready runtime and primed units. The source-cold release page
-is measured separately. Baseline is this lane's pre-change binary, not main.
-
-| Workload | Before G | Final G | Change | Main 9ac G | Dynamic allocations before / final |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| box2d | 1.950202 | 1.950139 | -0.00% | 2.038155 | 1,784,792 / 1,783,917 |
-| code-load | 5.648181 | 5.656624 | +0.15% | 5.470322 | N/A |
-| crypto | 1.149958 | 1.149706 | -0.02% | 1.242459 | 379,787 / 379,856 |
-| deltablue | 1.478470 | 1.477513 | -0.06% | 1.490809 | 215,781 / 213,765 |
-| earley-boyer | 1.158297 | 1.156697 | -0.14% | 1.171061 | N/A |
-| gbemu | 9.707206 | 9.707409 | +0.00% | 10.114025 | N/A |
-| mandreel | 61.618789 | 61.618659 | -0.00% | 66.987481 | N/A |
-| navier-stokes | 2.138642 | 2.138566 | -0.00% | 2.244990 | 2,640,529 / 2,640,513 |
-| pdfjs | 3.955474 | 3.950201 | -0.13% | 3.893561 | N/A |
-| raytrace | 1.530124 | 1.524418 | -0.37% | 1.576246 | 1,661,223 / 1,661,203 |
-| regexp | 4.451524 | 4.425991 | -0.57% | 4.444395 | 1,480,966 / 1,480,950 |
-| richards | 1.218349 | 1.218282 | -0.01% | 1.290280 | 147,908 / 147,892 |
-| splay | 4.381067 | 4.365168 | -0.36% | 4.292880 | 5,182,513 / 5,129,719 |
-| typescript | 17.703285 | 17.691509 | -0.07% | 17.690790 | N/A |
-| zlib | 157.451425 | 157.440676 | -0.01% | 195.460065 | N/A |
-| plb-binarytrees | 0.226466 | 0.207860 | -8.22% | 0.248544 | 347,213 / 347,201 |
-| plb-nbody | 0.445838 | 0.445740 | -0.02% | 0.507106 | 736,757 / 736,745 |
-| plb-spectral-norm | 0.386264 | 0.386201 | -0.02% | 0.760023 | 10,866 / 10,854 |
-| page | 0.443504 | 0.443817 | +0.07% | 0.270256 | 112,969 / 112,690 |
-| startup | 0.026938 | 0.026867 | -0.26% | 0.037158 | 6,811 / 6,799 |
-
-Allocation counters normalize a separately instrumented whole module; globals'
-constant initializers are excluded, startup functions included. The zero-copy
-guard changes no allocations, so the counted capacity policy matches final.
-Seven N/A cases have an existing whole-module diagnostic limitation: eval
-lowering, dynamic eval, or whole-module Gameboy behavior. Both sides fail alike;
-the regular CLI fixed-work execution succeeds for all 20 workloads.
-
-| Optimization | Evidence | Commit |
-| --- | --- | --- |
-| Reuse a compact shape's matching child | binarytrees instructions -8.21%, Splay -1.09% | 599e1fdb |
-| Bulk matching-width copies above four units | 8/16-unit probes -11.5–24.7% | b4af7a75 |
-| Count raw helper allocation operators | corrected diagnostic, frozen artifacts supported | c09c0072 |
-| Fit four properties in initial storage | 4-field backing allocations 2 -> 1, 88 -> 80 live bytes | 6d776587 |
-| Skip zero-length growth copies | 2–8-field construction -0.63–1.30% additional instructions | 1ccdec2e |
-
-Full lib suite: 466 passed, zero failed, 22 ignored; both 8-case filtered tier 0
-selections pass (encode-checked threshold 2 and independently linked inf). New
-regressions pass default and unoptimized variants. No Test262 was run.
-
-### Release measurements and Zoo scores
-
-Median of three original-suite runs with primed runtime and script units,
-alternating frozen main 9ac4339f and the release candidate, CPU 14 under its
-measurement lock. Host is shared. Changes include inherited numbers-lane work.
-
-| Zoo score | Main | Candidate | Change |
-| --- | ---: | ---: | ---: |
-| Richards | 1970 | 2038 | +3.45% |
-| DeltaBlue | 1993 | 1900 | -4.67% |
-| Crypto | 1363 | 1807 | +32.58% |
-| RayTrace | 3583 | 3715 | +3.68% |
-| EarleyBoyer | 6439 | 6295 | -2.24% |
-| RegExp | 801 | 761 | -4.99% |
-| Splay | 4834 | 4990 | +3.23% |
-| SplayLatency | 3777 | 3779 | +0.05% |
-| NavierStokes | 5290 | 5491 | +3.80% |
-| PdfJS | 7377 | 7759 | +5.18% |
-| Mandreel | 696 | 1017 | +46.12% |
-| MandreelLatency | 5303 | 7693 | +45.07% |
-| Gameboy | 6272 | 7212 | +14.99% |
-| CodeLoad | 365 | 396 | +8.49% |
-| Box2D | 5853 | 6099 | +4.20% |
-| zlib | 1553 | 1948 | +25.43% |
-| Typescript | 27280 | 27368 | +0.32% |
-
-All 17 scores complete; geometric mean +9.83%; worst change -4.99%.
-Scores are secondary wall-time measurements; RegExp and DeltaBlue are close to
-the 5% score budget. Fixed-work user instructions remain the primary metric.
-
-Cold tiered page, shared engines/runtime primed, five repetitions under CPU 15's
-lock: main 0.203147 s / 1.159920G instructions; release 0.163124 s / 1.151017G.
-Correct page output in every run. Separate spawnrss sampling: 65.07 -> 65.16 MiB
-peak RSS and 17,213 -> 11,393 faults. These main comparisons include inherited
-changes and different host/runtime-loading paths; do not attribute them to allocation
-helpers. The isolated iteration-profile before/after comparison is flat: page
-RSS 64.92 -> 65.01 MiB, faults 11,580 -> 11,577; sampled private memory
-62.50 -> 62.59 MiB. No resident-memory win is established for this batch.
-Ordinary release print(0), runtime primed without a distribution directory:
-37.306 -> 26.367M instructions; faults 1,211 -> 1,101; least RSS 19.92 -> 17.68
-MiB (under the stated 3 MiB noise threshold). No startup regression established.
-
-Large binarytrees(18), 68,332,206 tree objects, two repetitions on CPU 27:
-106.3788 -> 97.0720G instructions (-8.75%), about 136 saved per node.
-
-QuickJS head-to-head: seven repetitions on CPU 28, provided harness adapted to
-remove wall timing and add perf instructions while the quiet cores were occupied.
-Each runtime is primed first; preparation/script units are cold. No wall-time
-claim is made from this comparison.
-
-| Workload | Instructions G F / Q | RSS MiB F / Q | Faults F / Q |
-| --- | ---: | ---: | ---: |
-| prepare print(0) | 0.0617 / 0.0020 | 28.0 / 3.5 | 1594 / 260 |
-| prepare dom-shim.js | 0.0647 / 0.0046 | 28.5 / 3.5 | 1660 / 294 |
-| prepare base.js | 0.9342 / 1.6177 | 57.9 / 35.0 | 9977 / 8631 |
-| prepare typescript.js | 1.3520 / 2.2926 | 77.1 / 66.2 | 17185 / 16665 |
-| page (prepare + run) | 1.1540 / 1.6591 | 62.5 / 35.1 | 11398 / 8681 |
-
-RSS/fault gaps to QuickJS remain; these helper changes do not achieve the
-overnight goal by themselves. See the lane handoff for bounded literal-pooling
-and joint small-object-layout follow-ups supported by allocation counts.
-
-## Allocation session at 31e3a34e (pre-integration)
-
-Three commits: bc073142 (four-unit width scans), b5b6215f (short string append
-padding), 31e3a34e (odd literal backing padding). Exact allocations, layouts,
-regressions and limits: [runtime-alloc.md](runtime-alloc.md). Data below excludes
-subsequent integration merge e7474d2c; post-merge checks cover the combined tree.
-Runtime and all 20 shared unit Wasm/native code artifacts match release byte for
-byte. Runtime text/cwasm stay 8,609,792/12,285,816 bytes; raw Wasm grows 200 bytes.
-No new runtime cache or retained root. Each runtime is prepared untimed; unit
-caches are primed for the fixed-work matrix.
-
-| Workload | Iteration before G | Iteration final G | Isolated change | Release final G | Frozen main G |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| box2d | 1.949862 | 1.949864 | +0.000% | 1.940186 | 1.940248 |
-| code-load | 5.762700 | 5.762445 | -0.004% | 5.317134 | 5.328202 |
-| crypto | 1.147786 | 1.147730 | -0.005% | 1.144528 | 1.144660 |
-| deltablue | 1.477088 | 1.477152 | +0.004% | 1.474932 | 1.475802 |
-| earley-boyer | 1.156146 | 1.156159 | +0.001% | 1.147831 | 1.149370 |
-| gbemu | 9.687323 | 9.681089 | -0.064% | 9.652877 | 9.659134 |
-| mandreel | 61.247858 | 61.247828 | -0.000% | 61.061813 | 61.061862 |
-| navier-stokes | 2.138451 | 2.138439 | -0.001% | 2.136526 | 2.136530 |
-| pdfjs | 3.941377 | 3.917794 | -0.598% | 3.720713 | 3.748433 |
-| raytrace | 1.524246 | 1.524239 | -0.000% | 1.521839 | 1.527486 |
-| regexp | 4.423727 | 4.422319 | -0.032% | 4.416428 | 4.443296 |
-| richards | 1.217015 | 1.217009 | -0.000% | 1.215152 | 1.215171 |
-| splay | 4.022864 | 3.964304 | -1.456% | 3.961667 | 4.015661 |
-| typescript | 17.681912 | 17.679352 | -0.014% | 17.591565 | 17.604661 |
-| zlib | 148.774759 | 148.768162 | -0.004% | 148.001884 | 148.022877 |
-| plb-binarytrees | 0.173694 | 0.173690 | -0.002% | 0.172837 | 0.172822 |
-| plb-nbody | 0.419932 | 0.419937 | +0.001% | 0.419092 | 0.419078 |
-| plb-spectral-norm | 0.386037 | 0.386037 | +0.000% | 0.384920 | 0.384924 |
-| page | 0.438438 | 0.443417 | +1.136% | 0.343100 | 0.343447 |
-| startup | 0.026735 | 0.026719 | -0.062% | 0.026082 | 0.026071 |
-
-Isolated total: 267.597952 -> 267.503687G (-0.0352%, dominated by zlib).
-All six Zoo instruction gate cases are flat or improve; Splay improves 1.46%.
-At 64 units, string builders use 71/73 allocations (strings on/off) rather than
-126/128. A 10,000-builder census falls 1,286,556 -> 736,556 (-42.75%), same live bytes.
-Seven-field literals extended by an eighth field retain 120 -> 96 bytes each;
-10,000 held objects: 56,344 -> 46,344 dynamic allocations and 240,000 fewer live
-bytes. At 200,000 objects: 0.998449 -> 0.860602G instructions, peak RSS
-53.2 -> 44.1 MiB, faults 10,509 -> 7,501 (three alternating runs, CPU 29).
-Standalone 7/9-field construction costs 0.46%/0.40% more; append cases improve
-7.48%/7.19%. No page RSS win established. Tiny width scans cost 0.10–0.15% more.
-
-### Allocation batch top 50 (release)
-
-Self instructions/shares are sampled estimates; calls/instructions per call need
-entry instrumentation and remain N/A. Whole-process columns above are exact.
-
-| Runtime helper | Guest share | Estimated instructions | Calls | Instructions/call |
-| --- | ---: | ---: | ---: | ---: |
-| fs_element_int32_index | 8.96% | 21,318,457,362 | N/A | N/A |
-| fs_get_numeric_index | 5.95% | 14,166,550,937 | N/A | N/A |
-| fs_typedarray_get_f64_fast | 4.94% | 11,756,137,309 | N/A | N/A |
-| get_variable | 4.78% | 11,366,224,488 | N/A | N/A |
-| fs_bit_or | 4.71% | 11,204,343,011 | N/A | N/A |
-| fs_typedarray_set_f64_fast | 2.85% | 6,793,442,332 | N/A | N/A |
-| get_property_or_array_value | 2.83% | 6,728,735,408 | N/A | N/A |
-| fs_box_number | 2.67% | 6,361,689,082 | N/A | N/A |
-| fs_read_named_property_at | 2.64% | 6,272,387,069 | N/A | N/A |
-| fs_call_scalar_split | 2.21% | 5,256,643,843 | N/A | N/A |
-| fs_set_numeric_index | 1.99% | 4,727,296,096 | N/A | N/A |
-| fs_set_numeric_number | 1.80% | 4,272,688,439 | N/A | N/A |
-| fs_element_split_index | 1.34% | 3,179,296,179 | N/A | N/A |
-| add | 1.26% | 3,005,306,897 | N/A | N/A |
-| cast_ref_to_i32_bool | 1.13% | 2,695,079,516 | N/A | N/A |
-| fs_pair_add_rn_split | 1.07% | 2,550,633,290 | N/A | N/A |
-| set_property_value_at | 1.02% | 2,434,379,625 | N/A | N/A |
-| fs_lazy_value | 0.72% | 1,708,890,492 | N/A | N/A |
-| fs_read_method_at | 0.63% | 1,492,930,591 | N/A | N/A |
-| fs_pair_add_ns_split | 0.61% | 1,454,125,758 | N/A | N/A |
-| fs_bit_ushr | 0.58% | 1,383,646,749 | N/A | N/A |
-| fs_property_split_at | 0.57% | 1,355,584,554 | N/A | N/A |
-| fs_pair_add_ln_split | 0.57% | 1,345,558,337 | N/A | N/A |
-| is_null_or_undefined | 0.50% | 1,200,190,080 | N/A | N/A |
-| fs_bit_shl | 0.50% | 1,184,367,365 | N/A | N/A |
-| fs_string_write | 0.41% | 987,352,112 | N/A | N/A |
-| loose_equal | 0.41% | 985,814,511 | N/A | N/A |
-| fs_call_scalar0 | 0.41% | 983,490,966 | N/A | N/A |
-| set_property_or_array_value | 0.38% | 916,107,842 | N/A | N/A |
-| fs_pair_add_rr_split | 0.35% | 834,499,808 | N/A | N/A |
-| fs_bitwise | 0.34% | 816,407,534 | N/A | N/A |
-| IsLessThan | 0.33% | 787,053,796 | N/A | N/A |
-| fs_bit_and | 0.33% | 786,445,646 | N/A | N/A |
-| fs_is_uint8array | 0.32% | 772,518,185 | N/A | N/A |
-| ToNumber | 0.32% | 765,847,021 | N/A | N/A |
-| fs_pair_local_box | 0.31% | 732,724,867 | N/A | N/A |
-| fs_read_named_property_miss | 0.30% | 716,521,554 | N/A | N/A |
-| is_false | 0.30% | 710,081,446 | N/A | N/A |
-| fs_call_scalar1 | 0.29% | 695,699,797 | N/A | N/A |
-| ToPrimitive | 0.29% | 685,517,856 | N/A | N/A |
-| set_property_value_miss | 0.28% | 674,466,406 | N/A | N/A |
-| fs_lazy_box | 0.28% | 673,088,692 | N/A | N/A |
-| fs_call_scalar3 | 0.21% | 508,490,737 | N/A | N/A |
-| ToNumeric | 0.20% | 484,818,465 | N/A | N/A |
-| strict_equal | 0.20% | 476,732,088 | N/A | N/A |
-| fs_bit_shr | 0.19% | 461,473,343 | N/A | N/A |
-| is_primitive | 0.19% | 458,664,092 | N/A | N/A |
-| sub | 0.19% | 445,265,838 | N/A | N/A |
-| fs_call_scalar | 0.17% | 407,635,895 | N/A | N/A |
-| fs_regex_write_units | 0.17% | 405,016,077 | N/A | N/A |
-
-### Allocation batch wall scores and timing limits
-
-Original Zoo suites, both runtimes/units primed, three alternating repetitions
-under CPU 14's measurement lock. Host is shared. All 17 scores complete:
-
-| Score | Frozen main | Candidate | Change |
-| --- | ---: | ---: | ---: |
-| Richards | 1458 | 1176 | -19.34% |
-| DeltaBlue | 513 | 542 | +5.65% |
-| Crypto | 1837 | 2084 | +13.45% |
-| RayTrace | 3806 | 3895 | +2.34% |
-| EarleyBoyer | 5434 | 5383 | -0.94% |
-| RegExp | 651 | 602 | -7.53% |
-| Splay | 3710 | 4726 | +27.39% |
-| SplayLatency | 3798 | 4092 | +7.74% |
-| NavierStokes | 3499 | 3955 | +13.03% |
-| PdfJS | 6426 | 6391 | -0.54% |
-| Mandreel | 570 | 552 | -3.16% |
-| MandreelLatency | 4011 | 3533 | -11.92% |
-| Gameboy | 8241 | 8197 | -0.53% |
-| CodeLoad | 352 | 361 | +2.56% |
-| Box2D | 2765 | 1950 | -29.48% |
-| zlib | 1674 | 1838 | +9.80% |
-| Typescript | 19307 | 24131 | +24.99% |
-
-Geometric mean +0.97%. These medians do **not** establish the 5% wall-score gate.
-
-Seven-run repeats under the same owned CPU-14 lease give Richards -55.89%,
-RegExp +4.47%, Box2D +36.63%: the latter two reverse their initial losses.
-Richards samples span 204–1311 main and 175–1178 candidate, over 6x within
-one binary. Richards remains an unresolved wall-time concern despite flat
-fixed-work instructions. No performance-budget exception is requested.
-The Zoo coordinator alone was paused between cases for sequential repeats;
-the current timed child completed normally, and the coordinator resumed after.
-
-Cold tiered e2e, five runs on locked CPU 15, shared runtime/engines primed:
-main median 0.200609 s / 1.154200G; candidate 0.220416 s / 1.153740G.
-An alternating three-run repeat under the owned CPU-14 lease reverses timing:
-main 0.363657 s / 1.154406G, candidate 0.187585 s / 1.153851G. This shared host
-cannot establish a stable page wall delta from these runs; instructions stay flat.
-Separate cold-page memory: RSS 63.8 -> 63.7 MiB, faults 11,401 -> 11,420,
-sampled private 61.79 -> 61.84 MiB. Ordinary cached print(0) instructions and
-memory are flat within noise. Bowser source-cold preparation stays within 0.05%
-of the supplied main probe. QuickJS comparison remains an instruction win and
-an RSS/fault loss: see runtime-alloc.md for values and protocol.
-
-Pre-integration full lib: 469 passed, zero failed, 22 ignored. Post-integration:
-18 Rust string tests, 20 whole-module JS variants, and both ten-case tier 0
-selections pass. Additional regex/encoding assertions are checked by the CLI
-and by the existing JS harness under the shared unit/memory limits. No Test262.
-Runtime helpers changed by this lane are retained verbatim after e7474d2c.
-Raw data: target/runtime-loop-work/{alloc-literal-uncached,alloc-literal-padding,
-alloc-session2-release,literal-padding-memory,session2-zoo-scores,
-session2-timing-repeats-core14,session2-page-paired-core14,session2-prepare}.
+Direct truthiness-cast trial: helper 688 -> 624 native B and full native text -8 KiB, but fixed-driver instructions flat; discarded before the full matrix.
+Splay still spends ~1.7G sampled instructions in two mark-compact routines. Property/call and indexed/typed-array hotspots remain with their owners.
+Next: add/pair arithmetic, generated-helper counts across dynamic units and diagnostic shared-memory services; fixed-memory/GC work remains with its owners.
+Integration: merged test262/trunk for the current numbers session; retained this lane report.
