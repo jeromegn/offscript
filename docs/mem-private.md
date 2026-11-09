@@ -1,7 +1,7 @@
 # Private memory per workload
 
-Retarget baseline at 5f9f8753, measured 2026-11-09. No memory optimization is
-claimed here. Normal release CLI SHA256: 085fa686ececd8b1.
+Retarget baseline at 5f9f8753, measured 2026-11-09. The baseline is
+followed by the compact-reviver result below. Baseline release CLI SHA256: 085fa686ececd8b1.
 Sources match the step-back scoreboard at 060e8bf2 by SHA256. All eight target
 execution digests match that scoreboard in plain, cold, diagnostic and stats runs.
 
@@ -120,3 +120,37 @@ per-target warm/cold peak smaps and diagnostic phase smaps; stats/ for the
 separate allocator build; clean-results.json for writeback-controlled repeats.
 Sampling, source copying and build scripts are local
 scratch. The completed allocation batch is documented in runtime-alloc.md.
+
+## Compact reviver records (session at 8ec2354f)
+
+The next ownership probe found one ordinary Object (48 B), a four-slot
+values array (32 B), and eager primitive token copies per reviver node.
+Private JSONParseNode records now occupy 32 B, hold immutable input plus token
+offsets, and materialize source strings during the walk. Child arrays have
+null prototypes so an extended result array cannot expose private records
+through an inherited getter. Collector policy and algorithms are unchanged.
+
+Fresh release baseline 040590499f377410; final 7c62711842c7f11a; supplied
+main 3b5e5455b04111f5. The earlier 085fa686 baseline and a mistakenly labelled
+`trial` receipt are disambiguated in private-s2/manifest.json: `trial` is the
+fresh session baseline, with no JSONParseNode in its emitted Wasm. Only the
+fresh baseline is used for the isolated result. Ready runtimes per binary,
+three warm private samples, three source-cold samples, CPUs 20–29; shared host.
+
+| App-json metric | Session before | Final | Supplied main |
+| --- | ---: | ---: | ---: |
+| Warm private peak, MiB | 69.64 | 51.67 | 64.50 |
+| Cold private peak, MiB | 80.34 | 62.91 | not rerun |
+| GC capacity / resident at end, MiB | 63.81 / 63.81 | 46.38 / 46.38 | not sampled |
+| Peak post-GC occupied, MiB | 51.76 | 41.76 | not sampled |
+| Warm process instructions, G | 54.240093 | 54.354796 | 55.679478 |
+
+Warm private falls 17.97 MiB (25.8%) against this session and 12.83 MiB
+against supplied main. Cold falls 17.43 MiB. Instructions cost 0.21% against
+the session and improve 2.38% against main. Collections increase 304 -> 476
+with the smaller heap; this is an observed cost, not a collector change.
+Other target medians change by less than 0.42 MiB. All seven application
+benchmark digests match baseline/main, including cold app-json repeats.
+Zoo/page/startup evidence and correctness are in runtime-alloc.md.
+Receipts: target/runtime-loop-work/private-s2/{manifest,results via label
+subdirectories,cold-results}.json and private-s2-{current,after}-gate/.

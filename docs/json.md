@@ -68,12 +68,14 @@ including errors, clears the references they hold. They are agent-wide
   with a cursor that was often one unit late). Nesting deeper than 128
   values is a RangeError, as before. The former 16 KB limit on a number's
   length, a guard for a host buffer no longer used, is gone.
-- **Revivers.** With a callable reviver, the parse also builds a node per
-  value, `{value, source, children}`: a primitive's source is its token, a
-  container's children are an array, or a null-prototype object keyed like
-  the container, of nodes. json.js keeps the InternalizeJSONProperty walk
-  over them unchanged (holder and key order, deletions, defineProperty of
-  replacements, `context.source` for unmodified primitives).
+- **Revivers.** With a callable reviver, the parse builds a private
+  `JSONParseNode` GC record per value, with the parsed value, child records,
+  and primitive token offsets into the shared immutable input. Source strings
+  are materialized during the reviver walk for unchanged primitives. Child
+  arrays and objects have null prototypes, so private bookkeeping never
+  consults user-installed prototype getters. json.js keeps the
+  InternalizeJSONProperty walk (holder and key order, deletions, defineProperty
+  of replacements, `context.source` for unmodified primitives).
 
 ### Large literals
 

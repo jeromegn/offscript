@@ -283,6 +283,22 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
             vec![T::Anyref, T::Anyref],
             "local.get $a0 call $ToString local.get $a1 call $cast_ref_to_i32_bool call $fs_json_parse",
         ),
+        // Opaque parser nodes are read only by the captured reviver helpers.
+        (
+            "json_node_value",
+            vec![T::Anyref],
+            "local.get $a0 ref.cast (ref $JSONParseNode) struct.get $JSONParseNode $value",
+        ),
+        (
+            "json_node_children",
+            vec![T::Anyref],
+            "local.get $a0 ref.cast (ref $JSONParseNode) struct.get $JSONParseNode $children",
+        ),
+        (
+            "json_node_source",
+            vec![T::Anyref],
+            "local.get $a0 ref.cast (ref $JSONParseNode) call $fs_json_node_source",
+        ),
         (
             "json_stringify",
             vec![T::Anyref, T::Anyref],
