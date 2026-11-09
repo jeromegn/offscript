@@ -1880,6 +1880,9 @@ fn check_numeric_returns(
             W::Return => ensure!(
                 i > 0
                     && (number_calls.iter().any(|name| input[i - 1] == W::call(*name))
+                        // An explicit Number cast proves the return type too,
+                        // including when immutable numeric operands are reused.
+                        || input[i - 1] == W::ref_cast(T::r#ref("$Number"))
                         || (bigints == 3
                             && bigint_returns.iter().any(|name| input[i - 1] == W::call(*name)))),
                 "numeric runtime result changed"
@@ -1912,6 +1915,21 @@ fn check_numeric_returns(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod return_contract_tests {
+    use super::*;
+
+    #[test]
+    fn reused_number_requires_an_explicit_type_proof() {
+        let mut body = vec![W::local_get("$arg1"), W::Return];
+        assert!(check_numeric_returns(&body, &[], &[], 0).is_err());
+        body.insert(1, W::ref_cast(T::r#ref("$Number")));
+        check_numeric_returns(&body, &[], &[], 0).unwrap();
+        body[1] = W::ref_cast(T::r#ref("$BigInt"));
+        assert!(check_numeric_returns(&body, &[], &[], 0).is_err());
+    }
 }
 
 // A bitwise result may be cast to Number when an operand is a proven Number
@@ -3186,9 +3204,14 @@ fn inline_int32(list: &tarnik_ast::InstructionsListWrapped) -> bool {
             }
             out.extend([
                 W::local_tee(INT32_VALUE),
-                W::Identifier("f64.abs".into()),
-                W::F64Const(9_223_372_036_854_775_808.0),
-                W::F64Lt,
+                // Shift away the sign bit. Positive IEEE bits sort by
+                // magnitude; the unsigned guard excludes NaNs/infinities
+                // without materializing a floating-point comparison result.
+                W::I64ReinterpretF64,
+                W::I64Const(1),
+                W::I64Shl,
+                W::I64Const((0x43e0_0000_0000_0000_u64 << 1) as i64),
+                W::I64LtU,
                 W::r#if(
                     vec![
                         W::local_get(INT32_VALUE),
