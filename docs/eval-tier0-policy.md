@@ -31,7 +31,7 @@ control is absent. An already tiered script keeps its own threshold. CLI hot fun
 install their own queues/workers after `enable_dynamic`, or select automatic
 workers with `FERROSCRIPT_TIER_ASYNC=1`; otherwise promotion uses the existing
 synchronous fallback. Explicit interpreter-first enables retain their previous
-automatic-worker behavior. the existing
+automatic-worker behavior. The existing
 `FERROSCRIPT_TIER_ASYNC=0` diagnostic selects synchronous promotion. Pools
 start on the first hot request, hold at most the existing bounded queue and
 in-flight jobs, and are dropped with the Store. Pending compiles are drained
