@@ -672,6 +672,10 @@ pub struct WasmTranslator {
     /// global environment, so it starts there (`fs_global_get`) instead of
     /// walking every enclosing environment.
     nested_names: Option<HashSet<Sym>>,
+    /// While `nested_names` is set: whether some function of the script holds
+    /// a direct eval, so each function checks its subtree before keeping the
+    /// global proof (oxc `oxc_body_with_fields`).
+    pub eval_subtrees: bool,
     /// Ferroscript's optional small-call ABI; the host compiler installs its dispatcher.
     pub optimize_scalar_arguments: bool,
     pub forwarded_functions: Vec<String>,
@@ -872,6 +876,7 @@ impl WasmTranslator {
             with_depth: 0,
             undefined_reads: None,
             nested_names: None,
+            eval_subtrees: false,
             with_functions: HashSet::new(),
             private_name_environments: Vec::new(),
             tier0_body_contexts: HashSet::new(),

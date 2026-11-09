@@ -522,6 +522,34 @@ fn function_facts(f: &Function<'_, '_>) -> (bool, bool) {
 
 fn has_direct_eval(f: &Function<'_, '_>) -> bool { function_facts(f).0 }
 
+/// Whether a direct eval call appears anywhere in `f`, including its nested
+/// functions and classes (and, for a field initializer or static block, the
+/// class body it evaluates). Such an eval can add bindings to environments
+/// that enclose every reference in the subtree, so none of them may assume
+/// the global environment. Stops at the first eval.
+fn subtree_direct_eval(f: &Function<'_, '_>, class_body: Option<&ClassBody<'_, '_>>) -> bool {
+    use oxc_ast_visit::{Visit, walk};
+    struct Eval(bool);
+    impl<'a> Visit<'a> for Eval {
+        fn visit_statement(&mut self, s: &Statement<'a>) { if !self.0 { walk::walk_statement(self, s); } }
+        fn visit_expression(&mut self, e: &Expression<'a>) { if !self.0 { walk::walk_expression(self, e); } }
+        fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+            self.0 |= matches!(call.callee.without_parentheses().get_inner_expression(), Expression::Identifier(id) if id.name == "eval");
+            if !self.0 { walk::walk_call_expression(self, call); }
+        }
+    }
+    let mut eval = Eval(false);
+    eval.visit_formal_parameters(f.params);
+    if let Some(body) = f.body { eval.visit_function_body(body); }
+    if let Some(expression) = f.expression { eval.visit_expression(expression); }
+    match class_body {
+        Some(ClassBody::Fields(class, ..)) => eval.visit_class(class),
+        Some(ClassBody::StaticBlock(block)) => eval.visit_static_block(block),
+        None => {}
+    }
+    eval.0
+}
+
 fn body_lexical_arguments(body: Option<&FunctionBody<'_>>) -> bool {
     use oxc_ast_visit::Visit;
     struct Binding(bool);
@@ -768,6 +796,7 @@ impl WasmTranslator {
         self.oxc_templates = Vec::new();
         self.oxc_captured = Default::default();
         self.nested_names = None;
+        self.eval_subtrees = false;
         self.undefined_reads = None;
     }
 
@@ -811,6 +840,8 @@ impl WasmTranslator {
         context: Option<&crate::lazy::BodyContext>,
     ) -> String {
         debug_assert!(supports(f));
+        // Deferred bodies hold no direct eval in or above them (lazy selection).
+        let previous_eval_subtrees = std::mem::replace(&mut self.eval_subtrees, false);
         let previous_nested = std::mem::replace(
             &mut self.nested_names,
             env.non_global.take().map(|names| {
@@ -858,6 +889,7 @@ impl WasmTranslator {
         self.oxc_templates = previous_templates;
         self.oxc_captured = previous_captured;
         self.nested_names = previous_nested;
+        self.eval_subtrees = previous_eval_subtrees;
         self.undefined_reads = previous_undefined;
         name
     }
@@ -866,6 +898,23 @@ impl WasmTranslator {
     }
 
     fn oxc_body_with_fields(&mut self, f: &Function<'_, '_>, env: Environment<'_>, class_body: Option<ClassBody<'_, '_>>) -> String {
+        // In a script whose functions hold direct eval (`eval_subtrees`), the
+        // first function on each path decides for its whole subtree: one with
+        // an eval anywhere below resolves every name by scope walk, one
+        // without needs no further checks below it.
+        let outer_global_proof = (self.eval_subtrees && self.nested_names.is_some()).then(|| {
+            self.eval_subtrees = false;
+            if subtree_direct_eval(f, class_body.as_ref()) { self.nested_names.take() } else { None }
+        });
+        let name = self.oxc_body_checked(f, env, class_body);
+        if let Some(names) = outer_global_proof {
+            if names.is_some() { self.nested_names = names; }
+            self.eval_subtrees = true;
+        }
+        name
+    }
+
+    fn oxc_body_checked(&mut self, f: &Function<'_, '_>, env: Environment<'_>, class_body: Option<ClassBody<'_, '_>>) -> String {
         let (direct_eval, block_functions) = function_facts(f);
         // A creator's finally/resource regions cannot protect a child call.
         let outer_barrier = std::mem::replace(&mut self.tail_call_barrier_depth, 0);
