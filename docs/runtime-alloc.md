@@ -89,8 +89,18 @@ runs on CPU 28: median instructions 1,082.533 -> 846.552M (-21.8%), RSS
 capacity changes, not only live data; it is a focused workload, not a broad
 application RSS claim. All scratch/receipts remain under target/.
 
-Next helper: expose alignment padding in property-shape branch key copies
-to avoid a later growth allocation at unchanged physical backing size.
+3. Property-shape branch copies expose their existing alignment padding. A
+1,000-layout six-field fork probe removes 999 allocation operators and
+63,920 live bytes (554,096 -> 490,176); instructions -0.512%. Thirty-two
+layouts remove 31 allocations / 1,968 live bytes; instructions -0.114%.
+The 20-case matrix is flat (-0.0031% vs shared-character backing); startup
+allocation count stays 6,948. Native text stays unchanged; raw runtime +6 B.
+The bounded metadata-word budget counts the exposed slots; parent prefixes,
+attributes, reflection, deletion and dictionary fallbacks remain valid.
+
+Final checks: 474 library tests pass / 22 ignored; eight focused JS variants
+pass. Encode-checked linked corpus passes eight variants at threshold 2
+(32 entries / 14 compilations) and inf (33,098 entries / no compilations).
 Binarytrees still pays a 24-byte values backing per two-field node; inline
 storage requires coordinated property access/layout work. Fixed runtime/code
 residency and collector policy remain larger RSS levers than these caches.

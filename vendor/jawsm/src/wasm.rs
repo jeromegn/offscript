@@ -33099,11 +33099,15 @@ pub fn generate_module() -> WatModule {
             // free (a chain's first child claims it; keys are never 0), else
             // a copy of the parent's keys. A full array is copied with room
             // for the chain to continue; a taken entry (a second child: a
-            // branch) is copied exactly.
+            // branch) is copied with only its physical alignment padding.
             let previous_keys: I32Array = parent.keys;
             let capacity: i32 = 0;
             if size < len!(previous_keys) {
-                if previous_keys[size] != 0 { capacity = size + 1; }
+                // I32 arrays align to eight bytes. A branch copy with an odd
+                // number of keys already pays for the following slot; expose
+                // it so the chain's next child can share instead of allocating
+                // and copying another backing. Budget the exposed words too.
+                if previous_keys[size] != 0 { capacity = (size + 2) & -2; }
             } else {
                 capacity = (size + 1) * 2;
                 if capacity > FS_SHAPE_KEYS { capacity = FS_SHAPE_KEYS; }
