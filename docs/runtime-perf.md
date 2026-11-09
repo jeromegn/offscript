@@ -629,3 +629,11 @@ Runtime helpers changed by this lane are retained verbatim after e7474d2c.
 Raw data: target/runtime-loop-work/{alloc-literal-uncached,alloc-literal-padding,
 alloc-session2-release,literal-padding-memory,session2-zoo-scores,
 session2-timing-repeats-core14,session2-page-paired-core14,session2-prepare}.
+
+## Call lane: initialize source closures before allocation
+
+`fs_new_function_at`: 15.0 instructions saved per creation (four 200k-call
+drivers, three warm instruction medians, CPUs 20–29). Native helper 415 ->
+320 B; frame 80 -> 48 B. No new allocation/layout/cache/root. Same-profile
+20-workload matrix 253.806371 -> 253.808644G (+0.00090%, flat). Runtime text
+8,597,504 B unchanged; Wasm +23 B. Details and validation: [runtime-calls.md](runtime-calls.md).
