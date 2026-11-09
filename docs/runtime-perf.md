@@ -1474,6 +1474,7 @@ host gives different timing from the earlier CPU-14 run; RSS/fault gaps remain.
 
 
 
+
 ## Allocation session at 2fbf8bea: final evidence
 
 Two commits: 35c4e0a1 (direct literal backing), ecd6c838 (flat byte writes before
@@ -1509,8 +1510,9 @@ changes and is not the effect of this two-commit batch.
 
 All 20: 226.223493 -> 226.180769G (-0.0189%) isolated; release/main 223.394723/246.029083G (-9.200%).
 
-All primary Zoo kernels (Richards, DeltaBlue, Crypto, RayTrace, EarleyBoyer,
-NavierStokes) improve versus supplied main. Isolated deltas are within 0.013%.
+All six Zoo gate kernels (Richards, DeltaBlue, Crypto, RayTrace, Splay,
+NavierStokes) improve versus supplied main. Isolated Splay is -0.403%; the
+other five deltas are within 0.013%.
 Code-load +0.84% and warm tiered page +2.00% versus main are retained in this
 table; equivalent own-profile changes are flat. Cold release/main page peak
 RSS 64.6/65.0 MiB, faults 11,324/11,322: no broad memory improvement.
