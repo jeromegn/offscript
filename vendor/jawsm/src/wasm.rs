@@ -34476,7 +34476,15 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_bit_or(arg1: anyref, arg2: anyref) -> anyref {
-            if ref_test!(arg1, Number) && ref_test!(arg2, Number) { return new_number((fs_number_int32((arg1 as Number).value) | fs_number_int32((arg2 as Number).value)) as f64); }
+            if ref_test!(arg1, Number) && ref_test!(arg2, Number) {
+                let left: f64 = (arg1 as Number).value;
+                let right: f64 = (arg2 as Number).value;
+                let bits: i32 = fs_number_int32(left);
+                // Both signed zeros convert to int32 zero without entering
+                // the second conversion's range and truncation checks.
+                if right != 0.0 { bits = bits | fs_number_int32(right); }
+                return new_number(bits as f64);
+            }
             return fs_bitwise(arg1, arg2, 1);
         }
 

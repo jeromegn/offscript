@@ -25,85 +25,85 @@ are discarded. The accepted matrix samples total 285.206G vs exact 284.598G (+0.
 Calls and instructions/call require separate instrumentation; sampling cannot supply
 them and the table explicitly marks them unavailable. No wall/cycle claim is made.
 
-## Current top 50 (scope identity)
+## Current top 50 (zero OR operand)
 
 | Runtime helper | Guest share | Estimated instructions | Calls | Instructions/call |
 | --- | ---: | ---: | ---: | ---: |
-| fs_typedarray_get_f64_fast | 8.74% | 21,704,466,016 | N/A | N/A |
-| fs_get_numeric_index | 5.51% | 13,687,713,783 | N/A | N/A |
-| fs_element_split_index | 5.36% | 13,316,025,000 | N/A | N/A |
-| get_variable | 4.63% | 11,502,892,895 | N/A | N/A |
-| fs_bit_or | 4.05% | 10,058,417,087 | N/A | N/A |
-| fs_box_number | 3.33% | 8,275,951,852 | N/A | N/A |
-| fs_typedarray_set_f64_fast | 3.24% | 8,036,653,862 | N/A | N/A |
-| get_property_or_array_value | 2.99% | 7,415,110,042 | N/A | N/A |
-| fs_read_named_property_at | 2.64% | 6,547,519,364 | N/A | N/A |
-| fs_set_numeric_index | 2.23% | 5,540,187,244 | N/A | N/A |
-| fs_call_scalar_split | 1.93% | 4,786,153,663 | N/A | N/A |
-| cast_ref_to_i32_bool | 1.85% | 4,589,509,863 | N/A | N/A |
-| fs_set_numeric_number | 1.65% | 4,094,864,480 | N/A | N/A |
-| add | 1.47% | 3,649,812,238 | N/A | N/A |
-| set_property_value_at | 1.07% | 2,648,781,149 | N/A | N/A |
-| fs_lazy_value | 0.84% | 2,086,041,433 | N/A | N/A |
-| fs_pair_add_rn_split | 0.76% | 1,881,598,987 | N/A | N/A |
-| fs_bit_shl | 0.71% | 1,763,033,452 | N/A | N/A |
-| fs_bit_ushr | 0.65% | 1,606,058,257 | N/A | N/A |
-| fs_read_method_at | 0.58% | 1,448,058,563 | N/A | N/A |
-| fs_is_uint8array | 0.50% | 1,245,323,751 | N/A | N/A |
-| fs_property_split_at | 0.48% | 1,201,571,373 | N/A | N/A |
-| loose_equal | 0.44% | 1,103,336,869 | N/A | N/A |
-| IsLessThan | 0.41% | 1,025,540,874 | N/A | N/A |
-| set_property_or_array_value | 0.41% | 1,020,348,689 | N/A | N/A |
-| fs_pair_add_rr_split | 0.40% | 995,974,571 | N/A | N/A |
-| fs_bit_and | 0.39% | 970,856,952 | N/A | N/A |
-| set_property_value_miss | 0.39% | 970,816,520 | N/A | N/A |
-| fs_pair_add_ln_split | 0.39% | 957,704,786 | N/A | N/A |
-| fs_string_write | 0.38% | 947,250,667 | N/A | N/A |
-| fs_pair_add_ns_split | 0.38% | 931,954,034 | N/A | N/A |
-| is_null_or_undefined | 0.30% | 750,444,238 | N/A | N/A |
-| fs_call_scalar0 | 0.29% | 731,840,857 | N/A | N/A |
-| fs_call_scalar1 | 0.28% | 683,782,433 | N/A | N/A |
-| fs_pair_local_box | 0.26% | 637,178,178 | N/A | N/A |
-| ToPrimitive | 0.24% | 605,277,162 | N/A | N/A |
-| fs_read_named_property_miss | 0.24% | 603,554,698 | N/A | N/A |
-| fs_lazy_box | 0.22% | 554,468,623 | N/A | N/A |
-| fs_call_scalar3 | 0.21% | 514,420,129 | N/A | N/A |
-| fs_pair_add_nr_split | 0.20% | 495,984,765 | N/A | N/A |
-| fs_string_concat | 0.19% | 461,653,948 | N/A | N/A |
-| fs_call_scalar2 | 0.18% | 449,512,325 | N/A | N/A |
-| fs_compact_append | 0.17% | 415,814,318 | N/A | N/A |
-| ToNumeric | 0.17% | 409,983,605 | N/A | N/A |
-| strict_equal | 0.17% | 409,743,022 | N/A | N/A |
-| fs_set_number_key | 0.15% | 376,167,476 | N/A | N/A |
-| fs_get_property_value_walk | 0.15% | 375,996,288 | N/A | N/A |
-| sub | 0.15% | 375,257,029 | N/A | N/A |
-| fs_bitwise | 0.15% | 368,002,379 | N/A | N/A |
-| is_primitive | 0.15% | 360,553,017 | N/A | N/A |
+| fs_typedarray_get_f64_fast | 7.38% | 18,286,656,861 | N/A | N/A |
+| fs_element_split_index | 5.21% | 12,918,561,992 | N/A | N/A |
+| fs_get_numeric_index | 5.03% | 12,473,716,733 | N/A | N/A |
+| get_variable | 4.28% | 10,599,664,132 | N/A | N/A |
+| fs_typedarray_set_f64_fast | 3.77% | 9,334,817,222 | N/A | N/A |
+| fs_bit_or | 3.64% | 9,018,052,380 | N/A | N/A |
+| get_property_or_array_value | 3.55% | 8,799,036,990 | N/A | N/A |
+| fs_box_number | 3.04% | 7,532,532,883 | N/A | N/A |
+| fs_read_named_property_at | 2.49% | 6,180,309,167 | N/A | N/A |
+| fs_set_numeric_index | 2.17% | 5,368,793,989 | N/A | N/A |
+| cast_ref_to_i32_bool | 2.12% | 5,244,155,156 | N/A | N/A |
+| fs_set_numeric_number | 2.00% | 4,954,606,536 | N/A | N/A |
+| fs_call_scalar_split | 1.66% | 4,111,825,697 | N/A | N/A |
+| add | 1.54% | 3,811,865,336 | N/A | N/A |
+| fs_pair_add_rn_split | 1.14% | 2,827,666,249 | N/A | N/A |
+| fs_lazy_value | 1.01% | 2,493,637,075 | N/A | N/A |
+| set_property_value_at | 0.92% | 2,291,152,796 | N/A | N/A |
+| set_property_or_array_value | 0.61% | 1,520,022,738 | N/A | N/A |
+| fs_bit_ushr | 0.61% | 1,516,492,079 | N/A | N/A |
+| fs_bit_shl | 0.61% | 1,510,146,141 | N/A | N/A |
+| fs_read_method_at | 0.58% | 1,428,800,148 | N/A | N/A |
+| fs_string_write | 0.58% | 1,428,063,115 | N/A | N/A |
+| fs_pair_add_ns_split | 0.57% | 1,409,662,103 | N/A | N/A |
+| IsLessThan | 0.52% | 1,290,848,229 | N/A | N/A |
+| fs_property_split_at | 0.49% | 1,210,642,378 | N/A | N/A |
+| fs_is_uint8array | 0.49% | 1,203,736,869 | N/A | N/A |
+| set_property_value_miss | 0.46% | 1,143,654,086 | N/A | N/A |
+| fs_pair_add_ln_split | 0.43% | 1,058,701,113 | N/A | N/A |
+| fs_pair_add_lr_split | 0.37% | 913,215,109 | N/A | N/A |
+| loose_equal | 0.36% | 904,754,345 | N/A | N/A |
+| fs_pair_local_box | 0.35% | 856,167,672 | N/A | N/A |
+| ToPrimitive | 0.34% | 844,329,442 | N/A | N/A |
+| fs_bit_and | 0.33% | 830,383,412 | N/A | N/A |
+| is_null_or_undefined | 0.33% | 811,618,497 | N/A | N/A |
+| fs_pair_add_rr_split | 0.32% | 798,173,968 | N/A | N/A |
+| ToNumber | 0.31% | 759,985,175 | N/A | N/A |
+| fs_call_scalar0 | 0.30% | 737,799,193 | N/A | N/A |
+| fs_lazy_box | 0.29% | 709,365,704 | N/A | N/A |
+| fs_call_scalar1 | 0.28% | 703,982,938 | N/A | N/A |
+| fs_read_named_property_miss | 0.26% | 644,199,784 | N/A | N/A |
+| ToNumeric | 0.24% | 592,808,575 | N/A | N/A |
+| fs_bitwise | 0.22% | 542,996,053 | N/A | N/A |
+| sub | 0.22% | 542,577,864 | N/A | N/A |
+| fs_call_scalar3 | 0.21% | 523,708,964 | N/A | N/A |
+| fs_pair_add_nr_split | 0.18% | 438,911,131 | N/A | N/A |
+| fs_call_scalar | 0.17% | 428,468,619 | N/A | N/A |
+| fs_read_own_entry_at | 0.17% | 425,420,888 | N/A | N/A |
+| fs_set_number_key | 0.17% | 425,071,472 | N/A | N/A |
+| is_primitive | 0.16% | 385,559,913 | N/A | N/A |
+| fs_property_transition_flags | 0.15% | 362,723,688 | N/A | N/A |
 
 ## Fixed-work matrix (exact whole-process instructions)
 
 | Workload | Before G | Current G | Change | Main 9ac G |
 | --- | ---: | ---: | ---: | ---: |
-| box2d | 1.9668 | 1.9525 | -0.73% | 2.0382 |
-| code-load | 5.6464 | 5.6468 | +0.01% | 5.4682 |
-| crypto | 1.1648 | 1.1469 | -1.54% | 1.2425 |
+| box2d | 1.9668 | 1.9525 | -0.72% | 2.0382 |
+| code-load | 5.6464 | 5.6467 | +0.00% | 5.4682 |
+| crypto | 1.1648 | 1.1471 | -1.52% | 1.2425 |
 | deltablue | 1.4823 | 1.4782 | -0.28% | 1.4908 |
 | earley-boyer | 1.1689 | 1.1583 | -0.91% | 1.1711 |
-| gbemu | 9.8151 | 9.7487 | -0.68% | 10.1140 |
-| mandreel | 63.4552 | 61.7577 | -2.68% | 66.9875 |
+| gbemu | 9.8151 | 9.7475 | -0.69% | 10.1140 |
+| mandreel | 63.4552 | 61.7550 | -2.68% | 66.9875 |
 | navier-stokes | 2.1416 | 2.1251 | -0.77% | 2.2450 |
-| pdfjs | 3.9915 | 3.9645 | -0.68% | 3.8936 |
+| pdfjs | 3.9915 | 3.9650 | -0.67% | 3.8936 |
 | raytrace | 1.5374 | 1.5301 | -0.47% | 1.5762 |
 | regexp | 4.4687 | 4.4616 | -0.16% | 4.4444 |
-| richards | 1.2228 | 1.2185 | -0.35% | 1.2903 |
+| richards | 1.2228 | 1.2192 | -0.29% | 1.2903 |
 | splay | 4.3878 | 4.3812 | -0.15% | 4.2929 |
-| typescript | 17.7584 | 17.7126 | -0.26% | 17.6907 |
-| zlib | 159.4909 | 158.0845 | -0.88% | 195.4364 |
+| typescript | 17.7584 | 17.7143 | -0.25% | 17.6907 |
+| zlib | 159.4909 | 157.7222 | -1.11% | 195.4364 |
 | plb-binarytrees | 0.2281 | 0.2265 | -0.72% | 0.2486 |
 | plb-nbody | 0.4516 | 0.4459 | -1.28% | 0.5071 |
-| plb-spectral-norm | 0.3911 | 0.3863 | -1.24% | 0.7600 |
-| page | 0.4390 | 0.4387 | -0.07% | 0.2702 |
-| startup | 0.0269 | 0.0269 | +0.01% | 0.0372 |
+| plb-spectral-norm | 0.3911 | 0.3863 | -1.23% | 0.7600 |
+| page | 0.4390 | 0.4386 | -0.07% | 0.2702 |
+| startup | 0.0269 | 0.0269 | -0.02% | 0.0372 |
 
 Main deltas include already-integrated changes; Before -> Current isolates this lane.
 Iteration and release emit byte-identical runtime Wasm and native text before/after
@@ -121,7 +121,8 @@ required by rss-measure.py; the earlier relative-path/runtime-compile samples ar
 | --- | --- | --- |
 | Parallel profiling loop | 20 workloads; dedicated cold build 3m52s, helper rebuild 1m02s | committed |
 | Signed pool index | process -0.92%; helper 420 -> 373 bytes; runtime text -0.57% | 6cf7fc44 |
-| Scope identity first | process -0.27% further; Mandreel -1.40%; helper 389 -> 361 bytes | validated |
+| Scope identity first | process -0.27%; repeated Mandreel -1.57%, zlib +0.004%; helper -28 bytes | 8cea1e05 |
+| Zero RHS in bitwise OR | process -0.13%; zlib -0.23%; text pages unchanged, Wasm +32 bytes | validated |
 
 The pool uses signed saturation and an unsigned index <256 check. Negative indices,
 fractions, non-finite values and negative zero keep the existing fallback. Number
@@ -138,8 +139,10 @@ was invoked. Raw logs and before/after disassembly are under target/runtime-loop
 
 Scope identity proves the non-null global scope exists, so get_variable skips two
 null guards and a narrowing cast before local fallback. Six global/cache/closure
-regressions pass across both compiler variants. Repeated instruction counts and
-its encode-checked tier0 selection are pending. No state or allocation was added.
+regressions and its 6-case encode-checked threshold-2 selection pass. No state or
+allocation was added. OR-zero passes 4 whole-module cases across both variants.
+Number operand reuse needs numeric-locals return-contract work owned by hints-v2;
+that prototype was discarded. OR-zero only skips a pure RHS conversion.
 
 Typed-array/direct calls, hinted property reads, compile/eval and native TypeScript
 remain with their owning lanes. Boxing, variable lookup and generic bitwise operations
