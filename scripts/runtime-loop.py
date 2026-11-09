@@ -477,6 +477,7 @@ def main():
     result = measure(args.cli.resolve(), args.label, sources, args,
                      'release' if args.release else 'runtime-loop')
     result['baseline_binary_sha256'] = baseline['binary_sha256']
+    (WORK / args.label / 'results.json').write_text(json.dumps(result, indent=1) + '\n')
     if args.counts_cli and not any('error' in r for r in result['workloads'].values()):
         count_entries(args.counts_cli, result, sources, args)
     report(result, args.label, previous, baseline)
