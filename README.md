@@ -78,7 +78,13 @@ No untrusted native `.cwasm` deserialization is exposed by this CLI.
 | `.ts` (default), or `--mode native` | Strict native subset, including bounds/representation proofs and scalar replacement |
 | `.ts --mode js` | Strict TypeScript 7 checking, then JavaScript emission and the optimized generic Wasm backend |
 | `.js` | Optimized generic Wasm backend |
+| `eval` / `Function` constructors in the generic runtime | Tier 0 first, with hot functions promoted to native code |
 | `.wasm` | Execute an existing Ferroscript script or HTTP artifact |
+
+Ordinary scripts keep their eager compilation policy. Use `run --no-eval-tier0`
+or `FERROSCRIPT_EVAL_TIER0=0` for eager native dynamic code; `--eval-tier0`
+explicitly selects interpreter-first dynamic code. See [dynamic-code policy](docs/eval-tier0-policy.md)
+for embedding controls and promotion thresholds.
 
 Native rejection never silently selects the generic backend. Checked JavaScript
 mode supports more TypeScript syntax and includes declarations for our HTTP APIs,

@@ -1,5 +1,9 @@
 # Unsigned literal-zero coercion in tier 0
 
+This is the frozen opt-in study from commits `d7e5f6fe` / `add5ab3d`, before
+the user approved the dynamic-only default at 06:53 EST. Its policy
+recommendation is historical; see [default validation](zoo-eval-default.md).
+
 Eval tier 0 remains opt-in. Ordinary scripts and all policy defaults retain
 the existing behavior. This follow-up extends the earlier signed-coercion
 optimization to `value >>> 0`, common in the Zoo zlib asm.js source (618 sites).
