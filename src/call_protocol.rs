@@ -753,6 +753,7 @@ fn direct_calls(
         .collect();
     let mut total = 0;
     let mut plain_split = false;
+    let mut agnostic_guard = false;
     for name in names {
         let body = module.get_function(&name).unwrap().body.clone();
         // Entries slots the bindings pass resolved to a function's name.
@@ -799,6 +800,12 @@ fn direct_calls(
                     };
                     let split = call == crate::numeric_returns::CALL;
                     if let Some((code, scalar)) = target {
+                        // The closure still has to carry both protocol marks:
+                        // code identity alone does not prove its realm/flags.
+                        // Select once during compilation rather than taxing
+                        // ordinary targets with a dynamic AGNOSTIC branch.
+                        let agnostic = marks.get(code).is_some_and(|bits| bits & AGNOSTIC != 0);
+                        agnostic_guard |= agnostic;
                         // A numeric consumer's call to a body without a numeric
                         // return takes the ordinary body and splits its value,
                         // as `fs_call_scalar_split` would after the guard.
@@ -852,7 +859,7 @@ fn direct_calls(
                         let mut code_list = arguments[0].to_vec();
                         code_list.extend([
                             if relocatable {W::global_get(format!("$fs_unit_code_{code}"))}else{W::i32_const(*code)},
-                            W::call("$fs_direct_target"),
+                            W::call(if agnostic { "$fs_local_direct_agnostic_target" } else { "$fs_direct_target" }),
                             W::local_tee(DIRECT_CALLEE),
                             W::ref_test(tarnik_ast::WasmType::NullRef),
                             W::r#if(generic, Some(direct)),
@@ -888,6 +895,9 @@ fn direct_calls(
             entry.name = crate::numeric_arguments::entry_name(&crate::numeric_returns::body_name(&scalar)).into();
         }
         module.add_function(entry);
+    }
+    if agnostic_guard {
+        module.add_function(direct_target("fs_local_direct_agnostic_target", true));
     }
     if plain_split && base != 0 {
         crate::numeric_returns::install_local_split(module);
@@ -1104,7 +1114,7 @@ pub(crate) fn localize_budget(module: &mut WatModule, counts: bool) {
         module.add_function(exit);
     }
     if used & 2 != 0 {
-        module.add_function(direct_target(LOCAL_TARGET));
+        module.add_function(direct_target(LOCAL_TARGET, false));
     }
 }
 
@@ -1139,16 +1149,21 @@ fn install_budget_helpers(module: &mut WatModule) {
     // The callee of a direct call site (`direct_calls`), or null for the
     // ordinary call: a Function with the expected code, marked, of the
     // running realm and strictness (the frontend's fast-path test).
-    module.add_function(direct_target("fs_direct_target"));
+    module.add_function(direct_target("fs_direct_target", false));
 }
 
-fn direct_target(name: &str) -> tarnik_ast::WatFunction {
+fn direct_target(name: &str, agnostic: bool) -> tarnik_ast::WatFunction {
     let mut target = tarnik_ast::WatFunction::new(name);
     target.add_param("$func", &tarnik_ast::WasmType::Anyref);
     target.add_param("$code", &tarnik_ast::WasmType::I32);
     target.add_result(tarnik_ast::WasmType::ref_null("$Function"));
     target.add_local_exact("$function", tarnik_ast::WasmType::r#ref("$Function"));
-    target.add_instruction(W::Identifier(format!(
+    let (strictness, required, mask) = if agnostic {
+        ("", PLAIN | AGNOSTIC, -160)
+    } else {
+        ("global.get $global_strict_mode i32.or", PLAIN, -223)
+    };
+    target.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
         "block $fs_direct_other (result anyref)
            local.get $func
            br_on_cast_fail $fs_direct_other anyref (ref $Function)
@@ -1163,12 +1178,11 @@ fn direct_target(name: &str) -> tarnik_ast::WatFunction {
            local.get $function
            struct.get $Function $strict
            global.get $fs_realm_tag
-           global.get $global_strict_mode
-           i32.or
-           i32.const {PLAIN}
+           {strictness}
+           i32.const {required}
            i32.or
            i32.xor
-           i32.const -223
+           i32.const {mask}
            i32.and
            if
              ref.null $Function
@@ -1180,7 +1194,7 @@ fn direct_target(name: &str) -> tarnik_ast::WatFunction {
          drop
          ref.null $Function
 "
-    )));
+    ))));
     target
 }
 
@@ -1650,6 +1664,8 @@ mod tests {
                 // in its name section.
                 let local = LOCAL_TARGET.as_bytes();
                 guarded |= compiled.unit.wasm.windows(local.len()).any(|bytes| bytes == local);
+                let agnostic = b"fs_local_direct_agnostic_target";
+                guarded |= compiled.unit.wasm.windows(agnostic.len()).any(|bytes| bytes == agnostic);
                 assert_eq!(guarded, scalar, "the same-batch scalar proof must reach emitted Wasm");
                 Ok(())
             }).unwrap();
