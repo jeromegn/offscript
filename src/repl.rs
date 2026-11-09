@@ -137,6 +137,7 @@ impl Repl {
                     if (name.starts_with("$fs_template_site_")
                         || name.starts_with("$fs_regexp_site_")
                         || name.starts_with("$fs_new_site_")
+                        || name.starts_with(jawsm::CLASS_SELF_PREFIX)
                         || name.starts_with("$fs_field_shape_")
                         || name.starts_with(crate::global_records::RECORD_PREFIX))
                         && !self.shared.contains_key(name)

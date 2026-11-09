@@ -495,6 +495,11 @@ fn drop_if_no_use(mut instructions: InstructionsList, will_use_return: bool) -> 
 /// Renamed lexical keys (see `push_lexical_renames`) are
 /// RENAMED_TAG | ordinal << RENAMED_ORIGINAL_BITS | original data offset:
 /// above every data offset and below the runtime interner's negative keys.
+/// Label prefix of the block around a class self-reference read
+/// (`oxc::Metadata::class_self`); src/class_self.rs rewrites or unwraps it.
+pub const CLASS_SELF_PREFIX: &str = "$fs_class_self_";
+/// The local the class self-reference block leaves its value in.
+pub const CLASS_SELF_LOCAL: &str = "$fs_class_self";
 pub const RENAMED_TAG: i32 = 1 << 30;
 pub const RENAMED_ORIGINAL_BITS: u32 = 21;
 pub const RENAMED_ORIGINAL_MASK: i32 = (1 << RENAMED_ORIGINAL_BITS) - 1;
@@ -664,6 +669,9 @@ pub struct WasmTranslator {
     oxc_classes: Vec<oxc::ClassSite>,
     oxc_templates: Vec<(u32, u32)>,
     oxc_captured: HashSet<u32>,
+    /// Class self-references (`oxc::Metadata::class_self`) of the body
+    /// being translated: their reads carry the `CLASS_SELF` marker.
+    pub oxc_class_self: HashSet<u32>,
     /// The name `undefined` while translating a script in which every
     /// reference to it reads the global object's immutable property
     /// (`may_rebind_undefined`): such reads compile to the value itself
@@ -853,6 +861,7 @@ impl WasmTranslator {
             oxc_classes: Vec::new(),
             oxc_templates: Vec::new(),
             oxc_captured: HashSet::new(),
+            oxc_class_self: HashSet::new(),
             optimize_scalar_arguments: false,
             forwarded_functions: Vec::new(),
             strict: false,
