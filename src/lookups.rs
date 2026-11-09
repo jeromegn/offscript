@@ -489,13 +489,18 @@ fn sites(cursor: &mut InstructionsCursor<'_>, next: &mut usize, relocatable:bool
 /// A unit's named reads in the loops of a large function take the own hit
 /// inline (`inline_split_at`). Units import the runtime's read entry, so
 /// Wasmtime never inlines it: each hit pays the cross-module call and the
-/// entry's frame (about 50 instructions; inline about 25). Smaller
-/// functions keep the call (their reads are rarely this hot, and each inline
-/// site costs about 60 bytes). After the sites are placed.
-pub(crate) fn inline_loop_reads(module: &mut WatModule) -> usize {
+/// entry's frame (about 50 instructions; inline about 25). Its other sites
+/// keep the call (each inline site costs about 60 bytes of Wasm). With
+/// `local_reads`, the reads of small functions call a unit-local entry
+/// instead (`local_read_entry`), which Wasmtime inlines into them; without
+/// it they keep the runtime's. After the sites are placed.
+pub(crate) fn inline_loop_reads(module: &mut WatModule, local_reads: bool) -> usize {
     let mut total = 0;
+    let mut local_entry = false;
     for function in module.functions_mut() {
         if crate::global_records::instruction_count(&function.body.borrow()) < crate::global_records::INLINE_CALLER_SIZE {
+            // Wasmtime inlines the unit's own read entry here.
+            if local_reads { local_entry |= local_read_calls(&mut function.body.borrow_mut()); }
             continue;
         }
         let (reads, stores) = inline_loop_list(&mut function.body.borrow_mut(), false);
@@ -511,7 +516,73 @@ pub(crate) fn inline_loop_reads(module: &mut WatModule) -> usize {
         }
         total += reads + stores;
     }
+    if local_entry { module.add_function(local_read_entry()); }
     total
+}
+
+const LOCAL_READ: &str = "$fs_unit_read_at";
+
+/// Calls of the runtime's read entry in `list` call the unit's own
+/// (`local_read_entry`) instead. Whether any did.
+fn local_read_calls(list: &mut tarnik_ast::InstructionsList) -> bool {
+    let mut any = false;
+    for instruction in list.iter_mut() {
+        match instruction {
+            W::Call(callee) if callee == "$fs_read_named_property_at" => {
+                *instruction = W::call(LOCAL_READ);
+                any = true;
+            }
+            // An inline hit's miss (`inline_split_at`) already failed the
+            // local entry's test.
+            W::Block { label, .. } if label.as_str() == "$fs_split_done" => {}
+            _ => crate::late_cleanup::for_each_list(instruction, |nested| any |= local_read_calls(nested)),
+        }
+    }
+    any
+}
+
+/// The unit's own read entry: the own hit, a dictionary's own data property
+/// at the cell's entry hint (gbemu's large objects), as the runtime's entry,
+/// and the runtime's entry otherwise (tail call). No `;;` comments in the
+/// raw text: `flat_body` joins its lines. Small enough (under Wasmtime's 250-byte callee
+/// ceiling) to be inlined into the unit's small functions, where a call of
+/// the imported entry costs about 45 instructions per hit.
+fn local_read_entry() -> tarnik_ast::WatFunction {
+    let mut f = tarnik_ast::WatFunction::new(LOCAL_READ.trim_start_matches('$'));
+    f.add_param("$target", &WasmType::Anyref);
+    f.add_param("$name", &WasmType::I32);
+    f.add_param("$site", &WasmType::I32);
+    f.add_result(WasmType::Anyref);
+    f.add_local_exact("$object", WasmType::Ref("$Object".into(), tarnik_ast::Nullable::False));
+    f.add_local_exact("$slot", WasmType::I32);
+    f.add_local_exact("$property", WasmType::Ref("$Property".into(), tarnik_ast::Nullable::True));
+    f.add_instruction(W::Identifier(crate::allocator::flat_body(
+        "(block $miss
+           (block $object_case (result (ref $Object))
+             local.get $target
+             br_on_cast $object_case anyref (ref $Object)
+             drop br $miss)
+           local.tee $object struct.get $Object $value ref.is_null i32.eqz br_if $miss
+           local.get $object
+           (block $compact (param (ref $PropertyMap)) (result (ref $PropertyShape))
+             struct.get $PropertyMap $shape br_on_non_null $compact
+             local.get $object struct.get $PropertyMap $size
+             local.get $site i32.load local.tee $slot i32.le_u br_if $miss
+             local.get $object struct.get $PropertyMap $entries local.get $slot
+             array.get $PropertyEntriesArray br_on_null $miss local.tee $property
+             struct.get $Property $key local.get $name i32.ne br_if $miss
+             local.get $property struct.get $Property $flags i32.const 24 i32.and br_if $miss
+             local.get $property struct.get $Property $value return)
+           struct.get $PropertyShape $id i32.const 1 i32.add
+           local.get $site i32.load offset=24 i32.ne br_if $miss
+           local.get $object struct.get $PropertyMap $values
+           local.get $site i32.load offset=28 array.get $PropertyValuesArray return)",
+    )));
+    // As tree instructions: import selection sees the call.
+    for instruction in [W::local_get("$target"), W::local_get("$name"), W::local_get("$site"), W::return_call("$fs_read_named_property_at")] {
+        f.add_instruction(instruction);
+    }
+    f
 }
 
 fn inline_loop_list(list: &mut tarnik_ast::InstructionsList, in_loop: bool) -> (usize, usize) {

@@ -1647,7 +1647,11 @@ fn finish_unit(
             crate::global_records::run(&mut module, None, &translator.global_lexical_names, &translator.global_const_names)
         });
     }
-    crate::timings::time("inline loop reads", || crate::lookups::inline_loop_reads(&mut module));
+    // Tiered programs compile their units while they run: no unit-local
+    // read entry, whose inlining into every small function costs compile
+    // time there (the page: +2.3% instructions).
+    let tiered = direct_policy.or_else(|| lazy.as_ref().and_then(|lazy| lazy.options.tier_threshold)).is_some_and(|t| t != 0);
+    crate::timings::time("inline loop reads", || crate::lookups::inline_loop_reads(&mut module, !tiered));
     let tier_policy = direct_policy.or_else(|| lazy.as_ref().and_then(|lazy| lazy.options.tier_threshold));
     let lazy_program = if let Some(direct) = direct { Some(direct.program) } else { match lazy {
         Some(lazy) => Some(crate::timings::time("lazy program", || {
@@ -4450,7 +4454,7 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
         record_census = reads.map(|reads| (reads, stats));
     }
     if program.batch_full_tier(request.batch) {
-        time("inline loop reads", || crate::lookups::inline_loop_reads(&mut module));
+        time("inline loop reads", || crate::lookups::inline_loop_reads(&mut module, !program.tiered));
     }
     // As a program unit's: its bodies are the program's functions, and
     // marked ones count their own calls (docs/stack-overflow.md).

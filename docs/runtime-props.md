@@ -42,49 +42,60 @@ runtime `.cwasm` (it carries symbols) shows Cranelift's code.
 | d50e93cf | global readers: hit only; miss through a funcref (`call_ref`), which Wasmtime cannot inline | mandreel -2.4%, page guest ~-1%; reader hit ~50 -> ~32 instructions |
 | f599745b | global records hold data properties only; reader drops the accessor test | mandreel -3.5%, richards -1.5%, earley-boyer -2.0%, binarytrees -2.2% |
 | bdab9cce | runtime fs_read_named_property_at: own hit split from the other-shape paths | richards -2.3%, gbemu -1.8%, deltablue -1.3%, earley-boyer -1.1%, typescript -0.9%, box2d -0.9% |
+| 41616df6 | global reads in loops of large unit functions: hit inline (hit epoch, no null test) | mandreel -3.44%, binarytrees -0.46%, earley-boyer -0.30%, richards -0.22%; mandreel unit wasm +3.9% |
+| 842d7738 | get_property_or_array_value: Number-key Array/typed-array entry, general body called | mandreel -0.72%, gbemu -0.46%, zlib -0.41%, deltablue -0.30% |
+| f01c0ea1 | unit named reads in loops of large functions: own hit inline (`inline_split_at`) | box2d -2.05%, typescript -0.41%, raytrace -0.38%, gbemu +0.46% |
+| e49558c9 | unit named stores in loops of large functions: own store inline; dictionary store sites marked (cell offset 24 = -1) | box2d -0.93%, typescript -0.19%, gbemu flat |
+| (next) | unit-local read entry `$fs_unit_read_at` (own hit, dictionary hint) inlined into small functions; not for tiered programs | richards -9.5%, deltablue -4.8%, binarytrees -3.9%, earley-boyer -2.3%, typescript -1.7%, gbemu -1.0%, crypto -0.5%, box2d -0.4%; nbody +0.9%, splay +0.5% |
 
-Earlier session: matrix total 281.25G -> 264.80G (-5.85%). Against main 9ac4339f: mandreel
+Session 1: matrix total 281.25G -> 264.80G (-5.85%). Against main 9ac4339f: mandreel
 -18.5%, zlib -21.7%, gbemu -7.2%, earley-boyer -10.8%, pdfjs -6.2% (these
 include trunk changes since the frozen probe).
 
-### get_variable (5.3% of matrix guest instructions, session 1)
+### Sessions 1-2 in brief
 
-Mandreel's one `eval(next)` made every global read in the script walk
-`get_variable`. Now only `with` or an eval in the script function itself
-bails the whole script; a function whose own body holds a direct eval drops
-the global proof for its subtree (`FunctionCatalog::global_resolution`,
-jawsm `oxc_body_with_fields`). tests/js/eval-scoped-global-names.js.
+- get_variable: only `with` or an eval in the script function itself bails
+  the whole script; a function with its own direct eval drops the global
+  proof for its subtree (tests/js/eval-scoped-global-names.js).
+- Global readers (src/global_records.rs): hit only, miss through a funcref
+  (`call_ref`, never inlined); records hold data properties only, and every
+  in-place accessor conversion bumps `fs_global_read_epoch`.
+- Runtime read entries are generated WAT (src/lookups.rs `site_paths`).
+  Cranelift saves callee-saved registers for the whole function (no
+  shrink-wrapping), so cold paths with many live values tax every hit.
 
-### Direct calls (6498f4e9, now runtime-calls' area)
+### Session 3: units call the runtime across modules
 
-Unit-local `fs_local_direct_target` guard; numeric consumers of plain
-bodies go direct; `operand_slices` slices operands exactly (a lazy pair's
-`local.set` used to shift every later slice); pair-local reads are
-duplicable operands (kept through the trunk merge 7ba54430).
+Units import `fs_read_named_property_at`, `set_property_value_at` and the
+rest, so Wasmtime can never inline them (cross-module), and a unit's global
+reader is inlined only into callers under the 2,000-byte sum threshold.
+Each hit paid a call, the entry's frame and stack check. Three fixes, all
+unit-only (whole modules keep their output size; they already install
+their own read entry):
 
-### Global readers (src/global_records.rs), session 2
+- **Loop sites of large functions** (700+ WAT instructions,
+  `global_records::INLINE_CALLER_SIZE`): global reads, named reads and
+  named stores take the hit inline (`inline_read`, `inline_split_at`,
+  `inline_store_at`, all `src/lookups.rs inline_loop_reads`). A per-name
+  hit epoch (`$fs_global_record_N_hit`) is current only with a data record,
+  so the inline global read is one compare and a load. Inline named reads
+  first test that the site recorded an own shape (dictionary sites: one
+  load, then the call); store sites get a dictionary mark from
+  set_property_value_miss (cell offset 24 = -1, unused by stores).
+  Inlining every global read site instead of loop sites only: mandreel
+  -0.26% more for +31% unit cwasm; not worth it.
+- **Unit-local read entry** (`$fs_unit_read_at`, `local_read_entry`): small
+  functions call a ~150-byte unit function (own hit by shape id, dictionary
+  entry hint, else `return_call` to the runtime's), which Wasmtime inlines.
+  Without the dictionary path gbemu's opcode functions regressed +1.7%;
+  with it gbemu -1.0%. Not for tiered programs, which compile units while
+  running: page +2.3% instructions from the extra inlining.
+- Computed reads: get_property_or_array_value keeps only Number-key Array
+  and typed-array paths; the general body is a separate function.
 
-- Wasmtime inlines a small local callee even through `return_call`, so a
-  hit/miss split by tail call was folded back (no change). The miss goes
-  through an immutable funcref global and `call_ref` instead (one global
-  and one function per name; mandreel's unit +0.6%).
-- `take_record` keeps the runtime cache's record only for a data property.
-  Records never turn into accessors in place without an epoch change:
-  redefinitions replace the record (`fs_global_read_replace` bumps it), and
-  the four in-place conversions in `create_get_property` and siblings
-  (apparently unused, but exported) now bump `fs_global_read_epoch`.
-  tests/js/global-reader-data-records.js covers accessor <-> data changes.
-- Reader hit now: stack check (6), frame (5), epoch (4), record (5).
-  mandreel's readers: 8.73G -> 5.95G sampled self.
-
-### Named reads (src/lookups.rs `site_paths`)
-
-The runtime's entries are generated WAT (`site_paths`), not the DSL stubs
-in wasm.rs. Cranelift saves callee-saved registers in the prologue for the
-whole function (no shrink-wrapping), so cold paths with many live values
-make every hit pay ~10 instructions. Splitting helps only when the entry's
-own live set is small, and the tail callee must exceed Wasmtime's
-250-byte callee ceiling or it is inlined back.
+Raw WAT in unit functions makes `local_slots` treat the whole function as
+opaque, so the inline sites are AST instructions. `flat_body` joins lines:
+no `;;` comments in its input (the text path fails to parse).
 
 ## Measured, not landed
 
@@ -106,18 +117,11 @@ own live set is small, and the tail callee must exceed Wasmtime's
   registers even in the 12-instruction store entry, so the split only adds
   a tail call.
 
-## Per-operation costs (exact, evalown build)
+## Per-operation costs (exact, session 1)
 
-| Operation (in a loop) | Instructions |
-| --- | ---: |
-| guarded direct call to an empty global function `id()` | ~90 |
-| same, passing a non-pooled number `id(i)` | ~141 (+51 for fs_box_number) |
-| `uint(i)` (mandreel's helper) | ~334 |
-| typed array read `heap32[i & 1023]` | ~320 (runtime-arrays: fs_get_numeric_index + fs_typedarray_get_f64_fast) |
-
-The direct call's ~90: inline per-name global reader (~20, epoch through an
-imported global, accessor test), the imported `fs_direct_target` guard (~40
-with the call), budget enter/leave (~10), loop and assignment.
+Guarded direct call to an empty global function ~90 instructions (+51
+boxing a non-pooled Number argument); mandreel's `uint(i)` ~334; typed
+array read `heap32[i & 1023]` ~320 (runtime-arrays' helpers).
 
 ## Evidence for a Wasmtime lane (not changed here)
 
@@ -149,12 +153,14 @@ Zoo scores were not run this session.
 
 ## Next
 
-1. get_property_or_array_value (6.3G, zlib 4.0G): the hot path is its
-   typed-array branch (fs_typedarray_get_f64_fast + boxing), i.e.
-   runtime-arrays' area; recorded for them.
-2. fs_global_read_N still 5.95G on mandreel: the remaining cost is the
-   non-inlined call frame. Inlining the hit at loop sites in WAT would trade
-   unit size (perf gate: output +2%) for ~10 instructions per read.
-3. set_property_value_at (2.1G) and fs_read_method_at (1.2G): saves come from
-   register pressure, not calls; try fewer live locals (reuse locals across
-   paths) rather than splits.
+1. The same unit-local entry for small functions' stores
+   (set_property_value_at, typescript 1.36G) and method reads
+   (fs_read_method_at, 1.1G; its depth-1 holder record would need the
+   holder cache in the entry, likely over the 250-byte ceiling).
+2. Typescript's remaining named-read cost is polymorphic sites
+   (fs_read_other_shape_at, the miss): a second shape in the cell.
+3. Unit machine code grew up to +17% for some units with the local entry
+   (Cranelift inlining); measure Bowser-config faults/RSS before relying
+   on it there (tiered programs do not use it).
+4. get_property_or_array_value's typed-array branch (zlib, mandreel) is
+   runtime-arrays' area.
