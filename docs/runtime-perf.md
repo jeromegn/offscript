@@ -5,9 +5,8 @@
 `scripts/runtime-loop.sh --label NAME` builds the runtime-loop profile through the
 `agent-cargo.sh rustc` passthrough, holding the standard shared build slot and
 memory/CPU limits. `--build-only --release` builds the release CLI. Neither changes
-the protected wrapper, RUSTC_WRAPPER or CARGO_TARGET_DIR. Initial cold profile builds
-compile dependencies; subsequent helper edits reuse them. Runtime/unit Wasm and
-native text are byte-identical between iteration and release (checked before changes).
+the protected wrapper or compiler environment. Cold profiles compile dependencies;
+helper edits reuse them. Runtime Wasm and native text match release byte for byte.
 
 The matrix covers 15 Zoo scripts (17 scores, including two latency scores), PLB
 binarytrees(10), nbody(10000), spectral-norm(100), a tiered page and print(0).
@@ -25,85 +24,85 @@ are discarded. The accepted matrix samples total 285.206G vs exact 284.598G (+0.
 Calls and instructions/call require separate instrumentation; sampling cannot supply
 them and the table explicitly marks them unavailable. No wall/cycle claim is made.
 
-## Current top 50 (zero OR operand)
+## Current top 50 (ordered Numbers)
 
 | Runtime helper | Guest share | Estimated instructions | Calls | Instructions/call |
 | --- | ---: | ---: | ---: | ---: |
-| fs_typedarray_get_f64_fast | 7.38% | 18,286,656,861 | N/A | N/A |
-| fs_element_split_index | 5.21% | 12,918,561,992 | N/A | N/A |
-| fs_get_numeric_index | 5.03% | 12,473,716,733 | N/A | N/A |
-| get_variable | 4.28% | 10,599,664,132 | N/A | N/A |
-| fs_typedarray_set_f64_fast | 3.77% | 9,334,817,222 | N/A | N/A |
-| fs_bit_or | 3.64% | 9,018,052,380 | N/A | N/A |
-| get_property_or_array_value | 3.55% | 8,799,036,990 | N/A | N/A |
-| fs_box_number | 3.04% | 7,532,532,883 | N/A | N/A |
-| fs_read_named_property_at | 2.49% | 6,180,309,167 | N/A | N/A |
-| fs_set_numeric_index | 2.17% | 5,368,793,989 | N/A | N/A |
-| cast_ref_to_i32_bool | 2.12% | 5,244,155,156 | N/A | N/A |
-| fs_set_numeric_number | 2.00% | 4,954,606,536 | N/A | N/A |
-| fs_call_scalar_split | 1.66% | 4,111,825,697 | N/A | N/A |
-| add | 1.54% | 3,811,865,336 | N/A | N/A |
-| fs_pair_add_rn_split | 1.14% | 2,827,666,249 | N/A | N/A |
-| fs_lazy_value | 1.01% | 2,493,637,075 | N/A | N/A |
-| set_property_value_at | 0.92% | 2,291,152,796 | N/A | N/A |
-| set_property_or_array_value | 0.61% | 1,520,022,738 | N/A | N/A |
-| fs_bit_ushr | 0.61% | 1,516,492,079 | N/A | N/A |
-| fs_bit_shl | 0.61% | 1,510,146,141 | N/A | N/A |
-| fs_read_method_at | 0.58% | 1,428,800,148 | N/A | N/A |
-| fs_string_write | 0.58% | 1,428,063,115 | N/A | N/A |
-| fs_pair_add_ns_split | 0.57% | 1,409,662,103 | N/A | N/A |
-| IsLessThan | 0.52% | 1,290,848,229 | N/A | N/A |
-| fs_property_split_at | 0.49% | 1,210,642,378 | N/A | N/A |
-| fs_is_uint8array | 0.49% | 1,203,736,869 | N/A | N/A |
-| set_property_value_miss | 0.46% | 1,143,654,086 | N/A | N/A |
-| fs_pair_add_ln_split | 0.43% | 1,058,701,113 | N/A | N/A |
-| fs_pair_add_lr_split | 0.37% | 913,215,109 | N/A | N/A |
-| loose_equal | 0.36% | 904,754,345 | N/A | N/A |
-| fs_pair_local_box | 0.35% | 856,167,672 | N/A | N/A |
-| ToPrimitive | 0.34% | 844,329,442 | N/A | N/A |
-| fs_bit_and | 0.33% | 830,383,412 | N/A | N/A |
-| is_null_or_undefined | 0.33% | 811,618,497 | N/A | N/A |
-| fs_pair_add_rr_split | 0.32% | 798,173,968 | N/A | N/A |
-| ToNumber | 0.31% | 759,985,175 | N/A | N/A |
-| fs_call_scalar0 | 0.30% | 737,799,193 | N/A | N/A |
-| fs_lazy_box | 0.29% | 709,365,704 | N/A | N/A |
-| fs_call_scalar1 | 0.28% | 703,982,938 | N/A | N/A |
-| fs_read_named_property_miss | 0.26% | 644,199,784 | N/A | N/A |
-| ToNumeric | 0.24% | 592,808,575 | N/A | N/A |
-| fs_bitwise | 0.22% | 542,996,053 | N/A | N/A |
-| sub | 0.22% | 542,577,864 | N/A | N/A |
-| fs_call_scalar3 | 0.21% | 523,708,964 | N/A | N/A |
-| fs_pair_add_nr_split | 0.18% | 438,911,131 | N/A | N/A |
-| fs_call_scalar | 0.17% | 428,468,619 | N/A | N/A |
-| fs_read_own_entry_at | 0.17% | 425,420,888 | N/A | N/A |
-| fs_set_number_key | 0.17% | 425,071,472 | N/A | N/A |
-| is_primitive | 0.16% | 385,559,913 | N/A | N/A |
-| fs_property_transition_flags | 0.15% | 362,723,688 | N/A | N/A |
+| fs_typedarray_get_f64_fast | 7.75% | 19,203,197,745 | N/A | N/A |
+| get_variable | 7.39% | 18,313,980,989 | N/A | N/A |
+| fs_element_split_index | 4.50% | 11,161,265,989 | N/A | N/A |
+| fs_get_numeric_index | 4.41% | 10,934,933,208 | N/A | N/A |
+| fs_bit_or | 4.03% | 9,986,615,804 | N/A | N/A |
+| fs_typedarray_set_f64_fast | 2.93% | 7,265,087,893 | N/A | N/A |
+| fs_box_number | 2.77% | 6,871,272,688 | N/A | N/A |
+| fs_read_named_property_at | 2.67% | 6,617,090,585 | N/A | N/A |
+| get_property_or_array_value | 2.60% | 6,437,954,301 | N/A | N/A |
+| cast_ref_to_i32_bool | 1.87% | 4,632,127,226 | N/A | N/A |
+| fs_set_numeric_index | 1.72% | 4,272,557,832 | N/A | N/A |
+| fs_set_numeric_number | 1.68% | 4,170,250,285 | N/A | N/A |
+| fs_call_scalar_split | 1.56% | 3,864,379,179 | N/A | N/A |
+| add | 1.45% | 3,592,668,318 | N/A | N/A |
+| set_property_value_at | 1.03% | 2,551,525,361 | N/A | N/A |
+| fs_pair_add_rn_split | 0.81% | 2,018,934,597 | N/A | N/A |
+| fs_lazy_value | 0.74% | 1,839,607,823 | N/A | N/A |
+| fs_bit_ushr | 0.58% | 1,441,275,479 | N/A | N/A |
+| fs_property_split_at | 0.58% | 1,428,596,111 | N/A | N/A |
+| fs_read_method_at | 0.56% | 1,388,408,903 | N/A | N/A |
+| fs_string_write | 0.52% | 1,289,933,580 | N/A | N/A |
+| fs_bit_shl | 0.50% | 1,228,753,245 | N/A | N/A |
+| fs_pair_add_ns_split | 0.44% | 1,081,851,286 | N/A | N/A |
+| set_property_or_array_value | 0.43% | 1,069,478,364 | N/A | N/A |
+| set_property_value_miss | 0.41% | 1,018,864,853 | N/A | N/A |
+| fs_pair_add_ln_split | 0.41% | 1,013,511,387 | N/A | N/A |
+| fs_is_uint8array | 0.39% | 962,608,908 | N/A | N/A |
+| loose_equal | 0.38% | 945,766,746 | N/A | N/A |
+| fs_pair_add_rr_split | 0.37% | 912,442,045 | N/A | N/A |
+| fs_pair_local_box | 0.37% | 911,783,276 | N/A | N/A |
+| fs_call_scalar1 | 0.35% | 861,894,865 | N/A | N/A |
+| IsLessThan | 0.34% | 848,813,080 | N/A | N/A |
+| fs_read_named_property_miss | 0.34% | 839,182,035 | N/A | N/A |
+| fs_bit_and | 0.31% | 768,909,980 | N/A | N/A |
+| fs_call_scalar0 | 0.30% | 735,232,827 | N/A | N/A |
+| ToPrimitive | 0.29% | 713,032,142 | N/A | N/A |
+| is_null_or_undefined | 0.27% | 669,571,794 | N/A | N/A |
+| fs_call_scalar3 | 0.22% | 544,805,818 | N/A | N/A |
+| fs_bit_shr | 0.20% | 497,295,069 | N/A | N/A |
+| sub | 0.20% | 489,600,076 | N/A | N/A |
+| fs_set_number_key | 0.18% | 433,837,282 | N/A | N/A |
+| fs_pair_mul_rr_split | 0.17% | 420,082,333 | N/A | N/A |
+| ToNumber | 0.16% | 401,900,438 | N/A | N/A |
+| fs_property_transition_flags | 0.16% | 399,369,950 | N/A | N/A |
+| ToNumeric | 0.16% | 399,148,508 | N/A | N/A |
+| fs_pair_add_se_split | 0.16% | 393,730,065 | N/A | N/A |
+| fs_pair_add_sn_split | 0.16% | 388,146,749 | N/A | N/A |
+| less_than | 0.16% | 385,682,381 | N/A | N/A |
+| fs_bitwise | 0.15% | 365,113,692 | N/A | N/A |
+| fs_compact_store | 0.14% | 353,637,341 | N/A | N/A |
 
 ## Fixed-work matrix (exact whole-process instructions)
 
 | Workload | Before G | Current G | Change | Main 9ac G |
 | --- | ---: | ---: | ---: | ---: |
-| box2d | 1.9668 | 1.9525 | -0.72% | 2.0382 |
-| code-load | 5.6464 | 5.6467 | +0.00% | 5.4682 |
-| crypto | 1.1648 | 1.1471 | -1.52% | 1.2425 |
+| box2d | 1.9668 | 1.9498 | -0.86% | 2.0382 |
+| code-load | 5.6464 | 5.6563 | +0.17% | 5.4682 |
+| crypto | 1.1648 | 1.1467 | -1.56% | 1.2425 |
 | deltablue | 1.4823 | 1.4782 | -0.28% | 1.4908 |
-| earley-boyer | 1.1689 | 1.1583 | -0.91% | 1.1711 |
-| gbemu | 9.8151 | 9.7475 | -0.69% | 10.1140 |
-| mandreel | 63.4552 | 61.7550 | -2.68% | 66.9875 |
+| earley-boyer | 1.1689 | 1.1582 | -0.91% | 1.1711 |
+| gbemu | 9.8151 | 9.7142 | -1.03% | 10.1140 |
+| mandreel | 63.4552 | 61.7269 | -2.72% | 66.9875 |
 | navier-stokes | 2.1416 | 2.1251 | -0.77% | 2.2450 |
-| pdfjs | 3.9915 | 3.9650 | -0.67% | 3.8936 |
+| pdfjs | 3.9915 | 3.9556 | -0.90% | 3.8936 |
 | raytrace | 1.5374 | 1.5301 | -0.47% | 1.5762 |
 | regexp | 4.4687 | 4.4616 | -0.16% | 4.4444 |
-| richards | 1.2228 | 1.2192 | -0.29% | 1.2903 |
+| richards | 1.2228 | 1.2182 | -0.38% | 1.2903 |
 | splay | 4.3878 | 4.3812 | -0.15% | 4.2929 |
-| typescript | 17.7584 | 17.7143 | -0.25% | 17.6907 |
-| zlib | 159.4909 | 157.7222 | -1.11% | 195.4364 |
+| typescript | 17.7584 | 17.7014 | -0.32% | 17.6907 |
+| zlib | 159.4909 | 157.6112 | -1.18% | 195.4364 |
 | plb-binarytrees | 0.2281 | 0.2265 | -0.72% | 0.2486 |
-| plb-nbody | 0.4516 | 0.4459 | -1.28% | 0.5071 |
+| plb-nbody | 0.4516 | 0.4457 | -1.32% | 0.5071 |
 | plb-spectral-norm | 0.3911 | 0.3863 | -1.23% | 0.7600 |
-| page | 0.4390 | 0.4386 | -0.07% | 0.2702 |
-| startup | 0.0269 | 0.0269 | -0.02% | 0.0372 |
+| page | 0.4390 | 0.4393 | +0.08% | 0.2702 |
+| startup | 0.0269 | 0.0270 | +0.07% | 0.0372 |
 
 Main deltas include already-integrated changes; Before -> Current isolates this lane.
 Iteration and release emit byte-identical runtime Wasm and native text before/after
@@ -122,7 +121,8 @@ required by rss-measure.py; the earlier relative-path/runtime-compile samples ar
 | Parallel profiling loop | 20 workloads; dedicated cold build 3m52s, helper rebuild 1m02s | committed |
 | Signed pool index | process -0.92%; helper 420 -> 373 bytes; runtime text -0.57% | 6cf7fc44 |
 | Scope identity first | process -0.27%; repeated Mandreel -1.57%, zlib +0.004%; helper -28 bytes | 8cea1e05 |
-| Zero RHS in bitwise OR | process -0.13%; zlib -0.23%; text pages unchanged, Wasm +32 bytes | validated |
+| Zero RHS in bitwise OR | process -0.13%; repeated zlib -0.23%; text pages unchanged | 81645693 |
+| Ordered Number comparison | process -0.07%; helper 288 -> 87 bytes; Wasm -94 bytes | validated |
 
 The pool uses signed saturation and an unsigned index <256 check. Negative indices,
 fractions, non-finite values and negative zero keep the existing fallback. Number
@@ -142,7 +142,10 @@ null guards and a narrowing cast before local fallback. Six global/cache/closure
 regressions and its 6-case encode-checked threshold-2 selection pass. No state or
 allocation was added. OR-zero passes 4 whole-module cases across both variants.
 Number operand reuse needs numeric-locals return-contract work owned by hints-v2;
-that prototype was discarded. OR-zero only skips a pure RHS conversion.
+that prototype was discarded. OR-zero only skips a pure RHS conversion. IEEE
+comparison orders infinities directly; two Number loads plus NaN checks retain the
+internal unordered -1 result. Its 81-pair regression passes both compiler variants;
+the combined OR/comparison encode-checked corpus passes 6 cases (zero failures).
 
 Typed-array/direct calls, hinted property reads, compile/eval and native TypeScript
 remain with their owning lanes. Boxing, variable lookup and generic bitwise operations

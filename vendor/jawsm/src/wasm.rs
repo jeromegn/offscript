@@ -36006,27 +36006,13 @@ pub fn generate_module() -> WatModule {
         fn Number_lessThan(x: Number, y: Number) -> i32 {
             // Internal three-way result: -1 is unordered (the spec's undefined).
             // Negating false would incorrectly make NaN <= x and NaN >= x true.
-            if is_nan(x) || is_nan(y) {
+            let left: f64 = x.value;
+            let right: f64 = y.value;
+            if left != left || right != right {
                 return -1;
             }
-
-            if x.value == f64::INFINITY {
-                return 0;
-            }
-
-            if y.value == f64::INFINITY {
-                return 1;
-            }
-
-            if y.value == f64::NEG_INFINITY {
-                return 0;
-            }
-
-            if x.value == f64::NEG_INFINITY {
-                return 1;
-            }
-
-            return x.value < y.value;
+            // IEEE comparison already orders both infinities and signed zero.
+            return left < right;
         }
 
         fn less_than_or_equal(arg1: anyref, arg2: anyref) -> i31ref {
