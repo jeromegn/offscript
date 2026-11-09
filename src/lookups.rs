@@ -1440,7 +1440,51 @@ local.get $object local.get $name local.get $site return_call $fs_read_named_pro
                      local.get $target
                      br_on_cast $object_case anyref (ref $Object)
                      drop
-                     ;; The cell's -3 mark proves this name is neither
+                     ;; Strings, Functions, Arrays and other primitives:
+                     ;; fs_read_method_nonobject, out of this body.
+                     local.get $target local.get $name local.get $site
+                     return_call $fs_read_method_nonobject)
+                   local.tee $object struct.get $Object $value ref.is_null i32.eqz br_if $miss
+                   {dictionary}
+                   {direct_holder}
+                   (block $inherited
+                     {}
+                   )
+                   (block $other_shape
+                     {own_hint}
+                     {}
+                   )
+                   local.get $object local.get $name local.get $site
+                   return_call $fs_read_method_other_shape
+                 )
+                 local.get $target local.get $name local.get $site
+                 return_call $fs_read_named_property_miss",
+                own("local.get $map struct.get $PropertyMap $values local.get $slot
+                     array.get $PropertyValuesArray return").replace("br_if $miss", "br_if $inherited"),
+                // A shape the cell did not record: fs_read_method_other_shape.
+                inherited.replacen("i32.ne br_if $miss", "i32.ne br_if $other_shape", 1)
+            ),
+        ),
+    ];
+    // fs_read_method_at's non-Object receivers, out of its body so that its
+    // Object paths keep fewer live values.
+    if module.get_function_mut("fs_read_method_nonobject").is_none() {
+        let mut function = WatFunction::new("fs_read_method_nonobject");
+        function.add_param("$target", &WasmType::Anyref);
+        function.add_param("$name", &WasmType::I32);
+        function.add_param("$site", &WasmType::I32);
+        function.add_result(WasmType::Anyref);
+        for (local, ty) in [
+            ("$held", reference("$PropertyMap")),
+            ("$shape", reference("$PropertyShape")),
+            ("$hint", WasmType::I32),
+            ("$property", nullable("$Property")),
+            ("$compact_value", WasmType::Anyref),
+        ] {
+            function.add_local_exact(local, ty);
+        }
+        function.add_instruction(W::Identifier(format!(
+            "                     ;; The cell's -3 mark proves this name is neither
                      ;; length nor an index: a primitive string has no own
                      ;; property to shadow its direct prototype's entry.
                      ;; Read the live entry, so replacements, deletion,
@@ -1473,29 +1517,11 @@ local.get $object local.get $name local.get $site return_call $fs_read_named_pro
                        local.get $target local.get $name local.get $site
                        return_call $fs_read_primitive_holder_at)
                      local.get $name local.get $site
-                     return_call $fs_read_function_at)
-                   local.tee $object struct.get $Object $value ref.is_null i32.eqz br_if $miss
-                   {dictionary}
-                   {direct_holder}
-                   (block $inherited
-                     {}
-                   )
-                   (block $other_shape
-                     {own_hint}
-                     {}
-                   )
-                   local.get $object local.get $name local.get $site
-                   return_call $fs_read_method_other_shape
-                 )
-                 local.get $target local.get $name local.get $site
-                 return_call $fs_read_named_property_miss",
-                own("local.get $map struct.get $PropertyMap $values local.get $slot
-                     array.get $PropertyValuesArray return").replace("br_if $miss", "br_if $inherited"),
-                // A shape the cell did not record: fs_read_method_other_shape.
-                inherited.replacen("i32.ne br_if $miss", "i32.ne br_if $other_shape", 1)
-            ),
-        ),
-    ];
+                     return_call $fs_read_function_at",
+            compact_string = compact_string_holder("$string_miss"),
+        )));
+        module.add_function(function);
+    }
     // The add path after a unit's own receiver test (`local_store_entry`).
     if let Some(stub) = module.get_function_mut("fs_set_property_add_at") {
         let mut function = WatFunction::new("fs_set_property_add_at");
