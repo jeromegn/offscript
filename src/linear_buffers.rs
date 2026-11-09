@@ -322,6 +322,27 @@ fn numeric_index_read(module: &mut WatModule) -> Result<()> {
     let linear = number_load_body("local.set $number br $number_result");
     let mut paths = vec![W::Identifier(crate::allocator::flat_body(&format!(
         "block $miss
+           block $not_object
+             block $object_case (result (ref $Object))
+               local.get $target br_on_cast $object_case anyref (ref $Object)
+               drop br $not_object
+             end
+             struct.get $Object $value
+             block $view_case (param anyref) (result (ref $Uint8ArrayRecord))
+               br_on_cast $view_case anyref (ref $Uint8ArrayRecord)
+               drop br $miss
+             end
+             local.tee $view struct.get $Uint8ArrayRecord $length_tracking local.set $flags
+             local.get $flags i32.const 776 i32.and i32.eqz
+             if
+               {linear}
+               local.get $view local.get $index call $fs_typedarray_get_f64_fast local.tee $number
+               local.get $number f64.eq
+               if br $number_result end
+             end
+             local.get $flags i32.const 8 i32.and br_if $miss
+             local.get $view local.get $index call $fs_uint8array_get_index return
+           end
            block $not_array
              block $array_case (result (ref $Array))
                local.get $target br_on_cast $array_case anyref (ref $Array)
@@ -345,27 +366,6 @@ fn numeric_index_read(module: &mut WatModule) -> Result<()> {
              local.get $array call $fs_array_plain_hole_safe
              if ref.null any return end
              local.get $target local.get $i call $fs_apply_get_index return
-           end
-           block $not_object
-             block $object_case (result (ref $Object))
-               local.get $target br_on_cast $object_case anyref (ref $Object)
-               drop br $not_object
-             end
-             struct.get $Object $value
-             block $view_case (param anyref) (result (ref $Uint8ArrayRecord))
-               br_on_cast $view_case anyref (ref $Uint8ArrayRecord)
-               drop br $miss
-             end
-             local.tee $view struct.get $Uint8ArrayRecord $length_tracking local.set $flags
-             local.get $flags i32.const 776 i32.and i32.eqz
-             if
-               {linear}
-               local.get $view local.get $index call $fs_typedarray_get_f64_fast local.tee $number
-               local.get $number f64.eq
-               if br $number_result end
-             end
-             local.get $flags i32.const 8 i32.and br_if $miss
-             local.get $view local.get $index call $fs_uint8array_get_index return
            end
            block $not_arguments
              block $arguments_case (result (ref $ArgumentsObject))
