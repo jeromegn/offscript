@@ -2,8 +2,8 @@
 
 ## Delivered
 
-Baseline: merge 7c84daa1, resolving runtime-perf.md by retaining both lanes’
-evidence. All changes stay in allocation/string helpers; earlier wins remain
+Current baseline: merge defc2723 (trunk integrated; both lanes’ evidence retained).
+The previous string batch is recorded below; current-session receipts use alloc-s6-*. All changes stay in allocation/string helpers; earlier wins remain
 in git history. No runtime ABI or unit-format change.
 
 | Commit | Change | Isolated evidence |
@@ -14,7 +14,25 @@ in git history. No runtime ABI or unit-format change.
 | d5a3c653 | Skip speculative bytes for leading-wide UTF-16 | 10k results remove 10k temporary arrays; live data unchanged |
 | e09babff | Reuse the width probe and seed byte unit zero | Another 0.6–8.7% fewer instructions in width probes |
 
-## Fixed-work instructions
+## Current session: bounded UTF-16 slice sharing
+
+Small wide slices now share their immutable backing only when it occupies the
+same eight-byte GC allocation bucket as an exact copy. Narrowable slices retain
+the Latin-1 conversion. No new cache, allocation, ABI, or retained-capacity bound.
+At 50k held slices, matching source lengths 3/4/7/8/16/31 reduce process
+instructions 22.9–31.0%; adjacent nonmatching lengths add 0.16–0.17%.
+10k held results remove exactly 10k arrays and 240k (length 3/4) or 320k
+(length 7/8) live bytes. Nonmatching lengths 5/9 are unchanged.
+The full matrix is effectively flat: 249.5153 -> 249.5060G (-0.0037%);
+Splay unchanged, RegExp +0.0089%, page -0.175%, startup -0.030%. Native text
+and cwasm sizes are unchanged; portable runtime +31 B. Splay removes 91
+arrays with unchanged live bytes; binarytrees allocations/live bytes unchanged.
+Whole-module regressions pass both variants; threshold-2 corpus passes both
+variants (six interpreter entries / two compiled bodies). No Test262.
+Artifacts: alloc-s6-base, alloc-s6-wide-slices, alloc-s6-wide-micro-{before,after},
+s6-wide-census under target/runtime-loop-work.
+
+## Previous batch: fixed-work instructions
 
 Own binaries, runtimes prepared untimed, unit caches primed; two counts on
 CPUs 20–29. All 15 Zoo scripts (17 scores), three PLB kernels, page/startup

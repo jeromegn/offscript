@@ -1052,3 +1052,16 @@ with the identical own baseline. Fixed-work instructions remain the primary spee
 No complete timed Zoo mean is claimed. Isolated own-profile repeats: Richards -0.05%,
 Mandreel +2.35%, latency -0.70%; Gameboy median -9.64% is inconclusive given the 2.7x
 baseline spread and final main repeat +3.54%. No Wasmtime/property-access change was made.
+
+## Allocation session after defc2723: wide slices
+
+UTF-16 substring storage now shares the source within the exact copy's physical
+allocation bucket, after checking that narrowing cannot apply. Matching held
+50k-slice probes save 22.9–31.0% process instructions; 10k slices remove exactly
+10k arrays / 240–320k live B. Adjacent nonmatching cases add 0.16–0.17%.
+The full matching-host matrix is flat: 249.5153 -> 249.5060G (-0.0037%).
+Splay unchanged, RegExp +0.0089%, page -0.175%, startup -0.030%. Native text
+8,572,928 B and cwasm 12,255,824 B stay unchanged; raw runtime +31 B.
+Both whole-module variants and threshold-2 corpus pass. Census: Splay removes
+91 arrays with identical live bytes; binarytrees unchanged. No Test262.
+Receipts and remaining bounds: [runtime-alloc.md](runtime-alloc.md).

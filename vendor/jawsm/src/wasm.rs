@@ -22667,6 +22667,12 @@ pub fn generate_module() -> WatModule {
                 }
                 return fs_string_wrap(narrow, count, bits < 128);
             }
+            // Keep UTF-16 only after proving the slice cannot narrow. As for
+            // byte strings above, sharing within the exact copy's allocation
+            // bucket retains no additional physical backing bytes.
+            if len!(chars) <= ((count + 3) & -4) {
+                return String { data: chars, info: from, length: count };
+            }
             let wide: StringChars = [0; count];
             array_copy(StringChars, StringChars, wide, 0, chars, from, count);
             return String { data: wide, info: 0, length: count };

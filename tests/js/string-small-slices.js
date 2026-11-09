@@ -38,4 +38,27 @@ eq(latinSlice + '\u4e2d', '\u00ffa\u00e9b\u00ff\u4e2d', 'Latin-1 widening');
 var mixed = '\u4e2d' + latin + '\ud800';
 eq(mixed.slice(1, 8), latin, 'wide-to-narrow slice');
 eq(mixed.slice(1, 8).charCodeAt(5), 0xff, 'narrowed contents');
+
+// UTF-16 views may share the same physical allocation bucket too. Include
+// unpaired surrogates, nested nonzero offsets, and an owner with spare units.
+var wideUnits = '\u4e2d\ud800\u6587\udc00\uffff\u4e2d\u6587\u4e2d\u6587\ud800\udc00\u4e2d\u6587\uffff\u4e2d\u6587\u4e2d';
+for (var n = 3; n <= 17; n++) {
+    var wideSource = wideUnits.slice(0, n - 1) + '\u4e2d';
+    var wideSaved = wideSource;
+    var wideTail = wideSource.slice(1);
+    var wideHead = wideSource.slice(0, n - 1);
+    var wideMiddle = wideSource.slice(1, n - 1);
+    var wideGrown = wideSource + '\u6587';
+    for (var u = 0; u < n - 1; u++) {
+        eq(wideTail.charCodeAt(u), wideSaved.charCodeAt(u + 1), 'wide tail unit');
+        eq(wideHead.charCodeAt(u), wideSaved.charCodeAt(u), 'wide head unit');
+    }
+    eq(wideMiddle, wideTail.slice(0, n - 2), 'wide nested view');
+    eq(wideGrown.slice(0, n), wideSaved, 'wide owner append');
+    eq(wideTail + wideTail, wideSaved.slice(1) + wideSaved.slice(1), 'wide alias append');
+    eq(wideSource, wideSaved, 'wide owner survives');
+}
+var narrowFromWide = ('\u4e2d' + latin).slice(1);
+eq(narrowFromWide, latin, 'small wide backing narrows');
+eq(narrowFromWide.toUpperCase(), latin.toUpperCase(), 'narrowed Latin-1 flags');
 print('small string slices ok');
