@@ -25416,20 +25416,30 @@ pub fn generate_module() -> WatModule {
         }
 
         fn create_object_literal(capacity: i32) -> Object {
-            let object: Object = fs_new_object(global_object_prototype, null);
-            // A compressed reference takes four bytes, while GC allocations
-            // align to eight. An odd count already pays for the next slot:
-            // expose it so a subsequent property does not grow the backing.
-            // Logical size is separate from the padded backing capacity.
-            // A literal supplies an upper bound on its own property count.
-            // Empty literals retain the shared zero-length entries array.
-            if !ref_test!(object.shape, null) && capacity <= FS_SHAPE_KEYS {
-                if capacity != 0 { object.values = [null; (capacity + 1) & -2]; }
+            let shape: Nullable<PropertyShape> = null;
+            let values: PropertyValuesArray = fs_empty_property_values;
+            let entries: PropertyEntriesArray = fs_empty_property_entries;
+            // Construct with the final backing rather than allocating an empty
+            // Object and then replacing its fields. No property can be observed
+            // before the literal is returned, including on the entries fallback.
+            // Odd capacities expose only existing eight-byte alignment padding.
+            if fs_compact_properties_enabled && capacity <= FS_SHAPE_KEYS {
+                shape = fs_empty_property_shape;
+                if capacity != 0 { values = [null; (capacity + 1) & -2]; }
             } else {
-                fs_materialize_propertymap(object);
-                if capacity != 0 { object.entries = [null; (capacity + 1) & -2]; }
+                if capacity != 0 { entries = [null; (capacity + 1) & -2]; }
             }
-            return object;
+            return Object {
+                key_filter: 0,
+                entries: entries,
+                size: 0,
+                interner: null,
+                identity: 0,
+                shape: shape,
+                values: values,
+                own_prototype: global_object_prototype,
+                value: null,
+            };
         }
 
         fn create_interner() -> Interner {

@@ -1471,3 +1471,14 @@ host gives different timing from the earlier CPU-14 run; RSS/fault gaps remain.
 | prepare base.js | 320 / 564 | 58.7 / 34.9 | 9,966 / 8,631 |
 | prepare typescript.js | 830 / 903 | 80.7 / 66.2 | 17,158 / 16,665 |
 | page (prepare + run) | 303 / 297 | 64.1 / 35.1 | 11,397 / 8,681 |
+
+
+## Allocation session at 2fbf8bea: direct literal construction
+
+`create_object_literal` builds its final fields directly, skipping empty-object
+helper/materialization work. Same-host precompiled/warm-unit microbenchmarks,
+three counts on CPUs 24–29: 100k empty literals 64.485 -> 63.283M instructions
+(-1.863%); computed 1/4/8-field literals -1.141/-0.833/-0.601%; 10k
+64/65-field literals -0.117/-0.095%. 14 focused JS variants pass.
+No new arrays, copies, retained roots, capacity, unit format or host crossings.
+Matrix/census receipts and final updates: [runtime-alloc.md](runtime-alloc.md).
