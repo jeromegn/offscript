@@ -940,3 +940,91 @@ The marker is activated only while installing the counted scalar/generic
 entries; configurations without scalar lowering keep the original protocol.
 A relative recursion-capacity regression checks two levels per bound iteration
 in default and unoptimized whole modules; both pass.
+
+## Call lane: session 7 final matrix and release
+
+Merged start 3f4ba738; commits 06f63b79, ff16ebbc and ed55f211. Small bound
+constructions save 33.9–34.1 instructions from deduplicated lookup and another
+~59 from context setup. Ordinary bound calls save 61–68 in sloppy callers;
+the strictness matrix spans 2–122. Two bind layers save 124. Bind creation adds
+4.05 instructions (+0.060%); bind-and-call-once still saves 57.98 (-0.80%).
+
+Ready runtime, fixed-work, instructions:u on CPUs 20–29: isolated full matrix
+249.621037 -> 249.627459G (+0.0026%, flat). Release/frozen-main matrix
+246.032092 -> 246.107799G (+0.0308%, includes inherited work). Runtime Wasm
+and native text and 19 matching unit Wasm/native pairs match across profiles.
+Native text stays 8,605,696 B; portable Wasm +199 B; serialized image +456 B.
+No new JS object field, allocation, buffer, copy or growing cache is introduced.
+
+Self instructions below are sampling estimates. Separate entry counts cover
+19/20 workloads: the diagnostic host rejects SharedArrayBuffer for spectral-norm,
+confirmed by a tiny diagnostic, while the normal CLI passes it. Every count is
+a lower bound; dynamic-unit-local generated helpers may also be uninstrumented.
+Instructions/entry are upper-bound estimates affected by inlining. Zero counted
+entries do not mean a helper was unused. Raw receipts: calls7-final-loop.
+
+| Runtime helper | Guest share | Estimated instructions | Calls | Instructions/call |
+| --- | ---: | ---: | ---: | ---: |
+| fs_get_numeric_index | 8.18% | 17,844,301,268 | >=114,759,051 | <=155.5 |
+| fs_element_int32_index | 8.12% | 17,711,692,438 | >=0 | N/A |
+| get_variable | 5.32% | 11,595,438,960 | >=144,864,509 | <=80.0 |
+| fs_bit_or | 3.26% | 7,102,964,333 | >=75,327,183 | <=94.3 |
+| fs_read_named_property_at | 3.23% | 7,036,831,447 | >=97,411,809 | <=72.2 |
+| get_property_or_array_value | 3.06% | 6,664,271,974 | >=44,473,725 | <=149.8 |
+| fs_box_number | 2.80% | 6,113,594,319 | >=302,621,591 | <=20.2 |
+| fs_typedarray_set_f64_fast | 2.69% | 5,870,038,991 | >=80,619,234 | <=72.8 |
+| fs_set_numeric_number | 2.48% | 5,400,149,266 | >=71,374,040 | <=75.7 |
+| fs_set_numeric_index | 2.33% | 5,072,801,535 | >=53,018,869 | <=95.7 |
+| fs_element_split_index | 1.93% | 4,208,437,297 | >=37,331,858 | <=112.7 |
+| add | 1.86% | 4,057,776,913 | >=65,260,888 | <=62.2 |
+| fs_typedarray_get_f64_fast | 1.44% | 3,134,251,877 | >=45,024,048 | <=69.6 |
+| cast_ref_to_i32_bool | 1.37% | 2,992,367,287 | >=86,450,101 | <=34.6 |
+| set_property_value_at | 0.99% | 2,163,495,888 | >=24,326,113 | <=88.9 |
+| fs_lazy_value | 0.87% | 1,901,288,438 | >=18,910,301 | <=100.5 |
+| fs_pair_add_rn_split | 0.87% | 1,894,634,697 | >=44,238,883 | <=42.8 |
+| fs_call_scalar1_split | 0.79% | 1,713,161,067 | >=12,727,248 | <=134.6 |
+| fs_read_method_at | 0.76% | 1,664,507,396 | >=16,802,255 | <=99.1 |
+| fs_bit_shl | 0.61% | 1,331,736,795 | >=14,426,851 | <=92.3 |
+| set_property_or_array_value | 0.56% | 1,220,574,767 | >=11,528,943 | <=105.9 |
+| fs_string_write | 0.52% | 1,128,305,253 | >=2,895,474 | <=389.7 |
+| fs_property_split_at | 0.51% | 1,121,787,275 | >=18,123,518 | <=61.9 |
+| fs_is_uint8array | 0.46% | 997,249,500 | >=51,112,863 | <=19.5 |
+| fs_bit_ushr | 0.43% | 943,087,639 | >=13,325,058 | <=70.8 |
+| fs_pair_add_ln_split | 0.43% | 940,854,312 | >=14,994,211 | <=62.7 |
+| loose_equal | 0.40% | 882,481,612 | >=16,154,312 | <=54.6 |
+| fs_call_scalar0 | 0.37% | 811,644,988 | >=7,128,444 | <=113.9 |
+| fs_read_named_property_miss | 0.35% | 771,878,491 | >=7,087,260 | <=108.9 |
+| fs_call_scalar1 | 0.35% | 753,198,368 | >=5,950,602 | <=126.6 |
+| fs_pair_add_nr_split | 0.35% | 752,664,991 | >=12,738,732 | <=59.1 |
+| set_property_value_miss | 0.34% | 743,355,340 | >=6,755,024 | <=110.0 |
+| fs_bit_and | 0.32% | 692,670,352 | >=8,577,745 | <=80.8 |
+| fs_lazy_box | 0.31% | 677,875,798 | >=17,760,138 | <=38.2 |
+| fs_pair_local_box | 0.31% | 670,999,809 | >=12,513,473 | <=53.6 |
+| fs_bitwise | 0.29% | 638,064,590 | >=3,786,053 | <=168.5 |
+| fs_pair_add_rr_split | 0.29% | 629,750,933 | >=14,548,790 | <=43.3 |
+| is_null_or_undefined | 0.28% | 620,775,490 | >=58,680,400 | <=10.6 |
+| ToNumeric | 0.27% | 587,223,838 | >=12,208,950 | <=48.1 |
+| fs_pair_add_ns_split | 0.25% | 546,609,251 | >=13,779,647 | <=39.7 |
+| fs_pair_add_lr_split | 0.24% | 517,541,246 | >=10,044,758 | <=51.5 |
+| sub | 0.22% | 479,861,557 | >=5,080,452 | <=94.5 |
+| fs_call_scalar2 | 0.20% | 443,850,916 | >=3,267,792 | <=135.8 |
+| fs_call_scalar3 | 0.20% | 428,478,643 | >=1,365,859 | <=313.7 |
+| ToNumber | 0.19% | 422,890,268 | >=7,725,038 | <=54.7 |
+| fs_string_concat | 0.18% | 400,260,503 | >=1,612,503 | <=248.2 |
+| fs_pair_mul_rr_split | 0.18% | 390,052,616 | >=4,150,911 | <=94.0 |
+| less_than | 0.17% | 364,516,097 | >=6,883,679 | <=53.0 |
+| fs_pair_less_than_ne_value | 0.15% | 328,312,351 | >=3,797,953 | <=86.4 |
+| fs_get_property_value_walk | 0.15% | 317,425,325 | >=1,167,538 | <=271.9 |
+
+Correctness: 474 library tests pass (22 ignored); 12 focused JS variants pass;
+relative bound/direct recursion capacity passes with scalar lowering on/off.
+Eight encode-checked threshold-2 and eight independent inf cases pass; release
+CLI passes 22 encode-checked 2/inf cases. No Test262 runs. See runtime-calls.md
+for Zoo, preparation, page, startup and QuickJS measurements and remaining costs.
+
+Cold-page seven-run main/final: 1.146262/1.144858G, 64.74/67.38 MiB,
+11,358/11,153 faults. Isolated startup nine-run merged-start/final: +0.014%
+instructions, 18.48/17.52 MiB, 1,127/1,106 faults; anonymous memory
+3,392/3,396 KiB. Initial startup +8 MiB vs main reverses on repetition; file
+residency varies and main maps 4 MiB FilePmdMapped in one captured peak. No RSS
+win is claimed. QuickJS RSS/fault and startup gaps remain.
