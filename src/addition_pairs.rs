@@ -222,6 +222,148 @@ impl Helper {
     }
 }
 
+impl Helper {
+    /// This helper's fast path at a call site whose arguments are on the
+    /// stack: they move to scratch locals (added to `locals` by name and
+    /// type), the fast path runs when its checks pass, and the helper runs
+    /// otherwise, with the same arguments. `None` for comparisons, whose
+    /// result type has no defaultable local. A call costs more than the
+    /// fast path itself (about 20 instructions of frame setup and checks):
+    /// Wasmtime does not inline into large callers.
+    pub fn inline(&self, locals: &mut std::collections::BTreeMap<String, T>) -> Option<InstructionsList> {
+        let numeric = matches!(self.operation.as_str(), "$sub" | "$mul" | "$div");
+        let dynamic_arithmetic =
+            matches!(self.operation.as_str(), "$add" | "$sub" | "$mul" | "$div");
+        if !dynamic_arithmetic {
+            return None;
+        }
+        let guaranteed_number = numeric && self.inputs.contains(&Repr::Number);
+        let mut params = WatFunction::new("inline");
+        let mut names = Vec::new();
+        for (repr, role) in self.inputs.into_iter().zip(["a", "b"]) {
+            // Scratch names keep `{name}_other` for the companion, as the
+            // checks spell it, and the type in the main name.
+            let name = format!(
+                "$fs_inline_{role}_{}",
+                if repr == Repr::Boxed { 'r' } else { 'f' }
+            );
+            repr.add_params(&mut params, &name);
+            names.push(name);
+        }
+        let results: Vec<(String, T)> = if self.split_result {
+            vec![("$fs_inline_result_f".into(), T::F64), ("$fs_inline_result_r".into(), T::Anyref)]
+        } else if guaranteed_number {
+            vec![("$fs_inline_result_f".into(), T::F64)]
+        } else {
+            vec![("$fs_inline_result_r".into(), T::Anyref)]
+        };
+        let params: Vec<(String, T)> = params
+            .params
+            .iter()
+            .map(|(name, ty)| (name.as_ref().unwrap().to_string(), ty.clone()))
+            .collect();
+        for (name, ty) in params.iter().chain(&results) {
+            locals.insert(name.clone(), ty.clone());
+        }
+        let mut code: InstructionsList =
+            params.iter().rev().map(|(name, _)| W::local_set(name.as_str())).collect();
+        code.extend(self.inputs[0].check(&names[0]));
+        code.extend(self.inputs[1].check(&names[1]));
+        code.push(W::I32And);
+        let mut fast = self.inputs[0].number(&names[0]);
+        fast.extend(self.inputs[1].number(&names[1]));
+        fast.push(crate::numeric_locals::operation(&self.operation).unwrap());
+        if self.split_result {
+            fast.push(W::ref_null_any());
+        } else if !guaranteed_number {
+            fast.push(W::call("$new_number"));
+        }
+        let mut slow: InstructionsList =
+            params.iter().map(|(name, _)| W::local_get(name.as_str())).collect();
+        slow.push(W::call(self.name()));
+        for (name, _) in results.iter().rev() {
+            fast.push(W::local_set(name.as_str()));
+            slow.push(W::local_set(name.as_str()));
+        }
+        code.push(W::r#if(fast, Some(slow)));
+        code.extend(results.iter().map(|(name, _)| W::local_get(name.as_str())));
+        Some(code)
+    }
+}
+
+/// Replaces calls to `helpers` in `list` and its blocks with their inline
+/// fast paths (`Helper::inline`). Rewritten blocks get new lists: unchanged
+/// child lists may be shared with other bodies. Returns the new list when
+/// anything changed.
+/// Only inside a block labelled `typed_copy` unless `within`.
+pub(crate) fn inline_calls(
+    list: &[W],
+    helpers: &std::collections::BTreeMap<String, Helper>,
+    locals: &mut std::collections::BTreeMap<String, T>,
+    count: &mut usize,
+    within: bool,
+    typed_copy: &str,
+) -> Option<InstructionsList> {
+    use std::{cell::RefCell, rc::Rc};
+    let mut output: Option<InstructionsList> = None;
+    for (index, instruction) in list.iter().enumerate() {
+        let nested = |inner: &tarnik_ast::InstructionsListWrapped, count: &mut usize, locals: &mut std::collections::BTreeMap<String, T>, within: bool| {
+            inline_calls(&inner.borrow(), helpers, locals, count, within, typed_copy).map(|new| Rc::new(RefCell::new(new)))
+        };
+        let replacement: Option<InstructionsList> = match instruction {
+            W::Call(name) if within => helpers.get(name.as_str()).and_then(|helper| helper.inline(locals)),
+            W::Block { label, signature, instructions } => {
+                nested(instructions, count, locals, within || label == typed_copy).map(|instructions| {
+                    vec![W::Block { label: label.clone(), signature: signature.clone(), instructions }]
+                })
+            }
+            W::Loop { label, instructions } => nested(instructions, count, locals, within)
+                .map(|instructions| vec![W::Loop { label: label.clone(), instructions }]),
+            W::If { then, r#else } => {
+                let new_then = nested(then, count, locals, within);
+                let new_else = r#else.as_ref().and_then(|other| nested(other, count, locals, within));
+                (new_then.is_some() || new_else.is_some()).then(|| {
+                    vec![W::If {
+                        then: new_then.unwrap_or_else(|| then.clone()),
+                        r#else: new_else.or_else(|| r#else.clone()),
+                    }]
+                })
+            }
+            W::Try { try_block, catches, catch_all } => {
+                let new_try = nested(try_block, count, locals, within);
+                let new_catches: Vec<_> = catches.iter().map(|(_, body)| nested(body, count, locals, within)).collect();
+                let new_all = catch_all.as_ref().and_then(|body| nested(body, count, locals, within));
+                (new_try.is_some() || new_all.is_some() || new_catches.iter().any(Option::is_some)).then(|| {
+                    vec![W::Try {
+                        try_block: new_try.unwrap_or_else(|| try_block.clone()),
+                        catches: catches
+                            .iter()
+                            .zip(new_catches)
+                            .map(|((tag, body), new)| (tag.clone(), new.unwrap_or_else(|| body.clone())))
+                            .collect(),
+                        catch_all: new_all.or_else(|| catch_all.clone()),
+                    }]
+                })
+            }
+            _ => None,
+        };
+        match replacement {
+            Some(code) => {
+                if matches!(instruction, W::Call(_)) {
+                    *count += 1;
+                }
+                output.get_or_insert_with(|| list[..index].to_vec()).extend(code);
+            }
+            None => {
+                if let Some(output) = &mut output {
+                    output.push(instruction.clone());
+                }
+            }
+        }
+    }
+    output
+}
+
 pub(crate) fn check_runtime(module: &WatModule) -> Result<()> {
     fn returns(input: &[W]) -> Result<()> {
         for (index, w) in input.iter().enumerate() {

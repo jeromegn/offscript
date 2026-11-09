@@ -30,7 +30,8 @@ pub(super) fn share<'a>(module: &mut WatModule, patches: &mut [(u32, String)], c
         if body.iter().any(|instruction| matches!(instruction, W::Call(name) if matches!(name.as_str(),
             "$fs_read_named_property" | "$fs_get_call_property" | "$set_property_value"
             | "$fs_read_named_property_at" | "$fs_read_method_at" | "$set_property_value_at"
-            | "$fs_local_string_method_at"))) { continue; }
+            | "$fs_local_string_method_at"
+            | "$fs_property_split" | "$fs_property_split_at"))) { continue; }
         if body.len() > 64 || body.iter().any(|instruction| instruction.is_block_type()
             || matches!(instruction, W::LocalGet(name) | W::LocalSet(name) | W::LocalTee(name) if name == "$meta")
             || matches!(instruction, W::Identifier(text) if !matches!(text.as_str(), "local.get $parentScope local.set $scope" | "local.get $parentScope local.set $scope \n"))) {

@@ -35,15 +35,37 @@ fn publish(list: &mut InstructionsList) {
                 }
             }
             W::Identifier(text) if text.contains("call_indirect $fs_js_code_table") => {
-                // The lazy entry is the only raw generic dispatch. The code
-                // index is already on top of the stack, just as for the AST.
-                *text = text.replace("return_call_indirect $fs_js_code_table", &format!(
-                    "global.set {CODE} global.get {CODE} return_call_indirect $fs_js_code_table"));
+                // Raw generic dispatch (the lazy entry, tier 0 creators and
+                // islands, with or without a tail call). The code index is
+                // already on top of the stack, just as for the AST.
+                if let Some(published) = publish_raw(text) { *text = published; }
             }
             _ => {}
         }
         at += 1;
     }
+}
+
+/// Publish the code index before every raw dispatch through the JS code
+/// table that does not already read it from the channel.
+fn publish_raw(text: &str) -> Option<String> {
+    const DISPATCH: &str = "call_indirect $fs_js_code_table";
+    let published = format!("global.set {CODE} global.get {CODE} ");
+    let mut out = String::with_capacity(text.len() + 2 * published.len());
+    let mut rest = text;
+    let mut changed = false;
+    while let Some(at) = rest.find(DISPATCH) {
+        let start = if rest[..at].ends_with("return_") { at - "return_".len() } else { at };
+        out.push_str(&rest[..start]);
+        if !out.trim_end().ends_with(&format!("global.get {CODE}")) {
+            out.push_str(&published);
+            changed = true;
+        }
+        out.push_str(&rest[start..at + DISPATCH.len()]);
+        rest = &rest[at + DISPATCH.len()..];
+    }
+    out.push_str(rest);
+    changed.then_some(out)
 }
 
 fn entry(width: usize, mask: u8, target: W) -> Vec<W> {
@@ -194,4 +216,17 @@ pub(crate) fn run(module: &mut WatModule, runtime: bool, base: usize) -> usize {
     }
     for f in module.functions_mut() { publish(&mut f.body.borrow_mut()); }
     replacements.len()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn raw_dispatch_publishes_the_code_index_once() {
+        let set = "global.set $fs_scalar_code global.get $fs_scalar_code ";
+        let raw = "local.get $creator call_indirect $fs_js_code_table (type $JSFunc) i32.wrap_i64 return_call_indirect $fs_js_code_table (type $JSFunc)";
+        let once = super::publish_raw(raw).unwrap();
+        assert_eq!(once, format!("local.get $creator {set}call_indirect $fs_js_code_table (type $JSFunc) i32.wrap_i64 {set}return_call_indirect $fs_js_code_table (type $JSFunc)"));
+        assert_eq!(super::publish_raw(&once), None);
+        assert_eq!(super::publish_raw("call_indirect $fs_scalar_code_table (type $fs_scalar_signature)"), None);
+    }
 }
