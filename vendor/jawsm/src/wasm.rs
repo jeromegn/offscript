@@ -34876,8 +34876,12 @@ pub fn generate_module() -> WatModule {
                 let right: f64 = (arg2 as Number).value;
                 let bits: i32 = fs_number_int32(left);
                 // Both signed zeros convert to int32 zero without entering
-                // the second conversion's range and truncation checks.
-                if right != 0.0 { bits = bits | fs_number_int32(right); }
+                // the second conversion's range and truncation checks. A
+                // bit test drops the sign and rejects NaNs without floating
+                // unordered-comparison checks.
+                if (f64_to_bits!(right) << (1 as i64)) != (0 as i64) {
+                    bits = bits | fs_number_int32(right);
+                }
                 // Number primitives are immutable. Either operand may leave
                 // the left value unchanged; reuse it without boxing. Compare
                 // IEEE bits so -0 becomes +0 and fractions still truncate.
@@ -34910,7 +34914,7 @@ pub fn generate_module() -> WatModule {
                 let unsigned: i64 = (fs_number_int32(left) as i64) & mask;
                 // The common unsigned coercion needs neither a second
                 // int32 conversion nor a fresh immutable Number box.
-                if right == 0.0 {
+                if (f64_to_bits!(right) << (1 as i64)) == (0 as i64) {
                     if f64_to_bits!(left) == f64_to_bits!(unsigned as f64) { return arg1 as Number; }
                     return new_number(unsigned as f64);
                 }

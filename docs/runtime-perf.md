@@ -1,6 +1,6 @@
 # Numeric runtime performance
 
-Current source: `011a1204`. Numeric zero-mask experiment is under measurement; no new production helper change committed yet.
+Source baseline: `011a1204`. Retained change: bitwise zero masks use IEEE magnitude bits, preserving both signed zeros, NaNs and general coercion fallbacks.
 
 ## Iteration tooling and dispatch evidence
 
@@ -8,7 +8,7 @@ Diagnostic truthiness bins add four fixed i64 counters (32 B) to instrumented mo
 Known-count fixture passes exactly: 4,000 Numbers (3,000 falsy), 3,000 immediates and 1,000 undefined values after subtracting initialization.
 Across 19/20 workloads: 86,450,063 truthiness calls; 45,734,314 immediates (52.9%), 37,171,407 Numbers (43.0%, including 14,237,144 falsy), 513,695 undefined, 3,030,647 other heap values. Number-first dispatch would penalize the larger group.
 The fast-loop wrapper now fingerprints compiler/runtime/example sources before queueing and after building, rejecting edits during either interval. `bash -n` passes.
-The first zero-mask comparison was invalid: both builds contain identical guest code because a source edit raced the control build. These receipts are retained as identical-code noise controls, not evidence of a win. An untouched control is rebuilding.
+The first zero-mask comparison was invalid: both builds contain identical guest code because a source edit raced the control build. These receipts are retained as identical-code noise controls, not evidence of a win. The untouched `numbers10-control` runtime matches the prior baseline Wasm/native hashes exactly; only this control is used below.
 
 ## Current top 50 runtime helpers
 
@@ -72,7 +72,11 @@ Fresh zero-mask trial profile with untimed runtime/unit preparation, CPUs 20–2
 | Trial | Evidence | Decision |
 | --- | --- | --- |
 | Truthiness operand bins | known-count fixture and 19 workload outputs pass | diagnostic only |
-| Integer zero masks in OR/unsigned shift | both compiler regression modes pass; first comparison invalid | untouched control pending |
+| Integer zero masks in OR/unsigned shift | matrix 221.740368 -> 221.628177G (-0.0506%); zlib -0.0972% | retained |
 | Prior addition identity/equality dispatch trials | no reproducible aggregate benefit | removed in prior session |
 
 No Test262 run. Shared Number boxes remain immutable; no cache ABI or unit format change. Preparation RSS/fault and QuickJS gaps remain open. Scratch receipts: `target/runtime-loop-work/numbers10-*`.
+
+The zero-mask drivers save 1 instruction for OR with zero, 3 with nonzero masks; unsigned shift saves 3 with zero, 5 with nonzero counts. Three repetitions, initialization-subtracted, identical outputs. OR wrapper fallback is unchanged; unsigned-shift wrapper saves about 2 instructions.
+Both compiler modes pass `runtime-bitwise-zero`, including signed zeros, NaN payloads, subnormals, infinities, wide integers and ordered object coercion. Focused tier-0 corpus is queued behind shared unit slots.
+Native OR body stays 992 B; unsigned-shift body 1,448 -> 1,416 B. Whole runtime text stays 8,597,504 B; runtime Wasm 1,575,184 -> 1,575,188 B. No new allocations, retained roots, caches, capacity, conversions or copies. No resident-memory improvement claimed. Page/startup repetitions and final release checks remain pending.
