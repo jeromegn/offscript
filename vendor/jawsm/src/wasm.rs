@@ -26175,11 +26175,24 @@ pub fn generate_module() -> WatModule {
         // parameter slots, avoiding an arguments-binding lookup per formal.
         // The interpreter and older frontend helpers keep the scope ABI.
         fn fs_create_mapped_arguments(scope: Scope, formal_count: i32) -> Nullable<MappedArguments> {
-            let slot: i32 = variablemap_get(scope, data!("arguments"));
-            if slot < 0 { return null; }
-            let args_value: anyref = fs_scope_read(scope, slot);
-            if !ref_test!(args_value, ArgumentsObject) { return null; }
-            let args: ArgumentsObject = args_value as ArgumentsObject;
+            let entries: EntriesArray = scope.entries;
+            let resolved: Nullable<ArgumentsObject> = null;
+            // Ordinary compiled prologues declare arguments before formals.
+            // Check both the binding and its stored value: other layouts,
+            // global aliases and shadowing still use normal name resolution.
+            if scope != (global_scope as Scope) && scope.size > 0
+                && fs_binding_key(entries[0]) == data!("arguments")
+                && ref_test!(entries[1], ArgumentsObject)
+            {
+                resolved = entries[1] as ArgumentsObject;
+            } else {
+                let slot: i32 = variablemap_get(scope, data!("arguments"));
+                if slot < 0 { return null; }
+                let args_value: anyref = fs_scope_read(scope, slot);
+                if !ref_test!(args_value, ArgumentsObject) { return null; }
+                resolved = args_value as ArgumentsObject;
+            }
+            let args: ArgumentsObject = resolved as ArgumentsObject;
             let values: JSArgs = args.values as JSArgs;
             let count: i32 = len!(values);
             if count > formal_count { count = formal_count; }

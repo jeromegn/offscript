@@ -55,6 +55,15 @@ Five-formal totals after both changes: 385.057 / 488.049 / 515.260 / 542.792 /
 Its ABI change bumps the lazy identity again. Encode-checked CLI aliasing
 regression passes; whole-module and linked corpus checks are queued.
 
+The guarded first-slot lookup saves another 91.96–92.00 instructions per
+invocation. It checks a local scope, the first binding key and the stored
+ArgumentsObject before bypassing normal lookup. Other layouts (including
+interpreter activations), globals and shadowed values retain normal reads.
+Final runtime-loop totals are 366.665 / 469.657 / 496.860 / 524.397 / 550.802M
+at actual arities 0–4. Creation helper grows 1,041 -> 1,505 native bytes;
+its 96-byte stack reservation and the 8,585,216-byte text section are unchanged.
+Encode-checked CLI aliasing assertions pass. Release and broader tests follow.
+
 ## Correctness and memory audit
 
 Ten focused whole-module default/unoptimized variants pass. Direct CLI aliasing
