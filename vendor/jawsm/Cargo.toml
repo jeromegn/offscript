@@ -12,7 +12,6 @@ oxc_span = "=0.157.0"
 oxc_ast_visit = "=0.157.0"
 oxc_parser = { path = "../oxc_parser" }
 oxc_syntax = { version = "=0.157.0", features = ["to_js_string"] }
-boa_ast = "0.20"
 walrus = "0.22"
 ferroscript_interner = { package = "ferroscript-interner", path = "../../crates/interner" }
 rand = "0.8.5"

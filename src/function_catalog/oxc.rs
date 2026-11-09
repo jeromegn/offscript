@@ -685,6 +685,11 @@ impl<'s, 'a: 's, const DESCRIPTORS: bool> Visit<'a> for Build<'s, 'a, DESCRIPTOR
         }
         if matches!(call.callee, Expression::Super(_)) {
             self.lexical(|f| f.super_call = true);
+            // The callee is a constructor call, not a super-property access.
+            // Its arguments can still contain either form, in this context or
+            // in nested callables; visit them through the ordinary scope walk.
+            self.visit_arguments(&call.arguments);
+            return;
         }
         walk::walk_call_expression(self, call);
     }
@@ -1046,7 +1051,7 @@ impl FunctionCatalog {
             for binding in &mut build.catalog.bindings {
                 let scope = &build.catalog.scopes[binding.scope as usize];
                 let f = &build.catalog.functions[scope.function as usize];
-                // Boa's native analysis treats inherited strictness separately
+                // The native layout policy treats inherited strictness separately
                 // from a body's own directive and conservatively reserves mapped
                 // parameter cells even for class/inherited-strict functions. Keep
                 // that layout policy; mapped_arguments remains the semantic fact.
@@ -1097,7 +1102,7 @@ impl FunctionCatalog {
                 cursor += count;
             }
             if direct && (streamed_statements.is_some() || source.is_ascii()) {
-                // Direct recipes never need Boa's scalar line/column coordinates.
+                // Direct recipes never need scalar line/column coordinates.
                 // ASCII byte offsets are code-unit offsets. Streamed fragments
                 // defer UTF-16 conversion until their final catalog is linked.
                 for f in &mut build.catalog.functions {

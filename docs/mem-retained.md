@@ -1,78 +1,129 @@
-# Retained-memory lane: repair the layout gate
+# WP2: engine-owned compact source positions
 
-Session baseline: `0e9da0a6`, the required merge of `test262/trunk`.
-The integrator rejected `4633b8af` because
-`lazy::tests::lazy_coalesce_layout_accounting` failed. This follow-up repairs
-that test; it makes no production-code or artifact-format change.
+Session base: `f8a3ce3c`, merged from `test262/trunk` first; final trunk merge
+`56e02f2f` adds the other lane's streaming-name changes. This is one
+independent metadata migration; the compatibility eval compiler remains.
+Receipts and scratch: `target/wp2-positions/`. Nothing pushed.
 
-## Gate failure and repair
+## Change and cost model
 
-The coalescing test compares `Program` against a local pre-coalescing layout.
-The source-lifetime change added `ProgramSources` to `Program`, but omitted it
-from that local comparison. Its one-vector ownership cost therefore consumed
-more than the test's one-alignment-unit allowance for batching flags.
+`lazy::SourceIndex` now accepts scalar line/column numbers and returns the
+existing engine-owned `function_catalog::Position`, including exact byte and
+UTF-16 offsets. Only the compatibility shell constructs a Boa Position.
 
-Include the same source-lifetime field in the comparison layout. This preserves
-the existing allowance and continues to catch unexpected coalescing overhead.
-It does not hide the source-ownership cost by increasing that allowance.
-The production source hold, its retained-capacity accounting, and its drop
-behavior remain as shipped in `4633b8af`. No allocation, copy, conversion,
-cache, runtime identity or descriptor format changes in this follow-up.
+The index is created once per compatibility source/shell, reused during span
+restoration and selection, then dropped with compile bookkeeping. It owns two
+vectors, not source text. Previously every line retained three machine-word
+offsets, even though only the scalar offset was needed. Lines now store one
+u32. Sparse non-ASCII corrections use three u32 offsets rather than usize.
+Checked oxc source bounds guarantee those offsets fit; construction checks the
+byte length before narrowing. Each lookup still uses two binary searches.
 
-## Private-memory attribution already measured
+On this 64-bit host, actual element sizes are 24 -> 4 bytes for line starts
+and 24 -> 12 bytes for corrections. The large-position regression records
+actual vector capacities: a 0.8125 MiB ASCII fixture uses 1 MiB of tables
+versus 6 MiB with the old element layout at those capacities; a 1.3125 MiB
+Unicode fixture uses 7 MiB versus 18 MiB. These are allocation-layout results,
+not whole-process RSS measurements. The SourceIndex struct itself remains
+56 bytes. No new source copies, per-lookup allocations, caches, pools, or roots.
 
-The previous session's matched release-equivalent glibc Bowser probes are in
-`target/private-session/`; compilation is excluded. These are prior measurements,
-not new performance claims for this test-only repair.
+Ordinary page preparation already avoids this compatibility index, so no
+broad preparation RSS/CPU win is expected. Existing parser/scope graphs and
+reconstructed summary trees remain the main compatibility costs. No unit
+format changed; no cache identity change is needed.
 
-Print output, physical private dirty in KiB (control / source-release build):
+## Correctness
 
-| Mapping | Control | Source-release build |
-| --- | ---: | ---: |
-| Principal malloc arena | 1,864 | 1,876 |
-| Guest memory | 460 | 460 |
-| Executable private pages | 676 | 676 |
-| Other mappings | 436 | 432 |
-| Total | 3,436 | 3,444 |
-| Owned runtime image | 0 | 0 |
+- Three source-position tests pass, including large scalar/UTF-16/byte offsets,
+  astral/BMP characters, CRLF, lone CR/LF, Unicode separators, and EOF.
+- All seven shell tests pass: exact restored spans, lexical witnesses,
+  compact/general selection equivalence, binding facts and native execution.
+  Together these are eight distinct focused library tests.
+- Position/shell tests and both filtered corpora pass again after the final
+  trunk merge. All three ordinary `function-tostring*` regressions pass.
+- Filtered shared corpus: eight cases at threshold 2; 67 interpreter entries,
+  25 compilations, zero failures. The encoder-checked rerun also passes eight
+  cases with zero failures.
+- Filtered independent corpus at infinity: eight cases, zero regressions;
+  zero heat promotions, first-use native contexts or first-call native bodies.
+- Test262 before the final trunk merge: 610/614 at both optimization settings
+  for toString and eval-code.
+  The four failures match the previous lane receipt: sloppy/strict variants of
+  `direct/new.target-arrow.js` and `direct/super-call-arrow.js`.
+- The initial misplaced filter started broader library runs; both were stopped.
+  The final focused commands place the filter after `--`.
+- `scripts/agents.py check --path .` and `git diff --check` pass.
+  No checkpoint gates, full corpora, or full Test262 were run.
 
-Logical usable malloc is 1,804,496 / 1,804,760 bytes; arena free capacity is
-270,368 / 269,648 bytes. These overlap physical totals and must not be added.
-Another `malloc_trim(0)` releases no pages. The probe already uses metadata-only
-`RuntimePreparation`. Repeating either proposed change would not improve it.
+## Measurements
 
-Live malloc owners at print output: native module metadata 548,376 bytes;
-native type registry 482,576; manifest 367,672; instance VMContexts 157,552;
-runtime name index 47,896; other Wasmtime 89,344; other host 111,112.
-The instrumented startup phase snapshots reached 3,472 KiB private dirty at
-32,700 KiB RSS; malloc peak was only 8,872 bytes above output live storage.
-This does not rule out transient direct mappings between snapshots.
+All experiments used CPU 15 under its host-wide flock. Measurement binaries
+use release-equivalent profile overrides through `scripts/agent-cargo.sh`
+(inherit release, opt-level 3 for root/dependencies, thin LTO). The wrapper adds
+`test262-cache`; it is unchanged. Requested main symlinks resolve to
+`6a73e37f`, before the preceding diagnostics cleanup, so this comparison
+cannot isolate this patch. Measurements precede the final trunk merge. A
+matching-profile control rebuilt the exact pre-change `f8a3ce3c` source with
+the same settings, confirming no instruction regression from this patch:
 
-The source-release change removed a 2,662,400-byte malloc mapping after base.js
-teardown. Across three matched runs, paired private-dirty savings were
-1,604–2,784 KiB (median 2,036 KiB). Base preparation peak was unchanged.
-Final seven-run candidate / QuickJS-NG results (wall seconds, peak MiB): print
-.013/.002, 31.2/3.5; base .122/.155, 58.8/35.0; TS .205/.241, 81.8/66.2;
-CLI page .159/.167, 65.1/35.1. Floor targets remain unmet.
+Three-run medians, Bowser preparation window:
 
-## Validation and handoff
+| Workload | Instructions G, main -> current | Cycles G | Window faults | Wasm bytes |
+| --- | --- | --- | --- | --- |
+| base.js | 0.8609 -> 0.8792 | 0.4870 -> 0.4994 | 7,186 -> 7,190 | 285,282 unchanged |
+| typescript.js | 1.2687 -> 1.2969 | 0.8173 -> 0.8201 | 11,133 -> 11,118 | 355,904 unchanged |
 
-Focused validation: `lazy::tests::lazy_coalesce` passes 4/4 and
-`source_ownership_tests` passes 5/5. The layout reports 200 -> 200 bytes,
-with `LazyOptions` at 88 bytes. `scripts/agents.py check --path .` and
-`git diff --check` pass. Logs: `target/private-followup/`. An initial filter
-placed before `--` was dropped by the wrapper; that unfiltered library run
-was interrupted and replaced by the focused selections above.
-No checkpoint gates, full corpora or full Test262 are run in this session.
-The repair is confined to an existing Rust layout test, so no new runtime
-benchmark or Test262 run is needed to isolate its effect.
-For integrator coverage of the source-release commit, select Test262
-`built-ins/Function/prototype/toString` (previously 160/160 variants at both
-settings, including `FERROSCRIPT_AGENT_TEST_OPTIMIZED=1`).
+Whole-process preparation, five interleaved pairs: least peak RSS and median
+faults/CPU. These are separate from the preparation window above.
 
-Next larger lever: profile the live allocations pinning the post-idle malloc
-arena (about 4.6 MiB resident against 0.63 MiB allocated after source release;
-extra trim was ineffective). Startup native metadata/type storage accounts
-for about 1 MiB of live heap. Establish a CPU-neutral storage change before
-implementation; do not trade preparation CPU for savings below 1 MiB.
-Optional engines and fixed entry templates remain resident for process life.
+| Workload | RSS KiB, main / current | Faults | User+sys ms |
+| --- | --- | --- | --- |
+| print(0) | 28,956 / 31,392 | 1,677 / 1,649 | 12.01 / 12.03 |
+| base.js | 58,888 / 55,132 | 10,072 / 10,144 | 128.59 / 128.60 |
+| typescript.js | 81,012 / 80,964 | 17,364 / 17,375 | 206.37 / 209.69 |
+
+`vs-quickjs.py`, seven runs per binary: page main/current/QuickJS wall medians
+0.162/0.159/0.175 s; RSS 65.0/65.3/35.1 MiB and faults
+11,583/11,605/8,680. Current base/TypeScript preparation wall times are
+0.130/0.210 s versus QuickJS 0.161/0.240 s. No broad RSS/CPU win is claimed.
+
+
+| Matching-profile control | Instructions G, before -> after | Cycles G | Window faults |
+| --- | --- | --- | --- |
+| base.js | 0.8792 -> 0.8790 | 0.4870 -> 0.4887 | 7,160 -> 7,038 |
+| typescript.js | 1.2970 -> 1.2968 | 0.7981 -> 0.8082 | 11,246 -> 11,119 |
+
+Five interleaved whole-process control/candidate pairs: base RSS
+62,212/61,692 KiB, faults 10,051/10,063, user+sys 124.46/126.05 ms;
+TypeScript RSS 84,976/83,780 KiB, faults 17,294/17,098, CPU 203.70/204.32 ms.
+Repeated page: control/current wall 0.161/0.160 s, RSS 66.2/65.3 MiB,
+faults 11,605/11,604. These RSS differences are below the host's 3 MB noise
+threshold. The earlier +2.1–2.2% instruction difference against main is not
+caused by this patch. Only source-index storage reduction is established.
+
+## Remaining Boa inventory and next step
+
+Owned-file `boa_ast`/`boa_parser` occurrences: **87 -> 85**.
+
+| File | Remaining |
+| --- | ---: |
+| src/lazy.rs | 38 |
+| src/function_catalog.rs | 0 |
+| src/function_catalog/boa.rs | 10 |
+| src/lookups.rs | 0 |
+| src/tier0/prepare.rs | 34 |
+| src/tier0/catalog.rs | 1 |
+| src/instruction_facts.rs | 0 |
+| src/oxc_module.rs | 0 |
+| src/script_frontend.rs | 2 |
+| src/syntax_support.rs | 0 |
+
+SourceIndex is parser independent; remaining references implement the legacy
+selector, summary restoration, scope-layout adapter and compatibility parser.
+The existing oxc selector deliberately excludes class/context cases accepted
+by that selector. Replacing it independently would weaken correctness.
+After WP1 removes those callers, delete the compatibility helpers and
+`function_catalog/boa.rs` together. No files outside WP2 ownership changed.
+
+Lane-check Test262 paths: `built-ins/Function/prototype/toString`,
+`language/statements/function`, `language/expressions/class`, `language/eval-code`.

@@ -60,16 +60,17 @@ mod linear_buffers;
 pub mod load_timings;
 mod lookups;
 mod lower;
+mod native_runtime;
 pub mod modules;
 mod musl_math;
 mod musl_math_tables;
 pub mod native_allocator;
 mod numeric_helpers;
+mod numeric_arguments;
 mod numeric_locals;
 mod numeric_returns;
 mod wide_calls;
 mod parallel;
-mod script_frontend;
 mod early_errors;
 mod preparation_memory;
 mod function_catalog;
@@ -114,13 +115,14 @@ pub use host::{
     MICROTASK_BUDGET_EXPORT, RECOMMENDED_STACK_PER_CALL, RunOptions, WASM_STACK_BYTES,
     collector_from_environment, configure_gc_heap, configure_gc_heap_policy, execute, execute_javascript,
     execute_javascript_module,
-    guest_thread_builder, run_cached_program, run_lazy_program, run_lazy_program_with_reclaimer, run_lazy_program_with_reclaimers, run_lazy_program_owned_with_reclaimers, run_page, run_program, run_program_for,
+    guest_thread_builder, run_cached_program, run_native_program, run_native_program_auto, run_lazy_program, run_lazy_program_with_reclaimer, run_lazy_program_with_reclaimers, run_lazy_program_owned_with_reclaimers, run_page, run_program, run_program_for,
     set_max_call_depth, set_microtask_budget, PageScript, runtime_config, with_guest_stack,
 };
 pub use quickjs::{QuickJsBenchmark, benchmark_quickjs};
 pub use stateful::{StateSnapshot, capture_state};
 pub use type_hints::TypeHints;
 pub use parallel::{set_compiler_threads, compiler_threads};
+pub use dynamic::set_eval_tier0;
 
 use anyhow::{Context, Result};
 
@@ -381,23 +383,38 @@ pub fn compile_stateful(source: &str, entries: StatefulEntrypoints<'_>) -> Resul
 /// Compile only the scalar-replaced strict native TypeScript variant.
 /// No comparison variants are built or executed.
 pub fn compile_native(source: &str) -> Result<Artifact> {
+    compile_native_with_link(source, false, None)
+}
+
+/// Strict native compilation against this build's separately cached runtime.
+/// The resulting unit uses the same native IR and representation proofs.
+pub fn compile_native_linked(source: &str) -> Result<Artifact> {
+    compile_native_with_link(source, true, None)
+}
+
+fn compile_native_with_link(
+    source: &str, linked: bool, runtime: Option<units::NativeRuntimeSeed>,
+) -> Result<Artifact> {
     std::thread::scope(|scope| {
         std::thread::Builder::new()
             .name("ferroscript-native".into())
             .stack_size(16 * 1024 * 1024)
-            .spawn_scoped(scope, || {
+            .spawn_scoped(scope, move || {
                 let region = tsrs_core::arena::Region::new(1 << 20);
                 let _scope = region.enter();
-                let checked = frontend::check(source)?;
+                let checked = timings::time("native TypeScript check", || frontend::check(source))?;
                 let mut checker = checked
                     .program
                     .get_type_checker_for_file(&checked.context, checked.file);
-                let program = ir::build(checked.file, &mut checker)?;
+                let program = timings::time("native TypeScript IR", || ir::build(checked.file, &mut checker))?;
                 drop(checker);
-                let program = scalar::replace(&program)?;
-                let mut translator = backend::start("")?;
-                lower::lower(&program, &mut translator)?;
-                backend::finish(translator)
+                let program = timings::time("native scalar replacement", || scalar::replace(&program))?;
+                if linked {
+                    return units::compile_native_unit(&program, runtime);
+                }
+                let mut translator = native_runtime::start(&program)?;
+                lower::lower_native(&program, &mut translator)?;
+                backend::finish_native(translator)
             })?
             .join()
             .unwrap_or_else(|p| std::panic::resume_unwind(p))

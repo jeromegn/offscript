@@ -4,7 +4,6 @@
 //! program as one module.
 use anyhow::{Context, Result, bail, ensure};
 use ferroscript_interner::Interner;
-use boa_parser::{Parser, Source};
 use jawsm::{
     WasmTranslator, async_functions_transformer::AsyncFunctionsTransformer,
     await_keyword_transformer::AwaitKeywordTransformer,
@@ -781,13 +780,13 @@ impl Runtime {
         hook: impl FnMut(&mut WasmTranslator, usize),
     ) -> Result<crate::Artifact> {
         let lazy = if crate::lazy::forced() { Some(crate::lazy::LazyOptions::from_env()?) } else { None };
-        compile_unit(self, sources, hook, false, lazy.as_ref(), false)
+        compile_unit(self, sources, hook, false, lazy.as_ref(), false, None)
     }
 
     /// `compile`, with functions that need not run at load compiled on
     /// their first call (lazy.rs).
     pub fn compile_lazy_program(&self, sources: &[&str], lazy: &crate::lazy::LazyOptions) -> Result<crate::Artifact> {
-        compile_unit(self, sources, |_, _| {}, false, Some(lazy), true)
+        compile_unit(self, sources, |_, _| {}, false, Some(lazy), true, None)
     }
 
     /// A page unit: `scripts` in document order, each with its own top-level
@@ -796,14 +795,14 @@ impl Runtime {
     pub fn compile_page_lazy(&self, scripts: &[&str], lazy: &crate::lazy::LazyOptions) -> Result<crate::Artifact> {
         let mut sources = scripts.to_vec();
         sources.push("__fsDrain();");
-        compile_unit(self, &sources, |_, _| {}, true, Some(lazy), true)
+        compile_unit(self, &sources, |_, _| {}, true, Some(lazy), true, None)
     }
 
     pub fn compile_page(&self, scripts: &[&str]) -> Result<crate::Artifact> {
         let mut sources = scripts.to_vec();
         // The microtask checkpoint after each script.
         sources.push("__fsDrain();");
-        compile_unit(self, &sources, |_, _| {}, true, None, true)
+        compile_unit(self, &sources, |_, _| {}, true, None, true, None)
     }
 }
 
@@ -1016,6 +1015,7 @@ const READ_BODIES: &[&str] = &[
     "new_static_string",
     "fs_call_explicit",
     "ToInt32",
+    "fs_number_int32",
     "add",
     "sub",
     "mul",
@@ -1078,6 +1078,7 @@ fn compile_unit(
     page: bool,
     lazy: Option<&crate::lazy::LazyOptions>,
     minimal: bool,
+    hints: Option<&crate::TypeHints>,
 ) -> Result<crate::Artifact> {
     // An internal empty page bootstrap must not overwrite the user's table.
     if let Some(path) = std::env::var_os("FERROSCRIPT_PROBE_FUNCTIONS")
@@ -1087,7 +1088,7 @@ fn compile_unit(
         let eager = lazy.map(|_| crate::lazy::LazyOptions {
             eager_prefix: sources.len(), ..Default::default()
         });
-        return compile_oxc_unit(runtime, sources, &mut hook, page, eager.as_ref(), Some(&path));
+        return compile_oxc_unit(runtime, sources, &mut hook, page, eager.as_ref(), Some(&path), hints);
     }
     if let Some(policy) = lazy {
         if let Some(artifact) = compile_direct_program(runtime, sources, policy, page, &mut hook, minimal)? { return Ok(artifact); }
@@ -1095,13 +1096,14 @@ fn compile_unit(
     ensure!(!lazy.is_some_and(|policy| policy.tier_threshold.is_some_and(|t| t != 0)), "tiered script preparation attempted native frontend");
     ensure!(runtime.manifest.version == VERSION && runtime.manifest.fingerprint == runtime.fingerprint,
         "stale runtime manifest");
-    compile_oxc_unit(runtime, sources, &mut hook, page, lazy, None)
+    compile_oxc_unit(runtime, sources, &mut hook, page, lazy, None, hints)
 }
 
 /// Eager and ordinary lazy units need no compatibility AST. Retain checked oxc syntax only until
 /// lowering completes; layout collection borrows that same syntax first.
 fn compile_oxc_unit(runtime: &Runtime, sources: &[&str], hook: &mut impl FnMut(&mut WasmTranslator, usize),
-    page: bool, policy: Option<&crate::lazy::LazyOptions>, probe: Option<&std::ffi::OsStr>) -> Result<crate::Artifact> {
+    page: bool, policy: Option<&crate::lazy::LazyOptions>, probe: Option<&std::ffi::OsStr>,
+    hints: Option<&crate::TypeHints>) -> Result<crate::Artifact> {
     let arena = oxc_allocator::Allocator::default();
     let mut scripts = Vec::with_capacity(sources.len());
     for source in sources {
@@ -1133,7 +1135,7 @@ fn compile_oxc_unit(runtime: &Runtime, sources: &[&str], hook: &mut impl FnMut(&
             if let Some(names) = script.static_names.take() {
                 names.for_each(|units, _| {
                     let name = translator.interner.get_or_intern(units);
-                    translator.add_identifier(&boa_ast::expression::Identifier::new(name));
+                    translator.add_identifier_symbol(name);
                 });
             }
         }
@@ -1156,7 +1158,11 @@ fn compile_oxc_unit(runtime: &Runtime, sources: &[&str], hook: &mut impl FnMut(&
             hook(&mut translator, index);
             translator.lazy_script = index as u32;
             translator.oxc_lazy_candidates = native.next().unwrap_or_default();
+            if let Some(hints) = hints.filter(|_| index == 0) {
+                translator.function_hints = crate::type_hints::attach_oxc(&script.program, hints);
+            }
             script.translate(&mut translator, &arena)?;
+            translator.function_hints.clear();
             translator.oxc_lazy_candidates = HashMap::new();
             if page {
                 ensure!(translator.function_stack.len() == 1, "unbalanced top level");
@@ -1169,7 +1175,7 @@ fn compile_oxc_unit(runtime: &Runtime, sources: &[&str], hook: &mut impl FnMut(&
     })?;
     drop(arena);
     let lazy = policy.map(|options| LazyUnit { selection, scripts: facts, options, identities });
-    finish_unit(translator, runtime, runtime.baseline_globals()?, page.then(|| sources.len() - 1), lazy, sources, None)
+    finish_unit(translator, runtime, runtime.baseline_globals()?, page.then(|| sources.len() - 1), lazy, sources, None, false)
 }
 
 struct DirectProgram {
@@ -1257,7 +1263,7 @@ fn compile_direct_program(runtime: &Runtime, sources: &[&str], policy: &crate::l
     let program = crate::lazy::register_verified(program).context("direct program identity collision")?;
     let no_globals = HashSet::new();
     finish_unit(translator, runtime, if minimal { &no_globals } else { runtime.baseline_globals()? }, page.then(|| sources.len() - 1), None,
-        sources, Some(DirectProgram { minimal, directory: at, threshold, program })).map(Some)
+        sources, Some(DirectProgram { minimal, directory: at, threshold, program }), false).map(Some)
 }
 
 /// What lazy compilation of a program unit carries from its translation to
@@ -1384,7 +1390,7 @@ fn unit_passes(
     }
     let mut site_functions = translator.translated_functions.clone();
     if options.optimize_numbers {
-        let (_, typed) = time("numeric locals", || {
+        let (stats, typed) = time("numeric locals", || {
             crate::numeric_locals::optimize(
                 &mut module,
                 &translator.translated_functions,
@@ -1394,6 +1400,12 @@ fn unit_passes(
                 Some(arities),
             )
         })?;
+        if !translator.translated_function_hints.is_empty() && crate::load_timings::enabled() {
+            crate::load_timings::note(&format!(
+                "type hints: hinted_functions={} hinted_instructions={} typed_functions={} typed_calls={}",
+                stats.hinted_functions, stats.hinted_instructions, stats.typed_functions, stats.typed_calls,
+            ));
+        }
         // Typed functions (docs/typescript-hints.md) are translated code too.
         site_functions.extend(typed.into_iter().map(|(_, entry, _)| entry.trim_start_matches('$').to_owned()));
         time("local numeric helpers", || crate::numeric_locals::localize(&mut module));
@@ -1472,11 +1484,12 @@ fn finish_unit(
     mut lazy: Option<LazyUnit<'_>>,
     sources: &[&str],
     direct: Option<DirectProgram>,
+    native: bool,
 ) -> Result<crate::Artifact> {
     let manifest = &runtime.manifest;
     let options = runtime.options;
     let direct_mode = direct.is_some();
-    let minimal = direct.as_ref().is_some_and(|direct| direct.minimal);
+    let minimal = native || direct.as_ref().is_some_and(|direct| direct.minimal);
     let direct_policy = direct.as_ref().map(|d| d.threshold);
     let stubs = std::mem::take(&mut translator.lazy_stubs);
     let tier0_owners = crate::timings::time("tier0 owners", || lazy.as_ref().map_or_else(BTreeMap::new, |lazy| crate::tier0::owners(&mut translator, &stubs, &lazy.selection.tier0_bodies)));
@@ -1492,7 +1505,25 @@ fn finish_unit(
         outer: BTreeMap::new(),
         tier0_owners,
     };
-    let (mut module, site_functions, resolved, early_sources) = if direct_mode && translator.translated_functions.is_empty() {
+    let (mut module, site_functions, resolved, early_sources) = if native {
+        translator.exit_function();
+        let mut module = std::mem::take(&mut translator.module);
+        // Preserve the ordinary unit's entry and import/type ordering exactly.
+        // Cranelift removes this unused local; changing the entry need not be
+        // part of avoiding the general compiler view.
+        let scope_type = T::r#ref("$Scope");
+        let init = module.get_function_mut("init").context("native unit init")?;
+        init.add_local_exact("$scope", scope_type.clone());
+        init.prepend_instructions(vec![
+            W::global_get("$global_scope"),
+            // The runtime import is already (ref null $Scope); the general
+            // unit's type-aware cleanup reduces its cast to this assertion.
+            W::RefAsNonNull,
+            W::local_set("$scope"),
+        ]);
+        crate::native_runtime::unit_passes(&mut module, options)?;
+        (module, Vec::new(), crate::lazy::Resolved::new(), false)
+    } else if direct_mode && translator.translated_functions.is_empty() {
         translator.exit_function();
         // Match the runtime's cached-length String layout. There are only
         // entry calls here; no source function IR exists to transform.
@@ -1613,20 +1644,9 @@ fn finish_unit(
         |name| manifest.globals.get(name).is_some(),
     ) {
         crate::timings::time("global records", || {
-            crate::global_records::run(&mut module, None, &translator.global_lexical_names)
+            crate::global_records::run(&mut module, None, &translator.global_lexical_names, &translator.global_const_names)
         });
     }
-    let tier0_coverage = if let Some(lazy) = &mut lazy {
-        let mut ends: Vec<HashSet<(u32, u32)>> = (0..sources.len()).map(|_| HashSet::new()).collect();
-        for stub in &stubs {
-            let candidate = &lazy.selection.found[stub.candidate as usize];
-            ends[candidate.script as usize].insert((candidate.start, candidate.end));
-        }
-        let first = std::env::var("FERROSCRIPT_TIER_STATS_START").ok().and_then(|value| value.parse().ok()).unwrap_or(0);
-        let last = std::env::var("FERROSCRIPT_TIER_STATS_END").ok().and_then(|value| value.parse().ok()).unwrap_or(u32::MAX);
-        for (coverage, ends) in lazy.selection.tier0_coverage.iter_mut().zip(ends) { coverage.finish(&ends, first, last); }
-        std::mem::take(&mut lazy.selection.tier0_coverage)
-    } else { Vec::new() };
     let tier_policy = direct_policy.or_else(|| lazy.as_ref().and_then(|lazy| lazy.options.tier_threshold));
     let lazy_program = if let Some(direct) = direct { Some(direct.program) } else { match lazy {
         Some(lazy) => Some(crate::timings::time("lazy program", || {
@@ -1767,14 +1787,14 @@ fn finish_unit(
         Some(program) => crate::script_sources::embed(wasm, program.scripts.iter().map(|script| &script.identity)),
         None => crate::script_sources::embed(wasm, translator.source_table.scripts()),
     };
-    crate::tier0::report_wasm(&wasm, &tier0_coverage)?;
+    crate::tier0::report_wasm(&wasm)?;
     if let Some(path) = std::env::var_os("FERROSCRIPT_TIER_CENSUS") {
         let path = std::path::PathBuf::from(path);
         std::fs::write(path.with_extension("wasm"), &wasm)?;
         std::fs::write(path.with_extension("json"), serde_json::to_vec(&serde_json::json!({
             "origins": translator.source_table.function_origins(),
             "scripts": translator.source_table.scripts(),
-            "coverage": tier0_coverage,
+            "coverage": [],
             // Join source ownership/kind with the actual serialized module's
             // helper names. This is diagnostic-only; no mirror survives an
             // ordinary compilation, and source/native counts stay separate.
@@ -1829,12 +1849,12 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     digest.update(format!("ferroscript lazy {VERSION} {} {:03x} {} {}", variant.name(), option_bits(options), lazy.batch_bytes, lazy.min_bytes));
     // Keep the frontend revision separate from shared policy revisions so
     // parallel lanes can invalidate their caches without replacing this tag.
-    digest.update(b" tier0-landed-small-script-3a6697e7-0-v14\0");
+    digest.update(b" tier0-landed-small-script-3a6697e7-0-v17-element-int32\0");
     if let Some(threshold) = lazy.tier_threshold {
-        digest.update(b" tier0-landed-mem-retained-f3296f0c-0-v115\0");
+        digest.update(b" tier0-landed-hints-v2-df1edbc4-0-v124\0");
         digest.update(threshold.to_le_bytes());
     } else {
-        digest.update(b" ordinary-lazy-oxc-full-check-array-targets-v11\0");
+        digest.update(b" ordinary-lazy-oxc-full-check-array-targets-v11-hv2-inline-sites\0");
     }
     if let crate::lazy::BatchPolicy::Adaptive { target_batches, max_bytes } = lazy.batch_policy {
         digest.update(b" adaptive-source-batches-v1\0");
@@ -3521,6 +3541,15 @@ impl Runtime {
         } else { request };
         self.compile_dynamic_tracked(request, true, independent, Some(lazy))
     }
+    pub(crate) fn compile_native_lazy_eval(&self, request: &DynamicRequest) -> std::result::Result<CompiledLazyUnit, DynamicError> {
+        if request.in_with || !request.parameters.is_empty() {
+            return self.compile_dynamic_tracked(request, false, false, None);
+        }
+        let lazy = crate::lazy::LazyOptions::from_env().map_err(|error| DynamicError::Unsupported(error.to_string()))?;
+        self.compile_dynamic_tracked(request, false, false, Some(&crate::lazy::LazyOptions {
+            tier_threshold: None, ..lazy
+        }))
+    }
     pub(crate) fn compile_tiered_eval(&self, request: &DynamicRequest, threshold: u32) -> std::result::Result<CompiledLazyUnit, DynamicError> {
         self.compile_dynamic_tracked(request, false, false, Some(&crate::lazy::LazyOptions {
             tier_threshold: Some(threshold), batch_bytes: 1, ..Default::default()
@@ -3532,11 +3561,8 @@ impl Runtime {
     }
     pub(crate) fn compile_independent_script(&self,request:&DynamicRequest)->std::result::Result<CompiledLazyUnit,DynamicError> {self.compile_dynamic_tracked(request,true,true,None)}
     fn compile_dynamic_tracked(&self,request:&DynamicRequest,track:bool,relocatable:bool,lazy:Option<&crate::lazy::LazyOptions>)->std::result::Result<CompiledLazyUnit,DynamicError> {
-        self.compile_dynamic_tracked_inner(request, track, relocatable, lazy, true)
-    }
-    fn compile_dynamic_tracked_inner(&self,request:&DynamicRequest,track:bool,relocatable:bool,lazy:Option<&crate::lazy::LazyOptions>,shell:bool)->std::result::Result<CompiledLazyUnit,DynamicError> {
         let unsupported = |error: anyhow::Error| DynamicError::Unsupported(format!("{error:#}"));
-        if shell && request.kind == DynamicKind::Script {
+        if request.kind == DynamicKind::Script {
             if let Some(policy) = lazy.filter(|policy| policy.tier_threshold.is_some_and(|threshold| threshold != 0)) {
                 if let Some(unit) = compile_direct_script(self, request, policy, track, relocatable).map_err(|error| {
                     if let Some(syntax) = error.downcast_ref::<crate::tier0::direct::Syntax>() {
@@ -3547,14 +3573,12 @@ impl Runtime {
                 }
             }
         }
-        if shell && request.kind == DynamicKind::Script && lazy.is_some_and(|policy| policy.tier_threshold.is_some_and(|t| t != 0)) {
+        if request.kind == DynamicKind::Script && lazy.is_some_and(|policy| policy.tier_threshold.is_some_and(|t| t != 0)) {
             return Err(DynamicError::Unsupported("tiered script preparation attempted native frontend".into()));
         }
-        // Oxc owns callable evals with closure/literal helpers. The checked catalog decides
-        // which shapes need the general outliner and creation environment.
-        if matches!(request.kind, DynamicKind::Eval | DynamicKind::DirectEval)
-            && lazy.is_some_and(|policy| policy.tier_threshold.is_some_and(|t| t != 0))
-        {
+        // Every eval keeps one checked Oxc owner. Interpreter-ineligible
+        // children use its native lowering with the same caller environment.
+        if matches!(request.kind, DynamicKind::Eval | DynamicKind::DirectEval) {
             let private_names: Vec<_> = request.parameters.split('\n').filter(|name| !name.is_empty()).collect();
             let context = if request.kind == DynamicKind::DirectEval { crate::early_errors::Context {
                 private_names: &private_names,
@@ -3566,68 +3590,25 @@ impl Runtime {
                 no_arguments: request.in_field_initializer,
             } } else { Default::default() };
             let arena = crate::preparation_memory::Arena::new();
-            match crate::oxc_native::Script::prepare_tiered_eval(&arena, &request.body, context) {
-                Ok(Some(script)) if !request.in_with || script.catalog.functions.len() == 1 => {
-                    let text = Text { parsed: &request.body, shown: None };
-                    return compile_dynamic_unit(self, request, Unit::OxcScript(script, &arena), text,
-                        Interner::default(), track, relocatable, lazy).map_err(unsupported);
-                }
-                Err(error) if error.is::<crate::oxc_native::Syntax>() => return Err(DynamicError::Syntax(error.to_string())),
-                // Callable syntax and unsupported caller contexts keep their
-                // existing catalog/outliner, including complete validation.
-                _ => {}
+            let script = if !request.in_with && lazy.is_some_and(|policy| policy.tier_threshold.is_some_and(|t| t != 0)) {
+                crate::oxc_native::Script::prepare_tiered_eval(&arena, &request.body, context)
+            } else if lazy.is_some_and(|policy| policy.tier_threshold.is_none()) {
+                crate::oxc_native::Script::prepare_native_lazy_eval(&arena, &request.body, context)
+            } else {
+                crate::oxc_native::Script::prepare_eval(&arena, &request.body, context)
+            }.map_err(|error| if error.is::<crate::oxc_native::Syntax>() {
+                DynamicError::Syntax(error.to_string())
+            } else { unsupported(error) })?;
+            if let Some(script) = script {
+                // Value-only evals have nothing to defer. Keep the ordinary
+                // unit path instead of allocating lazy bookkeeping for them.
+                let lazy = lazy.filter(|policy| policy.tier_threshold.is_some() || script.catalog.functions.len() > 1);
+                let text = Text { parsed: &request.body, shown: None };
+                return compile_dynamic_unit(self, request, Unit::OxcScript(script, &arena), text,
+                    Interner::default(), track, relocatable, lazy).map_err(unsupported);
             }
-        }
-        if request.kind == DynamicKind::DirectEval {
-            use boa_ast::operations::{ContainsSymbol, all_private_identifiers_valid, contains};
-            let private_names: Vec<_> = request.parameters.split('\n').filter(|name| !name.is_empty()).collect();
-            let context = crate::early_errors::Context {
-                private_names: &private_names,
-                forbid_arguments_var: request.in_parameters,
-                strict: request.strict_caller,
-                new_target: request.has_new_target,
-                super_property: request.in_method,
-                super_call: request.in_derived_constructor,
-                no_arguments: request.in_field_initializer,
-                ..Default::default()
-            };
-            if lazy.is_none() || lazy.is_some_and(|policy| policy.tier_threshold == Some(0)) {
-                let arena = oxc_allocator::Allocator::default();
-                if let Some(script) = crate::oxc_native::Script::prepare_eval(&arena, &request.body, context)
-                    .map_err(|error| if error.is::<crate::oxc_native::Syntax>() { DynamicError::Syntax(error.to_string()) } else { unsupported(error) })? {
-                    let text = Text { parsed: &request.body, shown: None };
-                    return compile_dynamic_unit(self, request, Unit::OxcScript(script, &arena), text,
-                        Interner::default(), track, relocatable, lazy).map_err(unsupported);
-                }
-                // Unsupported caller contexts still need complete contextual
-                // validation before reporting a lowering limitation.
-                crate::early_errors::validate(&request.body, false, context)
-                    .map_err(DynamicError::Syntax)?;
-                return Err(DynamicError::Unsupported("oxc eval needs more of its caller's context".into()));
-            }
-            let eval_catalog = crate::tier0::Catalog::direct_eval(&request.body, context);
-            eval_catalog.validate().map_err(|error| DynamicError::Syntax(error.to_string()))?;
-            let mut interner = Interner::default();
-            let mut parser = Parser::new(Source::from_bytes(&request.body));
-            if request.strict_caller {
-                parser.set_strict();
-            }
-            let mut script = parser
-                .parse_eval(true, &mut interner)
-                .map_err(|error| DynamicError::Unsupported(format!("Boa lowering: {error}")))?;
-            // These need the caller's function or class context, which a
-            // unit does not receive yet.
-            if (contains(&script, ContainsSymbol::NewTarget) && !request.has_new_target)
-                || contains(&script, ContainsSymbol::SuperCall)
-                || !all_private_identifiers_valid(&script, Vec::new())
-            {
-                return Err(DynamicError::Unsupported("eval code needs more of its caller's context".into()));
-            }
-            crate::script_frontend::materialize_scopes(&mut script, &interner, &eval_catalog.functions).map_err(unsupported)?;
-            crate::syntax_support::check_with(&script, &interner, true).map_err(unsupported)?;
-            let text = Text { parsed: &request.body, shown: None };
-            let unit = Unit::PreparedScript(&script, vec![eval_catalog], Default::default());
-            return compile_dynamic_unit(self, request, unit, text, interner, track, relocatable, lazy).map_err(unsupported);
+            crate::early_errors::validate(&request.body, false, context).map_err(DynamicError::Syntax)?;
+            return Err(DynamicError::Unsupported("oxc eval rejected syntax or caller context".into()));
         }
         if request.kind == DynamicKind::Module {
             let text = Text { parsed: &request.body, shown: None };
@@ -3684,28 +3665,7 @@ impl Runtime {
                 .map_err(DynamicError::Syntax)?;
             return Err(DynamicError::Unsupported("oxc dynamic unit rejected syntax".into()));
         }
-        let prepared = {
-            let mut catalogs = crate::timings::time("tier0 whole-script parse/scopes/emission", || vec![
-                if shell { crate::tier0::Catalog::prepare(&source) } else { crate::tier0::Catalog::parse(&source) }
-            ]);
-            catalogs[0].validate().map_err(|error| DynamicError::Syntax(error.to_string()))?;
-            let (mut scripts, interner, elided) = crate::script_frontend::parse_tiered_scripts(&[&source], &mut catalogs, lazy.unwrap())
-                .map_err(|error| DynamicError::Unsupported(error.to_string()))?;
-            (scripts.remove(0), interner, catalogs, elided)
-        };
-        let (script, interner, catalogs, elided) = prepared;
-        crate::timings::time("syntax support", || crate::syntax_support::check_with(&script, &interner, true)).map_err(unsupported)?;
-        // Only indirect eval still uses the compatibility shell. Dynamic
-        // constructors prepare their expression and child plans directly above.
-        debug_assert_eq!(request.kind, DynamicKind::Eval);
-        let text = Text { parsed: &source, shown: None };
-        let unit = Unit::PreparedScript(&script, catalogs, elided);
-        let result = compile_dynamic_unit(self, request, unit, text, interner, track, relocatable, lazy);
-        crate::timings::time("drop parsed source", || drop(script));
-        match result {
-            Err(error) if shell && error.is::<RetryBoa>() => crate::timings::time("tier0 Boa fallback", || self.compile_dynamic_tracked_inner(request, track, relocatable, lazy, false)),
-            result => result.map_err(unsupported),
-        }
+        Err(DynamicError::Unsupported("oxc tiered eval rejected syntax or caller context".into()))
     }
 }
 
@@ -3824,16 +3784,8 @@ const EVAL_ENVIRONMENT: [&str; 4] =
 /// What a dynamic unit lowers: a script, or a module that becomes one.
 enum Unit<'a> {
     OxcScript(crate::oxc_native::Script<'a>, &'a oxc_allocator::Allocator),
-    PreparedScript(&'a boa_ast::Script, Vec<crate::tier0::Catalog>, std::collections::HashSet<jawsm::lazy::BodyKey>),
     OxcModule(&'a dyn Fn(&mut jawsm::WasmTranslator) -> Result<()>, Option<crate::layout::SourceFingerprints>),
 }
-
-#[derive(Debug)]
-struct RetryBoa;
-impl std::fmt::Display for RetryBoa {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("tier0 native shell needs original Boa body") }
-}
-impl std::error::Error for RetryBoa {}
 
 /// The data offsets of a store's canonical names (a request's `names`), kept
 /// on the compiler thread for its next requests: a store's list only grows
@@ -3904,15 +3856,13 @@ fn compile_dynamic_unit(
     }
     // A module's names are data of this unit too, so lower it once the
     // unit's data region and the canonical names are known.
-    let mut catalogs = None;
-    let mut elided = std::collections::HashSet::new();
     let mut native_module = None;
     let mut native_script = None;
     let mut native_names = None;
     let mut fingerprints = None;
     let caller_private = request.kind == DynamicKind::DirectEval && !request.parameters.is_empty();
     let mut inherit_private = false;
-    let script = match unit {
+    match unit {
         Unit::OxcScript(mut script, arena) => {
             inherit_private = caller_private && script.catalog.functions.iter().any(|function| function.direct_eval);
             if crate::layout::active() {
@@ -3920,19 +3870,10 @@ fn compile_dynamic_unit(
             }
             native_names = script.static_names.take();
             native_script = Some((script, arena));
-            None
-        }
-        Unit::PreparedScript(script, prepared, omitted) => {
-            inherit_private = caller_private && prepared.iter().any(|catalog|
-                catalog.functions.functions.iter().any(|function| function.direct_eval));
-            catalogs = Some(prepared);
-            elided = omitted;
-            Some(script)
         }
         Unit::OxcModule(emit, renames) => {
             fingerprints = renames;
             native_module = Some(emit);
-            None
         }
     };
     if inherit_private {
@@ -3958,21 +3899,8 @@ fn compile_dynamic_unit(
     if let Some(names) = native_names {
         time("static name prefix", || names.for_each(|units, _| {
             let name = translator.interner.get_or_intern(units);
-            translator.add_identifier(&boa_ast::expression::Identifier::new(name));
+            translator.add_identifier_symbol(name);
         }));
-    } else if track && request.kind==DynamicKind::Script {
-        let script = script.expect("classic script syntax");
-        time("static name prefix",|| {
-            let mut names = crate::lazy::script_static_names(script,&translator.interner);
-            if let Some(catalogs) = &catalogs && catalogs.iter().any(|catalog| !catalog.predeclared.is_empty()) {
-                names.extend(catalogs.iter().flat_map(|catalog| catalog.predeclared.iter().copied()));
-                names.sort_unstable_by(|a, b| translator.interner.resolve_expect(*a).utf16().cmp(translator.interner.resolve_expect(*b).utf16()));
-                names.dedup();
-            }
-            for name in names {
-                translator.add_identifier(&boa_ast::expression::Identifier::new(name));
-            }
-        });
     }
     if lazy.is_some() { translator.module.unit_lazy_sites = Some(Vec::new()); }
     let mut lazy = lazy.map(|options| {
@@ -3989,10 +3917,16 @@ fn compile_dynamic_unit(
                     translator.oxc_lazy_candidates = time("eval lazy selection", || crate::lazy::oxc::select_eval(
                         &script.catalog, bodies, text.parsed, source_identity, options, &mut translator.interner, &mut selection));
                 }
+            } else if matches!(request.kind, DynamicKind::Eval | DynamicKind::DirectEval)
+                && !request.in_with && request.parameters.is_empty() && options.tier_threshold.is_none() {
+                let source_identity = script.source_identity();
+                identity = Some(source_identity);
+                translator.oxc_lazy_candidates = time("eval native lazy selection", || crate::lazy::oxc::select_dynamic(
+                    &script.program, &script.catalog, text.parsed, source_identity, options, &mut translator.interner, &mut selection));
             } else if matches!(request.kind, DynamicKind::Eval | DynamicKind::DirectEval | DynamicKind::ScopedFunction) {
-                // Ordinary lazy batches cannot reconstruct an eval/with
-                // caller's dynamic scope. The compatibility lowerer kept
-                // these bodies eager too.
+                // Contextual eval and unsupported tiered trees retain
+                // eager bodies. Native lazy selection above only uses
+                // contexts the ordinary selector can preserve.
                 selection.nested.push(false);
             } else {
                 let source_identity = script.source_identity();
@@ -4003,19 +3937,8 @@ fn compile_dynamic_unit(
             let facts = (selection.nested[0] && !script.catalog.bindings.iter().any(|binding| script.catalog.name(binding.name) == "undefined"), selection.nested[0]);
             return LazyUnit { selection, scripts: vec![facts], options, identities: vec![identity] };
         }
-        let script = script.expect("lazy selection uses the script frontend");
-        let mut selection = time("lazy selection", || match catalogs.take() {
-            Some(catalogs) if request.kind != DynamicKind::Script => crate::lazy::select_eval_catalogs(script, text.parsed, &translator.interner, options, catalogs),
-            Some(catalogs) => crate::lazy::select_catalogs(std::slice::from_ref(script), &[text.parsed], &translator.interner, options, catalogs),
-            None => crate::lazy::select(std::slice::from_ref(script), &[text.parsed], &translator.interner, options),
-        });
-        let facts = (jawsm::lazy::undefined_is_constant(script, &translator.interner), selection.nested[0]);
-        translator.lazy_candidates = std::mem::take(&mut selection.candidates);
-        // The static-name prefix above includes deferred bodies too.
-        LazyUnit { selection, scripts: vec![facts], options, identities: vec![None] }
+        unreachable!("modules have no lazy selection")
     });
-    let expected: std::collections::HashSet<_> = elided.iter().map(|key| translator.lazy_candidates.get(key).map(|candidate| candidate.candidate))
-        .collect::<Option<_>>().ok_or(RetryBoa)?;
     translator.tier0_template_context = lazy.as_ref().filter(|lazy| lazy.options.tier_threshold.is_some_and(|t| t != 0)).map(|_| (0, None));
     translator.completion = Some(COMPLETION.into());
     // A scoped function's source is one function expression, evaluated
@@ -4053,18 +3976,13 @@ fn compile_dynamic_unit(
             if let Some(emit) = native_module { emit(&mut translator) }
             else if let Some((mut script, arena)) = native_script { script.translate_showing(&mut translator, arena, text.shown) }
             else {
-                crate::backend::translate_script_showing(&mut translator, script.expect("fallback script syntax"), text.parsed, text.shown)
+                unreachable!("unit has an Oxc script or module")
             }
         })
     });
     translator.oxc_lazy_candidates = HashMap::new();
-    if !expected.is_empty() && (lowered.is_err() || !translator.lazy_blocked.is_empty()
-        || !expected.is_subset(&translator.lazy_stubs.iter().map(|stub| stub.candidate).collect())) {
-        return Err(RetryBoa.into());
-    }
     lowered?;
     let options = runtime.options;
-    translator.lazy_candidates.clear();
     let stubs = std::mem::take(&mut translator.lazy_stubs);
     let tier0_owners = lazy.as_ref().map_or_else(BTreeMap::new, |lazy| crate::tier0::owners(&mut translator, &stubs, &lazy.selection.tier0_bodies));
     let mut tier0 = if let Some(lazy) = &mut lazy {
@@ -4117,16 +4035,6 @@ fn compile_dynamic_unit(
     let lazy_sites = module.unit_lazy_sites.iter().flatten().map(|&at| u32::try_from(at)?.checked_sub(request.data_start).context("lazy site precedes data")).collect::<Result<Vec<_>>>()?;
     lower_tables(&mut module, runtime, request.table_length)?;
     if options.optimize_function_tables { crate::tier0::place_creator_codes(&mut module)?; }
-    let coverage = if std::env::var_os("FERROSCRIPT_TIER_STATS").is_some() {
-        if let Some(lazy) = &mut lazy {
-            let spans = stubs.iter().map(|stub| {
-                let candidate = &lazy.selection.found[stub.candidate as usize];
-                (candidate.start, candidate.end)
-            }).collect();
-            for coverage in &mut lazy.selection.tier0_coverage { coverage.finish(&spans, 0, u32::MAX); }
-            std::mem::take(&mut lazy.selection.tier0_coverage)
-        } else { Vec::new() }
-    } else { Vec::new() };
     let tier_policy = lazy.as_ref().and_then(|lazy| lazy.options.tier_threshold);
     let has_stubs = request.kind == DynamicKind::Script || !stubs.is_empty();
     let (lazy_program, program_sources) = crate::script_sources::transient(|| {
@@ -4160,7 +4068,7 @@ fn compile_dynamic_unit(
         time("local slots", || crate::local_slots::run_final(&mut module));
         time("late cleanup", || crate::late_cleanup::run(&mut module))?;
     }
-    let interpreted_root = if request.kind != DynamicKind::Script && shared {
+    let interpreted_root = if request.kind != DynamicKind::Script && shared && tier_policy.is_some() {
         time("tier0 eval root", || crate::tier0::eval_root(&mut module))?
     } else { None };
     let eval_root = interpreted_root.filter(|_| module.unit_initializers.is_empty()
@@ -4286,7 +4194,7 @@ fn compile_dynamic_unit(
     let mut wasm = if data_only { wasm } else { time("prune binary names", || crate::wasm_names::prune(wasm))? };
     append_data_literal_keys(&mut wasm, &relocations);
     crate::tier0::linked::append(&mut wasm, &module, request.data_start, &names, tier0.as_ref().map(|(at, count, _)| (*at, *count)))?;
-    crate::tier0::report_wasm(&wasm, &coverage)?;
+    crate::tier0::report_wasm(&wasm)?;
     time("drop unit trees", || { drop(module); drop(translator); });
     let dependencies=lookups.map(|lookups| {
         let mut offsets:Vec<_>=lookups.borrow().iter().copied().collect();offsets.sort_unstable();
@@ -4488,7 +4396,7 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
     }
     drop(parsing);
     if crate::oxc_native::stats() {
-        eprintln!("ferroscript-oxc-native: tierups={} oxc={} boa=0", installs.len(), installs.len());
+        eprintln!("ferroscript-oxc-native: tierups={} oxc={}", installs.len(), installs.len());
     }
     // The unit's top level installs each body: a Function whose code it is,
     // created as a closure would be, so the call protocol pass marks it plain
@@ -4729,6 +4637,10 @@ struct Built {
     manifest: std::sync::Arc<Manifest>,
 }
 
+/// A validated runtime image/manifest transferred from automatic native link
+/// selection to its compiler thread. Contains no thread-local instruction IR.
+pub(crate) struct NativeRuntimeSeed(std::sync::Arc<Built>);
+
 /// A temporary borrow of immutable runtime bytes during native compilation.
 /// The shared owner keeps cacheless builds alive without cloning their Wasm.
 enum RuntimeBytes {
@@ -4880,6 +4792,13 @@ pub(crate) fn runtime_metadata(variant: Variant, options: crate::JavascriptOptio
 }
 
 fn runtime_view(variant: Variant, options: crate::JavascriptOptions, keep_wasm: bool) -> Result<std::rc::Rc<Runtime>> {
+    runtime_view_seeded(variant, options, keep_wasm, None)
+}
+
+fn runtime_view_seeded(
+    variant: Variant, options: crate::JavascriptOptions, keep_wasm: bool,
+    seed: Option<NativeRuntimeSeed>,
+) -> Result<std::rc::Rc<Runtime>> {
     let configuration = (variant, option_bits(options));
     let key = (variant, configuration.1, keep_wasm);
     if let Some(runtime) = RUNTIMES.with(|cache| cache.borrow().get(&key).cloned()) {
@@ -4891,6 +4810,7 @@ fn runtime_view(variant: Variant, options: crate::JavascriptOptions, keep_wasm: 
     };
     let mut own = None;
     let shared = slot.get_or_init(|| {
+        if let Some(seed) = seed { return Ok(seed.0); }
         let _building = BUILDING.lock().unwrap_or_else(|error| error.into_inner());
         let (mut runtime, image) = match load(variant, options, keep_wasm) {
             Some(runtime) => runtime,
@@ -5173,6 +5093,128 @@ pub fn cached_program_module(
     Some(module)
 }
 
+/// Strict native TypeScript has a separate source namespace: the same text
+/// compiled in checked-JavaScript mode must never satisfy this lookup. The
+/// executable identity covers the compiler and embedded runtime; the engine
+/// identity covers target/configuration compatibility. Files share the private
+/// unit cache's 512 MiB bound and atomic publication, without retaining Modules
+/// or source text in a process-global cache.
+pub(crate) fn native_program_module(
+    engine: &wasmtime::Engine, source: &str, linked: Option<bool>,
+) -> Result<(wasmtime::Module, Option<wasmtime::Module>)> {
+    let files = FileStore::open();
+    // Hash source/configuration once, even if automatic selection probes both
+    // link modes. No source, Module or readiness decision survives this call.
+    let identity = unit_tokens().map(|(_, current)|
+        (current, format!("{}-{:016x}", sha256(source.as_bytes()), engine_hash(engine))));
+    let name = |linked| identity.as_ref().map(|(current, suffix)| format!(
+        "unit-native-ts-v2-u{VERSION}{current}-{}-{suffix}.cwasm",
+        if linked { "runtime" } else { "whole" }));
+    let cached = |linked| map_native(engine, files.as_ref()?, &name(linked)?);
+    let reused = |module, runtime| {
+        crate::load_timings::note("native TypeScript: mapped from the cache");
+        Ok((module, runtime))
+    };
+    let automatic = linked.is_none();
+    let mut runtime = None;
+    let mut seed = None;
+    let linked = match linked {
+        Some(linked) => linked,
+        None => {
+            if let Some(module) = cached(false) { return reused(module, None); }
+            if let Some(module) = cached(true) {
+                if let Some(runtime) = runtime_id(&module)
+                    .and_then(|id| cached_script_runtime_module(engine, files.as_ref(), &id))
+                { return reused(module, Some(runtime)); }
+                false
+            } else {
+                // Loading metadata is read-only and never builds a missing runtime.
+                // Require mapped compatible code, not just a manifest or an
+                // unrelated precompiled configuration. A linked source hit above
+                // already tried its runtime, so never decode metadata again there.
+                if let Some((metadata, image)) = load(Variant::Script, crate::JavascriptOptions::default(), false) {
+                    runtime = cached_script_runtime_module(engine, files.as_ref(), &metadata.manifest.id);
+                    if runtime.is_some() {
+                        seed = Some(NativeRuntimeSeed(std::sync::Arc::new(Built {
+                            baseline: metadata.shared_baseline, lookups: metadata.lookups,
+                            wasm: image, manifest: metadata.manifest,
+                        })));
+                    }
+                }
+                runtime.is_some()
+            }
+        }
+    };
+    // Automatic selection has already checked this link mode's source cache.
+    if !automatic {
+        if let Some(module) = cached(linked) { return reused(module, None); }
+    }
+    crate::load_timings::note(if linked { "native TypeScript: runtime linking" } else { "native TypeScript: whole linking" });
+    let artifact = crate::timings::time("native TypeScript prepare", || {
+        crate::compile_native_with_link(source, linked, seed)
+    })?;
+    let module = crate::timings::time("Wasmtime compile", || wasmtime::Module::new(engine, &artifact.wasm))
+        .map_err(|error| anyhow::anyhow!("{error:#}"))?;
+    if let (Some(files), Some(name)) = (&files, name(linked)) {
+        if let Ok(bytes) = crate::timings::time("native TypeScript serialize", || module.serialize()) {
+            if bytes.len() as u64 <= NATIVE_LIMIT {
+                let _ = files.write(&name, &bytes);
+                if let Some((owner, current)) = build_tokens() {
+                    files.retire(&owner, &current);
+                }
+            }
+        }
+    }
+    Ok((module, runtime))
+}
+
+/// Probe only native code already present for this exact runtime and engine.
+/// Unlike script_runtime_module this never compiles on a cache miss. The caller
+/// carries a hit into execution rather than mapping the same code twice.
+fn cached_script_runtime_module(
+    engine: &wasmtime::Engine, files: Option<&FileStore>, id: &str,
+) -> Option<wasmtime::Module> {
+    let options = crate::JavascriptOptions::default();
+    if crate::precompiled::available() {
+        if let Some(module) = crate::precompiled::module(engine, &runtime_key(Variant::Script, options, id)) {
+            return Some(module);
+        }
+    }
+    map_native(engine, files?, &precompiled::private_runtime_name(engine, Variant::Script, options, id)?)
+}
+
+/// Lower the proven native IR into an ordinary linked unit. Reusing the same
+/// baseline/partitioner keeps the runtime type, name and global ABI identical
+/// to JavaScript units, including precompiled runtime distributions.
+pub(crate) fn compile_native_unit(
+    program: &crate::ir::Program, seed: Option<NativeRuntimeSeed>,
+) -> Result<crate::Artifact> {
+    let options = crate::JavascriptOptions::default();
+    // Reuse the ordinary per-configuration slot, including its shared native
+    // view across later compiler threads. Only its first initialization may
+    // consume readiness metadata; no extra cache or retention root is added.
+    let runtime = match seed {
+        Some(seed) => runtime_view_seeded(Variant::Script, options, false, Some(seed))?,
+        None => runtime_metadata(Variant::Script, options)?,
+    };
+    if !program.records.iter().any(|record| record.escapes) {
+        if let Some(entry) = &runtime.manifest.entry {
+            let mut module = crate::native_runtime::unit_module();
+            module.add_function(entry.restore());
+            module.freeze_functions();
+            module.shared_data_lookups.push(runtime.compact_names()?);
+            module.data_offset = runtime.manifest.data_end as usize;
+            let mut translator = WasmTranslator::new(Interner::default(), module);
+            crate::lower::lower_native(program, &mut translator)?;
+            return finish_unit(translator, &runtime, &HashSet::new(), None, None, &[], None, true);
+        }
+    }
+    let mut translator = runtime.baseline()?.fork_unit(Interner::default());
+    detach_runtime_bodies(&mut translator.module);
+    crate::lower::lower_native(program, &mut translator)?;
+    finish_unit(translator, &runtime, runtime.baseline_globals()?, None, None, &[], None, false)
+}
+
 /// Prepare fixed tier-0 entry code alongside the shared runtime/engines. This
 /// optional bootstrap performs no source parse and creates no compiler worker.
 pub fn prepare_tier0_entry(engine: &wasmtime::Engine, runtime: &Runtime, full: bool) -> Result<wasmtime::Module> {
@@ -5309,10 +5351,24 @@ pub fn cached_module_for(
 /// executable build. A hit registers the sources for
 /// `Function.prototype.toString` as compiling would.
 pub fn compile_program_cached(sources: &[&str], options: crate::JavascriptOptions) -> Result<crate::Artifact> {
+    compile_program_cached_hinted(sources, options, &crate::TypeHints::default())
+}
+
+/// Compile a checked TypeScript script as a cached linked unit. The hint table
+/// belongs to this source; its complete contents distinguish cached units.
+pub fn compile_script_cached_with_hints(source: &str, options: crate::JavascriptOptions, hints: &crate::TypeHints) -> Result<crate::Artifact> {
+    compile_program_cached_hinted(&[source], options, hints)
+}
+
+fn compile_program_cached_hinted(sources: &[&str], options: crate::JavascriptOptions, hints: &crate::TypeHints) -> Result<crate::Artifact> {
     // A lazily compiled unit (lazy.rs) runs only where it was compiled.
     let store = FileStore::open().filter(|_| !crate::lazy::forced());
     let name = unit_tokens().map(|(_, current)| {
-        format!("unit-v{VERSION}{current}-{:03x}-{}.wasm", option_bits(options), program_key(sources))
+        // Debug covers every hint field in deterministic source order. This
+        // representation is scoped to the executable build by unit_tokens.
+        // Empty hints preserve ordinary JS keys and allocate no extra string.
+        let hint_key = if hints.is_empty() { String::new() } else { format!("-h{}", hints.cache_key()) };
+        format!("unit-v{VERSION}{current}-{:03x}-{}{hint_key}.wasm", option_bits(options), program_key(sources))
     });
     if let (Some(store), Some(name)) = (&store, &name) {
         if let Some(wasm) = store.read(name, NATIVE_LIMIT) {
@@ -5324,7 +5380,7 @@ pub fn compile_program_cached(sources: &[&str], options: crate::JavascriptOption
         }
     }
     let artifact = match sources {
-        [source] => compile_script(source, options)?,
+        [source] => compile_script_with_hints(source, options, hints)?,
         _ => compile_page(sources, options)?,
     };
     if let (Some(store), Some(name)) = (&store, &name) {
@@ -5529,9 +5585,23 @@ fn runtime_module_bytes(
 
 /// Compile a script as a unit against the ordinary runtime.
 pub fn compile_script(source: &str, options: crate::JavascriptOptions) -> Result<crate::Artifact> {
+    compile_script_with_hints(source, options, &crate::TypeHints::default())
+}
+
+/// Compile a linked script with guarded TypeScript hints, without caching it.
+pub fn compile_script_with_hints(source: &str, options: crate::JavascriptOptions, hints: &crate::TypeHints) -> Result<crate::Artifact> {
     on_compiler_thread(|| {
         let runtime = crate::timings::time("runtime", || runtime_metadata(Variant::Script, options))?;
-        crate::timings::time("compile unit", || runtime.compile(&[source, "__fsDrain();"], |_, _| {}))
+        compile_script_in_runtime(&runtime, source, hints)
+    })
+}
+
+fn compile_script_in_runtime(runtime: &Runtime, source: &str, hints: &crate::TypeHints) -> Result<crate::Artifact> {
+    crate::timings::time("compile unit", || {
+        if hints.is_empty() { return runtime.compile(&[source, "__fsDrain();"], |_, _| {}); }
+        // Hints are compilation-local; eager lowering retains all guarded
+        // entries instead of deferring bodies without their side table.
+        compile_unit(runtime, &[source, "__fsDrain();"], |_, _| {}, false, None, false, Some(hints))
     })
 }
 
@@ -5543,10 +5613,20 @@ pub fn compile_script_layout(
     options: crate::JavascriptOptions,
     previous: Option<crate::layout::LayoutRecord>,
 ) -> Result<(crate::Artifact, crate::layout::LayoutRecord)> {
+    compile_script_layout_with_hints(source, options, previous, &crate::TypeHints::default())
+}
+
+/// `compile_script_layout`, also applying guarded TypeScript hints.
+pub fn compile_script_layout_with_hints(
+    source: &str,
+    options: crate::JavascriptOptions,
+    previous: Option<crate::layout::LayoutRecord>,
+    hints: &crate::TypeHints,
+) -> Result<(crate::Artifact, crate::layout::LayoutRecord)> {
     on_compiler_thread(|| {
         let runtime = crate::timings::time("runtime", || runtime_metadata(Variant::Script, options))?;
         crate::layout::session(previous, || {
-            crate::timings::time("compile unit", || runtime.compile(&[source, "__fsDrain();"], |_, _| {}))
+            compile_script_in_runtime(&runtime, source, hints)
         })
     })
 }
@@ -6068,6 +6148,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn native_unit_primitives_match_the_runtime_compiler_view() {
+        on_compiler_thread(|| {
+            let runtime = runtime(Variant::Script, Default::default())?;
+            let baseline = runtime.baseline()?;
+            let primitives = crate::native_runtime::unit_module();
+            for definition in &primitives.types {
+                for name in type_names(definition) {
+                    assert_eq!(primitives.get_type_by_name(&name), baseline.module.get_type_by_name(&name), "{name}");
+                }
+            }
+            for name in ["new_number", "new_static_string"] {
+                assert_eq!(primitives.get_function(name).unwrap().to_string(),
+                    baseline.module.get_function(name).unwrap().to_string(), "{name}");
+            }
+            Ok(())
+        }).unwrap();
+    }
+
+    #[test]
     #[cfg(target_os = "linux")]
     fn executable_identity_and_self_spawn_survive_unlink() {
         const CHILD: &str = "FERROSCRIPT_UNLINKED_EXECUTABLE_TEST";
@@ -6110,7 +6209,7 @@ mod tests {
         let artifact = on_compiler_thread(|| {
             let runtime = runtime(Variant::Script, crate::JavascriptOptions::default())?;
             compile_oxc_unit(&runtime, &[include_str!("../tests/js/oxc-function-probes.js"), "__fsDrain();"],
-                &mut |_, _| {}, false, None, Some(path.as_os_str()))
+                &mut |_, _| {}, false, None, Some(path.as_os_str()), None)
         }).unwrap();
         let output = testing::try_run_unit(&artifact.wasm, None).unwrap();
         let mut seen = std::collections::HashSet::new();
@@ -6611,7 +6710,9 @@ print('later lexical records ok');
                 }
             }
             assert!(imports.contains("table/fs_scalar_code_table"), "scalar lowering must run");
-            for name in ["fs_read_named_property_at", "fs_read_method_at", "set_property_value_at"] {
+            // `object.field + ...` feeds an operator: its cached read is the
+            // split one (src/element_reads.rs).
+            for name in ["fs_property_split_at", "fs_read_method_at", "set_property_value_at"] {
                 assert!(imports.contains(&format!("func/{name}")), "missing cached {name}");
             }
             for name in ["fs_read_named_property", "fs_get_call_property", "set_property_value"] {
@@ -7366,7 +7467,7 @@ print(eval("var local = read(10); local * 2"));"#;
 
     /// Escapes in string literals: hex digits only (`\u+041` is a
     /// SyntaxError, as the grammar's Hex4Digits requires), and literals that
-    /// end an expression in arrays, objects and calls (Boa's shortcut).
+    /// end an expression in arrays, objects and calls (the legacy parser shortcut).
     #[test]
     fn string_escapes_and_literal_values() {
         let script = r#"

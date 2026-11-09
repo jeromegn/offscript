@@ -13,7 +13,25 @@ pub(crate) fn select(
     script: usize, identity: (u64, u32), options: &LazyOptions, interner: &mut Interner,
     selection: &mut Selection,
 ) -> HashMap<u32, OxcLazyCandidate> {
-    let static_scope = !catalog.scopes.iter().any(|scope| scope.dynamic);
+    select_mode(program, catalog, source, script, identity, options, interner, selection, false)
+}
+
+/// Native lazy eval bodies keep all captures in the caller's environment.
+/// The ordinary selector still excludes eval, with, super and class contexts.
+pub(crate) fn select_dynamic(
+    program: &Program<'_>, catalog: &FunctionCatalog, source: &str,
+    identity: (u64, u32), options: &LazyOptions, interner: &mut Interner,
+    selection: &mut Selection,
+) -> HashMap<u32, OxcLazyCandidate> {
+    select_mode(program, catalog, source, 0, identity, options, interner, selection, true)
+}
+
+fn select_mode(
+    program: &Program<'_>, catalog: &FunctionCatalog, source: &str,
+    script: usize, identity: (u64, u32), options: &LazyOptions, interner: &mut Interner,
+    selection: &mut Selection, dynamic: bool,
+) -> HashMap<u32, OxcLazyCandidate> {
+    let static_scope = !dynamic && !catalog.scopes.iter().any(|scope| scope.dynamic);
     selection.nested.push(static_scope);
     if script < options.eager_prefix || options.eager_scripts.as_ref().is_some_and(|scripts| scripts.contains(&script))
         || options.tier_threshold == Some(0) { return HashMap::new(); }
@@ -64,8 +82,9 @@ pub(crate) fn select_eval(
     selection.nested.push(false);
     let mut candidates = HashMap::with_capacity(bodies.len());
     let ranges = options.eager_profile.as_ref().and_then(|profile| profile.ranges(0, source));
-    for (f, leaf) in catalog.functions.iter().skip(1).zip(bodies) {
-        debug_assert_eq!(f.start.byte, leaf.start);
+    for leaf in bodies {
+        let f = &catalog.functions[leaf.function as usize];
+        debug_assert!(leaf.function != 0);
         selection.stats.functions += 1;
         if options.eager_prefix != 0 || options.eager_scripts.as_ref().is_some_and(|s| s.contains(&0))
             || ((f.end.byte - f.start.byte) as usize) < options.min_bytes
@@ -78,6 +97,7 @@ pub(crate) fn select_eval(
         free.sort_unstable();
         free.dedup();
         let kind = if f.kind == Kind::BaseConstructor { LazyKind::BaseConstructor }
+            else if f.kind == Kind::DerivedConstructor { LazyKind::DerivedConstructor }
             else if f.kind == Kind::Arrow { LazyKind::Arrow }
             else if f.method { LazyKind::Method }
             else if leaf.expression { LazyKind::Expression } else { LazyKind::Declaration };

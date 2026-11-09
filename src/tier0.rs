@@ -13,8 +13,6 @@ use std::collections::HashMap;
 use foldhash::{HashMap as FastMap, HashMapExt, HashSet as FastSet, HashSetExt};
 use tarnik_ast::{WatModule, WatFunction, WatInstruction as W, WasmType as T};
 
-mod catalog;
-mod prepare;
 mod stream_scope;
 mod stream_catalog;
 mod stream_emit;
@@ -34,7 +32,6 @@ mod object_env;
 pub(crate) mod expressions;
 pub(crate) mod deferred;
 mod preparse;
-pub(crate) use catalog::{Catalog, Coverage};
 
 /// None leaves tiering disabled. Zero selects the ordinary eager compiler.
 pub fn threshold() -> Result<Option<u32>> {
@@ -454,7 +451,7 @@ impl<'a> Emitter<'a, '_> {
     }
     fn name_index(&mut self, name: &'a str) -> u32 {
         let next = self.body.names.len() as u32;
-        let index = self.name_indices.insert(name, next);
+        let index = self.name_indices.insert(name, next, &self.body.names);
         if index == next { self.body.names.push(name); }
         index
     }
@@ -664,7 +661,7 @@ impl<'a> Emitter<'a, '_> {
         if self.body.scope_keys.iter().enumerate().any(|(slot, &key)| {
             self.body.binding_flags[slot] & 8 != 0 && &self.body.names[key as usize] == name
         }) { return None; }
-        if let Some(key) = self.name_indices.get(name) {
+        if let Some(key) = self.name_indices.get(name, &self.body.names) {
             let own_block = usize::from(self.declarations.contains(&(function.span.end | 0x8000_0000)));
             if self.environments.iter().take(self.environments.len().saturating_sub(own_block)).any(|&index| {
                 self.body.layouts[index].bindings.iter().any(|binding| binding.key == key && binding.flags & 3 != 0)
@@ -2453,7 +2450,7 @@ struct FunctionInput<'a> {
     script: bool,
 }
 pub(crate) struct EvalBody {
-    pub start: u32,
+    pub function: u32,
     pub expression: bool,
     pub body: Body,
 }
@@ -2464,99 +2461,167 @@ pub(crate) fn eval_bodies<'a>(program: &Program<'a>, scopes: &oxc_semantic::Scop
     use oxc_ast_visit::Visit;
     use crate::function_catalog::Kind;
     if catalog.functions.iter().skip(1).any(|f|
-        !matches!(f.kind, Kind::Function | Kind::Arrow | Kind::Method | Kind::Getter | Kind::Setter | Kind::BaseConstructor)
-            || f.asynchronous || f.direct_eval || f.with || f.super_property || f.super_call
-            || f.kind == Kind::Arrow && f.new_target
+        !matches!(f.kind, Kind::Function | Kind::Arrow | Kind::Method | Kind::Getter | Kind::Setter | Kind::BaseConstructor | Kind::DerivedConstructor)
+            || f.asynchronous || f.direct_eval || f.with || f.super_property
+            || f.super_call && f.kind != Kind::DerivedConstructor
             || catalog.scopes[f.scope as usize].in_with) {
         return None;
     }
+    // Class islands currently borrow an ordinary receiver/metadata frame.
+    // Keep lexical new.target owners with class islands on the general path
+    // until those islands can borrow the same lexical cell as child creators.
+    if !catalog.classes.is_empty() && catalog.functions.iter().any(|f| f.kind == Kind::Arrow && f.new_target) {
+        return None;
+    }
     if catalog.functions.len() == 1 { return Some(Vec::new()); }
-    struct Collect<'s> {
-        scopes: &'s oxc_semantic::Scoping,
-        catalog: &'s crate::function_catalog::FunctionCatalog,
-        bodies: Vec<EvalBody>,
-        failed: bool,
-    }
-    impl<'a> Visit<'a> for Collect<'_> {
-        fn visit_variable_declaration(&mut self, variables: &VariableDeclaration<'a>) {
-            // Resource registration belongs to the interpreter's cleanup frame,
-            // not the borrowed native helper's local resource stack.
-            if matches!(variables.kind, VariableDeclarationKind::Using | VariableDeclarationKind::AwaitUsing)
-                && islands::variable_island(variables) {
-                self.failed = true;
-                return;
-            }
-            if !self.failed { oxc_ast_visit::walk::walk_variable_declaration(self, variables); }
-        }
-        fn visit_class(&mut self, class: &Class<'a>) {
-            // Initializer hooks and derived constructors still need contextual
-            // promotion descriptors. Base constructors use the ordinary
-            // constructor bytecode and the class's existing native setup.
-            if class.body.body.iter().any(|element| !matches!(element,
-                ClassElement::MethodDefinition(method)
-                    if (method.kind != MethodDefinitionKind::Constructor || class.heritage.is_none())
-                        && !matches!(method.key, PropertyKey::PrivateIdentifier(_)))) {
-                self.failed = true;
-                return;
-            }
-            if !self.failed { oxc_ast_visit::walk::walk_class(self, class); }
-        }
-        #[inline(never)]
-        fn visit_statement(&mut self, statement: &Statement<'a>) {
-            if !self.failed { oxc_ast_visit::walk::walk_statement(self, statement); }
-        }
-        #[inline(never)]
-        fn visit_expression(&mut self, expression: &Expression<'a>) {
-            if !self.failed { oxc_ast_visit::walk::walk_expression(self, expression); }
-        }
-        #[inline(never)]
-        fn visit_object_property(&mut self, property: &ObjectProperty<'a>) {
-            if self.failed { return; }
-            // Deferred method text includes its already-evaluated key. Keep
-            // caller-context keys on the general path, as ordinary selection does.
-            if property.computed && (property.method || property.kind != PropertyKind::Init)
-                && property.key.as_expression().is_some_and(|key| !deferred::standalone_key(key)) {
-                self.failed = true;
-                return;
-            }
-            oxc_ast_visit::walk::walk_object_property(self, property);
-        }
-        #[inline(never)]
-        fn visit_function(&mut self, function: &Function<'a>, flags: oxc_syntax::scope::ScopeFlags) {
-            if self.failed { return; }
-            let owner = self.catalog.scopes[function.scope_id.get().unwrap().index()].function;
-            let constructor = u8::from(self.catalog.functions[owner as usize].kind == Kind::BaseConstructor);
-            let body = emit_function(function, function.r#type != FunctionType::FunctionDeclaration, self.scopes, self.catalog, constructor, false);
-            // Object methods are keyed by the complete property, including its
-            // computed key/get/set prefix, just like the native closure plan.
-            self.record(self.catalog.functions[owner as usize].start.byte,
-                function.r#type != FunctionType::FunctionDeclaration, body);
-            if !self.failed { oxc_ast_visit::walk::walk_function(self, function, flags); }
-        }
-        #[inline(never)]
-        fn visit_arrow_function_expression(&mut self, function: &ArrowFunctionExpression<'a>) {
-            if self.failed { return; }
-            let body = emit_arrow(function, self.scopes, self.catalog, false);
-            self.record(function.span.start, true, body);
-            if !self.failed { oxc_ast_visit::walk::walk_arrow_function_expression(self, function); }
-        }
-    }
-    impl Collect<'_> {
-        fn record(&mut self, start: u32, expression: bool, body: std::result::Result<Body, &'static str>) {
-            match body {
-                Ok(body) if body.islands.iter().all(|site| matches!(site.1, 0 | 1 | 7 | 12 | 13 | 14))
-                    && body.regexps.is_empty() && body.templates.is_empty() && body.class_sources.is_empty() => {
-                    self.bodies.push(EvalBody { start, expression, body });
-                }
-                _ => self.failed = true,
-            }
-        }
-    }
-    let mut collect = Collect { scopes, catalog, bodies: Vec::with_capacity(catalog.functions.len() - 1), failed: false };
+    let mut collect = EvalBodies { scopes, catalog, bodies: Vec::with_capacity(catalog.functions.len() - 1), failed: false };
     collect.visit_program(program);
     // Every callable must be represented before any IR changes. Outlined
     // children keep their own interpreter body and promotion descriptor.
     (!collect.failed && collect.bodies.len() + 1 == catalog.functions.len()).then_some(collect.bodies)
+}
+
+/// Native eval roots retain independent interpreted function trees. Each
+/// tree is admitted completely; native ancestors and class contexts are never
+/// partially deferred. An unsupported sibling cannot force eager compilation.
+pub(crate) fn eval_tree_bodies<'a>(program: &Program<'a>, scopes: &oxc_semantic::Scoping, catalog: &crate::function_catalog::FunctionCatalog) -> Option<Vec<EvalBody>> {
+    use oxc_ast_visit::Visit;
+    use crate::function_catalog::Kind;
+    if !catalog.functions.iter().skip(1).any(|f| f.parent == Some(0)
+        && matches!(f.kind, Kind::Function | Kind::Arrow | Kind::Method | Kind::Getter | Kind::Setter) && !f.asynchronous && !f.direct_eval
+        && !f.with && !f.super_property && !f.super_call && !catalog.scopes[f.scope as usize].in_with) {
+        return None;
+    }
+    let mut blocked = vec![false; catalog.functions.len()];
+    for index in (1..catalog.functions.len()).rev() {
+        let f = &catalog.functions[index];
+        blocked[index] |= !matches!(f.kind, Kind::Function | Kind::Arrow | Kind::Method | Kind::Getter | Kind::Setter | Kind::BaseConstructor | Kind::DerivedConstructor)
+            || f.asynchronous || f.direct_eval || f.with || f.super_property
+            || f.super_call && f.kind != Kind::DerivedConstructor
+            || !catalog.classes.is_empty() && f.kind == Kind::Arrow && f.new_target
+            || catalog.scopes[f.scope as usize].in_with;
+        if blocked[index] && let Some(parent) = f.parent { blocked[parent as usize] = true; }
+    }
+    struct Roots<'s> {
+        collect: EvalBodies<'s>,
+        blocked: &'s [bool],
+    }
+    impl<'a> Visit<'a> for Roots<'_> {
+        fn visit_class(&mut self, _: &Class<'a>) {}
+        fn visit_arrow_function_expression(&mut self, function: &ArrowFunctionExpression<'a>) {
+            let owner = self.collect.catalog.scopes[function.scope_id.get().unwrap().index()].function;
+            if self.collect.catalog.functions[owner as usize].parent != Some(0) || self.blocked[owner as usize] { return; }
+            let start = self.collect.bodies.len();
+            self.collect.visit_arrow_function_expression(function);
+            if self.collect.failed {
+                self.collect.bodies.truncate(start);
+                self.collect.failed = false;
+            }
+        }
+        fn visit_object_property(&mut self, property: &ObjectProperty<'a>) {
+            if property.computed && (property.method || property.kind != PropertyKind::Init)
+                && property.key.as_expression().is_some_and(|key| !deferred::standalone_key(key)) { return; }
+            oxc_ast_visit::walk::walk_object_property(self, property);
+        }
+        fn visit_function(&mut self, function: &Function<'a>, flags: oxc_syntax::scope::ScopeFlags) {
+            let owner = self.collect.catalog.scopes[function.scope_id.get().unwrap().index()].function;
+            let f = &self.collect.catalog.functions[owner as usize];
+            if f.parent != Some(0) || self.blocked[owner as usize] { return; }
+            let start = self.collect.bodies.len();
+            self.collect.visit_function(function, flags);
+            if self.collect.failed {
+                self.collect.bodies.truncate(start);
+                self.collect.failed = false;
+            }
+        }
+    }
+    let mut roots = Roots { collect: EvalBodies { scopes, catalog, bodies: Vec::new(), failed: false }, blocked: &blocked };
+    roots.visit_program(program);
+    (!roots.collect.bodies.is_empty()).then_some(roots.collect.bodies)
+}
+
+struct EvalBodies<'s> {
+    scopes: &'s oxc_semantic::Scoping,
+    catalog: &'s crate::function_catalog::FunctionCatalog,
+    bodies: Vec<EvalBody>,
+    failed: bool,
+}
+impl<'a> oxc_ast_visit::Visit<'a> for EvalBodies<'_> {
+    fn visit_variable_declaration(&mut self, variables: &VariableDeclaration<'a>) {
+        // Resource registration belongs to the interpreter's cleanup frame,
+        // not the borrowed native helper's local resource stack.
+        if matches!(variables.kind, VariableDeclarationKind::Using | VariableDeclarationKind::AwaitUsing)
+            && islands::variable_island(variables) {
+            self.failed = true;
+            return;
+        }
+        if !self.failed { oxc_ast_visit::walk::walk_variable_declaration(self, variables); }
+    }
+    fn visit_class(&mut self, class: &Class<'a>) {
+        // Initializer hooks and private names still need contextual
+        // promotion descriptors. Constructors without instance elements
+        // use the class's existing native setup in both tiers.
+        if class.body.body.iter().any(|element| !matches!(element,
+            ClassElement::MethodDefinition(method)
+                if !matches!(method.key, PropertyKey::PrivateIdentifier(_)))) {
+            self.failed = true;
+            return;
+        }
+        if !self.failed { oxc_ast_visit::walk::walk_class(self, class); }
+    }
+    #[inline(never)]
+    fn visit_statement(&mut self, statement: &Statement<'a>) {
+        if !self.failed { oxc_ast_visit::walk::walk_statement(self, statement); }
+    }
+    #[inline(never)]
+    fn visit_expression(&mut self, expression: &Expression<'a>) {
+        if !self.failed { oxc_ast_visit::walk::walk_expression(self, expression); }
+    }
+    #[inline(never)]
+    fn visit_object_property(&mut self, property: &ObjectProperty<'a>) {
+        if self.failed { return; }
+        // Deferred method text includes its already-evaluated key. Keep
+        // caller-context keys on the general path, as ordinary selection does.
+        if property.computed && (property.method || property.kind != PropertyKind::Init)
+            && property.key.as_expression().is_some_and(|key| !deferred::standalone_key(key)) {
+            self.failed = true;
+            return;
+        }
+        oxc_ast_visit::walk::walk_object_property(self, property);
+    }
+    #[inline(never)]
+    fn visit_function(&mut self, function: &Function<'a>, flags: oxc_syntax::scope::ScopeFlags) {
+        if self.failed { return; }
+        let owner = self.catalog.scopes[function.scope_id.get().unwrap().index()].function;
+        let constructor = match self.catalog.functions[owner as usize].kind {
+            crate::function_catalog::Kind::BaseConstructor => 1, crate::function_catalog::Kind::DerivedConstructor => 2, _ => 0,
+        };
+        let body = emit_function(function, function.r#type != FunctionType::FunctionDeclaration, self.scopes, self.catalog, constructor, false);
+        // Object methods are keyed by the complete property, including its
+        // computed key/get/set prefix, just like the native closure plan.
+        self.record(owner,
+            function.r#type != FunctionType::FunctionDeclaration, body);
+        if !self.failed { oxc_ast_visit::walk::walk_function(self, function, flags); }
+    }
+    #[inline(never)]
+    fn visit_arrow_function_expression(&mut self, function: &ArrowFunctionExpression<'a>) {
+        if self.failed { return; }
+        let body = emit_arrow(function, self.scopes, self.catalog, false);
+        let owner = self.catalog.scopes[function.scope_id.get().unwrap().index()].function;
+        self.record(owner, true, body);
+        if !self.failed { oxc_ast_visit::walk::walk_arrow_function_expression(self, function); }
+    }
+}
+impl EvalBodies<'_> {
+    fn record(&mut self, function: u32, expression: bool, body: std::result::Result<Body, &'static str>) {
+        match body {
+            Ok(body) if body.islands.iter().all(|site| matches!(site.1, 0 | 1 | 7 | 12 | 13 | 14))
+                && body.regexps.is_empty() && body.templates.is_empty() && body.class_sources.is_empty() => {
+                self.bodies.push(EvalBody { function, expression, body });
+            }
+            _ => self.failed = true,
+        }
+    }
 }
 
 fn emit_function<'a>(f: &'a Function<'a>, expression: bool, scopes: &oxc_semantic::Scoping, fields: &islands::Captures, constructor: u8, plan: bool) -> std::result::Result<Body, &'static str> {
@@ -2954,7 +3019,7 @@ fn emit_body_consuming<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>
         }
     }
     // Hoist all vars before resolving any identifier, including reads before
-    // initialization. No scope/layout conversion is done through Boa's AST.
+    // initialization; scope/layout metadata comes directly from oxc.
     struct Hoist<'e, 'a, 's> {
         emitter: &'e mut Emitter<'a, 's>,
         failed: bool,
@@ -2980,7 +3045,7 @@ fn emit_body_consuming<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>
                 for id in pattern_names(&d.id) {
                     self.failed |= self.emitter.binding(id).is_none();
                     if self.track_vars {
-                        if let Some(symbol) = id.symbol_id.get() { self.vars.push((self.emitter.name_indices.get(id.name.as_str()).unwrap(), symbol)); }
+                        if let Some(symbol) = id.symbol_id.get() { self.vars.push((self.emitter.name_indices.get(id.name.as_str(), &self.emitter.body.names).unwrap(), symbol)); }
                     }
                 }
             }
@@ -3052,7 +3117,7 @@ fn emit_body_consuming<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>
             let parameters: FastSet<_> = emitter.body.scope_keys[..parameter_bindings].iter().copied().collect();
             // The implicit arguments binding is a parameter-environment cell
             // too, although it has no explicit parameter symbol/slot here.
-            let implicit_arguments = if emitter.body.arguments { emitter.name_indices.get("arguments") } else { None };
+            let implicit_arguments = if emitter.body.arguments { emitter.name_indices.get("arguments", &emitter.body.names) } else { None };
             let mut layout = LexicalLayout { bindings: Vec::new(), captured: false };
             let mut keys = FastSet::new();
             for (slot, &key) in emitter.body.scope_keys.iter().enumerate().skip(parameter_bindings) {
@@ -3066,7 +3131,7 @@ fn emit_body_consuming<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>
             for statement in statements {
                 if let Some(f) = statement_function(statement) {
                     let id = f.id.as_ref()?;
-                    vars.push((emitter.name_indices.get(id.name.as_str()).unwrap(), id.symbol_id.get()?));
+                    vars.push((emitter.name_indices.get(id.name.as_str(), &emitter.body.names).unwrap(), id.symbol_id.get()?));
                 }
             }
             for (key, symbol) in vars {
@@ -4232,14 +4297,14 @@ fn wasm_counts(wasm: &[u8]) -> Result<(usize, usize, usize)> {
     }
     Ok((code_bytes, code_functions, data_bytes))
 }
-pub(crate) fn report_wasm(wasm: &[u8], coverage: &[Coverage]) -> Result<()> {
+pub(crate) fn report_wasm(wasm: &[u8]) -> Result<()> {
     if std::env::var_os("FERROSCRIPT_TIER_STATS").is_none() {
         return Ok(());
     }
     let (code_bytes, code_functions, data_bytes) = wasm_counts(wasm)?;
     eprintln!(
         "ferroscript-tier0-coverage: {}",
-        serde_json::json!({"scripts":coverage,"wasm_bytes":wasm.len(),"code_bytes":code_bytes,"code_functions":code_functions,"data_bytes":data_bytes})
+        serde_json::json!({"scripts":[],"wasm_bytes":wasm.len(),"code_bytes":code_bytes,"code_functions":code_functions,"data_bytes":data_bytes})
     );
     Ok(())
 }

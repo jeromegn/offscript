@@ -349,17 +349,6 @@ impl Leaf {
         code[24..28].copy_from_slice(&((at + 36) as u32).to_le_bytes());
     }
 }
-pub(super) fn function<'a>(
-    f: &'a Function<'a>, scopes: &oxc_semantic::Scoping, fields: &islands::Captures,
-    constructor: u8, constructor_fields: bool,
-) -> std::result::Result<Body, &'static str> {
-    function_plan(f, scopes, fields, constructor, constructor_fields).map(PreparedBody::into_body)
-}
-pub(super) fn arrow<'a>(
-    f: &'a ArrowFunctionExpression<'a>, scopes: &oxc_semantic::Scoping, fields: &islands::Captures,
-) -> std::result::Result<Body, &'static str> {
-    arrow_plan(f, scopes, fields).map(PreparedBody::into_body)
-}
 pub(super) fn function_plan<'a>(f: &'a Function<'a>, scopes: &oxc_semantic::Scoping, fields: &islands::Captures, constructor: u8, constructor_fields: bool) -> std::result::Result<PreparedBody, &'static str> {
     function_plan_scoped(f, &super::EmissionScopes::full(scopes, fields), fields, constructor, constructor_fields)
 }
@@ -1021,8 +1010,7 @@ mod tests {
             "function factory(p) { var unused = 1; return () => p; }",
             "function factory(p) { let value = p; const read = () => value; return read; }",
         ] {
-            let mut catalog = Catalog::parse(source);
-            let plan = catalog.take(0, source.len() as u32).unwrap();
+            let plan = crate::tier0::direct::prepared_body(source, 0, source.len() as u32).unwrap();
             assert!(plan.deferred.is_some());
             let body = emit(source, LazyKind::Declaration, false).unwrap();
             let layout = |body: &Body| {
@@ -1044,8 +1032,7 @@ mod tests {
     #[test]
     fn expression_arrow_factories_keep_the_root_scope_plan() {
         for source in ["p => q => p + q", "p => ({ read: () => p, write: x => p = x })"] {
-            let mut catalog = Catalog::parse(source);
-            let plan = catalog.take(0, source.len() as u32).unwrap();
+            let plan = crate::tier0::direct::prepared_body(source, 0, source.len() as u32).unwrap();
             assert!(plan.deferred.is_some());
             let body = emit(source, LazyKind::Arrow, false).unwrap();
             assert_eq!(plan.parameters, body.parameters);
@@ -1056,22 +1043,18 @@ mod tests {
         }
     }
     #[test]
-    fn only_leaf_base_constructors_without_field_hooks_defer() {
-        for (source, deferred) in [
-            ("class Plain { constructor(value) { this.value = value; } }", true),
-            ("class Fields { value = 1; constructor(value) { this.value = value; } }", false),
-            ("class Derived extends Object { constructor(value) { super(); this.value = value; } }", false),
-            ("class Factory { constructor(value) { this.read = () => value; } }", false),
+    fn class_constructors_retain_complete_context() {
+        for (source, constructor) in [
+            ("class Plain { constructor(value) { this.value = value; } }", 1),
+            ("class Fields { value = 1; constructor(value) { this.value = value; } }", 1),
+            ("class Derived extends Object { constructor(value) { super(); this.value = value; } }", 2),
+            ("class Factory { constructor(value) { this.read = () => value; } }", 1),
         ] {
-            let mut catalog = Catalog::parse(source);
             let start = source.find("constructor").unwrap();
-            let plan = catalog.take(start as u32, source.len() as u32 - 2).unwrap();
-            assert_eq!(plan.deferred.is_some(), deferred, "{source}");
-            if deferred {
-                let body = emit(&source[start..source.len() - 2], LazyKind::BaseConstructor, true).unwrap();
-                assert_eq!(body.constructor, 1);
-                assert_eq!(plan.constructor, 1);
-            }
+            let body = crate::tier0::direct::prepared_body(source, start as u32, source.len() as u32 - 2)
+                .expect("constructor bytecode");
+            assert!(body.deferred.is_none(), "constructor context stays complete: {source}");
+            assert_eq!(body.constructor, constructor);
         }
     }
     #[test]
@@ -1101,8 +1084,7 @@ mod tests {
     #[test]
     fn unused_bodies_remain_headers_and_warm_visits_reuse_emission() {
         let source = "function uniqueDeferredProbe(x) { return x * 17 + 923; }";
-        let mut catalog = Catalog::parse(source);
-        let plan = catalog.take(0, source.len() as u32).unwrap();
+        let plan = crate::tier0::direct::prepared_body(source, 0, source.len() as u32).unwrap();
         assert!(plan.deferred.is_some());
         assert_eq!(plan.code.len(), 36);
         let one = cached(source, LazyKind::Declaration, false).unwrap();

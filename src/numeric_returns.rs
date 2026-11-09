@@ -21,12 +21,29 @@ pub(crate) fn install(module: &mut WatModule) {
     call.locals.clear();
     call.locals_counters.clear();
     call.results = vec![T::F64, T::Anyref];
+    call.add_local_exact("$fs_call_result", T::Anyref);
     let mut body: Vec<_> = call
         .params
         .iter()
         .map(|(n, _)| W::local_get(n.as_ref().unwrap()))
         .collect();
-    body.extend([W::call("$fs_call_scalar"), W::call(SPLIT)]);
+    body.extend([
+        W::call("$fs_call_scalar"),
+        W::local_set("$fs_call_result"),
+        // The ordinary JS ABI always materializes private numeric returns
+        // in its adapter (`lower`). Only guarded direct numeric callers can
+        // receive the private marker, and still use split_function below.
+        // Avoid testing that marker on every ordinary dynamic numeric call.
+        W::Identifier(crate::allocator::flat_body(
+            "block $boxed (result (ref $Number))
+               local.get $fs_call_result br_on_cast $boxed anyref (ref $Number)
+               drop
+               f64.const 0 local.get $fs_call_result call $fs_element_other
+               return
+             end
+             struct.get $Number $value ref.null any",
+        )),
+    ]);
     call.set_body(body);
     module.add_function(call);
 }
@@ -102,20 +119,35 @@ fn numeric_box(name: &str) -> Option<&'static str> {
     }
 }
 
+/// The split variant of a pair helper that boxes its result
+/// (`$fs_pair_add_sn_value` -> `$fs_pair_add_sn_split`), when the module has
+/// it: returning its pair through `$fs_return_sum` skips the box.
+fn split_pair(module: &WatModule, name: &str) -> Option<String> {
+    let base = name.strip_prefix("$fs_pair_")?.strip_suffix("_value")?;
+    let split = format!("fs_pair_{base}_split");
+    let function = module.get_function(&split)?;
+    (function.results == [T::F64, T::Anyref]).then(|| format!("${split}"))
+}
+
 /// No try/finally (a saved return could outlive a nested call), raw returns,
 /// tail calls, or suspension. Other returns keep their ordinary JS value.
-fn eligible(list: &[W], found: &mut bool) -> bool {
+fn eligible(module: &WatModule, list: &[W], found: &mut bool) -> bool {
     for (i, w) in list.iter().enumerate() {
-        if matches!(w, W::Try { .. } | W::Identifier(_) | W::ReturnCall(_)) {
+        if matches!(w, W::Try { .. } | W::ReturnCall(_)) {
             return false;
         }
-        if matches!(w, W::Call(n) if numeric_box(n).is_some())
+        if let W::Identifier(text) = w
+            && crate::call_arguments::raw_tokens(text).any(|token| token.starts_with("return"))
+        {
+            return false;
+        }
+        if matches!(w, W::Call(n) if numeric_box(n).is_some() || split_pair(module, n).is_some())
             && list.get(i + 1) == Some(&W::Return)
         {
             *found = true;
         }
         for child in tarnik_ast::rewrite::nested_lists(w) {
-            if !eligible(&child.borrow(), found) {
+            if !eligible(module, &child.borrow(), found) {
                 return false;
             }
         }
@@ -128,26 +160,36 @@ pub(crate) fn available(module: &WatModule, scalar: &str) -> bool {
         return false;
     };
     let mut found = false;
-    function.results == [T::Anyref] && eligible(&function.body.borrow(), &mut found) && found
+    function.results == [T::Anyref] && eligible(module, &function.body.borrow(), &mut found) && found
 }
 
-fn rewrite(list: &tarnik_ast::InstructionsListWrapped, local: bool) {
+fn rewrite(module: &WatModule, list: &tarnik_ast::InstructionsListWrapped, local: bool) {
+    let returned = |name: &str| if local { name.replace("$fs_", "$fs_local_") } else { name.to_owned() };
     let mut list = list.borrow_mut();
-    for i in 0..list.len() {
+    let mut i = 0;
+    while i < list.len() {
         if list.get(i + 1) == Some(&W::Return)
             && let W::Call(name) = &list[i]
-            && let Some(returned) = numeric_box(name)
         {
-            list[i] = W::call(if local {
-                returned.replace("$fs_", "$fs_local_")
-            } else {
-                returned.to_owned()
-            });
+            if let Some(boxed) = numeric_box(name) {
+                list[i] = W::call(returned(boxed));
+            } else if let Some(split) = split_pair(module, name) {
+                list[i] = W::call(split);
+                list.insert(i + 1, W::call(returned("$fs_return_sum")));
+                i += 1;
+            }
         }
         for child in tarnik_ast::rewrite::nested_lists(&list[i]) {
-            rewrite(&child, local);
+            rewrite(module, &child, local);
         }
+        i += 1;
     }
+}
+
+/// Return Numbers from a copy of a scalar body without boxing them, as
+/// `lower` does for the body it moves.
+pub(crate) fn return_numbers(module: &WatModule, function: &WatFunction, local: bool) {
+    rewrite(module, &function.body, local);
 }
 
 pub(crate) fn body_name(scalar: &str) -> String {
@@ -168,10 +210,10 @@ pub(crate) fn lower(
         local_returns(module);
     }
     for scalar in scalars {
-        let original = module.get_function_mut(scalar).unwrap();
-        let mut body = original.clone();
+        let mut body = module.get_function(scalar).unwrap().clone();
         body.name = body_name(scalar).into();
-        rewrite(&body.body, local);
+        rewrite(module, &body.body, local);
+        let original = module.get_function_mut(scalar).unwrap();
         let mut adapter: Vec<_> = original
             .params
             .iter()

@@ -1638,7 +1638,7 @@ def classify_page_symbol(dso, symbol):
             return 'GC'
         if re.search(r'cranelift|regalloc2|wasmtime_cranelift|pulley', symbol):
             return 'Wasmtime compile (inline scripts)'
-        if re.search(r'boa_parser|boa_ast|boa_interner|jawsm|tarnik|wast::|wasm_encoder|ferroscript::(numeric|bindings|hoist|constant|call_arg|'
+        if re.search(r'jawsm|tarnik|wast::|wasm_encoder|ferroscript::(numeric|bindings|hoist|constant|call_arg|'
                      r'string|lookups|function_|generator|async|units|backend|script_sources|type_hints)', symbol):
             return 'our compile (inline scripts)'
         if re.search(r'ferroscript::dynamic|link_names|link_script|deserialize|ModuleRegistry|TypeRegistry|register_module|store_code|'

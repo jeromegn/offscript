@@ -31,10 +31,10 @@ impl WasmTranslator {
     /// Only immediate creation sites belong to this interpreter frame. Their
     /// children reuse the checked metadata and their own tiering candidates.
     #[inline(never)]
-    pub(super) fn outline_oxc_creations<'a>(&mut self, owner: u32, f: &Function<'a, '_>, strict: bool, requests: &[(u8, u32)]) {
+    pub(super) fn outline_oxc_creations<'a>(&mut self, owner: u32, f: &Function<'a, '_>, strict: bool, requests: &[(u8, u32)], lexical_cell: bool) {
         struct Outline<'t> {
             translator: &'t mut WasmTranslator, owner: u32, strict: bool,
-            requests: &'t [(u8, u32)], counts: [u32; 15],
+            requests: &'t [(u8, u32)], counts: [u32; 15], lexical_cell: bool,
         }
         impl Outline<'_> {
             fn site(&mut self, kind: u8) -> Option<(u8, u32)> {
@@ -83,14 +83,14 @@ impl WasmTranslator {
             }
             fn visit_function(&mut self, f: &AstFunction<'a>, _: oxc_syntax::scope::ScopeFlags) {
                 let f = self.alloc(f);
-                self.translator.outline_oxc_child(self.owner, Child::Function(f), self.strict);
+                self.translator.outline_oxc_child(self.owner, Child::Function(f), self.strict, self.lexical_cell);
             }
             fn visit_arrow_function_expression(&mut self, f: &ArrowFunctionExpression<'a>) {
                 let f = self.alloc(f);
-                self.translator.outline_oxc_child(self.owner, Child::Arrow(f), self.strict);
+                self.translator.outline_oxc_child(self.owner, Child::Arrow(f), self.strict, self.lexical_cell);
             }
         }
-        let mut collect = Outline { translator: self, owner, strict, requests, counts: [0; 15] };
+        let mut collect = Outline { translator: self, owner, strict, requests, counts: [0; 15], lexical_cell };
         collect.visit_formal_parameters(f.params);
         if let Some(body) = f.body { collect.visit_function_body(body); }
         if let Some(expression) = f.expression { collect.visit_expression(expression); }
@@ -115,7 +115,6 @@ impl WasmTranslator {
         self.derived_constructor_frames.push(false);
         self.derived_lexical_context_frames.push(false);
         let previous_strict = std::mem::replace(&mut self.strict, strict);
-        let pending = self.pending_body_scope.take();
         let code = match island {
             ClassIsland::Expression(expression) => self.oxc_expression(expression),
             ClassIsland::Declaration(statement) => {
@@ -130,7 +129,6 @@ impl WasmTranslator {
             }
         };
         self.current_function().add_instructions(code);
-        self.pending_body_scope = pending;
         self.strict = previous_strict;
         self.derived_lexical_context_frames.pop();
         self.derived_constructor_frames.pop();
@@ -181,7 +179,7 @@ impl WasmTranslator {
     }
 
     #[inline(never)]
-    fn outline_oxc_child(&mut self, owner: u32, child: Child<'_>, strict: bool) {
+    fn outline_oxc_child(&mut self, owner: u32, child: Child<'_>, strict: bool, lexical_cell: bool) {
         let (native, span, named, declaration) = match child {
             Child::Function(f) => (Function {
                 params: &f.params, body: f.body.as_deref(), expression: None,
@@ -194,6 +192,8 @@ impl WasmTranslator {
             Child::Function(f) if named => f.id.as_ref().map(|id| self.interner.get_or_intern(id.name.as_str())),
             _ => None,
         };
+        let plan = self.oxc_plans[self.oxc_plans.binary_search_by_key(&span.start, |p| p.start).expect("child plan")];
+        let derived_context = native.arrow && lexical_cell && plan.captures_lexical;
         let helper = self.gen_function_name(Some("tier0_create".into()));
         self.translated_functions.push(helper.clone());
         let mut function = WatFunction::new(helper.clone());
@@ -206,13 +206,20 @@ impl WasmTranslator {
         // Borrowing an interpreter frame must remain opaque to scalar/wide
         // Function adapters. The separator also preserves text encoding.
         function.add_instruction(W::Identifier("local.get $parentScope local.set $scope \n".into()));
+        // An ordinary owner's metadata carries new.target. A lexical owner
+        // instead passes its existing cell through the contextual creator ABI.
+        if native.arrow && plan.new_target && !derived_context {
+            function.locals.insert("$new_target".into(), T::Anyref);
+            function.add_instructions(vec![W::local_get("$meta"), W::RefTest(T::NullRef), W::I32Eqz,
+                W::r#if(vec![W::local_get("$meta"), W::ref_cast(T::r#ref("$FunctionMetadata")),
+                    W::struct_get("$FunctionMetadata", "$new_target"), W::local_set("$new_target")], None)]);
+        }
         self.enter_function(function);
         self.enter_lexical_function(false);
         self.derived_constructor_frames.push(false);
-        self.derived_lexical_context_frames.push(false);
+        self.derived_lexical_context_frames.push(derived_context);
         let previous_strict = std::mem::replace(&mut self.strict, strict);
-        let pending = self.pending_body_scope.take();
-        let mut code = self.oxc_closure(&native, span.start, named);
+        let mut code = self.oxc_closure_with_plan(&native, span.start, named, plan);
         // Oxc appends a child body/stub after outlining its own creations.
         let child = self.translated_functions.last().unwrap().clone();
         if let Some(id) = declaration {
@@ -220,13 +227,12 @@ impl WasmTranslator {
             code = self.with_declared_function_name(code, &name);
         }
         self.current_function().add_instructions(code);
-        self.pending_body_scope = pending;
         self.strict = previous_strict;
         self.derived_lexical_context_frames.pop();
         self.derived_constructor_frames.pop();
         self.exit_lexical_function();
         self.exit_function();
         self.tier0_creators.push(Tier0Creator { owner, start: span.start, end: span.end,
-            helper, child, private_name, island: None, derived_context: false });
+            helper, child, private_name, island: None, derived_context });
     }
 }

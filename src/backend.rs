@@ -466,24 +466,6 @@ fn start_scripts_options(
     Ok(translator)
 }
 
-/// `translate_script` for a program's own script whose functions report
-/// `shown` rather than the parsed `source` (see `jawsm::ShownSource`).
-pub(crate) fn translate_script_showing(
-    translator: &mut WasmTranslator,
-    script: &boa_ast::Script,
-    source: &str,
-    shown: Option<jawsm::ShownSource<'_>>,
-) -> Result<()> {
-    let identity = translator
-        .translate_script_showing(script, source, shown)
-        .map_err(|error| anyhow!("JAWSM lowering: {error}"))?;
-    // The translator hashed the text when it had functions to describe.
-    if let Some(identity) = identity {
-        crate::script_sources::register_identified(identity, shown.map_or(source, |shown| shown.text));
-    }
-    Ok(())
-}
-
 /// Match upstream main.rs, followed by the shared legacy-EH compatibility pass.
 pub fn finish(translator: WasmTranslator) -> Result<crate::Artifact> {
     finish_javascript(
@@ -604,7 +586,16 @@ pub(crate) fn finish_with_partition(
     mut partition: Partition<'_>,
     finish: impl FnOnce(&mut tarnik_ast::WatModule) -> Result<()>,
 ) -> Result<crate::Artifact> {
-    finish_partition(translator, options, partition, finish, None)
+    finish_partition(translator, options, partition, finish, None, false)
+}
+
+/// Closed native programs have no translated JS callbacks. Move their module
+/// into finishing and drop unreachable runtime bodies before walking compiler
+/// passes. Escaping records retain the ordinary prelude and finishing path.
+pub(crate) fn finish_native(translator: WasmTranslator) -> Result<crate::Artifact> {
+    let compact = translator.translated_functions.is_empty();
+    finish_partition(translator, crate::JavascriptOptions::UNOPTIMIZED,
+        Partition::Whole, crate::native_runtime::prune, None, compact)
 }
 
 /// Native browser lowering supplies a small WAT fragment after shared passes.
@@ -615,7 +606,7 @@ pub(crate) fn finish_with_wat(
     finish: impl FnOnce(&mut tarnik_ast::WatModule) -> Result<()>,
     mut text: impl FnMut(&mut String) -> Result<()>,
 ) -> Result<crate::Artifact> {
-    finish_partition(translator, options, Partition::Whole, finish, Some(&mut text))
+    finish_partition(translator, options, Partition::Whole, finish, Some(&mut text), false)
 }
 
 fn finish_partition(
@@ -624,6 +615,7 @@ fn finish_partition(
     mut partition: Partition<'_>,
     finish: impl FnOnce(&mut tarnik_ast::WatModule) -> Result<()>,
     mut text_hook: Option<&mut dyn FnMut(&mut String) -> Result<()>>,
+    compact_native: bool,
 ) -> Result<crate::Artifact> {
     translator.exit_function();
     let scope_type = WasmType::Ref("$Scope".into(), Nullable::False);
@@ -635,7 +627,9 @@ fn finish_partition(
         W::local_set("$scope"),
     ]);
     use crate::timings::time;
-    let mut module = time("copy module", || translator.module.clone());
+    let mut module = time("copy module", || if compact_native {
+        std::mem::take(&mut translator.module)
+    } else { translator.module.clone() });
     if options.optimize_lookups && matches!(partition, Partition::Whole) {
         crate::lookups::install_whole_site_paths(&mut module)?;
     }
@@ -643,6 +637,9 @@ fn finish_partition(
     crate::shared_memory::install(&mut module)?;
     crate::linear_buffers::install(&mut module)?;
     crate::realms::install(&mut module, matches!(partition, Partition::Runtime(_)))?;
+    if compact_native {
+        time("native runtime reachability", || crate::native_runtime::prune(&mut module))?;
+    }
     time("hoisting", || HoistingTransformer::new(&mut module).transform());
     let construction_stats = options.optimize_properties.then(|| {
         time("construction", || {
@@ -848,7 +845,7 @@ fn finish_partition(
             .into_iter()
             .collect();
         time("global records", || {
-            crate::global_records::run(&mut module, Some(&program), &translator.global_lexical_names)
+            crate::global_records::run(&mut module, Some(&program), &translator.global_lexical_names, &translator.global_const_names)
         })
     });
     let split_stats = time("function splitting", || crate::function_splitting::split(&mut module))?;

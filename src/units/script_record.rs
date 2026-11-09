@@ -311,6 +311,27 @@ mod tests {
 
     #[test]
     fn fixed_entry_wasm_cache_loads_and_repairs_corruption() {
+        const CHILD: &str = "FERROSCRIPT_FIXED_ENTRY_CACHE_TEST";
+        const TEST: &str = "units::script_record::tests::fixed_entry_wasm_cache_loads_and_repairs_corruption";
+        if std::env::var_os(CHILD).is_none() {
+            // Corruption must not race other tests regenerating this entry or
+            // evicting it from the bounded shared cache. A child also isolates
+            // the process-wide precompiled-package lookup without mutating
+            // environment variables in a multithreaded test process.
+            let root = std::env::current_dir().unwrap().join("target")
+                .join(format!("fixed-entry-cache-{}", std::process::id()));
+            std::fs::create_dir_all(&root).unwrap();
+            let status = std::process::Command::new(crate::units::testing::executable())
+                .args(["--exact", TEST, "--nocapture"])
+                .env(CHILD, "1")
+                .env("FERROSCRIPT_CACHE_DIR", &root)
+                .env_remove("FERROSCRIPT_TEST262_CACHE_DIR")
+                .env("FERROSCRIPT_PRECOMPILED_DIR", root.join("absent-distribution"))
+                .status().unwrap();
+            std::fs::remove_dir_all(&root).unwrap();
+            assert!(status.success(), "isolated fixed-entry cache test failed");
+            return;
+        }
         on_compiler_thread(|| {
             let shared = runtime_metadata(Variant::Script, Default::default())?;
             let fresh = || Runtime {
@@ -322,6 +343,9 @@ mod tests {
                 lookups: Default::default(),
             };
             let first = fresh();
+            #[cfg(unix)]
+            let (files, name) = template_cache(&first).context("isolated writable cache")?;
+            #[cfg(not(unix))]
             let Some((files, name)) = template_cache(&first) else { return Ok(()); };
             let expected = template(&first, 17, 19)?;
             let (loaded, trace) = crate::timings::capture(|| template(&fresh(), 17, 19));
@@ -334,6 +358,9 @@ mod tests {
             assert_eq!(repaired?, expected);
             assert!(trace.iter().any(|row| row.name == "print"), "corrupt entry must be regenerated");
             assert_ne!(files.read(&name, TEMPLATE_LIMIT).unwrap(), invalid);
+            let (loaded, trace) = crate::timings::capture(|| template(&fresh(), 17, 19));
+            assert_eq!(loaded?, expected);
+            assert!(!trace.iter().any(|row| row.name == "print"), "repaired entry must be reusable");
             Ok(())
         }).unwrap();
     }

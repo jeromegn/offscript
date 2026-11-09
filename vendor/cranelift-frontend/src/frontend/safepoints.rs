@@ -1002,6 +1002,12 @@ impl SafepointSpiller {
     /// 3. Uses of needs-stack-map values that have been spilled to a stack slot
     ///    need to be replaced with reloads from the slot.
     fn rewrite(&mut self, func: &mut Function, pointer_type: ir::Type) {
+        // Ferroscript: without a value live across a safepoint, this pass
+        // cannot emit any spills, reloads, stack-map entries or split edges.
+        if self.liveness.live_across_any_safepoint.is_empty() {
+            return;
+        }
+
         // Shared temporary storage for operand and result lists.
         let mut vals: SmallVec<[_; 8]> = Default::default();
 
@@ -1020,19 +1026,24 @@ impl SafepointSpiller {
             // across the whole loop, rather than just at the first use site we
             // see within the loop, which could otherwise lead to incorrect
             // stack slot reuse.
-            vals.extend(
-                self.liveness.live_outs[block_index]
-                    .iter()
-                    .copied()
-                    .filter(|val| self.liveness.live_across_any_safepoint.contains(*val)),
-            );
-            vals.sort_unstable();
-            for val in vals.drain(..) {
-                self.stack_slots.get_or_create_stack_slot(func, val);
+            // Ferroscript: live-out sets are already sorted and unique.
+            // Filtering preserves their order, so neither a scratch copy nor
+            // another sort is needed to keep stack-slot assignment stable.
+            for &val in &self.liveness.live_outs[block_index] {
+                if self.liveness.live_across_any_safepoint.contains(val) {
+                    self.stack_slots.get_or_create_stack_slot(func, val);
+                }
             }
 
             let mut option_inst = func.layout.last_inst(block);
             while let Some(inst) = option_inst {
+                // Ferroscript: visit only the original instructions. Reloads
+                // inserted before `inst` contain only a stack address and a
+                // load; their new values cannot need spilling or reloading.
+                // Looking up the predecessor after rewriting would walk both
+                // inserted instructions again for every rewritten use.
+                option_inst = func.layout.prev_inst(inst);
+
                 // If this instruction defines a needs-stack-map value that is
                 // live across a safepoint, then spill the value to its stack
                 // slot.
@@ -1073,7 +1084,6 @@ impl SafepointSpiller {
                     vals.clear();
                 }
 
-                option_inst = func.layout.prev_inst(inst);
             }
 
             // Spill needs-stack-map values defined by block parameters to their

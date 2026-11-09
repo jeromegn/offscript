@@ -391,6 +391,8 @@ pub(crate) fn mark(
     unit_helpers: bool,
     program: Option<&BTreeSet<String>>,
 ) -> Result<Stats> {
+    // Read by the direct calls below only; nothing needs them afterwards.
+    let slot_names = std::mem::take(&mut module.slot_names);
     let Some(table) = module.function_tables.get(tarnik_ast::NameText::new("$fs_js_code_table")) else {
         return Ok(Stats::default());
     };
@@ -531,7 +533,7 @@ pub(crate) fn mark(
             stats.receivers += 1;
         }
     }
-    stats.direct = crate::timings::time("call protocol: direct calls", || direct_calls(module, &entries, base, &marks, unit_helpers, program, &graph.scalar_functions));
+    stats.direct = crate::timings::time("call protocol: direct calls", || direct_calls(module, &entries, base, &marks, unit_helpers, program, &graph.scalar_functions, &slot_names));
     Ok(stats)
 }
 
@@ -632,6 +634,12 @@ fn binding_name(local: &str) -> Option<i32> {
     rest.split('_').next()?.parse().ok()
 }
 
+/// The name id an entries slot read (`local.get entries; i32.const index;
+/// array.get $EntriesArray`) was resolved to (`WatModule::slot_names`).
+pub(crate) fn slot_name(slots: &[(tarnik_ast::Name, i32, i32)], entries: &str, index: i32) -> Option<i32> {
+    slots.iter().find(|(local, at, _)| *at == index && local.as_str() == entries).map(|(_, _, id)| *id)
+}
+
 const DIRECT_CALLEE: &str = "$fs_direct_callee";
 const DIRECT_RESULT: &str = "$fs_direct_result";
 const DIRECT_NUMBER: &str = "$fs_direct_number";
@@ -651,6 +659,7 @@ fn direct_calls(
     unit_helpers: bool,
     program: Option<&BTreeSet<String>>,
     scalar_functions: &[tarnik_ast::Name],
+    slot_names: &std::collections::HashMap<tarnik_ast::Name, Vec<(tarnik_ast::Name, i32, i32)>>,
 ) -> usize {
     // A unit sees the runtime's helpers through its manifest only.
     if module.get_function("fs_call_scalar").is_none()
@@ -667,6 +676,13 @@ fn direct_calls(
             .map(|(_, scalar)| scalar.clone()).collect()
     } else { BTreeSet::new() };
     let mut numeric_used = BTreeSet::new();
+    // Bodies with an entry for Number arguments, and the slots it takes
+    // unboxed (`numeric_arguments`); the entries sites call.
+    let number_slots: HashMap<String, u8> = targets
+        .values()
+        .filter_map(|(_, scalar)| crate::numeric_arguments::slots(module, scalar).map(|slots| (scalar.clone(), slots)))
+        .collect();
+    let mut number_entries: BTreeSet<(String, bool)> = BTreeSet::new();
     let split_result = crate::numeric_returns::direct_split(base != 0);
     let names: Vec<tarnik_ast::Name> = scalar_functions
         .iter()
@@ -684,6 +700,8 @@ fn direct_calls(
     let mut total = 0;
     for name in names {
         let body = module.get_function(&name).unwrap().body.clone();
+        // Entries slots the bindings pass resolved to a function's name.
+        let slots = slot_names.get(tarnik_ast::NameText::new(name.trim_start_matches("fs_scalar_body_"))).map_or(&[][..], Vec::as_slice);
         let mut callees: HashMap<String, i32> = HashMap::new();
         let mut sites = 0;
         let relocatable=module.unit_table_base.is_some();
@@ -697,6 +715,9 @@ fn direct_calls(
                             id.i32_identity()
                         }
                         [.., W::LocalGet(binding)] => binding_name(binding),
+                        [.., W::LocalGet(entries), W::I32Const(index), W::ArrayGet(ty)] if ty == "$EntriesArray" => {
+                            slot_name(slots, entries, *index)
+                        }
                         _ => None,
                     };
                     match id {
@@ -728,17 +749,36 @@ fn direct_calls(
                             W::struct_get("$Function", "$scope"),
                             W::ref_null_any(),
                         ];
+                        // Every argument the Number entry takes unboxed is
+                        // a local Number boxed here: pass the f64.
+                        let boxed = |operand: &[W]| matches!(operand, [W::LocalGet(_), W::Call(name)] if name == "$fs_box_number");
+                        let numbers = number_slots.get(scalar).copied().filter(|slots| {
+                            (0..4).all(|slot| slots & (1 << slot) == 0 || arguments.get(2 + slot).is_some_and(|operand| boxed(operand)))
+                        });
                         // The operands after the callee and the receiver.
-                        direct.extend(arguments[2..].iter().flat_map(|operand| operand.iter().cloned()));
+                        for (slot, operand) in arguments[2..].iter().enumerate() {
+                            if numbers.is_some_and(|slots| slot < 4 && slots & (1 << slot) != 0) {
+                                direct.push(operand[0].clone());
+                            } else {
+                                direct.extend(operand.iter().cloned());
+                            }
+                        }
+                        let callee = |body: String| match numbers {
+                            Some(_) => format!("${}", crate::numeric_arguments::entry_name(&body)),
+                            None => format!("${body}"),
+                        };
+                        if numbers.is_some() {
+                            number_entries.insert((scalar.clone(), split));
+                        }
                         if split {
                             numeric_used.insert(scalar.clone());
                             direct.extend([
-                                W::call(format!("${}", crate::numeric_returns::body_name(scalar))),
+                                W::call(callee(crate::numeric_returns::body_name(scalar))),
                                 W::call(split_result),
                                 W::local_set(DIRECT_RESULT), W::local_set(DIRECT_NUMBER),
                             ]);
                         } else {
-                            direct.extend([W::call(format!("${scalar}")), W::local_set(DIRECT_RESULT)]);
+                            direct.extend([W::call(callee(scalar.clone())), W::local_set(DIRECT_RESULT)]);
                         }
                         let mut code_list = arguments[0].to_vec();
                         code_list.extend([
@@ -767,17 +807,29 @@ fn direct_calls(
             total += sites;
         }
     }
+    // From the scalar bodies as the sites saw them, before `lower` moves
+    // the numeric-return ones.
+    for (scalar, split) in number_entries {
+        let mut entry = crate::numeric_arguments::build(module, &scalar).expect("planned Number entry");
+        if split {
+            crate::numeric_returns::return_numbers(module, &entry, base != 0);
+            entry.name = crate::numeric_arguments::entry_name(&crate::numeric_returns::body_name(&scalar)).into();
+        }
+        module.add_function(entry);
+    }
     crate::numeric_returns::lower(module, &numeric_used, base != 0);
     total
 }
 
 /// An operand both branches of a direct call site can evaluate (one runs):
 /// a local or a global (pooled constants are), a constant, or a local
-/// Number boxed, which is unobservable.
+/// Number boxed, which is unobservable (hinted bodies box with `struct.new`,
+/// src/constant_numbers.rs).
 fn duplicable(operand: &[W]) -> bool {
     match operand {
         [W::LocalGet(_) | W::GlobalGet(_) | W::RefNull(_) | W::I32Const(_)] => true,
         [W::LocalGet(_), W::Call(name)] => name == "$fs_box_number",
+        [W::LocalGet(_), W::StructNew(name)] => name == "$Number",
         _ => false,
     }
 }

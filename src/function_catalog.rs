@@ -1,7 +1,6 @@
 //! Engine-owned, arena-free script stencil. Parser-specific construction is in
-//! `oxc`; native AST compatibility is in `boa`. IDs are local to one script.
+//! `oxc`. IDs are local to one script.
 //! No source copies, AST pointers, semantic IDs, or interners escape construction.
-pub(crate) mod boa;
 mod oxc;
 pub(crate) use oxc::{StaticNames, StaticNameSet};
 
@@ -276,19 +275,14 @@ mod tests {
     }
 
     #[test]
-    fn native_adapter_matches_strictness_parameters_and_shared_ends() {
+    fn catalog_preserves_strictness_parameters_and_shared_ends() {
         let source = "/*😀*/ function outer() {'use strict'; function inner(a) {return a;} return a => b => a + b;} function shadow(arguments) {return arguments;} class C { method(a) {return a;} }";
         let catalog = FunctionCatalog::parse(source).unwrap();
-        let mut interner = ferroscript_interner::Interner::default();
-        let script = boa_parser::Parser::new(boa_parser::Source::from_bytes(source))
-            .parse_script(&boa_ast::scope::Scope::default(), &mut interner)
-            .unwrap();
-        let report = boa::adapt(&catalog, &script, true);
-        assert_eq!(report.functions, catalog.functions.len() - 1);
-        assert_eq!(report.unmatched_functions, 0);
-        assert_eq!(report.mismatches, 0, "{:?}", report.differences);
-        let fresh = crate::script_frontend::parse_catalog(source, &mut interner, &catalog).unwrap();
-        assert_eq!(fresh, script, "layout assignment must not depend on prior escape analysis");
+        let arrows: Vec<_> = catalog.functions.iter().filter(|f| f.kind == Kind::Arrow).collect();
+        assert_eq!(arrows.len(), 2);
+        assert_eq!(arrows[0].end, arrows[1].end, "concise arrows share their expression end");
+        assert_ne!(arrows[0].parent, arrows[1].parent);
+        assert!(arrows.iter().all(|f| f.strict));
         let inner = catalog
             .functions
             .iter()
@@ -345,7 +339,6 @@ mod tests {
         use std::{
             fs,
             path::{Path, PathBuf},
-            time::Instant,
         };
         fn files(path: &Path, result: &mut Vec<PathBuf>) {
             if path.is_dir() {
@@ -364,11 +357,9 @@ mod tests {
             files(Path::new(path), &mut paths);
         }
         paths.sort();
-        let (mut accepted, mut rejected, mut boa_rejected, mut bytes, mut retained) =
-            (0, 0, 0, 0usize, 0usize);
-        let (mut semantic_ms, mut catalog_ms, mut adapter_ms) = (0.0, 0.0, 0.0);
-        let (mut matched, mut mismatches, mut fallback, mut functions, mut unmatched) =
-            (0, 0, 0, 0, 0);
+        let (mut accepted, mut rejected, mut bytes, mut retained) = (0, 0, 0usize, 0usize);
+        let (mut semantic_ms, mut catalog_ms) = (0.0, 0.0);
+        let (mut bindings, mut functions) = (0, 0);
         for path in paths {
             let source = fs::read_to_string(&path).unwrap();
             let (catalog, timings) = crate::timings::capture(|| FunctionCatalog::parse(&source));
@@ -385,39 +376,22 @@ mod tests {
                     _ => {}
                 }
             }
-            let mut interner = ferroscript_interner::Interner::default();
-            let Ok(script) = boa_parser::Parser::new(boa_parser::Source::from_bytes(&source))
-                .parse_script(&boa_ast::scope::Scope::default(), &mut interner)
-            else {
-                boa_rejected += 1;
-                continue;
-            };
-            let start = Instant::now();
-            let report = boa::adapt(&catalog, &script, true);
-            adapter_ms += start.elapsed().as_secs_f64() * 1000.;
-            println!(
-                "AUDIT {} functions={} unmatched={} bindings={} differences={} fallback={} synthetic={}",
-                path.display(),
-                report.functions,
-                report.unmatched_functions,
-                report.bindings,
-                report.mismatches,
-                report.fallback_scopes,
-                report.synthetic_bindings
-            );
-            println!("SHAPES {} exact={} split={} implicit={}", path.display(), report.exact_scopes, report.split_scopes, report.implicit_scopes);
-            for difference in report.differences {
-                println!("DIFF {} {difference}", path.display());
+            for (id, function) in catalog.functions.iter().enumerate() {
+                assert!(function.parent.is_none_or(|parent| (parent as usize) < id));
+                assert!((function.scope as usize) < catalog.scopes.len());
+                assert!((function.start.byte as usize) <= source.len());
+                assert!((function.end.byte as usize) <= source.len());
+                for capture in &catalog.captures[function.captures.start as usize..function.captures.end as usize] {
+                    assert!(capture.binding().is_none_or(|id| (id as usize) < catalog.bindings.len()));
+                    assert!(capture.scope().is_none_or(|id| (id as usize) < catalog.scopes.len()));
+                }
             }
-            matched += report.bindings;
-            mismatches += report.mismatches;
-            fallback += report.fallback_scopes;
-            functions += report.functions;
-            unmatched += report.unmatched_functions;
+            bindings += catalog.bindings.len();
+            functions += catalog.functions.len();
             accepted += 1;
         }
         println!(
-            "CATALOG files={accepted} invalid={rejected} boa_unsupported={boa_rejected} bytes={bytes} retained_sum={retained} functions={functions} unmatched={unmatched} bindings={matched} differences={mismatches} fallback={fallback} semantic_ms={semantic_ms:.3} catalog_ms={catalog_ms:.3} adapter_ms={adapter_ms:.3} semantic_ms_per_MB={:.3} catalog_ms_per_MB={:.3}",
+            "CATALOG files={accepted} invalid={rejected} bytes={bytes} retained_sum={retained} functions={functions} bindings={bindings} semantic_ms={semantic_ms:.3} catalog_ms={catalog_ms:.3} semantic_ms_per_MB={:.3} catalog_ms_per_MB={:.3}",
             semantic_ms * 1e6 / bytes as f64,
             catalog_ms * 1e6 / bytes as f64
         );
@@ -430,10 +404,6 @@ mod tests {
             std::mem::size_of::<Class>()
         );
         assert!(accepted > 0);
-        assert_eq!(
-            unmatched, 0,
-            "every explicit native function needs a catalog identity"
-        );
-        assert_eq!(fallback, 0, "no environment may retain an analyzer layout");
+
     }
 }

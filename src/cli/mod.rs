@@ -36,7 +36,7 @@ and import.meta work. HTTP programs bundle static, acyclic named imports only.
 Native mode remains single-file.
 Compile emits portable Wasm without executing the program. --link runtime instead
 emits a small module linked against this executable's separately compiled runtime
-(JavaScript scripts only); run links it, but other Ferroscript builds cannot.
+(JavaScript or native TypeScript scripts); run links it, but other Ferroscript builds cannot.
 Run accepts source directly or a previously compiled Ferroscript core Wasm file.
 Run links JavaScript-mode programs (.js, .mjs, .ts --mode js) against this
 executable's cached runtime by default; --link whole compiles them as one module
@@ -70,6 +70,10 @@ String.prototype.normalize and localeCompare.
 --tiered (run, one .js script; experimental) interprets supported straight-line
 functions and compiles them when hot. FERROSCRIPT_TIER_THRESHOLD=0,inf,2 selects
 eager, interpreter-only, or a low threshold. See docs/tiered-execution.md.
+
+--eval-tier0 (run; experimental) interprets eval and Function constructor code
+first and promotes hot functions in the background. Ordinary scripts stay eager.
+FERROSCRIPT_EVAL_TIER0=1 enables the same policy; tier threshold controls apply.
 
 --lazy (run and compile --link runtime, one .js script; experimental) compiles the
 script's top level and the functions that may run at load, and every other
@@ -147,6 +151,7 @@ struct Options {
     /// (docs/lazy-compilation.md); a linked JavaScript script only.
     lazy: bool,
     tiered: bool,
+    eval_tier0: bool,
     heap: u64,
     fuel: Option<u64>,
     microtask_budget: u32,
@@ -185,6 +190,7 @@ impl Options {
             type_hints: true,
             lazy: false,
             tiered: false,
+            eval_tier0: false,
             // Pages are committed as they are touched: a program that never
             // fills the first semi-space keeps the same floor, and one that
             // allocates holds 2 MiB more than at 2 MiB for 1-10% fewer
@@ -317,6 +323,7 @@ impl Options {
                     ensure!(args.next().is_none(), "expected one input file");
                 }
                 "--inline" if command == "run" => result.page.push((value()?.into(), true)),
+                "--eval-tier0" if command == "run" => result.eval_tier0 = true,
                 "--tiered" if command == "run" => { result.tiered = true; result.lazy = true; },
                 "--lazy" if command == "run" || command == "compile" => result.lazy = true,
                 _ if !arg.starts_with('-') && result.input.is_none() && command != "repl" => {
@@ -436,8 +443,8 @@ impl Options {
             "HTTP TypeScript requires --mode js; the native subset does not yet support the HTTP API"
         );
         ensure!(
-            !self.link_runtime || (mode == Mode::Js && self.runtime == Runtime::Script),
-            "--link runtime supports JavaScript-mode scripts; native and HTTP programs link whole"
+            !self.link_runtime || self.runtime == Runtime::Script,
+            "--link runtime supports the script runtime; HTTP programs link whole"
         );
         ensure!(
             (self.regexp_engine.is_none() && self.normalizer.is_none())
@@ -446,7 +453,8 @@ impl Options {
         );
         // run links JavaScript-mode scripts and modules against the cached
         // runtime unless --link says otherwise (or a whole-module option is
-        // given); native TypeScript and HTTP programs always run whole.
+        // given). Native runs use their source-cache path below; portable
+        // native compile still links whole unless explicitly requested.
         let link = self.link_runtime
             || (self.run
                 && !self.link_explicit
@@ -479,7 +487,8 @@ impl Options {
         if mode == Mode::Native {
             let source =
                 fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-            return ferroscript::compile_native(&source).context("native TypeScript compilation (use --mode js explicitly for the broader checked mode)");
+            return if link { ferroscript::compile_native_linked(&source) } else { ferroscript::compile_native(&source) }
+                .context("native TypeScript compilation (use --mode js explicitly for the broader checked mode)");
         }
         let language_of_bundle = if language == Language::Ts {
             ferroscript::modules::Language::TypeScript
@@ -556,7 +565,7 @@ impl Options {
             // run keeps the unit by source hash; compile always compiles.
             if self.run {
                 self.plain_script.set(language == Language::Js);
-                return ferroscript::units::compile_program_cached(&[&javascript], Default::default());
+                return ferroscript::units::compile_script_cached_with_hints(&javascript, Default::default(), &hints);
             }
             // FERROSCRIPT_LAYOUT_OUT=FILE writes the unit's layout record,
             // and FERROSCRIPT_LAYOUT_FROM=FILE numbers the unit like the one
@@ -566,11 +575,11 @@ impl Options {
                     Some(path) => Some(ferroscript::layout::LayoutRecord::decode(&fs::read(&path).with_context(|| format!("reading {}", Path::new(&path).display()))?)?),
                     None => None,
                 };
-                let (artifact, record) = ferroscript::units::compile_script_layout(&javascript, Default::default(), previous)?;
+                let (artifact, record) = ferroscript::units::compile_script_layout_with_hints(&javascript, Default::default(), previous, &hints)?;
                 fs::write(&out, record.encode()?).with_context(|| format!("writing {}", Path::new(&out).display()))?;
                 return Ok(artifact);
             }
-            return ferroscript::units::compile_script(&javascript, Default::default());
+            return ferroscript::units::compile_script_with_hints(&javascript, Default::default(), &hints);
         }
         ferroscript::compile_javascript_with_hints(
             &javascript,
@@ -709,6 +718,7 @@ pub fn run() -> Result<()> {
         return Ok(());
     }
     let options = Options::parse(&command, args.into_iter())?;
+    if options.eval_tier0 { ferroscript::set_eval_tier0(); }
     ferroscript::script_sources::set_embedding(options.embed_source);
     if matches!(command.as_str(), "run" | "repl" | "serve") {
         ferroscript::intl_use_system_locale();
@@ -757,6 +767,23 @@ pub fn run() -> Result<()> {
                     })
                     .collect();
                 ferroscript::run_page(&external, &order, run_options())?;
+                return Ok(());
+            }
+            // Native source gets its own cache domain. Invalid combinations
+            // continue through compile's existing option validation below.
+            if !options.is_wasm() && !options.is_module()
+                && options.language()? == Language::Ts
+                && options.mode.is_none_or(|mode| mode == Mode::Native)
+                && options.runtime == Runtime::Script
+                && options.regexp_engine.is_none() && options.normalizer.is_none()
+            {
+                let path = options.input.as_ref().context("missing input")?;
+                let source = fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+                if options.link_explicit {
+                    ferroscript::run_native_program(&source, options.link_runtime, run_options())
+                } else {
+                    ferroscript::run_native_program_auto(&source, run_options())
+                }.context("native TypeScript compilation/execution (use --mode js explicitly for the broader checked mode)")?;
                 return Ok(());
             }
             // A cached visit: the script's native code is mapped by its text.

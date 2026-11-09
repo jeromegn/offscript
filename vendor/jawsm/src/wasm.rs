@@ -980,6 +980,8 @@ pub fn generate_module() -> WatModule {
         // slots; unknown shapes fall back when full, and ancestors cannot
         // accumulate outside it.
         static mut fs_property_shape_hints: PropertyShapes = [];
+        // Object literal shapes by key sequence (fs_new_literal).
+        static mut fs_literal_shapes: PropertyShapes = [];
         // Holders of deep inherited reads (fs_read_inherited_at): entry i,
         // direct-mapped by site, says that in the watch epoch of its key
         // (12 bytes at fs_holder_cache_offset + 12i: the site, the epoch,
@@ -1331,29 +1333,36 @@ pub fn generate_module() -> WatModule {
             let site: NewSite = site_value as NewSite;
             let constructor: Function = constructor_value as Function;
             if site.constructor != constructor_value { fs_new_site_fill(site, constructor); }
-            let instance: Object = create_object();
-            if !ref_test!(site.fast, null) {
-                instance.own_prototype = site.prototype;
-                return instance;
-            }
-            let record: Nullable<Property> = site.record;
-            let properties: anyref = constructor.properties;
-            if !ref_test!(record, null) && fs_realm_count == 0 && ref_test!(properties, PropertyMap) {
-                let map: Nullable<PropertyMap> = properties as PropertyMap;
-                let slot: i32 = site.slot;
-                if map == site.map && slot < (map as PropertyMap).size {
-                    let entries: PropertyEntriesArray = (map as PropertyMap).entries;
-                    let held: Nullable<Property> = entries[slot];
-                    if held == record {
-                        initialize_instance_prototype(instance, (record as Property).value);
-                        return instance;
+            let prototype: anyref = null;
+            // A single-exit lookup keeps allocation in one machine-code block.
+            while 1 != 0 {
+                if !ref_test!(site.fast, null) {
+                    prototype = site.prototype;
+                    break;
+                }
+                let record: Nullable<Property> = site.record;
+                let properties: anyref = constructor.properties;
+                if !ref_test!(record, null) && fs_realm_count == 0 && ref_test!(properties, PropertyMap) {
+                    let map: Nullable<PropertyMap> = properties as PropertyMap;
+                    let slot: i32 = site.slot;
+                    if map == site.map && slot < (map as PropertyMap).size {
+                        let entries: PropertyEntriesArray = (map as PropertyMap).entries;
+                        let held: Nullable<Property> = entries[slot];
+                        if held == record {
+                            prototype = (record as Property).value;
+                            break;
+                        }
                     }
                 }
+                prototype = fs_constructor_prototype(constructor);
+                // The map changed: find the record again.
+                if !ref_test!(record, null) { fs_new_site_record(site, constructor); }
+                break;
             }
-            initialize_instance_prototype(instance, fs_constructor_prototype(constructor));
-            // The map changed: find the record again.
-            if !ref_test!(record, null) { fs_new_site_record(site, constructor); }
-            return instance;
+            if !is_object(prototype) { prototype = global_object_prototype; }
+            // One allocation after lookup avoids a prototype write barrier and
+            // keeps the receiver out of the lookup's GC root spills.
+            return fs_new_object(prototype, null);
         }
 
         fn fs_current_constructor(meta: anyref) -> anyref {
@@ -10468,13 +10477,24 @@ pub fn generate_module() -> WatModule {
                             if (j as f64) == index { return fs_linear_f64((storage as LinearBytes).address + view.byte_offset + (j << 3)); }
                         }
                     }
+                } else if ref_test!(owner, SharedArrayBufferRecord) {
+                    // A fixed-length view of a SharedArrayBuffer stays in
+                    // bounds: shared buffers never shrink or detach.
+                    if (index >= (0 as f64)) & (index < (view.byte_length >> 3) as f64) {
+                        let k: i32 = index as i32;
+                        if (k as f64) == index {
+                            return f64_from_bits!(fs_shared_op(3, (owner as SharedArrayBufferRecord).base + view.byte_offset + (k << 3), 0 as i64, 0 as i64));
+                        }
+                    }
                 }
             }
             return fs_typedarray_get_f64_fast(view, index);
         }
-        // fs_typedarray_get_f64_slow's fixed-length cases without its type
-        // tests in the wasm! language: src/linear_buffers.rs replaces this
-        // body with one that falls back to it.
+        // fs_typedarray_get_f64_slow's fixed-length cases, including
+        // fs_typedarray_get_f64's, without its type tests in the wasm!
+        // language: src/linear_buffers.rs replaces this body with one that
+        // falls back to it. The runtime's unhinted element paths call it
+        // directly; fs_typedarray_get_f64 stays small for hinted calls.
         fn fs_typedarray_get_f64_fast(view: Uint8ArrayRecord, index: f64) -> f64 {
             return fs_typedarray_get_f64_slow(view, index);
         }
@@ -10536,7 +10556,23 @@ pub fn generate_module() -> WatModule {
                                     return fs_typedarray_bits_number(fs_linear_load(base + i * size, size), flags);
                                 }
                             }
+                        } else if ref_test!(storage, ArrayBufferBytes) {
+                            // A multi-byte view of byte storage (a small
+                            // `new ArrayBuffer`), in bounds of its bytes.
+                            let data: ArrayBufferBytes = storage as ArrayBufferBytes;
+                            let available: i32 = len!(data);
+                            if view.byte_offset <= available && view.byte_length <= available - view.byte_offset {
+                                let width: i32 = fs_uint8array_element_size(view);
+                                if i < view.byte_length / width {
+                                    return fs_typedarray_bits_number(fs_storage_load(data, view.byte_offset + i * width, width), flags);
+                                }
+                            }
                         }
+                    } else if ref_test!(owner, SharedArrayBufferRecord) {
+                        if i < fs_shared_view_length(view) {
+                            return fs_typedarray_bits_number(fs_shared_op(fs_shared_width(flags), (owner as SharedArrayBufferRecord).base + view.byte_offset + i * fs_uint8array_element_size(view), 0 as i64, 0 as i64), flags);
+                        }
+                        return f64::NAN;
                     }
                     let record: ArrayBufferRecord = fs_arraybuffer_record(view.buffer);
                     let length: i32 = fs_uint8array_length_for(view, record);
@@ -10600,6 +10636,15 @@ pub fn generate_module() -> WatModule {
                             if (j as f64) == index { fs_linear_set_f64((storage as LinearBytes).address + view.byte_offset + (j << 3), value); return; }
                         }
                     }
+                } else if ref_test!(owner, SharedArrayBufferRecord) {
+                    // As in fs_typedarray_get_f64: always in bounds.
+                    if (index >= (0 as f64)) & (index < (view.byte_length >> 3) as f64) {
+                        let k: i32 = index as i32;
+                        if (k as f64) == index {
+                            fs_shared_op(7, (owner as SharedArrayBufferRecord).base + view.byte_offset + (k << 3), f64_to_bits!(value), 0 as i64);
+                            return;
+                        }
+                    }
                 }
             }
             fs_typedarray_set_f64_fast(view, index, value);
@@ -10648,7 +10693,23 @@ pub fn generate_module() -> WatModule {
                                     return;
                                 }
                             }
+                        } else if ref_test!(storage, ArrayBufferBytes) {
+                            // As in fs_typedarray_get_f64_slow.
+                            let data: ArrayBufferBytes = storage as ArrayBufferBytes;
+                            let available: i32 = len!(data);
+                            if view.byte_offset <= available && view.byte_length <= available - view.byte_offset {
+                                let width: i32 = fs_uint8array_element_size(view);
+                                if i < view.byte_length / width {
+                                    fs_storage_store(data, view.byte_offset + i * width, width, fs_typedarray_number_bits(value, flags));
+                                    return;
+                                }
+                            }
                         }
+                    } else if ref_test!(owner, SharedArrayBufferRecord) {
+                        if i < fs_shared_view_length(view) {
+                            fs_shared_op(4 + fs_shared_width(flags), (owner as SharedArrayBufferRecord).base + view.byte_offset + i * fs_uint8array_element_size(view), fs_typedarray_number_bits(value, flags), 0 as i64);
+                        }
+                        return;
                     }
                     let record: ArrayBufferRecord = fs_arraybuffer_record(view.buffer);
                     let length: i32 = fs_uint8array_length_for(view, record);
@@ -10670,7 +10731,7 @@ pub fn generate_module() -> WatModule {
                 let typed: anyref = (target as Object).value;
                 if ref_test!(typed, Uint8ArrayRecord) {
                     let view: Uint8ArrayRecord = typed as Uint8ArrayRecord;
-                    if view.length_tracking & 776 == 0 { return fs_typedarray_get_f64(view, index); }
+                    if view.length_tracking & 776 == 0 { return fs_typedarray_get_f64_fast(view, index); }
                 }
             }
             return f64::NAN;
@@ -13240,11 +13301,23 @@ pub fn generate_module() -> WatModule {
 
         // ToInt32 truncates modulo 2^32, including NaN, infinities, and values
         // outside the range of Wasm's trapping float-to-integer conversion.
+        // A Number converts without calling ToNumber (bitwise operators on
+        // Numbers are hot in code like zlib's).
         fn ToInt32(target: anyref) -> i32 {
-            let value: f64 = ToNumber(target).value;
-            // Guard the trapping conversion. Truncate once, then retain the
-            // low 32 bits; all excluded values keep the modulo slow path.
-            if (value >= -9223372036854775808.0) && (value < 9223372036854775808.0) {
+            if ref_test!(target, Number) {
+                return fs_number_int32((target as Number).value);
+            }
+            return fs_number_int32(ToNumber(target).value);
+        }
+
+        // ToInt32 of a Number value; numeric_locals copies this body as the
+        // units' fs_number_to_int32.
+        fn fs_number_int32(value: f64) -> i32 {
+            // The IEEE exponent tests |value| < 2^63 in one integer guard,
+            // also rejecting NaNs and infinities. Truncate once and retain
+            // the low 32 bits. -2^63 takes the modulo path (still zero).
+            let exponent: i32 = ((f64_to_bits!(value) >> (52 as i64)) & (2047 as i64)) as i32;
+            if exponent < 1086 {
                 return value as i64 as i32;
             }
             if (value > -19342813113834066795298816.0) && (value < 19342813113834066795298816.0) {
@@ -16786,6 +16859,12 @@ pub fn generate_module() -> WatModule {
             return fs_call_explicit(bound.target, bound.bound_this, forwarded, null);
         }
 
+        // The generic entry stays identical; the compiler's parallel scalar
+        // table gives this selected subset a vector-free forwarding entry.
+        fn BoundFunction_scalar_invoke(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            return BoundFunction_invoke(scope, this, arguments, meta);
+        }
+
         fn Function_bind(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             if !ref_test!(this, Function) {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("bind target is not callable")));
@@ -16804,7 +16883,15 @@ pub fn generate_module() -> WatModule {
             };
             let bound_scope: Scope = new_scope(null);
             bound_scope.entries = [bound; 1];
-            let result: Function = new_function(bound_scope, BoundFunction_invoke, null);
+            let result: Function = new_function(bound_scope, BoundFunction_scalar_invoke, null);
+            // Wide prefixes always need JSArgs. With no prefix, a target that
+            // observes the call context (notably arguments) already consumes
+            // the incoming array without copying; scalar forwarding would
+            // materialize it again through another dispatcher. Select once at
+            // bind time, using the target's immutable protocol marker.
+            if bound_count > 4 || (bound_count == 0 && target.strict & 32 == 0) {
+                result.func = BoundFunction_invoke;
+            }
             result.builtin = 1 | 8 | 16 | (target.builtin & 2);
             result.own_prototype = target.own_prototype;
             bound.bound_function = result;
@@ -25163,6 +25250,72 @@ pub fn generate_module() -> WatModule {
             return fs_new_object(global_object_prototype, null);
         }
 
+        // An object literal of plain data properties with distinct named keys
+        // (oxc_shaped_literal): `values` in order, the keys k0.. (0 past
+        // the last). Its compact shape comes from a small cache by key
+        // sequence; a shape fixes its keys and attributes, so any cached
+        // shape with exactly these keys, all plain data, is the literal's.
+        fn fs_new_literal(values: PropertyValuesArray, k0: i32, k1: i32, k2: i32, k3: i32, k4: i32, k5: i32) -> Object {
+            let count: i32 = len!(values);
+            if fs_compact_properties_enabled {
+                if len!(fs_literal_shapes) == 0 { fs_literal_shapes = [null; 256]; }
+                let hash: i32 = k0 * 31 + k1;
+                hash = hash * 31 + k2;
+                hash = hash * 31 + k3;
+                hash = hash * 31 + k4;
+                hash = hash * 31 + k5;
+                let at: i32 = (hash ^ (hash >> 8) ^ (hash >> 16)) & 255;
+                let cached: Nullable<PropertyShape> = fs_literal_shapes[at];
+                let shape: Nullable<PropertyShape> = null;
+                if !ref_test!(cached, null) {
+                    let found: PropertyShape = cached as PropertyShape;
+                    if (found.count & 127) == count && ref_test!(found.attributes, null) {
+                        let keys: I32Array = found.keys;
+                        let same: i32 = keys[0] == k0;
+                        if count > 1 { same = same && keys[1] == k1; }
+                        if count > 2 { same = same && keys[2] == k2; }
+                        if count > 3 { same = same && keys[3] == k3; }
+                        if count > 4 { same = same && keys[4] == k4; }
+                        if count > 5 { same = same && keys[5] == k5; }
+                        if same { shape = found; }
+                    }
+                }
+                if ref_test!(shape, null) {
+                    let next: Nullable<PropertyShape> = fs_property_transition(fs_empty_property_shape as PropertyShape, k0);
+                    if count > 1 && !ref_test!(next, null) { next = fs_property_transition(next as PropertyShape, k1); }
+                    if count > 2 && !ref_test!(next, null) { next = fs_property_transition(next as PropertyShape, k2); }
+                    if count > 3 && !ref_test!(next, null) { next = fs_property_transition(next as PropertyShape, k3); }
+                    if count > 4 && !ref_test!(next, null) { next = fs_property_transition(next as PropertyShape, k4); }
+                    if count > 5 && !ref_test!(next, null) { next = fs_property_transition(next as PropertyShape, k5); }
+                    if !ref_test!(next, null) {
+                        fs_literal_shapes[at] = next;
+                        shape = next;
+                    }
+                }
+                if !ref_test!(shape, null) {
+                    return Object {
+                        key_filter: 0,
+                        entries: fs_empty_property_entries,
+                        size: count,
+                        interner: null,
+                        identity: 0,
+                        shape: shape,
+                        values: values,
+                        own_prototype: global_object_prototype,
+                        value: null,
+                    };
+                }
+            }
+            let object: Object = create_object_literal(count);
+            fs_define_literal_named(object, k0, values[0]);
+            if count > 1 { fs_define_literal_named(object, k1, values[1]); }
+            if count > 2 { fs_define_literal_named(object, k2, values[2]); }
+            if count > 3 { fs_define_literal_named(object, k3, values[3]); }
+            if count > 4 { fs_define_literal_named(object, k4, values[4]); }
+            if count > 5 { fs_define_literal_named(object, k5, values[5]); }
+            return object;
+        }
+
         fn create_object_literal(capacity: i32) -> Object {
             let object: Object = fs_new_object(global_object_prototype, null);
             // A literal supplies an upper bound on its own property count.
@@ -25632,11 +25785,15 @@ pub fn generate_module() -> WatModule {
             if ref_test!(arg, null) { return 0; }
             if ref_test!(arg, i31ref) {
                 let immediate: i32 = (arg as i31ref) as i32;
-                return immediate != 0 && immediate != 2;
+                // Only false (0) and null (2) become zero when bit 1 is
+                // cleared. Other private immediates retain their truthiness.
+                return (immediate & -3) != 0;
             }
             if ref_test!(arg, Number) {
                 let number: f64 = (arg as Number).value;
-                return number != 0.0 && number == number;
+                // Ordered comparisons exclude NaN and both signed zeros,
+                // without an unordered != followed by a separate NaN check.
+                return number > 0.0 || number < 0.0;
             }
             if ref_test!(arg, String) {
                 return (arg as String).length != 0;
@@ -25973,11 +26130,23 @@ pub fn generate_module() -> WatModule {
             // Native callees may reuse their JSArgs buffer after returning.
             // Snapshot the references, not the values they point to.
             let length: i32 = len!(arguments);
-            let values: JSArgs = [null; length];
-            // Unmapped objects keep it only for its realm: their callee
-            // property is %ThrowTypeError% of the callee's realm.
+            // Non-defaultable Wasm locals need an initial value; both paths
+            // below replace it before the arguments object can observe it.
+            let values: JSArgs = arguments;
+            if length == 0 {
+                // No element can be mutated in a fixed-length empty buffer.
+                // Index additions materialize each arguments object's map.
+                values = create_arguments_0();
+            } else {
+                values = [null; length];
+                array_copy(JSArgs, JSArgs, values, 0, arguments, 0, length);
+            }
+            // Unmapped objects need only their realm's poison pill, not the
+            // callee closure and its captured environment. This intrinsic is
+            // also a Function of that realm, so lazy property materialization
+            // still switches realms correctly. Mapped objects expose callee.
             let callee: Nullable<Function> = current_function;
-            array_copy(JSArgs, JSArgs, values, 0, arguments, 0, length);
+            if unmapped != 0 { callee = fs_throw_type_error_function; }
             return ArgumentsObject {
                 values: values,
                 // The callee descriptor is uncommon, so defer both its
@@ -26799,8 +26968,11 @@ pub fn generate_module() -> WatModule {
         // global lexical could shadow one or a binding is deleted, and each
         // read validates the entry index against the property's name.
         fn get_variable(scope: Scope, name: i32) -> anyref {
-            if fs_lookup_cache_enabled && !ref_test!(global_scope, null) && !ref_test!(global_this, null) {
-                if scope == (global_scope as Scope) {
+            // Scope parameters are non-null: identity already proves the
+            // global scope exists. Local reads need neither global null check
+            // nor a narrowing cast before taking the ordinary scope walk.
+            if fs_lookup_cache_enabled && (scope as Nullable<Scope>) == global_scope {
+                if !ref_test!(global_this, null) {
                     let set: i32 = (name ^ (name >> 9)) & 255;
                     let way: i32 = fs_global_reads_offset + set * 32;
                     let at: i32 = set * 2;
@@ -31421,7 +31593,7 @@ pub fn generate_module() -> WatModule {
                     // general path, which tells a NaN element from no element.
                     let view: Uint8ArrayRecord = typed as Uint8ArrayRecord;
                     if view.length_tracking & 776 == 0 {
-                        let number: f64 = fs_typedarray_get_f64(view, index);
+                        let number: f64 = fs_typedarray_get_f64_fast(view, index);
                         if number == number { return new_number(number); }
                     }
                     if view.length_tracking & 8 == 0 { return fs_uint8array_get_index(view, index); }
@@ -31459,7 +31631,7 @@ pub fn generate_module() -> WatModule {
                 if ref_test!(typed, Uint8ArrayRecord) {
                     let view: Uint8ArrayRecord = typed as Uint8ArrayRecord;
                     if view.length_tracking & 776 == 0 && ref_test!(value, Number) {
-                        fs_typedarray_set_f64(view, index, (value as Number).value);
+                        fs_typedarray_set_f64_fast(view, index, (value as Number).value);
                         return;
                     }
                     if view.length_tracking & 8 == 0 { fs_uint8array_set_index(view, index, value); return; }
@@ -31740,6 +31912,7 @@ pub fn generate_module() -> WatModule {
         // `target[index] = value` for a Number index and a Number value the
         // compiler holds unboxed (src/numeric_locals.rs): a numeric Array
         // stores it without a box.
+        // src/linear_buffers.rs installs its exact signed-index fast path.
         fn fs_set_numeric_number(target: anyref, index: f64, value: f64) {
             if ref_test!(target, Array) {
                 let array: Array = target as Array;
@@ -31757,6 +31930,15 @@ pub fn generate_module() -> WatModule {
                         }
                     }
                     if fs_numbers_store(array, k, value) { return; }
+                }
+            } else if ref_test!(target, Object) {
+                // A typed array with a non-BigInt kind (not a DataView):
+                // TypedArraySetElement with the Number itself, as
+                // fs_set_numeric_index does for a Number box, without one.
+                let typed: anyref = (target as Object).value;
+                if ref_test!(typed, Uint8ArrayRecord) {
+                    let view: Uint8ArrayRecord = typed as Uint8ArrayRecord;
+                    if view.length_tracking & 776 == 0 { fs_typedarray_set_f64_fast(view, index, value); return; }
                 }
             }
             fs_set_numeric_index(target, index, new_number(value));
@@ -34430,42 +34612,50 @@ pub fn generate_module() -> WatModule {
         // Two Numbers convert without user code; anything else goes through
         // fs_bitwise, which performs ToNumeric in operand order.
         fn fs_bit_and(arg1: anyref, arg2: anyref) -> anyref {
-            if ref_test!(arg1, Number) && ref_test!(arg2, Number) { return new_number((ToInt32(arg1) & ToInt32(arg2)) as f64); }
+            if ref_test!(arg1, Number) && ref_test!(arg2, Number) { return new_number((fs_number_int32((arg1 as Number).value) & fs_number_int32((arg2 as Number).value)) as f64); }
             return fs_bitwise(arg1, arg2, 0);
         }
 
         fn fs_bit_or(arg1: anyref, arg2: anyref) -> anyref {
-            if ref_test!(arg1, Number) && ref_test!(arg2, Number) { return new_number((ToInt32(arg1) | ToInt32(arg2)) as f64); }
+            if ref_test!(arg1, Number) && ref_test!(arg2, Number) {
+                let left: f64 = (arg1 as Number).value;
+                let right: f64 = (arg2 as Number).value;
+                let bits: i32 = fs_number_int32(left);
+                // Both signed zeros convert to int32 zero without entering
+                // the second conversion's range and truncation checks.
+                if right != 0.0 { bits = bits | fs_number_int32(right); }
+                return new_number(bits as f64);
+            }
             return fs_bitwise(arg1, arg2, 1);
         }
 
         fn fs_bit_xor(arg1: anyref, arg2: anyref) -> anyref {
-            if ref_test!(arg1, Number) && ref_test!(arg2, Number) { return new_number((ToInt32(arg1) ^ ToInt32(arg2)) as f64); }
+            if ref_test!(arg1, Number) && ref_test!(arg2, Number) { return new_number((fs_number_int32((arg1 as Number).value) ^ fs_number_int32((arg2 as Number).value)) as f64); }
             return fs_bitwise(arg1, arg2, 2);
         }
 
         fn fs_bit_shl(arg1: anyref, arg2: anyref) -> anyref {
-            if ref_test!(arg1, Number) && ref_test!(arg2, Number) { return new_number((ToInt32(arg1) << (ToInt32(arg2) & 31)) as f64); }
+            if ref_test!(arg1, Number) && ref_test!(arg2, Number) { return new_number((fs_number_int32((arg1 as Number).value) << (fs_number_int32((arg2 as Number).value) & 31)) as f64); }
             return fs_bitwise(arg1, arg2, 3);
         }
 
         fn fs_bit_shr(arg1: anyref, arg2: anyref) -> anyref {
-            if ref_test!(arg1, Number) && ref_test!(arg2, Number) { return new_number((ToInt32(arg1) >> (ToInt32(arg2) & 31)) as f64); }
+            if ref_test!(arg1, Number) && ref_test!(arg2, Number) { return new_number((fs_number_int32((arg1 as Number).value) >> (fs_number_int32((arg2 as Number).value) & 31)) as f64); }
             return fs_bitwise(arg1, arg2, 4);
         }
 
         fn fs_bit_ushr(arg1: anyref, arg2: anyref) -> anyref {
             if ref_test!(arg1, Number) && ref_test!(arg2, Number) {
                 let mask: i64 = ((1 as i64) << (32 as i64)) - (1 as i64);
-                let unsigned: i64 = (ToInt32(arg1) as i64) & mask;
-                let count: i64 = (ToInt32(arg2) & 31) as i64;
+                let unsigned: i64 = (fs_number_int32((arg1 as Number).value) as i64) & mask;
+                let count: i64 = (fs_number_int32((arg2 as Number).value) & 31) as i64;
                 return new_number((unsigned >> count) as f64);
             }
             return fs_bitwise(arg1, arg2, 5);
         }
 
         fn fs_bit_not(arg1: anyref) -> anyref {
-            if ref_test!(arg1, Number) { return new_number((ToInt32(arg1) ^ -1) as f64); }
+            if ref_test!(arg1, Number) { return new_number((fs_number_int32((arg1 as Number).value) ^ -1) as f64); }
             let numeric: anyref = ToNumeric(arg1);
             if ref_test!(numeric, BigInt) { return fs_bigint_not(numeric as BigInt); }
             return new_number((ToInt32(numeric) ^ -1) as f64);
@@ -35957,27 +36147,13 @@ pub fn generate_module() -> WatModule {
         fn Number_lessThan(x: Number, y: Number) -> i32 {
             // Internal three-way result: -1 is unordered (the spec's undefined).
             // Negating false would incorrectly make NaN <= x and NaN >= x true.
-            if is_nan(x) || is_nan(y) {
+            let left: f64 = x.value;
+            let right: f64 = y.value;
+            if left != left || right != right {
                 return -1;
             }
-
-            if x.value == f64::INFINITY {
-                return 0;
-            }
-
-            if y.value == f64::INFINITY {
-                return 1;
-            }
-
-            if y.value == f64::NEG_INFINITY {
-                return 0;
-            }
-
-            if x.value == f64::NEG_INFINITY {
-                return 1;
-            }
-
-            return x.value < y.value;
+            // IEEE comparison already orders both infinities and signed zero.
+            return left < right;
         }
 
         fn less_than_or_equal(arg1: anyref, arg2: anyref) -> i31ref {

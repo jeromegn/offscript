@@ -25,6 +25,7 @@
 use crate::name_collections::{NameMap, NameSet};
 use tarnik_ast::Name;
 use std::{
+    borrow::Cow,
     cell::RefCell,
     collections::{BTreeMap, BTreeSet, HashMap},
     rc::Rc,
@@ -56,6 +57,8 @@ pub(crate) struct Stats {
     pub direct: usize,
     /// Functions given a typed entry from TypeScript parameter hints.
     pub hinted_functions: usize,
+    /// Pair helper calls of hinted bodies replaced by inline fast paths.
+    pub inline_pair_calls: usize,
     /// Instructions those typed entries copied.
     pub hinted_instructions: usize,
     /// Of those, separate functions in the typed-call ABI.
@@ -65,6 +68,10 @@ pub(crate) struct Stats {
     /// Element reads and writes of hinted typed arrays done unboxed.
     pub element_accesses: usize,
 }
+
+// Most producer groups stay unchanged during analysis and rewriting. Borrow
+// their source instruction until a numeric consumer actually changes it.
+type Group<'a> = Cow<'a, [W]>;
 
 #[derive(Clone, Copy)]
 struct Value {
@@ -91,8 +98,8 @@ struct Value {
     /// An i32 known to be 1: a type test of a proven Number, or a local
     /// just set to one.
     known_true: bool,
-    /// A dynamic arithmetic result (`$add`, `$sub` or `$mul` of values not
-    /// all proven Numbers): a Number, String or BigInt.
+    /// A dynamic arithmetic result (`$add`, `$sub`, `$mul` or `$div` of
+    /// values not all proven Numbers): a Number, String or BigInt.
     arithmetic: bool,
     /// A read of a pair local, which an arithmetic consumer takes unboxed.
     pair: bool,
@@ -232,6 +239,8 @@ struct Pass<'a> {
     /// Pass proven Number arguments unboxed through the typed-call ABI
     /// (a strict caller in a program with type hints).
     typed_calls: bool,
+    /// Callee provenance is used by typed calls or numeric-return helpers.
+    track_callees: bool,
     /// Typed call variants used, by their masks of tagged slots.
     needed_calls: BTreeSet<u8>,
     /// The function returns a tagged pair (a typed entry).
@@ -242,6 +251,8 @@ struct Pass<'a> {
     /// The name id each local last received (flow-insensitive: this only
     /// selects which call sites try a typed call).
     callee_locals: NameMap< i32>,
+    /// The name ids of entries slots the function reads (`WatModule::slot_names`).
+    slots: &'a [(Name, i32, i32)],
     /// Hinted typed-array locals of a typed entry and their element records.
     views: Option<&'a NameMap< Name>>,
     /// Numeric locals that may hold `undefined` as NaN (see
@@ -387,6 +398,19 @@ fn bitwise_helper_name(name: &str, mask: u8) -> String {
     format!("$fs_unboxed_{}_{mask}", name.trim_start_matches('$'))
 }
 
+/// Only a literal's two adjacent, pure instructions may be removed. Keep
+/// this a local check rather than adding constant state to every stack Value.
+fn zero_literal(value: Value, groups: &[Group<'_>]) -> Option<usize> {
+    if !value.literal
+        || !matches!(groups[value.producer].as_ref(), [W::Call(name)] if name == "$new_number")
+    {
+        return None;
+    }
+    let constant = value.producer.checked_sub(1)?;
+    matches!(groups[constant].as_ref(), [W::F64Const(value)] if *value == 0.0)
+        .then_some(constant)
+}
+
 fn numeric_result(name: &str) -> bool {
     matches!(name, "$sub" | "$mul" | "$div")
 }
@@ -420,10 +444,10 @@ impl Pass<'_> {
     fn view(
         &self,
         value: &Value,
-        groups: &[InstructionsList],
+        groups: &[Group<'_>],
         assigned: &Assigned,
     ) -> Option<Name> {
-        match groups[value.producer].as_slice() {
+        match groups[value.producer].as_ref() {
             [W::LocalGet(local)] if self.assigned(assigned, local) => self.views?.get(local).cloned(),
             _ => None,
         }
@@ -439,7 +463,7 @@ impl Pass<'_> {
         w: &W,
         index: usize,
         args: &[Value],
-        groups: &[InstructionsList],
+        groups: &[Group<'_>],
         assigned: &Assigned,
     ) -> bool {
         match w {
@@ -555,17 +579,17 @@ impl Pass<'_> {
         })
     }
 
-    fn unbox(&mut self, value: Value, groups: &mut [InstructionsList]) {
+    fn unbox(&mut self, value: Value, groups: &mut [Group<'_>]) {
         assert!(value.number);
         if let Some(receiver) = value.read {
             // Read the element as a Number, NaN for `undefined`.
-            let [W::LocalGet(local)] = groups[receiver].as_slice() else {
+            let [W::LocalGet(local)] = groups[receiver].as_ref() else {
                 unreachable!("element read receiver");
             };
             let view = self.views.unwrap()[local].clone();
-            groups[receiver] = vec![W::local_get(view)];
-            assert_eq!(groups[value.producer], [W::call("$fs_get_numeric_index")]);
-            groups[value.producer] = vec![W::call(ELEMENT_GET)];
+            groups[receiver] = vec![W::local_get(view)].into();
+            assert_eq!(groups[value.producer].as_ref(), [W::call("$fs_get_numeric_index")]);
+            groups[value.producer] = vec![W::call(ELEMENT_GET)].into();
             self.stats.element_accesses += 1;
             self.stats.direct += 1;
             self.stats.removed_boxes += 1;
@@ -573,16 +597,19 @@ impl Pass<'_> {
         }
         let producer = &mut groups[value.producer];
         if producer.last() == Some(&W::call("$new_number")) {
-            producer.pop();
+            match producer {
+                Cow::Borrowed(instructions) => *instructions = &instructions[..instructions.len() - 1],
+                Cow::Owned(instructions) => { instructions.pop(); }
+            }
             self.stats.removed_boxes += 1;
         } else if self.boxed.is_some()
             && (producer.last() == Some(&W::ref_cast(T::r#ref("$Number")))
-                || matches!(producer.as_slice(), [W::LocalGet(name)]
+                || matches!(producer.as_ref(), [W::LocalGet(name)]
                     if self.boxed.is_some_and(|boxed| boxed.contains(name))))
         {
-            producer.push(W::struct_get("$Number", "$value"));
+            producer.to_mut().push(W::struct_get("$Number", "$value"));
         } else {
-            producer.extend([
+            producer.to_mut().extend([
                 W::ref_cast(T::r#ref("$Number")),
                 W::struct_get("$Number", "$value"),
             ]);
@@ -592,7 +619,7 @@ impl Pass<'_> {
     /// The representation in which `value` reaches its consumer. Element
     /// reads become split pairs only where `elements` allows (operators,
     /// whose pair helpers materialize them).
-    fn representation(&mut self, value: Value, groups: &mut [InstructionsList], elements: bool) -> Repr {
+    fn representation(&mut self, value: Value, groups: &mut [Group<'_>], elements: bool) -> Repr {
         if value.number {
             self.unbox(value, groups);
             Repr::Number
@@ -600,7 +627,7 @@ impl Pass<'_> {
             let W::LocalGet(name) = groups[value.producer][0].clone() else {
                 unreachable!("pair read")
             };
-            groups[value.producer] = vec![W::local_get(&name), W::local_get(pair_companion(&name))];
+            groups[value.producer] = vec![W::local_get(&name), W::local_get(pair_companion(&name))].into();
             if self.lazy.contains(&name) { Repr::Lazy } else { Repr::Sum }
         } else if let Some((operation, inputs)) = value.addition {
             // This value has one stack consumer, which accepts the pair. No
@@ -610,28 +637,28 @@ impl Pass<'_> {
                 inputs,
                 split_result: true,
             };
-            assert!(matches!(groups[value.producer].as_slice(), [W::Call(_)]));
-            groups[value.producer] = vec![W::call(helper.name())];
+            assert!(matches!(groups[value.producer].as_ref(), [W::Call(_)]));
+            groups[value.producer] = vec![W::call(helper.name())].into();
             self.needed_pairs.insert(helper);
             self.stats.unboxed_sums += 1;
             Repr::Sum
         } else if value.tagged {
             // The call's single consumer takes the tagged pair itself.
-            let [W::Call(name)] = groups[value.producer].as_slice() else {
+            let [W::Call(name)] = groups[value.producer].as_ref() else {
                 unreachable!("typed call producer");
             };
             let (false, mask) = parse_typed_call(name).expect("typed call") else {
                 unreachable!("typed call result already tagged");
             };
-            groups[value.producer] = vec![W::call(typed_call_name(true, mask))];
+            groups[value.producer] = vec![W::call(typed_call_name(true, mask))].into();
             Repr::Tagged
-        } else if let [W::Call(read)] = groups[value.producer].as_slice()
+        } else if let [W::Call(read)] = groups[value.producer].as_ref()
             && let Some(split) = crate::element_reads::split_name(read)
             && value.element
             && elements
         {
             // The read runs where it did; only its Number box is dropped.
-            groups[value.producer] = vec![W::call(split)];
+            groups[value.producer] = vec![W::call(split)].into();
             self.needed_elements.insert(split);
             self.stats.unboxed_elements += 1;
             Repr::Element
@@ -660,9 +687,12 @@ impl Pass<'_> {
         inputs: usize,
     ) -> Result<InstructionsList> {
         let mut stack = Vec::<Value>::new();
+        // Each instruction consumes a few operands. Reuse the scratch vector
+        // instead of allocating a new split-off vector for every instruction.
+        let mut args = Vec::new();
         // Keep each producer's output together. A later numeric consumer can
         // remove its box without moving operands, calls, tees or side effects.
-        let mut groups = Vec::<InstructionsList>::new();
+        let mut groups = Vec::<Group<'_>>::new();
         for _ in 0..inputs {
             stack.push(Value {
                 number: false,
@@ -678,7 +708,7 @@ impl Pass<'_> {
                 pair: false,
                 literal: false,
             });
-            groups.push(Vec::new());
+            groups.push(Cow::Borrowed(&[]));
         }
         // i32 locals known to be 1 here (`Value::known_true`), in this list
         // only: forgotten after any nested block or branch.
@@ -696,6 +726,7 @@ impl Pass<'_> {
         let mut inlined: Vec<W> = Vec::new();
         loop {
             let owned;
+            let mut original = None;
             let w = match inlined.pop() {
                 Some(w) => {
                     owned = w;
@@ -703,6 +734,7 @@ impl Pass<'_> {
                 }
                 None if next < input.len() => {
                     next += 1;
+                    original = Some(&input[next - 1]);
                     &input[next - 1]
                 }
                 None => break,
@@ -719,11 +751,11 @@ impl Pass<'_> {
                 && stack.len() == 1
                 && let Some(condition) = stack.last()
                 && condition.known_true
-                && matches!(groups[condition.producer].as_slice(), [W::LocalGet(_)])
+                && matches!(groups[condition.producer].as_ref(), [W::LocalGet(_)])
                 && !branches(&then.borrow())
             {
                 let condition = stack.pop().unwrap();
-                groups[condition.producer].clear();
+                groups[condition.producer] = Cow::Borrowed(&[]);
                 inlined.extend(then.borrow().iter().rev().cloned());
                 continue;
             }
@@ -853,7 +885,7 @@ impl Pass<'_> {
                 _ => None,
             };
             if let Some(block) = block {
-                groups.push(vec![block]);
+                groups.push(vec![block].into());
                 continue;
             }
             let (takes, produces) = self.arity(w)?;
@@ -861,7 +893,8 @@ impl Pass<'_> {
                 stack.len() >= takes && produces <= 1,
                 "unsupported operand stack"
             );
-            let mut args = stack.split_off(stack.len() - takes);
+            args.clear();
+            args.extend(stack.drain(stack.len() - takes..));
             // A consumer that cannot take `undefined` as NaN takes the value
             // itself: an element read stays generic, and a local that may
             // hold `undefined` cannot be numeric.
@@ -901,9 +934,12 @@ impl Pass<'_> {
                             "$set_property_or_array_value"
                                 | "$set_property"
                                 | "$set_property_value"
-                        ) && !(name == "$set_property_or_array_value"
-                            && args[1].number
-                            && self.view(&args[0], &groups, &assigned).is_some()) =>
+                        // A Number stored by element is always rewritten to
+                        // an unboxed store (ELEMENT_SET, NUMBER_SET or
+                        // NUMBER_KEY_SET below), which boxes it itself when
+                        // the receiver needs a box: a shared box would only
+                        // be unboxed again.
+                        ) && !(name == "$set_property_or_array_value" && args[2].number) =>
                     {
                         if let Some(name) = args.last().and_then(assignment) {
                             self.sharing.property_values.insert(name);
@@ -917,7 +953,10 @@ impl Pass<'_> {
                     _ => {}
                 }
             }
-            let mut code = vec![w.clone()];
+            let mut code: Group<'_> = match original {
+                Some(w) => Cow::Borrowed(std::slice::from_ref(w)),
+                None => Cow::Owned(vec![w.clone()]),
+            };
             let mut number = false;
             let mut addition = None;
             let mut tagged = false;
@@ -927,9 +966,10 @@ impl Pass<'_> {
             let mut arithmetic_result = false;
             let mut pair = false;
             let literal = matches!(w, W::Call(name) if name == "$new_number")
-                && matches!(groups[args[0].producer].as_slice(), [W::F64Const(_)]);
+                && matches!(groups[args[0].producer].as_ref(), [W::F64Const(_)]);
             let mut alias_producer = None;
             let element = matches!(w, W::Call(name) if name == "$get_property_or_array_value"
+                || name == "$fs_read_named_property"
                 || jawsm::intrinsics::split_name(name).is_some()
                 || (name == "$fs_call_scalar" && args[0].callee.is_some()
                     && self.calls.get(&Name::from(crate::numeric_returns::CALL)).is_some()));
@@ -938,7 +978,7 @@ impl Pass<'_> {
                     known_true = true;
                     if self.rewrite {
                         self.unbox(args[0], &mut groups);
-                        code = vec![W::Drop, W::I32Const(1)];
+                        code = vec![W::Drop, W::I32Const(1)].into();
                     }
                 }
                 // A pair local's value is a Number exactly when its companion
@@ -946,15 +986,15 @@ impl Pass<'_> {
                 W::RefTest(ty) if *ty == T::r#ref("$Number") && args[0].pair => {
                     if self.rewrite {
                         let local = pair_local(&groups[args[0].producer]);
-                        groups[args[0].producer] = vec![W::local_get(pair_companion(&local))];
-                        code = vec![W::ref_test(T::ref_null("$Number"))];
+                        groups[args[0].producer] = vec![W::local_get(pair_companion(&local))].into();
+                        code = vec![W::ref_test(T::ref_null("$Number"))].into();
                     }
                 }
                 W::RefCast(ty) if *ty == T::r#ref("$Number") && args[0].pair => {
                     number = true;
                     if self.rewrite {
                         self.representation(args[0], &mut groups, false);
-                        code = vec![W::call(PAIR_NUMBER), W::call("$new_number")];
+                        code = vec![W::call(PAIR_NUMBER), W::call("$new_number")].into();
                         self.needed_pair_box = true;
                     }
                 }
@@ -962,7 +1002,7 @@ impl Pass<'_> {
                 W::StructGet(ty, field) if ty == "$Number" && field == "$value" && args[0].number => {
                     if self.rewrite {
                         self.unbox(args[0], &mut groups);
-                        code.clear();
+                        code = Cow::Borrowed(&[]);
                     }
                 }
                 W::LocalGet(name) => {
@@ -973,7 +1013,7 @@ impl Pass<'_> {
                         self.bad.insert(name.clone());
                     }
                     if self.rewrite && self.unboxed.contains(name) {
-                        code.push(W::call("$new_number"));
+                        code.to_mut().push(W::call("$new_number"));
                     }
                     if self.pairs.contains(name) {
                         pair = true;
@@ -981,7 +1021,7 @@ impl Pass<'_> {
                             self.bad_pairs.insert(name.clone());
                         }
                         if self.rewrite {
-                            code = self.pair_read(name);
+                            code = self.pair_read(name).into();
                             self.needed_pair_box = true;
                         }
                     }
@@ -1038,7 +1078,7 @@ impl Pass<'_> {
                     if self.rewrite && self.unboxed.contains(name) {
                         self.unbox(args[0], &mut groups);
                         if matches!(w, W::LocalTee(_)) {
-                            code.push(W::call("$new_number"));
+                            code.to_mut().push(W::call("$new_number"));
                         }
                     } else if self.rewrite && self.pairs.contains(name) && !self.lazy.contains(name) {
                         let companion = pair_companion(name);
@@ -1051,16 +1091,16 @@ impl Pass<'_> {
                             vec![W::local_set(&companion), W::local_set(name)]
                         };
                         if matches!(w, W::LocalTee(_)) {
-                            groups.push(store);
+                            groups.push(store.into());
                             code = if number {
                                 vec![W::local_get(name), W::call("$new_number")]
                             } else {
                                 pair = true;
                                 self.needed_pair_box = true;
                                 self.pair_read(name)
-                            };
+                            }.into();
                         } else {
-                            code = store;
+                            code = store.into();
                         }
                     } else if self.pairs.contains(name) && !self.rewrite {
                         if matches!(w, W::LocalTee(_)) && !number {
@@ -1071,7 +1111,7 @@ impl Pass<'_> {
                         let mut store = Vec::new();
                         if args[0].number {
                             // A literal's box is pooled: keep it for generic reads.
-                            let literal = match groups[args[0].producer].as_slice() {
+                            let literal = match groups[args[0].producer].as_ref() {
                                 [W::F64Const(value), W::Call(box_call)] if box_call == "$new_number" => Some(*value),
                                 _ => None,
                             };
@@ -1093,15 +1133,15 @@ impl Pass<'_> {
                             self.needed_pair_box = true;
                         }
                         if matches!(w, W::LocalTee(_)) {
-                            groups.push(store);
+                            groups.push(store.into());
                             code = if number {
                                 vec![W::local_get(name), W::call("$new_number")]
                             } else {
                                 pair = true;
                                 self.pair_read(name)
-                            };
+                            }.into();
                         } else {
-                            code = store;
+                            code = store.into();
                         }
                     }
                 }
@@ -1118,17 +1158,38 @@ impl Pass<'_> {
                         || bitwise_number(name, &args);
                     // The results the rewrite below can split into a pair.
                     arithmetic_result =
-                        self.additions && !number && matches!(name.as_str(), "$add" | "$sub" | "$mul");
+                        self.additions && !number && matches!(name.as_str(), "$add" | "$sub" | "$mul" | "$div");
                     if self.rewrite && name == "$ToNumeric" && args[0].undefined {
                         // NaN for `undefined`: a Number now.
                         self.unbox(args[0], &mut groups);
-                        code = vec![W::call("$new_number")];
+                        code = vec![W::call("$new_number")].into();
                     } else if self.rewrite && name == "$ToNumeric" && args[0].number {
                         // ToNumeric is identity on a proven Number. Keep its
                         // original producer so downstream unboxing can still
                         // eliminate the input box as it did before updates.
-                        code.clear();
+                        code = Cow::Borrowed(&[]);
                         alias_producer = Some(args[0].producer);
+                    } else if self.rewrite
+                        && name == "$fs_bit_or"
+                        && args[0].element
+                        && let Some(zero) = zero_literal(args[1], &groups)
+                        && zero == args[0].producer + 1
+                        && let [W::Call(read)] = groups[args[0].producer].as_ref()
+                        && let Some(fused) = crate::element_reads::int32_name(read)
+                    {
+                        // The right operand is an adjacent pure literal, with
+                        // no intervening RHS effects. Read and coerce
+                        // at the original read site, without a split pair and
+                        // a second helper call. General reads retain `| 0`.
+                        groups[args[0].producer] = vec![W::call(fused)].into();
+                        groups[zero] = Cow::Borrowed(&[]);
+                        groups[args[1].producer] = Cow::Borrowed(&[]);
+                        code = vec![W::call("$new_number")].into();
+                        self.needed_elements.insert(fused);
+                        self.stats.unboxed_elements += 1;
+                        self.stats.integer_conversions += 1;
+                        self.stats.arithmetic += 1;
+                        self.stats.removed_boxes += 2;
                     } else if self.rewrite
                         && let Some((operation, conversion)) = bitwise(name)
                         && args.iter().any(|v| v.number)
@@ -1140,9 +1201,9 @@ impl Pass<'_> {
                             // produced, keeping evaluation order.
                             for value in &args {
                                 self.unbox(*value, &mut groups);
-                                groups[value.producer].push(W::call("$fs_number_to_int32"));
+                                groups[value.producer].to_mut().push(W::call("$fs_number_to_int32"));
                             }
-                            code = vec![operation, conversion, W::call("$new_number")];
+                            code = vec![operation, conversion, W::call("$new_number")].into();
                             self.stats.integer_conversions += 2;
                             self.stats.direct += 1;
                         } else {
@@ -1157,6 +1218,14 @@ impl Pass<'_> {
                                 if !value.number && value.pair {
                                     let representation = self.representation(*value, &mut groups, false);
                                     debug_assert!(matches!(representation, Repr::Sum | Repr::Lazy));
+                                    mask |= 4 << index;
+                                    self.stats.removed_boxes += 1;
+                                } else if !value.number && value.addition.is_some() {
+                                    // An arithmetic result, as its split pair:
+                                    // (number, null), or (0, a String or BigInt),
+                                    // which the slow path takes as itself.
+                                    let representation = self.representation(*value, &mut groups, false);
+                                    debug_assert_eq!(representation, Repr::Sum);
                                     mask |= 4 << index;
                                     self.stats.removed_boxes += 1;
                                 } else if !value.number
@@ -1174,19 +1243,19 @@ impl Pass<'_> {
                             code = vec![
                                 W::call(bitwise_helper_name(name, mask)),
                                 W::call("$new_number"),
-                            ];
+                            ].into();
                             self.stats.integer_conversions += 1;
                         }
                         self.stats.arithmetic += 1;
                     } else if self.rewrite && name == "$fs_bit_not" && args[0].number {
                         self.unbox(args[0], &mut groups);
-                        groups[args[0].producer].push(W::call("$fs_number_to_int32"));
+                        groups[args[0].producer].to_mut().push(W::call("$fs_number_to_int32"));
                         code = vec![
                             W::I32Const(-1),
                             W::I32Xor,
                             W::F64ConvertI32S,
                             W::call("$new_number"),
-                        ];
+                        ].into();
                         self.stats.integer_conversions += 1;
                         self.stats.direct += 1;
                         self.stats.arithmetic += 1;
@@ -1199,7 +1268,7 @@ impl Pass<'_> {
                         for value in &args {
                             self.unbox(*value, &mut groups);
                         }
-                        code = vec![W::call("$fs_number_rem"), W::call("$new_number")];
+                        code = vec![W::call("$fs_number_rem"), W::call("$new_number")].into();
                         self.stats.arithmetic += 1;
                         self.stats.direct += 1;
                     } else if self.rewrite
@@ -1215,14 +1284,14 @@ impl Pass<'_> {
                         for value in &args[2..] {
                             self.unbox(*value, &mut groups);
                         }
-                        code = vec![W::call(unboxed)];
+                        code = vec![W::call(unboxed)].into();
                         self.stats.removed_boxes += args.len() - 2;
                     } else if self.rewrite && name == "$ToInt32" && args[0].number {
                         // The proof already establishes a JS Number, so ToNumber
                         // cannot invoke user code. Retain the exact integer
                         // conversion while eliminating its input box.
                         self.unbox(args[0], &mut groups);
-                        code = vec![W::call("$fs_number_to_int32")];
+                        code = vec![W::call("$fs_number_to_int32")].into();
                         self.stats.integer_conversions += 1;
                         self.stats.direct += 1;
                     } else if self.rewrite
@@ -1231,11 +1300,20 @@ impl Pass<'_> {
                             || !matches!(name.as_str(), "$sub" | "$mul")
                             || args.iter().any(|v| v.number))
                     {
-                        let representations = [
-                            self.representation(args[0], &mut groups, true),
-                            self.representation(args[1], &mut groups, true),
-                        ];
                         let mask = u8::from(args[0].number) | (u8::from(args[1].number) << 1);
+                        // An equality test of a named property against a
+                        // value not proven a Number (`node.next == null`)
+                        // takes the boxed read: the split would only be
+                        // materialized again by the pair helper.
+                        let equality = matches!(operation(name), Some(W::F64Eq | W::F64Ne));
+                        let split = |value: &Value| !(equality && mask == 0 && matches!(
+                            groups[value.producer].as_ref(),
+                            [W::Call(read)] if read == "$fs_read_named_property"));
+                        let splits = [split(&args[0]), split(&args[1])];
+                        let representations = [
+                            self.representation(args[0], &mut groups, splits[0]),
+                            self.representation(args[1], &mut groups, splits[1]),
+                        ];
                         if representations
                             .iter()
                             .any(|r| matches!(r, Repr::Sum | Repr::Tagged | Repr::Element | Repr::Lazy))
@@ -1245,10 +1323,10 @@ impl Pass<'_> {
                                 inputs: representations,
                                 split_result: false,
                             };
-                            code = vec![W::call(helper.name())];
+                            code = vec![W::call(helper.name())].into();
                             self.needed_pairs.insert(helper);
                             if number {
-                                code.push(W::call("$new_number"));
+                                code.to_mut().push(W::call("$new_number"));
                             }
                             if arithmetic(name) {
                                 self.stats.arithmetic += 1;
@@ -1257,17 +1335,17 @@ impl Pass<'_> {
                             }
                         } else if mask != 0 {
                             if mask == 3 {
-                                code = vec![operation(name).unwrap()];
+                                code = vec![operation(name).unwrap()].into();
                                 if !arithmetic(name) {
-                                    code.push(W::RefI31);
+                                    code.to_mut().push(W::RefI31);
                                 }
                                 self.stats.direct += 1;
                             } else {
                                 self.needed.insert((name.to_string(), mask));
-                                code = vec![W::call(helper_name(name, mask))];
+                                code = vec![W::call(helper_name(name, mask))].into();
                             }
                             if number {
-                                code.push(W::call("$new_number"));
+                                code.to_mut().push(W::call("$new_number"));
                             }
                             if arithmetic(name) {
                                 self.stats.arithmetic += 1;
@@ -1280,6 +1358,7 @@ impl Pass<'_> {
                                 "$add" => Some("$add"),
                                 "$sub" => Some("$sub"),
                                 "$mul" => Some("$mul"),
+                                "$div" => Some("$div"),
                                 _ => None,
                             };
                             if let Some(pending) = pending {
@@ -1299,7 +1378,7 @@ impl Pass<'_> {
                                 W::F64Sub
                             },
                             W::call("$new_number"),
-                        ];
+                        ].into();
                         self.stats.arithmetic += 1;
                         self.stats.direct += 1;
                     } else if self.rewrite
@@ -1325,14 +1404,14 @@ impl Pass<'_> {
                                 self.representation(*value, &mut groups, false);
                             } else if value.number {
                                 self.unbox(*value, &mut groups);
-                                groups[value.producer].push(W::global_get(NUMBER_TAG));
+                                groups[value.producer].to_mut().push(W::global_get(NUMBER_TAG));
                                 mask |= 1 << index;
                             } else {
-                                groups[value.producer].push(W::call(TAG_VALUE));
+                                groups[value.producer].to_mut().push(W::call(TAG_VALUE));
                             }
                         }
                         self.needed_calls.insert(mask);
-                        code = vec![W::call(typed_call_name(false, mask))];
+                        code = vec![W::call(typed_call_name(false, mask))].into();
                         tagged = true;
                         self.stats.typed_calls += 1;
                     } else if name == "$get_property_or_array_value"
@@ -1347,7 +1426,7 @@ impl Pass<'_> {
                         read = Some(args[0].producer);
                         if self.rewrite {
                             self.unbox(args[1], &mut groups);
-                            code = vec![W::call("$fs_get_numeric_index")];
+                            code = vec![W::call("$fs_get_numeric_index")].into();
                             self.stats.indices += 1;
                         }
                     } else if self.rewrite
@@ -1358,10 +1437,10 @@ impl Pass<'_> {
                     {
                         // TypedArraySetElement of a Number: no conversion
                         // runs user code.
-                        groups[args[0].producer] = vec![W::local_get(view)];
+                        groups[args[0].producer] = vec![W::local_get(view)].into();
                         self.unbox(args[1], &mut groups);
                         self.unbox(args[2], &mut groups);
-                        code = vec![W::call(ELEMENT_SET)];
+                        code = vec![W::call(ELEMENT_SET)].into();
                         self.stats.element_accesses += 1;
                         self.stats.direct += 1;
                         self.stats.removed_boxes += 1;
@@ -1375,7 +1454,7 @@ impl Pass<'_> {
                         // unboxed, and any other receiver gets the box.
                         self.unbox(args[1], &mut groups);
                         self.unbox(args[2], &mut groups);
-                        code = vec![W::call(NUMBER_SET)];
+                        code = vec![W::call(NUMBER_SET)].into();
                         self.stats.indices += 1;
                         self.stats.direct += 1;
                         self.stats.removed_boxes += 1;
@@ -1384,7 +1463,7 @@ impl Pass<'_> {
                         // numeric Array stores it unboxed, and every other
                         // store boxes it for the general path.
                         self.unbox(args[2], &mut groups);
-                        code = vec![W::call(NUMBER_KEY_SET)];
+                        code = vec![W::call(NUMBER_KEY_SET)].into();
                         self.stats.removed_boxes += 1;
                     } else if self.rewrite
                         && name == "$set_property_or_array_value"
@@ -1400,7 +1479,7 @@ impl Pass<'_> {
                         if numeric_key {
                             self.unbox(args[1], &mut groups);
                         }
-                        code = vec![W::call(if numeric_key { PAIR_SET } else { PAIR_KEY_SET })];
+                        code = vec![W::call(if numeric_key { PAIR_SET } else { PAIR_KEY_SET })].into();
                         self.stats.removed_boxes += 1;
                     } else if self.rewrite
                         && matches!(
@@ -1414,7 +1493,7 @@ impl Pass<'_> {
                             "$fs_get_numeric_index"
                         } else {
                             "$fs_set_numeric_index"
-                        })];
+                        })].into();
                         self.stats.indices += 1;
                         self.stats.direct += 1;
                     }
@@ -1422,16 +1501,16 @@ impl Pass<'_> {
                 W::Drop if self.rewrite && args[0].number => self.unbox(args[0], &mut groups),
                 // Reading a local has no effects: drop neither materializes nor reads.
                 W::Drop if self.rewrite && args[0].pair => {
-                    groups[args[0].producer].clear();
-                    code.clear();
+                    groups[args[0].producer] = Cow::Borrowed(&[]);
+                    code = Cow::Borrowed(&[]);
                 }
                 W::Return if self.rewrite && self.tagged_return => {
                     // A typed entry returns Numbers unboxed, through the
                     // typed result global and the tag object.
                     match self.representation(args[0], &mut groups, false) {
-                        Repr::Number => groups[args[0].producer].push(W::call(RETURN_NUMBER)),
-                        Repr::Sum => groups[args[0].producer].push(W::call(RETURN_SUM)),
-                        Repr::Tagged => groups[args[0].producer].push(W::call(RETURN_TAGGED)),
+                        Repr::Number => groups[args[0].producer].to_mut().push(W::call(RETURN_NUMBER)),
+                        Repr::Sum => groups[args[0].producer].to_mut().push(W::call(RETURN_SUM)),
+                        Repr::Tagged => groups[args[0].producer].to_mut().push(W::call(RETURN_TAGGED)),
                         // Element pairs are not offered here (`false` above).
                         Repr::Boxed | Repr::Element => {}
                         Repr::Lazy => unreachable!("typed entries have no pair locals"),
@@ -1444,15 +1523,15 @@ impl Pass<'_> {
             }
             // Only typed callers need to know which name a callee came from.
             let callee = match w {
-                _ if !self.typed_calls && self.calls.get(&Name::from(crate::numeric_returns::CALL)).is_none() => None,
+                _ if !self.track_callees => None,
                 W::Call(name) if matches!(name.as_str(), "$get_variable" | "$fs_get_call_property") => {
-                    match groups[args[1].producer].as_slice() {
+                    match groups[args[1].producer].as_ref() {
                         [W::I32Const(id)] => Some(*id),
                         _ => None,
                     }
                 }
                 // A read that starts at the global environment (global_names.rs).
-                W::Call(name) if name == "$fs_global_get" => match groups[args[0].producer].as_slice() {
+                W::Call(name) if name == "$fs_global_get" => match groups[args[0].producer].as_ref() {
                     [W::I32Const(id)] => Some(*id),
                     _ => None,
                 },
@@ -1461,6 +1540,15 @@ impl Pass<'_> {
                     .get(name)
                     .copied()
                     .or_else(|| binding_name(name)),
+                // A binding in an entries slot (`WatModule::slot_names`).
+                W::ArrayGet(ty) if ty == "$EntriesArray" && !self.slots.is_empty() => {
+                    match (groups[args[0].producer].as_ref(), groups[args[1].producer].as_ref()) {
+                        ([W::LocalGet(entries)], [W::I32Const(index)]) => {
+                            crate::call_protocol::slot_name(self.slots, entries, *index)
+                        }
+                        _ => None,
+                    }
+                }
                 W::LocalSet(name) | W::LocalTee(name) => {
                     match args[0].callee {
                         Some(id) => self.callee_locals.insert(name.clone(), id),
@@ -1508,7 +1596,14 @@ impl Pass<'_> {
         if !self.rewrite {
             return Ok(Vec::new());
         }
-        Ok(groups.into_iter().flatten().collect())
+        let mut output = Vec::new();
+        for group in groups {
+            match group {
+                Cow::Borrowed(instructions) => output.extend_from_slice(instructions),
+                Cow::Owned(instructions) => output.extend(instructions),
+            }
+        }
+        Ok(output)
     }
 }
 
@@ -1735,33 +1830,21 @@ fn bitwise_helper(name: &str, mask: u8) -> WatFunction {
 }
 
 pub(crate) fn integer_conversion_helper(module: &WatModule) -> Result<WatFunction> {
-    let original = module.get_function("ToInt32").unwrap();
-    let body = original.body.borrow();
-    let prefix = [
-        W::local_get("$target"),
-        W::call("$ToNumber"),
-        W::struct_get("$Number", "$value"),
-        W::local_set("$value"),
-    ];
+    let original = module.get_function("fs_number_int32").unwrap();
     ensure!(
-        original.params == [(Some("$target".into()), T::Anyref)]
-            && original.results == [T::I32]
-            && original.locals.get(tarnik_ast::NameText::new("$value")) == Some(&T::F64)
-            && body.starts_with(&prefix),
+        original.params == [(Some("$value".into()), T::F64)] && original.results == [T::I32],
         "ToInt32 conversion contract changed"
     );
-    // Derive the helper from the actual runtime conversion instead of maintaining
-    // another copy of its modulo, truncation, and nonfinite-value logic. The
-    // generic helper remains unchanged, with no extra call on its slow path.
+    // Copy the actual runtime conversion instead of maintaining another copy
+    // of its modulo, truncation, and nonfinite-value logic. Units get their
+    // own copy so that Wasmtime can inline it (`localize`, `inline_int32`).
     let mut helper = WatFunction::new("fs_number_to_int32");
     helper.add_param("$value", &T::F64);
     helper.add_result(T::I32);
     for (name, ty) in &original.locals {
-        if name != "$value" {
-            helper.add_local_exact(name, ty.clone());
-        }
+        helper.add_local_exact(name, ty.clone());
     }
-    helper.add_instructions(body[prefix.len()..].to_vec());
+    helper.add_instructions(original.body.borrow().clone());
     Ok(helper)
 }
 
@@ -1923,6 +2006,7 @@ impl Context<'_> {
         tagged_return: bool,
         views: Option<&'b NameMap< Name>>,
         undefined: &'b NameSet,
+        slots: &'b [(Name, i32, i32)],
     ) -> Pass<'b> {
         Pass {
             calls: self.calls,
@@ -1951,10 +2035,12 @@ impl Context<'_> {
             sharing: Sharing::default(),
             boxed,
             typed_calls,
+            track_callees: typed_calls || self.calls.get(&Name::from(crate::numeric_returns::CALL)).is_some(),
             needed_calls: Default::default(),
             tagged_return,
             typed_names: self.typed_names,
             callee_locals: Default::default(),
+            slots,
             views,
             undefined,
             written_undefined: Default::default(),
@@ -1976,6 +2062,7 @@ impl Context<'_> {
         typed_calls: bool,
         tagged_return: bool,
         views: Option<&NameMap< Name>>,
+        slots: &[(Name, i32, i32)],
     ) -> std::result::Result<Outcome, String> {
         let mut numbers: NameSet = locals
             .iter()
@@ -1997,6 +2084,7 @@ impl Context<'_> {
                     tagged_return,
                     views,
                     &undefined,
+                    slots,
                 );
                 analysis.locals = Some(locals);
                 analysis
@@ -2031,11 +2119,12 @@ impl Context<'_> {
             .cloned()
             .collect();
         debug_assert!(undefined.iter().all(|n| unboxed.contains(n)));
-        // Pair locals, for plain bodies: the remaining locals whose every
-        // write is a Number, an arithmetic result or another pair local, and
-        // whose every read is definitely assigned. Removing one can
-        // disqualify those it copies.
-        let candidates: NameSet = if self.additions && boxed.is_none() && !tagged_return && views.is_none() {
+        // Pair locals, for plain bodies and guarded inline specializations
+        // (whose boxed parameters are Numbers, never candidates): the
+        // remaining locals whose every write is a Number, an arithmetic
+        // result or another pair local, and whose every read is definitely
+        // assigned. Removing one can disqualify those it copies.
+        let candidates: NameSet = if self.additions && !tagged_return {
             locals
                 .iter()
                 .filter(|(name, ty)| {
@@ -2070,6 +2159,7 @@ impl Context<'_> {
                     tagged_return,
                     views,
                     &undefined,
+                    slots,
                 );
                 analysis.locals = Some(locals);
                 analysis.pairs = &pairs;
@@ -2149,6 +2239,7 @@ impl Context<'_> {
                 tagged_return,
                 views,
                 &undefined,
+                slots,
             );
             rewrite.locals = Some(locals);
             rewrite.pairs = &pairs;
@@ -2198,6 +2289,9 @@ pub(crate) fn optimize(
     if additions {
         crate::addition_pairs::check_runtime(module)?;
     }
+    // Callee names of entries slot reads (shared with call_protocol).
+    let slot_names = module.slot_names.clone();
+    let slots_of = |name: &str| slot_names.get(tarnik_ast::NameText::new(name)).map_or(&[][..], Vec::as_slice);
     for name in ["sub", "mul", "div", "mod_op"] {
         let f = module.get_function(name).unwrap();
         let bigint_return = match name {
@@ -2229,9 +2323,11 @@ pub(crate) fn optimize(
         );
     }
     check_bitwise_runtime(module)?;
-    // Typed calls need the scalar call frontend (a whole-module code table
-    // is checked when they are installed).
-    let typed_calls = !hints.is_empty()
+    // Only whole-module compilation installs typed-call dispatch. Linked
+    // units supply runtime arities but cannot extend that parallel table;
+    // rewriting their calls would always take the boxing fallback. Keep
+    // guarded inline hints there instead of generating unreachable entries.
+    let typed_calls = runtime.is_none() && !hints.is_empty()
         && module.get_function("fs_call_scalar").is_some()
         && install_tagged_helpers(module);
     let readers = if typed_calls {
@@ -2331,6 +2427,7 @@ pub(crate) fn optimize(
                     false,
                     false,
                     Some(&typed.views),
+                    slots_of(name),
                 )
                 .is_ok_and(|specialized| {
                     let accesses = specialized.stats.element_accesses;
@@ -2373,13 +2470,13 @@ pub(crate) fn optimize(
             }
             let plain = {
                 let input = function.body.borrow();
-                context.analyze(&function.locals, function.results.len(), &input, None, false, false, None)
+                context.analyze(&function.locals, function.results.len(), &input, None, false, false, None, slots_of(name))
             };
             let Ok(plain) = plain else {
                 continue;
             };
             if context
-                .analyze(&function.locals, function.results.len(), &typed.body, None, false, true, None)
+                .analyze(&function.locals, function.results.len(), &typed.body, None, false, true, None, slots_of(name))
                 .is_ok_and(|specialized| {
                     specialized.score().saturating_sub(typed.setup_score)
                         >= plain.score() + size_margin(typed.copied)
@@ -2439,7 +2536,7 @@ pub(crate) fn optimize(
         }
         let outcomes = crate::parallel::map(jobs, |(name, locals, returns, body)| {
             let input = body.into_list();
-            let result = match context.analyze(&locals, returns, &input, None, false, false, None) {
+            let result = match context.analyze(&locals, returns, &input, None, false, false, None, slots_of(&name)) {
                 Ok(outcome) => {
                     // The analysis may reuse unchanged child lists. Release
                     // the input before detaching the output, avoiding deep
@@ -2484,6 +2581,7 @@ pub(crate) fn optimize(
                 typed_caller,
                 false,
                 None,
+                slots_of(name),
             )
         };
         let mut outcome = match analyzed {
@@ -2495,6 +2593,8 @@ pub(crate) fn optimize(
             }
         };
         let mut separate = None;
+        // A hinted body takes its pair helpers' fast paths inline.
+        let mut hinted = false;
         if let Some(hint) = hints.get(name)
             && let Some(typed) =
                 crate::type_hints::specialize(
@@ -2519,6 +2619,7 @@ pub(crate) fn optimize(
                     typed_caller,
                     true,
                     None,
+                    slots_of(name),
                 ) {
                     let gain = specialized.score().saturating_sub(typed.setup_score);
                     let mut typed_function = WatFunction::new(format!("{}_typed", function.name));
@@ -2530,6 +2631,8 @@ pub(crate) fn optimize(
                     for local in &specialized.unboxed {
                         typed_function.locals.insert(local.clone(), T::F64);
                     }
+                    stats.inline_pair_calls += inline_pair_calls(&mut typed_function, &specialized.needed_pairs, true);
+                    typed_function.add_local_exact(crate::lookups::INLINE_SITE, T::I32);
                     let typed_name = format!("${}", typed_function.name);
                     // Untyped callers pass Numbers boxed; forwarding them
                     // costs a call (about a hundred instructions), so only
@@ -2565,6 +2668,7 @@ pub(crate) fn optimize(
                     typed_caller,
                     false,
                     Some(&typed.views),
+                    slots_of(name),
                 );
                 if let Ok(specialized) = attempt
                     && specialized.score() >= 2 * outcome.score() + size_margin(typed.copied)
@@ -2574,6 +2678,7 @@ pub(crate) fn optimize(
                     stats.hinted_instructions += typed.copied;
                     function.locals = locals;
                     outcome = specialized;
+                    hinted = true;
                 }
             }
         }
@@ -2587,6 +2692,18 @@ pub(crate) fn optimize(
         for name in &outcome.pairs {
             function.locals.insert(name.clone(), T::F64);
             function.add_local_exact(pair_companion(name), T::Anyref);
+        }
+        if hinted {
+            // Only the typed copy: the original rest runs when the guard fails.
+            stats.inline_pair_calls += inline_pair_calls(function, &outcome.needed_pairs, false);
+            function.add_local_exact(crate::lookups::INLINE_SITE, T::I32);
+            function.add_local_exact(crate::lookups::INLINE_COPY, T::I32);
+        } else if !hints.is_empty() && inline_everywhere(&function.body.borrow()) {
+            // A typed program's loops and small functions (methods, which
+            // hints give no Number parameter) take the same fast paths
+            // throughout; the large loop-free rest keeps its calls.
+            stats.inline_pair_calls += inline_pair_calls(function, &outcome.needed_pairs, true);
+            function.add_local_exact(crate::lookups::INLINE_SITE, T::I32);
         }
         needed_pair_box |= outcome.needed_pair_box;
         needed.extend(outcome.needed);
@@ -2638,6 +2755,40 @@ pub(crate) fn optimize(
         add(module, function);
     }
     Ok((stats, typed_entries))
+}
+
+/// Bodies of up to this many instructions take the fast paths inline in a
+/// program with type hints, whether or not they loop.
+const SMALL_INLINE_BODY: usize = 300;
+
+/// Whether a function of a typed program without a typed copy takes the
+/// hinted fast paths inline: it loops, or it is small.
+fn inline_everywhere(body: &[W]) -> bool {
+    crate::type_hints::contains_loop(body) || tarnik_ast::instruction_count(body) <= SMALL_INLINE_BODY
+}
+
+/// Inlines the fast paths of `helpers`' calls in `function`
+/// (`addition_pairs::inline_calls`); returns how many.
+fn inline_pair_calls(function: &mut WatFunction, helpers: &BTreeSet<PairHelper>, whole: bool) -> usize {
+    let helpers: std::collections::BTreeMap<String, PairHelper> =
+        helpers.iter().map(|helper| (helper.name(), helper.clone())).collect();
+    let mut locals = std::collections::BTreeMap::new();
+    let mut count = 0;
+    let rewritten = crate::addition_pairs::inline_calls(
+        &function.body.borrow(),
+        &helpers,
+        &mut locals,
+        &mut count,
+        whole,
+        crate::type_hints::TYPED_COPY,
+    );
+    if let Some(body) = rewritten {
+        function.set_body(body);
+        for (name, ty) in locals {
+            function.add_local_exact(name, ty);
+        }
+    }
+    count
 }
 
 /// How much more a typed function must do than the plain body before the
@@ -3006,12 +3157,33 @@ const INT32_RESULT: &str = "$fs_int32_result";
 /// Replace each `call $fs_number_to_int32` in `list` by its common case
 /// inline: a value of magnitude below 2^63 (NaN is not) truncates to i64 and
 /// keeps the low 32 bits, exactly as the helper's first branch does; the
-/// helper handles the rest. Returns whether any call was replaced.
+/// helper handles the rest. Constants and i32 round trips are folded.
+/// Returns whether the inline guard needs its temporary locals.
 fn inline_int32(list: &tarnik_ast::InstructionsListWrapped) -> bool {
     let mut replaced = false;
     let mut out = Vec::new();
     for instruction in std::mem::take(&mut *list.borrow_mut()) {
         if matches!(&instruction, W::Call(name) if name == "$fs_number_to_int32") {
+            // Quick-compiled eval units do not run Cranelift's constant
+            // folding. Bitwise-heavy generated code otherwise repeats the
+            // full conversion guard for every shift count and `| 0`.
+            if let Some(W::F64Const(value)) = out.last() {
+                let value = *value;
+                let reduced = if value.is_finite() {
+                    value.trunc() % 4294967296.0
+                } else {
+                    0.0
+                };
+                out.pop();
+                out.push(W::I32Const(reduced as i64 as i32));
+                continue;
+            }
+            // All i32 values are exactly representable as f64. ToInt32 of
+            // either signed or unsigned conversion recovers the same bits.
+            if matches!(out.last(), Some(W::F64ConvertI32S | W::F64ConvertI32U)) {
+                out.pop();
+                continue;
+            }
             out.extend([
                 W::local_tee(INT32_VALUE),
                 W::Identifier("f64.abs".into()),

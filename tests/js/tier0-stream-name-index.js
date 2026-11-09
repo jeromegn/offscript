@@ -53,6 +53,18 @@
     var caf\u00e9WithALongDecodedBindingName = 5;
     var supplementary = {"streamedPropertyWithAnAstralCharacter😀": 9};
     var escaped = {"streamedPropertyWithAnAstralCharacter\ud83d\ude00": 11};
+    // Exercise packed names at the seven-byte boundary, decoded aliases,
+    // empty keys and embedded NULs while the streamed name table grows.
+    var packed = {"": 1, "a": 2, "abcdefg": 3, "abcdefgh": 4,
+        "a\u0000b": 5, "é": 6, "😀": 7};
+    packed["\u0061bcdefg"] += 10;
+    packed["a\x00b"] += 20;
+    packed["\u00e9"] += 30;
+    if (Object.keys(packed).join("|") !== "|a|abcdefg|abcdefgh|a\u0000b|é|😀"
+        || packed[""] !== 1 || packed.a !== 2 || packed.abcdefg !== 13
+        || packed.abcdefgh !== 4 || packed["a\u0000b"] !== 25
+        || packed.é !== 36 || packed["😀"] !== 7)
+        throw new Error("packed name identity and order");
     function read() {
         return streamedBindingWithALongDecodedName00;
     }

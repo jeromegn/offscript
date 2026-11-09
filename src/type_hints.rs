@@ -36,6 +36,23 @@ impl TypeHints {
     pub(crate) fn extend(&mut self, other: TypeHints) {
         self.functions.extend(other.functions);
     }
+
+    /// Build-scoped unit identity, including every hint field in source order.
+    /// Stream Debug into the digest rather than copying a large table to text.
+    pub(crate) fn cache_key(&self) -> String {
+        use sha2::{Digest, Sha256};
+        use std::fmt::Write;
+        struct HashWriter(Sha256);
+        impl std::fmt::Write for HashWriter {
+            fn write_str(&mut self, text: &str) -> std::fmt::Result {
+                self.0.update(text.as_bytes());
+                Ok(())
+            }
+        }
+        let mut writer = HashWriter(Sha256::new());
+        write!(&mut writer, "{self:?}").expect("digest formatting cannot fail");
+        format!("{:x}", writer.0.finalize())
+    }
 }
 
 /// A testable fact about a TypeScript type, if there is one. Unions must
@@ -318,6 +335,8 @@ const MAX_COPIED_INSTRUCTIONS: usize = 4096;
 /// as the scalar argument ABI passes in Wasm parameters.
 pub(crate) const TYPED_SLOTS: usize = 4;
 pub(crate) const TYPED_FUNCTION: &str = "$fs_typed_function";
+/// The label of the block holding an inline entry's typed copy.
+pub(crate) const TYPED_COPY: &str = "$fs_typed_copy";
 pub(crate) const TYPED_COUNT: &str = "$fs_typed_count";
 
 pub(crate) fn slot_number(index: usize) -> String {
@@ -914,7 +933,12 @@ pub(crate) fn specialize(
         }
     }
     out.extend(guard);
-    out.push(W::r#if(typed, None));
+    // The labelled block marks the typed copy: hinted fast paths go inline
+    // there only (src/lookups.rs INLINE_COPY), not in the original rest.
+    out.push(W::r#if(
+        vec![W::block(TYPED_COPY, tarnik_ast::Signature::default(), typed)],
+        None,
+    ));
     out.extend(rest.iter().cloned());
     Some(TypedEntry {
         body: out,

@@ -49,18 +49,23 @@ impl<'a> Script<'a> {
     }
 
     pub fn prepare_eval(arena: &'a oxc_allocator::Allocator, source: &'a str, context: crate::early_errors::Context<'_>) -> Result<Option<Self>> {
-        Self::prepare_eval_mode(arena, source, context, false)
+        Self::prepare_eval_mode(arena, source, context, false, false)
     }
 
     pub fn prepare_tiered_eval(arena: &'a oxc_allocator::Allocator, source: &'a str, context: crate::early_errors::Context<'_>) -> Result<Option<Self>> {
-        Self::prepare_eval_mode(arena, source, context, true)
+        Self::prepare_eval_mode(arena, source, context, true, false)
     }
 
-    fn prepare_eval_mode(arena: &'a oxc_allocator::Allocator, source: &'a str, context: crate::early_errors::Context<'_>, tiered: bool) -> Result<Option<Self>> {
+    /// Prime deferred bodies' keys before application maps can intern them.
+    pub fn prepare_native_lazy_eval(arena: &'a oxc_allocator::Allocator, source: &'a str, context: crate::early_errors::Context<'_>) -> Result<Option<Self>> {
+        Self::prepare_eval_mode(arena, source, context, false, true)
+    }
+
+    fn prepare_eval_mode(arena: &'a oxc_allocator::Allocator, source: &'a str, context: crate::early_errors::Context<'_>, tiered: bool, track: bool) -> Result<Option<Self>> {
         // Check without caller-private names first: string/comment tokens and
         // classes declaring their own names do not require a caller environment.
         // Only a failed cold parse needs to materialize the validation grant.
-        let script = match Self::prepare_context(arena, source, false, None,
+        let script = match Self::prepare_context(arena, source, track, None,
             crate::early_errors::Context { private_names: &[], ..context }, tiered) {
             Err(_) if !context.private_names.is_empty() && source.as_bytes().contains(&b'#') => {
                 crate::early_errors::validate(source, false, context).map_err(Syntax)?;
@@ -88,8 +93,8 @@ impl<'a> Script<'a> {
             return Err(Syntax(crate::early_errors::diagnostic(source, error)).into());
         }
         if !jawsm::oxc::supports_script(&parsed.program) {
-            anyhow::ensure!(!assert_no_boa(), "oxc eager script rejected syntax");
-            if stats() { eprintln!("ferroscript-oxc-native: eager-script=boa syntax"); }
+            anyhow::ensure!(!assert_supported(), "oxc eager script rejected syntax");
+            if stats() { eprintln!("ferroscript-oxc-native: eager-script=unsupported syntax"); }
             return Ok(None);
         }
         let checked = crate::early_errors::semantics(context)
@@ -108,16 +113,12 @@ impl<'a> Script<'a> {
             (catalog, Some(names))
         } else { (FunctionCatalog::build(source, &parsed.program, checked.semantic.scoping()), None) };
         catalog.inherit_context(context);
-        let tiered_eval = if tiered {
-            // Reject before lowering any IR. Contextual native islands
-            // still require the compatibility outliner.
-            // A derived caller's `this` may still be in its TDZ. Such arrows
-            // need the caller's shared lexical cell, not an eagerly bound value.
-            if context.super_call && catalog.functions.iter().any(|f| f.kind == Kind::Arrow && f.needs_this) {
-                return Ok(None);
-            }
-            let Some(bodies) = crate::tier0::eval_bodies(&parsed.program, checked.semantic.scoping(), &catalog) else { return Ok(None) };
-            Some(bodies)
+        // Keep the checked Oxc owner when a body has no interpreter recipe.
+        // Native lowering already supports these shapes; no second AST is needed.
+        let tiered_eval = if tiered && !(context.super_call
+            && catalog.functions.iter().any(|f| f.kind == Kind::Arrow && f.needs_this)) {
+            crate::tier0::eval_bodies(&parsed.program, checked.semantic.scoping(), &catalog)
+                .or_else(|| crate::tier0::eval_tree_bodies(&parsed.program, checked.semantic.scoping(), &catalog))
         } else { None };
         Ok(Some(Self { program: parsed.program, catalog, source, static_names, retain_source: true, features, identity: None, tiered_eval }))
     }
@@ -680,7 +681,7 @@ fn with_function<T>(
     };
     let record = &catalog.functions[root];
     // All environments and captures come from this catalog. No structural
-    // AST collector, escape analyzer or Boa scope is constructed.
+    // secondary AST collector, escape analyzer or scope is constructed.
     if catalog.functions.iter().skip(root).any(|f| {
         (f.super_call && !matches!(f.kind, Kind::DerivedConstructor | Kind::Arrow))
             || !matches!(
@@ -732,7 +733,7 @@ pub(crate) fn stats() -> bool {
 
 /// Strict diagnostics require a cold native cache: cache replays do not invoke
 /// either frontend. Ordinary statistics remain observational.
-pub(crate) fn assert_no_boa() -> bool {
+pub(crate) fn assert_supported() -> bool {
     static ASSERT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ASSERT.get_or_init(|| {
         std::env::var_os("FERROSCRIPT_OXC_NATIVE_STATS").is_some_and(|v| v == "assert")
@@ -742,6 +743,20 @@ pub(crate) fn assert_no_boa() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tiered_eval_lexical_new_target_uses_oxc() {
+        for (source, context) in [
+            ("(function Factory() { return () => () => [this, new.target]; })", Default::default()),
+            ("(() => () => new.target)", crate::early_errors::Context { new_target: true, ..Default::default() }),
+        ] {
+            let arena = oxc_allocator::Allocator::default();
+            let script = Script::prepare_tiered_eval(&arena, source, context).unwrap().expect("Oxc eval owner");
+            let bodies = script.tiered_eval.as_ref().unwrap();
+            assert_eq!(bodies.len() + 1, script.catalog.functions.len());
+            assert!(script.catalog.functions.iter().any(|f| f.kind == Kind::Arrow && f.new_target));
+        }
+    }
 
     /// Static coverage, distinct from the executed request counters. This uses
     /// exactly the production guard but does not compile or execute Wasm.
@@ -766,7 +781,6 @@ mod tests {
                 continue;
             };
             let mut count = (0usize, 0usize);
-            let mut bytecode = crate::tier0::Catalog::parse(&source);
             let mut islands = (0usize, 0usize);
             let mut island_kinds = [0usize; 15];
             for record in catalog.functions.iter().skip(1) {
@@ -840,7 +854,7 @@ mod tests {
                         parent = f.parent;
                     }
                 }
-                if let Some(body) = bytecode.take(record.start.byte, record.end.byte) {
+                if let Some(body) = crate::tier0::direct::prepared_body(&source, record.start.byte, record.end.byte) {
                     let requests = body.island_requests();
                     islands.0 += requests.len();
                     for &(kind, _) in &requests {
@@ -890,5 +904,34 @@ mod tests {
         );
         eprintln!("oxc native island kinds tests/js: {total_island_kinds:?}");
         assert!(total.1 > 0);
+    }
+}
+
+#[cfg(test)]
+mod page_preparation_tests {
+    #[test]
+    fn page_bytes_match_at_every_worker_count() {
+        let mut source = format!("/*{}*/\n", "padding".repeat(19000));
+        for n in 0..600 {
+            source.push_str(&format!("function fn{n}(value) {{ let local = value; return {{ x: local, arrow: () => local }}; }}\n"));
+        }
+        let second = format!("/*{}*/ print(fn599(9).arrow());", "padding".repeat(19000));
+        let sources = [source.as_str(), second.as_str()];
+        for options in [
+            crate::JavascriptOptions::default(),
+            crate::JavascriptOptions::UNOPTIMIZED,
+        ] {
+            let runtime = crate::units::runtime(crate::units::Variant::Script, options).unwrap();
+            let serial = crate::parallel::with_threads(1, || runtime.compile_page(&sources))
+                .unwrap()
+                .wasm;
+            for count in [2, 4, 8] {
+                let parallel =
+                    crate::parallel::with_threads(count, || runtime.compile_page(&sources))
+                        .unwrap()
+                        .wasm;
+                assert_eq!(serial, parallel, "page output at {count} workers");
+            }
+        }
     }
 }
