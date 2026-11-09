@@ -208,6 +208,7 @@ pub(crate) fn numbered(name: &str) -> bool {
             | "$fs_private_environment_at"
             | "$fs_install_private_environment"
             | "$fs_init_mapped_arguments"
+            | "$fs_create_mapped_arguments"
             | "$fs_map_argument"
             | "$fs_finish_mapped_arguments"
     )
@@ -236,6 +237,8 @@ fn safe_call(name: &str) -> bool {
             | "$async_function_start"
             | "$fs_body_variable_scope"
             | "$fs_init_mapped_arguments"
+            | "$fs_create_mapped_arguments"
+            | "$fs_map_argument_mapping"
             | "$fs_map_argument"
             | "$fs_finish_mapped_arguments"
             | "$fs_create_derived_super_cell"
@@ -849,7 +852,7 @@ impl Walker<'_> {
                 }
                 Kind::Keep
             }
-            "$fs_init_mapped_arguments" | "$fs_map_argument" | "$fs_finish_mapped_arguments" => {
+            "$fs_init_mapped_arguments" | "$fs_create_mapped_arguments" | "$fs_map_argument" | "$fs_finish_mapped_arguments" => {
                 self.mapped = true;
                 Kind::Keep
             }

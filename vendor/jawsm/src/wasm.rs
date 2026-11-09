@@ -26168,21 +26168,31 @@ pub fn generate_module() -> WatModule {
         // arguments are never mapped. -1 means a duplicate-name position is
         // intentionally unmapped.
         fn fs_init_mapped_arguments(scope: Scope, formal_count: i32) {
+            fs_create_mapped_arguments(scope, formal_count);
+        }
+
+        // Compiled prologues keep this mapping only while installing their
+        // parameter slots, avoiding an arguments-binding lookup per formal.
+        // The interpreter and older frontend helpers keep the scope ABI.
+        fn fs_create_mapped_arguments(scope: Scope, formal_count: i32) -> Nullable<MappedArguments> {
             let slot: i32 = variablemap_get(scope, data!("arguments"));
-            if slot < 0 { return; }
+            if slot < 0 { return null; }
             let args_value: anyref = fs_scope_read(scope, slot);
-            if !ref_test!(args_value, ArgumentsObject) { return; }
+            if !ref_test!(args_value, ArgumentsObject) { return null; }
             let args: ArgumentsObject = args_value as ArgumentsObject;
             let values: JSArgs = args.values as JSArgs;
             let count: i32 = len!(values);
             if count > formal_count { count = formal_count; }
             if count > 0 {
-                args.mapping = MappedArguments {
+                let mapping: MappedArguments = MappedArguments {
                     scope: scope,
                     slots: [-1; count],
                     live_count: 0,
                 };
+                args.mapping = mapping;
+                return mapping;
             }
+            return null;
         }
 
         fn fs_map_argument(scope: Scope, index: i32, name: i32) {
@@ -26202,10 +26212,15 @@ pub fn generate_module() -> WatModule {
                 resolved = args_value as ArgumentsObject;
             }
             let args: ArgumentsObject = resolved as ArgumentsObject;
-            if ref_test!(args.mapping, null) { return; }
-            let mapping: MappedArguments = args.mapping as MappedArguments;
+            fs_map_argument_mapping(args.mapping, index, name);
+        }
+
+        fn fs_map_argument_mapping(value: Nullable<MappedArguments>, index: i32, name: i32) {
+            if ref_test!(value, null) { return; }
+            let mapping: MappedArguments = value as MappedArguments;
             let mapped: I32Array = mapping.slots as I32Array;
             if index < 0 || index >= len!(mapped) { return; }
+            let scope: Scope = mapping.scope as Scope;
             let parameter_slot: i32 = variablemap_get(scope, name);
             if parameter_slot < 0 { return; }
             if mapped[index] < 0 { mapping.live_count = mapping.live_count + 1; }

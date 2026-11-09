@@ -1072,10 +1072,14 @@ impl WasmTranslator {
         }
         self.parameter_context = None;
         if env.mapped_arguments && !f.params.items.is_empty() {
+            let mapping = self.current_function().add_local(
+                "$arguments_mapping", WasmType::ref_null("$MappedArguments"),
+            );
             self.current_function().add_instructions(vec![
                 W::local_get("$scope"),
                 W::i32_const(f.params.items.len() as i32),
-                W::call("$fs_init_mapped_arguments"),
+                W::call("$fs_create_mapped_arguments"),
+                W::local_set(&mapping),
             ]);
             let mut mapped = std::collections::HashSet::new();
             for (index, parameter) in f.params.items.iter().enumerate().rev() {
@@ -1085,10 +1089,10 @@ impl WasmTranslator {
                 if mapped.insert(id.name.as_str()) {
                     let key = self.oxc_key(id.name.as_str());
                     let code = vec![
-                        W::local_get("$scope"),
+                        W::local_get(&mapping),
                         W::i32_const(index as i32),
                         self.module.data_address(key),
-                        W::call("$fs_map_argument"),
+                        W::call("$fs_map_argument_mapping"),
                     ];
                     self.current_function().add_instructions(code);
                 }
@@ -1099,6 +1103,12 @@ impl WasmTranslator {
                     W::call("$fs_finish_mapped_arguments"),
                 ]);
             }
+            // This is prologue bookkeeping, not an activation root. An
+            // escaped arguments object owns any mapping it still needs.
+            self.current_function().add_instructions(vec![
+                W::ref_null(WasmType::ref_null("$MappedArguments")),
+                W::local_set(&mapping),
+            ]);
         }
         if parameter_scope {
             self.current_function().add_instructions(vec![
