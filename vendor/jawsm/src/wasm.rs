@@ -9958,10 +9958,17 @@ pub fn generate_module() -> WatModule {
             if buffer.detached != 0 { return -1; }
             let size: i32 = fs_buffer_byte_length(buffer);
             if view.byte_offset > size { return -1; }
-            let element_size: i32 = fs_uint8array_element_size(view);
-            if view.length_tracking & 1 != 0 { return (size - view.byte_offset) / element_size; }
+            // Every element width is a power of two. Available byte counts
+            // are nonnegative after the offset check, so shifts give the same
+            // quotient without a variable integer division.
+            let flags: i32 = view.length_tracking;
+            let shift: i32 = 0;
+            if flags & 896 != 0 { shift = 3; }
+            else if flags & 96 != 0 { shift = 2; }
+            else if flags & 16 != 0 { shift = 1; }
+            if flags & 1 != 0 { return (size - view.byte_offset) >> shift; }
             if view.byte_length > size - view.byte_offset { return -1; }
-            return view.byte_length / element_size;
+            return view.byte_length >> shift;
         }
         fn fs_uint8array_length(view: Uint8ArrayRecord) -> i32 {
             return fs_uint8array_length_for(view, fs_arraybuffer_record(view.buffer));

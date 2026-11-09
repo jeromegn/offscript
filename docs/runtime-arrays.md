@@ -9,8 +9,10 @@ Main CLI SHA 7093ff1356d68339; current release is this worktree’s target/relea
 | --- | ---: | ---: | ---: | --- |
 | 5c1eade6 boxed numeric stores | 257.869915 | 257.489862 | -0.147% | 2,080→1,796 |
 | c15b285d inline large boxed typed reads | 257.489862 | 256.276906 | -0.471% | 2,520→3,168 |
-| Reject frozen numeric cells before boxing | 256.276906 | 256.280482 | +0.001% | 1,796→1,936 |
+| 87c41f11 reject frozen numeric cells before boxing | 256.276906 | 256.280482 | +0.001% | 1,796→1,936 |
 
+Length follow-up: 256.280482→256.275374G (-0.002%); Gameboy -0.069%; helper 665→600 bytes, no idiv.
+Tracking-length micro -0.555%; 467 library + six JS cases pass. Release tables below predate this last change.
 Total lane-only loop change: **-0.616%**. Earlier Array/typed wins remain.
 Release vs frozen main: 265.814629→254.459002G (-4.272%), including earlier/integrator changes.
 Three-rep micros, CPU 26: mixed boxed stores -2.762%; large Float32 boxed reads -1.498%;
@@ -107,7 +109,6 @@ Artifacts: target/runtime-loop-work/arrays-frozen-reject2/ and arrays-session3-r
 Library: 467 passed, 22 ignored. Whole modules default/unoptimized: 12 store + 10 read cases pass;
 expanded store rerun queued. Independent encode-checked inf corpus: 10 cases, zero failures; threshold-2 read corpus queued.
 Earlier store corpora: six threshold-2 + six independent cases pass. No Test262 suite execution.
-A misplaced wrapper filter ran ignored diagnostics: nine failed for missing fixtures/environment; source audit stopped at missing env.
 All 9 distributed and 44 release private-cache native code objects match loop code. Core .text stays 8,605,696 bytes;
 core cwasm stays 12,281,752 bytes; Wasm +261 bytes. No new guest allocations/copies/caches/roots/layouts on ordinary paths.
 Cold-unit page, five reps: main→release 343.576→340.727M instructions; faults 11,258→11,331;
@@ -146,4 +147,3 @@ ready runtime and primed units, three-run medians. Artifacts: target/arrays-zoo-
 
 
 Next: fused int32/typed storage dispatch and typed brand checks. Boxing/conversion belongs to runtime-perf.
-No broader architectural change is justified by this lane’s evidence.
