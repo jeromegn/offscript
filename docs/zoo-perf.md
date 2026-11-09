@@ -4,7 +4,9 @@ Current session base `1fa5910c`. The requested eval-only tier 0 flag is already
 implemented in `56a18f52`, with guarded arena reuse in `074140e1` and independent
 script-threshold handling in `2450964a`. Defaults remain unchanged. This session
 validates that policy against the integrated release build and completes its
-measurement handoff. No Test262, merges, pushes or protected-file edits.
+measurement handoff. `4309981f` adds an independent eval-only heat control;
+`23740c5d` records the integrated release measurements. No Test262, merges,
+pushes or protected-file edits.
 
 ## Eval-only tier 0
 
@@ -13,7 +15,10 @@ Supported direct/indirect eval and all Function-constructor kinds begin in the
 interpreter; hot bodies use bounded background workers. Ordinary scripts stay
 on their selected native policy. Strictness, caller scope/arguments and source
 reflection retain the existing dynamic compiler protocol; unsupported bodies
-keep their native fallback. [Contract](eval-tier0-policy.md).
+keep their native fallback. `FERROSCRIPT_EVAL_TIER_THRESHOLD=2|32|inf|0` tunes
+dynamic code without selecting interpretation for ordinary scripts. The old
+`FERROSCRIPT_TIER_THRESHOLD` retains its global forcing behavior.
+[Contract](eval-tier0-policy.md).
 
 Own current release SHA-256:
 `5a2c2a3349ee3ed71004ffe38fe67f4367cb7b38461265da6bde5dc4f80d9a43`.
@@ -39,17 +44,37 @@ memory establish no policy-related change; startup instructions add about
 0.05%. JSON/template instructions fall 95–98%. Do not pool adaptive Zoo score
 memory with the fixed-pair memory samples. No small-script RSS win is claimed.
 
-Current CLI semantic cases pass at thresholds 2 and inf; the focused Rust test
-confirms native ordinary scripts, caller scope/arguments, source reflection,
-constructor kinds, real background publication and interpreter-only behavior.
-Broader score and focused-corpus results are being consolidated separately.
+All 17 scores finish. Other-16 flag/eager geometric means: **1.015 cold /
+0.977 warm**; native-only wall scores vary materially. Estimated all-17 ratios
+versus QuickJS are **1.133 -> 1.320 cold**, **1.197 -> 1.347 warm**. Twelve
+fixed one-pass inputs add at most 0.029% instructions, but Gameboy adds
+**2.216%** and zlib **14.082%**. Shared-cache controls reproduce Gameboy's cost.
+[Complete scores, instructions and counterexample memory](zoo-eval-tier0-results.md).
+
+Current main probe **3759cba8** has native CodeLoad/page/startup/JSON baselines
+within 0.08% of this build. Six fixed Zoo gate-style drivers are 0.5–6.8% below
+that main's instructions, including other integrated runtime work. Selecting
+the flag leaves all twelve measured native Wasm artifacts byte-identical.
+
+Correctness: focused policy and dynamic-unit retention Rust tests pass;
+whole-module JS **8/8**; encode-checked threshold-2 corpus **14 cases / 88
+entries / 21 compilations**; linked inf corpus **14 cases / 2459 entries / zero
+compilations**. Independent eval-only thresholds 2 and inf pass **14/14 release
+CLI semantic cases**, including native callers; zero and invalid-value checks
+also pass. Test State layout remains 768 bytes.
 
 The policy adds no source cache/copy. Its optional threshold occupies four bytes
 in Store state. Existing bounded expression caching, worker queues and dynamic
 unit census retain their lifetimes; escaped closures keep their source/scope.
 Remaining costs include parsing, names, bytecode/dispatch, unsupported native
 bodies and promotion; active loops have no OSR. Keep defaults unchanged while
-the broader score evidence accompanies a separate user decision.
+a separate user decision. The default 1000 is a real tradeoff: lowering it to
+32 raises fixed CodeLoad work from **0.278G to 0.420G** without helping Gameboy.
+Three paired fresh-release zlib repeats are **137.594G eager / 165.334G
+background / 131.139G synchronous**. Synchronous saves 4.69% versus eager,
+but its interactive latency tradeoff is unmeasured. The final validation report records repeats and exact settings.
+Recommendation: **keep eval tier 0 opt-in**; all-other-workload flatness is not
+established. The remaining QuickJS gap and cold promotion costs are next work.
 
 ## Earlier standing deliverables
 

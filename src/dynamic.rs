@@ -1705,6 +1705,8 @@ pub(crate) fn eval_tier0_enabled() -> bool {
         || *ENV.get_or_init(|| std::env::var("FERROSCRIPT_EVAL_TIER0").as_deref() == Ok("1"))
 }
 
+// This control does not participate in lazy::forced. Parse it once per Store;
+// dynamic requests read the existing State field without another conversion.
 fn eval_tier0_threshold() -> Result<u32> {
     match std::env::var("FERROSCRIPT_EVAL_TIER_THRESHOLD").ok() {
         Some(value) if value == "inf" => Ok(u32::MAX),
