@@ -26188,9 +26188,20 @@ pub fn generate_module() -> WatModule {
         fn fs_map_argument(scope: Scope, index: i32, name: i32) {
             let slot: i32 = variablemap_get(scope, data!("arguments"));
             if slot < 0 { return; }
-            let args_value: anyref = fs_scope_read(scope, slot);
-            if !ref_test!(args_value, ArgumentsObject) { return; }
-            let args: ArgumentsObject = args_value as ArgumentsObject;
+            let entries: EntriesArray = scope.entries;
+            let stored: anyref = entries[slot * 2 + 1];
+            let resolved: Nullable<ArgumentsObject> = null;
+            // Function prologues normally hold the arguments object directly.
+            // A direct object is neither TDZ nor a module binding. Global
+            // property aliases and indirect bindings retain the general read.
+            if scope != (global_scope as Scope) && ref_test!(stored, ArgumentsObject) {
+                resolved = stored as ArgumentsObject;
+            } else {
+                let args_value: anyref = fs_scope_read(scope, slot);
+                if !ref_test!(args_value, ArgumentsObject) { return; }
+                resolved = args_value as ArgumentsObject;
+            }
+            let args: ArgumentsObject = resolved as ArgumentsObject;
             if ref_test!(args.mapping, null) { return; }
             let mapping: MappedArguments = args.mapping as MappedArguments;
             let mapped: I32Array = mapping.slots as I32Array;

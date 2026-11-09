@@ -97,10 +97,24 @@ portable Wasm +131 B versus the preceding commit. No resident-memory claim.
 Twelve whole-module default/unoptimized cases pass with encode checking.
 Raw: calls3-snapshot-after and calls3-snapshot-matrix.
 
+## Direct mapped-arguments reads
+
+fs_map_argument now reads an already-stored local ArgumentsObject directly.
+The guard excludes the global scope; non-object entries retain fs_scope_read,
+including module indirection, global property aliases and TDZ checks. No cache,
+new allocation, retained root or layout. The helper's frame stays 80 B; its code
+is 715 -> 945 B. Total native text remains at the merged-start size.
+Five-formal escaping drivers make five mapping-helper calls per invocation:
+zero through four actuals save 265/260/260/260/260 instructions per call versus
+the preceding snapshot build (594.446/672.636/699.249/726.180/751.984 ->
+541.439/620.634/647.237/674.173/699.979M). Raw: calls3-mapped-fixed.
+The new mapped-arguments-prologue case passes through the CLI; focused
+whole-module and tier-0 checks are completing. Portable Wasm +79 B vs parent.
+
 ## Next costs
 
-Mapped arguments repeatedly resolve the arguments binding and each formal's
-slot in fs_map_argument. A compact mapping plan could reuse that stable work;
+Mapped arguments still repeat the arguments binding lookup and each formal's
+slot lookup. An explicit compact mapping plan could reuse this stable work;
 its aliasing and scope-growth rules need a separate measured implementation.
 Numeric argument boxing and split-dispatch frames remain; property lookup
 belongs to props.
