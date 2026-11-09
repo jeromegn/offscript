@@ -1647,6 +1647,7 @@ fn finish_unit(
             crate::global_records::run(&mut module, None, &translator.global_lexical_names, &translator.global_const_names)
         });
     }
+    crate::timings::time("inline loop reads", || crate::lookups::inline_loop_reads(&mut module));
     let tier_policy = direct_policy.or_else(|| lazy.as_ref().and_then(|lazy| lazy.options.tier_threshold));
     let lazy_program = if let Some(direct) = direct { Some(direct.program) } else { match lazy {
         Some(lazy) => Some(crate::timings::time("lazy program", || {
@@ -4447,6 +4448,9 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
             }
         });
         record_census = reads.map(|reads| (reads, stats));
+    }
+    if program.batch_full_tier(request.batch) {
+        time("inline loop reads", || crate::lookups::inline_loop_reads(&mut module));
     }
     // As a program unit's: its bodies are the program's functions, and
     // marked ones count their own calls (docs/stack-overflow.md).

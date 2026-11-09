@@ -486,6 +486,54 @@ fn sites(cursor: &mut InstructionsCursor<'_>, next: &mut usize, relocatable:bool
     Ok(())
 }
 
+/// A unit's named reads in the loops of a large function take the own hit
+/// inline (`inline_split_at`). Units import the runtime's read entry, so
+/// Wasmtime never inlines it: each hit pays the cross-module call and the
+/// entry's frame (about 50 instructions; inline about 25). Smaller
+/// functions keep the call (their reads are rarely this hot, and each inline
+/// site costs about 60 bytes). After the sites are placed.
+pub(crate) fn inline_loop_reads(module: &mut WatModule) -> usize {
+    let mut total = 0;
+    for function in module.functions_mut() {
+        if crate::global_records::instruction_count(&function.body.borrow()) < crate::global_records::INLINE_CALLER_SIZE {
+            continue;
+        }
+        let count = inline_loop_list(&mut function.body.borrow_mut(), false);
+        if count > 0 {
+            for (name, ty) in inline_split_locals() {
+                function.add_local_exact(name, ty);
+            }
+        }
+        total += count;
+    }
+    total
+}
+
+fn inline_loop_list(list: &mut tarnik_ast::InstructionsList, in_loop: bool) -> usize {
+    let mut count = 0;
+    let mut out: Vec<W> = Vec::with_capacity(list.len());
+    for instruction in std::mem::take(list) {
+        if in_loop
+            && matches!(&instruction, W::Call(callee) if callee == "$fs_read_named_property_at")
+            && match out.last() {
+                Some(W::I32Const(_)) => true,
+                Some(W::GlobalGet(cell)) => cell.as_str().starts_with("$fs_unit_data_"),
+                _ => false,
+            }
+        {
+            let address = out.pop().unwrap();
+            out.extend(inline_split_at(address, false));
+            count += 1;
+            continue;
+        }
+        let nested = in_loop || matches!(instruction, W::Loop { .. });
+        crate::late_cleanup::for_each_list(&instruction, |list| count += inline_loop_list(list, nested));
+        out.push(instruction);
+    }
+    *list = out;
+    count
+}
+
 /// A function with this local (an i32) takes its split property reads'
 /// hit path inline (`inline_split_at`): numeric_locals adds it to bodies
 /// that type hints specialized, whose field reads are mostly Numbers. The
@@ -522,7 +570,11 @@ fn inline_split_at(address: W, split: bool) -> Vec<W> {
     use tarnik_ast::{Nullable, Signature};
     let reference = |name: &str| WasmType::Ref(name.into(), Nullable::False);
     let cell = |offset: i32| vec![W::local_get(INLINE_SITE), W::I32Const(offset), W::I32Add, W::I32Load(None)];
-    let mut hit = vec![
+    // A cell that never recorded an own shape (a dictionary's site, such as
+    // gbemu's large objects) misses before the receiver tests.
+    let mut hit = cell(24);
+    hit.extend([W::I32Eqz, W::br_if("$fs_split_miss")]);
+    hit.extend([
         W::local_get("$fs_inline_split_target"),
         W::ref_test(reference("$Object")),
         W::I32Eqz,
@@ -546,7 +598,7 @@ fn inline_split_at(address: W, split: bool) -> Vec<W> {
         W::struct_get("$PropertyShape", "$id"),
         W::I32Const(1),
         W::I32Add,
-    ];
+    ]);
     hit.extend(cell(24));
     hit.extend([W::I32Ne, W::br_if("$fs_split_miss")]);
     hit.extend([W::local_get("$fs_inline_split_object"), W::struct_get("$PropertyMap", "$values")]);

@@ -340,9 +340,9 @@ fn inline_policy() -> Inline {
 
 /// Instructions (about 2.5 bytes each) of a caller Wasmtime no longer
 /// inlines a reader into: its sum-size threshold is 2,000 bytes.
-const INLINE_CALLER_SIZE: usize = 700;
+pub(crate) const INLINE_CALLER_SIZE: usize = 700;
 
-fn instruction_count(list: &[W]) -> usize {
+pub(crate) fn instruction_count(list: &[W]) -> usize {
     let mut count = list.len();
     for instruction in list {
         crate::late_cleanup::for_each_list(instruction, |nested| count += instruction_count(nested));
