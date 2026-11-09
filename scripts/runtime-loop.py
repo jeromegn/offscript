@@ -146,7 +146,7 @@ def symbolize(directory, env):
     return guest, host
 
 
-def measure(cli, label, sources, args):
+def measure(cli, label, sources, args, host_profile):
     directory = WORK / label
     directory.mkdir(parents=True, exist_ok=True)
     source_cli = str(cli)
@@ -251,7 +251,7 @@ def measure(cli, label, sources, args):
 
     with ThreadPoolExecutor(max_workers=cpus.qsize()) as pool:
         rows = dict(pool.map(one, sources.items()))
-    result = dict(cli=str(cli), source_cli=source_cli, binary_sha256=digest, workloads=rows, period=PERIOD,
+    result = dict(cli=str(cli), source_cli=source_cli, host_profile=host_profile, binary_sha256=digest, workloads=rows, period=PERIOD,
                   runtime_target=RUNTIME_TARGET, runtime_loading=RUNTIME_LOADING, native=native_stats(directory))
     (directory / 'results.json').write_text(json.dumps(result, indent=1) + '\n')
     return result
@@ -260,6 +260,18 @@ def measure(cli, label, sources, args):
 def report(result, label, previous, baseline):
     def counter(row, event):
         return statistics.median(sample[event] for sample in row['counts'])
+
+    def profile(data):
+        if not data:
+            return None
+        if data.get('host_profile'):
+            return data['host_profile']
+        # Older receipts recorded the build output path before snapshotting.
+        source = data.get('source_cli', '')
+        for name in ('runtime-loop', 'release'):
+            if f'/target/{name}/' in source:
+                return name
+        return None
 
     guest = collections.Counter()
     for row in result['workloads'].values():
@@ -270,7 +282,8 @@ def report(result, label, previous, baseline):
     total = sum(guest.values())
     lines = ['# Fixed-work guest profile: ' + label, '',
              'Self instruction estimates from instruction-period samples; calls and instructions/call '
-             'are unavailable from sampling (N/A). Whole-process perf stat is exact.', '',
+             'are unavailable from sampling (N/A). Whole-process perf stat is exact; its deltas '
+             'require matching host build profiles.', '',
              '| Runtime helper | Guest share | Estimated instructions | Calls | Instructions/call |',
              '| --- | ---: | ---: | ---: | ---: |']
     for name, count in sorted(helpers.items(), key=lambda x: -x[1])[:50]:
@@ -287,6 +300,8 @@ def report(result, label, previous, baseline):
             old = other.get('workloads', {}).get(name, {}) if other else {}
             if 'counts' not in old:
                 return 'N/A'
+            if profile(result) is None or profile(result) != profile(other):
+                return 'N/A (host profile)'
             return f'{counter(row, "instructions:u") / counter(old, "instructions:u") - 1:+.2%}'
         stat = row['counts'][0]
         faults = next((event for event in ('page-faults:u', 'page-faults') if event in stat), None)
@@ -347,13 +362,15 @@ def main():
                 or any(n not in baseline['workloads'] or 'error' in baseline['workloads'][n]
                        or baseline['workloads'][n].get('source_sha256') != hashlib.sha256(p.read_bytes()).hexdigest()
                        for n, p in sources.items())):
-            baseline = measure(args.baseline, baseline_label, sources, args)
+            baseline = measure(args.baseline, baseline_label, sources, args, 'release')
+    baseline['host_profile'] = 'release'  # Frozen main is a release probe.
     previous_path = WORK / 'latest.json'
     previous = json.loads(previous_path.read_text()) if previous_path.exists() else None
     if previous and (previous.get('period') != PERIOD or previous.get('runtime_target') != RUNTIME_TARGET
                      or previous.get('runtime_loading') != RUNTIME_LOADING):
         previous = None
-    result = measure(args.cli.resolve(), args.label, sources, args)
+    result = measure(args.cli.resolve(), args.label, sources, args,
+                     'release' if args.release else 'runtime-loop')
     report(result, args.label, previous, baseline)
     if any('error' in r for r in result['workloads'].values()):
         raise SystemExit(1)
