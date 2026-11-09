@@ -498,71 +498,71 @@ fn numeric_index_store(module: &mut WatModule) -> Result<()> {
     let linear_store = number_store_body("$number");
     store.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
         "block $miss
-           block $not_array
-             block $array_case (result (ref $Array))
-               local.get $target br_on_cast $array_case anyref (ref $Array)
-               drop br $not_array
+           block $not_object
+             block $object_case (result (ref $Object))
+               local.get $target br_on_cast $object_case anyref (ref $Object)
+               drop br $not_object
              end
-             local.set $array
-             local.get $index i32.trunc_sat_f64_s local.tee $i
-             i32.const 2147483647 i32.ge_u br_if $miss
-             local.get $i f64.convert_i32_s local.get $index f64.ne br_if $miss
-             block $boxed
-               local.get $array struct.get $Array $numbers ref.is_null br_if $boxed
-               block $not_number
-                 block $number_case (result (ref $Number))
-                   local.get $value br_on_cast $number_case anyref (ref $Number)
-                   drop br $not_number
-                 end
-                 struct.get $Number $value local.set $number
-                 local.get $array local.get $i local.get $number call $fs_numbers_store
-                 if return end
-               end
-               local.get $array struct.get $Array $length_writable i32.const 2 i32.and
-               if
-                 local.get $i local.get $array struct.get $Array $length i32.lt_u
-                 if
-                   local.get $array struct.get $Array $numbers ref.as_non_null
-                   local.get $i array.get $F64Array i64.reinterpret_f64
-                   i64.const 9219994337134247937 i64.ne
-                   if call $fs_assignment_rejected return end
-                 end
-               end
-               local.get $array call $fs_array_box_numbers
+             struct.get $Object $value
+             block $view_case (param anyref) (result (ref $Uint8ArrayRecord))
+               br_on_cast $view_case anyref (ref $Uint8ArrayRecord)
+               drop br $miss
              end
-             local.get $i local.get $array struct.get $Array $length i32.ge_u br_if $miss
-             local.get $array struct.get $Array $array local.tee $data
-             local.get $i array.get $AnyrefArray call $is_empty
+             local.tee $view struct.get $Uint8ArrayRecord $length_tracking local.set $flags
+             block $general_typed
+               local.get $flags i32.const 776 i32.and br_if $general_typed
+               block $value_case (result (ref $Number))
+                 local.get $value br_on_cast $value_case anyref (ref $Number)
+                 drop br $general_typed
+               end
+               struct.get $Number $value local.set $number
+               {linear_store}
+               local.get $view local.get $index local.get $number call $fs_typedarray_set_f64_fast return
+             end
+             local.get $flags i32.const 8 i32.and br_if $miss
+             local.get $view local.get $index local.get $value call $fs_uint8array_set_index return
+           end
+           block $array_case (result (ref $Array))
+             local.get $target br_on_cast $array_case anyref (ref $Array)
+             drop br $miss
+           end
+           local.set $array
+           local.get $index i32.trunc_sat_f64_s local.tee $i
+           i32.const 2147483647 i32.ge_u br_if $miss
+           local.get $i f64.convert_i32_s local.get $index f64.ne br_if $miss
+           block $boxed
+             local.get $array struct.get $Array $numbers ref.is_null br_if $boxed
+             block $not_number
+               block $number_case (result (ref $Number))
+                 local.get $value br_on_cast $number_case anyref (ref $Number)
+                 drop br $not_number
+               end
+               struct.get $Number $value local.set $number
+               local.get $array local.get $i local.get $number call $fs_numbers_store
+               if return end
+             end
+             local.get $array struct.get $Array $length_writable i32.const 2 i32.and
              if
-               local.get $array call $fs_array_plain_hole_safe i32.eqz br_if $miss
-             else
-               local.get $array struct.get $Array $length_writable i32.const 2 i32.and
-               if call $fs_assignment_rejected return end
+               local.get $i local.get $array struct.get $Array $length i32.lt_u
+               if
+                 local.get $array struct.get $Array $numbers ref.as_non_null
+                 local.get $i array.get $F64Array i64.reinterpret_f64
+                 i64.const 9219994337134247937 i64.ne
+                 if call $fs_assignment_rejected return end
+               end
              end
-             local.get $data local.get $i local.get $value array.set $AnyrefArray return
+             local.get $array call $fs_array_box_numbers
            end
-           block $object_case (result (ref $Object))
-             local.get $target br_on_cast $object_case anyref (ref $Object)
-             drop br $miss
+           local.get $i local.get $array struct.get $Array $length i32.ge_u br_if $miss
+           local.get $array struct.get $Array $array local.tee $data
+           local.get $i array.get $AnyrefArray call $is_empty
+           if
+             local.get $array call $fs_array_plain_hole_safe i32.eqz br_if $miss
+           else
+             local.get $array struct.get $Array $length_writable i32.const 2 i32.and
+             if call $fs_assignment_rejected return end
            end
-           struct.get $Object $value
-           block $view_case (param anyref) (result (ref $Uint8ArrayRecord))
-             br_on_cast $view_case anyref (ref $Uint8ArrayRecord)
-             drop br $miss
-           end
-           local.tee $view struct.get $Uint8ArrayRecord $length_tracking local.set $flags
-           block $general_typed
-             local.get $flags i32.const 776 i32.and br_if $general_typed
-             block $value_case (result (ref $Number))
-               local.get $value br_on_cast $value_case anyref (ref $Number)
-               drop br $general_typed
-             end
-             struct.get $Number $value local.set $number
-             {linear_store}
-             local.get $view local.get $index local.get $number call $fs_typedarray_set_f64_fast return
-           end
-           local.get $flags i32.const 8 i32.and br_if $miss
-           local.get $view local.get $index local.get $value call $fs_uint8array_set_index return
+           local.get $data local.get $i local.get $value array.set $AnyrefArray return
          end
          local.get $target local.get $index",
     ))));
