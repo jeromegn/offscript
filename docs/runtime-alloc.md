@@ -1,146 +1,104 @@
-# Runtime allocation and shapes lane
+# Runtime allocation and strings lane
 
-## Current session
+## Current batch
 
-Merge 7c84daa1 resolves runtime-perf.md by preserving both lanes’ evidence.
-Substring bulk-copy threshold 16 -> 4: RegExp -0.4265%, 20-case aggregate
--0.00964%; focused 5/8/16-unit slices -5.78/-11.96/-24.92%. Runtime/code
-sizes and allocation counts unchanged. CLI linked/tiered regressions pass;
-Cargo run queued behind shared unit slots. Artifacts: alloc-current-baseline,
-alloc-substring-bulk and alloc-substring-bulk-probes in target/runtime-loop-work.
+Baseline: merge 7c84daa1. Resolved the requested runtime-perf.md conflict by
+retaining both lanes’ evidence. Prior allocation wins remain in git history.
 
-Small slices now share their one-byte backing only within the same physical
-allocation bucket. 10k held matches remove 10k allocations / 240–320k live bytes;
-100k held matches save 4.1–6.4% instructions, nonmatches add 0.1–0.2%. Matrix
-+0.00249%, native size unchanged, raw Wasm +41 B. Six encode-checked threshold-2
-cases pass; iteration RSS rises despite lower faults, so no process RSS win is
-claimed. Artifacts: alloc-small-slices, alloc-small-slice-{probes,census}.
+| Commit | Change | Isolated evidence |
+| --- | --- | --- |
+| e999a21e | Bulk substring copies above four units | RegExp -0.4265%; matrix -0.00964% |
+| 86bcaeb5 | Share small one-byte slices within the exact-copy allocation bucket | 10k matches: -10k allocations / -240–320k live B |
+| fc34fd2f | Reuse interned names within that same physical-size bound | 10k 71-unit names: -20k allocations / -1.2M live B |
+| This commit | Skip speculative byte storage when the first UTF-16 unit is wide | 10k results: -10k allocations; unchanged live bytes |
 
-Interned names reuse strings within the exact-copy allocation bucket. At 10k
-held objects: six-unit keys save 20k allocations / 560k live bytes; 71-unit
-views save 20k / 1.2M. Matrix -0.00096%; native size unchanged. Five repeats:
-71-unit ASCII -0.25%, wide +2.35%; 127-unit wide -16.64%. Matching faults
--28–50%; nonmatches +0.3–0.5% instructions. GC host work accounts for the
-wide-71 tradeoff; no blanket speed claim. Expanded JS variants and six
-independent inf cases pass. Artifacts: alloc-intern-{padding,long-probes,repeat,
-long-census,census,profiles}.
+## Fixed-work instructions
 
-## Delivered
+Own runtime-loop binaries, runtimes prepared untimed and unit caches primed,
+two exact counts, CPUs 20–29; host is shared. All 15 Zoo scripts (17 scores),
+three PLB kernels, page and startup complete. Main comparison and release/code
+equivalence are pending the release build. Artifacts: alloc-current-baseline,
+alloc-substring-bulk, alloc-small-slices, alloc-intern-padding, alloc-wide-memory.
 
-* 4d2fe2da: initialize small application array literals once after evaluating
-  their values; preserve existing capacities and growth.
-* 40004c75: reuse the existing empty primitive for empty template results.
-
-Non-spread application literals of 1–16 elements evaluate values in order, then
-initialize their backing with array.new_fixed and allocate the wrapper last.
-Elisions/spare cells keep the hole marker. Empty/large literals, spreads and the
-runtime prelude retain their prior lowering. At most 16 value locals are live
-per literal; they are cleared after construction. No cache, extra allocation,
-root or host/Wasm crossing is introduced. Lazy-unit identity is v14 for the new
-constructor ABI; the helper is registered as scope-safe.
-
-Only the empty branch of fs_template_concat returns the existing flat empty
-primitive. It has zero length/start and no owner or rope state. Boxed Strings
-remain independent. Bootstrap and other empty constructors are unchanged. Other
-empty producers often already return pooled StaticStrings and get no new win.
-
-## Isolated results
-
-Session starts at 9efd0e41. Own runtime-loop builds, runtimes primed untimed,
-CPUs 20–29, two exact process counts; 15 Zoo drivers + three PLB kernels + page
-and startup. Initial/final: alloc-next-baseline / alloc-empty-templates.
-
-| Workload | Initial G | Final G | Change |
+| Workload | Baseline G | Current G | Change |
 | --- | ---: | ---: | ---: |
-| splay | 4.794504 | 4.750276 | -0.922% |
-| pdfjs | 3.930178 | 3.928223 | -0.050% |
-| regexp | 4.413283 | 4.413274 | -0.000% |
-| code-load | 5.760981 | 5.807392 | +0.806% |
-| page | 0.450108 | 0.445908 | -0.933% |
-| startup | 0.026824 | 0.026854 | +0.114% |
+| box2d | 1.954264 | 1.954294 | +0.002% |
+| code-load | 5.794336 | 5.803575 | +0.159% |
+| crypto | 1.102802 | 1.102738 | -0.006% |
+| deltablue | 1.459266 | 1.459269 | +0.000% |
+| earley-boyer | 1.229512 | 1.229512 | -0.000% |
+| gbemu | 9.411910 | 9.412203 | +0.003% |
+| mandreel | 57.981444 | 57.981447 | +0.000% |
+| navier-stokes | 1.981337 | 1.981341 | +0.000% |
+| pdfjs | 3.938262 | 3.938307 | +0.001% |
+| raytrace | 1.486486 | 1.486489 | +0.000% |
+| regexp | 4.416642 | 4.397226 | -0.440% |
+| richards | 1.201156 | 1.201152 | -0.000% |
+| splay | 4.983154 | 4.983155 | +0.000% |
+| typescript | 18.508598 | 18.509397 | +0.004% |
+| zlib | 135.265771 | 135.263750 | -0.001% |
+| plb-binarytrees | 0.173706 | 0.173705 | -0.000% |
+| plb-nbody | 0.413656 | 0.413658 | +0.000% |
+| plb-spectral-norm | 0.375697 | 0.375711 | +0.004% |
+| page | 0.447867 | 0.448605 | +0.165% |
+| startup | 0.026887 | 0.026875 | -0.045% |
 
-The 20-case aggregate is effectively flat (+0.0017%). Five-count repeats put
-Splay -0.92%; page scheduling varies around flat. CodeLoad's +0.81% remains a
-small regression; it includes dynamic compilation. No score exception requested.
-100,000 ten-element constructions: 171.634 -> 160.330M (-6.59%); with two
-appends: 313.421 -> 297.064M (-5.22%). Widths 5–9 improve about 5–7% in these
-focused cases; smaller widths have different gains.
+Aggregate: 252.152750 -> 252.142407G (-0.00410%).
+Page is scheduler-sensitive; two counts do not establish a sub-percent win.
+Native runtime text stays 8,589,312 B; cwasm stays 12,272,208 B.
+Portable runtime Wasm: 1,572,280 -> 1,572,418 B (+138 B).
 
-Whole-module census: 10,000 held ten-reference arrays keep 46,323 allocations,
-25,754 live objects and 1,322,144 live bytes. Splay keeps 5,129,689 allocations /
-340,160 live bytes; binarytrees10 keeps 347,191 / 238,920. Bulk initialization
-saves stores/checks, not allocations or retained backing bytes.
+## Focused cost and memory
 
-200,000 empty-template results, five counts per binary, CPU 28:
+* 100k ASCII substring copies, lengths 5/8/16: -5.78/-11.96/-24.92%
+  instructions. Lengths 2/4/17+ are flat. Allocations/sizes unchanged.
+* 100k held matching small slices: -4.1–6.4% instructions. Nonmatches add
+  0.1–0.2%. At 10k slices, save one 24/32-byte backing each. Widths 9/17/25
+  in the held-source probe do not match and keep their allocation/live totals.
+* Interned keys: 10k padded six-unit keys save 20k allocations / 560k live B;
+  71-unit views save 20k / 1.2M. Normal CLI registers names up to 64 units;
+  long-name probes explicitly cover the map-local interner. Five repetitions
+  at 50k objects: ASCII 71 units -0.25%, wide 71 units +2.35%, wide 127 units
+  -16.64%. Matching faults fall 28–50%; adjacent nonmatches add 0.3–0.5%
+  instructions. Samples show wide-71 guest work -19M but GC host work +27M;
+  GC policy changes the cost even when allocations and live bytes decrease.
+* Leading-wide static slices, 50k results: 2/8/32/128/512 units save
+  8.70/15.19/29.48/44.16/51.31% instructions. ASCII/late-wide guards cost
+  0.05–0.82%. At 10k results, remove 10k speculative byte arrays; the full
+  census after GC has the same objects/live bytes. Page removes one allocation.
 
-| Case | Before M instructions | After M | Change |
-| --- | ---: | ---: | ---: |
-| Construct and discard | 279.013 | 266.549 | -4.47% |
-| Keep every result | 506.089 | 316.473 | -37.47% |
-
-Held faults: 5,366 -> 1,931 (-64.0%). At 10,000 held results, allocations fall
-46,322 -> 36,322, live objects 15,753 -> 5,753 and live bytes 602,096 ->
-282,096: exactly one 32-byte wrapper per result. At 200,000 results GC capacity
-falls 14,811,136 -> 4,194,304 bytes; resident GC bytes fall to 3,481,600.
-Full collections fall four -> two; minor collections rise six -> 14. The smaller
-live set prevents three heap growths; fewer total collections is not claimed.
-
-Peak RSS medians: 34,020 -> 29,780 KiB. Iteration-host code residency differs:
-the discard case's RSS rises despite lower faults. Attribute exact live/heap-byte
-savings to pooling; keep whole-process RSS separate. Artifacts:
-alloc-empty-template-{memory,census}, alloc-template-repeat, alloc-template-census.
-
-## Release, preparation and QuickJS
-
-Runtime Wasm/native text match across iteration/release builds. Representative
-Splay, binarytrees and new-regression unit Wasm files also match. Runtime raw
-Wasm grows nine bytes; native text stays 8,593,408 bytes; serialized runtime grows
-4,320 bytes (+0.035%). The three-file unit check does not claim all native unit
-text was compared. Release/main and current top 50 are in runtime-perf.md.
-
-Bowser preparation versus frozen main, three counts, ready runtimes: base
-+0.042%, TypeScript +0.028%, startup -0.106%
-instructions. These main comparisons include inherited changes; preparation is
-flat. Main CLI SHA256 prefix 7093ff1356d68339. See alloc-template-prepare.
-
-Final instruction head-to-head, ready runtimes, three repetitions, CPU 28:
-
-| Workload | Instructions G F / Q | RSS MiB F / Q | Faults F / Q |
-| --- | ---: | ---: | ---: |
-| base | 0.9338 / 1.6175 | 55.3 / 35.0 | 9941 / 8558 |
-| typescript | 1.3519 / 2.2924 | 77.0 / 66.2 | 17155 / 16597 |
-| page | 1.1532 / 1.6570 | 63.5 / 35.0 | 11311 / 8610 |
-
-The QuickJS RSS/fault goal remains open. Both quiet CPUs stayed leased; final
-wall/cycle/Zoo wall scores are unmeasured. Earlier alloc-session-quiet scores
-belong to rejected broad pooling. Zlib's long timed samples were stopped; its
-fixed-work counts pass through the complete matrix. No wall-speed claim is made.
+Splay census stays 8,144 objects / 340,608 live B; binarytrees stays 5,771 /
+239,240. Small-slice sharing removes 18 Splay allocations. Other new helpers
+leave Splay/binarytrees allocations unchanged. Page live-byte variation is 8 B.
+Iteration RSS sometimes rises 4–8 MiB while faults fall; no whole-process RSS
+win is inferred from allocation counts. Release/QuickJS measurements are pending.
 
 ## Correctness and audit
 
-469 library tests pass (22 ignored) before the template-only change. After it,
-four string-pool unit tests and four focused whole-module variants pass.
-Earlier eight variants also cover copy ranges and ropes/owners. Regressions
-cover elisions, identity, mutation, append/shrink/regrow, expression/exception
-order, nested arrays, spread/size fallbacks and generator suspension.
-Encode-checked threshold-2 and independent inf corpora each pass six cases after
-the final code; threshold 2 compiles ten native bodies. No Test262 was run.
-No unbounded retention, extra copy, runtime cache or new root was introduced.
-AGENTS check/diff check pass; all scratch remains under target/runtime-loop-work.
+474 library tests pass, 22 ignored, before the final wide-only change. Eight
+encode-checked threshold-2 cases pass after it. Six independent inf cases pass
+before it; final independent/whole-module reruns are pending. No Test262 run.
+Regressions cover byte/wide/surrogate units, copy thresholds, nested views,
+owner appends, widening, boxing/indexing, key hashing/reflection/deletion and
+the linked runtime’s 64-unit registration limit. An initial new wide test
+assumed slice could not clamp at the end; its expectations were corrected.
 
-## Rejected work and remaining costs
+Sharing retains no larger physical backing than an exact copy. Owner writes
+only extend beyond existing strings; views never gain ownership. Interned
+primitive identity is unobservable. Exact strings retain their old early return.
+All general width/retention/copy fallbacks remain. No new cache/root/ABI, host
+crossing, or unbounded retention. Initial wide detection avoids one pass and
+one allocation; late-wide input still takes the old speculative-byte path.
 
-Typed string-copy dispatch saves only 15 native bytes / 0.02% Splay. Smaller
-initial reference-array capacities save 4.4% Splay but regress small append cases
-8–10%. Reusing the name cache for literal copies adds lookups for little gain.
-An opaque ref.i31 in the first bulk prototype regressed PDF.js 5.6%; structured
-W::RefI31 fixes it. Broad empty-constructor pooling repeatedly regressed warm
-page instructions about 7%; only the template-specific branch is retained.
+## Remaining work
 
-Strings still copy linear-memory UTF-16 into GC arrays unit by unit. Binarytrees
-still allocates one 24-byte two-reference backing per node. Two inline fields
-would add eight bytes to Object and remove that backing, an expected net 16-byte
-traffic saving per node; a joint property-access/layout design is needed. This
-is an allocation estimate, not a resident-memory measurement. Previous measured
-shape/string/padding wins remain in git history e1a48f63 and runtime-perf.md.
-No merge, rebase, stash, push, protected-file edit or landing signal this session.
+The QuickJS RSS/fault target remains open. Runtime/code residency, GC policy
+cliffs, and property-map/array backings dominate the remaining memory gap.
+Binarytrees still allocates a 24-byte two-reference backing per node; inline
+fields need a coordinated layout/property-access design. Earlier broad empty
+pooling and reduced initial array capacities regressed page/append workloads;
+do not reintroduce them without equivalent-workload measurements.
+
+All scratch is under target/runtime-loop-work. No stash, push, protected-file
+edit or landing signal. Final release/head-to-head checks will replace this
+pending-validation text before handoff.

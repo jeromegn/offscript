@@ -866,3 +866,13 @@ work (+27M sampled) despite lower guest work (-19M); heap policy cliffs remain.
 Splay/binarytrees/page allocation totals are unchanged by this helper change;
 page live bytes +8 B. Expanded whole-module regressions pass both variants;
 six independently linked inf cases pass. No new cache, root or larger backing.
+
+Leading-wide UTF-16 follow-up: skip the speculative byte array when the first
+unit already proves wide storage is required. alloc-wide-memory versus
+alloc-intern-padding: matrix +0.00401%, startup +0.086%; native text/cwasm
+unchanged, raw Wasm +55 B. At 50k static slices, lengths 2/8/32/128/512 save
+8.70/15.19/29.48/44.16/51.31% instructions; ASCII/late-wide cases add 0.05–0.82%.
+10k held wide results remove exactly 10k temporary byte arrays; live data is
+unchanged after GC. Page removes one allocation; Splay/binarytrees unchanged.
+Eight encode-checked threshold-2 cases pass after correcting a new test's
+clamped-slice expectations. Full lib before this helper: 474 pass / 22 ignored.

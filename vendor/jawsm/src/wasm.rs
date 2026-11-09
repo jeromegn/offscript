@@ -22526,6 +22526,16 @@ pub fn generate_module() -> WatModule {
         // A string of the UTF-16 units in linear memory, one-byte when they
         // allow it. The common one-byte case reads memory once.
         fn fs_memory_utf16_string(offset: i32, length: i32) -> String {
+            // A leading wide unit already proves that byte storage cannot
+            // represent the result. Skip the speculative byte array and its
+            // full scan/copy; keep one-byte text on the existing single pass.
+            if length > 0 {
+                if memory::<u16>[offset] >= 256 {
+                    let wide: StringChars = [0; length];
+                    fs_string_write_memory(wide, 0, offset, length);
+                    return String { data: wide, info: 0, length: length };
+                }
+            }
             let bytes: StringBytes = [0; length];
             let bits: i32 = 0;
             let i: i32 = 0;
