@@ -59,6 +59,9 @@ fn computed(list: &InstructionsListWrapped) -> u8 {
 }
 
 fn small_integers(module: &mut WatModule) -> Result<()> {
+    if let Some(function) = module.get_function_mut("fs_bit_or") {
+        crate::numeric_helpers::compact_number_guard(function);
+    }
     let mut integers = 0;
     for key in module.function_keys() {
         let function = module.get_function_by_key_unchecked(key);
