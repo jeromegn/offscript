@@ -1,6 +1,6 @@
 # Numeric runtime performance
 
-Source baseline: `011a1204`. Retained changes: bitwise zero masks use IEEE magnitude bits; truthiness dispatch separates undefined and non-null immediates. All general coercion/kind fallbacks remain.
+Source baseline: `011a1204`. Retained changes: bitwise zero masks use IEEE magnitude bits; truthiness dispatch separates undefined and non-null immediates. Number truthiness also compares unsigned magnitudes directly. All general coercion/kind fallbacks remain.
 
 ## Iteration tooling and dispatch evidence
 
@@ -74,6 +74,7 @@ Fresh zero-mask trial profile with untimed runtime/unit preparation, CPUs 20–2
 | Truthiness operand bins | known-count fixture and 19 workload outputs pass | diagnostic only |
 | Integer zero masks in OR/unsigned shift | matrix 221.740368 -> 221.628177G (-0.0506%); zlib -0.0972% | retained |
 | Direct truthiness immediate/null branches | matrix 221.628177 -> 221.188309G (-0.1985%); native text -32 KiB | retained |
+| Unsigned Number truthiness comparison | matrix 221.188309 -> 221.148198G (-0.0181%); one instruction/Number saved | retained; +4 KiB native text |
 | Prior addition identity/equality dispatch trials | no reproducible aggregate benefit | removed in prior session |
 
 No Test262 run. Shared Number boxes remain immutable; no cache ABI or unit format change. Preparation RSS/fault and QuickJS gaps remain open. Scratch receipts: `target/runtime-loop-work/numbers10-*`.
@@ -84,3 +85,6 @@ Native OR body stays 992 B; unsigned-shift body 1,448 -> 1,416 B. Whole runtime 
 
 Truthiness drivers save 4 instructions for Numbers/strings/objects, 6 for booleans/null, and 8 for undefined (three initialization-subtracted repetitions). Four whole-module variants pass for general truthiness/Number edge cases. The direct tiered CLI regression passes with encoding verification.
 Truthiness native body 680 -> 664 B; runtime text 8,597,504 -> 8,564,736 B, serialized image 12,286,032 -> 12,249,168 B, Wasm size unchanged. Combined matrix vs untouched control: -0.2490%. Seven-run zero-mask repetition: zlib -116.6M instructions, Richards -0.43M, page +0.17%, startup +0.0014% (effectively unchanged). Final release checks remain pending.
+
+Unsigned comparison moves the sign bias onto the constant limit. The helper shrinks 664 -> 656 native bytes, while full text grows 4 KiB to 8,568,832 B (still 28 KiB below control). Wasm grows 4 B. Combined isolated matrix improvement: 0.2671%. All four truthiness whole-module variants, four direct tiered/encode-checked scripts, and the eight-variant threshold-2 corpus pass. Final release/source refresh remains pending; the earlier two-change release and its 20 unit Wasm / 38 unit native sections match the fast-loop artifacts byte for byte.
+Full library suite before the unsigned comparison: 474 pass, 22 ignored. Supplied-main comparison for that release: 246.031773 -> 218.382652G instructions (-11.238%); includes integrator merges/other lanes. The six setup-subtracted Zoo kernels improve 0.884–18.904% vs supplied main.

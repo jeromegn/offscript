@@ -125,6 +125,25 @@ fn compact_truthiness_guard(function: &mut tarnik_ast::WatFunction) {
     ]);
     drop(immediate);
     body.splice(..3, prefix);
+    // Move the signed-ordering bias onto the constant limit. Cranelift can
+    // fold that side, leaving one unsigned comparison per Number instead of
+    // an XOR of every payload followed by a signed comparison. This identity
+    // also holds for a dynamic limit; retain the exact source-shape guard.
+    let signed = [
+        W::I32Const(1), W::I64ExtendI32S, W::I32Const(63), W::I64ExtendI32S,
+        W::I64Shl, W::I64Xor, W::local_get("$limit"), W::I64LtS, W::Return,
+    ];
+    for instruction in body.iter() {
+        let W::If { then, .. } = instruction else { continue; };
+        let mut arm = then.borrow_mut();
+        if arm.ends_with(&signed) {
+            let at = arm.len() - signed.len();
+            arm.splice(at.., [
+                W::local_get("$limit"), W::I64Const(i64::MIN), W::I64Xor,
+                W::I64LtU, W::Return,
+            ]);
+        }
+    }
 }
 
 /// Compare the IEEE magnitude directly, as unit-local ToInt32 already does.
