@@ -5,6 +5,63 @@ use crate::ir::Program;
 use jawsm::WasmTranslator;
 use tarnik_ast::{WasmType as T, WatFunction, WatInstruction as W, WatModule};
 
+/// Pre-pass primitive declarations for a linked, closed native program. The
+/// linker supplies every other runtime declaration from its manifest. Keep the
+/// same primitive passes as a full unit; their final types are checked against
+/// that manifest by emit_unit, and their constructors against the real compiler
+/// baseline in the unit test below.
+pub(crate) fn unit_module() -> WatModule {
+    use tarnik_ast::StructField;
+    let mut module = WatModule::new();
+    let field = |name: &str, ty, mutable| StructField {
+        name: Some(name.into()), ty, mutable,
+    };
+    module.add_type("$Number", T::Struct(vec![field("value", T::F64, false)]));
+    module.add_type("$StaticString", T::Struct(vec![
+        field("offset", T::I32, false), field("length", T::I32, false),
+    ]));
+    module.add_type("$String", T::Struct(vec![
+        field("data", T::Anyref, true), field("info", T::I32, true),
+        field("length", T::I32, false),
+    ]));
+    module.add_type("$StringBytes", T::Array { mutable: true, ty: Box::new(T::I8) });
+    module.add_type("$JSArgs", T::Array { mutable: true, ty: Box::new(T::Anyref) });
+    let mut number = WatFunction::new("new_number");
+    number.add_param("$number", &T::F64);
+    number.add_result(T::r#ref("$Number"));
+    number.set_body(vec![W::local_get("$number"), W::StructNew("$Number".into()), W::Return]);
+    module.add_function(number);
+    let mut string = WatFunction::new("new_static_string");
+    string.add_param("$offset", &T::I32);
+    string.add_param("$length", &T::I32);
+    string.add_result(T::r#ref("$StaticString"));
+    string.set_body(vec![W::local_get("$offset"), W::local_get("$length"),
+        W::StructNew("$StaticString".into()), W::Return]);
+    module.add_function(string);
+    // These frozen names tell the primitive passes that the runtime already
+    // owns the optimized implementation. No body is read or emitted.
+    for name in ["convert_static_string_to_string", "fs_primitive_string_length"] {
+        module.add_function(WatFunction::new(name));
+    }
+    module
+}
+
+pub(crate) fn unit_passes(module: &mut WatModule, options: crate::JavascriptOptions) -> anyhow::Result<()> {
+    use crate::timings::time;
+    // Native IR already carries numeric representations, resolved bindings and
+    // structured control flow. It emits no JS functions or code-table values.
+    time("native primitive helpers", || crate::function_pipeline::run(
+        module, options.optimize_empty_arguments, options.optimize_bindings))?;
+    if options.optimize_constants {
+        time("constant numbers", || crate::constant_numbers::pool(module))?;
+    }
+    if options.optimize_strings {
+        time("constant strings", || crate::constant_strings::install(module))?;
+        time("string lengths", || crate::string_lengths::install(module))?;
+    }
+    Ok(())
+}
+
 pub(crate) fn start(program: &Program) -> anyhow::Result<WasmTranslator> {
     if program.records.iter().any(|record| record.escapes) {
         return crate::backend::start("");
