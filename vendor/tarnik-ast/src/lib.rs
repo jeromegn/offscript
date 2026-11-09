@@ -1397,7 +1397,9 @@ pub struct WatModule {
     /// Functions from a separately compiled runtime: visible by name, never
     /// walked as unit definitions or emitted. Mutations create unit overrides.
     frozen_functions: Option<Rc<FrozenFunctions>>,
-    frozen_overrides: HashMap<FunctionKey, Rc<WatFunction>>,
+    // Compiler-issued SlotMap keys, checked on every frozen function lookup.
+    // Reuse the name index's fast hasher for this small per-unit overlay.
+    frozen_overrides: HashMap<FunctionKey, Rc<WatFunction>, foldhash::fast::RandomState>,
     // TODO: changet it to a struct
     pub exports: Vec<(String, String, Name)>,
     pub globals: Globals,
