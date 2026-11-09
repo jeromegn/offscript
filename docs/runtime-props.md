@@ -47,7 +47,7 @@ runtime `.cwasm` (it carries symbols) shows Cranelift's code.
 | f01c0ea1 | unit named reads in loops of large functions: own hit inline (`inline_split_at`) | box2d -2.05%, typescript -0.41%, raytrace -0.38%, gbemu +0.46% |
 | e49558c9 | unit named stores in loops of large functions: own store inline; dictionary store sites marked (cell offset 24 = -1) | box2d -0.93%, typescript -0.19%, gbemu flat |
 | ab16cc9f | unit-local read entry `$fs_unit_read_at` (own hit, dictionary hint) inlined into small functions; not for tiered programs | richards -9.5%, deltablue -4.8%, binarytrees -3.9%, earley-boyer -2.3%, typescript -1.7%, gbemu -1.0%, crypto -0.5%, box2d -0.4%; nbody +0.9%, splay +0.5% |
-| (next) | unit-local store entry `$fs_unit_store_at`; adds go to the runtime's add path (`fs_set_property_add_at`), other misses to set_property_value_miss | typescript -1.06%, richards -2.2%, deltablue -0.6%, box2d -0.3%; earley-boyer +0.8%, splay +0.6%, raytrace +0.5%, nbody +0.5% |
+| c12f86ee | unit-local store entry `$fs_unit_store_at`; adds go to the runtime's add path (`fs_set_property_add_at`), other misses to set_property_value_miss | typescript -1.06%, richards -2.2%, deltablue -0.6%, box2d -0.3%; earley-boyer +0.8%, splay +0.6%, raytrace +0.5%, nbody +0.5% |
 
 Session 1: matrix total 281.25G -> 264.80G (-5.85%). Against main 9ac4339f: mandreel
 -18.5%, zlib -21.7%, gbemu -7.2%, earley-boyer -10.8%, pdfjs -6.2% (these
@@ -118,6 +118,12 @@ no `;;` comments in its input (the text path fails to parse).
   registers even in the 12-instruction store entry, so the split only adds
   a tail call.
 
+- **Unit-local method entry** (own dictionary entry + direct-prototype
+  holder record, else the runtime's fs_read_method_at): richards -1.4%,
+  but deltablue +0.9%, raytrace +0.8%, nbody +1.2%, typescript +0.2%.
+  Reverted: most method sites take the runtime's other paths, so the
+  inlined test is mostly overhead.
+
 ## Per-operation costs (exact, session 1)
 
 Guarded direct call to an empty global function ~90 instructions (+51
@@ -136,13 +142,16 @@ array read `heap32[i & 1023]` ~320 (runtime-arrays' helpers).
   vmctx type table, `sete/movzx/test/jne` instead of a fused branch.
 - Small functions with a tail call still save rbx, r12-r15.
 
-## Slow checks (23:15, release build of 246616eb, exact instructions)
+## Slow checks (02:30, release build of c12f86ee, exact instructions)
 
-Against main 3759cba8 (3 reps for page/start-up): page 0.3386G -> 0.3380G,
-faults 7.3k -> 7.0k; start-up 26.1M flat, faults 1.06k -> 1.01k; typescript
--2.8%. Full matrix -12.1% (mandreel -21.6%, earley-boyer -13.4%, zlib
--11.3%, pdfjs -10.8%, gbemu -8.5%; includes trunk work since 9ac4339f).
-Zoo scores were not run this session.
+Against the main probe (includes trunk work since it was frozen): mandreel
+-24.8%, richards -18.3%, earley-boyer -15.0%, pdfjs -11.8%, zlib -11.6%,
+deltablue -10.1%, binarytrees -9.5%, gbemu -9.3%, navier-stokes -7.6%,
+box2d -6.4%, typescript -6.0%, crypto -4.4%, spectral-norm -4.5%, raytrace
+-1.5%, regexp -0.8%; splay +0.8%, nbody +1.0%; page +0.6% (the page moves
++-1.3% between my builds with no tiered change), start-up 26.1M +0.15%.
+Preparation (tier0_prepare, Bowser and CLI): base.js 864.7M -> 862.6M,
+typescript.js 1276.3M -> 1273.7M. Zoo scores were not run.
 
 ## Coordination notes
 
@@ -154,15 +163,16 @@ Zoo scores were not run this session.
 
 ## Next
 
-1. A unit-local entry for method reads (fs_read_method_at, typescript
-   1.1G; its depth-1 holder record would need the holder cache in the
-   entry, likely over the 250-byte ceiling). The store entry still costs
-   earley-boyer/splay/raytrace about +0.6% (constructor adds pay the
-   local receiver test, then the runtime's add function).
+1. The store entry still costs earley-boyer/splay/raytrace about +0.6%
+   (constructor adds pay the local receiver test, then the runtime's add
+   function): an add path in the local entry, if it fits 250 bytes.
 2. Typescript's remaining named-read cost is polymorphic sites
    (fs_read_other_shape_at, the miss): a second shape in the cell.
-3. Unit machine code grew up to +17% for some units with the local entry
-   (Cranelift inlining); measure Bowser-config faults/RSS before relying
-   on it there (tiered programs do not use it).
+3. Wasmtime's inlining size is CLIF values (callee <= 250, caller + callee
+   <= 2,000, the caller growing with each inline), so a small function
+   with many reads stops inlining the local entry after a few sites:
+   typescript still runs 0.87G of `fs_unit_read_at` out of line. Unit
+   machine code grew up to +17% for some units (tiered programs are not
+   affected).
 4. get_property_or_array_value's typed-array branch (zlib, mandreel) is
    runtime-arrays' area.
