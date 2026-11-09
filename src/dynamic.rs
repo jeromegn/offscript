@@ -1705,6 +1705,15 @@ pub(crate) fn eval_tier0_enabled() -> bool {
         || *ENV.get_or_init(|| std::env::var("FERROSCRIPT_EVAL_TIER0").as_deref() == Ok("1"))
 }
 
+fn eval_tier0_threshold() -> Result<u32> {
+    match std::env::var("FERROSCRIPT_EVAL_TIER_THRESHOLD").ok() {
+        Some(value) if value == "inf" => Ok(u32::MAX),
+        Some(value) => value.parse()
+            .context("FERROSCRIPT_EVAL_TIER_THRESHOLD must be an unsigned integer or inf"),
+        None => Ok(crate::tier0::threshold()?.unwrap_or(1000)),
+    }
+}
+
 fn configure_eval_tier0<T: crate::embedding::Host>(
     store: &mut wasmtime::Store<T>, threshold: u32,
 ) -> Result<()> {
@@ -1731,7 +1740,7 @@ pub fn enable<T: crate::embedding::Host>(
     state.lazy = lazy;
     store.data_mut().ferroscript_mut().dynamic = Some(Box::new(state));
     if eval_tier0_enabled() {
-        configure_eval_tier0(store, crate::tier0::threshold()?.unwrap_or(1000))?;
+        configure_eval_tier0(store, eval_tier0_threshold()?)?;
     }
     let compiler = wasmtime::Func::wrap(
         &mut *store,
