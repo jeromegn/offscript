@@ -26853,8 +26853,11 @@ pub fn generate_module() -> WatModule {
         // global lexical could shadow one or a binding is deleted, and each
         // read validates the entry index against the property's name.
         fn get_variable(scope: Scope, name: i32) -> anyref {
-            if fs_lookup_cache_enabled && !ref_test!(global_scope, null) && !ref_test!(global_this, null) {
-                if scope == (global_scope as Scope) {
+            // Scope parameters are non-null: identity already proves the
+            // global scope exists. Local reads need neither global null check
+            // nor a narrowing cast before taking the ordinary scope walk.
+            if fs_lookup_cache_enabled && (scope as Nullable<Scope>) == global_scope {
+                if !ref_test!(global_this, null) {
                     let set: i32 = (name ^ (name >> 9)) & 255;
                     let way: i32 = fs_global_reads_offset + set * 32;
                     let at: i32 = set * 2;

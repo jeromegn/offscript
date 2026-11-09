@@ -25,97 +25,103 @@ are discarded. The accepted matrix samples total 285.206G vs exact 284.598G (+0.
 Calls and instructions/call require separate instrumentation; sampling cannot supply
 them and the table explicitly marks them unavailable. No wall/cycle claim is made.
 
-## Current top 50 (signed pool index)
+## Current top 50 (scope identity)
 
 | Runtime helper | Guest share | Estimated instructions | Calls | Instructions/call |
 | --- | ---: | ---: | ---: | ---: |
-| fs_typedarray_get_f64_fast | 7.49% | 18,659,113,968 | N/A | N/A |
-| fs_get_numeric_index | 5.25% | 13,067,280,948 | N/A | N/A |
-| get_variable | 4.82% | 12,014,298,391 | N/A | N/A |
-| fs_bit_or | 4.30% | 10,698,535,183 | N/A | N/A |
-| fs_element_split_index | 4.02% | 10,014,600,165 | N/A | N/A |
-| fs_typedarray_set_f64_fast | 2.85% | 7,089,236,977 | N/A | N/A |
-| get_property_or_array_value | 2.63% | 6,541,042,492 | N/A | N/A |
-| fs_read_named_property_at | 2.54% | 6,337,276,326 | N/A | N/A |
-| fs_box_number | 2.51% | 6,259,850,030 | N/A | N/A |
-| cast_ref_to_i32_bool | 2.38% | 5,917,719,503 | N/A | N/A |
-| fs_set_numeric_index | 2.06% | 5,127,852,353 | N/A | N/A |
-| fs_call_scalar_split | 1.79% | 4,469,371,763 | N/A | N/A |
-| fs_set_numeric_number | 1.44% | 3,580,731,472 | N/A | N/A |
-| add | 1.20% | 3,000,556,853 | N/A | N/A |
-| fs_pair_add_ns_split | 0.96% | 2,388,500,934 | N/A | N/A |
-| set_property_value_at | 0.88% | 2,185,389,011 | N/A | N/A |
-| fs_lazy_value | 0.67% | 1,679,104,922 | N/A | N/A |
-| is_null_or_undefined | 0.65% | 1,609,749,626 | N/A | N/A |
-| fs_bit_ushr | 0.60% | 1,498,553,374 | N/A | N/A |
-| fs_read_method_at | 0.59% | 1,481,095,315 | N/A | N/A |
-| fs_pair_add_rn_split | 0.58% | 1,453,874,747 | N/A | N/A |
-| fs_pair_add_ln_split | 0.48% | 1,207,372,160 | N/A | N/A |
-| fs_property_split_at | 0.48% | 1,198,685,183 | N/A | N/A |
-| fs_string_write | 0.45% | 1,125,929,807 | N/A | N/A |
-| set_property_value_miss | 0.44% | 1,091,815,621 | N/A | N/A |
-| fs_call_scalar0 | 0.41% | 1,020,039,581 | N/A | N/A |
-| fs_bit_shl | 0.40% | 987,839,085 | N/A | N/A |
-| fs_is_uint8array | 0.39% | 979,773,891 | N/A | N/A |
-| fs_pair_local_box | 0.39% | 966,324,742 | N/A | N/A |
-| set_property_or_array_value | 0.37% | 916,489,682 | N/A | N/A |
-| loose_equal | 0.36% | 889,337,527 | N/A | N/A |
-| fs_read_named_property_miss | 0.35% | 870,806,939 | N/A | N/A |
-| IsLessThan | 0.35% | 867,891,957 | N/A | N/A |
-| fs_pair_add_rr_split | 0.31% | 774,402,951 | N/A | N/A |
-| fs_call_scalar1 | 0.30% | 744,295,982 | N/A | N/A |
-| fs_set_number_key | 0.26% | 654,303,117 | N/A | N/A |
-| fs_bitwise | 0.25% | 628,377,844 | N/A | N/A |
-| fs_bit_and | 0.25% | 626,300,791 | N/A | N/A |
-| ToPrimitive | 0.24% | 601,054,947 | N/A | N/A |
-| fs_lazy_box | 0.21% | 512,232,790 | N/A | N/A |
-| strict_equal | 0.20% | 494,475,577 | N/A | N/A |
-| fs_call_scalar3 | 0.20% | 493,351,542 | N/A | N/A |
-| ToNumber | 0.19% | 473,192,476 | N/A | N/A |
-| ToNumeric | 0.19% | 464,665,560 | N/A | N/A |
-| fs_pair_add_nr_split | 0.16% | 390,087,995 | N/A | N/A |
-| fs_bit_shr | 0.15% | 377,455,082 | N/A | N/A |
-| is_primitive | 0.15% | 367,733,350 | N/A | N/A |
-| sub | 0.15% | 365,200,308 | N/A | N/A |
-| fs_compact_append | 0.14% | 340,683,440 | N/A | N/A |
-| fs_regex_write_units | 0.14% | 340,184,854 | N/A | N/A |
+| fs_typedarray_get_f64_fast | 8.74% | 21,704,466,016 | N/A | N/A |
+| fs_get_numeric_index | 5.51% | 13,687,713,783 | N/A | N/A |
+| fs_element_split_index | 5.36% | 13,316,025,000 | N/A | N/A |
+| get_variable | 4.63% | 11,502,892,895 | N/A | N/A |
+| fs_bit_or | 4.05% | 10,058,417,087 | N/A | N/A |
+| fs_box_number | 3.33% | 8,275,951,852 | N/A | N/A |
+| fs_typedarray_set_f64_fast | 3.24% | 8,036,653,862 | N/A | N/A |
+| get_property_or_array_value | 2.99% | 7,415,110,042 | N/A | N/A |
+| fs_read_named_property_at | 2.64% | 6,547,519,364 | N/A | N/A |
+| fs_set_numeric_index | 2.23% | 5,540,187,244 | N/A | N/A |
+| fs_call_scalar_split | 1.93% | 4,786,153,663 | N/A | N/A |
+| cast_ref_to_i32_bool | 1.85% | 4,589,509,863 | N/A | N/A |
+| fs_set_numeric_number | 1.65% | 4,094,864,480 | N/A | N/A |
+| add | 1.47% | 3,649,812,238 | N/A | N/A |
+| set_property_value_at | 1.07% | 2,648,781,149 | N/A | N/A |
+| fs_lazy_value | 0.84% | 2,086,041,433 | N/A | N/A |
+| fs_pair_add_rn_split | 0.76% | 1,881,598,987 | N/A | N/A |
+| fs_bit_shl | 0.71% | 1,763,033,452 | N/A | N/A |
+| fs_bit_ushr | 0.65% | 1,606,058,257 | N/A | N/A |
+| fs_read_method_at | 0.58% | 1,448,058,563 | N/A | N/A |
+| fs_is_uint8array | 0.50% | 1,245,323,751 | N/A | N/A |
+| fs_property_split_at | 0.48% | 1,201,571,373 | N/A | N/A |
+| loose_equal | 0.44% | 1,103,336,869 | N/A | N/A |
+| IsLessThan | 0.41% | 1,025,540,874 | N/A | N/A |
+| set_property_or_array_value | 0.41% | 1,020,348,689 | N/A | N/A |
+| fs_pair_add_rr_split | 0.40% | 995,974,571 | N/A | N/A |
+| fs_bit_and | 0.39% | 970,856,952 | N/A | N/A |
+| set_property_value_miss | 0.39% | 970,816,520 | N/A | N/A |
+| fs_pair_add_ln_split | 0.39% | 957,704,786 | N/A | N/A |
+| fs_string_write | 0.38% | 947,250,667 | N/A | N/A |
+| fs_pair_add_ns_split | 0.38% | 931,954,034 | N/A | N/A |
+| is_null_or_undefined | 0.30% | 750,444,238 | N/A | N/A |
+| fs_call_scalar0 | 0.29% | 731,840,857 | N/A | N/A |
+| fs_call_scalar1 | 0.28% | 683,782,433 | N/A | N/A |
+| fs_pair_local_box | 0.26% | 637,178,178 | N/A | N/A |
+| ToPrimitive | 0.24% | 605,277,162 | N/A | N/A |
+| fs_read_named_property_miss | 0.24% | 603,554,698 | N/A | N/A |
+| fs_lazy_box | 0.22% | 554,468,623 | N/A | N/A |
+| fs_call_scalar3 | 0.21% | 514,420,129 | N/A | N/A |
+| fs_pair_add_nr_split | 0.20% | 495,984,765 | N/A | N/A |
+| fs_string_concat | 0.19% | 461,653,948 | N/A | N/A |
+| fs_call_scalar2 | 0.18% | 449,512,325 | N/A | N/A |
+| fs_compact_append | 0.17% | 415,814,318 | N/A | N/A |
+| ToNumeric | 0.17% | 409,983,605 | N/A | N/A |
+| strict_equal | 0.17% | 409,743,022 | N/A | N/A |
+| fs_set_number_key | 0.15% | 376,167,476 | N/A | N/A |
+| fs_get_property_value_walk | 0.15% | 375,996,288 | N/A | N/A |
+| sub | 0.15% | 375,257,029 | N/A | N/A |
+| fs_bitwise | 0.15% | 368,002,379 | N/A | N/A |
+| is_primitive | 0.15% | 360,553,017 | N/A | N/A |
 
 ## Fixed-work matrix (exact whole-process instructions)
 
-| Workload | Before G | Signed G | Change | Main 9ac G |
+| Workload | Before G | Current G | Change | Main 9ac G |
 | --- | ---: | ---: | ---: | ---: |
 | box2d | 1.9668 | 1.9525 | -0.73% | 2.0382 |
-| code-load | 5.6464 | 5.6569 | +0.19% | 5.4682 |
+| code-load | 5.6464 | 5.6468 | +0.01% | 5.4682 |
 | crypto | 1.1648 | 1.1469 | -1.54% | 1.2425 |
 | deltablue | 1.4823 | 1.4782 | -0.28% | 1.4908 |
-| earley-boyer | 1.1689 | 1.1683 | -0.05% | 1.1711 |
-| gbemu | 9.8151 | 9.7523 | -0.64% | 10.1140 |
-| mandreel | 63.4552 | 62.6351 | -1.29% | 66.9875 |
+| earley-boyer | 1.1689 | 1.1583 | -0.91% | 1.1711 |
+| gbemu | 9.8151 | 9.7487 | -0.68% | 10.1140 |
+| mandreel | 63.4552 | 61.7577 | -2.68% | 66.9875 |
 | navier-stokes | 2.1416 | 2.1251 | -0.77% | 2.2450 |
-| pdfjs | 3.9915 | 3.9722 | -0.48% | 3.8936 |
+| pdfjs | 3.9915 | 3.9645 | -0.68% | 3.8936 |
 | raytrace | 1.5374 | 1.5301 | -0.47% | 1.5762 |
 | regexp | 4.4687 | 4.4616 | -0.16% | 4.4444 |
 | richards | 1.2228 | 1.2185 | -0.35% | 1.2903 |
 | splay | 4.3878 | 4.3812 | -0.15% | 4.2929 |
-| typescript | 17.7584 | 17.7240 | -0.19% | 17.6907 |
-| zlib | 159.4909 | 157.9118 | -0.99% | 195.4364 |
+| typescript | 17.7584 | 17.7126 | -0.26% | 17.6907 |
+| zlib | 159.4909 | 158.0845 | -0.88% | 195.4364 |
 | plb-binarytrees | 0.2281 | 0.2265 | -0.72% | 0.2486 |
-| plb-nbody | 0.4516 | 0.4462 | -1.21% | 0.5071 |
-| plb-spectral-norm | 0.3911 | 0.3863 | -1.23% | 0.7600 |
-| page | 0.4390 | 0.4446 | +1.29% | 0.2702 |
-| startup | 0.0269 | 0.0269 | +0.02% | 0.0372 |
+| plb-nbody | 0.4516 | 0.4459 | -1.28% | 0.5071 |
+| plb-spectral-norm | 0.3911 | 0.3863 | -1.24% | 0.7600 |
+| page | 0.4390 | 0.4387 | -0.07% | 0.2702 |
+| startup | 0.0269 | 0.0269 | +0.01% | 0.0372 |
 
-Main deltas include already-integrated changes; only Before -> Signed isolates this
-lane. The aggregate is 281.235 -> 278.645G (-0.92%); guest samples fall 1.08%.
-Repeated warm page counts put the apparent first-run increase at +0.13% (five runs).
-Startup is unchanged within 0.02%. Cold page/memory and release scores remain to run.
+Main deltas include already-integrated changes; Before -> Current isolates this lane.
+Iteration and release emit byte-identical runtime Wasm and native text before/after
+boxing. Full release instructions improve 0.85%; iteration improves 0.92%. Boxing's
+cold page is 1.155004 -> 1.155108G (+0.009%); faults 11,321 -> 11,288; least RSS
+64.4 -> 65.8 MiB (noise, no established resident-memory improvement). Startup is flat.
+Preparation vs labelled main probe 8b7618cf: Bowser base 0.8620 -> 0.8649G (+0.33%),
+TypeScript 1.2716 -> 1.2764G (+0.37%); faults 9,959 -> 9,987 / 17,157 -> 17,190.
+These include other source changes since that old main. Absolute cache paths are
+required by rss-measure.py; the earlier relative-path/runtime-compile samples are discarded.
 
 ## Running changes and correctness
 
 | Change | Measurement | Status |
 | --- | --- | --- |
 | Parallel profiling loop | 20 workloads; dedicated cold build 3m52s, helper rebuild 1m02s | committed |
-| Signed pool index | helper 420 -> 373 native bytes; runtime text 8,638,464 -> 8,589,312 (-0.57%) | validated |
+| Signed pool index | process -0.92%; helper 420 -> 373 bytes; runtime text -0.57% | 6cf7fc44 |
+| Scope identity first | process -0.27% further; Mandreel -1.40%; helper 389 -> 361 bytes | validated |
 
 The pool uses signed saturation and an unsigned index <256 check. Negative indices,
 fractions, non-finite values and negative zero keep the existing fallback. Number
@@ -127,8 +133,13 @@ Four focused default/unoptimized whole-module regressions pass. The encode-check
 threshold-2 CLI fixture and independently linked threshold-inf corpus pass. An initial
 libtest filter placed before `--` accidentally selected all ignored Rust probes: nine
 failed for missing external inputs; the intended threshold-2 corpus passed 4 cases.
-The corrected focused encode-checked Rust corpus run is pending. No Test262 runner
+Corrected encode-checked threshold-2 Rust corpus: 4 cases, zero failures. No Test262 runner
 was invoked. Raw logs and before/after disassembly are under target/runtime-loop-work/.
+
+Scope identity proves the non-null global scope exists, so get_variable skips two
+null guards and a narrowing cast before local fallback. Six global/cache/closure
+regressions pass across both compiler variants. Repeated instruction counts and
+its encode-checked tier0 selection are pending. No state or allocation was added.
 
 Typed-array/direct calls, hinted property reads, compile/eval and native TypeScript
 remain with their owning lanes. Boxing, variable lookup and generic bitwise operations
