@@ -34,6 +34,7 @@ runtime `.cwasm` (it carries symbols) shows Cranelift's code.
 | d77992f6 | direct eval bailout scoped to the eval's function subtree | mandreel -7.1%, earley-boyer -10.5%, pdfjs -6.2%; get_variable 10.5G -> ~0 over the matrix |
 | 8893d70d | get_property_or_array_value: Number keys on Array/typed array first | mandreel -7.4%, zlib -4.0%, gbemu -4.4%, pdfjs -2.5%, deltablue -1.9%; matrix -4.2% |
 | aa2f0dc5 | eval proof dropped only below functions with their own eval | neutral; precise and tested |
+| (next) | direct calls: unit-local guard, numeric consumers of plain bodies, operand slicing | mandreel -0.94%, page ~-1%, PLB binarytrees -1.2%, spectral-norm -1.6%; `uint(i)` 334 -> 219, `s + id(i)` 292 -> 196, `id()` 90 -> 76 instructions per call |
 
 Matrix total 281.25G -> 264.80G (-5.85%). Against main 9ac4339f: mandreel
 -18.5%, zlib -21.7%, gbemu -7.2%, earley-boyer -10.8%, pdfjs -6.2% (these
@@ -57,6 +58,23 @@ strict, so class computed keys and initializers cannot leak). Now:
 - tests/js/eval-scoped-global-names.js puts its evals in a Function body (the
   whole-module harness cannot lower direct eval); it fails if the check is
   disabled. Tier 0 is unchanged and still bails per script.
+
+### Direct calls (call_protocol `direct_calls`)
+
+- Units get their own `fs_local_direct_target` (from `localize_budget`), so
+  Wasmtime can inline the guard instead of an imported call.
+- A numeric consumer's call (`fs_call_scalar_split`) to a body without a
+  numeric return now goes direct too: the ordinary scalar body, then the
+  unit's result split. Before, `uint()` in `uint(a) >= uint(b)` always took
+  the generic frontend.
+- `operand_slices`: each operand is the shortest run ending with its value,
+  with multi-value calls counted correctly (`stack_effect` caps call results
+  at one), and the rewrite replaces exactly those instructions. The generic
+  slicer attached a lazy pair's `local.set` to the next operand, which
+  shifted every slice after a previous call left its two results on the
+  stack: mandreel's second `uint(...)` of each comparison never went direct.
+- Pair-local reads (`fs_lazy_box` + companion set, `fs_pair_local_box`) are
+  duplicable operands.
 
 ## Measured, not landed
 
@@ -104,8 +122,9 @@ with the call), budget enter/leave (~10), loop and assignment.
 ## Next
 
 1. Unit-local copy of `fs_direct_target` (inlinable; saves the import call).
-2. Global readers' accessor test: bump `fs_global_read_epoch` when a global
-   object data property becomes an accessor in place, then drop the test in
-   readers and the runtime cache.
+2. Global readers' accessor test (~10 of ~30 instructions; readers are ~15%
+   of mandreel by samples): needs every in-place data->accessor conversion
+   (`create_get_property_str` and siblings, defineProperty flag rewrites) to
+   bump `fs_global_read_epoch` for the global object. Audit first.
 3. typescript/gbemu: fs_read_named_property_at is 22% of each; look at
    miss rates per path rather than the hit path.
