@@ -542,7 +542,12 @@ pub(super) fn arrow_plan_scoped<'a>(
 /// Reparse only this bounded range, with the enclosing strictness and grammar
 /// goal. Class/private/super owners retain their original eager representation.
 /// A failed emission uses native compilation before entering any body code.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn emit(source: &str, kind: LazyKind, strict: bool) -> Option<Body> {
+    emit_with_checks::<true>(source, kind, strict)
+}
+
+fn emit_with_checks<const CHECK_SYNTAX: bool>(source: &str, kind: LazyKind, strict: bool) -> Option<Body> {
     if source.len() > MAX_SOURCE as usize {
         return None;
     }
@@ -550,13 +555,13 @@ pub(crate) fn emit(source: &str, kind: LazyKind, strict: bool) -> Option<Body> {
     // creation plans; rebuild their scope packets without their full ASTs.
     // Keep the exact full-grammar path for contexts/unsupported packet layouts.
     if source.len() >= 2048 && matches!(kind, LazyKind::Declaration | LazyKind::Expression | LazyKind::Arrow) {
-        emit_inner::<false>(source, kind, strict, true).or_else(|| emit_inner::<false>(source, kind, strict, false))
+        emit_inner::<false, CHECK_SYNTAX>(source, kind, strict, true).or_else(|| emit_inner::<false, CHECK_SYNTAX>(source, kind, strict, false))
     } else {
-        emit_inner::<false>(source, kind, strict, false)
+        emit_inner::<false, CHECK_SYNTAX>(source, kind, strict, false)
     }
 }
 
-fn emit_inner<const FULL_CATALOG: bool>(source: &str, kind: LazyKind, strict: bool, preparse: bool) -> Option<Body> {
+fn emit_inner<const FULL_CATALOG: bool, const CHECK_SYNTAX: bool>(source: &str, kind: LazyKind, strict: bool, preparse: bool) -> Option<Body> {
     // Borrow the same bounded, source-free scratch as script preparation rather
     // than allocate it again for every first-called function. No AST or semantic
     // ID leaves this lease.
@@ -608,6 +613,9 @@ fn emit_inner<const FULL_CATALOG: bool>(source: &str, kind: LazyKind, strict: bo
         return None;
     }
     let semantic = oxc_semantic::SemanticBuilder::new_compiler()
+        // General source emission retains its semantic diagnostics. Only the
+        // linked program's validated-source cache skips this repeated work.
+        .with_check_syntax_error(CHECK_SYNTAX)
         .with_preparsed_scopes(&parsed.preparsed_scopes)
         .with_reusable_scoping(crate::preparation_memory::scoping(source.len())).build(&parsed.program);
     if !semantic.diagnostics.is_empty() {
@@ -900,6 +908,8 @@ fn retained(body: &Body) -> usize {
         + body.jumps.capacity() * size_of::<u32>()
 }
 
+/// First-call code for source admitted by the linked program's parser and
+/// semantic checker. Unvalidated source must use `emit` instead.
 pub(crate) fn cached(source: &str, kind: LazyKind, strict: bool) -> Option<std::sync::Arc<Body>> {
     use sha2::Digest;
     let mut hash = sha2::Sha256::new();
@@ -914,7 +924,7 @@ pub(crate) fn cached(source: &str, kind: LazyKind, strict: bool) -> Option<std::
     }
     let body = std::sync::Arc::new(crate::timings::time(
         "tier0 deferred parse/scopes/emission",
-        || emit(source, kind, strict),
+        || emit_with_checks::<false>(source, kind, strict),
     )?);
     let bytes = retained(&body) + 64; // Arc and hash-table bookkeeping allowance.
     if bytes <= CACHE_BYTES {
@@ -976,11 +986,13 @@ mod tests {
         ] {
             for strict in [false, true] {
                 for preparse in [false, true] {
-                    let full = emit_inner::<true>(source, kind, strict, preparse);
-                    let reduced = emit_inner::<false>(source, kind, strict, preparse);
+                    let full = emit_inner::<true, true>(source, kind, strict, preparse);
+                    let reduced = emit_inner::<false, true>(source, kind, strict, preparse);
                     assert_eq!(full.is_some(), reduced.is_some(), "eligibility: {source}");
                     if let (Some(full), Some(reduced)) = (full, reduced) {
                         compared += 1;
+                        let validated = emit_inner::<false, false>(source, kind, strict, preparse).expect("validated source");
+                        assert_eq!(placed(&full), placed(&validated), "validated {strict}/{preparse}: {source}");
                         assert_eq!(placed(&full), placed(&reduced), "{strict}/{preparse}: {source}");
                         assert_eq!(full.creations.iter().map(|c| (c.start, c.end, c.at, &c.environments)).collect::<Vec<_>>(),
                             reduced.creations.iter().map(|c| (c.start, c.end, c.at, &c.environments)).collect::<Vec<_>>());
