@@ -62,3 +62,29 @@ The first Closure/jQuery load takes **33/467 -> 8/38 ms** cold and
 
 Raw scripts, receipts and logs live in `target/eval-tier0/`. Full cross-workload
 measurements and the default-policy recommendation follow after validation.
+
+
+## Avoiding repeated translation
+
+The first interpreter-first profile showed jQuery compiled twice per load:
+its 345,348-byte data exceeds the native compiler's `16 KiB + 3 * source`
+arena estimate. Positive-tier dynamic units now estimate `16 KiB + 4 * source`.
+Eager native requests keep their estimate; overflow retains the existing retry.
+This is a size estimate, not an accepted-source limit. The arena reuses its tail,
+advances by actual data, and grows the terminal region in place. Untouched
+reserved pages are not a new payload copy or retained source root.
+
+Three paired CPU-24 repetitions against the frozen first policy binary:
+steady instructions fall **0.3500 -> 0.2350G cold** and
+**0.3885 -> 0.2733G warm** (about **33% / 30%**). Eager remains
+**5.1557 / 5.1950G**; exact Zoo QuickJS is **0.1072G**. Whole fixed-call peak
+RSS leasts are **61.04 -> 61.04 MiB cold**, **61.35 -> 56.34 MiB warm**;
+this does not establish a resident-memory win. Minor faults are
+**7098 -> 6806 cold**, **6281 -> 6048 warm**. Diagnostic logical linear memory
+is **1,507,328 bytes before and after**. The jQuery translation count is two
+before, one after. No unit-format or cache-identity change is needed.
+
+The first policy instruction sample (419 samples, coarse attribution) put
+Cranelift/register allocation at about **8.9%**, frontend/numeric emission at
+31.4%, allocator routines 7.2% and memmove 4.5%. Further Cranelift tuning is not
+justified by this profile; frontend representations and fallback modules remain.

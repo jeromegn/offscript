@@ -2068,7 +2068,6 @@ fn compile<T: crate::embedding::Host>(
     // its source's UTF-8 bytes for the YouTube inline scripts, and pages it
     // leaves untouched cost no memory. A unit that does not fit is compiled
     // again for a larger region.
-    let mut reserve = 16 * 1024 + 3 * body.len();
     let mut request = DynamicRequest {
             kind,
             strict_caller: flags & 1 != 0,
@@ -2091,6 +2090,12 @@ fn compile<T: crate::embedding::Host>(
     let threshold = if matches!(kind, DynamicKind::Eval | DynamicKind::DirectEval | DynamicKind::Function | DynamicKind::Generator | DynamicKind::AsyncFunction | DynamicKind::AsyncGenerator) && options.optimize_function_tables && caller.data().ferroscript().dynamic.as_ref().unwrap().tiered {
         Some(global_i32(caller, runtime, RuntimeGlobal::Tier0PolicyThreshold)? as u32)
     } else { None };
+    // Bytecode and its descriptors can exceed three source bytes per byte
+    // (CodeLoad's jQuery: 345 KiB of data for about 95 KiB of source). Avoid
+    // translating the same unit twice. Extra arena pages stay untouched and
+    // unit_arena reuses their tail; only actual linked data advances the cursor.
+    let factor = if threshold.is_some_and(|n| n != 0) { 4 } else { 3 };
+    let mut reserve = 16 * 1024 + factor * request.body.len();
     let mut compiled = loop {
         request.data_start = unit_arena(caller, memory, reserve)?;
         let mut unit = match crate::timings::time("dynamic unit", || compiler(variant, options, &request, threshold))? {
