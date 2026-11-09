@@ -116,7 +116,12 @@ fn split_pair(module: &WatModule, name: &str) -> Option<String> {
 /// tail calls, or suspension. Other returns keep their ordinary JS value.
 fn eligible(module: &WatModule, list: &[W], found: &mut bool) -> bool {
     for (i, w) in list.iter().enumerate() {
-        if matches!(w, W::Try { .. } | W::Identifier(_) | W::ReturnCall(_)) {
+        if matches!(w, W::Try { .. } | W::ReturnCall(_)) {
+            return false;
+        }
+        if let W::Identifier(text) = w
+            && crate::call_arguments::raw_tokens(text).any(|token| token.starts_with("return"))
+        {
             return false;
         }
         if matches!(w, W::Call(n) if numeric_box(n).is_some() || split_pair(module, n).is_some())
@@ -162,6 +167,12 @@ fn rewrite(module: &WatModule, list: &tarnik_ast::InstructionsListWrapped, local
         }
         i += 1;
     }
+}
+
+/// Return Numbers from a copy of a scalar body without boxing them, as
+/// `lower` does for the body it moves.
+pub(crate) fn return_numbers(module: &WatModule, function: &WatFunction, local: bool) {
+    rewrite(module, &function.body, local);
 }
 
 pub(crate) fn body_name(scalar: &str) -> String {
