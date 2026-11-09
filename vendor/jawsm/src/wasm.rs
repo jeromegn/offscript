@@ -26027,14 +26027,23 @@ pub fn generate_module() -> WatModule {
             // Native callees may reuse their JSArgs buffer after returning.
             // Snapshot the references, not the values they point to.
             let length: i32 = len!(arguments);
-            let values: JSArgs = [null; length];
+            // Non-defaultable Wasm locals need an initial value; both paths
+            // below replace it before the arguments object can observe it.
+            let values: JSArgs = arguments;
+            if length == 0 {
+                // No element can be mutated in a fixed-length empty buffer.
+                // Index additions materialize each arguments object's map.
+                values = create_arguments_0();
+            } else {
+                values = [null; length];
+                array_copy(JSArgs, JSArgs, values, 0, arguments, 0, length);
+            }
             // Unmapped objects need only their realm's poison pill, not the
             // callee closure and its captured environment. This intrinsic is
             // also a Function of that realm, so lazy property materialization
             // still switches realms correctly. Mapped objects expose callee.
             let callee: Nullable<Function> = current_function;
             if unmapped != 0 { callee = fs_throw_type_error_function; }
-            array_copy(JSArgs, JSArgs, values, 0, arguments, 0, length);
             return ArgumentsObject {
                 values: values,
                 // The callee descriptor is uncommon, so defer both its

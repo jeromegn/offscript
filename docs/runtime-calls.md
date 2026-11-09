@@ -109,11 +109,6 @@ warm tiered page -1.286%; all 20 workloads 276.79417 -> 276.46107G (-0.120%).
 Runtime text grows 4,096 bytes (0.048%) and portable Wasm 294 bytes. The ordinary
 numeric-call regression now covers all five arities; 8 focused JS cases pass.
 
-Release verification after the first two changes: runtime-loop/release Wasm,
-native text hash, and serialized image match exactly. Cold release page versus
-main 9ac: faults 17,060 -> 11,193; least RSS 65.9 -> 68.3 MiB (five runs).
-These main deltas include inherited changes; no RSS improvement claimed.
-
 ### Unmapped arguments retain a realm intrinsic, not their callee closure
 
 Unmapped arguments formerly retained current_function just to recover its realm
@@ -139,3 +134,13 @@ arguments reflection. Full library and final release checks follow below.
 
 Rejected receiver short-circuit experiment: +1–4 instructions/call and +1.3% warm
 page despite fewer source-level tests. Reverted; no receiver-selection change.
+
+### Share empty observable-arguments snapshots
+
+Empty arguments objects use create_arguments_0 instead of allocating a dynamic
+zero-length JSArgs and copying zero elements. The object/map stays per-call;
+index additions and descriptor mutations remain independent. No new roots.
+Escaping0: 615.833M -> 599.425M instructions (three medians, 200,000 calls),
+saving 82 instructions and one GC array allocation per object. Nonempty snapshots
+pay ~3 instructions; the matrix is flat (page +0.004%, Raytrace +0.001%). Native
+text/image size is unchanged. Twelve JS cases and encode-checked tier-0 pass.
