@@ -29,4 +29,4 @@ Effect: instruction counts are unchanged, and only cycles move.
   optimization level but `none`. It folds branches and conditional traps
   whose outcome an earlier branch decided and threads edges past blocks that
   only re-test a known condition. Design and measurements:
-  docs/branch-facts.md. This file is not in `ferroscript.patch` yet.
+  docs/codegen-passes.md. This file is not in `ferroscript.patch` yet.

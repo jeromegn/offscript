@@ -37,3 +37,9 @@ code for the YouTube `base.js` unit, docs/compile-time.md):
   work. Liveness still propagates all of the call's ordinary uses/defs.
   The transient bitset is cleared between functions and retains at most 16 KiB.
   Ferroscript's proof and linking checks are described in docs/compile-calls.md.
+
+- `src/frontend/safepoints.rs`, `sink_param_spills`: a block parameter that
+  is live across a safepoint is stored to its slot on the entry edges that
+  pass a new value, not at the head of its block on every entry, and the
+  parameter is removed. This changes generated code
+  (docs/codegen-passes.md, part 2).

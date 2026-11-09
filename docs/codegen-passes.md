@@ -1,4 +1,9 @@
-# Branch facts: folding repeated type checks in Cranelift
+# Compiler passes for the code Wasm GC produces
+
+Two changes to the vendored Cranelift crates, both found by classifying the
+machine instructions that profiles sample rather than by tuning one helper.
+
+# 1. Branch facts: folding repeated type checks
 
 Measured on 2026-11-09, release builds of main 083a1ee8 with and without the
 pass (`FERROSCRIPT_BRANCH_FACTS=0`), linked units, CPU 14, seven alternating
@@ -82,6 +87,59 @@ thresholds.
 - Larger inlining thresholds on top of this pass (small callee 100–200, sum
   4,000–8,000, ceiling 400–800): −2% to −3.5% instructions for 11–20% more
   runtime code.
+
+# 2. Loop-carried references are spilled on the edges that change them
+
+A GC reference that is live across a call lives in a stack-map slot, and
+every use of it is a reload of that slot. A block parameter with such a
+value was stored to its slot at the head of its block on every entry, even
+when the edge passed a reload of that same slot: the store wrote the slot's
+contents back. The interpreter's dispatch loop (`fs_tier0_loop`) carries
+`acc`, `this`, the scope and two more references this way, so every bytecode
+paid five stores and the register or stack moves feeding them: 9 of the 20
+instructions of a dispatch.
+
+`sink_param_spills` in `vendor/cranelift-frontend/src/frontend/safepoints.rs`
+runs after the spill and reload rewrite. For a parameter with at least one
+entry edge that passes a reload of its own slot, taken just before the
+branch, it stores on the other edges instead (splitting an edge that leaves a
+conditional branch) and removes the parameter, which has no use left.
+`FERROSCRIPT_SINK_PARAM_SPILLS=0` turns it off for measurement.
+
+Interpreter only (`run --tiered`, `FERROSCRIPT_TIER_THRESHOLD=inf`), on top of
+the branch-fact pass, off → on:
+
+| Workload | Instructions | Cycles (one run) |
+| --- | ---: | ---: |
+| app-objects | −8.0% | −7.2% |
+| app-vdom | −8.3% | −7.9% |
+| app-classes | −10.0% | −6.1% |
+| tooling-acorn | −11.5% | −7.7% |
+| zoo-richards | −13.9% | +4.2% (noisy) |
+
+Per operation in the interpreter, instructions per iteration: empty loop
+452 → 335, `t = o.x` 596 → 511, `f(i)` 1,699 → 1,529. A dispatch is now 11
+instructions. Tiered runs at the default threshold gain 1–2%; native units do
+not change.
+
+# Both together against main 083a1ee8
+
+Instructions per fixed work:
+
+| Workload | Native units | Tiered (default threshold) | Interpreter only |
+| --- | ---: | ---: | ---: |
+| app-objects | −11.3% | −9.8% | −12.6% |
+| app-vdom | −12.1% | −9.2% | −11.8% |
+| app-classes | −12.6% | −9.0% | −14.9% |
+| tooling-acorn | −10.6% | −8.2% | −16.4% |
+| zoo-richards | −12.9% | −10.9% | −18.4% |
+
+## What remains
+
+In `fs_tier0_loop` (36% of interpreter-only tooling-acorn), 26% of the
+cycles are still stack traffic: `pc` and the memory base live in stack
+slots, because the one function holds every handler and nearly every handler
+calls.
 
 ## What remains in the runtime's code
 
