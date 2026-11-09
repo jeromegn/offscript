@@ -3,6 +3,7 @@
 import argparse
 import bisect
 import collections
+import fcntl
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import importlib.util
@@ -19,6 +20,7 @@ ROOT = Path(__file__).resolve().parent.parent
 WORK = ROOT / 'target/runtime-loop-work'
 PERIOD = 997  # requested sampling frequency; each sample carries its actual period
 RUNTIME_TARGET = 'native'
+RUNTIME_LOADING = 'private-primed'
 
 
 def load(name, path):
@@ -146,6 +148,7 @@ def symbolize(directory, env):
 def measure(cli, label, sources, args):
     directory = WORK / label
     directory.mkdir(parents=True, exist_ok=True)
+    source_cli = str(cli)
     with cli.open('rb') as binary:
         digest = hashlib.file_digest(binary, 'sha256').hexdigest()
     snapshot = directory / 'ferroscript'
@@ -164,9 +167,9 @@ def measure(cli, label, sources, args):
                XDG_CACHE_HOME=str(directory / 'xdg'), XDG_CONFIG_HOME=str(directory / 'config'),
                FERROSCRIPT_CACHE_DIR=str(directory / 'cache'))
     precompiled = directory / 'precompiled'
-    ready = directory / ('runtime-target-' + RUNTIME_TARGET)
+    ready = directory / ('runtime-target-' + RUNTIME_TARGET + '-' + RUNTIME_LOADING)
     if (directory / 'binary.sha256').exists() and precompiled.exists() and not ready.exists():
-        raise ValueError(f'{label}: old runtime target; choose a new --label')
+        raise ValueError(f'{label}: old runtime loading configuration; choose a new --label')
     if not (directory / 'binary.sha256').exists() or (directory / 'binary.sha256').read_text() != digest:
         if precompiled.exists():
             raise ValueError(f'{label}: binary changed; choose a new --label')
@@ -176,13 +179,14 @@ def measure(cli, label, sources, args):
         except subprocess.CalledProcessError:
             if 'unknown command precompile' not in (directory / 'precompile.stderr').read_text():
                 raise
-            # Older frozen probes predate the distribution command. Prime the
-            # same private runtime cache the measured processes will use.
-            run([cli, 'run', WORK / 'inputs/startup.js'], directory, 'runtime-prime', env, 600)
+            # Older frozen probes predate the optional distribution command.
+            pass
+        # Use the same private-cache loading path for old and current CLIs.
+        # The distribution above is for code inspection, not an alternate
+        # measured configuration that forces runtime metadata to be decoded.
+        run([cli, 'run', WORK / 'inputs/startup.js'], directory, 'runtime-prime', env, 600)
         (directory / 'binary.sha256').write_text(digest)
         ready.touch()
-    if precompiled.exists():
-        env['FERROSCRIPT_PRECOMPILED_DIR'] = str(precompiled)
     cpus = queue.Queue()
     for cpu in args.cpus.split(','):
         cpus.put(cpu)
@@ -196,6 +200,7 @@ def measure(cli, label, sources, args):
         if saved.exists():
             row = json.loads(saved.read_text())
             if (row.get('period') == PERIOD and row.get('runtime_target') == RUNTIME_TARGET
+                    and row.get('runtime_loading') == RUNTIME_LOADING
                     and len(row.get('counts', [])) >= args.reps
                     and (args.no_profile or row.get('profiled') or row.get('guest'))
                     and row.get('source_sha256') == hashlib.sha256(source.read_bytes()).hexdigest()):
@@ -230,6 +235,7 @@ def measure(cli, label, sources, args):
                 if not guest and name != 'startup':
                     raise RuntimeError('No Wasm symbols resolved')
             row = dict(name=name, counts=counts, guest=guest, host=host, period=PERIOD, runtime_target=RUNTIME_TARGET,
+                       runtime_loading=RUNTIME_LOADING,
                        profiled=not args.no_profile,
                        source_sha256=hashlib.sha256(source.read_bytes()).hexdigest())
             (work / 'result.json').write_text(json.dumps(row, indent=1) + '\n')
@@ -244,8 +250,8 @@ def measure(cli, label, sources, args):
 
     with ThreadPoolExecutor(max_workers=cpus.qsize()) as pool:
         rows = dict(pool.map(one, sources.items()))
-    result = dict(cli=str(cli), binary_sha256=digest, workloads=rows, period=PERIOD,
-                  runtime_target=RUNTIME_TARGET, native=native_stats(directory))
+    result = dict(cli=str(cli), source_cli=source_cli, binary_sha256=digest, workloads=rows, period=PERIOD,
+                  runtime_target=RUNTIME_TARGET, runtime_loading=RUNTIME_LOADING, native=native_stats(directory))
     (directory / 'results.json').write_text(json.dumps(result, indent=1) + '\n')
     return result
 
@@ -296,7 +302,7 @@ def main():
     p.add_argument('--skip-build', action='store_true')
     p.add_argument('--release', action='store_true')
     p.add_argument('--cli', type=Path)
-    p.add_argument('--baseline', type=Path, default=Path('/data/ferro-agents/probes/ferroscript-main-9ac4339f'))
+    p.add_argument('--baseline', type=Path, default=Path('/data/ferro-agents/probes/ferroscript-main'))
     p.add_argument('--label', default=time.strftime('%Y%m%d-%H%M%S'))
     p.add_argument('--zoo', type=Path, default=Path('/data/ferro-agents/agents/zoo-compare/target/zoo-compare/first/scripts'))
     p.add_argument('--plb', type=Path, default=Path('/data/ferro-agents/agents/plb/target/plb'))
@@ -319,13 +325,24 @@ def main():
                        env=dict(os.environ, TMPDIR=str(WORK / 'tmp')), check=True)
         staging.replace(args.shim)
     sources = inputs(args)
-    baseline_path = WORK / 'main/results.json'
-    baseline = json.loads(baseline_path.read_text()) if baseline_path.exists() else None
-    if baseline is None or baseline.get('period') != PERIOD or any(n not in baseline['workloads'] or 'error' in baseline['workloads'][n] for n in sources):
-        baseline = measure(args.baseline.resolve(), 'main', sources, args)
+    args.baseline = args.baseline.resolve()
+    with args.baseline.open('rb') as binary:
+        baseline_digest = hashlib.file_digest(binary, 'sha256').hexdigest()[:16]
+    baseline_label = 'main-private-' + baseline_digest
+    baseline_path = WORK / baseline_label / 'results.json'
+    with (WORK / (baseline_label + '.lock')).open('a') as baseline_lock:
+        fcntl.flock(baseline_lock, fcntl.LOCK_EX)
+        baseline = json.loads(baseline_path.read_text()) if baseline_path.exists() else None
+        if (baseline is None or baseline.get('period') != PERIOD
+                or baseline.get('runtime_loading') != RUNTIME_LOADING
+                or any(n not in baseline['workloads'] or 'error' in baseline['workloads'][n]
+                       or baseline['workloads'][n].get('source_sha256') != hashlib.sha256(p.read_bytes()).hexdigest()
+                       for n, p in sources.items())):
+            baseline = measure(args.baseline, baseline_label, sources, args)
     previous_path = WORK / 'latest.json'
     previous = json.loads(previous_path.read_text()) if previous_path.exists() else None
-    if previous and (previous.get('period') != PERIOD or previous.get('runtime_target') != RUNTIME_TARGET):
+    if previous and (previous.get('period') != PERIOD or previous.get('runtime_target') != RUNTIME_TARGET
+                     or previous.get('runtime_loading') != RUNTIME_LOADING):
         previous = None
     result = measure(args.cli.resolve(), args.label, sources, args)
     report(result, args.label, previous, baseline)

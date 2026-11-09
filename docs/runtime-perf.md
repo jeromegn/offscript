@@ -1,28 +1,26 @@
 # Runtime performance lane
 
-## Iteration and measurement
+Four helper changes reduce the native release matrix **279.497 -> 275.243G instructions (-1.52%)**.
+All six instruction-gate workloads improve; native text falls 49,152 bytes (-0.57%),
+8,638,464 -> 8,589,312. Raw runtime Wasm falls 72 bytes. No RSS win is established.
 
-`scripts/runtime-loop.sh --label NAME` builds the runtime-loop profile through the
-`agent-cargo.sh rustc` passthrough, holding the standard shared build slot and
-memory/CPU limits. `--build-only --release` builds the release CLI. Neither changes
-the protected wrapper or compiler environment. Cold profiles compile dependencies;
-helper edits reuse them. Runtime Wasm and native text match release byte for byte.
+| Commit | Change | Measured evidence |
+| --- | --- | --- |
+| 6cf7fc44 | signed saturation for the 0..255 Number pool index | helper 420 -> 373 native bytes |
+| 8cea1e05 | scope identity before global null guards | repeated Mandreel -1.57%; helper 389 -> 361 bytes |
+| 81645693 | skip ToInt32 of numeric OR’s zero RHS | repeated zlib -0.23%; no extra native text pages |
+| 590ab844 | use IEEE ordering after the NaN check | helper 288 -> 87 native bytes |
 
-The matrix covers 15 Zoo scripts (17 scores, including two latency scores), PLB
-binarytrees(10), nbody(10000), spectral-norm(100), a tiered page and print(0).
-Zoo uses fixed calls, including the six instruction-gate iteration counts.
-Runtime preparation and script/native cache priming are untimed per binary/config.
-The historical main CLI predates `precompile`, so it uses an untimed private-cache
-priming run instead. Each build is snapshotted; caches and raw data live in
-`target/runtime-loop-work/LABEL/` until explicitly removed after review.
+## Reproduction
 
-Workloads run concurrently, one per CPU 20–29, on the shared host. Exact process
-instructions use perf stat; guest/helper self instructions use actual periods from
-997-Hz instruction-event samples and perf maps. Eight-page recording buffers avoid
-the host shared perf mlock limit. Fixed-period 100k/1M pilot profiles throttled and
-are discarded. The accepted matrix samples total 285.206G vs exact 284.598G (+0.21%).
-Calls and instructions/call require separate instrumentation; sampling cannot supply
-them and the table explicitly marks them unavailable. No wall/cycle claim is made.
+`scripts/runtime-loop.sh --label NAME`: build runtime-loop, emit native inspection artifacts, prime the private runtime/unit caches untimed, then measure.
+`agent-cargo.sh rustc` retains build slots/limits; the protected wrapper pins `build` to test262. Compiler environment unchanged.
+Cold build 3m52s; helper rebuilds 62–103s; final matrices about one minute (shared host).
+CPUs 20–29: parallel perf stat instructions:u, 997-Hz sampling with actual periods,
+eight-page buffers and local perf maps. Native inspection is read-only.
+Runtime, 20 unit Wasm files and 38 unit native text sections match release byte for byte.
+Main 53bb104e and both candidates use identical private-cache priming; no distribution environment is enabled.
+`target/runtime-loop-work/private-{before,final}/` hold final counters; native-* hold code artifacts. Superseded caches were pruned.
 
 ## Current top 50 (allocation batch, 20 workloads)
 
@@ -81,48 +79,73 @@ them and the table explicitly marks them unavailable. No wall/cycle claim is mad
 
 ## Fixed-work matrix (numbers batch, historical)
 
-| Workload | Before G | Current G | Change | Main 9ac G |
+Whole-process instructions, runtime/units primed; Before -> Final isolates this batch.
+Main 53bb includes newer lane changes. PLB inputs: 10/10000/100. Page: five-run warm medians (bimodal 339/344M).
+
+| Workload | Before G | Final G | Change | Main 53bb G |
 | --- | ---: | ---: | ---: | ---: |
-| box2d | 1.9668 | 1.9498 | -0.86% | 2.0382 |
-| code-load | 5.6464 | 5.6563 | +0.17% | 5.4682 |
-| crypto | 1.1648 | 1.1467 | -1.56% | 1.2425 |
-| deltablue | 1.4823 | 1.4782 | -0.28% | 1.4908 |
-| earley-boyer | 1.1689 | 1.1582 | -0.91% | 1.1711 |
-| gbemu | 9.8151 | 9.7142 | -1.03% | 10.1140 |
-| mandreel | 63.4552 | 61.7269 | -2.72% | 66.9875 |
-| navier-stokes | 2.1416 | 2.1251 | -0.77% | 2.2450 |
-| pdfjs | 3.9915 | 3.9556 | -0.90% | 3.8936 |
-| raytrace | 1.5374 | 1.5301 | -0.47% | 1.5762 |
-| regexp | 4.4687 | 4.4616 | -0.16% | 4.4444 |
-| richards | 1.2228 | 1.2182 | -0.38% | 1.2903 |
-| splay | 4.3878 | 4.3812 | -0.15% | 4.2929 |
-| typescript | 17.7584 | 17.7014 | -0.32% | 17.6907 |
-| zlib | 159.4909 | 157.6112 | -1.18% | 195.4364 |
-| plb-binarytrees | 0.2281 | 0.2265 | -0.72% | 0.2486 |
-| plb-nbody | 0.4516 | 0.4457 | -1.32% | 0.5071 |
-| plb-spectral-norm | 0.3911 | 0.3863 | -1.23% | 0.7600 |
-| page | 0.4390 | 0.4393 | +0.08% | 0.2702 |
-| startup | 0.0269 | 0.0270 | +0.07% | 0.0372 |
+| box2d | 1.9583 | 1.9405 | -0.91% | 1.9580 |
+| code-load | 5.2278 | 5.2279 | +0.00% | 5.3266 |
+| crypto | 1.1651 | 1.1469 | -1.56% | 1.1630 |
+| deltablue | 1.4804 | 1.4763 | -0.28% | 1.4799 |
+| earley-boyer | 1.1609 | 1.1500 | -0.94% | 1.1603 |
+| gbemu | 9.7901 | 9.6794 | -1.13% | 9.7697 |
+| mandreel | 63.3703 | 61.4328 | -3.06% | 62.9994 |
+| navier-stokes | 2.1538 | 2.1367 | -0.79% | 2.1536 |
+| pdfjs | 3.7982 | 3.7584 | -1.05% | 3.7883 |
+| raytrace | 1.5352 | 1.5277 | -0.48% | 1.5349 |
+| regexp | 4.4545 | 4.4456 | -0.20% | 4.4522 |
+| richards | 1.2211 | 1.2165 | -0.38% | 1.2198 |
+| splay | 4.3859 | 4.3793 | -0.15% | 4.0223 |
+| typescript | 17.6761 | 17.6155 | -0.34% | 17.6653 |
+| zlib | 158.6806 | 156.6834 | -1.26% | 150.0109 |
+| plb-binarytrees | 0.2273 | 0.2256 | -0.73% | 0.1745 |
+| plb-nbody | 0.4514 | 0.4450 | -1.42% | 0.4255 |
+| plb-spectral-norm | 0.3900 | 0.3851 | -1.24% | 0.3898 |
+| page | 0.3395 | 0.3391 | -0.14% | 0.3437 |
+| startup | 0.0263 | 0.0263 | -0.03% | 0.0261 |
 
-Main deltas include already-integrated changes; Before -> Current isolates this lane.
-Iteration and release emit byte-identical runtime Wasm and native text before/after
-boxing. Full release instructions improve 0.85%; iteration improves 0.92%. Boxing's
-cold page is 1.155004 -> 1.155108G (+0.009%); faults 11,321 -> 11,288; least RSS
-64.4 -> 65.8 MiB (noise, no established resident-memory improvement). Startup is flat.
-Preparation vs labelled main probe 8b7618cf: Bowser base 0.8620 -> 0.8649G (+0.33%),
-TypeScript 1.2716 -> 1.2764G (+0.37%); faults 9,959 -> 9,987 / 17,157 -> 17,190.
-These include other source changes since that old main. Absolute cache paths are
-required by rss-measure.py; the earlier relative-path/runtime-compile samples are discarded.
+## Zoo scores (three-run medians; higher is better)
 
-## Running changes and correctness
+Original harness, warm units, exact QuickJS-NG; CPU 15 under both locks on the shared host.
+Current head-to-head scores, not isolated speedups.
 
-| Change | Measurement | Status |
-| --- | --- | --- |
-| Parallel profiling loop | 20 workloads; dedicated cold build 3m52s, helper rebuild 1m02s | committed |
-| Signed pool index | process -0.92%; helper 420 -> 373 bytes; runtime text -0.57% | 6cf7fc44 |
-| Scope identity first | process -0.27%; repeated Mandreel -1.57%, zlib +0.004%; helper -28 bytes | 8cea1e05 |
-| Zero RHS in bitwise OR | process -0.13%; repeated zlib -0.23%; text pages unchanged | 81645693 |
-| Ordered Number comparison | process -0.07%; helper 288 -> 87 bytes; Wasm -94 bytes | validated |
+| Score | Ferroscript | QuickJS-NG | F/Q |
+| --- | ---: | ---: | ---: |
+| Richards | 2,051 | 1,206 | 1.70 |
+| DeltaBlue | 2,036 | 1,175 | 1.73 |
+| Crypto | 2,565 | 1,184 | 2.17 |
+| RayTrace | 2,735 | 1,471 | 1.86 |
+| EarleyBoyer | 6,285 | 2,483 | 2.53 |
+| RegExp | 874 | 409 | 2.14 |
+| Splay | 4,921 | 2,966 | 1.66 |
+| SplayLatency | 3,744 | 9,959 | 0.38 |
+| NavierStokes | 5,378 | 1,785 | 3.01 |
+| PdfJS | 6,437 | 5,215 | 1.23 |
+| Mandreel | 1,089 | 999 | 1.09 |
+| MandreelLatency | 8,435 | 6,147 | 1.37 |
+| Gameboy | 8,453 | 8,319 | 1.02 |
+| CodeLoad | 393 | 23,090 | 0.02 |
+| Box2D | 6,014 | 5,374 | 1.12 |
+| zlib | 2,001 | 2,279 | 0.88 |
+| Typescript | 27,474 | 15,472 | 1.78 |
+
+## Numbers-lane validation after integration
+
+All 14 default/unoptimized JS cases and both 14-case encode-checked corpora pass.
+Threshold-2: 134 entries, 34 compilations; independent threshold-inf: zero regressions. agents.py check passes.
+An initial misplaced filter selected ignored probes (9 missing-input failures); focused reruns pass. No Test262 runner was invoked.
+Cold page: 1.155004 -> 1.154557G instructions (-0.039%); final 165 ms median on locked CPU 14.
+Page faults 11,307 -> 11,284; sampled private peaks 66.2 -> 66.3 MiB (2ms). No memory win.
+Default CLI vs QJS: 65.0/35.0 MiB, 11,377/8,678 faults, 171/192 ms (shared host).
+Bowser preparation vs main probe 8b7618cf: base 0.8620 -> 0.8649G, TS 1.2718 -> 1.2765G
+(+0.33%/+0.37%; includes other source changes). Warm startup instructions stay within 0.06%.
+No new allocations/copies/caches/roots, ABI or retained capacity. Immutable boxes, signed
+zero, coercion order, getters, BigInts and general fallbacks are covered.
+Operand reuse needs hints-v2’s numeric return-contract work; its prototype was discarded.
+Typed-array/direct-call and hinted-read hotspots stay with their owners; CodeLoad stays with zoo-perf.
+Next: call-count instrumentation, Number reuse with a proved return contract, and Splay GC/latency.
+The fixed-memory gap remains; reducing 49 KiB of code did not measurably change RSS.
 
 The pool uses signed saturation and an unsigned index <256 check. Negative indices,
 fractions, non-finite values and negative zero keep the existing fallback. Number
