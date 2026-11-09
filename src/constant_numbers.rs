@@ -99,21 +99,23 @@ fn small_integers(module: &mut WatModule) -> Result<()> {
             init,
         },
     );
-    // Only 0..255 can hit. Signed saturation avoids the unsigned conversion's
-    // extra 2^31 path on x86; the unsigned range test rejects negative indices.
-    // Saturation cannot trap for NaN or infinity. The exact comparison rejects
-    // fractions, and the sign-bit check excludes -0.
+    // Positive IEEE bits sort like their values. An unsigned comparison with
+    // the bits of 256 excludes large values, NaNs, infinities and all negative
+    // values (including -0) before conversion. Truncation then cannot trap;
+    // the bitwise round trip rejects fractions without another NaN/sign test.
     // Add this after rewriting so the fallback remains a real allocation.
     let mut helper = WatFunction::new("fs_box_number");
     helper.add_param("$value", &T::F64);
     helper.add_result(T::r#ref("$Number"));
     helper.add_local_exact("$index", T::I32);
+    helper.add_local_exact("$bits", T::I64);
     helper.add_instruction(W::Identifier(crate::allocator::flat_body(
         r#"
-        local.get $value i32.trunc_sat_f64_s local.tee $index i32.const 256 i32.lt_u
+        local.get $value i64.reinterpret_f64 local.tee $bits
+        i64.const 4643211215818981376 i64.lt_u
         if
-            local.get $value local.get $index f64.convert_i32_s f64.eq
-            local.get $value i64.reinterpret_f64 i64.const 0 i64.ge_s i32.and
+            local.get $value i32.trunc_f64_s local.tee $index
+            f64.convert_i32_s i64.reinterpret_f64 local.get $bits i64.eq
             if global.get $fs_small_numbers local.get $index array.get $fs_small_numbers return end
         end
         local.get $value struct.new $Number
