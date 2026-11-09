@@ -70,6 +70,13 @@ print(held.length, held[0][0], held[255][0]);
                 f'function f(a){{return {returned};}}var args=[{actual}],v;\n'
                 f'for(var i=0;i<{count};i++)v=f.apply(null,args);\n'
                 'print(typeof v);\n')
+    for name, setup, operation in [
+        ('native-args1', 'var p={},v;Object.defineProperty(p,"x",{set:function(a){v=a;}});', 'p.x=i'),
+        ('native-args2', 'var p=new Proxy({},{has:function(t,k){return true;}}),v;', 'v="x" in p'),
+        ('native-args3', 'var p=new Proxy({},{get:function(t,k,r){return 1;}}),v;', 'v=p.x'),
+        ('native-args4', 'var p=new Proxy({},{set:function(t,k,v,r){return true;}}),v;', 'p.x=i'),
+    ]:
+        result[name] = setup + f'for(var i=0;i<{count};i++){{{operation};}}print(typeof v);\n'
     return result
 
 

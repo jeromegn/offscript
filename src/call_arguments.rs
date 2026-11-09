@@ -567,8 +567,41 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>, program: Option
         replace_dispatch(&mut cursor, explicit);
     }
     scalar_callback_calls(module)?;
+    scalar_apply_calls(module);
     crate::wide_calls::lower(module, base, program)?;
     Ok(stats)
+}
+
+/// CreateListFromArrayLike can pass small lists in scalar slots. Keep the
+/// buffer path for protocol observers (notably arguments) so they do not pay
+/// for an extra dispatcher and then materialize the same buffer anyway.
+fn scalar_apply_calls(module: &mut WatModule) {
+    let Some(function) = module.get_function_mut("fs_apply_dispatch") else { return; };
+    let mut body = format!(
+        "block $buffer
+           local.get $size i32.const {WIDTH} i32.gt_u br_if $buffer ",
+    );
+    for count in 0..=WIDTH {
+        body.push_str(&format!("block $apply_{count} "));
+    }
+    body.push_str("local.get $size br_table ");
+    for count in 0..=WIDTH {
+        body.push_str(&format!("$apply_{count} "));
+    }
+    body.push_str("$apply_4 ");
+    for count in (0..=WIDTH).rev() {
+        body.push_str("end local.get $target local.get $this ");
+        for index in 0..WIDTH {
+            if index < count {
+                body.push_str(&format!("local.get $source i32.const {index} call $fs_apply_get_index "));
+            } else {
+                body.push_str("ref.null any ");
+            }
+        }
+        body.push_str(&format!("i32.const {count} ref.null any return_call $fs_call_scalar_this "));
+    }
+    body.push_str("end ");
+    function.body.borrow_mut().insert(0, W::Identifier(crate::allocator::flat_body(&body)));
 }
 
 /// The scalar call frontend: `call_function` for four argument slots. A

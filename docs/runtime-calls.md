@@ -38,10 +38,35 @@ It covers 0–40 arguments, retained snapshots, independent mutation, receivers,
 bound targets, proxies and non-callable errors. Focused encode-checked tier-0
 and full matrix measurements are running; their final results follow below.
 
+## Small apply lists
+
+Function.apply now forwards 0–4 values in scalar parameters for targets with
+an immutable PLAIN marker. Other targets retain the original inline buffer
+loop. Indexed getters run exactly once, in order, after one length read.
+Receivers, realm switching, strictness, arrows and exceptions use the existing
+explicit-receiver scalar frontend. No target body or argument value is copied.
+One transient JSArgs allocation and the full explicit protocol are avoided
+when the target has a scalar body; arguments snapshots keep their old path.
+
+| 200k calls | Start / candidate M instructions | Saved/call |
+| --- | ---: | ---: |
+| apply, no arguments | 403.081 / 376.622 | 132 |
+| apply, one argument | 432.439 / 399.028 | 167 |
+| apply, four arguments | 502.556 / 454.633 | 240 |
+| apply, eight arguments | 594.242 / 593.661 | ~3 |
+| arguments target, one argument | 614.212 / 616.625 | -12 |
+
+The last row is a measured +0.39% guard cost. An extracted general fallback
+added 44–51 instructions/call and was rejected. Hoisting the target cast also
+increased root spills on wide lists and was rejected. Native text +4,096 B
+(+0.048%); portable runtime Wasm +359 B versus the preceding commit (+300 B vs start).
+Raw candidate: calls3-apply-inline; matrix: calls3-apply-inline-matrix.
+Whole-module default/unoptimized and an encode-checked threshold-2 selection
+pass (12 cases, 140 entries, 68 compilations); final broader checks follow.
+
 ## Next costs
 
-Small Function.apply calls currently allocate a JSArgs buffer and enter the
-full execution-context dispatcher even for a protocol-free ordinary target.
-Try scalar forwarding for 0–4 arguments with a guarded general fallback.
-Arguments-observing targets must retain their existing path. Numeric argument
-boxing and split-dispatch frames remain; property lookup belongs to props.
+Native create_arguments_1..4 still initialize null arrays then write every
+slot; fixed array literals should avoid those repeated barriers and checks.
+Numeric argument boxing and split-dispatch frames remain; property lookup
+belongs to props.

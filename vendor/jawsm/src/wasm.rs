@@ -16685,16 +16685,33 @@ pub fn generate_module() -> WatModule {
                 size = length as i32;
             }
 
-            // CreateListFromArrayLike reads indexed properties, not @@iterator.
-            // Build the call buffer directly, without a temporary JS Array,
-            // property map, interner, or second element-buffer copy.
+            // Keep the buffer fallback inline: extracting it would add a
+            // call frame to wide lists and arguments-observing targets.
+            if size <= 4 {
+                if (this as Function).strict & 32 != 0 {
+                    return fs_apply_dispatch(this as Function, new_this, source, size);
+                }
+            }
+            let new_args: JSArgs = [null; size];
+            let i: i32 = 0;
+            while i < size {
+                new_args[i] = fs_apply_get_index(source, i);
+                i += 1;
+            }
+            return fs_call_explicit(this as Function, new_this, new_args, null);
+        }
+
+        // The scalar-argument pass adds a vector-free entry for small lists
+        // and protocol-free targets. Other targets keep this buffer path.
+        // Read every property in order before invoking the target.
+        fn fs_apply_dispatch(target: Function, this: anyref, source: anyref, size: i32) -> anyref {
             let new_args: JSArgs = [null; size];
             let mut i: i32 = 0;
             while i < size {
                 new_args[i] = fs_apply_get_index(source, i);
                 i += 1;
             }
-            return fs_call_explicit(this as Function, new_this, new_args, null);
+            return fs_call_explicit(target, this, new_args, null);
         }
 
         fn fs_apply_get_index(target: anyref, index: i32) -> anyref {
