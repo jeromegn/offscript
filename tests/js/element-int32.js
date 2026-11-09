@@ -35,6 +35,13 @@ for (var k = 0; k < kinds.length; k++) {
     check(readIndex(offset, -1), 0, 'linear negative index');
     check(readIndex(offset, 7), 0, 'linear out of bounds');
     check(readIndex(offset, 0.5), 0, 'linear fractional index');
+    check(readIndex(offset, -0), a[0] | 0, 'linear negative zero index');
+    check(readIndex(offset, -2147483648), 0, 'linear signed minimum index');
+    check(readIndex(offset, 2147483647), 0, 'linear signed maximum index');
+    check(readIndex(offset, 2147483648), 0, 'linear unsigned index');
+    check(readIndex(offset, 4294967296), 0, 'linear overflow index');
+    check(readIndex(offset, NaN), 0, 'linear NaN index');
+    check(readIndex(offset, Infinity), 0, 'linear infinite index');
 }
 if (typeof ArrayBuffer.prototype.transfer === 'function') {
     var detached = new Int32Array(new ArrayBuffer(262144));

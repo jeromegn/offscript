@@ -417,11 +417,13 @@ pub(crate) fn int32_body() -> &'static str {
     // detachment removes their LinearBytes storage. Other representations,
     // floating kinds, tracking views and unusual indices keep the f64 path.
     // The caller excludes DataView and BigInt records before calling this.
+    // Every width bounds with ge_u, rejecting negative signed indices too.
+    // Signed conversion avoids the unsigned x86 conversion sequence and the
+    // separate sign test; the round trip still rejects fractions and NaN.
     "block $fs_slow
           local.get $view struct.get $Uint8ArrayRecord $length_tracking local.tee $flags
           i32.const 1217 i32.and br_if $fs_slow
-          local.get $index i32.trunc_sat_f64_u local.tee $i f64.convert_i32_u local.get $index f64.ne br_if $fs_slow
-          local.get $i i32.const 0 i32.lt_s br_if $fs_slow
+          local.get $index i32.trunc_sat_f64_s local.tee $i f64.convert_i32_s local.get $index f64.ne br_if $fs_slow
           (block $fs_record (result (ref $ArrayBufferRecord))
             local.get $view struct.get $Uint8ArrayRecord $buffer struct.get $Object $value
             br_on_cast $fs_record anyref (ref $ArrayBufferRecord)
