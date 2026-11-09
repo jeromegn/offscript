@@ -24,6 +24,8 @@ Diagnostic zero/one bins validate against a fixed fixture: 2,000 zeros, 2,000 on
 
 Addition coercion is outlined after the existing Number/string dispatch: matrix 247.524539 -> 246.346191G (-0.4761%); Zlib -0.8166%, GBEmu -0.3619%, PdfJS -0.3643%, Splay -0.2538%; nbody/spectral-norm unchanged. Generic string addition saves 42 instructions/op (-4.07%); object-wrapper addition costs 17 (+0.76%). Number-add micro unchanged. Native text +4 KiB. Keeping only Number dispatch gave -0.591% overall but +1.16% spectral-norm through inlining, so that trial was rejected. Both addition regression configurations and the exact threshold-2 encode-checked corpus pass. The retained string path still reserves the original 160-byte frame; no frame-size win is claimed.
 
+Range-guarded direct zero reuse: 246.346191 -> 245.747964G (-0.2428%); Zlib -0.242%, binarytrees -0.40%; nbody +0.18%, spectral-norm +0.41% from small nonzero checks. Micro zero hits save 20 instructions/Number and 7/int32; large/negative Number misses are unchanged. Native text +16 KiB, reaching the session baseline's 8,572,928 B. The measured runtime reuses its existing zero root (global count unchanged); other modules add at most one fixed immutable root. No allocation-traffic reduction: zero already came from the pool. Earlier all-value and Number-only front guards achieved only -0.117% and -0.110%. Direct CLI signed-zero/NaN/wrapper boxing regression passes with encoding cross-checks; focused threshold-2 corpus passes.
+
 ## Validation and method
 
 Run `scripts/runtime-loop.sh --label LABEL --reps 3`: 20 fixed workloads (15 Zoo files/17 scores, three PLB kernels, page/startup), ready runtimes/primed units, CPUs 20–29.

@@ -111,6 +111,17 @@ fn small_integers(module: &mut WatModule) -> Result<()> {
             init,
         },
     );
+    // Reuse the literal zero root when it was selected; otherwise add one
+    // fixed immutable root. Zero accounts for 14% of general Number boxes and
+    // 26% of int32 boxes in the fixed-work matrix. A direct global read avoids
+    // the round trip and GC-array bounds/address checks on those pool hits.
+    let zero = "$fs_constant_number_0000000000000000";
+    module.globals.entry(zero.into()).or_insert_with(|| Global {
+        name: zero.into(),
+        ty: T::r#ref("$Number"),
+        mutable: false,
+        init: vec![W::F64Const(0.0), W::StructNew("$Number".into())],
+    });
     // Positive IEEE bits sort like their values. An unsigned comparison with
     // the bits of 256 excludes large values, NaNs, infinities and all negative
     // values (including -0) before conversion. Saturation matches truncation
@@ -127,6 +138,8 @@ fn small_integers(module: &mut WatModule) -> Result<()> {
         local.get $value i64.reinterpret_f64 local.tee $bits
         i64.const 4643211215818981376 i64.lt_u
         if
+            local.get $bits i64.eqz
+            if global.get $fs_constant_number_0000000000000000 return end
             local.get $value i32.trunc_sat_f64_s local.tee $index
             f64.convert_i32_s i64.reinterpret_f64 local.get $bits i64.eq
             if global.get $fs_small_numbers local.get $index array.get $fs_small_numbers return end
@@ -147,7 +160,11 @@ fn small_integers(module: &mut WatModule) -> Result<()> {
         helper.add_result(T::r#ref("$Number"));
         helper.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
             "local.get $value i32.const 256 i32.lt_u
-             if global.get $fs_small_numbers local.get $value array.get $fs_small_numbers return end
+             if
+                 local.get $value i32.eqz
+                 if global.get $fs_constant_number_0000000000000000 return end
+                 global.get $fs_small_numbers local.get $value array.get $fs_small_numbers return
+             end
              local.get $value {convert} struct.new $Number"
         ))));
         module.add_function(helper);
