@@ -31611,6 +31611,9 @@ pub fn generate_module() -> WatModule {
             // reads (`a[i]`, `heap32[p >> 2]`): neither receiver is null or
             // undefined, and a Number's property key is its canonical numeric
             // index, so these skip the receiver check and key conversion.
+            // Only these paths are in this entry: with the general body's
+            // live values its frame saved five callee-saved registers and
+            // spilled on every element read.
             if ref_test!(prop_name, Number) {
                 // Numeric in-bounds indices need no property-key conversion. Check
                 // the range before this path's i32 conversion. Other keys retain
@@ -31655,6 +31658,10 @@ pub fn generate_module() -> WatModule {
                     }
                 }
             }
+            return fs_get_property_or_array_value_general(target, prop_name);
+        }
+
+        fn fs_get_property_or_array_value_general(target: anyref, prop_name: anyref) -> anyref {
             // A plain Object read by a name (`table[key]`): the ordinary walk
             // with the key's name offset.
             if ref_test!(target, Object) {
