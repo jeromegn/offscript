@@ -17006,7 +17006,7 @@ pub fn generate_module() -> WatModule {
         // `get ` or `set `. Bound functions ("bound f") and others omit it.
         fn fs_native_function_source(function: Function) -> anyref {
             let name: anyref = null;
-            let properties: anyref = function.properties;
+            let properties: anyref = fs_function_initial_name(function);
             if ref_test!(properties, String) || ref_test!(properties, StaticString) {
                 name = properties;
             } else if ref_test!(properties, PropertyMap) {
@@ -25063,8 +25063,29 @@ pub fn generate_module() -> WatModule {
         // only, and define their prototype explicitly.
         fn fs_named_builtin(callable: Function, name: i32, arity: i32) -> Function {
             callable.builtin = 11 | 32 | (arity << 6);
-            callable.properties = fs_data_name(name);
+            // Most builtins are called without observing their metadata. Keep
+            // the immutable name offset in the existing slot until needed.
+            // Signed i31 fits offsets below 1 GiB. A linked unit's current
+            // name table can change before reflection, so resolve unit names
+            // immediately; only the runtime/whole-module table is stable.
+            if name >= 0 && name <= 1073741823 && (fs_unit_names == 0 || name < fs_unit_data_start) {
+                callable.properties = name as i31ref;
+            } else {
+                callable.properties = fs_data_name(name);
+            }
             return callable;
+        }
+
+        // Only the internal unmaterialized builtin-name representation is an
+        // i31. Publish the immutable string on its first observation so repeat
+        // name reads do not allocate. Maps and user-supplied names pass through.
+        fn fs_function_initial_name(function: Function) -> anyref {
+            let name: anyref = function.properties;
+            if !ref_test!(name, null) && ref_test!(name, i31ref) {
+                name = fs_data_name((name as i31ref) as i32);
+                function.properties = name;
+            }
+            return name;
         }
 
         // The data string at `target_offset` as a StaticString, which reads
@@ -25690,7 +25711,7 @@ pub fn generate_module() -> WatModule {
                 if fs_realm_count != 0 {
                     if fs_is_foreign_function(function) { return fs_foreign_function_properties(function); }
                 }
-                let lazy_name: anyref = function.properties;
+                let lazy_name: anyref = fs_function_initial_name(function);
                 let properties: PropertyMap = create_propertymap();
                 // Named reads can use shared shapes. Reflection and caches
                 // requiring live Property records materialize on demand.
@@ -28040,9 +28061,7 @@ pub fn generate_module() -> WatModule {
         // A builtin method whose name and length materialize on first
         // reflection, like a prelude method: no property map until observed.
         fn fs_lazy_builtin(callable: Function, name: i32, length: i32) -> Function {
-            callable.builtin = 11 | 32 | (length << 6);
-            callable.properties = ToString(offset_to_string(name));
-            return callable;
+            return fs_named_builtin(callable, name, length);
         }
 
         fn fs_install_weak_collections(target: anyref) {
@@ -31320,7 +31339,7 @@ pub fn generate_module() -> WatModule {
                     && !ref_test!(function.properties, PropertyMap)
                 {
                     return Property {
-                        value: function.properties,
+                        value: fs_function_initial_name(function),
                         flags: PROPERTY_CONFIGURABLE,
                         key: 0,
                     };

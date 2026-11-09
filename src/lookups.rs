@@ -143,6 +143,49 @@ fn reverse_lookup(module: &mut WatModule, units: bool) -> Result<()> {
     Ok(())
 }
 
+/// Builtin metadata needs a StaticString, without decoding/copying UTF-16 or
+/// entering the bounded decoded-name cache. Reuse the sorted offset table.
+fn builtin_names(module: &mut WatModule) -> Result<()> {
+    let f = module.get_function_mut("fs_data_name").context("missing builtin name lookup")?;
+    for name in ["$fs_low", "$fs_high", "$fs_mid", "$fs_table", "$fs_entry"] {
+        f.add_local_exact(name, WasmType::I32);
+    }
+    f.body.borrow_mut().clear();
+    f.add_instruction(W::Identifier(crate::allocator::flat_body(r#"
+        global.get $data_offsets_offset local.set $fs_table
+        global.get $fs_unit_names
+        if
+            local.get $target_offset global.get $fs_unit_data_start i32.ge_u
+            if global.get $fs_unit_names local.set $fs_table end
+        end
+        local.get $fs_table i32.load local.set $fs_high
+        block $done loop $search
+            local.get $fs_low local.get $fs_high i32.ge_u br_if $done
+            local.get $fs_low local.get $fs_high i32.add i32.const 1 i32.shr_u local.tee $fs_mid
+            i32.const 3 i32.shl local.get $fs_table i32.add i32.load offset=4
+            local.get $target_offset i32.lt_u
+            if
+                local.get $fs_mid i32.const 1 i32.add local.set $fs_low
+            else
+                local.get $fs_mid local.set $fs_high
+            end
+            br $search
+        end end
+        local.get $fs_low local.get $fs_table i32.load i32.lt_u
+        if
+            local.get $fs_low i32.const 3 i32.shl local.get $fs_table
+            i32.add i32.const 4 i32.add local.tee $fs_entry i32.load
+            local.get $target_offset i32.eq
+            if
+                local.get $target_offset local.get $fs_entry i32.load offset=4
+                call $new_static_string return
+            end
+        end
+        local.get $target_offset call $offset_to_string call $ToString
+    "#)));
+    Ok(())
+}
+
 fn constant(module: &mut WatModule, name: &str, value: i32) {
     module.globals.insert(
         name.into(),
@@ -1573,6 +1616,7 @@ pub(crate) fn install(
     units: bool,
 ) -> Result<()> {
     reverse_lookup(module, units)?;
+    builtin_names(module)?;
     let size = i32::try_from(index.len() / 8)?;
     let (offset, _) = module.add_data(index);
     constant(module, "$fs_string_index_offset", i32::try_from(offset)?);
