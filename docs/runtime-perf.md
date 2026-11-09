@@ -28,6 +28,8 @@ Range-guarded direct zero reuse: 246.346191 -> 245.747964G (-0.2428%); Zlib -0.2
 
 Converted bitwise operands now read Number payloads directly: 245.747964 -> 245.540931G (-0.08425%); Zlib -0.1381%, Mandreel -0.0179%; native text -4 KiB. Binary string/wrapper coercions save 52 instructions/op; ordinary Number binary operations are unchanged. Numeric bit-not saves two; coerced bit-not costs one. No new allocation, copy or retained root. Final focused JS variants: 14/14; library: 473 pass, 22 ignored. Exact encode-checked threshold-2 corpus: 14 variants, 96 interpreter entries, 56 compilations; independent inf corpus: 14 variants, zero regressions.
 
+Independent workload/profile caches corroborate the batch: 247.569048 -> 245.545315G (-0.81744%); startup 26.885501 -> 26.870158M (-0.057%). Runtime initialization is untimed and seeded separately in every cache; profiler configuration is primed too. Earlier shared-cache startup counts drifted after additional priming; the cause is not fully attributed, so the final comparisons control cache state explicitly. Runtime Wasm/native text, 20 unit Wasm files and 38 native text sections match fast/release byte for byte.
+
 ## Validation and method
 
 Run `scripts/runtime-loop.sh --label LABEL --reps 3`: 20 fixed workloads (15 Zoo files/17 scores, three PLB kernels, page/startup), ready runtimes/primed units, CPUs 20–29.

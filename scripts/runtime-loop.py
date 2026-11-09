@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parent.parent
 WORK = ROOT / 'target/runtime-loop-work'
 PERIOD = 997  # requested sampling frequency; each sample carries its actual period
 RUNTIME_TARGET = 'native'
-RUNTIME_LOADING = 'private-primed'
+RUNTIME_LOADING = 'private-workload-v1'
 
 
 def load(name, path):
@@ -207,9 +207,19 @@ def measure(cli, label, sources, args, host_profile):
                     and row.get('source_sha256') == hashlib.sha256(source.read_bytes()).hexdigest()):
                 cpus.put(cpu)
                 return name, row
-        local = dict(env)
+        # Keep cache/priming state independent across workloads and profiling.
+        # Copy only the ready runtime; runtime and unit preparation stay untimed.
+        local = dict(env, FERROSCRIPT_CACHE_DIR=str(work / 'cache'),
+                     XDG_CACHE_HOME=str(work / 'xdg'), XDG_CONFIG_HOME=str(work / 'config'))
         command = [cli, 'run', *(['--tiered'] if name == 'page' else []), source]
         try:
+            runtime_cache = work / 'cache/runtimes'
+            runtime_cache.mkdir(parents=True, exist_ok=True, mode=0o700)
+            for runtime_source in (directory / 'cache/runtimes').glob('runtime-*'):
+                target = runtime_cache / runtime_source.name
+                if runtime_source.is_file() and not target.exists():
+                    subprocess.run(['cp', '--reflink=auto', str(runtime_source), str(target)], check=True)
+                    target.chmod(0o600)
             # Untimed runtime preparation above; prime script/native units too.
             run(['taskset', '-c', cpu, *command], work, 'prime', local, args.timeout)
             counts = []
@@ -227,8 +237,14 @@ def measure(cli, label, sources, args, host_profile):
                 counts.append(row)
             guest, host = {}, {}
             if not args.no_profile:
-                profile_env = dict(local, FERROSCRIPT_PERF_MAP='1',
-                                   FERROSCRIPT_PROFILE_DIR=str(work), LD_PRELOAD=str(args.shim))
+                profile_cache = work / 'profile-cache'
+                profile_cache.mkdir(exist_ok=True)
+                subprocess.run(['cp', '--reflink=auto', '-a', str(work / 'cache') + '/.',
+                                str(profile_cache)], check=True)
+                profile_env = dict(local, FERROSCRIPT_CACHE_DIR=str(profile_cache),
+                                   FERROSCRIPT_PERF_MAP='1', FERROSCRIPT_PROFILE_DIR=str(work),
+                                   LD_PRELOAD=str(args.shim))
+                run(['taskset', '-c', cpu, *command], work, 'profile-prime', profile_env, args.timeout)
                 run(['taskset', '-c', cpu, 'perf', 'record', '--no-buildid-cache', '-m', '8',
                      '-e', 'instructions:u', '-F', str(PERIOD),
                      '-o', work / 'perf.data', '--', *command], work, 'profile', profile_env, args.timeout)
@@ -438,7 +454,7 @@ def main():
     args.baseline = args.baseline.resolve()
     with args.baseline.open('rb') as binary:
         baseline_digest = hashlib.file_digest(binary, 'sha256').hexdigest()[:16]
-    baseline_label = 'main-private-' + baseline_digest
+    baseline_label = 'main-workload-' + baseline_digest
     baseline_path = WORK / baseline_label / 'results.json'
     with (WORK / (baseline_label + '.lock')).open('a') as baseline_lock:
         fcntl.flock(baseline_lock, fcntl.LOCK_EX)
