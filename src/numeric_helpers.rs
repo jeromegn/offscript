@@ -122,6 +122,47 @@ fn compact_int32_guard(function: &mut tarnik_ast::WatFunction) {
     ]);
 }
 
+/// Outline coercion while retaining primitive fast dispatch. Readable/frozen
+/// runtime contracts stay unchanged, so arithmetic pair proofs still inspect
+/// the original body. The split happens only when installing owned helpers.
+pub(crate) fn outline_add_fallback(module: &mut WatModule) {
+    if module.is_frozen("add") || module.get_function("fs_add_general").is_some() {
+        return;
+    }
+    let Some(function) = module.get_function("add") else { return; };
+    let body = function.body.borrow();
+    let guard = |arg: &str, list: &[W]| {
+        list.len() >= 3 && list[0] == W::local_get(arg)
+            && list[1] == W::ref_test(T::r#ref("$Number"))
+    };
+    if !guard("$arg1", &body) { return; }
+    let W::If { then, r#else: None } = &body[2] else { return; };
+    let left = then.borrow();
+    if left.len() != 3 || !guard("$arg2", &left) { return; }
+    let W::If { then, r#else: None } = &left[2] else { return; };
+    if !then.borrow().ends_with(&[W::StructNew("$Number".into()), W::Return]) { return; }
+    // Retain primitive string concatenation as well. Keeping this useful
+    // dispatch here prevents the wrapper from becoming an inlining candidate
+    // in arithmetic pair helpers that already have their own Number fast path.
+    let conversion = [W::local_get("$arg1"), W::I32Const(0), W::call("$ToPrimitive"), W::local_set("$arg1")];
+    let Some(at) = body.windows(conversion.len()).position(|part| part == conversion) else { return; };
+    let fast = body[..at].to_vec();
+    let slow = body[at..].to_vec();
+    drop(left);
+    drop(body);
+    let mut fallback = function.clone();
+    fallback.name = "fs_add_general".into();
+    fallback.set_body(slow);
+    let function = module.get_function_mut("add").unwrap();
+    let mut body = fast;
+    body.extend([
+        W::local_get("$arg1"), W::local_get("$arg2"),
+        W::ReturnCall("$fs_add_general".into()),
+    ]);
+    function.set_body(body);
+    module.add_function(fallback);
+}
+
 /// Branch directly on the runtime's two-Number guard, preserving its numeric
 /// body and coercion fallback. Call only after the return-contract checks.
 pub(crate) fn compact_number_guard(function: &mut tarnik_ast::WatFunction) {

@@ -22,6 +22,8 @@ Fixed-work matrix: 247.560189 -> 247.524539G (-0.0144%). Runtime text: 8,572,928
 
 Diagnostic zero/one bins validate against a fixed fixture: 2,000 zeros, 2,000 ones, 10,000 positive pool hits. Matrix counts (19/20; spectral-norm diagnostic lacks SharedArrayBuffer): Number boxes 302,621,895, +zero 41,299,012 (13.65%), one 5,097,279; int32 boxes 32,752,223, zero 8,492,704 (25.93%), one 3,670,629. A dedicated zero guard now has measured reuse to justify a trial. Uncounted loop reports explicitly say entries were not collected.
 
+Addition coercion is outlined after the existing Number/string dispatch: matrix 247.524539 -> 246.346191G (-0.4761%); Zlib -0.8166%, GBEmu -0.3619%, PdfJS -0.3643%, Splay -0.2538%; nbody/spectral-norm unchanged. Generic string addition saves 42 instructions/op (-4.07%); object-wrapper addition costs 17 (+0.76%). Number-add micro unchanged. Native text +4 KiB. Keeping only Number dispatch gave -0.591% overall but +1.16% spectral-norm through inlining, so that trial was rejected. Both addition regression configurations and the exact threshold-2 encode-checked corpus pass. The retained string path still reserves the original 160-byte frame; no frame-size win is claimed.
+
 ## Validation and method
 
 Run `scripts/runtime-loop.sh --label LABEL --reps 3`: 20 fixed workloads (15 Zoo files/17 scores, three PLB kernels, page/startup), ready runtimes/primed units, CPUs 20–29.

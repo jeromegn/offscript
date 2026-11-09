@@ -59,6 +59,7 @@ fn computed(list: &InstructionsListWrapped) -> u8 {
 }
 
 fn small_integers(module: &mut WatModule) -> Result<()> {
+    crate::numeric_helpers::outline_add_fallback(module);
     // Units retain readable contract bodies for frozen runtime helpers, but
     // never emit them. Only compact an owned runtime definition, once.
     for name in ["fs_bit_or", "fs_bit_ushr"] {
