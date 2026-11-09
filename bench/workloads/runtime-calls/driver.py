@@ -34,12 +34,21 @@ def drivers(count):
             source = 'class P { x; constructor(x){this.x=x;} }'
         statement = 'v=p.get();' if name == 'method' else 'v=new P(i);'
         result[name] = source + f'var v;for(var i=0;i<{count // 2};i++){{{statement}}}print(typeof v);\n'
-    result['retained-closures'] = (
-        'var held=[];function make(i){var payload=new Uint8Array(65536);payload[0]=i&255;'
-        'function capture(v){"use strict";if(payload[0] !== (i&255))throw new Error("capture");'
-        'return arguments;}return capture(i);}'
-        'for(var i=0;i<256;i++)held.push(make(i));JAWSM.collectGarbage();'
-        'print(held.length,held[0][0],held[255][0]);\n')
+    result['retained-closures'] = '''var held = [];
+function make(i) {
+  var payload = new Uint8Array(65536);
+  payload[0] = i & 255;
+  function strictRetainer(value) {
+    'use strict';
+    if (payload[0] !== (i & 255)) throw new Error('capture');
+    return arguments;
+  }
+  return strictRetainer(i);
+}
+for (var i = 0; i < 256; i++) held.push(make(i));
+JAWSM.collectGarbage();
+print(held.length, held[0][0], held[255][0]);
+'''
     return result
 
 
