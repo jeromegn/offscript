@@ -27,4 +27,13 @@ var first = new Number(7);
 var second = new Number(7);
 first.extra = 3;
 if (first === second || second.extra !== undefined) throw new Error('wrapper identity');
+// Integer-produced boxes share the same pool while retaining signed and
+// unsigned values outside it, including both ends of the i32 range.
+var integerInputs = [-2147483648, -1, -0, 0, 1, 255, 256, 2147483647, 2147483648, 4294967295];
+var signedExpected = [-2147483648, -1, 0, 0, 1, 255, 256, 2147483647, -2147483648, -1];
+var unsignedExpected = [2147483648, 4294967295, 0, 0, 1, 255, 256, 2147483647, 2147483648, 4294967295];
+for (var k = 0; k < integerInputs.length; k++) {
+    check(roundtrip(integerInputs[k] | 0), signedExpected[k], 'signed result ' + k);
+    check(roundtrip(integerInputs[k] >>> 0), unsignedExpected[k], 'unsigned result ' + k);
+}
 print('runtime number boxing ok');

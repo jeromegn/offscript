@@ -7,38 +7,70 @@ use std::collections::BTreeMap;
 
 use anyhow::{Result, ensure};
 use tarnik_ast::{
-    Global, InstructionsListWrapped, TypeDefinition, WasmType as T, WatFunction, WatInstruction as W,
-    WatModule,
+    Global, InstructionsListWrapped, TypeDefinition, WasmType as T, WatFunction,
+    WatInstruction as W, WatModule,
     rewrite::{nested_lists, rewrite_list},
 };
 
 const MAX_CONSTANTS: usize = 256;
 const SMALL_INTEGERS: u32 = 256;
 
-/// Replaces in place: one instruction for one.
-fn computed(list: &InstructionsListWrapped) {
-    for instruction in list.borrow_mut().iter_mut() {
-        if matches!(instruction, W::StructNew(name) if name == "$Number") {
-            *instruction = W::call("$fs_box_number");
+/// Rewrite Number construction and compact integer conversions in place.
+fn computed(list: &InstructionsListWrapped) -> u8 {
+    let mut integers = 0;
+    let mut list = list.borrow_mut();
+    let mut written = 0;
+    for read in 0..list.len() {
+        if matches!(&list[read], W::StructNew(name) if name == "$Number") {
+            // Integer producers already prove exactness and a positive zero.
+            // Keep the integer for the pool lookup instead of converting it
+            // to f64 and back. Compact in place without an intermediate list.
+            let integer = if written == 0 {
+                0
+            } else {
+                match list[written - 1] {
+                    W::F64ConvertI32S => 1,
+                    W::F64ConvertI32U => 2,
+                    _ => 0,
+                }
+            };
+            if integer != 0 {
+                list[written - 1] = W::call(if integer == 1 {
+                    "$fs_box_int32"
+                } else {
+                    "$fs_box_uint32"
+                });
+                integers |= integer;
+                continue;
+            }
+            list[read] = W::call("$fs_box_number");
         } else {
-            for nested in nested_lists(instruction) {
-                computed(&nested);
+            for nested in nested_lists(&list[read]) {
+                integers |= computed(&nested);
             }
         }
+        list.swap(written, read);
+        written += 1;
     }
+    list.truncate(written);
+    integers
 }
 
 fn small_integers(module: &mut WatModule) -> Result<()> {
+    let mut integers = 0;
     for key in module.function_keys() {
         let function = module.get_function_by_key_unchecked(key);
         // Hinted bodies (src/lookups.rs INLINE_SITE) keep their boxes
         // inline: a call costs about 25 instructions, and their computed
         // Numbers are mostly fractions, which the table never holds.
-        if function.locals.contains_key(tarnik_ast::NameText::new(crate::lookups::INLINE_SITE)) {
+        if function
+            .locals
+            .contains_key(tarnik_ast::NameText::new(crate::lookups::INLINE_SITE))
+        {
             continue;
         }
         let body = function.body.clone();
-        computed(&body);
+        integers |= computed(&body);
     }
     module.add_type(
         "$fs_small_numbers",
@@ -88,6 +120,23 @@ fn small_integers(module: &mut WatModule) -> Result<()> {
     "#,
     )));
     module.add_function(helper);
+    for (flag, name, convert) in [
+        (1, "fs_box_int32", "f64.convert_i32_s"),
+        (2, "fs_box_uint32", "f64.convert_i32_u"),
+    ] {
+        if integers & flag == 0 {
+            continue;
+        }
+        let mut helper = WatFunction::new(name);
+        helper.add_param("$value", &T::I32);
+        helper.add_result(T::r#ref("$Number"));
+        helper.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
+            "local.get $value i32.const 256 i32.lt_u
+             if global.get $fs_small_numbers local.get $value array.get $fs_small_numbers return end
+             local.get $value {convert} struct.new $Number"
+        ))));
+        module.add_function(helper);
+    }
     Ok(())
 }
 
@@ -116,11 +165,13 @@ fn visit(
                 if pool.is_some() {
                     break;
                 }
-                let previous_constant = at.checked_sub(1).and_then(|previous| match &list[previous] {
-                    W::F64Const(value) if value.is_finite() => Some(value.to_bits()),
-                    W::LocalGet(name) => locals.get(name.as_str()).copied(),
-                    _ => None,
-                });
+                let previous_constant =
+                    at.checked_sub(1)
+                        .and_then(|previous| match &list[previous] {
+                            W::F64Const(value) if value.is_finite() => Some(value.to_bits()),
+                            W::LocalGet(name) => locals.get(name.as_str()).copied(),
+                            _ => None,
+                        });
                 match instruction {
                     W::LocalSet(name) | W::LocalTee(name) => {
                         if let Some(bits) = previous_constant {
