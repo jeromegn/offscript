@@ -80,6 +80,13 @@ lower is better): default 62.5 to 63.6G instructions, RMS 47.8k to 50.4k,
 instructions; binarytrees (81 MB, marked in address order) got slower. The
 queue is a ring whose empty entries are 0, without a length (2026-11-09):
 splay fixed -0.3% instructions (62.08 to 61.92G, 61.21 to 61.00G).
+The prefetching loops are generic over prefetching (`Prefetcher` visitor:
+no per-field flag test; the ring head is masked, no bounds check): -0.7%
+(60.91-60.99G to 60.48-60.59G). They test the mark bit before queueing
+(`prefetch_slot`), so references to marked objects (shared shapes) skip
+the prefetch and the ring: -2.8% instructions (60.42-60.65G to
+58.77-58.82G) and summed full-collection time 1061-1132 ms to 954-1007 ms
+on locked CPU 15 (5 pairs; RMS 39.7-42.4k to 36.0-38.0k).
 
 ## Step 5: bounded card rescans (implemented)
 
@@ -150,9 +157,14 @@ verifier.
   pages above 32 MiB; a nursery that shrinks when the old space is short
   (EarleyBoyer faults 5.5k to 213k); carrying survival counts across full
   collections.
-- Profile of splay fixed now (main + step 4 ring, instruction samples):
-  `Marker::drain` 22%, `slide_popcnt` 3.7%; marking is the remaining cost
-  (26 full collections over 84 MB live in a 256 MiB heap).
+- Profile of splay fixed before the mark-bit test (instruction samples):
+  `Marker::drain` 22%, `slide_popcnt` 3.7%, `fs_string_write` (Wasm) 23%;
+  out-of-line trace infos are not hot. Marking is the remaining cost (26
+  full collections over 84 MB live in a 256 MiB heap). With the cheaper
+  ring, `PREFETCH_MIN_HEAP` (128 MiB) may be worth re-measuring on
+  smaller heaps.
+- Release CLI instruction numbers drift by up to 1% on a CLI's first run
+  after precompiling (script cache); compare the second and later runs.
 - Building: `scripts/agent-cargo.sh build --release` fails (it adds
   `--profile test262`); release CLIs come from `scripts/cargo.sh build
   --release --locked --offline` with this worktree's `CARGO_TARGET_DIR`.
