@@ -398,6 +398,19 @@ fn bitwise_helper_name(name: &str, mask: u8) -> String {
     format!("$fs_unboxed_{}_{mask}", name.trim_start_matches('$'))
 }
 
+/// Only a literal's two adjacent, pure instructions may be removed. Keep
+/// this a local check rather than adding constant state to every stack Value.
+fn zero_literal(value: Value, groups: &[Group<'_>]) -> Option<usize> {
+    if !value.literal
+        || !matches!(groups[value.producer].as_ref(), [W::Call(name)] if name == "$new_number")
+    {
+        return None;
+    }
+    let constant = value.producer.checked_sub(1)?;
+    matches!(groups[constant].as_ref(), [W::F64Const(value)] if *value == 0.0)
+        .then_some(constant)
+}
+
 fn numeric_result(name: &str) -> bool {
     matches!(name, "$sub" | "$mul" | "$div")
 }
@@ -1156,6 +1169,27 @@ impl Pass<'_> {
                         // eliminate the input box as it did before updates.
                         code = Cow::Borrowed(&[]);
                         alias_producer = Some(args[0].producer);
+                    } else if self.rewrite
+                        && name == "$fs_bit_or"
+                        && args[0].element
+                        && let Some(zero) = zero_literal(args[1], &groups)
+                        && zero == args[0].producer + 1
+                        && let [W::Call(read)] = groups[args[0].producer].as_ref()
+                        && let Some(fused) = crate::element_reads::int32_name(read)
+                    {
+                        // The right operand is an adjacent pure literal, with
+                        // no intervening RHS effects. Read and coerce
+                        // at the original read site, without a split pair and
+                        // a second helper call. General reads retain `| 0`.
+                        groups[args[0].producer] = vec![W::call(fused)].into();
+                        groups[zero] = Cow::Borrowed(&[]);
+                        groups[args[1].producer] = Cow::Borrowed(&[]);
+                        code = vec![W::call("$new_number")].into();
+                        self.needed_elements.insert(fused);
+                        self.stats.unboxed_elements += 1;
+                        self.stats.integer_conversions += 1;
+                        self.stats.arithmetic += 1;
+                        self.stats.removed_boxes += 2;
                     } else if self.rewrite
                         && let Some((operation, conversion)) = bitwise(name)
                         && args.iter().any(|v| v.number)
@@ -2664,6 +2698,12 @@ pub(crate) fn optimize(
             stats.inline_pair_calls += inline_pair_calls(function, &outcome.needed_pairs, false);
             function.add_local_exact(crate::lookups::INLINE_SITE, T::I32);
             function.add_local_exact(crate::lookups::INLINE_COPY, T::I32);
+        } else if !hints.is_empty() && inline_everywhere(&function.body.borrow()) {
+            // A typed program's loops and small functions (methods, which
+            // hints give no Number parameter) take the same fast paths
+            // throughout; the large loop-free rest keeps its calls.
+            stats.inline_pair_calls += inline_pair_calls(function, &outcome.needed_pairs, true);
+            function.add_local_exact(crate::lookups::INLINE_SITE, T::I32);
         }
         needed_pair_box |= outcome.needed_pair_box;
         needed.extend(outcome.needed);
@@ -2717,12 +2757,19 @@ pub(crate) fn optimize(
     Ok((stats, typed_entries))
 }
 
+/// Bodies of up to this many instructions take the fast paths inline in a
+/// program with type hints, whether or not they loop.
+const SMALL_INLINE_BODY: usize = 300;
+
+/// Whether a function of a typed program without a typed copy takes the
+/// hinted fast paths inline: it loops, or it is small.
+fn inline_everywhere(body: &[W]) -> bool {
+    crate::type_hints::contains_loop(body) || tarnik_ast::instruction_count(body) <= SMALL_INLINE_BODY
+}
+
 /// Inlines the fast paths of `helpers`' calls in `function`
 /// (`addition_pairs::inline_calls`); returns how many.
 fn inline_pair_calls(function: &mut WatFunction, helpers: &BTreeSet<PairHelper>, whole: bool) -> usize {
-    if helpers.is_empty() {
-        return 0;
-    }
     let helpers: std::collections::BTreeMap<String, PairHelper> =
         helpers.iter().map(|helper| (helper.name(), helper.clone())).collect();
     let mut locals = std::collections::BTreeMap::new();

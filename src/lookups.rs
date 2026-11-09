@@ -459,11 +459,11 @@ fn sites(cursor: &mut InstructionsCursor<'_>, next: &mut usize, relocatable:bool
         if let Some(target) = site {
             *splits |= target == crate::element_reads::PROPERTY_SPLIT_AT;
             let address=if relocatable {W::global_get(format!("$fs_unit_data_{}",*next))}else{W::I32Const(i32::try_from(*next)?)};
-            if target == crate::element_reads::PROPERTY_SPLIT_AT && inline == Some(true) {
+            if (target == crate::element_reads::PROPERTY_SPLIT_AT || target == "$fs_read_named_property_at") && inline == Some(true) {
                 for (name, ty) in inline_split_locals() {
                     cursor.current_function_mut().add_local_exact(name, ty);
                 }
-                cursor.replace_current(inline_split_at(address));
+                cursor.replace_current(inline_split_at(address, target == crate::element_reads::PROPERTY_SPLIT_AT));
             } else if target == "$set_property_value_at" && inline == Some(true) {
                 for (name, ty) in inline_store_locals() {
                     cursor.current_function_mut().add_local_exact(name, ty);
@@ -515,7 +515,10 @@ fn inline_split_locals() -> [(&'static str, WasmType); 7] {
 /// Number in the recorded slot, gives `(number, null)` without a call.
 /// Anything else calls the helper, which repeats the checks. A call costs
 /// about 45 instructions here, the inline hit about 15.
-fn inline_split_at(address: W) -> Vec<W> {
+///
+/// With `split` false, `fs_read_named_property_at` instead: the recorded
+/// slot's value itself, whatever it holds.
+fn inline_split_at(address: W, split: bool) -> Vec<W> {
     use tarnik_ast::{Nullable, Signature};
     let reference = |name: &str| WasmType::Ref(name.into(), Nullable::False);
     let cell = |offset: i32| vec![W::local_get(INLINE_SITE), W::I32Const(offset), W::I32Add, W::I32Load(None)];
@@ -548,6 +551,33 @@ fn inline_split_at(address: W) -> Vec<W> {
     hit.extend([W::I32Ne, W::br_if("$fs_split_miss")]);
     hit.extend([W::local_get("$fs_inline_split_object"), W::struct_get("$PropertyMap", "$values")]);
     hit.extend(cell(28));
+    if !split {
+        // A compact slot under a recorded positive shape id is plain data.
+        hit.extend([
+            W::array_get("$PropertyValuesArray"),
+            W::local_set("$fs_inline_result_r"),
+            W::br("$fs_split_done"),
+        ]);
+        return vec![
+            W::local_set("$fs_inline_split_name"),
+            W::local_set("$fs_inline_split_target"),
+            address,
+            W::local_set(INLINE_SITE),
+            W::block(
+                "$fs_split_done",
+                Signature::default(),
+                vec![
+                    W::block("$fs_split_miss", Signature::default(), hit),
+                    W::local_get("$fs_inline_split_target"),
+                    W::local_get("$fs_inline_split_name"),
+                    W::local_get(INLINE_SITE),
+                    W::call("$fs_read_named_property_at"),
+                    W::local_set("$fs_inline_result_r"),
+                ],
+            ),
+            W::local_get("$fs_inline_result_r"),
+        ];
+    }
     hit.extend([
         W::array_get("$PropertyValuesArray"),
         W::local_tee("$fs_inline_split_value"),
