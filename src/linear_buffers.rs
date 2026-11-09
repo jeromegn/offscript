@@ -359,9 +359,9 @@ fn numeric_index_read(module: &mut WatModule) -> Result<()> {
              end
              local.set $array
              local.get $index i32.trunc_sat_f64_s local.tee $i
-             local.get $array struct.get $Array $length i32.ge_u br_if $miss
-             local.get $i f64.convert_i32_s local.get $index f64.ne br_if $miss
+             f64.convert_i32_s local.get $index f64.ne br_if $miss
              block $hole
+               local.get $i local.get $array struct.get $Array $length i32.ge_u br_if $hole
                block $boxed
                  local.get $array struct.get $Array $numbers br_on_null $boxed
                  local.get $i array.get $F64Array local.tee $number
@@ -372,6 +372,7 @@ fn numeric_index_read(module: &mut WatModule) -> Result<()> {
                local.tee $value {BOXED_HOLE_TEST} br_if $hole
                local.get $value return
              end
+             local.get $i i32.const 0 i32.lt_s br_if $miss
              local.get $array call $fs_array_plain_hole_safe
              if ref.null any return end
              local.get $target local.get $i call $fs_apply_get_index return
