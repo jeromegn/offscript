@@ -82,6 +82,16 @@ pub(crate) fn validate(module: &WatModule) -> Result<()> {
 
 pub(crate) fn inline(module: &mut WatModule) -> Result<Stats> {
     validate(module)?;
+    if !module.is_frozen("fs_number_int32") {
+        if let Some(function) = module.get_function_mut("fs_number_int32") {
+            compact_int32_guard(function);
+        }
+    }
+    if !module.is_frozen("cast_ref_to_i32_bool") {
+        if let Some(function) = module.get_function_mut("cast_ref_to_i32_bool") {
+            compact_truthiness_guard(function);
+        }
+    }
     let keys = module.function_keys();
     let mut cursor = module.cursor();
     let mut stats = Stats::default();
@@ -90,6 +100,116 @@ pub(crate) fn inline(module: &mut WatModule) -> Result<Stats> {
         rewrite(&mut cursor, &mut None, &mut stats);
     }
     Ok(stats)
+}
+
+/// Separate undefined from non-null i31 immediates. The nullable i31 test
+/// otherwise materializes `is_null | is_i31` before branching, even for every
+/// ordinary heap value. Keep the readable runtime contract and all other kinds.
+fn compact_truthiness_guard(function: &mut tarnik_ast::WatFunction) {
+    let mut body = function.body.borrow_mut();
+    if !body.starts_with(&[W::local_get("$arg"), W::ref_test(T::I31Ref)]) {
+        return;
+    }
+    let Some(W::If { then, r#else: None }) = body.get(2) else { return; };
+    let immediate = then.borrow();
+    if !immediate.starts_with(&[W::local_get("$arg"), W::ref_test(T::NullRef)]) {
+        return;
+    }
+    let Some(W::If { then, r#else: None }) = immediate.get(2) else { return; };
+    if *then.borrow() != [W::I32Const(0), W::Return] { return; }
+    let mut prefix = immediate[..3].to_vec();
+    prefix.extend([
+        W::local_get("$arg"),
+        W::ref_test(T::r#ref("i31")),
+        W::r#if(immediate[3..].to_vec(), None),
+    ]);
+    drop(immediate);
+    body.splice(..3, prefix);
+    // Move the signed-ordering bias onto the constant limit. Cranelift can
+    // fold that side, leaving one unsigned comparison per Number instead of
+    // an XOR of every payload followed by a signed comparison. This identity
+    // also holds for a dynamic limit; retain the exact source-shape guard.
+    let signed = [
+        W::I32Const(1), W::I64ExtendI32S, W::I32Const(63), W::I64ExtendI32S,
+        W::I64Shl, W::I64Xor, W::local_get("$limit"), W::I64LtS, W::Return,
+    ];
+    for instruction in body.iter() {
+        let W::If { then, .. } = instruction else { continue; };
+        let mut arm = then.borrow_mut();
+        if arm.ends_with(&signed) {
+            let at = arm.len() - signed.len();
+            arm.splice(at.., [
+                W::local_get("$limit"), W::I64Const(i64::MIN), W::I64Xor,
+                W::I64LtU, W::Return,
+            ]);
+        }
+    }
+}
+
+/// Compare the IEEE magnitude directly, as unit-local ToInt32 already does.
+/// The exponent local is dead after this guard; retain the original cold path.
+fn compact_int32_guard(function: &mut tarnik_ast::WatFunction) {
+    use tarnik_ast::rewrite::nested_lists;
+    let prefix = [
+        W::local_get("$value"), W::I64ReinterpretF64, W::I32Const(52), W::I64ExtendI32S, W::I64ShrS,
+        W::I32WrapI64, W::I32Const(2047), W::I32And, W::local_set("$exponent"),
+        W::local_get("$exponent"), W::I32Const(1086), W::I32LtS,
+    ];
+    fn reads_exponent(list: &[W]) -> bool {
+        list.iter().any(|instruction| {
+            matches!(instruction, W::LocalGet(name) if name == "$exponent")
+                || nested_lists(instruction).iter().any(|child| reads_exponent(&child.borrow()))
+        })
+    }
+    let mut body = function.body.borrow_mut();
+    if !body.starts_with(&prefix) || reads_exponent(&body[prefix.len()..]) {
+        return;
+    }
+    body.splice(..prefix.len(), [
+        W::local_get("$value"), W::I64ReinterpretF64, W::I64Const(1), W::I64Shl,
+        W::I64Const((0x43e0_0000_0000_0000_u64 << 1) as i64), W::I64LtU,
+    ]);
+}
+
+/// Outline coercion while retaining primitive fast dispatch. Readable/frozen
+/// runtime contracts stay unchanged, so arithmetic pair proofs still inspect
+/// the original body. The split happens only when installing owned helpers.
+pub(crate) fn outline_add_fallback(module: &mut WatModule) {
+    if module.is_frozen("add") || module.get_function("fs_add_general").is_some() {
+        return;
+    }
+    let Some(function) = module.get_function("add") else { return; };
+    let body = function.body.borrow();
+    let guard = |arg: &str, list: &[W]| {
+        list.len() >= 3 && list[0] == W::local_get(arg)
+            && list[1] == W::ref_test(T::r#ref("$Number"))
+    };
+    if !guard("$arg1", &body) { return; }
+    let W::If { then, r#else: None } = &body[2] else { return; };
+    let left = then.borrow();
+    if left.len() != 3 || !guard("$arg2", &left) { return; }
+    let W::If { then, r#else: None } = &left[2] else { return; };
+    if !then.borrow().ends_with(&[W::StructNew("$Number".into()), W::Return]) { return; }
+    // Retain primitive string concatenation as well. Keeping this useful
+    // dispatch here prevents the wrapper from becoming an inlining candidate
+    // in arithmetic pair helpers that already have their own Number fast path.
+    let conversion = [W::local_get("$arg1"), W::I32Const(0), W::call("$ToPrimitive"), W::local_set("$arg1")];
+    let Some(at) = body.windows(conversion.len()).position(|part| part == conversion) else { return; };
+    let fast = body[..at].to_vec();
+    let slow = body[at..].to_vec();
+    drop(left);
+    drop(body);
+    let mut fallback = function.clone();
+    fallback.name = "fs_add_general".into();
+    fallback.set_body(slow);
+    let function = module.get_function_mut("add").unwrap();
+    let mut body = fast;
+    body.extend([
+        W::local_get("$arg1"), W::local_get("$arg2"),
+        W::ReturnCall("$fs_add_general".into()),
+    ]);
+    function.set_body(body);
+    module.add_function(fallback);
 }
 
 /// Branch directly on the runtime's two-Number guard, preserving its numeric

@@ -172,11 +172,14 @@ impl Helper {
         };
         function.add_local_exact("$boxed", T::Anyref);
         function.add_local_exact("$result", T::Anyref);
-        let mut condition = self.inputs[0].check("$a");
-        condition.extend(self.inputs[1].check("$b"));
-        condition.push(W::I32And);
-        let mut fast = self.inputs[0].number("$a");
-        fast.extend(self.inputs[1].number("$b"));
+        let mut fast = Vec::new();
+        for (repr, name) in self.inputs.into_iter().zip(["$a", "$b"]) {
+            if repr == Repr::Boxed {
+                fast.push(W::local_get(format!("{name}_number")));
+            } else {
+                fast.extend(repr.number(name));
+            }
+        }
         fast.push(crate::numeric_locals::operation(&self.operation).unwrap());
         if self.split_result {
             fast.push(W::ref_null_any());
@@ -186,8 +189,35 @@ impl Helper {
             fast.push(W::RefI31);
         }
         fast.push(W::Return);
-        function.add_instructions(condition);
-        function.add_instruction(W::r#if(fast, None));
+        if self.inputs.contains(&Repr::Boxed) {
+            // Retain each successful cast instead of testing both operands,
+            // combining the booleans and casting the same references again.
+            // Guards and field reads have no JS effects; every miss still
+            // materializes both inputs for the original coercion fallback.
+            let mut guarded = Vec::new();
+            for (repr, name) in self.inputs.into_iter().zip(["$a", "$b"]) {
+                if repr == Repr::Boxed {
+                    function.add_local_exact(format!("{name}_number"), T::F64);
+                    guarded.push(W::Identifier(crate::allocator::flat_body(&format!(
+                        "block {name}_number_case (result (ref $Number))
+                           local.get {name} br_on_cast {name}_number_case anyref (ref $Number)
+                           drop br $fs_pair_miss
+                         end struct.get $Number $value local.set {name}_number"
+                    ))));
+                } else if repr != Repr::Number {
+                    guarded.extend(repr.check(name));
+                    guarded.extend([W::I32Eqz, W::BrIf("$fs_pair_miss".into())]);
+                }
+            }
+            guarded.extend(fast);
+            function.add_instruction(W::block("$fs_pair_miss", Default::default(), guarded));
+        } else {
+            let mut condition = self.inputs[0].check("$a");
+            condition.extend(self.inputs[1].check("$b"));
+            condition.push(W::I32And);
+            function.add_instructions(condition);
+            function.add_instruction(W::r#if(fast, None));
+        }
 
         // Materializing a Number has no JS effects. The original helper still
         // performs all observable conversions in its original order.

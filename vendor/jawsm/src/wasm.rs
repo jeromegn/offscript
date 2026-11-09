@@ -13331,12 +13331,13 @@ pub fn generate_module() -> WatModule {
                 return target as Number;
             }
 
-            if is_null(target) || is_false(target) {
-                return new_number(0);
-            }
-
-            if is_true(target) {
-                return new_number(1);
+            // The immediate payloads are false=0, true=1 and null=2.
+            // Inspect this representation once instead of repeating three
+            // generic predicates. Other internal immediates keep the fallback.
+            if ref_test!(target, i31ref) {
+                let immediate: i32 = (target as i31ref) as i32;
+                if (immediate & -3) == 0 { return new_number(0); }
+                if immediate == 1 { return new_number(1); }
             }
 
             if ref_test!(target, Symbol) {
@@ -26014,9 +26015,14 @@ pub fn generate_module() -> WatModule {
             }
             if ref_test!(arg, Number) {
                 let number: f64 = (arg as Number).value;
-                // Ordered comparisons exclude NaN and both signed zeros,
-                // without an unordered != followed by a separate NaN check.
-                return number > 0.0 || number < 0.0;
+                // IEEE magnitudes sort from zero through infinity to NaNs.
+                // Shift away the sign and subtract one: zero wraps above
+                // infinity, so a single unsigned comparison rejects both
+                // zeros and every NaN while accepting either infinity.
+                // Flip the sign bit to express that ordering with signed i64.
+                let magnitude: i64 = (f64_to_bits!(number) << (1 as i64)) - (1 as i64);
+                let limit: i64 = 0x7fe0000000000000;
+                return (magnitude ^ ((1 as i64) << (63 as i64))) < limit;
             }
             if ref_test!(arg, String) {
                 return (arg as String).length != 0;
@@ -35043,8 +35049,11 @@ pub fn generate_module() -> WatModule {
                 throw!(JSException, error);
             }
             if ref_test!(arg1, Number) && ref_test!(arg2, Number) {
-                let a: i32 = ToInt32(arg1);
-                let b: i32 = ToInt32(arg2);
+                // Both ToNumeric calls and Number guards have completed.
+                // Read the immutable payloads directly instead of rechecking
+                // their kinds through two more generic conversion calls.
+                let a: i32 = fs_number_int32((arg1 as Number).value);
+                let b: i32 = fs_number_int32((arg2 as Number).value);
                 let result: i32;
                 if operation == 0 { result = a & b; }
                 else if operation == 1 { result = a | b; }
@@ -35078,13 +35087,16 @@ pub fn generate_module() -> WatModule {
                 let right: f64 = (arg2 as Number).value;
                 let bits: i32 = fs_number_int32(left);
                 // Both signed zeros convert to int32 zero without entering
-                // the second conversion's range and truncation checks.
-                if right == 0.0 {
-                    // Number primitives are immutable. Reuse an unchanged
-                    // int32 operand instead of boxing it again; compare IEEE
-                    // bits so -0 still becomes +0 and fractions truncate.
-                    if f64_to_bits!(left) == f64_to_bits!(bits as f64) { return arg1 as Number; }
-                } else { bits = bits | fs_number_int32(right); }
+                // the second conversion's range and truncation checks. A
+                // bit test drops the sign and rejects NaNs without floating
+                // unordered-comparison checks.
+                if (f64_to_bits!(right) << (1 as i64)) != (0 as i64) {
+                    bits = bits | fs_number_int32(right);
+                }
+                // Number primitives are immutable. Either operand may leave
+                // the left value unchanged; reuse it without boxing. Compare
+                // IEEE bits so -0 becomes +0 and fractions still truncate.
+                if f64_to_bits!(left) == f64_to_bits!(bits as f64) { return arg1 as Number; }
                 return new_number(bits as f64);
             }
             return fs_bitwise(arg1, arg2, 1);
@@ -35113,7 +35125,7 @@ pub fn generate_module() -> WatModule {
                 let unsigned: i64 = (fs_number_int32(left) as i64) & mask;
                 // The common unsigned coercion needs neither a second
                 // int32 conversion nor a fresh immutable Number box.
-                if right == 0.0 {
+                if (f64_to_bits!(right) << (1 as i64)) == (0 as i64) {
                     if f64_to_bits!(left) == f64_to_bits!(unsigned as f64) { return arg1 as Number; }
                     return new_number(unsigned as f64);
                 }
@@ -35127,7 +35139,9 @@ pub fn generate_module() -> WatModule {
             if ref_test!(arg1, Number) { return new_number((fs_number_int32((arg1 as Number).value) ^ -1) as f64); }
             let numeric: anyref = ToNumeric(arg1);
             if ref_test!(numeric, BigInt) { return fs_bigint_not(numeric as BigInt); }
-            return new_number((ToInt32(numeric) ^ -1) as f64);
+            // ToNumeric returns only Number or BigInt; the BigInt arm above
+            // has already returned, so no generic ToNumber conversion remains.
+            return new_number((fs_number_int32((numeric as Number).value) ^ -1) as f64);
         }
 
         fn fs_bigint_sum_signed(left: BigInt, right: BigInt, right_negative: i32) -> BigInt {

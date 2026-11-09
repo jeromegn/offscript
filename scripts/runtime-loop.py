@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parent.parent
 WORK = ROOT / 'target/runtime-loop-work'
 PERIOD = 997  # requested sampling frequency; each sample carries its actual period
 RUNTIME_TARGET = 'native'
-RUNTIME_LOADING = 'private-primed'
+RUNTIME_LOADING = 'private-workload-v1'
 
 
 def load(name, path):
@@ -85,9 +85,49 @@ def inputs(args):
     for source in sorted(args.zoo.glob('*.js')):
         if source.stem == 'seed':
             continue
+        if args.bench_workloads and source.stem not in gate.ITERATIONS:
+            continue
         target = directory / source.name
         target.write_text(gate.driver(source.read_text(), gate.ITERATIONS.get(source.stem, 1)))
         result[source.stem] = target
+    args.bench_iterations = {}
+    if args.bench_workloads:
+        bench = load('runtime_bench_inputs', ROOT / 'scripts/bench.py')
+        bench.WORK = WORK / 'bench-workloads'
+        for workload in bench.load_workloads(args.bench_workloads.split(',')):
+            sources = bench.fetch_workload(workload)
+            args.bench_iterations[workload.id] = workload.iterations
+            for count in (0, workload.iterations):
+                source = bench.assemble(workload, count, sources)
+                driver = (bench.DRIVER_ASYNC if workload.is_async else bench.DRIVER_SYNC)
+                driver = driver.replace('__BENCH_ITERATIONS__', str(count))
+                if not source.endswith(driver):
+                    raise ValueError('Benchmark driver changed; cannot form fixed-work input')
+                # Keep the library/setup and fixed work, with deterministic
+                # digest output so counted and uninstrumented runs can agree.
+                wait = 'await ' if workload.is_async else ''
+                fixed = ('var B=__bench; if(typeof B.setup==="function") '
+                         + wait + 'B.setup(); '
+                         + f'var value; for(var i=0;i<{count};i++) value={wait}B.run(); '
+                         + (f'print(typeof B.check==="function" ? {wait}B.check(value) : String(value));'
+                            if count else 'print("setup");'))
+                if workload.is_async:
+                    fixed = '(async function(){' + fixed + '})().catch(function(e){throw e;});'
+                else:
+                    fixed = '(function(){' + fixed + '})();'
+                name = workload.id + ('-setup' if count == 0 else '')
+                target = directory / (name + '.js')
+                target.write_text(source[:-len(driver)] + fixed + '\n')
+                result[name] = target
+        startup = directory / 'startup.js'
+        startup.write_text('print(0);\n')
+        result['startup'] = startup
+        if args.filter:
+            names = set(args.filter.split(','))
+            if missing := names - result.keys():
+                raise ValueError(f'Unknown workloads: {sorted(missing)}')
+            result = {k: v for k, v in result.items() if k in names}
+        return result
     plb = load('runtime_plb', ROOT / 'scripts/plb-compare.py')
     for name, filename, count in [('binarytrees', '1.js', '10'), ('nbody', '6.js', '10000'),
                                   ('spectral-norm', '7-erased.js', '100')]:
@@ -213,9 +253,19 @@ def measure(cli, label, sources, args, host_profile):
                     and row.get('source_sha256') == hashlib.sha256(source.read_bytes()).hexdigest()):
                 cpus.put(cpu)
                 return name, row
-        local = dict(env)
+        # Keep cache/priming state independent across workloads and profiling.
+        # Copy only the ready runtime; runtime and unit preparation stay untimed.
+        local = dict(env, FERROSCRIPT_CACHE_DIR=str(work / 'cache'),
+                     XDG_CACHE_HOME=str(work / 'xdg'), XDG_CONFIG_HOME=str(work / 'config'))
         command = [cli, 'run', *(['--tiered'] if name == 'page' else []), source]
         try:
+            runtime_cache = work / 'cache/runtimes'
+            runtime_cache.mkdir(parents=True, exist_ok=True, mode=0o700)
+            for runtime_source in (directory / 'cache/runtimes').glob('runtime-*'):
+                target = runtime_cache / runtime_source.name
+                if runtime_source.is_file() and not target.exists():
+                    subprocess.run(['cp', '--reflink=auto', str(runtime_source), str(target)], check=True)
+                    target.chmod(0o600)
             # Untimed runtime preparation above; prime script/native units too.
             run(['taskset', '-c', cpu, *command], work, 'prime', local, args.timeout)
             counts = []
@@ -233,8 +283,14 @@ def measure(cli, label, sources, args, host_profile):
                 counts.append(row)
             guest, host = {}, {}
             if not args.no_profile:
-                profile_env = dict(local, FERROSCRIPT_PERF_MAP='1',
-                                   FERROSCRIPT_PROFILE_DIR=str(work), LD_PRELOAD=str(args.shim))
+                profile_cache = work / 'profile-cache'
+                profile_cache.mkdir(exist_ok=True)
+                subprocess.run(['cp', '--reflink=auto', '-a', str(work / 'cache') + '/.',
+                                str(profile_cache)], check=True)
+                profile_env = dict(local, FERROSCRIPT_CACHE_DIR=str(profile_cache),
+                                   FERROSCRIPT_PERF_MAP='1', FERROSCRIPT_PROFILE_DIR=str(work),
+                                   LD_PRELOAD=str(args.shim))
+                run(['taskset', '-c', cpu, *command], work, 'profile-prime', profile_env, args.timeout)
                 run(['taskset', '-c', cpu, 'perf', 'record', '--no-buildid-cache', '-m', '8',
                      '-e', 'instructions:u', '-F', str(PERIOD),
                      '-o', work / 'perf.data', '--', *command], work, 'profile', profile_env, args.timeout)
@@ -257,7 +313,8 @@ def measure(cli, label, sources, args, host_profile):
 
     with ThreadPoolExecutor(max_workers=cpus.qsize()) as pool:
         rows = dict(pool.map(one, sources.items()))
-    result = dict(cli=str(cli), source_cli=source_cli, host_profile=host_profile, binary_sha256=digest, workloads=rows, period=PERIOD,
+    result = dict(cli=str(cli), source_cli=source_cli, host_profile=host_profile, binary_sha256=digest, workloads=rows,
+                  bench_iterations=getattr(args, 'bench_iterations', {}), period=PERIOD,
                   runtime_target=RUNTIME_TARGET, runtime_loading=RUNTIME_LOADING, native=native_stats(directory))
     (directory / 'results.json').write_text(json.dumps(result, indent=1) + '\n')
     return result
@@ -289,7 +346,8 @@ def report(result, label, previous, baseline):
     total = sum(guest.values())
     calls = result.get('helper_entries', {})
     count_failures = result.get('helper_entry_failures', {})
-    coverage = ('Entry counts omit ' + ', '.join(count_failures) + '; every shown count is a lower bound. '
+    coverage = ('Entry counts were not collected. ' if not calls else
+                'Entry counts omit ' + ', '.join(count_failures) + '; every shown count is a lower bound. '
                 if count_failures else 'Handwritten runtime entries are complete. ')
     lines = ['# Fixed-work guest profile: ' + label, '',
              'Self instructions are sampling estimates; entries come from a separate instrumented run '
@@ -328,6 +386,29 @@ def report(result, label, previous, baseline):
         lines.append(f'| {name} | {counter(row, "instructions:u") / 1e9:.4f} | {delta(previous)} | {delta(baseline)} | '
                      f'{count / 1e9:.4f} | {counter(row, faults) if faults else 0:,.0f} |')
     matrix_end = len(lines)
+    if result.get('bench_iterations'):
+        lines += ['', '| Target kernel | Instructions/iteration G | Previous | Main |',
+                  '| --- | ---: | ---: | ---: |']
+        for name, count in result['bench_iterations'].items():
+            def kernel(data):
+                rows = data.get('workloads', {}) if data else {}
+                full, setup = rows.get(name, {}), rows.get(name + '-setup', {})
+                if 'counts' not in full or 'counts' not in setup:
+                    return None
+                return (counter(full, 'instructions:u') - counter(setup, 'instructions:u')) / count
+            value = kernel(result)
+            if value is None:
+                continue
+            def change(other):
+                old = kernel(other)
+                if old is None or not other or profile(result) != profile(other):
+                    return 'N/A'
+                for key in (name, name + '-setup'):
+                    if result['workloads'][key].get('source_sha256') != other['workloads'][key].get('source_sha256'):
+                        return 'N/A (input changed)'
+                return f'{value / old - 1:+.3%}'
+            lines.append(f'| {name} | {value / 1e9:.6f} | {change(previous)} | {change(baseline)} |')
+        matrix_end = len(lines)
     lines += ['', '| Helper | Previous | Main |', '| --- | ---: | ---: |']
     for name, count in sorted(helpers.items(), key=lambda x: -x[1])[:50]:
         def helper_delta(other):
@@ -420,6 +501,8 @@ def main():
     p.add_argument('--cpus', default=','.join(map(str, range(20, 30))))
     p.add_argument('--filter')
     p.add_argument('--bench', help='also include named bench/workloads with their fixed iteration counts')
+    p.add_argument('--bench-workloads',
+                   help='comma-separated bench/workloads IDs; fixed work plus zero-iteration controls, Zoo gate set and startup')
     p.add_argument('--timeout', type=int, default=300)
     p.add_argument('--reps', type=int, default=1)
     p.add_argument('--no-profile', action='store_true')
@@ -444,7 +527,14 @@ def main():
     args.baseline = args.baseline.resolve()
     with args.baseline.open('rb') as binary:
         baseline_digest = hashlib.file_digest(binary, 'sha256').hexdigest()[:16]
-    baseline_label = 'main-private-' + baseline_digest
+    baseline_label = 'main-workload-' + baseline_digest
+    if args.bench_workloads:
+        # Keep immutable legacy and other target-set receipts independent.
+        fingerprint = hashlib.sha256()
+        for name, path in sorted(sources.items()):
+            fingerprint.update(name.encode())
+            fingerprint.update(hashlib.sha256(path.read_bytes()).digest())
+        baseline_label += '-bench-' + fingerprint.hexdigest()[:12]
     baseline_path = WORK / baseline_label / 'results.json'
     with (WORK / (baseline_label + '.lock')).open('a') as baseline_lock:
         fcntl.flock(baseline_lock, fcntl.LOCK_EX)
@@ -466,7 +556,18 @@ def main():
         previous = None
     result = measure(args.cli.resolve(), args.label, sources, args,
                      'release' if args.release else 'runtime-loop')
+    for name in args.bench_iterations:
+        for key in (name, name + '-setup'):
+            row = result['workloads'].get(key, {})
+            old = baseline['workloads'].get(key, {})
+            if (row.get('source_sha256') and row.get('source_sha256') == old.get('source_sha256')
+                    and 'error' not in row and 'error' not in old):
+                output = (WORK / args.label / key / 'prime.stdout').read_bytes()
+                expected = (WORK / baseline_label / key / 'prime.stdout').read_bytes()
+                if not output or output != expected:
+                    raise ValueError(f'{key}: fixed-work digest differs from main')
     result['baseline_binary_sha256'] = baseline['binary_sha256']
+    (WORK / args.label / 'results.json').write_text(json.dumps(result, indent=1) + '\n')
     if args.counts_cli and not any('error' in r for r in result['workloads'].values()):
         count_entries(args.counts_cli, result, sources, args)
     report(result, args.label, previous, baseline)

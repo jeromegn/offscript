@@ -1,31 +1,18 @@
-# Numeric runtime performance
+# Runtime tooling performance
 
-Isolated batch: **251.700268 -> 249.072093G instructions (-1.0442%)**.
-Release vs supplied main: **265.808368 -> 245.571969G (-7.613%)**; includes the trunk integration and other lanes.
-Isolated native runtime text **8,581,120 -> 8,564,736 B (-16 KiB)**; portable runtime Wasm +51 B. No RSS win established.
+Retargeted by the 07:24 integrator note: Uglify first, then Prettier/Terser toward V8 jitless. The numeric batch is committed and measured; no new numeric-family items remain in this lane.
 
-| Commit | Change | Isolated effect |
-| --- | --- | --- |
-| b5210120, 414b4052 | resolve requested trunk merge; add fixed-work/regression coverage | source and diagnostics only |
-| cfe393f2 | wide ToInt32 significand extraction | matrix -0.0320%; large conversions save 7–8 instructions/iteration; helper 320 -> 224 native B |
-| 83baa71b | IEEE magnitude guard in unit-local ToInt32 | matrix -0.8365%; unboxed driver saves ~3 instructions/iteration |
-| 681daeb2 | primitive Number bypass in ToNumeric | matrix -0.2042%; mixed drivers save 98–109 instructions/iteration |
-| a10a2cc3 | primitive BigInt bypass too | matrix +0.0268% vs Number-only; BigInt driver saves another 254 instructions/iteration |
+## Baseline and protocol
 
-Mixed Number drivers retain an 82–103 instruction saving vs baseline after the BigInt follow-up; BigInt pairs save 224 vs baseline.
-For exponents 63..83, significand shifts replace floating modulo. Positive zero in the cold path preserves ToInt32 semantics and prevents common-path register moves.
-Addition cast-guard trial discarded: emitted native code was identical. The first significand form added hot moves and was discarded.
+Own release build, three counted repetitions, CPUs 23–25. Runtime and units primed untimed; setup-subtracted instructions/iteration are primary. All three engines agree on each digest. Wall/cycles below the quiet-core rule are not used for decisions.
 
-## Method and correctness
+| Workload | Ferro G/it | QuickJS-NG G/it | V8 jitless G/it | F/Q | F/V8 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| tooling-uglify | 6.698582 | 8.672095 | 3.927317 | 0.772 | 1.706 |
+| tooling-prettier | 7.650881 | 7.170798 | 2.997528 | 1.067 | 2.552 |
+| tooling-terser | 5.165960 | 5.230443 | 2.351467 | 0.988 | 2.197 |
 
-20 fixed workloads: 15 Zoo scripts (17 scores), three PLB kernels, page and startup. Ready runtimes and primed units; CPUs 20–29, no timing lock.
-Runtime-loop/release runtime Wasm/native text, all 20 unit Wasm files and 36 unit native text sections match byte for byte. Host-profile process counts are never mixed.
-472 library tests pass (22 ignored); 16 final whole-module variants pass; encode-checked threshold-2 corpus: 10 variants, 62 entries, 30 compilations.
-Threshold-inf corpus: 10 variants, 39,684 interpreter entries, zero compilations, zero failures. No Test262 runner invoked. agents.py check passes.
-Signed zero, NaN, exponent boundaries/mixed mantissas, immutable aliases, wrappers, BigInts, prototype hooks, conversion/error order and general fallbacks are covered.
-No new allocations, copies, retained roots/capacities, host crossings, cache ABI or unit format. Number and BigInt boxes are reused exactly as the old conversion returned them.
-Counter probe is separate; its runtime SHA matches the measured CLI. Diagnostic SharedArrayBuffer support is absent for spectral-norm; normal CLI spectral-norm passes.
-An initial misplaced lib filter selected ignored Rust probes; corrected focused runs pass. No Test262 runner was invoked.
+The retarget note says Uglify is 1.80x QuickJS. Its actual recorded scoreboard is 6.7595G vs 8.6670G (0.780x); this own-build baseline also beats QuickJS. Do not claim this discrepancy as a new optimization. Prettier/Terser remain about 2.55x/2.20x V8 jitless.
 
 ## Top 50 helpers, call-family release refresh
 
@@ -98,66 +85,68 @@ The numeric batch measurements above and matrix below describe the prior session
 | fs_set_number_key | 0.15% | 288,647,899 | >=4,521,607 | <=63.8 |
 
 ## Numeric batch release fixed-work matrix (previous session)
+## Profile first
 
-| Workload | Main G | Final G | Change |
-| --- | ---: | ---: | ---: |
-| box2d | 1.9402 | 1.8841 | -2.891% |
-| code-load | 5.3267 | 5.3195 | -0.135% |
-| crypto | 1.1448 | 0.9188 | -19.741% |
-| deltablue | 1.4758 | 1.4525 | -1.578% |
-| earley-boyer | 1.1494 | 1.1412 | -0.708% |
-| gbemu | 9.6591 | 9.0745 | -6.053% |
-| mandreel | 61.0618 | 57.3881 | -6.016% |
-| navier-stokes | 2.1365 | 1.9800 | -7.325% |
-| pdfjs | 3.7484 | 3.5792 | -4.513% |
-| raytrace | 1.5275 | 1.4893 | -2.502% |
-| regexp | 4.4433 | 4.3923 | -1.147% |
-| richards | 1.2152 | 1.1981 | -1.402% |
-| splay | 4.0157 | 3.9462 | -1.729% |
-| typescript | 17.6046 | 17.4197 | -1.050% |
-| zlib | 148.0178 | 133.0778 | -10.093% |
-| plb-binarytrees | 0.1728 | 0.1567 | -9.321% |
-| plb-nbody | 0.4191 | 0.4126 | -1.547% |
-| plb-spectral-norm | 0.3849 | 0.3729 | -3.120% |
-| page | 0.3386 | 0.3421 | +1.032% |
-| startup | 0.0261 | 0.0261 | +0.256% |
+instructions:u profiles at 997 Hz, three fixed iterations, CPUs 20–22. Runtime and full unit primed untimed, private perf maps stay under target/. Profiles include library initialization; Uglify’s dynamic Function initialization still contributes host compiler work. The scoreboard subtracts the zero-iteration setup. Initial concurrent default perf buffers failed; bounded eight-page buffers pass.
 
-## Page, preparation and remaining memory costs
+| Rank | Uglify | Prettier | Terser |
+| --- | --- | --- | --- |
+| 1 | fs_instance_of_object (8.07%) | strict_equal (7.09%) | fs_instance_of_object (10.43%) |
+| 2 | fs_read_method_at (3.37%) | fs_get_property_value_walk (6.67%) | fs_call_scalar_explicit (5.24%) |
+| 3 | cast_ref_to_i32_bool (2.87%) | fs_call_scalar_explicit (3.73%) | get_variable (4.87%) |
+| 4 | instance_of (2.81%) | fs_scalar_fallback (3.69%) | fs_scope_read (4.50%) |
+| 5 | fs_call_scalar_explicit (2.65%) | get_variable_slow (3.38%) | instance_of (4.04%) |
+| 6 | fs_set_named_after_own_miss (1.30%) | fs_call_scalar1 (3.31%) | fs_call_scalar1 (3.51%) |
+| 7 | fs_call_scalar1 (1.09%) | variablemap_get (2.85%) | get_variable_slow (3.13%) |
+| 8 | fs_intrinsic_pop_0 (1.07%) | get_variable (2.77%) | fs_read_method_at (2.94%) |
+| 9 | fs_compact_store (1.05%) | fs_read_named_property_miss (2.54%) | fs_scalar_fallback (2.89%) |
+| 10 | fs_call_scalar3 (1.04%) | fs_scalar_body_Array_isArray (2.05%) | variablemap_get (2.56%) |
 
-Cold page, ready runtime/engines, seven runs: 1.152454 -> 1.153826G instructions; faults 11,396 -> 11,157.
-Least page RSS 63.59 -> 66.65 MiB; sampled private peaks (2ms) 38.77 -> 40.04 MiB.
-Warm startup, nine direct-RSS runs: supplied main/final 15.50/23.14 MiB, faults 1,200/1,137. Isolated runtime-loop RSS 15.42 -> 15.18 MiB.
-The release startup RSS increase vs supplied main remains unattributed; it is absent in the isolated host profile. Attribute fixed host/image residency with smaps and fault call paths before claiming a memory improvement.
-Warm startup process instructions: 26.360/26.397M main/final (+0.141%; includes integration). Isolated matrix startup stays within 0.04%.
-Bowser base preparation, ready runtime: 0.933239 -> 0.933227G; least RSS 57.5/60.6 MiB. Three runs.
-Bowser typescript preparation, ready runtime: 1.351239 -> 1.350957G; least RSS 79.4/81.4 MiB. Three runs.
-QuickJS head-to-head, seven runs on locked CPU 15: page F/Q 178/194 ms, RSS 67.6/35.0 MiB, faults 11,188/8,679. Shared-host timings describe this run only.
-Six setup-subtracted Zoo instruction kernels improve 1.16%–19.78% vs supplied main. RSS/fault gaps to QuickJS remain.
-CLI SHAs main/final: 7093ff1356d68339/24aca5dbcc21f024. Raw receipts/profiles/proofs: target/runtime-loop-work/numbers5-* and micro-{int32-sunk,inline,tonumeric,bigint}.
+Uglify/Terser: `fs_instance_of_object` plus `instance_of` are the first runtime target. Its constructor PropertyMap is already guarded before it calls `fs_inherits_function_has_instance`, which reloads/rechecks that same map. Investigate reusing that stable proof without caching or skipping observable @@hasInstance/prototype behavior.
+Prettier: strict_equal and property walks lead; coordinate shared property/call work through this doc. No changes in those helpers yet.
+zoo-perf coordination: Uglify’s setup is ~9.56G instructions and ~193 dynamic Function constructors. Keep compiler/eval work in that lane; the steady-state target here is runtime helpers.
 
-## Zoo scores
+## Fast loop
 
-Three-run medians, original harness, locked CPU 14 on the shared host. Dispersion prevents claims of isolated wall-score wins.
+Use scripts/runtime-loop.sh --bench-workloads tooling-uglify,tooling-prettier,tooling-terser --label LABEL --reps 2. This retains the legacy default for other lanes.
+The selected matrix has 13 scripts: three fixed workloads plus three zero-iteration controls, six Zoo gate kernels and startup. Setup/check and async completion are preserved; timing/JSON output is replaced by deterministic digest output for entry-counter comparison.
+Target kernel rows subtract setup instructions and divide by each manifest’s iteration count. Receipt identity includes the selected input bytes, so target sets do not overwrite the legacy main receipt; changed inputs suppress previous deltas.
+Source-edit build checks and baseline SHA receipts remain enabled. Existing runtime-loop/release guest Wasm/native equivalence is verified for the numeric matrix (20 units / 38 native sections); no host-profile process-count comparisons are mixed.
+Scratch: target/tooling-baseline/sb.json, *-profile.md and per-target/profile/symbols.json; target/runtime-loop-work/tooling-base/.
+
+## Retained numeric batch
+
+ef93eaa3: zero-mask magnitude tests (-0.0506% isolated matrix). 5c9f64fb: direct nullable/immediate truthiness (-0.1985%). c39588f3: unsigned Number comparison (-0.0181%). Combined 221.740368 -> 221.148198G (-0.2671%); runtime native text -28 KiB, cwasm -32 KiB, Wasm +8 B.
+474 library tests pass, 22 ignored; six whole-module variants; threshold-2 corpus eight variants / 42 entries / 22 compilations; inf corpus eight variants / 2,102 entries / zero compilations. No failures or Test262 runs.
+Startup effectively unchanged; no RSS win. Isolated page RSS +200 KiB, sampled private +148 KiB, faults +2 (noise). Last repeated page F/Q RSS ~64/35 MiB. Full numeric results are in commit 594c4b52’s version of this document.
+Tooling commits 2bd37564 and 2a4245b1 add diagnostic truthiness bins, guard source snapshots and preserve baseline identity. No runtime roots/caches added.
+
+## Checks and remaining work
+
+Initial standard-harness baseline and the 13-script loop pass. Next: optimize the profiled helper, compare all three kernels and six Zoo gates, add focused semantics coverage, retain only measured wins. Handoff stays under 150 lines.
+No merges, pushes, protected-file edits or Wasmtime edits. agents.py check and Python syntax checks pass.
+
+## Numeric batch Zoo scores (three repetitions, locked CPU 14; shared host)
 
 | Score | Ferroscript | QuickJS-NG | F/Q |
 | --- | ---: | ---: | ---: |
-| Richards | 2,023 | 1,168 | 1.73 |
-| DeltaBlue | 1,964 | 1,136 | 1.73 |
-| Crypto | 3,112 | 1,167 | 2.67 |
-| RayTrace | 3,996 | 2,422 | 1.65 |
-| EarleyBoyer | 6,361 | 2,336 | 2.72 |
-| RegExp | 821 | 391 | 2.10 |
-| Splay | 5,346 | 2,594 | 2.06 |
-| SplayLatency | 4,360 | 5,549 | 0.79 |
-| NavierStokes | 5,243 | 1,798 | 2.92 |
-| PdfJS | 7,052 | 4,953 | 1.42 |
-| Mandreel | 1,067 | 937 | 1.14 |
-| MandreelLatency | 7,863 | 5,633 | 1.40 |
-| Gameboy | 8,200 | 8,022 | 1.02 |
-| CodeLoad | 381 | 20,390 | 0.02 |
-| Box2D | 6,121 | 5,300 | 1.15 |
-| zlib | 2,176 | 2,227 | 0.98 |
-| Typescript | 26,432 | 14,407 | 1.83 |
+| Richards | 1125 | 697 | 1.61 |
+| DeltaBlue | 1222 | 645 | 1.89 |
+| Crypto | 2453 | 1037 | 2.37 |
+| RayTrace | 2687 | 1828 | 1.47 |
+| EarleyBoyer | 5093 | 1577 | 3.23 |
+| RegExp | 793 | 320 | 2.48 |
+| Splay | 2706 | 1111 | 2.44 |
+| SplayLatency | 2931 | 3449 | 0.85 |
+| NavierStokes | 1773 | 805 | 2.20 |
+| PdfJS | 3334 | 2571 | 1.30 |
+| Mandreel | 923 | 919 | 1.00 |
+| MandreelLatency | 7101 | 4655 | 1.53 |
+| Gameboy | 8690 | 7674 | 1.13 |
+| CodeLoad | 326 | 18499 | 0.02 |
+| Box2D | 5169 | 4635 | 1.12 |
+| zlib | 2535 | 2232 | 1.14 |
+| Typescript | 25665 | 14075 | 1.82 |
 
 ## Earlier function-call lane measurements
 ### Previous Zoo sample and allocation history
