@@ -22465,8 +22465,9 @@ pub fn generate_module() -> WatModule {
                 let source: StringBytes = data as StringBytes;
                 if ref_test!(output, StringBytes) {
                     let bytes: StringBytes = output as StringBytes;
-                    // array.copy is a memmove call; short pieces copy faster inline.
-                    if count <= 16 {
+                    // Keep only tiny copies inline: each array get/set checks
+                    // its bounds, so longer pieces amortize array.copy's setup.
+                    if count <= 4 {
                         while i < count {
                             bytes[at + i] = source[from + i];
                             i += 1;
@@ -22486,7 +22487,7 @@ pub fn generate_module() -> WatModule {
             let source_chars: StringChars = data as StringChars;
             if ref_test!(output, StringChars) {
                 let output_chars: StringChars = output as StringChars;
-                if count <= 16 {
+                if count <= 4 {
                     while i < count {
                         output_chars[at + i] = source_chars[from + i];
                         i += 1;
@@ -24497,6 +24498,23 @@ pub fn generate_module() -> WatModule {
             let kind: i32 = fs_text_kind(left);
             if right_kind > kind { kind = right_kind; }
             if total < 64 {
+                // Wasmtime aligns GC allocations to eight bytes. Expose only
+                // that existing padding as spare units: the backing object's
+                // physical size is unchanged, and following small appends can
+                // transfer ownership without allocating/copying another array.
+                // Larger suffixes rarely fit the padding. Keep those on the
+                // exact-allocation path rather than adding owner checks to
+                // ordinary one-off concatenations (notably Splay payloads).
+                if right_length <= 4 {
+                    let capacity: i32 = (total + 7) & -8;
+                    if kind == 2 { capacity = (total + 3) & -4; }
+                    let output: anyref = fs_string_alloc(capacity, kind == 2);
+                    fs_string_write(output, 0, left, 0, left_length);
+                    fs_string_write(output, left_length, right, 0, right_length);
+                    let info: i32 = FS_STRING_OWNER;
+                    if kind == 0 { info = info | FS_STRING_ASCII; }
+                    return String { data: output, info: info, length: total };
+                }
                 let output: anyref = fs_string_alloc(total, kind == 2);
                 fs_string_write(output, 0, left, 0, left_length);
                 fs_string_write(output, left_length, right, 0, right_length);
@@ -25324,13 +25342,18 @@ pub fn generate_module() -> WatModule {
 
         fn create_object_literal(capacity: i32) -> Object {
             let object: Object = fs_new_object(global_object_prototype, null);
+            // A compressed reference takes four bytes, while GC allocations
+            // align to eight. An odd count already pays for the next slot:
+            // expose it so a subsequent property does not grow the backing.
+            // Logical size is separate; the <=6-field creator above derives
+            // its count from the supplied values and must keep its exact len.
             // A literal supplies an upper bound on its own property count.
             // Empty literals retain the shared zero-length entries array.
             if !ref_test!(object.shape, null) && capacity <= FS_SHAPE_KEYS {
-                if capacity != 0 { object.values = [null; capacity]; }
+                if capacity != 0 { object.values = [null; (capacity + 1) & -2]; }
             } else {
                 fs_materialize_propertymap(object);
-                if capacity != 0 { object.entries = [null; capacity]; }
+                if capacity != 0 { object.entries = [null; (capacity + 1) & -2]; }
             }
             return object;
         }
@@ -33020,26 +33043,39 @@ pub fn generate_module() -> WatModule {
 
         fn fs_compact_store(map: PropertyMap, key: i32, value: anyref) -> i32 {
             if key <= 0 || ref_test!(map.shape, null) || ref_test!(value, AccessorMethod) { return 0; }
-            let slot: i32 = fs_compact_slot(map, key);
-            let values: PropertyValuesArray = map.values;
-            if slot >= 0 {
-                if !ref_test!((map.shape as PropertyShape).attributes, null) {
-                    return fs_compact_define(map, key, value, 7);
-                }
-                values[slot] = value;
-                return 1;
+            let shape: PropertyShape = map.shape as PropertyShape;
+            let next: Nullable<PropertyShape> = shape.transition;
+            // A transition adds a key absent from its parent. Repeated literal
+            // layouts can append directly, without hashing/scanning the parent
+            // and then asking the transition helper for this same child.
+            if !ref_test!(next, null) {
+                if (next as PropertyShape).key != key || ((next as PropertyShape).count >> 7) != 7 { next = null; }
             }
-            let next: Nullable<PropertyShape> = fs_property_transition(map.shape as PropertyShape, key);
-            if ref_test!(next, null) { return 0; }
+            let values: PropertyValuesArray = map.values;
+            if ref_test!(next, null) {
+                let slot: i32 = fs_compact_slot(map, key);
+                if slot >= 0 {
+                    if !ref_test!(shape.attributes, null) {
+                        return fs_compact_define(map, key, value, 7);
+                    }
+                    values[slot] = value;
+                    return 1;
+                }
+                next = fs_property_transition(shape, key);
+                if ref_test!(next, null) { return 0; }
+            }
             // fs_compact_append, inlined: literals and constructors add here.
             let size: i32 = map.size;
             let capacity: i32 = len!(values);
             if size >= capacity {
                 let new_capacity: i32 = capacity * 2;
-                if new_capacity == 0 { new_capacity = 3; }
+                // Four slots fit where three did; retain six on the next
+                // growth so five/six-field objects keep their old footprint.
+                if new_capacity == 8 { new_capacity = 6; }
+                if new_capacity == 0 { new_capacity = 4; }
                 if new_capacity > FS_SHAPE_KEYS { new_capacity = FS_SHAPE_KEYS; }
                 let grown: PropertyValuesArray = [null; new_capacity];
-                array_copy(PropertyValuesArray, PropertyValuesArray, grown, 0, values, 0, size);
+                if size != 0 { array_copy(PropertyValuesArray, PropertyValuesArray, grown, 0, values, 0, size); }
                 map.values = grown;
                 values = grown;
             }
@@ -33071,10 +33107,13 @@ pub fn generate_module() -> WatModule {
             let capacity: i32 = len!(values);
             if size >= capacity {
                 let new_capacity: i32 = capacity * 2;
-                if new_capacity == 0 { new_capacity = 3; }
+                // Four slots fit where three did; retain six on the next
+                // growth so five/six-field objects keep their old footprint.
+                if new_capacity == 8 { new_capacity = 6; }
+                if new_capacity == 0 { new_capacity = 4; }
                 if new_capacity > FS_SHAPE_KEYS { new_capacity = FS_SHAPE_KEYS; }
                 let grown: PropertyValuesArray = [null; new_capacity];
-                array_copy(PropertyValuesArray, PropertyValuesArray, grown, 0, values, 0, size);
+                if size != 0 { array_copy(PropertyValuesArray, PropertyValuesArray, grown, 0, values, 0, size); }
                 map.values = grown;
                 values = grown;
             }
@@ -33113,10 +33152,13 @@ pub fn generate_module() -> WatModule {
             let capacity: i32 = len!(values);
             if size >= capacity {
                 let new_capacity: i32 = capacity * 2;
-                if new_capacity == 0 { new_capacity = 3; }
+                // Four slots fit where three did; retain six on the next
+                // growth so five/six-field objects keep their old footprint.
+                if new_capacity == 8 { new_capacity = 6; }
+                if new_capacity == 0 { new_capacity = 4; }
                 if new_capacity > FS_SHAPE_KEYS { new_capacity = FS_SHAPE_KEYS; }
                 let grown: PropertyValuesArray = [null; new_capacity];
-                array_copy(PropertyValuesArray, PropertyValuesArray, grown, 0, values, 0, size);
+                if size != 0 { array_copy(PropertyValuesArray, PropertyValuesArray, grown, 0, values, 0, size); }
                 map.values = grown;
                 values = grown;
             }
