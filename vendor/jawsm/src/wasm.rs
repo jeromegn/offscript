@@ -36087,11 +36087,12 @@ pub fn generate_module() -> WatModule {
             // Negating false would incorrectly make NaN <= x and NaN >= x true.
             let left: f64 = x.value;
             let right: f64 = y.value;
-            if left != left || right != right {
-                return -1;
-            }
-            // IEEE comparison already orders both infinities and signed zero.
-            return left < right;
+            // Ordered comparisons handle infinities and both signed zeros;
+            // only NaN makes both comparisons false. Ordinary ordered values
+            // avoid two separate self-comparisons and NaN flag combinations.
+            if left < right { return 1; }
+            if left >= right { return 0; }
+            return -1;
         }
 
         fn less_than_or_equal(arg1: anyref, arg2: anyref) -> i31ref {
