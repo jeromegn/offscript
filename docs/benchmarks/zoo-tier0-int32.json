@@ -1,796 +1,899 @@
 {
   "source_base": "c20e7526",
-  "raw_directory": "target/zoo-promotion",
-  "policy_defaults_unchanged": true,
+  "implementation_commits": [
+    "1b5c1748",
+    "f48ae340"
+  ],
+  "final": true,
   "studies": {
-    "fixed-micro_code-load_floor_gbemu_zlib": {
-      "complete": true,
+    "fixed-micro_micro-int_code-load_gbemu_zlib": {
+      "head": "1b5c1748a6d87f3c3a68c0674d751973bcbf38e2",
+      "kind": "fixed",
       "binaries": {
         "before": {
           "path": "/data/ferro-agents/agents/zoo-perf/target/zoo-promotion/ferroscript-before",
           "sha256": "f3e576c8e948edf93919e2d6d706b8685b34fcefdefcf4bb7750001f5be83b51"
         },
-        "after": {
-          "path": "/data/ferro-agents/agents/zoo-perf/target/release/ferroscript",
+        "initial": {
+          "path": "/data/ferro-agents/agents/zoo-perf/target/zoo-promotion/ferroscript-initial-opcode",
           "sha256": "cb5426c95460afe28cbf39c4a545cecb56aeb9de9833a71be5f26572da9ca71e"
         },
-        "main": {
-          "path": "/data/ferro-agents/probes/ferroscript-main-7f7a0309",
-          "sha256": "3b5e5455b04111f521639ebe8da976392b830264241ef6800a37829c67e594e4"
-        },
-        "quickjs": {
-          "path": "/data/ferro-agents/agents/zoo-compare/target/bench/zoo/tools/quickjs-ng/quickjs-ng",
-          "sha256": "5cf4a19adfe25e85072f1f52b495415c742e0932ea66835e236c4e15f0d4eda7"
+        "after": {
+          "path": "/data/ferro-agents/agents/zoo-perf/target/release/ferroscript",
+          "sha256": "a8d3485982e15fbf5a4eb1fc682494eb43668096cd8a90fec63c22dcedcaba73"
         }
       },
-      "groups": [
+      "rows": [
         {
-          "workload": "micro",
-          "binary": "before",
-          "policy": "eager",
-          "instructions": [
-            114023232,
-            114000924,
-            114076010
-          ],
-          "setup_instructions": [],
-          "faults": [
-            2846,
-            2829,
-            2849
-          ],
-          "rss_kib": [
-            46100,
-            46588,
-            46556
-          ]
-        },
-        {
-          "workload": "micro",
           "binary": "before",
           "policy": "flag",
-          "instructions": [
-            202198525,
-            202180888,
-            202198510
-          ],
-          "setup_instructions": [],
-          "faults": [
-            1647,
-            1634,
-            1636
-          ],
-          "rss_kib": [
-            30216,
-            30892,
-            31032
-          ]
+          "rss_kib": 28416,
+          "faults": 3283,
+          "user": 0.02,
+          "sys": 0.02,
+          "stdout": "micro ok\n",
+          "counts": {
+            "instructions:u": 202198021,
+            "page-faults:u": 1671
+          },
+          "name": "micro",
+          "tag": "run",
+          "rep": 0
         },
         {
-          "workload": "micro",
-          "binary": "after",
-          "policy": "eager",
-          "instructions": [
-            114147442,
-            114242853,
-            114036043
-          ],
-          "setup_instructions": [],
-          "faults": [
-            2934,
-            2915,
-            2920
-          ],
-          "rss_kib": [
-            47548,
-            47460,
-            47608
-          ]
+          "binary": "initial",
+          "policy": "flag",
+          "rss_kib": 28276,
+          "faults": 3215,
+          "user": 0.02,
+          "sys": 0.03,
+          "stdout": "micro ok\n",
+          "counts": {
+            "instructions:u": 186024479,
+            "page-faults:u": 1747
+          },
+          "name": "micro",
+          "tag": "run",
+          "rep": 0
         },
         {
-          "workload": "micro",
           "binary": "after",
           "policy": "flag",
-          "instructions": [
-            185988564,
-            185988948,
-            185985189
-          ],
-          "setup_instructions": [],
-          "faults": [
-            1661,
-            1646,
-            1643
-          ],
-          "rss_kib": [
-            31424,
-            31372,
-            31408
-          ]
+          "rss_kib": 29720,
+          "faults": 3281,
+          "user": 0.02,
+          "sys": 0.02,
+          "stdout": "micro ok\n",
+          "counts": {
+            "instructions:u": 187180875,
+            "page-faults:u": 1674
+          },
+          "name": "micro",
+          "tag": "run",
+          "rep": 0
         },
         {
-          "workload": "micro",
-          "binary": "main",
-          "policy": "eager",
-          "instructions": [
-            114191391,
-            114211169,
-            114141474
-          ],
-          "setup_instructions": [],
-          "faults": [
-            2925,
-            2951,
-            2936
-          ],
-          "rss_kib": [
-            46936,
-            46800,
-            47072
-          ]
-        },
-        {
-          "workload": "micro",
-          "binary": "main",
+          "binary": "after",
           "policy": "flag",
-          "instructions": [
-            202218395,
-            202208926,
-            202218913
-          ],
-          "setup_instructions": [],
-          "faults": [
-            1649,
-            1660,
-            1665
-          ],
-          "rss_kib": [
-            30624,
-            30596,
-            30324
-          ]
+          "rss_kib": 29712,
+          "faults": 3278,
+          "user": 0.02,
+          "sys": 0.02,
+          "stdout": "micro ok\n",
+          "counts": {
+            "instructions:u": 187185880,
+            "page-faults:u": 1669
+          },
+          "name": "micro",
+          "tag": "run",
+          "rep": 1
         },
         {
-          "workload": "micro",
-          "binary": "quickjs",
-          "policy": "eager",
-          "instructions": [
-            59968796,
-            59969314,
-            59969119
-          ],
-          "setup_instructions": [],
-          "faults": [
-            200,
-            199,
-            198
-          ],
-          "rss_kib": [
-            16924,
-            17004,
-            17060
-          ]
+          "binary": "initial",
+          "policy": "flag",
+          "rss_kib": 28360,
+          "faults": 3279,
+          "user": 0.02,
+          "sys": 0.01,
+          "stdout": "micro ok\n",
+          "counts": {
+            "instructions:u": 185981148,
+            "page-faults:u": 1667
+          },
+          "name": "micro",
+          "tag": "run",
+          "rep": 1
         },
         {
-          "workload": "code-load",
-          "binary": "before",
-          "policy": "eager",
-          "instructions": [
-            5332316031,
-            5331030539,
-            5330929642
-          ],
-          "setup_instructions": [
-            30435977,
-            30420751,
-            30395837
-          ],
-          "faults": [
-            19147,
-            19482,
-            19069
-          ],
-          "rss_kib": [
-            100060,
-            99816,
-            100180
-          ]
-        },
-        {
-          "workload": "code-load",
           "binary": "before",
           "policy": "flag",
-          "instructions": [
-            306701689,
-            306903234,
-            306831785
-          ],
-          "setup_instructions": [
-            30438092,
-            30434849,
-            30430449
-          ],
-          "faults": [
-            5911,
-            5909,
-            5906
-          ],
-          "rss_kib": [
-            60204,
-            59860,
-            60328
-          ]
+          "rss_kib": 28440,
+          "faults": 3279,
+          "user": 0.02,
+          "sys": 0.02,
+          "stdout": "micro ok\n",
+          "counts": {
+            "instructions:u": 202189118,
+            "page-faults:u": 1673
+          },
+          "name": "micro",
+          "tag": "run",
+          "rep": 1
         },
         {
-          "workload": "code-load",
-          "binary": "after",
-          "policy": "eager",
-          "instructions": [
-            5326002715,
-            5324610514,
-            5324896066
-          ],
-          "setup_instructions": [
-            30418299,
-            30417429,
-            30415464
-          ],
-          "faults": [
-            18850,
-            19123,
-            19384
-          ],
-          "rss_kib": [
-            95444,
-            95296,
-            95320
-          ]
-        },
-        {
-          "workload": "code-load",
-          "binary": "after",
-          "policy": "flag",
-          "instructions": [
-            306160963,
-            306107297,
-            306072727
-          ],
-          "setup_instructions": [
-            30430520,
-            30435437,
-            30426579
-          ],
-          "faults": [
-            6000,
-            5949,
-            5955
-          ],
-          "rss_kib": [
-            59116,
-            59396,
-            59444
-          ]
-        },
-        {
-          "workload": "code-load",
-          "binary": "main",
-          "policy": "eager",
-          "instructions": [
-            5328287175,
-            5326901278,
-            5327078352
-          ],
-          "setup_instructions": [
-            30397615,
-            30423982,
-            30425599
-          ],
-          "faults": [
-            19571,
-            18810,
-            19004
-          ],
-          "rss_kib": [
-            101560,
-            99040,
-            100988
-          ]
-        },
-        {
-          "workload": "code-load",
-          "binary": "main",
-          "policy": "flag",
-          "instructions": [
-            306405716,
-            306429466,
-            306152576
-          ],
-          "setup_instructions": [
-            30432738,
-            30436701,
-            30412478
-          ],
-          "faults": [
-            5982,
-            5965,
-            5977
-          ],
-          "rss_kib": [
-            60752,
-            60316,
-            60832
-          ]
-        },
-        {
-          "workload": "code-load",
-          "binary": "quickjs",
-          "policy": "eager",
-          "instructions": [
-            118433841,
-            118441200,
-            118437381
-          ],
-          "setup_instructions": [
-            11242728,
-            11241362,
-            11240984
-          ],
-          "faults": [
-            609,
-            604,
-            609
-          ],
-          "rss_kib": [
-            17052,
-            16992,
-            16516
-          ]
-        },
-        {
-          "workload": "floor",
-          "binary": "before",
-          "policy": "eager",
-          "instructions": [
-            26428155,
-            26427385,
-            26426227
-          ],
-          "setup_instructions": [],
-          "faults": [
-            1140,
-            1148,
-            1140
-          ],
-          "rss_kib": [
-            19804,
-            19208,
-            19576
-          ]
-        },
-        {
-          "workload": "floor",
           "binary": "before",
           "policy": "flag",
-          "instructions": [
-            26472163,
-            26440004,
-            26441445
-          ],
-          "setup_instructions": [],
-          "faults": [
-            1141,
-            1142,
-            1143
-          ],
-          "rss_kib": [
-            19392,
-            18900,
-            19480
-          ]
+          "rss_kib": 28436,
+          "faults": 3278,
+          "user": 0.02,
+          "sys": 0.02,
+          "stdout": "micro ok\n",
+          "counts": {
+            "instructions:u": 202188134,
+            "page-faults:u": 1671
+          },
+          "name": "micro",
+          "tag": "run",
+          "rep": 2
         },
         {
-          "workload": "floor",
-          "binary": "after",
-          "policy": "eager",
-          "instructions": [
-            26425116,
-            26427082,
-            26433344
-          ],
-          "setup_instructions": [],
-          "faults": [
-            1141,
-            1143,
-            1142
-          ],
-          "rss_kib": [
-            20104,
-            20104,
-            20028
-          ]
+          "binary": "initial",
+          "policy": "flag",
+          "rss_kib": 28352,
+          "faults": 3281,
+          "user": 0.02,
+          "sys": 0.02,
+          "stdout": "micro ok\n",
+          "counts": {
+            "instructions:u": 185971375,
+            "page-faults:u": 1671
+          },
+          "name": "micro",
+          "tag": "run",
+          "rep": 2
         },
         {
-          "workload": "floor",
           "binary": "after",
           "policy": "flag",
-          "instructions": [
-            26447695,
-            26441750,
-            26442262
-          ],
-          "setup_instructions": [],
-          "faults": [
-            1143,
-            1146,
-            1145
-          ],
-          "rss_kib": [
-            20184,
-            20228,
-            20228
-          ]
+          "rss_kib": 29592,
+          "faults": 3282,
+          "user": 0.02,
+          "sys": 0.02,
+          "stdout": "micro ok\n",
+          "counts": {
+            "instructions:u": 187189723,
+            "page-faults:u": 1675
+          },
+          "name": "micro",
+          "tag": "run",
+          "rep": 2
         },
         {
-          "workload": "floor",
-          "binary": "main",
-          "policy": "eager",
-          "instructions": [
-            26427669,
-            26433867,
-            26434564
-          ],
-          "setup_instructions": [],
-          "faults": [
-            1135,
-            1136,
-            1135
-          ],
-          "rss_kib": [
-            20712,
-            20656,
-            20592
-          ]
-        },
-        {
-          "workload": "floor",
-          "binary": "main",
-          "policy": "flag",
-          "instructions": [
-            26445846,
-            26444127,
-            26446643
-          ],
-          "setup_instructions": [],
-          "faults": [
-            1140,
-            1138,
-            1141
-          ],
-          "rss_kib": [
-            21044,
-            20868,
-            20956
-          ]
-        },
-        {
-          "workload": "floor",
-          "binary": "quickjs",
-          "policy": "eager",
-          "instructions": [
-            2093342,
-            2093672,
-            2093149
-          ],
-          "setup_instructions": [],
-          "faults": [
-            201,
-            198,
-            198
-          ],
-          "rss_kib": [
-            16684,
-            16536,
-            16848
-          ]
-        },
-        {
-          "workload": "gbemu",
-          "binary": "before",
-          "policy": "eager",
-          "instructions": [
-            9083600775,
-            9083602605,
-            9083625522
-          ],
-          "setup_instructions": [],
-          "faults": [
-            5892,
-            5904,
-            5906
-          ],
-          "rss_kib": [
-            61252,
-            61056,
-            61412
-          ]
-        },
-        {
-          "workload": "gbemu",
           "binary": "before",
           "policy": "flag",
-          "instructions": [
-            9299861940,
-            9299804697,
-            9299841599
-          ],
-          "setup_instructions": [],
-          "faults": [
-            6263,
-            6263,
-            6282
-          ],
-          "rss_kib": [
-            63148,
-            63716,
-            63332
-          ]
+          "rss_kib": 28436,
+          "faults": 3278,
+          "user": 0.02,
+          "sys": 0.01,
+          "stdout": "integer micro ok\n",
+          "counts": {
+            "instructions:u": 231698592,
+            "page-faults:u": 1669
+          },
+          "name": "micro-int",
+          "tag": "run",
+          "rep": 0
         },
         {
-          "workload": "gbemu",
-          "binary": "after",
-          "policy": "eager",
-          "instructions": [
-            9083696141,
-            9083664010,
-            9083728431
-          ],
-          "setup_instructions": [],
-          "faults": [
-            5950,
-            5946,
-            5936
-          ],
-          "rss_kib": [
-            61716,
-            61460,
-            61652
-          ]
+          "binary": "initial",
+          "policy": "flag",
+          "rss_kib": 29480,
+          "faults": 3271,
+          "user": 0.02,
+          "sys": 0.01,
+          "stdout": "integer micro ok\n",
+          "counts": {
+            "instructions:u": 218023519,
+            "page-faults:u": 1668
+          },
+          "name": "micro-int",
+          "tag": "run",
+          "rep": 0
         },
         {
-          "workload": "gbemu",
           "binary": "after",
           "policy": "flag",
-          "instructions": [
-            9299875367,
-            9299898541,
-            9299907563
-          ],
-          "setup_instructions": [],
-          "faults": [
-            6306,
-            6319,
-            6296
-          ],
-          "rss_kib": [
-            63604,
-            63448,
-            63372
-          ]
+          "rss_kib": 29604,
+          "faults": 3277,
+          "user": 0.02,
+          "sys": 0.01,
+          "stdout": "integer micro ok\n",
+          "counts": {
+            "instructions:u": 214690342,
+            "page-faults:u": 1670
+          },
+          "name": "micro-int",
+          "tag": "run",
+          "rep": 0
         },
         {
-          "workload": "gbemu",
-          "binary": "main",
-          "policy": "eager",
-          "instructions": [
-            9083733606,
-            9083692064,
-            9083730529
-          ],
-          "setup_instructions": [],
-          "faults": [
-            5989,
-            5961,
-            5960
-          ],
-          "rss_kib": [
-            62228,
-            62688,
-            62364
-          ]
-        },
-        {
-          "workload": "gbemu",
-          "binary": "main",
+          "binary": "after",
           "policy": "flag",
-          "instructions": [
-            9300109474,
-            9299913994,
-            9299982224
-          ],
-          "setup_instructions": [],
-          "faults": [
-            6323,
-            6340,
-            6318
-          ],
-          "rss_kib": [
-            64044,
-            64420,
-            64236
-          ]
+          "rss_kib": 29668,
+          "faults": 3277,
+          "user": 0.02,
+          "sys": 0.01,
+          "stdout": "integer micro ok\n",
+          "counts": {
+            "instructions:u": 214684871,
+            "page-faults:u": 1668
+          },
+          "name": "micro-int",
+          "tag": "run",
+          "rep": 1
         },
         {
-          "workload": "gbemu",
-          "binary": "quickjs",
-          "policy": "eager",
-          "instructions": [
-            6027065306,
-            6027059842,
-            6027064362
-          ],
-          "setup_instructions": [],
-          "faults": [
-            2650,
-            2644,
-            2645
-          ],
-          "rss_kib": [
-            17112,
-            16436,
-            17004
-          ]
+          "binary": "initial",
+          "policy": "flag",
+          "rss_kib": 29164,
+          "faults": 3284,
+          "user": 0.02,
+          "sys": 0.01,
+          "stdout": "integer micro ok\n",
+          "counts": {
+            "instructions:u": 218045841,
+            "page-faults:u": 1675
+          },
+          "name": "micro-int",
+          "tag": "run",
+          "rep": 1
         },
         {
-          "workload": "zlib",
-          "binary": "before",
-          "policy": "eager",
-          "instructions": [
-            133075425774,
-            133074928075,
-            133074187708
-          ],
-          "setup_instructions": [],
-          "faults": [
-            60120,
-            62206,
-            59234
-          ],
-          "rss_kib": [
-            241660,
-            247896,
-            261372
-          ]
-        },
-        {
-          "workload": "zlib",
           "binary": "before",
           "policy": "flag",
-          "instructions": [
-            163982034020,
-            151642729767,
-            159894406122
-          ],
-          "setup_instructions": [],
-          "faults": [
-            61180,
-            61899,
-            59208
-          ],
-          "rss_kib": [
-            225276,
-            229344,
-            222416
-          ]
+          "rss_kib": 28652,
+          "faults": 3277,
+          "user": 0.02,
+          "sys": 0.01,
+          "stdout": "integer micro ok\n",
+          "counts": {
+            "instructions:u": 231694686,
+            "page-faults:u": 1670
+          },
+          "name": "micro-int",
+          "tag": "run",
+          "rep": 1
         },
         {
-          "workload": "zlib",
-          "binary": "after",
-          "policy": "eager",
-          "instructions": [
-            133068748779,
-            133063042758,
-            133065595763
-          ],
-          "setup_instructions": [],
-          "faults": [
-            63442,
-            63260,
-            62817
-          ],
-          "rss_kib": [
-            241592,
-            248240,
-            241968
-          ]
+          "binary": "before",
+          "policy": "flag",
+          "rss_kib": 28252,
+          "faults": 3271,
+          "user": 0.02,
+          "sys": 0.01,
+          "stdout": "integer micro ok\n",
+          "counts": {
+            "instructions:u": 231702534,
+            "page-faults:u": 1668
+          },
+          "name": "micro-int",
+          "tag": "run",
+          "rep": 2
         },
         {
-          "workload": "zlib",
+          "binary": "initial",
+          "policy": "flag",
+          "rss_kib": 29044,
+          "faults": 3277,
+          "user": 0.01,
+          "sys": 0.01,
+          "stdout": "integer micro ok\n",
+          "counts": {
+            "instructions:u": 218050792,
+            "page-faults:u": 1672
+          },
+          "name": "micro-int",
+          "tag": "run",
+          "rep": 2
+        },
+        {
           "binary": "after",
           "policy": "flag",
-          "instructions": [
-            153019497972,
-            153000994516,
-            149263504705
-          ],
-          "setup_instructions": [],
-          "faults": [
-            59956,
-            58260,
-            57918
-          ],
-          "rss_kib": [
-            229920,
-            225984,
-            223604
-          ]
+          "rss_kib": 29948,
+          "faults": 3274,
+          "user": 0.02,
+          "sys": 0.01,
+          "stdout": "integer micro ok\n",
+          "counts": {
+            "instructions:u": 214692982,
+            "page-faults:u": 1668
+          },
+          "name": "micro-int",
+          "tag": "run",
+          "rep": 2
         },
         {
-          "workload": "zlib",
-          "binary": "main",
-          "policy": "eager",
-          "instructions": [
-            133068801938,
-            133062825995,
-            133064198347
-          ],
-          "setup_instructions": [],
-          "faults": [
-            64529,
-            62527,
-            62644
-          ],
-          "rss_kib": [
-            240208,
-            242280,
-            243368
-          ]
-        },
-        {
-          "workload": "zlib",
-          "binary": "main",
+          "binary": "before",
           "policy": "flag",
-          "instructions": [
-            155747751567,
-            159891530157,
-            147544717068
-          ],
-          "setup_instructions": [],
-          "faults": [
-            56490,
-            62427,
-            58767
-          ],
-          "rss_kib": [
-            227988,
-            229236,
-            225312
-          ]
+          "rss_kib": 21036,
+          "faults": 2903,
+          "user": 0.0,
+          "sys": 0.01,
+          "stdout": "code-load zero done\n",
+          "counts": {
+            "instructions:u": 30433704,
+            "page-faults:u": 1268
+          },
+          "name": "code-load",
+          "tag": "setup",
+          "rep": 0
         },
         {
-          "workload": "zlib",
-          "binary": "quickjs",
-          "policy": "eager",
-          "instructions": [
-            86731742434,
-            86731741416,
-            86731745427
-          ],
-          "setup_instructions": [],
-          "faults": [
-            1109,
-            1111,
-            1112
-          ],
-          "rss_kib": [
-            16932,
-            16504,
-            16376
-          ]
+          "binary": "before",
+          "policy": "flag",
+          "rss_kib": 59740,
+          "faults": 7591,
+          "user": 0.04,
+          "sys": 0.02,
+          "stdout": "closure start\njquery start\ncode-load done\n",
+          "counts": {
+            "instructions:u": 306859147,
+            "page-faults:u": 5949
+          },
+          "name": "code-load",
+          "tag": "run",
+          "rep": 0
+        },
+        {
+          "binary": "initial",
+          "policy": "flag",
+          "rss_kib": 23000,
+          "faults": 2898,
+          "user": 0.01,
+          "sys": 0.01,
+          "stdout": "code-load zero done\n",
+          "counts": {
+            "instructions:u": 30413494,
+            "page-faults:u": 1257
+          },
+          "name": "code-load",
+          "tag": "setup",
+          "rep": 0
+        },
+        {
+          "binary": "initial",
+          "policy": "flag",
+          "rss_kib": 59716,
+          "faults": 7529,
+          "user": 0.05,
+          "sys": 0.02,
+          "stdout": "closure start\njquery start\ncode-load done\n",
+          "counts": {
+            "instructions:u": 306293500,
+            "page-faults:u": 5885
+          },
+          "name": "code-load",
+          "tag": "run",
+          "rep": 0
+        },
+        {
+          "binary": "after",
+          "policy": "flag",
+          "rss_kib": 23384,
+          "faults": 2882,
+          "user": 0.01,
+          "sys": 0.01,
+          "stdout": "code-load zero done\n",
+          "counts": {
+            "instructions:u": 30411413,
+            "page-faults:u": 1244
+          },
+          "name": "code-load",
+          "tag": "setup",
+          "rep": 0
+        },
+        {
+          "binary": "after",
+          "policy": "flag",
+          "rss_kib": 62040,
+          "faults": 7563,
+          "user": 0.05,
+          "sys": 0.03,
+          "stdout": "closure start\njquery start\ncode-load done\n",
+          "counts": {
+            "instructions:u": 306146682,
+            "page-faults:u": 5921
+          },
+          "name": "code-load",
+          "tag": "run",
+          "rep": 0
+        },
+        {
+          "binary": "after",
+          "policy": "flag",
+          "rss_kib": 23684,
+          "faults": 2885,
+          "user": 0.01,
+          "sys": 0.01,
+          "stdout": "code-load zero done\n",
+          "counts": {
+            "instructions:u": 30432421,
+            "page-faults:u": 1246
+          },
+          "name": "code-load",
+          "tag": "setup",
+          "rep": 1
+        },
+        {
+          "binary": "after",
+          "policy": "flag",
+          "rss_kib": 61932,
+          "faults": 7580,
+          "user": 0.04,
+          "sys": 0.02,
+          "stdout": "closure start\njquery start\ncode-load done\n",
+          "counts": {
+            "instructions:u": 306103076,
+            "page-faults:u": 5935
+          },
+          "name": "code-load",
+          "tag": "run",
+          "rep": 1
+        },
+        {
+          "binary": "initial",
+          "policy": "flag",
+          "rss_kib": 23128,
+          "faults": 2896,
+          "user": 0.0,
+          "sys": 0.01,
+          "stdout": "code-load zero done\n",
+          "counts": {
+            "instructions:u": 30429671,
+            "page-faults:u": 1253
+          },
+          "name": "code-load",
+          "tag": "setup",
+          "rep": 1
+        },
+        {
+          "binary": "initial",
+          "policy": "flag",
+          "rss_kib": 60552,
+          "faults": 7592,
+          "user": 0.04,
+          "sys": 0.02,
+          "stdout": "closure start\njquery start\ncode-load done\n",
+          "counts": {
+            "instructions:u": 306245069,
+            "page-faults:u": 5949
+          },
+          "name": "code-load",
+          "tag": "run",
+          "rep": 1
+        },
+        {
+          "binary": "before",
+          "policy": "flag",
+          "rss_kib": 21028,
+          "faults": 2908,
+          "user": 0.0,
+          "sys": 0.01,
+          "stdout": "code-load zero done\n",
+          "counts": {
+            "instructions:u": 30430086,
+            "page-faults:u": 1267
+          },
+          "name": "code-load",
+          "tag": "setup",
+          "rep": 1
+        },
+        {
+          "binary": "before",
+          "policy": "flag",
+          "rss_kib": 59708,
+          "faults": 7596,
+          "user": 0.04,
+          "sys": 0.02,
+          "stdout": "closure start\njquery start\ncode-load done\n",
+          "counts": {
+            "instructions:u": 306840436,
+            "page-faults:u": 5954
+          },
+          "name": "code-load",
+          "tag": "run",
+          "rep": 1
+        },
+        {
+          "binary": "before",
+          "policy": "flag",
+          "rss_kib": 21032,
+          "faults": 2903,
+          "user": 0.0,
+          "sys": 0.01,
+          "stdout": "code-load zero done\n",
+          "counts": {
+            "instructions:u": 30431062,
+            "page-faults:u": 1267
+          },
+          "name": "code-load",
+          "tag": "setup",
+          "rep": 2
+        },
+        {
+          "binary": "before",
+          "policy": "flag",
+          "rss_kib": 59816,
+          "faults": 7621,
+          "user": 0.05,
+          "sys": 0.02,
+          "stdout": "closure start\njquery start\ncode-load done\n",
+          "counts": {
+            "instructions:u": 306935105,
+            "page-faults:u": 5983
+          },
+          "name": "code-load",
+          "tag": "run",
+          "rep": 2
+        },
+        {
+          "binary": "initial",
+          "policy": "flag",
+          "rss_kib": 23156,
+          "faults": 2899,
+          "user": 0.0,
+          "sys": 0.01,
+          "stdout": "code-load zero done\n",
+          "counts": {
+            "instructions:u": 30436897,
+            "page-faults:u": 1256
+          },
+          "name": "code-load",
+          "tag": "setup",
+          "rep": 2
+        },
+        {
+          "binary": "initial",
+          "policy": "flag",
+          "rss_kib": 60620,
+          "faults": 7564,
+          "user": 0.05,
+          "sys": 0.02,
+          "stdout": "closure start\njquery start\ncode-load done\n",
+          "counts": {
+            "instructions:u": 306074523,
+            "page-faults:u": 5927
+          },
+          "name": "code-load",
+          "tag": "run",
+          "rep": 2
+        },
+        {
+          "binary": "after",
+          "policy": "flag",
+          "rss_kib": 23692,
+          "faults": 2880,
+          "user": 0.0,
+          "sys": 0.01,
+          "stdout": "code-load zero done\n",
+          "counts": {
+            "instructions:u": 30450649,
+            "page-faults:u": 1244
+          },
+          "name": "code-load",
+          "tag": "setup",
+          "rep": 2
+        },
+        {
+          "binary": "after",
+          "policy": "flag",
+          "rss_kib": 61808,
+          "faults": 7598,
+          "user": 0.05,
+          "sys": 0.02,
+          "stdout": "closure start\njquery start\ncode-load done\n",
+          "counts": {
+            "instructions:u": 306129385,
+            "page-faults:u": 5958
+          },
+          "name": "code-load",
+          "tag": "run",
+          "rep": 2
+        },
+        {
+          "binary": "before",
+          "policy": "flag",
+          "rss_kib": 64004,
+          "faults": 8028,
+          "user": 0.66,
+          "sys": 0.03,
+          "stdout": "fixed work ok\n",
+          "counts": {
+            "instructions:u": 9299819841,
+            "page-faults:u": 6292
+          },
+          "name": "gbemu",
+          "tag": "run",
+          "rep": 0
+        },
+        {
+          "binary": "initial",
+          "policy": "flag",
+          "rss_kib": 64412,
+          "faults": 8040,
+          "user": 0.47,
+          "sys": 0.03,
+          "stdout": "fixed work ok\n",
+          "counts": {
+            "instructions:u": 9299888937,
+            "page-faults:u": 6305
+          },
+          "name": "gbemu",
+          "tag": "run",
+          "rep": 0
+        },
+        {
+          "binary": "after",
+          "policy": "flag",
+          "rss_kib": 64188,
+          "faults": 8027,
+          "user": 0.62,
+          "sys": 0.02,
+          "stdout": "fixed work ok\n",
+          "counts": {
+            "instructions:u": 9298139156,
+            "page-faults:u": 6291
+          },
+          "name": "gbemu",
+          "tag": "run",
+          "rep": 0
+        },
+        {
+          "binary": "after",
+          "policy": "flag",
+          "rss_kib": 64676,
+          "faults": 8026,
+          "user": 0.5,
+          "sys": 0.02,
+          "stdout": "fixed work ok\n",
+          "counts": {
+            "instructions:u": 9298192692,
+            "page-faults:u": 6288
+          },
+          "name": "gbemu",
+          "tag": "run",
+          "rep": 1
+        },
+        {
+          "binary": "initial",
+          "policy": "flag",
+          "rss_kib": 64288,
+          "faults": 8040,
+          "user": 0.42,
+          "sys": 0.02,
+          "stdout": "fixed work ok\n",
+          "counts": {
+            "instructions:u": 9299881462,
+            "page-faults:u": 6305
+          },
+          "name": "gbemu",
+          "tag": "run",
+          "rep": 1
+        },
+        {
+          "binary": "before",
+          "policy": "flag",
+          "rss_kib": 63628,
+          "faults": 8017,
+          "user": 0.47,
+          "sys": 0.02,
+          "stdout": "fixed work ok\n",
+          "counts": {
+            "instructions:u": 9299817857,
+            "page-faults:u": 6327
+          },
+          "name": "gbemu",
+          "tag": "run",
+          "rep": 1
+        },
+        {
+          "binary": "before",
+          "policy": "flag",
+          "rss_kib": 63600,
+          "faults": 8026,
+          "user": 0.69,
+          "sys": 0.03,
+          "stdout": "fixed work ok\n",
+          "counts": {
+            "instructions:u": 9299939643,
+            "page-faults:u": 6290
+          },
+          "name": "gbemu",
+          "tag": "run",
+          "rep": 2
+        },
+        {
+          "binary": "initial",
+          "policy": "flag",
+          "rss_kib": 64500,
+          "faults": 8061,
+          "user": 0.44,
+          "sys": 0.02,
+          "stdout": "fixed work ok\n",
+          "counts": {
+            "instructions:u": 9299968730,
+            "page-faults:u": 6323
+          },
+          "name": "gbemu",
+          "tag": "run",
+          "rep": 2
+        },
+        {
+          "binary": "after",
+          "policy": "flag",
+          "rss_kib": 64096,
+          "faults": 8023,
+          "user": 0.59,
+          "sys": 0.03,
+          "stdout": "fixed work ok\n",
+          "counts": {
+            "instructions:u": 9298223764,
+            "page-faults:u": 6289
+          },
+          "name": "gbemu",
+          "tag": "run",
+          "rep": 2
+        },
+        {
+          "binary": "before",
+          "policy": "flag",
+          "rss_kib": 229676,
+          "faults": 60200,
+          "user": 16.07,
+          "sys": 0.21,
+          "stdout": "fixed work ok\n",
+          "counts": {
+            "instructions:u": 159880807984,
+            "page-faults:u": 58540
+          },
+          "name": "zlib",
+          "tag": "run",
+          "rep": 0
+        },
+        {
+          "binary": "initial",
+          "policy": "flag",
+          "rss_kib": 228812,
+          "faults": 61267,
+          "user": 15.07,
+          "sys": 0.22,
+          "stdout": "fixed work ok\n",
+          "counts": {
+            "instructions:u": 160595819057,
+            "page-faults:u": 59637
+          },
+          "name": "zlib",
+          "tag": "run",
+          "rep": 0
+        },
+        {
+          "binary": "after",
+          "policy": "flag",
+          "rss_kib": 226304,
+          "faults": 64199,
+          "user": 14.99,
+          "sys": 0.22,
+          "stdout": "fixed work ok\n",
+          "counts": {
+            "instructions:u": 156050442443,
+            "page-faults:u": 62546
+          },
+          "name": "zlib",
+          "tag": "run",
+          "rep": 0
+        },
+        {
+          "binary": "after",
+          "policy": "flag",
+          "rss_kib": 233164,
+          "faults": 60655,
+          "user": 15.87,
+          "sys": 0.21,
+          "stdout": "fixed work ok\n",
+          "counts": {
+            "instructions:u": 156054270512,
+            "page-faults:u": 58996
+          },
+          "name": "zlib",
+          "tag": "run",
+          "rep": 1
+        },
+        {
+          "binary": "initial",
+          "policy": "flag",
+          "rss_kib": 226656,
+          "faults": 63963,
+          "user": 15.13,
+          "sys": 0.24,
+          "stdout": "fixed work ok\n",
+          "counts": {
+            "instructions:u": 152994621999,
+            "page-faults:u": 62306
+          },
+          "name": "zlib",
+          "tag": "run",
+          "rep": 1
+        },
+        {
+          "binary": "before",
+          "policy": "flag",
+          "rss_kib": 226488,
+          "faults": 66823,
+          "user": 14.0,
+          "sys": 0.21,
+          "stdout": "fixed work ok\n",
+          "counts": {
+            "instructions:u": 159917908884,
+            "page-faults:u": 65165
+          },
+          "name": "zlib",
+          "tag": "run",
+          "rep": 1
+        },
+        {
+          "binary": "before",
+          "policy": "flag",
+          "rss_kib": 226472,
+          "faults": 64838,
+          "user": 15.38,
+          "sys": 0.22,
+          "stdout": "fixed work ok\n",
+          "counts": {
+            "instructions:u": 155788850345,
+            "page-faults:u": 63175
+          },
+          "name": "zlib",
+          "tag": "run",
+          "rep": 2
+        },
+        {
+          "binary": "initial",
+          "policy": "flag",
+          "rss_kib": 228948,
+          "faults": 59765,
+          "user": 15.94,
+          "sys": 0.21,
+          "stdout": "fixed work ok\n",
+          "counts": {
+            "instructions:u": 160599238668,
+            "page-faults:u": 58103
+          },
+          "name": "zlib",
+          "tag": "run",
+          "rep": 2
+        },
+        {
+          "binary": "after",
+          "policy": "flag",
+          "rss_kib": 225260,
+          "faults": 61223,
+          "user": 16.8,
+          "sys": 0.2,
+          "stdout": "fixed work ok\n",
+          "counts": {
+            "instructions:u": 159782734831,
+            "page-faults:u": 59570
+          },
+          "name": "zlib",
+          "tag": "run",
+          "rep": 2
         }
-      ]
+      ],
+      "complete": true
     },
-    "fixed-micro_code-load_floor_page-cold": {
-      "complete": true,
+    "fixed-micro_micro-int_code-load_floor_page_json-cold": {
+      "head": "1b5c1748a6d87f3c3a68c0674d751973bcbf38e2",
+      "kind": "fixed",
       "binaries": {
         "before": {
           "path": "/data/ferro-agents/agents/zoo-perf/target/zoo-promotion/ferroscript-before",
@@ -798,638 +901,688 @@
         },
         "after": {
           "path": "/data/ferro-agents/agents/zoo-perf/target/release/ferroscript",
-          "sha256": "cb5426c95460afe28cbf39c4a545cecb56aeb9de9833a71be5f26572da9ca71e"
-        },
-        "main": {
-          "path": "/data/ferro-agents/probes/ferroscript-main-7f7a0309",
-          "sha256": "3b5e5455b04111f521639ebe8da976392b830264241ef6800a37829c67e594e4"
-        },
-        "quickjs": {
-          "path": "/data/ferro-agents/agents/zoo-compare/target/bench/zoo/tools/quickjs-ng/quickjs-ng",
-          "sha256": "5cf4a19adfe25e85072f1f52b495415c742e0932ea66835e236c4e15f0d4eda7"
+          "sha256": "a8d3485982e15fbf5a4eb1fc682494eb43668096cd8a90fec63c22dcedcaba73"
         }
       },
-      "groups": [
+      "rows": [
         {
-          "workload": "micro",
-          "binary": "before",
-          "policy": "eager",
-          "instructions": [
-            160459958,
-            160407695,
-            160405263
-          ],
-          "setup_instructions": [],
-          "faults": [
-            3063,
-            3067,
-            3060
-          ],
-          "rss_kib": [
-            46484,
-            45892,
-            46736
-          ]
-        },
-        {
-          "workload": "micro",
           "binary": "before",
           "policy": "flag",
-          "instructions": [
-            280393212,
-            280407076,
-            280473258
-          ],
-          "setup_instructions": [],
-          "faults": [
-            3097,
-            3101,
-            3095
-          ],
-          "rss_kib": [
-            46552,
-            46892,
-            46984
-          ]
+          "rss_kib": 45852,
+          "faults": 4777,
+          "user": 0.04,
+          "sys": 0.03,
+          "stdout": "micro ok\n",
+          "counts": {
+            "instructions:u": 280374279,
+            "page-faults:u": 3170
+          },
+          "name": "micro",
+          "tag": "run",
+          "rep": 0
         },
         {
-          "workload": "micro",
-          "binary": "after",
-          "policy": "eager",
-          "instructions": [
-            160552676,
-            160486655,
-            160440529
-          ],
-          "setup_instructions": [],
-          "faults": [
-            3117,
-            3120,
-            3139
-          ],
-          "rss_kib": [
-            44688,
-            44552,
-            44888
-          ]
-        },
-        {
-          "workload": "micro",
           "binary": "after",
           "policy": "flag",
-          "instructions": [
-            264293940,
-            264236329,
-            264329222
-          ],
-          "setup_instructions": [],
-          "faults": [
-            3150,
-            3150,
-            3163
-          ],
-          "rss_kib": [
-            44820,
-            44680,
-            45620
-          ]
+          "rss_kib": 45784,
+          "faults": 4748,
+          "user": 0.04,
+          "sys": 0.03,
+          "stdout": "micro ok\n",
+          "counts": {
+            "instructions:u": 265497992,
+            "page-faults:u": 3139
+          },
+          "name": "micro",
+          "tag": "run",
+          "rep": 0
         },
         {
-          "workload": "micro",
-          "binary": "main",
-          "policy": "eager",
-          "instructions": [
-            160534110,
-            160573981,
-            160583745
-          ],
-          "setup_instructions": [],
-          "faults": [
-            3144,
-            3148,
-            3139
-          ],
-          "rss_kib": [
-            44224,
-            44672,
-            44752
-          ]
-        },
-        {
-          "workload": "micro",
-          "binary": "main",
+          "binary": "after",
           "policy": "flag",
-          "instructions": [
-            280544748,
-            280514277,
-            280567530
-          ],
-          "setup_instructions": [],
-          "faults": [
-            3188,
-            3174,
-            3178
-          ],
-          "rss_kib": [
-            45524,
-            44944,
-            45156
-          ]
+          "rss_kib": 45592,
+          "faults": 4741,
+          "user": 0.03,
+          "sys": 0.03,
+          "stdout": "micro ok\n",
+          "counts": {
+            "instructions:u": 265618064,
+            "page-faults:u": 3138
+          },
+          "name": "micro",
+          "tag": "run",
+          "rep": 1
         },
         {
-          "workload": "micro",
-          "binary": "quickjs",
-          "policy": "eager",
-          "instructions": [
-            59968958,
-            59969808,
-            59969228
-          ],
-          "setup_instructions": [],
-          "faults": [
-            198,
-            199,
-            200
-          ],
-          "rss_kib": [
-            16912,
-            16628,
-            17268
-          ]
-        },
-        {
-          "workload": "code-load",
-          "binary": "before",
-          "policy": "eager",
-          "instructions": [
-            5973939289,
-            5975540473,
-            5975423321
-          ],
-          "setup_instructions": [
-            712629110,
-            713021150,
-            712875979
-          ],
-          "faults": [
-            18476,
-            19832,
-            18645
-          ],
-          "rss_kib": [
-            99348,
-            97984,
-            97948
-          ]
-        },
-        {
-          "workload": "code-load",
           "binary": "before",
           "policy": "flag",
-          "instructions": [
-            950422729,
-            950566733,
-            950530974
-          ],
-          "setup_instructions": [
-            712890924,
-            712982563,
-            712999844
-          ],
-          "faults": [
-            6649,
-            6571,
-            6662
-          ],
-          "rss_kib": [
-            64672,
-            64248,
-            64656
-          ]
+          "rss_kib": 45324,
+          "faults": 4784,
+          "user": 0.03,
+          "sys": 0.03,
+          "stdout": "micro ok\n",
+          "counts": {
+            "instructions:u": 280441213,
+            "page-faults:u": 3176
+          },
+          "name": "micro",
+          "tag": "run",
+          "rep": 1
         },
         {
-          "workload": "code-load",
-          "binary": "after",
-          "policy": "eager",
-          "instructions": [
-            5967531160,
-            5969795698,
-            5970844224
-          ],
-          "setup_instructions": [
-            712609125,
-            712809769,
-            713124268
-          ],
-          "faults": [
-            18895,
-            19723,
-            20025
-          ],
-          "rss_kib": [
-            92260,
-            100616,
-            95260
-          ]
-        },
-        {
-          "workload": "code-load",
-          "binary": "after",
-          "policy": "flag",
-          "instructions": [
-            949789473,
-            949520961,
-            950141752
-          ],
-          "setup_instructions": [
-            712635210,
-            712596487,
-            712850525
-          ],
-          "faults": [
-            6615,
-            6610,
-            6678
-          ],
-          "rss_kib": [
-            62664,
-            62364,
-            62372
-          ]
-        },
-        {
-          "workload": "code-load",
-          "binary": "main",
-          "policy": "eager",
-          "instructions": [
-            5970684613,
-            5969419507,
-            5973604108
-          ],
-          "setup_instructions": [
-            712717216,
-            712792233,
-            712695200
-          ],
-          "faults": [
-            19467,
-            18604,
-            18793
-          ],
-          "rss_kib": [
-            101084,
-            94872,
-            91132
-          ]
-        },
-        {
-          "workload": "code-load",
-          "binary": "main",
-          "policy": "flag",
-          "instructions": [
-            950008400,
-            950177326,
-            949925558
-          ],
-          "setup_instructions": [
-            712700461,
-            712888527,
-            713028888
-          ],
-          "faults": [
-            6633,
-            6650,
-            6673
-          ],
-          "rss_kib": [
-            62508,
-            62768,
-            62528
-          ]
-        },
-        {
-          "workload": "code-load",
-          "binary": "quickjs",
-          "policy": "eager",
-          "instructions": [
-            118444458,
-            118445012,
-            118434928
-          ],
-          "setup_instructions": [
-            11241049,
-            11241069,
-            11241723
-          ],
-          "faults": [
-            608,
-            607,
-            607
-          ],
-          "rss_kib": [
-            16904,
-            16920,
-            16976
-          ]
-        },
-        {
-          "workload": "floor",
-          "binary": "before",
-          "policy": "eager",
-          "instructions": [
-            101889277,
-            101773087,
-            101772832
-          ],
-          "setup_instructions": [],
-          "faults": [
-            2827,
-            2806,
-            2806
-          ],
-          "rss_kib": [
-            44340,
-            44228,
-            43912
-          ]
-        },
-        {
-          "workload": "floor",
           "binary": "before",
           "policy": "flag",
-          "instructions": [
-            101831338,
-            101772097,
-            101770442
-          ],
-          "setup_instructions": [],
-          "faults": [
-            2807,
-            2818,
-            2810
-          ],
-          "rss_kib": [
-            44356,
-            44200,
-            43892
-          ]
+          "rss_kib": 45212,
+          "faults": 4785,
+          "user": 0.04,
+          "sys": 0.02,
+          "stdout": "micro ok\n",
+          "counts": {
+            "instructions:u": 280491794,
+            "page-faults:u": 3171
+          },
+          "name": "micro",
+          "tag": "run",
+          "rep": 2
         },
         {
-          "workload": "floor",
-          "binary": "after",
-          "policy": "eager",
-          "instructions": [
-            101920362,
-            101818593,
-            101885368
-          ],
-          "setup_instructions": [],
-          "faults": [
-            2874,
-            2873,
-            2884
-          ],
-          "rss_kib": [
-            42244,
-            42856,
-            42524
-          ]
-        },
-        {
-          "workload": "floor",
           "binary": "after",
           "policy": "flag",
-          "instructions": [
-            101887021,
-            101836681,
-            101846190
-          ],
-          "setup_instructions": [],
-          "faults": [
-            2869,
-            2871,
-            2876
-          ],
-          "rss_kib": [
-            42760,
-            41940,
-            42528
-          ]
+          "rss_kib": 45768,
+          "faults": 4779,
+          "user": 0.05,
+          "sys": 0.02,
+          "stdout": "micro ok\n",
+          "counts": {
+            "instructions:u": 265557740,
+            "page-faults:u": 3173
+          },
+          "name": "micro",
+          "tag": "run",
+          "rep": 2
         },
         {
-          "workload": "floor",
-          "binary": "main",
-          "policy": "eager",
-          "instructions": [
-            101893399,
-            101911852,
-            101969332
-          ],
-          "setup_instructions": [],
-          "faults": [
-            2887,
-            2892,
-            2886
-          ],
-          "rss_kib": [
-            42172,
-            42436,
-            41964
-          ]
-        },
-        {
-          "workload": "floor",
-          "binary": "main",
-          "policy": "flag",
-          "instructions": [
-            101954575,
-            101844262,
-            101950618
-          ],
-          "setup_instructions": [],
-          "faults": [
-            2893,
-            2879,
-            2886
-          ],
-          "rss_kib": [
-            42188,
-            42120,
-            42376
-          ]
-        },
-        {
-          "workload": "floor",
-          "binary": "quickjs",
-          "policy": "eager",
-          "instructions": [
-            2093468,
-            2093647,
-            2093196
-          ],
-          "setup_instructions": [],
-          "faults": [
-            200,
-            200,
-            198
-          ],
-          "rss_kib": [
-            16840,
-            16844,
-            17132
-          ]
-        },
-        {
-          "workload": "page",
-          "binary": "before",
-          "policy": "eager",
-          "instructions": [
-            1153964029,
-            1148848198,
-            1149252624
-          ],
-          "setup_instructions": [],
-          "faults": [
-            10628,
-            10671,
-            10658
-          ],
-          "rss_kib": [
-            68616,
-            68820,
-            68320
-          ]
-        },
-        {
-          "workload": "page",
           "binary": "before",
           "policy": "flag",
-          "instructions": [
-            1153941359,
-            1148886411,
-            1153799192
-          ],
-          "setup_instructions": [],
-          "faults": [
-            10654,
-            10635,
-            10658
-          ],
-          "rss_kib": [
-            68616,
-            68484,
-            68368
-          ]
+          "rss_kib": 45476,
+          "faults": 4812,
+          "user": 0.04,
+          "sys": 0.03,
+          "stdout": "integer micro ok\n",
+          "counts": {
+            "instructions:u": 317776236,
+            "page-faults:u": 3202
+          },
+          "name": "micro-int",
+          "tag": "run",
+          "rep": 0
         },
         {
-          "workload": "page",
-          "binary": "after",
-          "policy": "eager",
-          "instructions": [
-            1153475740,
-            1153290256,
-            1153543800
-          ],
-          "setup_instructions": [],
-          "faults": [
-            10709,
-            10769,
-            10585
-          ],
-          "rss_kib": [
-            66628,
-            66884,
-            66592
-          ]
-        },
-        {
-          "workload": "page",
           "binary": "after",
           "policy": "flag",
-          "instructions": [
-            1153465490,
-            1153127211,
-            1153514236
-          ],
-          "setup_instructions": [],
-          "faults": [
-            10720,
-            10679,
-            10715
-          ],
-          "rss_kib": [
-            66516,
-            67136,
-            67116
-          ]
+          "rss_kib": 45592,
+          "faults": 4784,
+          "user": 0.05,
+          "sys": 0.02,
+          "stdout": "integer micro ok\n",
+          "counts": {
+            "instructions:u": 300855759,
+            "page-faults:u": 3180
+          },
+          "name": "micro-int",
+          "tag": "run",
+          "rep": 0
         },
         {
-          "workload": "page",
-          "binary": "main",
-          "policy": "eager",
-          "instructions": [
-            1151748053,
-            1146565037,
-            1151598498
-          ],
-          "setup_instructions": [],
-          "faults": [
-            10721,
-            10694,
-            10612
-          ],
-          "rss_kib": [
-            66952,
-            66764,
-            67412
-          ]
-        },
-        {
-          "workload": "page",
-          "binary": "main",
+          "binary": "after",
           "policy": "flag",
-          "instructions": [
-            1151656283,
-            1151481273,
-            1151631147
-          ],
-          "setup_instructions": [],
-          "faults": [
-            10750,
-            10804,
-            10700
-          ],
-          "rss_kib": [
-            66968,
-            66928,
-            66708
-          ]
+          "rss_kib": 45724,
+          "faults": 4769,
+          "user": 0.05,
+          "sys": 0.02,
+          "stdout": "integer micro ok\n",
+          "counts": {
+            "instructions:u": 300896948,
+            "page-faults:u": 3158
+          },
+          "name": "micro-int",
+          "tag": "run",
+          "rep": 1
         },
         {
-          "workload": "page",
-          "binary": "quickjs",
-          "policy": "eager",
-          "instructions": [
-            1787765676,
-            1787760850,
-            1787789567
-          ],
-          "setup_instructions": [],
-          "faults": [
-            7849,
-            7858,
-            7847
-          ],
-          "rss_kib": [
-            32176,
-            32220,
-            32196
-          ]
+          "binary": "before",
+          "policy": "flag",
+          "rss_kib": 45836,
+          "faults": 4818,
+          "user": 0.04,
+          "sys": 0.03,
+          "stdout": "integer micro ok\n",
+          "counts": {
+            "instructions:u": 317824172,
+            "page-faults:u": 3213
+          },
+          "name": "micro-int",
+          "tag": "run",
+          "rep": 1
+        },
+        {
+          "binary": "before",
+          "policy": "flag",
+          "rss_kib": 45840,
+          "faults": 4823,
+          "user": 0.05,
+          "sys": 0.03,
+          "stdout": "integer micro ok\n",
+          "counts": {
+            "instructions:u": 317847465,
+            "page-faults:u": 3211
+          },
+          "name": "micro-int",
+          "tag": "run",
+          "rep": 2
+        },
+        {
+          "binary": "after",
+          "policy": "flag",
+          "rss_kib": 45280,
+          "faults": 4766,
+          "user": 0.04,
+          "sys": 0.02,
+          "stdout": "integer micro ok\n",
+          "counts": {
+            "instructions:u": 300831556,
+            "page-faults:u": 3156
+          },
+          "name": "micro-int",
+          "tag": "run",
+          "rep": 2
+        },
+        {
+          "binary": "before",
+          "policy": "flag",
+          "rss_kib": 50560,
+          "faults": 6157,
+          "user": 0.13,
+          "sys": 0.03,
+          "stdout": "code-load zero done\n",
+          "counts": {
+            "instructions:u": 712689465,
+            "page-faults:u": 4482
+          },
+          "name": "code-load",
+          "tag": "setup",
+          "rep": 0
+        },
+        {
+          "binary": "before",
+          "policy": "flag",
+          "rss_kib": 62232,
+          "faults": 8359,
+          "user": 0.19,
+          "sys": 0.05,
+          "stdout": "closure start\njquery start\ncode-load done\n",
+          "counts": {
+            "instructions:u": 950692034,
+            "page-faults:u": 6682
+          },
+          "name": "code-load",
+          "tag": "run",
+          "rep": 0
+        },
+        {
+          "binary": "after",
+          "policy": "flag",
+          "rss_kib": 50676,
+          "faults": 6146,
+          "user": 0.13,
+          "sys": 0.03,
+          "stdout": "code-load zero done\n",
+          "counts": {
+            "instructions:u": 712595876,
+            "page-faults:u": 4475
+          },
+          "name": "code-load",
+          "tag": "setup",
+          "rep": 0
+        },
+        {
+          "binary": "after",
+          "policy": "flag",
+          "rss_kib": 62756,
+          "faults": 8309,
+          "user": 0.2,
+          "sys": 0.05,
+          "stdout": "closure start\njquery start\ncode-load done\n",
+          "counts": {
+            "instructions:u": 949880056,
+            "page-faults:u": 6636
+          },
+          "name": "code-load",
+          "tag": "run",
+          "rep": 0
+        },
+        {
+          "binary": "after",
+          "policy": "flag",
+          "rss_kib": 50644,
+          "faults": 6078,
+          "user": 0.13,
+          "sys": 0.03,
+          "stdout": "code-load zero done\n",
+          "counts": {
+            "instructions:u": 712706972,
+            "page-faults:u": 4404
+          },
+          "name": "code-load",
+          "tag": "setup",
+          "rep": 1
+        },
+        {
+          "binary": "after",
+          "policy": "flag",
+          "rss_kib": 62508,
+          "faults": 8305,
+          "user": 0.18,
+          "sys": 0.05,
+          "stdout": "closure start\njquery start\ncode-load done\n",
+          "counts": {
+            "instructions:u": 949823263,
+            "page-faults:u": 6633
+          },
+          "name": "code-load",
+          "tag": "run",
+          "rep": 1
+        },
+        {
+          "binary": "before",
+          "policy": "flag",
+          "rss_kib": 50764,
+          "faults": 6160,
+          "user": 0.12,
+          "sys": 0.03,
+          "stdout": "code-load zero done\n",
+          "counts": {
+            "instructions:u": 712702931,
+            "page-faults:u": 4492
+          },
+          "name": "code-load",
+          "tag": "setup",
+          "rep": 1
+        },
+        {
+          "binary": "before",
+          "policy": "flag",
+          "rss_kib": 62412,
+          "faults": 8282,
+          "user": 0.18,
+          "sys": 0.03,
+          "stdout": "closure start\njquery start\ncode-load done\n",
+          "counts": {
+            "instructions:u": 950451894,
+            "page-faults:u": 6609
+          },
+          "name": "code-load",
+          "tag": "run",
+          "rep": 1
+        },
+        {
+          "binary": "before",
+          "policy": "flag",
+          "rss_kib": 50904,
+          "faults": 6184,
+          "user": 0.12,
+          "sys": 0.03,
+          "stdout": "code-load zero done\n",
+          "counts": {
+            "instructions:u": 712527319,
+            "page-faults:u": 4516
+          },
+          "name": "code-load",
+          "tag": "setup",
+          "rep": 2
+        },
+        {
+          "binary": "before",
+          "policy": "flag",
+          "rss_kib": 62800,
+          "faults": 8366,
+          "user": 0.16,
+          "sys": 0.03,
+          "stdout": "closure start\njquery start\ncode-load done\n",
+          "counts": {
+            "instructions:u": 950206576,
+            "page-faults:u": 6691
+          },
+          "name": "code-load",
+          "tag": "run",
+          "rep": 2
+        },
+        {
+          "binary": "after",
+          "policy": "flag",
+          "rss_kib": 51680,
+          "faults": 6173,
+          "user": 0.12,
+          "sys": 0.02,
+          "stdout": "code-load zero done\n",
+          "counts": {
+            "instructions:u": 712570055,
+            "page-faults:u": 4501
+          },
+          "name": "code-load",
+          "tag": "setup",
+          "rep": 2
+        },
+        {
+          "binary": "after",
+          "policy": "flag",
+          "rss_kib": 62632,
+          "faults": 8329,
+          "user": 0.15,
+          "sys": 0.03,
+          "stdout": "closure start\njquery start\ncode-load done\n",
+          "counts": {
+            "instructions:u": 949372691,
+            "page-faults:u": 6656
+          },
+          "name": "code-load",
+          "tag": "run",
+          "rep": 2
+        },
+        {
+          "binary": "before",
+          "policy": "flag",
+          "rss_kib": 42644,
+          "faults": 4499,
+          "user": 0.02,
+          "sys": 0.01,
+          "stdout": "0\n",
+          "counts": {
+            "instructions:u": 101755168,
+            "page-faults:u": 2896
+          },
+          "name": "floor",
+          "tag": "run",
+          "rep": 0
+        },
+        {
+          "binary": "after",
+          "policy": "flag",
+          "rss_kib": 42184,
+          "faults": 4455,
+          "user": 0.02,
+          "sys": 0.01,
+          "stdout": "0\n",
+          "counts": {
+            "instructions:u": 101808131,
+            "page-faults:u": 2855
+          },
+          "name": "floor",
+          "tag": "run",
+          "rep": 0
+        },
+        {
+          "binary": "after",
+          "policy": "flag",
+          "rss_kib": 42860,
+          "faults": 4473,
+          "user": 0.01,
+          "sys": 0.02,
+          "stdout": "0\n",
+          "counts": {
+            "instructions:u": 101887616,
+            "page-faults:u": 2863
+          },
+          "name": "floor",
+          "tag": "run",
+          "rep": 1
+        },
+        {
+          "binary": "before",
+          "policy": "flag",
+          "rss_kib": 42652,
+          "faults": 4494,
+          "user": 0.02,
+          "sys": 0.01,
+          "stdout": "0\n",
+          "counts": {
+            "instructions:u": 101771706,
+            "page-faults:u": 2888
+          },
+          "name": "floor",
+          "tag": "run",
+          "rep": 1
+        },
+        {
+          "binary": "before",
+          "policy": "flag",
+          "rss_kib": 43100,
+          "faults": 4502,
+          "user": 0.02,
+          "sys": 0.01,
+          "stdout": "0\n",
+          "counts": {
+            "instructions:u": 101722927,
+            "page-faults:u": 2892
+          },
+          "name": "floor",
+          "tag": "run",
+          "rep": 2
+        },
+        {
+          "binary": "after",
+          "policy": "flag",
+          "rss_kib": 43228,
+          "faults": 4460,
+          "user": 0.02,
+          "sys": 0.01,
+          "stdout": "0\n",
+          "counts": {
+            "instructions:u": 101837301,
+            "page-faults:u": 2857
+          },
+          "name": "floor",
+          "tag": "run",
+          "rep": 2
+        },
+        {
+          "binary": "before",
+          "policy": "flag",
+          "rss_kib": 67128,
+          "faults": 12963,
+          "user": 0.19,
+          "sys": 0.04,
+          "stdout": "object,object,object,undefined\n",
+          "counts": {
+            "instructions:u": 1153183686,
+            "page-faults:u": 10706
+          },
+          "name": "page",
+          "tag": "run",
+          "rep": 0
+        },
+        {
+          "binary": "after",
+          "policy": "flag",
+          "rss_kib": 67372,
+          "faults": 12941,
+          "user": 0.15,
+          "sys": 0.03,
+          "stdout": "object,object,object,undefined\n",
+          "counts": {
+            "instructions:u": 1153128672,
+            "page-faults:u": 10679
+          },
+          "name": "page",
+          "tag": "run",
+          "rep": 0
+        },
+        {
+          "binary": "after",
+          "policy": "flag",
+          "rss_kib": 67304,
+          "faults": 12958,
+          "user": 0.15,
+          "sys": 0.04,
+          "stdout": "object,object,object,undefined\n",
+          "counts": {
+            "instructions:u": 1153913501,
+            "page-faults:u": 10696
+          },
+          "name": "page",
+          "tag": "run",
+          "rep": 1
+        },
+        {
+          "binary": "before",
+          "policy": "flag",
+          "rss_kib": 67524,
+          "faults": 12965,
+          "user": 0.18,
+          "sys": 0.03,
+          "stdout": "object,object,object,undefined\n",
+          "counts": {
+            "instructions:u": 1148365339,
+            "page-faults:u": 10703
+          },
+          "name": "page",
+          "tag": "run",
+          "rep": 1
+        },
+        {
+          "binary": "before",
+          "policy": "flag",
+          "rss_kib": 67160,
+          "faults": 13011,
+          "user": 0.15,
+          "sys": 0.03,
+          "stdout": "object,object,object,undefined\n",
+          "counts": {
+            "instructions:u": 1148267152,
+            "page-faults:u": 10753
+          },
+          "name": "page",
+          "tag": "run",
+          "rep": 2
+        },
+        {
+          "binary": "after",
+          "policy": "flag",
+          "rss_kib": 67808,
+          "faults": 13009,
+          "user": 0.16,
+          "sys": 0.05,
+          "stdout": "object,object,object,undefined\n",
+          "counts": {
+            "instructions:u": 1148070890,
+            "page-faults:u": 10754
+          },
+          "name": "page",
+          "tag": "run",
+          "rep": 2
+        },
+        {
+          "binary": "before",
+          "policy": "flag",
+          "rss_kib": 47384,
+          "faults": 5191,
+          "user": 0.03,
+          "sys": 0.02,
+          "stdout": "8280\n",
+          "counts": {
+            "instructions:u": 244698201,
+            "page-faults:u": 3580
+          },
+          "name": "json",
+          "tag": "run",
+          "rep": 0
+        },
+        {
+          "binary": "after",
+          "policy": "flag",
+          "rss_kib": 46932,
+          "faults": 5150,
+          "user": 0.03,
+          "sys": 0.02,
+          "stdout": "8280\n",
+          "counts": {
+            "instructions:u": 244632488,
+            "page-faults:u": 3540
+          },
+          "name": "json",
+          "tag": "run",
+          "rep": 0
+        },
+        {
+          "binary": "after",
+          "policy": "flag",
+          "rss_kib": 48028,
+          "faults": 5158,
+          "user": 0.03,
+          "sys": 0.01,
+          "stdout": "8280\n",
+          "counts": {
+            "instructions:u": 244635668,
+            "page-faults:u": 3547
+          },
+          "name": "json",
+          "tag": "run",
+          "rep": 1
+        },
+        {
+          "binary": "before",
+          "policy": "flag",
+          "rss_kib": 47728,
+          "faults": 5183,
+          "user": 0.04,
+          "sys": 0.02,
+          "stdout": "8280\n",
+          "counts": {
+            "instructions:u": 244463921,
+            "page-faults:u": 3574
+          },
+          "name": "json",
+          "tag": "run",
+          "rep": 1
+        },
+        {
+          "binary": "before",
+          "policy": "flag",
+          "rss_kib": 46984,
+          "faults": 5180,
+          "user": 0.04,
+          "sys": 0.02,
+          "stdout": "8280\n",
+          "counts": {
+            "instructions:u": 244441678,
+            "page-faults:u": 3567
+          },
+          "name": "json",
+          "tag": "run",
+          "rep": 2
+        },
+        {
+          "binary": "after",
+          "policy": "flag",
+          "rss_kib": 47072,
+          "faults": 5146,
+          "user": 0.03,
+          "sys": 0.01,
+          "stdout": "8280\n",
+          "counts": {
+            "instructions:u": 244475028,
+            "page-faults:u": 3536
+          },
+          "name": "json",
+          "tag": "run",
+          "rep": 2
         }
-      ]
+      ],
+      "complete": true
     },
-    "fixed-json_page": {
-      "complete": true,
+    "fixed-code-load": {
+      "head": "1b5c1748a6d87f3c3a68c0674d751973bcbf38e2",
+      "kind": "fixed",
       "binaries": {
         "before": {
           "path": "/data/ferro-agents/agents/zoo-perf/target/zoo-promotion/ferroscript-before",
@@ -1437,486 +1590,208 @@
         },
         "after": {
           "path": "/data/ferro-agents/agents/zoo-perf/target/release/ferroscript",
-          "sha256": "cb5426c95460afe28cbf39c4a545cecb56aeb9de9833a71be5f26572da9ca71e"
-        },
-        "main": {
-          "path": "/data/ferro-agents/probes/ferroscript-main-7f7a0309",
-          "sha256": "3b5e5455b04111f521639ebe8da976392b830264241ef6800a37829c67e594e4"
-        },
-        "quickjs": {
-          "path": "/data/ferro-agents/agents/zoo-compare/target/bench/zoo/tools/quickjs-ng/quickjs-ng",
-          "sha256": "5cf4a19adfe25e85072f1f52b495415c742e0932ea66835e236c4e15f0d4eda7"
+          "sha256": "a8d3485982e15fbf5a4eb1fc682494eb43668096cd8a90fec63c22dcedcaba73"
         }
       },
-      "groups": [
+      "rows": [
         {
-          "workload": "json",
           "binary": "before",
           "policy": "eager",
-          "instructions": [
-            4964730432,
-            4967658731,
-            4966517304
-          ],
-          "setup_instructions": [],
-          "faults": [
-            5657,
-            5138,
-            5102
-          ],
-          "rss_kib": [
-            52192,
-            51480,
-            51984
-          ]
+          "rss_kib": 20828,
+          "faults": 2901,
+          "user": 0.01,
+          "sys": 0.01,
+          "stdout": "code-load zero done\n",
+          "counts": {
+            "instructions:u": 30400021,
+            "page-faults:u": 1264
+          },
+          "name": "code-load",
+          "tag": "setup",
+          "rep": 0
         },
         {
-          "workload": "json",
-          "binary": "before",
-          "policy": "flag",
-          "instructions": [
-            110558306,
-            110530987,
-            110563476
-          ],
-          "setup_instructions": [],
-          "faults": [
-            1773,
-            1778,
-            1771
-          ],
-          "rss_kib": [
-            25696,
-            26136,
-            26032
-          ]
-        },
-        {
-          "workload": "json",
-          "binary": "after",
-          "policy": "eager",
-          "instructions": [
-            4967989664,
-            4965598793,
-            4967331932
-          ],
-          "setup_instructions": [],
-          "faults": [
-            5652,
-            5639,
-            5455
-          ],
-          "rss_kib": [
-            53320,
-            53380,
-            52976
-          ]
-        },
-        {
-          "workload": "json",
-          "binary": "after",
-          "policy": "flag",
-          "instructions": [
-            110495453,
-            110543052,
-            110533019
-          ],
-          "setup_instructions": [],
-          "faults": [
-            1746,
-            1750,
-            1744
-          ],
-          "rss_kib": [
-            26536,
-            26720,
-            26728
-          ]
-        },
-        {
-          "workload": "json",
-          "binary": "main",
-          "policy": "eager",
-          "instructions": [
-            4968351449,
-            4965457959,
-            4967417080
-          ],
-          "setup_instructions": [],
-          "faults": [
-            5519,
-            5164,
-            5234
-          ],
-          "rss_kib": [
-            53616,
-            54212,
-            54380
-          ]
-        },
-        {
-          "workload": "json",
-          "binary": "main",
-          "policy": "flag",
-          "instructions": [
-            110615232,
-            110518087,
-            110556164
-          ],
-          "setup_instructions": [],
-          "faults": [
-            1762,
-            1754,
-            1766
-          ],
-          "rss_kib": [
-            27432,
-            27440,
-            28020
-          ]
-        },
-        {
-          "workload": "json",
-          "binary": "quickjs",
-          "policy": "eager",
-          "instructions": [
-            66730211,
-            66733267,
-            66731088
-          ],
-          "setup_instructions": [],
-          "faults": [
-            217,
-            216,
-            217
-          ],
-          "rss_kib": [
-            16892,
-            17088,
-            17044
-          ]
-        },
-        {
-          "workload": "page",
           "binary": "before",
           "policy": "eager",
-          "instructions": [
-            342684838,
-            337934068,
-            342750781
-          ],
-          "setup_instructions": [],
-          "faults": [
-            7344,
-            7341,
-            7325
-          ],
-          "rss_kib": [
-            75580,
-            76280,
-            75864
-          ]
+          "rss_kib": 100084,
+          "faults": 20839,
+          "user": 0.71,
+          "sys": 0.05,
+          "stdout": "closure start\njquery start\ncode-load done\n",
+          "counts": {
+            "instructions:u": 5332138884,
+            "page-faults:u": 19204
+          },
+          "name": "code-load",
+          "tag": "run",
+          "rep": 0
         },
         {
-          "workload": "page",
+          "binary": "after",
+          "policy": "eager",
+          "rss_kib": 22116,
+          "faults": 2889,
+          "user": 0.0,
+          "sys": 0.01,
+          "stdout": "code-load zero done\n",
+          "counts": {
+            "instructions:u": 30436347,
+            "page-faults:u": 1251
+          },
+          "name": "code-load",
+          "tag": "setup",
+          "rep": 0
+        },
+        {
+          "binary": "after",
+          "policy": "eager",
+          "rss_kib": 101384,
+          "faults": 20630,
+          "user": 0.71,
+          "sys": 0.05,
+          "stdout": "closure start\njquery start\ncode-load done\n",
+          "counts": {
+            "instructions:u": 5325364647,
+            "page-faults:u": 18989
+          },
+          "name": "code-load",
+          "tag": "run",
+          "rep": 0
+        },
+        {
+          "binary": "after",
+          "policy": "eager",
+          "rss_kib": 22384,
+          "faults": 2888,
+          "user": 0.0,
+          "sys": 0.01,
+          "stdout": "code-load zero done\n",
+          "counts": {
+            "instructions:u": 30433612,
+            "page-faults:u": 1245
+          },
+          "name": "code-load",
+          "tag": "setup",
+          "rep": 1
+        },
+        {
+          "binary": "after",
+          "policy": "eager",
+          "rss_kib": 101648,
+          "faults": 21010,
+          "user": 0.65,
+          "sys": 0.06,
+          "stdout": "closure start\njquery start\ncode-load done\n",
+          "counts": {
+            "instructions:u": 5324516429,
+            "page-faults:u": 19370
+          },
+          "name": "code-load",
+          "tag": "run",
+          "rep": 1
+        },
+        {
           "binary": "before",
-          "policy": "flag",
-          "instructions": [
-            342785520,
-            342742041,
-            342666673
-          ],
-          "setup_instructions": [],
-          "faults": [
-            7352,
-            7340,
-            7327
-          ],
-          "rss_kib": [
-            75576,
-            75928,
-            75920
-          ]
+          "policy": "eager",
+          "rss_kib": 21020,
+          "faults": 2899,
+          "user": 0.0,
+          "sys": 0.01,
+          "stdout": "code-load zero done\n",
+          "counts": {
+            "instructions:u": 30435198,
+            "page-faults:u": 1265
+          },
+          "name": "code-load",
+          "tag": "setup",
+          "rep": 1
         },
         {
-          "workload": "page",
+          "binary": "before",
+          "policy": "eager",
+          "rss_kib": 97684,
+          "faults": 20432,
+          "user": 0.61,
+          "sys": 0.05,
+          "stdout": "closure start\njquery start\ncode-load done\n",
+          "counts": {
+            "instructions:u": 5331349436,
+            "page-faults:u": 18794
+          },
+          "name": "code-load",
+          "tag": "run",
+          "rep": 1
+        },
+        {
+          "binary": "before",
+          "policy": "eager",
+          "rss_kib": 20892,
+          "faults": 2899,
+          "user": 0.0,
+          "sys": 0.01,
+          "stdout": "code-load zero done\n",
+          "counts": {
+            "instructions:u": 30422208,
+            "page-faults:u": 1262
+          },
+          "name": "code-load",
+          "tag": "setup",
+          "rep": 2
+        },
+        {
+          "binary": "before",
+          "policy": "eager",
+          "rss_kib": 99632,
+          "faults": 20963,
+          "user": 0.64,
+          "sys": 0.05,
+          "stdout": "closure start\njquery start\ncode-load done\n",
+          "counts": {
+            "instructions:u": 5330898497,
+            "page-faults:u": 19326
+          },
+          "name": "code-load",
+          "tag": "run",
+          "rep": 2
+        },
+        {
           "binary": "after",
           "policy": "eager",
-          "instructions": [
-            342824260,
-            342233524,
-            337931896
-          ],
-          "setup_instructions": [],
-          "faults": [
-            7344,
-            7351,
-            7390
-          ],
-          "rss_kib": [
-            75624,
-            75352,
-            75640
-          ]
+          "rss_kib": 22428,
+          "faults": 2884,
+          "user": 0.0,
+          "sys": 0.01,
+          "stdout": "code-load zero done\n",
+          "counts": {
+            "instructions:u": 30436032,
+            "page-faults:u": 1249
+          },
+          "name": "code-load",
+          "tag": "setup",
+          "rep": 2
         },
         {
-          "workload": "page",
           "binary": "after",
-          "policy": "flag",
-          "instructions": [
-            337929613,
-            337926110,
-            342734203
-          ],
-          "setup_instructions": [],
-          "faults": [
-            7334,
-            7362,
-            7349
-          ],
-          "rss_kib": [
-            75588,
-            75808,
-            75544
-          ]
-        },
-        {
-          "workload": "page",
-          "binary": "main",
           "policy": "eager",
-          "instructions": [
-            335855079,
-            335903798,
-            335942575
-          ],
-          "setup_instructions": [],
-          "faults": [
-            7358,
-            7350,
-            7344
-          ],
-          "rss_kib": [
-            76316,
-            75900,
-            76224
-          ]
-        },
-        {
-          "workload": "page",
-          "binary": "main",
-          "policy": "flag",
-          "instructions": [
-            335902391,
-            340741040,
-            340744949
-          ],
-          "setup_instructions": [],
-          "faults": [
-            7352,
-            7364,
-            7347
-          ],
-          "rss_kib": [
-            76000,
-            76076,
-            75836
-          ]
-        },
-        {
-          "workload": "page",
-          "binary": "quickjs",
-          "policy": "eager",
-          "instructions": [
-            1787773216,
-            1787762436,
-            1787747176
-          ],
-          "setup_instructions": [],
-          "faults": [
-            7850,
-            7851,
-            7851
-          ],
-          "rss_kib": [
-            32196,
-            32224,
-            32192
-          ]
+          "rss_kib": 101056,
+          "faults": 20882,
+          "user": 0.72,
+          "sys": 0.05,
+          "stdout": "closure start\njquery start\ncode-load done\n",
+          "counts": {
+            "instructions:u": 5324285645,
+            "page-faults:u": 19243
+          },
+          "name": "code-load",
+          "tag": "run",
+          "rep": 2
         }
-      ]
-    },
-    "fixed-json-cold": {
-      "complete": true,
-      "binaries": {
-        "before": {
-          "path": "/data/ferro-agents/agents/zoo-perf/target/zoo-promotion/ferroscript-before",
-          "sha256": "f3e576c8e948edf93919e2d6d706b8685b34fcefdefcf4bb7750001f5be83b51"
-        },
-        "after": {
-          "path": "/data/ferro-agents/agents/zoo-perf/target/release/ferroscript",
-          "sha256": "cb5426c95460afe28cbf39c4a545cecb56aeb9de9833a71be5f26572da9ca71e"
-        },
-        "main": {
-          "path": "/data/ferro-agents/probes/ferroscript-main-7f7a0309",
-          "sha256": "3b5e5455b04111f521639ebe8da976392b830264241ef6800a37829c67e594e4"
-        },
-        "quickjs": {
-          "path": "/data/ferro-agents/agents/zoo-compare/target/bench/zoo/tools/quickjs-ng/quickjs-ng",
-          "sha256": "5cf4a19adfe25e85072f1f52b495415c742e0932ea66835e236c4e15f0d4eda7"
-        }
-      },
-      "groups": [
-        {
-          "workload": "json",
-          "binary": "before",
-          "policy": "eager",
-          "instructions": [
-            5066300054,
-            5067674672,
-            5067874085
-          ],
-          "setup_instructions": [],
-          "faults": [
-            5172,
-            5234,
-            5137
-          ],
-          "rss_kib": [
-            56028,
-            55436,
-            55468
-          ]
-        },
-        {
-          "workload": "json",
-          "binary": "before",
-          "policy": "flag",
-          "instructions": [
-            244591668,
-            244783346,
-            244553115
-          ],
-          "setup_instructions": [],
-          "faults": [
-            3478,
-            3490,
-            3491
-          ],
-          "rss_kib": [
-            48508,
-            48704,
-            48836
-          ]
-        },
-        {
-          "workload": "json",
-          "binary": "after",
-          "policy": "eager",
-          "instructions": [
-            5066987023,
-            5066529018,
-            5066820253
-          ],
-          "setup_instructions": [],
-          "faults": [
-            5476,
-            6329,
-            5306
-          ],
-          "rss_kib": [
-            53976,
-            50552,
-            54120
-          ]
-        },
-        {
-          "workload": "json",
-          "binary": "after",
-          "policy": "flag",
-          "instructions": [
-            244649624,
-            244867414,
-            244629827
-          ],
-          "setup_instructions": [],
-          "faults": [
-            3563,
-            3562,
-            3557
-          ],
-          "rss_kib": [
-            47152,
-            47688,
-            47160
-          ]
-        },
-        {
-          "workload": "json",
-          "binary": "main",
-          "policy": "eager",
-          "instructions": [
-            5067144138,
-            5067139495,
-            5068683373
-          ],
-          "setup_instructions": [],
-          "faults": [
-            5273,
-            5436,
-            5236
-          ],
-          "rss_kib": [
-            53404,
-            53868,
-            53864
-          ]
-        },
-        {
-          "workload": "json",
-          "binary": "main",
-          "policy": "flag",
-          "instructions": [
-            244631457,
-            244796683,
-            244637992
-          ],
-          "setup_instructions": [],
-          "faults": [
-            3577,
-            3584,
-            3571
-          ],
-          "rss_kib": [
-            47216,
-            47468,
-            47348
-          ]
-        },
-        {
-          "workload": "json",
-          "binary": "quickjs",
-          "policy": "eager",
-          "instructions": [
-            66731110,
-            66731454,
-            66732280
-          ],
-          "setup_instructions": [],
-          "faults": [
-            216,
-            217,
-            216
-          ],
-          "rss_kib": [
-            16896,
-            16924,
-            16788
-          ]
-        }
-      ]
+      ],
+      "complete": true
     },
     "fixed-zlib": {
-      "complete": true,
+      "head": "f48ae340afaefa43bd23388d1ba9a244d07068aa",
+      "kind": "fixed",
       "binaries": {
         "before": {
           "path": "/data/ferro-agents/agents/zoo-perf/target/zoo-promotion/ferroscript-before",
@@ -1924,98 +1799,2827 @@
         },
         "after": {
           "path": "/data/ferro-agents/agents/zoo-perf/target/release/ferroscript",
-          "sha256": "cb5426c95460afe28cbf39c4a545cecb56aeb9de9833a71be5f26572da9ca71e"
+          "sha256": "a8d3485982e15fbf5a4eb1fc682494eb43668096cd8a90fec63c22dcedcaba73"
         }
       },
-      "groups": [
+      "rows": [
         {
-          "workload": "zlib",
           "binary": "before",
           "policy": "sync",
-          "instructions": [
-            126322430542,
-            126321223069,
-            126321368098
-          ],
-          "setup_instructions": [],
-          "faults": [
-            60940,
-            55549,
-            54347
-          ],
-          "rss_kib": [
-            234944,
-            231364,
-            228960
-          ]
+          "rss_kib": 225416,
+          "faults": 63223,
+          "user": 13.5,
+          "sys": 0.2,
+          "stdout": "fixed work ok\n",
+          "counts": {
+            "instructions:u": 126326420907,
+            "page-faults:u": 61560
+          },
+          "name": "zlib",
+          "tag": "run",
+          "rep": 0
         },
         {
-          "workload": "zlib",
           "binary": "before",
           "policy": "det",
-          "instructions": [
-            131105399032,
-            131105279146,
-            131099988422
-          ],
-          "setup_instructions": [],
-          "faults": [
-            59141,
-            55060,
-            55124
-          ],
-          "rss_kib": [
-            230296,
-            239684,
-            237812
-          ]
+          "rss_kib": 227372,
+          "faults": 67242,
+          "user": 14.48,
+          "sys": 0.25,
+          "stdout": "fixed work ok\n",
+          "counts": {
+            "instructions:u": 131109353801,
+            "page-faults:u": 65579
+          },
+          "name": "zlib",
+          "tag": "run",
+          "rep": 0
         },
         {
-          "workload": "zlib",
           "binary": "after",
           "policy": "sync",
-          "instructions": [
-            125788678164,
-            125786819523,
-            125786588461
-          ],
-          "setup_instructions": [],
-          "faults": [
-            57370,
-            53340,
-            52091
-          ],
-          "rss_kib": [
-            231916,
-            229624,
-            232452
-          ]
+          "rss_kib": 228424,
+          "faults": 65529,
+          "user": 13.73,
+          "sys": 0.26,
+          "stdout": "fixed work ok\n",
+          "counts": {
+            "instructions:u": 125667715518,
+            "page-faults:u": 63867
+          },
+          "name": "zlib",
+          "tag": "run",
+          "rep": 0
         },
         {
-          "workload": "zlib",
           "binary": "after",
           "policy": "det",
-          "instructions": [
-            130189062307,
-            130186803795,
-            130185886061
-          ],
-          "setup_instructions": [],
-          "faults": [
-            55302,
-            56197,
-            54538
-          ],
-          "rss_kib": [
-            232592,
-            232184,
-            238028
-          ]
+          "rss_kib": 227696,
+          "faults": 62819,
+          "user": 15.08,
+          "sys": 0.25,
+          "stdout": "fixed work ok\n",
+          "counts": {
+            "instructions:u": 129976334951,
+            "page-faults:u": 61157
+          },
+          "name": "zlib",
+          "tag": "run",
+          "rep": 0
+        },
+        {
+          "binary": "after",
+          "policy": "det",
+          "rss_kib": 223524,
+          "faults": 72189,
+          "user": 14.76,
+          "sys": 0.3,
+          "stdout": "fixed work ok\n",
+          "counts": {
+            "instructions:u": 129975631176,
+            "page-faults:u": 70530
+          },
+          "name": "zlib",
+          "tag": "run",
+          "rep": 1
+        },
+        {
+          "binary": "after",
+          "policy": "sync",
+          "rss_kib": 225760,
+          "faults": 66288,
+          "user": 13.29,
+          "sys": 0.23,
+          "stdout": "fixed work ok\n",
+          "counts": {
+            "instructions:u": 125664804081,
+            "page-faults:u": 64622
+          },
+          "name": "zlib",
+          "tag": "run",
+          "rep": 1
+        },
+        {
+          "binary": "before",
+          "policy": "det",
+          "rss_kib": 227688,
+          "faults": 60296,
+          "user": 12.89,
+          "sys": 0.19,
+          "stdout": "fixed work ok\n",
+          "counts": {
+            "instructions:u": 131103368055,
+            "page-faults:u": 58642
+          },
+          "name": "zlib",
+          "tag": "run",
+          "rep": 1
+        },
+        {
+          "binary": "before",
+          "policy": "sync",
+          "rss_kib": 226772,
+          "faults": 62894,
+          "user": 13.2,
+          "sys": 0.16,
+          "stdout": "fixed work ok\n",
+          "counts": {
+            "instructions:u": 126325901006,
+            "page-faults:u": 61232
+          },
+          "name": "zlib",
+          "tag": "run",
+          "rep": 1
+        },
+        {
+          "binary": "before",
+          "policy": "sync",
+          "rss_kib": 227376,
+          "faults": 65019,
+          "user": 12.44,
+          "sys": 0.2,
+          "stdout": "fixed work ok\n",
+          "counts": {
+            "instructions:u": 126325126453,
+            "page-faults:u": 63359
+          },
+          "name": "zlib",
+          "tag": "run",
+          "rep": 2
+        },
+        {
+          "binary": "before",
+          "policy": "det",
+          "rss_kib": 225548,
+          "faults": 68333,
+          "user": 13.24,
+          "sys": 0.19,
+          "stdout": "fixed work ok\n",
+          "counts": {
+            "instructions:u": 131110169697,
+            "page-faults:u": 66676
+          },
+          "name": "zlib",
+          "tag": "run",
+          "rep": 2
+        },
+        {
+          "binary": "after",
+          "policy": "sync",
+          "rss_kib": 222944,
+          "faults": 67786,
+          "user": 10.71,
+          "sys": 0.23,
+          "stdout": "fixed work ok\n",
+          "counts": {
+            "instructions:u": 125668234793,
+            "page-faults:u": 66128
+          },
+          "name": "zlib",
+          "tag": "run",
+          "rep": 2
+        },
+        {
+          "binary": "after",
+          "policy": "det",
+          "rss_kib": 225128,
+          "faults": 61253,
+          "user": 9.16,
+          "sys": 0.15,
+          "stdout": "fixed work ok\n",
+          "counts": {
+            "instructions:u": 129973328860,
+            "page-faults:u": 59601
+          },
+          "name": "zlib",
+          "tag": "run",
+          "rep": 2
         }
+      ],
+      "complete": true
+    },
+    "score-code-load_zlib": {
+      "head": "1b5c1748a6d87f3c3a68c0674d751973bcbf38e2",
+      "kind": "score",
+      "binaries": {
+        "before": {
+          "path": "/data/ferro-agents/agents/zoo-perf/target/zoo-promotion/ferroscript-before",
+          "sha256": "f3e576c8e948edf93919e2d6d706b8685b34fcefdefcf4bb7750001f5be83b51"
+        },
+        "after": {
+          "path": "/data/ferro-agents/agents/zoo-perf/target/release/ferroscript",
+          "sha256": "a8d3485982e15fbf5a4eb1fc682494eb43668096cd8a90fec63c22dcedcaba73"
+        },
+        "quickjs": {
+          "path": "/data/ferro-agents/agents/zoo-compare/target/bench/zoo/tools/quickjs-ng/quickjs-ng",
+          "sha256": "5cf4a19adfe25e85072f1f52b495415c742e0932ea66835e236c4e15f0d4eda7"
+        }
+      },
+      "rows": [
+        {
+          "binary": "before",
+          "policy": "flag",
+          "rss_kib": 88996,
+          "faults": 13346,
+          "user": 1.96,
+          "sys": 0.05,
+          "stdout": "CodeLoad: 2336\n",
+          "scores": {
+            "CodeLoad": 2336.0
+          },
+          "name": "code-load",
+          "tag": "run",
+          "rep": 0
+        },
+        {
+          "binary": "after",
+          "policy": "flag",
+          "rss_kib": 89560,
+          "faults": 13534,
+          "user": 1.94,
+          "sys": 0.05,
+          "stdout": "CodeLoad: 2353\n",
+          "scores": {
+            "CodeLoad": 2353.0
+          },
+          "name": "code-load",
+          "tag": "run",
+          "rep": 0
+        },
+        {
+          "binary": "quickjs",
+          "policy": "eager",
+          "rss_kib": 59392,
+          "faults": 15240,
+          "user": 2.06,
+          "sys": 0.04,
+          "stdout": "CodeLoad: 12639\n",
+          "scores": {
+            "CodeLoad": 12639.0
+          },
+          "name": "code-load",
+          "tag": "run",
+          "rep": 0
+        },
+        {
+          "binary": "quickjs",
+          "policy": "eager",
+          "rss_kib": 55876,
+          "faults": 14407,
+          "user": 2.01,
+          "sys": 0.05,
+          "stdout": "CodeLoad: 12500\n",
+          "scores": {
+            "CodeLoad": 12500.0
+          },
+          "name": "code-load",
+          "tag": "run",
+          "rep": 1
+        },
+        {
+          "binary": "after",
+          "policy": "flag",
+          "rss_kib": 89692,
+          "faults": 13421,
+          "user": 1.9,
+          "sys": 0.05,
+          "stdout": "CodeLoad: 2320\n",
+          "scores": {
+            "CodeLoad": 2320.0
+          },
+          "name": "code-load",
+          "tag": "run",
+          "rep": 1
+        },
+        {
+          "binary": "before",
+          "policy": "flag",
+          "rss_kib": 89960,
+          "faults": 13642,
+          "user": 1.95,
+          "sys": 0.06,
+          "stdout": "CodeLoad: 2461\n",
+          "scores": {
+            "CodeLoad": 2461.0
+          },
+          "name": "code-load",
+          "tag": "run",
+          "rep": 1
+        },
+        {
+          "binary": "before",
+          "policy": "flag",
+          "rss_kib": 91092,
+          "faults": 13902,
+          "user": 1.97,
+          "sys": 0.05,
+          "stdout": "CodeLoad: 2560\n",
+          "scores": {
+            "CodeLoad": 2560.0
+          },
+          "name": "code-load",
+          "tag": "run",
+          "rep": 2
+        },
+        {
+          "binary": "after",
+          "policy": "flag",
+          "rss_kib": 91304,
+          "faults": 13734,
+          "user": 1.97,
+          "sys": 0.06,
+          "stdout": "CodeLoad: 2549\n",
+          "scores": {
+            "CodeLoad": 2549.0
+          },
+          "name": "code-load",
+          "tag": "run",
+          "rep": 2
+        },
+        {
+          "binary": "quickjs",
+          "policy": "eager",
+          "rss_kib": 54596,
+          "faults": 14058,
+          "user": 1.99,
+          "sys": 0.06,
+          "stdout": "CodeLoad: 12478\n",
+          "scores": {
+            "CodeLoad": 12478.0
+          },
+          "name": "code-load",
+          "tag": "run",
+          "rep": 2
+        },
+        {
+          "binary": "before",
+          "policy": "flag",
+          "rss_kib": 228564,
+          "faults": 70138,
+          "user": 71.19,
+          "sys": 0.19,
+          "stdout": "zlib: 1797\n",
+          "scores": {
+            "zlib": 1797.0
+          },
+          "name": "zlib",
+          "tag": "run",
+          "rep": 0
+        },
+        {
+          "binary": "after",
+          "policy": "flag",
+          "rss_kib": 224940,
+          "faults": 72631,
+          "user": 76.44,
+          "sys": 0.26,
+          "stdout": "zlib: 1388\n",
+          "scores": {
+            "zlib": 1388.0
+          },
+          "name": "zlib",
+          "tag": "run",
+          "rep": 0
+        },
+        {
+          "binary": "quickjs",
+          "policy": "eager",
+          "rss_kib": 7120,
+          "faults": 1381,
+          "user": 71.18,
+          "sys": 0.0,
+          "stdout": "zlib: 2130\n",
+          "scores": {
+            "zlib": 2130.0
+          },
+          "name": "zlib",
+          "tag": "run",
+          "rep": 0
+        },
+        {
+          "binary": "quickjs",
+          "policy": "eager",
+          "rss_kib": 7128,
+          "faults": 1374,
+          "user": 71.62,
+          "sys": 0.0,
+          "stdout": "zlib: 2122\n",
+          "scores": {
+            "zlib": 2122.0
+          },
+          "name": "zlib",
+          "tag": "run",
+          "rep": 1
+        },
+        {
+          "binary": "after",
+          "policy": "flag",
+          "rss_kib": 233000,
+          "faults": 66828,
+          "user": 64.32,
+          "sys": 0.19,
+          "stdout": "zlib: 2358\n",
+          "scores": {
+            "zlib": 2358.0
+          },
+          "name": "zlib",
+          "tag": "run",
+          "rep": 1
+        },
+        {
+          "binary": "before",
+          "policy": "flag",
+          "rss_kib": 226044,
+          "faults": 64445,
+          "user": 63.17,
+          "sys": 0.15,
+          "stdout": "zlib: 2402\n",
+          "scores": {
+            "zlib": 2402.0
+          },
+          "name": "zlib",
+          "tag": "run",
+          "rep": 1
+        },
+        {
+          "binary": "before",
+          "policy": "flag",
+          "rss_kib": 226380,
+          "faults": 67234,
+          "user": 62.84,
+          "sys": 0.15,
+          "stdout": "zlib: 2417\n",
+          "scores": {
+            "zlib": 2417.0
+          },
+          "name": "zlib",
+          "tag": "run",
+          "rep": 2
+        },
+        {
+          "binary": "after",
+          "policy": "flag",
+          "rss_kib": 228944,
+          "faults": 62105,
+          "user": 59.04,
+          "sys": 0.13,
+          "stdout": "zlib: 2574\n",
+          "scores": {
+            "zlib": 2574.0
+          },
+          "name": "zlib",
+          "tag": "run",
+          "rep": 2
+        },
+        {
+          "binary": "quickjs",
+          "policy": "eager",
+          "rss_kib": 7252,
+          "faults": 1371,
+          "user": 74.48,
+          "sys": 0.01,
+          "stdout": "zlib: 1796\n",
+          "scores": {
+            "zlib": 1796.0
+          },
+          "name": "zlib",
+          "tag": "run",
+          "rep": 2
+        }
+      ],
+      "complete": true
+    }
+  },
+  "standalone_rss": [
+    {
+      "name": "micro",
+      "visit": "cold",
+      "binary": "before",
+      "policy": "eager",
+      "rep": 0,
+      "rss_kib": 45264,
+      "faults": 3174,
+      "user_us": 32656,
+      "sys_us": 13042
+    },
+    {
+      "name": "micro",
+      "visit": "cold",
+      "binary": "before",
+      "policy": "flag",
+      "rep": 0,
+      "rss_kib": 45412,
+      "faults": 3220,
+      "user_us": 37431,
+      "sys_us": 13724
+    },
+    {
+      "name": "micro",
+      "visit": "cold",
+      "binary": "after",
+      "policy": "eager",
+      "rep": 0,
+      "rss_kib": 45104,
+      "faults": 3151,
+      "user_us": 34198,
+      "sys_us": 11730
+    },
+    {
+      "name": "micro",
+      "visit": "cold",
+      "binary": "after",
+      "policy": "flag",
+      "rep": 0,
+      "rss_kib": 45576,
+      "faults": 3187,
+      "user_us": 32618,
+      "sys_us": 14674
+    },
+    {
+      "name": "micro",
+      "visit": "cold",
+      "binary": "quickjs",
+      "policy": "eager",
+      "rep": 0,
+      "rss_kib": 3388,
+      "faults": 236,
+      "user_us": 7907,
+      "sys_us": 0
+    },
+    {
+      "name": "micro",
+      "visit": "cold",
+      "binary": "quickjs",
+      "policy": "eager",
+      "rep": 1,
+      "rss_kib": 3276,
+      "faults": 240,
+      "user_us": 5804,
+      "sys_us": 1903
+    },
+    {
+      "name": "micro",
+      "visit": "cold",
+      "binary": "after",
+      "policy": "flag",
+      "rep": 1,
+      "rss_kib": 46016,
+      "faults": 3184,
+      "user_us": 33270,
+      "sys_us": 12054
+    },
+    {
+      "name": "micro",
+      "visit": "cold",
+      "binary": "after",
+      "policy": "eager",
+      "rep": 1,
+      "rss_kib": 44524,
+      "faults": 3163,
+      "user_us": 28664,
+      "sys_us": 17146
+    },
+    {
+      "name": "micro",
+      "visit": "cold",
+      "binary": "before",
+      "policy": "flag",
+      "rep": 1,
+      "rss_kib": 45376,
+      "faults": 3223,
+      "user_us": 30692,
+      "sys_us": 16319
+    },
+    {
+      "name": "micro",
+      "visit": "cold",
+      "binary": "before",
+      "policy": "eager",
+      "rep": 1,
+      "rss_kib": 44704,
+      "faults": 3186,
+      "user_us": 31476,
+      "sys_us": 11154
+    },
+    {
+      "name": "micro",
+      "visit": "cold",
+      "binary": "before",
+      "policy": "eager",
+      "rep": 2,
+      "rss_kib": 44996,
+      "faults": 3172,
+      "user_us": 33140,
+      "sys_us": 9763
+    },
+    {
+      "name": "micro",
+      "visit": "cold",
+      "binary": "before",
+      "policy": "flag",
+      "rep": 2,
+      "rss_kib": 45100,
+      "faults": 3224,
+      "user_us": 31722,
+      "sys_us": 13741
+    },
+    {
+      "name": "micro",
+      "visit": "cold",
+      "binary": "after",
+      "policy": "eager",
+      "rep": 2,
+      "rss_kib": 44188,
+      "faults": 3143,
+      "user_us": 28762,
+      "sys_us": 14377
+    },
+    {
+      "name": "micro",
+      "visit": "cold",
+      "binary": "after",
+      "policy": "flag",
+      "rep": 2,
+      "rss_kib": 46052,
+      "faults": 3192,
+      "user_us": 38796,
+      "sys_us": 7771
+    },
+    {
+      "name": "micro",
+      "visit": "cold",
+      "binary": "quickjs",
+      "policy": "eager",
+      "rep": 2,
+      "rss_kib": 3316,
+      "faults": 242,
+      "user_us": 6021,
+      "sys_us": 1952
+    },
+    {
+      "name": "micro",
+      "visit": "warm",
+      "binary": "before",
+      "policy": "eager",
+      "rep": 0,
+      "rss_kib": 44652,
+      "faults": 2999,
+      "user_us": 24182,
+      "sys_us": 8392
+    },
+    {
+      "name": "micro",
+      "visit": "warm",
+      "binary": "before",
+      "policy": "flag",
+      "rep": 0,
+      "rss_kib": 28392,
+      "faults": 1713,
+      "user_us": 19466,
+      "sys_us": 7084
+    },
+    {
+      "name": "micro",
+      "visit": "warm",
+      "binary": "after",
+      "policy": "eager",
+      "rep": 0,
+      "rss_kib": 46056,
+      "faults": 2991,
+      "user_us": 21865,
+      "sys_us": 10925
+    },
+    {
+      "name": "micro",
+      "visit": "warm",
+      "binary": "after",
+      "policy": "flag",
+      "rep": 0,
+      "rss_kib": 28512,
+      "faults": 1723,
+      "user_us": 16143,
+      "sys_us": 8514
+    },
+    {
+      "name": "micro",
+      "visit": "warm",
+      "binary": "quickjs",
+      "policy": "eager",
+      "rep": 0,
+      "rss_kib": 3276,
+      "faults": 239,
+      "user_us": 4774,
+      "sys_us": 2892
+    },
+    {
+      "name": "micro",
+      "visit": "warm",
+      "binary": "quickjs",
+      "policy": "eager",
+      "rep": 1,
+      "rss_kib": 3288,
+      "faults": 239,
+      "user_us": 5946,
+      "sys_us": 1978
+    },
+    {
+      "name": "micro",
+      "visit": "warm",
+      "binary": "after",
+      "policy": "flag",
+      "rep": 1,
+      "rss_kib": 28852,
+      "faults": 1720,
+      "user_us": 15195,
+      "sys_us": 9332
+    },
+    {
+      "name": "micro",
+      "visit": "warm",
+      "binary": "after",
+      "policy": "eager",
+      "rep": 1,
+      "rss_kib": 46060,
+      "faults": 3000,
+      "user_us": 24161,
+      "sys_us": 9893
+    },
+    {
+      "name": "micro",
+      "visit": "warm",
+      "binary": "before",
+      "policy": "flag",
+      "rep": 1,
+      "rss_kib": 28404,
+      "faults": 1713,
+      "user_us": 17174,
+      "sys_us": 8242
+    },
+    {
+      "name": "micro",
+      "visit": "warm",
+      "binary": "before",
+      "policy": "eager",
+      "rep": 1,
+      "rss_kib": 44756,
+      "faults": 2991,
+      "user_us": 21413,
+      "sys_us": 12296
+    },
+    {
+      "name": "micro",
+      "visit": "warm",
+      "binary": "before",
+      "policy": "eager",
+      "rep": 2,
+      "rss_kib": 44928,
+      "faults": 3009,
+      "user_us": 20502,
+      "sys_us": 13036
+    },
+    {
+      "name": "micro",
+      "visit": "warm",
+      "binary": "before",
+      "policy": "flag",
+      "rep": 2,
+      "rss_kib": 28364,
+      "faults": 1716,
+      "user_us": 19601,
+      "sys_us": 6883
+    },
+    {
+      "name": "micro",
+      "visit": "warm",
+      "binary": "after",
+      "policy": "eager",
+      "rep": 2,
+      "rss_kib": 45728,
+      "faults": 3000,
+      "user_us": 23536,
+      "sys_us": 10223
+    },
+    {
+      "name": "micro",
+      "visit": "warm",
+      "binary": "after",
+      "policy": "flag",
+      "rep": 2,
+      "rss_kib": 28764,
+      "faults": 1715,
+      "user_us": 17354,
+      "sys_us": 9077
+    },
+    {
+      "name": "micro",
+      "visit": "warm",
+      "binary": "quickjs",
+      "policy": "eager",
+      "rep": 2,
+      "rss_kib": 3308,
+      "faults": 239,
+      "user_us": 5375,
+      "sys_us": 2687
+    },
+    {
+      "name": "code-load",
+      "visit": "cold",
+      "binary": "before",
+      "policy": "eager",
+      "rep": 0,
+      "rss_kib": 90672,
+      "faults": 19025,
+      "user_us": 961318,
+      "sys_us": 66339
+    },
+    {
+      "name": "code-load",
+      "visit": "cold",
+      "binary": "before",
+      "policy": "flag",
+      "rep": 0,
+      "rss_kib": 62512,
+      "faults": 6800,
+      "user_us": 155409,
+      "sys_us": 22192
+    },
+    {
+      "name": "code-load",
+      "visit": "cold",
+      "binary": "after",
+      "policy": "eager",
+      "rep": 0,
+      "rss_kib": 94940,
+      "faults": 19990,
+      "user_us": 947027,
+      "sys_us": 53836
+    },
+    {
+      "name": "code-load",
+      "visit": "cold",
+      "binary": "after",
+      "policy": "flag",
+      "rep": 0,
+      "rss_kib": 62532,
+      "faults": 6805,
+      "user_us": 156533,
+      "sys_us": 23672
+    },
+    {
+      "name": "code-load",
+      "visit": "cold",
+      "binary": "quickjs",
+      "policy": "eager",
+      "rep": 0,
+      "rss_kib": 4908,
+      "faults": 650,
+      "user_us": 15248,
+      "sys_us": 3045
+    },
+    {
+      "name": "code-load",
+      "visit": "cold",
+      "binary": "quickjs",
+      "policy": "eager",
+      "rep": 1,
+      "rss_kib": 4932,
+      "faults": 650,
+      "user_us": 18576,
+      "sys_us": 803
+    },
+    {
+      "name": "code-load",
+      "visit": "cold",
+      "binary": "after",
+      "policy": "flag",
+      "rep": 1,
+      "rss_kib": 62920,
+      "faults": 6767,
+      "user_us": 172509,
+      "sys_us": 18609
+    },
+    {
+      "name": "code-load",
+      "visit": "cold",
+      "binary": "after",
+      "policy": "eager",
+      "rep": 1,
+      "rss_kib": 93248,
+      "faults": 18035,
+      "user_us": 908790,
+      "sys_us": 52514
+    },
+    {
+      "name": "code-load",
+      "visit": "cold",
+      "binary": "before",
+      "policy": "flag",
+      "rep": 1,
+      "rss_kib": 62888,
+      "faults": 6813,
+      "user_us": 149942,
+      "sys_us": 22246
+    },
+    {
+      "name": "code-load",
+      "visit": "cold",
+      "binary": "before",
+      "policy": "eager",
+      "rep": 1,
+      "rss_kib": 91412,
+      "faults": 18924,
+      "user_us": 954670,
+      "sys_us": 61715
+    },
+    {
+      "name": "code-load",
+      "visit": "cold",
+      "binary": "before",
+      "policy": "eager",
+      "rep": 2,
+      "rss_kib": 91080,
+      "faults": 18495,
+      "user_us": 962560,
+      "sys_us": 54060
+    },
+    {
+      "name": "code-load",
+      "visit": "cold",
+      "binary": "before",
+      "policy": "flag",
+      "rep": 2,
+      "rss_kib": 62576,
+      "faults": 6806,
+      "user_us": 194049,
+      "sys_us": 20464
+    },
+    {
+      "name": "code-load",
+      "visit": "cold",
+      "binary": "after",
+      "policy": "eager",
+      "rep": 2,
+      "rss_kib": 97048,
+      "faults": 18778,
+      "user_us": 1034476,
+      "sys_us": 59098
+    },
+    {
+      "name": "code-load",
+      "visit": "cold",
+      "binary": "after",
+      "policy": "flag",
+      "rep": 2,
+      "rss_kib": 62356,
+      "faults": 6701,
+      "user_us": 171247,
+      "sys_us": 21308
+    },
+    {
+      "name": "code-load",
+      "visit": "cold",
+      "binary": "quickjs",
+      "policy": "eager",
+      "rep": 2,
+      "rss_kib": 4860,
+      "faults": 648,
+      "user_us": 14344,
+      "sys_us": 3314
+    },
+    {
+      "name": "code-load",
+      "visit": "warm",
+      "binary": "before",
+      "policy": "eager",
+      "rep": 0,
+      "rss_kib": 90736,
+      "faults": 20388,
+      "user_us": 881001,
+      "sys_us": 63430
+    },
+    {
+      "name": "code-load",
+      "visit": "warm",
+      "binary": "before",
+      "policy": "flag",
+      "rep": 0,
+      "rss_kib": 59588,
+      "faults": 6068,
+      "user_us": 60347,
+      "sys_us": 24108
+    },
+    {
+      "name": "code-load",
+      "visit": "warm",
+      "binary": "after",
+      "policy": "eager",
+      "rep": 0,
+      "rss_kib": 96452,
+      "faults": 19273,
+      "user_us": 929005,
+      "sys_us": 60399
+    },
+    {
+      "name": "code-load",
+      "visit": "warm",
+      "binary": "after",
+      "policy": "flag",
+      "rep": 0,
+      "rss_kib": 60716,
+      "faults": 5998,
+      "user_us": 62287,
+      "sys_us": 22567
+    },
+    {
+      "name": "code-load",
+      "visit": "warm",
+      "binary": "quickjs",
+      "policy": "eager",
+      "rep": 0,
+      "rss_kib": 4904,
+      "faults": 648,
+      "user_us": 17199,
+      "sys_us": 3045
+    },
+    {
+      "name": "code-load",
+      "visit": "warm",
+      "binary": "quickjs",
+      "policy": "eager",
+      "rep": 1,
+      "rss_kib": 4868,
+      "faults": 648,
+      "user_us": 17451,
+      "sys_us": 2478
+    },
+    {
+      "name": "code-load",
+      "visit": "warm",
+      "binary": "after",
+      "policy": "flag",
+      "rep": 1,
+      "rss_kib": 60488,
+      "faults": 6012,
+      "user_us": 65389,
+      "sys_us": 23949
+    },
+    {
+      "name": "code-load",
+      "visit": "warm",
+      "binary": "after",
+      "policy": "eager",
+      "rep": 1,
+      "rss_kib": 96632,
+      "faults": 20003,
+      "user_us": 917743,
+      "sys_us": 65092
+    },
+    {
+      "name": "code-load",
+      "visit": "warm",
+      "binary": "before",
+      "policy": "flag",
+      "rep": 1,
+      "rss_kib": 59728,
+      "faults": 6054,
+      "user_us": 55657,
+      "sys_us": 24322
+    },
+    {
+      "name": "code-load",
+      "visit": "warm",
+      "binary": "before",
+      "policy": "eager",
+      "rep": 1,
+      "rss_kib": 95488,
+      "faults": 19828,
+      "user_us": 887406,
+      "sys_us": 65931
+    },
+    {
+      "name": "code-load",
+      "visit": "warm",
+      "binary": "before",
+      "policy": "eager",
+      "rep": 2,
+      "rss_kib": 99912,
+      "faults": 19432,
+      "user_us": 876534,
+      "sys_us": 61935
+    },
+    {
+      "name": "code-load",
+      "visit": "warm",
+      "binary": "before",
+      "policy": "flag",
+      "rep": 2,
+      "rss_kib": 59500,
+      "faults": 6009,
+      "user_us": 56678,
+      "sys_us": 26849
+    },
+    {
+      "name": "code-load",
+      "visit": "warm",
+      "binary": "after",
+      "policy": "eager",
+      "rep": 2,
+      "rss_kib": 98844,
+      "faults": 19539,
+      "user_us": 872293,
+      "sys_us": 63392
+    },
+    {
+      "name": "code-load",
+      "visit": "warm",
+      "binary": "after",
+      "policy": "flag",
+      "rep": 2,
+      "rss_kib": 60280,
+      "faults": 6017,
+      "user_us": 58880,
+      "sys_us": 18596
+    },
+    {
+      "name": "code-load",
+      "visit": "warm",
+      "binary": "quickjs",
+      "policy": "eager",
+      "rep": 2,
+      "rss_kib": 5096,
+      "faults": 648,
+      "user_us": 19359,
+      "sys_us": 1079
+    },
+    {
+      "name": "floor",
+      "visit": "cold",
+      "binary": "before",
+      "policy": "eager",
+      "rep": 0,
+      "rss_kib": 42296,
+      "faults": 2928,
+      "user_us": 21028,
+      "sys_us": 12121
+    },
+    {
+      "name": "floor",
+      "visit": "cold",
+      "binary": "before",
+      "policy": "flag",
+      "rep": 0,
+      "rss_kib": 42368,
+      "faults": 2934,
+      "user_us": 26067,
+      "sys_us": 7341
+    },
+    {
+      "name": "floor",
+      "visit": "cold",
+      "binary": "after",
+      "policy": "eager",
+      "rep": 0,
+      "rss_kib": 42604,
+      "faults": 2905,
+      "user_us": 17403,
+      "sys_us": 14284
+    },
+    {
+      "name": "floor",
+      "visit": "cold",
+      "binary": "after",
+      "policy": "flag",
+      "rep": 0,
+      "rss_kib": 41840,
+      "faults": 2901,
+      "user_us": 21745,
+      "sys_us": 10864
+    },
+    {
+      "name": "floor",
+      "visit": "cold",
+      "binary": "quickjs",
+      "policy": "eager",
+      "rep": 0,
+      "rss_kib": 3160,
+      "faults": 238,
+      "user_us": 854,
+      "sys_us": 1685
+    },
+    {
+      "name": "floor",
+      "visit": "cold",
+      "binary": "quickjs",
+      "policy": "eager",
+      "rep": 1,
+      "rss_kib": 3244,
+      "faults": 240,
+      "user_us": 0,
+      "sys_us": 2445
+    },
+    {
+      "name": "floor",
+      "visit": "cold",
+      "binary": "after",
+      "policy": "flag",
+      "rep": 1,
+      "rss_kib": 42564,
+      "faults": 2915,
+      "user_us": 20952,
+      "sys_us": 11985
+    },
+    {
+      "name": "floor",
+      "visit": "cold",
+      "binary": "after",
+      "policy": "eager",
+      "rep": 1,
+      "rss_kib": 41792,
+      "faults": 2898,
+      "user_us": 21420,
+      "sys_us": 11695
+    },
+    {
+      "name": "floor",
+      "visit": "cold",
+      "binary": "before",
+      "policy": "flag",
+      "rep": 1,
+      "rss_kib": 43124,
+      "faults": 2930,
+      "user_us": 16867,
+      "sys_us": 16867
+    },
+    {
+      "name": "floor",
+      "visit": "cold",
+      "binary": "before",
+      "policy": "eager",
+      "rep": 1,
+      "rss_kib": 42728,
+      "faults": 2921,
+      "user_us": 22216,
+      "sys_us": 12116
+    },
+    {
+      "name": "floor",
+      "visit": "cold",
+      "binary": "before",
+      "policy": "eager",
+      "rep": 2,
+      "rss_kib": 42552,
+      "faults": 2932,
+      "user_us": 13539,
+      "sys_us": 17697
+    },
+    {
+      "name": "floor",
+      "visit": "cold",
+      "binary": "before",
+      "policy": "flag",
+      "rep": 2,
+      "rss_kib": 42232,
+      "faults": 2926,
+      "user_us": 19059,
+      "sys_us": 6675
+    },
+    {
+      "name": "floor",
+      "visit": "cold",
+      "binary": "after",
+      "policy": "eager",
+      "rep": 2,
+      "rss_kib": 42916,
+      "faults": 2899,
+      "user_us": 19362,
+      "sys_us": 11826
+    },
+    {
+      "name": "floor",
+      "visit": "cold",
+      "binary": "after",
+      "policy": "flag",
+      "rep": 2,
+      "rss_kib": 42800,
+      "faults": 2926,
+      "user_us": 16444,
+      "sys_us": 14512
+    },
+    {
+      "name": "floor",
+      "visit": "cold",
+      "binary": "quickjs",
+      "policy": "eager",
+      "rep": 2,
+      "rss_kib": 3160,
+      "faults": 241,
+      "user_us": 951,
+      "sys_us": 1896
+    },
+    {
+      "name": "floor",
+      "visit": "warm",
+      "binary": "before",
+      "policy": "eager",
+      "rep": 0,
+      "rss_kib": 20016,
+      "faults": 1187,
+      "user_us": 5892,
+      "sys_us": 3538
+    },
+    {
+      "name": "floor",
+      "visit": "warm",
+      "binary": "before",
+      "policy": "flag",
+      "rep": 0,
+      "rss_kib": 20052,
+      "faults": 1189,
+      "user_us": 5580,
+      "sys_us": 4458
+    },
+    {
+      "name": "floor",
+      "visit": "warm",
+      "binary": "after",
+      "policy": "eager",
+      "rep": 0,
+      "rss_kib": 21244,
+      "faults": 1172,
+      "user_us": 1987,
+      "sys_us": 7937
+    },
+    {
+      "name": "floor",
+      "visit": "warm",
+      "binary": "after",
+      "policy": "flag",
+      "rep": 0,
+      "rss_kib": 21340,
+      "faults": 1177,
+      "user_us": 2918,
+      "sys_us": 6767
+    },
+    {
+      "name": "floor",
+      "visit": "warm",
+      "binary": "quickjs",
+      "policy": "eager",
+      "rep": 0,
+      "rss_kib": 3152,
+      "faults": 240,
+      "user_us": 1069,
+      "sys_us": 1071
+    },
+    {
+      "name": "floor",
+      "visit": "warm",
+      "binary": "quickjs",
+      "policy": "eager",
+      "rep": 1,
+      "rss_kib": 3404,
+      "faults": 242,
+      "user_us": 0,
+      "sys_us": 2687
+    },
+    {
+      "name": "floor",
+      "visit": "warm",
+      "binary": "after",
+      "policy": "flag",
+      "rep": 1,
+      "rss_kib": 21188,
+      "faults": 1174,
+      "user_us": 3827,
+      "sys_us": 5688
+    },
+    {
+      "name": "floor",
+      "visit": "warm",
+      "binary": "after",
+      "policy": "eager",
+      "rep": 1,
+      "rss_kib": 21228,
+      "faults": 1170,
+      "user_us": 6493,
+      "sys_us": 3220
+    },
+    {
+      "name": "floor",
+      "visit": "warm",
+      "binary": "before",
+      "policy": "flag",
+      "rep": 1,
+      "rss_kib": 20140,
+      "faults": 1192,
+      "user_us": 5241,
+      "sys_us": 3828
+    },
+    {
+      "name": "floor",
+      "visit": "warm",
+      "binary": "before",
+      "policy": "eager",
+      "rep": 1,
+      "rss_kib": 19980,
+      "faults": 1189,
+      "user_us": 5263,
+      "sys_us": 4358
+    },
+    {
+      "name": "floor",
+      "visit": "warm",
+      "binary": "before",
+      "policy": "eager",
+      "rep": 2,
+      "rss_kib": 20060,
+      "faults": 1189,
+      "user_us": 3570,
+      "sys_us": 6219
+    },
+    {
+      "name": "floor",
+      "visit": "warm",
+      "binary": "before",
+      "policy": "flag",
+      "rep": 2,
+      "rss_kib": 20116,
+      "faults": 1192,
+      "user_us": 3322,
+      "sys_us": 6543
+    },
+    {
+      "name": "floor",
+      "visit": "warm",
+      "binary": "after",
+      "policy": "eager",
+      "rep": 2,
+      "rss_kib": 21288,
+      "faults": 1172,
+      "user_us": 7250,
+      "sys_us": 2039
+    },
+    {
+      "name": "floor",
+      "visit": "warm",
+      "binary": "after",
+      "policy": "flag",
+      "rep": 2,
+      "rss_kib": 21368,
+      "faults": 1173,
+      "user_us": 2876,
+      "sys_us": 6699
+    },
+    {
+      "name": "floor",
+      "visit": "warm",
+      "binary": "quickjs",
+      "policy": "eager",
+      "rep": 2,
+      "rss_kib": 3352,
+      "faults": 241,
+      "user_us": 0,
+      "sys_us": 2427
+    },
+    {
+      "name": "json",
+      "visit": "cold",
+      "binary": "before",
+      "policy": "eager",
+      "rep": 0,
+      "rss_kib": 53620,
+      "faults": 5496,
+      "user_us": 920546,
+      "sys_us": 30846
+    },
+    {
+      "name": "json",
+      "visit": "cold",
+      "binary": "before",
+      "policy": "flag",
+      "rep": 0,
+      "rss_kib": 47720,
+      "faults": 3643,
+      "user_us": 31471,
+      "sys_us": 20250
+    },
+    {
+      "name": "json",
+      "visit": "cold",
+      "binary": "after",
+      "policy": "eager",
+      "rep": 0,
+      "rss_kib": 53388,
+      "faults": 5380,
+      "user_us": 945353,
+      "sys_us": 33519
+    },
+    {
+      "name": "json",
+      "visit": "cold",
+      "binary": "after",
+      "policy": "flag",
+      "rep": 0,
+      "rss_kib": 47576,
+      "faults": 3609,
+      "user_us": 36728,
+      "sys_us": 19414
+    },
+    {
+      "name": "json",
+      "visit": "cold",
+      "binary": "quickjs",
+      "policy": "eager",
+      "rep": 0,
+      "rss_kib": 3260,
+      "faults": 255,
+      "user_us": 7914,
+      "sys_us": 1126
+    },
+    {
+      "name": "json",
+      "visit": "cold",
+      "binary": "quickjs",
+      "policy": "eager",
+      "rep": 1,
+      "rss_kib": 3268,
+      "faults": 258,
+      "user_us": 6824,
+      "sys_us": 1930
+    },
+    {
+      "name": "json",
+      "visit": "cold",
+      "binary": "after",
+      "policy": "flag",
+      "rep": 1,
+      "rss_kib": 46620,
+      "faults": 3583,
+      "user_us": 37653,
+      "sys_us": 18336
+    },
+    {
+      "name": "json",
+      "visit": "cold",
+      "binary": "after",
+      "policy": "eager",
+      "rep": 1,
+      "rss_kib": 54032,
+      "faults": 5272,
+      "user_us": 857287,
+      "sys_us": 38902
+    },
+    {
+      "name": "json",
+      "visit": "cold",
+      "binary": "before",
+      "policy": "flag",
+      "rep": 1,
+      "rss_kib": 47048,
+      "faults": 3603,
+      "user_us": 34079,
+      "sys_us": 16988
+    },
+    {
+      "name": "json",
+      "visit": "cold",
+      "binary": "before",
+      "policy": "eager",
+      "rep": 1,
+      "rss_kib": 53388,
+      "faults": 5217,
+      "user_us": 852714,
+      "sys_us": 25013
+    },
+    {
+      "name": "json",
+      "visit": "cold",
+      "binary": "before",
+      "policy": "eager",
+      "rep": 2,
+      "rss_kib": 54340,
+      "faults": 5360,
+      "user_us": 846080,
+      "sys_us": 23015
+    },
+    {
+      "name": "json",
+      "visit": "cold",
+      "binary": "before",
+      "policy": "flag",
+      "rep": 2,
+      "rss_kib": 47556,
+      "faults": 3608,
+      "user_us": 36244,
+      "sys_us": 19929
+    },
+    {
+      "name": "json",
+      "visit": "cold",
+      "binary": "after",
+      "policy": "eager",
+      "rep": 2,
+      "rss_kib": 54924,
+      "faults": 5341,
+      "user_us": 872955,
+      "sys_us": 35344
+    },
+    {
+      "name": "json",
+      "visit": "cold",
+      "binary": "after",
+      "policy": "flag",
+      "rep": 2,
+      "rss_kib": 47444,
+      "faults": 3599,
+      "user_us": 38994,
+      "sys_us": 14491
+    },
+    {
+      "name": "json",
+      "visit": "cold",
+      "binary": "quickjs",
+      "policy": "eager",
+      "rep": 2,
+      "rss_kib": 3408,
+      "faults": 260,
+      "user_us": 6567,
+      "sys_us": 1616
+    },
+    {
+      "name": "json",
+      "visit": "warm",
+      "binary": "before",
+      "policy": "eager",
+      "rep": 0,
+      "rss_kib": 53484,
+      "faults": 5145,
+      "user_us": 873023,
+      "sys_us": 28103
+    },
+    {
+      "name": "json",
+      "visit": "warm",
+      "binary": "before",
+      "policy": "flag",
+      "rep": 0,
+      "rss_kib": 27088,
+      "faults": 1790,
+      "user_us": 12393,
+      "sys_us": 11259
+    },
+    {
+      "name": "json",
+      "visit": "warm",
+      "binary": "after",
+      "policy": "eager",
+      "rep": 0,
+      "rss_kib": 53756,
+      "faults": 5126,
+      "user_us": 812294,
+      "sys_us": 28875
+    },
+    {
+      "name": "json",
+      "visit": "warm",
+      "binary": "after",
+      "policy": "flag",
+      "rep": 0,
+      "rss_kib": 27932,
+      "faults": 1787,
+      "user_us": 20158,
+      "sys_us": 9645
+    },
+    {
+      "name": "json",
+      "visit": "warm",
+      "binary": "quickjs",
+      "policy": "eager",
+      "rep": 0,
+      "rss_kib": 3332,
+      "faults": 256,
+      "user_us": 7032,
+      "sys_us": 2008
+    },
+    {
+      "name": "json",
+      "visit": "warm",
+      "binary": "quickjs",
+      "policy": "eager",
+      "rep": 1,
+      "rss_kib": 3268,
+      "faults": 256,
+      "user_us": 5119,
+      "sys_us": 4081
+    },
+    {
+      "name": "json",
+      "visit": "warm",
+      "binary": "after",
+      "policy": "flag",
+      "rep": 1,
+      "rss_kib": 27724,
+      "faults": 1794,
+      "user_us": 17525,
+      "sys_us": 8242
+    },
+    {
+      "name": "json",
+      "visit": "warm",
+      "binary": "after",
+      "policy": "eager",
+      "rep": 1,
+      "rss_kib": 54016,
+      "faults": 5325,
+      "user_us": 868193,
+      "sys_us": 31098
+    },
+    {
+      "name": "json",
+      "visit": "warm",
+      "binary": "before",
+      "policy": "flag",
+      "rep": 1,
+      "rss_kib": 27420,
+      "faults": 1771,
+      "user_us": 15354,
+      "sys_us": 10604
+    },
+    {
+      "name": "json",
+      "visit": "warm",
+      "binary": "before",
+      "policy": "eager",
+      "rep": 1,
+      "rss_kib": 53616,
+      "faults": 5662,
+      "user_us": 940653,
+      "sys_us": 40510
+    },
+    {
+      "name": "json",
+      "visit": "warm",
+      "binary": "before",
+      "policy": "eager",
+      "rep": 2,
+      "rss_kib": 53368,
+      "faults": 5169,
+      "user_us": 975913,
+      "sys_us": 34019
+    },
+    {
+      "name": "json",
+      "visit": "warm",
+      "binary": "before",
+      "policy": "flag",
+      "rep": 2,
+      "rss_kib": 27272,
+      "faults": 1793,
+      "user_us": 9993,
+      "sys_us": 13213
+    },
+    {
+      "name": "json",
+      "visit": "warm",
+      "binary": "after",
+      "policy": "eager",
+      "rep": 2,
+      "rss_kib": 54204,
+      "faults": 5691,
+      "user_us": 910652,
+      "sys_us": 30068
+    },
+    {
+      "name": "json",
+      "visit": "warm",
+      "binary": "after",
+      "policy": "flag",
+      "rep": 2,
+      "rss_kib": 27616,
+      "faults": 1797,
+      "user_us": 14765,
+      "sys_us": 13617
+    },
+    {
+      "name": "json",
+      "visit": "warm",
+      "binary": "quickjs",
+      "policy": "eager",
+      "rep": 2,
+      "rss_kib": 3396,
+      "faults": 256,
+      "user_us": 8781,
+      "sys_us": 0
+    },
+    {
+      "name": "page",
+      "visit": "cold",
+      "binary": "before",
+      "policy": "eager",
+      "rep": 0,
+      "rss_kib": 67248,
+      "faults": 11395,
+      "user_us": 212403,
+      "sys_us": 41299
+    },
+    {
+      "name": "page",
+      "visit": "cold",
+      "binary": "before",
+      "policy": "flag",
+      "rep": 0,
+      "rss_kib": 67424,
+      "faults": 11297,
+      "user_us": 200469,
+      "sys_us": 38856
+    },
+    {
+      "name": "page",
+      "visit": "cold",
+      "binary": "after",
+      "policy": "eager",
+      "rep": 0,
+      "rss_kib": 67028,
+      "faults": 11271,
+      "user_us": 198733,
+      "sys_us": 33458
+    },
+    {
+      "name": "page",
+      "visit": "cold",
+      "binary": "after",
+      "policy": "flag",
+      "rep": 0,
+      "rss_kib": 67044,
+      "faults": 11389,
+      "user_us": 227147,
+      "sys_us": 35423
+    },
+    {
+      "name": "page",
+      "visit": "cold",
+      "binary": "quickjs",
+      "policy": "eager",
+      "rep": 0,
+      "rss_kib": 32196,
+      "faults": 7890,
+      "user_us": 307974,
+      "sys_us": 18989
+    },
+    {
+      "name": "page",
+      "visit": "cold",
+      "binary": "quickjs",
+      "policy": "eager",
+      "rep": 1,
+      "rss_kib": 32044,
+      "faults": 7889,
+      "user_us": 329468,
+      "sys_us": 25016
+    },
+    {
+      "name": "page",
+      "visit": "cold",
+      "binary": "after",
+      "policy": "flag",
+      "rep": 1,
+      "rss_kib": 67140,
+      "faults": 11250,
+      "user_us": 193370,
+      "sys_us": 67146
+    },
+    {
+      "name": "page",
+      "visit": "cold",
+      "binary": "after",
+      "policy": "eager",
+      "rep": 1,
+      "rss_kib": 66552,
+      "faults": 11364,
+      "user_us": 183137,
+      "sys_us": 36729
+    },
+    {
+      "name": "page",
+      "visit": "cold",
+      "binary": "before",
+      "policy": "flag",
+      "rep": 1,
+      "rss_kib": 67752,
+      "faults": 11484,
+      "user_us": 214581,
+      "sys_us": 49575
+    },
+    {
+      "name": "page",
+      "visit": "cold",
+      "binary": "before",
+      "policy": "eager",
+      "rep": 1,
+      "rss_kib": 67416,
+      "faults": 11388,
+      "user_us": 216924,
+      "sys_us": 48989
+    },
+    {
+      "name": "page",
+      "visit": "cold",
+      "binary": "before",
+      "policy": "eager",
+      "rep": 2,
+      "rss_kib": 67504,
+      "faults": 11406,
+      "user_us": 215061,
+      "sys_us": 43936
+    },
+    {
+      "name": "page",
+      "visit": "cold",
+      "binary": "before",
+      "policy": "flag",
+      "rep": 2,
+      "rss_kib": 67156,
+      "faults": 11385,
+      "user_us": 203756,
+      "sys_us": 39644
+    },
+    {
+      "name": "page",
+      "visit": "cold",
+      "binary": "after",
+      "policy": "eager",
+      "rep": 2,
+      "rss_kib": 67108,
+      "faults": 11340,
+      "user_us": 197429,
+      "sys_us": 33141
+    },
+    {
+      "name": "page",
+      "visit": "cold",
+      "binary": "after",
+      "policy": "flag",
+      "rep": 2,
+      "rss_kib": 67164,
+      "faults": 11368,
+      "user_us": 188689,
+      "sys_us": 35111
+    },
+    {
+      "name": "page",
+      "visit": "cold",
+      "binary": "quickjs",
+      "policy": "eager",
+      "rep": 2,
+      "rss_kib": 31980,
+      "faults": 7889,
+      "user_us": 264372,
+      "sys_us": 29296
+    },
+    {
+      "name": "page",
+      "visit": "warm",
+      "binary": "before",
+      "policy": "eager",
+      "rep": 0,
+      "rss_kib": 76304,
+      "faults": 9592,
+      "user_us": 45754,
+      "sys_us": 27808
+    },
+    {
+      "name": "page",
+      "visit": "warm",
+      "binary": "before",
+      "policy": "flag",
+      "rep": 0,
+      "rss_kib": 75900,
+      "faults": 9581,
+      "user_us": 57326,
+      "sys_us": 28663
+    },
+    {
+      "name": "page",
+      "visit": "warm",
+      "binary": "after",
+      "policy": "eager",
+      "rep": 0,
+      "rss_kib": 76296,
+      "faults": 9574,
+      "user_us": 47336,
+      "sys_us": 26471
+    },
+    {
+      "name": "page",
+      "visit": "warm",
+      "binary": "after",
+      "policy": "flag",
+      "rep": 0,
+      "rss_kib": 76148,
+      "faults": 9580,
+      "user_us": 49527,
+      "sys_us": 28480
+    },
+    {
+      "name": "page",
+      "visit": "warm",
+      "binary": "quickjs",
+      "policy": "eager",
+      "rep": 0,
+      "rss_kib": 32060,
+      "faults": 7890,
+      "user_us": 254032,
+      "sys_us": 21884
+    },
+    {
+      "name": "page",
+      "visit": "warm",
+      "binary": "quickjs",
+      "policy": "eager",
+      "rep": 1,
+      "rss_kib": 32212,
+      "faults": 7889,
+      "user_us": 249549,
+      "sys_us": 25957
+    },
+    {
+      "name": "page",
+      "visit": "warm",
+      "binary": "after",
+      "policy": "flag",
+      "rep": 1,
+      "rss_kib": 76244,
+      "faults": 9565,
+      "user_us": 58348,
+      "sys_us": 25608
+    },
+    {
+      "name": "page",
+      "visit": "warm",
+      "binary": "after",
+      "policy": "eager",
+      "rep": 1,
+      "rss_kib": 76176,
+      "faults": 9567,
+      "user_us": 52816,
+      "sys_us": 27396
+    },
+    {
+      "name": "page",
+      "visit": "warm",
+      "binary": "before",
+      "policy": "flag",
+      "rep": 1,
+      "rss_kib": 76076,
+      "faults": 9582,
+      "user_us": 57402,
+      "sys_us": 29588
+    },
+    {
+      "name": "page",
+      "visit": "warm",
+      "binary": "before",
+      "policy": "eager",
+      "rep": 1,
+      "rss_kib": 76660,
+      "faults": 9631,
+      "user_us": 59117,
+      "sys_us": 36106
+    },
+    {
+      "name": "page",
+      "visit": "warm",
+      "binary": "before",
+      "policy": "eager",
+      "rep": 2,
+      "rss_kib": 76128,
+      "faults": 9594,
+      "user_us": 54571,
+      "sys_us": 33108
+    },
+    {
+      "name": "page",
+      "visit": "warm",
+      "binary": "before",
+      "policy": "flag",
+      "rep": 2,
+      "rss_kib": 76356,
+      "faults": 9596,
+      "user_us": 57266,
+      "sys_us": 22267
+    },
+    {
+      "name": "page",
+      "visit": "warm",
+      "binary": "after",
+      "policy": "eager",
+      "rep": 2,
+      "rss_kib": 76392,
+      "faults": 9568,
+      "user_us": 55384,
+      "sys_us": 22102
+    },
+    {
+      "name": "page",
+      "visit": "warm",
+      "binary": "after",
+      "policy": "flag",
+      "rep": 2,
+      "rss_kib": 76400,
+      "faults": 9565,
+      "user_us": 67343,
+      "sys_us": 27880
+    },
+    {
+      "name": "page",
+      "visit": "warm",
+      "binary": "quickjs",
+      "policy": "eager",
+      "rep": 2,
+      "rss_kib": 32216,
+      "faults": 7888,
+      "user_us": 317644,
+      "sys_us": 32633
+    },
+    {
+      "name": "zlib",
+      "visit": "warm",
+      "binary": "before",
+      "policy": "eager",
+      "rep": 0,
+      "rss_kib": 242096,
+      "faults": 67264,
+      "user_us": 13898181,
+      "sys_us": 214550
+    },
+    {
+      "name": "zlib",
+      "visit": "warm",
+      "binary": "before",
+      "policy": "flag",
+      "rep": 0,
+      "rss_kib": 223868,
+      "faults": 61607,
+      "user_us": 15747577,
+      "sys_us": 205262
+    },
+    {
+      "name": "zlib",
+      "visit": "warm",
+      "binary": "after",
+      "policy": "eager",
+      "rep": 0,
+      "rss_kib": 241432,
+      "faults": 69763,
+      "user_us": 15446423,
+      "sys_us": 240071
+    },
+    {
+      "name": "zlib",
+      "visit": "warm",
+      "binary": "after",
+      "policy": "flag",
+      "rep": 0,
+      "rss_kib": 224352,
+      "faults": 65415,
+      "user_us": 16627096,
+      "sys_us": 231464
+    },
+    {
+      "name": "zlib",
+      "visit": "warm",
+      "binary": "quickjs",
+      "policy": "eager",
+      "rep": 0,
+      "rss_kib": 6096,
+      "faults": 1151,
+      "user_us": 8781441,
+      "sys_us": 10869
+    },
+    {
+      "name": "zlib",
+      "visit": "warm",
+      "binary": "quickjs",
+      "policy": "eager",
+      "rep": 1,
+      "rss_kib": 6388,
+      "faults": 1153,
+      "user_us": 9935499,
+      "sys_us": 24634
+    },
+    {
+      "name": "zlib",
+      "visit": "warm",
+      "binary": "after",
+      "policy": "flag",
+      "rep": 1,
+      "rss_kib": 225732,
+      "faults": 63032,
+      "user_us": 17184518,
+      "sys_us": 262521
+    },
+    {
+      "name": "zlib",
+      "visit": "warm",
+      "binary": "after",
+      "policy": "eager",
+      "rep": 1,
+      "rss_kib": 240172,
+      "faults": 65414,
+      "user_us": 14258469,
+      "sys_us": 207790
+    },
+    {
+      "name": "zlib",
+      "visit": "warm",
+      "binary": "before",
+      "policy": "flag",
+      "rep": 1,
+      "rss_kib": 224040,
+      "faults": 59905,
+      "user_us": 14705020,
+      "sys_us": 189817
+    },
+    {
+      "name": "zlib",
+      "visit": "warm",
+      "binary": "before",
+      "policy": "eager",
+      "rep": 1,
+      "rss_kib": 242176,
+      "faults": 66545,
+      "user_us": 13679303,
+      "sys_us": 187576
+    },
+    {
+      "name": "zlib",
+      "visit": "warm",
+      "binary": "before",
+      "policy": "eager",
+      "rep": 2,
+      "rss_kib": 240896,
+      "faults": 67402,
+      "user_us": 13559353,
+      "sys_us": 175048
+    },
+    {
+      "name": "zlib",
+      "visit": "warm",
+      "binary": "before",
+      "policy": "flag",
+      "rep": 2,
+      "rss_kib": 223004,
+      "faults": 67708,
+      "user_us": 15221398,
+      "sys_us": 193267
+    },
+    {
+      "name": "zlib",
+      "visit": "warm",
+      "binary": "after",
+      "policy": "eager",
+      "rep": 2,
+      "rss_kib": 241096,
+      "faults": 69894,
+      "user_us": 12723372,
+      "sys_us": 207686
+    },
+    {
+      "name": "zlib",
+      "visit": "warm",
+      "binary": "after",
+      "policy": "flag",
+      "rep": 2,
+      "rss_kib": 224372,
+      "faults": 65255,
+      "user_us": 10401655,
+      "sys_us": 150439
+    },
+    {
+      "name": "zlib",
+      "visit": "warm",
+      "binary": "quickjs",
+      "policy": "eager",
+      "rep": 2,
+      "rss_kib": 6104,
+      "faults": 1152,
+      "user_us": 7132979,
+      "sys_us": 5972
+    }
+  ],
+  "page_private": [
+    {
+      "mode": "before",
+      "visit": "cold",
+      "rep": 0,
+      "phase": "top level",
+      "Rss": 57432,
+      "Private_Clean": 18216,
+      "Private_Dirty": 36884
+    },
+    {
+      "mode": "before",
+      "visit": "cold",
+      "rep": 0,
+      "phase": "tier turn drained",
+      "Rss": 66632,
+      "Private_Clean": 25584,
+      "Private_Dirty": 38716
+    },
+    {
+      "mode": "before-on",
+      "visit": "cold",
+      "rep": 0,
+      "phase": "top level",
+      "Rss": 58260,
+      "Private_Clean": 18572,
+      "Private_Dirty": 37344
+    },
+    {
+      "mode": "before-on",
+      "visit": "cold",
+      "rep": 0,
+      "phase": "tier turn drained",
+      "Rss": 66896,
+      "Private_Clean": 25888,
+      "Private_Dirty": 38664
+    },
+    {
+      "mode": "after",
+      "visit": "cold",
+      "rep": 0,
+      "phase": "top level",
+      "Rss": 57648,
+      "Private_Clean": 18532,
+      "Private_Dirty": 36784
+    },
+    {
+      "mode": "after",
+      "visit": "cold",
+      "rep": 0,
+      "phase": "tier turn drained",
+      "Rss": 65484,
+      "Private_Clean": 25396,
+      "Private_Dirty": 37756
+    },
+    {
+      "mode": "after-on",
+      "visit": "cold",
+      "rep": 0,
+      "phase": "top level",
+      "Rss": 57820,
+      "Private_Clean": 18592,
+      "Private_Dirty": 36944
+    },
+    {
+      "mode": "after-on",
+      "visit": "cold",
+      "rep": 0,
+      "phase": "tier turn drained",
+      "Rss": 66384,
+      "Private_Clean": 25492,
+      "Private_Dirty": 38608
+    },
+    {
+      "mode": "after-on",
+      "visit": "cold",
+      "rep": 1,
+      "phase": "top level",
+      "Rss": 58140,
+      "Private_Clean": 18704,
+      "Private_Dirty": 37128
+    },
+    {
+      "mode": "after-on",
+      "visit": "cold",
+      "rep": 1,
+      "phase": "tier turn drained",
+      "Rss": 65960,
+      "Private_Clean": 24892,
+      "Private_Dirty": 38760
+    },
+    {
+      "mode": "after",
+      "visit": "cold",
+      "rep": 1,
+      "phase": "top level",
+      "Rss": 57688,
+      "Private_Clean": 17420,
+      "Private_Dirty": 37932
+    },
+    {
+      "mode": "after",
+      "visit": "cold",
+      "rep": 1,
+      "phase": "tier turn drained",
+      "Rss": 64372,
+      "Private_Clean": 23428,
+      "Private_Dirty": 38608
+    },
+    {
+      "mode": "before-on",
+      "visit": "cold",
+      "rep": 1,
+      "phase": "top level",
+      "Rss": 62020,
+      "Private_Clean": 21456,
+      "Private_Dirty": 38240
+    },
+    {
+      "mode": "before-on",
+      "visit": "cold",
+      "rep": 1,
+      "phase": "tier turn drained",
+      "Rss": 64472,
+      "Private_Clean": 23340,
+      "Private_Dirty": 38808
+    },
+    {
+      "mode": "before",
+      "visit": "cold",
+      "rep": 1,
+      "phase": "top level",
+      "Rss": 54744,
+      "Private_Clean": 15788,
+      "Private_Dirty": 36608
+    },
+    {
+      "mode": "before",
+      "visit": "cold",
+      "rep": 1,
+      "phase": "tier turn drained",
+      "Rss": 63848,
+      "Private_Clean": 23000,
+      "Private_Dirty": 38500
+    },
+    {
+      "mode": "before",
+      "visit": "cold",
+      "rep": 2,
+      "phase": "top level",
+      "Rss": 60000,
+      "Private_Clean": 20248,
+      "Private_Dirty": 37440
+    },
+    {
+      "mode": "before",
+      "visit": "cold",
+      "rep": 2,
+      "phase": "tier turn drained",
+      "Rss": 63480,
+      "Private_Clean": 23000,
+      "Private_Dirty": 38168
+    },
+    {
+      "mode": "before-on",
+      "visit": "cold",
+      "rep": 2,
+      "phase": "top level",
+      "Rss": 54464,
+      "Private_Clean": 16144,
+      "Private_Dirty": 36004
+    },
+    {
+      "mode": "before-on",
+      "visit": "cold",
+      "rep": 2,
+      "phase": "tier turn drained",
+      "Rss": 63860,
+      "Private_Clean": 23104,
+      "Private_Dirty": 38440
+    },
+    {
+      "mode": "after",
+      "visit": "cold",
+      "rep": 2,
+      "phase": "top level",
+      "Rss": 56500,
+      "Private_Clean": 17232,
+      "Private_Dirty": 36960
+    },
+    {
+      "mode": "after",
+      "visit": "cold",
+      "rep": 2,
+      "phase": "tier turn drained",
+      "Rss": 64328,
+      "Private_Clean": 23440,
+      "Private_Dirty": 38580
+    },
+    {
+      "mode": "after-on",
+      "visit": "cold",
+      "rep": 2,
+      "phase": "top level",
+      "Rss": 56792,
+      "Private_Clean": 17268,
+      "Private_Dirty": 37180
+    },
+    {
+      "mode": "after-on",
+      "visit": "cold",
+      "rep": 2,
+      "phase": "tier turn drained",
+      "Rss": 65372,
+      "Private_Clean": 24232,
+      "Private_Dirty": 38796
+    },
+    {
+      "mode": "before",
+      "visit": "warm",
+      "rep": 0,
+      "phase": "top level",
+      "Rss": 65632,
+      "Private_Clean": 17348,
+      "Private_Dirty": 46016
+    },
+    {
+      "mode": "before",
+      "visit": "warm",
+      "rep": 0,
+      "phase": "tier turn drained",
+      "Rss": 71884,
+      "Private_Clean": 22840,
+      "Private_Dirty": 46776
+    },
+    {
+      "mode": "before-on",
+      "visit": "warm",
+      "rep": 0,
+      "phase": "top level",
+      "Rss": 62164,
+      "Private_Clean": 15800,
+      "Private_Dirty": 44108
+    },
+    {
+      "mode": "before-on",
+      "visit": "warm",
+      "rep": 0,
+      "phase": "tier turn drained",
+      "Rss": 72336,
+      "Private_Clean": 23440,
+      "Private_Dirty": 46640
+    },
+    {
+      "mode": "after",
+      "visit": "warm",
+      "rep": 0,
+      "phase": "top level",
+      "Rss": 65240,
+      "Private_Clean": 17256,
+      "Private_Dirty": 45716
+    },
+    {
+      "mode": "after",
+      "visit": "warm",
+      "rep": 0,
+      "phase": "tier turn drained",
+      "Rss": 72520,
+      "Private_Clean": 23516,
+      "Private_Dirty": 46736
+    },
+    {
+      "mode": "after-on",
+      "visit": "warm",
+      "rep": 0,
+      "phase": "top level",
+      "Rss": 62840,
+      "Private_Clean": 15992,
+      "Private_Dirty": 44568
+    },
+    {
+      "mode": "after-on",
+      "visit": "warm",
+      "rep": 0,
+      "phase": "tier turn drained",
+      "Rss": 72320,
+      "Private_Clean": 23340,
+      "Private_Dirty": 46700
+    },
+    {
+      "mode": "after-on",
+      "visit": "warm",
+      "rep": 1,
+      "phase": "top level",
+      "Rss": 65652,
+      "Private_Clean": 17784,
+      "Private_Dirty": 45648
+    },
+    {
+      "mode": "after-on",
+      "visit": "warm",
+      "rep": 1,
+      "phase": "tier turn drained",
+      "Rss": 73168,
+      "Private_Clean": 24176,
+      "Private_Dirty": 46772
+    },
+    {
+      "mode": "after",
+      "visit": "warm",
+      "rep": 1,
+      "phase": "top level",
+      "Rss": 64484,
+      "Private_Clean": 16936,
+      "Private_Dirty": 45304
+    },
+    {
+      "mode": "after",
+      "visit": "warm",
+      "rep": 1,
+      "phase": "tier turn drained",
+      "Rss": 71976,
+      "Private_Clean": 22996,
+      "Private_Dirty": 46736
+    },
+    {
+      "mode": "before-on",
+      "visit": "warm",
+      "rep": 1,
+      "phase": "top level",
+      "Rss": 70964,
+      "Private_Clean": 22348,
+      "Private_Dirty": 46372
+    },
+    {
+      "mode": "before-on",
+      "visit": "warm",
+      "rep": 1,
+      "phase": "tier turn drained",
+      "Rss": 71848,
+      "Private_Clean": 22952,
+      "Private_Dirty": 46652
+    },
+    {
+      "mode": "before",
+      "visit": "warm",
+      "rep": 1,
+      "phase": "top level",
+      "Rss": 63128,
+      "Private_Clean": 16128,
+      "Private_Dirty": 44732
+    },
+    {
+      "mode": "before",
+      "visit": "warm",
+      "rep": 1,
+      "phase": "tier turn drained",
+      "Rss": 71992,
+      "Private_Clean": 22932,
+      "Private_Dirty": 46792
+    },
+    {
+      "mode": "before",
+      "visit": "warm",
+      "rep": 2,
+      "phase": "top level",
+      "Rss": 65020,
+      "Private_Clean": 16760,
+      "Private_Dirty": 46040
+    },
+    {
+      "mode": "before",
+      "visit": "warm",
+      "rep": 2,
+      "phase": "tier turn drained",
+      "Rss": 72000,
+      "Private_Clean": 22988,
+      "Private_Dirty": 46792
+    },
+    {
+      "mode": "before-on",
+      "visit": "warm",
+      "rep": 2,
+      "phase": "top level",
+      "Rss": 65712,
+      "Private_Clean": 17408,
+      "Private_Dirty": 46060
+    },
+    {
+      "mode": "before-on",
+      "visit": "warm",
+      "rep": 2,
+      "phase": "tier turn drained",
+      "Rss": 71816,
+      "Private_Clean": 22628,
+      "Private_Dirty": 46944
+    },
+    {
+      "mode": "after",
+      "visit": "warm",
+      "rep": 2,
+      "phase": "top level",
+      "Rss": 63636,
+      "Private_Clean": 16604,
+      "Private_Dirty": 44784
+    },
+    {
+      "mode": "after",
+      "visit": "warm",
+      "rep": 2,
+      "phase": "tier turn drained",
+      "Rss": 72164,
+      "Private_Clean": 23260,
+      "Private_Dirty": 46656
+    },
+    {
+      "mode": "after-on",
+      "visit": "warm",
+      "rep": 2,
+      "phase": "top level",
+      "Rss": 64948,
+      "Private_Clean": 16988,
+      "Private_Dirty": 45700
+    },
+    {
+      "mode": "after-on",
+      "visit": "warm",
+      "rep": 2,
+      "phase": "tier turn drained",
+      "Rss": 72300,
+      "Private_Clean": 23260,
+      "Private_Dirty": 46780
+    }
+  ],
+  "footprint": {
+    "before": {
+      "wasm": 1572322,
+      "code_section": 933662,
+      "native_bytes": [
+        12255600
+      ]
+    },
+    "after": {
+      "wasm": 1572410,
+      "code_section": 933750,
+      "native_bytes": [
+        12255600
       ]
     }
   },
-  "zoo_gate": {
+  "zoo_final_identity": [
+    {
+      "name": "crypto-run",
+      "identical": true,
+      "sha256": "f10cf3915a30308c9ddca7e5c21ec0fd2e62f92ac98599b467c790f0b72790a2"
+    },
+    {
+      "name": "deltablue-run",
+      "identical": true,
+      "sha256": "f539b53098609c3806d393d9504f90ac49260bb4cbb5681631824894bd094c85"
+    },
+    {
+      "name": "navier-stokes-run",
+      "identical": true,
+      "sha256": "aa40a18bfa0ed34fbd5c6816894cdfe94f34075ae967730dae5d25b848aebe45"
+    },
+    {
+      "name": "raytrace-run",
+      "identical": true,
+      "sha256": "87f671c3c13649bfb6116e92347d589e177db105a2d500bc0bc98da8db5b7b55"
+    },
+    {
+      "name": "richards-run",
+      "identical": true,
+      "sha256": "3f0f8f05925c56ef87dc83d73b4db248ae70f5ec809b78d8223fa9b9405deba7"
+    },
+    {
+      "name": "splay-run",
+      "identical": true,
+      "sha256": "c1e5999a0a2598ac1b4ccf63bcae0adf36a53f3cbae425699bfc1ba4ea74b812"
+    },
+    {
+      "name": "crypto-setup",
+      "identical": true,
+      "sha256": "3af98ad76008370f3d9288b5603f29699e8b0993c5b0f7752e6dde1af0dad63f"
+    },
+    {
+      "name": "deltablue-setup",
+      "identical": true,
+      "sha256": "8c56dd72cf0f06ec6492ca11684a14a4eb5906cdf966aa0bc9f801dd23b115d8"
+    },
+    {
+      "name": "navier-stokes-setup",
+      "identical": true,
+      "sha256": "e217f6bd866f4d0dd93603d72d42fae733adf6a03e23df4197cc1405ac93ac5c"
+    },
+    {
+      "name": "raytrace-setup",
+      "identical": true,
+      "sha256": "ccd0d832c114e04c980c99633b2e8079ed28e653c528b0efb703ec4cc77131ab"
+    },
+    {
+      "name": "richards-setup",
+      "identical": true,
+      "sha256": "5cda3fe18b75af2a2aa070e8e1f2a1839287a1312eb484bdc16f72695d5c3e68"
+    },
+    {
+      "name": "splay-setup",
+      "identical": true,
+      "sha256": "67e9a8f9422633bfa01e9935e0c15ad768a09671a3417eddb719ae1b521bca01"
+    }
+  ],
+  "zoo_initial_instruction_counts": {
     "head": "c20e752657d62d9bc1a63488629e7250ed383b24",
     "cpu": 27,
     "rows": [
@@ -2202,473 +4806,7 @@
     ],
     "complete": true
   },
-  "footprint": {
-    "before": {
-      "wasm": 1572322,
-      "code_section": 933662,
-      "native_images": {
-        "runtime-v13-script-7ff-p05c570550f93577b-b44a4bf2f8a33c251-fb35690ab219bd10-aa4acceb2138bd27.cwasm": 12255600
-      },
-      "cli_bytes": 81473640
-    },
-    "after": {
-      "wasm": 1572386,
-      "code_section": 933726,
-      "native_images": {
-        "runtime-v13-script-7ff-p7f2672414e3257dc-b726653f0f2e691bf-f8273c3079f6978e-aa4acceb2138bd27.cwasm": 12255600
-      },
-      "cli_bytes": 81474688
-    }
-  },
-  "private_page": [
-    {
-      "mode": "before",
-      "visit": "cold",
-      "rep": 0,
-      "phase": "top level",
-      "Rss": 50312,
-      "Private_Clean": 16136,
-      "Private_Dirty": 31824
-    },
-    {
-      "mode": "before",
-      "visit": "cold",
-      "rep": 0,
-      "phase": "tier turn drained",
-      "Rss": 61236,
-      "Private_Clean": 23456,
-      "Private_Dirty": 35428
-    },
-    {
-      "mode": "before-on",
-      "visit": "cold",
-      "rep": 0,
-      "phase": "top level",
-      "Rss": 64040,
-      "Private_Clean": 23952,
-      "Private_Dirty": 37804
-    },
-    {
-      "mode": "before-on",
-      "visit": "cold",
-      "rep": 0,
-      "phase": "tier turn drained",
-      "Rss": 64344,
-      "Private_Clean": 23952,
-      "Private_Dirty": 38108
-    },
-    {
-      "mode": "after",
-      "visit": "cold",
-      "rep": 0,
-      "phase": "top level",
-      "Rss": 57820,
-      "Private_Clean": 18524,
-      "Private_Dirty": 36944
-    },
-    {
-      "mode": "after",
-      "visit": "cold",
-      "rep": 0,
-      "phase": "tier turn drained",
-      "Rss": 66532,
-      "Private_Clean": 25556,
-      "Private_Dirty": 38624
-    },
-    {
-      "mode": "after-on",
-      "visit": "cold",
-      "rep": 0,
-      "phase": "top level",
-      "Rss": 56568,
-      "Private_Clean": 17748,
-      "Private_Dirty": 36484
-    },
-    {
-      "mode": "after-on",
-      "visit": "cold",
-      "rep": 0,
-      "phase": "tier turn drained",
-      "Rss": 66160,
-      "Private_Clean": 25404,
-      "Private_Dirty": 38420
-    },
-    {
-      "mode": "after-on",
-      "visit": "cold",
-      "rep": 1,
-      "phase": "top level",
-      "Rss": 57900,
-      "Private_Clean": 18692,
-      "Private_Dirty": 36932
-    },
-    {
-      "mode": "after-on",
-      "visit": "cold",
-      "rep": 1,
-      "phase": "tier turn drained",
-      "Rss": 66248,
-      "Private_Clean": 25480,
-      "Private_Dirty": 38492
-    },
-    {
-      "mode": "after",
-      "visit": "cold",
-      "rep": 1,
-      "phase": "top level",
-      "Rss": 57820,
-      "Private_Clean": 17464,
-      "Private_Dirty": 38048
-    },
-    {
-      "mode": "after",
-      "visit": "cold",
-      "rep": 1,
-      "phase": "tier turn drained",
-      "Rss": 66360,
-      "Private_Clean": 25260,
-      "Private_Dirty": 38792
-    },
-    {
-      "mode": "before-on",
-      "visit": "cold",
-      "rep": 1,
-      "phase": "top level",
-      "Rss": 64324,
-      "Private_Clean": 23500,
-      "Private_Dirty": 38480
-    },
-    {
-      "mode": "before-on",
-      "visit": "cold",
-      "rep": 1,
-      "phase": "tier turn drained",
-      "Rss": 65212,
-      "Private_Clean": 24004,
-      "Private_Dirty": 38864
-    },
-    {
-      "mode": "before",
-      "visit": "cold",
-      "rep": 1,
-      "phase": "top level",
-      "Rss": 64676,
-      "Private_Clean": 24056,
-      "Private_Dirty": 38288
-    },
-    {
-      "mode": "before",
-      "visit": "cold",
-      "rep": 1,
-      "phase": "tier turn drained",
-      "Rss": 64992,
-      "Private_Clean": 24056,
-      "Private_Dirty": 38604
-    },
-    {
-      "mode": "before",
-      "visit": "cold",
-      "rep": 2,
-      "phase": "top level",
-      "Rss": 57976,
-      "Private_Clean": 17968,
-      "Private_Dirty": 37672
-    },
-    {
-      "mode": "before",
-      "visit": "cold",
-      "rep": 2,
-      "phase": "tier turn drained",
-      "Rss": 64892,
-      "Private_Clean": 23988,
-      "Private_Dirty": 38568
-    },
-    {
-      "mode": "before-on",
-      "visit": "cold",
-      "rep": 2,
-      "phase": "top level",
-      "Rss": 55744,
-      "Private_Clean": 16780,
-      "Private_Dirty": 36620
-    },
-    {
-      "mode": "before-on",
-      "visit": "cold",
-      "rep": 2,
-      "phase": "tier turn drained",
-      "Rss": 64904,
-      "Private_Clean": 23924,
-      "Private_Dirty": 38636
-    },
-    {
-      "mode": "after",
-      "visit": "cold",
-      "rep": 2,
-      "phase": "top level",
-      "Rss": 65776,
-      "Private_Clean": 25052,
-      "Private_Dirty": 38424
-    },
-    {
-      "mode": "after",
-      "visit": "cold",
-      "rep": 2,
-      "phase": "tier turn drained",
-      "Rss": 66092,
-      "Private_Clean": 25052,
-      "Private_Dirty": 38740
-    },
-    {
-      "mode": "after-on",
-      "visit": "cold",
-      "rep": 2,
-      "phase": "top level",
-      "Rss": 58180,
-      "Private_Clean": 18532,
-      "Private_Dirty": 37312
-    },
-    {
-      "mode": "after-on",
-      "visit": "cold",
-      "rep": 2,
-      "phase": "tier turn drained",
-      "Rss": 66204,
-      "Private_Clean": 25188,
-      "Private_Dirty": 38680
-    },
-    {
-      "mode": "before",
-      "visit": "warm",
-      "rep": 0,
-      "phase": "top level",
-      "Rss": 65348,
-      "Private_Clean": 17032,
-      "Private_Dirty": 46048
-    },
-    {
-      "mode": "before",
-      "visit": "warm",
-      "rep": 0,
-      "phase": "tier turn drained",
-      "Rss": 72720,
-      "Private_Clean": 23808,
-      "Private_Dirty": 46644
-    },
-    {
-      "mode": "before-on",
-      "visit": "warm",
-      "rep": 0,
-      "phase": "top level",
-      "Rss": 54204,
-      "Private_Clean": 11756,
-      "Private_Dirty": 40180
-    },
-    {
-      "mode": "before-on",
-      "visit": "warm",
-      "rep": 0,
-      "phase": "tier turn drained",
-      "Rss": 72332,
-      "Private_Clean": 23744,
-      "Private_Dirty": 46320
-    },
-    {
-      "mode": "after",
-      "visit": "warm",
-      "rep": 0,
-      "phase": "top level",
-      "Rss": 66276,
-      "Private_Clean": 18716,
-      "Private_Dirty": 45344
-    },
-    {
-      "mode": "after",
-      "visit": "warm",
-      "rep": 0,
-      "phase": "tier turn drained",
-      "Rss": 74172,
-      "Private_Clean": 25420,
-      "Private_Dirty": 46536
-    },
-    {
-      "mode": "after-on",
-      "visit": "warm",
-      "rep": 0,
-      "phase": "top level",
-      "Rss": 64860,
-      "Private_Clean": 17792,
-      "Private_Dirty": 44828
-    },
-    {
-      "mode": "after-on",
-      "visit": "warm",
-      "rep": 0,
-      "phase": "tier turn drained",
-      "Rss": 73628,
-      "Private_Clean": 24600,
-      "Private_Dirty": 46788
-    },
-    {
-      "mode": "after-on",
-      "visit": "warm",
-      "rep": 1,
-      "phase": "top level",
-      "Rss": 65076,
-      "Private_Clean": 17892,
-      "Private_Dirty": 44920
-    },
-    {
-      "mode": "after-on",
-      "visit": "warm",
-      "rep": 1,
-      "phase": "tier turn drained",
-      "Rss": 73552,
-      "Private_Clean": 24700,
-      "Private_Dirty": 46588
-    },
-    {
-      "mode": "after",
-      "visit": "warm",
-      "rep": 1,
-      "phase": "top level",
-      "Rss": 64856,
-      "Private_Clean": 17800,
-      "Private_Dirty": 44820
-    },
-    {
-      "mode": "after",
-      "visit": "warm",
-      "rep": 1,
-      "phase": "tier turn drained",
-      "Rss": 73496,
-      "Private_Clean": 24664,
-      "Private_Dirty": 46596
-    },
-    {
-      "mode": "before-on",
-      "visit": "warm",
-      "rep": 1,
-      "phase": "top level",
-      "Rss": 64680,
-      "Private_Clean": 17416,
-      "Private_Dirty": 45016
-    },
-    {
-      "mode": "before-on",
-      "visit": "warm",
-      "rep": 1,
-      "phase": "tier turn drained",
-      "Rss": 72728,
-      "Private_Clean": 23696,
-      "Private_Dirty": 46784
-    },
-    {
-      "mode": "before",
-      "visit": "warm",
-      "rep": 1,
-      "phase": "top level",
-      "Rss": 71312,
-      "Private_Clean": 22636,
-      "Private_Dirty": 46380
-    },
-    {
-      "mode": "before",
-      "visit": "warm",
-      "rep": 1,
-      "phase": "tier turn drained",
-      "Rss": 72664,
-      "Private_Clean": 23460,
-      "Private_Dirty": 46908
-    },
-    {
-      "mode": "before",
-      "visit": "warm",
-      "rep": 2,
-      "phase": "top level",
-      "Rss": 65676,
-      "Private_Clean": 17472,
-      "Private_Dirty": 45952
-    },
-    {
-      "mode": "before",
-      "visit": "warm",
-      "rep": 2,
-      "phase": "tier turn drained",
-      "Rss": 72452,
-      "Private_Clean": 23536,
-      "Private_Dirty": 46664
-    },
-    {
-      "mode": "before-on",
-      "visit": "warm",
-      "rep": 2,
-      "phase": "top level",
-      "Rss": 65164,
-      "Private_Clean": 17576,
-      "Private_Dirty": 45308
-    },
-    {
-      "mode": "before-on",
-      "visit": "warm",
-      "rep": 2,
-      "phase": "tier turn drained",
-      "Rss": 69876,
-      "Private_Clean": 23632,
-      "Private_Dirty": 43964
-    },
-    {
-      "mode": "after",
-      "visit": "warm",
-      "rep": 2,
-      "phase": "top level",
-      "Rss": 61660,
-      "Private_Clean": 25856,
-      "Private_Dirty": 33568
-    },
-    {
-      "mode": "after",
-      "visit": "warm",
-      "rep": 2,
-      "phase": "tier turn drained",
-      "Rss": 71804,
-      "Private_Clean": 34324,
-      "Private_Dirty": 35236
-    },
-    {
-      "mode": "after-on",
-      "visit": "warm",
-      "rep": 2,
-      "phase": "top level",
-      "Rss": 65432,
-      "Private_Clean": 18316,
-      "Private_Dirty": 44872
-    },
-    {
-      "mode": "after-on",
-      "visit": "warm",
-      "rep": 2,
-      "phase": "tier turn drained",
-      "Rss": 74140,
-      "Private_Clean": 25168,
-      "Private_Dirty": 46728
-    }
-  ],
-  "excluded_private_page": "target/zoo-promotion/private.json shares executable inodes with concurrent processes; excluded from memory evidence",
-  "correctness": {
-    "whole_module": "8/8 default/unoptimized cases",
-    "threshold_2": "8 cases, 88 entries, 37 compilations; encode checked",
-    "independent_inf": "8 cases, no regressions or promotion; encode checked",
-    "eval_policy": "native callers/scopes/constructors/source/worker publication passed",
-    "note": "An initial libtest filter was before --; the wrapper instead ran all 22 ignored library tests (13 passed, 9 missing external-fixture/configuration failures), including conformance probes. That accidental run is excluded; focused commands put filters after --. No Test262 runner command was invoked."
-  },
-  "profiles": {
-    "period": 5000003,
-    "background_tier0_loop_self_percent": 11.34,
-    "sync_tier0_loop_self_percent": 2.85,
-    "map_redirect": "target/zoo-zlib/redirect.so redirects /tmp/perf-* to worktree; no /tmp scratch"
-  },
-  "scores": {
+  "historical_initial_opcode": {
     "head": "c20e752657d62d9bc1a63488629e7250ed383b24",
     "kind": "score",
     "binaries": {
@@ -3165,7 +5303,211 @@
         "name": "zlib",
         "tag": "run",
         "rep": 0
+      },
+      {
+        "binary": "after",
+        "policy": "eager",
+        "rss_kib": 249780,
+        "faults": 61710,
+        "user": 75.45,
+        "sys": 0.14,
+        "stdout": "zlib: 1995\n",
+        "scores": {
+          "zlib": 1995.0
+        },
+        "name": "zlib",
+        "tag": "run",
+        "rep": 0
+      },
+      {
+        "binary": "after",
+        "policy": "flag",
+        "rss_kib": 226756,
+        "faults": 67895,
+        "user": 65.01,
+        "sys": 0.17,
+        "stdout": "zlib: 2333\n",
+        "scores": {
+          "zlib": 2333.0
+        },
+        "name": "zlib",
+        "tag": "run",
+        "rep": 0
+      },
+      {
+        "binary": "quickjs",
+        "policy": "eager",
+        "rss_kib": 7192,
+        "faults": 1369,
+        "user": 69.22,
+        "sys": 0.0,
+        "stdout": "zlib: 2191\n",
+        "scores": {
+          "zlib": 2191.0
+        },
+        "name": "zlib",
+        "tag": "run",
+        "rep": 0
+      },
+      {
+        "binary": "quickjs",
+        "policy": "eager",
+        "rss_kib": 7136,
+        "faults": 1374,
+        "user": 72.8,
+        "sys": 0.01,
+        "stdout": "zlib: 1882\n",
+        "scores": {
+          "zlib": 1882.0
+        },
+        "name": "zlib",
+        "tag": "run",
+        "rep": 1
+      },
+      {
+        "binary": "after",
+        "policy": "flag",
+        "rss_kib": 226432,
+        "faults": 65092,
+        "user": 75.14,
+        "sys": 0.17,
+        "stdout": "zlib: 1812\n",
+        "scores": {
+          "zlib": 1812.0
+        },
+        "name": "zlib",
+        "tag": "run",
+        "rep": 1
+      },
+      {
+        "binary": "after",
+        "policy": "eager",
+        "rss_kib": 251640,
+        "faults": 62916,
+        "user": 70.43,
+        "sys": 0.15,
+        "stdout": "zlib: 2154\n",
+        "scores": {
+          "zlib": 2154.0
+        },
+        "name": "zlib",
+        "tag": "run",
+        "rep": 1
+      },
+      {
+        "binary": "before",
+        "policy": "flag",
+        "rss_kib": 225132,
+        "faults": 65012,
+        "user": 60.69,
+        "sys": 0.18,
+        "stdout": "zlib: 2502\n",
+        "scores": {
+          "zlib": 2502.0
+        },
+        "name": "zlib",
+        "tag": "run",
+        "rep": 1
+      },
+      {
+        "binary": "before",
+        "policy": "eager",
+        "rss_kib": 253812,
+        "faults": 61377,
+        "user": 67.8,
+        "sys": 0.11,
+        "stdout": "zlib: 2242\n",
+        "scores": {
+          "zlib": 2242.0
+        },
+        "name": "zlib",
+        "tag": "run",
+        "rep": 1
+      },
+      {
+        "binary": "before",
+        "policy": "eager",
+        "rss_kib": 252088,
+        "faults": 60805,
+        "user": 71.94,
+        "sys": 0.15,
+        "stdout": "zlib: 2108\n",
+        "scores": {
+          "zlib": 2108.0
+        },
+        "name": "zlib",
+        "tag": "run",
+        "rep": 2
+      },
+      {
+        "binary": "before",
+        "policy": "flag",
+        "rss_kib": 220672,
+        "faults": 64411,
+        "user": 64.35,
+        "sys": 0.15,
+        "stdout": "zlib: 2338\n",
+        "scores": {
+          "zlib": 2338.0
+        },
+        "name": "zlib",
+        "tag": "run",
+        "rep": 2
+      },
+      {
+        "binary": "after",
+        "policy": "eager",
+        "rss_kib": 252484,
+        "faults": 60144,
+        "user": 77.52,
+        "sys": 0.14,
+        "stdout": "zlib: 1876\n",
+        "scores": {
+          "zlib": 1876.0
+        },
+        "name": "zlib",
+        "tag": "run",
+        "rep": 2
+      },
+      {
+        "binary": "after",
+        "policy": "flag",
+        "rss_kib": 222744,
+        "faults": 65574,
+        "user": 104.16,
+        "sys": 0.23,
+        "stdout": "zlib: 889\n",
+        "scores": {
+          "zlib": 889.0
+        },
+        "name": "zlib",
+        "tag": "run",
+        "rep": 2
+      },
+      {
+        "binary": "quickjs",
+        "policy": "eager",
+        "rss_kib": 7172,
+        "faults": 1365,
+        "user": 72.25,
+        "sys": 0.01,
+        "stdout": "zlib: 1914\n",
+        "scores": {
+          "zlib": 1914.0
+        },
+        "name": "zlib",
+        "tag": "run",
+        "rep": 2
       }
-    ]
-  }
+    ],
+    "complete": true
+  },
+  "notes": [
+    "Runtime primed untimed per binary/configuration; cold retains runtime artifacts, warm also primes units.",
+    "Counts CPU24; deterministic/synchronous controls CPU25; scores CPU15 with both locks, shared host.",
+    "Standalone RSS CPU25 uses spawnrss; earlier GNU time outside perf stat includes collector memory and is excluded from process-memory conclusions.",
+    "Initial root score cohort is opcode 1b5c1748 before primitive Number reuse; do not pool with final f48ae340.",
+    "Cancelled queued CPU14 repeats when changing implementation; no timed samples used.",
+    "An initial wrapper filter before -- ran all ignored lib tests, including conformance probes: 13 passed, 9 missing-input/configuration failures. Excluded; all focused reruns pass. No Test262 runner command invoked."
+  ]
 }

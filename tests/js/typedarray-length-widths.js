@@ -13,6 +13,18 @@ for (var Kind of kinds) {
     var buffer = new ArrayBuffer(16 * width);
     length(new Kind(buffer, 2 * width, 4), 4, 'fixed ' + Kind.name);
     length(new Kind(buffer, 2 * width), 14, 'remaining ' + Kind.name);
+    var fixedBufferView = new Kind(buffer, 2 * width, 4);
+    if (typeof buffer.transfer === 'function') {
+        buffer.transfer();
+        length(fixedBufferView, 0, 'fixed buffer detached ' + Kind.name);
+    }
+    var largeBuffer = new ArrayBuffer(1 << 19);
+    var linearView = new Kind(largeBuffer, 2 * width, 4);
+    length(linearView, 4, 'small view of large buffer ' + Kind.name);
+    if (typeof largeBuffer.transfer === 'function') {
+        largeBuffer.transfer();
+        length(linearView, 0, 'large buffer detached ' + Kind.name);
+    }
     if (typeof buffer.resize === 'function') {
         buffer = new ArrayBuffer(16 * width, {maxByteLength: 32 * width});
         var fixed = new Kind(buffer, 2 * width, 4), tracking = new Kind(buffer, 2 * width);

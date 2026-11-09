@@ -8,6 +8,7 @@ function readZero(array) { return array[0] | 0; }
 function readNegativeZero(array) { return array[0] | -0; }
 var kinds = [Int8Array, Uint8Array, Uint8ClampedArray, Int16Array,
     Uint16Array, Int32Array, Uint32Array, Float32Array, Float64Array];
+if (typeof Float16Array === 'function') kinds.push(Float16Array);
 for (var k = 0; k < kinds.length; k++) {
     var a = new kinds[k](8);
     a[0] = 123; a[1] = -1; a[2] = 1.5; a[3] = NaN;
@@ -111,6 +112,11 @@ function throwsTypeError(object) {
 }
 check(throwsTypeError({0: 1n}), true, 'mixed BigInt');
 check(throwsTypeError(new BigInt64Array([1n])), true, 'BigInt typed array');
+check(readIndex(new BigInt64Array([1n]), 1), 0, 'BigInt out of bounds');
+var dataView = new DataView(new ArrayBuffer(8));
+dataView[0] = 31;
+check(readZero(dataView), 31, 'DataView ordinary indexed property');
+check(readIndex(dataView, 1), 0, 'DataView absent indexed property');
 check(throwsTypeError({0: Symbol('element')}), true, 'Symbol value');
 check(throwsTypeError(null), true, 'null receiver');
 order = '';
