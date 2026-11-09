@@ -70,6 +70,8 @@ const DISPATCHERS: [&str; 5] = [
 
 #[derive(Debug, Default)]
 pub(crate) struct Stats {
+    /// Self tail-call guards that compare code and scope (`code_guards`).
+    pub guards: usize,
     /// Functions whose closures are created marked.
     pub plain: usize,
     /// Sloppy marked functions that convert their own receiver.
@@ -173,8 +175,15 @@ impl Graph {
         let mut strictness_callers = vec![Vec::new(); functions.len()];
         let mut callers = vec![Vec::new(); functions.len()];
         let mut direct = vec![false; functions.len()];
-        for own in &facts {
+        for (caller, own) in facts.iter().enumerate() {
             for &callee in &own.callees {
+                // A self tail call (code_guards' own entry) gives its level
+                // back before it re-enters (`leave_before_returns`), so the
+                // body still counts one level per protocol call. A plain
+                // self `call` would count one the protocol does not.
+                if callee == caller && !calls_self(&functions[caller].body.borrow(), &format!("${}", functions[caller].name)) {
+                    continue;
+                }
                 direct[callee] = true;
             }
         }
@@ -447,6 +456,8 @@ pub(crate) fn mark(
     };
     let entries = table.functions.clone();
     let base = base.unwrap_or(0);
+    // Before the facts: a rewritten guard no longer reads current_function.
+    let guards = code_guards(module, &entries, base);
     if base == 0 {
         install_budget_helpers(module);
         // A runtime's (or a whole program's); its units import them.
@@ -470,7 +481,7 @@ pub(crate) fn mark(
             },
         );
     }
-    let mut stats = Stats::default();
+    let mut stats = Stats { guards, ..Stats::default() };
     // Code index -> strictness constants of its creation sites, and the
     // built-ins created by a runtime's install code: one walk.
     let mut sites: BTreeMap<i32, BTreeSet<i32>> = BTreeMap::new();
@@ -616,6 +627,120 @@ fn patch_saved(graph: &Graph, marks: &BTreeMap<i32, i32>, builtins: &BTreeMap<i3
 /// The marked functions a call through a name may reach directly: name id
 /// (the data offset of its UTF-16 text) -> code index and scalar body. A JS
 /// function `$f-N` is named `f`; only names with one such function count.
+/// A strict function's self tail calls (docs/test262-strict-self-tail-calls.md)
+/// go to its own entry when the callee is the running closure, which
+/// `fs_is_current_function` reads from the protocol's `current_function`.
+/// Reading it makes the function a protocol observer, so its closures were
+/// never marked plain and every call to them took the protocol, and only for
+/// a guard that most calls fail (`return o.m()`, `return h(x)`). The guard
+/// becomes `fs_is_same_code`: the callee is a Function with this function's
+/// code and this closure's scope. A closure is its code and its scope (and,
+/// for an arrow or a method, a receiver or home object: neither is a
+/// candidate, or reads the protocol anyway), so taking the own entry with
+/// `$parentScope` is the call of that callee. Returns the guards rewritten.
+fn code_guards(module: &mut WatModule, entries: &[Name], base: usize) -> usize {
+    // An entry's scalar body (call_arguments) has its code too.
+    let codes: HashMap<String, i32> = entries
+        .iter()
+        .enumerate()
+        .filter_map(|(index, name)| Some((name.as_str(), i32::try_from(index + base).ok()?)))
+        .flat_map(|(name, code)| {
+            [(name.to_owned(), code), (format!("$fs_scalar_body_{}", name.trim_start_matches('$')), code)]
+        })
+        .collect();
+    let relocatable = module.unit_table_base.is_some();
+    let mut count = 0;
+    for function in module.functions_mut() {
+        if !function.params.iter().any(|(name, _)| name.as_deref() == Some("$parentScope")) {
+            continue;
+        }
+        count += rewrite_guards(&mut function.body.borrow_mut(), &codes, relocatable);
+    }
+    if count > 0 && module.get_function(SAME_CODE.trim_start_matches('$')).is_none() {
+        use tarnik_ast::WasmType as T;
+        let mut f = tarnik_ast::WatFunction::new(SAME_CODE.trim_start_matches('$'));
+        f.add_param("$candidate", &T::Anyref);
+        f.add_param("$scope", &T::r#ref("$Scope"));
+        f.add_param("$code", &T::I32);
+        f.add_result(T::I32);
+        f.add_local_exact("$function", T::ref_null("$Function"));
+        f.set_body(vec![
+            W::local_get("$candidate"),
+            W::ref_test(T::r#ref("$Function")),
+            W::r#if(
+                vec![
+                    W::local_get("$candidate"),
+                    W::ref_cast(T::r#ref("$Function")),
+                    W::local_tee("$function"),
+                    W::struct_get("$Function", "$func"),
+                    W::local_get("$code"),
+                    W::I32Eq,
+                    W::r#if(
+                        vec![
+                            W::local_get("$function"),
+                            W::struct_get("$Function", "$scope"),
+                            W::local_get("$scope"),
+                            W::RefEq,
+                            W::Return,
+                        ],
+                        None,
+                    ),
+                ],
+                None,
+            ),
+            W::I32Const(0),
+        ]);
+        module.add_function(f);
+    }
+    count
+}
+
+const SAME_CODE: &str = "$fs_is_same_code";
+
+/// `call $fs_is_current_function` followed by the guard's `if`, whose
+/// self arm ends in a `return_call` of a table entry: compare code and scope.
+fn rewrite_guards(list: &mut Vec<W>, codes: &HashMap<String, i32>, relocatable: bool) -> usize {
+    let mut count = 0;
+    let mut i = 0;
+    while i < list.len() {
+        children(&list[i], |child| count += rewrite_guards(&mut child.borrow_mut(), codes, relocatable));
+        let code = match (&list[i], list.get(i + 1)) {
+            (W::Call(name), Some(W::If { then, .. })) if name == "$fs_is_current_function" => {
+                match then.borrow().last() {
+                    Some(W::ReturnCall(target)) => codes.get(target.as_str()).copied(),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        if let Some(code) = code {
+            let code = if relocatable { W::global_get(format!("$fs_unit_code_{code}")) } else { W::I32Const(code) };
+            list.splice(i..=i, [W::local_get("$parentScope"), code, W::call(SAME_CODE)]);
+            count += 1;
+            i += 3;
+            continue;
+        }
+        i += 1;
+    }
+    count
+}
+
+/// Whether `list` calls `name` other than by `return_call`, or names it in
+/// raw text (whose calls this cannot tell apart).
+fn calls_self(list: &[W], name: &str) -> bool {
+    list.iter().any(|w| {
+        (match w {
+            W::Call(callee) => callee == name,
+            W::Identifier(text) => text.contains(name),
+            _ => false,
+        }) || {
+            let mut found = false;
+            children(w, |block| found |= calls_self(&block.borrow(), name));
+            found
+        }
+    })
+}
+
 fn direct_targets(
     module: &WatModule,
     entries: &[tarnik_ast::Name],

@@ -256,6 +256,65 @@ fn change_params(function: &mut WatFunction) {
     function.params.push(meta);
 }
 
+/// A self tail call (oxc's strict self-tail path) builds the generic
+/// arguments: `local.get $parentScope`, the receiver, at most four plain
+/// operands, `array.new_fixed $JSArgs n`, `ref.null`, `return_call $self`.
+/// With `scalar`, rewrite each into the scalar body's own call (operands,
+/// `ref.null any` for the rest, `i32.const n`, the meta). Whether every self
+/// tail call in `list` has that form (and was rewritten).
+fn scalar_self_calls(list: &mut Vec<W>, function_name: &str, scalar: Option<&str>) -> bool {
+    let mut ok = true;
+    let mut i = 0;
+    while i < list.len() {
+        let mut nested = true;
+        match &list[i] {
+            W::Block { instructions, .. } | W::Loop { instructions, .. } => {
+                nested = scalar_self_calls(&mut instructions.borrow_mut(), function_name, scalar);
+            }
+            W::If { then, r#else } => {
+                nested = scalar_self_calls(&mut then.borrow_mut(), function_name, scalar)
+                    && r#else.as_ref().is_none_or(|arm| scalar_self_calls(&mut arm.borrow_mut(), function_name, scalar));
+            }
+            W::Try { try_block, catches, catch_all } => {
+                nested = scalar_self_calls(&mut try_block.borrow_mut(), function_name, scalar)
+                    && catches.iter().all(|(_, arm)| scalar_self_calls(&mut arm.borrow_mut(), function_name, scalar))
+                    && catch_all.as_ref().is_none_or(|arm| scalar_self_calls(&mut arm.borrow_mut(), function_name, scalar));
+            }
+            W::ReturnCall(target) if target == function_name => {
+                let count = match (i.checked_sub(2).map(|at| &list[at]), list.get(i - 1)) {
+                    (Some(W::ArrayNewFixed(ty, n)), Some(W::RefNull(_))) if ty == "$JSArgs" && usize::from(*n) <= WIDTH => usize::from(*n),
+                    _ => return false,
+                };
+                // The operands, the receiver and the scope: one push each.
+                let first = match i.checked_sub(2 + count + 2) {
+                    Some(first) => first,
+                    None => return false,
+                };
+                let single = |w: &W| matches!(w, W::LocalGet(_) | W::RefNull(_) | W::GlobalGet(_));
+                if !list[first..i - 2].iter().all(single) || !matches!(&list[first], W::LocalGet(scope) if scope == "$parentScope") {
+                    return false;
+                }
+                if let Some(scalar) = scalar {
+                    let mut call: Vec<W> = list[first..i - 2].to_vec();
+                    call.extend((count..WIDTH).map(|_| W::ref_null_any()));
+                    call.extend([W::i32_const(count as i32), W::ref_null_any(), W::ReturnCall(scalar.into())]);
+                    let added = call.len();
+                    list.splice(first..=i, call);
+                    i = first + added;
+                    continue;
+                }
+            }
+            _ => {}
+        }
+        ok &= nested;
+        if !ok {
+            return false;
+        }
+        i += 1;
+    }
+    ok
+}
+
 pub(crate) fn contains_self_return_call(body: &[W], function_name: &str) -> bool {
     body.iter().any(|instruction| match instruction {
         W::ReturnCall(target) => target == function_name,
@@ -308,8 +367,12 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>, program: Option
         let function = module.get_function(name).unwrap();
         // Direct self-tail calls require the function's generic JSFunc ABI so
         // return_call replaces the current frame instead of entering an
-        // adapter that adds another call frame.
-        if contains_self_return_call(&function.body.borrow(), name) {
+        // adapter that adds another call frame, unless each passes at most
+        // four plain arguments: the scalar body then calls itself
+        // (`scalar_self_calls`).
+        if contains_self_return_call(&function.body.borrow(), name)
+            && !scalar_self_calls(&mut function.body.borrow_mut().clone(), name, None)
+        {
             return Ok((
                 name.to_owned(),
                 function.params[2].0.clone().unwrap(),
@@ -377,6 +440,12 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>, program: Option
         let scalar_name = format!("fs_scalar_body_{}", scalar.name);
         scalar.name = scalar_name.clone().into();
         change_params(&mut scalar);
+        // A deep copy: the clone shares its instruction lists with the
+        // generic entry, whose body the adapter replaces below.
+        let mut body = scalar.body.borrow().iter().map(W::deep_clone).collect::<Vec<_>>();
+        if scalar_self_calls(&mut body, &name, Some(&format!("${scalar_name}"))) {
+            scalar.set_body(body);
+        }
         // Move the sole implementation to the scalar entry. The generic entry
         // now reads the first four elements (missing => undefined) and length.
         let relocatable=module.unit_table_base.is_some();
