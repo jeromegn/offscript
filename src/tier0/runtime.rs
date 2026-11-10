@@ -1112,6 +1112,19 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
     handlers.push("local.get $scope local.get $pc local.get $acc call $fs_tier0_init_cached".into());
     handlers.push("local.get $scope local.get $function_scope local.get $pc call $fs_tier0_read_slot local.set $acc".into());
     handlers.push("local.get $scope local.get $function_scope local.get $pc local.get $acc call $fs_tier0_write_slot".into());
+    // The function's own Scope, inline: a closure-creating function reading
+    // and writing its own variables. The marker sends both to the helper.
+    let var_slot = "local.get $pc i32.load16_u offset=7 i32.const 1 i32.shl i32.const 1 i32.add local.set $index
+         local.get $function_scope struct.get $Scope $entries local.get $index array.get $EntriesArray";
+    handlers.push(format!("{var_slot} local.tee $acc ref.test (ref i31)
+         if local.get $acc ref.cast (ref i31) i31.get_u i32.const 4 i32.eq
+           if local.get $scope local.get $function_scope local.get $pc call $fs_tier0_read_slot local.set $acc end
+         end"));
+    handlers.push(format!("{var_slot} ref.test (ref i31)
+         if (result i32) local.get $function_scope struct.get $Scope $entries local.get $index array.get $EntriesArray ref.cast (ref i31) i31.get_u i32.const 4 i32.eq
+         else i32.const 0 end
+         if local.get $scope local.get $function_scope local.get $pc local.get $acc call $fs_tier0_write_slot
+         else local.get $function_scope struct.get $Scope $entries local.get $index local.get $acc array.set $EntriesArray end"));
     let lengths = [
         1, 1, 1, 1, 1, 9, 3, 3, 1, 5, 7, 5 + crate::lookups::SITE_BYTES, 8, 3, 3, 3, 3, 3, 3, 1, 5, 5, 5, 5, 3, 3, 3, 3, 3, 3,
         3, 3, 3, 3, 3, 3, 3, 1, 1, 1, 1, 1, 5, 1, 1, 1, 9, 5, 5, 7, 5, 3, 7, 3, 7, 5, 3, 1, 7, 3,
@@ -1127,6 +1140,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         1, 5, 5, 5, 5, 7, 7, 5, 3, 5,
         5, 7, 1, 1, 1,
         9, 9, 10,
+        9, 9,
         9, 9,
     ];
     debug_assert_eq!(lengths.len(), handlers.len());

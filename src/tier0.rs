@@ -240,6 +240,8 @@ enum Op {
     InitCached,
     ReadSlot,
     WriteSlot,
+    ReadVarSlot,
+    WriteVarSlot,
 }
 
 struct LexicalBinding { key: u32, flags: u32, release: bool }
@@ -584,6 +586,7 @@ impl<'a> Emitter<'a, '_> {
                 .filter(|&slot| unique && slot < 0xFFFF && !(write && self.body.binding_flags[slot] & 1 != 0));
             match slot {
                 Some(slot) => {
+                    self.body.code[at] = if write { Op::WriteVarSlot } else { Op::ReadVarSlot } as u8;
                     self.body.code[at + 5..at + 7].copy_from_slice(&0xFFFFu16.to_le_bytes());
                     self.body.code[at + 7..at + 9].copy_from_slice(&(slot as u16).to_le_bytes());
                 }
