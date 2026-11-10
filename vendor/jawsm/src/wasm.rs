@@ -19378,6 +19378,10 @@ pub fn generate_module() -> WatModule {
                         return replaced;
                     }
                     // The replacement function runs only after every match is found.
+                    let record: RegExpRecord = fs_regexp_record_of(this) as RegExpRecord;
+                    if ref_test!(record.names, null) {
+                        return fs_regexp_replace_global_function(this, record, text, replace_value, unicode);
+                    }
                     results = fs_regexp_collect_global(this, text, unicode);
                     count = results.length;
                     collected = 1;
@@ -19449,6 +19453,73 @@ pub fn generate_module() -> WatModule {
                 } else if functional == 0 {
                     let discarded: RegexBuilder = fs_regex_builder(16);
                     fs_regex_get_substitution(discarded, matched, text, position, captures, named, replace_value);
+                }
+                k += 1;
+            }
+            if next_source < size { fs_regex_builder_append(builder, text, next_source, size); }
+            return fs_regex_builder_string(builder);
+        }
+
+        // The global, functional case of fs_regexp_replace_method for a
+        // RegExp without named groups whose exec is the builtin: the match
+        // arrays the general loop makes and reads back are unobservable
+        // (fresh arrays with own data properties), so keep each match's
+        // capture bounds instead and call the function from those. As
+        // there, every match is found (and lastIndex reset) before the
+        // first call. Without a match the input itself is the result.
+        fn fs_regexp_replace_global_function(regexp: anyref, record: RegExpRecord, text: anyref, replace_value: anyref, unicode: i32) -> anyref {
+            let size: i32 = fs_regex_string_length(text);
+            let sticky: i32 = (record.bits & 128) != 0;
+            let groups: i32 = record.groups;
+            let width: i32 = (groups + 1) * 2;
+            let bounds: I32Array = fs_empty_i32_array;
+            let count: i32 = 0;
+            let last_index: i32 = 0;
+            while last_index <= size {
+                if fs_regex_run(record, text, last_index, sticky) == 0 { break; }
+                if (count + 1) * width > len!(bounds) {
+                    let grown: I32Array = [0; (count + 4) * 2 * width];
+                    if count != 0 { array_copy(I32Array, I32Array, grown, 0, bounds, 0, count * width); }
+                    bounds = grown;
+                }
+                let base: i32 = count * width;
+                let g: i32 = 0;
+                while g < width {
+                    bounds[base + g] = fs_regex_capture(g);
+                    g += 1;
+                }
+                count += 1;
+                let start: i32 = bounds[base];
+                let end: i32 = bounds[base + 1];
+                if end == start { last_index = fs_regex_advance(text, end, unicode); }
+                else { last_index = end; }
+            }
+            fs_regexp_set_last_index(regexp, 0.0);
+            if count == 0 { return text; }
+            let builder: RegexBuilder = fs_regex_builder(size + 16);
+            let next_source: i32 = 0;
+            let k: i32 = 0;
+            while k < count {
+                let base: i32 = k * width;
+                let position: i32 = bounds[base];
+                let end: i32 = bounds[base + 1];
+                let call_arguments: JSArgs = [null; groups + 3];
+                call_arguments[0] = fs_indexed_slice(text, position, end, size);
+                let n: i32 = 1;
+                while n <= groups {
+                    let capture_start: i32 = bounds[base + n * 2];
+                    if capture_start >= 0 {
+                        call_arguments[n] = fs_indexed_slice(text, capture_start, bounds[base + n * 2 + 1], size);
+                    }
+                    n += 1;
+                }
+                call_arguments[groups + 1] = new_number(position as f64);
+                call_arguments[groups + 2] = text;
+                let replacement: anyref = fs_regex_to_string(call_function(replace_value, null, call_arguments, null));
+                if position >= next_source {
+                    fs_regex_builder_append(builder, text, next_source, position);
+                    fs_regex_builder_append(builder, replacement, 0, fs_regex_string_length(replacement));
+                    next_source = end;
                 }
                 k += 1;
             }
