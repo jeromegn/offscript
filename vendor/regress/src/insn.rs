@@ -19,6 +19,9 @@ pub const MAX_BYTE_SEQ_LENGTH: usize = 16;
 /// equivalence classes.
 pub const MAX_CHAR_SET_LENGTH: usize = 4;
 
+/// Ferroscript: an `Insn::Alt` without a guard.
+pub const NO_GUARD: u32 = u32::MAX;
+
 #[derive(Debug, Clone)]
 pub struct LoopFields {
     pub loop_id: LoopID,
@@ -82,6 +85,10 @@ pub enum Insn {
     /// If it fails to match, jump to secondary.
     Alt {
         secondary: JumpTarget,
+        /// Ferroscript: the unit the primary branch must read first (in the
+        /// match's direction), or NO_GUARD; any other unit goes straight to
+        /// the secondary branch without a backtrack entry.
+        guard: u32,
     },
 
     /// Enter a capture group.

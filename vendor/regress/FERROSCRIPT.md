@@ -72,3 +72,8 @@ program (docs/regexp-engine.md). Local changes:
 - The single-character loop helpers' `unreachable!` no longer formats the
   instruction with `{:?}`, which kept `Insn`'s derived Debug code in the
   engine (52 KB of the Wasm, 35 KB of native code).
+- `Insn::Alt` carries a guard: the unit its primary branch reads first when
+  that branch begins (after capture group starts) with a one-unit `Char`, or
+  with a `Units` outside a lookbehind (`emit::guard_alternatives`). Any other
+  unit at the position goes to the secondary branch without a backtrack
+  entry; acorn's keyword test `/^(?:break|case|...)$/` costs 34% less.

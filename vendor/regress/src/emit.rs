@@ -143,14 +143,14 @@ impl Emitter {
         // Iterate over all alternatives but the last.
         for cps in priors.iter() {
             // Start with an alt jumping to the next string.
-            let alt_idx = self.emit_insn_offset(Insn::Alt { secondary: 0 });
+            let alt_idx = self.emit_insn_offset(Insn::Alt { secondary: 0, guard: crate::insn::NO_GUARD });
             self.emit_code_point_sequence(cps, icase);
             // On success, jump past the remaining alternatives.
             // On failure, the Alt resumes at the next alternative.
             jump_fixups.push(self.emit_insn_offset(Insn::Jump { target: 0 }));
             let next = self.next_offset(); // where the next alternative starts
             match self.get_insn(alt_idx) {
-                Insn::Alt { secondary } => *secondary = next,
+                Insn::Alt { secondary, .. } => *secondary = next,
                 _ => unreachable!("Instruction should be Alt"),
             }
         }
@@ -270,7 +270,7 @@ impl Emitter {
                     let exit = self.next_offset();
                     // Fix up our jump targets.
                     match self.get_insn(alt_instruction_index) {
-                        Insn::Alt { secondary } => *secondary = right_branch_index,
+                        Insn::Alt { secondary, .. } => *secondary = right_branch_index,
                         _ => panic!("Should be an Alt instruction"),
                     }
                     match self.get_insn(jump_instruction_index) {
@@ -333,7 +333,7 @@ impl Emitter {
                     Node::Alt(left, right) => {
                         // Alternation is followed by the primary branch and has a jump to secondary
                         // branch. After primary branch, jump to the continuation.
-                        let alt_insn = self.emit_insn_offset(Insn::Alt { secondary: 0 });
+                        let alt_insn = self.emit_insn_offset(Insn::Alt { secondary: 0, guard: crate::insn::NO_GUARD });
                         stack.push(Emitter::NodeAltMiddle {
                             alt_instruction_index: alt_insn,
                             right_node: right,
@@ -493,6 +493,40 @@ impl Emitter {
     }
 }
 
+/// Ferroscript: give each alternation whose primary branch begins (after
+/// capture group starts) with a one-unit character a guard on that unit, so
+/// that a position where it cannot match skips the branch without pushing a
+/// backtrack entry. Units instructions guard only outside lookbehinds, where
+/// they would be read from their end.
+fn guard_alternatives(result: &mut CompiledRegex) {
+    let unicode = result.flags.unicode || result.flags.unicode_sets;
+    let mut lookbehind_ends: Vec<u32> = Vec::new();
+    for index in 0..result.insns.len() {
+        while lookbehind_ends.last().is_some_and(|&end| end as usize <= index) {
+            lookbehind_ends.pop();
+        }
+        if let Insn::Lookbehind { continuation, .. } = result.insns[index] {
+            lookbehind_ends.push(continuation);
+        }
+        if !matches!(result.insns[index], Insn::Alt { .. }) {
+            continue;
+        }
+        let mut first = index + 1;
+        while matches!(result.insns.get(first), Some(Insn::BeginCaptureGroup(_))) {
+            first += 1;
+        }
+        let unit = match result.insns.get(first) {
+            Some(&Insn::Char(c)) if c <= 0xFFFF && !(unicode && (0xD800..=0xDFFF).contains(&c)) => c,
+            #[cfg(feature = "utf16")]
+            Some(Insn::Units(units)) if lookbehind_ends.is_empty() => u32::from(units[0]),
+            _ => continue,
+        };
+        if let Insn::Alt { guard, .. } = &mut result.insns[index] {
+            *guard = unit;
+        }
+    }
+}
+
 /// Compile the given IR to a CompiledRegex.
 pub fn emit(n: &ir::Regex) -> CompiledRegex {
     let mut emitter = Emitter {
@@ -514,6 +548,7 @@ pub fn emit(n: &ir::Regex) -> CompiledRegex {
     };
     emitter.emit_node(&n.node);
     let mut result = emitter.result;
+    guard_alternatives(&mut result);
     // Populate group names, unless all are empty.
     debug_assert!(
         result.group_names.is_empty(),

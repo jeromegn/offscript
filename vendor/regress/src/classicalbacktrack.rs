@@ -961,7 +961,14 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                         }
                     }
 
-                    &Insn::Alt { secondary } => {
+                    &Insn::Alt { secondary, guard } => {
+                        if guard != crate::insn::NO_GUARD {
+                            let next = if Dir::FORWARD { input.peek_right(pos) } else { input.peek_left(pos) };
+                            if !next.is_some_and(|c| c.into() == guard) {
+                                ip = secondary as IP;
+                                continue 'nextinsn;
+                            }
+                        }
                         self.push_backtrack(BacktrackInsn::SetPosition {
                             ip: secondary as IP,
                             pos,
