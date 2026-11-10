@@ -49,19 +49,23 @@ struct CacheIndex {
 /// When an open batch is dispatched (docs/tier-up-batching.md). Requests that
 /// become hot close together share one module, so the fixed per-module costs
 /// (about 4.5 ms of frontend, 2 KB of helper Wasm and 0.4 ms of linking) are
-/// paid once. A batch is dispatched once `crossings` more hot-entry crossings
-/// have happened since it opened, once it holds `functions` functions or
-/// `bytes` source bytes, or at the end of the turn. Installation only matters
-/// at a function entry, and a pending function crosses once every 256 of its
-/// entries, so the first function of a batch runs at most `crossings` times
-/// 256 more interpreted entries. Counting crossings rather than time keeps a
-/// deterministic run's batches reproducible.
-/// `FERROSCRIPT_TIER_BATCH_WINDOW`, `_FUNCTIONS` and `_BYTES` override the
-/// defaults (16, 32, 32 KiB); a window of 0 and one function per batch is
-/// the previous policy.
+/// paid once. A batch is dispatched once enough hot-entry crossings have
+/// happened since it opened, once it holds `functions` functions or `bytes`
+/// source bytes, or at the end of the turn; while every worker is busy it
+/// keeps growing. With managed workers that run beside the guest the window
+/// is `idle_crossings`, short: it gathers a burst of requests without
+/// delaying an idle worker. Deterministic tier-up compiles at the next safe
+/// point while the guest waits, so nothing coalesces behind a running
+/// compile; there the window is `crossings`. A pending function crosses
+/// once every 256 of its entries, so the first function of a batch runs at
+/// most the window times 256 more interpreted entries. Counting crossings
+/// rather than time keeps a deterministic run's batches reproducible.
+/// `FERROSCRIPT_TIER_BATCH_WINDOW`, `_IDLE_WINDOW`, `_FUNCTIONS` and `_BYTES`
+/// override the defaults (16, 2, 32, 32 KiB).
 #[derive(Clone, Copy)]
 struct Window {
     crossings: u64,
+    idle_crossings: u64,
     functions: usize,
     bytes: usize,
 }
@@ -74,6 +78,7 @@ impl Window {
                 .and_then(|value| value.parse::<usize>().ok()).unwrap_or(default);
             Window {
                 crossings: read("FERROSCRIPT_TIER_BATCH_WINDOW", 16) as u64,
+                idle_crossings: read("FERROSCRIPT_TIER_BATCH_IDLE_WINDOW", 2) as u64,
                 functions: read("FERROSCRIPT_TIER_BATCH_FUNCTIONS", 32).max(1),
                 bytes: read("FERROSCRIPT_TIER_BATCH_BYTES", 32 << 10).max(1),
             }
@@ -82,8 +87,11 @@ impl Window {
     fn full(&self, pending: &Pending) -> bool {
         pending.batches.len() >= self.functions || pending.bytes >= self.bytes
     }
-    fn ready(&self, pending: &Pending, crossings: u64) -> bool {
-        pending.cached || self.full(pending) || crossings.saturating_sub(pending.opened) >= self.crossings
+    fn crossings(&self, queue: &Queue) -> u64 {
+        if queue.deterministic { self.crossings } else { self.idle_crossings }
+    }
+    fn ready(&self, pending: &Pending, queue: &Queue) -> bool {
+        pending.cached || self.full(pending) || queue.crossings.saturating_sub(pending.opened) >= self.crossings(queue)
     }
 }
 
@@ -92,6 +100,8 @@ pub(super) struct Queue {
     serial: u64,
     /// Hot-entry crossings so far (new and pending functions alike).
     crossings: u64,
+    /// Managed workers compile at the next safe point while the guest waits.
+    deterministic: bool,
     acknowledge: wasmtime::Func,
     pending: Vec<Pending>,
     totals: TierUpTotals,
@@ -283,6 +293,7 @@ pub fn enable_background_tier_up<T: crate::embedding::Host>(
         limit,
         serial: 0,
         crossings: 0,
+        deterministic: false,
         caches: Default::default(),
         stable_names: None,
         acknowledge,
@@ -496,7 +507,7 @@ pub fn take_tier_up_requests<T: crate::embedding::Host>(
 /// all of them when `finish`, otherwise those whose window has closed.
 fn dispatchable(queue: &Queue, finish: bool) -> impl Fn(&Pending) -> bool + '_ {
     let window = Window::get();
-    move |pending: &Pending| !pending.dispatched && (finish || window.ready(pending, queue.crossings))
+    move |pending: &Pending| !pending.dispatched && (finish || window.ready(pending, queue))
 }
 
 fn take_requests<T: crate::embedding::Host>(
@@ -698,10 +709,11 @@ pub fn install_tier_up<T: crate::embedding::Host>(
         if !validate_native_names(&mut store, runtime, memory, std::iter::empty(), dependencies)? {
             let queue = store.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().background.as_mut().unwrap();
             let crossings = queue.crossings;
+            let window = Window::get().crossings(queue);
             if let Some(pending) = queue.pending.iter_mut().find(|p| p.ticket == compiled.ticket) {
                 pending.cached = false;
                 pending.dispatched = false;
-                pending.opened = crossings.saturating_sub(Window::get().crossings);
+                pending.opened = crossings.saturating_sub(window);
             }
             if tier_stats() { eprintln!("ferroscript-tier-up-cached: {{\"ticket\":{},\"stale\":true}}", compiled.ticket.serial); }
             return Ok(false);

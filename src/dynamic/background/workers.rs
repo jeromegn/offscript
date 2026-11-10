@@ -52,6 +52,7 @@ pub fn enable_background_tier_up_workers<T: crate::embedding::Host>(
     }
     let threads = if deterministic { 1 } else { threads.min(limit) };
     let engine = store.engine().clone();
+    store.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().background.as_mut().unwrap().deterministic = deterministic;
     store
         .data_mut()
         .ferroscript_mut()

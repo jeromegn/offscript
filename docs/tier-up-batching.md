@@ -69,8 +69,30 @@ before. Requests arriving while it compiles open the next batch. The window
 is counted in crossings, not time, so a deterministic run's batches are
 reproducible, and its cost is bounded: the first function of a batch runs
 at most 16 × 256 more interpreted entries, and the polls stop as soon as it
-is installed. `FERROSCRIPT_TIER_BATCH_WINDOW`, `_FUNCTIONS` and `_BYTES`
-override the defaults; `WINDOW=0 FUNCTIONS=1` is the previous policy.
+is installed. `FERROSCRIPT_TIER_BATCH_WINDOW`, `_IDLE_WINDOW`, `_FUNCTIONS`
+and `_BYTES` override the defaults; `WINDOW=0 IDLE_WINDOW=0` dispatches at
+once, as before, with batches capped at 32 functions.
+
+Workers that run beside the guest (the CLI's default) use a 2-crossing
+window instead, which gathers a burst of simultaneous requests without
+holding back an idle worker; requests arriving while every worker is busy
+still coalesce, as they did before. Deterministic tier-up compiles at the
+next safe point while the guest waits, so nothing coalesces behind a running
+compile; it keeps the 16-crossing window. Time from a batch's first request
+to its installation, first batch, five non-deterministic runs (ms):
+
+| idle window | app-vdom ×1 | tooling-acorn ×1 |
+| --- | --- | --- |
+| 0 (dispatch at once) | 33 36 37 49 52 | 19 22 19 26 21 |
+| 2 (default) | 26 22 21 21 22 | 20 23 20 22 38 |
+| 16 | 74 65 69 65 31 | 81 85 34 35 75 |
+
+Guest-thread CPU of the bursts does not separate these settings: repeated
+runs of one unchanged binary differ by up to 25% (two copies of the c5799739
+binary on app-vdom ×1: 87 and 108 ms). Medians of nine interleaved runs
+(guest / worker ms): app-vdom ×2 base 204 / 228, window 2 225 / 212,
+window 16 220 / 198; tooling-acorn ×1 734 / 566, 721 / 508, 753 / 479;
+app-objects ×2 130 / 141, 129 / 136, 122 / 116.
 
 The CLI no longer drains pending tier-up work after a page's last turn
 (`host.rs`): nothing runs on that store afterwards, so that compile and its
