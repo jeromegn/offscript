@@ -5189,18 +5189,15 @@ pub fn generate_module() -> WatModule {
                         let part: String = item as String;
                         part_length = part.length;
                         let part_data: anyref = part.data;
-                        if ref_test!(part_data, StringBytes) && part_length <= 16 {
-                            let part_bytes: StringBytes = part_data as StringBytes;
-                            let from: i32 = part.info & 536870911;
-                            let j: i32 = 0;
-                            while j < part_length {
-                                out_bytes[at + j] = part_bytes[from + j];
-                                j += 1;
-                            }
+                        if ref_test!(part_data, StringBytes) {
+                            fs_bytes_put(out_bytes, at, part_data as StringBytes, part.info & 536870911, part_length);
                             copied = 1;
                         }
                     } else {
-                        part_length = (item as StaticString).length;
+                        let literal: StaticString = item as StaticString;
+                        part_length = literal.length;
+                        fs_memory_put(out_bytes, at, literal.offset, part_length);
+                        copied = 1;
                     }
                     if copied == 0 { fs_string_write(output, at, item, 0, part_length); }
                     at += part_length;
@@ -21210,9 +21207,32 @@ pub fn generate_module() -> WatModule {
             let output: anyref = fs_string_alloc(total, kind == 2);
             let at: i32 = 0;
             i = 0;
+            if kind == 2 {
+                while i < count {
+                    let length: i32 = fs_regex_string_length(parts[i]);
+                    fs_string_write(output, at, parts[i], 0, length);
+                    at += length;
+                    i += 1;
+                }
+                return fs_string_wrap(output, total, 0);
+            }
+            // One-byte output: one-byte parts and literals are copied
+            // without fs_string_write's dispatch.
+            let out_bytes: StringBytes = output as StringBytes;
             while i < count {
-                let length: i32 = fs_regex_string_length(parts[i]);
-                fs_string_write(output, at, parts[i], 0, length);
+                let part: anyref = parts[i];
+                let length: i32 = 0;
+                if ref_test!(part, String) {
+                    let text: String = part as String;
+                    length = text.length;
+                    let data: anyref = text.data;
+                    if ref_test!(data, StringBytes) { fs_bytes_put(out_bytes, at, data as StringBytes, text.info & FS_STRING_START, length); }
+                    else { fs_string_write(output, at, part, 0, length); }
+                } else {
+                    let literal: StaticString = part as StaticString;
+                    length = literal.length;
+                    fs_memory_put(out_bytes, at, literal.offset, length);
+                }
                 at += length;
                 i += 1;
             }
