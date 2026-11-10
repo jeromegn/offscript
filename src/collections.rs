@@ -179,10 +179,9 @@ pub fn install(translator: &mut WasmTranslator) -> Result<()> {
     // everything else by identity. Deleted entries hold 3i31, which matches
     // no key. Tables of up to 7 entries have no index and are scanned.
     let matches = r#"
+          local.get $candidate ref.cast (ref null eq) local.get $same ref.eq if local.get $i return end
           i32.const 0 local.set $m
-          local.get $class i32.eqz if
-            local.get $candidate ref.cast (ref null eq) local.get $same ref.eq local.set $m
-          else
+          local.get $class if
             local.get $class i32.const 1 i32.eq if
               local.get $candidate ref.test (ref $Number) if
                 local.get $candidate ref.cast (ref $Number) struct.get $Number $value local.tee $value
@@ -191,8 +190,12 @@ pub fn install(translator: &mut WasmTranslator) -> Result<()> {
               end
             else
               local.get $class i32.const 2 i32.eq if
-                local.get $candidate ref.test (ref $String) local.get $candidate ref.test (ref $StaticString) i32.or if
-                  local.get $candidate local.get $key call $strict_equal i31.get_s local.set $m
+                local.get $candidate ref.test (ref $String) local.get $key ref.test (ref $String) i32.and if
+                  local.get $candidate ref.cast (ref $String) local.get $key ref.cast (ref $String) call $fs_string_equals local.set $m
+                else
+                  local.get $candidate ref.test (ref $StaticString) local.get $candidate ref.test (ref $String) i32.or if
+                    local.get $candidate local.get $key call $strict_equal i31.get_s local.set $m
+                  end
                 end
               else
                 local.get $candidate ref.test (ref $BigInt) if
@@ -232,6 +235,7 @@ pub fn install(translator: &mut WasmTranslator) -> Result<()> {
       local.get $table struct.get $CollectionTable $entries local.set $entries
       local.get $table struct.get $CollectionTable $index local.set $index
       i32.const 2 local.get $table struct.get $CollectionTable $flags i32.const 1 i32.and i32.sub local.set $stride
+      local.get $key ref.cast (ref null eq) local.set $same
       local.get $key ref.test (ref $Number) if
         i32.const 1 local.set $class
         local.get $key ref.cast (ref $Number) struct.get $Number $value local.tee $number
@@ -242,8 +246,6 @@ pub fn install(translator: &mut WasmTranslator) -> Result<()> {
         else
           local.get $key ref.test (ref $BigInt) if
             i32.const 3 local.set $class
-          else
-            local.get $key ref.cast (ref null eq) local.set $same
           end
         end
       end
@@ -257,7 +259,7 @@ pub fn install(translator: &mut WasmTranslator) -> Result<()> {
         end end
         i32.const -1 return
       end
-      local.get $index array.len local.get $entries array.len local.get $stride i32.div_u i32.sub local.set $buckets
+      local.get $index array.len local.get $entries array.len local.get $stride i32.const 1 i32.sub i32.shr_u i32.sub local.set $buckets
       local.get $index local.get $hash local.get $buckets i32.const 1 i32.sub i32.and array.get $I32Array local.set $i
       block $chain_end loop $chain
         local.get $i i32.const 0 i32.lt_s br_if $chain_end
