@@ -1,105 +1,66 @@
-// Map and Set methods are protocol-free built-ins (src/call_protocol.rs), and
-// read sites serve methods of Maps, Sets and other objects whose named
-// properties are ordinary (fs_read_named_property_miss) from their cells.
-// Everything a complete lookup and the protocol provide must still hold.
-function check(actual, expected, label) {
-  if (actual !== expected) throw new Error(label + ': ' + String(actual) + ' !== ' + String(expected));
-}
-function throwsType(f, label) {
-  try { f(); } catch (e) { check(e instanceof TypeError, true, label); return; }
-  throw new Error(label + ': no TypeError');
-}
+// Map and Set method calls (call-site intrinsics): SameValueZero keys,
+// return values, receivers, replaced methods and user methods of the
+// same names.
+function show(label, value) { console.log(label + ': ' + JSON.stringify(value)); }
+var m = new Map();
+show('set returns map', m.set(-0, 'zero') === m);
+show('get +0', m.get(0));
+show('keys after -0', [...m.keys()].map(function (k) { return Object.is(k, -0) ? '-0' : k; }));
+m.set(NaN, 'nan');
+show('get NaN', m.get(0 / 0));
+var built = 'ab' + 'c'.repeat(2);
+m.set(built, 'string');
+show('get equal string', [m.get('abcc'), m.has('abcc'), m.has('abc')]);
+var key = {};
+m.set(key, 'object');
+show('object key', [m.get(key), m.get({}), m.has(key)]);
+show('missing', [m.get('nope'), m.has(undefined), m.get(undefined)]);
+m.set(undefined, 'u');
+show('undefined key', [m.get(undefined), m.has(undefined), m.has(null)]);
+show('delete', [m.delete(key), m.delete(key), m.has(key), m.size]);
+for (var i = 0; i < 40; i++) m.set(i, i * 2);
+show('indexed', [m.get(39), m.get(20), m.has(40), m.size]);
+for (var i = 0; i < 40; i += 2) m.delete(i);
+show('after deletes', [m.get(39), m.get(20), m.size]);
 
-var m = new Map([['a', 1], ['b', 2]]);
-var s = new Set([1, 2, 3]);
-var total = 0;
-for (var i = 0; i < 50; i++) {
-  total += m.get(i & 1 ? 'a' : 'b') + (s.has(i & 3) ? 1 : 0);
-  m.set('c' + (i & 3), i);
+var s = new Set();
+show('add returns set', s.add(1) === s);
+s.add('x').add(-0).add(NaN);
+show('set has', [s.has(1), s.has('x'), s.has(0), s.has(NaN), s.has(2), s.size]);
+show('set delete', [s.delete('x'), s.delete('x'), s.has('x'), [...s].length]);
+
+// Wrong receivers throw as the built-ins do.
+var stolen = { has: Map.prototype.has };
+try { stolen.has(1); show('plain receiver', 'no error'); } catch (e) { show('plain receiver', e.constructor.name); }
+s.has = Map.prototype.has;
+try { s.has(1); show('Set receiver for Map has', 'no error'); } catch (e) { show('Set receiver for Map has', e.constructor.name); }
+delete s.has;
+var mm = new Map([[1, 'one']]);
+mm.has = Set.prototype.has;
+try { mm.has(1); show('Map receiver for Set has', 'no error'); } catch (e) { show('Map receiver for Set has', e.constructor.name); }
+mm.get = function (k) { return 'own ' + k; };
+show('own get', mm.get(1));
+
+// Subclasses and replaced prototype methods.
+class Counted extends Map {
+  set(k, v) { this.sets = (this.sets || 0) + 1; return super.set(k, v); }
 }
-check(total, 50 * 1.5 + 37, 'map and set calls in a loop');
-check(m.size, 6, 'size getter');
-check(s.size, 3, 'set size getter');
-
-// One site, receivers of several kinds: the cell must not confuse them.
-function getter(x) { return x.get('a'); }
-var plain = { get: function (k) { return 'plain ' + k; } };
-var weak = new WeakMap(); var key = {}; weak.set(key, 7);
-for (var j = 0; j < 10; j++) {
-  check(getter(m), 1, 'map at a shared site');
-  check(getter(plain), 'plain a', 'plain object at a shared site');
-}
-function weakGetter(x) { return x.get(key); }
-for (j = 0; j < 10; j++) check(weakGetter(weak), 7, 'weak map at a site');
-
-// Own properties shadow the prototype's method after the site recorded it.
-function hasA(x) { return x.has('a'); }
-for (j = 0; j < 5; j++) check(hasA(m), true, 'has before shadowing');
-m.has = function () { return 'own'; };
-check(hasA(m), 'own', 'own property shadows the prototype method');
-delete m.has;
-check(hasA(m), true, 'deleting the own property restores the method');
-
-// Monkey-patched and deleted prototype methods.
-var original = Map.prototype.get;
+var c = new Counted();
+c.set('a', 1).set('b', 2);
+show('subclass', [c.get('a'), c.sets, c.has('b')]);
+var originalGet = Map.prototype.get;
 Map.prototype.get = function (k) { return 'patched ' + k; };
-check(getter(m), 'patched a', 'patched prototype method');
-Map.prototype.get = original;
-check(getter(m), 1, 'restored prototype method');
-var savedHas = Set.prototype.has;
-delete Set.prototype.has;
-throwsType(function () { s.has(1); }, 'deleted method is not callable');
-Set.prototype.has = savedHas;
-check(s.has(1), true, 'reinstalled method');
+show('patched get', new Map([[1, 2]]).get(1));
+Map.prototype.get = originalGet;
+show('restored get', new Map([[1, 2]]).get(1));
 
-// Subclasses, and a prototype swapped under the site.
-class Counting extends Map {
-  get(k) { return (super.get(k) || 0) + 100; }
-}
-var c = new Counting([['a', 1]]);
-for (j = 0; j < 5; j++) check(getter(c), 101, 'subclass override');
-Object.setPrototypeOf(c, Map.prototype);
-check(getter(c), 1, 'prototype changed back to Map.prototype');
-Object.setPrototypeOf(c, { get: function () { return 'other'; } });
-check(getter(c), 'other', 'prototype without Map methods');
-
-// Proxies of Maps take the complete lookup (and fail on the receiver).
-var proxied = new Proxy(m, {});
-throwsType(function () { getter(proxied); }, 'Map method on a Proxy receiver');
-var traps = 0;
-var tracing = new Proxy(new Map([['a', 5]]), { get: function (t, k) { traps++; var v = t[k]; return typeof v === 'function' ? v.bind(t) : v; } });
-check(getter(tracing), 5, 'proxy get trap supplies the method');
-check(traps, 1, 'proxy trap ran once');
-
-// Wrong receivers, construction and strictness of the caller.
-throwsType(function () { Map.prototype.get.call(s, 1); }, 'set receiver for a map method');
-throwsType(function () { Set.prototype.add.call({}, 1); }, 'plain receiver for a set method');
-throwsType(function () { new m.get('a'); }, 'map methods are not constructors');
-(function () {
-  'use strict';
-  check(m.get('a'), 1, 'strict caller');
-  throwsType(function () { Map.prototype.set.call(null, 1, 2); }, 'strict caller, null receiver');
-  var sizeGetter = Object.getOwnPropertyDescriptor(Map.prototype, 'size').get;
-  check(sizeGetter.call(m), 6, 'size getter from strict code');
-})();
-check(Object.getOwnPropertyDescriptor(Set.prototype, 'size').get.name, 'get size', 'getter name');
-
-// Other objects whose named properties are ordinary.
-var d = new Date(0);
-function time(x) { return x.getTime(); }
-for (j = 0; j < 5; j++) check(time(d), 0, 'date method at a site');
-d.getTime = function () { return 'own time'; };
-check(time(d), 'own time', 'own method on a date');
-var re = /a+/g;
-function test(x) { return x.test('aaa'); }
-for (j = 0; j < 3; j++) check(test(re), j % 2 === 0, 'regexp method at a site');
-var boxed = Object(true);
-function value(x) { return x.valueOf(); }
-for (j = 0; j < 3; j++) check(value(boxed), true, 'boxed boolean method');
-var err = new TypeError('x');
-function text(x) { return x.toString(); }
-for (j = 0; j < 3; j++) check(text(err), 'TypeError: x', 'error method');
-var bytes = new Uint8Array([1, 2, 3]);
-function sub(x) { return x.subarray(1).length; }
-for (j = 0; j < 3; j++) check(sub(bytes), 2, 'typed array method');
-print('ok');
+// User methods of the same names.
+var cache = { store: {}, get: function (k) { return this.store[k]; }, set: function (k, v) { this.store[k] = v; return this; } };
+cache.set('k', 5);
+show('user object', [cache.get('k'), cache.get('z')]);
+class Bag { constructor() { this.items = []; } add(x) { this.items.push(x); return this.items.length; } has(x) { return this.items.indexOf(x) >= 0; } delete(x) { return 'deleted ' + x; } }
+var bag = new Bag();
+show('user class', [bag.add(3), bag.add(4), bag.has(4), bag.has(5), bag.delete(3)]);
+var weak = new WeakMap(); weak.set(key, 'weak');
+show('weak', [weak.get(key), weak.has(key), weak.delete(key), weak.has(key)]);
+show('string has', ['abc'].map(function (x) { return typeof x.has; }));

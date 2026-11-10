@@ -632,6 +632,18 @@ pub fn generate_module() -> WatModule {
             next_index: mut f64,
             kind: i32,
         }
+        // The cells fs_array_iteration_intact checks (fs_array_iteration_pin).
+        struct ArrayIterationPins {
+            prototype: Object,
+            entry: SymPropertyMapEntry,
+            entry_index: i32,
+            cell: Property,
+            values: Function,
+            iterator_prototype: Object,
+            next_cell: Property,
+            next_index: i32,
+            next: Function,
+        }
 
         // Arguments keep a private snapshot of the call buffer until an
         // operation needs ordinary descriptors. The wrapper remains the same
@@ -1179,6 +1191,15 @@ pub fn generate_module() -> WatModule {
         static mut global_array_iterator_prototype: Nullable<Object> = null;
         static mut global_array_values: Nullable<Function> = null;
         static mut global_array_iterator_next: Nullable<Function> = null;
+        // Array iteration protector (fs_array_iteration_intact): this realm's
+        // pinned cells, created on first use; fs_array_iteration_off is set
+        // for good once a pinned cell changed or could not be pinned.
+        static mut fs_array_iteration_pins: Nullable<ArrayIterationPins> = null;
+        static mut fs_array_iteration_off: i32 = 0;
+        // The %ArrayIteratorPrototype% whose chain was last found to lack
+        // "return", and the watch epoch then (fs_array_iterator_lacks_return).
+        static mut fs_array_return_checked: Nullable<Object> = null;
+        static mut fs_array_return_epoch: i32 = 0;
         static mut global_iterator_prototype: Nullable<Object> = null;
         static mut global_iterator_helper_prototype: Nullable<Object> = null;
         static mut global_wrap_for_valid_iterator_prototype: Nullable<Object> = null;
@@ -8653,6 +8674,9 @@ pub fn generate_module() -> WatModule {
             if is_null_or_undefined(target) {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Value is not iterable")));
             }
+            if ref_test!(target, Array) {
+                if fs_array_iterates_plainly(target as Array) { return fs_array_iterator(target, 1); }
+            }
             let iterator_func: anyref = get_property_value_sym(target, symbol_iterator as Symbol);
             if !ref_test!(iterator_func, Function) {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Iterator method is not callable")));
@@ -8671,7 +8695,164 @@ pub fn generate_module() -> WatModule {
         // GetIteratorFromMethod retrieves next once; callability is checked
         // only when the iteration step calls the cached value.
         fn get_iterator_next_method(iterator: anyref) -> anyref {
+            // An Array iterator without own string-keyed properties, whose
+            // prototype is this realm's %ArrayIteratorPrototype%: while the
+            // protector holds, Get(iterator, "next") reads its pinned cell.
+            if ref_test!(iterator, Object) {
+                let object: Object = iterator as Object;
+                if object.size == 0 && ref_test!(object.value, ArrayIteratorRecord) && ref_test!(object.own_prototype, Object) {
+                    if !ref_test!(global_array_iterator_prototype, null) {
+                        if (object.own_prototype as Object) == (global_array_iterator_prototype as Object) {
+                            if fs_array_iteration_intact() { return global_array_iterator_next; }
+                        }
+                    }
+                }
+            }
             return get_property_value(iterator, data!("next"));
+        }
+
+        // Whether GetIterator(array) is CreateArrayIterator(array, values)
+        // and its next is the intrinsic, without running guest code: the
+        // Array has no own non-index properties, so no own @@iterator; its
+        // prototype is this realm's Array.prototype; and the protector holds.
+        fn fs_array_iterates_plainly(array: Array) -> i32 {
+            if !ref_test!(array.properties, null) || !ref_test!(array.own_prototype, Object) { return 0; }
+            if ref_test!(global_array_prototype, null) { return 0; }
+            if !((array.own_prototype as Object) == (global_array_prototype as Object)) { return 0; }
+            return fs_array_iteration_intact();
+        }
+
+        // The array iteration protector: 1 while this realm's
+        // %Array.prototype%[@@iterator] is still the pinned data property
+        // holding %Array.prototype.values% and %ArrayIteratorPrototype%.next
+        // the pinned one holding the intrinsic next. Each cell is checked to
+        // be the same record at the same index of its map, so a write,
+        // redefinition or deletion is seen; a change turns the protector off
+        // for good (a program that patches Array iteration takes the general
+        // path from then on). The realm's Array.prototype must be the pinned
+        // one: each realm has its own pins.
+        fn fs_array_iteration_intact() -> i32 {
+            let pinned: Nullable<ArrayIterationPins> = fs_array_iteration_pins;
+            if ref_test!(pinned, null) {
+                if fs_array_iteration_off != 0 { return 0; }
+                return fs_array_iteration_pin();
+            }
+            let pins: ArrayIterationPins = pinned as ArrayIterationPins;
+            if ref_test!(global_array_prototype, null) { return 0; }
+            if !((global_array_prototype as Object) == pins.prototype) { return 0; }
+            let interner: Nullable<Interner> = fs_map_interner(pins.prototype);
+            if !ref_test!(interner, null) {
+                let cold: Interner = interner as Interner;
+                if pins.entry_index < cold.sym_size {
+                    let pinned_symbols: SymPropertyEntriesArray = cold.sym_entries;
+                    let entry: Nullable<SymPropertyMapEntry> = pinned_symbols[pins.entry_index];
+                    if !ref_test!(entry, null) {
+                        let pinned_entry: SymPropertyMapEntry = pins.entry;
+                        let pinned_cell: Property = pins.cell;
+                        if (entry as SymPropertyMapEntry) == pinned_entry && pinned_entry.value == pinned_cell {
+                            let values: anyref = pinned_cell.value;
+                            if ref_test!(values, Function) {
+                                if (values as Function) == pins.values {
+                                    let map: PropertyMap = pins.iterator_prototype;
+                                    if pins.next_index < map.size && ref_test!(map.shape, null) {
+                                        let entries: PropertyEntriesArray = map.entries;
+                                        let next_entry: Nullable<Property> = entries[pins.next_index];
+                                        if !ref_test!(next_entry, null) {
+                                            let next_cell: Property = pins.next_cell;
+                                            if (next_entry as Property) == next_cell {
+                                                let next: anyref = next_cell.value;
+                                                if ref_test!(next, Function) {
+                                                    if (next as Function) == pins.next { return 1; }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            fs_array_iteration_pins = null;
+            fs_array_iteration_off = 1;
+            return 0;
+        }
+
+        // Whether GetMethod(iterator, "return") is undefined without running
+        // guest code, for an Array iterator without own string-keyed
+        // properties whose prototype is this realm's %ArrayIteratorPrototype%:
+        // a plain chain from there that lacks "return" in the watch epoch
+        // when it was last verified. Every map on the chain is watched, so
+        // adding or deleting a key on one of them, or changing a prototype,
+        // starts a new epoch and the next close verifies the chain again.
+        fn fs_array_iterator_lacks_return(object: Object) -> i32 {
+            if object.size != 0 || !ref_test!(object.value, ArrayIteratorRecord) { return 0; }
+            if fs_watch_epoch <= 0 || ref_test!(global_array_iterator_prototype, null) || !ref_test!(object.own_prototype, Object) { return 0; }
+            let prototype: Object = global_array_iterator_prototype as Object;
+            if !((object.own_prototype as Object) == prototype) { return 0; }
+            if fs_array_return_epoch == fs_watch_epoch && !ref_test!(fs_array_return_checked, null) {
+                if (fs_array_return_checked as Object) == prototype { return 1; }
+            }
+            if !fs_plain_chain_lacks(prototype, data!("return")) { return 0; }
+            let current: anyref = prototype;
+            while !ref_test!(current, null) {
+                if fs_watch_map(current as Object) == 0 { return 0; }
+                current = (current as Object).own_prototype;
+            }
+            fs_array_return_checked = prototype;
+            fs_array_return_epoch = fs_watch_epoch;
+            return 1;
+        }
+
+        // Pin this realm's cells, once: %ArrayIteratorPrototype% becomes an
+        // entries map, so its `next` record is the one later writes change.
+        // Returns whether the protector holds.
+        fn fs_array_iteration_pin() -> i32 {
+            fs_array_iteration_off = 1;
+            if ref_test!(global_array_prototype, null) || ref_test!(global_array_iterator_prototype, null) { return 0; }
+            if ref_test!(global_array_values, null) || ref_test!(global_array_iterator_next, null) || ref_test!(symbol_iterator, null) { return 0; }
+            let prototype: Object = global_array_prototype as Object;
+            let interner: Nullable<Interner> = fs_map_interner(prototype);
+            if ref_test!(interner, null) { return 0; }
+            let cold: Interner = interner as Interner;
+            let pinned_symbols: SymPropertyEntriesArray = cold.sym_entries;
+            let entry_index: i32 = -1;
+            let i: i32 = 0;
+            while i < cold.sym_size {
+                let candidate: Nullable<SymPropertyMapEntry> = pinned_symbols[i];
+                if !ref_test!(candidate, null) {
+                    if (candidate as SymPropertyMapEntry).key == (symbol_iterator as Symbol) { entry_index = i; }
+                }
+                i += 1;
+            }
+            if entry_index < 0 { return 0; }
+            let entry: SymPropertyMapEntry = pinned_symbols[entry_index] as SymPropertyMapEntry;
+            let iterator_prototype: Object = global_array_iterator_prototype as Object;
+            fs_materialize_propertymap(iterator_prototype);
+            let entries: PropertyEntriesArray = iterator_prototype.entries;
+            let next_index: i32 = -1;
+            i = 0;
+            while i < iterator_prototype.size {
+                let record: Nullable<Property> = entries[i];
+                if !ref_test!(record, null) {
+                    if (record as Property).key == data!("next") { next_index = i; }
+                }
+                i += 1;
+            }
+            if next_index < 0 { return 0; }
+            fs_array_iteration_pins = ArrayIterationPins {
+                prototype: prototype,
+                entry: entry,
+                entry_index: entry_index,
+                cell: entry.value,
+                values: global_array_values as Function,
+                iterator_prototype: iterator_prototype,
+                next_cell: entries[next_index] as Property,
+                next_index: next_index,
+                next: global_array_iterator_next as Function,
+            };
+            fs_array_iteration_off = 0;
+            return fs_array_iteration_intact();
         }
 
         fn get_iterator_next(iterator: anyref, next_func: anyref) -> anyref {
@@ -8800,6 +8981,9 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_iterator_close_inner(iterator: anyref) {
+            if ref_test!(iterator, Object) {
+                if fs_array_iterator_lacks_return(iterator as Object) { return; }
+            }
             let method: anyref = get_property_value(iterator, data!("return"));
             if is_null_or_undefined(method) { return; }
             if !ref_test!(method, Function) {
@@ -8843,9 +9027,19 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_spread_into_array(target: Array, source: anyref) {
+            // A plain Array whose holes read as undefined: no iterator
+            // object, and no guest code between the steps it replaces.
+            if ref_test!(source, Array) {
+                let array: Array = source as Array;
+                if fs_array_indexed_prototype_clean != 0 && fs_array_iterates_plainly(array) {
+                    fs_spread_array_copy(target, array);
+                    return;
+                }
+            }
             let iterator: anyref = get_iterator(source);
             let next_method: anyref = get_iterator_next_method(iterator);
             if fs_spread_array_bulk(target, iterator, next_method) { return; }
+            if fs_spread_collection_bulk(target, iterator, next_method) { return; }
             while 1 {
                 let value: anyref = fs_iterator_step(iterator, next_method);
                 if fs_iterator_step_done(value) { return; }
@@ -8870,13 +9064,58 @@ pub fn generate_module() -> WatModule {
             if record.kind != 1 || !ref_test!(record.target, Array) || record.next_index != 0.0 { return 0; }
             let source: Array = record.target as Array;
             if !fs_array_plain_hole_safe(source) { return 0; }
+            if source.length > 2147483647 - target.length {
+                throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Too many spread elements")));
+            }
+            record.target = null;
+            fs_spread_array_copy(target, source);
+            return 1;
+        }
+
+        // The spread of a Map or Set iterator whose next is this realm's
+        // intrinsic: no code runs between its steps, so the table cannot
+        // change and its live entries bound what remains. The target grows
+        // once to that bound and is trimmed to what the cursor yields.
+        fn fs_spread_collection_bulk(target: Array, iterator: anyref, next_method: anyref) -> i32 {
+            if !ref_test!(iterator, Object) || !ref_test!(next_method, Function) { return 0; }
+            let state: anyref = (iterator as Object).value;
+            if !ref_test!(state, CollectionIteratorRecord) { return 0; }
+            let record: CollectionIteratorRecord = state as CollectionIteratorRecord;
+            let intrinsic: Nullable<Function> = global_map_iterator_next;
+            if (record.kind >> 2) != 0 { intrinsic = global_set_iterator_next; }
+            if ref_test!(intrinsic, null) { return 0; }
+            if !((next_method as Function) == (intrinsic as Function)) { return 0; }
+            let position: i32 = fs_collection_cursor_next(record);
+            if position < 0 { return 1; }
+            let start: i32 = target.length;
+            let bound: i32 = (record.table as CollectionTable).size;
+            let count: i32 = 0;
+            if bound <= 2147483647 - start {
+                array_set_length(target, start + bound);
+                let cells: AnyrefArray = fs_array_cells(target);
+                while position >= 0 && count < bound {
+                    cells[start + count] = fs_collection_step_value(record, position);
+                    count += 1;
+                    position = fs_collection_cursor_next(record);
+                }
+                if count < bound { array_set_length(target, start + count); }
+            }
+            while position >= 0 {
+                fs_spread_append(target, fs_collection_step_value(record, position));
+                position = fs_collection_cursor_next(record);
+            }
+            return 1;
+        }
+
+        // Append the values of a hole-safe Array (fs_array_plain_hole_safe),
+        // holes as undefined, in one resize.
+        fn fs_spread_array_copy(target: Array, source: Array) {
             let count: i32 = source.length;
             let start: i32 = target.length;
             if count > 2147483647 - start {
                 throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Too many spread elements")));
             }
-            record.target = null;
-            if count == 0 { return 1; }
+            if count == 0 { return; }
             array_set_length(target, start + count);
             let cells: AnyrefArray = fs_array_cells(target);
             let i: i32 = 0;
@@ -8889,7 +9128,7 @@ pub fn generate_module() -> WatModule {
                     else { cells[start + i] = new_number(number); }
                     i += 1;
                 }
-                return 1;
+                return;
             }
             let elements: AnyrefArray = source.array;
             while i < count {
@@ -8898,7 +9137,6 @@ pub fn generate_module() -> WatModule {
                 cells[start + i] = value;
                 i += 1;
             }
-            return 1;
         }
 
         fn fs_spread_array_to_arguments(source: Array) -> JSArgs {
@@ -12235,7 +12473,8 @@ pub fn generate_module() -> WatModule {
             return result;
         }
         fn fs_array_iterator(target: anyref, kind: i32) -> Object {
-            let object: anyref = ToObject(target);
+            let object: anyref = target;
+            if !ref_test!(target, Array) { object = ToObject(target); }
             let iterator: Object = create_object();
             iterator.own_prototype = global_array_iterator_prototype;
             iterator.value = ArrayIteratorRecord { target: object, next_index: 0.0, kind: kind };
@@ -29896,6 +30135,16 @@ pub fn generate_module() -> WatModule {
             if !ref_test!(next, Function) || ref_test!(global_array_iterator_next, null) { return new_boolean(0); }
             if !((next as Function) == (global_array_iterator_next as Function)) { return new_boolean(0); }
             let source: Array = iterable as Array;
+            // Size an empty table for the elements once instead of growing
+            // it through 3, 7, 15, ... entries, rehashing every key each
+            // time: the capacity growth would reach for distinct keys, at
+            // most twice what duplicates leave live.
+            let table: CollectionTable = state as CollectionTable;
+            if table.used == 0 && source.length > 3 {
+                let capacity: i32 = 3;
+                while capacity < source.length && capacity < 1073741823 { capacity = capacity * 2 + 1; }
+                fs_collection_rehash(owner as Object, table, capacity);
+            }
             let mut index: i32 = 0;
             while index < source.length {
                 let item: anyref = fs_array_iterator_value(source, index as f64);

@@ -1,0 +1,15 @@
+set from array: ["3","1","2","0","NaN","a"]
+size: 6
+after deletes: ["3","2","0","NaN","a","x1","x2","x4","x5","x7","x8","x10","x11","x13","x14","x16","x17","x19"]
+prefix and suffix: 20
+partly consumed: 16
+consumed: []
+map entries: [[1,"c"],[2,"b"],[3,"d"]]
+map keys: [1,2,3]
+map values: ["c","b","d"]
+big set: [600,600,599,true,false]
+empty: [[],[],0]
+cleared: []
+hole with getter: [["1","2","hole","4","5"],["getter"]]
+patched next: ["p1","p2"]
+restored: [1,2]

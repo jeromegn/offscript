@@ -1899,8 +1899,28 @@ impl FunctionCompiler<'_> {
         // finishes to optionally emit CLIF and then after that's done actually
         // propagate the error if one happened.
         let mut compiled_key = None;
+        let slow_probe_started = std::time::Instant::now();
         let compilation_result =
             compile_maybe_cached(context, isa, self.cx.incremental_cache_ctx.as_mut(), &mut compiled_key, self.compiler.profile_cache);
+        // Ferroscript: `FERROSCRIPT_SLOW_COMPILE_MS=N` reports each function
+        // whose compile takes at least N ms (and writes its optimized CLIF
+        // under `FERROSCRIPT_SLOW_COMPILE_DIR`), to find compile-time cliffs.
+        static SLOW_COMPILE_MS: std::sync::OnceLock<Option<u128>> = std::sync::OnceLock::new();
+        if let Some(limit) = *SLOW_COMPILE_MS.get_or_init(|| std::env::var("FERROSCRIPT_SLOW_COMPILE_MS").ok().and_then(|v| v.parse::<u128>().ok())) {
+            let elapsed = slow_probe_started.elapsed().as_millis();
+            if elapsed >= limit {
+                let blocks = context.func.layout.blocks().count();
+                let insts: usize = context.func.layout.blocks().map(|b| context.func.layout.block_insts(b).count()).sum();
+                eprintln!("FERROSCRIPT_SLOW_COMPILE {symbol} ms={elapsed} blocks={blocks} insts={insts} values={}", context.func.dfg.num_values());
+                if let Ok(dir) = std::env::var("FERROSCRIPT_SLOW_COMPILE_DIR") {
+                    use std::io::Write;
+                    let name = format!("{}-{}ms.clif", symbol.replace(":", "-").replace("/", "_"), elapsed);
+                    if let Ok(mut output) = std::fs::File::create(std::path::Path::new(&dir).join(name)) {
+                        let _ = write!(output, "{}", context.func.display());
+                    }
+                }
+            }
+        }
 
         if let Some(path) = &self.compiler.clif_dir {
             use std::io::Write;

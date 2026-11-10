@@ -1,0 +1,6 @@
+before: [1,2]
+spread: "TypeError"
+for-of: "TypeError"
+call spread: "TypeError"
+inherited from Object.prototype: ["object"]
+re-added: [3,4]
