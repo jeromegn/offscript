@@ -130,6 +130,47 @@ fn visit(
 /// `runtime` lists the runtime table's entries, which keep their indices, and
 /// the table's current length: the unit's own functions follow, in a table
 /// the unit appends.
+fn holds_code_reference(function: &tarnik_ast::WatFunction) -> bool {
+    function.params.iter().any(|(_, ty)| contains_code_reference(ty))
+        || function.results.iter().any(contains_code_reference)
+        || function.locals.values().any(contains_code_reference)
+}
+
+thread_local! {
+    /// The holders among the last frozen runtime definitions scanned on this
+    /// thread; the handle keeps that frozen set alive, so it cannot be reused.
+    static FROZEN_HOLDERS: std::cell::RefCell<Option<(tarnik_ast::FrozenHandle, Vec<tarnik_ast::Name>)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// The functions whose signature or locals hold a JS code reference, as the
+/// `all_functions` scan finds them. A unit forks the frozen runtime: its
+/// unchanged frozen definitions are scanned once per frozen set, then only
+/// overridden and own definitions per unit.
+fn code_reference_holders(module: &WatModule) -> Vec<tarnik_ast::Name> {
+    let scan = |module: &WatModule| module.all_functions().into_iter()
+        .filter(|function| holds_code_reference(function)).map(|function| function.name.clone()).collect();
+    let Some(handle) = module.frozen_handle() else { return scan(module) };
+    // An override that renames its function could change which name the
+    // scan reports for that slot; keep the plain scan for that case.
+    if module.frozen_overridden().any(|(base, current)| base.name != current.name) {
+        return scan(module);
+    }
+    let overridden: HashSet<&str> = module.frozen_overridden().map(|(base, _)| base.name.as_str()).collect();
+    let mut holders: Vec<tarnik_ast::Name> = FROZEN_HOLDERS.with(|memo| {
+        let mut memo = memo.borrow_mut();
+        if !memo.as_ref().is_some_and(|(known, _)| known.is(module)) {
+            let base = module.frozen_base_functions().filter(|function| holds_code_reference(function))
+                .map(|function| function.name.clone()).collect();
+            *memo = Some((handle, base));
+        }
+        memo.as_ref().unwrap().1.iter().filter(|name| !overridden.contains(name.as_str())).cloned().collect()
+    });
+    holders.extend(module.frozen_overridden().filter(|(_, current)| holds_code_reference(current)).map(|(_, current)| current.name.clone()));
+    holders.extend(module.own_function_values().filter(|function| holds_code_reference(function)).map(|function| function.name.clone()));
+    holders
+}
+
 pub(crate) fn lower(module: &mut WatModule, runtime: Option<(&RuntimeEntries, usize)>) -> Result<Stats> {
     let base = runtime.map(|(_, base)| base);
     let runtime = runtime.map(|(RuntimeEntries(entries), _)| entries);
@@ -255,16 +296,7 @@ pub(crate) fn lower(module: &mut WatModule, runtime: Option<(&RuntimeEntries, us
     let mut local_count = 0;
     // Only functions that hold code references change; a unit shares every
     // other runtime function with its runtime's view.
-    let holders: Vec<tarnik_ast::Name> = module
-        .all_functions()
-        .iter()
-        .filter(|function| {
-            function.params.iter().any(|(_, ty)| contains_code_reference(ty))
-                || function.results.iter().any(contains_code_reference)
-                || function.locals.values().any(contains_code_reference)
-        })
-        .map(|function| function.name.clone())
-        .collect();
+    let holders = code_reference_holders(module);
     // Found by name: a defined function shadowing a runtime one would hide it.
     ensure!(
         holders.iter().collect::<BTreeSet<_>>().len() == holders.len(),

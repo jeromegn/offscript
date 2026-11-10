@@ -150,6 +150,17 @@ struct Graph {
     called: Vec<bool>,
 }
 
+/// The indices of `index`'s functions whose names are in `imported`, walking
+/// the smaller side: a unit has a few functions, the runtime's observer set
+/// thousands, and this ran per unit compile.
+fn imported_indices(index: &HashMap<Name, usize>, imported: &BTreeSet<String>) -> Vec<usize> {
+    if index.len() <= imported.len() {
+        index.iter().filter(|(name, _)| imported.contains(name.as_str())).map(|(_, &i)| i).collect()
+    } else {
+        imported.iter().filter_map(|name| index.get(tarnik_ast::NameText::new(name)).copied()).collect()
+    }
+}
+
 impl Graph {
     /// `imported` adds a unit's runtime functions, whose bodies it does not see.
     fn new(module: &WatModule, imported: &BTreeSet<String>, strictness_imports: Option<&BTreeSet<Box<str>>>, unit: bool) -> Self {
@@ -196,10 +207,8 @@ impl Graph {
                 }
             }
         }
-        for name in imported {
-            if let Some(&i) = index.get(tarnik_ast::NameText::new(name)) {
-                strictness[i] = true;
-            }
+        for i in imported_indices(&index, imported) {
+            strictness[i] = true;
         }
         let mut pending: Vec<usize> = (0..functions.len()).filter(|&i| strictness[i]).collect();
         while let Some(i) = pending.pop() {
@@ -237,10 +246,8 @@ impl Graph {
                 callers[callee].push(i);
             }
         }
-        for name in imported {
-            if let Some(&i) = index.get(tarnik_ast::NameText::new(name)) {
-                observer[i] = true;
-            }
+        for i in imported_indices(&index, imported) {
+            observer[i] = true;
         }
         pending.extend((0..functions.len()).filter(|&i| observer[i]));
         while let Some(i) = pending.pop() {
