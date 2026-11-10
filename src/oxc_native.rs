@@ -205,13 +205,23 @@ pub(crate) fn eager_class_defaults(module: &mut tarnik_ast::WatModule) {
     }
 }
 
+/// The names a promoted body's enclosing interpreted functions bind, from
+/// its free-name table: their spellings, and the keys whose spelling the
+/// compiling thread could not recover (`unresolved`). A reference whose key
+/// is unresolved, or that has no canonical key at all, keeps the by-name
+/// path; every other reference not bound in the body resolves globally.
+pub(crate) struct OuterNames {
+    pub names: Vec<String>,
+    pub unresolved: Vec<i32>,
+}
+
 pub(crate) fn translate(
     translator: &mut jawsm::WasmTranslator,
     source: jawsm::lazy::LazySource<'_>,
     function: &Function,
     context: Option<&jawsm::lazy::BodyContext>,
     undefined_constant: bool,
-    outer_names: impl FnOnce() -> Option<Vec<String>>,
+    outer_names: impl FnOnce() -> Option<OuterNames>,
 ) -> Result<Option<String>> {
     with_function(
         source.text,
@@ -228,12 +238,29 @@ pub(crate) fn translate(
             // declarations can have the script as their catalog parent.
             let global_name = function.candidate.global_name
                 && translator.tier0_template_context.is_none();
+            // A free name whose key the compiling thread could not spell may
+            // be any of the body's unresolved references with that key, or
+            // without a key: those stay by name, not the whole body.
+            let unspelled: Vec<&str> = match &outer {
+                Some(outer) if !outer.unresolved.is_empty() => catalog.functions.first()
+                    .map(|root| &catalog.captures[root.captures.start as usize..root.captures.end as usize])
+                    .into_iter().flatten()
+                    .filter(|capture| capture.scope().is_none())
+                    .map(|capture| catalog.name(capture.name))
+                    .filter(|name| {
+                        let units: Vec<u8> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
+                        translator.module.data_offset_of(&units).is_none_or(|key| outer.unresolved.contains(&(key as i32)))
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            };
             let non_global = outer.as_ref().map(|outer| {
                 catalog
                     .non_global_names()
                     .filter(|name| !(global_name && environment.name == Some(*name)))
                     .chain(environment.name.filter(|_| !global_name))
-                    .chain(outer.iter().map(String::as_str))
+                    .chain(outer.names.iter().map(String::as_str))
+                    .chain(unspelled.iter().copied())
                     .collect()
             });
             let metadata = metadata(translator, source, catalog, root, Some(native), None, true, None);

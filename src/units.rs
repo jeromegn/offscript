@@ -1876,6 +1876,7 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
         digest.update(b" tier0-interpreted-capture-slots-v1\0");
         digest.update(b" tier0-cached-names-v1\0");
         digest.update(b" tier0-flat-plan-capture-slots-v1\0");
+        digest.update(b" tierup-held-free-names-v1\0");
         digest.update(threshold.to_le_bytes());
     } else {
         digest.update(b" ordinary-lazy-oxc-full-check-array-targets-v14-array-literal\0");
@@ -4266,6 +4267,20 @@ fn store_name(names: &[(u32, Vec<u8>)], offset: i32) -> Option<String> {
         .collect::<std::result::Result<String, _>>().ok()
 }
 
+/// The spelling of name key `offset` among the shared name layers a compiling
+/// thread holds (the runtime's names and the request's), if exactly one
+/// spelling has that key. Free-name tables name few keys, and only those the
+/// request's linked names lack come here.
+fn held_name(module: &tarnik_ast::WatModule, offset: i32) -> Option<String> {
+    let offset = usize::try_from(offset).ok()?;
+    let mut found = module.shared_data_offsets.iter()
+        .flat_map(|layer| layer.iter().filter(move |entry| *entry.1 == offset).map(|entry| entry.0));
+    let units = found.next()?;
+    if found.any(|other| other != units) { return None; }
+    char::decode_utf16(units.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])))
+        .collect::<std::result::Result<String, _>>().ok()
+}
+
 // A method's computed key belongs to its creation context, not its body.
 // Parse that header in a permissive suspension context, then erase only the
 // already-evaluated key. Keep UTF-16 offsets and line breaks for source mapping.
@@ -4351,6 +4366,10 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
     translator.oxc_eager_metadata = Some(crate::oxc_native::eager_metadata);
     let mut installs = Vec::with_capacity(ids.len());
     let mut outer = BTreeMap::new();
+    // Global resolution of the batch's bodies, for FERROSCRIPT_OXC_NATIVE_STATS:
+    // complete (every free name spelled), from linked names alone (as before
+    // the runtime's names were consulted), partial, none (no free-name table).
+    let mut resolution = [0usize; 4];
     let parsing = crate::timings::phase("lazy parse and lower");
     for id in ids.iter() {
         let function = program.function(id as usize).context("lazy function")?;
@@ -4399,9 +4418,31 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
         }
         {
             translator.tier0_template_context = program.tiered.then_some((function.candidate.script, Some(request.id_base)));
-            let outer_names = || script.nested.then(|| program.free(id).iter()
-                .map(|(key, _)| store_name(&request.names, key))
-                .collect::<Option<Vec<_>>>()).flatten();
+            // Spell each free name from the request's linked names, then from
+            // the names this thread already holds (the runtime's own, which
+            // a program's names share: `s`, `DAY`). Only a key neither has
+            // stays unresolved, and only its references keep the by-name path.
+            let spelled = script.nested.then(|| {
+                let mut spelled = crate::oxc_native::OuterNames { names: Vec::new(), unresolved: Vec::new() };
+                for (key, _) in program.free(id).iter() {
+                    match store_name(&request.names, key).or_else(|| held_name(&translator.module, key)) {
+                        Some(name) => spelled.names.push(name),
+                        None => spelled.unresolved.push(key),
+                    }
+                }
+                spelled
+            });
+            if crate::oxc_native::stats() {
+                match &spelled {
+                    None => resolution[3] += 1,
+                    Some(spelled) if !spelled.unresolved.is_empty() => resolution[2] += 1,
+                    Some(_) => {
+                        resolution[0] += 1;
+                        if program.free(id).iter().all(|(key, _)| store_name(&request.names, key).is_some()) { resolution[1] += 1; }
+                    }
+                }
+            }
+            let outer_names = || spelled;
             let wat = crate::oxc_native::translate(
                 &mut translator,
                 jawsm::lazy::LazySource {
@@ -4420,7 +4461,8 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
     }
     drop(parsing);
     if crate::oxc_native::stats() {
-        eprintln!("ferroscript-oxc-native: tierups={} oxc={}", installs.len(), installs.len());
+        eprintln!("ferroscript-oxc-native: tierups={} oxc={} global-resolution complete={} linked-only={} partial={} none={}",
+            installs.len(), installs.len(), resolution[0], resolution[1], resolution[2], resolution[3]);
     }
     // The unit's top level installs each body: a Function whose code it is,
     // created as a closure would be, so the call protocol pass marks it plain
