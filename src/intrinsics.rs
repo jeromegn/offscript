@@ -445,6 +445,18 @@ fn fast(intrinsic: &Intrinsic, emit: &Emit) -> Option<Body> {
                 text: format!("{receiver}{operation}"),
             }
         }
+        // ToUint16 of an integral Number in i32 range (truncation is
+        // ToIntegerOrInfinity's, the same as ToInt32's for those); NaN and
+        // larger values take the built-in.
+        ("fromCharCode", 1) => Body {
+            locals: vec![("$i0", T::I32)],
+            text: format!(
+                "{}{}local.get $i0 i32.const 65535 i32.and call $fs_char_string {}",
+                emit.number(0),
+                integer(0),
+                emit.other_result()
+            ),
+        },
         // IsArray: an Array is one; a Proxy (whose target decides) and the
         // intrinsic Array.prototype take the built-in; any other value is
         // not.

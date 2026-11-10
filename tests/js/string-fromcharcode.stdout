@@ -1,0 +1,9 @@
+numbers: [65,0,255,256,65535,0,65,65535,1,66,0,0,0,0,0,65,65535,0]
+objects: [66,1,0,0,67,68]
+valueOf calls: 1
+arities: ["","Hi",2]
+symbol: "TypeError"
+bigint: "TypeError"
+loop: "abcdefghijklmnopqrstuvwxyz"
+replaced: "<65>"
+user method: "user 65"

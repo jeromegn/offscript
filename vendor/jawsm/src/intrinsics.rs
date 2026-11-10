@@ -68,6 +68,7 @@ pub const INTRINSICS: &[Intrinsic] = &[
     intrinsic!("add", 1, ["$Set_add"], unboxed: false, split: false),
     intrinsic!("delete", 1, ["$Map_delete", "$Set_delete"], unboxed: false, split: false),
     intrinsic!("isArray", 1, ["$Array_isArray"], unboxed: false, split: false),
+    intrinsic!("fromCharCode", 1, ["$String_fromCharCode"], unboxed: true, split: false),
     intrinsic!("push", 1, ["$Array_push"], unboxed: false, split: false),
     intrinsic!("pop", 0, ["$Array_pop"], unboxed: false, split: false),
     intrinsic!("floor", 1, ["$Math_floor"], unboxed: true, split: true),
