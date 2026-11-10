@@ -120,6 +120,40 @@ fn property_check() -> mutatis::check::Check {
     check
 }
 
+/// Ferroscript: small integers as immediate Numbers.
+///
+/// The Number type is the final struct with one immutable `f64` field and
+/// no supertype. With this on, a reference whose low bit is set (the `i31`
+/// form) and whose payload is negative is a value of that type instead of an
+/// `i31`: the integer `payload + SMALL_INTEGER_BIAS`. Type tests, casts and
+/// the field's read accept both forms, so code that only uses those needs no
+/// change, and a non-negative `i31` is what it always was.
+/// `FERROSCRIPT_SMALL_INTEGERS=0` turns it off (measurement; not part of any
+/// cache key).
+pub fn ferroscript_small_integers() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("FERROSCRIPT_SMALL_INTEGERS").as_deref() != Ok("0"))
+}
+
+/// The bias of an immediate Number's payload: integers in
+/// `-SMALL_INTEGER_BIAS .. SMALL_INTEGER_BIAS`.
+pub const SMALL_INTEGER_BIAS: i32 = 1 << 29;
+
+/// Whether `ty` is the Number type of [`ferroscript_small_integers`].
+pub fn ferroscript_is_number_type(ty: &WasmSubType) -> bool {
+    ty.is_final
+        && ty.supertype.is_none()
+        && !ty.composite_type.shared
+        && match &ty.composite_type.inner {
+            WasmCompositeInnerType::Struct(s) => {
+                s.fields.len() == 1
+                    && !s.fields[0].mutable
+                    && s.fields[0].element_type == WasmStorageType::Val(WasmValType::F64)
+            }
+            _ => false,
+        }
+}
+
 #[cfg(feature = "compile")]
 mod non_collecting;
 #[cfg(feature = "compile")]

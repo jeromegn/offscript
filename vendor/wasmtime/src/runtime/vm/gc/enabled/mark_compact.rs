@@ -104,7 +104,18 @@ const NURSERY_BYTES: u32 = 4 << 20;
 /// `SURVIVAL_MINIMUM_MINORS` of them, the heap stops collecting a nursery
 /// until the next full collection: copying what survives is wasted work when
 /// most of it does (splay promotes 78% of each 1 MiB, the parsers 30 to 46%).
-const SURVIVAL_LIMIT_PERCENT: u64 = 60;
+const SURVIVAL_LIMIT_PERCENT_DEFAULT: u64 = 60;
+
+/// The limit with small integers as immediates (docs/small-integers.md):
+/// short-lived Number boxes no longer dilute the survival rate, and at 60
+/// tooling-acorn lost its nursery (59 minor collections became 7, resident
+/// 48 MB became 88 MB). `FERROSCRIPT_GC_SURVIVAL_LIMIT` overrides either.
+const SURVIVAL_LIMIT_PERCENT_SMALL_INTEGERS: u64 = 75;
+
+fn survival_limit_percent() -> u64 {
+    static LIMIT: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *LIMIT.get_or_init(|| std::env::var("FERROSCRIPT_GC_SURVIVAL_LIMIT").ok().and_then(|v| v.parse().ok()).unwrap_or(if wasmtime_environ::ferroscript_small_integers() { SURVIVAL_LIMIT_PERCENT_SMALL_INTEGERS } else { SURVIVAL_LIMIT_PERCENT_DEFAULT }))
+}
 
 /// Minor collections that measure survival before it can stop the nursery.
 const SURVIVAL_MINIMUM_MINORS: u32 = 4;
@@ -1477,10 +1488,10 @@ impl MarkCompactHeap {
         n.collected_since_major += u64::from(young_end - young_start);
         n.promoted_since_major += u64::from(promoted_end - old_end);
         n.high_survival =
-            n.promoted_since_major * 100 > n.collected_since_major * SURVIVAL_LIMIT_PERCENT;
+            n.promoted_since_major * 100 > n.collected_since_major * survival_limit_percent();
         if force_pretenure
             || n.minors_since_major >= SURVIVAL_MINIMUM_MINORS
-                && n.promoted_since_major * 100 > n.collected_since_major * SURVIVAL_LIMIT_PERCENT
+                && n.promoted_since_major * 100 > n.collected_since_major * survival_limit_percent()
         {
             n.pretenure = true;
         }
@@ -3521,7 +3532,7 @@ impl MarkCompactCollection<'_, '_> {
             }
             _ => (0, 0),
         };
-        if allocated >= RETRY_ESTIMATE_MIN_BYTES && marked * 100 > allocated * SURVIVAL_LIMIT_PERCENT {
+        if allocated >= RETRY_ESTIMATE_MIN_BYTES && marked * 100 > allocated * survival_limit_percent() {
             self.rebuild_crossing = false;
             self.heap.stats.retries_skipped += 1;
         } else {

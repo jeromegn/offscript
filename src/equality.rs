@@ -19,9 +19,24 @@ pub(crate) fn install(module: &mut WatModule) {
     equal.add_param("$arg2", &T::Anyref);
     equal.add_result(T::I31Ref);
     equal.add_local_exact("$left", T::Ref("eq".into(), tarnik_ast::Nullable::True));
+    equal.add_local_exact("$left_integer", T::I32);
+    equal.add_local_exact("$right_integer", T::I32);
     // Not flattened: the text keeps its comments and block types.
     equal.add_instruction(W::Identifier(
         r#"
+      ;; Two small integers (docs/small-integers.md): the engine compiles
+      ;; each call to a mask, a compare and a select.
+      local.get $arg1 call $fs_small_integer local.tee $left_integer
+      i32.const -2147483648 i32.ne
+      if
+        local.get $arg2 call $fs_small_integer local.tee $right_integer
+        i32.const -2147483648 i32.ne
+        if
+          local.get $left_integer local.get $right_integer i32.eq
+          ref.i31
+          return
+        end
+      end
       ;; Objects, the most common operands, by identity.
       local.get $arg1
       ref.test (ref $Object)

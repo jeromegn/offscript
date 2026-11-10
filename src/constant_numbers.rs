@@ -128,6 +128,35 @@ fn small_integers(module: &mut WatModule) -> Result<()> {
     // throughout this range and needs less native cold code. The bitwise
     // round trip rejects fractions without another NaN/sign test.
     // Add this after rewriting so the fallback remains a real allocation.
+    // Small integers (docs/small-integers.md): the engine creates a Number
+    // that is an integer in -2^29 .. 2^29, other than -0, as an immediate,
+    // wherever `struct.new $Number` runs. No table of shared boxes is
+    // needed, and an integer source skips the engine's exactness test.
+    if immediate_integers() {
+        let mut helper = WatFunction::new("fs_box_number");
+        helper.add_param("$value", &T::F64);
+        helper.add_result(T::r#ref("$Number"));
+        helper.add_instruction(W::Identifier(crate::allocator::flat_body(
+            "local.get $value struct.new $Number",
+        )));
+        module.add_function(helper);
+        for (flag, name, convert) in [
+            (1, "fs_box_int32", "f64.convert_i32_s"),
+            (2, "fs_box_uint32", "f64.convert_i32_u"),
+        ] {
+            if integers & flag == 0 {
+                continue;
+            }
+            let mut helper = WatFunction::new(name);
+            helper.add_param("$value", &T::I32);
+            helper.add_result(T::r#ref("$Number"));
+            helper.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
+                "local.get $value {convert} struct.new $Number"
+            ))));
+            module.add_function(helper);
+        }
+        return Ok(());
+    }
     let mut helper = WatFunction::new("fs_box_number");
     helper.add_param("$value", &T::F64);
     helper.add_result(T::r#ref("$Number"));
@@ -441,4 +470,12 @@ mod tests {
         assert!(outputs[1].contains("NaN NaN false number"));
         assert!(outputs[1].contains("65280"));
     }
+}
+
+/// Whether small integers are immediates (`FERROSCRIPT_SMALL_INTEGERS=0`
+/// turns them off, here and in the engine; for measurement, and not part of
+/// any cache key).
+pub(crate) fn immediate_integers() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("FERROSCRIPT_SMALL_INTEGERS").as_deref() != Ok("0"))
 }

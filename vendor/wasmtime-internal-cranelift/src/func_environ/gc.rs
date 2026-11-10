@@ -700,6 +700,81 @@ pub fn translate_struct_new(
     struct_type_index: TypeIndex,
     fields: &[ir::Value],
 ) -> WasmResult<ir::Value> {
+    // Ferroscript: a Number that is a small integer is created as an
+    // immediate (`wasmtime_environ::ferroscript_small_integers`), so that
+    // equal small integers are always the same reference. The value must
+    // convert to an `i32` and back to the same bits, which excludes
+    // fractions, NaN and -0, and lie in the immediate range.
+    let interned = func_env.module.types[struct_type_index].unwrap_module_type_index();
+    if wasmtime_environ::ferroscript_small_integers()
+        && wasmtime_environ::ferroscript_is_number_type(&func_env.types[interned])
+    {
+        let bias = i64::from(wasmtime_environ::SMALL_INTEGER_BIAS);
+        let value = fields[0];
+        // A value just converted from an `i32` is that integer: only the
+        // range is in question.
+        let source = match builder.func.dfg.value_def(value) {
+            ir::ValueDef::Result(inst, 0) => match builder.func.dfg.insts[inst] {
+                ir::InstructionData::Unary { opcode, arg }
+                    if builder.func.dfg.value_type(arg) == ir::types::I32
+                        && matches!(opcode, ir::Opcode::FcvtFromSint | ir::Opcode::FcvtFromUint) =>
+                {
+                    Some((arg, opcode == ir::Opcode::FcvtFromSint))
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        let (integer, immediate) = match source {
+            Some((integer, true)) => {
+                let biased = builder.ins().iadd_imm_s(integer, bias);
+                let in_range = builder
+                    .ins()
+                    .icmp_imm_u(ir::condcodes::IntCC::UnsignedLessThan, biased, 2 * bias);
+                (integer, in_range)
+            }
+            Some((integer, false)) => {
+                let in_range = builder
+                    .ins()
+                    .icmp_imm_u(ir::condcodes::IntCC::UnsignedLessThan, integer, bias);
+                (integer, in_range)
+            }
+            None => {
+                let integer = builder.ins().fcvt_to_sint_sat(ir::types::I32, value);
+                let back = builder.ins().fcvt_from_sint(ir::types::F64, integer);
+                let back_bits = builder.ins().bitcast(ir::types::I64, ir::MemFlagsData::new(), back);
+                let bits = builder.ins().bitcast(ir::types::I64, ir::MemFlagsData::new(), value);
+                let exact = builder.ins().icmp(ir::condcodes::IntCC::Equal, back_bits, bits);
+                let biased = builder.ins().iadd_imm_s(integer, bias);
+                let in_range = builder
+                    .ins()
+                    .icmp_imm_u(ir::condcodes::IntCC::UnsignedLessThan, biased, 2 * bias);
+                (integer, builder.ins().band(exact, in_range))
+            }
+        };
+        let immediate_block = builder.create_block();
+        let boxed_block = builder.create_block();
+        let continue_block = builder.create_block();
+        builder.ins().brif(immediate, immediate_block, &[], boxed_block, &[]);
+
+        builder.switch_to_block(immediate_block);
+        builder.seal_block(immediate_block);
+        let payload = builder.ins().iadd_imm_s(integer, -bias);
+        let shifted = builder.ins().ishl_imm_u(payload, 1);
+        let tagged = builder.ins().bor_imm_u(shifted, 1);
+        builder.ins().jump(continue_block, &[tagged.into()]);
+
+        builder.switch_to_block(boxed_block);
+        builder.seal_block(boxed_block);
+        let boxed = gc_compiler(func_env)?.alloc_struct(func_env, builder, struct_type_index, &fields)?;
+        builder.ins().jump(continue_block, &[boxed.into()]);
+
+        builder.switch_to_block(continue_block);
+        builder.seal_block(continue_block);
+        let result = builder.append_block_param(continue_block, ir::types::I32);
+        builder.declare_value_needs_stack_map(result);
+        return Ok(result);
+    }
     gc_compiler(func_env)?.alloc_struct(func_env, builder, struct_type_index, &fields)
 }
 
@@ -767,10 +842,64 @@ pub fn translate_struct_get(
     // (`ferroscript_gc_access`).
     trap_null_access(func_env, builder, struct_ref);
 
-    emit_gc_kind_assert(func_env, builder, struct_ref, VMGcKind::StructRef);
-
     let field_index = usize::try_from(field_index).unwrap();
     let interned_type_index = func_env.module.types[struct_type_index].unwrap_module_type_index();
+
+    // Ferroscript: an immediate Number's value is its payload, not a field
+    // in the heap (`wasmtime_environ::ferroscript_small_integers`).
+    if wasmtime_environ::ferroscript_small_integers()
+        && wasmtime_environ::ferroscript_is_number_type(&func_env.types[interned_type_index])
+    {
+        let immediate_block = builder.create_block();
+        let boxed_block = builder.create_block();
+        let continue_block = builder.create_block();
+        let is_immediate = builder.ins().band_imm_u(struct_ref, 1);
+        builder.ins().brif(is_immediate, immediate_block, &[], boxed_block, &[]);
+
+        builder.switch_to_block(immediate_block);
+        builder.seal_block(immediate_block);
+        let payload = builder.ins().sshr_imm_u(struct_ref, 1);
+        let integer = builder
+            .ins()
+            .iadd_imm_s(payload, i64::from(wasmtime_environ::SMALL_INTEGER_BIAS));
+        let value = builder.ins().fcvt_from_sint(ir::types::F64, integer);
+        builder.ins().jump(continue_block, &[value.into()]);
+
+        builder.switch_to_block(boxed_block);
+        builder.seal_block(boxed_block);
+        let struct_layout = func_env.struct_or_exn_layout(interned_type_index);
+        let struct_size = struct_layout.size;
+        let field_offset = struct_layout.fields[field_index].offset;
+        let field_ty = func_env.types.unwrap_struct(interned_type_index)?.fields[field_index];
+        let field_size = wasmtime_environ::byte_size_of_wasm_ty_in_gc_heap(&field_ty.element_type);
+        let field_addr = func_env.prepare_gc_ref_access(
+            builder,
+            struct_ref,
+            BoundsCheck::StaticObjectField {
+                offset: field_offset,
+                access_size: u8::try_from(field_size).unwrap(),
+                object_size: struct_size,
+            },
+        );
+        let value = read_field_at_addr(
+            func_env,
+            builder,
+            field_ty.element_type,
+            field_addr,
+            GcAccess::StructField {
+                ty: interned_type_index,
+                field: u32::try_from(field_index).unwrap(),
+            },
+            extension,
+        )?;
+        builder.ins().jump(continue_block, &[value.into()]);
+
+        builder.switch_to_block(continue_block);
+        builder.seal_block(continue_block);
+        return Ok(builder.append_block_param(continue_block, ir::types::F64));
+    }
+
+    emit_gc_kind_assert(func_env, builder, struct_ref, VMGcKind::StructRef);
 
     let struct_layout = func_env.struct_or_exn_layout(interned_type_index);
     let struct_size = struct_layout.size;
@@ -1443,7 +1572,12 @@ pub fn translate_ref_test(
             ir::types::I32,
             i64::from(wasmtime_environ::I31_DISCRIMINANT),
         );
-        let is_i31 = builder.ins().band(val, i31_mask);
+        let is_i31 = if wasmtime_environ::ferroscript_small_integers() {
+            // Ferroscript: a negative payload is an immediate Number.
+            ferroscript_low_and_sign(builder, val, 1)
+        } else {
+            builder.ins().band(val, i31_mask)
+        };
         let result = if test_ty.nullable {
             let is_null = func_env.translate_ref_is_null(builder.cursor(), val, val_ty)?;
             builder.ins().bor(is_null, is_i31)
@@ -1462,6 +1596,23 @@ pub fn translate_ref_test(
     let non_null_block = builder.create_block();
     let non_null_non_i31_block = builder.create_block();
     let continue_block = builder.create_block();
+
+    // Ferroscript: a test for the Number type first asks whether the
+    // reference is an immediate Number, which most Numbers are: one mask and
+    // compare, and no load.
+    let number_test = wasmtime_environ::ferroscript_small_integers()
+        && is_any_hierarchy
+        && matches!(test_ty.heap_type, WasmHeapType::ConcreteStruct(ty)
+            if wasmtime_environ::ferroscript_is_number_type(&func_env.types[ty.unwrap_module_type_index()]));
+    if number_test {
+        let boxed_block = builder.create_block();
+        let bits = builder.ins().band_imm_u(val, 0x8000_0001);
+        let immediate = builder.ins().icmp_imm_u(ir::condcodes::IntCC::Equal, bits, 0x8000_0001);
+        let one = builder.ins().iconst(ir::types::I32, 1);
+        builder.ins().brif(immediate, continue_block, &[one.into()], boxed_block, &[]);
+        builder.switch_to_block(boxed_block);
+        builder.seal_block(boxed_block);
+    }
 
     // Current block: check if the reference is null and branch appropriately.
     let is_null = func_env.translate_ref_is_null(builder.cursor(), val, val_ty)?;
@@ -1488,20 +1639,33 @@ pub fn translate_ref_test(
         let is_i31 = builder.ins().band(val, i31_mask);
         // If it is an `i31`, then create the result value based on whether we
         // want `i31`s to pass the test or not.
-        let result_when_is_i31 = builder.ins().iconst(
-            ir::types::I32,
-            matches!(
-                test_ty.heap_type,
-                WasmHeapType::Any | WasmHeapType::Eq | WasmHeapType::I31
-            ) as i64,
-        );
-        builder.ins().brif(
-            is_i31,
-            continue_block,
-            &[result_when_is_i31.into()],
-            non_null_non_i31_block,
-            &[],
-        );
+        // Ferroscript: with small integers, a low-bit reference with a
+        // negative payload is an immediate Number: a struct, and of the
+        // Number type, but no `i31`.
+        let immediate_number = wasmtime_environ::ferroscript_small_integers()
+            && match test_ty.heap_type {
+                WasmHeapType::Struct => true,
+                WasmHeapType::ConcreteStruct(ty) => wasmtime_environ::ferroscript_is_number_type(
+                    &func_env.types[ty.unwrap_module_type_index()],
+                ),
+                _ => false,
+            };
+        let low_block = builder.create_block();
+        builder.ins().brif(is_i31, low_block, &[], non_null_non_i31_block, &[]);
+        builder.switch_to_block(low_block);
+        builder.seal_block(low_block);
+        let result_when_is_i31 = if immediate_number && !number_test {
+            ferroscript_low_and_sign(builder, val, 0x8000_0001)
+        } else {
+            builder.ins().iconst(
+                ir::types::I32,
+                matches!(
+                    test_ty.heap_type,
+                    WasmHeapType::Any | WasmHeapType::Eq | WasmHeapType::I31
+                ) as i64,
+            )
+        };
+        builder.ins().jump(continue_block, &[result_when_is_i31.into()]);
     } else {
         // If we aren't testing the `any` hierarchy, the reference cannot be an
         // `i31ref`. Jump directly to the non-null and non-i31 block; rely on
@@ -1665,6 +1829,15 @@ pub fn translate_ref_test(
     builder.seal_block(continue_block);
 
     Ok(result)
+}
+
+/// Ferroscript: 1 when `val`'s low bit and sign bit together equal
+/// `expected` (1: an `i31` with a non-negative payload; 0x8000_0001: an
+/// immediate Number), else 0.
+fn ferroscript_low_and_sign(builder: &mut FunctionBuilder<'_>, val: ir::Value, expected: u32) -> ir::Value {
+    let bits = builder.ins().band_imm_u(val, 0x8000_0001);
+    let matches = builder.ins().icmp_imm_u(ir::condcodes::IntCC::Equal, bits, i64::from(expected));
+    builder.ins().uextend(ir::types::I32, matches)
 }
 
 /// Ferroscript: trap if a struct or array access's reference is null, unless

@@ -13540,12 +13540,12 @@ pub fn generate_module() -> WatModule {
             let result: anyref;
             if desired_type == TO_PRIMITIVE_STRING {
                 result = try_method(target, data!("toString"));
-                if !is_i31ref_value(result, -1) && !is_object(result) {
+                if !is_i31ref_value(result, 8888101) && !is_object(result) {
                     return result;
                 }
 
                 result = try_method(target, data!("valueOf"));
-                if !is_i31ref_value(result, -1) && !is_object(result) {
+                if !is_i31ref_value(result, 8888101) && !is_object(result) {
                     return result;
                 }
 
@@ -13553,12 +13553,12 @@ pub fn generate_module() -> WatModule {
                 throw!(JSException, error);
             } else {
                 result = try_method(target, data!("valueOf"));
-                if !is_i31ref_value(result, -1) && !is_object(result) {
+                if !is_i31ref_value(result, 8888101) && !is_object(result) {
                     return result;
                 }
 
                 result = try_method(target, data!("toString"));
-                if !is_i31ref_value(result, -1) && !is_object(result) {
+                if !is_i31ref_value(result, 8888101) && !is_object(result) {
                     return result;
                 }
 
@@ -13574,7 +13574,8 @@ pub fn generate_module() -> WatModule {
         // if it was not callable
         fn try_method(target: anyref, offset: i32) -> anyref {
             let maybe_func: anyref;
-            let i31_result: i31ref = -1 as i31ref;
+            // Not negative: negative i31 payloads are small-integer Numbers.
+            let i31_result: i31ref = 8888101 as i31ref;
 
             maybe_func = get_property_value(target, offset);
             if ref_test!(maybe_func, Function) {
@@ -35515,6 +35516,11 @@ pub fn generate_module() -> WatModule {
         }
 
         fn add(arg1: anyref, arg2: anyref) -> anyref {
+            let left: i32 = fs_small_integer(arg1);
+            if left != -2147483647 - 1 {
+                let right: i32 = fs_small_integer(arg2);
+                if right != -2147483647 - 1 { return new_number((left + right) as f64); }
+            }
             if ref_test!(arg1, Number) && ref_test!(arg2, Number) {
                 return new_number((arg1 as Number).value + (arg2 as Number).value);
             }
@@ -35579,6 +35585,12 @@ pub fn generate_module() -> WatModule {
         }
 
         fn sub(arg1: anyref, arg2: anyref) -> anyref {
+            let left: i32 = fs_small_integer(arg1);
+            if left != -2147483647 - 1 {
+                let right: i32 = fs_small_integer(arg2);
+                // Two 30-bit integers: the difference cannot overflow.
+                if right != -2147483647 - 1 { return new_number((left - right) as f64); }
+            }
             if ref_test!(arg1, Number) && ref_test!(arg2, Number) {
                 return new_number((arg1 as Number).value - (arg2 as Number).value);
             }
@@ -35734,7 +35746,30 @@ pub fn generate_module() -> WatModule {
         // src/equality.rs replaces this with its WAT, which compares
         // references, Numbers and strings itself and calls the general
         // comparison below for BigInts.
+        // The integer of a Number that is a small integer (in -2^29 .. 2^29,
+        // not -0), else i32::MIN. The engine compiles calls of this function
+        // to a test of the immediate form (docs/small-integers.md); this body
+        // computes the same answer from the value.
+        fn fs_small_integer(value: anyref) -> i32 {
+            if ref_test!(value, Number) {
+                let number: f64 = (value as Number).value;
+                if number >= -536870912.0 && number < 536870912.0 {
+                    let integer: i32 = number as i32;
+                    if integer as f64 == number {
+                        if integer != 0 { return integer; }
+                        if 1.0 / number > 0.0 { return 0; }
+                    }
+                }
+            }
+            return -2147483647 - 1;
+        }
+
         fn strict_equal(arg1: anyref, arg2: anyref) -> i31ref {
+            let left: i32 = fs_small_integer(arg1);
+            if left != -2147483647 - 1 {
+                let right: i32 = fs_small_integer(arg2);
+                if right != -2147483647 - 1 { return (left == right) as i31ref; }
+            }
             return fs_strict_equal_general(arg1, arg2);
         }
 
@@ -36679,6 +36714,11 @@ pub fn generate_module() -> WatModule {
         }
 
         fn less_than_or_equal(arg1: anyref, arg2: anyref) -> i31ref {
+            let left: i32 = fs_small_integer(arg1);
+            if left != -2147483647 - 1 {
+                let right: i32 = fs_small_integer(arg2);
+                if right != -2147483647 - 1 { return (left <= right) as i31ref; }
+            }
             if ref_test!(arg1, Number) && ref_test!(arg2, Number) {
                 return ((arg1 as Number).value <= (arg2 as Number).value) as i31ref;
             }
@@ -36687,6 +36727,11 @@ pub fn generate_module() -> WatModule {
         }
 
         fn less_than(arg1: anyref, arg2: anyref) -> i31ref {
+            let left: i32 = fs_small_integer(arg1);
+            if left != -2147483647 - 1 {
+                let right: i32 = fs_small_integer(arg2);
+                if right != -2147483647 - 1 { return (left < right) as i31ref; }
+            }
             // Number primitives need neither coercion nor the three-way
             // unordered result used by the general relational operation.
             if ref_test!(arg1, Number) && ref_test!(arg2, Number) {
@@ -36697,6 +36742,11 @@ pub fn generate_module() -> WatModule {
         }
 
         fn greater_than(arg1: anyref, arg2: anyref) -> i31ref {
+            let left: i32 = fs_small_integer(arg1);
+            if left != -2147483647 - 1 {
+                let right: i32 = fs_small_integer(arg2);
+                if right != -2147483647 - 1 { return (left > right) as i31ref; }
+            }
             if ref_test!(arg1, Number) && ref_test!(arg2, Number) {
                 return ((arg1 as Number).value > (arg2 as Number).value) as i31ref;
             }
@@ -36705,6 +36755,11 @@ pub fn generate_module() -> WatModule {
         }
 
         fn greater_than_or_equal(arg1: anyref, arg2: anyref) -> i31ref {
+            let left: i32 = fs_small_integer(arg1);
+            if left != -2147483647 - 1 {
+                let right: i32 = fs_small_integer(arg2);
+                if right != -2147483647 - 1 { return (left >= right) as i31ref; }
+            }
             if ref_test!(arg1, Number) && ref_test!(arg2, Number) {
                 return ((arg1 as Number).value >= (arg2 as Number).value) as i31ref;
             }

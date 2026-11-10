@@ -250,6 +250,10 @@ pub struct FuncEnvironment<'module_environment> {
     /// into the host to trap when signal handlers are disabled.
     pub(crate) stack_limit_at_function_entry: Option<VmctxLoadChain>,
 
+    /// Ferroscript: the function `fs_small_integer` of this module (its
+    /// export or import `func/fs_small_integer`), looked up at the first call.
+    pub(crate) ferroscript_small_integer: Option<Option<FuncIndex>>,
+
     /// Function-local support for translating stack-switching operations.
     stack_switching: StackSwitchingSupport,
 
@@ -335,6 +339,7 @@ impl<'module_environment> FuncEnvironment<'module_environment> {
             translation,
 
             stack_limit_at_function_entry: None,
+            ferroscript_small_integer: None,
 
             stack_switching: StackSwitchingSupport::default(),
 
@@ -2979,6 +2984,41 @@ impl FuncEnvironment<'_> {
             len,
         )?;
         self.post_translate_bulk_op(builder, fuel)
+    }
+
+    /// Ferroscript: whether `function` is `fs_small_integer`, whose calls
+    /// compile to the test and decode of an immediate Number
+    /// (`wasmtime_environ::ferroscript_small_integers`). The function's own
+    /// body computes the same result from the Number's value.
+    pub fn ferroscript_is_small_integer(&mut self, function: FuncIndex) -> bool {
+        if !wasmtime_environ::ferroscript_small_integers() {
+            return false;
+        }
+        let module = self.module;
+        let found = *self.ferroscript_small_integer.get_or_insert_with(|| {
+            let atom = module.strings.get_atom("func/fs_small_integer")?;
+            if let Some(wasmtime_environ::EntityIndex::Function(index)) = module.exports.get(&atom) {
+                return Some(*index);
+            }
+            module.initializers.iter().find_map(|initializer| match initializer {
+                wasmtime_environ::Initializer::Import { field, index: wasmtime_environ::EntityIndex::Function(index), .. }
+                    if *field == atom => Some(*index),
+                _ => None,
+            })
+        });
+        found == Some(function)
+    }
+
+    /// The integer of an immediate Number, or `i32::MIN` for anything else.
+    pub fn ferroscript_small_integer_value(&mut self, builder: &mut FunctionBuilder, value: ir::Value) -> ir::Value {
+        let bits = builder.ins().band_imm_u(value, 0x8000_0001);
+        let immediate = builder.ins().icmp_imm_u(IntCC::Equal, bits, 0x8000_0001);
+        let payload = builder.ins().sshr_imm_u(value, 1);
+        let integer = builder
+            .ins()
+            .iadd_imm_s(payload, i64::from(wasmtime_environ::SMALL_INTEGER_BIAS));
+        let other = builder.ins().iconst(ir::types::I32, i64::from(i32::MIN));
+        builder.ins().select(immediate, integer, other)
     }
 
     pub fn translate_ref_i31(
