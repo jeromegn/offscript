@@ -37077,8 +37077,46 @@ pub fn generate_module() -> WatModule {
                     }
                 }
             }
+            if ref_test!(arg1, String) || ref_test!(arg1, StaticString) {
+                let found: i32 = fs_in_plain_chain(arg2, arg1);
+                if found >= 0 { return found as i31ref; }
+            }
             let key: anyref = ToPropertyKey(arg1);
             return fs_has_property_key(arg2, key) as i31ref;
+        }
+
+        // HasProperty for a string key on a chain of plain Objects: a name
+        // (its canonical offset, as hasOwnProperty's fast path reads it) is
+        // looked up in their maps without converting or re-interning the
+        // key; a string that is no name can only be a map's interned key,
+        // so it is absent when no map on the chain interns any. -1 when a
+        // level is anything else (a Proxy, an exotic object, an Array) or
+        // interns keys: the general path then decides, and nothing
+        // observable ran.
+        fn fs_in_plain_chain(target: anyref, key: anyref) -> i32 {
+            if !ref_test!(target, Object) { return -1; }
+            if !ref_test!((target as Object).value, null) { return -1; }
+            let offset: i32 = fs_string_key_offset(key);
+            let current: anyref = target;
+            while !ref_test!(current, null) {
+                if !ref_test!(current, Object) { return -1; }
+                let object: Object = current as Object;
+                if !ref_test!(object.value, null) { return -1; }
+                let map: PropertyMap = object;
+                if offset <= 0 {
+                    // Not a name: only a map's own interned keys can hold it.
+                    let interner: Nullable<Interner> = fs_map_interner(map);
+                    if !ref_test!(interner, null) {
+                        if (interner as Interner).length != 0 { return -1; }
+                    }
+                } else if fs_map_may_hold(map, offset) {
+                    if !ref_test!(map.shape, null) {
+                        if fs_compact_slot(map, offset) >= 0 { return 1; }
+                    } else if !ref_test!(propertymap_get(map, offset), null) { return 1; }
+                }
+                current = object.own_prototype;
+            }
+            return 0;
         }
 
         fn bind_this(function: Function, this: anyref) -> Function {
