@@ -73,9 +73,9 @@ including errors, clears the references they hold. They are agent-wide
   and primitive token offsets into the shared immutable input. Source strings
   are materialized during the reviver walk for unchanged primitives. Child
   arrays and objects have null prototypes, so private bookkeeping never
-  consults user-installed prototype getters. json.js keeps the
-  InternalizeJSONProperty walk (holder and key order, deletions, defineProperty
-  of replacements, `context.source` for unmodified primitives).
+  consults user-installed prototype getters. The InternalizeJSONProperty
+  walk is native too (`fs_json_internalize`, below); json.js only calls it
+  with the root holder `{"": value}`.
 
 ### Large literals
 
@@ -103,7 +103,7 @@ round-trip formatter into scratch memory, no String), booleans, null,
 undefined, symbols and functions (skipped or `null`), holes when
 Array.prototype has no indexed properties, and indentation.
 
-It returns null, and json.js runs the general algorithm from the start, when
+It returns null, and the general algorithm (below) runs from the start, when
 anything on the way could run user code or throw: a `toJSON` own or anywhere
 on the prototype chain (Object.prototype, Array.prototype and
 Function.prototype are checked once per call), an enumerable accessor,
@@ -112,6 +112,51 @@ BigInt, a cycle or the nesting limit (the general path throws the TypeError
 or RangeError). Nothing observable happens before that point, so starting
 over is exact. A result whose buffer would waste more than a quarter of its
 capacity is copied to exact storage.
+
+### The general algorithm in the runtime
+
+Everything else (a replacer function, a property list, and values the plain
+writer leaves: a `toJSON` anywhere, accessors, proxies, wrappers, rawJSON,
+cycles) goes to `fs_json_stringify_general(holder, replacer, list, gap)`
+after json.js has processed the replacer and space arguments; json.js no
+longer has a serializer. It runs SerializeJSONProperty, -Object and -Array
+into the same output buffer as the plain writer:
+
+- Own data properties of plain Objects and dense Array elements are read
+  directly; anything else (getters, proxies, holes the prototype chain
+  fills) through the generic Get. Keys come from the shapes' shared name
+  lists (`fs_own_enumerable_names_shared`) or, for other objects, from the
+  Object.keys path; array keys become strings only when a toJSON or
+  replacer call needs them.
+- `toJSON` is looked up only when the value's own map or its chain may have
+  one (`fs_json_chain_has_tojson` and the cached prototype state); then it
+  and the replacer are called with the right holder, key and value.
+- A member is written once: separator, key and colon go out before its
+  value is known and are cut back if the value is undefined. Without a
+  replacer or list, a container that is plain data is written by
+  `fs_json_write` from its depth, as stringifyAt did; its failure leaves
+  nothing (the output and member stack are cut back).
+- The objects being serialized are `fs_json_stack[0 .. depth)`: the plain
+  writer's cycle test sees them, and the general path throws the same
+  TypeError, RangeError (nesting limit 128) and BigInt TypeError as json.js.
+- Guest code (getters, proxy traps, toJSON, the replacer, wrappers'
+  valueOf and toString) runs through `fs_json_guest`, which sets the
+  writer's globals (output buffer, gap, stack, member stack positions)
+  aside for the call and restores them after it or after its exception:
+  the guest may call JSON.stringify or JSON.parse, which reuse them. After
+  any such call the intrinsic prototypes' toJSON state is recomputed before
+  its next use, since the guest may have added one.
+
+`JSON.parse(text, reviver)` walks the parse nodes with
+`fs_json_internalize`, the steps of json.js's internalize in the same
+order: the value is read when its turn comes (earlier reviver calls may
+have changed it), the node's source text is used only while the value is
+still the parsed one, children are walked before their container, an
+undefined result is deleted (Reflect.deleteProperty) and other results
+defined in place (the CreateDataProperty fast paths, else
+Reflect.defineProperty with a `{value, writable, enumerable, configurable}`
+object). The parse has released its globals before the walk starts, so a
+reviver may parse or stringify again.
 
 ## Measurements
 
@@ -229,8 +274,9 @@ nearly free: a minimal program (`print(1)`) is 918,258 bytes against
 - Non-integer numbers cross into the host to be formatted; a Wasm shortest
   formatter (Ryu or Schubfach over the Eisel-Lemire table) would remove the
   crossing.
-- Values with a `toJSON` (Dates, notably) or accessors send the whole call
-  to the general JavaScript algorithm, which is 10 to 25 times slower than
-  the plain path; serializing Dates natively would cover the common case.
+- Values with a `toJSON` (Dates, notably), accessors and replacer
+  functions take the native general algorithm (above,
+  docs/runtime-builtins-app.md, round 3); what remains is the guest calls
+  themselves and the plain writer's per-unit costs.
 - Nesting stays limited to 128 levels in both directions, as before; the
   parser's recursion would allow more.
