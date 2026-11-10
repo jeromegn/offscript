@@ -333,7 +333,9 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                 Self::run_scm_loop_impl(input, pos, min, max, dir, scm::MatchByteSeq(bytes))
             }
             _ => {
-                unreachable!("Missing SCM: {:?}", re.insns.iat(ip + 1));
+                // Ferroscript: no Debug formatting of the instruction, which
+                // kept all of Insn's Debug code (about 35 KB) in the engine.
+                unreachable!("Missing SCM");
             }
         }
     }
@@ -398,7 +400,9 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                 Self::compute_max_pos(input, pos, limit, dir, scm::MatchByteSeq(bytes))
             }
             _ => {
-                unreachable!("Missing SCM: {:?}", re.insns.iat(ip + 1));
+                // Ferroscript: no Debug formatting of the instruction, which
+                // kept all of Insn's Debug code (about 35 KB) in the engine.
+                unreachable!("Missing SCM");
             }
         };
         Some(result)

@@ -67,3 +67,6 @@ program (docs/regexp-engine.md). Local changes:
   for the rarest offset's set and checks the others at each hit, and
   `first` tests the start. `find_unit` reads four units with one unaligned
   load.
+- The single-character loop helpers' `unreachable!` no longer formats the
+  instruction with `{:?}`, which kept `Insn`'s derived Debug code in the
+  engine (52 KB of the Wasm, 35 KB of native code).
