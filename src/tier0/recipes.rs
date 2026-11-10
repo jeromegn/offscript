@@ -125,6 +125,7 @@ const CALLS: &[&str] = &[
     "$fs_tier0_deferred",
     "$fs_tier0_script_bindings",
     "$fs_create_lexical_arrow_context",
+    "$fs_tier0_eval_bindings",
 ];
 const TYPES: &[&str] = &[
     "$Scope",
@@ -1142,11 +1143,21 @@ pub(super) fn eval_root(module: &mut WatModule) -> Result<Option<u32>> {
 
 /// Bulk equivalent of the direct root's four declaration passes. Complete
 /// validation still precedes every environment/global mutation.
+///
+/// `fs_tier0_eval_bindings` is the same for sloppy indirect eval code without
+/// lexical declarations (`direct::emit_showing`): after validation, the var
+/// and function declarations are made while `$fs_eval_configurable` is set, so
+/// they are EvalDeclarationInstantiation's deletable global bindings; the flag
+/// is cleared before any eval code runs.
 fn install_script_bindings(module: &mut WatModule) {
-    crate::ecmascript::raw(module, "fs_tier0_script_bindings",
+    for (name, configurable, cleared) in [
+        ("fs_tier0_script_bindings", "", ""),
+        ("fs_tier0_eval_bindings", "i32.const 1 global.set $fs_eval_configurable", "i32.const 0 global.set $fs_eval_configurable"),
+    ] {
+        crate::ecmascript::raw(module, name,
         &[("$scope", T::r#ref("$Scope")), ("$base", T::I32)], None,
         &[("$at", T::I32), ("$bindings", T::I32), ("$functions", T::I32)],
-        "local.get $base i32.const 8 i32.add local.tee $at
+        &format!("local.get $base i32.const 8 i32.add local.tee $at
          local.get $base i32.load i32.const 3 i32.shl i32.add local.tee $bindings
          local.get $base i32.load offset=4 i32.const 2 i32.shl i32.add local.set $functions
          block $validated_bindings loop $validate_binding
@@ -1161,6 +1172,7 @@ fn install_script_bindings(module: &mut WatModule) {
            local.get $at i32.load call $fs_validate_global_function
            local.get $at i32.const 4 i32.add local.set $at br $validate_function
          end end
+         {configurable}
          local.get $base i32.const 8 i32.add local.set $at
          block $declared_bindings loop $declare_binding
            local.get $at local.get $bindings i32.ge_u br_if $declared_bindings
@@ -1177,7 +1189,9 @@ fn install_script_bindings(module: &mut WatModule) {
            local.get $scope local.get $at i32.load ref.null any i32.const 16 call $declare_variable
            local.get $at i32.const 4 i32.add local.set $at br $declare_function
          end end
-         call $fs_script_lexicals_instantiated");
+         {cleared}
+         call $fs_script_lexicals_instantiated"));
+    }
 }
 
 pub(super) fn install(module: &mut WatModule, function_tables: bool) -> Result<()> {

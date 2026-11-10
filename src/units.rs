@@ -3693,6 +3693,28 @@ impl Runtime {
         if request.kind == DynamicKind::Script && lazy.is_some_and(|policy| policy.tier_threshold.is_some_and(|t| t != 0)) {
             return Err(DynamicError::Unsupported("tiered script preparation attempted native frontend".into()));
         }
+        // Sloppy indirect eval code without top-level lexical declarations
+        // is global code whose declarations are configurable: the direct
+        // oxc-to-data path that scripts and Function constructors take
+        // (`tier0::direct::emit_showing`), with no unit pipeline and no
+        // native root. Anything it does not represent takes the path below.
+        if request.kind == DynamicKind::Eval && !request.in_with && !may_start_with_directive(&request.body)
+            && let Some(policy) = lazy.filter(|policy| policy.tier_threshold.is_some_and(|threshold| threshold != 0))
+        {
+            match compile_direct_source(self, request, policy, track, relocatable, &request.body, None) {
+                Ok(Some(unit)) => {
+                    if crate::lazy::stats() { eprintln!("ferroscript-eval-path: direct bytes={}", request.body.len()); }
+                    return Ok(unit);
+                }
+                Ok(None) => {}
+                Err(error) => if let Some(syntax) = error.downcast_ref::<crate::tier0::direct::Syntax>() {
+                    return Err(DynamicError::Syntax(syntax.to_string()));
+                },
+            }
+        }
+        if crate::lazy::stats() && matches!(request.kind, DynamicKind::Eval | DynamicKind::DirectEval) {
+            eprintln!("ferroscript-eval-path: unit kind={} bytes={}", if request.kind == DynamicKind::Eval { "indirect" } else { "direct" }, request.body.len());
+        }
         // Every eval keeps one checked Oxc owner. Interpreter-ineligible
         // children use its native lowering with the same caller environment.
         if matches!(request.kind, DynamicKind::Eval | DynamicKind::DirectEval) {
@@ -3786,6 +3808,25 @@ impl Runtime {
     }
 }
 
+/// Whether eval code may begin with a directive prologue: its first token
+/// (after white space and comments) is a string literal, or something this
+/// scan does not skip. A directive is an expression statement whose value is
+/// the eval's completion; script preparation does not keep it, so such code
+/// takes the general eval path. Conservative: `"a" + b` also qualifies.
+fn may_start_with_directive(source: &str) -> bool {
+    let mut rest = source;
+    loop {
+        rest = rest.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
+        if let Some(comment) = rest.strip_prefix("//") {
+            match comment.find(['\n', '\r', '\u{2028}', '\u{2029}']) { Some(end) => rest = &comment[end..], None => return false }
+        } else if let Some(comment) = rest.strip_prefix("/*") {
+            match comment.find("*/") { Some(end) => rest = &comment[end + 2..], None => return true }
+        } else {
+            return rest.starts_with(['"', '\'', '<', '-']);
+        }
+    }
+}
+
 /// Independent and linked classic-script units can prepare directly from oxc.
 /// Unrepresented roots become native only when their entry executes.
 fn compile_direct_script(runtime: &Runtime, request: &DynamicRequest,
@@ -3837,7 +3878,7 @@ fn compile_direct_source(runtime: &Runtime, request: &DynamicRequest,
     let source_identity = jawsm::script_identity(source);
     let (prepared, sources) = crate::script_sources::transient(|| -> Result<_> {
         let emitted = time("tier0 direct setup", || crate::tier0::direct::emit_showing(prepared, &mut translator,
-            source, source_identity, policy.tier_threshold.unwrap(), 0, 0, shown))?;
+            source, source_identity, policy.tier_threshold.unwrap(), 0, 0, shown, request.kind == DynamicKind::Eval))?;
         crate::script_sources::register_identified(source_identity, source);
         Ok((emitted, crate::script_sources::retain(source_identity).context("direct source text")?))
     });

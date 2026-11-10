@@ -994,7 +994,7 @@ pub(crate) fn emit(
     id_base: u32,
     script_index: u32,
 ) -> Result<Option<Emitted>> {
-    emit_showing(prepared, translator, source, identity, threshold, id_base, script_index, None)
+    emit_showing(prepared, translator, source, identity, threshold, id_base, script_index, None, false)
 }
 
 /// Source descriptors can show CreateDynamicFunction's inserted name while
@@ -1008,7 +1008,25 @@ pub(crate) fn emit_showing(
     id_base: u32,
     script_index: u32,
     shown: Option<jawsm::ShownSource<'_>>,
+    eval: bool,
 ) -> Result<Option<Emitted>> {
+    // Sloppy indirect eval code whose root runs as tier-0 data: global code
+    // whose var and function declarations are EvalDeclarationInstantiation's
+    // configurable global bindings (declared while `$fs_eval_configurable` is
+    // set). Strict eval code (its own variable environment), top-level
+    // lexical declarations (a fresh declarative environment per evaluation)
+    // and roots that would compile natively keep the general unit path.
+    //
+    // Code with a direct eval or `with` (a dynamic scope anywhere) also keeps
+    // the unit path: tier-0 global-name placement assumes no environment can
+    // gain a binding between a site and the global scope. (The same holds for
+    // classic scripts prepared here; see docs/eval-direct-path.md.)
+    if eval && (prepared.deferred_root || prepared.catalog.functions[0].strict
+        || !prepared.catalog.global_names
+        || prepared.root.binding_flags.iter().any(|flags| flags & 3 != 0))
+    {
+        return Ok(None);
+    }
     if std::env::var_os("PROBE_ALLOCATIONS").is_some() {
         let mut stats = super::allocation_stats::Bodies::default();
         stats.add(&prepared.root);
@@ -1730,7 +1748,7 @@ pub(crate) fn emit_showing(
         module.add_raw_data(records);
         root.local(0);
         root.address(u32::try_from(at)?);
-        root.call("$fs_tier0_script_bindings");
+        root.call(if eval { "$fs_tier0_eval_bindings" } else { "$fs_tier0_script_bindings" });
     } else {
         // Complete validation precedes all declaration changes.
         for &(key, flags) in &root_bindings {
@@ -1745,6 +1763,10 @@ pub(crate) fn emit_showing(
         for &key in &declarations {
             root.address(key);
             root.call("$fs_validate_global_function");
+        }
+        if eval {
+            root.int(1);
+            root.global_set("$fs_eval_configurable");
         }
         for &(key, flags) in &root_bindings {
             root.local(0);
@@ -1764,6 +1786,12 @@ pub(crate) fn emit_showing(
             root.null();
             root.int(16);
             root.call("$declare_variable");
+        }
+        if eval {
+            // Only the instantiation is eval's: declarations made while the
+            // code runs (in functions it calls) take the ordinary path.
+            root.int(0);
+            root.global_set("$fs_eval_configurable");
         }
         root.call("$fs_script_lexicals_instantiated");
     }
