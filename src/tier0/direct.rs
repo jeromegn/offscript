@@ -1875,8 +1875,8 @@ struct CaptureSlots<'p> {
 }
 
 struct ParentLayout<'p> {
-    /// Its lexical layouts.
-    body: &'p Body,
+    /// Its lexical layouts (none for a creation plan: see `of_plan`).
+    body: Option<&'p Body>,
     /// Each child's creation environments (`None` when its creation sites
     /// disagree).
     children: FastMap<(u32, u32), Option<&'p [usize]>>,
@@ -1898,10 +1898,22 @@ impl<'p> ParentLayout<'p> {
         (slots, arguments.then_some(count))
     }
 
+    /// A creation plan whose first-call emission opens no lexical
+    /// environment around its children (`CreationPlan::flat`): each child
+    /// is created in the plan's own Scope, whose layout the plan fixes.
+    fn of_plan(plan: &'p super::deferred::CreationPlan) -> Option<Self> {
+        if !plan.flat { return None; }
+        let children = plan.children.iter().map(|span| ((span.start, span.end), Some(&[][..]))).collect();
+        let (names, arguments) = plan.scope_layout();
+        let scope = Self::own_scope(names, arguments);
+        Some(Self { body: None, children, scope: Some(scope) })
+    }
+
     fn of_body(body: &'p Body, root: bool) -> Option<Self> {
         // A deferred body's creation list comes from its plan, which records
-        // no lexical environments (its first-call bytecode may open some).
-        if body.deferred.is_some() || body.dynamic_bindings || body.non_simple { return None; }
+        // no lexical environments (its first-call bytecode may open some),
+        // unless the plan proved it opens none around any child.
+        if body.deferred.is_some() && !body.flat_plan || body.dynamic_bindings || body.non_simple { return None; }
         let mut children = FastMap::with_capacity(body.creations.len());
         for creation in &body.creations {
             // Plan-mode creations record no site or environments.
@@ -1914,7 +1926,7 @@ impl<'p> ParentLayout<'p> {
         let scope = (body.own_scope && !root).then(|| Self::own_scope(
             body.scope_keys.iter().zip(&body.binding_flags).map(|(&key, &flags)| (&body.names[key as usize], flags & 511)),
             body.arguments && !body.scope_keys.iter().any(|&key| &body.names[key as usize] == "arguments")));
-        Some(Self { body, children, scope })
+        Some(Self { body: Some(body), children, scope })
     }
 }
 
@@ -1938,7 +1950,8 @@ impl<'p> CaptureSlots<'p> {
                 }
                 match bodies.get(&parent)? {
                     PreparedBody::Full(body) => ParentLayout::of_body(body, false),
-                    PreparedBody::Plan(_) | PreparedBody::Leaf(_) => None,
+                    PreparedBody::Plan(plan) => ParentLayout::of_plan(plan),
+                    PreparedBody::Leaf(_) => None,
                 }
             }).as_ref()?;
             let environments = (*layout.children.get(&(f.start.byte, f.end.byte))?)?;
@@ -1951,8 +1964,8 @@ impl<'p> CaptureSlots<'p> {
                     depth += 1;
                 }
             }
-            let body = layout.body;
             for &index in environments.iter().rev() {
+                let body = layout.body?;
                 let lexical = body.layouts.get(index)?;
                 if let Some(slot) = lexical.bindings.iter().position(|binding| body.names.matches(binding.key as usize, name)) {
                     let flags = lexical.bindings[slot].flags;

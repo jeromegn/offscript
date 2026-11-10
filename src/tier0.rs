@@ -251,6 +251,9 @@ struct RegExpSite { at: usize, pattern: Vec<u16>, flags: Vec<u16> }
 #[derive(Default)]
 pub(crate) struct Body {
     deferred: Option<usize>,
+    /// A creation plan's body whose children are all created in its own
+    /// Scope, outside any lexical environment (deferred/plan.rs).
+    flat_plan: bool,
     deferred_creators: bool,
     source_end: u32,
     regexps: Vec<RegExpSite>,
@@ -3002,6 +3005,7 @@ fn emit_body_consuming<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>
     let mut emitter = Emitter {
         body: Body {
             deferred: None,
+            flat_plan: false,
             deferred_creators: false,
             source_end: span.end,
             regexps: Vec::new(),

@@ -397,3 +397,36 @@ closures outliving their scope, generator and async captures across
 suspension, shadowing at four depths and in catch, globals redefined,
 deleted, turned into getters and created implicitly after sites cached them,
 a global function redeclared by a second script).
+
+## Tiered: captures from creation-plan parents
+
+A promoted body reads a capture from its interpreted parent's Scope slot
+only when `CaptureSlots` (src/tier0/direct.rs) knows the parent's layout
+exactly; a parent prepared as a creation plan (deferred, emitted at first
+call) was excluded because plans record no lexical environments, and an
+earlier attempt that assumed none read the wrong slot for a closure created
+in a `for (let …)` loop. Now `CreationPlan::from_scopes` records `flat`:
+true when the body's first-call emission opens no lexical environment
+around any child: simple parameters, and no block-level or loop-head
+`let`/`const`, class, catch parameter or function declaration below the top
+level (body-level `let`/`const` and function declarations are bindings of
+the plan's own Scope). A preparsed body is a synthetic fragment in which the
+preparser keeps each lexical region that holds a child as a block and drops
+its declarations, so there any block counts as an environment. For a flat
+plan every child is created with no environments, in the Scope the plan lays
+out, and `ParentLayout::of_plan` resolves captures there; a plan that is not
+flat keeps the by-name read.
+
+The plan oracle test (`packed_creation_plan_matches_syntax_plan`) now also
+emits each flat plan's full first-call body and checks that no child it
+creates is inside an environment and that its Scope keys are the plan's, in
+order. Regression: `tests/js/tier0-plan-capture-slots.js` (flat parents with
+body-level `let`/`const`, closures in `for (let …)`, `for-in`/`for-of`
+`const` heads, blocks, catch, class, switch, labelled and `finally` blocks,
+and a loop variable shadowing a parameter of the same name), run promoted at
+thresholds 1, 2 and 50 and in the corpus at 2.
+
+Placed capture keys (`FERROSCRIPT_LAZY_STATS=1`, tiered): app-vdom 71 →
+107 of 132, app-number 16 → 18 of 18, app-objects 29 → 32 of 32, app-mapset
+32 → 45 of 45, tooling-acorn 354 → 370 of 370, page.js 19,282 → 22,616 of
+23,260.

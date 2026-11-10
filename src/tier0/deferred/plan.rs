@@ -18,6 +18,61 @@ pub(crate) struct CreationPlan {
     release_arguments: bool,
     bindings: Box<[Binding]>,
     pub children: Box<[Span]>,
+    /// No child is created inside a lexical environment of the body's
+    /// first-call emission: each one's environment is the body's own Scope
+    /// (`flat_environments`).
+    pub flat: bool,
+}
+
+/// Whether a plan body's first-call emission opens no lexical environment
+/// around any closure it creates: no block-level or loop-head `let`/`const`,
+/// class, catch parameter or function declaration below the top level (which
+/// all enter a layout, src/tier0.rs `enter_block`/`enter_lexicals`), and
+/// simple parameters. Body-level `let`/`const` and function declarations
+/// are bindings of the body's own Scope. Children are then created with
+/// `environments` empty, and so a promoted child can read its captures from
+/// the plan's Scope layout (docs/tier0-capture-slots.md). A preparsed body
+/// (`preparsed`) is a synthetic fragment: the preparser keeps each lexical
+/// region holding a child as a block and drops its declarations, so any
+/// block there counts as an environment.
+fn flat_environments<'a>(params: &'a FormalParameters<'a>, body: Option<&'a FunctionBody<'a>>, expression: Option<&'a Expression<'a>>, preparsed: bool) -> bool {
+    struct Flat(bool, bool);
+    impl<'a> Visit<'a> for Flat {
+        fn visit_block_statement(&mut self, block: &BlockStatement<'a>) {
+            if self.1 { self.0 = false; }
+            walk::walk_block_statement(self, block);
+        }
+        fn visit_function(&mut self, f: &Function<'a>, _: oxc_syntax::scope::ScopeFlags) {
+            if f.is_declaration() { self.0 = false; }
+        }
+        fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) {}
+        fn visit_class(&mut self, _: &Class<'a>) { self.0 = false; }
+        fn visit_variable_declaration(&mut self, v: &VariableDeclaration<'a>) {
+            if v.kind != VariableDeclarationKind::Var { self.0 = false; }
+            walk::walk_variable_declaration(self, v);
+        }
+        fn visit_catch_clause(&mut self, c: &CatchClause<'a>) {
+            if c.param.is_some() { self.0 = false; }
+            walk::walk_catch_clause(self, c);
+        }
+    }
+    if params.rest.is_some() || params.items.iter().any(|p| !matches!(p.pattern, BindingPattern::BindingIdentifier(_))) {
+        return false;
+    }
+    let mut flat = Flat(true, preparsed);
+    if let Some(body) = body {
+        for statement in &body.statements {
+            match statement {
+                Statement::FunctionDeclaration(_) => {}
+                Statement::VariableDeclaration(v) => {
+                    for d in &v.declarations { if let Some(init) = &d.init { flat.visit_expression(init); } }
+                }
+                _ => flat.visit_statement(statement),
+            }
+        }
+    }
+    if let Some(expression) = expression { flat.visit_expression(expression); }
+    flat.0
 }
 
 impl CreationPlan {
@@ -115,9 +170,18 @@ impl CreationPlan {
             name: scopes.symbol_name(symbol).into(), flags,
             release: !(arguments && slot < parameters as usize) && !scopes.captured(symbol),
         }).collect();
+        let flat = flat_environments(params, body, expression, packet.is_some());
         Some(Self { leaf, end: span.end, parameters, arguments,
             release_arguments: arguments && !function.captured_arguments,
-            bindings, children: layout.children.into_boxed_slice() })
+            bindings, children: layout.children.into_boxed_slice(), flat })
+    }
+
+    /// The own Scope's bindings in slot order, with their flags, and
+    /// whether an implicit `arguments` follows them (as `into_body` lays
+    /// them out).
+    pub fn scope_layout(&self) -> (impl Iterator<Item = (&str, u32)>, bool) {
+        (self.bindings.iter().map(|binding| (binding.name.as_str(), u32::from(binding.flags))),
+            self.arguments && !self.bindings.iter().any(|binding| binding.name == "arguments"))
     }
 
     pub fn into_body(self) -> Body {
@@ -142,7 +206,7 @@ impl CreationPlan {
             binding_flags.push(u32::from(binding.flags));
             release.push(binding.release);
         }
-        Body { deferred: Some(self.leaf.estimated), source_end: self.end,
+        Body { deferred: Some(self.leaf.estimated), flat_plan: self.flat, source_end: self.end,
             code, creations, names, binding_flags, release,
             scope_keys: (0..length as u32).collect(), own_scope: true,
             arrow: self.leaf.arrow, suspension: self.leaf.suspension,
@@ -158,8 +222,28 @@ mod tests {
 
     #[test]
     fn packed_creation_plan_matches_syntax_plan() {
-        struct Compare<'s> { scopes: &'s oxc_semantic::Scoping, fields: &'s islands::Captures, count: usize }
+        struct Compare<'s> { scopes: &'s oxc_semantic::Scoping, fields: &'s islands::Captures, count: usize, flat: usize, layered: usize }
         impl Compare<'_> {
+            /// A flat plan promises that its first-call emission creates every
+            /// child in the own Scope it lays out (CaptureSlots reads promoted
+            /// children's captures from it); a plan that is not flat must have
+            /// a child inside some lexical environment, or none at all.
+            fn environments(&mut self, plan: &PreparedBody, full: Option<Body>) {
+                let (PreparedBody::Plan(plan), Some(full)) = (plan, full) else { return; };
+                let children: Vec<_> = plan.children.iter().map(|span| (span.start, span.end)).collect();
+                let nested = full.creations.iter().any(|c| !c.environments.is_empty() && children.contains(&(c.start, c.end)));
+                if plan.flat {
+                    assert!(!nested, "flat plan child created inside a lexical environment");
+                    let (names, arguments) = plan.scope_layout();
+                    let names: Vec<_> = names.map(|(name, _)| name.to_owned()).collect();
+                    let emitted: Vec<_> = full.scope_keys.iter().map(|&key| full.names[key as usize].to_owned()).collect();
+                    assert_eq!(names, emitted, "flat plan Scope layout differs from its emission");
+                    assert_eq!(arguments, full.arguments && !emitted.iter().any(|name| name == "arguments"));
+                    self.flat += 1;
+                } else if nested {
+                    self.layered += 1;
+                }
+            }
             fn compare(&mut self, plan: PreparedBody, expected: Body) {
                 let PreparedBody::Plan(plan) = plan else { return; };
                 let actual = plan.into_body();
@@ -186,12 +270,14 @@ mod tests {
         impl<'a> Visit<'a> for Compare<'_> {
             fn visit_function(&mut self, f: &Function<'a>, flags: oxc_syntax::scope::ScopeFlags) {
                 if let Ok(plan @ PreparedBody::Plan(_)) = function_plan(f, self.scopes, self.fields, 0, false) {
+                    self.environments(&plan, emit_function(f, !f.is_declaration(), self.scopes, self.fields, 0, false).ok());
                     self.compare(plan, emit_function(f, !f.is_declaration(), self.scopes, self.fields, 0, true).unwrap());
                 }
                 walk::walk_function(self, f, flags);
             }
             fn visit_arrow_function_expression(&mut self, f: &ArrowFunctionExpression<'a>) {
                 if let Ok(plan @ PreparedBody::Plan(_)) = arrow_plan(f, self.scopes, self.fields) {
+                    self.environments(&plan, emit_arrow(f, self.scopes, self.fields, false).ok());
                     self.compare(plan, emit_arrow(f, self.scopes, self.fields, true).unwrap());
                 }
                 walk::walk_arrow_function_expression(self, f);
@@ -202,6 +288,13 @@ mod tests {
             include_str!("../../../tests/js/tier0-direct-lazy-emission.js"),
             "function factory(a) { var a; var x; function f() { return x + a; } const c = 1; let b = 2; return () => f() + b + c; }",
             "var factory = (x) => { let y = x; return () => y++; }; function args(a) { return () => arguments[0] + a; }",
+            // Children inside and outside lexical environments.
+            "function loops(n) { var fs = []; for (let i = 0; i < n; i++) fs.push(() => i); return fs; }
+             function blocks(a) { var r; { let b = a; r = function () { return b; }; } return r; }
+             function caught() { try { throw 1; } catch (e) { return () => e; } }
+             function nested(a) { if (a) { function inner() { return a; } return inner; } return null; }
+             function flat(a) { var c = a + 1; let d = c; const e = d; function f() { return a + c + d + e; } return [f, () => a, function () { return c; }]; }
+             var arrow = (x) => { var y = x * 2; return { get: () => y, set: function (v) { y = v; } }; };",
         ].into_iter().map(str::to_owned).collect();
         if let Some(path) = std::env::var_os("FERROSCRIPT_CREATION_PLAN_ORACLE_SOURCE") {
             sources.push(std::fs::read_to_string(path).unwrap());
@@ -215,9 +308,13 @@ mod tests {
             let scopes = checked.semantic.scoping();
             let mut fields = crate::function_catalog::FunctionCatalog::build(source, &parsed.program, scopes);
             fields.compact_creation_plans = true;
-            let mut compare = Compare { scopes, fields: &fields, count: 0 };
+            let mut compare = Compare { scopes, fields: &fields, count: 0, flat: 0, layered: 0 };
             compare.visit_program(&parsed.program);
             assert!(compare.count != 0, "no packed plans compared");
+            if source.contains("function loops(") {
+                assert!(compare.flat >= 2, "flat {} layered {}", compare.flat, compare.layered);
+            }
+            eprintln!("creation-plan environments: {} flat, {} with a child in an environment", compare.flat, compare.layered);
             eprintln!("creation-plan oracle: {} source bytes, {} plans", source.len(), compare.count);
         }
     }
