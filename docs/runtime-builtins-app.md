@@ -899,7 +899,14 @@ iterator objects for spreads and destructuring of Arrays).
 Cycles were not measured: the host's load average was 19-25 throughout.
 
 Runtime size: the script runtime's `.cwasm` 12,218,936 -> 12,242,224 bytes
-(+23,288, +0.19%). The Wasm size was not measured this round.
+(+23,288, +0.19%); a whole-module `print(1)` 1,003,319 -> 1,006,636 Wasm
+bytes (+3,317, +0.3%). `scripts/perf-gate.py` against `c5799739` passes:
+Zoo instructions -0.04% to +0.01%, outputs +0.2-0.3%, compile and run peak
+RSS within 1%. (A first gate run failed compile peak RSS by 5-6% on every
+program, `print(1)` included: its candidate was a fresh copy of
+`target/release/ferroscript`, whose mapped file pages read 4-6 MB more
+RssFile than a byte-identical copy of an older copy did. Compare copies
+made the same way.)
 
 Memory (fresh copies of both binaries, peak polled from `/proc/PID/status`
 every 2 ms, two runs): app-objects RssAnon 10,724 / 10,720 -> 10,732 /
@@ -941,6 +948,8 @@ separated.
 
 ### Checks
 
-On `44e493ab`: see the round's report for the final checks. The tier 0
+On `81ca4a6f` (the code of `44e493ab`): js_regressions in the default
+and unoptimized variants (1,388 passed), the library tests (477 passed,
+22 ignored), both tier 0 corpus suites, and `scripts/agents.py check`. The tier 0
 corpus suites passed after each commit that touched iteration or
 collections (`f6376bdf`, `37022dd0`, `44e493ab`).
