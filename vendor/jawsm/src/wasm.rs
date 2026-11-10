@@ -18142,12 +18142,23 @@ pub fn generate_module() -> WatModule {
 
         // RegExpAlloc with %RegExp.prototype%, followed by the initialized
         // slots: the own lastIndex data property is writable only.
+        // A RegExp object: an entries-form map whose first entry is the own
+        // lastIndex (fs_regexp_last_index_cell, fs_regexp_fast_bits), built
+        // directly rather than by materializing an empty compact map and
+        // inserting the key (regular expression literals make one per
+        // evaluation).
         fn fs_regexp_from_record(record: anyref) -> Object {
             let object: Object = create_object();
             object.own_prototype = fs_regexp_prototype;
             object.value = record;
-            fs_materialize_propertymap(object);
-            propertymap_set(object, data!("lastIndex"), Property { value: new_number(0.0), flags: PROPERTY_WRITABLE, key: 0 });
+            let map: PropertyMap = object;
+            let entries: PropertyEntriesArray = [null; 1];
+            entries[0] = Property { value: new_number(0.0), flags: PROPERTY_WRITABLE, key: data!("lastIndex") };
+            map.entries = entries;
+            map.size = 1;
+            map.key_filter = fs_map_key_bit(data!("lastIndex"));
+            map.shape = null;
+            map.values = fs_empty_property_values;
             return object;
         }
 
