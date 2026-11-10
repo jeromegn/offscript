@@ -1,0 +1,275 @@
+# Runtime built-ins on application workloads
+
+Lane: rt-builtins. Branch `agent/rt-builtins`, from main `7884bcd2`; every
+number below is against `7884bcd2` (main has since moved). On the
+app workloads V8's interpreter (`node --jitless`) ran 1.2-2x faster than
+Ferroscript's native code. This lane found which built-in operations explain
+the gap on app-objects, app-vdom, app-templating and app-text, and made the
+widest-margin ones cheaper.
+
+Every count is user-space instructions (`perf stat -e instructions:u`,
+`taskset -c 14`), release builds (`scripts/agent-cargo.sh rustc --release
+--bin ferroscript`), plain `ferroscript run` with a warmed cache directory
+per binary. Workload rows are `NAME.n.js` minus `NAME.0.js` from
+`/data/ferro-agents/shared-bench/wl`. Per-operation rows are instructions
+per iteration of `for (var i = 0; i < n; i++) { BODY }` inside a function
+(N iterations minus zero), minus the same loop with `t = i`. V8 is
+node v26.13.0 `--jitless`, QuickJS is quickjs-ng (Bowser build).
+
+## Method
+
+1. Each workload's `run` was split into its numbered sections (one variant
+   per section, the others commented out) and every section was counted on
+   all three engines, so that the comparison names the code where
+   Ferroscript is behind, not just where time goes.
+2. Profiles with call chains (`perf record --call-graph fp --user-callchains`;
+   Cranelift keeps frame pointers) attribute each sample to the runtime
+   entry that user code called, and through `fs_call_scalar*` to the
+   built-in. That groups helpers (`fs_string_hash`, `fs_compact_slot`,
+   `propertymap_get`, ...) under the JavaScript operation that drove them.
+   Bare `wasm[0]::function[N]` frames are the RegExp engine module.
+3. Micro-loops of each top operation were counted on the three engines.
+
+## Where the time went (main `7884bcd2`)
+
+Share of each workload's instructions by operation (inclusive of the
+runtime functions the operation calls; callbacks and loop bodies are user
+code), and the representative operation's cost:
+
+| Workload | Operation | Share | Ferroscript | V8 jitless | QuickJS |
+| --- | --- | ---: | ---: | ---: | ---: |
+| app-objects | `+` building strings (`e.id + e.type`, `'k' + n`) | 15.4% | 1,041 / 1,105 | 302 / 471 | 831 / 963 |
+| app-objects | computed-key get/set/in/delete (`dict['k' + n] = i`, `freq[w]`) | 15.4% | 3,103 | 885 | 1,720 |
+| app-objects | named reads on mixed shapes (misses, polymorphic sites) | 14.6% | (not a built-in) | | |
+| app-objects | for-in, `Object.keys` (deep clone/equal) | 6.7% | 3,821 / 2,465 | 887 / 264 | 8,291 / 5,748 |
+| app-vdom | for-in, `Object.keys` (prop diffing, style text) | 11.3% | 3,821 / 2,465 | 887 / 264 | 8,291 / 5,748 |
+| app-vdom | `Object.assign({}, props, {children})`, spread, rest | 9.6% | 30,469 / 7,816 / 7,563 | 1,965 / 411 / 1,415 | 8,209 / 6,048 / 6,005 |
+| app-vdom | computed-key get/set/in (`attrs[name]`, `k in props`) | 7.8% | 522 | 245 | 461 |
+| app-templating | `replace(re, fn)` (escapeHtml, format, case helpers) | 34.8% | 11,701 / 6,242 | 4,122 / 1,834 | 21,271 / 14,376 |
+| app-templating | computed-key get (`compiled[tpl]`, a 400-unit template) | 15.8% | 33,078 | 133 | 298 |
+| app-templating | `+` and template literals | 6.1% | 848 | 155 | 506 |
+| app-text | RegExp `replace` | 32.0% | 27,208 (format) | 11,369 | 46,314 |
+| app-text | RegExp `exec`/`match`/`split` (mostly the engine) | 18.6% | 3,132 (exec) | 1,545 | 3,050 |
+| app-text | string methods (split, indexOf, trim, case) | 12.7% | 2,514 (split) | 1,804 | 3,179 |
+| app-text | computed-key get/set (`freq[m[0]]`) | 8.7% | 2,337 | 749 | 1,905 |
+
+Pairs are the operations in the same order: `e.id + e.type` / `'k' + i`;
+`for-in` counting a 5-key object / `Object.keys` of it; assign / spread /
+rest of a 5-key object; replace with one match / without a match. The
+remainder of each workload is user code (10-14%), calls and method reads
+(10-14%), GC (3-11%) and other runtime (comparisons, literals, numbers).
+
+The widest margins against both other engines were `Object.assign` (15x V8,
+3.7x QuickJS), a long string reused as a key (250x V8, 110x QuickJS),
+spread/rest, and `replace` with a function; for-in, `Object.keys` and
+string + number were behind V8 by 2-9x.
+
+## Changes
+
+One commit per operation, each with a `tests/js` regression whose expected
+output comes from node.
+
+### 1. A string's hash is cached in the String (`0f1ef985`)
+
+Computed-key lookups, interner probes and Map/Set keys hashed a String's
+units (FNV-1a) on every use; `compiled[tpl]` hashed a 400-unit template
+twice per row. The shipping String is a 12-byte header plus four 4-byte
+fields, rounded to 32 bytes, so a fifth i32 field fits without growing it
+(`src/string_lengths.rs` adds it with the length box, and replaces the body
+of `fs_string_hash`; the computation is `fs_string_hash_units`). 0 means not
+computed; a true hash of 0 is recomputed. Units never change (flattening
+and ownership transfer replace `data`/`info` with the same units), so the
+cache needs no invalidation. The unoptimized configuration is unchanged.
+
+### 2. Object.assign, spread and rest copy compact sources by slot (`add98854`)
+
+Both snapshotted every key as a String, then per key looked up its
+descriptor by String, read it by String and stored through `Reflect.set`
+(assign) or a String-keyed define (spread, rest). For a plain Object whose
+keys all sit in its compact shape (no symbols, no integer-like names, which
+OwnPropertyKeys lists first) the copy now reads slot i for key i:
+
+- The shape is immutable and a map never returns to an earlier shape, so
+  while the source still has the snapshot's shape, slot i is key i with the
+  snapshot's attributes. Getters run in key order; if one (or a target
+  setter) changes the source's shape, the remaining keys take the general
+  per-key check (`fs_is_own_enumerable_string`, Get, Set) by name.
+- Assign stores by name: an existing writable data slot of a compact
+  target, or a new property when no object on the target's chain has the
+  name (`fs_plain_chain_lacks`, using the maps' absence filters);
+  everything else is `Reflect.set` as before, throwing on failure.
+- An empty, extensible plain target adopts a source shape without
+  attributes and a copy of its values (one spare slot); assign does so only
+  when no prototype has any of the names. The copy owns its values array.
+
+| Operation (5-key source) | Before | After | V8 jitless | QuickJS |
+| --- | ---: | ---: | ---: | ---: |
+| `Object.assign({}, o, {w: i})` | 30,469 | 3,310 | 1,965 | 8,209 |
+| `{...o, w: 1}` | 7,816 | 935 | 411 | 6,048 |
+| `var {id, type, ...r} = o` | 7,563 | 2,726 | 1,415 | 6,005 |
+
+### 3. Compact shapes share their enumerable names (`b1c81bed`)
+
+`Object.keys` and for-in rebuilt the key Strings of a plain Object (one
+reverse name lookup each) and checked them for integer order on every
+call, and for-in listed every prototype's enumerable names (allocating an
+array for `Object.prototype`'s dictionary) only to test for emptiness.
+
+- The ordered own enumerable names of a compact shape are made once and
+  kept by shape id. Shapes are immutable and ids are never reused, so an
+  entry never goes stale. The cache holds at most 8,192 names in all
+  (each entry costs its length plus one); past that, names are made per
+  call as before. Only readers that do not write the array use it:
+  `Object.keys` copies it into its result, for-in's own-keys strategy
+  only reads it.
+- for-in asks each prototype whether it has an own enumerable name
+  without making names for plain Objects.
+
+| Operation (5 keys) | Before | After | V8 jitless | QuickJS |
+| --- | ---: | ---: | ---: | ---: |
+| `Object.keys(o)` | 2,465 | 821 | 264 | 5,748 |
+| for-in, counting | 3,821 | 1,384 | 887 | 8,291 |
+| for-in, `c[k] = o[k]` into `{}` | 12,477 | 9,272 | 2,356 | 15,747 |
+| `o[ks[i & 7]]`, keys from `Object.keys` | 522 | 391 | 245 | 461 |
+
+### 4. Global replace with a function builds no match arrays (`1f115ea5`)
+
+For a RegExp with the builtin exec, the g flag and no named groups,
+`replace(re, fn)` made a full match array per match (elements, `index`,
+`input`, `groups`), read each back through generic property reads (which
+also materialized the arrays' property maps), and copied the subject into
+a builder even without a match. The arrays are unobservable, so
+`fs_regexp_replace_global_function` keeps each match's capture bounds,
+calls the function from them after every match is found (as before), and
+returns the subject itself when nothing matched.
+
+### 5. RegExp objects get their lastIndex entry directly (`d539741e`)
+
+Every evaluation of a regular expression literal created an empty compact
+object, materialized it and inserted `lastIndex` through the general
+`propertymap_set`. The one-entry entries map (with a one-slot array instead
+of four) is now built directly; it is the same form, with `lastIndex`
+first, that `fs_regexp_fast_bits` and `fs_regexp_last_index_cell` expect.
+
+| Operation | Before | After 4 | After 5 | V8 jitless | QuickJS |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `s.replace(/[&<>]/g, fn)`, one match | 11,701 | 8,656 | 8,210 | 4,122 | 21,271 |
+| the same without a match | 6,242 | 4,769 | 4,322 | 1,834 | 14,376 |
+| `{key}` format replace, 2 groups, 3 matches | 27,208 | 17,635 | 17,189 | 11,369 | 46,314 |
+
+### 6. An equal lookup String can become a map-local key (`87127e3f`)
+
+A key the map interns itself (longer than 64 units or past the runtime
+name budget) is stored compacted, so a lookup with the String it came from,
+or any equal String, compared every unit (6% of app-templating after
+change 1). When that comparison succeeds for a String of at least 16 units
+whose backing holds at most twice its units plus eight, the String becomes
+the entry's key, and later lookups with it compare by identity. A small
+view of a large text never qualifies, so an interned key still retains at
+most about twice its units (docs/strings.md bounds append buffers at 1.5x
+and views at 4x).
+
+| Operation | Before | After 1 | After 6 | V8 jitless | QuickJS |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `o[key]`, a 400-unit String key | 33,078 | 11,343 | 1,696 | 133 | 298 |
+
+### 7. string + int32 writes the digits into the result (`8abb66cf`)
+
+`text + n` and `n + text` made the Number's decimal string (an array and a
+String) and then allocated the concatenation. For an int32 below 10^9 and
+a text under 48 units, `fs_concat_number` writes the digits straight into
+the result with `fs_string_concat`'s choices (exact or padded allocation,
+ownership, appending in place to an owner's spare capacity); other numbers
+take the general conversion with the same Number. `add`'s result contract
+check (`src/addition_pairs.rs`) admits the new String producer.
+
+| Operation | Before | After | V8 jitless | QuickJS |
+| --- | ---: | ---: | ---: | ---: |
+| `'k' + i` | 1,105 | 660 | 471 | 963 |
+| `e.id + e.type` (number + string) | 1,041 | 761 | 302 | 831 |
+| `i + 'click'` | 1,217 | 757 | 532 | 998 |
+| `'x' + (i + 0.5)` (general path) | 2,793 | 2,809 | 847 | 2,204 |
+
+## Workloads
+
+Instructions (G, N minus 0), main `7884bcd2` against the branch head
+(`52be5e3a`):
+
+| Workload | Before | After | Change | V8 jitless |
+| --- | ---: | ---: | ---: | ---: |
+| app-objects | 12.761 | 11.549 | -9.5% | 5.705 |
+| app-vdom | 12.762 | 9.919 | -22.3% | 6.586 |
+| app-templating | 13.481 | 10.843 | -19.6% | 6.008 |
+| app-text | 10.489 | 10.194 | -2.8% | 7.155 |
+| zoo-richards | 7.809 | 7.809 | 0.0% | 8.863 |
+| tooling-acorn | 12.374 | 12.201 | -1.4% | 9.017 |
+
+By change (instructions): 1 templating -7.8%, vdom -4.3%, objects -1.2%;
+2 vdom -9.5%; 3 vdom -10.1%, objects -3.6%; 4 and 5 templating -9.2%,
+text -2.9%; 6 templating -3.9%; 7 objects -4.8%. Change 7 measured app-text
++0.5% (+50 M): its sections sum to +12 M and the difference is in the
+collector (the minor and full collection functions' periods change, the
+mutator's do not), from a different allocation volume.
+
+Cycles (G, N minus 0), two alternating runs each on CPU 14 of a quiet host:
+
+| Workload | Before | After | Change | V8 jitless |
+| --- | ---: | ---: | ---: | ---: |
+| app-objects | 3.27 / 3.07 | 2.74 / 2.74 | -13% | 1.52 |
+| app-vdom | 3.17 / 3.20 | 2.48 / 2.49 | -22% | 1.75 |
+| app-templating | 3.86 / 3.83 | 3.15 / 3.13 | -18% | 1.94 |
+| app-text | 2.73 / 2.68 | 2.61 / 2.62 | -3% | 2.27 |
+| zoo-richards | 1.97 / 1.90 | 1.92 / 1.95 | 0% (noise) | 2.10 |
+| tooling-acorn | 3.74 / 3.70 | 3.60 / 3.60 | -3% | 3.08 |
+
+Runtime size: the script runtime's Wasm grows from 1,622,890 to 1,628,288
+bytes (+5,398, +0.33%) and its compiled `.cwasm` from 12,205,400 to
+12,250,624 bytes (+0.37%).
+
+Memory: change 1 adds no bytes to shipping Strings (the field fills
+existing padding). Change 3 retains at most 8,192 name Strings and their
+per-shape arrays. Change 6 lets an interned key hold a String with up to
+twice its units. Change 2 gives adopted copies one spare value slot.
+
+## Checks
+
+At `52be5e3a` (the head):
+
+- `scripts/agent-cargo.sh test --test js_regressions`: 673 passed, 0 failed.
+- `scripts/agent-cargo.sh test --lib`: 477 passed, 0 failed, 22 ignored.
+- `tier0_js_corpus` (threshold 2, `default,unoptimized`, encode check):
+  1,346 cases, failures=0.
+- `tier0_independent_js_corpus` (threshold inf): 1,346 cases, 0 unchanged
+  off failures, 0 regressions.
+- `python3 scripts/agents.py check --path .`: clean.
+
+The first run of the tier 0 corpora, at `8abb66cf`, failed 6 cases (three
+scripts in both settings): the function-replace path of change 4 read a
+lazily compiled RegExp's group count before its program existed.
+`52be5e3a` materializes the record first. Test262 was not run (not
+requested).
+
+## Tried and not kept, and what is left
+
+- Per-unit copies cost about 18 instructions each in Wasm GC (two bounds
+  checks and two heap-range checks per byte), and `array.new` zero-fills
+  through a `memory.fill` libcall (about 35 instructions with `memset`) even
+  for a few bytes: `s + s2` of short strings is still 839 against V8's 155.
+  The lever is in Wasmtime's lowering (inline zeroing of small fresh arrays,
+  which a fresh object's 8-byte-rounded size allows), not in the runtime; a
+  narrow concat fast path was already rejected by measurement.
+- `fs_regexp_prototype_intact` (about 500 instructions) runs once per RegExp
+  operation; an epoch would need a hook in every in-place Property write.
+- `re.exec` match arrays: 3,132 against 1,545, mostly seven allocations
+  (array, elements, substring, Number, property map, values) and three
+  shape transitions; a cached final shape for match arrays would remove the
+  transitions.
+- Computed-key stores and reads with fresh Strings into dictionaries
+  (`dict['k' + n] = i` 2,680, `freq[w]` 2,157 against 885 and 749): the
+  cost is spread over six layers (key conversion, two name indexes, the
+  identity cache, `get_own_property`, the dictionary index).
+- for-in copying into an empty object (`c[k] = o[k]`, 9,272 against 2,356):
+  each store with a String key resolves the name and transitions the shape.
+- app-text is dominated by the RegExp engine (37% of its instructions).
+- app-objects section 1 (named reads that miss on many shapes, 2.5 G behind
+  V8) is inline-cache work, outside this lane.
