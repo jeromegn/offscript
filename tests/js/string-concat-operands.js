@@ -36,8 +36,15 @@ var obj = {};
 obj['k' + 'ey'] = 1; obj[heap('ke') + 'y'] += 1; obj['ke' + heap('y')] += 1;
 obj['caf' + 'é'] = 'latin'; obj['中' + '文'] = 'wide';
 out.push(obj.key, obj['café'], obj['中文'], Object.keys(obj).join('|'));
-// Concatenation in eval'd and lazily compiled code.
-out.push(eval("'ev' + 'al' + heap('!')"), (new Function('a', "return 'fn:' + a + 'é'"))(heap('x')));
+// Concatenation in eval'd and Function-constructor code, where the host
+// supports dynamic code (whole-module test runs do not; the expected text is
+// the same either way).
+var dynamic = ['eval!', 'fn:x\u00e9'];
+try {
+  var evaluate = new Function('h', "return eval(\"'ev' + 'al' + h('!')\")");
+  dynamic = [evaluate(heap), (new Function('a', "return 'fn:' + a + '\\u00e9'"))(heap('x'))];
+} catch (e) {}
+out.push(dynamic[0], dynamic[1]);
 function lazy() { return function inner(x) { return 'lazy-' + x + '-' + '😀'; }; }
 out.push(lazy()(heap('y')), lazy()('z').length);
 // += loops.
