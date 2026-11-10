@@ -1,0 +1,6 @@
+before: [1,2,3]
+patched spread: [10,20]
+patched for-of: 60
+patched destructure: [40,50]
+patched call spread: 20
+restored: [1,2]
