@@ -8844,12 +8844,60 @@ pub fn generate_module() -> WatModule {
         fn fs_spread_into_array(target: Array, source: anyref) {
             let iterator: anyref = get_iterator(source);
             let next_method: anyref = get_iterator_next_method(iterator);
+            if fs_spread_array_bulk(target, iterator, next_method) { return; }
             while 1 {
                 let value: anyref = fs_iterator_step(iterator, next_method);
                 if fs_iterator_step_done(value) { return; }
                 fs_spread_append(target, value);
             }
             return;
+        }
+
+        // The spread of an Array's own values iterator, when each step is
+        // unobservable: the intrinsic next, an Array whose holes read as
+        // undefined without running code (fs_array_plain_hole_safe), so no
+        // code runs between steps and the length cannot change. The values
+        // are appended in one resize instead of one step and one length
+        // change per element; the iterator ends as the last step leaves it.
+        fn fs_spread_array_bulk(target: Array, iterator: anyref, next_method: anyref) -> i32 {
+            if !ref_test!(iterator, Object) || !ref_test!(next_method, Function) { return 0; }
+            if ref_test!(global_array_iterator_next, null) { return 0; }
+            if !((next_method as Function) == (global_array_iterator_next as Function)) { return 0; }
+            let state: anyref = (iterator as Object).value;
+            if !ref_test!(state, ArrayIteratorRecord) { return 0; }
+            let record: ArrayIteratorRecord = state as ArrayIteratorRecord;
+            if record.kind != 1 || !ref_test!(record.target, Array) || record.next_index != 0.0 { return 0; }
+            let source: Array = record.target as Array;
+            if !fs_array_plain_hole_safe(source) { return 0; }
+            let count: i32 = source.length;
+            let start: i32 = target.length;
+            if count > 2147483647 - start {
+                throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Too many spread elements")));
+            }
+            record.target = null;
+            if count == 0 { return 1; }
+            array_set_length(target, start + count);
+            let cells: AnyrefArray = fs_array_cells(target);
+            let i: i32 = 0;
+            let numbers: Nullable<F64Array> = source.numbers;
+            if !ref_test!(numbers, null) {
+                let stored: F64Array = numbers as F64Array;
+                while i < count {
+                    let number: f64 = stored[i];
+                    if fs_is_number_hole(number) { cells[start + i] = null; }
+                    else { cells[start + i] = new_number(number); }
+                    i += 1;
+                }
+                return 1;
+            }
+            let elements: AnyrefArray = source.array;
+            while i < count {
+                let value: anyref = elements[i];
+                if is_empty(value) { value = null; }
+                cells[start + i] = value;
+                i += 1;
+            }
+            return 1;
         }
 
         fn fs_spread_array_to_arguments(source: Array) -> JSArgs {
