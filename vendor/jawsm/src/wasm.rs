@@ -25664,6 +25664,108 @@ pub fn generate_module() -> WatModule {
         // enumerable, configurable) data property: the define's whole effect
         // is the value store. 0 for anything else, which takes the complete
         // define (JSON.parse's reviver walk, src/ecmascript/json.js).
+        // ---- JSON.parse's reviver walk (InternalizeJSONProperty) ----
+        //
+        // json.js's internalize, natively: holder[key] is read when its turn
+        // comes (earlier reviver calls may have changed it), a parse node
+        // supplies the source text while the value is still the parsed one,
+        // children are walked before their container's reviver call, an
+        // undefined result deletes the property and any other result is
+        // defined in its place. Nothing here holds the parser's globals:
+        // the parse has finished, and revivers may parse or stringify again.
+        fn fs_json_internalize(holder: anyref, key: anyref, index: f64, node: anyref, reviver: anyref) -> anyref {
+            let key_index: i32 = -1;
+            if ref_test!(key, null) && index < 2147483647.0 { key_index = index as i32; }
+            let current: anyref = null;
+            if ref_test!(key, null) && key_index < 0 { current = get_property_or_array_value(holder, new_number(index)); }
+            else { current = fs_json_general_get(holder, key, key_index); }
+            if ref_test!(key, null) {
+                if key_index >= 0 { key = fs_integer_string(key_index); } else { key = NumberToString(new_number(index), 10); }
+            }
+            let matches: i32 = 0;
+            if ref_test!(node, JSONParseNode) { matches = fs_same_value(current, (node as JSONParseNode).value); }
+            let children: anyref = null;
+            if matches { children = (node as JSONParseNode).children; }
+            let kind: i32 = fs_typeof_kind(current);
+            if fs_json_immediate(current) != 2 && (kind == 1 || kind == 5) {
+                if fs_json_is_array(current) {
+                    let length: f64 = 0.0;
+                    if ref_test!(current, Array) { length = (current as Array).length as f64; }
+                    else {
+                        length = ToNumber(get_property_value(current, data!("length"))).value;
+                        if length != length || length <= 0.0 { length = 0.0; }
+                        else if length > 9007199254740991.0 { length = 9007199254740991.0; }
+                        else { length = floor!(length); }
+                    }
+                    let i: f64 = 0.0;
+                    while i < length {
+                        let child: anyref = null;
+                        if ref_test!(children, Array) {
+                            let child_array: Array = children as Array;
+                            if i < (child_array.length as f64) { child = fs_array_cell(child_array, i as i32); }
+                        }
+                        let replacement: anyref = fs_json_internalize(current, null, i, child, reviver);
+                        let element_key: anyref = null;
+                        if i < 2147483647.0 {
+                            if ref_test!(replacement, null) { fs_delete_property_raw(current, fs_integer_string(i as i32)); }
+                            else if !fs_try_create_array_data_property_any(current, i as i32, replacement) {
+                                fs_json_define_member(current, fs_integer_string(i as i32), replacement);
+                            }
+                        } else {
+                            element_key = NumberToString(new_number(i), 10);
+                            if ref_test!(replacement, null) { fs_delete_property_raw(current, element_key); }
+                            else { fs_json_define_member(current, element_key, replacement); }
+                        }
+                        i += 1.0;
+                    }
+                } else {
+                    let names: StringArray = fs_empty_string_array;
+                    let plain: i32 = 0;
+                    if ref_test!(current, Object) { plain = ref_test!((current as Object).value, null); }
+                    if plain { names = fs_own_enumerable_names_shared(current); }
+                    else { names = get_own_enumerable_property_names(current); }
+                    let count: i32 = len!(names);
+                    let j: i32 = 0;
+                    while j < count {
+                        let property: anyref = names[j];
+                        let child_node: anyref = null;
+                        if ref_test!(children, Object) { child_node = fs_json_general_get(children, property, -1); }
+                        let result: anyref = fs_json_internalize(current, property, 0.0, child_node, reviver);
+                        if ref_test!(result, null) { fs_delete_property_raw(current, property); }
+                        else if !fs_json_redefine_data(current, property, result) { fs_json_define_member(current, property, result); }
+                        j += 1;
+                    }
+                }
+            }
+            let context: Object = create_object();
+            if matches {
+                let source: anyref = fs_json_node_source(node as JSONParseNode);
+                if !ref_test!(source, null) {
+                    if !fs_compact_store(context, data!("source"), source) {
+                        fs_define_literal_property(context, new_static_string(data!("source"), 6), source);
+                    }
+                }
+            }
+            return call_function(reviver, holder, create_arguments_3(key, current, context), null);
+        }
+
+        // Reflect.defineProperty(target, key, {value, writable: true,
+        // enumerable: true, configurable: true}), as json.js passed it.
+        fn fs_json_define_member(target: anyref, key: anyref, value: anyref) {
+            let descriptor: Object = create_object();
+            fs_define_literal_property(descriptor, new_static_string(data!("value"), 5), value);
+            fs_define_literal_property(descriptor, new_static_string(data!("writable"), 8), new_boolean(1));
+            fs_define_literal_property(descriptor, new_static_string(data!("enumerable"), 10), new_boolean(1));
+            fs_define_literal_property(descriptor, new_static_string(data!("configurable"), 12), new_boolean(1));
+            fs_define_property(create_arguments_3(target, key, descriptor));
+        }
+
+        // JSON.parse(text, reviver) after parsing with nodes: the walk from
+        // json.js's root holder {"": value}.
+        fn fs_json_revive(holder: anyref, root: anyref, reviver: anyref) -> anyref {
+            return fs_json_internalize(holder, create_empty_string(), 0.0, root, reviver);
+        }
+
         fn fs_json_redefine_data(target: anyref, key: anyref, value: anyref) -> i32 {
             if !ref_test!(target, Object) || !ref_test!(key, String) { return 0; }
             let object: Object = target as Object;

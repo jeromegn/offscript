@@ -319,6 +319,11 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
         // The general algorithm (replacer function, property list, toJSON,
         // accessors, proxies), written natively (docs/json.md).
         (
+            "json_revive",
+            vec![T::Anyref, T::Anyref, T::Anyref],
+            "local.get $a0 local.get $a1 local.get $a2 call $fs_json_revive",
+        ),
+        (
             "json_stringify_general",
             vec![T::Anyref, T::Anyref, T::Anyref, T::Anyref],
             "local.get $a0 local.get $a1 local.get $a2 local.get $a3 call $fs_json_stringify_general",

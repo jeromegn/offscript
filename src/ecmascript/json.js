@@ -1,76 +1,16 @@
 // JSON implementation shared by the shared Wasm runtime; no host serialization.
 var JSON = {};
 JSON.parse = (function () {
-  var invoke = __es.invoke;
-  var defineDataProperty = __es.json_define_data_property, parseText = __es.json_parse;
-  // CreateDataProperty fast paths: an Array's element, or an existing own
-  // default data property of a plain Object (false: not done, define it).
-  var tryDefineElement = __es.try_define_array_data_property, tryRedefine = __es.json_redefine_data_property;
-  var nodeValue = __es.json_node_value, nodeChildren = __es.json_node_children, nodeSource = __es.json_node_source;
-  var objectKeys = Object.keys;
-  var defineProperty = Reflect.defineProperty, deleteProperty = Reflect.deleteProperty;
-  var arrayIsArray = Array.isArray;
-  var floor = Math.floor;
+  var parseText = __es.json_parse, nodeValue = __es.json_node_value, revive = __es.json_revive;
   return ({ parse(source, reviver) {
   // The runtime parses the text (fs_json_parse, docs/json.md). With a
-  // reviver it returns a tree of private compact records: a container's
-  // children are an array or a null-prototype object of nodes. Primitive
-  // source text is sliced from the shared input when the callback needs it.
+  // reviver it returns a tree of private compact records, which the
+  // runtime's InternalizeJSONProperty walk (fs_json_internalize) uses for
+  // the source text of values the reviver has not changed.
   // parseText performs ToString(source) itself, before parsing starts.
   if (typeof reviver !== 'function') return parseText(source, false);
-  var rootNode = parseText(source, true), result = nodeValue(rootNode);
-
-  // InternalizeJSONProperty walks children before invoking the reviver on
-  // their containing value. Snapshot each object's own enumerable keys and
-  // each array's length before descending, while reading each property only
-  // when its turn is reached so earlier callbacks can mutate later values.
-  function internalize(holder, key, node) {
-    var current = holder[key];
-    var matches = node !== undefined && sameValue(current, nodeValue(node));
-    var children = matches ? nodeChildren(node) : undefined;
-    if (current !== null && (typeof current === 'object' || typeof current === 'function')) {
-      if (arrayIsArray(current)) {
-        var length = +current.length;
-        if (length !== length || length <= 0) length = 0;
-        else if (length > 9007199254740991) length = 9007199254740991;
-        else length = floor(length);
-        for (var i = 0; i < length; i++) {
-          var index = '' + i;
-          var child = children === undefined ? undefined : children[i];
-          var replacement = internalize(current, index, child);
-          if (replacement === undefined) {
-            deleteProperty(current, index);
-          } else if (!tryDefineElement(current, i, replacement)) {
-            defineProperty(current, index, {value: replacement, writable: true, enumerable: true, configurable: true});
-          }
-        }
-      } else {
-        var keys = objectKeys(current);
-        for (var j = 0; j < keys.length; j++) {
-          var property = keys[j];
-          var child = children === undefined ? undefined : children[property];
-          var replacement = internalize(current, property, child);
-          if (replacement === undefined) {
-            deleteProperty(current, property);
-          } else if (!tryRedefine(current, property, replacement)) {
-            defineProperty(current, property, {value: replacement, writable: true, enumerable: true, configurable: true});
-          }
-        }
-      }
-    }
-    var context = {};
-    if (matches) {
-      var source = nodeSource(node);
-      if (source !== undefined) defineDataProperty(context, 'source', source);
-    }
-    return invoke(reviver, holder, key, current, context);
-  }
-  var root = {'': result};
-  function sameValue(left, right) {
-    if (left === right) return left !== 0 || 1 / left === 1 / right;
-    return left !== left && right !== right;
-  }
-  return internalize(root, '', rootNode);
+  var rootNode = parseText(source, true);
+  return revive({'': nodeValue(rootNode)}, rootNode, reviver);
   }}).parse;
 })();
 JSON.stringify = (function () {
