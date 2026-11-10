@@ -599,3 +599,171 @@ regressions. `tier0_js_corpus` also ran at `f6c5dbba` (1,358 cases,
 failures=0). The first `--lib` run at `96df7ebb` failed
 `backend::static_string_equality_tests` (the rawJSON type, fixed in
 `3af95bc4`). Test262 was not run.
+
+## Round 4: short strings (from `232bef23`)
+
+### Where the instructions go
+
+Per operation, instructions per loop iteration minus the loop `t = i`
+(`micro.py`; 300,000 iterations), at `232bef23` against node --jitless and
+QuickJS. "Literal" operands are string literals stored in an array (the
+StaticString representation, UTF-16 in linear memory); "heap" ones are the
+same text as one-byte heap Strings.
+
+| Operation | Literal | Heap | V8 jitless | QuickJS |
+| --- | ---: | ---: | ---: | ---: |
+| `a + b` (5-unit operands) | 987 | 1,043 | 433 / 464 | 905 |
+| `a + '-' + b` | 1,740 | 1,796 | 686 / 638 | 1,456 |
+| `'k' + i` | 662 | | 511 | 965 |
+| `` `${a}:${i}` `` | 1,684 | 1,707 | 876 / 859 | 2,256 |
+| `s.slice(2, 9)` (14 units) | 658 | 618 | 486 / 495 | 1,053 |
+| `s.toUpperCase()` | 1,107 | 936 | 779 / 785 | 1,258 |
+| `s += 'ab'` / `s += x` | 529 | 572 | 210 / 218 | 749 / 738 |
+| `str[i]` / `charAt` / `charCodeAt` | 191 | 247 / 214 | 104 / 285 / 224 | 547 / 851 / 576 |
+| `s.indexOf('ef')` / `s.includes('gh')` | | 599 / 1,088 | 413 / 457 | 768 / 863 |
+| `'ab,cd,ef'.split(',')` / `[a,b,c].join('-')` | | 2,353 / 1,994 | 2,304 / 1,342 | 4,136 / 2,461 |
+| `a === b` (equal, different objects) / `a < b` | | 231 / 584 | 141 / 123 | 151 / 231 |
+| `obj[str]`, 4 keys | 410 | 391 | 279 / 229 | 461 / 589 |
+| `String(i)` / `(i * 0.5).toString()` | | 582 / 1,685 | 426 / 798 | 751 / 1,528 |
+
+**Literals are not the cause.** With the same text, literal operands cost
+no more than heap Strings in concatenation (987 against 1,043) and template
+literals, and 40 more in `slice`; only case mapping is clearly dearer (171,
+a temporary byte array per call, `fs_memory_bytes`). Narrowing a literal's
+UTF-16 units from linear memory costs about 8 instructions per unit, while
+copying a heap String's units costs about 21 per unit (two bounds checks and
+two heap-range checks per `array.get`/`array.set`) or an `array.copy`
+libcall of about 60-70.
+
+**`a + b` of two heap Strings** (1,043), by sampled function: the two
+element reads 180; `+`'s dispatch (`fs_pair_add_ee_split`, `add`,
+`fs_concat_string_values`) 65; `fs_string_concat` itself about 290 (the
+operands' type tests, three times over: lengths, kinds, owner and rope;
+the inline allocation of the byte array, 45, and its zero fill through the
+`memory.fill` libcall, 35, which the vendored Wasmtime change removes; the
+String's allocation, 35; the padding and ownership decisions; spills);
+`fs_string_write` for the two operands about 330 (per call a prologue
+saving five registers, four type tests, and the copy); the loop about 100.
+Nothing in it is one large item: it is type tests, allocation, the copy's
+per-unit checks and calls, each a few dozen instructions.
+
+**`a < b`** (584) went through IsLessThan's ToPrimitive steps before the
+code-unit loop; **`s.includes()`** (1,088) through the scalar call frontend,
+where `indexOf` (599) is a call-site intrinsic; **join** copied parts of
+up to 16 units one unit at a time.
+
+Share of each workload in string operations at `232bef23` (inclusive of
+their runtime helpers, by call chain; the `+` row also counts numeric
+additions that reach `add`):
+
+| Operation | objects | templating | text | functional | vdom | acorn |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `+`, `+=` (and `add`) | 11.8% | 4.7% | 1.2% | 1.9% | 4.9% | 0.8% |
+| template literals | 0 | 1.7% | 0 | 1.2% | 0 | 0 |
+| number to string | 0 | 1.6% | 0 | 1.1% | 0.6% | 0.4% |
+| `<`, `>` on strings | 0 | 0 | 0 | 0.6% | 0.1% | 0 |
+| `===` on strings | 0 | 0.3% | 0.1% | 0.4% | 0.1% | 0.1% |
+| string as property key | 6.8% | 2.1% | 2.7% | 2.7% | 2.8% | 0.3% |
+| slice, substring, charAt, `[i]` | 0.6% | 1.1% | 5.6% | 1.9% | 1.0% | 5.1% |
+| indexOf, includes, startsWith | 0 | 0 | 1.3% | 0 | 1.6% | 0 |
+| split, join | 0.1% | 8.3% | 9.1% | 2.2% | 0.2% | 0 |
+| case, trim, pad | 0.7% | 1.6% | 1.5% | 0 | 0 | 0 |
+
+(app-text's split includes RegExp splits.)
+
+### Changes
+
+| Commit | Operation | Before | After | V8 jitless | QuickJS |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `9b9e9f24` string `<`, `>`, `<=`, `>=` call `fs_text_compare` directly | heap `a < b` | 584 | 373 | 158 | 231 |
+| | heap `a <= b` | 444 | 227 | 121 | 227 |
+| | literal `a > b` | 648 | 426 | 407 | 631 |
+| | sort 8 strings with a `<` comparator | 15,798 | 10,842 | 8,535 | 30,309 |
+| `be2d40f8` join and template parts copied in bulk into one-byte results | `join('')`, 8 six-unit pieces | 3,987 | 3,246 | | |
+| | `[a,b,c].join('-')` | 1,994 | 1,872 | 1,342 | 2,461 |
+| | `` `${a}:${i}` `` (heap / literal) | 1,707 / 1,684 | 1,498 / 1,521 | 859 / 876 | 2,256 |
+| `738b23d1` `includes` and `endsWith` as call-site intrinsics | `s.includes('gh')` | 1,088 | 623 | 524 | 863 |
+| | `s.endsWith('gh')` | 821 | 364 | 331 | 618 |
+| | an Array's `includes` (failed callee test) | 1,076 | 1,132 | | |
+| `5559328d`, reverted by `a1067e03` | see "Tried and not kept" | | | | |
+
+The final head's `a + b`, `+=`, `'k' + i`, `slice`, `toUpperCase`,
+`charAt`, `split`, `===`, keys and number formatting are unchanged.
+
+### Workloads
+
+Instructions (G), `232bef23` against `a1067e03` (the code of the final
+head `fd954b28`), native:
+
+| Workload | Before | After | Change |
+| --- | ---: | ---: | ---: |
+| app-objects | 11.467 | 11.467 | 0.0% |
+| app-templating | 10.846 | 10.724 | -1.1% |
+| app-text | 9.817 | 9.784 | -0.3% |
+| app-functional | 14.948 | 14.863 | -0.6% |
+| app-vdom | 9.961 | 9.952 | -0.1% |
+| app-json | 18.799 | 18.814 | +0.1% |
+| app-mapset | 13.714 | 13.692 | -0.2% |
+| app-classes | 11.907 | 11.783 | -1.0% |
+| zoo-richards | 7.810 | 7.810 | 0.0% |
+| tooling-acorn | 12.055 | 12.055 | 0.0% |
+
+Interpreter only (`FERROSCRIPT_TIER_THRESHOLD=inf run --tiered`):
+app-objects 28.206 -> 28.206 G, tooling-acorn 33.758 -> 33.758 G.
+
+Cycles were not measured: during the final runs the host's load average
+was 28-30 (other agents' test suites), and alternating runs of the same
+binary differed by up to 40%.
+
+Runtime size: the script runtime's Wasm 1,626,322 -> 1,627,473 bytes
+(+1,151), its `.cwasm` 12,263,528 -> 12,252,384 bytes (-11,144).
+
+Memory (fresh copies of both binaries, peak polled from `/proc/PID/status`
+every 2 ms, two runs): app-objects RssAnon 10,744 / 10,724 -> 10,724 /
+10,736 KiB, app-templating 11,496 / 11,496 -> 11,488 / 11,488 KiB; the
+tiered page (`time -f %M`) 52,988 / 52,816 -> 53,184 / 53,380 KiB.
+
+### Tried and not kept
+
+- **Classifying concatenation operands once** (`5559328d`): one type test
+  per operand, one-byte operands copied in place, literals narrowed
+  without `fs_string_write`'s dispatch. Heap `a + b` 1,043 -> 899 and
+  `a + '-' + b` 1,796 -> 1,635, but literal operands and appends got dearer
+  (`a + b` of literals 987 -> 1,059, `s += 'ab'` 529 -> 616; copying literal
+  appends straight from memory made it 630), and the app workloads moved
+  only -0.1% to -0.2%. Reverted in `a1067e03`, keeping its copy helpers for
+  join and templates.
+- **A cache of one-byte Strings for literals** (256 entries by data offset,
+  materialized at a literal's second use, valid because unit data is never
+  freed): literal `toUpperCase` 1,107 -> 994, but literal `slice` 658 ->
+  735 and `split` 2,403 -> 2,443; app-objects -0.1%, app-templating
+  -0.03%, app-text +0.08%. Not kept: it does not pay for its memory and
+  invalidation rule.
+- **Bulk copies in string + number** (`fs_concat_number`): app-objects
+  +0.3% (its texts are one to six units, below `array.copy`'s break-even).
+- Earlier rounds: a narrow concat fast path, and a single piece buffer for
+  JSON.
+
+### What remains of the string gap, and why
+
+Short string operations stay 1.5-3x node --jitless: `a + b` 987 against
+433, `'k' + i` 662 against 511, `slice` 658 against 486. The cost is
+spread over pieces each of a few dozen instructions that come from how
+Wasm GC code is compiled rather than from the runtime's algorithms:
+
+- every `array.get`/`array.set` on a GC array has a bounds check and a
+  heap-range check (about 21 instructions per copied unit), and
+  `array.copy` is a libcall of 60-70;
+- every new array is zero-filled through the `memory.fill` libcall (the
+  vendored Wasmtime change being landed separately removes 26-56 per
+  string operation);
+- a string is two allocations (the String and its byte array), about 80
+  instructions with initialization;
+- each `ref.test`/`ref.cast` of an `anyref` is several instructions, and a
+  String operation needs several (operand kinds, data kinds, output kind);
+- runtime helpers are not inlined into large callers, so each helper call
+  saves and restores registers.
+
+A representation that kept short strings' units inside the String object,
+or Wasmtime eliding the checks of loops over a fixed range, would address
+these; neither is a contained runtime change.
