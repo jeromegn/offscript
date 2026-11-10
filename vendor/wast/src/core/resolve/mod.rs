@@ -47,12 +47,12 @@ pub fn resolve<'a>(fields: &mut Vec<ModuleField<'a>>) -> Result<Names<'a>, Error
 
     // Expand all `TypeUse` annotations so all necessary `type` nodes are
     // present in the AST.
-    types::expand(fields);
+    let func_types = types::expand(fields);
 
     // Perform name resolution over all `Index` items to resolve them all to
     // indices instead of symbolic names.
     let resolver = names::resolve(fields)?;
-    Ok(Names { resolver })
+    Ok(Names { resolver, func_types })
 }
 
 /// Representation of the results of name resolution for a module.
@@ -63,15 +63,21 @@ pub fn resolve<'a>(fields: &mut Vec<ModuleField<'a>>) -> Result<Names<'a>, Error
 #[derive(Default)]
 pub struct Names<'a> {
     resolver: names::Resolver<'a>,
+    /// Function types by signature, as `types::expand` interned them.
+    func_types: std::collections::HashMap<types::FuncKey<'a>, Index<'a>>,
 }
 
 impl<'a> Names<'a> {
     /// Resolve a function against an already resolved module interface.
-    /// Its type index must be preassigned and every block type must already
-    /// have an index or use the zero/one-result block shorthand.
+    /// Its type index must be preassigned. A block type with parameters or
+    /// several results takes the index of the module's function type with
+    /// that signature, so the module must already declare one (as it does
+    /// when it was resolved with a block of that type in some function).
     pub fn resolve_function<'b>(&'b self, function: Func<'b>) -> Result<Func<'b>, Error>
     where 'a: 'b {
+        use self::types::TypeReference as _;
         let mut function = function;
+        let func_types: &std::collections::HashMap<types::FuncKey<'b>, Index<'b>> = &self.func_types;
         if let FuncKind::Inline { expression, .. } = &mut function.kind {
             for instruction in expression.instrs.iter_mut() {
                 let block = match instruction {
@@ -82,7 +88,10 @@ impl<'a> Names<'a> {
                 if let Some(block) = block && block.ty.index.is_none() {
                     let inline = block.ty.inline.get_or_insert_with(FunctionType::default);
                     if !inline.params.is_empty() || inline.results.len() > 1 {
-                        return Err(Error::new(function.span, "external multi-value block requires a preassigned type".into()));
+                        match func_types.get(&inline.key()) {
+                            Some(index) => block.ty.index = Some(*index),
+                            None => return Err(Error::new(function.span, "external multi-value block requires a preassigned type".into())),
+                        }
                     }
                 }
             }
