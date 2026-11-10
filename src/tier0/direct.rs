@@ -1084,6 +1084,8 @@ pub(crate) fn emit_showing(
     let global_names = prepared.catalog.global_names;
     let root_scope = prepared.catalog.functions[0].scope;
     let mut free = Vec::new();
+    let mut slots = CaptureSlots::new(&prepared.catalog, &prepared.bodies, &prepared.root,
+        &prepared.declarations, prepared.deferred_root);
 
     let display_identity = shown.map_or(identity, |shown| jawsm::script_identity(shown.text));
     let display_position = |position: u32| shown.map_or(position, |shown|
@@ -1110,8 +1112,9 @@ pub(crate) fn emit_showing(
                 &prepared.catalog.captures[f.captures.start as usize..f.captures.end as usize]
             {
                 if capture.scope().is_some_and(|scope| scope != root_scope) {
-                    let key = name_keys.borrowed(&mut translator.module, prepared.catalog.name(capture.name));
-                    free.push((key, crate::lazy::Placed::NONE));
+                    let name = prepared.catalog.name(capture.name);
+                    let key = name_keys.borrowed(&mut translator.module, name);
+                    free.push((key, crate::lazy::Placed::new(slots.resolve(record, name))));
                 }
             }
         }
@@ -1142,6 +1145,7 @@ pub(crate) fn emit_showing(
             batch: id,
         });
     }
+    drop(slots);
     let base = (translator.module.data_offset + 3) & !3;
     translator.module.data_offset = base;
     translator.module.add_raw_data(blob);
@@ -1257,12 +1261,13 @@ pub(crate) fn emit_showing(
             }
         });
         eprintln!(
-            "ferroscript-direct: {} descriptors, {} interpreted bodies ({} deferred), {} first-call native bodies, {} non-global capture keys",
+            "ferroscript-direct: {} descriptors, {} interpreted bodies ({} deferred), {} first-call native bodies, {} non-global capture keys ({} in interpreted slots)",
             active.len(),
             interpreted,
             lazy,
             active.len() - interpreted,
-            free.len()
+            free.len(),
+            free.iter().filter(|(_, placed)| *placed != crate::lazy::Placed::NONE).count()
         );
     }
     let mut stubs = Vec::with_capacity(active.len() + 1);
@@ -1840,6 +1845,140 @@ fn stub(id: u32, strict: bool) -> Stub { Stub { id, strict, context: None } }
 fn is_declaration(catalog: &PlacementCatalog, declarations: &HashSet<u32>, id: u32) -> bool {
     // The catalog preserves syntax kind separately from constructibility.
     declarations.contains(&catalog.functions[id as usize].end.byte)
+}
+
+/// Where a promoted body finds a capture in the Scope storage its
+/// interpreted ancestors created (docs/tier0-capture-slots.md).
+///
+/// A closure whose body is a function's own promoted native code was created
+/// by an interpreted creation in its parent's bytecode: a native parent
+/// compiles its children into its own unit, and a parent that is native from
+/// the start (no bytecode body here) stops the walk. Each interpreted
+/// ancestor's storage is therefore exactly its emitted layout: a named
+/// expression's one-binding Scope, the lexical environments open at the
+/// creation (slot 0 holds the layout), then the function's own Scope (its
+/// bindings in declaration order, then an implicit `arguments`). The walk
+/// stops, leaving the general by-name lookup, at anything whose layout is
+/// not recorded here exactly: deferred bodies and creation plans (their
+/// creations carry no environments), parameter expressions, dynamic
+/// bindings, creations outside the creation list (class members, islands),
+/// differing creation sites, duplicate keys, or the script root's own
+/// bindings (global names, which are never captures here).
+struct CaptureSlots<'p> {
+    catalog: &'p PlacementCatalog,
+    bodies: &'p Bodies,
+    root: &'p Body,
+    declarations: &'p HashSet<u32>,
+    deferred_root: bool,
+    /// Per parent record, built on first use; `None` for one not modeled.
+    parents: FastMap<u32, Option<ParentLayout<'p>>>,
+}
+
+struct ParentLayout<'p> {
+    /// Its lexical layouts.
+    body: &'p Body,
+    /// Each child's creation environments (`None` when its creation sites
+    /// disagree).
+    children: FastMap<(u32, u32), Option<&'p [usize]>>,
+    /// Its own Scope, if it has one: each name's (slot, flags), `None` for a
+    /// name declared twice; then the slot of an implicit `arguments`.
+    scope: Option<(FastMap<&'p str, Option<(u32, u32)>>, Option<u32>)>,
+}
+
+impl<'p> ParentLayout<'p> {
+    fn own_scope(bindings: impl Iterator<Item = (&'p str, u32)>, arguments: bool) -> (FastMap<&'p str, Option<(u32, u32)>>, Option<u32>) {
+        let mut slots = FastMap::new();
+        let mut count = 0u32;
+        for (name, flags) in bindings {
+            slots.entry(name)
+                .and_modify(|seen: &mut Option<(u32, u32)>| *seen = None)
+                .or_insert(Some((count, flags)));
+            count += 1;
+        }
+        (slots, arguments.then_some(count))
+    }
+
+    fn of_body(body: &'p Body, root: bool) -> Option<Self> {
+        // A deferred body's creation list comes from its plan, which records
+        // no lexical environments (its first-call bytecode may open some).
+        if body.deferred.is_some() || body.dynamic_bindings || body.non_simple { return None; }
+        let mut children = FastMap::with_capacity(body.creations.len());
+        for creation in &body.creations {
+            // Plan-mode creations record no site or environments.
+            if creation.at == 0 { return None; }
+            let environments = creation.environments.as_slice();
+            children.entry((creation.start, creation.end))
+                .and_modify(|seen: &mut Option<&[usize]>| if *seen != Some(environments) { *seen = None; })
+                .or_insert(Some(environments));
+        }
+        let scope = (body.own_scope && !root).then(|| Self::own_scope(
+            body.scope_keys.iter().zip(&body.binding_flags).map(|(&key, &flags)| (&body.names[key as usize], flags & 511)),
+            body.arguments && !body.scope_keys.iter().any(|&key| &body.names[key as usize] == "arguments")));
+        Some(Self { body, children, scope })
+    }
+}
+
+impl<'p> CaptureSlots<'p> {
+    fn new(catalog: &'p PlacementCatalog, bodies: &'p Bodies, root: &'p Body, declarations: &'p HashSet<u32>, deferred_root: bool) -> Self {
+        Self { catalog, bodies, root, declarations, deferred_root, parents: FastMap::new() }
+    }
+
+    fn resolve(&mut self, record: u32, name: &str) -> Option<crate::environments::OuterBinding> {
+        use crate::environments::{Binding, OuterBinding};
+        let catalog = self.catalog;
+        let mut depth = 0usize;
+        let mut current = record;
+        loop {
+            let f = &catalog.functions[current as usize];
+            let parent = f.parent?;
+            let (bodies, root, deferred_root) = (self.bodies, self.root, self.deferred_root);
+            let layout = self.parents.entry(parent).or_insert_with(|| {
+                if parent == 0 {
+                    return (!deferred_root).then(|| ParentLayout::of_body(root, true)).flatten();
+                }
+                match bodies.get(&parent)? {
+                    PreparedBody::Full(body) => ParentLayout::of_body(body, false),
+                    PreparedBody::Plan(_) | PreparedBody::Leaf(_) => None,
+                }
+            }).as_ref()?;
+            let environments = (*layout.children.get(&(f.start.byte, f.end.byte))?)?;
+            // The creation recipe's own Scope for a named function expression.
+            if !f.method && f.kind != Kind::Arrow && !is_declaration(catalog, self.declarations, current) {
+                if let Some(own) = f.name {
+                    if catalog.name(own) == name {
+                        return Some(OuterBinding::Slot { depth, slot: 0, binding: Binding { id: 0, flags: 17, tdz: true }, fixed: true });
+                    }
+                    depth += 1;
+                }
+            }
+            let body = layout.body;
+            for &index in environments.iter().rev() {
+                let lexical = body.layouts.get(index)?;
+                if let Some(slot) = lexical.bindings.iter().position(|binding| body.names.matches(binding.key as usize, name)) {
+                    let flags = lexical.bindings[slot].flags;
+                    return Some(OuterBinding::Slot { depth, slot: slot + 1,
+                        binding: Binding { id: 0, flags: (flags & 255) as i32, tdz: flags & 3 != 0 }, fixed: true });
+                }
+                depth += 1;
+            }
+            if parent == 0 { return None; }
+            if let Some((slots, arguments)) = &layout.scope {
+                match slots.get(name) {
+                    Some(&Some((slot, flags))) => {
+                        return Some(OuterBinding::Slot { depth, slot: slot as usize,
+                            binding: Binding { id: 0, flags: flags as i32, tdz: flags & 3 != 0 }, fixed: true });
+                    }
+                    Some(None) => return None,
+                    None => if name == "arguments" && let Some(slot) = arguments {
+                        return Some(OuterBinding::Slot { depth, slot: *slot as usize,
+                            binding: Binding { id: 0, flags: 4, tdz: false }, fixed: true });
+                    },
+                }
+                depth += 1;
+            }
+            current = parent;
+        }
+    }
 }
 
 #[cfg(test)]
