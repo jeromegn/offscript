@@ -1,0 +1,14 @@
+chain: [true,true,true,false,true]
+primitives: [false,false,false]
+null prototype: [false,false]
+prototype replaced: [true,false]
+entries map: [true]
+accessor prototype: [true,1]
+primitive prototype: "TypeError"
+primitive prototype, primitive operand: [false]
+Symbol.hasInstance: [true,false]
+bound: [true,false]
+proxy on chain: [false,true,false]
+classes: [true,false,true]
+inherited hasInstance: [true]
+non-callable: "TypeError"

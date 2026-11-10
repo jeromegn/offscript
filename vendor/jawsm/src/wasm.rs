@@ -37676,13 +37676,22 @@ pub fn generate_module() -> WatModule {
             let own: anyref = function.properties;
             if !ref_test!(own, PropertyMap) { return -1; }
             let map: PropertyMap = own as PropertyMap;
-            if !ref_test!(map.shape, null) { return -1; }
-            let slot: i32 = fs_dictionary_index(map, data!("prototype"));
-            if slot < 0 { return -1; }
-            let entries: PropertyEntriesArray = map.entries;
-            let record: Property = entries[slot] as Property;
-            if (record.flags & (PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) != 0 { return -1; }
-            let target: anyref = record.value;
+            let target: anyref = null;
+            if !ref_test!(map.shape, null) {
+                // A compact map's `prototype` slot holds the value itself
+                // unless it is an accessor.
+                let compact: i32 = fs_compact_slot(map, data!("prototype"));
+                if compact < 0 { return -1; }
+                let values: PropertyValuesArray = map.values;
+                target = values[compact];
+            } else {
+                let slot: i32 = fs_dictionary_index(map, data!("prototype"));
+                if slot < 0 { return -1; }
+                let entries: PropertyEntriesArray = map.entries;
+                let record: Property = entries[slot] as Property;
+                if (record.flags & (PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) != 0 { return -1; }
+                target = record.value;
+            }
             if !ref_test!(target, Object) { return -1; }
             if !fs_inherits_function_has_instance(function) { return -1; }
             let wanted: Object = target as Object;
