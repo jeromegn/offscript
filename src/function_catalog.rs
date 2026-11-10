@@ -145,6 +145,9 @@ pub(crate) struct FunctionCatalog {
     /// Target call policy, used only during direct bytecode emission.
     pub legacy_timers: bool,
     pub direct: bool,
+    /// The program is eval code: its unresolved names may resolve in the
+    /// caller's environments, which differ by call.
+    pub eval_code: bool,
     /// Opt-in preparation policy; materialize layouts after releasing syntax.
     pub compact_creation_plans: bool,
     pub initializer_names: std::collections::HashSet<u32>,

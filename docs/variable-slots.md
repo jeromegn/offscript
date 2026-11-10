@@ -303,3 +303,97 @@ instructions (+0.7%), task-clock 1.01–1.02 s → 1.03–1.04 s; unit Wasm
   an array or object literal mis-splits. The fix here is at the one site
   that mattered; other passes that read arguments after a literal could
   have the same blind spot.
+
+# Interpreter: cached variable sites
+
+Lane `agent/var-slots`, from `5cc02baa` (the two fixes above merged with
+main). In tier 0 every capture and global was `Op::Read name`
+(`get_variable`: `variablemap_get` on each Scope up the chain, then the
+global environment), and a function with its own Scope (any closure,
+`let`/`const`/class, catch parameter or observed `arguments`) read and
+wrote even its own variables that way: 255–650 instructions an access,
+against 2–6 over a local in node `--jitless` and QuickJS-NG.
+
+## Design
+
+**Where a binding is.** Each interpreted Scope keeps its bindings in a dense
+entries array, `[metadata, value]` pairs: a function's own Scope in
+`scope_keys` order, a lexical environment with its layout in slot 0, a
+named function expression's Scope with its name in slot 0. When no code can
+add or remove a name from any Scope between a site and its binding, the
+binding is found the same number of Scopes up (`hops`), at the same slot, on
+every execution of the site: the Scopes between are created by the same
+static sites, with the same layouts. That holds when the site's function and
+every enclosing function have no direct `eval` (a sloppy eval can add a
+`var` to its function's Scope) and no `with`, and the code is not eval code
+(the same eval body can run under different callers, and its unresolved names
+may resolve in theirs). Annex B copies, `arguments`, catch parameters and
+block functions are all predeclared in their Scopes; private environments
+append only an internal key.
+
+**Sites cache it, rather than the emitter predicting it.** The emitter's
+static model knows its own function's environments but not an enclosing
+interpreted function's (a deferred or plan parent has not even been emitted
+when the child is), and a wrong `hops` could land on another binding of the
+same name. So instead of encoding `(hops, slot)` at emission, a cached site
+carries a 4-byte cache word, 0 when emitted. The first execution looks the
+name up by name (the same walk as `get_variable`), and stores
+`(hops + 1) << 16 | slot` for a binding in a non-global Scope, or −1 for a
+read that reached the global Scope with no binding on the way. Later
+executions walk `hops` parents from `$scope` and check, before using the
+slot, that it is inside the Scope's `size`, that the Scope is not the global
+one, and that the slot's metadata key is the site's name; anything else takes
+the by-name path again, which also refills the cache. The check makes a
+stale or mistaken cache a slow path, never a wrong binding, unless a
+different binding with the same name sat at the same slot of the same depth,
+which the static-chain condition rules out.
+
+**Opcodes** (appended after `Uint32`, so no existing opcode moves):
+
+| opcode | operands | length | replaces |
+| --- | --- | ---: | --- |
+| `ReadCached` | name u32, cache u32 | 9 | `Read` |
+| `WriteCached` | name u32, cache u32 | 9 | `Resolve`+`Store reg` … `Write name reg`; `WriteVar` |
+| `InitCached` | name u32, flags u8, cache u32 | 10 | `InitLexical` |
+
+Each handler is one call (`fs_tier0_read_cached`, `fs_tier0_write_cached`,
+`fs_tier0_init_cached`, src/tier0/runtime.rs), like the `get_variable`
+handler it replaces; the loop gains no locals. Jump targets are raw code
+offsets computed as code is appended, and nothing patches these operands
+after emission, so the longer encodings need no label tracking. No handler
+text has comments or a line-leading `br`.
+
+**Semantics kept:**
+
+- *TDZ.* A read or write that finds the uninitialized marker takes the
+  by-name path, which throws the ReferenceError; `InitCached` stores only
+  over the marker with matching flags (what `fs_declare_binding` does), else
+  calls `declare_variable`.
+- *const* and a sloppy function's own name (flags bit 0): writes take the
+  by-name path (TypeError, or silently ignored).
+- *Globals.* A read cached as −1 calls `get_variable(global_scope, name)`,
+  the global read cache with its epoch validation: global `var`/function
+  redeclared by a later script, `globalThis.x = …`, `delete`, accessors on
+  the global object, global lexicals and `typeof undeclared` behave as
+  before. Writes cache only non-global bindings, and are emitted only for
+  names oxc resolves to a declaration below the script's top level (never
+  unresolvable, never global), so resolving the reference when the value is
+  written instead of before evaluating it is not observable; assignments to
+  globals and unresolved names keep `Resolve`…`Write` (strict-mode
+  ReferenceError and sloppy implicit globals unchanged).
+- *Shadowing.* The by-name walk that fills a cache is `get_variable`'s; the
+  cached path reads the same slot.
+- *Suspension.* Generators and async functions resume with the same `$scope`
+  chain; the cache lives in the bytecode, not in the frame.
+- *Tier-up* compiles from source, so promoted bodies are unaffected.
+- `typeof name`, `delete name`, `with`, direct eval, eval code, the
+  streaming emitter's statement lists and hoisted function declarations at
+  entry keep their by-name opcodes. `FERROSCRIPT_TIER0_CACHED_NAMES=0`
+  emits none of the new opcodes.
+
+Regression: `tests/js/tier0-cached-names.js` (for-let closures, TDZ through
+a cached site on alternate calls, const and TDZ writes, shared captures,
+closures outliving their scope, generator and async captures across
+suspension, shadowing at four depths and in catch, globals redefined,
+deleted, turned into getters and created implicitly after sites cached them,
+a global function redeclared by a second script).

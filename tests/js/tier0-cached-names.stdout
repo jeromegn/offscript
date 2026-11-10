@@ -1,0 +1,12 @@
+loop 0:100,1:2,2:104,3:106
+tdz ReferenceError/set,/set,ReferenceError/set,/set
+const TypeError:1
+tdz-write ReferenceError
+shared 62,62
+outlive 0,1,2,three,4 19
+generator 0,11,23,36,46
+shadow one,two,block,block,two,one global
+catch innerinner,outer
+globals 1,ReferenceError,2,made,getter,ReferenceError,undefined
+script var ok
+async 0123

@@ -958,6 +958,116 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
             local.get $count f64.convert_i32_{sign} call $new_number local.set $acc
           end"));
     }
+    // Variable sites that remember where they found their binding
+    // (docs/variable-slots.md). Operands: the name at offset 1, then a
+    // cache word at offset 5 (InitCached: a flags byte at 5, the cache at
+    // 6). The cache is 0 until the site first runs, then
+    // `(hops + 1) << 16 | slot` for a binding `hops` Scopes above `$scope`,
+    // or -1 for a read that found no binding before the global Scope.
+    // Every use checks that the slot still holds the name; anything else
+    // takes the by-name path, which also refills the cache.
+    let walk = |cache: &str| format!(
+        "local.get $scope local.set $current
+         local.get {cache} i32.const 16 i32.shr_u i32.const 1 i32.sub local.set $hops
+         block $found loop $up
+           local.get $hops i32.eqz br_if $found
+           local.get $current ref.as_non_null struct.get $Scope $parent local.tee $current ref.is_null br_if $slow
+           local.get $hops i32.const 1 i32.sub local.set $hops br $up
+         end end
+         local.get $current global.get $global_scope ref.eq br_if $slow
+         local.get {cache} i32.const 65535 i32.and local.tee $slot
+         local.get $current ref.as_non_null struct.get $Scope $size i32.ge_u br_if $slow
+         local.get $current ref.as_non_null struct.get $Scope $entries local.tee $entries
+         local.get $slot i32.const 1 i32.shl array.get $EntriesArray local.tee $meta
+         ref.test (ref i31) i32.eqz br_if $slow
+         local.get $meta ref.cast (ref i31) i31.get_u local.tee $flags i32.const 5 i32.shr_u local.get $name i32.ne br_if $slow
+         local.get $entries ref.as_non_null local.get $slot i32.const 1 i32.shl i32.const 1 i32.add array.get $EntriesArray local.set $value
+         local.get $value ref.test (ref i31)
+         if local.get $value ref.cast (ref i31) i31.get_u i32.const 4 i32.eq local.set $uninitialized end");
+    let cache_locals = [("$cache", T::I32), ("$hops", T::I32), ("$slot", T::I32), ("$name", T::I32), ("$flags", T::I32),
+        ("$uninitialized", T::I32), ("$current", T::ref_null("$Scope")), ("$entries", T::ref_null("$EntriesArray")),
+        ("$meta", T::Anyref), ("$value", T::Anyref)];
+    // Where `scope`'s chain holds `name`: hops and slot as a cache word, or
+    // 0 when it is the global Scope, beyond the cacheable range or absent.
+    crate::ecmascript::raw(module, "fs_tier0_binding_site",
+        &[("$scope", T::r#ref("$Scope")), ("$target", T::ref_null("$Scope")), ("$name", T::I32)], Some(T::I32),
+        &[("$current", T::ref_null("$Scope")), ("$hops", T::I32), ("$slot", T::I32)],
+        "local.get $target ref.is_null if i32.const 0 return end
+         local.get $target global.get $global_scope ref.eq if i32.const 0 return end
+         local.get $scope local.set $current
+         block $done loop $up
+           local.get $current local.get $target ref.eq br_if $done
+           local.get $current ref.as_non_null struct.get $Scope $parent local.tee $current ref.is_null if i32.const 0 return end
+           local.get $hops i32.const 1 i32.add local.tee $hops i32.const 32766 i32.gt_u if i32.const 0 return end
+           br $up
+         end end
+         local.get $target ref.as_non_null local.get $name call $variablemap_get local.tee $slot
+         i32.const 0 i32.lt_s local.get $slot i32.const 65535 i32.gt_s i32.or if i32.const 0 return end
+         local.get $hops i32.const 1 i32.add i32.const 16 i32.shl local.get $slot i32.or");
+    crate::ecmascript::raw(module, "fs_tier0_read_fill",
+        &[("$scope", T::r#ref("$Scope")), ("$pc", T::I32)], Some(T::Anyref),
+        &[("$current", T::ref_null("$Scope")), ("$hops", T::I32), ("$slot", T::I32), ("$name", T::I32)],
+        "local.get $pc i32.load offset=1 local.set $name
+         local.get $scope local.set $current
+         block $done loop $up
+           local.get $current global.get $global_scope ref.eq
+           if
+             local.get $pc i32.const -1 i32.store offset=5
+             local.get $current ref.as_non_null local.get $name call $get_variable return
+           end
+           local.get $current ref.as_non_null local.get $name call $variablemap_get local.tee $slot
+           i32.const 0 i32.ge_s br_if $done
+           local.get $current ref.as_non_null struct.get $Scope $parent local.tee $current ref.is_null
+           if local.get $scope local.get $name call $get_variable return end
+           local.get $hops i32.const 1 i32.add local.set $hops br $up
+         end end
+         local.get $hops i32.const 32767 i32.lt_u local.get $slot i32.const 65536 i32.lt_u i32.and
+         if local.get $pc local.get $hops i32.const 1 i32.add i32.const 16 i32.shl local.get $slot i32.or i32.store offset=5 end
+         local.get $current ref.as_non_null local.get $slot call $fs_scope_read");
+    crate::ecmascript::raw(module, "fs_tier0_read_cached",
+        &[("$scope", T::r#ref("$Scope")), ("$pc", T::I32)], Some(T::Anyref), &cache_locals,
+        &format!("local.get $pc i32.load offset=1 local.set $name
+         block $slow
+           local.get $pc i32.load offset=5 local.tee $cache i32.eqz br_if $slow
+           local.get $cache i32.const -1 i32.eq
+           if global.get $global_scope ref.as_non_null local.get $name call $get_variable return end
+           {}
+           local.get $uninitialized br_if $slow
+           local.get $value return
+         end
+         local.get $scope local.get $pc call $fs_tier0_read_fill", walk("$cache")));
+    crate::ecmascript::raw(module, "fs_tier0_write_cached",
+        &[("$scope", T::r#ref("$Scope")), ("$pc", T::I32), ("$store", T::Anyref)], None, &cache_locals,
+        &format!("local.get $pc i32.load offset=1 local.set $name
+         block $slow
+           local.get $pc i32.load offset=5 local.tee $cache i32.eqz br_if $slow
+           local.get $cache i32.const -1 i32.eq br_if $slow
+           {}
+           local.get $uninitialized br_if $slow
+           local.get $flags i32.const 1 i32.and br_if $slow
+           local.get $entries ref.as_non_null local.get $slot i32.const 1 i32.shl i32.const 1 i32.add local.get $store array.set $EntriesArray
+           return
+         end
+         local.get $scope local.get $name call $fs_resolve_binding local.tee $current
+         local.get $name local.get $store call $fs_put_binding_reference
+         local.get $pc local.get $scope local.get $current local.get $name call $fs_tier0_binding_site i32.store offset=5", walk("$cache")));
+    crate::ecmascript::raw(module, "fs_tier0_init_cached",
+        &[("$scope", T::r#ref("$Scope")), ("$pc", T::I32), ("$store", T::Anyref)], None, &cache_locals,
+        &format!("local.get $pc i32.load offset=1 local.set $name
+         block $slow
+           local.get $pc i32.load offset=6 local.tee $cache i32.eqz br_if $slow
+           local.get $cache i32.const -1 i32.eq br_if $slow
+           {}
+           local.get $uninitialized i32.eqz br_if $slow
+           local.get $flags i32.const 31 i32.and local.get $pc i32.load8_u offset=5 i32.ne br_if $slow
+           local.get $entries ref.as_non_null local.get $slot i32.const 1 i32.shl i32.const 1 i32.add local.get $store array.set $EntriesArray
+           return
+         end
+         local.get $scope local.get $name local.get $store local.get $pc i32.load8_u offset=5 call $declare_variable
+         local.get $pc local.get $scope local.get $scope local.get $name call $fs_tier0_binding_site i32.store offset=6", walk("$cache")));
+    handlers.push("local.get $scope local.get $pc call $fs_tier0_read_cached local.set $acc".into());
+    handlers.push("local.get $scope local.get $pc local.get $acc call $fs_tier0_write_cached".into());
+    handlers.push("local.get $scope local.get $pc local.get $acc call $fs_tier0_init_cached".into());
     let lengths = [
         1, 1, 1, 1, 1, 9, 3, 3, 1, 5, 7, 5 + crate::lookups::SITE_BYTES, 8, 3, 3, 3, 3, 3, 3, 1, 5, 5, 5, 5, 3, 3, 3, 3, 3, 3,
         3, 3, 3, 3, 3, 3, 3, 1, 1, 1, 1, 1, 5, 1, 1, 1, 9, 5, 5, 7, 5, 3, 7, 3, 7, 5, 3, 1, 7, 3,
@@ -972,6 +1082,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         1, 3, 4, 5, 9, 17,
         1, 5, 5, 5, 5, 7, 7, 5, 3, 5,
         5, 7, 1, 1, 1,
+        9, 9, 10,
     ];
     debug_assert_eq!(lengths.len(), handlers.len());
     // A quarter of all dispatches are `Store`, and half of the reads below

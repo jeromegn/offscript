@@ -235,6 +235,9 @@ enum Op {
     DeleteSuper,
     Int32,
     Uint32,
+    ReadCached,
+    WriteCached,
+    InitCached,
 }
 
 struct LexicalBinding { key: u32, flags: u32, release: bool }
@@ -340,6 +343,9 @@ impl Body {
 
 enum Reference<'a> {
     Local(u16),
+    /// A binding declared below the script's top level, found where the
+    /// site's cache says (`cached_names`).
+    Cached(&'a str),
     Binding(&'a str, u16),
     Named(&'a str, u16),
     Key(u16, u16),
@@ -426,6 +432,9 @@ struct Emitter<'a, 's> {
     in_parameters: bool,
     with_bindings: bool,
     function_scope_id: Option<oxc_syntax::scope::ScopeId>,
+    /// Variable sites may cache where their binding is (docs/variable-slots.md):
+    /// no direct eval or `with` here or in any enclosing function, not eval code.
+    cached: bool,
 }
 
 impl<'a> Emitter<'a, '_> {
@@ -465,6 +474,27 @@ impl<'a> Emitter<'a, '_> {
         if matches!(op, Op::Get) {
             self.body.code.resize(self.body.code.len() + crate::lookups::SITE_BYTES, 0);
         }
+    }
+    /// A read by name, through a site cache where the chain is static.
+    fn read_name(&mut self, name: &'a str) {
+        if self.cached {
+            self.name(Op::ReadCached, name);
+            self.body.code.extend(0u32.to_le_bytes());
+        } else {
+            self.name(Op::Read, name);
+        }
+    }
+    /// Whether `symbol` is declared below the script's top level: always
+    /// resolvable, never a global binding, so a cached site may resolve
+    /// it when it writes rather than before evaluating the value.
+    fn inner_symbol(&self, symbol: Option<oxc_syntax::symbol::SymbolId>) -> bool {
+        let Some(symbol) = symbol else { return false };
+        self.scopes.scope_parent_id(self.scopes.symbol_scope_id(symbol)).is_some()
+    }
+    fn cached_reference(&self, id: &IdentifierReference<'a>) -> Option<Reference<'a>> {
+        if !self.cached { return None; }
+        let symbol = self.scopes.get_reference(id.reference_id.get()?).symbol_id();
+        self.inner_symbol(symbol).then_some(Reference::Cached(id.name.as_str()))
     }
     fn temp(&mut self) -> Option<u16> {
         let register = self.next;
@@ -675,10 +705,10 @@ impl<'a> Emitter<'a, '_> {
         let entered = self.enter_layout(layout)?;
         seen.clear();
         for f in functions.iter().rev() {
-            let name = f.id.as_ref()?.name.as_str();
-            if !seen.insert(name) { continue; }
+            let id = f.id.as_ref()?;
+            if !seen.insert(id.name.as_str()) { continue; }
             self.closure(f.span);
-            self.name(Op::InitLexical, name); self.body.code.push(2);
+            self.init_lexical(id, 2);
         }
         Some(entered)
     }
@@ -966,6 +996,7 @@ impl<'a> Emitter<'a, '_> {
         if let Some(register) = self.local(id) {
             if !self.body.own_scope { return Some(Reference::Local(register)); }
         }
+        if let Some(reference) = self.cached_reference(id) { return Some(reference); }
         let scope = self.temp()?;
         self.name(Op::Resolve, id.name.as_str()); self.reg_op(Op::Store, scope);
         Some(Reference::Binding(id.name.as_str(), scope))
@@ -1010,7 +1041,7 @@ impl<'a> Emitter<'a, '_> {
         if let Some(reference) = reference { self.write_reference(&reference); return Some(()); }
         match target {
             Target::Binding(BindingPattern::BindingIdentifier(id), flags) => {
-                if flags != 4 { self.name(Op::InitLexical, id.name.as_str()); self.body.code.push(flags); }
+                if flags != 4 { self.init_lexical(id, flags); }
                 else { self.write_var(id)?; }
             }
             Target::Binding(BindingPattern::ArrayPattern(p), flags) => self.array_pattern(p.elements.iter().map(|p| p.as_ref().map(|p| Target::Binding(p, flags))).collect(), p.rest.as_ref().map(|r| Target::Binding(&r.argument, flags)))?,
@@ -1140,9 +1171,23 @@ impl<'a> Emitter<'a, '_> {
             self.reg_op(Op::Load, value); self.clear(value);
             self.name(Op::Write, id.name.as_str()); self.word(scope); self.clear(scope);
             self.next = mark;
+        } else if self.body.own_scope && self.cached && self.inner_symbol(id.symbol_id.get()) {
+            self.name(Op::WriteCached, id.name.as_str());
+            self.body.code.extend(0u32.to_le_bytes());
         } else if self.body.own_scope { self.name(Op::WriteVar, id.name.as_str()); }
         else { self.reg_op(Op::Store, *self.bindings.get(&id.symbol_id.get()?)?); }
         Some(())
+    }
+    /// Initialize a lexical binding of the current environment.
+    fn init_lexical(&mut self, id: &'a BindingIdentifier<'a>, flags: u8) {
+        if self.cached && self.inner_symbol(id.symbol_id.get()) {
+            self.name(Op::InitCached, id.name.as_str());
+            self.body.code.push(flags);
+            self.body.code.extend(0u32.to_le_bytes());
+        } else {
+            self.name(Op::InitLexical, id.name.as_str());
+            self.body.code.push(flags);
+        }
     }
     fn variables(&mut self, v: &'a VariableDeclaration<'a>) -> Option<()> {
         if self.field_captures.direct && islands::variable_island(v) && v.declarations.iter().any(|d| {
@@ -1176,15 +1221,15 @@ impl<'a> Emitter<'a, '_> {
                 self.named_expr(init, id.name.as_str())?;
                 self.add_resource(v.kind)?;
                 if v.kind != VariableDeclarationKind::Var {
-                    self.name(Op::InitLexical, id.name.as_str());
-                    self.body.code.push(if matches!(v.kind, VariableDeclarationKind::Const | VariableDeclarationKind::Using | VariableDeclarationKind::AwaitUsing) { 1 } else { 2 });
+                    let flags = if matches!(v.kind, VariableDeclarationKind::Const | VariableDeclarationKind::Using | VariableDeclarationKind::AwaitUsing) { 1 } else { 2 };
+                    self.init_lexical(id, flags);
                 } else if let Some(scope) = reference {
                     self.name(Op::Write, id.name.as_str()); self.word(scope); self.clear(scope);
                 } else { self.write_var(id)?; }
             } else if v.kind != VariableDeclarationKind::Var {
                 self.op(Op::Undefined);
-                self.name(Op::InitLexical, id.name.as_str());
-                self.body.code.push(if matches!(v.kind, VariableDeclarationKind::Const | VariableDeclarationKind::Using | VariableDeclarationKind::AwaitUsing) { 1 } else { 2 });
+                let flags = if matches!(v.kind, VariableDeclarationKind::Const | VariableDeclarationKind::Using | VariableDeclarationKind::AwaitUsing) { 1 } else { 2 };
+                self.init_lexical(id, flags);
             }
         }
         Some(())
@@ -1196,7 +1241,9 @@ impl<'a> Emitter<'a, '_> {
     ) -> Option<Reference<'a>> {
         Some(match target {
             SimpleAssignmentTarget::AssignmentTargetIdentifier(id) => {
-                if let Some(register) = self.local(id) {
+                if let Some(reference) = self.cached_reference(id).filter(|_| self.body.own_scope || self.local(id).is_none()) {
+                    reference
+                } else if let Some(register) = self.local(id) {
                     if self.body.own_scope {
                         let scope = self.temp()?;
                         self.name(Op::Resolve, id.name.as_str());
@@ -1270,6 +1317,7 @@ impl<'a> Emitter<'a, '_> {
     fn read_reference(&mut self, reference: &Reference<'a>) {
         match *reference {
             Reference::Local(register) => self.reg_op(Op::Load, register),
+            Reference::Cached(name) => self.read_name(name),
             Reference::Binding(name, scope) => {
                 self.name(Op::ReadReference, name);
                 self.word(scope);
@@ -1294,6 +1342,10 @@ impl<'a> Emitter<'a, '_> {
     fn write_reference(&mut self, reference: &Reference<'a>) {
         match *reference {
             Reference::Local(register) => self.reg_op(Op::Store, register),
+            Reference::Cached(name) => {
+                self.name(Op::WriteCached, name);
+                self.body.code.extend(0u32.to_le_bytes());
+            }
             Reference::Binding(name, scope) => {
                 self.name(Op::Write, name);
                 self.word(scope);
@@ -1688,7 +1740,7 @@ impl<'a> Emitter<'a, '_> {
                 let name = id.name.as_str();
                 if let Some(register) = self.local(id) {
                     if self.body.own_scope {
-                        self.name(Op::Read, name);
+                        self.read_name(name);
                     } else {
                         self.reg_op(Op::Load, register);
                     }
@@ -1702,7 +1754,7 @@ impl<'a> Emitter<'a, '_> {
                             "special binding"
                         });
                     }
-                    self.name(Op::Read, name);
+                    self.read_name(name);
                 }
             }
             Expression::ParenthesizedExpression(p) => self.expr(&p.expression)?,
@@ -2340,7 +2392,7 @@ impl<'a> Emitter<'a, '_> {
             Statement::ClassDeclaration(c) => {
                 if self.field_captures.direct {
                     self.direct_class(c, None)?;
-                    self.name(Op::InitLexical, c.id.as_ref()?.name.as_str()); self.body.code.push(2);
+                    self.init_lexical(c.id.as_ref()?, 2);
                     return Some(());
                 }
                 if !islands::safe_class(c) { return self.unsupported("native island context"); }
@@ -2713,6 +2765,27 @@ fn emit_body_scoped<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>, f
 
 // Whole-function analysis and hoisting run before the first callback. After a
 // callback, no visitor or emitter may read that statement's descendants again.
+/// Whether variable sites of the function whose scope is `scope` may cache
+/// where they find their bindings: no enclosing function (or this one) has a
+/// direct eval or a `with` statement, no enclosing scope is inside a `with`,
+/// and the code is not eval code, whose enclosing environments vary by call.
+/// Then no environment between a site and its binding gains or loses a name
+/// after it is created, so the binding is always the same number of Scopes
+/// up, at the same slot. `FERROSCRIPT_TIER0_CACHED_NAMES=0` turns it off.
+fn cached_names(fields: &islands::Captures, scope: Option<oxc_syntax::scope::ScopeId>) -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ENABLED.get_or_init(|| std::env::var_os("FERROSCRIPT_TIER0_CACHED_NAMES").is_none_or(|value| value != "0")) {
+        return false;
+    }
+    if fields.eval_code { return false; }
+    let Some(mut current) = scope.map(|id| id.index() as u32) else { return false };
+    loop {
+        let Some(fact) = fields.scopes.get(current as usize) else { return false };
+        let Some(function) = fields.functions.get(fact.function as usize) else { return false };
+        if fact.in_with || function.direct_eval || function.with { return false; }
+        match fact.parent { Some(parent) => current = parent, None => return true }
+    }
+}
 fn emit_body_consuming<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>, fields: &islands::Captures, reason: &mut &'static str,
     mut consumed: Option<&mut dyn FnMut(Option<&Statement<'a>>, &Body)>,
     stable_source: Option<&'a str>,
@@ -3000,6 +3073,7 @@ fn emit_body_consuming<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>
         with_bindings,
         function_scope_id: scope_id,
         private_name,
+        cached: !with_bindings && !dynamic.0 && cached_names(fields, scope_id),
     };
     if script {
         let slot = emitter.temp()?;

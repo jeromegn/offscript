@@ -115,6 +115,7 @@ impl<'a> Script<'a> {
         catalog.inherit_context(context);
         // Keep the checked Oxc owner when a body has no interpreter recipe.
         // Native lowering already supports these shapes; no second AST is needed.
+        catalog.eval_code = tiered;
         let tiered_eval = if tiered && !(context.super_call
             && catalog.functions.iter().any(|f| f.kind == Kind::Arrow && f.needs_this)) {
             crate::tier0::eval_bodies(&parsed.program, checked.semantic.scoping(), &catalog)
