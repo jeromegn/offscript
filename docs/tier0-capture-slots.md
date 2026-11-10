@@ -60,9 +60,11 @@ Tiered native code is otherwise compiled like `run`'s: tier-up batches of a
 tiered program use the full tier (`Program::batch_full_tier`: Cranelift
 `OptLevel::Speed`, module inlining) and the unit-local read entries
 (`inline_loop_reads(.., true, false)`); only preparation-context batches use
-the quick tier. Native JS self time is about equal (app-vdom 358 vs 272
-samples, inflated by by-name reads' callers; tooling-acorn 144 vs 140 per
-iteration). The remaining per-call difference is the call protocol above.
+the quick tier. What differs is the unit boundary: native JS self time is
+about equal in tooling-acorn's steady state (144 vs 140 samples per
+iteration) but higher in app-vdom (358 vs 272 over the run, including
+warm-up), and calls between promoted functions cannot be direct or inlined
+(the call protocol above).
 
 ## The change: capture slots
 
