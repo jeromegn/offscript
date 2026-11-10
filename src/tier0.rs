@@ -238,6 +238,10 @@ enum Op {
     ReadCached,
     WriteCached,
     InitCached,
+    ReadSlot,
+    WriteSlot,
+    ReadVarSlot,
+    WriteVarSlot,
 }
 
 struct LexicalBinding { key: u32, flags: u32, release: bool }
@@ -286,6 +290,14 @@ pub(crate) struct Body {
     jumps: Vec<u32>,
     registers: u16,
     parameters: u32,
+    /// Static sites of function-level bindings, finished when `scope_keys`
+    /// are final: (opcode offset, name index, write).
+    slot_sites: Vec<(u32, u32, bool)>,
+    /// Cached sites of names the body does not declare: (opcode offset,
+    /// name index, Scopes the body adds above its closure's at the site,
+    /// write). First-call placement makes them static from the function's
+    /// free-name table (docs/variable-slots.md).
+    pub(crate) capture_sites: Vec<(u32, u32, u16, bool)>,
 }
 
 impl Body {
@@ -328,6 +340,7 @@ impl Body {
         for text in &mut self.strings { trim(text); }
         trim(&mut self.string_fixups);
         trim(&mut self.jumps);
+        trim(&mut self.capture_sites);
         trim(&mut self.regexps);
         trim(&mut self.templates);
         trim(&mut self.class_sources);
@@ -344,11 +357,23 @@ impl Body {
     }
 }
 
+/// What a cached variable site names.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Site {
+    /// A binding this function declares.
+    Own,
+    /// A name no Scope of this function declares: a capture or a global.
+    Capture,
+    /// A binding of a Scope this function opens without declaring it here
+    /// (a class's inner name).
+    Inner,
+}
+
 enum Reference<'a> {
     Local(u16),
     /// A binding declared below the script's top level, found where the
     /// site's cache says (`cached_names`).
-    Cached(&'a str),
+    Cached(&'a str, Site),
     Binding(&'a str, u16),
     Named(&'a str, u16),
     Key(u16, u16),
@@ -438,6 +463,9 @@ struct Emitter<'a, 's> {
     /// Variable sites may cache where their binding is (docs/variable-slots.md):
     /// no direct eval or `with` here or in any enclosing function, not eval code.
     cached: bool,
+    /// Own bindings may be read and written at static slots: cached, and
+    /// not a script, eval code or a function with non-simple parameters.
+    static_own: bool,
 }
 
 impl<'a> Emitter<'a, '_> {
@@ -479,12 +507,97 @@ impl<'a> Emitter<'a, '_> {
         }
     }
     /// A read by name, through a site cache where the chain is static.
-    fn read_name(&mut self, name: &'a str) {
-        if self.cached {
-            self.name(Op::ReadCached, name);
-            self.body.code.extend(0u32.to_le_bytes());
+    /// A read of `name`, which this function declares (`own`) or not.
+    fn read_name(&mut self, name: &'a str, site: Site) {
+        if site == Site::Own && self.static_own {
+            self.static_site(name, false);
+        } else if self.cached {
+            self.cached_site(Op::ReadCached, name, site, false);
         } else {
             self.name(Op::Read, name);
+        }
+    }
+    /// A write of `name` at a cached or static site.
+    fn write_name(&mut self, name: &'a str, site: Site) {
+        if site == Site::Own && self.static_own {
+            self.static_site(name, true);
+        } else {
+            self.cached_site(Op::WriteCached, name, site, true);
+        }
+    }
+    /// Whether `id` names nothing declared in this function's Scopes.
+    fn site_of(&self, id: &IdentifierReference<'a>) -> Site {
+        if self.local(id).is_some() { return Site::Own; }
+        let symbol = id.reference_id.get().and_then(|reference| self.scopes.get_reference(reference).symbol_id());
+        // The catalog numbers each scope's function: one lookup each, not a
+        // walk up the scope tree for every reference.
+        let owner = |scope: oxc_syntax::scope::ScopeId| self.field_captures.scopes.get(scope.index()).map(|fact| fact.function);
+        match (symbol, self.function_scope_id) {
+            (None, _) => Site::Capture,
+            (Some(symbol), Some(function)) if owner(self.scopes.symbol_scope_id(symbol)).is_none_or(|owner_of| Some(owner_of) != owner(function)) => Site::Capture,
+            _ => Site::Inner,
+        }
+    }
+    fn cached_site(&mut self, op: Op, name: &'a str, site: Site, write: bool) {
+        let at = self.body.code.len() as u32;
+        self.name(op, name);
+        self.body.code.extend(0u32.to_le_bytes());
+        if site == Site::Capture && let Ok(hops) = u16::try_from(self.environments.len() + usize::from(self.body.own_scope)) {
+            let index = self.name_index(name);
+            self.body.capture_sites.push((at, index, hops, write));
+        }
+    }
+    /// A site of a binding this function declares: in an open lexical
+    /// environment, `hops` Scopes above `$scope`, at its layout position;
+    /// otherwise in `$function_scope`, at its `scope_keys` position once
+    /// emission ends (`finish_slots`).
+    fn static_site(&mut self, name: &'a str, write: bool) {
+        let at = self.body.code.len();
+        let index = self.name_index(name);
+        self.name(if write { Op::WriteSlot } else { Op::ReadSlot }, name);
+        let found = self.environments.iter().rev().enumerate().find_map(|(hops, &environment)| {
+            let layout = &self.body.layouts[environment];
+            layout.bindings.iter().position(|binding| binding.key == index).map(|slot| (hops, slot + 1, layout.bindings[slot].flags))
+        });
+        match found {
+            Some((hops, slot, flags)) if hops < 0xFFFF && slot <= 0xFFFF && !(write && flags & 1 != 0) => {
+                self.body.code.extend((hops as u16).to_le_bytes());
+                self.body.code.extend((slot as u16).to_le_bytes());
+            }
+            Some(_) => {
+                self.body.code[at] = if write { Op::WriteCached } else { Op::ReadCached } as u8;
+                self.body.code.extend(0u32.to_le_bytes());
+            }
+            None => {
+                self.body.code.extend(0u32.to_le_bytes());
+                self.body.slot_sites.push((at as u32, index, write));
+            }
+        }
+    }
+    /// Give each function-level static site its final `scope_keys` slot, or
+    /// make it a cached site when the keys repeat a name (the runtime keeps
+    /// one entry, so later slots would shift), the slot does not fit or a
+    /// write meets a constant.
+    fn finish_slots(&mut self) {
+        let sites = std::mem::take(&mut self.body.slot_sites);
+        if sites.is_empty() { return; }
+        let mut slots = FastMap::with_capacity_and_hasher(self.body.scope_keys.len(), Default::default());
+        let unique = self.body.scope_keys.iter().enumerate().all(|(slot, &key)| slots.insert(key, slot).is_none());
+        for (at, index, write) in sites {
+            let at = at as usize;
+            let slot = slots.get(&index).copied()
+                .filter(|&slot| unique && slot < 0xFFFF && !(write && self.body.binding_flags[slot] & 1 != 0));
+            match slot {
+                Some(slot) => {
+                    self.body.code[at] = if write { Op::WriteVarSlot } else { Op::ReadVarSlot } as u8;
+                    self.body.code[at + 5..at + 7].copy_from_slice(&0xFFFFu16.to_le_bytes());
+                    self.body.code[at + 7..at + 9].copy_from_slice(&(slot as u16).to_le_bytes());
+                }
+                None => {
+                    self.body.code[at] = if write { Op::WriteCached } else { Op::ReadCached } as u8;
+                    self.body.code[at + 5..at + 9].fill(0);
+                }
+            }
         }
     }
     /// Whether `symbol` is declared below the script's top level: always
@@ -497,7 +610,7 @@ impl<'a> Emitter<'a, '_> {
     fn cached_reference(&self, id: &IdentifierReference<'a>) -> Option<Reference<'a>> {
         if !self.cached { return None; }
         let symbol = self.scopes.get_reference(id.reference_id.get()?).symbol_id();
-        self.inner_symbol(symbol).then_some(Reference::Cached(id.name.as_str()))
+        self.inner_symbol(symbol).then_some(Reference::Cached(id.name.as_str(), self.site_of(id)))
     }
     fn temp(&mut self) -> Option<u16> {
         let register = self.next;
@@ -1175,8 +1288,7 @@ impl<'a> Emitter<'a, '_> {
             self.name(Op::Write, id.name.as_str()); self.word(scope); self.clear(scope);
             self.next = mark;
         } else if self.body.own_scope && self.cached && self.inner_symbol(id.symbol_id.get()) {
-            self.name(Op::WriteCached, id.name.as_str());
-            self.body.code.extend(0u32.to_le_bytes());
+            self.write_name(id.name.as_str(), Site::Own);
         } else if self.body.own_scope { self.name(Op::WriteVar, id.name.as_str()); }
         else { self.reg_op(Op::Store, *self.bindings.get(&id.symbol_id.get()?)?); }
         Some(())
@@ -1320,7 +1432,7 @@ impl<'a> Emitter<'a, '_> {
     fn read_reference(&mut self, reference: &Reference<'a>) {
         match *reference {
             Reference::Local(register) => self.reg_op(Op::Load, register),
-            Reference::Cached(name) => self.read_name(name),
+            Reference::Cached(name, site) => self.read_name(name, site),
             Reference::Binding(name, scope) => {
                 self.name(Op::ReadReference, name);
                 self.word(scope);
@@ -1345,10 +1457,7 @@ impl<'a> Emitter<'a, '_> {
     fn write_reference(&mut self, reference: &Reference<'a>) {
         match *reference {
             Reference::Local(register) => self.reg_op(Op::Store, register),
-            Reference::Cached(name) => {
-                self.name(Op::WriteCached, name);
-                self.body.code.extend(0u32.to_le_bytes());
-            }
+            Reference::Cached(name, site) => self.write_name(name, site),
             Reference::Binding(name, scope) => {
                 self.name(Op::Write, name);
                 self.word(scope);
@@ -1743,7 +1852,7 @@ impl<'a> Emitter<'a, '_> {
                 let name = id.name.as_str();
                 if let Some(register) = self.local(id) {
                     if self.body.own_scope {
-                        self.read_name(name);
+                        self.read_name(name, Site::Own);
                     } else {
                         self.reg_op(Op::Load, register);
                     }
@@ -1757,7 +1866,8 @@ impl<'a> Emitter<'a, '_> {
                             "special binding"
                         });
                     }
-                    self.read_name(name);
+                    let site = self.site_of(id);
+                    self.read_name(name, site);
                 }
             }
             Expression::ParenthesizedExpression(p) => self.expr(&p.expression)?,
@@ -3006,6 +3116,8 @@ fn emit_body_consuming<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>
         body: Body {
             deferred: None,
             flat_plan: false,
+            slot_sites: Vec::new(),
+            capture_sites: Vec::new(),
             deferred_creators: false,
             source_end: span.end,
             regexps: Vec::new(),
@@ -3078,7 +3190,9 @@ fn emit_body_consuming<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>
         function_scope_id: scope_id,
         private_name,
         cached: !with_bindings && !dynamic.0 && cached_names(fields, scope_id),
+        static_own: false,
     };
+    emitter.static_own = emitter.cached && !script && !non_simple && static_slots();
     if script {
         let slot = emitter.temp()?;
         emitter.completion_register = Some(slot);
@@ -3379,8 +3493,15 @@ fn emit_body_consuming<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>
         if emitter.body.registers > 512 { *reason = "register limit"; return None; }
     }
     if emitter.body.code.len() > i32::MAX as usize { *reason = "bytecode address space"; return None; }
+    emitter.finish_slots();
     emitter.body.compact();
     Some(emitter.body)
+}
+
+/// `FERROSCRIPT_TIER0_STATIC_SLOTS=0` keeps every variable site cached.
+fn static_slots() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("FERROSCRIPT_TIER0_STATIC_SLOTS").is_none_or(|value| value != "0"))
 }
 
 /// Native child bodies and later tier-ups see the exact storage already used

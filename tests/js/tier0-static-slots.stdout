@@ -1,0 +1,13 @@
+block-functions undefined,in-block,in-block,2 undefined,,undefined,2
+redeclared 3,15,3
+params 5,20,function
+defaults 4,5,body
+named 120 TypeErrorfunction
+classes 4,104,209,422,105
+for-let 0:10,1:11,3:13
+switch zero,one|one|other2
+labels 0,0/0,1/0,20,2/0
+finally catch-x-finally:3
+generator 2,4,6
+deep 4.5.6.7.7.8.9.10.11.12.13.14
+async 7
