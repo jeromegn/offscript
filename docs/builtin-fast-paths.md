@@ -53,7 +53,8 @@ Per operation (`s` an 8-unit heap string, `x = 2.5`, `h8`/`h32` views of a
 
 `receiver.NAME(args)` with a constant name and an argument count listed in
 `jawsm::intrinsics::INTRINSICS` (charCodeAt/1, charAt/1, slice/1-2,
-substring/1-2, indexOf/1, startsWith/1, push/1, pop/0, and Math
+substring/1-2, indexOf/1, startsWith/1, endsWith/1, includes/1, push/1,
+pop/0, Map and Set get/1, set/2, has/1, add/1 and delete/1, and Math
 floor/ceil/trunc/abs/sqrt/1, imul/min/max/2) reads its callee as every
 method call does (`fs_read_method_at`), evaluates its arguments, and then
 calls `fs_intrinsic_NAME_N(callee, receiver, args...)` instead of
@@ -74,7 +75,16 @@ module's) helpers a fast path (`lower`, after `call_arguments::lower`):
   built-in does), Number arguments that are integral where an index is
   needed (fractions, NaN, out-of-range indices and every other kind take
   the call), an Array receiver for push/pop (whose common cases now live in
-  `fs_array_push_one` and `fs_array_pop_plain`, shared with the built-ins).
+  `fs_array_push_one` and `fs_array_pop_plain`, shared with the built-ins),
+  an Object whose internal slot is a Map's or Set's table for the
+  collection methods (the Map built-ins require a Map's, the Set ones a
+  Set's, as `fs_collection_receiver` does).
+- **Program methods of the same names.** `get`, `set`, `has`, `add` and
+  `delete` are common method names. `call_protocol` counts an intrinsic
+  site of those as a scalar call: when its callee is the program's own
+  unambiguous method, the site keeps its guarded direct call, its operands
+  padded to a scalar call's, with the helper as the guard's fallback
+  (docs/runtime-builtins-app.md, round 5).
   The fast path computes what the built-in returns without running user
   code, so nothing observable differs; everything else tail-calls
   `fs_call_scalar` with the same operands.

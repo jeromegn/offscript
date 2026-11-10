@@ -767,3 +767,180 @@ Wasm GC code is compiled rather than from the runtime's algorithms:
 A representation that kept short strings' units inside the String object,
 or Wasmtime eliding the checks of loops over a fixed range, would address
 these; neither is a contained runtime change.
+
+## Round 5: iteration, Map and Set (from `c5799739`)
+
+### Where the time went
+
+Call-graph profiles at `c5799739` (native, `perf record -e instructions:u`,
+samples attributed to the runtime entry the program called), against the
+workloads' instructions under node --jitless (V8) and QuickJS-ng:
+
+| Workload | Ferroscript | V8 jitless | QuickJS | Top operations (share of Ferroscript's instructions) |
+| --- | ---: | ---: | ---: | --- |
+| app-objects | 10.548 G | 5.693 | 13.555 | computed-key store `dict['k' + n]` 7.8%, `+` 3.8%, inherited reads in `describeEvent` 3.7%, `delete` 2.3% |
+| app-vdom | 9.594 | 6.571 | 20.910 | GC 7.0%, `in` 2.8%, `Object.assign` 2.1%, `push` 1.9%, for-in 1.8% |
+| app-templating | 10.544 | 6.010 | 16.352 | `String.prototype.replace` with a RegExp 30% (20.2% in the replace loop, 9.8% in the engine), `join` 2.3% |
+| app-text | 9.455 | 7.134 | 18.896 | the RegExp engine 38%, `replace` 4.8%, `exec` 7.9%, `split` 2.9% |
+| app-functional | 15.082 | 9.989 | 28.468 | array and call spread 10.5% (8.7% of it the iterator protocol's lookups), `replace` 2.2%, `sort` 3.7% |
+| app-json | 18.655 | 13.056 | 27.814 | `JSON.stringify` 31%, `JSON.parse` 21.5%, reviver walk 15.1% |
+| app-mapset | 10.521 | 5.539 | 26.328 | `Map.prototype.set` 10.8%, `get` 8.2%, `has`/`delete`/`Set` 7%, method reads on Maps 4% |
+| app-classes | 10.767 | 7.995 | 14.224 | numeric index reads 3.4%, private fields 3.3%, `sort` 2.1%, `instanceof` 1.6% |
+| tooling-acorn | 10.532 | 8.998 | 19.439 | GC 5.3%, `RegExp.prototype.test` 4.0%, property adds 2.9% |
+| tooling-babel-parser | 9.290 | 8.217 | 18.790 | for-in key lists 5.4%, property adds 4.8%, `Math.imul` 2.3% |
+
+Per operation (instructions per operation, an empty loop subtracted),
+the largest gaps were in iteration and collections: `[...a, x]` 2,096
+against V8's 531, `f(...args)` 2,256 against 378, `new Set(array8)`
+10,883 against 1,672, `[...set8]` 5,043 against 437, `map.set` 1,276
+against 407, `map.has` 792 against 260. A profile of `[...a, x]` put 44%
+of it in GetIterator's `@@iterator` lookup and the `next` lookup (a walk of
+the Array and Array.prototype, then of %ArrayIteratorPrototype%), and one of
+`var [p, q] = a` 14% more in IteratorClose's lookup of `return`. A
+`map.set` spent about 250 of its 840 instructions in the call itself
+(scalar frontend, adapter, `new.target` check, receiver test) before the
+hash and lookup.
+
+### Changes
+
+| Commit | Operation | Before | After | V8 jitless | QuickJS |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `f6376bdf` array iteration protector | `[...a, x]`, 8 numbers | 2,111 | 1,029 | 679 | 6,809 |
+| | `f(...args)`, 3 | 2,271 | 1,189 | 265 | 5,063 |
+| | `g(...args, ...more)` | 3,583 | 1,421 | 1,981 | 6,740 |
+| | `for (x of arr4)` | 2,728 | 2,186 | 2,761 | 3,873 |
+| | `var [p, q] = arr2` | 2,447 | 1,446 | 1,349 | 2,724 |
+| `4af5db38` collection lookup: identity first, strings compared directly | `map.get(str)`, 64 keys | 1,108 | 1,036 | | |
+| | `counts.set(k, (counts.get(k) \|\| 0) + 1)` | 2,590 | 2,324 | | |
+| `37022dd0` Map and Set call-site intrinsics | `map.set(i & 1023, i)` | 1,281 | 1,116 | 612 | 21,514 |
+| | `map.get(i & 1023)` | 671 | 526 | 244 | 20,973 |
+| | `map.get(str)`, 64 keys (with `4af5db38`) | 1,108 | 901 | 263 | 770 |
+| | `counts.set(k, (counts.get(k) \|\| 0) + 1)` (with `4af5db38`) | 2,591 | 2,032 | 747 | 2,116 |
+| | `map.has(i & 1023)` | 805 | 523 | 147 | 20,977 |
+| | `set.has(i & 63)` | 811 | 529 | 186 | 1,837 |
+| | `set.add(i & 63)` | 746 | 587 | 106 | 1,911 |
+| | LRU `get`, `delete`, `set` | 3,088 | 2,557 | 757 | 4,574 |
+| | a user `o.get(k)` (direct call kept) | 122 | 122 | 246 | 374 |
+| | a user class's `c.set(k, v)` called from sloppy code | 389 | 423 | 303 | 657 |
+| `44e493ab` collection spread in one resize, tables sized for an Array | `[...set8]` | 5,056 | 3,339 | 549 | 7,488 |
+| | `new Set(array8)` | 10,894 | 8,575 | 1,585 | 12,303 |
+| | `new Set(array100)` | 108,034 | 72,762 | 29,749 | |
+| | `[...map4.entries()]` | 4,408 | 3,593 | 3,066 | |
+
+(V8's numbers vary by about 30% between runs at these sizes; its empty
+loop costs 150-200 instructions.)
+
+- **Array iteration protector** (`fs_array_iteration_intact`). The
+  realm's %Array.prototype%[@@iterator] and %ArrayIteratorPrototype%.next
+  records are pinned on first use (the iterator prototype becomes an
+  entries map so its `next` record is the one writes change) and checked
+  by identity and index, as the Promise and RegExp protectors do: a write,
+  a redefinition or a deletion of either is seen, and turns the protector
+  off for good. While it holds, GetIterator of an Array with no own
+  non-index properties whose prototype is the realm's Array.prototype
+  creates the iterator without the lookup, the `next` lookup of such an
+  iterator returns the pinned value, and array and call spread copy a
+  hole-safe Array's elements without an iterator object. IteratorClose's
+  `return` lookup for such an iterator is answered by the watch epoch
+  (`fs_array_iterator_lacks_return`): every map on the chain from
+  %ArrayIteratorPrototype% is watched, so adding or deleting a key on one
+  of them, or changing a prototype, starts a new epoch, and the next close
+  walks the chain again. State: one pins record per realm and one
+  checked-prototype reference and epoch; nothing grows.
+- **Collection lookup**: `fs_collection_find` compares a candidate by
+  identity before classifying it (SameValueZero holds for identical
+  values, NaN included), compares two Strings with `fs_string_equals`
+  instead of `strict_equal`'s dispatch, and finds the bucket count with a
+  shift.
+- **Map and Set call-site intrinsics** (`get`/1, `set`/2, `has`/1, `add`/1,
+  `delete`/1; docs/builtin-calls.md's mechanism): the helper runs the
+  lookup or update when the callee's code is the Map or Set built-in and
+  the receiver's internal slot is that kind of table, and otherwise makes
+  the call the site made before. Because programs define methods with these
+  names, `call_protocol` treats an intrinsic site like a scalar call: when
+  the callee is the program's own unambiguous method, the site keeps its
+  direct call (its operands are padded to a scalar call's), with the helper
+  as the guard's fallback. A site whose callee is a user method that cannot
+  be called directly pays the helper's test, about 35 instructions.
+- **Collection spread and fill**: a spread of an intrinsic Map or Set
+  iterator grows the target once to the table's live entries (no code runs
+  between its steps, so they bound what remains) and trims it to what the
+  cursor yields, instead of one length change and several reallocations
+  for a handful of values; the constructors' Array fill sizes an empty
+  table for the Array's length (the capacity growth reaches for distinct
+  keys anyway; with duplicates at most twice what stays live).
+
+### Workloads
+
+Instructions (G), `c5799739` against `44e493ab`, native:
+
+| Workload | Before | After | Change | V8 jitless | QuickJS |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| app-objects | 10.548 | 10.548 | 0.0% | 5.693 | 13.555 |
+| app-vdom | 9.594 | 9.593 | 0.0% | 6.571 | 20.910 |
+| app-templating | 10.544 | 10.544 | 0.0% | 6.010 | 16.352 |
+| app-text | 9.455 | 9.456 | 0.0% | 7.134 | 18.896 |
+| app-functional | 15.082 | 13.278 | -12.0% | 9.989 | 28.468 |
+| app-json | 18.655 | 18.656 | 0.0% | 13.056 | 27.814 |
+| app-mapset | 10.521 | 9.457 | -10.1% | 5.539 | 26.328 |
+| app-classes | 10.767 | 10.734 | -0.3% | 7.995 | 14.224 |
+| tooling-acorn | 10.532 | 10.528 | 0.0% | 8.998 | 19.439 |
+| tooling-babel-parser | 9.290 | 9.287 | 0.0% | 8.217 | 18.790 |
+
+Interpreter only (`FERROSCRIPT_TIER_THRESHOLD=inf run --tiered`):
+app-objects 21.953 -> 21.953 G, app-mapset 24.858 -> 24.564 G (-1.2%),
+tooling-acorn 31.754 -> 31.754 G. The interpreter does not use call-site
+intrinsics; it gains from the iteration and spread paths.
+
+Collections (`FERROSCRIPT_TIMINGS=1`): app-mapset 16 full and 69 minor
+collections -> 13 and 51; app-functional 23 and 270 -> 14 and 201 (no
+iterator objects for spreads and destructuring of Arrays).
+
+Cycles were not measured: the host's load average was 19-25 throughout.
+
+Runtime size: the script runtime's `.cwasm` 12,218,936 -> 12,242,224 bytes
+(+23,288, +0.19%). The Wasm size was not measured this round.
+
+Memory (fresh copies of both binaries, peak polled from `/proc/PID/status`
+every 2 ms, two runs): app-objects RssAnon 10,724 / 10,720 -> 10,732 /
+10,736 KiB, app-functional 15,336 / 15,352 -> 15,332 / 15,360 KiB,
+app-mapset 11,872 / 11,888 -> 13,028 / 13,028 KiB. The app-mapset growth
+appears with the Map intrinsics (`37022dd0`: 12,908 KiB), which allocate
+nothing: the GC heap's capacity grew from 8.3 to 9.2 MB with the faster
+mutator (fewer collections, so the growth policy kept more headroom) while
+the peak occupancy after a collection stayed at 5.0-5.1 MB. `44e493ab`
+adds 0.1 MB of capacity; its peak post-collection occupancy read 5.4 MB in
+one run, which may be collection timing or pre-sized tables and was not
+separated.
+
+### What did not help
+
+- **Rejecting name-index candidates by their last unit**
+  (`fs_find_static_string`, `fs_find_unit_string`): a computed key read
+  `o['k' + n]` 2,842 -> 2,039 and `('k' + n) in o` 3,178 -> 2,375, but
+  app-objects +0.17% and app-text +0.08%, and the eager variant made the
+  dictionary store dearer (+145). The micro gain says misses probe long
+  same-length chains in the runtime's name index; the index's hash or
+  probe distribution is the thing to look at, not the comparison.
+
+### What remains
+
+- The RegExp engine (regress compiled to Wasm): 38% of app-text and 10%
+  of app-templating plus their replace loops, about 2x V8's interpreter
+  per match (`replace(/[&<>"']/g, fn)` 8,562 against 4,209). This is the
+  engine's own code, outside the runtime.
+- Map and Set operations still cost 2-4x V8: the method read on a Map
+  (an object with an internal slot takes `fs_read_named_property_miss`,
+  about 50 instructions) and the hash and probe (`fs_collection_find` is
+  generic over key kinds). The Set constructor's own overhead (`bind`, the
+  `add` lookup, the fill's checks) is 8,575 against 1,585.
+- JSON (stringify, parse, the reviver walk): 68% of app-json, as after
+  round 3.
+- Computed-key stores and the name index (above); for-in key lists in
+  babel-parser (5.4%).
+
+### Checks
+
+On `44e493ab`: see the round's report for the final checks. The tier 0
+corpus suites passed after each commit that touched iteration or
+collections (`f6376bdf`, `37022dd0`, `44e493ab`).
