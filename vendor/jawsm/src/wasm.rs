@@ -19475,6 +19475,9 @@ pub fn generate_module() -> WatModule {
                     }
                     // The replacement function runs only after every match is found.
                     let record: RegExpRecord = fs_regexp_record_of(this) as RegExpRecord;
+                    // A lazily compiled program has no group count or names
+                    // until its first run (fs_regexp_materialize).
+                    if record.handle == 0 as i64 { fs_regexp_materialize(record); }
                     if ref_test!(record.names, null) {
                         return fs_regexp_replace_global_function(this, record, text, replace_value, unicode);
                     }
