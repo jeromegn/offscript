@@ -696,3 +696,119 @@ KiB (+0.2%); page.js 36.2–36.9 MB → 35.4–35.5 MB (run-to-run swings of
   the static name table, which the compiler thread does not hold.
 - **Dynamic counts by inserted jumps**: abandoned (above).
 - Function entry still declares each binding by name (`fs_tier0_init`).
+
+# Tier-up bodies: spelling free names on the compiler thread
+
+From `91d7229f`. Promoted (tier-up) bodies read builtins such as `Math` with
+`get_variable` in app-number, app-objects and app-mapset: 3.7%, 5.3% and
+3.8% of their tiered instructions.
+
+## Cause
+
+`compile_lazy_unit` (src/units.rs) translates each body of a tier-up batch
+with `oxc_native::translate`, passing `outer_names`: the spellings of the
+body's free-name table (the names its interpreted parents bind, keyed by
+canonical name offset). `translate` resolves every reference that is
+neither bound in the body nor in that list from the global environment
+(`fs_global_get` and the per-name global records), and resolves nothing
+globally when the list is `None`. The list was built with `store_name`,
+which looks keys up in the request's linked-unit names only, and
+`collect::<Option<Vec<_>>>()` turned one miss into `None`. The misses were
+names the program shares with the runtime's own JavaScript, whose canonical
+key is the runtime's: `s` in the prelude's `makeRng` closure (app-number's
+`Math.imul` caller), `DAY` in app-number's date code, and so on. Those keys
+are in the name layers the compiling thread already holds
+(`module.shared_data_offsets`, the runtime baseline's names), just not in
+the request's.
+
+## Change
+
+`bb40f9ba`: `compile_lazy_unit` spells each key from the request's names,
+then from the held layers (`held_name`, which takes a spelling only when
+exactly one layer entry has that key). A key neither spells no longer
+disables the body: `OuterNames` carries it as unresolved, and `translate`
+keeps on the by-name path only the body's unresolved references whose
+canonical key is that key or that have no canonical key (`unspelled`); the
+rest still resolve globally. Functions touched: `units::compile_lazy_unit`
+(building `outer_names`, a stats counter), new `units::held_name`,
+`oxc_native::translate` (signature: `OuterNames` instead of `Vec<String>`;
+the `unspelled` set), new `oxc_native::OuterNames`. Nothing new crosses to
+the compiler thread: the held layers are the runtime baseline it already
+forks for every batch, so there is no per-script or page cost in memory.
+The batch's code now depends on the runtime's names, which are part of the
+runtime identity it is already compiled against; lazy identity tag
+`tierup-held-free-names-v1`.
+
+`FERROSCRIPT_OXC_NATIVE_STATS=1` now reports per batch
+`global-resolution complete= linked-only= partial= none=`.
+
+## Resolution counts (tier-up bodies, tiered, deterministic)
+
+| input | before (linked names only) | after (complete) | partial | none |
+| --- | ---: | ---: | ---: | ---: |
+| app-number | 12 of 15 | 15 | 0 | 0 |
+| app-objects | 16 of 21 | 21 | 0 | 0 |
+| app-mapset | 22 of 27 | 27 | 0 | 0 |
+| app-vdom | 26 of 38 | 38 | 0 | 0 |
+| tooling-acorn | 141 of 144 | 144 | 0 | 0 |
+| page.js | 1 of 1 | 1 | 0 | 0 |
+
+`get_variable` + `get_variable_slow` in tiered profiles (inclusive):
+app-number 3.65% → 0.0%, app-objects 5.26% → 0.0%, app-mapset 3.81% →
+0.0%, app-vdom 1.08% → 1.14% (its remaining reads are captures whose
+parents' layouts are not recorded), tooling-acorn under 0.1% both.
+
+## The `nested` flag
+
+`ProgramScript::nested` is the direct preparation's `global_names`: false
+when any scope of the script has a direct eval or is inside `with`. Then no
+function of the script gets a free-name table and none resolves globals.
+That is a deliberate whole-script fallback (an eval anywhere can only
+change the environments of its own function and those inside it, so a
+per-function rule would be sound, but it needs free-name tables computed
+for dynamic scripts too). No workload and not the page hits it (`none=0`
+everywhere); eval code itself is excluded on purpose. Not changed.
+
+## Results
+
+Instructions:u, n − 0, against `91d7229f`, deterministic tiering:
+
+| workload | tiered | tiered 10000 |
+| --- | ---: | ---: |
+| app-number | 19.187 → 18.564 G (−3.2%) | 19.398 → 18.816 G (−3.0%) |
+| app-objects | 12.717 → 12.008 G (−5.6%) | 12.953 → 12.252 G (−5.4%) |
+| app-mapset | 13.844 → 13.430 G (−3.0%) | 13.704 → 13.299 G (−3.0%) |
+| app-classes | 15.101 → 15.080 G (−0.1%) | 15.424 → 15.412 G (−0.1%) |
+| app-vdom | 13.188 → 13.120 G (−0.5%) | 13.502 → 13.445 G (−0.4%) |
+| app-templating | 13.431 → 13.224 G (−1.5%) | 13.751 → 13.559 G (−1.4%) |
+| tooling-acorn | 22.852 → 22.857 G (0.0%) | 19.983 → 19.985 G (0.0%) |
+| zoo-richards | 9.813 → 9.813 G (0.0%) | 9.807 → 9.807 G (0.0%) |
+| zoo-deltablue | 14.575 → 14.573 G (0.0%) | 14.969 → 14.971 G (0.0%) |
+
+Controls: native and interpreter-only app-objects and app-mapset are
+unchanged (±0.03%); app-number is +21.5 M instructions in both (+0.15% and
++0.05%), identically and reproducibly. The runtime's Wasm and native code
+are byte-identical between the two builds, so this is host code: app-number
+is the one workload dominated by host math functions (`musl_math`), whose
+machine code moves with any change to the crate (`c5799739` measured the
+same 14.446 G as this build, `91d7229f` 14.424 G).
+
+Tier-up code (all batches of one run): app-number 200 → 214 functions,
+Wasm 119,394 → 122,424 bytes (+2.5%), native 30,418 → 31,425 bytes (+3.3%):
+global reads add the per-name record readers; tooling-acorn identical
+(845,375 Wasm, 160,956 native).
+
+page.js (`run --tiered`, deterministic, minimum of five): cold 1,169.5 M →
+1,171.7 M instructions (+0.19%; reproducible in the minimum, while the page
+tiers up a single body whose resolution is unchanged, so this is also
+likely host-code placement); cached 345.2 M → 344.8 M (within its ±5 M
+run-to-run split). Peak RssAnon on the page 36.7–36.9 MB before and after.
+
+## What remains by name in promoted code
+
+- References to names the body's parents bind whose layout is not
+  recorded (non-flat plans, eager parents of other kinds): read with
+  `get_variable` from the closure scope, starting at the right depth.
+- Bodies of scripts with a direct eval or `with` anywhere (above).
+- A free-name key no held layer spells (none on these inputs): only its
+  possible references.
