@@ -1,1 +1,25 @@
-ok
+set returns map: true
+get +0: "zero"
+keys after -0: [0]
+get NaN: "nan"
+get equal string: ["string",true,false]
+object key: ["object",null,true]
+missing: [null,false,null]
+undefined key: ["u",true,false]
+delete: [true,false,false,4]
+indexed: [78,40,false,43]
+after deletes: [78,null,23]
+add returns set: true
+set has: [true,true,true,true,false,4]
+set delete: [true,false,false,3]
+plain receiver: "TypeError"
+Set receiver for Map has: "TypeError"
+Map receiver for Set has: "TypeError"
+own get: "own 1"
+subclass: [1,2,true]
+patched get: "patched 1"
+restored get: 2
+user object: [5,null]
+user class: [1,2,true,false,"deleted 3"]
+weak: ["weak",true,true,false]
+string has: ["undefined"]

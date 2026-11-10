@@ -1,0 +1,7 @@
+before: [[1,2],3]
+patched spread: ["replaced"]
+patched call spread: 1
+patched destructure: ["replaced",null]
+patched for-of: ["replaced"]
+arguments keep their own iterator: [1,2]
+restored: [1,2,"a","b"]

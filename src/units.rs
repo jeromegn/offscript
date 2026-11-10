@@ -342,6 +342,79 @@ fn global_type(global: &Global) -> String {
     }
 }
 
+/// Runtime types and pooled globals of unit modules already checked against a
+/// manifest (`print_unit`), so later units compare structure instead of
+/// printing them again. One manifest at a time per compiler thread; only
+/// globals with large initializers are kept, so the memo is bounded by the
+/// runtime's own type and pool definitions.
+mod verified_print {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    use tarnik_ast::{Global, TypeDefinition, WasmType, WatInstruction};
+
+    const LARGE_INIT: usize = 64;
+
+    #[derive(Default)]
+    struct Memo {
+        manifest: String,
+        types: HashMap<String, TypeDefinition>,
+        globals: HashMap<String, (u64, WasmType, Vec<WatInstruction>)>,
+    }
+
+    thread_local! {
+        static MEMO: RefCell<Memo> = RefCell::default();
+    }
+
+    fn with<R>(manifest: &str, f: impl FnOnce(&mut Memo) -> R) -> R {
+        MEMO.with(|memo| {
+            let mut memo = memo.borrow_mut();
+            if memo.manifest != manifest {
+                *memo = Memo { manifest: manifest.to_owned(), ..Default::default() };
+            }
+            f(&mut memo)
+        })
+    }
+
+    fn first_name(definition: &TypeDefinition) -> Option<&str> {
+        match definition {
+            TypeDefinition::Type(name, _) => Some(name.as_str()),
+            TypeDefinition::Rec(types) => types.first().map(|(name, _)| name.as_str()),
+        }
+    }
+
+    fn same(a: &TypeDefinition, b: &TypeDefinition) -> bool {
+        match (a, b) {
+            (TypeDefinition::Type(an, at), TypeDefinition::Type(bn, bt)) => an.as_str() == bn.as_str() && at == bt,
+            (TypeDefinition::Rec(a), TypeDefinition::Rec(b)) => a.len() == b.len()
+                && a.iter().zip(b).all(|((an, at), (bn, bt))| an.as_str() == bn.as_str() && at == bt),
+            _ => false,
+        }
+    }
+
+    pub(super) fn type_known(manifest: &str, definition: &TypeDefinition) -> bool {
+        let Some(name) = first_name(definition) else { return false };
+        with(manifest, |memo| memo.types.get(name).is_some_and(|known| same(known, definition)))
+    }
+
+    pub(super) fn remember_type(manifest: &str, definition: &TypeDefinition) {
+        let Some(name) = first_name(definition) else { return };
+        with(manifest, |memo| { memo.types.insert(name.to_owned(), definition.clone()); });
+    }
+
+    pub(super) fn global_known(manifest: &str, global: &Global, hash: u64) -> bool {
+        global.init.len() >= LARGE_INIT && with(manifest, |memo| memo.globals.get(&global.name)
+            .is_some_and(|(known, ty, init)| *known == hash && *ty == global.ty && *init == global.init))
+    }
+
+    /// Only after `global`'s text hashed to the manifest's `hash`.
+    pub(super) fn remember_global(manifest: &str, global: &Global, hash: u64) {
+        if global.init.len() < LARGE_INIT || global.mutable { return; }
+        with(manifest, |memo| {
+            memo.globals.insert(global.name.clone(), (hash, global.ty.clone(), tarnik_ast::deep_clone_instructions(&global.init)));
+        });
+    }
+}
+
 fn global_text(global: &Global) -> String {
     let init: Vec<_> = global.init.iter().map(ToString::to_string).collect();
     format!(
@@ -601,6 +674,7 @@ struct Lookups {
     code_entries: std::sync::OnceLock<crate::function_tables::RuntimeEntries>,
     names: std::sync::OnceLock<std::sync::Arc<tarnik_ast::DataOffsets>>,
     compact_names: std::sync::OnceLock<std::sync::Arc<runtime_names::Names>>,
+    call_context: std::sync::OnceLock<BTreeSet<Box<str>>>,
 }
 
 impl Runtime {
@@ -695,6 +769,11 @@ impl Runtime {
         let names = self.compact_names()?;
         crate::tier0::expressions::place(body, &mut module, start,
             |bytes| tarnik_ast::SharedDataLookup::offset(&*names, bytes))
+    }
+    /// The manifest's call-context names, as the set `call_protocol::mark`
+    /// takes: built once per runtime on its first unit compile, not per unit.
+    fn call_context(&self) -> &BTreeSet<Box<str>> {
+        self.lookups.call_context.get_or_init(|| self.manifest.call_context.lines().map(Box::from).collect())
     }
     fn arities(&self) -> Result<&crate::numeric_locals::RuntimeArities> {
         let baseline = self.baseline()?;
@@ -1450,10 +1529,11 @@ fn lower_tables(module: &mut WatModule, runtime: &Runtime, base: usize) -> Resul
         // conditional arms which make the same values appear cross-block.
         time("local slots before call protocol", || crate::local_slots::run(module));
         let helpers = runtime.manifest.functions.get("$fs_direct_target").is_some();
-        // Borrow names only while compiling a unit. Warm cached units keep
-        // the compact manifest text mapped without allocating another name set.
-        let context = runtime.manifest.call_context.lines().collect::<BTreeSet<_>>();
-        time("call protocol", || crate::call_protocol::mark(module, Some(base), &runtime.manifest.call_observers, Some(&context), helpers, None))?;
+        // Built on the first unit compile and kept with the runtime's other
+        // compile lookups. Warm cached units never compile, so they keep the
+        // compact manifest text mapped without allocating this name set.
+        let context = runtime.call_context();
+        time("call protocol", || crate::call_protocol::mark(module, Some(base), &runtime.manifest.call_observers, Some(context), helpers, None))?;
     }
     Ok(())
 }
@@ -2837,19 +2917,24 @@ fn print_unit<'m>(
         .collect();
     let mut body = String::new();
     // Types the unit adds; the runtime's own come from the manifest verbatim,
-    // and the unit's view of them must agree.
+    // and the unit's view of them must agree. A definition structurally equal
+    // to one already checked against this manifest has the same text.
     for definition in &module.types {
         let names = type_names(definition);
-        let text = type_text(definition);
         if names.iter().any(|name| runtime_types.contains_key(name.as_str())) {
+            if verified_print::type_known(&manifest.id, definition) {
+                continue;
+            }
+            let text = type_text(definition);
             ensure!(
                 names.iter().all(|name| runtime_types.get(name.as_str()) == Some(&text.as_str())),
                 "unit type {} differs from the runtime's",
                 names[0]
             );
+            verified_print::remember_type(&manifest.id, definition);
             continue;
         }
-        body.push_str(&text);
+        body.push_str(&type_text(definition));
     }
     let mut defined_globals = HashSet::new();
     let mut globals: Vec<_> = module
@@ -2862,16 +2947,24 @@ fn print_unit<'m>(
     let mut texts = Vec::new();
     for global in globals {
         if matches!(global.name.as_str(), "$fs_unit_lazy_base" | "$fs_unit_record" | "$fs_unit_policy_threshold") || module.unit_data_base.is_some() && (global.name.starts_with("$fs_unit_data_") || global.name.starts_with("$fs_unit_code_") || global.name.starts_with("$fs_unit_source_") || global.name == "$fs_unit_key_table") {continue;}
-        let text = global_text(global);
         if let Some(existing) = manifest.globals.get(&global.name) {
-            // Immutable pooled values may be shared; state never is.
+            // Immutable pooled values may be shared; state never is. Units
+            // regenerate the large constant pools (`fs_ascii_strings`,
+            // `fs_small_numbers`, ...): compare them with the definition
+            // already checked against this manifest instead of printing them.
+            if !global.mutable && verified_print::global_known(&manifest.id, global, existing.hash) {
+                continue;
+            }
+            let text = global_text(global);
             ensure!(
                 !global.mutable && existing.hash == fnv(text.as_bytes()),
                 "unit global {} conflicts",
                 global.name
             );
+            verified_print::remember_global(&manifest.id, global, existing.hash);
             continue;
         }
+        let text = global_text(global);
         defined_globals.insert(global.name.clone());
         texts.push((global.name.clone(), text));
     }
@@ -7269,6 +7362,34 @@ print(text.length + " " + text.charCodeAt(100000));
 print(eval("var local = read(10); local * 2"));"#;
         let outputs = run_units(Default::default(), &[script, "print(1);"]);
         assert_eq!(outputs[0], "12497500\n5000 k4999\n4999\nvalue 0 value 1500 value 2999 3000\n100001 233\n20\n");
+    }
+
+    /// A unit with enough functions to encode them in parallel against a
+    /// frozen interface (`encode::streaming`) and enough instructions to
+    /// free its compiler trees as it goes (`RELEASE_INSTRUCTIONS`). Its
+    /// property reads use lookup helpers whose raw text has blocks with
+    /// parameters, which need function types the interface must declare.
+    /// TypeScript's compiler failed to compile as a unit this way
+    /// (docs/unit-streaming-block-types.md).
+    #[test]
+    fn large_units_stream_multi_value_block_types() {
+        let reads = (0..48).map(|index| format!("o.x{}", index % 8)).collect::<Vec<_>>().join(" + ");
+        let mut script = String::new();
+        for index in 0..4100 {
+            let _ = writeln!(script, "function f{index}(o) {{ return {reads}; }}");
+        }
+        script.push_str("var o = {x0: 0, x1: 1, x2: 2, x3: 3, x4: 4, x5: 5, x6: 6, x7: 7};\nprint(f0(o) + f4099(o));\n");
+        let wasm = on_compiler_thread(|| {
+            crate::parallel::with_threads(4, || {
+                let runtime = runtime(Variant::Script, Default::default())?;
+                Ok(runtime.compile(&[&script, "__fsDrain();"], |_, _| {})?.wasm)
+            })
+        })
+        .expect("a large unit with multi-value block types compiles");
+        let (store, _, code) = testing::start(Default::default(), &wasm, false);
+        let stdout = String::from_utf8(store.data().stdout.clone()).unwrap();
+        assert!(code.is_ok_and(|code| code == 0), "unit failed: {stdout}");
+        assert_eq!(stdout, "336\n");
     }
 
     #[test]

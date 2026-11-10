@@ -1484,6 +1484,16 @@ fn is_tagged_unit_key(key: FunctionKey) -> bool {
     use slotmap::Key;
     key.data().as_ffi() & (1 << 63) != 0
 }
+/// Identity of a module's frozen runtime definitions (`WatModule::frozen_handle`).
+#[derive(Clone)]
+pub struct FrozenHandle(Rc<FrozenFunctions>);
+impl FrozenHandle {
+    /// Whether `module` forks exactly these frozen definitions.
+    pub fn is(&self, module: &WatModule) -> bool {
+        module.frozen_functions.as_ref().is_some_and(|frozen| Rc::ptr_eq(frozen, &self.0))
+    }
+}
+
 #[derive(Debug, Clone)]
 struct FrozenFunctions {
     functions: SlotMap<FunctionKey, Rc<WatFunction>>,
@@ -1643,6 +1653,27 @@ impl WatModule {
             keys: std::mem::take(&mut self.function_keys),
             names: std::mem::take(&mut self.function_names),
         }));
+    }
+    /// The frozen runtime definitions this module forks, as a handle that
+    /// compares by identity and keeps them alive.
+    pub fn frozen_handle(&self) -> Option<FrozenHandle> {
+        self.frozen_functions.clone().map(FrozenHandle)
+    }
+    /// The frozen definitions in `all_functions` order, ignoring overrides.
+    pub fn frozen_base_functions(&self) -> impl Iterator<Item = &WatFunction> {
+        self.frozen_functions.iter().flat_map(|frozen| frozen.keys.iter().map(|key| &*frozen.functions[untag_unit(*key)]))
+    }
+    /// Overridden frozen definitions: (the frozen base, the current definition).
+    pub fn frozen_overridden(&self) -> impl Iterator<Item = (&WatFunction, &WatFunction)> {
+        let frozen = self.frozen_functions.as_ref();
+        self.frozen_overrides.iter().filter_map(move |(key, current)| {
+            Some((&**frozen?.functions.get(untag_unit(*key))?, &**current))
+        })
+    }
+    /// The module's own definitions, in `all_functions` order (after the
+    /// frozen ones).
+    pub fn own_function_values(&self) -> impl Iterator<Item = &WatFunction> {
+        self.functions.values().map(|f| &**f)
     }
     pub fn is_frozen(&self, name: &str) -> bool {
         self.get_function_key_any(name).is_some_and(|key| self.frozen_functions.is_some() && !is_tagged_unit_key(key))

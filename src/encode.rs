@@ -158,28 +158,79 @@ impl Names {
 
 /// Raw instruction text in `list` and the lists nested in it, in order.
 fn raw_text(list: &[W], out: &mut Vec<String>) {
+    each_raw_text(list, &mut |text| out.push(text.to_owned()));
+}
+
+/// Visit the raw instruction text in `list` and the lists nested in it, in
+/// the order the conversion (`Body`) consumes it.
+fn each_raw_text(list: &[W], visit: &mut impl FnMut(&str)) {
     for instruction in list {
         match instruction {
-            W::Identifier(text) => out.push(text.clone()),
-            W::Block { instructions, .. } | W::Loop { instructions, .. } => raw_text(&instructions.borrow(), out),
+            W::Identifier(text) => visit(text),
+            W::Block { instructions, .. } | W::Loop { instructions, .. } => each_raw_text(&instructions.borrow(), visit),
             W::If { then, r#else } => {
-                raw_text(&then.borrow(), out);
+                each_raw_text(&then.borrow(), visit);
                 if let Some(list) = r#else {
-                    raw_text(&list.borrow(), out);
+                    each_raw_text(&list.borrow(), visit);
                 }
             }
             W::Try { try_block, catches, catch_all } => {
-                raw_text(&try_block.borrow(), out);
+                each_raw_text(&try_block.borrow(), visit);
                 for (_, list) in catches {
-                    raw_text(&list.borrow(), out);
+                    each_raw_text(&list.borrow(), visit);
                 }
                 if let Some(list) = catch_all {
-                    raw_text(&list.borrow(), out);
+                    each_raw_text(&list.borrow(), visit);
                 }
             }
             _ => {}
         }
     }
+}
+
+/// Whether raw text may hold a block type with parameters or several
+/// results, which needs a function type in the module (`streaming`). Only
+/// raw text can write one: converted blocks have no inline type. A false
+/// positive costs a parse; a miss fails the encoding, never its output.
+fn may_need_block_type(text: &str) -> bool {
+    if text.contains("(param") {
+        return true;
+    }
+    let mut rest = text;
+    while let Some(start) = rest.find("(result") {
+        rest = &rest[start + "(result".len()..];
+        // Count the result types up to the closing parenthesis: an atom
+        // (`i32`) or a parenthesized one (`(ref null $T)`).
+        let (mut depth, mut types, mut atom, mut end) = (0usize, 0usize, false, rest.len());
+        for (offset, byte) in rest.bytes().enumerate() {
+            match byte {
+                b'(' => {
+                    if depth == 0 { types += 1; }
+                    depth += 1;
+                    atom = false;
+                }
+                b')' if depth == 0 => {
+                    end = offset + 1;
+                    break;
+                }
+                b')' => depth -= 1,
+                b' ' | b'\t' | b'\n' | b'\r' => atom = false,
+                _ => {
+                    if depth == 0 && !atom { types += 1; }
+                    atom = true;
+                }
+            }
+        }
+        if types > 1 {
+            return true;
+        }
+        rest = &rest[end..];
+        // `(result a) (result b)` lists several results too.
+        if rest.trim_start().starts_with("(result") {
+            return true;
+        }
+    }
+    false
 }
 
 /// Raw text the conversion supports: the text path names numeric branch
@@ -671,10 +722,48 @@ fn encode_mode(declarations: &str, functions: &[&WatFunction], data: &[Segment<'
 fn streaming(declarations: &str, functions: &[&WatFunction], data: &[Segment<'_>], consume: bool) -> Result<Vec<u8>> {
     use tarnik_ast::owned::CompactInstructions as OwnedInstructions;
     let header_names = Names::default();
+    // Block types with parameters or several results are function types the
+    // text path appends to the module as its expansion meets them, function
+    // by function. Each function is resolved here against a frozen interface,
+    // so the header declares them in that order: its functions' bodies are
+    // only those blocks (the template's code is replaced below).
+    let mut typed_texts = Vec::new();
+    crate::timings::time("block types", || {
+        for (index, item) in functions.iter().enumerate() {
+            each_raw_text(&item.body.borrow(), &mut |text| {
+                if may_need_block_type(text) {
+                    typed_texts.push((index, text.to_owned()));
+                }
+            });
+        }
+    });
+    let typed_buffers = typed_texts
+        .iter()
+        .map(|(_, text)| wast::parser::ParseBuffer::new(text))
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let mut typed_blocks: Vec<Vec<I<'_>>> = (0..functions.len()).map(|_| Vec::new()).collect();
+    for ((index, _), buffer) in typed_texts.iter().zip(&typed_buffers) {
+        let expression = wast::parser::parse::<ast::Expression>(buffer)?;
+        for instruction in expression.instrs.into_vec() {
+            let (I::block(block) | I::loop_(block) | I::if_(block) | I::try_table(ast::TryTable { block, .. })) = instruction else { continue };
+            let needs_type = block.ty.index.is_none()
+                && block.ty.inline.as_ref().is_some_and(|ty| !ty.params.is_empty() || ty.results.len() > 1);
+            if needs_type {
+                typed_blocks[*index].push(I::block(Box::new(ast::BlockType { label: None, label_name: None, ty: block.ty })));
+                typed_blocks[*index].push(I::end(None));
+            }
+        }
+    }
     let buffer = wast::parser::ParseBuffer::new(declarations)?;
     let wast::Wat::Module(mut module) = wast::parser::parse::<wast::Wat>(&buffer)? else { bail!("expected module") };
     let ast::ModuleKind::Text(fields) = &mut module.kind else { bail!("expected text module") };
-    for item in functions { fields.push(ast::ModuleField::Func(function_inner(&header_names, None, item, false)?)); }
+    for (item, blocks) in functions.iter().zip(typed_blocks) {
+        let mut function = function_inner(&header_names, None, item, false)?;
+        if !blocks.is_empty() && let ast::FuncKind::Inline { expression, .. } = &mut function.kind {
+            expression.instrs = blocks.into_boxed_slice();
+        }
+        fields.push(ast::ModuleField::Func(function));
+    }
     for segment in data {
         let (id, kind, bytes) = match segment {
             Segment::Active { offset, bytes } => (None, ast::DataKind::Active {
@@ -870,11 +959,28 @@ mod tests {
         let before = first.to_string();
         assert!(crate::parallel::with_threads(4,||super::streaming(declarations,&[&first,&second],&[],false)).is_err());
         assert_eq!(first.to_string(),before,"failed streaming preserves text fallback");
-        first.set_body(vec![W::Identifier("i32.const 3 block (param i32) (result i32) end drop".into())]);
+        // Block types with parameters or several results stream as the text
+        // path encodes them: a new type appended in the order the functions
+        // use them, shared by later uses, or the declared type of the same
+        // signature ($exc), in raw text nested anywhere in the body.
+        first.set_body(vec![
+            W::Identifier("i32.const 3 block (param i32) (result i32) end drop".into()),
+            W::block("$outer", Signature::default(), vec![W::Identifier(
+                "block (result i32 i32) i32.const 1 i32.const 2 end drop drop
+                 ref.null any (block $exc_like (param anyref) drop)".into())]),
+        ]);
+        let mut third = WatFunction::new("third");
+        third.set_body(vec![W::Identifier("i32.const 4 block $again (param i32) (result i32) end drop
+            i32.const 5 i64.const 6 loop (param i32 i64) drop drop end".into())]);
+        let typed = [&first, &second, &third];
+        let reference = super::encode(declarations, &typed, &[], false).unwrap();
+        for threads in [1, 4] {
+            let encoded = crate::parallel::with_threads(threads, || super::streaming(declarations, &typed, &[], false)).unwrap();
+            super::compare(&encoded, &reference).unwrap();
+            wasmtime::Module::validate(crate::units::testing::engine(), &encoded).unwrap();
+        }
+        first.set_body(vec![W::call("$does_not_exist")]);
         let before=first.to_string();
-        assert!(super::streaming(declarations,&[&first,&second],&[],false).is_err());
-        assert_eq!(first.to_string(),before,"unsupported implicit multi-value types retain their fallback");
-        super::encode(declarations,&[&first,&second],&[],false).unwrap();
         assert!(super::streaming(declarations,&[&first,&second],&[],true).is_err());
         assert_eq!(first.to_string(),before,"consuming failures also restore the text fallback");
         first.set_body(vec![W::local_get("$missing"),W::Drop]);
@@ -885,6 +991,18 @@ mod tests {
         super::streaming(declarations,&[&first,&second],&[],true).unwrap();
         assert!(first.body.borrow().is_empty(),"finished units need no rehydrated compiler body");
 
+    }
+
+    #[test]
+    fn block_type_filter_finds_every_multi_value_signature() {
+        for text in ["block (param i32) end", "block $x (result i32 i32) end", "block (result i32)(result i32) end",
+            "block (result (ref null $T) anyref) end", "if (result i32) \n (result f64) end", "call_indirect (param i32)"] {
+            assert!(super::may_need_block_type(text), "{text}");
+        }
+        for text in ["block (result i32) end", "block (result (ref null $T)) i32.const 1 end", "(block $b (result anyref) (ref.null any))
+            (result_like)", "local.get $resultx"] {
+            assert!(!super::may_need_block_type(text), "{text}");
+        }
     }
 
     #[test]

@@ -150,9 +150,20 @@ struct Graph {
     called: Vec<bool>,
 }
 
+/// The indices of `index`'s functions whose names are in `imported`, walking
+/// the smaller side: a unit has a few functions, the runtime's observer set
+/// thousands, and this ran per unit compile.
+fn imported_indices(index: &HashMap<Name, usize>, imported: &BTreeSet<String>) -> Vec<usize> {
+    if index.len() <= imported.len() {
+        index.iter().filter(|(name, _)| imported.contains(name.as_str())).map(|(_, &i)| i).collect()
+    } else {
+        imported.iter().filter_map(|name| index.get(tarnik_ast::NameText::new(name)).copied()).collect()
+    }
+}
+
 impl Graph {
     /// `imported` adds a unit's runtime functions, whose bodies it does not see.
-    fn new(module: &WatModule, imported: &BTreeSet<String>, strictness_imports: Option<&BTreeSet<&str>>, unit: bool) -> Self {
+    fn new(module: &WatModule, imported: &BTreeSet<String>, strictness_imports: Option<&BTreeSet<Box<str>>>, unit: bool) -> Self {
         // Runtime bodies cannot call functions a later unit defines. Their
         // transitive observer facts are already in its manifest, so a unit's
         // graph needs only its own functions and edges to imported observers.
@@ -196,10 +207,8 @@ impl Graph {
                 }
             }
         }
-        for name in imported {
-            if let Some(&i) = index.get(tarnik_ast::NameText::new(name)) {
-                strictness[i] = true;
-            }
+        for i in imported_indices(&index, imported) {
+            strictness[i] = true;
         }
         let mut pending: Vec<usize> = (0..functions.len()).filter(|&i| strictness[i]).collect();
         while let Some(i) = pending.pop() {
@@ -237,10 +246,8 @@ impl Graph {
                 callers[callee].push(i);
             }
         }
-        for name in imported {
-            if let Some(&i) = index.get(tarnik_ast::NameText::new(name)) {
-                observer[i] = true;
-            }
+        for i in imported_indices(&index, imported) {
+            observer[i] = true;
         }
         pending.extend((0..functions.len()).filter(|&i| observer[i]));
         while let Some(i) = pending.pop() {
@@ -278,7 +285,7 @@ impl Graph {
     }
 }
 
-fn scan(body: &tarnik_ast::InstructionsListWrapped, index: &HashMap<Name, usize>, imported: &BTreeSet<String>, receiver: Option<&str>, strictness_imports: Option<&BTreeSet<&str>>, unit: bool, facts: &mut Facts) {
+fn scan(body: &tarnik_ast::InstructionsListWrapped, index: &HashMap<Name, usize>, imported: &BTreeSet<String>, receiver: Option<&str>, strictness_imports: Option<&BTreeSet<Box<str>>>, unit: bool, facts: &mut Facts) {
     let list = body.borrow();
     for (at, w) in list.iter().enumerate() {
         if let Some((code, strict)) = creation(&list[at..]) {
@@ -300,7 +307,7 @@ fn scan(body: &tarnik_ast::InstructionsListWrapped, index: &HashMap<Name, usize>
             W::GlobalGet(g) if PROTOCOL_GLOBALS.contains(&g.as_str()) => facts.observes = true,
             W::GlobalSet(g) if PROTOCOL_GLOBALS.contains(&g.as_str()) => facts.sets = true,
             W::Call(name) | W::ReturnCall(name) => {
-                facts.scalar_calls |= matches!(w, W::Call(_)) && (name == "$fs_call_scalar" || name == crate::numeric_returns::CALL);
+                facts.scalar_calls |= matches!(w, W::Call(_)) && (name == "$fs_call_scalar" || name == crate::numeric_returns::CALL || collection_intrinsic(name).is_some());
                 if let Some(&callee) = index.get(name) {
                     facts.callees.push(callee);
                 } else {
@@ -352,7 +359,7 @@ fn reference(signature: &str, index: &HashMap<Name, usize>, facts: &mut Facts) {
 }
 
 /// Raw instruction text (`ecmascript::raw` bodies and fragments).
-fn raw(text: &str, index: &HashMap<Name, usize>, imported: &BTreeSet<String>, strictness_imports: Option<&BTreeSet<&str>>, unit: bool, facts: &mut Facts) {
+fn raw(text: &str, index: &HashMap<Name, usize>, imported: &BTreeSet<String>, strictness_imports: Option<&BTreeSet<Box<str>>>, unit: bool, facts: &mut Facts) {
     let mut tokens = text
         .split(|c: char| c.is_whitespace() || c == '(' || c == ')')
         .filter(|t| !t.is_empty())
@@ -445,7 +452,7 @@ pub(crate) fn mark(
     module: &mut WatModule,
     base: Option<usize>,
     imported: &BTreeSet<String>,
-    strictness_imports: Option<&BTreeSet<&str>>,
+    strictness_imports: Option<&BTreeSet<Box<str>>>,
     unit_helpers: bool,
     program: Option<&BTreeSet<String>>,
 ) -> Result<Stats> {
@@ -912,7 +919,10 @@ fn direct_calls(
     strictness_sites: &BTreeMap<i32, BTreeSet<i32>>,
 ) -> usize {
     // A unit sees the runtime's helpers through its manifest only.
-    if module.get_function("fs_call_scalar").is_none()
+    // A unit whose only calls are intrinsic sites declares no frontend.
+    let intrinsic_sites = jawsm::intrinsics::INTRINSICS.iter()
+        .any(|intrinsic| collection_intrinsic(intrinsic.helper).is_some() && module.get_function(intrinsic.helper.trim_start_matches('$')).is_some());
+    if (module.get_function("fs_call_scalar").is_none() && !intrinsic_sites)
         || !(unit_helpers || module.get_function("fs_direct_target").is_some())
     {
         return 0;
@@ -989,11 +999,23 @@ fn direct_calls(
                         _ => callees.remove(local.as_str()),
                     };
                 }
-                W::Call(call) if (call == "$fs_call_scalar" || call == crate::numeric_returns::CALL) && !callees.is_empty() => {
+                W::Call(call) if (call == "$fs_call_scalar" || call == crate::numeric_returns::CALL || collection_intrinsic(call).is_some()) && !callees.is_empty() => {
                     let count = tarnik_ast::cursor::stack_effect(rewriter.module(), &instruction).0;
-                    let Some(arguments) = operand_slices(rewriter.module(), rewriter.output(), count) else {
+                    let Some(original) = operand_slices(rewriter.module(), rewriter.output(), count) else {
                         return Some(instruction);
                     };
+                    // A Map or Set intrinsic's site (callee, receiver and
+                    // its arguments) whose callee is the program's function
+                    // calls it directly, as the scalar call the site would
+                    // otherwise make: its operands padded to the four slots,
+                    // the count and no metadata. Any other callee takes the
+                    // helper.
+                    let padding: Vec<Vec<W>> = match collection_intrinsic(call) {
+                        Some(arity) => (arity..4).map(|_| vec![W::ref_null_any()])
+                            .chain([vec![W::i32_const(arity as i32)], vec![W::ref_null_any()]]).collect(),
+                        None => Vec::new(),
+                    };
+                    let arguments: Vec<&[W]> = original.iter().copied().chain(padding.iter().map(Vec::as_slice)).collect();
                     let target = match arguments.as_slice() {
                         [func, this, rest @ ..]
                             if duplicable(this)
@@ -1041,7 +1063,7 @@ fn direct_calls(
                         // return takes the ordinary body and splits its value,
                         // as `fs_call_scalar_split` would after the guard.
                         let numeric_return = split && numeric.contains(scalar);
-                        let mut generic: Vec<W> = arguments.iter().flat_map(|operand| operand.iter().cloned()).collect();
+                        let mut generic: Vec<W> = original.iter().flat_map(|operand| operand.iter().cloned()).collect();
                         generic.extend([instruction.clone(), W::local_set(DIRECT_RESULT)]);
                         if split { generic.push(W::local_set(DIRECT_NUMBER)); }
                         let mut direct = vec![
@@ -1099,7 +1121,7 @@ fn direct_calls(
                         code_list.push(W::local_get(DIRECT_RESULT));
                         // Exactly the sliced operands: `call_arguments_start`
                         // counts a multi-value call's results as one.
-                        let operands = arguments.iter().map(|operand| operand.len()).sum();
+                        let operands = original.iter().map(|operand| operand.len()).sum();
                         rewriter.replace_tail(operands, code_list);
                         sites += 1;
                         return None;
@@ -1144,6 +1166,13 @@ fn direct_calls(
 /// operands and, after an earlier call left values on the stack, takes one
 /// of those as the first. The first operand starts where
 /// `call_arguments_start` does, so a rewrite replaces exactly these.
+/// The arity of a Map or Set call-site intrinsic's helper
+/// (src/intrinsics.rs): method names that programs also define.
+fn collection_intrinsic(name: &str) -> Option<usize> {
+    let intrinsic = jawsm::intrinsics::by_helper(name).filter(|intrinsic| intrinsic.helper == name)?;
+    matches!(intrinsic.method, "get" | "set" | "has" | "add" | "delete").then_some(intrinsic.arity)
+}
+
 fn operand_slices<'a>(module: &WatModule, code: &'a [W], count: usize) -> Option<Vec<&'a [W]>> {
     let mut slices = Vec::with_capacity(count);
     let mut end = code.len();
@@ -1457,10 +1486,12 @@ pub(crate) fn landing_pads(module: &mut WatModule, unit_counts: bool) -> PadStat
         .map(|(_, _, function)| function.trim_start_matches('$').to_owned())
         .collect();
     // Decided with shared access: a function is copied only if it changes.
+    // `functions()` holds exactly the definitions `is_frozen` rejects none
+    // of: a fork's own (unit-tagged) functions, or every function of an
+    // unfrozen module. Avoid a name lookup per runtime function per unit.
     let names: Vec<tarnik_ast::Name> = module
-        .all_functions()
-        .iter()
-        .filter(|function| !module.is_frozen(&function.name))
+        .functions()
+        .into_iter()
         .filter(|function| {
             function.locals.contains_key(tarnik_ast::NameText::new(LEVEL))
                 || exports.contains(function.name.as_str())
@@ -1742,7 +1773,7 @@ mod tests {
         // the two independent proofs must not be conflated.
         assert!(!graph.observes("unseen"));
         assert!(graph.reads_strictness("runtime_pure"));
-        let strictness = ["$runtime_property_write"].into_iter().collect();
+        let strictness = ["$runtime_property_write"].into_iter().map(Box::from).collect();
         let graph = Graph::new(&module, &BTreeSet::new(), Some(&strictness), true);
         assert!(!graph.reads_strictness("runtime_pure"));
         for body in ["unseen", "raw_unseen", "unseen_caller"] {

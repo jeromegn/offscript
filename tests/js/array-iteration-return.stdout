@@ -1,0 +1,7 @@
+before: [1,3]
+on %IteratorPrototype%: [1,["iterator return"]]
+removed: [1,1]
+getter on Object.prototype: [5,["iterator return","getter"]]
+for-of break: ["iterator return","getter","array iterator return"]
+closed: [9,3]
+exhausted: [1,2,1,2,null,["iterator return","getter","array iterator return","done?"]]

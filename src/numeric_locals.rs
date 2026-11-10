@@ -144,6 +144,20 @@ impl RuntimeArities {
     }
 }
 
+/// `Calls::forked`'s per-frozen-set result: how many frozen definitions match
+/// the runtime arity map, and the others. One entry per compiler thread; the
+/// handle keeps its frozen set alive, so its identity cannot be reused.
+struct FrozenArities {
+    handle: tarnik_ast::FrozenHandle,
+    shared: usize,
+    matched: usize,
+    mismatches: Vec<(Name, (usize, usize))>,
+}
+
+thread_local! {
+    static FROZEN_ARITIES: std::cell::RefCell<Option<FrozenArities>> = const { std::cell::RefCell::new(None) };
+}
+
 /// The parameter and result counts of the module's functions when the pass
 /// started, by `$name`: the shared runtime's, when the module still has
 /// every one of them with the same counts, and the others.
@@ -154,15 +168,26 @@ struct Calls<'a> {
 
 impl<'a> Calls<'a> {
     fn new(module: &WatModule, runtime: Option<&'a RuntimeArities>) -> Self {
+        if let Some(RuntimeArities(shared)) = runtime
+            && let Some(calls) = Self::forked(module, shared)
+        {
+            return calls;
+        }
         if let Some(RuntimeArities(shared)) = runtime {
             let mut own = HashMap::with_hasher(foldhash::fast::RandomState::default());
             let mut matched = 0;
+            // One reused key buffer: a linked unit's module views every
+            // runtime function, so a per-function `format!` was most of
+            // this pass for a small eval.
+            let mut key = String::from("$");
             for f in module.all_functions() {
                 let arity = (f.params.len(), f.results.len());
-                if shared.get(tarnik_ast::NameText::new(&format!("${}", f.name))) == Some(&arity) {
+                key.truncate(1);
+                key.push_str(&f.name);
+                if shared.get(tarnik_ast::NameText::new(&key)) == Some(&arity) {
                     matched += 1;
                 } else {
-                    own.insert(format!("${}", f.name).into(), arity);
+                    own.insert(key.as_str().into(), arity);
                 }
             }
             // Function names are unique (they are the module's ids), so
@@ -177,6 +202,57 @@ impl<'a> Calls<'a> {
             .map(|f| (format!("${}", f.name).into(), (f.params.len(), f.results.len())))
             .collect();
         Self { shared: None, own }
+    }
+
+    /// The same result as the scan below for a module that forks frozen
+    /// runtime definitions, without hashing every runtime function's name per
+    /// unit: the frozen definitions' matches are computed once per frozen set
+    /// (and arity map), then adjusted for the unit's overrides and its own
+    /// definitions. `None` when the scan must decide.
+    fn forked(module: &WatModule, shared: &'a HashMap<Name, (usize, usize), foldhash::fast::RandomState>) -> Option<Self> {
+        let handle = module.frozen_handle()?;
+        // An override that renames its function could collide with another
+        // frozen name; the scan's insertion order then decides.
+        if module.frozen_overridden().any(|(base, current)| base.name != current.name) {
+            return None;
+        }
+        let shared_id = shared as *const _ as usize;
+        let arity = |f: &WatFunction| (f.params.len(), f.results.len());
+        let mut key = String::from("$");
+        let mut matches = |f: &WatFunction| {
+            key.truncate(1);
+            key.push_str(&f.name);
+            shared.get(tarnik_ast::NameText::new(&key)) == Some(&arity(f))
+        };
+        let (mut matched, mismatches) = FROZEN_ARITIES.with(|memo| {
+            let mut memo = memo.borrow_mut();
+            if !memo.as_ref().is_some_and(|m| m.shared == shared_id && m.handle.is(module)) {
+                let mut matched = 0;
+                let mut mismatches = Vec::new();
+                for f in module.frozen_base_functions() {
+                    if matches(f) { matched += 1 } else { mismatches.push((Name::from(format!("${}", f.name)), arity(f))); }
+                }
+                *memo = Some(FrozenArities { handle: handle.clone(), shared: shared_id, matched, mismatches });
+            }
+            let memo = memo.as_ref().unwrap();
+            (memo.matched, memo.mismatches.clone())
+        });
+        let mut own = HashMap::with_hasher(foldhash::fast::RandomState::default());
+        let overridden: Vec<_> = module.frozen_overridden().collect();
+        // A frozen base that mismatched was never visited by the scan when
+        // overridden: its current definition is.
+        let replaced: std::collections::HashSet<&str> = overridden.iter().map(|&(base, _)| base.name.as_str()).collect();
+        for (name, arity) in mismatches {
+            if !replaced.contains(&name.as_str()[1..]) { own.insert(name, arity); }
+        }
+        for (base, current) in overridden {
+            if matches(base) { matched -= 1; }
+            if matches(current) { matched += 1; } else { own.insert(format!("${}", current.name).into(), arity(current)); }
+        }
+        for f in module.own_function_values() {
+            if matches(f) { matched += 1; } else { own.insert(format!("${}", f.name).into(), arity(f)); }
+        }
+        (matched == shared.len()).then_some(Self { shared: Some(shared), own })
     }
 
     fn get(&self, name: &Name) -> Option<&(usize, usize)> {

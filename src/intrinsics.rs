@@ -118,6 +118,8 @@ struct Emit {
     box_number: &'static str,
     /// The shared boxes of 0..255.
     small_numbers: bool,
+    /// The code indices of the intrinsic's built-ins, in its order.
+    codes: Vec<usize>,
 }
 
 impl Emit {
@@ -397,6 +399,52 @@ fn fast(intrinsic: &Intrinsic, emit: &Emit) -> Option<Body> {
                 text: format!("{SUBJECT}{}{result}", string_argument(0)),
             }
         }
+        // Map and Set methods on an Object whose internal slot is the
+        // collection's table: a Map's (flag 0) for the Map built-ins, a
+        // Set's (flag 1) for the Set ones, as fs_collection_receiver
+        // requires; the lookup and update are the built-ins' own.
+        ("get" | "set" | "has" | "add" | "delete", _) => {
+            let set = match intrinsic.method {
+                "get" | "set" => "i32.const 0".to_owned(),
+                "add" => "i32.const 1".to_owned(),
+                // The Set built-in is the second.
+                _ => format!("local.get $function struct.get $Function $func i32.const {} i32.eq", emit.codes[1]),
+            };
+            let receiver = format!(
+                "(block $fs_object (result (ref $Object))
+                   local.get $this br_on_cast $fs_object anyref (ref $Object)
+                   drop br $fs_slow)
+                 local.tee $object struct.get $Object $value local.set $inner
+                 (block $fs_table (result (ref $CollectionTable))
+                   local.get $inner br_on_cast $fs_table anyref (ref $CollectionTable)
+                   drop br $fs_slow)
+                 local.tee $table struct.get $CollectionTable $flags i32.const 1 i32.and
+                 {set} i32.ne br_if $fs_slow "
+            );
+            let operation = match intrinsic.method {
+                "get" => "local.get $table ref.as_non_null local.get $a0 local.get $a0 call $fs_collection_hash call $fs_collection_find local.tee $found
+                          i32.const 0 i32.lt_s
+                          if ref.null any return end
+                          local.get $table struct.get $CollectionTable $entries
+                          local.get $found i32.const 1 i32.shl i32.const 1 i32.add array.get $AnyrefArray return",
+                "set" => "local.get $object ref.as_non_null local.get $table ref.as_non_null local.get $a0 call $fs_collection_key local.get $a1
+                          call $fs_collection_put drop local.get $this return",
+                "add" => "local.get $object ref.as_non_null local.get $table ref.as_non_null local.get $a0 call $fs_collection_key ref.null any
+                          call $fs_collection_put drop local.get $this return",
+                "has" => "local.get $table ref.as_non_null local.get $a0 local.get $a0 call $fs_collection_hash call $fs_collection_find
+                          i32.const 0 i32.ge_s ref.i31 return",
+                _ => "local.get $object ref.as_non_null local.get $table ref.as_non_null local.get $a0 call $fs_collection_remove ref.i31 return",
+            };
+            Body {
+                locals: vec![
+                    ("$object", T::ref_null("$Object")),
+                    ("$inner", T::Anyref),
+                    ("$table", T::ref_null("$CollectionTable")),
+                    ("$found", T::I32),
+                ],
+                text: format!("{receiver}{operation}"),
+            }
+        }
         ("push", 1) => Body {
             locals: vec![("$i0", T::I32)],
             text: format!(
@@ -498,7 +546,7 @@ pub(crate) fn lower(module: &mut WatModule) -> Result<Stats> {
             .map(|builtin| entries.iter().position(|entry| entry == builtin))
             .collect();
         let Some(codes) = codes else { continue };
-        let emit = Emit { variant, box_number, small_numbers };
+        let emit = Emit { variant, box_number, small_numbers, codes: codes.clone() };
         let Some(body) = fast(intrinsic, &emit) else { continue };
         let Some(stub) = module.get_function(name.trim_start_matches('$')) else { continue };
         ensure!(stub.params.len() == intrinsic.arity + 2, "intrinsic signature changed");
