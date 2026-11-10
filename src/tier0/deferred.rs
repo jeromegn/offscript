@@ -703,6 +703,7 @@ pub(crate) fn place(
     header: &[u8],
     creators: &[u8],
     mut find: impl FnMut(&[u8]) -> Result<Option<u32>>,
+    outer: impl Fn(u32) -> Option<crate::environments::OuterBinding>,
 ) -> Result<super::expressions::Unit> {
     ensure!(header.len() == 36, "deferred header length");
     let mut code = Vec::with_capacity(storage_bound(body));
@@ -812,6 +813,17 @@ pub(crate) fn place(
     for &offset in &body.fixups {
         let (at, index) = Body::operand(&body.code, offset);
         code[at..at + 4].copy_from_slice(&keys[index as usize].to_le_bytes());
+    }
+    // Captures whose parents' layouts preparation recorded (the function's
+    // free-name table, from `CaptureSlots`) become static sites.
+    for &(at, index, hops, write) in &body.capture_sites {
+        let Some(crate::environments::OuterBinding::Slot { depth, slot, binding, .. }) = outer(keys[index as usize]) else { continue };
+        let (Ok(hops), Ok(slot)) = (u16::try_from(usize::from(hops) + depth), u16::try_from(slot)) else { continue };
+        if hops == u16::MAX || write && binding.flags & 1 != 0 { continue; }
+        let at = at as usize;
+        code[at] = if write { Op::WriteSlot } else { Op::ReadSlot } as u8;
+        code[at + 5..at + 7].copy_from_slice(&hops.to_le_bytes());
+        code[at + 7..at + 9].copy_from_slice(&slot.to_le_bytes());
     }
     for &offset in &body.string_fixups {
         let (at, index) = Body::operand(&body.code, offset);
@@ -966,7 +978,7 @@ mod tests {
             }).collect();
             let mut header = [0; 36];
             header[20..24].copy_from_slice(&(u32::from(body.arrow) << 12).to_le_bytes());
-            let unit = place(body, 4096, &header, &creators, |_| Ok(None)).unwrap();
+            let unit = place(body, 4096, &header, &creators, |_| Ok(None), |_| None).unwrap();
             (unit.data, unit.names)
         }
         let mut compared = 0;

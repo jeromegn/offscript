@@ -8,6 +8,9 @@ struct Binding {
     name: compact_str::CompactString,
     flags: u8,
     release: bool,
+    /// A parameter's position (its last, when repeated), which the emitted
+    /// body keeps in the binding's flags above bit 9 (`8 | position * 512`).
+    position: u32,
 }
 
 pub(crate) struct CreationPlan {
@@ -134,9 +137,11 @@ impl CreationPlan {
             }
         }
         let mut layout = Layout { symbols: Vec::new(), seen: FastSet::new(), children: Vec::new() };
-        for parameter in &params.items {
+        let mut positions = FastMap::default();
+        for (position, parameter) in params.items.iter().enumerate() {
             let BindingPattern::BindingIdentifier(id) = &parameter.pattern else { return None; };
             layout.binding(id, 8)?;
+            positions.insert(id.symbol_id.get()?, u32::try_from(position).ok()?);
         }
         // Preserve the storage ABI: parameters, root function declarations,
         // hoisted vars in source order, then body-level lexical declarations.
@@ -169,6 +174,7 @@ impl CreationPlan {
         let bindings = layout.symbols.into_iter().enumerate().map(|(slot, (symbol, flags))| Binding {
             name: scopes.symbol_name(symbol).into(), flags,
             release: !(arguments && slot < parameters as usize) && !scopes.captured(symbol),
+            position: if flags == 8 { positions.get(&symbol).copied().unwrap_or(0) } else { 0 },
         }).collect();
         let flat = flat_environments(params, body, expression, packet.is_some());
         Some(Self { leaf, end: span.end, parameters, arguments,
@@ -203,7 +209,7 @@ impl CreationPlan {
         let mut release = Vec::with_capacity(length);
         for binding in self.bindings {
             names.push_owned(binding.name);
-            binding_flags.push(u32::from(binding.flags));
+            binding_flags.push(u32::from(binding.flags) | binding.position.checked_mul(512).unwrap_or(0));
             release.push(binding.release);
         }
         Body { deferred: Some(self.leaf.estimated), flat_plan: self.flat, source_end: self.end,
@@ -293,7 +299,7 @@ mod tests {
              function blocks(a) { var r; { let b = a; r = function () { return b; }; } return r; }
              function caught() { try { throw 1; } catch (e) { return () => e; } }
              function nested(a) { if (a) { function inner() { return a; } return inner; } return null; }
-             function flat(a) { var c = a + 1; let d = c; const e = d; function f() { return a + c + d + e; } return [f, () => a, function () { return c; }]; }
+             function flat(a, b) { var c = a + b; let d = c; const e = d; function f() { return a + c + d + e; } return [f, () => b, function () { return c; }]; }
              var arrow = (x) => { var y = x * 2; return { get: () => y, set: function (v) { y = v; } }; };",
         ].into_iter().map(str::to_owned).collect();
         if let Some(path) = std::env::var_os("FERROSCRIPT_CREATION_PLAN_ORACLE_SOURCE") {

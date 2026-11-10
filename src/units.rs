@@ -7356,6 +7356,34 @@ print(eval("var local = read(10); local * 2"));"#;
         assert_eq!(outputs[0], "12497500\n5000 k4999\n4999\nvalue 0 value 1500 value 2999 3000\n100001 233\n20\n");
     }
 
+    /// A unit with enough functions to encode them in parallel against a
+    /// frozen interface (`encode::streaming`) and enough instructions to
+    /// free its compiler trees as it goes (`RELEASE_INSTRUCTIONS`). Its
+    /// property reads use lookup helpers whose raw text has blocks with
+    /// parameters, which need function types the interface must declare.
+    /// TypeScript's compiler failed to compile as a unit this way
+    /// (docs/unit-streaming-block-types.md).
+    #[test]
+    fn large_units_stream_multi_value_block_types() {
+        let reads = (0..48).map(|index| format!("o.x{}", index % 8)).collect::<Vec<_>>().join(" + ");
+        let mut script = String::new();
+        for index in 0..4100 {
+            let _ = writeln!(script, "function f{index}(o) {{ return {reads}; }}");
+        }
+        script.push_str("var o = {x0: 0, x1: 1, x2: 2, x3: 3, x4: 4, x5: 5, x6: 6, x7: 7};\nprint(f0(o) + f4099(o));\n");
+        let wasm = on_compiler_thread(|| {
+            crate::parallel::with_threads(4, || {
+                let runtime = runtime(Variant::Script, Default::default())?;
+                Ok(runtime.compile(&[&script, "__fsDrain();"], |_, _| {})?.wasm)
+            })
+        })
+        .expect("a large unit with multi-value block types compiles");
+        let (store, _, code) = testing::start(Default::default(), &wasm, false);
+        let stdout = String::from_utf8(store.data().stdout.clone()).unwrap();
+        assert!(code.is_ok_and(|code| code == 0), "unit failed: {stdout}");
+        assert_eq!(stdout, "336\n");
+    }
+
     #[test]
     fn small_quick_module_cache_replays_and_separates_settings() {
         let mut names = std::collections::HashSet::new();

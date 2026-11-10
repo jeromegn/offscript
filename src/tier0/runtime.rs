@@ -1065,9 +1065,66 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
          end
          local.get $scope local.get $name local.get $store local.get $pc i32.load8_u offset=5 call $declare_variable
          local.get $pc local.get $scope local.get $scope local.get $name call $fs_tier0_binding_site i32.store offset=6", walk("$cache")));
+    // Static sites (docs/variable-slots.md): `hops` u16 at offset 5 (0xFFFF:
+    // the function's own Scope), `slot` u16 at offset 7. The layout is
+    // exact, so only the uninitialized marker is tested; finding it takes
+    // the by-name path, which throws the ReferenceError.
+    let static_owner = "local.get $pc i32.load16_u offset=5 local.tee $hops i32.const 65535 i32.eq
+         if (result (ref null $Scope)) local.get $function_scope
+         else
+           local.get $scope local.set $current
+           block $found loop $up
+             local.get $hops i32.eqz br_if $found
+             local.get $current ref.as_non_null struct.get $Scope $parent local.set $current
+             local.get $hops i32.const 1 i32.sub local.set $hops br $up
+           end end
+           local.get $current
+         end
+         ref.as_non_null struct.get $Scope $entries local.tee $entries
+         local.get $pc i32.load16_u offset=7 i32.const 1 i32.shl i32.const 1 i32.add local.tee $slot";
+    let static_locals = [("$hops", T::I32), ("$slot", T::I32), ("$current", T::ref_null("$Scope")),
+        ("$entries", T::ref_null("$EntriesArray")), ("$value", T::Anyref)];
+    crate::ecmascript::raw(module, "fs_tier0_read_slot",
+        &[("$scope", T::r#ref("$Scope")), ("$function_scope", T::r#ref("$Scope")), ("$pc", T::I32)], Some(T::Anyref), &static_locals,
+        &format!("{static_owner}
+         array.get $EntriesArray local.tee $value
+         ref.test (ref i31)
+         if
+           local.get $value ref.cast (ref i31) i31.get_u i32.const 4 i32.eq
+           if local.get $scope local.get $pc i32.load offset=1 call $get_variable return end
+         end
+         local.get $value"));
+    crate::ecmascript::raw(module, "fs_tier0_write_slot",
+        &[("$scope", T::r#ref("$Scope")), ("$function_scope", T::r#ref("$Scope")), ("$pc", T::I32), ("$store", T::Anyref)], None, &static_locals,
+        &format!("{static_owner}
+         array.get $EntriesArray local.tee $value
+         ref.test (ref i31)
+         if
+           local.get $value ref.cast (ref i31) i31.get_u i32.const 4 i32.eq
+           if
+             local.get $scope local.get $pc i32.load offset=1 call $fs_resolve_binding
+             local.get $pc i32.load offset=1 local.get $store call $fs_put_binding_reference return
+           end
+         end
+         local.get $entries ref.as_non_null local.get $slot local.get $store array.set $EntriesArray"));
     handlers.push("local.get $scope local.get $pc call $fs_tier0_read_cached local.set $acc".into());
     handlers.push("local.get $scope local.get $pc local.get $acc call $fs_tier0_write_cached".into());
     handlers.push("local.get $scope local.get $pc local.get $acc call $fs_tier0_init_cached".into());
+    handlers.push("local.get $scope local.get $function_scope local.get $pc call $fs_tier0_read_slot local.set $acc".into());
+    handlers.push("local.get $scope local.get $function_scope local.get $pc local.get $acc call $fs_tier0_write_slot".into());
+    // The function's own Scope, inline: a closure-creating function reading
+    // and writing its own variables. The marker sends both to the helper.
+    let var_slot = "local.get $pc i32.load16_u offset=7 i32.const 1 i32.shl i32.const 1 i32.add local.set $index
+         local.get $function_scope struct.get $Scope $entries local.get $index array.get $EntriesArray";
+    handlers.push(format!("{var_slot} local.tee $acc ref.test (ref i31)
+         if local.get $acc ref.cast (ref i31) i31.get_u i32.const 4 i32.eq
+           if local.get $scope local.get $function_scope local.get $pc call $fs_tier0_read_slot local.set $acc end
+         end"));
+    handlers.push(format!("{var_slot} ref.test (ref i31)
+         if (result i32) local.get $function_scope struct.get $Scope $entries local.get $index array.get $EntriesArray ref.cast (ref i31) i31.get_u i32.const 4 i32.eq
+         else i32.const 0 end
+         if local.get $scope local.get $function_scope local.get $pc local.get $acc call $fs_tier0_write_slot
+         else local.get $function_scope struct.get $Scope $entries local.get $index local.get $acc array.set $EntriesArray end"));
     let lengths = [
         1, 1, 1, 1, 1, 9, 3, 3, 1, 5, 7, 5 + crate::lookups::SITE_BYTES, 8, 3, 3, 3, 3, 3, 3, 1, 5, 5, 5, 5, 3, 3, 3, 3, 3, 3,
         3, 3, 3, 3, 3, 3, 3, 1, 1, 1, 1, 1, 5, 1, 1, 1, 9, 5, 5, 7, 5, 3, 7, 3, 7, 5, 3, 1, 7, 3,
@@ -1083,6 +1140,8 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         1, 5, 5, 5, 5, 7, 7, 5, 3, 5,
         5, 7, 1, 1, 1,
         9, 9, 10,
+        9, 9,
+        9, 9,
     ];
     debug_assert_eq!(lengths.len(), handlers.len());
     // A quarter of all dispatches are `Store`, and half of the reads below
