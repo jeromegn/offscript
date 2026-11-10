@@ -1407,6 +1407,24 @@ fn site_paths(module: &mut WatModule, inline_own: bool) -> Result<()> {
          end
          local.get $site local.get $held_shape struct.get $PropertyShape $id i32.const 1 i32.add i32.store offset=16
          local.get $compact_value return)";
+    // A name the site found missing on this receiver shape's whole chain
+    // (mode 512 + levels, fs_read_inherited_fill): undefined while the
+    // watched chain holds (fs_watched_chain_holds), without the general
+    // miss's frame and its walk through fs_read_inherited_at.
+    let lacking = "(block $lack_miss
+         local.get $site i32.load offset=8
+         local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add i32.ne br_if $lack_miss
+         local.get $site i32.load offset=20 local.tee $slot i32.const 512 i32.lt_s br_if $lack_miss
+         local.get $slot i32.const 1024 i32.ge_s br_if $lack_miss
+         local.get $site i32.load offset=16 global.get $fs_watch_epoch i32.ne br_if $lack_miss
+         (block $lack_first (result (ref $Object))
+           local.get $object struct.get $Object $own_prototype
+           br_on_cast $lack_first anyref (ref $Object)
+           drop br $lack_miss)
+         struct.get $PropertyMap $identity i32.const 2147483647 i32.and
+         local.get $site i32.load offset=12 i32.const 1073741824 i32.or
+         i32.ne br_if $lack_miss
+         ref.null any return)";
     let compact_string = compact_string_holder("$string_miss");
     // A shared slot is cheaper than a secondary-cache dispatch when layouts
     // keep the same field position. The null attributes pointer proves data.
@@ -1503,7 +1521,7 @@ fn site_paths(module: &mut WatModule, inline_own: bool) -> Result<()> {
         ] { f.add_local_exact(name, ty); }
         f.add_instruction(W::Identifier(format!("local.get $object local.set $target
 local.get $object local.set $map
-(block $miss {dictionary} {own_hint} {direct_holder} {inherited})
+(block $miss {dictionary} {own_hint} {direct_holder} {lacking} {inherited})
 local.get $object local.get $name local.get $site return_call $fs_read_named_property_miss")));
         module.add_function(f);
     }
@@ -1636,7 +1654,18 @@ local.get $object local.get $name local.get $site return_call $fs_read_named_pro
                      ;; fs_read_method_nonobject, out of this body.
                      local.get $target local.get $name local.get $site
                      return_call $fs_read_method_nonobject)
-                   local.tee $object struct.get $Object $value ref.is_null i32.eqz br_if $miss
+                   ;; A Map, Set, Date or Error has ordinary named
+                   ;; properties (fs_plain_object_value), so the cell's
+                   ;; records apply to it as to a plain Object. Only
+                   ;; compact ones: a slot object with an entries map (a
+                   ;; RegExp, whose lastIndex makes one) takes the miss
+                   ;; without the extra test.
+                   local.tee $object struct.get $Object $value ref.is_null i32.eqz
+                   if
+                     local.get $object struct.get $PropertyMap $shape ref.is_null br_if $miss
+                     local.get $object struct.get $Object $value call $fs_plain_object_value
+                     i32.eqz br_if $miss
+                   end
                    {dictionary}
                    {direct_holder}
                    (block $inherited
@@ -1695,11 +1724,38 @@ local.get $object local.get $name local.get $site return_call $fs_read_named_pro
             ("$hint", WasmType::I32),
             ("$property", nullable("$Property")),
             ("$compact_value", WasmType::Anyref),
+            ("$array", nullable("$Array")),
         ] {
             function.add_local_exact(local, ty);
         }
         function.add_instruction(W::Identifier(format!(
-            "                     ;; The cell's -3 mark proves this name is neither
+            "                     ;; The cell's -2 mark (fs_read_primitive_holder_fill)
+                     ;; proves this name is neither length nor an index: an
+                     ;; Array without own named properties reads its direct
+                     ;; prototype's live entry at the hint, as
+                     ;; fs_read_primitive_holder_at does, in this body.
+                     (block $array_miss
+                       local.get $site i32.load offset=8 i32.const -2 i32.ne br_if $array_miss
+                       (block $array_case (result (ref $Array))
+                         local.get $target
+                         br_on_cast $array_case anyref (ref $Array)
+                         drop br $array_miss)
+                       local.tee $array struct.get $Array $properties ref.is_null i32.eqz br_if $array_miss
+                       (block $array_holder (result (ref $Object))
+                         local.get $array struct.get $Array $own_prototype
+                         br_on_cast $array_holder anyref (ref $Object)
+                         drop br $array_miss)
+                       local.tee $held struct.get $PropertyMap $value
+                       ref.test (ref $ProxyRecord) br_if $array_miss
+                       {compact_array}
+                       local.get $held struct.get $PropertyMap $size
+                       local.get $site i32.load offset=4 local.tee $hint i32.le_u br_if $array_miss
+                       local.get $held struct.get $PropertyMap $entries local.get $hint
+                       array.get $PropertyEntriesArray br_on_null $array_miss local.tee $property
+                       struct.get $Property $key local.get $name i32.ne br_if $array_miss
+                       local.get $property struct.get $Property $flags i32.const 24 i32.and br_if $array_miss
+                       local.get $property struct.get $Property $value return)
+                     ;; The cell's -3 mark proves this name is neither
                      ;; length nor an index: a primitive string has no own
                      ;; property to shadow its direct prototype's entry.
                      ;; Read the live entry, so replacements, deletion,
@@ -1734,6 +1790,7 @@ local.get $object local.get $name local.get $site return_call $fs_read_named_pro
                      local.get $name local.get $site
                      return_call $fs_read_function_at",
             compact_string = compact_string_holder("$string_miss"),
+            compact_array = compact_string_holder("$array_miss").replace("$string_dictionary", "$array_dictionary"),
         )));
         module.add_function(function);
     }

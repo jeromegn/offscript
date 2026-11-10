@@ -18539,9 +18539,17 @@ pub fn generate_module() -> WatModule {
         // running guest code: value is a RegExp without an own exec whose
         // prototype is %RegExp.prototype% with the original exec method.
         fn fs_regexp_exec_is_builtin(value: anyref) -> i32 {
-            if fs_regexp_fast_bits(value) >= 0 { return 1; }
             if ref_test!(fs_regexp_record_of(value), null) { return 0; }
             let object: Object = value as Object;
+            // RegExpExec reads only `exec`: a RegExp whose only own property
+            // is lastIndex needs just the pinned exec cell, not the flag
+            // getters that fs_regexp_fast_bits also checks.
+            let own: PropertyMap = object;
+            if own.size == 1 && ref_test!(own.shape, null) && ref_test!(object.own_prototype, Object) && ref_test!(fs_regexp_prototype, Object) {
+                if (object.own_prototype as Object) == (fs_regexp_prototype as Object) {
+                    if fs_regexp_pinned_cell_intact(0) { return 1; }
+                }
+            }
             if !ref_test!(propertymap_get(object, data!("exec")), null) { return 0; }
             if !ref_test!(object.own_prototype, Object) || !ref_test!(fs_regexp_prototype, Object) { return 0; }
             let prototype: Object = object.own_prototype as Object;
@@ -20270,6 +20278,39 @@ pub fn generate_module() -> WatModule {
                 k += 1;
             }
             return 1;
+        }
+
+        // Whether pinned cell k (0: exec; 1-9: the flag getters) is still
+        // at its index in %RegExp.prototype% with its original value,
+        // flags and getter.
+        fn fs_regexp_pinned_cell_intact(k: i32) -> i32 {
+            if fs_regexp_protector == 0 { return 0; }
+            let map: PropertyMap = (fs_regexp_prototype as Object);
+            if !ref_test!(map.shape, null) { return 0; }
+            let entries: PropertyEntriesArray = map.entries;
+            let cells: AnyrefArray = fs_regexp_pinned_cells as AnyrefArray;
+            let values: AnyrefArray = fs_regexp_pinned_values as AnyrefArray;
+            let indices: I32Array = fs_regexp_pinned_indices as I32Array;
+            let index: i32 = indices[k];
+            if index >= map.size { return 0; }
+            let entry: Nullable<Property> = entries[index];
+            if ref_test!(entry, null) { return 0; }
+            let cell: Property = cells[k] as Property;
+            if !((entry as Property) == cell) { return 0; }
+            let value: anyref = cell.value;
+            if k == 0 {
+                if (cell.flags & (PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) != 0 { return 0; }
+                if !ref_test!(value, Function) { return 0; }
+                return (value as Function) == (values[0] as Function);
+            }
+            if (cell.flags & PROPERTY_IS_GETTER) == 0 { return 0; }
+            if !ref_test!(value, AccessorMethod) { return 0; }
+            let accessor: AccessorMethod = value as AccessorMethod;
+            if !(accessor == (values[k] as AccessorMethod)) { return 0; }
+            let getter: Nullable<Function> = accessor.get;
+            if ref_test!(getter, null) { return 0; }
+            let getters: AnyrefArray = fs_regexp_pinned_getters as AnyrefArray;
+            return (getter as Function) == (getters[k] as Function);
         }
 
         // The record's flag bits when Get(value, "flags") and RegExpExec(value,
@@ -30129,11 +30170,14 @@ pub fn generate_module() -> WatModule {
             let method: anyref = arguments[2];
             if !ref_test!(method, Function) || ref_test!(global_array_values, null) { return new_boolean(0); }
             if !((method as Function) == (global_array_values as Function)) { return new_boolean(0); }
-            let next_property: Nullable<Property> = get_own_property(global_array_iterator_prototype as Object, data!("next"));
-            if ref_test!(next_property, null) { return new_boolean(0); }
-            let next: anyref = (next_property as Property).value;
-            if !ref_test!(next, Function) || ref_test!(global_array_iterator_next, null) { return new_boolean(0); }
-            if !((next as Function) == (global_array_iterator_next as Function)) { return new_boolean(0); }
+            // The protector's pinned next cell, else a lookup of it.
+            if !fs_array_iteration_intact() {
+                let next_property: Nullable<Property> = get_own_property(global_array_iterator_prototype as Object, data!("next"));
+                if ref_test!(next_property, null) { return new_boolean(0); }
+                let next: anyref = (next_property as Property).value;
+                if !ref_test!(next, Function) || ref_test!(global_array_iterator_next, null) { return new_boolean(0); }
+                if !((next as Function) == (global_array_iterator_next as Function)) { return new_boolean(0); }
+            }
             let source: Array = iterable as Array;
             // Size an empty table for the elements once instead of growing
             // it through 3, 7, 15, ... entries, rehashing every key each
@@ -30144,6 +30188,34 @@ pub fn generate_module() -> WatModule {
                 let capacity: i32 = 3;
                 while capacity < source.length && capacity < 1073741823 { capacity = capacity * 2 + 1; }
                 fs_collection_rehash(owner as Object, table, capacity);
+            }
+            // A Set from an Array whose elements read without guest code
+            // (no own named properties, holes undefined): the values go
+            // straight from its storage into the table.
+            if set && fs_array_indexed_prototype_clean != 0 && fs_array_plain_hole_safe(source) {
+                let current: CollectionTable = fs_collection_receiver(owner, 1);
+                let count: i32 = source.length;
+                let at: i32 = 0;
+                let numbers: Nullable<F64Array> = source.numbers;
+                if !ref_test!(numbers, null) {
+                    let stored: F64Array = numbers as F64Array;
+                    while at < count {
+                        let number: f64 = stored[at];
+                        let item: anyref = null;
+                        if !fs_is_number_hole(number) { item = fs_collection_key(new_number(number)); }
+                        current = fs_collection_put(owner as Object, current, item, null);
+                        at += 1;
+                    }
+                } else {
+                    let cells: AnyrefArray = source.array;
+                    while at < count {
+                        let element: anyref = cells[at];
+                        if is_empty(element) { element = null; }
+                        current = fs_collection_put(owner as Object, current, fs_collection_key(element), null);
+                        at += 1;
+                    }
+                }
+                return new_boolean(1);
             }
             let mut index: i32 = 0;
             while index < source.length {
@@ -37077,8 +37149,46 @@ pub fn generate_module() -> WatModule {
                     }
                 }
             }
+            if ref_test!(arg1, String) || ref_test!(arg1, StaticString) {
+                let found: i32 = fs_in_plain_chain(arg2, arg1);
+                if found >= 0 { return found as i31ref; }
+            }
             let key: anyref = ToPropertyKey(arg1);
             return fs_has_property_key(arg2, key) as i31ref;
+        }
+
+        // HasProperty for a string key on a chain of plain Objects: a name
+        // (its canonical offset, as hasOwnProperty's fast path reads it) is
+        // looked up in their maps without converting or re-interning the
+        // key; a string that is no name can only be a map's interned key,
+        // so it is absent when no map on the chain interns any. -1 when a
+        // level is anything else (a Proxy, an exotic object, an Array) or
+        // interns keys: the general path then decides, and nothing
+        // observable ran.
+        fn fs_in_plain_chain(target: anyref, key: anyref) -> i32 {
+            if !ref_test!(target, Object) { return -1; }
+            if !ref_test!((target as Object).value, null) { return -1; }
+            let offset: i32 = fs_string_key_offset(key);
+            let current: anyref = target;
+            while !ref_test!(current, null) {
+                if !ref_test!(current, Object) { return -1; }
+                let object: Object = current as Object;
+                if !ref_test!(object.value, null) { return -1; }
+                let map: PropertyMap = object;
+                if offset <= 0 {
+                    // Not a name: only a map's own interned keys can hold it.
+                    let interner: Nullable<Interner> = fs_map_interner(map);
+                    if !ref_test!(interner, null) {
+                        if (interner as Interner).length != 0 { return -1; }
+                    }
+                } else if fs_map_may_hold(map, offset) {
+                    if !ref_test!(map.shape, null) {
+                        if fs_compact_slot(map, offset) >= 0 { return 1; }
+                    } else if !ref_test!(propertymap_get(map, offset), null) { return 1; }
+                }
+                current = object.own_prototype;
+            }
+            return 0;
         }
 
         fn bind_this(function: Function, this: anyref) -> Function {
@@ -37623,13 +37733,22 @@ pub fn generate_module() -> WatModule {
             let own: anyref = function.properties;
             if !ref_test!(own, PropertyMap) { return -1; }
             let map: PropertyMap = own as PropertyMap;
-            if !ref_test!(map.shape, null) { return -1; }
-            let slot: i32 = fs_dictionary_index(map, data!("prototype"));
-            if slot < 0 { return -1; }
-            let entries: PropertyEntriesArray = map.entries;
-            let record: Property = entries[slot] as Property;
-            if (record.flags & (PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) != 0 { return -1; }
-            let target: anyref = record.value;
+            let target: anyref = null;
+            if !ref_test!(map.shape, null) {
+                // A compact map's `prototype` slot holds the value itself
+                // unless it is an accessor.
+                let compact: i32 = fs_compact_slot(map, data!("prototype"));
+                if compact < 0 { return -1; }
+                let values: PropertyValuesArray = map.values;
+                target = values[compact];
+            } else {
+                let slot: i32 = fs_dictionary_index(map, data!("prototype"));
+                if slot < 0 { return -1; }
+                let entries: PropertyEntriesArray = map.entries;
+                let record: Property = entries[slot] as Property;
+                if (record.flags & (PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) != 0 { return -1; }
+                target = record.value;
+            }
             if !ref_test!(target, Object) { return -1; }
             if !fs_inherits_function_has_instance(function) { return -1; }
             let wanted: Object = target as Object;
@@ -39342,14 +39461,21 @@ pub fn generate_module() -> WatModule {
         // linear memory at `offset`.
         fn fs_string_equals_memory(text: String, offset: i32) -> i32 {
             let length: i32 = text.length;
-            let data: anyref = fs_string_flat(text);
+            let data: anyref = text.data;
+            if ref_test!(data, StringRope) { data = fs_string_flat(text); }
             let from: i32 = text.info & FS_STRING_START;
             let i: i32 = 0;
             if ref_test!(data, StringBytes) {
                 let bytes: StringBytes = data as StringBytes;
-                while i < length {
+                // Two units per step: one 32-bit load of memory against
+                // two bytes.
+                let pairs: i32 = length & -2;
+                while i < pairs {
+                    if memory::<i32>[offset + i * 2] != (bytes[from + i] | (bytes[from + i + 1] << 16)) { return 0; }
+                    i += 2;
+                }
+                if i < length {
                     if memory::<u16>[offset + i * 2] != bytes[from + i] { return 0; }
-                    i += 1;
                 }
                 return 1;
             }

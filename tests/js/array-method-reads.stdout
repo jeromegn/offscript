@@ -1,0 +1,11 @@
+plain: [[2,1],[2,2],[2,2]]
+own method: ["own push 3",[2,2]]
+patched: ["patched 1",[0,0]]
+restored: [2,1]
+other prototype: ["other proto","p"]
+redefined: ["redefined",["redefined",3]]
+deleted: "TypeError"
+subclass: [1,true,true]
+isArray: [true,false,false,false,false,true,true,false,false,false,false]
+revoked: "TypeError"
+patched isArray: ["patched",true]

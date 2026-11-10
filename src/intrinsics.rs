@@ -445,6 +445,38 @@ fn fast(intrinsic: &Intrinsic, emit: &Emit) -> Option<Body> {
                 text: format!("{receiver}{operation}"),
             }
         }
+        // ToUint16 of an integral Number in i32 range (truncation is
+        // ToIntegerOrInfinity's, the same as ToInt32's for those); NaN and
+        // larger values take the built-in.
+        ("fromCharCode", 1) => Body {
+            locals: vec![("$i0", T::I32)],
+            text: format!(
+                "{}{}local.get $i0 i32.const 65535 i32.and call $fs_char_string {}",
+                emit.number(0),
+                integer(0),
+                emit.other_result()
+            ),
+        },
+        // IsArray: an Array is one; a Proxy (whose target decides) and the
+        // intrinsic Array.prototype take the built-in; any other value is
+        // not.
+        ("isArray", 1) => Body {
+            locals: vec![("$object", T::ref_null("$Object"))],
+            text: format!(
+                "local.get $a0 ref.test (ref $Array)
+                 if i32.const 1 ref.i31 {other} end
+                 (block $fs_not_object
+                   (block $fs_object (result (ref $Object))
+                     local.get $a0 br_on_cast $fs_object anyref (ref $Object)
+                     drop br $fs_not_object)
+                   local.tee $object struct.get $Object $value ref.test (ref $ProxyRecord) br_if $fs_slow
+                   local.get $object global.get $global_array_prototype ref.eq br_if $fs_slow
+                   i32.const 0 ref.i31 {other})
+                 local.get $a0 ref.test (ref $Function) br_if $fs_slow
+                 i32.const 0 ref.i31 {other}",
+                other = emit.other_result()
+            ),
+        },
         ("push", 1) => Body {
             locals: vec![("$i0", T::I32)],
             text: format!(
