@@ -699,6 +699,10 @@ pub fn generate_module() -> WatModule {
                 size: mut i32,
                 flags: mut i32,
                 next: mut Nullable<CollectionTable>,
+                // Every entry before this position is deleted: removing
+                // the oldest entries (a queue, an LRU's eviction) does not
+                // make each new cursor skip them one by one.
+                first: mut i32,
             }
         }
         // A Map or Set iterator's slots, in the iterator object's value
@@ -28757,7 +28761,7 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_collection_table(set: i32) -> CollectionTable {
-            return CollectionTable { entries: fs_empty_array_elements, index: fs_empty_i32_array, used: 0, size: 0, flags: set, next: null };
+            return CollectionTable { entries: fs_empty_array_elements, index: fs_empty_i32_array, used: 0, size: 0, flags: set, next: null, first: 0 };
         }
 
         // The receiver's table, if it is a Map (set 0) or a Set (set 1).
@@ -28833,7 +28837,7 @@ pub fn generate_module() -> WatModule {
                 from += 1;
             }
             if keep_removed {
-                let moved: CollectionTable = CollectionTable { entries: entries, index: index, used: to, size: to, flags: table.flags, next: null };
+                let moved: CollectionTable = CollectionTable { entries: entries, index: index, used: to, size: to, flags: table.flags, next: null, first: 0 };
                 table.next = moved;
                 table.index = removed;
                 table.entries = fs_empty_array_elements;
@@ -28845,6 +28849,7 @@ pub fn generate_module() -> WatModule {
             table.entries = entries;
             table.index = index;
             table.used = to;
+            table.first = 0;
             return table;
         }
 
@@ -28908,7 +28913,14 @@ pub fn generate_module() -> WatModule {
                 table.entries = fs_empty_array_elements;
                 table.index = fs_empty_i32_array;
                 table.used = 0;
+                table.first = 0;
                 return 1;
+            }
+            if found == table.first {
+                let stride: i32 = 2 - (table.flags & 1);
+                let first: i32 = found + 1;
+                while first < table.used && is_empty(entries[first * stride]) { first += 1; }
+                table.first = first;
             }
             let capacity: i32 = fs_collection_capacity(table);
             if capacity >= 31 && size * 4 < capacity {
@@ -28930,6 +28942,7 @@ pub fn generate_module() -> WatModule {
             table.index = fs_empty_i32_array;
             table.used = 0;
             table.size = 0;
+            table.first = 0;
         }
 
         // Advance a cursor: the position of its next live entry in
@@ -28958,6 +28971,7 @@ pub fn generate_module() -> WatModule {
             let entries: AnyrefArray = table.entries;
             let stride: i32 = 2 - (table.flags & 1);
             let used: i32 = table.used;
+            if position < table.first { position = table.first; }
             while position < used {
                 if !is_empty(entries[position * stride]) {
                     record.table = table;
