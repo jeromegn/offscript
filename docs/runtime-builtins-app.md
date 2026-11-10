@@ -953,3 +953,164 @@ and unoptimized variants (1,388 passed), the library tests (477 passed,
 22 ignored), both tier 0 corpus suites, and `scripts/agents.py check`. The tier 0
 corpus suites passed after each commit that touched iteration or
 collections (`f6376bdf`, `37022dd0`, `44e493ab`).
+
+## Round 6: the tooling survey's gaps (from `b531db91`)
+
+Source: docs/operation-survey-tooling.md (measured at `c5799739`). The
+per-operation rows were re-measured at `b531db91` with the survey's
+micro-loops (`target/survey/ops.py` of the op-survey worktree: body minus
+its own baseline body, N minus 0, one cache directory per binary); the
+workloads with one cache directory per workload and binary. Everything
+below is user-space instructions (`perf stat -e instructions:u`), native
+unless stated, `b531db91` against `1e225191` (the code of this round's
+last code commit). Main's later commits (`77ad11da`) are not merged here.
+
+### Re-ranked at b531db91
+
+| Operation | Ferroscript | V8 jitless | QuickJS | Where (survey shares) |
+| --- | ---: | ---: | ---: | --- |
+| `keys[i & 3] in o` | 1,664 | 170-188 | 355 | source-map 11% |
+| `/^[a-z]+$/.test('abc')` | 3,580 | 1,157 | 3,646 | regexp, marked, source-map; 680 of it the ten-cell protector check |
+| `o.nope` (4-deep chain / literal) | 312 / 309 | 65-85 / 52-68 | 245 / 117 | prettier 11%, four more |
+| `o instanceof A` (depth 4 / miss) | 552 / 591 | 281-284 / 304-315 | 657 / 671 | uglify 16%, terser 12% |
+| `a.push(i); a.pop()` | 920 | 495 | 1,323 | prettier, terser, postcss, uglify about 5% each |
+| `Array.isArray(x)` | 450 | 199-204 | 390 | same |
+| `String.fromCharCode(n)` | 627 | 206-211 | 680 | pdfjs 11% (string building) |
+| `t === 'Identifier'` (t computed) | 385 | 130-146 | 173 | pdfjs 7%, postcss, prettier 4% |
+| `m.get(k)` / `s.has(k)` (64 string keys) | 863 / 778 | 238-266 / 250-256 | 613 / 593 | terser 6.5%, prettier 2.4% |
+| `a + b`, `s += 'a'` | 754, 460 | 191-205, 152-158 | 514, 621 | pdfjs, postcss |
+| `f.apply(null, args)`, `fwd.apply(this, arguments)` | 935, 1,216 | 461-477, 911 | 1,186, 3,418 | raytrace 12%, prettier 4% |
+| `new V2(i, 2, 3)` (three fields) | 1,126 | 710 | 3,092 | raytrace 12% |
+| `objs[i & 7].type` (8 shapes) | 299 | 77 | 82 | not sized |
+| `new Set(array8)` | 8,575 | 1,585 | 12,303 | mapset, functional |
+
+### Changes
+
+| Commit | Operation | Before | After | V8 jitless | QuickJS |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `d6578ceb` `in` with a string key on plain Objects | `keys[i & 3] in o` | 1,664 | 426 | 170 | 355 |
+| | source-map's `getArg` | 3,536 | 2,298 | 1,116 | 3,818 |
+| `6010ad5f` + `9c666cdd` RegExp test checks only the pinned exec cell | `re.test('abc')` | 3,580 | 2,272 | 1,157 | 3,646 |
+| | sticky `test` with lastIndex | 4,436 | 3,128 | 1,309 | 4,170 |
+| `9fafa7cc` missing named reads from the site's chain record | `o.nope`, 4-deep chain | 312 | 175 | 85 | 245 |
+| | `o.nope` on a literal | 309 | 172 | 52 | 117 |
+| `e1d88e2a` instanceof reads a compact constructor's prototype | depth 4 hit | 552 | 289 | 281 | 657 |
+| | miss | 591 | 315 | 304 | 671 |
+| `00192f6e` Array method reads in fs_read_method_nonobject | `a.push(i); s = a.pop()` | 920 | 758 | 495 | 1,323 |
+| `ad579d60` `Array.isArray` intrinsic | `Array.isArray(vals[i & 3])` | 450 | 315 | 199 | 390 |
+| `8930ff70` `String.fromCharCode` intrinsic | `String.fromCharCode(65 + (i & 15))` | 627 | 358 | 206 | 680 |
+| `2fbc4b36` + `1e225191` slot-object method reads | `m.get(k)`, 64 string keys | 863 | 790 | 266 | 613 |
+| | `s.has(k)` | 778 | 705 | 256 | 593 |
+| `a96a10ea` string against literal, two units per step | `t === 'Identifier'` | 385 | 343 | 146 | 173 |
+| `d121145b` Set from an Array's storage | `new Set(array8)` | 8,575 | 7,478 | 1,585 | 12,303 |
+| | `new Set(array100)` | 72,761 | 60,561 | | |
+
+- **`in`**: a String or StaticString key on a chain of plain Objects takes
+  its canonical name offset once (as hasOwnProperty's fast path does) and
+  asks each map; a string that is no name is absent unless a map on the
+  chain interns keys. A Proxy, an exotic object, an Array or interned keys
+  take the general path.
+- **RegExp test**: RegExpExec reads only `exec`, so a RegExp whose only own
+  property is lastIndex now checks one pinned cell instead of the ten that
+  the flag-reading methods need. The cheaper flag described in the brief (a
+  flag cleared by writes to watched maps) was not built: there are 89 places
+  in the runtime that write a property's value in place, and a sound hook
+  needs all of them. `9c666cdd` fixes `6010ad5f`'s first form, which made
+  the ten-cell check ten calls (octane-regexp +2.0% until fixed).
+- **Missing reads**: a fragment in `fs_read_other_shape_at` answers
+  undefined when the site recorded that the receiver shape's whole chain
+  lacks the name (mode 512 + levels) and the watch epoch and first
+  prototype still hold, without the general miss and
+  `fs_read_inherited_at`.
+- **instanceof**: the fast path needed the constructor's properties as an
+  entries map; an ordinary function's are compact.
+- **Array method reads**: the site's -2 mark (not `length`, not an index)
+  lets `fs_read_method_nonobject` read Array.prototype's live entry at the
+  hint for an Array without own named properties, as it already did for
+  strings.
+- **Intrinsics**: `isArray`/1 (an Array is true; a Proxy, Array.prototype
+  and Functions take the built-in; anything else is false) and
+  `fromCharCode`/1 (an integral Number within i32: `n & 65535`).
+- **Slot-object method reads**: Maps, Sets, Dates and Errors with compact
+  maps take the method read's inline paths (they are ordinary for named
+  properties, `fs_plain_object_value`); entries-map ones (RegExps) miss
+  at once, as before.
+- **Strings**: `fs_string_equals_memory` reads a flat string's data without
+  a call and compares one-byte text two units per 32-bit load.
+- **Set fill**: the Array fill uses the iteration protector's pinned `next`
+  and, for a Set from an Array whose elements read without guest code,
+  puts the stored values directly.
+
+### Workloads
+
+| Workload | b531db91 | 1e225191 | Change | V8 jitless | QuickJS |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| tooling-prettier | 14.631 | 13.898 | -5.0% | 9.02 | 21.52 |
+| tooling-terser | 8.899 | 8.612 | -3.2% | 7.05 | 15.69 |
+| tooling-uglify | 5.278 | 5.185 | -1.8% | 3.93 | 8.67 |
+| tooling-source-map | 11.897 | 10.661 | -10.4% | 8.87 | 21.39 |
+| tooling-postcss | 10.186 | 9.856 | -3.2% | 7.72 | 17.32 |
+| octane-pdfjs | 15.735 | 14.764 | -6.2% | 11.12 | 30.68 |
+| octane-regexp | 15.109 | 15.111 | +0.02% | 3.27 | 26.93 |
+| tooling-marked | 1.328 | 1.281 | -3.5% | 0.90 | 53.87 |
+| zoo-raytrace | 8.201 | 8.222 | +0.25% | 6.27 | 16.61 |
+| app-objects | 10.548 | 10.371 | -1.7% | 5.69 | 13.56 |
+| app-vdom | 9.593 | 9.303 | -3.0% | 6.57 | 20.91 |
+| app-templating | 10.544 | 10.343 | -1.9% | 6.01 | 16.35 |
+| app-text | 9.456 | 9.378 | -0.8% | 7.13 | 18.90 |
+| app-functional | 13.278 | 13.054 | -1.7% | 9.99 | 28.47 |
+| app-json | 18.656 | 18.591 | -0.3% | 13.06 | 27.81 |
+| app-mapset | 9.457 | 9.004 | -4.8% | 5.54 | 26.33 |
+| app-classes | 10.735 | 10.586 | -1.4% | 7.99 | 14.22 |
+
+(V8 jitless and QuickJS: the survey's table at `c5799739` for the first
+nine, round 5's measurement for the app workloads.)
+
+zoo-raytrace's +0.25% comes from `9fafa7cc` (+10 M) and `00192f6e`
+(+8 M), with the same 0 full and 361 minor collections before and after:
+the new fragments run on its inherited-read and Array paths before the
+records it uses.
+
+Interpreter only (`FERROSCRIPT_TIER_THRESHOLD=inf run --tiered`):
+app-objects 20.800 -> 20.718 G, app-mapset 23.241 -> 23.178 G,
+tooling-source-map 32.324 -> 31.152 G (-3.6%).
+
+Collections: app-mapset 13 full and 51 minor -> 14 and 55 (heap capacity
+9.31 -> 8.52 MB, peak post-collection occupancy 5.41 -> 4.91 MB);
+app-functional 14 and 201 -> 14 and 200.
+
+Sizes: the script runtime's `.cwasm` 12,246,832 -> 12,256,200 bytes
+(+0.08%); a whole-module `print(1)` 1,006,636 -> 1,008,546 Wasm bytes
+(+0.19%).
+
+Peak RssAnon (fresh copies of both binaries, polled every 2 ms, two runs):
+tooling-source-map 20,492 / 20,508 -> 20,492 / 20,500 KiB; app-mapset
+13,004 / 13,000 -> 12,244 / 12,236 KiB; tooling-prettier 25,360 / 25,328
+-> 22,016 / 22,012 KiB. The decreases follow the GC heap's capacity (the
+growth policy reacting to collection timing; prettier's capacity was 17.9
+MB at `b531db91`), not retained data.
+
+### What did not help
+
+- **Reading `apply`'s array argument from storage** in
+  `fs_apply_dispatch`: no change (935 both); the scalar-argument pass
+  replaces that path for small lists. Discarded.
+- **A better hash for the name index**: a simulation of the index (3,000
+  random names and `k0`..`k996`, two slots per name) gives 1.5-2.6 probes
+  with FNV-1a and 1.5-2.4 with a finalizer, so the probe chains are not
+  long in general; round 5's fresh-key gain remains unexplained.
+
+### What remains
+
+- String building (`a + b` 754 / 191, `s += 'a'` 460 / 152): unchanged;
+  round 4's analysis (per-unit array checks, two allocations) stands.
+- `f.apply` (935 / 461), constructor property adds (1,126 / 710),
+  megamorphic reads (299 / 77): not attempted.
+- RegExp: the flag-reading methods still check ten cells per call
+  (octane-regexp about 4.6%); the subject copy (about 11% of
+  octane-regexp) is inherent to an engine in linear memory and already
+  cached across four subjects; the engine itself.
+- instanceof in uglify (15% of it) already took the fast path: the
+  constructors there are entries maps; its cost is the chain walk.
+- `===` on computed strings stays 343 against 146.
+- for-in key lists (babel-parser 5.4%).
