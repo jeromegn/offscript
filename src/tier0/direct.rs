@@ -1029,6 +1029,34 @@ pub(crate) fn emit(
     emit_showing(prepared, translator, source, identity, threshold, id_base, script_index, None, EvalCode::No)
 }
 
+/// Whether `emit_showing` can instantiate `prepared` as this kind of eval
+/// code; the caller checks it before registering any source text.
+///
+/// Sloppy indirect eval code whose root runs as tier-0 data: global code
+/// whose var and function declarations are EvalDeclarationInstantiation's
+/// configurable global bindings (declared while `$fs_eval_configurable` is
+/// set). Strict eval code (its own variable environment), top-level lexical
+/// declarations (a fresh declarative environment per evaluation) and roots
+/// that would compile natively keep the general unit path.
+///
+/// Code with a direct eval or `with` (a dynamic scope anywhere) also keeps
+/// the unit path: tier-0 global-name placement assumes no environment can
+/// gain a binding between a site and the global scope. (The same holds for
+/// classic scripts prepared here; see docs/eval-direct-path.md.)
+///
+/// Direct eval code goes to its caller's environments: only code that
+/// declares nothing there and reads nothing from them qualifies.
+pub(crate) fn eval_eligible(prepared: &Prepared, eval_code: EvalCode) -> bool {
+    match eval_code {
+        EvalCode::No => true,
+        EvalCode::Indirect | EvalCode::Direct => !(prepared.deferred_root || prepared.catalog.functions[0].strict
+            || !prepared.catalog.global_names
+            || prepared.root.binding_flags.iter().any(|flags| flags & 3 != 0))
+            && (eval_code == EvalCode::Indirect || prepared.independent
+                && prepared.root.scope_keys.is_empty() && prepared.catalog.global_declarations.is_empty()),
+    }
+}
+
 /// Source descriptors can show CreateDynamicFunction's inserted name while
 /// bytecode and promotion ranges continue to address the unbound expression.
 pub(crate) fn emit_showing(
@@ -1043,28 +1071,7 @@ pub(crate) fn emit_showing(
     eval_code: EvalCode,
 ) -> Result<Option<Emitted>> {
     let eval = eval_code != EvalCode::No;
-    // Sloppy indirect eval code whose root runs as tier-0 data: global code
-    // whose var and function declarations are EvalDeclarationInstantiation's
-    // configurable global bindings (declared while `$fs_eval_configurable` is
-    // set). Strict eval code (its own variable environment), top-level
-    // lexical declarations (a fresh declarative environment per evaluation)
-    // and roots that would compile natively keep the general unit path.
-    //
-    // Code with a direct eval or `with` (a dynamic scope anywhere) also keeps
-    // the unit path: tier-0 global-name placement assumes no environment can
-    // gain a binding between a site and the global scope. (The same holds for
-    // classic scripts prepared here; see docs/eval-direct-path.md.)
-    if eval && (prepared.deferred_root || prepared.catalog.functions[0].strict
-        || !prepared.catalog.global_names
-        || prepared.root.binding_flags.iter().any(|flags| flags & 3 != 0))
-    {
-        return Ok(None);
-    }
-    // Direct eval code goes to its caller's environments: only code that
-    // declares nothing there and reads nothing from them qualifies.
-    if eval_code == EvalCode::Direct && (!prepared.independent
-        || !prepared.root.scope_keys.is_empty() || !prepared.catalog.global_declarations.is_empty())
-    {
+    if !eval_eligible(&prepared, eval_code) {
         return Ok(None);
     }
     if std::env::var_os("PROBE_ALLOCATIONS").is_some() {

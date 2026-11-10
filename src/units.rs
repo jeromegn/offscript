@@ -3872,6 +3872,14 @@ fn compile_direct_source(runtime: &Runtime, request: &DynamicRequest,
     let prepared = time("tier0 direct preparation", || crate::tier0::direct::prepare_code(source, runtime.variant != Variant::Browser,
         request.kind == DynamicKind::DirectEval))?;
     let Some(prepared) = prepared else { return Ok(None) };
+    let eval_code = match request.kind {
+        DynamicKind::Eval => crate::tier0::direct::EvalCode::Indirect,
+        DynamicKind::DirectEval => crate::tier0::direct::EvalCode::Direct,
+        _ => crate::tier0::direct::EvalCode::No,
+    };
+    // Decide before any source text is registered: a rejected eval keeps no
+    // registry entry (a dropped hold would keep its text for the process).
+    if !crate::tier0::direct::eval_eligible(&prepared, eval_code) { return Ok(None); }
     // Direct setup only places data and fixed-ABI recipes. It does not inspect
     // runtime IR, types, globals, or function-name counters. Keep canonical
     // runtime names shared, without cloning the native compiler's whole view.
@@ -3901,16 +3909,17 @@ fn compile_direct_source(runtime: &Runtime, request: &DynamicRequest,
     let source_identity = jawsm::script_identity(source);
     let (prepared, sources) = crate::script_sources::transient(|| -> Result<_> {
         let emitted = time("tier0 direct setup", || crate::tier0::direct::emit_showing(prepared, &mut translator,
-            source, source_identity, policy.tier_threshold.unwrap(), 0, 0, shown, match request.kind {
-                DynamicKind::Eval => crate::tier0::direct::EvalCode::Indirect,
-                DynamicKind::DirectEval => crate::tier0::direct::EvalCode::Direct,
-                _ => crate::tier0::direct::EvalCode::No,
-            }))?;
+            source, source_identity, policy.tier_threshold.unwrap(), 0, 0, shown, eval_code))?;
         crate::script_sources::register_identified(source_identity, source);
         Ok((emitted, crate::script_sources::retain(source_identity).context("direct source text")?))
     });
     let (emitted, script) = prepared?;
-    let Some(mut emitted) = emitted else { return Ok(None) };
+    let Some(mut emitted) = emitted else {
+        // Nothing will own the text this preparation registered.
+        drop(script);
+        sources.into_iter().for_each(crate::script_sources::HeldScript::release);
+        return Ok(None);
+    };
     let identity = lazy_identity(runtime.variant, &[source], runtime.options, policy);
     let batches = crate::lazy::preparation_batches(&mut emitted.functions, &emitted.contexts, policy, &[source]);
     if std::env::var_os("PROBE_ALLOCATIONS").is_some() {
