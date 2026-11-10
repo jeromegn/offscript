@@ -46,6 +46,19 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
             mutable: false,
         }]),
     );
+    // The general JSON serializer's rawJSON test needs that type.
+    if !m.is_frozen("fs_json_is_raw_json") {
+        let raw_test = m
+            .get_function_mut("fs_json_is_raw_json")
+            .context("JSON rawJSON test")?;
+        raw_test.body.borrow_mut().clear();
+        raw_test.add_instruction(W::Identifier(crate::allocator::flat_body(
+            "local.get $value ref.test (ref $Object)
+             if (result i32)
+               local.get $value ref.cast (ref $Object) struct.get $Object $value ref.test (ref $RawJSONRecord)
+             else i32.const 0 end",
+        )));
+    }
     strings::install(m);
     json_strings::install(m);
     async_lower::install(m, http);

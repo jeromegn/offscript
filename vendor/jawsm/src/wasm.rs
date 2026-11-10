@@ -25236,6 +25236,13 @@ pub fn generate_module() -> WatModule {
         // written, 0 for undefined. `key` is the property key, or null for
         // the array element at `index` (its key string is made only for a
         // toJSON or replacer call).
+        // Whether `value` is a JSON.rawJSON object. Its brand type is
+        // declared with the JSON natives (src/ecmascript/mod.rs), which
+        // replace this body.
+        fn fs_json_is_raw_json(value: anyref) -> i32 {
+            return 0;
+        }
+
         // A JS null (2), true (1) or false (0), else -1 (undefined included).
         fn fs_json_immediate(value: anyref) -> i32 {
             if ref_test!(value, null) { return -1; }
@@ -25264,7 +25271,7 @@ pub fn generate_module() -> WatModule {
             js_null = fs_json_immediate(value) == 2;
             if !js_null && kind == 1 && ref_test!(value, Object) {
                 let inner: anyref = (value as Object).value;
-                if ref_test!(inner, RawJSONRecord) {
+                if fs_json_is_raw_json(value) {
                     fs_json_put_raw(fs_json_guest(0, value, new_static_string(data!("rawJSON"), 7), null));
                     return 1;
                 }
