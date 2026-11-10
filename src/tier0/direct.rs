@@ -43,6 +43,23 @@ pub(crate) struct Prepared {
     pub names: crate::function_catalog::StaticNames,
     declarations: HashSet<u32>,
     deferred_root: bool,
+    /// The code reads nothing from an enclosing environment: no unresolved
+    /// identifier reference anywhere (globals included) and no top-level
+    /// `this`. A direct eval of such code without declarations evaluates the
+    /// same in any caller (`EvalCode::Direct`).
+    independent: bool,
+}
+
+/// How `emit_showing` instantiates eval code's root.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EvalCode {
+    /// Not eval code: a classic script or a Function constructor's source.
+    No,
+    /// Sloppy indirect eval code: global code with configurable declarations.
+    Indirect,
+    /// Sloppy direct eval code that declares nothing and reads nothing from
+    /// its caller's environments, so it is the same as indirect eval code.
+    Direct,
 }
 
 /// Bytecode and deferred plans own their binding layouts after emission.
@@ -167,6 +184,14 @@ pub(crate) fn stream_stats() -> bool {
 /// Validate every body with oxc. Unsupported bodies and script roots keep source
 /// ranges and compile on first use, without constructing a native AST here.
 pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepared>> {
+    prepare_code(source, legacy_timers, false)
+}
+
+/// `prepare`, or with `independent_only` (direct eval code, `EvalCode::Direct`)
+/// `None` as soon as the code is known to read or declare a name in its
+/// caller's environments, before any bytecode is emitted.
+pub(crate) fn prepare_code(source: &str, legacy_timers: bool, independent_only: bool) -> Result<Option<Prepared>> {
+    if independent_only && source.len() >= 64 << 10 { return Ok(None); }
     if let Some(selection) = std::env::var_os("FERROSCRIPT_STREAM_SCOPE_BODIES")
         .or_else(|| (source.len() >= 64 << 10).then(|| "auto".into()))
         .filter(|selection| selection != "off" && (selection != "auto" || source.len() >= 64 << 10))
@@ -181,10 +206,10 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
             Err(reason) => if stream_stats() { eprintln!("ferroscript-stream: fallback={reason}") },
         }
     }
-    prepare_with_regions(source, legacy_timers, std::env::var_os("FERROSCRIPT_STATEMENT_REGIONS").is_some_and(|value| value != "0"))
+    prepare_with_regions(source, legacy_timers, std::env::var_os("FERROSCRIPT_STATEMENT_REGIONS").is_some_and(|value| value != "0"), independent_only)
 }
 
-fn prepare_with_regions(source: &str, legacy_timers: bool, statement_regions: bool) -> Result<Option<Prepared>> {
+fn prepare_with_regions(source: &str, legacy_timers: bool, statement_regions: bool, independent_only: bool) -> Result<Option<Prepared>> {
     let account = std::env::var_os("FERROSCRIPT_PREPARSE_STATS").is_some();
     let compact = std::env::var_os("FERROSCRIPT_PREPARSE_COMPACT").is_some();
     let trivial = !compact && std::env::var_os("FERROSCRIPT_PREPARSE_TRIVIAL").is_some();
@@ -234,6 +259,11 @@ fn prepare_with_regions(source: &str, legacy_timers: bool, statement_regions: bo
     }
     scoping = crate::preparation_memory::Scopes::new(semantic.semantic.into_scoping());
     let scopes = &scoping;
+    if independent_only && (!scopes.root_unresolved_references().is_empty()
+        || !scopes.get_bindings(scopes.root_scope_id()).is_empty())
+    {
+        return Ok(None);
+    }
     if let Some(error) =
         crate::early_errors::contextual_error(&parsed.program, scopes, Default::default())
     {
@@ -319,6 +349,7 @@ fn emit_prepared<'a>(
     accounting: Option<super::preparse::Accounting>,
     regions: Option<&oxc_parser::StatementRegions>,
 ) -> Result<Option<Prepared>> {
+    let independent = scoping.root_unresolved_references().is_empty() && !catalog.functions[0].needs_this;
     // Borrow existing statements in a synthetic root body; moving the arena
     // vectors does not copy any AST nodes or source bytes.
     let builder = oxc_ast::builder::AstBuilder::new(arena);
@@ -424,6 +455,7 @@ fn emit_prepared<'a>(
         names,
         declarations,
         deferred_root,
+        independent,
     }))
 }
 
@@ -994,7 +1026,7 @@ pub(crate) fn emit(
     id_base: u32,
     script_index: u32,
 ) -> Result<Option<Emitted>> {
-    emit_showing(prepared, translator, source, identity, threshold, id_base, script_index, None, false)
+    emit_showing(prepared, translator, source, identity, threshold, id_base, script_index, None, EvalCode::No)
 }
 
 /// Source descriptors can show CreateDynamicFunction's inserted name while
@@ -1008,8 +1040,9 @@ pub(crate) fn emit_showing(
     id_base: u32,
     script_index: u32,
     shown: Option<jawsm::ShownSource<'_>>,
-    eval: bool,
+    eval_code: EvalCode,
 ) -> Result<Option<Emitted>> {
+    let eval = eval_code != EvalCode::No;
     // Sloppy indirect eval code whose root runs as tier-0 data: global code
     // whose var and function declarations are EvalDeclarationInstantiation's
     // configurable global bindings (declared while `$fs_eval_configurable` is
@@ -1024,6 +1057,13 @@ pub(crate) fn emit_showing(
     if eval && (prepared.deferred_root || prepared.catalog.functions[0].strict
         || !prepared.catalog.global_names
         || prepared.root.binding_flags.iter().any(|flags| flags & 3 != 0))
+    {
+        return Ok(None);
+    }
+    // Direct eval code goes to its caller's environments: only code that
+    // declares nothing there and reads nothing from them qualifies.
+    if eval_code == EvalCode::Direct && (!prepared.independent
+        || !prepared.root.scope_keys.is_empty() || !prepared.catalog.global_declarations.is_empty())
     {
         return Ok(None);
     }
@@ -2071,7 +2111,7 @@ mod tests {
         }
         for source in sources {
             let emit = |regions| {
-                let prepared = super::prepare_with_regions(&source, false, regions).unwrap().unwrap();
+                let prepared = super::prepare_with_regions(&source, false, regions, false).unwrap().unwrap();
                 let mut module = tarnik_ast::WatModule::new();
                 module.unit_data_base = Some(module.data_offset);
                 module.unit_lazy_sites = Some(Vec::new());

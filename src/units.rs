@@ -3712,6 +3712,20 @@ impl Runtime {
                 },
             }
         }
+        // Direct eval code that declares nothing and reads nothing from its
+        // caller (no free identifier, no `this`: JSON-like literals, pure
+        // expressions over their own closures) evaluates as indirect eval
+        // code would, when the caller is sloppy (a strict caller makes the
+        // code strict). Every error, including script-goal syntax errors that
+        // a direct eval context permits (`new.target`), takes the path below.
+        if request.kind == DynamicKind::DirectEval && !request.strict_caller && !request.in_with
+            && !may_start_with_directive(&request.body) && !likely_declares(&request.body)
+            && let Some(policy) = lazy.filter(|policy| policy.tier_threshold.is_some_and(|threshold| threshold != 0))
+            && let Ok(Some(unit)) = compile_direct_source(self, request, policy, track, relocatable, &request.body, None)
+        {
+            if crate::lazy::stats() { eprintln!("ferroscript-eval-path: direct-independent bytes={}", request.body.len()); }
+            return Ok(unit);
+        }
         if crate::lazy::stats() && matches!(request.kind, DynamicKind::Eval | DynamicKind::DirectEval) {
             eprintln!("ferroscript-eval-path: unit kind={} bytes={}", if request.kind == DynamicKind::Eval { "indirect" } else { "direct" }, request.body.len());
         }
@@ -3827,6 +3841,14 @@ fn may_start_with_directive(source: &str) -> bool {
     }
 }
 
+/// Large direct eval code that mentions a declaration keyword: it almost
+/// always declares something in its caller's environment, so parsing it for
+/// the direct path first (about 0.2 M instructions per KB) would be wasted.
+/// Small code is always tried; a miss costs little there.
+fn likely_declares(source: &str) -> bool {
+    source.len() > 1024 && ["var ", "function", "let ", "const ", "class "].iter().any(|word| source.contains(word))
+}
+
 /// Independent and linked classic-script units can prepare directly from oxc.
 /// Unrepresented roots become native only when their entry executes.
 fn compile_direct_script(runtime: &Runtime, request: &DynamicRequest,
@@ -3847,7 +3869,8 @@ fn compile_direct_source(runtime: &Runtime, request: &DynamicRequest,
     let (data_start, table_length) = if relocatable { runtime.independent_layout() }
         else { (request.data_start, request.table_length) };
     let request_names = if relocatable { &[][..] } else { request.names.as_slice() };
-    let prepared = time("tier0 direct preparation", || crate::tier0::direct::prepare(source, runtime.variant != Variant::Browser))?;
+    let prepared = time("tier0 direct preparation", || crate::tier0::direct::prepare_code(source, runtime.variant != Variant::Browser,
+        request.kind == DynamicKind::DirectEval))?;
     let Some(prepared) = prepared else { return Ok(None) };
     // Direct setup only places data and fixed-ABI recipes. It does not inspect
     // runtime IR, types, globals, or function-name counters. Keep canonical
@@ -3878,7 +3901,11 @@ fn compile_direct_source(runtime: &Runtime, request: &DynamicRequest,
     let source_identity = jawsm::script_identity(source);
     let (prepared, sources) = crate::script_sources::transient(|| -> Result<_> {
         let emitted = time("tier0 direct setup", || crate::tier0::direct::emit_showing(prepared, &mut translator,
-            source, source_identity, policy.tier_threshold.unwrap(), 0, 0, shown, request.kind == DynamicKind::Eval))?;
+            source, source_identity, policy.tier_threshold.unwrap(), 0, 0, shown, match request.kind {
+                DynamicKind::Eval => crate::tier0::direct::EvalCode::Indirect,
+                DynamicKind::DirectEval => crate::tier0::direct::EvalCode::Direct,
+                _ => crate::tier0::direct::EvalCode::No,
+            }))?;
         crate::script_sources::register_identified(source_identity, source);
         Ok((emitted, crate::script_sources::retain(source_identity).context("direct source text")?))
     });

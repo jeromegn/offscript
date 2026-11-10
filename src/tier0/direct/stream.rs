@@ -367,7 +367,7 @@ fn prepare_with(source: &str, legacy_timers: bool, selected: &[u32], automatic: 
     }
     utf16_positions(source, &mut catalog.functions);
     names.include_names(catalog.names.iter().map(|name| name.as_ref()));
-    Ok(Prepared { catalog, root, bodies, names: names.finish(), declarations, deferred_root: false })
+    Ok(Prepared { catalog, root, bodies, names: names.finish(), declarations, deferred_root: false, independent: false })
 }
 
 #[cfg(test)]
@@ -394,7 +394,7 @@ mod tests {
             "new.target;",
         ] {
             assert!(prepare(source, false, &[]).is_err(), "{source}");
-            assert!(super::super::prepare_with_regions(source, false, false).is_err(), "oracle: {source}");
+            assert!(super::super::prepare_with_regions(source, false, false, false).is_err(), "oracle: {source}");
         }
     }
 
@@ -447,7 +447,7 @@ mod tests {
             let start = source.find("(function").or_else(|| source.find("((arg)")).unwrap();
             let selected = [(start + source[start..].find('{').unwrap()) as u32];
             let streamed = prepare(&source, false, &selected).unwrap();
-            let whole = super::super::prepare_with_regions(&source, false, false).unwrap().unwrap();
+            let whole = super::super::prepare_with_regions(&source, false, false, false).unwrap().unwrap();
             assert_eq!(streamed.catalog.functions.len(), whole.catalog.functions.len());
             assert_eq!(streamed.catalog.global_names, whole.catalog.global_names);
             for f in &whole.catalog.functions {
