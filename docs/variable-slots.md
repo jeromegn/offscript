@@ -430,3 +430,97 @@ Placed capture keys (`FERROSCRIPT_LAZY_STATS=1`, tiered): app-vdom 71 →
 107 of 132, app-number 16 → 18 of 18, app-objects 29 → 32 of 32, app-mapset
 32 → 45 of 45, tooling-acorn 354 → 370 of 370, page.js 19,282 → 22,616 of
 23,260.
+
+## Results (interpreter and tiered changes)
+
+Instructions:u, n − 0, against `5cc02baa`; `3510cb98` is the cached sites,
+`05fa52e4` adds flat plans (only tiered modes change). Digests unchanged
+everywhere. Tiered runs use `FERROSCRIPT_TIER_DETERMINISTIC=1`.
+
+| workload | interpreter | tiered (default) | tiered (threshold 10000) | native |
+| --- | ---: | ---: | ---: | ---: |
+| app-objects | 28.151 → 21.953 G (−22.0%) | 13.137 → 12.792 G (−2.6%) | 13.384 → 13.031 G (−2.6%) | 0.0% |
+| app-classes | 31.897 → 25.660 G (−19.6%) | 15.585 → 15.253 G (−2.1%) | 16.013 → 15.561 G (−2.8%) | 0.0% |
+| app-mapset | 32.834 → 24.880 G (−24.2%) | 14.775 → 14.002 G (−5.2%) | 14.663 → 13.863 G (−5.5%) | 0.0% |
+| tooling-acorn | 33.854 → 31.754 G (−6.2%) | 23.091 → 22.861 G (−1.0%) | 20.468 → 20.011 G (−2.2%) | 0.0% |
+| app-number | 48.710 → 42.059 G (−13.7%) | 20.165 → 19.191 G (−4.8%) | 20.693 → 19.411 G (−6.2%) | 0.0% |
+| app-templating | 21.408 → 18.452 G (−13.8%) | 13.711 → 13.559 G (−1.1%) | 14.205 → 13.883 G (−2.3%) | 0.0% |
+| app-vdom | 36.245 → 32.711 G (−9.8%) | 14.048 → 13.201 G (−6.0%) | 14.546 → 13.529 G (−7.0%) | 0.0% |
+| zoo-richards | 28.063 → 28.078 G (+0.05%) | 9.812 → 9.812 G (0.0%) | 9.805 → 9.806 G (0.0%) | 0.0% |
+| zoo-deltablue | 34.185 → 34.184 G (0.0%) | 14.572 → 14.574 G (0.0%) | 14.939 → 14.965 G (+0.2%) | 0.0% |
+
+Of the tiered gains, flat plans alone (`3510cb98` → `05fa52e4`): app-vdom
+−5.7%, app-number −2.0%, app-classes −0.9%, others under 0.3%.
+
+**Opcodes present but unused** (`FERROSCRIPT_TIER0_CACHED_NAMES=0` on the
+final binary against `5cc02baa`, interpreter only): zoo-richards −0.18%,
+app-classes −0.14%, zoo-deltablue −0.08%; the loop did not get slower.
+zoo-richards with the opcodes in use is +0.24% against them unused: its
+variable reads are all globals, which now take a call into
+`fs_tier0_read_cached` before `get_variable(global_scope)`.
+
+**Per-access cost**, interpreter, instructions (micro-loops as above; the
+interpreter baseline is a register read):
+
+| kind | before | after | node --jitless | QuickJS-NG |
+| --- | ---: | ---: | ---: | ---: |
+| capture, 1 hop | 279 | 86 | 3 | 2 |
+| own binding of an own-Scope function | 255+ | 86 | 1 | 0 |
+| top-level `var` from a function | 652 | 92 | 3 | 2 |
+| builtin global (`Math`) | 584 | 92 | 23 | 57 |
+| top-level `let` from a function | 520 | 182 | 6 | 5 |
+| own binding of a function with direct eval | 255 | 255 | 20 | 0 |
+
+The remaining 86 are the handler's call, the cache word, the walk, the key
+and size checks and the uninitialized-marker test; a register read costs
+none of them. Native and tiered per-access costs are unchanged (captures
+2–3, globals 9–10).
+
+**Sites** (opcodes emitted, interpreter run, everything emitted including
+first-call bodies): app-objects 275 `ReadCached`, 70 `WriteCached` against
+0 `Read`, 6 `Resolve`/`Write`, 18 `WriteVar`, 5 `TypeofName`;
+tooling-acorn 1,152 / 123 / 2 `InitCached` against 9 `Read`, 1
+`Resolve`/`Write`, 54 `WriteVar`, 10 `TypeofName`; page.js 15,204 / 1,676 /
+1,229 against 3,603 `Read`, 4,392 `Resolve`/`Write`, 2,206 `WriteVar`, 11
+`InitLexical`, 53 `TypeofName`. What stays by name: the streaming emitter's
+script-level statement lists (most of the page's `Read` and
+`Resolve`/`Write`), assignments to globals and unresolved names, hoisted
+function declarations at entry (`WriteVar`), `typeof name`, `delete name`,
+and everything in functions with direct eval or `with` and in eval code. In
+a profile of the interpreter-only runs the by-name helpers are 0.03–1.0%
+(app-number 1.0%: global writes and `fs_global_get`; app-vdom 0.9%:
+declarations at function entry; app-classes 0.8%: private names and
+references); the cached helpers themselves are 1.6–5.3%.
+
+**page.js** (`run --tiered`, deterministic, minimum of three): cached
+346.0 M → 344.2 M instructions; cold (`unit-*` deleted) 1,163.7 M →
+1,163.6 M with the cached sites, 1,166.0 M (+0.2%) with flat plans
+(`CaptureSlots` places 3,334 more keys). Bytecode at preparation: 3,126,504
+→ 3,186,416 header/bytecode bytes (+1.9%; reads are 9 bytes instead of 5).
+Peak RssAnon: page.js 36.0–36.6 MB before and after (bimodal run to run,
+±1.7 MB, no difference visible); app-objects interpreter-only 12,152–12,160
+→ 12,176–12,204 KiB (+0.2%). Cache words are written into the bytecode, so
+a page holding an executed site becomes private (file-backed → anonymous)
+when its first cache is filled; on these runs that was not measurable.
+
+## What remains by name, and why
+
+- **Interpreter, global reads**: cached as "global" and read through the
+  runtime's global read cache (92 instructions), since a global binding can
+  change shape (redeclaration, deletion, accessors) and the epoch-validated
+  record lives in the runtime; a site-level global record (like native
+  `fs_global_read_N`) would bring this near the capture cost.
+- **Interpreter, the cached path itself** (86 over a register): inlining the
+  hops-0 case into the loop handler would remove the call, at the risk the
+  loop's sensitivity to new handler code poses; not tried.
+- **Tiered, global reads in promoted bodies**: tier-up batches without a
+  global-names set read builtins with `get_variable` from the closure scope
+  (app-number `Math.imul` in the prelude's `Math.random`, app-objects
+  `deepEqual`): 2.6–4.8% of tiered app-number, app-objects and app-mapset.
+  `units.rs` passes outer names only when the script's `nested` flag is set.
+- **Tiered, captures not placed**: 25 of app-vdom's 132 keys (plans that are
+  not flat, and other excluded parents).
+- **Function entry**: an own-Scope function declares each binding by name
+  (`fs_tier0_init` → `fs_declare_binding_shared`, 0.6% of interpreted
+  app-vdom); the layout is static, so it could be filled like a lexical
+  environment.
