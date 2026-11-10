@@ -50,3 +50,11 @@ program (docs/regexp-engine.md). Local changes:
   flag, or anywhere) and what the matches that can only begin at the start
   begin with, so a pattern such as `/^\s*|\s*$/` gets a predicate (the
   start, the end, or a whitespace unit) instead of trying every position.
+- `EnterLoop` saves the loop's data (iteration count and entry position) on
+  the backtrack stack before resetting it. An enclosing loop's next iteration
+  enters the inner loop again while backtrack entries of its previous entry
+  are still on the stack; without the saved data, backtracking into them saw
+  the new entry's counts. Upstream 0.12.0 then backtracks without end on
+  nested counted loops over a nullable body (`/(?:(?:a*){2}){2}x/` against
+  "a"), growing the backtrack stack until memory runs out, and gave wrong
+  results for others.
