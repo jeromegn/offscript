@@ -180,3 +180,129 @@ the batch and another build tag compile afresh with correct output) and
 `tier_up_cache_keeps_parent_layouts_and_shared_function_text_apart` (one
 inner function text over parents laid out differently, one function text in
 two scripts, run alternately against one warm cache).
+
+## Results
+
+Base is c5799739; "new" is 6739bb74 (all three parts). "First run": the
+tier-up cache is empty (the runtime and program unit are cached, as in every
+row); "second run": the same script again. One cache directory per workload
+and configuration.
+
+Deterministic tier-up (`FERROSCRIPT_TIER_DETERMINISTIC=1`), whole-process
+instructions of the N-iteration file, CPU 9, with `FERROSCRIPT_TIER_STATS=1`
+for the batch counts. Every digest matches the base run.
+
+| Workload | base | new, first run | new, second run | native `run` (survey) |
+| --- | ---: | ---: | ---: | ---: |
+| octane-typescript | 118.67 G, 344 units | 105.37 G, 41 | 21.62 G, 41 (all loaded) | 12.8 |
+| tooling-prettier | 47.61 G, 385 | 32.83 G, 38 | 18.69 G, 38 (all loaded) | 14.9 |
+| octane-box2d | 43.48 G, 164 | 36.21 G, 14 | 15.31 G, 14 (all loaded) | 14.3 |
+| tooling-terser | 41.52 G, 370 | 27.33 G, 40 | 11.52 G, 40 (all loaded) | 9.3 |
+| tooling-uglify | 31.75 G, 282 | 21.29 G, 37 | 6.68 G, 34 (32 loaded) | 5.3 |
+| tooling-acorn | 22.99 G, 144 | 17.10 G, 15 | 13.37 G, 15 (all loaded) | 10.5 |
+| app-vdom | 13.22 G, 38 | 11.98 G, 9 | 10.30 G, 9 (all loaded) | |
+| app-objects | 13.02 G, 21 | 12.98 G, 7 | 11.72 G, 7 (all loaded) | |
+| zoo-richards | 9.84 G, 20 | 9.00 G, 3 | 8.42 G, 3 (all loaded) | |
+
+Units are linked tier-up modules (one per batch); functions compiled more
+than once: none in any run. Tier-up worker CPU (frontend + Cranelift) in the
+first run: typescript 18.3 → 16.1 s (its `parseStatement` alone is 12 s or
+more), prettier 2.66 → 1.11 s, terser 2.93 → 1.39 s, uglify 2.64 → 1.28 s,
+box2d 2.38 → 1.51 s, acorn 0.90 → 0.40 s; zero in the second runs.
+
+Without deterministic tier-up: guest-thread / tier-up-worker CPU ms from
+`/proc/PID/task/*/schedstat`, N minus 0, median of three (five for the
+bursts), CPUs 9,10,25,26, configurations interleaved. Runs of one binary
+vary by up to 25% on this host; the worker columns and the second-run guest
+columns are well outside that.
+
+| Workload | base | new, first run | new, second run |
+| --- | ---: | ---: | ---: |
+| octane-typescript | 3459 / 24838 | 3186 / 5451 | 2391 / 2328 |
+| tooling-prettier | 2492 / 2347 | 2510 / 2337 | 2176 / 25 |
+| octane-box2d | 2177 / 2946 | 2104 / 2874 | 1401 / 9 |
+| tooling-terser | 1517 / 2391 | 1546 / 2038 | 1236 / 446 |
+| tooling-uglify | 1065 / 1576 | 1041 / 1554 | 853 / 368 |
+| tooling-acorn | 1219 / 855 | 1171 / 718 | 1040 / 9 |
+| app-vdom | 1176 / 337 | 1133 / 287 | 1063 / 6 |
+| app-objects | 641 / 130 | 633 / 163 | 570 / 3 |
+| zoo-richards | 614 / 114 | 460 / 99 | 562 / 2 |
+| app-vdom ×1 | 147 / 211 | 112 / 166 | 62 / 20 |
+| app-vdom ×2 | 173 / 206 | 143 / 191 | 94 / 4 |
+| app-objects ×1 | 81 / 81 | 68 / 101 | 46 / 7 |
+| app-objects ×2 | 123 / 137 | 79 / 111 | 77 / 16 |
+| app-classes ×1 | 43 / 67 | 38 / 68 | 24 / 7 |
+| app-classes ×2 | 78 / 134 | 74 / 108 | 48 / 33 |
+| tooling-acorn ×1 | 717 / 528 | 678 / 486 | 540 / 6 |
+| tooling-acorn ×2 | 1021 / 815 | 1026 / 763 | 811 / 10 |
+| zoo-richards ×1 | 8 / 58 | 7 / 4 | 9 / 4 |
+| zoo-richards ×2 | 14 / 60 | 14 / 16 | 14 / 16 |
+| zoo-richards ×15 | 66 / 77 | 77 / 86 | 28 / 1 |
+
+Non-deterministic first runs already coalesced while both workers were busy,
+so batching saves less there; much of the first-run worker saving on
+typescript is the end-of-page drain no longer finishing its 20-second
+`parseStatement` compile at exit. That compile also explains typescript's
+second-run worker time: when the run ends before it finishes, nothing is
+stored, and the next run starts it again. Terser's and uglify's remaining
+second-run compiles are requests whose stored batches overlap functions
+already installed from another stored batch (non-deterministic runs store
+differently composed batches; replay needs all members cold).
+
+Unchanged elsewhere (whole-process instructions, base / new): native `run`
+app-vdom 9.6196 / 9.6196 G, tooling-acorn 10.6478 / 10.6478 G, zoo-richards
+7.8351 / 7.8351 G; interpreter only (`FERROSCRIPT_TIER_THRESHOLD=inf`)
+32.7276 / 32.7275 G, 31.8783 / 31.8782 G, 28.1033 / 28.1033 G. The tiered
+page (`page.js`, deterministic): cold 8.064 / 7.961 G, cached 0.344 /
+0.244 G, same output.
+
+Memory, peak RssAnon sampled every 2 ms (median of three): app-vdom ×2
+native 9.7 MiB, tiered base 24.0, new first run 24.0, new second run 10.5;
+tooling-terser 16.0 / 72.0 / 71.5 / 57.2. Cache directories after the
+deterministic runs: tier-up files 0.2–8.3 MiB per workload (typescript 83
+files, 8.3 MiB; terser 81, 5.6 MiB; app-vdom 19, 0.7 MiB) beside 15–30 MiB
+of runtime and program units.
+
+## What remains
+
+- **The giant function.** typescript's `parseStatement` (284 KB of Wasm)
+  takes 12–24 s of Cranelift in a tier-up unit but at most 5.2 s inside the
+  whole native program. Neither Wasmtime's inlining thresholds
+  (`FERROSCRIPT_INLINE_SMALL=0`, `FERROSCRIPT_INLINE_SUM=0`) nor the frozen
+  name snapshot change it; 75% is regalloc2. Splitting such bodies or a
+  cheaper allocator for very large tier-up functions is the next lever.
+- **Per-module frontend.** Batching amortizes the 4.5 ms of fixed frontend
+  work per module; making those passes proportional to the unit's own
+  functions would also help one-function batches.
+- **Calls between batch members** still go through the call protocol:
+  closures created by the interpreter carry no static callee, so the
+  direct-call pass finds none even inside one batch.
+- **Replay granularity.** A stored batch is replayed only if all its
+  functions are cold. Non-deterministic runs store overlapping batches; a
+  per-function index of the newest batch, or compiling replay misses into
+  batches aligned with stored ones, would raise the hit rate.
+- **A persisted hot set** (out of scope here) would let the second run
+  install stored batches before their first function crosses the threshold:
+  the interpreter's share before installation (the first-run interpreter
+  time) would mostly disappear. From docs/tier0-capture-slots.md's
+  breakdown that share is 8–17% of a first tiered run; it is an estimate,
+  not measured here.
+
+## Checks
+
+On 6739bb74 (this file's last commit adds only documentation):
+`FERROSCRIPT_JS_VARIANTS=default,unoptimized` js_regressions 1,376 passed,
+0 failed; `--lib` 480 passed, 0 failed, 22 ignored; `tier0_js_corpus` with
+`FERROSCRIPT_CHECK_ENCODE=1` and both variants: threshold 2, 1,376 cases,
+7,042 compilations, failures=0; infinity, 0 compilations, failures=0;
+`tier0_independent_js_corpus` at infinity, 1,376 cases, 0 regressions;
+`scripts/agents.py check` passes.
+
+The library corpus uses the synchronous tier-up path, so it was also run
+with managed workers (`FERROSCRIPT_TIER_ASYNC=1`) against one tier-up cache
+(`FERROSCRIPT_TIER_CACHE_TEST_DIR`), threshold 2, encode check, both
+variants: deterministic cold (519 batches compiled), warm twice (148 loaded,
+2 stale and recompiled, 360 compiled, each time) and non-deterministic warm
+(151 loaded, 1 stale): failures=0 in all four. In a 96-case subset the warm
+run loaded 15 of 17 batches; the two compiled ones belong to eval code
+(`oxc-tiered-eval-classes.js`), whose namespaces are not cached.
