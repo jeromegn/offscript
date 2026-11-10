@@ -300,7 +300,7 @@ fn scan(body: &tarnik_ast::InstructionsListWrapped, index: &HashMap<Name, usize>
             W::GlobalGet(g) if PROTOCOL_GLOBALS.contains(&g.as_str()) => facts.observes = true,
             W::GlobalSet(g) if PROTOCOL_GLOBALS.contains(&g.as_str()) => facts.sets = true,
             W::Call(name) | W::ReturnCall(name) => {
-                facts.scalar_calls |= matches!(w, W::Call(_)) && (name == "$fs_call_scalar" || name == crate::numeric_returns::CALL);
+                facts.scalar_calls |= matches!(w, W::Call(_)) && (name == "$fs_call_scalar" || name == crate::numeric_returns::CALL || collection_intrinsic(name).is_some());
                 if let Some(&callee) = index.get(name) {
                     facts.callees.push(callee);
                 } else {
@@ -912,7 +912,10 @@ fn direct_calls(
     strictness_sites: &BTreeMap<i32, BTreeSet<i32>>,
 ) -> usize {
     // A unit sees the runtime's helpers through its manifest only.
-    if module.get_function("fs_call_scalar").is_none()
+    // A unit whose only calls are intrinsic sites declares no frontend.
+    let intrinsic_sites = jawsm::intrinsics::INTRINSICS.iter()
+        .any(|intrinsic| collection_intrinsic(intrinsic.helper).is_some() && module.get_function(intrinsic.helper.trim_start_matches('$')).is_some());
+    if (module.get_function("fs_call_scalar").is_none() && !intrinsic_sites)
         || !(unit_helpers || module.get_function("fs_direct_target").is_some())
     {
         return 0;
@@ -989,11 +992,23 @@ fn direct_calls(
                         _ => callees.remove(local.as_str()),
                     };
                 }
-                W::Call(call) if (call == "$fs_call_scalar" || call == crate::numeric_returns::CALL) && !callees.is_empty() => {
+                W::Call(call) if (call == "$fs_call_scalar" || call == crate::numeric_returns::CALL || collection_intrinsic(call).is_some()) && !callees.is_empty() => {
                     let count = tarnik_ast::cursor::stack_effect(rewriter.module(), &instruction).0;
-                    let Some(arguments) = operand_slices(rewriter.module(), rewriter.output(), count) else {
+                    let Some(original) = operand_slices(rewriter.module(), rewriter.output(), count) else {
                         return Some(instruction);
                     };
+                    // A Map or Set intrinsic's site (callee, receiver and
+                    // its arguments) whose callee is the program's function
+                    // calls it directly, as the scalar call the site would
+                    // otherwise make: its operands padded to the four slots,
+                    // the count and no metadata. Any other callee takes the
+                    // helper.
+                    let padding: Vec<Vec<W>> = match collection_intrinsic(call) {
+                        Some(arity) => (arity..4).map(|_| vec![W::ref_null_any()])
+                            .chain([vec![W::i32_const(arity as i32)], vec![W::ref_null_any()]]).collect(),
+                        None => Vec::new(),
+                    };
+                    let arguments: Vec<&[W]> = original.iter().copied().chain(padding.iter().map(Vec::as_slice)).collect();
                     let target = match arguments.as_slice() {
                         [func, this, rest @ ..]
                             if duplicable(this)
@@ -1041,7 +1056,7 @@ fn direct_calls(
                         // return takes the ordinary body and splits its value,
                         // as `fs_call_scalar_split` would after the guard.
                         let numeric_return = split && numeric.contains(scalar);
-                        let mut generic: Vec<W> = arguments.iter().flat_map(|operand| operand.iter().cloned()).collect();
+                        let mut generic: Vec<W> = original.iter().flat_map(|operand| operand.iter().cloned()).collect();
                         generic.extend([instruction.clone(), W::local_set(DIRECT_RESULT)]);
                         if split { generic.push(W::local_set(DIRECT_NUMBER)); }
                         let mut direct = vec![
@@ -1099,7 +1114,7 @@ fn direct_calls(
                         code_list.push(W::local_get(DIRECT_RESULT));
                         // Exactly the sliced operands: `call_arguments_start`
                         // counts a multi-value call's results as one.
-                        let operands = arguments.iter().map(|operand| operand.len()).sum();
+                        let operands = original.iter().map(|operand| operand.len()).sum();
                         rewriter.replace_tail(operands, code_list);
                         sites += 1;
                         return None;
@@ -1144,6 +1159,13 @@ fn direct_calls(
 /// operands and, after an earlier call left values on the stack, takes one
 /// of those as the first. The first operand starts where
 /// `call_arguments_start` does, so a rewrite replaces exactly these.
+/// The arity of a Map or Set call-site intrinsic's helper
+/// (src/intrinsics.rs): method names that programs also define.
+fn collection_intrinsic(name: &str) -> Option<usize> {
+    let intrinsic = jawsm::intrinsics::by_helper(name).filter(|intrinsic| intrinsic.helper == name)?;
+    matches!(intrinsic.method, "get" | "set" | "has" | "add" | "delete").then_some(intrinsic.arity)
+}
+
 fn operand_slices<'a>(module: &WatModule, code: &'a [W], count: usize) -> Option<Vec<&'a [W]>> {
     let mut slices = Vec::with_capacity(count);
     let mut end = code.len();
