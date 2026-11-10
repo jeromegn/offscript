@@ -1407,6 +1407,24 @@ fn site_paths(module: &mut WatModule, inline_own: bool) -> Result<()> {
          end
          local.get $site local.get $held_shape struct.get $PropertyShape $id i32.const 1 i32.add i32.store offset=16
          local.get $compact_value return)";
+    // A name the site found missing on this receiver shape's whole chain
+    // (mode 512 + levels, fs_read_inherited_fill): undefined while the
+    // watched chain holds (fs_watched_chain_holds), without the general
+    // miss's frame and its walk through fs_read_inherited_at.
+    let lacking = "(block $lack_miss
+         local.get $site i32.load offset=8
+         local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add i32.ne br_if $lack_miss
+         local.get $site i32.load offset=20 local.tee $slot i32.const 512 i32.lt_s br_if $lack_miss
+         local.get $slot i32.const 1024 i32.ge_s br_if $lack_miss
+         local.get $site i32.load offset=16 global.get $fs_watch_epoch i32.ne br_if $lack_miss
+         (block $lack_first (result (ref $Object))
+           local.get $object struct.get $Object $own_prototype
+           br_on_cast $lack_first anyref (ref $Object)
+           drop br $lack_miss)
+         struct.get $PropertyMap $identity i32.const 2147483647 i32.and
+         local.get $site i32.load offset=12 i32.const 1073741824 i32.or
+         i32.ne br_if $lack_miss
+         ref.null any return)";
     let compact_string = compact_string_holder("$string_miss");
     // A shared slot is cheaper than a secondary-cache dispatch when layouts
     // keep the same field position. The null attributes pointer proves data.
@@ -1503,7 +1521,7 @@ fn site_paths(module: &mut WatModule, inline_own: bool) -> Result<()> {
         ] { f.add_local_exact(name, ty); }
         f.add_instruction(W::Identifier(format!("local.get $object local.set $target
 local.get $object local.set $map
-(block $miss {dictionary} {own_hint} {direct_holder} {inherited})
+(block $miss {dictionary} {own_hint} {direct_holder} {lacking} {inherited})
 local.get $object local.get $name local.get $site return_call $fs_read_named_property_miss")));
         module.add_function(f);
     }
