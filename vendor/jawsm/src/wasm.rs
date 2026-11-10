@@ -5343,6 +5343,91 @@ pub fn generate_module() -> WatModule {
             return fs_string_wrap(bytes, length, 1);
         }
 
+        // text + ToString(number) (number_last) or ToString(number) + text.
+        // An int32's digits go straight into the result when it is short:
+        // the same allocation and ownership as fs_string_concat with the
+        // digits' string (fs_integer_string), without making that string.
+        fn fs_concat_number(text: anyref, boxed: Number, number_last: i32) -> String {
+            let number: f64 = boxed.value;
+            let text_length: i32 = fs_regex_string_length(text);
+            if text_length < 48 && number > -1000000000.0 && number < 1000000000.0 {
+                let value: i32 = number as i32;
+                if (value as f64) == number && text_length != 0 {
+                    let magnitude: i32 = value;
+                    let digits: i32 = 1;
+                    if value < 0 { magnitude = 0 - value; digits = 2; }
+                    if magnitude >= 10 { digits += 1; }
+                    if magnitude >= 100 { digits += 1; }
+                    if magnitude >= 1000 { digits += 1; }
+                    if magnitude >= 10000 { digits += 1; }
+                    if magnitude >= 100000 { digits += 1; }
+                    if magnitude >= 1000000 { digits += 1; }
+                    if magnitude >= 10000000 { digits += 1; }
+                    if magnitude >= 100000000 { digits += 1; }
+                    let total: i32 = text_length + digits;
+                    if number_last && ref_test!(text, String) {
+                        let owner: String = text as String;
+                        let data: anyref = owner.data;
+                        if owner.info < 0 && total <= fs_units_capacity(data) {
+                            // As fs_string_concat: append in place and pass
+                            // the spare capacity on.
+                            fs_write_integer_digits(data, text_length, magnitude, digits, value < 0);
+                            let ascii: i32 = owner.info & FS_STRING_ASCII;
+                            owner.info = ascii;
+                            return String { data: data, info: ascii | FS_STRING_OWNER, length: total };
+                        }
+                    }
+                    let kind: i32 = fs_text_kind(text);
+                    let right_length: i32 = digits;
+                    if !number_last { right_length = text_length; }
+                    let capacity: i32 = total;
+                    let info: i32 = 0;
+                    if right_length <= 4 {
+                        // As fs_string_concat: expose the allocation's
+                        // alignment padding to later small appends.
+                        capacity = (total + 7) & -8;
+                        if kind == 2 { capacity = (total + 3) & -4; }
+                        info = FS_STRING_OWNER;
+                    }
+                    if kind == 0 { info = info | FS_STRING_ASCII; }
+                    let output: anyref = fs_string_alloc(capacity, kind == 2);
+                    let at: i32 = 0;
+                    if number_last { fs_string_write(output, 0, text, 0, text_length); at = text_length; }
+                    else { fs_string_write(output, digits, text, 0, text_length); }
+                    fs_write_integer_digits(output, at, magnitude, digits, value < 0);
+                    return String { data: output, info: info, length: total };
+                }
+            }
+            let digits_string: String = NumberToString(boxed, 10);
+            if number_last { return fs_concat_string_values(text, digits_string); }
+            return fs_concat_string_values(digits_string, text);
+        }
+
+        // The `digits` units of a nonnegative magnitude (after a minus
+        // sign when negative) into `output` at `at`.
+        fn fs_write_integer_digits(output: anyref, at: i32, magnitude: i32, digits: i32, negative: i32) {
+            let end: i32 = at + digits - 1;
+            if ref_test!(output, StringBytes) {
+                let bytes: StringBytes = output as StringBytes;
+                if negative { bytes[at] = 45; }
+                while magnitude >= 10 {
+                    bytes[end] = 48 + magnitude % 10;
+                    magnitude = magnitude / 10;
+                    end -= 1;
+                }
+                bytes[end] = 48 + magnitude;
+                return;
+            }
+            let chars: StringChars = output as StringChars;
+            if negative { chars[at] = 45; }
+            while magnitude >= 10 {
+                chars[end] = 48 + magnitude % 10;
+                magnitude = magnitude / 10;
+                end -= 1;
+            }
+            chars[end] = 48 + magnitude;
+        }
+
         fn ToString(target: anyref) -> String {
             if ref_test!(target, String) {
                 return target as String;
@@ -35933,10 +36018,10 @@ pub fn generate_module() -> WatModule {
             // the value itself, so concatenate at once.
             if ref_test!(arg1, String) || ref_test!(arg1, StaticString) {
                 if ref_test!(arg2, String) || ref_test!(arg2, StaticString) { return fs_concat_string_values(arg1, arg2); }
-                if ref_test!(arg2, Number) { return fs_concat_string_values(arg1, NumberToString(arg2 as Number, 10)); }
+                if ref_test!(arg2, Number) { return fs_concat_number(arg1, arg2 as Number, 1); }
             } else if ref_test!(arg1, Number) {
                 if ref_test!(arg2, String) || ref_test!(arg2, StaticString) {
-                    return fs_concat_string_values(NumberToString(arg1 as Number, 10), arg2);
+                    return fs_concat_number(arg2, arg1 as Number, 0);
                 }
             }
 
