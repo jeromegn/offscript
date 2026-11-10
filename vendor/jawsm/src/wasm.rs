@@ -25469,76 +25469,20 @@ pub fn generate_module() -> WatModule {
         }
 
         // Concatenate two strings or literals (each String or StaticString).
-        // Each operand is classified once (length, kind, and for a flat
-        // one-byte String its array and start); one-byte units are then
-        // copied here, and only literals, two-byte units and ropes go
-        // through fs_string_write.
         fn fs_string_concat(left: anyref, right: anyref) -> String {
-            let left_length: i32 = 0;
-            let left_kind: i32 = -1;
-            let left_bytes: Nullable<StringBytes> = null;
-            let left_from: i32 = 0;
-            let left_depth: i32 = 0;
-            let left_string: i32 = ref_test!(left, String);
-            if left_string {
-                let text: String = left as String;
-                left_length = text.length;
-                let data: anyref = text.data;
-                if ref_test!(data, StringBytes) {
-                    left_bytes = data as StringBytes;
-                    left_from = text.info & FS_STRING_START;
-                    left_kind = 1;
-                    if (text.info & FS_STRING_ASCII) != 0 { left_kind = 0; }
-                } else if ref_test!(data, StringRope) {
-                    let left_rope: i32 = (data as StringRope).info;
-                    left_depth = left_rope >> 2;
-                    left_kind = 1;
-                    if (left_rope & 1) != 0 { left_kind = 2; }
-                    else if (left_rope & 2) != 0 { left_kind = 0; }
-                } else {
-                    left_kind = 2;
-                }
-            } else {
-                left_length = (left as StaticString).length;
+            let left_length: i32 = fs_regex_string_length(left);
+            let right_length: i32 = fs_regex_string_length(right);
+            if right_length == 0 {
+                if ref_test!(left, String) { return left as String; }
             }
-            let right_length: i32 = 0;
-            let right_kind: i32 = -1;
-            let right_bytes: Nullable<StringBytes> = null;
-            let right_from: i32 = 0;
-            let right_depth: i32 = 0;
-            let right_string: i32 = ref_test!(right, String);
-            if right_string {
-                let other: String = right as String;
-                right_length = other.length;
-                let other_data: anyref = other.data;
-                if ref_test!(other_data, StringBytes) {
-                    right_bytes = other_data as StringBytes;
-                    right_from = other.info & FS_STRING_START;
-                    right_kind = 1;
-                    if (other.info & FS_STRING_ASCII) != 0 { right_kind = 0; }
-                } else if ref_test!(other_data, StringRope) {
-                    let right_rope: i32 = (other_data as StringRope).info;
-                    right_depth = right_rope >> 2;
-                    right_kind = 1;
-                    if (right_rope & 1) != 0 { right_kind = 2; }
-                    else if (right_rope & 2) != 0 { right_kind = 0; }
-                } else {
-                    right_kind = 2;
-                }
-            } else {
-                right_length = (right as StaticString).length;
+            if left_length == 0 {
+                if ref_test!(right, String) { return right as String; }
             }
-            if right_length == 0 && left_string { return left as String; }
-            if left_length == 0 && right_string { return right as String; }
             let total: i32 = left_length + right_length;
             if total < 0 { fs_generated_string_limit(); }
-            // A literal's kind needs a scan of its units: only now.
-            if right_kind < 0 {
-                let right_literal: StaticString = right as StaticString;
-                right_kind = fs_memory_kind(right_literal.offset, right_length);
-            }
+            let right_kind: i32 = fs_text_kind(right);
             let left_flat: i32 = 1;
-            if left_string {
+            if ref_test!(left, String) {
                 let text: String = left as String;
                 let data: anyref = text.data;
                 if text.info < 0 {
@@ -25546,68 +25490,59 @@ pub fn generate_module() -> WatModule {
                     // place and pass ownership on. `text` keeps its units.
                     let wide: i32 = ref_test!(data, StringChars);
                     if (wide || right_kind < 2) && total <= fs_units_capacity(data) {
-                        if !wide && !ref_test!(right_bytes, null) {
-                            fs_bytes_put(data as StringBytes, left_length, right_bytes as StringBytes, right_from, right_length);
-                        } else {
-                            fs_string_write(data, left_length, right, 0, right_length);
-                        }
+                        fs_string_write(data, left_length, right, 0, right_length);
                         let info: i32 = text.info & FS_STRING_ASCII;
                         text.info = info;
                         if right_kind != 0 { info = 0; }
                         return String { data: data, info: info | FS_STRING_OWNER, length: total };
                     }
                 }
-                left_flat = left_depth == 0;
+                left_flat = !ref_test!(data, StringRope);
             }
-            if left_kind < 0 {
-                let left_literal: StaticString = left as StaticString;
-                left_kind = fs_memory_kind(left_literal.offset, left_length);
-            }
-            let kind: i32 = left_kind;
+            let kind: i32 = fs_text_kind(left);
             if right_kind > kind { kind = right_kind; }
-            if total < 64 || (left_flat && right_length <= left_length) {
-                // An exact copy below 64 units: with the allocation's
-                // alignment padding exposed to later small appends when
-                // the suffix is at most four units (Wasmtime aligns GC
-                // allocations to eight bytes; larger suffixes rarely fit
-                // it, and ordinary one-off concatenations, notably Splay's
-                // payloads, keep exact storage). From 64 units, a flat left
-                // side starts an owned array with room to grow, 50% spare
-                // capacity (25% from 64 Ki units): a long-lived builder
-                // result wastes at most a quarter of its units, and a run
-                // of appends still copies O(n) units in all.
-                let capacity: i32 = total;
-                let info: i32 = 0;
-                if total < 64 {
-                    if right_length <= 4 {
-                        capacity = (total + 7) & -8;
-                        if kind == 2 { capacity = (total + 3) & -4; }
-                        info = FS_STRING_OWNER;
-                    }
-                } else {
-                    let spare: i32 = total >> 1;
-                    if total >= 65536 { spare = total >> 2; }
-                    capacity = total + spare + 16;
-                    if capacity < total { capacity = total; }
-                    info = FS_STRING_OWNER;
-                }
-                if kind == 0 { info = info | FS_STRING_ASCII; }
-                if kind != 2 {
-                    let output: StringBytes = [0; capacity];
-                    if !ref_test!(left_bytes, null) { fs_bytes_put(output, 0, left_bytes as StringBytes, left_from, left_length); }
-                    else if !left_string { fs_memory_put(output, 0, (left as StaticString).offset, left_length); }
-                    else { fs_string_write(output, 0, left, 0, left_length); }
-                    if !ref_test!(right_bytes, null) { fs_bytes_put(output, left_length, right_bytes as StringBytes, right_from, right_length); }
-                    else if !right_string { fs_memory_put(output, left_length, (right as StaticString).offset, right_length); }
-                    else { fs_string_write(output, left_length, right, 0, right_length); }
+            if total < 64 {
+                // Wasmtime aligns GC allocations to eight bytes. Expose only
+                // that existing padding as spare units: the backing object's
+                // physical size is unchanged, and following small appends can
+                // transfer ownership without allocating/copying another array.
+                // Larger suffixes rarely fit the padding. Keep those on the
+                // exact-allocation path rather than adding owner checks to
+                // ordinary one-off concatenations (notably Splay payloads).
+                if right_length <= 4 {
+                    let capacity: i32 = (total + 7) & -8;
+                    if kind == 2 { capacity = (total + 3) & -4; }
+                    let output: anyref = fs_string_alloc(capacity, kind == 2);
+                    fs_string_write(output, 0, left, 0, left_length);
+                    fs_string_write(output, left_length, right, 0, right_length);
+                    let info: i32 = FS_STRING_OWNER;
+                    if kind == 0 { info = info | FS_STRING_ASCII; }
                     return String { data: output, info: info, length: total };
                 }
-                let wide_output: StringChars = [0; capacity];
-                fs_string_write(wide_output, 0, left, 0, left_length);
-                fs_string_write(wide_output, left_length, right, 0, right_length);
-                return String { data: wide_output, info: info, length: total };
+                let output: anyref = fs_string_alloc(total, kind == 2);
+                fs_string_write(output, 0, left, 0, left_length);
+                fs_string_write(output, left_length, right, 0, right_length);
+                return fs_string_wrap(output, total, kind == 0);
             }
-            let depth: i32 = left_depth;
+            if left_flat && right_length <= left_length {
+                // Appending: start an owned array with room to grow, so the
+                // next appends are in place and a run of them is linear.
+                // 50% spare capacity, 25% from 64 Ki units: a long-lived
+                // builder result wastes at most a quarter of its units, and a
+                // run of appends still copies O(n) units in all.
+                let spare: i32 = total >> 1;
+                if total >= 65536 { spare = total >> 2; }
+                let capacity: i32 = total + spare + 16;
+                if capacity < total { capacity = total; }
+                let grown: anyref = fs_string_alloc(capacity, kind == 2);
+                fs_string_write(grown, 0, left, 0, left_length);
+                fs_string_write(grown, left_length, right, 0, right_length);
+                let owner_info: i32 = FS_STRING_OWNER;
+                if kind == 0 { owner_info = owner_info | FS_STRING_ASCII; }
+                return String { data: grown, info: owner_info, length: total };
+            }
+            let depth: i32 = fs_text_depth(left);
+            let right_depth: i32 = fs_text_depth(right);
             if right_depth > depth { depth = right_depth; }
             depth += 1;
             let rope_info: i32 = depth << 2;
