@@ -1,0 +1,14 @@
+map and set: ["true:false","false:true","true:false","false:true"]
+own shadow: ["own:own","false:false"]
+own removed: "true:false"
+patched prototype: "patched 1:patched 2"
+subclass: ["sub true:sub false","true:false"]
+swapped prototype: "TypeError"
+date: [15,15]
+date own: "own date"
+regexp: ["/a/g","/b/"]
+error: ["Error: x","TypeError: y"]
+string wrapper: ["a","x"]
+number wrapper: ["2.0","3.0"]
+proxy: "trap:trap"
+typed array: [7,8]

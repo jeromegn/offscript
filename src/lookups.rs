@@ -1654,7 +1654,14 @@ local.get $object local.get $name local.get $site return_call $fs_read_named_pro
                      ;; fs_read_method_nonobject, out of this body.
                      local.get $target local.get $name local.get $site
                      return_call $fs_read_method_nonobject)
-                   local.tee $object struct.get $Object $value ref.is_null i32.eqz br_if $miss
+                   ;; A Map, Set, Date, RegExp or Error has ordinary named
+                   ;; properties (fs_plain_object_value), so the cell's
+                   ;; records apply to it as to a plain Object.
+                   local.tee $object struct.get $Object $value ref.is_null i32.eqz
+                   if
+                     local.get $object struct.get $Object $value call $fs_plain_object_value
+                     i32.eqz br_if $miss
+                   end
                    {dictionary}
                    {direct_holder}
                    (block $inherited
