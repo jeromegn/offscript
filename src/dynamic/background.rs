@@ -86,6 +86,8 @@ impl TierUpRequest {
         native: impl FnOnce(&wasmtime::Engine, &[u8], bool) -> Result<wasmtime::Module>,
     ) -> Result<CompiledTierUp> {
         crate::load_timings::mark("tier worker start");
+        let stats = tier_stats();
+        let started = stats.then(thread_cpu_ms);
         let unit = {
             let runtime = crate::units::runtime_metadata(self.variant, self.options)?;
             if let Some(reclaim) = reclaim {
@@ -94,8 +96,17 @@ impl TierUpRequest {
             runtime.compile_background_tier_up(&self.request, &self.ids)
         }?;
         crate::load_timings::mark("tier frontend done");
+        let frontend = started.map(|started| thread_cpu_ms() - started);
+        let (wasm, data, names) = (unit.wasm.len(), unit.data.len(), unit.names.len());
         let compiled = self.compile_native(unit, engine, native);
         crate::load_timings::mark("tier native done");
+        if let (Some(started), Some(frontend), Ok(compiled)) = (started, frontend, &compiled) {
+            eprintln!("ferroscript-tier-up-compile: {}", serde_json::json!({
+                "ticket": self.ticket.serial, "functions": self.ids.len(), "ids": self.ids,
+                "wasm": wasm, "data": data, "names": names, "text": compiled.module.text().len(),
+                "frontend_ms": frontend, "native_ms": thread_cpu_ms() - started - frontend,
+            }));
+        }
         compiled
     }
 
@@ -119,6 +130,23 @@ impl TierUpRequest {
             },
         })
     }
+}
+
+/// `FERROSCRIPT_TIER_STATS=1`: one line per tier-up compile and install.
+fn tier_stats() -> bool {
+    static STATS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *STATS.get_or_init(|| std::env::var_os("FERROSCRIPT_TIER_STATS").is_some())
+}
+
+/// This thread's CPU time, for the per-batch statistics.
+fn thread_cpu_ms() -> f64 {
+    #[cfg(target_os = "linux")]
+    {
+        let time = rustix::time::clock_gettime(rustix::time::ClockId::ThreadCPUTime);
+        time.tv_sec as f64 * 1000. + time.tv_nsec as f64 / 1_000_000.
+    }
+    #[cfg(not(target_os = "linux"))]
+    { 0. }
 }
 
 /// Opt in after `enable_dynamic`, before running page scripts. At most `limit`
@@ -467,11 +495,19 @@ pub fn install_tier_up<T: crate::embedding::Host>(
     }
     // Like synchronous lazy compilation, this only publishes future entries.
     // Active tier-0 register windows and suspended continuations are untouched.
+    let stats = tier_stats().then(thread_cpu_ms);
     let entry = link_tier_up_unit(&mut store, &compiled.unit, &compiled.module, base)?;
+    let linked = stats.map(|started| thread_cpu_ms() - started);
     let strict = global_i32(&mut store, runtime, RuntimeGlobal::StrictMode)?;
     let result = entry.call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]);
     set_global_i32(&mut store, runtime, RuntimeGlobal::StrictMode, strict as u32)?;
     result.map_err(|e| anyhow::anyhow!("{e:#}"))?;
+    if let (Some(started), Some(linked)) = (stats, linked) {
+        eprintln!("ferroscript-tier-up-install: {}", serde_json::json!({
+            "ticket": compiled.ticket.serial, "link_ms": linked, "run_ms": thread_cpu_ms() - started - linked,
+            "data": compiled.unit.data.len(), "names": compiled.unit.names.len(),
+        }));
+    }
     let state = store.data_mut().ferroscript_mut().dynamic.as_mut().unwrap();
     let queue = state.background.as_mut().unwrap();
     let at = queue
