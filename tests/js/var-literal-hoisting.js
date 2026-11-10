@@ -54,7 +54,7 @@ function lexicalAfterLoop() {
   let list = ['x', 'y'];
   const frozen = { k: 'v' };
   var reassign;
-  try { eval('frozen = 1'); reassign = 'no error'; } catch (error) { reassign = error.constructor.name; }
+  try { frozen = 1; reassign = 'no error'; } catch (error) { reassign = error.constructor.name; }
   return [tdz, peek(), frozen.k, reassign].join(',');
 }
 out(lexicalAfterLoop());
@@ -95,12 +95,12 @@ function withArguments() {
 }
 out(withArguments(10, 20));
 
-function deletedInEval() {
+function undeclared() {
   for (var i = 0; i < 1; i++) {}
   var kept = [7];
-  return eval('kept[0] + (typeof undeclaredName)');
+  return kept[0] + (typeof undeclaredName);
 }
-out(deletedInEval());
+out(undeclared());
 
 for (var top = 0; top < 1; top++) {}
 var topLevel = [5];

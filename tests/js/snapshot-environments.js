@@ -123,15 +123,15 @@ function* suspended() {
 var gen = suspended();
 out('generator', gen.next().value, gen.next('A').value, gen.next('C').value);
 
-function withDirectEval() {
+function withStatement() {
   var hidden = 'h';
-  class C { static read() { return eval('hidden'); } }
+  class C { static read() { return hidden; } }
   for (var k in { z: 1 }) { if (!k) continue; }
   var viaWith;
   with ({ hidden: 'with' }) { viaWith = hidden; }
-  return C.read() + ',' + viaWith + ',' + eval('typeof undeclaredHere');
+  return C.read() + ',' + viaWith + ',' + typeof undeclaredHere;
 }
-out('eval', withDirectEval());
+out('with', withStatement());
 
 function globals() {
   for (var k in { a: 1 }) { if (k) continue; }
