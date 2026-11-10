@@ -63,8 +63,68 @@ setting, so the RSS cost of each is known only from the GC heap sizes.
 ## Conclusion
 
 Sizing trades a few megabytes for a few tenths of a percent of run time,
-and the settings interact with growth in steps: none is worth landing. The
-time is in promoted garbage. A nursery that keeps a survivor for a second
-minor collection before promoting it would remove most full collections on
-the small heaps (app-vdom's 53 cost about 40 ms of its 73 ms), at the cost
-of a survivor space of about a quarter of the nursery.
+and the settings interact with growth in steps: none is worth landing.
+
+## Would an aging nursery help? (measured, not built)
+
+An aging nursery promotes an object at its second minor collection. It
+saves the objects that die between one and two nursery fills, and copies
+every other survivor twice.
+
+Promoted MB by nursery size, heap held at 184 MB so that only the nursery
+size varies:
+
+| Workload | 1 MiB | 2 MiB | 4 MiB | 8 MiB |
+| --- | ---: | ---: | ---: | ---: |
+| app-vdom | 58.8 | 56.7 | 42.3 | 28.3 |
+| app-objects | 46.4 | 43.7 | 42.2 | 27.8 |
+| app-functional | 40.5 | 36.5 | 25.6 | 19.0 |
+| app-templating | 39.3 | 40.9 | 37.9 | 34.0 |
+| octane-earley-boyer | 37.5 | 30.8 | 25.0 | 19.9 |
+| app-classes | 5.7 | 5.1 | 4.7 | 2.9 |
+| app-text | 22.2 | 19.9 | 12.7 | 6.4 |
+
+With P(N) the bytes promoted at nursery size N, aging at size N promotes
+about 2·P(2N) − P(N). At each workload's real nursery size (a quarter of
+its heap) that is 9% to 28% less for app-objects, app-templating,
+app-classes and app-vdom, 38% for earley-boyer, and 60% to 73% for
+app-functional and app-text: most promoted objects live for several
+megabytes of allocation, longer than one more nursery fill.
+
+Collection costs on main: a minor collection takes about 0.3 ns per byte it
+copies, a full one about 0.5 ns per live byte.
+
+| Workload | Minor | Full | Aging: full saved | Aging: second copies | Net |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| app-vdom | 27.1 ms | 44.6 ms | −12 ms | +19 ms | worse |
+| app-objects | 15.3 ms | 13.1 ms | −1 ms | +14 ms | worse |
+| octane-earley-boyer | 14.7 ms | 20.0 ms | −8 ms | +9 ms | even |
+| app-functional | 9.3 ms | 55.9 ms | −34 ms | +4 ms | −30 ms (3% of the run) |
+
+The last three columns are the model's estimates, not measurements. An
+aging nursery pays on app-functional and app-text and loses on the others,
+so it was not built.
+
+## Pauses
+
+Each pause, native units (`FERROSCRIPT_GC_LOG=2`):
+
+| Workload | Pauses | p50 | p99 | Longest | Over 8 ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| page load script (tiered) | 4 | 0.5 ms | 3.2 ms | 3.2 ms | 0 |
+| app-vdom | 226 | 0.2 ms | 1.0 ms | 1.1 ms | 0 |
+| app-functional | 364 | 0.01 ms | 1.6 ms | 1.9 ms | 0 |
+| app-eventloop | 153 | 0.04 ms | 0.6 ms | 0.7 ms | 0 |
+| octane-pdfjs | 231 | 0.02 ms | 1.7 ms | 1.8 ms | 0 |
+| app-json | 389 | 0.04 ms | 5.1 ms | 5.5 ms | 0 |
+| tooling-acorn | 51 | 0.7 ms | 9.9 ms | 9.9 ms | 1 |
+| tooling-babel-parser | 51 | 0.4 ms | 12.1 ms | 12.1 ms | 2 |
+| octane-typescript | 12 | 3.5 ms | 33.7 ms | 33.7 ms | 4 |
+| zoo-splay | 16 | 3.3 ms | 51.8 ms | 51.8 ms | 7 |
+
+Minor collections stay under 3.3 ms everywhere. A full collection pauses
+for 0.5 to 0.9 ms per megabyte alive, so only heaps with more than about
+10 MB alive pause for longer than 8 ms. `FERROSCRIPT_GC_INCREMENTAL=1`
+halves splay's longest pause (51.8 → 24.1 ms, GC time +18%) and does
+nothing for octane-typescript: its long pauses are the full collections a
+growing heap runs before each growth, which never mark incrementally.
