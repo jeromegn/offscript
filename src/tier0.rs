@@ -529,9 +529,12 @@ impl<'a> Emitter<'a, '_> {
     fn site_of(&self, id: &IdentifierReference<'a>) -> Site {
         if self.local(id).is_some() { return Site::Own; }
         let symbol = id.reference_id.get().and_then(|reference| self.scopes.get_reference(reference).symbol_id());
+        // The catalog numbers each scope's function: one lookup each, not a
+        // walk up the scope tree for every reference.
+        let owner = |scope: oxc_syntax::scope::ScopeId| self.field_captures.scopes.get(scope.index()).map(|fact| fact.function);
         match (symbol, self.function_scope_id) {
             (None, _) => Site::Capture,
-            (Some(symbol), Some(function)) if !self.scopes.scope_ancestors(self.scopes.symbol_scope_id(symbol)).any(|scope| scope == function) => Site::Capture,
+            (Some(symbol), Some(function)) if owner(self.scopes.symbol_scope_id(symbol)).is_none_or(|owner_of| Some(owner_of) != owner(function)) => Site::Capture,
             _ => Site::Inner,
         }
     }
@@ -578,11 +581,11 @@ impl<'a> Emitter<'a, '_> {
     fn finish_slots(&mut self) {
         let sites = std::mem::take(&mut self.body.slot_sites);
         if sites.is_empty() { return; }
-        let mut seen = FastSet::default();
-        let unique = self.body.scope_keys.iter().all(|&key| seen.insert(key));
+        let mut slots = FastMap::with_capacity_and_hasher(self.body.scope_keys.len(), Default::default());
+        let unique = self.body.scope_keys.iter().enumerate().all(|(slot, &key)| slots.insert(key, slot).is_none());
         for (at, index, write) in sites {
             let at = at as usize;
-            let slot = self.body.scope_keys.iter().position(|&key| key == index)
+            let slot = slots.get(&index).copied()
                 .filter(|&slot| unique && slot < 0xFFFF && !(write && self.body.binding_flags[slot] & 1 != 0));
             match slot {
                 Some(slot) => {
