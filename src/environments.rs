@@ -208,6 +208,10 @@ pub(crate) fn numbered(name: &str) -> bool {
             | "$fs_private_environment_at"
             | "$fs_install_private_environment"
             | "$fs_init_mapped_arguments"
+            // Implicit class constructors: a closure whose body reads no
+            // binding (oxc_native::eager_class_defaults).
+            | "$fs_tier0_default_base_function"
+            | "$fs_tier0_default_derived_function"
     )
 }
 
@@ -457,7 +461,13 @@ impl Walker<'_> {
             match instruction {
                 W::LocalGet(local) if self.scope_locals.contains(local) => {
                     self.gets += 1;
-                    if let Some(W::LocalSet(target) | W::LocalTee(target)) = list.get(at + 1)
+                    // A copy, possibly through a cast back to `(ref $Scope)`
+                    // (the frontend's nullable loop and class snapshots).
+                    let copy = match list.get(at + 1) {
+                        Some(cast) if scope_cast(cast) => list.get(at + 2),
+                        next => next,
+                    };
+                    if let Some(W::LocalSet(target) | W::LocalTee(target)) = copy
                         && self.scope_locals.contains(target)
                     {
                         self.known_gets += 1;
@@ -473,6 +483,12 @@ impl Walker<'_> {
                     let previous = at.checked_sub(1).map(|at| &list[at]);
                     match previous {
                         Some(W::LocalGet(source)) if self.scope_locals.contains(source) => {}
+                        Some(cast) if scope_cast(cast)
+                            && matches!(at.checked_sub(2).map(|at| &list[at]),
+                                Some(W::LocalGet(source)) if self.scope_locals.contains(source)) => {}
+                        // A snapshot released after its last restore: it
+                        // holds no environment until saved again.
+                        Some(W::RefNull(_)) if local != "$scope" => {}
                         // Assigned where the call is numbered.
                         Some(W::Call(name)) if name == "$new_scope" || name == "$extract_parent_scope" => {}
                         _ => self.fail(format!("scope written from {previous:?}")),
@@ -499,6 +515,7 @@ impl Walker<'_> {
                         if !safe_call(name) {
                             window = None;
                         }
+                        self.direct_child(&list, at, name, &scope);
                         if name.starts_with("$fs_with_")
                             || matches!(
                                 name.as_str(),
@@ -686,6 +703,28 @@ impl Walker<'_> {
                 _ => None,
             },
         }
+    }
+
+    /// A function body called directly with a scope as its `$parentScope`
+    /// (a class's static field initializer, `oxc_static_fields_call`): a
+    /// child created where the call is, as `$new_function` would make it.
+    fn direct_child(&mut self, list: &[W], at: usize, name: &str, scope: &Value) {
+        let Some(function) = self.module.get_function(name) else { return };
+        if !matches!(function.params.first(), Some((Some(param), _)) if param == "$parentScope") {
+            return;
+        }
+        let args = tarnik_ast::cursor::argument_slices_before(self.module, &list[..at], function.params.len());
+        let Some([W::LocalGet(local)]) = args.first().copied() else { return };
+        if args.len() != function.params.len() || !self.scope_locals.contains(local) {
+            return;
+        }
+        self.known_gets += 1;
+        if self.debug {
+            self.consumed.insert((list.as_ptr() as usize, at - args.iter().map(|arg| arg.len()).sum::<usize>()));
+        }
+        let value = self.value_of(local, scope);
+        let entry = self.children.entry(name.trim_start_matches('$').to_owned()).or_insert_with(bottom);
+        join(entry, &value);
     }
 
     fn note_unfamiliar(&mut self, list: &[W], at: usize, name: &str) {
@@ -904,21 +943,53 @@ impl Walker<'_> {
     }
 }
 
+/// `ref.cast (ref $Scope)` or `ref.as_non_null`: how a nullable snapshot
+/// local is restored into `$scope`.
+fn scope_cast(instruction: &W) -> bool {
+    match instruction {
+        W::RefAsNonNull => true,
+        W::RefCast(WasmType::Ref(name, tarnik_ast::Nullable::False)) => name == "$Scope",
+        _ => false,
+    }
+}
+
 /// Locals assigned the result of `fs_resolve_binding` or
 /// `fs_global_resolve_binding` (or a null reference lexical_locals left),
-/// anywhere in `list`.
+/// anywhere in `list`. A local that also saves `$scope` is a snapshot the
+/// frontend releases with a null, not a reference.
 fn reference_locals(list: &InstructionsListWrapped, found: &mut BTreeSet<String>) {
+    let mut nulled = BTreeSet::new();
+    let mut snapshots = BTreeSet::new();
+    reference_locals_in(list, found, &mut nulled, &mut snapshots);
+    found.extend(nulled.difference(&snapshots).cloned());
+}
+
+fn reference_locals_in(
+    list: &InstructionsListWrapped,
+    found: &mut BTreeSet<String>,
+    nulled: &mut BTreeSet<String>,
+    snapshots: &mut BTreeSet<String>,
+) {
     let list = list.borrow();
     for (at, instruction) in list.iter().enumerate() {
         if let W::LocalSet(local) = instruction
             && at > 0
-            && matches!(&list[at - 1], W::Call(name) if name == "$fs_resolve_binding" || name == "$fs_global_resolve_binding")
-                | matches!(&list[at - 1], W::RefNull(_))
         {
-            found.insert(local.to_string());
+            match &list[at - 1] {
+                W::Call(name) if name == "$fs_resolve_binding" || name == "$fs_global_resolve_binding" => {
+                    found.insert(local.to_string());
+                }
+                W::RefNull(_) => {
+                    nulled.insert(local.to_string());
+                }
+                W::LocalGet(source) if source == "$scope" => {
+                    snapshots.insert(local.to_string());
+                }
+                _ => {}
+            }
         }
         for nested in tarnik_ast::rewrite::nested_lists(instruction) {
-            reference_locals(&nested, found);
+            reference_locals_in(&nested, found, nulled, snapshots);
         }
     }
 }

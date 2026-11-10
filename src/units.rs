@@ -1865,6 +1865,7 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     digest.update(b" runtime-arrays-view-owner-v1\0");
     digest.update(b" generator-binding-locals-reverted-v1\0");
     digest.update(b" variable-slots-literal-declarations-v1\0");
+    digest.update(b" variable-slots-snapshot-environments-v1\0");
     digest.update(b" mapped-arguments-prologue-v5\0");
     digest.update(b" constructor-guard-cold-exit-v1\0");
     digest.update(b" constructor-site-eligibility-v1\0");
