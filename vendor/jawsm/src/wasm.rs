@@ -9039,6 +9039,7 @@ pub fn generate_module() -> WatModule {
             let iterator: anyref = get_iterator(source);
             let next_method: anyref = get_iterator_next_method(iterator);
             if fs_spread_array_bulk(target, iterator, next_method) { return; }
+            if fs_spread_collection_bulk(target, iterator, next_method) { return; }
             while 1 {
                 let value: anyref = fs_iterator_step(iterator, next_method);
                 if fs_iterator_step_done(value) { return; }
@@ -9068,6 +9069,41 @@ pub fn generate_module() -> WatModule {
             }
             record.target = null;
             fs_spread_array_copy(target, source);
+            return 1;
+        }
+
+        // The spread of a Map or Set iterator whose next is this realm's
+        // intrinsic: no code runs between its steps, so the table cannot
+        // change and its live entries bound what remains. The target grows
+        // once to that bound and is trimmed to what the cursor yields.
+        fn fs_spread_collection_bulk(target: Array, iterator: anyref, next_method: anyref) -> i32 {
+            if !ref_test!(iterator, Object) || !ref_test!(next_method, Function) { return 0; }
+            let state: anyref = (iterator as Object).value;
+            if !ref_test!(state, CollectionIteratorRecord) { return 0; }
+            let record: CollectionIteratorRecord = state as CollectionIteratorRecord;
+            let intrinsic: Nullable<Function> = global_map_iterator_next;
+            if (record.kind >> 2) != 0 { intrinsic = global_set_iterator_next; }
+            if ref_test!(intrinsic, null) { return 0; }
+            if !((next_method as Function) == (intrinsic as Function)) { return 0; }
+            let position: i32 = fs_collection_cursor_next(record);
+            if position < 0 { return 1; }
+            let start: i32 = target.length;
+            let bound: i32 = (record.table as CollectionTable).size;
+            let count: i32 = 0;
+            if bound <= 2147483647 - start {
+                array_set_length(target, start + bound);
+                let cells: AnyrefArray = fs_array_cells(target);
+                while position >= 0 && count < bound {
+                    cells[start + count] = fs_collection_step_value(record, position);
+                    count += 1;
+                    position = fs_collection_cursor_next(record);
+                }
+                if count < bound { array_set_length(target, start + count); }
+            }
+            while position >= 0 {
+                fs_spread_append(target, fs_collection_step_value(record, position));
+                position = fs_collection_cursor_next(record);
+            }
             return 1;
         }
 
@@ -30099,6 +30135,16 @@ pub fn generate_module() -> WatModule {
             if !ref_test!(next, Function) || ref_test!(global_array_iterator_next, null) { return new_boolean(0); }
             if !((next as Function) == (global_array_iterator_next as Function)) { return new_boolean(0); }
             let source: Array = iterable as Array;
+            // Size an empty table for the elements once instead of growing
+            // it through 3, 7, 15, ... entries, rehashing every key each
+            // time: the capacity growth would reach for distinct keys, at
+            // most twice what duplicates leave live.
+            let table: CollectionTable = state as CollectionTable;
+            if table.used == 0 && source.length > 3 {
+                let capacity: i32 = 3;
+                while capacity < source.length && capacity < 1073741823 { capacity = capacity * 2 + 1; }
+                fs_collection_rehash(owner as Object, table, capacity);
+            }
             let mut index: i32 = 0;
             while index < source.length {
                 let item: anyref = fs_array_iterator_value(source, index as f64);
