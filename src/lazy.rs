@@ -354,6 +354,11 @@ pub(crate) struct Function {
     /// `free.0`, `free.1` of them).
     pub free: (u32, u32),
     pub batch: u32,
+    /// Some enclosing scope can gain bindings at run time: an enclosing
+    /// function has a direct eval, or the function is inside `with`. Its
+    /// first-call emission then caches no capture site (src/tier0.rs
+    /// `cached_names`), since a name it reads may appear after the site ran.
+    pub dynamic_scope: bool,
 }
 
 /// Where a free name resolves from a closure's scope, as the binding
@@ -525,6 +530,7 @@ impl EncodedTables {
             enclosing_strict: flags & 8 != 0, strict: flags & 16 != 0,
             expected_arguments: word_at(bytes, 17)? as i32,
             free: (word_at(bytes, 21)?, word_at(bytes, 25)?), batch: word_at(bytes, 29)?,
+            dynamic_scope: flags & 128 != 0,
         })
     }
 }
@@ -1075,7 +1081,7 @@ fn encode_buffered(program: &Program, pooled: bool) -> Vec<u8> {
             LazyKind::DerivedConstructor => 67,
         };
         u32s(&mut out, &[candidate.script, candidate.start, candidate.end, candidate.start_unit]);
-        out.push(kind | (u8::from(candidate.global_name || candidate.initializers) << 2) | (u8::from(function.enclosing_strict) << 3) | (u8::from(function.strict) << 4));
+        out.push(kind | (u8::from(candidate.global_name || candidate.initializers) << 2) | (u8::from(function.enclosing_strict) << 3) | (u8::from(function.strict) << 4) | (u8::from(function.dynamic_scope) << 7));
         u32s(&mut out, &[function.expected_arguments as u32, function.free.0, function.free.1, function.batch]);
     }
     u32s(&mut out, &[program.all_free().len() as u32]);
@@ -1174,6 +1180,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<Program> {
             expected_arguments,
             free,
             batch,
+            dynamic_scope: flags & 128 != 0,
         });
     }
     let count = reader.u32()? as usize;
@@ -2075,6 +2082,7 @@ mod tests {
                 candidate: super::Candidate { script: 0, start, end, start_unit: start,
                     kind: jawsm::lazy::LazyKind::Declaration, global_name: true, initializers: false },
                 enclosing_strict: false, strict: false, expected_arguments: 0, free: (0, 0), batch: 0,
+                dynamic_scope: false,
             };
             start = end;
             function
