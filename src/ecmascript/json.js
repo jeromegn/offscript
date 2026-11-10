@@ -75,14 +75,10 @@ JSON.parse = (function () {
 })();
 JSON.stringify = (function () {
   var invoke = __es.invoke;
-  var arrayJoin = Array.prototype.join;
-  var stringSlice = String.prototype.slice, arrayIsArray = Array.isArray, objectKeys = Object.keys;
+  var stringSlice = String.prototype.slice, arrayIsArray = Array.isArray;
   var objectCreate = Object.create;
   var floor = Math.floor;
   var isBoxedString = __es.json_is_boxed_string, isBoxedNumber = __es.json_is_boxed_number;
-  var isRawJSONRecord = __es.json_is_raw_json;
-  var isBoxedBoolean = __es.json_is_boxed_boolean, isBoxedBigInt = __es.json_is_boxed_bigint;
-  var unboxBoolean = __es.json_unbox_boolean, unboxBigInt = __es.json_unbox_bigint;
   var toString = __es.to_string, toNumber = __es.to_number;
   var defineArrayDataProperty = __es.define_array_data_property;
   function append(list, value) { defineArrayDataProperty(list, list.length, value); }
@@ -95,12 +91,11 @@ JSON.stringify = (function () {
     if (length >= 9007199254740991) return 9007199254740991;
     return floor(length);
   }
-  var quote = __es.json_quote, stringifyPlain = __es.json_stringify;
-  var stringifyAt = __es.json_stringify_at, stringifyGeneral = __es.json_stringify_general;
+  var stringifyPlain = __es.json_stringify, stringifyGeneral = __es.json_stringify_general;
   return ({ stringify(value, replacer, space) {
   var propertyList = null, gap = '';
   if (typeof replacer === 'function') {
-    // The function is applied by encode, after toJSON, for every visited value.
+    // The runtime applies it, after toJSON, to every visited value.
   } else if (replacer !== undefined && replacer !== null && arrayIsArray(replacer)) {
     propertyList = [];
     // Small replacers avoid allocating a map. Once the list grows, a private
@@ -146,64 +141,11 @@ JSON.stringify = (function () {
     var plain = stringifyPlain(value, gap);
     if (plain !== null) return plain;
   }
-  // A replacer function: the runtime's general algorithm (docs/json.md).
-  if (typeof replacer === 'function') return stringifyGeneral({ '': value }, replacer, undefined, gap);
-  return serialize(value, undefined, propertyList, gap);
+  // Otherwise the runtime's general algorithm (docs/json.md), which also
+  // writes plain subtrees directly when there is no replacer or list.
+  return stringifyGeneral({ '': value }, typeof replacer === 'function' ? replacer : undefined,
+    propertyList === null ? undefined : propertyList, gap);
   }}).stringify;
-  function serialize(value, replacer, propertyList, gap) {
-  var stack = [], indent = '';
-  // Without a replacer, a container reached here (below a toJSON result,
-  // or beside one) whose own subtree is plain data is written by the
-  // runtime at this depth; it returns null, having done nothing
-  // observable, for anything that needs this algorithm.
-  var plainSubtrees = replacer === undefined && propertyList === null;
-  // The pieces of each array and object are joined, and each wrapper is a
-  // template literal: one exact allocation per piece (docs/strings.md).
-  function encode(holder, key) {
-    var v = holder[key];
-    if (v !== null && (typeof v === 'object' || typeof v === 'function' || typeof v === 'bigint')) {
-      var toJSON = v.toJSON;
-      if (typeof toJSON === 'function') v = invoke(toJSON, v, key);
-    }
-    if (typeof replacer === 'function') v = invoke(replacer, holder, key, v);
-    if (v !== null && typeof v === 'object') {
-      // JSON.rawJSON objects serialize as their raw text, unquoted.
-      if (isRawJSONRecord(v)) return v.rawJSON;
-      if (isBoxedString(v)) v = toString(v);
-      else if (isBoxedNumber(v)) v = toNumber(v);
-      else if (isBoxedBoolean(v)) v = unboxBoolean(v);
-      else if (isBoxedBigInt(v)) v = unboxBigInt(v);
-    }
-    if (v === null) return 'null';
-    if (plainSubtrees && typeof v === 'object' && stack.length < 128) {
-      var plain = stringifyAt(v, gap, stack.length);
-      if (plain !== null) return plain;
-    }
-    var type = typeof v;
-    if (type === 'string') return quote(v);
-    if (type === 'boolean') return v ? 'true' : 'false';
-    if (type === 'number') return v !== v || v === 1 / 0 || v === -1 / 0 ? 'null' : '' + (v === 0 ? 0 : v);
-    if (type === 'bigint') throw new TypeError('BigInt JSON');
-    if (type !== 'object') return undefined;
-    if (stack.length >= 128) throw new RangeError('JSON nesting limit');
-    for (var i = 0; i < stack.length; i++) if (stack[i] === v) throw new TypeError('Circular JSON');
-    append(stack, v); var result = [], item, stepback = indent;
-    indent += gap; var currentIndent = indent;
-    if (arrayIsArray(v)) {
-      var arrayLength = v.length;
-      if (!(typeof arrayLength === 'number' && arrayLength >= 0 && arrayLength <= 4294967295 && arrayLength === (arrayLength >>> 0))) arrayLength = toLength(arrayLength);
-      for (i = 0; i < arrayLength; i++) { item = encode(v, '' + i); append(result, item === undefined ? 'null' : item); }
-      stack.length--; indent = stepback;
-      return result.length && gap ? `[\n${currentIndent}${invoke(arrayJoin, result, ',\n' + currentIndent)}\n${stepback}]` : `[${invoke(arrayJoin, result, ',')}]`;
-    }
-    var keys = propertyList || objectKeys(v);
-    for (i = 0; i < keys.length; i++) { var k = keys[i]; item = encode(v, k); if (item !== undefined) append(result, `${quote(k)}${gap ? ': ' : ':'}${item}`); }
-    stack.length--; indent = stepback;
-    return result.length && gap ? `{\n${currentIndent}${invoke(arrayJoin, result, ',\n' + currentIndent)}\n${stepback}}` : `{${invoke(arrayJoin, result, ',')}}`;
-  }
-  var wrapper = { '': value };
-  return encode(wrapper, '');
-  }
 })();
 
 // rawJSON and isRawJSON. The rawJSON objects are branded in Wasm; the parser
