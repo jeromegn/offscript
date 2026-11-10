@@ -96,7 +96,7 @@ JSON.stringify = (function () {
     return floor(length);
   }
   var quote = __es.json_quote, stringifyPlain = __es.json_stringify;
-  var stringifyAt = __es.json_stringify_at;
+  var stringifyAt = __es.json_stringify_at, stringifyGeneral = __es.json_stringify_general;
   return ({ stringify(value, replacer, space) {
   var propertyList = null, gap = '';
   if (typeof replacer === 'function') {
@@ -146,7 +146,9 @@ JSON.stringify = (function () {
     var plain = stringifyPlain(value, gap);
     if (plain !== null) return plain;
   }
-  return serialize(value, typeof replacer === 'function' ? replacer : undefined, propertyList, gap);
+  // A replacer function: the runtime's general algorithm (docs/json.md).
+  if (typeof replacer === 'function') return stringifyGeneral({ '': value }, replacer, undefined, gap);
+  return serialize(value, undefined, propertyList, gap);
   }}).stringify;
   function serialize(value, replacer, propertyList, gap) {
   var stack = [], indent = '';

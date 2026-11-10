@@ -1,0 +1,73 @@
+{"a":1,"b":[10,{"c":"x"}],"d":{"e":null}}
+"":object:false "a":object:true "b":object:true "0":array:false "1":array:false "c":object:false "d":object:true "e":object:false
+true,,true
+{"b":{"replaced":true,"inner":["b"]},"c":[10,20,30]}
+[null,null,null]
+[{"x":1},{"x":1}]
+{"first":1,"third":"changed"}
+[1,2,"extra"]
+RangeError
+{"a":1}
+{"a":"{\"b\":1}[\n {\n  \"b\": 1\n }\n]","c":{"d":[2]}}
+[
+  {
+    "x": 1
+  },
+  "{\"y\":3}"
+]
+{"when":"STAMP@WHEN","list":["STAMP@0"]}
+{"d":"1970-01-01T00:00:00.000Z"}
+["1970-01-02T00:00:00.000Z"]
+{"big":"7n@big"}
+{"big":"7n@big"}
+TypeError
+TypeError
+{"big":"x"}
+[1.5,"w",false,42,"custom"]
+[42,"custom"]
+TypeError
+{"raw":1e1000}
+["x"]
+{"a":1,"b":2}
+get toJSON,ownKeys,get a,get b
+[1,2]
+{"p":[3]}
+{"a":1,"b":2}
+{"a":1,"b":2}
+acac
+TypeError
+TypeError
+TypeError
+{"x":{"s":1},"y":{"s":1}}
+{"b":1,"a":{"b":2,"c":3},"1":"one"}
+{
+   "a": [
+      1,
+      {
+         "b": 2
+      }
+   ],
+   "c": {},
+   "e": []
+}
+{
+	--x------"a": [
+	--x------	--x------1,
+	--x------	--x------{
+	--x------	--x------	--x------"b": 2
+	--x------	--x------}
+	--x------]
+}
+{
+é"a": []
+}
+{"café":"中文","q\"k":"line\nbreak "}
+[1,null,3]
+[1,"proto",3]
+[1,"proto",3]
+[1.5,0,null,null,1e+21,2e-7]
+"obj:"
+"obj:"
+{"a":1}
+{"a":{"x":1},"b":"late"}
+[{"x":1,"y":2},"fn",{},{}]

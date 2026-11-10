@@ -316,6 +316,13 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
             vec![T::Anyref, T::Anyref, T::Anyref],
             "local.get $a0 local.get $a1 local.get $a2 ref.cast (ref $Number) struct.get $Number $value i32.trunc_sat_f64_s call $fs_json_stringify_at",
         ),
+        // The general algorithm (replacer function, property list, toJSON,
+        // accessors, proxies), written natively (docs/json.md).
+        (
+            "json_stringify_general",
+            vec![T::Anyref, T::Anyref, T::Anyref, T::Anyref],
+            "local.get $a0 local.get $a1 local.get $a2 local.get $a3 call $fs_json_stringify_general",
+        ),
         (
             "json_is_boxed_string",
             vec![T::Anyref],
