@@ -664,10 +664,9 @@ fn run_module_preloaded(
                 crate::load_timings::mark(&format!("page {}", page + 1));
             }
             let code = result?;
-            if tiered || store.data().embedded.dynamic.as_ref().is_some_and(|state| state.is_tiered()) {
-                crate::dynamic::finish_tier_up(&mut store).map_err(|e| wasmtime::format_err!("{e:#}"))?;
-                crate::load_timings::mark("tier turn drained");
-            }
+            // No guest code runs on this store after its page has finished,
+            // so tier-up work still pending (an open coalescing window or a
+            // compile in flight) is dropped with the store, not compiled.
             ensure!(code == 0, "guest returned exit code {code}");
             // A page's scripts each report their own uncaught exception.
             if let Some(wasmtime::Extern::Global(failures)) =

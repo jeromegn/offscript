@@ -29,11 +29,59 @@ struct Pending {
     base: u32,
     batches: Vec<u32>,
     dispatched: bool,
+    /// The queue's crossing count when this batch opened, and its functions'
+    /// source bytes: the coalescing window (`Window`).
+    opened: u64,
+    bytes: usize,
+    opened_at: Option<std::time::Instant>,
+}
+
+/// When an open batch is dispatched (docs/tier-up-batching.md). Requests that
+/// become hot close together share one module, so the fixed per-module costs
+/// (about 4.5 ms of frontend, 2 KB of helper Wasm and 0.4 ms of linking) are
+/// paid once. A batch is dispatched once `crossings` more hot-entry crossings
+/// have happened since it opened, once it holds `functions` functions or
+/// `bytes` source bytes, or at the end of the turn. Installation only matters
+/// at a function entry, and a pending function crosses once every 256 of its
+/// entries, so the first function of a batch runs at most `crossings` times
+/// 256 more interpreted entries. Counting crossings rather than time keeps a
+/// deterministic run's batches reproducible.
+/// `FERROSCRIPT_TIER_BATCH_WINDOW`, `_FUNCTIONS` and `_BYTES` override the
+/// defaults (16, 32, 32 KiB); a window of 0 and one function per batch is
+/// the previous policy.
+#[derive(Clone, Copy)]
+struct Window {
+    crossings: u64,
+    functions: usize,
+    bytes: usize,
+}
+
+impl Window {
+    fn get() -> Self {
+        static WINDOW: std::sync::OnceLock<Window> = std::sync::OnceLock::new();
+        *WINDOW.get_or_init(|| {
+            let read = |name: &str, default: usize| std::env::var(name).ok()
+                .and_then(|value| value.parse::<usize>().ok()).unwrap_or(default);
+            Window {
+                crossings: read("FERROSCRIPT_TIER_BATCH_WINDOW", 16) as u64,
+                functions: read("FERROSCRIPT_TIER_BATCH_FUNCTIONS", 32).max(1),
+                bytes: read("FERROSCRIPT_TIER_BATCH_BYTES", 32 << 10).max(1),
+            }
+        })
+    }
+    fn full(&self, pending: &Pending) -> bool {
+        pending.batches.len() >= self.functions || pending.bytes >= self.bytes
+    }
+    fn ready(&self, pending: &Pending, crossings: u64) -> bool {
+        self.full(pending) || crossings.saturating_sub(pending.opened) >= self.crossings
+    }
 }
 
 pub(super) struct Queue {
     limit: usize,
     serial: u64,
+    /// Hot-entry crossings so far (new and pending functions alike).
+    crossings: u64,
     acknowledge: wasmtime::Func,
     pending: Vec<Pending>,
     totals: TierUpTotals,
@@ -186,6 +234,7 @@ pub fn enable_background_tier_up<T: crate::embedding::Host>(
         .background = Some(Queue {
         limit,
         serial: 0,
+        crossings: 0,
         acknowledge,
         pending: Vec::new(),
         totals: TierUpTotals::default(),
@@ -249,6 +298,10 @@ pub(super) fn enqueue<T: crate::embedding::Host>(
     let store_id = state.id;
     let queue = state.background.as_mut().unwrap();
     let acknowledge = queue.acknowledge;
+    queue.crossings += 1;
+    let window = Window::get();
+    let bytes: usize = program.batch(batch as usize).map_or(0, |ids| ids.iter()
+        .filter_map(|id| program.function_span(id as usize)).map(|(start, end)| (end - start) as usize).sum());
     // Coalesce queued requests from one namespace, bounded by the batch limit.
     let total: usize = queue
         .pending
@@ -265,9 +318,10 @@ pub(super) fn enqueue<T: crate::embedding::Host>(
         if let Some(pending) = queue
             .pending
             .iter_mut()
-            .find(|pending| pending.base == base && !pending.dispatched)
+            .find(|pending| pending.base == base && !pending.dispatched && !window.full(pending))
         {
             pending.batches.push(batch);
+            pending.bytes += bytes;
         } else {
             queue.serial += 1;
             queue.pending.push(Pending {
@@ -279,6 +333,9 @@ pub(super) fn enqueue<T: crate::embedding::Host>(
                 base,
                 batches: vec![batch],
                 dispatched: false,
+                opened: queue.crossings,
+                bytes,
+                opened_at: tier_stats().then(std::time::Instant::now),
             });
         }
     } else {
@@ -316,11 +373,18 @@ pub(super) fn enqueue<T: crate::embedding::Host>(
 pub fn take_tier_up_requests<T: crate::embedding::Host>(
     store: &mut impl wasmtime::AsContextMut<Data = T>,
 ) -> Result<Vec<TierUpRequest>> {
-    take_requests(store, usize::MAX)
+    take_requests(store, usize::MAX, true)
+}
+
+/// Whether a batch waiting in the coalescing window should be dispatched:
+/// all of them when `finish`, otherwise those whose window has closed.
+fn dispatchable(queue: &Queue, finish: bool) -> impl Fn(&Pending) -> bool + '_ {
+    let window = Window::get();
+    move |pending: &Pending| !pending.dispatched && (finish || window.ready(pending, queue.crossings))
 }
 
 fn take_requests<T: crate::embedding::Host>(
-    store: &mut impl wasmtime::AsContextMut<Data = T>, limit: usize,
+    store: &mut impl wasmtime::AsContextMut<Data = T>, limit: usize, finish: bool,
 ) -> Result<Vec<TierUpRequest>> {
     let mut store = store.as_context_mut();
     let started = store
@@ -339,7 +403,7 @@ fn take_requests<T: crate::embedding::Host>(
     if !state
         .background
         .as_ref()
-        .is_some_and(|q| q.pending.iter().any(|p| !p.dispatched))
+        .is_some_and(|q| q.pending.iter().any(dispatchable(q, finish)))
     {
         return Ok(Vec::new());
     }
@@ -355,7 +419,9 @@ fn take_requests<T: crate::embedding::Host>(
     let (data, host) = memory.data_and_store_mut(&mut store);
     let state = host.ferroscript_mut().dynamic.as_mut().unwrap();
     let mut requests = Vec::new();
-    for pending in state.background.as_mut().unwrap().pending.iter_mut().filter(|p| !p.dispatched).take(limit) {
+    let queue = state.background.as_mut().unwrap();
+    let ready: Vec<bool> = queue.pending.iter().map(dispatchable(queue, finish)).collect();
+    for (pending, _) in queue.pending.iter_mut().zip(ready).filter(|(_, ready)| *ready).take(limit) {
         let mut ids: Vec<u32> = pending
             .batches
             .iter()
@@ -489,6 +555,7 @@ pub fn install_tier_up<T: crate::embedding::Host>(
     ensure!(pending.dispatched, "tier-up was not dispatched");
     let runtime = state.runtime;
     let base = pending.base;
+    let opened_at = pending.opened_at;
     if !state.options.optimize_function_tables {
         ensure!(global_i32(&mut store, runtime, RuntimeGlobal::Tier0Top)? == 0,
             "unindexed tier-up installs between guest turns");
@@ -506,6 +573,7 @@ pub fn install_tier_up<T: crate::embedding::Host>(
         eprintln!("ferroscript-tier-up-install: {}", serde_json::json!({
             "ticket": compiled.ticket.serial, "link_ms": linked, "run_ms": thread_cpu_ms() - started - linked,
             "data": compiled.unit.data.len(), "names": compiled.unit.names.len(),
+            "since_open_ms": opened_at.map_or(0., |at| at.elapsed().as_secs_f64() * 1e3),
         }));
     }
     let state = store.data_mut().ferroscript_mut().dynamic.as_mut().unwrap();

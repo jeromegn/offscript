@@ -221,7 +221,7 @@ pub(super) fn dispatch<T: crate::embedding::Host>(
     let Some(mut workers) = take_workers(store) else {
         return Ok(());
     };
-    let result = dispatch_to(store, &mut workers);
+    let result = dispatch_to(store, &mut workers, false);
     put_workers(store, workers);
     result
 }
@@ -229,6 +229,7 @@ pub(super) fn dispatch<T: crate::embedding::Host>(
 fn dispatch_to<T: crate::embedding::Host>(
     store: &mut impl wasmtime::AsContextMut<Data = T>,
     workers: &mut Workers,
+    finish: bool,
 ) -> Result<()> {
     if workers
         .pool
@@ -250,14 +251,14 @@ fn dispatch_to<T: crate::embedding::Host>(
         .unwrap()
         .pending
         .iter()
-        .any(|p| !p.dispatched)
+        .any(super::dispatchable(store.as_context().data().ferroscript().dynamic.as_ref().unwrap().background.as_ref().unwrap(), finish))
     {
         return Ok(());
     }
     workers.start()?;
     let pool = workers.pool.as_mut().unwrap();
     // Snapshot only available slots; leave other namespaces coalescible.
-    for request in take_requests(store, workers.threads - pool.outstanding)? {
+    for request in take_requests(store, workers.threads - pool.outstanding, finish)? {
         let done = pool.done.clone();
         let ready = pool.ready.clone();
         let engine = workers.engine.clone();
@@ -343,7 +344,7 @@ fn poll<T: crate::embedding::Host>(
                     }
                 }
             }
-            dispatch_to(store, &mut workers)?;
+            dispatch_to(store, &mut workers, finish)?;
             if !finish
                 || workers
                     .pool

@@ -57,3 +57,47 @@ Fitting cost against Wasm size over batches under 60 KB:
 
 So for the typical one-function batch about 7 ms of the 10 ms it costs is
 per-module overhead: frontend 4.5 ms, Cranelift about 2 ms, linking 0.4 ms.
+
+## Part 2: batching
+
+A request opens a batch instead of being dispatched at once. Later requests
+of the same namespace join it until its window closes: 16 more hot-entry
+crossings (new requests and the polls of pending functions, once every 256
+of their entries), 32 functions or 32 KiB of source, or the end of the turn
+(`finish_tier_up`). Then it is compiled as one module and installed as
+before. Requests arriving while it compiles open the next batch. The window
+is counted in crossings, not time, so a deterministic run's batches are
+reproducible, and its cost is bounded: the first function of a batch runs
+at most 16 × 256 more interpreted entries, and the polls stop as soon as it
+is installed. `FERROSCRIPT_TIER_BATCH_WINDOW`, `_FUNCTIONS` and `_BYTES`
+override the defaults; `WINDOW=0 FUNCTIONS=1` is the previous policy.
+
+The CLI no longer drains pending tier-up work after a page's last turn
+(`host.rs`): nothing runs on that store afterwards, so that compile and its
+installation were pure cost.
+
+Window sweep, deterministic tier-up, whole-process instructions (no-batch
+row: window 0, one function per batch):
+
+| window | app-vdom ×2 | tooling-terser |
+| --- | ---: | ---: |
+| no batching | 3.85 G, 32 batches | 41.52 G, 370 batches |
+| 2 | 3.37 G, 20 | 31.86 G, 138 |
+| 4 | 3.19 G, 15 | 29.84 G, 92 |
+| 8 | 3.00 G, 11 | 28.38 G, 60 |
+| 16 | 2.86 G, 8 | 27.48 G, 41 |
+
+Non-deterministic bursts (guest-thread / worker CPU ms, N minus 0, minimum
+/ median of five, CPUs 9,10,25,26, end-of-turn drain removed in all rows):
+
+| burst | no batching | window 8 | window 16 | window 32 |
+| --- | ---: | ---: | ---: | ---: |
+| app-vdom 1 | 107 / 254 | 90 / 136 | 86 / 108 | 86 / 102 |
+| app-vdom 2 | 152 / 321 | 123 / 171 | 121 / 149 | 136 / 140 |
+| tooling-acorn 1 | 634 / 918 | 479 / 391 | 489 / 359 | 485 / 346 |
+| zoo-richards 15 | 95 / 150 | 51 / 65 | 52 / 64 | 51 / 65 |
+| app-objects 2 | 90 / 143 | 74 / 86 | 75 / 79 | 74 / 72 |
+| app-classes 2 | 56 / 121 | 63 / 107 | 58 / 94 | 61 / 97 |
+
+Guest time does not grow with the window (fewer, larger installations
+replace many small ones), and worker time keeps falling slowly past 16.
