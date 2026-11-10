@@ -273,3 +273,178 @@ requested).
 - app-text is dominated by the RegExp engine (37% of its instructions).
 - app-objects section 1 (named reads that miss on many shapes, 2.5 G behind
   V8) is inline-cache work, outside this lane.
+
+## Round 2 (from `5efd17bb`)
+
+Baselines are `5efd17bb` (round 1 merged with main's tier 0 capture
+slots, `c2dbd270`), with the same method, and the survey adds app-functional,
+app-json, app-mapset and app-classes.
+
+### Survey
+
+Instructions (G, N minus 0) at `5efd17bb`:
+
+| Workload | Ferroscript | V8 jitless | QuickJS |
+| --- | ---: | ---: | ---: |
+| app-objects | 11.549 | 5.700 | 13.557 |
+| app-vdom | 9.919 | 6.585 | 20.910 |
+| app-templating | 10.846 | 6.001 | 16.353 |
+| app-text | 10.194 | 7.146 | 18.897 |
+| app-functional | 16.255 | 9.986 | 28.464 |
+| app-json | 35.849 | 13.106 | 27.810 |
+| app-mapset | 15.213 | 5.523 | 26.328 |
+| app-classes | 11.923 | 8.017 | 14.225 |
+
+Top operations (share of the workload; per-operation instructions or, for
+JSON, per call on app-json's 1 MB document):
+
+| Workload | Operation | Share | Ferroscript | V8 jitless | QuickJS |
+| --- | --- | ---: | ---: | ---: | ---: |
+| app-json | `JSON.stringify(parsed, replacer)` | 38.6% | 692 M | 112 M | 358 M |
+| app-json | `JSON.parse(text, reviver)` | 32.7% | 587 M | 370 M | 375 M |
+| app-json | `JSON.stringify(data)` (a `toJSON` per record) | 14.9% | 266 M | 45 M | 261 M |
+| app-json | `JSON.parse(text)` | 6.4% | 114 M | 64 M | 163 M |
+| app-mapset | Map/Set methods and iterators | 26% | LRU eviction 8,406; `map.set/get` 2,198 | 2,625; 687 | 7,532; 1,649 |
+| app-mapset | closure variable reads (`get_variable`, not a built-in) | 14.4% | | | |
+| app-functional | array spread `[...a, x]` (8) / `f(...args)` | 18.2% | 5,452 / 3,300 | 709 / 308 | 6,809 / 5,063 |
+| app-functional | `[...new Set(a)]` (8) | | 15,379 | 1,912 | 18,322 |
+| app-functional | `sort`, `reduce`, `map` with callbacks | 8% | sort of 8: 7,449; map of 4: 2,466 | 6,451; 1,337 | 21,098; 8,844 |
+| app-text | `re.exec` match arrays | 18.6% | 3,134 | 1,612 | 3,050 |
+| app-text, app-objects | computed-key store into a dictionary | 9-15% | `dict['k' + n] = i` 2,680; `freq[w]` 2,157 | 830; 780 | 1,720; 1,905 |
+| app-vdom, app-objects | for-in copying into `{}` (5 keys) | | 9,272 | 2,356 | 15,747 |
+| all | short `s + s2` | | 839 | 155 | 506 |
+
+JSON is the widest gap: V8 runs `stringify` with a replacer function, and
+`parse` with a reviver, natively, while Ferroscript runs both in the
+`json.js` prelude (native writing covers only plain subtrees).
+
+### Changes
+
+1. **Array spread appends in one resize (`6f2d59fe`).** When `[...a]`'s
+   iterator is the Array's own values iterator with the intrinsic `next`
+   and its holes read as undefined without running code
+   (`fs_array_plain_hole_safe`), no code can run between steps and the
+   length cannot change, so all values are appended with one resize
+   (holes as undefined, numeric storage boxed).
+   `[...a, x]` (8) 5,452 -> 2,090, `[...a, ...b]` 6,624 -> 3,553,
+   `f(...args)` 3,300 -> 2,250. app-functional -8.0%.
+2. **RegExp match arrays get their final shape at once (`b4ae70c9`).** The
+   shape that defining index, input and groups reaches from an empty map
+   is always the same; the first match array records it and later ones
+   (without the d flag) get it with a three-slot values array. `exec`
+   3,134 -> 2,844, two-group `exec` 4,504 -> 4,153, `match` 5,204 -> 4,854.
+3. **Dictionary stores replace an existing property in place
+   (`c8d5878c`).** An existing writable data property of a plain,
+   non-global entries-form map is found with `fs_dictionary_index` and
+   updated in its record, instead of through `get_own_property`'s general
+   dispatch. `dict['k' + n] = i` 2,680 -> 2,353, `freq[w]` 2,157 -> 1,829.
+4. **Map and Set cursors skip the deleted prefix (`f5a03836`).** A
+   collection table records the position before which every entry is
+   deleted (advanced when its first live entry is removed, reset when the
+   table is rebuilt or cleared), and a cursor starts there: queues and LRU
+   caches no longer make every new iterator skip all past evictions. LRU
+   eviction (200 entries) 8,406 -> 3,174, a Set used as a queue 7,142 ->
+   3,963. app-mapset -8.4%.
+
+### Workloads
+
+Instructions (G), `5efd17bb` against `f5a03836`:
+
+| Workload | Before | After | Change |
+| --- | ---: | ---: | ---: |
+| app-objects | 11.549 | 11.535 | -0.1% |
+| app-vdom | 9.919 | 9.919 | 0.0% |
+| app-templating | 10.846 | 10.846 | 0.0% |
+| app-text | 10.194 | 9.885 | -3.0% |
+| app-functional | 16.255 | 14.963 | -7.9% |
+| app-json | 35.849 | 35.849 | 0.0% |
+| app-mapset | 15.213 | 13.706 | -9.9% |
+| app-classes | 11.923 | 11.924 | 0.0% |
+| zoo-richards | 7.809 | 7.809 | 0.0% |
+| tooling-acorn | 12.201 | 12.201 | 0.0% |
+
+Cycles (G), two alternating runs on CPU 14 of a quiet host:
+
+| Workload | Before | After | Change |
+| --- | ---: | ---: | ---: |
+| app-objects | 2.70 / 2.72 | 2.67 / 2.67 | -1.5% |
+| app-vdom | 2.46 / 2.46 | 2.41 / 2.42 | -1.9% |
+| app-templating | 3.09 / 3.09 | 3.08 / 3.05 | -0.7% |
+| app-text | 2.64 / 2.63 | 2.47 / 2.43 | -7.0% |
+| app-functional | 4.12 / 4.07 | 3.85 / 3.80 | -6.6% |
+| app-json | 9.23 / 9.21 | 9.17 / 9.25 | 0% |
+| app-mapset | 3.57 / 3.59 | 3.20 / 3.25 | -9.9% |
+| app-classes | 2.96 / 2.97 | 2.93 / 2.93 | -1.1% |
+| zoo-richards | 1.95 / 1.97 | 1.93 / 1.96 | 0% |
+| tooling-acorn | 3.57 / 3.55 | 3.57 / 3.59 | 0% (noise) |
+
+### Checks
+
+At `f5a03836`: `FERROSCRIPT_JS_VARIANTS=default,unoptimized` js_regressions
+1,356 passed, 0 failed; `--lib` 477 passed, 0 failed, 22 ignored;
+`tier0_js_corpus` (threshold 2, both variants, encode check) 1,356 cases,
+failures=0; `tier0_independent_js_corpus` (threshold inf) 1,356 cases, 0
+regressions. `tier0_js_corpus` also ran at `b4ae70c9` (after the two RegExp
+and spread commits): 1,352 cases, failures=0.
+
+Runtime size: the script runtime's Wasm 1,628,306 -> 1,629,486 bytes
+(+0.07%), its `.cwasm` 12,250,624 -> 12,255,032 bytes (+0.04%).
+
+### Peak memory
+
+`FERROSCRIPT_TIMINGS=1`, warm caches, peak RSS of the `run` phase (MiB) and
+the collector's peak post-collection occupancy (KiB), identical over two
+runs:
+
+| Workload | `7884bcd2` | Round 1 head `52be5e3a` | `5efd17bb` | `f5a03836` |
+| --- | ---: | ---: | ---: | ---: |
+| app-objects | 27 / 3,639 | 27 / 4,783 | 30 / 4,783 | 30 / 4,783 |
+| app-vdom | 26 / 3,633 | 26 / 3,773 | 30 / 3,773 | 30 / 3,773 |
+| app-templating | 28 / 4,033 | | 31 / 3,996 | 31 / 3,996 |
+| app-text | 30 / 5,518 | | 29 / 2,714 | 29 / 2,714 |
+| app-functional | 29 / 4,305 | 31 / 6,298 | 35 / 6,298 | 35 / 6,196 |
+| app-json | 67 / 41,178 | | 69-70 / 41,979 | 69-70 / 41,979 |
+| app-mapset | 30 / 5,801 | | 33 / 5,748 | 33 / 5,748 |
+| app-classes | 22-23 / 2,264 | 23 / 2,225 | 26 / 2,225 | 26 / 2,225 |
+
+Round 2 changes neither number. Round 1's commits leave peak RSS within
+1 MiB through change 6; change 7 (string + int32) raises app-functional's
+by 2 MiB and the peak post-collection occupancy of app-objects (+1.2 MB) and
+app-functional (+2.0 MB), while the last post-collection occupancy falls
+(app-objects 853 -> 807 KB, app-functional 3,275 -> 3,225 KB) with fewer
+collections (full 31 -> 30 and 41 -> 17, minor 184 -> 142 and 302 -> 243):
+fewer temporary strings move the collections, so the peak sample falls
+at a fuller moment; nothing is retained longer. The +3 to +4 MiB from
+`52be5e3a` to `5efd17bb` appear in every workload, including ones round 1
+did not change (app-classes), and come with main's merge, not this lane.
+
+### Tried and not kept
+
+- **One piece buffer for the JSON serializer.** Writing every piece of the
+  text into one array joined at the end, instead of a template per member
+  and a join per container, made app-json 18% slower: each piece costs an
+  `__es` call (`define_array_data_property`), more than the copies it
+  saved. The lever is a native serializer for replacer functions and
+  `toJSON`, as V8 has.
+- **Comparing String keys directly in Map/Set lookups** (length and
+  `fs_string_equals` instead of `strict_equal`): `map.set/get` with 64 keys
+  2,198 -> 1,964, but `new Set(['a', ...])` (literal keys) +518 and
+  `set.has` of a fresh string +126.
+
+### Left for later
+
+- JSON: native `stringify` with a replacer function and with `toJSON`, and
+  native `parse` with a reviver (the largest gap in the survey: app-json
+  is 2.7x V8 and behind QuickJS).
+- Closure variable reads in app-mapset (`get_variable`, 14%) are scope
+  lookups, a compiler matter.
+- `new Set(array)` (11,371 against 1,550) and Set spread (4,098 against
+  369): the per-add hashing, linear scans of small tables through
+  `strict_equal`, and table growth from 3 entries.
+- Spread still allocates its iterator and looks up `Symbol.iterator` and
+  `next` (2,090 against 709); call spread copies through a builder array.
+- for-in copying into `{}` (9,272): each new key resolves its name, checks
+  the prototype chain through `fs_set_named_after_own_miss` and
+  transitions.
+- Out of scope here: inline zeroing of small fresh arrays (Wasmtime), the
+  RegExp engine, named reads on mixed shapes.
