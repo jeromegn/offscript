@@ -37621,6 +37621,13 @@ pub fn generate_module() -> WatModule {
             return x_length - y_length;
         }
 
+        fn fs_both_strings(x: anyref, y: anyref) -> i32 {
+            if ref_test!(x, String) || ref_test!(x, StaticString) {
+                return ref_test!(y, String) || ref_test!(y, StaticString);
+            }
+            return 0;
+        }
+
         // https://262.ecma-international.org/13.0/#sec-islessthan
         fn IsLessThan(x: anyref, y: anyref, left_first: i32) -> i32 {
             if ref_test!(x, Number) && ref_test!(y, Number) {
@@ -37789,6 +37796,12 @@ pub fn generate_module() -> WatModule {
             if ref_test!(arg1, Number) && ref_test!(arg2, Number) {
                 return ((arg1 as Number).value <= (arg2 as Number).value) as i31ref;
             }
+            // Two strings: ToPrimitive returns each as it is, and the
+            // comparison is of their code units.
+            if fs_both_strings(arg1, arg2) {
+                let ordered: i32 = fs_text_compare(arg1, arg2) <= 0;
+                return ordered as i31ref;
+            }
             let result: i32 = IsLessThan(arg2, arg1, 0) == 0;
             return result as i31ref;
         }
@@ -37803,6 +37816,12 @@ pub fn generate_module() -> WatModule {
             if ref_test!(arg1, Number) && ref_test!(arg2, Number) {
                 return ((arg1 as Number).value < (arg2 as Number).value) as i31ref;
             }
+            // Two strings: ToPrimitive returns each as it is, and the
+            // comparison is of their code units.
+            if fs_both_strings(arg1, arg2) {
+                let ordered: i32 = fs_text_compare(arg1, arg2) < 0;
+                return ordered as i31ref;
+            }
             let result: i32 = IsLessThan(arg1, arg2, 1) == 1;
             return result as i31ref;
         }
@@ -37815,6 +37834,12 @@ pub fn generate_module() -> WatModule {
             if ref_test!(arg1, Number) && ref_test!(arg2, Number) {
                 return ((arg1 as Number).value > (arg2 as Number).value) as i31ref;
             }
+            // Two strings: ToPrimitive returns each as it is, and the
+            // comparison is of their code units.
+            if fs_both_strings(arg1, arg2) {
+                let ordered: i32 = fs_text_compare(arg1, arg2) > 0;
+                return ordered as i31ref;
+            }
             let result: i32 = IsLessThan(arg2, arg1, 0) == 1;
             return result as i31ref;
         }
@@ -37826,6 +37851,12 @@ pub fn generate_module() -> WatModule {
             }
             if ref_test!(arg1, Number) && ref_test!(arg2, Number) {
                 return ((arg1 as Number).value >= (arg2 as Number).value) as i31ref;
+            }
+            // Two strings: ToPrimitive returns each as it is, and the
+            // comparison is of their code units.
+            if fs_both_strings(arg1, arg2) {
+                let ordered: i32 = fs_text_compare(arg1, arg2) >= 0;
+                return ordered as i31ref;
             }
             let result: i32 = IsLessThan(arg1, arg2, 1) == 0;
             return result as i31ref;
