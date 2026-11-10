@@ -25024,8 +25024,8 @@ pub fn generate_module() -> WatModule {
         // subtree is plain data is written here. A cycle through json.js's
         // levels returns to the value within this subtree, which takes the
         // general path (null) as every other cycle does.
-        fn fs_json_stringify_at(value: anyref, gap: anyref, depth: i32) -> anyref {
-            fs_json_base = depth;
+        // fs_json_protos for the intrinsic prototypes as they are now.
+        fn fs_json_compute_protos() {
             let protos: i32 = 0;
             if !ref_test!(global_object_prototype, null) {
                 let object_prototype: Object = global_object_prototype as Object;
@@ -25041,6 +25041,11 @@ pub fn generate_module() -> WatModule {
                 if !fs_json_chain_has_tojson(global_function_prototype) { protos = protos | 4; }
             }
             fs_json_protos = protos;
+        }
+
+        fn fs_json_stringify_at(value: anyref, gap: anyref, depth: i32) -> anyref {
+            fs_json_base = depth;
+            fs_json_compute_protos();
             fs_json_gap = gap;
             fs_json_gap_length = fs_regex_string_length(gap);
             fs_json_out_bytes = [0; 128];
@@ -25059,8 +25064,15 @@ pub fn generate_module() -> WatModule {
                 let bail: i31ref = 2 as i31ref;
                 return bail;
             }
+            let result: String = fs_json_take_output();
+            fs_json_stringify_release();
+            return result;
+        }
+
+        // The output buffer's text as a String, copied to exact storage when
+        // it would waste more than a quarter of its capacity.
+        fn fs_json_take_output() -> String {
             let length: i32 = fs_json_out_length;
-            let result: String = create_empty_string();
             if fs_json_out_wide {
                 let chars: StringChars = fs_json_out_chars;
                 if length < fs_json_out_capacity - (fs_json_out_capacity >> 2) {
@@ -25068,16 +25080,370 @@ pub fn generate_module() -> WatModule {
                     array_copy(StringChars, StringChars, exact_chars, 0, chars, 0, length);
                     chars = exact_chars;
                 }
-                result = String { data: chars, info: 0, length: length };
-            } else {
-                let bytes: StringBytes = fs_json_out_bytes;
-                if length < fs_json_out_capacity - (fs_json_out_capacity >> 2) {
-                    let exact: StringBytes = [0; length];
-                    array_copy(StringBytes, StringBytes, exact, 0, bytes, 0, length);
-                    bytes = exact;
-                }
-                result = fs_string_wrap(bytes, length, fs_json_out_ascii);
+                return String { data: chars, info: 0, length: length };
             }
+            let bytes: StringBytes = fs_json_out_bytes;
+            if length < fs_json_out_capacity - (fs_json_out_capacity >> 2) {
+                let exact: StringBytes = [0; length];
+                array_copy(StringBytes, StringBytes, exact, 0, bytes, 0, length);
+                bytes = exact;
+            }
+            return fs_string_wrap(bytes, length, fs_json_out_ascii);
+        }
+
+        // ---- JSON.stringify's general algorithm (docs/json.md) ----
+        //
+        // SerializeJSONProperty, -Object and -Array for a call with a
+        // replacer function, a property list, or values the plain writer
+        // leaves (toJSON, accessors, proxies, wrappers, rawJSON, cycles),
+        // into the plain writer's output buffer. Containers that are plain
+        // data below a value without a replacer or list are written by
+        // fs_json_write, as stringifyAt did for json.js. The objects being
+        // serialized are fs_json_stack[0 .. depth), so fs_json_write's cycle
+        // test sees them too.
+        //
+        // Guest code (getters, proxy traps, toJSON, the replacer, valueOf
+        // and toString of wrappers) runs through fs_json_guest, which sets
+        // the writer's globals aside for the call: it may call
+        // JSON.stringify or JSON.parse, which reuse them.
+        fn fs_json_guest(op: i32, a: anyref, b: anyref, c: anyref) -> anyref {
+            let bytes: StringBytes = fs_json_out_bytes;
+            let chars: StringChars = fs_json_out_chars;
+            let wide: i32 = fs_json_out_wide;
+            let length: i32 = fs_json_out_length;
+            let capacity: i32 = fs_json_out_capacity;
+            let ascii: i32 = fs_json_out_ascii;
+            let gap: anyref = fs_json_gap;
+            let gap_length: i32 = fs_json_gap_length;
+            let stack: AnyrefArray = fs_json_stack;
+            let base: i32 = fs_json_base;
+            let top: i32 = fs_json_top;
+            let high: i32 = fs_json_high;
+            let track: i32 = fs_json_track;
+            fs_json_stack = fs_empty_array_elements;
+            let result: anyref = null;
+            try {
+                if op == 0 { result = get_property_or_array_value(a, b); }
+                else if op == 1 { result = call_function(a, b, c as JSArgs, null); }
+                else if op == 2 { result = ToNumber(a); }
+                else if op == 3 { result = ToString(a); }
+                else if op == 4 { result = get_own_enumerable_property_names(a); }
+                else { result = LengthOfArrayLike(a); }
+            } catch(JSException, error: anyref) {
+                fs_json_out_bytes = bytes; fs_json_out_chars = chars; fs_json_out_wide = wide;
+                fs_json_out_length = length; fs_json_out_capacity = capacity; fs_json_out_ascii = ascii;
+                fs_json_gap = gap; fs_json_gap_length = gap_length; fs_json_stack = stack;
+                fs_json_base = base; fs_json_top = top; fs_json_high = high; fs_json_track = track;
+                throw!(JSException, error);
+            }
+            fs_json_out_bytes = bytes; fs_json_out_chars = chars; fs_json_out_wide = wide;
+            fs_json_out_length = length; fs_json_out_capacity = capacity; fs_json_out_ascii = ascii;
+            fs_json_gap = gap; fs_json_gap_length = gap_length; fs_json_stack = stack;
+            fs_json_base = base; fs_json_top = top; fs_json_high = high; fs_json_track = track;
+            // The call may have given a prototype a toJSON: recompute
+            // fs_json_protos before its next use.
+            fs_json_protos_stale = 1;
+            return result;
+        }
+
+        static mut fs_json_protos_stale: i32 = 0;
+
+        fn fs_json_fresh_protos() {
+            if fs_json_protos_stale { fs_json_compute_protos(); fs_json_protos_stale = 0; }
+        }
+
+        // holder[key], or holder[index] for an array element (key null):
+        // own data properties of plain Objects and dense elements directly.
+        fn fs_json_general_get(holder: anyref, key: anyref, index: i32) -> anyref {
+            if ref_test!(key, null) {
+                if ref_test!(holder, Array) {
+                    let array: Array = holder as Array;
+                    if index < array.length && ref_test!(array.properties, null) {
+                        let item: anyref = fs_array_cell(array, index);
+                        if !is_empty(item) { return item; }
+                        if fs_array_plain_hole_safe(array) { return null; }
+                    }
+                }
+                return fs_json_guest(0, holder, new_number(index as f64), null);
+            }
+            if ref_test!(holder, Object) {
+                let object: Object = holder as Object;
+                if ref_test!(object.value, null) {
+                    let map: PropertyMap = object;
+                    let name: i32 = fs_string_key_offset(key);
+                    if name > 0 {
+                        if !ref_test!(map.shape, null) {
+                            let slot: i32 = fs_compact_slot(map, name);
+                            if slot >= 0 {
+                                let values: PropertyValuesArray = map.values;
+                                let found: anyref = values[slot];
+                                if !ref_test!(found, AccessorMethod) { return found; }
+                            }
+                        } else if !fs_is_global_property_map(map) {
+                            let at: i32 = fs_dictionary_index(map, name);
+                            if at >= 0 {
+                                let entries: PropertyEntriesArray = map.entries;
+                                let property: Property = entries[at] as Property;
+                                if !ref_test!(property.value, AccessorMethod) && (property.flags & 24) == 0 { return property.value; }
+                            }
+                        }
+                    }
+                }
+            }
+            return fs_json_guest(0, holder, key, null);
+        }
+
+        // Whether GetV(value, "toJSON") may find something or run code; 0
+        // for plain Objects and Arrays whose own maps and chains lack it.
+        fn fs_json_general_may_have_tojson(value: anyref) -> i32 {
+            fs_json_fresh_protos();
+            if ref_test!(value, Object) {
+                let object: Object = value as Object;
+                if !ref_test!(object.value, null) { return 1; }
+                if fs_json_map_has(object, data!("toJSON")) { return 1; }
+                return !fs_json_proto_clean(object.own_prototype);
+            }
+            if ref_test!(value, Array) {
+                let array: Array = value as Array;
+                if !ref_test!(array.properties, null) {
+                    if fs_json_map_has(array.properties as PropertyMap, data!("toJSON")) { return 1; }
+                }
+                return !fs_json_proto_clean(array.own_prototype);
+            }
+            return 1;
+        }
+
+        fn fs_json_general_key(key: anyref, index: i32) -> anyref {
+            if ref_test!(key, null) { return fs_integer_string(index); }
+            return key;
+        }
+
+        fn fs_json_put_raw(text: anyref) {
+            let length: i32 = fs_regex_string_length(text);
+            let i: i32 = 0;
+            while i < length {
+                let unit: i32 = fs_regex_string_code(text, i);
+                if unit < 128 { fs_json_put(unit); } else { fs_json_put_unit(unit); }
+                i += 1;
+            }
+        }
+
+        fn fs_json_put_null() {
+            fs_json_put(110); fs_json_put(117); fs_json_put(108); fs_json_put(108);
+        }
+
+        // SerializeJSONProperty(state, key, holder): 1 when something was
+        // written, 0 for undefined. `key` is the property key, or null for
+        // the array element at `index` (its key string is made only for a
+        // toJSON or replacer call).
+        // Whether `value` is a JSON.rawJSON object. Its brand type is
+        // declared with the JSON natives (src/ecmascript/mod.rs), which
+        // replace this body.
+        fn fs_json_is_raw_json(value: anyref) -> i32 {
+            return 0;
+        }
+
+        // A JS null (2), true (1) or false (0), else -1 (undefined included).
+        fn fs_json_immediate(value: anyref) -> i32 {
+            if ref_test!(value, null) { return -1; }
+            if ref_test!(value, i31ref) { return (value as i31ref) as i32; }
+            return -1;
+        }
+
+        fn fs_json_general_property(holder: anyref, key: anyref, index: i32, depth: i32, replacer: anyref, list: anyref) -> i32 {
+            let value: anyref = fs_json_general_get(holder, key, index);
+            let kind: i32 = fs_typeof_kind(value);
+            let js_null: i32 = fs_json_immediate(value) == 2;
+            if !js_null && (kind == 1 || kind == 5 || kind == 7) {
+                if fs_json_general_may_have_tojson(value) {
+                    let to_json: anyref = fs_json_guest(0, value, new_static_string(data!("toJSON"), 6), null);
+                    if fs_typeof_is(to_json, 5) {
+                        key = fs_json_general_key(key, index);
+                        value = fs_json_guest(1, to_json, value, create_arguments_1(key));
+                    }
+                }
+            }
+            if !ref_test!(replacer, null) {
+                key = fs_json_general_key(key, index);
+                value = fs_json_guest(1, replacer, holder, create_arguments_2(key, value));
+            }
+            kind = fs_typeof_kind(value);
+            js_null = fs_json_immediate(value) == 2;
+            if !js_null && kind == 1 && ref_test!(value, Object) {
+                let inner: anyref = (value as Object).value;
+                if fs_json_is_raw_json(value) {
+                    fs_json_put_raw(fs_json_guest(0, value, new_static_string(data!("rawJSON"), 7), null));
+                    return 1;
+                }
+                if ref_test!(inner, String) || ref_test!(inner, StaticString) { value = fs_json_guest(3, value, null, null); }
+                else if ref_test!(inner, Number) { value = fs_json_guest(2, value, null, null); }
+                else if is_boolean(inner) { value = inner; }
+                else if ref_test!(inner, BigInt) { value = inner; }
+                kind = fs_typeof_kind(value);
+            }
+            if fs_json_immediate(value) == 2 { fs_json_put_null(); return 1; }
+            if kind == 4 { fs_json_put_string(value); return 1; }
+            if kind == 2 {
+                if fs_json_immediate(value) == 1 { fs_json_put(116); fs_json_put(114); fs_json_put(117); fs_json_put(101); }
+                else { fs_json_put(102); fs_json_put(97); fs_json_put(108); fs_json_put(115); fs_json_put(101); }
+                return 1;
+            }
+            if kind == 3 { fs_json_put_f64((value as Number).value); return 1; }
+            if kind == 7 {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("BigInt JSON")));
+            }
+            if kind != 1 { return 0; }
+            if ref_test!(replacer, null) && ref_test!(list, null) && depth < 128 {
+                // Plain data below here: the plain writer, from this depth.
+                let mark: i32 = fs_json_out_length;
+                let ascii: i32 = fs_json_out_ascii;
+                let top: i32 = fs_json_top;
+                fs_json_fresh_protos();
+                let status: i32 = fs_json_write(value, depth);
+                if status == 1 { return 1; }
+                fs_json_out_length = mark;
+                fs_json_out_ascii = ascii;
+                fs_json_top = top;
+            }
+            if depth >= 128 {
+                throw!(JSException, create_error(data!("RangeError"), create_string_from_array("JSON nesting limit")));
+            }
+            if len!(fs_json_stack) <= depth {
+                let grown: AnyrefArray = [null; 128];
+                array_copy(AnyrefArray, AnyrefArray, grown, 0, fs_json_stack, 0, len!(fs_json_stack));
+                fs_json_stack = grown;
+            }
+            let stack: AnyrefArray = fs_json_stack;
+            let level: i32 = 0;
+            while level < depth {
+                if is_true(strict_equal(stack[level], value)) {
+                    throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Circular JSON")));
+                }
+                level += 1;
+            }
+            stack[depth] = value;
+            if fs_json_is_array(value) { fs_json_general_array(value, depth, replacer, list); }
+            else { fs_json_general_object(value, depth, replacer, list); }
+            let after: AnyrefArray = fs_json_stack;
+            after[depth] = null;
+            return 1;
+        }
+
+        // IsArray, through proxies (a revoked one throws).
+        fn fs_json_is_array(value: anyref) -> i32 {
+            let current: anyref = value;
+            while !ref_test!(fs_proxy_record(current), null) {
+                let record: ProxyRecord = fs_proxy_record(current) as ProxyRecord;
+                fs_proxy_require_active(record);
+                current = record.target;
+            }
+            if ref_test!(current, Array) { return 1; }
+            if ref_test!(current, Object) && !ref_test!(global_array_prototype, null) {
+                if (current as Object) == (global_array_prototype as Object) { return 1; }
+            }
+            return 0;
+        }
+
+        fn fs_json_general_array(value: anyref, depth: i32, replacer: anyref, list: anyref) {
+            let length: f64 = 0.0;
+            if ref_test!(value, Array) { length = (value as Array).length as f64; }
+            else { length = (fs_json_guest(5, value, null, null) as Number).value; }
+            if length > 2147483647.0 { fs_generated_string_limit(); }
+            let count: i32 = length as i32;
+            fs_json_put(91);
+            let i: i32 = 0;
+            while i < count {
+                if i != 0 { fs_json_put(44); }
+                if fs_json_gap_length != 0 { fs_json_put_indent(depth + 1); }
+                if fs_json_general_property(value, null, i, depth + 1, replacer, list) == 0 { fs_json_put_null(); }
+                i += 1;
+            }
+            if count != 0 && fs_json_gap_length != 0 { fs_json_put_indent(depth); }
+            fs_json_put(93);
+        }
+
+        fn fs_json_general_object(value: anyref, depth: i32, replacer: anyref, list: anyref) {
+            let keys: AnyrefArray = fs_empty_array_elements;
+            let count: i32 = 0;
+            if !ref_test!(list, null) {
+                let property_list: Array = list as Array;
+                keys = fs_array_cells(property_list);
+                count = property_list.length;
+            } else {
+                let names: StringArray = fs_empty_string_array;
+                let plain: i32 = 0;
+                if ref_test!(value, Object) { plain = ref_test!((value as Object).value, null); }
+                if plain { names = fs_own_enumerable_names_shared(value); }
+                else { names = fs_json_guest(4, value, null, null) as StringArray; }
+                count = len!(names);
+                fs_json_general_members(value, names, count, depth, replacer);
+                return;
+            }
+            fs_json_put(123);
+            let written: i32 = 0;
+            let i: i32 = 0;
+            while i < count {
+                if fs_json_general_member(value, keys[i], depth, replacer, list, written) { written += 1; }
+                i += 1;
+            }
+            if written != 0 && fs_json_gap_length != 0 { fs_json_put_indent(depth); }
+            fs_json_put(125);
+        }
+
+        fn fs_json_general_members(value: anyref, names: StringArray, count: i32, depth: i32, replacer: anyref) {
+            fs_json_put(123);
+            let written: i32 = 0;
+            let i: i32 = 0;
+            while i < count {
+                if fs_json_general_member(value, names[i], depth, replacer, null, written) { written += 1; }
+                i += 1;
+            }
+            if written != 0 && fs_json_gap_length != 0 { fs_json_put_indent(depth); }
+            fs_json_put(125);
+        }
+
+        // One member: separator, key and value, or nothing for undefined.
+        fn fs_json_general_member(value: anyref, key: anyref, depth: i32, replacer: anyref, list: anyref, written: i32) -> i32 {
+            let mark: i32 = fs_json_out_length;
+            let ascii: i32 = fs_json_out_ascii;
+            if written != 0 { fs_json_put(44); }
+            if fs_json_gap_length != 0 { fs_json_put_indent(depth + 1); }
+            fs_json_put_string(key);
+            fs_json_put(58);
+            if fs_json_gap_length != 0 { fs_json_put(32); }
+            if fs_json_general_property(value, key, -1, depth + 1, replacer, list) != 0 { return 1; }
+            fs_json_out_length = mark;
+            fs_json_out_ascii = ascii;
+            return 0;
+        }
+
+        // JSON.stringify's general path: holder is json.js's wrapper
+        // {"": value}; replacer a function or undefined, list an Array of
+        // keys or undefined, gap the indentation String.
+        fn fs_json_stringify_general(holder: anyref, replacer: anyref, list: anyref, gap: anyref) -> anyref {
+            fs_json_base = 0;
+            fs_json_compute_protos();
+            fs_json_protos_stale = 0;
+            fs_json_gap = gap;
+            fs_json_gap_length = fs_regex_string_length(gap);
+            fs_json_out_bytes = [0; 128];
+            fs_json_out_chars = [];
+            fs_json_out_wide = 0;
+            fs_json_out_length = 0;
+            fs_json_out_capacity = 128;
+            fs_json_out_ascii = 1;
+            fs_json_track = 0;
+            fs_json_top = 0;
+            fs_json_high = 0;
+            let status: i32 = 0;
+            try {
+                status = fs_json_general_property(holder, create_empty_string(), -1, 0, replacer, list);
+            } catch(JSException, error: anyref) {
+                fs_json_stringify_release();
+                throw!(JSException, error);
+            }
+            if status == 0 { fs_json_stringify_release(); return null; }
+            let result: String = fs_json_take_output();
             fs_json_stringify_release();
             return result;
         }
@@ -25305,6 +25671,108 @@ pub fn generate_module() -> WatModule {
         // enumerable, configurable) data property: the define's whole effect
         // is the value store. 0 for anything else, which takes the complete
         // define (JSON.parse's reviver walk, src/ecmascript/json.js).
+        // ---- JSON.parse's reviver walk (InternalizeJSONProperty) ----
+        //
+        // json.js's internalize, natively: holder[key] is read when its turn
+        // comes (earlier reviver calls may have changed it), a parse node
+        // supplies the source text while the value is still the parsed one,
+        // children are walked before their container's reviver call, an
+        // undefined result deletes the property and any other result is
+        // defined in its place. Nothing here holds the parser's globals:
+        // the parse has finished, and revivers may parse or stringify again.
+        fn fs_json_internalize(holder: anyref, key: anyref, index: f64, node: anyref, reviver: anyref) -> anyref {
+            let key_index: i32 = -1;
+            if ref_test!(key, null) && index < 2147483647.0 { key_index = index as i32; }
+            let current: anyref = null;
+            if ref_test!(key, null) && key_index < 0 { current = get_property_or_array_value(holder, new_number(index)); }
+            else { current = fs_json_general_get(holder, key, key_index); }
+            if ref_test!(key, null) {
+                if key_index >= 0 { key = fs_integer_string(key_index); } else { key = NumberToString(new_number(index), 10); }
+            }
+            let matches: i32 = 0;
+            if ref_test!(node, JSONParseNode) { matches = fs_same_value(current, (node as JSONParseNode).value); }
+            let children: anyref = null;
+            if matches { children = (node as JSONParseNode).children; }
+            let kind: i32 = fs_typeof_kind(current);
+            if fs_json_immediate(current) != 2 && (kind == 1 || kind == 5) {
+                if fs_json_is_array(current) {
+                    let length: f64 = 0.0;
+                    if ref_test!(current, Array) { length = (current as Array).length as f64; }
+                    else {
+                        length = ToNumber(get_property_value(current, data!("length"))).value;
+                        if length != length || length <= 0.0 { length = 0.0; }
+                        else if length > 9007199254740991.0 { length = 9007199254740991.0; }
+                        else { length = floor!(length); }
+                    }
+                    let i: f64 = 0.0;
+                    while i < length {
+                        let child: anyref = null;
+                        if ref_test!(children, Array) {
+                            let child_array: Array = children as Array;
+                            if i < (child_array.length as f64) { child = fs_array_cell(child_array, i as i32); }
+                        }
+                        let replacement: anyref = fs_json_internalize(current, null, i, child, reviver);
+                        let element_key: anyref = null;
+                        if i < 2147483647.0 {
+                            if ref_test!(replacement, null) { fs_delete_property_raw(current, fs_integer_string(i as i32)); }
+                            else if !fs_try_create_array_data_property_any(current, i as i32, replacement) {
+                                fs_json_define_member(current, fs_integer_string(i as i32), replacement);
+                            }
+                        } else {
+                            element_key = NumberToString(new_number(i), 10);
+                            if ref_test!(replacement, null) { fs_delete_property_raw(current, element_key); }
+                            else { fs_json_define_member(current, element_key, replacement); }
+                        }
+                        i += 1.0;
+                    }
+                } else {
+                    let names: StringArray = fs_empty_string_array;
+                    let plain: i32 = 0;
+                    if ref_test!(current, Object) { plain = ref_test!((current as Object).value, null); }
+                    if plain { names = fs_own_enumerable_names_shared(current); }
+                    else { names = get_own_enumerable_property_names(current); }
+                    let count: i32 = len!(names);
+                    let j: i32 = 0;
+                    while j < count {
+                        let property: anyref = names[j];
+                        let child_node: anyref = null;
+                        if ref_test!(children, Object) { child_node = fs_json_general_get(children, property, -1); }
+                        let result: anyref = fs_json_internalize(current, property, 0.0, child_node, reviver);
+                        if ref_test!(result, null) { fs_delete_property_raw(current, property); }
+                        else if !fs_json_redefine_data(current, property, result) { fs_json_define_member(current, property, result); }
+                        j += 1;
+                    }
+                }
+            }
+            let context: Object = create_object();
+            if matches {
+                let source: anyref = fs_json_node_source(node as JSONParseNode);
+                if !ref_test!(source, null) {
+                    if !fs_compact_store(context, data!("source"), source) {
+                        fs_define_literal_property(context, new_static_string(data!("source"), 6), source);
+                    }
+                }
+            }
+            return call_function(reviver, holder, create_arguments_3(key, current, context), null);
+        }
+
+        // Reflect.defineProperty(target, key, {value, writable: true,
+        // enumerable: true, configurable: true}), as json.js passed it.
+        fn fs_json_define_member(target: anyref, key: anyref, value: anyref) {
+            let descriptor: Object = create_object();
+            fs_define_literal_property(descriptor, new_static_string(data!("value"), 5), value);
+            fs_define_literal_property(descriptor, new_static_string(data!("writable"), 8), new_boolean(1));
+            fs_define_literal_property(descriptor, new_static_string(data!("enumerable"), 10), new_boolean(1));
+            fs_define_literal_property(descriptor, new_static_string(data!("configurable"), 12), new_boolean(1));
+            fs_define_property(create_arguments_3(target, key, descriptor));
+        }
+
+        // JSON.parse(text, reviver) after parsing with nodes: the walk from
+        // json.js's root holder {"": value}.
+        fn fs_json_revive(holder: anyref, root: anyref, reviver: anyref) -> anyref {
+            return fs_json_internalize(holder, create_empty_string(), 0.0, root, reviver);
+        }
+
         fn fs_json_redefine_data(target: anyref, key: anyref, value: anyref) -> i32 {
             if !ref_test!(target, Object) || !ref_test!(key, String) { return 0; }
             let object: Object = target as Object;
