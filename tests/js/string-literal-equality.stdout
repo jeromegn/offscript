@@ -1,0 +1,8 @@
+equal: [true,true,true,true,true,true,true,true,true,true]
+one unit differs: [false,false,false,false,false,false,false,false,false,false]
+rope: [true,false,true]
+slices: [true,true,false]
+two-byte: [true,false,true,true]
+loose: [true,false]
+loop: 100
+as key: [true,1]

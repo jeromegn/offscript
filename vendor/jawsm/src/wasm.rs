@@ -39430,14 +39430,21 @@ pub fn generate_module() -> WatModule {
         // linear memory at `offset`.
         fn fs_string_equals_memory(text: String, offset: i32) -> i32 {
             let length: i32 = text.length;
-            let data: anyref = fs_string_flat(text);
+            let data: anyref = text.data;
+            if ref_test!(data, StringRope) { data = fs_string_flat(text); }
             let from: i32 = text.info & FS_STRING_START;
             let i: i32 = 0;
             if ref_test!(data, StringBytes) {
                 let bytes: StringBytes = data as StringBytes;
-                while i < length {
+                // Two units per step: one 32-bit load of memory against
+                // two bytes.
+                let pairs: i32 = length & -2;
+                while i < pairs {
+                    if memory::<i32>[offset + i * 2] != (bytes[from + i] | (bytes[from + i + 1] << 16)) { return 0; }
+                    i += 2;
+                }
+                if i < length {
                     if memory::<u16>[offset + i * 2] != bytes[from + i] { return 0; }
-                    i += 1;
                 }
                 return 1;
             }
