@@ -512,7 +512,7 @@ impl CopyingHeap {
     #[inline(always)]
     fn scan_slot(&mut self, spaces: &RawSpaces, bump: &mut u32, field: u32) -> Result<()> {
         let raw = spaces.read_u32(field)?;
-        if raw == 0 || raw & VMGcRef::I31_REF_DISCRIMINANT != 0 {
+        if raw == 0 || raw & VMGcRef::NOT_IN_HEAP_BITS != 0 {
             return Ok(());
         }
         let forwarded = self.forward_raw(spaces, bump, raw)?;

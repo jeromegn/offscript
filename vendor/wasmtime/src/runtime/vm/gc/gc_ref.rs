@@ -370,8 +370,16 @@ impl VMGcRef {
     #[inline]
     pub fn is_i31(&self) -> bool {
         let val = self.0.get();
-        (val & Self::I31_REF_DISCRIMINANT) != 0
+        // Ferroscript: an immediate Number (low bits `10`,
+        // `wasmtime_environ::ferroscript_small_integers`) is not in the heap
+        // either, which is what every caller of this asks. Heap references
+        // are 8-byte aligned, so no heap reference has bit 1 set.
+        (val & Self::NOT_IN_HEAP_BITS) != 0
     }
+
+    /// Ferroscript: the bits of which a heap reference has none: bit 0 of an
+    /// `i31`, bit 1 of an immediate Number.
+    pub const NOT_IN_HEAP_BITS: u32 = Self::I31_REF_DISCRIMINANT | 0b10;
 
     /// Get the underlying `i31`, if any.
     #[inline]

@@ -1604,7 +1604,7 @@ struct Promoter<'h> {
 impl Promoter<'_> {
     #[inline(always)]
     fn is_young(&self, r: u32) -> bool {
-        r >= self.young_start && r < self.young_end && r & VMGcRef::I31_REF_DISCRIMINANT == 0
+        r >= self.young_start && r < self.young_end && r & VMGcRef::NOT_IN_HEAP_BITS == 0
     }
 
     /// The old-space address of the young object `r`, copying it there first
@@ -1990,7 +1990,7 @@ impl<'h> Marker<'h> {
         // Safety: `for_each_gc_ref_slot` visits fields inside the object's
         // validated extent.
         let raw = unsafe { self.heap.read_in_object(field) };
-        if raw == 0 || raw & VMGcRef::I31_REF_DISCRIMINANT != 0 {
+        if raw == 0 || raw & VMGcRef::NOT_IN_HEAP_BITS != 0 {
             return Ok(());
         }
         self.mark(raw)
@@ -2001,7 +2001,7 @@ impl<'h> Marker<'h> {
     fn prefetch_slot(&mut self, field: u32) -> Result<()> {
         // Safety: as in `mark_slot`.
         let raw = unsafe { self.heap.read_in_object(field) };
-        if raw == 0 || raw & VMGcRef::I31_REF_DISCRIMINANT != 0 {
+        if raw == 0 || raw & VMGcRef::NOT_IN_HEAP_BITS != 0 {
             return Ok(());
         }
         // A referent already marked (often one many objects share) needs
@@ -2336,7 +2336,7 @@ impl<'h> Forwarding<'h> {
         // validated extent.
         let raw = unsafe { heap.read_in_object(field) };
         // Null, `i31`, or an object of the dense prefix, which stays put.
-        if raw < self.dense_end || raw & VMGcRef::I31_REF_DISCRIMINANT != 0 {
+        if raw < self.dense_end || raw & VMGcRef::NOT_IN_HEAP_BITS != 0 {
             return Ok(());
         }
         let new = self.forward(raw)?;

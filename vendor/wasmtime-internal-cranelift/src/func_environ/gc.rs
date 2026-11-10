@@ -759,9 +759,10 @@ pub fn translate_struct_new(
 
         builder.switch_to_block(immediate_block);
         builder.seal_block(immediate_block);
-        let payload = builder.ins().iadd_imm_s(integer, -bias);
-        let shifted = builder.ins().ishl_imm_u(payload, 1);
-        let tagged = builder.ins().bor_imm_u(shifted, 1);
+        let shifted = builder.ins().ishl_imm_u(integer, 2);
+        let tagged = builder
+            .ins()
+            .bor_imm_u(shifted, i64::from(wasmtime_environ::SMALL_INTEGER_TAG));
         builder.ins().jump(continue_block, &[tagged.into()]);
 
         builder.switch_to_block(boxed_block);
@@ -853,15 +854,16 @@ pub fn translate_struct_get(
         let immediate_block = builder.create_block();
         let boxed_block = builder.create_block();
         let continue_block = builder.create_block();
-        let is_immediate = builder.ins().band_imm_u(struct_ref, 1);
+        // The reference is of the Number type: bit 1 alone tells the forms
+        // apart.
+        let is_immediate = builder
+            .ins()
+            .band_imm_u(struct_ref, i64::from(wasmtime_environ::SMALL_INTEGER_TAG));
         builder.ins().brif(is_immediate, immediate_block, &[], boxed_block, &[]);
 
         builder.switch_to_block(immediate_block);
         builder.seal_block(immediate_block);
-        let payload = builder.ins().sshr_imm_u(struct_ref, 1);
-        let integer = builder
-            .ins()
-            .iadd_imm_s(payload, i64::from(wasmtime_environ::SMALL_INTEGER_BIAS));
+        let integer = builder.ins().sshr_imm_u(struct_ref, 2);
         let value = builder.ins().fcvt_from_sint(ir::types::F64, integer);
         builder.ins().jump(continue_block, &[value.into()]);
 
@@ -1572,12 +1574,7 @@ pub fn translate_ref_test(
             ir::types::I32,
             i64::from(wasmtime_environ::I31_DISCRIMINANT),
         );
-        let is_i31 = if wasmtime_environ::ferroscript_small_integers() {
-            // Ferroscript: a negative payload is an immediate Number.
-            ferroscript_low_and_sign(builder, val, 1)
-        } else {
-            builder.ins().band(val, i31_mask)
-        };
+        let is_i31 = builder.ins().band(val, i31_mask);
         let result = if test_ty.nullable {
             let is_null = func_env.translate_ref_is_null(builder.cursor(), val, val_ty)?;
             builder.ins().bor(is_null, is_i31)
@@ -1606,8 +1603,7 @@ pub fn translate_ref_test(
             if wasmtime_environ::ferroscript_is_number_type(&func_env.types[ty.unwrap_module_type_index()]));
     if number_test {
         let boxed_block = builder.create_block();
-        let bits = builder.ins().band_imm_u(val, 0x8000_0001);
-        let immediate = builder.ins().icmp_imm_u(ir::condcodes::IntCC::Equal, bits, 0x8000_0001);
+        let immediate = ferroscript_is_immediate_number(builder, val);
         let one = builder.ins().iconst(ir::types::I32, 1);
         builder.ins().brif(immediate, continue_block, &[one.into()], boxed_block, &[]);
         builder.switch_to_block(boxed_block);
@@ -1636,13 +1632,19 @@ pub fn translate_ref_test(
             ir::types::I32,
             i64::from(wasmtime_environ::I31_DISCRIMINANT),
         );
-        let is_i31 = builder.ins().band(val, i31_mask);
+        // Ferroscript: with small integers, neither an `i31` nor an
+        // immediate Number is in the heap.
+        let is_i31 = if wasmtime_environ::ferroscript_small_integers() {
+            builder.ins().band_imm_u(val, i64::from(wasmtime_environ::SMALL_INTEGER_MASK))
+        } else {
+            builder.ins().band(val, i31_mask)
+        };
         // If it is an `i31`, then create the result value based on whether we
         // want `i31`s to pass the test or not.
-        // Ferroscript: with small integers, a low-bit reference with a
-        // negative payload is an immediate Number: a struct, and of the
-        // Number type, but no `i31`.
-        let immediate_number = wasmtime_environ::ferroscript_small_integers()
+        // Ferroscript: an immediate Number is a struct, and of the Number
+        // type; an `i31` is neither. Both are `eq` and `any`.
+        let small = wasmtime_environ::ferroscript_small_integers();
+        let number_or_struct = small
             && match test_ty.heap_type {
                 WasmHeapType::Struct => true,
                 WasmHeapType::ConcreteStruct(ty) => wasmtime_environ::ferroscript_is_number_type(
@@ -1654,8 +1656,11 @@ pub fn translate_ref_test(
         builder.ins().brif(is_i31, low_block, &[], non_null_non_i31_block, &[]);
         builder.switch_to_block(low_block);
         builder.seal_block(low_block);
-        let result_when_is_i31 = if immediate_number && !number_test {
-            ferroscript_low_and_sign(builder, val, 0x8000_0001)
+        let result_when_is_i31 = if number_or_struct && !number_test {
+            let immediate = ferroscript_is_immediate_number(builder, val);
+            builder.ins().uextend(ir::types::I32, immediate)
+        } else if small && test_ty.heap_type == WasmHeapType::I31 {
+            builder.ins().band(val, i31_mask)
         } else {
             builder.ins().iconst(
                 ir::types::I32,
@@ -1831,13 +1836,16 @@ pub fn translate_ref_test(
     Ok(result)
 }
 
-/// Ferroscript: 1 when `val`'s low bit and sign bit together equal
-/// `expected` (1: an `i31` with a non-negative payload; 0x8000_0001: an
-/// immediate Number), else 0.
-fn ferroscript_low_and_sign(builder: &mut FunctionBuilder<'_>, val: ir::Value, expected: u32) -> ir::Value {
-    let bits = builder.ins().band_imm_u(val, 0x8000_0001);
-    let matches = builder.ins().icmp_imm_u(ir::condcodes::IntCC::Equal, bits, i64::from(expected));
-    builder.ins().uextend(ir::types::I32, matches)
+/// Ferroscript: whether `val` is an immediate Number (an `i8` condition).
+fn ferroscript_is_immediate_number(builder: &mut FunctionBuilder<'_>, val: ir::Value) -> ir::Value {
+    let bits = builder
+        .ins()
+        .band_imm_u(val, i64::from(wasmtime_environ::SMALL_INTEGER_MASK));
+    builder.ins().icmp_imm_u(
+        ir::condcodes::IntCC::Equal,
+        bits,
+        i64::from(wasmtime_environ::SMALL_INTEGER_TAG),
+    )
 }
 
 /// Ferroscript: trap if a struct or array access's reference is null, unless

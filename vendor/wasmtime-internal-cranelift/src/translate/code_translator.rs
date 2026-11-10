@@ -738,10 +738,14 @@ pub fn translate_operator(
          ************************************************************************************/
         Operator::Call { function_index } => {
             let function_index = FuncIndex::from_u32(*function_index);
-            if environ.ferroscript_is_small_integer(function_index) {
+            if let Some(value_of) = environ.ferroscript_small_integer_call(function_index) {
                 let value = environ.stacks.pop1();
-                let integer = environ.ferroscript_small_integer_value(builder, value);
-                environ.stacks.push1(integer);
+                let result = if value_of {
+                    environ.ferroscript_small_integer_value(builder, value)
+                } else {
+                    environ.ferroscript_is_small_integer(builder, value)
+                };
+                environ.stacks.push1(result);
                 return Ok(());
             }
             let ty = environ.module.functions[function_index]
