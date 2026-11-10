@@ -340,6 +340,7 @@ const BOOTSTRAP: &[&str] = &[
     "fs_string_exotic_property",
     "fs_string_flat",
     "fs_string_hash",
+    "fs_string_hash_units",
     "fs_string_key_offset",
     "fs_string_store_bytes_range",
     "fs_string_wrap",

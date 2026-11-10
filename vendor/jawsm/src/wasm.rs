@@ -37974,7 +37974,13 @@ pub fn generate_module() -> WatModule {
         }
 
         // FNV-1a over code units: equal text hashes equally in either kind.
+        // The shipping configuration caches a nonzero result in the String
+        // (src/string_lengths.rs replaces this body).
         fn fs_string_hash(text: String) -> i32 {
+            return fs_string_hash_units(text);
+        }
+
+        fn fs_string_hash_units(text: String) -> i32 {
             let length: i32 = text.length;
             let data: anyref = fs_string_flat(text);
             let from: i32 = text.info & FS_STRING_START;

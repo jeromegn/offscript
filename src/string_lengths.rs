@@ -1,6 +1,7 @@
-//! Cache the boxed length on immutable dynamic string primitives. The extra
-//! reference fits in the copying collector's existing 32-byte String layout.
-//! There is no global cache: a length box dies with its string/other JS users.
+//! Cache the boxed length and the FNV-1a hash on immutable dynamic string
+//! primitives. Both fields fit in the copying collector's existing 32-byte
+//! String layout (a 12-byte header and five 4-byte fields). There is no global
+//! cache: a length box or hash dies with its string.
 use anyhow::{Result, ensure};
 use tarnik_ast::{
     StructField, TypeDefinition, WasmType as T, WatInstruction as W, WatModule,
@@ -19,7 +20,7 @@ fn raw_constructors(body: &str) -> String {
             && suffix.split_whitespace().next() == Some("$String")
         {
             out.push_str(&body[from..at]);
-            out.push_str("ref.null $Number\n");
+            out.push_str("ref.null $Number\ni32.const 0\n");
             from = at;
         }
     }
@@ -42,9 +43,9 @@ fn constructors(cursor: &mut InstructionsCursor<'_>) {
                 cursor.replace_range(
                     at,
                     at,
-                    vec![W::ref_null(T::ref_null("$Number")), instruction],
+                    vec![W::ref_null(T::ref_null("$Number")), W::I32Const(0), instruction],
                 );
-                cursor.set_position(at + 1);
+                cursor.set_position(at + 2);
             }
             Some(raw) => {
                 cursor.replace_range(at, at, vec![raw]);
@@ -109,6 +110,14 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
                 ty: T::ref_null("$Number"),
                 mutable: true,
             });
+            // The units' FNV-1a hash (fs_string_hash_units), or 0 when it is
+            // not known yet. Units never change, so a cached hash stays valid.
+            // A true hash of 0 is simply recomputed.
+            fields.push(StructField {
+                name: Some("hash".into()),
+                ty: T::I32,
+                mutable: true,
+            });
         }
     }
     ensure!(found, "missing String type");
@@ -125,6 +134,7 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
         for instruction in &global.init {
             if *instruction == W::StructNew("$String".into()) {
                 init.push(W::ref_null(T::ref_null("$Number")));
+                init.push(W::I32Const(0));
             }
             init.push(instruction.clone());
         }
@@ -159,6 +169,23 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
         f64.const 0 call $new_number
         "#,
     )));
+    // Hashing a key's units dominates repeated computed-key lookups of the
+    // same String (keys of an earlier enumeration, a cached template used as
+    // a key): compute once per string.
+    if !module.is_frozen("fs_string_hash") {
+        let function = module.get_function_mut("fs_string_hash").unwrap();
+        function.add_local_exact("$fs_hash", T::I32);
+        function.body.borrow_mut().clear();
+        function.add_instruction(W::Identifier(crate::allocator::flat_body(
+            r#"
+            local.get $text struct.get $String $hash local.tee $fs_hash
+            if local.get $fs_hash return end
+            local.get $text local.get $text call $fs_string_hash_units local.tee $fs_hash
+            struct.set $String $hash
+            local.get $fs_hash
+            "#,
+        )));
+    }
     Ok(())
 }
 
@@ -226,7 +253,7 @@ mod tests {
         let before = "if\nstruct.new $String\nelse\nstruct.new $StringArray\nend\n";
         assert_eq!(
             super::raw_constructors(before),
-            "if\nref.null $Number\nstruct.new $String\nelse\nstruct.new $StringArray\nend\n"
+            "if\nref.null $Number\ni32.const 0\nstruct.new $String\nelse\nstruct.new $StringArray\nend\n"
         );
     }
 
