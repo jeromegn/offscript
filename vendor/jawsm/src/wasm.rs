@@ -18539,9 +18539,17 @@ pub fn generate_module() -> WatModule {
         // running guest code: value is a RegExp without an own exec whose
         // prototype is %RegExp.prototype% with the original exec method.
         fn fs_regexp_exec_is_builtin(value: anyref) -> i32 {
-            if fs_regexp_fast_bits(value) >= 0 { return 1; }
             if ref_test!(fs_regexp_record_of(value), null) { return 0; }
             let object: Object = value as Object;
+            // RegExpExec reads only `exec`: a RegExp whose only own property
+            // is lastIndex needs just the pinned exec cell, not the flag
+            // getters that fs_regexp_fast_bits also checks.
+            let own: PropertyMap = object;
+            if own.size == 1 && ref_test!(own.shape, null) && ref_test!(object.own_prototype, Object) && ref_test!(fs_regexp_prototype, Object) {
+                if (object.own_prototype as Object) == (fs_regexp_prototype as Object) {
+                    if fs_regexp_pinned_cell_intact(0) { return 1; }
+                }
+            }
             if !ref_test!(propertymap_get(object, data!("exec")), null) { return 0; }
             if !ref_test!(object.own_prototype, Object) || !ref_test!(fs_regexp_prototype, Object) { return 0; }
             let prototype: Object = object.own_prototype as Object;
@@ -20238,38 +20246,45 @@ pub fn generate_module() -> WatModule {
         // %RegExp.prototype% with its original value, flags and getter.
         fn fs_regexp_prototype_intact() -> i32 {
             if fs_regexp_protector == 0 { return 0; }
+            let k: i32 = 0;
+            while k < 10 {
+                if !fs_regexp_pinned_cell_intact(k) { return 0; }
+                k += 1;
+            }
+            return 1;
+        }
+
+        // Whether pinned cell k (0: exec; 1-9: the flag getters) is still
+        // at its index in %RegExp.prototype% with its original value,
+        // flags and getter.
+        fn fs_regexp_pinned_cell_intact(k: i32) -> i32 {
+            if fs_regexp_protector == 0 { return 0; }
             let map: PropertyMap = (fs_regexp_prototype as Object);
             if !ref_test!(map.shape, null) { return 0; }
             let entries: PropertyEntriesArray = map.entries;
             let cells: AnyrefArray = fs_regexp_pinned_cells as AnyrefArray;
             let values: AnyrefArray = fs_regexp_pinned_values as AnyrefArray;
-            let getters: AnyrefArray = fs_regexp_pinned_getters as AnyrefArray;
             let indices: I32Array = fs_regexp_pinned_indices as I32Array;
-            let k: i32 = 0;
-            while k < 10 {
-                let index: i32 = indices[k];
-                if index >= map.size { return 0; }
-                let entry: Nullable<Property> = entries[index];
-                if ref_test!(entry, null) { return 0; }
-                let cell: Property = cells[k] as Property;
-                if !((entry as Property) == cell) { return 0; }
-                let value: anyref = cell.value;
-                if k == 0 {
-                    if (cell.flags & (PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) != 0 { return 0; }
-                    if !ref_test!(value, Function) { return 0; }
-                    if !((value as Function) == (values[0] as Function)) { return 0; }
-                } else {
-                    if (cell.flags & PROPERTY_IS_GETTER) == 0 { return 0; }
-                    if !ref_test!(value, AccessorMethod) { return 0; }
-                    let accessor: AccessorMethod = value as AccessorMethod;
-                    if !(accessor == (values[k] as AccessorMethod)) { return 0; }
-                    let getter: Nullable<Function> = accessor.get;
-                    if ref_test!(getter, null) { return 0; }
-                    if !((getter as Function) == (getters[k] as Function)) { return 0; }
-                }
-                k += 1;
+            let index: i32 = indices[k];
+            if index >= map.size { return 0; }
+            let entry: Nullable<Property> = entries[index];
+            if ref_test!(entry, null) { return 0; }
+            let cell: Property = cells[k] as Property;
+            if !((entry as Property) == cell) { return 0; }
+            let value: anyref = cell.value;
+            if k == 0 {
+                if (cell.flags & (PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) != 0 { return 0; }
+                if !ref_test!(value, Function) { return 0; }
+                return (value as Function) == (values[0] as Function);
             }
-            return 1;
+            if (cell.flags & PROPERTY_IS_GETTER) == 0 { return 0; }
+            if !ref_test!(value, AccessorMethod) { return 0; }
+            let accessor: AccessorMethod = value as AccessorMethod;
+            if !(accessor == (values[k] as AccessorMethod)) { return 0; }
+            let getter: Nullable<Function> = accessor.get;
+            if ref_test!(getter, null) { return 0; }
+            let getters: AnyrefArray = fs_regexp_pinned_getters as AnyrefArray;
+            return (getter as Function) == (getters[k] as Function);
         }
 
         // The record's flag bits when Get(value, "flags") and RegExpExec(value,

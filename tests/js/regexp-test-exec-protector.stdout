@@ -1,0 +1,12 @@
+plain: [true,false,false]
+global lastIndex: [true,1,true,2,false,0]
+sticky: [false,0,true,3]
+flag getter ignored by test: [true,0,true]
+own exec: [true,false,true]
+subclass: [true,false,2]
+patched exec: [true,true,["abc","x1"]]
+exec returning null: [false]
+non-object result: "TypeError"
+restored: [true,false]
+deleted exec: "no error"
+re-added: [true]
