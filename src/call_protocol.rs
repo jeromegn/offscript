@@ -808,6 +808,14 @@ fn direct_targets(
     targets
 }
 
+/// Whether functions assigned to a named property or defined in an object
+/// literal are direct-call candidates for calls through that property name
+/// (`FERROSCRIPT_ASSIGNED_METHODS=0` turns it off for measurement).
+fn assigned_methods() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("FERROSCRIPT_ASSIGNED_METHODS").as_deref() != Ok("0"))
+}
+
 /// Class installation gives anonymous method bodies a static property name.
 /// Reuse the creation locations before patching/prologues move them. These
 /// names are hints only: every call still guards the actual Function value.
@@ -824,9 +832,36 @@ fn direct_method_targets(
             [W::Call(with), rest @ ..] if with == "$fs_function_with_strict" => rest,
             _ => continue,
         };
-        if !matches!(end, [W::Call(non), W::Call(define), ..]
-            if non == "$fs_nonconstructible_without_prototype" && define == "$fs_define_class_method_named") { continue; }
-        let Some(key) = site.at.checked_sub(2).and_then(|at| list[at].i32_identity()) else { continue; };
+        let key = match end {
+            [W::Call(non), W::Call(define), ..]
+                if non == "$fs_nonconstructible_without_prototype" && define == "$fs_define_class_method_named" =>
+            {
+                site.at.checked_sub(2).and_then(|at| list[at].i32_identity())
+            }
+            // `receiver.name = function () {}`.
+            [W::LocalSet(value), W::LocalGet(_), key, W::LocalGet(stored), W::I32Const(_), W::Call(store), ..]
+                if assigned_methods() && value == stored && store == "$set_property_value_at" =>
+            {
+                key.i32_identity()
+            }
+            // `{ name: function () {} }`.
+            [W::LocalSet(value), W::LocalGet(named), W::RefCast(_), key, W::Call(text), W::I32Const(_), W::Call(name), ..]
+                if assigned_methods() && value == named && text == "$offset_to_string" && name == "$fs_literal_function_name" =>
+            {
+                key.i32_identity()
+            }
+            // `{ name() {} }`.
+            [W::Call(non), W::LocalSet(value), W::LocalGet(_), W::RefCast(_), key, W::LocalGet(defined), W::RefCast(_), W::Call(define), ..]
+                if assigned_methods()
+                    && non == "$fs_nonconstructible_without_prototype"
+                    && value == defined
+                    && define == "$fs_define_literal_method_named" =>
+            {
+                key.i32_identity()
+            }
+            _ => None,
+        };
+        let Some(key) = key else { continue; };
         candidates.entry(key).and_modify(|old| {
             if old.is_some_and(|code| code != site.code) { *old = None; }
         }).or_insert(Some(site.code));
