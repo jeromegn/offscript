@@ -601,3 +601,98 @@ and an out-of-range slot would trap rather than read another binding).
 Because the form matches `ReadCached`/`WriteCached`, a site the emitter
 cannot finish (a function whose `scope_keys` turn out to repeat a name)
 falls back by rewriting one opcode byte and zeroing the operand.
+
+## Results (static slots)
+
+Commits: `bba91919` (static sites through helpers), `d5bf113d` (the
+function's own Scope inside the loop), `6c824710` (plan parameter positions),
+`11e31859` (classification without scope walks). Instructions:u, n − 0,
+against `c5799739`; digests unchanged; tiered runs deterministic.
+
+| workload | interpreter | tiered | tiered 10000 | native |
+| --- | ---: | ---: | ---: | ---: |
+| app-objects | 21.953 → 20.800 G (−5.3%) | −0.6% | −0.6% | 0.0% |
+| app-classes | 25.621 → 24.897 G (−2.8%) | −0.2% | −0.2% | 0.0% |
+| app-mapset | 24.858 → 23.532 G (−5.3%) | −1.0% | −1.0% | 0.0% |
+| tooling-acorn | 31.754 → 31.647 G (−0.3%) | 0.0% | −0.1% | 0.0% |
+| app-number | 42.073 → 42.082 G (0.0%) | −0.1% | −0.1% | −0.1% |
+| app-templating | 18.366 → 18.235 G (−0.7%) | −0.1% | −0.2% | 0.0% |
+| app-vdom | 32.702 → 32.626 G (−0.2%) | 0.0% | −0.1% | 0.0% |
+| zoo-richards | 28.078 → 28.130 G (+0.2%) | 0.0% | 0.0% | 0.0% |
+| zoo-deltablue | 34.184 → 34.219 G (+0.1%) | 0.0% | 0.0% | 0.0% |
+
+**Handlers present but unused** (`FERROSCRIPT_TIER0_STATIC_SLOTS=0`,
+interpreter only, against `c5799739`): zoo-richards +0.18%, app-classes
++0.15%, zoo-deltablue +0.10%. Richards and deltablue have no static sites,
+so their +0.1–0.2% with the feature on is this cost.
+
+**Per-access cost**, interpreter, instructions over a register read
+(micro-loops as before; node `--jitless` / QuickJS-NG over a local):
+
+| kind | cached (`c5799739`) | static | node | QuickJS |
+| --- | ---: | ---: | ---: | ---: |
+| own binding of an own-Scope function (`$function_scope`, in the loop) | 86 | 24 | 1 | 0 |
+| capture, 1 hop (helper) | 86 | 56 | 3 | 2 |
+| top-level `var` / builtin global (cached −1) | 91 | 91 | 3 / 23 | 2 / 57 |
+| top-level `let` | 181 | 181 | 6 | 5 |
+
+The in-loop read is: load the slot index, `$function_scope.entries`, the
+bounds-checked array load, the marker test, plus dispatch; the register
+read it is compared with is a table load. The helper read adds a call, the
+hop walk and the operand decode.
+
+**Coverage.** Sites (opcodes after emission and first-call placement,
+interpreter-only run of each input):
+
+| input | static, in the loop (own function Scope) | static, helper (lexical `hops` up, or capture) | cached | by name (`Read`, `Resolve`…`Write`, `WriteVar`, `InitLexical`, `typeof`) |
+| --- | ---: | ---: | ---: | ---: |
+| app-objects | 232 | 55 | 58 | 29 |
+| app-classes | 237 | 29 | 134 | 44 |
+| app-mapset | 299 | 86 | 65 | 33 |
+| tooling-acorn | 711 | 477 | 89 | 74 |
+| page.js | 6,187 | 1,005 | 10,917 | 10,265 |
+
+(Most of the page's by-name sites are in its script-level statement lists,
+which the streaming emitter keeps by name.) Dynamic executions were not counted
+directly (inserting counting jumps changed the code they counted);
+estimated from the instruction differences with each part switched off
+and the micro-loop savings per access (62 own, 30 capture): app-objects
+about 17.6 M static own and 3.0 M static capture accesses against about
+1.6 M cached (globals); app-classes 12.3 M / 0.4 M / 3.5 M; app-mapset
+19.2 M / 6.1 M / 0.8 M; tooling-acorn 0.1 M / 5.6 M / 1.5 M. On the page the
+interpreter runs each body about once: its gain is not in executions.
+
+**page.js** (`run --tiered`, deterministic, minimum of five): cold
+1,166.1 M → 1,169.2 M instructions (+0.27%: site classification, slot
+finishing and first-call placement lookups; +0.74% before `11e31859`);
+cached 344.4 M → 344.8 M (+0.12%). Bytecode 3,186,416 bytes before and
+after (the static opcodes have the cached sites' length); cache directory
+23,652,943 → 23,658,466 bytes. Nothing new is stored in the prepared
+program: captures use the existing free-name tables, and each Body holds a
+list of its capture sites until it is placed.
+
+**Peak RssAnon**: app-objects interpreter-only 12,172–12,192 → 12,200–12,216
+KiB (+0.2%); page.js 36.2–36.9 MB → 35.4–35.5 MB (run-to-run swings of
+±1.7 MB, so no effect is visible).
+
+## What remains, and what did not work
+
+- **Captures in eagerly emitted bodies** stay cached: those bodies are
+  placed by `place_inner`, which does not see the free-name tables. Most
+  hot interpreted bodies are first-call (deferred) bodies, which are.
+- **Lexical bindings `hops` up and captures** go through the helper (56):
+  an in-loop zero-hop `$scope` case and a one-hop case would trade more
+  loop code for them.
+- **Globals** stay on the cached path (91). A per-site record (native
+  `fs_global_read_N` pays 9–10) needs GC-reference storage per site, which
+  bytecode in linear memory cannot hold; not built.
+- **Builtin reads in promoted bodies** (2.6–4.8% of tiered app-number,
+  app-objects, app-mapset): the cause is that `units.rs` resolves each of a
+  function's free-name keys to text through the linked-unit name table
+  only; a capture whose name is in the program's own data prefix (the
+  prelude's `seed`, for example) is not found there, `outer_names` becomes
+  `None`, and the whole function loses global resolution, so even `Math`
+  is read with `get_variable`. Not fixed: the name text has to come from
+  the static name table, which the compiler thread does not hold.
+- **Dynamic counts by inserted jumps**: abandoned (above).
+- Function entry still declares each binding by name (`fs_tier0_init`).
