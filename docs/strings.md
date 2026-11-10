@@ -139,6 +139,19 @@ least a quarter of the array's length, and its start fits in 29 bits;
 otherwise it is copied. A view therefore retains at most 4x its own units. A
 slice is never an owner.
 
+**Copying units.** In Wasm GC each unit copied with `array.get`/`array.set`
+costs about 21 instructions (a bounds check and a heap-range check on each
+side); `array.copy` is a libcall of about 60-70 instructions whatever the
+length; narrowing a literal's UTF-16 units from linear memory costs about 8
+per unit. Join and template literals therefore copy a one-byte part with
+`fs_bytes_put` (units one by one up to three, `array.copy` above) and a
+literal with `fs_memory_put`, writing into a one-byte result directly;
+two-byte results and ropes use `fs_string_write`
+(docs/runtime-builtins-app.md, round 4).
+
+**Relational comparison** (`<`, `>`, `<=`, `>=`) of two strings calls
+`fs_text_compare` directly, without IsLessThan's ToPrimitive steps.
+
 **Equality** (`===`, `==`, `SameValue`, `Map` keys): same object, then length,
 then a unit loop specialized for one-byte/one-byte, two-byte/two-byte and mixed
 operands, and for literals in memory.

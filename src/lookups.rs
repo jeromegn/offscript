@@ -316,7 +316,7 @@ pub(crate) fn place_read_sites(module: &mut WatModule, functions: &[String], sta
     let top = crate::backend::top_level(module);
     let relocatable=module.unit_data_base.is_some();
     let length = length_name(module);
-    let string_methods: std::collections::BTreeSet<i32> = ["charCodeAt", "charAt", "slice", "substring", "indexOf", "startsWith"]
+    let string_methods: std::collections::BTreeSet<i32> = ["charCodeAt", "charAt", "slice", "substring", "indexOf", "startsWith", "endsWith", "includes"]
         .into_iter().filter_map(|name| module.data_offset_of(&name.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>()))
         .filter_map(|offset| i32::try_from(offset).ok()).collect();
     // Deferred bodies (and shared creators) were removed after this list was
@@ -368,7 +368,7 @@ pub(crate) fn place_read_sites_placed(
     let mut next = start;
     let top = crate::backend::top_level(module);
     let length = length_name(module);
-    let string_methods: std::collections::BTreeSet<i32> = ["charCodeAt", "charAt", "slice", "substring", "indexOf", "startsWith"]
+    let string_methods: std::collections::BTreeSet<i32> = ["charCodeAt", "charAt", "slice", "substring", "indexOf", "startsWith", "endsWith", "includes"]
         .into_iter().filter_map(|name| module.data_offset_of(&name.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>()))
         .filter_map(|offset| i32::try_from(offset).ok()).collect();
     let mut strings = false;

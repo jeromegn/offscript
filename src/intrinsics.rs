@@ -353,7 +353,7 @@ fn fast(intrinsic: &Intrinsic, emit: &Emit) -> Option<Body> {
             text.push_str(emit.other_result());
             Body { locals, text }
         }
-        ("indexOf" | "startsWith", 1) => {
+        ("indexOf" | "startsWith" | "endsWith" | "includes", 1) => {
             let mut locals = string_locals();
             locals.extend([
                 ("$subject", T::Anyref),
@@ -367,6 +367,21 @@ fn fast(intrinsic: &Intrinsic, emit: &Emit) -> Option<Body> {
                 format!(
                     "local.get $subject local.get $s0 i32.const 0 call $fs_string_index_of
                      f64.convert_i32_s {number_result}"
+                )
+            } else if intrinsic.method == "includes" {
+                format!(
+                    "local.get $subject local.get $s0 i32.const 0 call $fs_string_index_of
+                     i32.const 0 i32.ge_s ref.i31 {other}",
+                    other = emit.other_result()
+                )
+            } else if intrinsic.method == "endsWith" {
+                format!(
+                    "local.get $s0_length local.get $length i32.gt_s
+                     if i32.const 0 ref.i31 {other} end
+                     local.get $subject local.get $s0 local.get $length local.get $s0_length i32.sub
+                     local.get $s0_length i32.const 0
+                     call $fs_string_contains_at ref.i31 {other}",
+                    other = emit.other_result()
                 )
             } else {
                 format!(

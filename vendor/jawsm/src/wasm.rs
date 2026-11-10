@@ -5189,18 +5189,15 @@ pub fn generate_module() -> WatModule {
                         let part: String = item as String;
                         part_length = part.length;
                         let part_data: anyref = part.data;
-                        if ref_test!(part_data, StringBytes) && part_length <= 16 {
-                            let part_bytes: StringBytes = part_data as StringBytes;
-                            let from: i32 = part.info & 536870911;
-                            let j: i32 = 0;
-                            while j < part_length {
-                                out_bytes[at + j] = part_bytes[from + j];
-                                j += 1;
-                            }
+                        if ref_test!(part_data, StringBytes) {
+                            fs_bytes_put(out_bytes, at, part_data as StringBytes, part.info & 536870911, part_length);
                             copied = 1;
                         }
                     } else {
-                        part_length = (item as StaticString).length;
+                        let literal: StaticString = item as StaticString;
+                        part_length = literal.length;
+                        fs_memory_put(out_bytes, at, literal.offset, part_length);
+                        copied = 1;
                     }
                     if copied == 0 { fs_string_write(output, at, item, 0, part_length); }
                     at += part_length;
@@ -21210,9 +21207,32 @@ pub fn generate_module() -> WatModule {
             let output: anyref = fs_string_alloc(total, kind == 2);
             let at: i32 = 0;
             i = 0;
+            if kind == 2 {
+                while i < count {
+                    let length: i32 = fs_regex_string_length(parts[i]);
+                    fs_string_write(output, at, parts[i], 0, length);
+                    at += length;
+                    i += 1;
+                }
+                return fs_string_wrap(output, total, 0);
+            }
+            // One-byte output: one-byte parts and literals are copied
+            // without fs_string_write's dispatch.
+            let out_bytes: StringBytes = output as StringBytes;
             while i < count {
-                let length: i32 = fs_regex_string_length(parts[i]);
-                fs_string_write(output, at, parts[i], 0, length);
+                let part: anyref = parts[i];
+                let length: i32 = 0;
+                if ref_test!(part, String) {
+                    let text: String = part as String;
+                    length = text.length;
+                    let data: anyref = text.data;
+                    if ref_test!(data, StringBytes) { fs_bytes_put(out_bytes, at, data as StringBytes, text.info & FS_STRING_START, length); }
+                    else { fs_string_write(output, at, part, 0, length); }
+                } else {
+                    let literal: StaticString = part as StaticString;
+                    length = literal.length;
+                    fs_memory_put(out_bytes, at, literal.offset, length);
+                }
                 at += length;
                 i += 1;
             }
@@ -25536,6 +25556,30 @@ pub fn generate_module() -> WatModule {
             // Bound the chains that repeated prepending builds.
             if depth > 1024 { fs_string_flatten(result); }
             return result;
+        }
+
+        // `count` UTF-16 units of a literal at `offset` in linear memory,
+        // all below 0x100, into `output` at `at`.
+        fn fs_memory_put(output: StringBytes, at: i32, offset: i32, count: i32) {
+            let i: i32 = 0;
+            while i < count {
+                output[at + i] = memory::<u16>[offset + i * 2];
+                i += 1;
+            }
+        }
+
+        // `count` units of a one-byte array from `from` into `output` at
+        // `at`: a short run unit by unit, a longer one with array.copy.
+        fn fs_bytes_put(output: StringBytes, at: i32, source: StringBytes, from: i32, count: i32) {
+            if count > 3 {
+                array_copy(StringBytes, StringBytes, output, at, source, from, count);
+                return;
+            }
+            let i: i32 = 0;
+            while i < count {
+                output[at + i] = source[from + i];
+                i += 1;
+            }
         }
 
         // A one-unit string. The shipping configuration pools ASCII ones
@@ -37621,6 +37665,13 @@ pub fn generate_module() -> WatModule {
             return x_length - y_length;
         }
 
+        fn fs_both_strings(x: anyref, y: anyref) -> i32 {
+            if ref_test!(x, String) || ref_test!(x, StaticString) {
+                return ref_test!(y, String) || ref_test!(y, StaticString);
+            }
+            return 0;
+        }
+
         // https://262.ecma-international.org/13.0/#sec-islessthan
         fn IsLessThan(x: anyref, y: anyref, left_first: i32) -> i32 {
             if ref_test!(x, Number) && ref_test!(y, Number) {
@@ -37789,6 +37840,12 @@ pub fn generate_module() -> WatModule {
             if ref_test!(arg1, Number) && ref_test!(arg2, Number) {
                 return ((arg1 as Number).value <= (arg2 as Number).value) as i31ref;
             }
+            // Two strings: ToPrimitive returns each as it is, and the
+            // comparison is of their code units.
+            if fs_both_strings(arg1, arg2) {
+                let ordered: i32 = fs_text_compare(arg1, arg2) <= 0;
+                return ordered as i31ref;
+            }
             let result: i32 = IsLessThan(arg2, arg1, 0) == 0;
             return result as i31ref;
         }
@@ -37803,6 +37860,12 @@ pub fn generate_module() -> WatModule {
             if ref_test!(arg1, Number) && ref_test!(arg2, Number) {
                 return ((arg1 as Number).value < (arg2 as Number).value) as i31ref;
             }
+            // Two strings: ToPrimitive returns each as it is, and the
+            // comparison is of their code units.
+            if fs_both_strings(arg1, arg2) {
+                let ordered: i32 = fs_text_compare(arg1, arg2) < 0;
+                return ordered as i31ref;
+            }
             let result: i32 = IsLessThan(arg1, arg2, 1) == 1;
             return result as i31ref;
         }
@@ -37815,6 +37878,12 @@ pub fn generate_module() -> WatModule {
             if ref_test!(arg1, Number) && ref_test!(arg2, Number) {
                 return ((arg1 as Number).value > (arg2 as Number).value) as i31ref;
             }
+            // Two strings: ToPrimitive returns each as it is, and the
+            // comparison is of their code units.
+            if fs_both_strings(arg1, arg2) {
+                let ordered: i32 = fs_text_compare(arg1, arg2) > 0;
+                return ordered as i31ref;
+            }
             let result: i32 = IsLessThan(arg2, arg1, 0) == 1;
             return result as i31ref;
         }
@@ -37826,6 +37895,12 @@ pub fn generate_module() -> WatModule {
             }
             if ref_test!(arg1, Number) && ref_test!(arg2, Number) {
                 return ((arg1 as Number).value >= (arg2 as Number).value) as i31ref;
+            }
+            // Two strings: ToPrimitive returns each as it is, and the
+            // comparison is of their code units.
+            if fs_both_strings(arg1, arg2) {
+                let ordered: i32 = fs_text_compare(arg1, arg2) >= 0;
+                return ordered as i31ref;
             }
             let result: i32 = IsLessThan(arg1, arg2, 1) == 0;
             return result as i31ref;

@@ -60,6 +60,8 @@ pub const INTRINSICS: &[Intrinsic] = &[
     intrinsic!("substring", 2, ["$String_substring"], unboxed: true, split: false),
     intrinsic!("indexOf", 1, ["$String_indexOf"], unboxed: false, split: true),
     intrinsic!("startsWith", 1, ["$String_startsWith"], unboxed: false, split: false),
+    intrinsic!("endsWith", 1, ["$String_endsWith"], unboxed: false, split: false),
+    intrinsic!("includes", 1, ["$String_includes"], unboxed: false, split: false),
     intrinsic!("push", 1, ["$Array_push"], unboxed: false, split: false),
     intrinsic!("pop", 0, ["$Array_pop"], unboxed: false, split: false),
     intrinsic!("floor", 1, ["$Math_floor"], unboxed: true, split: true),
