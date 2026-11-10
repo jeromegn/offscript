@@ -143,6 +143,24 @@ calls.
 
 ## What remains in the runtime's code
 
-With the pass on, function entry and exit are 23–27% of the runtime's cycles
-(the stack-limit check alone 8–9%), register moves and spills 16–18%, array
-bounds checks about 5%.
+With the pass on, sampled cycles put function entry and exit at 23–27% of
+the runtime's (the stack-limit check alone at 8–9%), register moves and
+spills at 16–18%, array bounds checks at about 5%.
+
+Those entry and exit samples are mostly the call's own cost landing on the
+callee's first instructions, not the check. Measured on main 16c9bef1,
+native units, with every stack-limit check removed (unsafe; measurement
+only), seven alternating runs:
+
+| Workload | Instructions | Cycles |
+| --- | ---: | ---: |
+| app-vdom | −4.8% | −3.7% |
+| app-classes | −5.2% | −3.3% |
+| zoo-richards | −4.5% | −3.0% |
+| app-objects | −5.2% | −2.2% |
+| tooling-acorn | −4.9% | −1.2% |
+| app-functional | −5.4% | −0.7% |
+
+That is the ceiling for any elision. Checking frames of up to 512 bytes
+without adding the frame size (one instruction fewer in most prologues) gave
+−1.0% instructions and no measurable cycles, and was not kept.
