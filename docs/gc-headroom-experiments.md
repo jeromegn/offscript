@@ -128,3 +128,32 @@ for 0.5 to 0.9 ms per megabyte alive, so only heaps with more than about
 halves splay's longest pause (51.8 → 24.1 ms, GC time +18%) and does
 nothing for octane-typescript: its long pauses are the full collections a
 growing heap runs before each growth, which never mark incrementally.
+
+## Shortening growth-phase pauses with the existing switches (not landed)
+
+A growing heap extends its nursery to the new capacity, and the collection
+that follows is a full compaction of everything alive: one per growth step,
+each longer than the last. Skipping some would lower their number, not the
+longest one, which runs at the final size.
+
+The collector can instead stop the nursery when a heap grows and survival
+is high, then sweep with incremental marking (`resize_space`, incremental
+only, old space of at least 16 MiB). Lowering the survival threshold from
+75% to 40% (`FERROSCRIPT_GC_SURVIVAL_LIMIT=40`) with
+`FERROSCRIPT_GC_INCREMENTAL=1` makes it apply to more heaps. Best of three
+runs:
+
+| Workload | Run | GC time | Longest pause | Peak RSS |
+| --- | ---: | ---: | ---: | ---: |
+| octane-typescript | 863 → 850 ms | 115 → 107 ms | 36.1 → 17.2 ms | 156 → 126 MiB |
+| tooling-babel-parser | 708 → 794 ms | 44 → 106 ms | 10.1 → 19.4 ms | 74 → 110 MiB |
+| tooling-acorn | 736 → 783 ms | 51 → 72 ms | 9.0 → 24.3 ms | 73 → 114 MiB |
+| app-json | 1,959 → 1,976 ms | 136 → 143 ms | 5.4 → 5.5 ms | 70 → 71 MiB |
+| zoo-splay | 792 → 835 ms | 259 → 306 ms | 51.9 → 24.0 ms | 289 → 285 MiB |
+
+It halves the longest pause where most of the heap survives and doubles it
+for the parsers, whose garbage a nursery collects cheaply. Even where it
+helps, the final pause of an incremental cycle is 17 to 24 ms at 40 MB
+alive. Short pauses on large heaps need marking that runs alongside a
+working nursery and a barrier that lets new objects go untraced
+(docs/gc-major.md recommends the same); no switch setting gets there.
