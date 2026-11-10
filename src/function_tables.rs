@@ -126,10 +126,6 @@ fn visit(
     Ok(())
 }
 
-/// Lower a whole module. For a script unit (docs/runtime-split.md),
-/// `runtime` lists the runtime table's entries, which keep their indices, and
-/// the table's current length: the unit's own functions follow, in a table
-/// the unit appends.
 fn holds_code_reference(function: &tarnik_ast::WatFunction) -> bool {
     function.params.iter().any(|(_, ty)| contains_code_reference(ty))
         || function.results.iter().any(contains_code_reference)
@@ -171,6 +167,10 @@ fn code_reference_holders(module: &WatModule) -> Vec<tarnik_ast::Name> {
     holders
 }
 
+/// Lower a whole module. For a script unit (docs/runtime-split.md),
+/// `runtime` lists the runtime table's entries, which keep their indices, and
+/// the table's current length: the unit's own functions follow, in a table
+/// the unit appends.
 pub(crate) fn lower(module: &mut WatModule, runtime: Option<(&RuntimeEntries, usize)>) -> Result<Stats> {
     let base = runtime.map(|(_, base)| base);
     let runtime = runtime.map(|(RuntimeEntries(entries), _)| entries);
