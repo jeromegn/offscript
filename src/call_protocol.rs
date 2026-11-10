@@ -152,7 +152,7 @@ struct Graph {
 
 impl Graph {
     /// `imported` adds a unit's runtime functions, whose bodies it does not see.
-    fn new(module: &WatModule, imported: &BTreeSet<String>, strictness_imports: Option<&BTreeSet<&str>>, unit: bool) -> Self {
+    fn new(module: &WatModule, imported: &BTreeSet<String>, strictness_imports: Option<&BTreeSet<Box<str>>>, unit: bool) -> Self {
         // Runtime bodies cannot call functions a later unit defines. Their
         // transitive observer facts are already in its manifest, so a unit's
         // graph needs only its own functions and edges to imported observers.
@@ -278,7 +278,7 @@ impl Graph {
     }
 }
 
-fn scan(body: &tarnik_ast::InstructionsListWrapped, index: &HashMap<Name, usize>, imported: &BTreeSet<String>, receiver: Option<&str>, strictness_imports: Option<&BTreeSet<&str>>, unit: bool, facts: &mut Facts) {
+fn scan(body: &tarnik_ast::InstructionsListWrapped, index: &HashMap<Name, usize>, imported: &BTreeSet<String>, receiver: Option<&str>, strictness_imports: Option<&BTreeSet<Box<str>>>, unit: bool, facts: &mut Facts) {
     let list = body.borrow();
     for (at, w) in list.iter().enumerate() {
         if let Some((code, strict)) = creation(&list[at..]) {
@@ -352,7 +352,7 @@ fn reference(signature: &str, index: &HashMap<Name, usize>, facts: &mut Facts) {
 }
 
 /// Raw instruction text (`ecmascript::raw` bodies and fragments).
-fn raw(text: &str, index: &HashMap<Name, usize>, imported: &BTreeSet<String>, strictness_imports: Option<&BTreeSet<&str>>, unit: bool, facts: &mut Facts) {
+fn raw(text: &str, index: &HashMap<Name, usize>, imported: &BTreeSet<String>, strictness_imports: Option<&BTreeSet<Box<str>>>, unit: bool, facts: &mut Facts) {
     let mut tokens = text
         .split(|c: char| c.is_whitespace() || c == '(' || c == ')')
         .filter(|t| !t.is_empty())
@@ -445,7 +445,7 @@ pub(crate) fn mark(
     module: &mut WatModule,
     base: Option<usize>,
     imported: &BTreeSet<String>,
-    strictness_imports: Option<&BTreeSet<&str>>,
+    strictness_imports: Option<&BTreeSet<Box<str>>>,
     unit_helpers: bool,
     program: Option<&BTreeSet<String>>,
 ) -> Result<Stats> {
@@ -1457,10 +1457,12 @@ pub(crate) fn landing_pads(module: &mut WatModule, unit_counts: bool) -> PadStat
         .map(|(_, _, function)| function.trim_start_matches('$').to_owned())
         .collect();
     // Decided with shared access: a function is copied only if it changes.
+    // `functions()` holds exactly the definitions `is_frozen` rejects none
+    // of: a fork's own (unit-tagged) functions, or every function of an
+    // unfrozen module. Avoid a name lookup per runtime function per unit.
     let names: Vec<tarnik_ast::Name> = module
-        .all_functions()
-        .iter()
-        .filter(|function| !module.is_frozen(&function.name))
+        .functions()
+        .into_iter()
         .filter(|function| {
             function.locals.contains_key(tarnik_ast::NameText::new(LEVEL))
                 || exports.contains(function.name.as_str())

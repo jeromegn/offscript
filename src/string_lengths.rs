@@ -2,6 +2,7 @@
 //! primitives. Both fields fit in the copying collector's existing 32-byte
 //! String layout (a 12-byte header and five 4-byte fields). There is no global
 //! cache: a length box or hash dies with its string.
+use anyhow::Context as _;
 use anyhow::{Result, ensure};
 use tarnik_ast::{
     StructField, TypeDefinition, WasmType as T, WatInstruction as W, WatModule,
@@ -129,10 +130,19 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
             constructors(&mut cursor);
         }
     }
-    for global in module.globals.values_mut() {
-        let mut init = Vec::new();
+    // Rewrite only the globals that construct a String. A unit's module
+    // views every runtime global through an overlay; `values_mut` would copy
+    // all of them into the unit and rebuild every initializer per unit.
+    let string_new = W::StructNew("$String".into());
+    let constructing: Vec<String> = module.globals.iter()
+        .filter(|(_, global)| global.init.contains(&string_new))
+        .map(|(name, _)| name.clone())
+        .collect();
+    for name in constructing {
+        let global = module.globals.get_mut(&name).context("string global")?;
+        let mut init = Vec::with_capacity(global.init.len() + 2);
         for instruction in &global.init {
-            if *instruction == W::StructNew("$String".into()) {
+            if *instruction == string_new {
                 init.push(W::ref_null(T::ref_null("$Number")));
                 init.push(W::I32Const(0));
             }

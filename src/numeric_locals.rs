@@ -157,12 +157,18 @@ impl<'a> Calls<'a> {
         if let Some(RuntimeArities(shared)) = runtime {
             let mut own = HashMap::with_hasher(foldhash::fast::RandomState::default());
             let mut matched = 0;
+            // One reused key buffer: a linked unit's module views every
+            // runtime function, so a per-function `format!` was most of
+            // this pass for a small eval.
+            let mut key = String::from("$");
             for f in module.all_functions() {
                 let arity = (f.params.len(), f.results.len());
-                if shared.get(tarnik_ast::NameText::new(&format!("${}", f.name))) == Some(&arity) {
+                key.truncate(1);
+                key.push_str(&f.name);
+                if shared.get(tarnik_ast::NameText::new(&key)) == Some(&arity) {
                     matched += 1;
                 } else {
-                    own.insert(format!("${}", f.name).into(), arity);
+                    own.insert(key.as_str().into(), arity);
                 }
             }
             // Function names are unique (they are the module's ids), so
