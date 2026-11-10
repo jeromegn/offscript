@@ -1,8 +1,8 @@
 # Small integers as immediate Numbers, in the engine
 
-Status (2026-11-09): implemented on `agent/claude-small-integers`, on by
-default there, not landed. Correct on every suite below; time is neutral so
-far. This replaces the plan in the `agent/claude-smi-phase0` branch's
+Status (2026-11-09): on by default. Time is neutral on average (−6% to +5%
+by workload); bytes allocated fall by up to 69%. The user chose to land it
+for the allocation it removes. This replaces the plan in the `agent/claude-smi-phase0` branch's
 docs/small-integers.md, which converted about 770 runtime and compiler sites
 by hand.
 
@@ -110,10 +110,10 @@ Three steps on top of the above, instructions against main 16c9bef1:
   test and the allocation are then inline at every site); unit native code
   grows 4.9%. The default keeps inline creation for values converted from an
   `i32` only.
-- **Integer paths at call sites** (`src/small_integer_sites.rs`): `add`,
-  `sub`, the relational helpers and `strict_equal` test for two small
-  integers before calling. Almost no effect: unit code rarely calls those
-  generic helpers on its hot paths.
+- **Integer paths at call sites**: a pass made `add`, `sub`, the relational
+  helpers and `strict_equal` test for two small integers before calling.
+  Almost no effect (unit code rarely calls those generic helpers on its hot
+  paths) for 2.4% more runtime Wasm; removed.
 
 The reason is the compiler, not the encoding. Where it can infer a number,
 the value already lives unboxed in an `f64` local (numeric locals), and its
@@ -122,3 +122,14 @@ is left to box are values crossing a dynamic boundary, and there the call
 and the type dispatch cost more than the allocation did. Small integers
 remove up to 69% of the bytes allocated and leave time within a few percent
 either way.
+
+## Costs of the landed form
+
+Against main 16c9bef1: compiling the tooling-acorn unit takes 1.7% more
+instructions and app-vdom's 2.4% more; unit native code grows 0.9%, the
+runtime's 0.9% (12.09 MB → 12.21 MB), and unit Wasm is byte-identical.
+
+Host code sees an immediate Number as a reference that is not in the heap:
+`VMGcRef::is_i31` is true for it and `as_i31` is `None`. Ferroscript's own
+host code reads no Numbers through Wasmtime's API. An embedder that does
+(Bowser's bindings, when relocked) must decode the immediate form.

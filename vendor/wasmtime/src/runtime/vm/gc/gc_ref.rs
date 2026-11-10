@@ -384,7 +384,9 @@ impl VMGcRef {
     /// Get the underlying `i31`, if any.
     #[inline]
     pub fn as_i31(&self) -> Option<I31> {
-        if self.is_i31() {
+        // Ferroscript: `is_i31` also covers immediate Numbers, which have no
+        // `i31` payload.
+        if self.0.get() & Self::I31_REF_DISCRIMINANT != 0 {
             let val = self.0.get();
             Some(I31::wrapping_u32(val >> 1))
         } else {

@@ -82,7 +82,6 @@ mod regex_engine;
 pub mod repl;
 mod scalar;
 pub mod script_sources;
-mod small_integer_sites;
 mod scope_storage;
 mod shapes;
 mod shared_memory;
