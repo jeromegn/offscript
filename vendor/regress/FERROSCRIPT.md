@@ -57,7 +57,9 @@ program (docs/regexp-engine.md). Local changes:
   the new entry's counts. Upstream 0.12.0 then backtracks without end on
   nested counted loops over a nullable body (`/(?:(?:a*){2}){2}x/` against
   "a"), growing the backtrack stack until memory runs out, and gave wrong
-  results for others.
+  results for others. Only a loop that another loop encloses
+  (`LoopFields::enclosed`, set by the emitter) can be entered again that
+  way, so only it saves its data.
 - `unitpredicate` also computes, for the positions after the input's start,
   the code units each match can have at offsets 0 to 7 from its start
   (`look`: lengths and per-offset sets through concatenation, alternation

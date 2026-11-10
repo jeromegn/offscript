@@ -977,8 +977,12 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                         // that entry's data when backtracking into them, or
                         // the counts mix and a loop with an empty body (as
                         // `(?:(?:a*){2}){2}x`) never stops backtracking.
+                        // Without an enclosing loop, backtracking to before
+                        // the entry has popped all of its entries.
                         let data = self.s.loops.mat(fields.loop_id as usize);
-                        push_bt(&mut self.bts, BacktrackInsn::SetLoopData { id: fields.loop_id, data: *data });
+                        if fields.enclosed {
+                            push_bt(&mut self.bts, BacktrackInsn::SetLoopData { id: fields.loop_id, data: *data });
+                        }
                         data.iters = 0;
                         match self.run_loop(fields, pos, ip) {
                             Some(next_ip) => {

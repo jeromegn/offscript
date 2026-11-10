@@ -26,6 +26,9 @@ pub struct LoopFields {
     pub max_iters: usize,
     pub greedy: bool,
     pub exit: JumpTarget,
+    /// Ferroscript: whether another loop encloses this one, so that entering
+    /// it can repeat while backtrack entries of its previous entry remain.
+    pub enclosed: bool,
 }
 
 #[derive(Debug, Clone)]

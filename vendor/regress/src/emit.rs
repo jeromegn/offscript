@@ -50,6 +50,9 @@ struct Emitter {
     // Number of loops seen so far.
     next_loop_id: LoopID,
 
+    // Ferroscript: how many loops enclose the node being emitted.
+    loop_depth: u32,
+
     // List of group names, in order, with empties for unnamed groups.
     group_names: Vec<Box<str>>,
 
@@ -221,6 +224,7 @@ impl Emitter {
                 Emitter::NodeLoopFinish {
                     loop_instruction_index,
                 } => {
+                    self.loop_depth -= 1;
                     self.emit_insn(Insn::LoopAgain {
                         begin: loop_instruction_index,
                     });
@@ -374,7 +378,9 @@ impl Emitter {
                             max_iters: quant.max.unwrap_or(usize::MAX),
                             greedy: quant.greedy,
                             exit: 0,
+                            enclosed: self.loop_depth > 0,
                         }));
+                        self.loop_depth += 1;
                         self.result.loops += 1;
                         // Emit a sequence of ResetCaptureGroup for any contained groups.
                         for gid in enclosed_groups.start..enclosed_groups.end {
@@ -491,6 +497,7 @@ impl Emitter {
 pub fn emit(n: &ir::Regex) -> CompiledRegex {
     let mut emitter = Emitter {
         next_loop_id: 0,
+        loop_depth: 0,
         group_names: Vec::new(),
         in_lookbehind: false,
         result: CompiledRegex {
