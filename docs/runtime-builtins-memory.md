@@ -180,6 +180,30 @@ heap size.
 app-vdom is not affected: its anonymous memory rises by 0.06 MiB, which is
 GC capacity (5.81 to 5.88 MiB).
 
+## All eight app workloads, before round 1 against after round 2
+
+An independent check with other binaries (75e46de1 and d3702b1a, release,
+each evicted and primed once; peak `RssAnon` in MiB, three runs each,
+identical to 0.1):
+
+| Workload | 75e46de1 | d3702b1a | GC capacity (MiB) | Full collections |
+| --- | ---: | ---: | --- | --- |
+| app-functional | 12.0 | 14.7 | 8.12 → 10.69 | 41 → 15 |
+| app-text | 13.9 | 9.0 | 8.25 → 4.00 | 13 → 24 |
+| app-mapset | 14.2 | 14.0 | 10.38 → 10.12 | 13 → 15 |
+| app-json | 51.4 | 51.3 | 46.00 → 46.00 | 27 → 26 |
+| app-templating | 11.3 | 11.2 | 7.56 → 7.50 | 32 → 31 |
+| app-objects | 10.5 | 10.5 | 6.56 → 6.56 | 31 → 30 |
+| app-vdom | 9.6 | 9.7 | 5.81 → 5.88 | 53 → 45 |
+| app-classes | 6.6 | 6.6 | 4.00 → 4.00 | 22 → 23 |
+| zoo-richards | 4.6 | 4.6 | 4.00 → 4.00 | 0 → 0 |
+
+The growth step goes both ways: app-functional's heap takes one more step
+and app-text's takes one fewer (4.9 MiB less private memory, with 11 more
+full collections). Summed over the eight app workloads, private memory goes
+from 129.5 to 127.2 MiB. `RssFile` is equal or up to 0.6 MiB lower after the
+two rounds in every row.
+
 ## Recommendation
 
 Fix the measurement, not the runtime. Compare builds with the page cache in
