@@ -18707,10 +18707,34 @@ pub fn generate_module() -> WatModule {
                 elements[index] = fs_regex_capture_value(text, length, index);
                 index += 1;
             }
+            let index_value: anyref = new_number(fs_regex_capture(0) as f64);
+            let groups_value: anyref = fs_regex_groups_object(record, elements);
+            let cached: Nullable<PropertyShape> = fs_match_array_shape;
+            if !ref_test!(cached, null) && (record.bits & 1) == 0 {
+                // index, input and groups, as the defines below leave them.
+                let values: PropertyValuesArray = [null; 3];
+                values[0] = index_value;
+                values[1] = text;
+                values[2] = groups_value;
+                let map: PropertyMap = create_propertymap();
+                map.shape = cached;
+                map.values = values;
+                map.size = 3;
+                result.properties = map;
+                return result;
+            }
             let properties: PropertyMap = fs_array_properties(result);
-            fs_regex_define(properties, data!("index"), new_number(fs_regex_capture(0) as f64));
+            fs_regex_define(properties, data!("index"), index_value);
             fs_regex_define(properties, data!("input"), text);
-            fs_regex_define(properties, data!("groups"), fs_regex_groups_object(record, elements));
+            fs_regex_define(properties, data!("groups"), groups_value);
+            // The shape those three defines reach from an empty map is
+            // always the same (shapes are immutable and never reused).
+            if properties.size == 3 && fs_compact_properties_enabled {
+                let reached: Nullable<PropertyShape> = properties.shape;
+                if !ref_test!(reached, null) {
+                    if ref_test!((reached as PropertyShape).attributes, null) { fs_match_array_shape = reached; }
+                }
+            }
             if (record.bits & 1) != 0 {
                 let indices: Array = create_array(groups + 1);
                 let pairs: AnyrefArray = fs_array_cells(indices);
@@ -18734,6 +18758,8 @@ pub fn generate_module() -> WatModule {
             }
             return result;
         }
+
+        static mut fs_match_array_shape: Nullable<PropertyShape> = null;
 
         // CreateDataProperty on a fresh array's named properties: a compact
         // slot when the map has one, without allocating a Property record.
