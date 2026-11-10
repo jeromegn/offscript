@@ -1751,7 +1751,7 @@ mod tests {
         // the two independent proofs must not be conflated.
         assert!(!graph.observes("unseen"));
         assert!(graph.reads_strictness("runtime_pure"));
-        let strictness = ["$runtime_property_write"].into_iter().collect();
+        let strictness = ["$runtime_property_write"].into_iter().map(Box::from).collect();
         let graph = Graph::new(&module, &BTreeSet::new(), Some(&strictness), true);
         assert!(!graph.reads_strictness("runtime_pure"));
         for body in ["unseen", "raw_unseen", "unseen_caller"] {
