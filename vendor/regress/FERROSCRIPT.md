@@ -58,3 +58,12 @@ program (docs/regexp-engine.md). Local changes:
   nested counted loops over a nullable body (`/(?:(?:a*){2}){2}x/` against
   "a"), growing the backtrack stack until memory runs out, and gave wrong
   results for others.
+- `unitpredicate` also computes, for the positions after the input's start,
+  the code units each match can have at offsets 0 to 7 from its start
+  (`look`: lengths and per-offset sets through concatenation, alternation
+  and loops; `^` without m makes a path impossible there; lookarounds,
+  backreferences and string sets are unconstrained). When that is sharper
+  than the first-unit set, the predicate becomes `UnitKind::Ahead`: it scans
+  for the rarest offset's set and checks the others at each hit, and
+  `first` tests the start. `find_unit` reads four units with one unaligned
+  load.

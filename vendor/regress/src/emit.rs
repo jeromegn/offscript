@@ -502,7 +502,7 @@ pub fn emit(n: &ir::Regex) -> CompiledRegex {
             flags: n.flags,
             start_pred: startpredicate::predicate_for_re(n),
             #[cfg(feature = "utf16")]
-            unit_pred: crate::unitpredicate::predicate_for_node(&n.node),
+            unit_pred: crate::unitpredicate::predicate_for_node(&n.node, n.flags.unicode || n.flags.unicode_sets),
         },
     };
     emitter.emit_node(&n.node);
