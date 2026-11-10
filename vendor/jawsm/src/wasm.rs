@@ -20246,9 +20246,35 @@ pub fn generate_module() -> WatModule {
         // %RegExp.prototype% with its original value, flags and getter.
         fn fs_regexp_prototype_intact() -> i32 {
             if fs_regexp_protector == 0 { return 0; }
+            let map: PropertyMap = (fs_regexp_prototype as Object);
+            if !ref_test!(map.shape, null) { return 0; }
+            let entries: PropertyEntriesArray = map.entries;
+            let cells: AnyrefArray = fs_regexp_pinned_cells as AnyrefArray;
+            let values: AnyrefArray = fs_regexp_pinned_values as AnyrefArray;
+            let getters: AnyrefArray = fs_regexp_pinned_getters as AnyrefArray;
+            let indices: I32Array = fs_regexp_pinned_indices as I32Array;
             let k: i32 = 0;
             while k < 10 {
-                if !fs_regexp_pinned_cell_intact(k) { return 0; }
+                let index: i32 = indices[k];
+                if index >= map.size { return 0; }
+                let entry: Nullable<Property> = entries[index];
+                if ref_test!(entry, null) { return 0; }
+                let cell: Property = cells[k] as Property;
+                if !((entry as Property) == cell) { return 0; }
+                let value: anyref = cell.value;
+                if k == 0 {
+                    if (cell.flags & (PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) != 0 { return 0; }
+                    if !ref_test!(value, Function) { return 0; }
+                    if !((value as Function) == (values[0] as Function)) { return 0; }
+                } else {
+                    if (cell.flags & PROPERTY_IS_GETTER) == 0 { return 0; }
+                    if !ref_test!(value, AccessorMethod) { return 0; }
+                    let accessor: AccessorMethod = value as AccessorMethod;
+                    if !(accessor == (values[k] as AccessorMethod)) { return 0; }
+                    let getter: Nullable<Function> = accessor.get;
+                    if ref_test!(getter, null) { return 0; }
+                    if !((getter as Function) == (getters[k] as Function)) { return 0; }
+                }
                 k += 1;
             }
             return 1;
