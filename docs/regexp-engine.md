@@ -430,3 +430,214 @@ The output growth exceeds the 2% gate and needs explicit approval. Wasmtime
 compiles the engine's ~400 functions eagerly for every program; lazy linking
 (only for programs that can reach `RegExp`) would avoid that but cannot be
 decided statically in general (`globalThis[name]`, `"x".match(s)`).
+
+## Round: matching inside the engine (agent/regex-engine)
+
+All numbers are user-space `instructions:u` (`perf stat`, CPU 14), release
+CLIs built in this worktree (`scripts/agent-cargo.sh rustc --release --bin
+ferroscript`), native `run`, one cache directory per workload and binary
+filled by one untimed run. Workloads are N minus 0 iterations of
+`scripts/bench.py`'s assembly; micro-loops are `(count(N) - count(0)) / N`
+for a loop `for (i < n) { BODY }` (`target/re-bench/micro.py` in the
+worktree; node is v26.13.0 `--jitless`, QuickJS is quickjs-ng-bowser).
+"Base" is the checked-in engine at b531db91 (main c5799739's engine); "head"
+is 84ca9705. Counts of one binary on one file repeat exactly (spread 0).
+
+### Where the time went (base)
+
+Profiles (`FERROSCRIPT_PERF_MAP=1 perf record -e instructions:u`, an engine
+built with `--names`; per-instruction attribution by disassembling the
+cached engine `.cwasm` at the sampled addresses):
+
+- `octane-regexp`: 59% of samples in the engine, 44% in `try_at_pos`. A
+  census of its RegExp calls under node found the cause: one pattern,
+  `/(^|[^\\])\"\\\/Qngr\((-?[0-9]+)\)\\\/\"/g`, replaced over 2,257-unit
+  JSON strings 7,020 times. Its first unit can be anything but `\`, so the
+  first-unit predicate admitted every position and the backtracker ran
+  about ten instructions (Alt, `^`, capture, class, capture, `"`, restores)
+  per position: 1.18 M instructions per replace against node's 21 K, about
+  8.3 G of the workload's 15.1 G.
+- Inside `try_at_pos` (octane, base): 31% the function's entry and the
+  instruction dispatch (a 44-way jump table on a 20-byte `Insn`, with the
+  instruction pointer and the backtrack stack's fields in spill slots), 16%
+  `BeginCaptureGroup` (a 20-byte backtrack entry per group), 9% `Alt`,
+  18% the backtrack dispatch, 6% restoring capture groups.
+- Compilation is not a cost: programs are cached per (pattern, flags) for
+  the engine's life (1,024 programs, 2 MiB), so each pattern compiles once.
+- Per call, `fs_regex_exec` sets up the matcher (moving the four scratch
+  vectors in and out, sizing the loop and group vectors) and the export's
+  `state()` was an out-of-line call (2.1% of octane's samples).
+- `app-text`: long subjects; per-candidate cost dominates (`\s{2,}` enters
+  the backtracker at every single space, `(\w+)@` at every word character).
+- `tooling-acorn`: the keyword test `/^(?:break|case|...)$/` walks 36
+  alternatives, each pushing a backtrack entry and failing on its first unit.
+- Code generation: the engine is LTO, `opt-level` 3, with bulk-memory and
+  sign-ext (the wasm32 target's defaults); simd128 was tried in an earlier
+  round (above). Literal scans compared four units per step but bounds-checked
+  each unit.
+
+### Changes
+
+| Commit | Change |
+| --- | --- |
+| 03d7b916 | `EnterLoop` saves the loop's data on the backtrack stack (a correctness fix, below), with `tests/js/regexp-differential.js` |
+| 48d488f4 | Lookahead start predicate: units at offsets 0-7 of every match away from the input's start; scan for the rarest, check the rest |
+| 612d1508 | No `{:?}` of an instruction in an `unreachable!`: drops `Insn`'s Debug code |
+| 3ba862ab | Only loops inside another loop save their data on entry |
+| b7dfbe69 | `state()`'s common path inlined |
+| 84ca9705 | `Alt` guards: skip a primary branch whose first unit cannot match |
+
+The lookahead (`unitpredicate::look`) computes, per IR node, the minimum and
+maximum length in units and, for each offset below 8, the set of units the
+node's matches longer than that offset have there: concatenation shifts the
+second node's sets by each possible length of the first, alternation joins,
+loops unroll up to 8 iterations (a loop whose body can be empty gives up),
+`^` without m makes a path impossible (only the start is exempt, and the
+start is tested by `first`), lookarounds, word boundaries and `$` are
+zero-width, backreferences and string sets are unconstrained. A predicate
+becomes `UnitKind::Ahead` when the rarest offset's set is rarer than the
+first-unit set, or as rare with other offsets to check. For the Octane
+pattern above it scans for the `"` at offset 1. Selecting it only when
+sharper matters: an extra branch in the candidate loop of the other kinds
+changed the code Cranelift produced for them (+2-18% on literal and set
+scans), so the lookahead is a variant of the existing kind, its scan is out
+of line, and `find_unit` reads four units with one unaligned load.
+
+### Results
+
+Workloads, G instructions, N minus 0:
+
+| Workload | base | head 84ca9705 | change |
+| --- | ---: | ---: | ---: |
+| `octane-regexp` | 15.109 | 8.366 | -44.6% |
+| `tooling-marked` | 1.328 | 1.316 | -1.0% |
+| `app-text` | 9.456 | 8.467 | -10.5% |
+| `tooling-source-map` | 11.897 | 11.893 | -0.04% |
+| `app-templating` | 10.544 | 10.417 | -1.2% |
+| `tooling-acorn` | 10.528 | 10.368 | -1.5% |
+| `zoo-richards` (no RegExp) | 7.8098 | 7.8097 | 0.0% |
+| `zoo-navier-stokes` (no RegExp) | 8.6129 | 8.6129 | 0.0% |
+
+Peak RssAnon of `octane-regexp` (5 ms samples of `/proc`, max of 3): 15.5
+MiB at base and at head. Engine Wasm 350,163 -> 316,095 bytes; its native
+code (`runtime-engine-regex-*.cwasm`) 829,192 -> 691,208 bytes.
+
+Micro-loops, instructions per operation:
+
+| Pattern (operation) | base | head | node --jitless | QuickJS |
+| --- | ---: | ---: | ---: | ---: |
+| Octane URL `(((\w+):\/\/)...)?...` exec, 11 groups | 9,366 | 9,359 | 2,617 | 16,291 |
+| Octane `(^\|[^\\])"\\\/Qngr...` replace, 2,257 units | 1,179,121 | 115,963 | 21,173 | 856,509 |
+| `/^ba/` test, fails | 3,262 | 3,224 | 1,284 | 2,529 |
+| `/=/` exec, 64 units | 3,623 | 3,579 | 798 | 5,379 |
+| `/\s+/g` replace | 10,791 | 10,725 | 4,803 | 28,128 |
+| `/^\s*(\S*(\s+\S+)*)\s*$/` replace | 8,304 | 8,219 | 6,273 | 18,555 |
+| `/[a-z']+/g` exec loop, 400 words | 1,400,927 | 1,377,068 | 962,511 | 1,617,836 |
+| sticky lexer `/\s+\|([A-Za-z_$][\w$]*)\|.../y`, one line | 115,870 | 114,126 | 62,387 | 179,970 |
+| `/[&<>"']/g` replace | 9,504 | 9,413 | 4,275 | 26,359 |
+| `/\B(?=(\d{3})+(?!\d))/g` replace | 17,378 | 17,381 | 8,131 | 28,091 |
+| source-map URL test | 4,482 | 4,454 | 1,525 | 4,094 |
+| acorn keywords `/^(?:break\|...)$/` test | 7,348 | 4,944 | 1,564 | 7,489 |
+| marked link `/^!?\[((?!\s*\])...)\]/` exec, fails | 1,753 | 1,713 | 1,120 | 13,744 |
+| `/\?[\w\W]*(a\|b\|c)=([^&?#]*)/i` exec | 9,737 | 9,901 | 4,499 | 15,979 |
+| `/\*\*(.+?)\*\*/g` replace | 17,647 | 17,559 | 8,489 | 36,216 |
+| `/^(`+)([^`]\|[^`][\s\S]*?[^`])\1(?!`)/` exec | 10,971 | 10,973 | 8,610 | 11,530 |
+| `/^~~?(?:((?!~)[\p{P}\p{S}])\|[^\s~])/u` exec | 3,534 | 3,474 | 2,105 | 4,010 |
+| `/(a+)+b/` on 18 a's (catastrophic) | 289.7 M | 289.7 M | 196.3 M | 172.8 M |
+| `/foo\d/` test, 100 K units, no match | 694,556 | 706,034 | 563,530 | 19,013,915 |
+| 12 groups exec | 6,434 | 6,471 | 3,056 | 14,472 |
+| `/(\w+)@([\w.]+\.\w+)/g` replace, 3,000 words | 10,057,524 | 4,042,521 | 7,241,394 | 10,784,313 |
+
+app-text's patterns on its 189 K-unit document (per operation, M; node's
+are rough: three iterations against its start-up variance of a few M):
+
+| Pattern | base | head | node --jitless | QuickJS |
+| --- | ---: | ---: | ---: | ---: |
+| `/[a-z']+/g` exec loop | 99.4 | 97.7 | 59.6 | 117.9 |
+| `/(\w+)@([\w.]+\.\w+)/g` replace | 109.6 | 55.5 | 83.2 | 118.5 |
+| `/(?<y>\d{4})-(?<m>\d\d)-(?<d>\d\d)/g` exec loop | 10.4 | 5.4 | 11.6 | 52.4 |
+| `/[\w.]+@[\w.]+/g` replace | 91.4 | 79.6 | 70.9 | 100.6 |
+| `/\b(\d{4})-(\d\d)-(\d\d)\b/g` replace | 9.0 | 4.6 | 13.5 | 46.3 |
+| `/\s{2,}/g` replace | 13.1 | 8.8 | 2.4 | 43.9 |
+| `/\s+/` split | 60.4 | 59.8 | 43.3 | 309.5 |
+
+What is left is mostly the cost per call and per candidate: the runtime's
+glue (the subject copy, `fs_regex_write_units` and `fs_regex_load_subject`,
+18% of octane's samples at head; the protector checks; the match array),
+the matcher's setup in `fs_regex_exec`, and the backtracker's step cost.
+
+### The runaway (a pre-existing bug, fixed in 03d7b916)
+
+`/(?:(?:a*){2}){2}x/.test("a")` never finished: `EnterLoop` reset the inner
+loop's iteration count without saving it, and the outer loop's second
+iteration re-entered the inner loop while backtrack entries of the first
+entry were still on the stack, so backtracking replayed the inner loop
+forever, pushing entries. Upstream regress 0.12.0 from crates.io does the
+same natively (unbounded growth; a native probe reached 49 GB before the
+kernel killed it). Inside Ferroscript the engine's memory is a wasm32
+linear memory without a declared maximum, so it is bounded only by the
+4 GiB address space: the backtrack stack grew to about 3.3 GB of RssAnon,
+then dlmalloc failed, the engine aborted (`panic = "abort"`), and the
+program ended with an uncaught `unreachable` trap; a `try` in the script
+does not catch it. A page in Bowser could do the same. With the fix the
+test returns false; the differential corpus also had a wrong result from
+the same bug (a pattern of nested loops that node matched and the engine
+did not). A hostile pattern can still take exponential time (`(a+)+b`,
+like every backtracking engine) but no longer grows memory without bound
+in this way; nothing caps the engine's memory below 4 GiB.
+
+### Differential test
+
+`tests/js/regexp-differential.js` generates, from a fixed seed, 1,600
+patterns (characters, classes with ranges and escapes, `\p{...}`, v-mode
+set operations and `\q{...}`, anchors, word boundaries, capturing, named and
+non-capturing groups, modifiers, lookahead and lookbehind, backreferences by
+number and name, greedy and lazy quantifiers) with 22 flag combinations
+(including `d`, `g`, `y`, `u`, `v`), and runs 3,967 pattern/subject cases
+plus 11 fixed ones through exec (from 0 and from a random `lastIndex`, in a
+loop for g and y), test, match, matchAll, replace (string and function),
+split and search. Its stdout is node v26's; each line hashes 100 patterns.
+Set `VERBOSE = true` to print every case and diff against node. Head
+passes; base fails two blocks (the runaway and a wrong match). The
+generator leaves out divergences that exist at base and are not this
+round's: U+017F and U+212A under the i flag, `\-` outside a class with u or
+v (accepted, a SyntaxError in node), `\P{...}` with v and i (u semantics),
+and surrogate pairs with v (node advances by code units there).
+
+The upstream regress test suite (`regress-0.12.0/tests` from Cargo's
+registry) runs natively against `vendor/regress` from a scratch crate
+(`target/re-bench/regress-tests` in the worktree: a `Cargo.toml` depending
+on `../../../vendor/regress` with features `std`, `utf16`, `backend-pikevm`,
+the registry's tests copied in, and its `match_utf16` also running an
+`exec_utf16` loop that must find the same matches), `scripts/cargo.sh test
+--release --offline --manifest-path ...`: 503 tests pass and 4 fail at base
+and at head alike (`run_regexp_unicode_escape` and three RGI emoji
+versions, from the vendored changes and tables).
+
+### A different matching strategy
+
+At head the engine is about a third of `octane-regexp`'s samples (it was
+59%) and much less of the other workloads; the step cost of the backtracker
+is a fraction of that, the rest being per-call setup and candidate search.
+A DFA or Pike VM for patterns without backreferences and lookarounds would
+make long scans linear and cheaper per unit, but most calls in these
+workloads match short subjects or fail within a few units, so the estimate
+is 5-10% of `octane-regexp` and `app-text` and little elsewhere, for a new
+executor of several thousand lines (capture extraction needs a second pass
+or tagged transitions) and 100 KB or more of engine code. A better return
+is in the interface (below).
+
+### What the runtime side could use (follow-up for the built-ins agent)
+
+- Matching in place: the copy of each new subject into the engine is 18% of
+  octane's samples. An export that matches a slice of the runtime's linear
+  memory (a `$StaticString` or a flat copy the runtime already keeps) would
+  avoid it, but the engine reads only its own memory; with multi-memory the
+  engine cannot address the runtime's memory without being relinked to it,
+  so the practical form is the runtime writing subjects once per string (as
+  the subject buffers already do) and reusing them across calls.
+- A batched global entry (`exec_all` writing every match's offsets for a
+  global replace, match or split into the capture buffer, until it fills)
+  would pay the export's lookup and the matcher's setup once per string
+  instead of once per match; it changes no observable behaviour when the
+  runtime already runs those loops natively (`fs_regexp_exec_is_builtin`).
