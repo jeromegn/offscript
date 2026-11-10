@@ -6489,7 +6489,7 @@ pub fn generate_module() -> WatModule {
         }
 
         fn Object_keys(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
-            let strings: StringArray = get_own_enumerable_property_names(ToObject(first_argument_or_null(arguments)));
+            let strings: StringArray = fs_own_enumerable_names_shared(ToObject(first_argument_or_null(arguments)));
             let result: Array = create_array(len!(strings));
             let result_array: AnyrefArray = fs_array_cells(result);
             let length: i32 = len!(strings);
@@ -29431,16 +29431,99 @@ pub fn generate_module() -> WatModule {
                 if !ref_test!(fs_proxy_record(current), null) { return 1; }
                 current = get_own_prototype(current);
                 if !ref_test!(current, null) && inherited == 0 {
-                    let keys: StringArray = get_own_enumerable_property_names(current);
-                    if len!(keys) != 0 { inherited = 1; }
+                    inherited = fs_has_own_enumerable_names(current);
                 }
             }
             if inherited { return 2; }
             return 0;
         }
 
+        // Whether `target` has an own enumerable string key, as
+        // len(get_own_enumerable_property_names) != 0 but without making
+        // the names for a plain Object (every prototype of a for-in target
+        // is asked).
+        fn fs_has_own_enumerable_names(target: anyref) -> i32 {
+            if ref_test!(target, Object) {
+                let object: Object = target as Object;
+                if ref_test!(object.value, null) {
+                    let map: PropertyMap = object;
+                    let shape: Nullable<PropertyShape> = map.shape;
+                    let i: i32 = 0;
+                    if !ref_test!(shape, null) {
+                        if ref_test!((shape as PropertyShape).attributes, null) { return map.size != 0; }
+                        while i < map.size {
+                            if (fs_shape_flags(shape as PropertyShape, i) & PROPERTY_ENUMERABLE) != 0 { return 1; }
+                            i += 1;
+                        }
+                        return 0;
+                    }
+                    let entries: PropertyEntriesArray = map.entries;
+                    while i < len!(entries) {
+                        let entry: Nullable<Property> = entries[i];
+                        if !ref_test!(entry, null) {
+                            if ((entry as Property).flags & PROPERTY_ENUMERABLE) != 0 { return 1; }
+                        }
+                        i += 1;
+                    }
+                    return 0;
+                }
+            }
+            let names: StringArray = get_own_enumerable_property_names(target);
+            return len!(names) != 0;
+        }
+
+        // Ordered own enumerable names of compact shapes, by shape id
+        // (shapes are immutable and ids are never reused, so an entry never
+        // goes stale). Holds at most fs_shape_names_budget names in all.
+        static mut fs_shape_names: AnyrefArray = [];
+        static mut fs_shape_names_budget: i32 = 8192;
+
+        // get_own_enumerable_property_names(target) for a caller that only
+        // reads the array: a plain Object's compact shape's names are made
+        // once and shared.
+        fn fs_own_enumerable_names_shared(target: anyref) -> StringArray {
+            if ref_test!(target, Object) {
+                let object: Object = target as Object;
+                if ref_test!(object.value, null) {
+                    let map: PropertyMap = object;
+                    let maybe_shape: Nullable<PropertyShape> = map.shape;
+                    if !ref_test!(maybe_shape, null) {
+                        let shape: PropertyShape = maybe_shape as PropertyShape;
+                        let id: i32 = shape.id;
+                        if map.size == (shape.count & 127) {
+                            let cache: AnyrefArray = fs_shape_names;
+                            if id < len!(cache) {
+                                let cached: anyref = cache[id];
+                                if !ref_test!(cached, null) { return cached as StringArray; }
+                            }
+                            let names: StringArray = fs_compact_property_names(target, map, 1, PROPERTY_ENUMERABLE);
+                            fs_shape_names_remember(id, names);
+                            return names;
+                        }
+                    }
+                }
+            }
+            return get_own_enumerable_property_names(target);
+        }
+
+        fn fs_shape_names_remember(id: i32, names: StringArray) {
+            if len!(names) > fs_shape_names_budget { return; }
+            let cache: AnyrefArray = fs_shape_names;
+            if id >= len!(cache) {
+                let capacity: i32 = 64;
+                while capacity <= id { capacity = capacity * 2; }
+                let grown: AnyrefArray = [null; capacity];
+                if len!(cache) != 0 { array_copy(AnyrefArray, AnyrefArray, grown, 0, cache, 0, len!(cache)); }
+                fs_shape_names = grown;
+                cache = grown;
+            }
+            // Each entry costs its names and one for the array itself.
+            fs_shape_names_budget = fs_shape_names_budget - len!(names) - 1;
+            cache[id] = names;
+        }
+
         fn fs_get_enumerable_property_names_with_strategy(target: anyref, strategy: i32) -> StringArray {
-            if strategy == 0 { return get_own_enumerable_property_names(target); }
+            if strategy == 0 { return fs_own_enumerable_names_shared(target); }
             let seen: ForInSeen = fs_for_in_seen_new();
             return fs_for_in_property_names(target, seen);
         }
