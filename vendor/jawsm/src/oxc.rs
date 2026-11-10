@@ -3434,7 +3434,13 @@ impl WasmTranslator {
                     || vec![W::ref_null_any()],
                     |e| self.oxc_named_expression(e, Some(id.name.as_str())),
                 );
-                let saved = if d.init.as_ref().is_some_and(|init| self.oxc_suspends() || initializer_contains_spread(init)) {
+                // A value whose code ends after the value, such as an array or
+                // object literal releasing its temporary (`ref.null`,
+                // `local.set`), would read as part of the kind argument: the
+                // declaration would neither hoist nor resolve to a slot. Pass
+                // such a value through a local.
+                let trailing = value.last().is_some_and(|last| tarnik_ast::cursor::stack_effect(&self.module, last).1 == 0);
+                let saved = if trailing || d.init.as_ref().is_some_and(|init| self.oxc_suspends() || initializer_contains_spread(init)) {
                     let saved = self
                         .current_function()
                         .add_local("$declaration_value", WasmType::Anyref);
