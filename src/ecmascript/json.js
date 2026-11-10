@@ -1,88 +1,24 @@
 // JSON implementation shared by the shared Wasm runtime; no host serialization.
 var JSON = {};
 JSON.parse = (function () {
-  var invoke = __es.invoke;
-  var defineDataProperty = __es.json_define_data_property, parseText = __es.json_parse;
-  // CreateDataProperty fast paths: an Array's element, or an existing own
-  // default data property of a plain Object (false: not done, define it).
-  var tryDefineElement = __es.try_define_array_data_property, tryRedefine = __es.json_redefine_data_property;
-  var nodeValue = __es.json_node_value, nodeChildren = __es.json_node_children, nodeSource = __es.json_node_source;
-  var objectKeys = Object.keys;
-  var defineProperty = Reflect.defineProperty, deleteProperty = Reflect.deleteProperty;
-  var arrayIsArray = Array.isArray;
-  var floor = Math.floor;
+  var parseText = __es.json_parse, nodeValue = __es.json_node_value, revive = __es.json_revive;
   return ({ parse(source, reviver) {
   // The runtime parses the text (fs_json_parse, docs/json.md). With a
-  // reviver it returns a tree of private compact records: a container's
-  // children are an array or a null-prototype object of nodes. Primitive
-  // source text is sliced from the shared input when the callback needs it.
+  // reviver it returns a tree of private compact records, which the
+  // runtime's InternalizeJSONProperty walk (fs_json_internalize) uses for
+  // the source text of values the reviver has not changed.
   // parseText performs ToString(source) itself, before parsing starts.
   if (typeof reviver !== 'function') return parseText(source, false);
-  var rootNode = parseText(source, true), result = nodeValue(rootNode);
-
-  // InternalizeJSONProperty walks children before invoking the reviver on
-  // their containing value. Snapshot each object's own enumerable keys and
-  // each array's length before descending, while reading each property only
-  // when its turn is reached so earlier callbacks can mutate later values.
-  function internalize(holder, key, node) {
-    var current = holder[key];
-    var matches = node !== undefined && sameValue(current, nodeValue(node));
-    var children = matches ? nodeChildren(node) : undefined;
-    if (current !== null && (typeof current === 'object' || typeof current === 'function')) {
-      if (arrayIsArray(current)) {
-        var length = +current.length;
-        if (length !== length || length <= 0) length = 0;
-        else if (length > 9007199254740991) length = 9007199254740991;
-        else length = floor(length);
-        for (var i = 0; i < length; i++) {
-          var index = '' + i;
-          var child = children === undefined ? undefined : children[i];
-          var replacement = internalize(current, index, child);
-          if (replacement === undefined) {
-            deleteProperty(current, index);
-          } else if (!tryDefineElement(current, i, replacement)) {
-            defineProperty(current, index, {value: replacement, writable: true, enumerable: true, configurable: true});
-          }
-        }
-      } else {
-        var keys = objectKeys(current);
-        for (var j = 0; j < keys.length; j++) {
-          var property = keys[j];
-          var child = children === undefined ? undefined : children[property];
-          var replacement = internalize(current, property, child);
-          if (replacement === undefined) {
-            deleteProperty(current, property);
-          } else if (!tryRedefine(current, property, replacement)) {
-            defineProperty(current, property, {value: replacement, writable: true, enumerable: true, configurable: true});
-          }
-        }
-      }
-    }
-    var context = {};
-    if (matches) {
-      var source = nodeSource(node);
-      if (source !== undefined) defineDataProperty(context, 'source', source);
-    }
-    return invoke(reviver, holder, key, current, context);
-  }
-  var root = {'': result};
-  function sameValue(left, right) {
-    if (left === right) return left !== 0 || 1 / left === 1 / right;
-    return left !== left && right !== right;
-  }
-  return internalize(root, '', rootNode);
+  var rootNode = parseText(source, true);
+  return revive({'': nodeValue(rootNode)}, rootNode, reviver);
   }}).parse;
 })();
 JSON.stringify = (function () {
   var invoke = __es.invoke;
-  var arrayJoin = Array.prototype.join;
-  var stringSlice = String.prototype.slice, arrayIsArray = Array.isArray, objectKeys = Object.keys;
+  var stringSlice = String.prototype.slice, arrayIsArray = Array.isArray;
   var objectCreate = Object.create;
   var floor = Math.floor;
   var isBoxedString = __es.json_is_boxed_string, isBoxedNumber = __es.json_is_boxed_number;
-  var isRawJSONRecord = __es.json_is_raw_json;
-  var isBoxedBoolean = __es.json_is_boxed_boolean, isBoxedBigInt = __es.json_is_boxed_bigint;
-  var unboxBoolean = __es.json_unbox_boolean, unboxBigInt = __es.json_unbox_bigint;
   var toString = __es.to_string, toNumber = __es.to_number;
   var defineArrayDataProperty = __es.define_array_data_property;
   function append(list, value) { defineArrayDataProperty(list, list.length, value); }
@@ -95,12 +31,11 @@ JSON.stringify = (function () {
     if (length >= 9007199254740991) return 9007199254740991;
     return floor(length);
   }
-  var quote = __es.json_quote, stringifyPlain = __es.json_stringify;
-  var stringifyAt = __es.json_stringify_at;
+  var stringifyPlain = __es.json_stringify, stringifyGeneral = __es.json_stringify_general;
   return ({ stringify(value, replacer, space) {
   var propertyList = null, gap = '';
   if (typeof replacer === 'function') {
-    // The function is applied by encode, after toJSON, for every visited value.
+    // The runtime applies it, after toJSON, to every visited value.
   } else if (replacer !== undefined && replacer !== null && arrayIsArray(replacer)) {
     propertyList = [];
     // Small replacers avoid allocating a map. Once the list grows, a private
@@ -146,62 +81,11 @@ JSON.stringify = (function () {
     var plain = stringifyPlain(value, gap);
     if (plain !== null) return plain;
   }
-  return serialize(value, typeof replacer === 'function' ? replacer : undefined, propertyList, gap);
+  // Otherwise the runtime's general algorithm (docs/json.md), which also
+  // writes plain subtrees directly when there is no replacer or list.
+  return stringifyGeneral({ '': value }, typeof replacer === 'function' ? replacer : undefined,
+    propertyList === null ? undefined : propertyList, gap);
   }}).stringify;
-  function serialize(value, replacer, propertyList, gap) {
-  var stack = [], indent = '';
-  // Without a replacer, a container reached here (below a toJSON result,
-  // or beside one) whose own subtree is plain data is written by the
-  // runtime at this depth; it returns null, having done nothing
-  // observable, for anything that needs this algorithm.
-  var plainSubtrees = replacer === undefined && propertyList === null;
-  // The pieces of each array and object are joined, and each wrapper is a
-  // template literal: one exact allocation per piece (docs/strings.md).
-  function encode(holder, key) {
-    var v = holder[key];
-    if (v !== null && (typeof v === 'object' || typeof v === 'function' || typeof v === 'bigint')) {
-      var toJSON = v.toJSON;
-      if (typeof toJSON === 'function') v = invoke(toJSON, v, key);
-    }
-    if (typeof replacer === 'function') v = invoke(replacer, holder, key, v);
-    if (v !== null && typeof v === 'object') {
-      // JSON.rawJSON objects serialize as their raw text, unquoted.
-      if (isRawJSONRecord(v)) return v.rawJSON;
-      if (isBoxedString(v)) v = toString(v);
-      else if (isBoxedNumber(v)) v = toNumber(v);
-      else if (isBoxedBoolean(v)) v = unboxBoolean(v);
-      else if (isBoxedBigInt(v)) v = unboxBigInt(v);
-    }
-    if (v === null) return 'null';
-    if (plainSubtrees && typeof v === 'object' && stack.length < 128) {
-      var plain = stringifyAt(v, gap, stack.length);
-      if (plain !== null) return plain;
-    }
-    var type = typeof v;
-    if (type === 'string') return quote(v);
-    if (type === 'boolean') return v ? 'true' : 'false';
-    if (type === 'number') return v !== v || v === 1 / 0 || v === -1 / 0 ? 'null' : '' + (v === 0 ? 0 : v);
-    if (type === 'bigint') throw new TypeError('BigInt JSON');
-    if (type !== 'object') return undefined;
-    if (stack.length >= 128) throw new RangeError('JSON nesting limit');
-    for (var i = 0; i < stack.length; i++) if (stack[i] === v) throw new TypeError('Circular JSON');
-    append(stack, v); var result = [], item, stepback = indent;
-    indent += gap; var currentIndent = indent;
-    if (arrayIsArray(v)) {
-      var arrayLength = v.length;
-      if (!(typeof arrayLength === 'number' && arrayLength >= 0 && arrayLength <= 4294967295 && arrayLength === (arrayLength >>> 0))) arrayLength = toLength(arrayLength);
-      for (i = 0; i < arrayLength; i++) { item = encode(v, '' + i); append(result, item === undefined ? 'null' : item); }
-      stack.length--; indent = stepback;
-      return result.length && gap ? `[\n${currentIndent}${invoke(arrayJoin, result, ',\n' + currentIndent)}\n${stepback}]` : `[${invoke(arrayJoin, result, ',')}]`;
-    }
-    var keys = propertyList || objectKeys(v);
-    for (i = 0; i < keys.length; i++) { var k = keys[i]; item = encode(v, k); if (item !== undefined) append(result, `${quote(k)}${gap ? ': ' : ':'}${item}`); }
-    stack.length--; indent = stepback;
-    return result.length && gap ? `{\n${currentIndent}${invoke(arrayJoin, result, ',\n' + currentIndent)}\n${stepback}}` : `{${invoke(arrayJoin, result, ',')}}`;
-  }
-  var wrapper = { '': value };
-  return encode(wrapper, '');
-  }
 })();
 
 // rawJSON and isRawJSON. The rawJSON objects are branded in Wasm; the parser

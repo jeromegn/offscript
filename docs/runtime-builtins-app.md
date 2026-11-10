@@ -448,3 +448,154 @@ did not change (app-classes), and come with main's merge, not this lane.
   transitions.
 - Out of scope here: inline zeroing of small fresh arrays (Wasmtime), the
   RegExp engine, named reads on mixed shapes.
+
+## Round 3: JSON (from `d3702b1a`)
+
+The design is in docs/json.md ("The general algorithm in the runtime");
+this section has the cost analysis and measurements. Baselines are
+`d3702b1a`.
+
+### Where the time went
+
+Per call on app-json's 1 MB document (950 records, about 45,000 values),
+instructions at `d3702b1a` against node --jitless and QuickJS:
+
+| Call | Share of app-json | Ferroscript | V8 jitless | QuickJS |
+| --- | ---: | ---: | ---: | ---: |
+| `JSON.stringify(parsed, replacer)` | 38.6% | 692 M | 112 M | 358 M |
+| `JSON.parse(slim, reviver)` | 32.7% | 587 M | 370 M | 375 M |
+| `JSON.stringify(data)`, a `toJSON` per record | 14.9% | 266 M | 45 M | 261 M |
+| `JSON.parse(plain)` | 6.4% | 114 M | 64 M | 163 M |
+
+- **Replacer**, about 15,000 instructions per value, all in json.js's
+  `encode`: a template literal per member and a join per container, so a
+  member's text was copied again at every level (template concatenation
+  10% and joins 6% of the call); `quote` through an `__es` call per key and
+  string (6%); the replacer through `invoke` (`fs_scalar_invoke` and the
+  explicit call path, 10%); the closure's own body and reads of its
+  captured `stack`, `indent`, `gap`, `replacer` (`get_variable` 3%);
+  `holder[key]` through the generic path (3%); `'' + i` for every element
+  (3.5%); `typeof` chains and comparisons (6%). The replacer itself and
+  the plain subtrees were a small part.
+- **toJSON**: 37% of the call was already the native plain writer for the
+  subtrees below each record; the rest was the same json.js machinery for
+  the record level (joins 8%, templates 6.5%, quotes 4%, invokes 3%).
+- **Reviver**: the parse with nodes was 15%; per node the walk made five
+  `__es` calls (node value, children and source, the define helpers,
+  8%), read `holder[key]` generically (5.6%), set up the closure's scope
+  (`declare_variable` and `get_variable` 7%), defined `context.source`
+  through `set_property_str`'s general path (2.8%), and called the reviver
+  through `invoke` (4%).
+- Round 2's single piece buffer showed the same thing from the other
+  side: the prelude's cost is per `__es` call and per closure step, so the
+  fix is to leave the prelude, not to restructure it.
+
+### Changes
+
+1. **`f6c5dbba`, a native general serializer, used for replacer
+   functions.** `JSON.stringify(1 MB, replacer)` 692 M -> 214 M
+   instructions per call (V8 112 M, QuickJS 358 M); 222 M at the final
+   head. The commit message's 239 M was measured before the lazy
+   recomputation of the prototypes' toJSON state, which is part of the
+   commit (recomputing after every replacer call cost 6.8% of the call).
+2. **`f4423867`, everything else on the general path uses it** (toJSON,
+   accessors, proxies, wrappers, rawJSON, property lists), with plain
+   subtrees written by `fs_json_write` into the same buffer; json.js's
+   serializer is gone. `JSON.stringify(data)` with a toJSON per record
+   266 M -> 145 M (V8 45 M, QuickJS 261 M); 146 M at the final head.
+3. **`96df7ebb`, the reviver walk natively.**
+   `JSON.parse(text, reviver)` 587 M -> 343 M (V8 370 M, QuickJS 375 M).
+4. **`3af95bc4`, a fix:** the general serializer's rawJSON test referenced
+   a type only the JSON natives declare; a runtime built without them
+   (`backend::static_string_equality_tests`) failed to assemble. The test
+   is now a stub the natives replace.
+
+Plain `JSON.parse` (114 M, already ahead of QuickJS) was left: its profile
+is flat across the scanner, number conversion and object construction. It
+measures 103 M per call at the final head, without a change to the parser
+(collections fall differently once the stringify steps allocate less).
+
+### Workloads
+
+Instructions and cycles (G), `d3702b1a` against `3af95bc4`; cycles are two
+alternating runs on CPU 14 of a quiet host:
+
+| Workload | Instructions | Change | Cycles | Change |
+| --- | --- | ---: | --- | ---: |
+| app-json | 35.849 -> 18.799 | -47.6% | 9.32 / 9.36 -> 4.46 / 4.45 | -52.3% |
+| app-objects | 11.535 -> 11.467 | -0.6% | 2.70 / 2.71 -> 2.70 / 2.69 | 0% |
+| app-vdom | 9.919 -> 9.961 | +0.4% | 2.46 / 2.45 -> 2.47 / 2.48 | +0.8% |
+| app-templating | 10.846 -> 10.846 | 0% | 3.10 / 3.12 -> 3.09 / 3.09 | -0.6% |
+| app-text | 9.885 -> 9.817 | -0.7% | 2.48 / 2.48 -> 2.49 / 2.49 | 0% |
+| app-functional | 14.963 -> 14.948 | -0.1% | 3.85 / 3.83 -> 3.82 / 3.84 | 0% |
+| app-mapset | 13.706 -> 13.714 | +0.1% | 3.34 / 3.26 -> 3.40 / 3.24 | 0% (noise) |
+| app-classes | 11.924 -> 11.907 | -0.1% | 2.95 / 2.95 -> 2.95 / 3.00 | 0% (noise) |
+| zoo-richards | 7.809 -> 7.810 | 0% | 1.96 / 1.94 -> 1.98 / 1.99 | +1.6% (noise) |
+| tooling-acorn | 12.201 -> 12.055 | -1.2% | 3.75 / 3.64 -> 3.67 / 3.58 | -1.9% |
+
+app-objects, app-text and tooling-acorn call JSON on values with accessors
+or a final `JSON.stringify` that the general path now serves. app-vdom
+uses JSON only for its result line, yet runs 41.6 M instructions (+0.4%)
+more, identically on repeated runs, with the same collections; this was
+not explained. A likely cause is the runtime's data layout: the shared
+property slot cache indexes by name offset, and removing json.js's
+serializer and walk changed the prelude's names, but that was not
+verified.
+
+Runtime size: the script runtime's Wasm 1,629,486 -> 1,626,237 bytes
+(-3,249: json.js's serializer and walk are gone), its `.cwasm`
+12,255,032 -> 12,259,216 bytes (+0.03%).
+
+### Peak memory
+
+Peak `VmRSS`, `RssAnon` and `RssFile` polled from `/proc/PID/status` every
+2 ms, two runs each, binaries copied to fresh files just before (see the
+note below):
+
+| Workload | `d3702b1a` RssAnon / RssFile | `96df7ebb` RssAnon / RssFile |
+| --- | ---: | ---: |
+| app-json | 52,516 / 16,964 KiB | 53,196 / 16,752 KiB |
+| app-objects | 10,712 / 17,644 KiB | 10,732 / 17,364 KiB |
+| app-mapset | 14,316 / 16,756 KiB | 14,348 / 16,624 KiB |
+
+app-json's anonymous peak is 0.7 MB higher: the general path writes the
+whole result into one growing buffer (copied to exact size at the end)
+where json.js held per-member strings.
+
+**`RssFile` depends on the executable file's page-cache state, not on the
+code.** The same `d3702b1a` binary measured 26.0-26.7 MiB of `RssFile` on
+app-objects, app-mapset and app-text from a file that had been in place for
+hours, and 17.4-18.8 MiB from a fresh copy of it (`cp`), with identical
+`RssAnon`. File-backed peak RSS comparisons between binaries need fresh
+copies (or the same file), or they measure the page cache instead.
+
+### What did not help
+
+- **Copying runs between escapes in `fs_json_put_string`** (instead of
+  unit-by-unit writes after the first escape): app-json +1.8%, from the
+  extra call per string. Reverted.
+
+### What remains of the JSON gap
+
+app-json is now 18.80 G instructions against node --jitless's 13.11 G
+(1.43x, from 2.73x) and QuickJS's 27.81 G; cycles 4.46 G against 3.83 G
+(1.16x). By call: the replacer stringify is 2.0x V8 (222 M against 112 M:
+one guest call per value with its argument array and save/restore, then
+the plain writer's per-unit quoting); the toJSON stringify 3.2x V8 (146 M
+against 45 M: the remaining call is mostly the plain writer itself,
+string quoting 25% and number formatting 13%, plus the toJSON calls); the
+reviver walk is below both engines (343 M against 370 M and 375 M); plain
+parse 1.6x V8 (103 M against 64 M: one allocation per value, and the
+checks on every GC array access in the scanner, docs/json.md "Remaining
+costs").
+
+### Checks
+
+At `3af95bc4`: `FERROSCRIPT_JS_VARIANTS=default,unoptimized` js_regressions
+1,360 passed, 0 failed; `--lib` 477 passed, 0 failed, 22 ignored;
+`tier0_js_corpus` (threshold 2, both variants, encode check) 1,360 cases,
+failures=0; `tier0_independent_js_corpus` (threshold inf) 1,360 cases, 0
+regressions. `tier0_js_corpus` also ran at `f6c5dbba` (1,358 cases,
+failures=0). The first `--lib` run at `96df7ebb` failed
+`backend::static_string_equality_tests` (the rawJSON type, fixed in
+`3af95bc4`). Test262 was not run.
