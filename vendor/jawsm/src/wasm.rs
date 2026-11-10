@@ -30170,11 +30170,14 @@ pub fn generate_module() -> WatModule {
             let method: anyref = arguments[2];
             if !ref_test!(method, Function) || ref_test!(global_array_values, null) { return new_boolean(0); }
             if !((method as Function) == (global_array_values as Function)) { return new_boolean(0); }
-            let next_property: Nullable<Property> = get_own_property(global_array_iterator_prototype as Object, data!("next"));
-            if ref_test!(next_property, null) { return new_boolean(0); }
-            let next: anyref = (next_property as Property).value;
-            if !ref_test!(next, Function) || ref_test!(global_array_iterator_next, null) { return new_boolean(0); }
-            if !((next as Function) == (global_array_iterator_next as Function)) { return new_boolean(0); }
+            // The protector's pinned next cell, else a lookup of it.
+            if !fs_array_iteration_intact() {
+                let next_property: Nullable<Property> = get_own_property(global_array_iterator_prototype as Object, data!("next"));
+                if ref_test!(next_property, null) { return new_boolean(0); }
+                let next: anyref = (next_property as Property).value;
+                if !ref_test!(next, Function) || ref_test!(global_array_iterator_next, null) { return new_boolean(0); }
+                if !((next as Function) == (global_array_iterator_next as Function)) { return new_boolean(0); }
+            }
             let source: Array = iterable as Array;
             // Size an empty table for the elements once instead of growing
             // it through 3, 7, 15, ... entries, rehashing every key each
@@ -30185,6 +30188,34 @@ pub fn generate_module() -> WatModule {
                 let capacity: i32 = 3;
                 while capacity < source.length && capacity < 1073741823 { capacity = capacity * 2 + 1; }
                 fs_collection_rehash(owner as Object, table, capacity);
+            }
+            // A Set from an Array whose elements read without guest code
+            // (no own named properties, holes undefined): the values go
+            // straight from its storage into the table.
+            if set && fs_array_indexed_prototype_clean != 0 && fs_array_plain_hole_safe(source) {
+                let current: CollectionTable = fs_collection_receiver(owner, 1);
+                let count: i32 = source.length;
+                let at: i32 = 0;
+                let numbers: Nullable<F64Array> = source.numbers;
+                if !ref_test!(numbers, null) {
+                    let stored: F64Array = numbers as F64Array;
+                    while at < count {
+                        let number: f64 = stored[at];
+                        let item: anyref = null;
+                        if !fs_is_number_hole(number) { item = fs_collection_key(new_number(number)); }
+                        current = fs_collection_put(owner as Object, current, item, null);
+                        at += 1;
+                    }
+                } else {
+                    let cells: AnyrefArray = source.array;
+                    while at < count {
+                        let element: anyref = cells[at];
+                        if is_empty(element) { element = null; }
+                        current = fs_collection_put(owner as Object, current, fs_collection_key(element), null);
+                        at += 1;
+                    }
+                }
+                return new_boolean(1);
             }
             let mut index: i32 = 0;
             while index < source.length {
