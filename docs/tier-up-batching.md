@@ -101,3 +101,60 @@ Non-deterministic bursts (guest-thread / worker CPU ms, N minus 0, minimum
 
 Guest time does not grow with the window (fewer, larger installations
 replace many small ones), and worker time keeps falling slowly past 16.
+
+## Part 3: caching tier-up batches across runs
+
+`units::tier_up_cache` stores each compiled batch in the private cache
+(`FERROSCRIPT_CACHE_DIR`, `runtimes/`) and replays it in later runs:
+
+- **Store.** After a worker compiles a batch it writes the serialized native
+  code (`…-T<identity>-<content hash>.cwasm`), a link record (`….tier`: the
+  batch's sorted ids, the relocatable unit's data, names, Wasm and the
+  canonical names whose offsets the code embeds) and appends the batch to the
+  program's index (`….tierindex`, at most 4,096 entries, newest kept). The
+  record names the native file by content, so concurrent writers cannot pair
+  one compile's code with another's metadata. The frontend records the
+  embedded names (`compile_background_tier_up_tracked`) only when a cache is
+  in use.
+- **Identity.** Executable build (its path and inode token, as the unit
+  cache), engine compatibility hash, variant, options and environment
+  switches, the program's native digest (every script's text and every
+  descriptor: capture-slot layouts, contexts, batches), the namespace base,
+  and per record the batch's ids and tier. Tier-up units are position
+  independent (data and code-table indices are imports resolved at linking),
+  so the store's data and table sizes are not part of it.
+- **Replay.** A namespace reads its index once, at its first request. When a
+  function becomes hot and a stored batch contains it whose functions are all
+  still cold (none installed, cancelled or pending), that batch is queued
+  whole and dispatched at once; the worker maps its native code and link
+  record instead of compiling. Its siblings are installed with it, as a
+  coalesced batch's are. Replaying stored batches rather than recomputing
+  them makes hits independent of the timing that formed them.
+- **Stable names.** From the first tier-up installation on, requests compile
+  against the canonical names linked before it, frozen. Names registered by
+  tier-up units get offsets that depend on installation order; code
+  embedding them failed validation in a later run (7 of 15 acorn batches
+  before this rule, none after). A unit using such a name carries its own
+  copy, which linking resolves to the canonical one.
+- **Validation.** Before linking, the store checks that every embedded
+  canonical name is at the recorded offset (`validate_native_names`, as the
+  lazy native cache does). Otherwise the batch is recompiled: it returns to
+  the queue as an ordinary request. A changed script, function, layout,
+  build or engine is a different identity, so it never reaches validation.
+- **Bounds and lifetime.** Files share the unit cache's 512 MiB budget and
+  its oldest-first eviction, and the build token in their names lets
+  `FileStore::retire` drop older builds. Records are capped at 64 MiB and
+  native code at the unit limit. In the process only one decoded index per
+  namespace is kept, with its tier-up queue. `FERROSCRIPT_TIER_CACHE=0` (or
+  `FERROSCRIPT_LAZY_NATIVE_CACHE=0`) disables it, as does a host whose
+  `dynamic_disk_cache()` is false; eval and `Function` namespaces are not
+  cached.
+
+Library tests use a cache only when a test asks for one (a thread's own
+directory and build tag) or `FERROSCRIPT_TIER_CACHE_TEST_DIR` is set.
+Regressions: `tier_up_cache_replays_batches_and_misses_when_anything_changes`
+(second run loads its batches; text changed elsewhere, a changed function in
+the batch and another build tag compile afresh with correct output) and
+`tier_up_cache_keeps_parent_layouts_and_shared_function_text_apart` (one
+inner function text over parents laid out differently, one function text in
+two scripts, run alternately against one warm cache).

@@ -4243,6 +4243,13 @@ impl Runtime {
         Ok(compile_lazy_unit(self, request, false, Some(ids))?.unit)
     }
 
+    /// As `compile_background_tier_up`, also recording the canonical names
+    /// whose offsets the code embeds (for `tier_up_cache`).
+    pub(crate) fn compile_background_tier_up_tracked(&self, request: &crate::lazy::LazyRequest, ids: &[u32]) -> Result<(DynamicUnit, Vec<(u32, Vec<u8>)>)> {
+        let compiled = compile_lazy_unit(self, request, true, Some(ids))?;
+        Ok((compiled.unit, compiled.dependencies))
+    }
+
     pub(crate) fn compile_lazy_for_cache(&self, request: &crate::lazy::LazyRequest, track: bool) -> std::result::Result<CompiledLazyUnit, DynamicError> {
         compile_lazy_unit(self, request, track, None).map_err(|error| DynamicError::Unsupported(format!("{error:#}")))
     }
@@ -5006,6 +5013,7 @@ fn uncached_build_tokens() -> Option<(String, String)> {
 const NATIVE_LIMIT: u64 = 2 << 30;
 
 pub(crate) mod lazy_native_cache;
+pub(crate) mod tier_up_cache;
 
 /// Maps stored native code, or `None`.
 pub(crate) fn map_native(engine: &wasmtime::Engine, store: &FileStore, name: &str) -> Option<wasmtime::Module> {

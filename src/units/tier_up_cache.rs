@@ -1,0 +1,236 @@
+//! Tier-up batches across runs (docs/tier-up-batching.md, part 3): a batch's
+//! native code and relocatable link record, stored after its first compile
+//! and replayed when one of its functions becomes hot again.
+//!
+//! Identity. A batch is named by everything its generated code is a function
+//! of except the store's link state: the executable build and runtime
+//! (`unit_tokens`), the engine's compatibility hash, the variant, options and
+//! environment switches, the program's native digest (every script's text and
+//! every descriptor, including capture-slot layouts), the namespace base, the
+//! batch's sorted function ids and its tier. Tier-up units are position
+//! independent: their data and code-table indices are relocated at linking,
+//! so the store's data/table sizes are not part of the name. The canonical
+//! names the code embeds by offset are recorded with it (dependencies) and
+//! checked against the store before linking; a mismatch recompiles.
+//!
+//! Bounds. Records and native files share the private cache's 512 MiB
+//! budget and its eviction (`runtime_cache::FileStore`). One index per
+//! program lists at most `INDEX_ENTRIES` batches; a record is at most
+//! `RECORD_LIMIT` bytes. Nothing is retained in the process beyond one
+//! store's decoded index, which lives with its tier-up queue.
+use super::{FileStore, Variant};
+use sha2::{Digest, Sha256};
+
+const MAGIC: &[u8; 8] = b"fstierU1";
+const INDEX_MAGIC: &[u8; 8] = b"fstierI1";
+const RECORD_LIMIT: u64 = 64 << 20;
+const INDEX_LIMIT: u64 = 4 << 20;
+pub(crate) const INDEX_ENTRIES: usize = 4096;
+
+/// `FERROSCRIPT_TIER_CACHE=0` disables it, as does `FERROSCRIPT_LAZY_NATIVE_CACHE=0`.
+pub(crate) fn enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| super::lazy_native_cache::enabled()
+        && std::env::var_os("FERROSCRIPT_TIER_CACHE").is_none_or(|value| value != "0"))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// This thread's tier-up cache directory and build tag, for tests.
+    pub(crate) static TEST_STORE: std::cell::RefCell<Option<(std::path::PathBuf, String)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// One program namespace's cache identity.
+pub(crate) struct Identity {
+    stem: String,
+    files: FileStore,
+}
+
+/// A batch the index lists: its function ids (sorted) and program batches.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Entry {
+    pub ids: Vec<u32>,
+    pub batches: Vec<u32>,
+}
+
+impl Identity {
+    pub(crate) fn new(
+        engine: &wasmtime::Engine,
+        variant: Variant,
+        options: crate::JavascriptOptions,
+        program: &crate::lazy::Program,
+        id_base: u32,
+    ) -> Option<Self> {
+        if !enabled() { return None; }
+        // Library tests use a cache only when they ask for one: a thread's
+        // own directory and build tag, or FERROSCRIPT_TIER_CACHE_TEST_DIR.
+        #[cfg(test)]
+        {
+            let (directory, build) = TEST_STORE.with(|test| test.borrow().clone())
+                .or_else(|| std::env::var_os("FERROSCRIPT_TIER_CACHE_TEST_DIR").map(|directory| (directory.into(), "test".into())))?;
+            Self::with_files(FileStore::for_test(&directory).ok()?, &build, engine, variant, options, program, id_base)
+        }
+        #[cfg(not(test))]
+        {
+            let (_, current) = super::unit_tokens()?;
+            Self::with_files(FileStore::open()?, &current, engine, variant, options, program, id_base)
+        }
+    }
+
+    pub(crate) fn with_files(
+        files: FileStore,
+        build: &str,
+        engine: &wasmtime::Engine,
+        variant: Variant,
+        options: crate::JavascriptOptions,
+        program: &crate::lazy::Program,
+        id_base: u32,
+    ) -> Option<Self> {
+        let mut digest = Sha256::new();
+        digest.update(b"ferroscript tier-up batch v1\0");
+        digest.update(build.as_bytes());
+        digest.update(program.native_digest());
+        digest.update(variant.name().as_bytes());
+        digest.update(super::option_bits(options).to_le_bytes());
+        digest.update([u8::from(std::env::var_os("FERROSCRIPT_ENVIRONMENTS").is_none_or(|value| value != "0"))]);
+        digest.update(id_base.to_le_bytes());
+        digest.update(super::engine_hash(engine).to_le_bytes());
+        let digest = digest.finalize();
+        // The build token also lets `FileStore::retire` drop older builds' entries.
+        let stem = format!("unit-v{}{build}-T{}", super::VERSION, hex(&digest[..16]));
+        Some(Self { stem, files })
+    }
+
+    fn record_name(&self, ids: &[u32], full: bool) -> String {
+        let mut digest = Sha256::new();
+        digest.update([u8::from(full)]);
+        for id in ids { digest.update(id.to_le_bytes()); }
+        format!("{}-{}.tier", self.stem, hex(&digest.finalize()[..16]))
+    }
+
+    fn index_name(&self) -> String { format!("{}.tierindex", self.stem) }
+
+    /// The batches stored for this program, newest last.
+    pub(crate) fn index(&self) -> Vec<Entry> {
+        let Some(bytes) = self.files.read(&self.index_name(), INDEX_LIMIT) else { return Vec::new() };
+        decode_index(&bytes).unwrap_or_default()
+    }
+
+    /// The batch's link record and native code, if stored and loadable.
+    pub(crate) fn load(&self, engine: &wasmtime::Engine, ids: &[u32], full: bool) -> Option<(crate::dynamic::ScriptUnit, wasmtime::Module)> {
+        let bytes = self.files.read(&self.record_name(ids, full), RECORD_LIMIT)?;
+        let (native, stored_ids, metadata, wasm) = decode_record(&bytes)?;
+        if stored_ids != ids { return None; }
+        let unit = crate::dynamic::ScriptUnit::restore(wasm.to_vec(), metadata).ok()?;
+        if !unit.position_independent { return None; }
+        let module = super::map_native(engine, &self.files, &format!("{}-{}.cwasm", self.stem, hex(&native)))?;
+        Some((unit, module))
+    }
+
+    /// Store a freshly compiled batch, then list it in the program's index.
+    pub(crate) fn store(&self, entry: &Entry, full: bool, unit: &crate::dynamic::ScriptUnit, module: &wasmtime::Module) {
+        let Ok(native) = module.serialize() else { return };
+        if native.len() as u64 > super::NATIVE_LIMIT { return; }
+        let Ok(metadata) = unit.link_metadata() else { return };
+        let hash: [u8; 32] = Sha256::digest(&native).into();
+        let record = encode_record(&hash, &entry.ids, &metadata, &unit.wasm);
+        if record.len() as u64 > RECORD_LIMIT { return; }
+        // The record names immutable native content: concurrent writers
+        // cannot pair one compile's code with another's link metadata.
+        if self.files.write(&format!("{}-{}.cwasm", self.stem, hex(&hash)), &native).is_err() { return; }
+        if self.files.write(&self.record_name(&entry.ids, full), &record).is_err() { return; }
+        // Read-modify-write: a concurrent writer can drop an entry, which only
+        // costs a later miss.
+        let mut index = self.index();
+        index.retain(|stored| stored.ids != entry.ids);
+        index.push(entry.clone());
+        if index.len() > INDEX_ENTRIES { index.drain(..index.len() - INDEX_ENTRIES); }
+        let _ = self.files.write(&self.index_name(), &encode_index(&index));
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    let mut text = String::with_capacity(bytes.len() * 2);
+    for byte in bytes { let _ = write!(text, "{byte:02x}"); }
+    text
+}
+
+fn checked(mut payload: Vec<u8>) -> Vec<u8> {
+    let check: [u8; 32] = Sha256::digest(&payload).into();
+    payload.extend(check);
+    payload
+}
+
+fn verified(bytes: &[u8]) -> Option<&[u8]> {
+    let (payload, check) = bytes.split_at_checked(bytes.len().checked_sub(32)?)?;
+    (Sha256::digest(payload).as_slice() == check).then_some(payload)
+}
+
+fn encode_record(native: &[u8; 32], ids: &[u32], metadata: &[u8], wasm: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(64 + ids.len() * 4 + metadata.len() + wasm.len());
+    out.extend(MAGIC);
+    out.extend(native);
+    for value in [ids.len(), metadata.len(), wasm.len()] { out.extend((value as u32).to_le_bytes()); }
+    for id in ids { out.extend(id.to_le_bytes()); }
+    out.extend(metadata);
+    out.extend(wasm);
+    checked(out)
+}
+
+fn decode_record(bytes: &[u8]) -> Option<([u8; 32], Vec<u32>, &[u8], &[u8])> {
+    let mut rest = verified(bytes)?;
+    let mut take = |count: usize| -> Option<&[u8]> {
+        let (head, tail) = rest.split_at_checked(count)?;
+        rest = tail;
+        Some(head)
+    };
+    if take(8)? != MAGIC { return None; }
+    let native: [u8; 32] = take(32)?.try_into().ok()?;
+    let mut word = || -> Option<usize> { Some(u32::from_le_bytes(take(4)?.try_into().ok()?) as usize) };
+    let (count, metadata, wasm) = (word()?, word()?, word()?);
+    let mut take = |count: usize| -> Option<&[u8]> {
+        let (head, tail) = rest.split_at_checked(count)?;
+        rest = tail;
+        Some(head)
+    };
+    let ids = take(count.checked_mul(4)?)?.chunks_exact(4).map(|word| u32::from_le_bytes(word.try_into().unwrap())).collect();
+    let metadata = take(metadata)?;
+    let wasm = take(wasm)?;
+    rest.is_empty().then_some((native, ids, metadata, wasm))
+}
+
+fn encode_index(entries: &[Entry]) -> Vec<u8> {
+    let mut out = INDEX_MAGIC.to_vec();
+    out.extend(postcard::to_allocvec(entries).unwrap_or_default());
+    checked(out)
+}
+
+fn decode_index(bytes: &[u8]) -> Option<Vec<Entry>> {
+    let payload = verified(bytes)?;
+    let entries: Vec<Entry> = postcard::from_bytes(payload.strip_prefix(INDEX_MAGIC)?).ok()?;
+    (entries.len() <= INDEX_ENTRIES && entries.iter().all(|entry| entry.ids.is_sorted() && !entry.ids.is_empty()))
+        .then_some(entries)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn records_and_index_round_trip_and_reject_corruption() {
+        let record = encode_record(&[7; 32], &[3, 5, 9], b"meta", b"\0asm");
+        let (native, ids, metadata, wasm) = decode_record(&record).unwrap();
+        assert_eq!((native, ids, metadata, wasm), ([7; 32], vec![3, 5, 9], &b"meta"[..], &b"\0asm"[..]));
+        for at in [0, 9, record.len() / 2, record.len() - 1] {
+            let mut corrupt = record.clone();
+            corrupt[at] ^= 1;
+            assert!(decode_record(&corrupt).is_none(), "corruption at {at}");
+        }
+        assert!(decode_record(&record[..record.len() - 1]).is_none());
+        let entries = vec![Entry { ids: vec![1, 2], batches: vec![1, 2] }, Entry { ids: vec![4], batches: vec![4] }];
+        assert_eq!(decode_index(&encode_index(&entries)).unwrap(), entries);
+        let unsorted = vec![Entry { ids: vec![2, 1], batches: vec![2, 1] }];
+        assert!(decode_index(&encode_index(&unsorted)).is_none());
+    }
+}
