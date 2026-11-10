@@ -4053,6 +4053,97 @@ impl FuncEnvironment<'_> {
         if entity.allows_memset(self)
             && let Some(value) = self.fill_value_as_memset(builder, elem_ty, value)
         {
+            // Ferroscript: a fresh array's zeros, when few, are stored inline
+            // as whole words. The libcall's fixed cost (the transition to
+            // the host and `memset`'s own dispatch) is several times the
+            // work for a short string's backing array. A fresh object's size
+            // is rounded up to 8 bytes and its elements start on a multiple
+            // of 8, so the last word stays inside the object.
+            if let CheckedEntity::Array {
+                initialized: false,
+                ty,
+                ..
+            } = entity
+                && ferroscript_inline_zero_fill()
+                && self.array_layout(ty)?.base_size % 8 == 0
+                && matches!(
+                    builder.func.dfg.value_def(value).inst().map(|inst| builder.func.dfg.insts[inst]),
+                    Some(ir::InstructionData::UnaryImm { opcode: ir::Opcode::Iconst, imm }) if imm.bits() == 0
+                )
+            {
+                const INLINE_ZERO_MAX_BYTES: i64 = 128;
+                let access = GcAccess::ArrayElements { ty };
+                let region = self
+                    .alias_regions
+                    .gc_access_region(builder.func, self.types, access);
+                let flags = ir::MemFlagsData::trusted()
+                    .with_endianness(Endianness::Little)
+                    .with_alias_region(Some(region));
+                let current_block = builder.current_block().unwrap();
+                let small_block = builder.create_block();
+                let loop_block = builder.create_block();
+                let libcall_block = builder.create_block();
+                let continue_block = builder.create_block();
+                builder.ensure_inserted_block();
+                builder.insert_block_after(small_block, current_block);
+                builder.insert_block_after(loop_block, small_block);
+                builder.insert_block_after(libcall_block, loop_block);
+                builder.insert_block_after(continue_block, libcall_block);
+                builder.set_cold_block(libcall_block);
+                let small = builder.ins().icmp_imm_u(
+                    IntCC::UnsignedLessThanOrEqual,
+                    copy_byte_len,
+                    INLINE_ZERO_MAX_BYTES,
+                );
+                builder
+                    .ins()
+                    .brif(small, small_block, &[], libcall_block, &[]);
+
+                builder.switch_to_block(small_block);
+                builder.seal_block(small_block);
+                let end_addr = builder.ins().iadd(dst_elem_addr, copy_byte_len);
+                let empty = builder.ins().icmp_imm_s(IntCC::Equal, copy_byte_len, 0);
+                builder.ins().brif(
+                    empty,
+                    continue_block,
+                    &[],
+                    loop_block,
+                    &[dst_elem_addr.into()],
+                );
+
+                builder.switch_to_block(loop_block);
+                let word_addr = builder.append_block_param(loop_block, pointer_ty);
+                let zero = builder.ins().iconst(ir::types::I64, 0);
+                builder.ins().store(flags, zero, word_addr, 0);
+                let next_addr = builder.ins().iadd_imm_s(word_addr, 8);
+                let more = builder
+                    .ins()
+                    .icmp(IntCC::UnsignedLessThan, next_addr, end_addr);
+                builder.ins().brif(
+                    more,
+                    loop_block,
+                    &[next_addr.into()],
+                    continue_block,
+                    &[],
+                );
+
+                builder.switch_to_block(libcall_block);
+                builder.seal_block(libcall_block);
+                self.raw_bulk_memory_operation(
+                    builder,
+                    BulkOp::MemoryFill {
+                        dst: dst_elem_addr,
+                        val: value,
+                        len: copy_byte_len,
+                    },
+                )?;
+                builder.ins().jump(continue_block, &[]);
+
+                builder.switch_to_block(continue_block);
+                builder.seal_block(loop_block);
+                builder.seal_block(continue_block);
+                return Ok(());
+            }
             return self.raw_bulk_memory_operation(
                 builder,
                 BulkOp::MemoryFill {
@@ -6862,4 +6953,12 @@ impl CheckedEntity {
             CheckedEntity::Table { .. } => false,
         }
     }
+}
+
+/// Whether a fresh array's few zeros are stored inline rather than through
+/// the fill libcall (`FERROSCRIPT_INLINE_ZERO_FILL=0` turns it off for
+/// measurement).
+fn ferroscript_inline_zero_fill() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("FERROSCRIPT_INLINE_ZERO_FILL").as_deref() != Ok("0"))
 }

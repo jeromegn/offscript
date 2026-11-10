@@ -1,0 +1,10 @@
+walk 5:b:5
+per-iteration p0,1:2,p2,3:6,p4,5:10 total=6
+throwing 4/r0r1
+classes second:1:Point,second:2:Point,2,2,0,hidden,first0,TypeError,function,true
+class-tdz heritage,ReferenceError,TypeError,later,changed
+anonymous 10/23,12/23
+outlive 4a
+generator a c A+C
+with h,with,undefined
+globals undefined,number:5,number:7
