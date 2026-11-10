@@ -245,7 +245,7 @@ pub fn generate_module() -> WatModule {
         }
 
         struct InternedString {
-            value: String,
+            value: mut String,
             offset: i32,
             hash: i32,
         }
@@ -33680,7 +33680,7 @@ pub fn generate_module() -> WatModule {
                 while i < length {
                     let candidate: InternedString = entries[i] as InternedString;
                     if candidate.hash == hash {
-                        if fs_string_equals(candidate.value, name) { return i; }
+                        if fs_interner_entry_equals(candidate, name) { return i; }
                     }
                     i += 1;
                 }
@@ -33695,11 +33695,31 @@ pub fn generate_module() -> WatModule {
                 if at == 0 { return -1; }
                 let entry: InternedString = entries[at - 1] as InternedString;
                 if entry.hash == hash {
-                    if fs_string_equals(entry.value, name) { return at - 1; }
+                    if fs_interner_entry_equals(entry, name) { return at - 1; }
                 }
                 slot = (slot + 1) & mask;
             }
             return -1;
+        }
+
+        // Whether `name` spells the interned entry's key. An equal String of
+        // another object becomes the entry's key when its backing holds at
+        // most twice its units plus eight (an append buffer's spare
+        // capacity, not a small slice of a large text): a key looked up
+        // again with that String, a cached template or a key read from
+        // another object, then compares by identity instead of unit by unit.
+        fn fs_interner_entry_equals(entry: InternedString, name: String) -> i32 {
+            let value: String = entry.value;
+            if value == name { return 1; }
+            if !fs_string_equals(value, name) { return 0; }
+            let length: i32 = name.length;
+            if length >= 16 {
+                let data: anyref = name.data;
+                if !ref_test!(data, StringRope) {
+                    if fs_units_capacity(data) <= length * 2 + 8 { entry.value = name; }
+                }
+            }
+            return 1;
         }
 
         fn fs_interner_reindex(interner: Interner) -> I32Array {
