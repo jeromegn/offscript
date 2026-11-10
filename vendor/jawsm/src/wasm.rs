@@ -966,6 +966,7 @@ pub fn generate_module() -> WatModule {
         // JS Array wrappers remain distinct; fixed-length empty storage has no
         // writable cells and can be shared until the first insertion.
         static fs_empty_array_elements: AnyrefArray = [];
+        static fs_empty_i32_array: I32Array = [];
         static fs_empty_numbers: F64Array = [];
         // The hole of a numeric Array (Array.numbers): a NaN whose payload no
         // stored Number has, since stores canonicalize NaN (fs_number_cell).
@@ -2161,7 +2162,7 @@ pub fn generate_module() -> WatModule {
 
                 if !ref_test!(fs_proxy_record(source), null) {
                     fs_proxy_assign(target, source);
-                } else {
+                } else if !fs_assign_compact_source(scope, target, source, set_arguments) {
 
                 // OwnPropertyKeys is snapshotted before any source getter runs.
                 // Keep symbol keys in a private Wasm array so mutations by
@@ -2222,6 +2223,222 @@ pub fn generate_module() -> WatModule {
             return target;
         }
 
+        // A plain Object whose own keys are all in its compact shape, none
+        // a symbol or integer-like (OwnPropertyKeys would list those
+        // first): its string keys in order are shape.keys[0..size]. Null
+        // when the general snapshot of key Strings is needed.
+        fn fs_compact_copy_shape(source: anyref) -> Nullable<PropertyShape> {
+            if !ref_test!(source, Object) { return null; }
+            let object: Object = source as Object;
+            if !ref_test!(object.value, null) { return null; }
+            let map: PropertyMap = object;
+            if ref_test!(map.shape, null) { return null; }
+            let interner: Nullable<Interner> = fs_map_interner(map);
+            if !ref_test!(interner, null) {
+                if (interner as Interner).sym_size != 0 { return null; }
+            }
+            let shape: PropertyShape = map.shape as PropertyShape;
+            let keys: I32Array = shape.keys;
+            let i: i32 = 0;
+            while i < map.size {
+                let first: i32 = memory::<u16>[keys[i]];
+                if first >= 48 && first <= 57 { return null; }
+                i += 1;
+            }
+            return shape;
+        }
+
+        fn fs_same_shape(map: PropertyMap, shape: PropertyShape) -> i32 {
+            let current: Nullable<PropertyShape> = map.shape;
+            if ref_test!(current, null) { return 0; }
+            return (current as PropertyShape) == shape;
+        }
+
+        // A plain, extensible Object with no own string keys yet.
+        fn fs_compact_empty_target(target: anyref) -> i32 {
+            if !ref_test!(target, Object) { return 0; }
+            let object: Object = target as Object;
+            if !ref_test!(object.value, null) { return 0; }
+            let map: PropertyMap = object;
+            if map.size != 0 || map.identity < 0 { return 0; }
+            return fs_same_shape(map, fs_empty_property_shape);
+        }
+
+        // A target with no own properties takes a source shape without
+        // attributes (every key a default data property) and a copy of the
+        // source's values: the keys it would have after defining each one in
+        // order. One spare slot leaves room for a literal's next key.
+        fn fs_adopt_compact_shape(target: anyref, shape: PropertyShape, source: PropertyMap) -> i32 {
+            if !ref_test!(shape.attributes, null) { return 0; }
+            if !fs_compact_empty_target(target) { return 0; }
+            let map: PropertyMap = target as Object;
+            let count: i32 = source.size;
+            let capacity: i32 = count + 1;
+            if capacity > FS_SHAPE_KEYS { capacity = count; }
+            let values: PropertyValuesArray = [null; capacity];
+            array_copy(PropertyValuesArray, PropertyValuesArray, values, 0, source.values, 0, count);
+            map.values = values;
+            map.shape = shape;
+            map.size = count;
+            if (map.identity & FS_MAP_WATCHED) != 0 { fs_watch_bump(); }
+            return 1;
+        }
+
+        // Whether no object on the chain from `current` has own property
+        // `name` (an ordinary [[Set]] then defines it on the receiver). 0
+        // also for prototypes other than plain Objects, which the general
+        // path handles.
+        fn fs_plain_chain_lacks(current: anyref, name: i32) -> i32 {
+            while !ref_test!(current, null) {
+                if !ref_test!(current, Object) { return 0; }
+                let object: Object = current as Object;
+                if !fs_plain_object_value(object.value) { return 0; }
+                let map: PropertyMap = object;
+                if fs_map_may_hold(map, name) {
+                    if !ref_test!(map.shape, null) {
+                        if fs_compact_slot(map, name) >= 0 { return 0; }
+                    } else if !ref_test!(propertymap_get(map, name), null) { return 0; }
+                }
+                current = object.own_prototype;
+            }
+            return 1;
+        }
+
+        // Object.assign's [[Set]](target, name, value) with Throw: an
+        // existing writable data slot of a compact target, or a new one when
+        // nothing on the chain has the name; otherwise Reflect.set's
+        // general path. Returns its success.
+        fn fs_assign_named(scope: Scope, target: anyref, name: i32, value: anyref, set_arguments: JSArgs) -> i32 {
+            if ref_test!(target, Object) && !ref_test!(value, AccessorMethod) {
+                let object: Object = target as Object;
+                if ref_test!(object.value, null) {
+                    let map: PropertyMap = object;
+                    if !ref_test!(map.shape, null) {
+                        let slot: i32 = fs_compact_slot(map, name);
+                        if slot >= 0 {
+                            if (fs_shape_flags(map.shape as PropertyShape, slot) & 25) == PROPERTY_WRITABLE {
+                                let values: PropertyValuesArray = map.values;
+                                values[slot] = value;
+                                return 1;
+                            }
+                        } else if map.identity >= 0 && fs_plain_chain_lacks(object.own_prototype, name) {
+                            if fs_compact_store(map, name, value) { return 1; }
+                        }
+                    }
+                }
+            }
+            set_arguments[1] = offset_to_string(name);
+            set_arguments[2] = value;
+            return is_true(Reflect_set(scope, null, set_arguments, null));
+        }
+
+        // Object.assign from a source fs_compact_copy_shape accepts: the
+        // values come from its slots, keyed by name, instead of a snapshot
+        // of key Strings, a descriptor lookup and a Get per key. While the
+        // source keeps the snapshot's shape, slot i is still key i (shapes
+        // are immutable and a map never returns to an earlier shape); once a
+        // getter or setter changes it, each remaining key is checked as the
+        // general path does. 0, before any effect, when the source does not
+        // qualify.
+        fn fs_assign_compact_source(scope: Scope, target: anyref, source: anyref, set_arguments: JSArgs) -> i32 {
+            let maybe_shape: Nullable<PropertyShape> = fs_compact_copy_shape(source);
+            if ref_test!(maybe_shape, null) { return 0; }
+            let shape: PropertyShape = maybe_shape as PropertyShape;
+            let map: PropertyMap = source as Object;
+            let keys: I32Array = shape.keys;
+            let count: i32 = map.size;
+            let i: i32 = 0;
+            if fs_compact_empty_target(target) && ref_test!(shape.attributes, null) {
+                // [[Set]] on an empty target defines each key unless the
+                // chain has it (a setter, a read-only property).
+                let prototype: anyref = (target as Object).own_prototype;
+                while i < count {
+                    if !fs_plain_chain_lacks(prototype, keys[i]) { break; }
+                    i += 1;
+                }
+                if i == count {
+                    if fs_adopt_compact_shape(target, shape, map) { return 1; }
+                }
+                i = 0;
+            }
+            while i < count {
+                let name: i32 = keys[i];
+                let assigned: i32 = 1;
+                if fs_same_shape(map, shape) {
+                    if (fs_shape_flags(shape, i) & PROPERTY_ENUMERABLE) != 0 {
+                        assigned = fs_assign_named(scope, target, name, fs_compact_value(map, i, source), set_arguments);
+                    }
+                } else {
+                    let key: String = offset_to_string(name) as String;
+                    if fs_is_own_enumerable_string(source, key) {
+                        set_arguments[1] = key;
+                        set_arguments[2] = get_property_or_array_value(source, key);
+                        assigned = is_true(Reflect_set(scope, null, set_arguments, null));
+                    }
+                }
+                if !assigned {
+                    throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot assign to target property")));
+                }
+                i += 1;
+            }
+            return 1;
+        }
+
+        // CopyDataProperties (spread, rest) from a source
+        // fs_compact_copy_shape accepts, defining each value on the fresh
+        // literal target by name. Keys in `excluded` (rest patterns) are
+        // skipped. As fs_assign_compact_source for a source a getter changes.
+        fn fs_copy_compact_source(target: Object, source: anyref, excluded: AnyrefArray) -> i32 {
+            let maybe_shape: Nullable<PropertyShape> = fs_compact_copy_shape(source);
+            if ref_test!(maybe_shape, null) { return 0; }
+            let shape: PropertyShape = maybe_shape as PropertyShape;
+            let map: PropertyMap = source as Object;
+            let keys: I32Array = shape.keys;
+            let count: i32 = map.size;
+            // The excluded keys' names: a key that is not a name is not in a
+            // compact shape, and a Symbol is no string key.
+            let skip: I32Array = fs_empty_i32_array;
+            if len!(excluded) != 0 { skip = [0; len!(excluded)]; }
+            let e: i32 = 0;
+            while e < len!(excluded) {
+                let excluded_key: anyref = excluded[e];
+                if ref_test!(excluded_key, String) || ref_test!(excluded_key, StaticString) {
+                    skip[e] = fs_string_key_offset(excluded_key);
+                } else if !ref_test!(excluded_key, Symbol) { return 0; }
+                e += 1;
+            }
+            if len!(excluded) == 0 {
+                if fs_adopt_compact_shape(target, shape, map) { return 1; }
+            }
+            let i: i32 = 0;
+            while i < count {
+                let name: i32 = keys[i];
+                let wanted: i32 = 1;
+                e = 0;
+                while e < len!(skip) {
+                    if skip[e] == name { wanted = 0; }
+                    e += 1;
+                }
+                if wanted {
+                    if fs_same_shape(map, shape) {
+                        if (fs_shape_flags(shape, i) & PROPERTY_ENUMERABLE) != 0 {
+                            let value: anyref = fs_compact_value(map, i, source);
+                            if !fs_compact_store(target, name, value) {
+                                fs_define_literal_property(target, offset_to_string(name) as String, value);
+                            }
+                        }
+                    } else {
+                        let key: String = offset_to_string(name) as String;
+                        if fs_is_own_enumerable_string(source, key) {
+                            fs_define_literal_property(target, key, get_property_or_array_value(source, key));
+                        }
+                    }
+                }
+                i += 1;
+            }
+            return 1;
+        }
+
         // Object spread accepts nullish sources, unlike object binding
         // patterns. Both share the same own-key snapshot and descriptor checks.
         fn fs_copy_literal_spread(target: Object, source_value: anyref) {
@@ -2271,6 +2488,7 @@ pub fn generate_module() -> WatModule {
                 fs_proxy_copy_data_properties(target, source, excluded);
                 return;
             }
+            if fs_copy_compact_source(target, source, excluded) { return; }
             let string_keys: StringArray = get_own_property_names(source);
             let symbol_keys: AnyrefArray = fs_empty_array_elements;
             let symbol_count: i32 = 0;
