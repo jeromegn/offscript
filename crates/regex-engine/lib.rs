@@ -65,8 +65,22 @@ struct Global(UnsafeCell<Option<State>>);
 unsafe impl Sync for Global {}
 static STATE: Global = Global(UnsafeCell::new(None));
 
+/// The engine's state; the first call creates it out of line, so that every
+/// export's common path is one load and test.
+#[inline(always)]
 fn state() -> &'static mut State {
     // SAFETY: single-threaded, and no exported function re-enters another.
+    let state = unsafe { &mut *STATE.0.get() };
+    match state {
+        Some(state) => state,
+        None => create_state(),
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn create_state() -> &'static mut State {
+    // SAFETY: as in `state`.
     let state = unsafe { &mut *STATE.0.get() };
     state.get_or_insert_with(|| State {
         input: Vec::new(),

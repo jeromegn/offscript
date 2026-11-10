@@ -50,3 +50,30 @@ program (docs/regexp-engine.md). Local changes:
   flag, or anywhere) and what the matches that can only begin at the start
   begin with, so a pattern such as `/^\s*|\s*$/` gets a predicate (the
   start, the end, or a whitespace unit) instead of trying every position.
+- `EnterLoop` saves the loop's data (iteration count and entry position) on
+  the backtrack stack before resetting it. An enclosing loop's next iteration
+  enters the inner loop again while backtrack entries of its previous entry
+  are still on the stack; without the saved data, backtracking into them saw
+  the new entry's counts. Upstream 0.12.0 then backtracks without end on
+  nested counted loops over a nullable body (`/(?:(?:a*){2}){2}x/` against
+  "a"), growing the backtrack stack until memory runs out, and gave wrong
+  results for others. Only a loop that another loop encloses
+  (`LoopFields::enclosed`, set by the emitter) can be entered again that
+  way, so only it saves its data.
+- `unitpredicate` also computes, for the positions after the input's start,
+  the code units each match can have at offsets 0 to 7 from its start
+  (`look`: lengths and per-offset sets through concatenation, alternation
+  and loops; `^` without m makes a path impossible there; lookarounds,
+  backreferences and string sets are unconstrained). When that is sharper
+  than the first-unit set, the predicate becomes `UnitKind::Ahead`: it scans
+  for the rarest offset's set and checks the others at each hit, and
+  `first` tests the start. `find_unit` reads four units with one unaligned
+  load.
+- The single-character loop helpers' `unreachable!` no longer formats the
+  instruction with `{:?}`, which kept `Insn`'s derived Debug code in the
+  engine (52 KB of the Wasm, 35 KB of native code).
+- `Insn::Alt` carries a guard: the unit its primary branch reads first when
+  that branch begins (after capture group starts) with a one-unit `Char`, or
+  with a `Units` outside a lookbehind (`emit::guard_alternatives`). Any other
+  unit at the position goes to the secondary branch without a backtrack
+  entry; acorn's keyword test `/^(?:break|case|...)$/` costs 34% less.

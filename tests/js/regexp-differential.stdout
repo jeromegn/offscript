@@ -1,0 +1,18 @@
+patterns 0-99: 9f8da4f1
+patterns 100-199: 4cc875c5
+patterns 200-299: ae1b0930
+patterns 300-399: fb95a8ac
+patterns 400-499: ec13ead8
+patterns 500-599: cc89ab62
+patterns 600-699: 2bbb1e29
+patterns 700-799: 7feb0eb9
+patterns 800-899: 418d1b20
+patterns 900-999: e033eb0e
+patterns 1000-1099: 76fd2f6e
+patterns 1100-1199: c2a0e237
+patterns 1200-1299: bad6ab61
+patterns 1300-1399: 85f2f156
+patterns 1400-1499: a6139e3a
+patterns 1500-1599: 2d7aa78f
+fixed cases: d7ba6bcf
+cases 3978, syntax errors 33, first exec matched 908
