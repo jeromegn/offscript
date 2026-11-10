@@ -86,3 +86,39 @@ each, no failures.
 `FERROSCRIPT_SMALL_INTEGERS=0` turns the feature off in the engine and the
 boxing helpers, but the integer paths then call the helpers' bodies, so that
 setting is slower than main and is not a baseline.
+
+## Exploiting the integer (2026-11-09, second round)
+
+Three steps on top of the above, instructions against main 16c9bef1:
+
+| Workload | Engine only | + Numbers created inline | + integer paths at call sites | Inline for integer sources only |
+| --- | ---: | ---: | ---: | ---: |
+| app-number | −0.8% | −4.8% | −6.2% | −3.7% |
+| app-objects | −4.4% | −5.4% | −5.4% | −4.8% |
+| app-classes | −0.4% | −1.9% | −1.9% | −0.7% |
+| tooling-acorn | −1.1% | −1.2% | −1.2% | −1.2% |
+| zoo-richards | −0.8% | −1.1% | −1.0% | not run |
+| zoo-crypto | −2.6% | +3.0% | +3.0% | −2.6% |
+| micro-int-math | +0.7% | +0.9% | +0.9% | +0.7% |
+| zoo-raytrace | +2.9% | not run | +2.6% | +2.9% |
+| app-functional | +3.8% | +3.2% | +3.3% | not run |
+| zoo-navier-stokes | +4.4% | +5.3% | +5.3% | +4.4% |
+
+- **Numbers created inline** (`FERROSCRIPT_INLINE_BOXES=1`): units keep
+  `struct.new $Number` instead of calling `fs_box_number`. It helps where
+  results are small integers and hurts where they are not (the exactness
+  test and the allocation are then inline at every site); unit native code
+  grows 4.9%. The default keeps inline creation for values converted from an
+  `i32` only.
+- **Integer paths at call sites** (`src/small_integer_sites.rs`): `add`,
+  `sub`, the relational helpers and `strict_equal` test for two small
+  integers before calling. Almost no effect: unit code rarely calls those
+  generic helpers on its hot paths.
+
+The reason is the compiler, not the encoding. Where it can infer a number,
+the value already lives unboxed in an `f64` local (numeric locals), and its
+specialized helpers (`fs_pair_*`, `fs_unboxed_*`) take and return `f64`. What
+is left to box are values crossing a dynamic boundary, and there the call
+and the type dispatch cost more than the allocation did. Small integers
+remove up to 69% of the bytes allocated and leave time within a few percent
+either way.

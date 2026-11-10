@@ -15,6 +15,24 @@ use tarnik_ast::{
 const MAX_CONSTANTS: usize = 256;
 const SMALL_INTEGERS: u32 = 256;
 
+/// Measurement variant: Numbers made from an `f64` that is not a converted
+/// `i32` call the helper; integer sources stay inline.
+fn computed_floats(list: &InstructionsListWrapped) {
+    let mut list = list.borrow_mut();
+    for at in 0..list.len() {
+        if matches!(&list[at], W::StructNew(name) if name == "$Number") {
+            let integer = at > 0 && matches!(list[at - 1], W::F64ConvertI32S | W::F64ConvertI32U);
+            if !integer {
+                list[at] = W::call("$fs_box_number");
+            }
+        } else {
+            for nested in nested_lists(&list[at]) {
+                computed_floats(&nested);
+            }
+        }
+    }
+}
+
 /// Rewrite Number construction and compact integer conversions in place.
 fn computed(list: &InstructionsListWrapped) -> u8 {
     let mut integers = 0;
@@ -79,6 +97,20 @@ fn small_integers(module: &mut WatModule) -> Result<()> {
             .locals
             .contains_key(tarnik_ast::NameText::new(crate::lookups::INLINE_SITE))
         {
+            continue;
+        }
+        // With immediate small integers the engine creates a Number inline
+        // in a handful of instructions when it is one (FERROSCRIPT_INLINE_BOXES=0
+        // keeps the helper calls, for measurement).
+        let inline = std::env::var("FERROSCRIPT_INLINE_BOXES");
+        if immediate_integers() && inline.as_deref() != Ok("0") {
+            integers = 3;
+            // Integer sources stay inline and other values call the helper;
+            // `1` inlines every creation (measurement).
+            if inline.as_deref() != Ok("1") {
+                let body = function.body.clone();
+                computed_floats(&body);
+            }
             continue;
         }
         let body = function.body.clone();
