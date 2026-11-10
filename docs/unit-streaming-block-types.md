@@ -55,7 +55,10 @@ functions" of TypeScript and neither half of a failing set failed alone.
   not declare (a filter miss) still fails, and nothing is mis-encoded.
 
 The filter only decides what to parse; a false positive costs one parse of
-that raw text.
+that raw text. The serial scan (timing `block types`) takes 45 ms of the
+TypeScript unit's 1.37 s encode; candidate texts are copied once and live
+until the encode finishes. Modules below the streaming threshold do not run
+it.
 
 ## Results
 
