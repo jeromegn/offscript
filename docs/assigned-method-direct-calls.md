@@ -42,3 +42,23 @@ A method call is still about 190 instructions over a plain call's 94:
 `fs_read_method_at` is about 70 on a cache hit and the guard follows it.
 Names with several definitions (richards' `run`, deltablue's `execute`) get
 no direct call.
+
+## Tried and dropped: a unit-local method read entry
+
+A unit-local `fs_unit_method_at` with the runtime entry's direct-holder hits
+(a plain compact receiver whose direct prototype holds the method, as a
+dictionary entry or at the recorded compact shape), tail-calling
+`fs_read_method_at` otherwise, used by the small functions that already get
+`fs_unit_read_at`. A prototype method call went 282 → 268 instructions in a
+micro-loop, but workloads got worse: richards −1.6%, deltablue +1.4%,
+babel-parser +2.0%, app-classes +1.2%, raytrace +1.1%, acorn +0.1%
+(geometric mean of nine +0.6%). The entry is about 40 Wasm instructions, and
+inlining it displaces the inlining of other callees, as the same experiment
+on the property read entry found (docs/property-sites.md).
+
+The hit itself is long because a shape does not determine the prototype: it
+checks the receiver's shape, loads the prototype, checks the holder's shape
+or entry and loads the value. A shorter hit needs the site to cache the
+function itself and a way to invalidate it when a prototype's value is
+overwritten; `fs_watch_epoch` covers added and deleted keys and prototype
+changes only.
