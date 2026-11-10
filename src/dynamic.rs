@@ -2511,10 +2511,11 @@ fn emit_tier0<T: crate::embedding::Host>(
             let count = read_u32(data, creators_at as usize)? as usize;
             data.get(creators_at as usize + 4..creators_at as usize + 4 + count * 9).context("deferred creator table")?
         };
+        let free = program.free(local_id);
         let unit = crate::tier0::deferred::place(&body, start, &header, creators, |text| {
             let hash = name_hash(text);
             Ok(match baseline.find(text, hash)? { Some(at) => Some(at), None => linked.find(text, hash)? })
-        })?;
+        }, |key| free.iter().find(|&(name, _)| name as u32 == key).and_then(|(name, placed)| placed.get(name)))?;
         if unit.data.len() > bound { return Err(anyhow::anyhow!("deferred storage bound").into()); }
         let filter = global_i32(caller, runtime, RuntimeGlobal::InternedFilter)? as usize;
         if interned_names_with_values(memory.data(&*caller), filter, borrowed_names(&unit.names), |_| false).is_ok() {

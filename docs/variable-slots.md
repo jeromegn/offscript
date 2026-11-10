@@ -524,3 +524,80 @@ when its first cache is filled; on these runs that was not measurable.
   (`fs_tier0_init` → `fs_declare_binding_shared`, 0.6% of interpreted
   app-vdom); the layout is static, so it could be filled like a lexical
   environment.
+
+# Static scope layouts for interpreted variable access
+
+From `c5799739` (the cached sites above, merged with main). A cached read
+still costs 86–92 instructions over a register read; node `--jitless` (3)
+and QuickJS (2) resolve a captured variable to (depth, slot) at compile
+time and validate nothing at run time.
+
+## Which Scope layouts are compile-time facts
+
+Interpreted Scopes are dense `[metadata, value]` arrays. Who fixes each
+kind's set and order of bindings, and what can change it at run time:
+
+| Scope | layout fixed by | static? | what breaks it |
+| --- | --- | --- | --- |
+| function's own Scope (`own_scope`: closures, `let`/`const`/class, catch, observed `arguments`) | the emitter's `scope_keys` (parameters, root function declarations, hoisted vars, body-level lexicals), declared in that order by `fs_tier0_init`, then an implicit `arguments` | yes, once emission ends | direct eval (sloppy `var`s appended: excluded); a name twice in `scope_keys` (the runtime keeps one entry, so later slots shift: such functions are excluded); non-simple parameters, whose var and parameter Scopes the emitter re-splits after emitting the body (excluded) |
+| block / loop / switch lexical environment, catch parameter, class scope, Annex B block function | the layout table (`EnterScope`, slot 0 = layout, bindings from slot 1); created only where the emitter decided at emission | yes | nothing: `CloneScope` (per-iteration `for (let …)` copies) keeps the layout; a class's private environment appends only an internal key after the bindings |
+| named function expression's Scope | the creation recipe (`$new_scope` + `declare_variable(name, 17)`): one binding, slot 0 | yes | — |
+| parameter Scope of non-simple parameters (`ParameterBodyScope`) | emitter, but re-split after emission | not modelled | excluded with the function |
+| script top level (global Scope, global object) | run time: global `var`/function are global-object properties; later scripts, `globalThis` writes, `delete`, accessors change it | no | by design: globals go through the runtime's epoch-validated global records |
+| eval code; anything in or under a function with direct eval or `with` | run time | no | by-name path kept |
+| deferred body (first-call emission) | its own Scopes as above, fixed when it is emitted; its *parents'* layouts are not visible to it (it is parsed alone) | own: yes; captures: only from recorded parent layouts | — |
+| creation-plan parent | the plan's binding list (`CreationPlan::scope_layout`), which equals its first-call emission's `scope_keys` (checked by the plan oracle) | own Scope yes; its lexical environments only when the plan is flat | non-flat plans record no environments |
+| generator / async frame | same Scopes; resumption restores `$scope` | yes | — |
+
+"Declarations at entry by name" (`fs_tier0_init` → `fs_declare_binding`)
+append in `scope_keys` order and never reorder, so they do not make the
+layout dynamic; they only cost time (see below). Sloppy-mode function
+declarations in blocks are a block binding plus a var-scoped copy that is
+already in `scope_keys`; `var` hoisted through blocks is a `scope_keys`
+entry; per-iteration copies keep their layout. So every layout is static
+except the global Scope and Scopes that eval or `with` can reach.
+
+## What a site knows, and where layouts are recorded
+
+- **Own bindings** of a function with its own Scope: the emitter knows its
+  open environments (`Emitter::environments`) and, once emission ends, its
+  `scope_keys`. A read of a lexical binding is `hops` = environments opened
+  after it, slot = its layout position + 1; a read of a function-level
+  binding uses `$function_scope` directly at its `scope_keys` position.
+  Nothing has to be stored.
+- **Captures** (names the function does not declare): the parent's layout
+  is needed. It is already computed at preparation by `CaptureSlots`
+  (src/tier0/direct.rs), the single source of truth promoted native code
+  uses, and stored per function in the prepared program's free-name table
+  (`lazy::Placed`: depth from the function's `$parentScope`, slot, flags,
+  TDZ bit) for every non-global capture whose interpreted parents' layouts
+  are exact (full bodies, flat creation plans). The interpreter reuses it:
+  a capture site records how many Scopes its own function adds above the
+  closure's Scope at that point (`own_hops` = open environments + 1 for an
+  own Scope), and when the body is placed at first call
+  (`tier0::deferred::place`, called from `dynamic.rs` with the function's
+  free table) a site whose name is placed in a slot becomes static with
+  `hops = own_hops + depth`. Nothing new is stored in the prepared program;
+  each deferred body keeps a small list of its capture sites (offset, name,
+  own_hops) until it is placed. Eagerly emitted bodies are placed by a
+  different path that does not see free tables; their capture sites stay
+  cached (eager bodies are mostly run-once roots and invoked IIFEs).
+- **Globals**: stay on the cached path (−1), which reads the runtime's
+  global read cache.
+
+So the flat-plan rule is kept, not retired: it is how `CaptureSlots`
+knows a plan parent's layout, and both tiers now read it.
+
+## The static opcodes
+
+`ReadSlot` and `WriteSlot` have the cached sites' 9-byte form: the name
+(for the TDZ error and the fallback), then `hops` (u16; 0xFFFF means
+`$function_scope`) and `slot` (u16). A read walks `hops` parents, loads the
+slot, and only tests for the uninitialized marker (taking the by-name path,
+which throws, when it is found); a write tests the marker and stores.
+Constants (and a sloppy function's own name, flags bit 0) are never
+written statically. No key comparison, no range test (the layout is exact,
+and an out-of-range slot would trap rather than read another binding).
+Because the form matches `ReadCached`/`WriteCached`, a site the emitter
+cannot finish (a function whose `scope_keys` turn out to repeat a name)
+falls back by rewriting one opcode byte and zeroing the operand.
