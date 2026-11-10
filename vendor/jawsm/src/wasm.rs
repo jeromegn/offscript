@@ -34297,7 +34297,24 @@ pub fn generate_module() -> WatModule {
             // Array.prototype and Object.prototype hold non-enumerable
             // built-ins, so their maps are never compact: only the general
             // path below can add an index property to them.
-            if ref_test!(map.shape, null) { fs_invalidate_array_indexed_prototype(target, name); return 0; }
+            if ref_test!(map.shape, null) {
+                fs_invalidate_array_indexed_prototype(target, name);
+                // An existing writable data property of a plain entries-form
+                // map (a dictionary built from computed keys) is replaced in
+                // its record, as the general path below would.
+                if name != 0 && ref_test!(inner, null) && !ref_test!(value, AccessorMethod) && !fs_is_global_property_map(map) {
+                    let slot: i32 = fs_dictionary_index(map, name);
+                    if slot >= 0 {
+                        let entries: PropertyEntriesArray = map.entries;
+                        let property: Property = entries[slot] as Property;
+                        if (property.flags & 25) == PROPERTY_WRITABLE && !ref_test!(property.value, AccessorMethod) {
+                            property.value = value;
+                            return 1;
+                        }
+                    }
+                }
+                return 0;
+            }
             if ref_test!(value, AccessorMethod) { fs_materialize_propertymap(map); return 0; }
             let slot: i32 = fs_compact_slot(map, name);
             if slot >= 0 {
