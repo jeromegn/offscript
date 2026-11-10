@@ -3,9 +3,14 @@ use crate::gensym;
 use crate::token::{Index, Span};
 use std::collections::HashMap;
 
-pub fn expand<'a>(fields: &mut Vec<ModuleField<'a>>) {
+/// Expands every type use, returning the function types interned by
+/// signature (declared ones and those appended), so that a function resolved
+/// later against this module (`Names::resolve_function`) finds the same index
+/// an inline block type would have received here.
+pub fn expand<'a>(fields: &mut Vec<ModuleField<'a>>) -> HashMap<FuncKey<'a>, Index<'a>> {
     let mut expander = Expander::default();
     expander.process(fields);
+    expander.func_type_to_idx
 }
 
 #[derive(Default)]
