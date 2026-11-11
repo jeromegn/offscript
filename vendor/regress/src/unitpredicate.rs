@@ -899,7 +899,7 @@ impl UnitPredicate {
     }
 
     /// Whether a match may begin at `at`.
-    #[inline]
+    #[inline(always)]
     pub fn may_start_at(&self, hay: &[u16], at: usize) -> bool {
         if self.at_end && at == hay.len() {
             return true;

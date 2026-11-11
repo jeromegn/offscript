@@ -1174,6 +1174,7 @@ fn emptied<T>(mut vector: Vec<T>) -> Vec<T> {
 #[cfg(feature = "utf16")]
 impl<'a, 't> MatchAttempter<'a, crate::indexing::Utf16Input<'t>> {
     /// A matcher whose vectors come from `scratch`.
+    #[inline(always)]
     pub(crate) fn with_scratch(
         re: &'a CompiledRegex,
         entry: crate::position::IndexPosition<'t>,
@@ -1195,6 +1196,7 @@ impl<'a, 't> MatchAttempter<'a, crate::indexing::Utf16Input<'t>> {
     }
 
     /// Return the vectors to `scratch`, emptied.
+    #[inline(always)]
     pub(crate) fn into_scratch(self, scratch: &mut Utf16Scratch) {
         // SAFETY: as in with_scratch.
         unsafe {
@@ -1244,7 +1246,10 @@ impl<'t> BacktrackExecutor<'_, crate::indexing::Utf16Input<'t>> {
     /// The scan stops after the attempt that overflowed: that attempt can
     /// still run forward to its end (its pushes are dropped), but the next
     /// candidates would each do the same.
-    pub(crate) fn exec_into(&mut self, start: usize, sticky: bool, out: &mut [i32]) -> Option<bool> {
+    ///
+    /// `BATCH` gives the batched entry its own copy, so that each copy has
+    /// one caller and is inlined there.
+    pub(crate) fn exec_into<const BATCH: bool>(&mut self, start: usize, sticky: bool, out: &mut [i32]) -> Option<bool> {
         set_overflowed(false);
         let found = self.exec_scan(start, sticky, out);
         if overflowed() {

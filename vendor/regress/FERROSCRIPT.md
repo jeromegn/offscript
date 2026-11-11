@@ -85,3 +85,9 @@ program (docs/regexp-engine.md). Local changes:
   `exec_into` sees it after the attempt and `Regex::exec_utf16_with`
   returns None (an overflow) rather than a match, with the scratch emptied
   for the next execution.
+- `Regex::exec_utf16_all` runs a global `replace`/`match` loop or
+  `split`'s loop inside the engine with the executor set up once, writing
+  each match's offsets to the next stride of a buffer. `exec_into` takes a
+  `BATCH` const parameter so that the single and batched entries each get
+  their own inlined copy; `with_scratch`, `into_scratch` and `may_start_at`
+  are always inlined.

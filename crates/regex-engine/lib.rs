@@ -174,6 +174,7 @@ fn prepare(buffer: &mut Vec<u16>, units: usize) -> *mut u16 {
 }
 
 /// The slot of a live handle, marked as recently used.
+#[inline(always)]
 fn lookup(state: &mut State, id: i64) -> Option<usize> {
     let id = u64::try_from(id).ok().filter(|&id| id != 0)?;
     let slot = ((id - 1) % CACHE_SLOTS) as usize;
@@ -384,6 +385,47 @@ pub extern "C" fn fs_regex_exec(id: i64, buffer: u32, base: u32, units: u32, sta
     let subject = &state.subjects[buffer as usize % SUBJECT_BUFFERS][base as usize..(base + units) as usize];
     match entry.regex.exec_utf16_with(&mut state.scratch, subject, start as usize, sticky != 0, &mut captures[..count]) {
         Some(found) => i32::from(found),
+        None => -2,
+    }
+}
+
+/// Matches written by one `fs_regex_exec_all` call at most.
+const BATCH_LIMIT: u32 = 1024;
+
+/// The matches of a global loop over subject buffer `buffer`'s `units`
+/// units from `base`, from `start`, in one call (`Regex::exec_utf16_all`):
+/// up to `max` (at most 1,024) matches' offsets, a stride of
+/// `2 * (groups + 1)` each, in the capture buffer. `flags`: 1 sticky,
+/// 2 advance past empty matches by code point, 4 [@@split]'s loop. Returns
+/// the count (fewer than `max` when the loop ended), -1 when the handle
+/// was evicted, -2 when the backtrack stack reached its limit.
+#[unsafe(no_mangle)]
+pub extern "C" fn fs_regex_exec_all(id: i64, buffer: u32, base: u32, units: u32, start: u32, flags: u32, max: u32) -> i32 {
+    let state = state();
+    let Some(slot) = lookup(state, id) else {
+        return -1;
+    };
+    let entry = state.slots[slot].as_ref().unwrap();
+    let stride = 2 * (entry.regex.capture_group_count() + 1);
+    let room = max.clamp(1, BATCH_LIMIT) as usize * stride;
+    let captures = &mut state.captures;
+    if captures.len() < room {
+        if captures.try_reserve(room - captures.len()).is_err() {
+            return -2;
+        }
+        captures.resize(room, -1);
+    }
+    let subject = &state.subjects[buffer as usize % SUBJECT_BUFFERS][base as usize..(base + units) as usize];
+    match entry.regex.exec_utf16_all(
+        &mut state.scratch,
+        subject,
+        start as usize,
+        flags & 1 != 0,
+        flags & 2 != 0,
+        flags & 4 != 0,
+        &mut captures[..room],
+    ) {
+        Some(count) => count as i32,
         None => -2,
     }
 }
