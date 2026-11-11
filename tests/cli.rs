@@ -770,3 +770,38 @@ fn error_stacks_of_pages_and_bundled_module_graphs() {
     assert!(!String::from_utf8_lossy(&output.stderr).contains("panicked"));
     assert!(stdout.starts_with("Error: m\n    at f (") && stdout.contains("\n    at g ("), "{stdout}");
 }
+
+#[test]
+fn error_stacks_through_module_graphs() {
+    let dir = Directory::new();
+    let file = |name: &str, source: &str| fs::write(dir.0.join(name), source).unwrap();
+    let cache = dir.0.join("cache");
+    fs::create_dir(&cache).unwrap();
+    file("m2.mjs", "export function f() {\n  return new Error('m').stack;\n}\n");
+    file("dyn.mjs", "export function h() {\n  return new Error('dyn').stack;\n}\n");
+    file("bad.mjs", "function boom() {\n  throw new Error('eval');\n}\nboom();\n");
+    file("main.mjs", "import { f } from './m2.mjs';\nfunction g() {\n  return f();\n}\nconsole.log(g());\nconst d = await import('./dyn.mjs');\nconsole.log(d.h());\ntry { await import('./bad.mjs'); } catch (e) { console.log(e.stack); }\n");
+    let at = |name: &str| fs::canonicalize(dir.0.join(name)).unwrap().display().to_string();
+    // Node prints these frames (and top-level ones, which Ferroscript
+    // omits for scripts and modules alike) for the same graph.
+    let positioned = format!("Error: m\n    at f ({}:2:10)\n    at g ({}:3:10)\nError: dyn\n    at h ({}:2:10)\nError: eval\n    at boom ({}:2:9)\n",
+        at("m2.mjs"), at("main.mjs"), at("dyn.mjs"), at("bad.mjs"));
+    // Each module as a linked unit, compiled and then mapped from the cache.
+    for _ in 0..2 {
+        let output = Command::new(env!("CARGO_BIN_EXE_ferroscript"))
+            .current_dir(&dir.0)
+            .env("FERROSCRIPT_CACHE_DIR", &cache)
+            .args(["run", "main.mjs"])
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8(output.stdout).unwrap(), positioned);
+    }
+    // One whole module: it carries the modules' names, and their text with
+    // --embed-source; the loader's own frames are not shown.
+    success(dir.call(&["compile", "main.mjs", "--embed-source", "-o", "embedded.wasm"]));
+    assert_eq!(success(dir.call(&["run", "embedded.wasm"])), positioned);
+    success(dir.call(&["compile", "main.mjs", "-o", "bundle.wasm"]));
+    assert_eq!(success(dir.call(&["run", "bundle.wasm"])),
+        format!("Error: m\n    at f ({})\n    at g ({})\nError: dyn\n    at h ({})\nError: eval\n    at boom ({})\n",
+            at("m2.mjs"), at("main.mjs"), at("dyn.mjs"), at("bad.mjs")));
+}

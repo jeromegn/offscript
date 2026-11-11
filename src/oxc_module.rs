@@ -328,6 +328,9 @@ pub(crate) fn with_module<T>(
         translator.translate_oxc_module(&function, metadata, &info);
         if source_sites {
             crate::script_sources::register_identified(identity, source);
+            // Stack traces name a module's frames by its host key (its
+            // path), as a script's by its name.
+            crate::script_sources::set_name(identity, key);
         }
         if crate::oxc_native::stats() {
             eprintln!("ferroscript-oxc-native: eager-module=oxc");
