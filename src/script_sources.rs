@@ -127,6 +127,14 @@ pub fn set_name(identity: (u64, u32), name: &str) {
     registry.names.insert(identity, name.into());
 }
 
+/// Whether the registry may drop this script's text when the dynamic units
+/// that registered it are released (eval and `Function` code): a stack
+/// trace forms such a frame's line when it captures it.
+pub(crate) fn is_transient(identity: (u64, u32)) -> bool {
+    registry().lock().unwrap_or_else(|e| e.into_inner()).scripts.get(&identity)
+        .is_some_and(|script| script.transient.load(Ordering::Relaxed))
+}
+
 /// Name the script read from the file at `path` by its canonical path,
 /// without reading or hashing it: a stack trace takes the name for the
 /// registered script whose text is as long as the file.

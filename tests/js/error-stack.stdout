@@ -56,7 +56,8 @@ new.target not on the stack: Error: reflect | viaReflect@151:1
 aggregate: AggregateError: all | aggregate@153:1
 Function anonymous@1:2
 eval evaluated@1:2
-async runtime: TypeError: Cannot read property of null or undefined | rejecting@172:1
-async: Error: async | asynchronous@169:1
-job: Error: job | job@171:17
-async generator: Error: async generator | asyncGenerator@174:1
+eval released before the read kept@1:2
+async runtime: TypeError: Cannot read property of null or undefined | rejecting@175:1
+async: Error: async | asynchronous@172:1
+job: Error: job | job@174:17
+async generator: Error: async generator | asyncGenerator@177:1

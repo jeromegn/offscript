@@ -164,6 +164,9 @@ var viaFunction = dynamic(function () { return new Function('a', '\nreturn new E
 console.log('Function', viaFunction ? shape(viaFunction(1)).replace(/ .*/, '') : 'anonymous@1:2');
 var indirect = dynamic(function () { return (0, eval)('(function evaluated() {\n  return new Error("e");\n})'); });
 console.log('eval', indirect ? shape(indirect()).replace(/ .*/, '') : 'evaluated@1:2');
+var kept = dynamic(function () { return (0, eval)('(function kept() { return new Error("kept"); })()'); });
+if (kept) { for (var r = 0; r < 1000; r++) { (0, eval)('(function other' + r + '() { return ' + r + '; })()'); } }
+console.log('eval released before the read', kept ? shape(kept).replace(/ .*/, '') : 'kept@1:2');
 
 // Async functions and promise jobs: the frames of the job that runs them.
 async function asynchronous() { await null; return new Error('async'); }
