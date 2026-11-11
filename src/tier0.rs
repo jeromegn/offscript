@@ -3907,7 +3907,7 @@ fn place_inner<B: PlacementBody, P: PlacementStub>(translator: &mut jawsm::WasmT
             if relocatable { module.unit_data_relocations.push((at + operand, 0)); }
             body.code[operand..operand + 4].copy_from_slice(&keys[index as usize].to_le_bytes());
         }
-        body.code[..4].copy_from_slice(&u32::from(body.registers).to_le_bytes());
+        body.code[..4].copy_from_slice(&u32::from(body.registers.max(1)).to_le_bytes());
         body.code[4..8].copy_from_slice(&u32::from(body.parameters).to_le_bytes());
         body.code[12..16].copy_from_slice(&(if body.no_tierup { u32::MAX } else { threshold }).to_le_bytes());
         // Source-body identity is shared by duplicate stubs; runtime tier
