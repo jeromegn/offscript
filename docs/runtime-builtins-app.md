@@ -1661,12 +1661,14 @@ What each change does:
   - Float searches for a nonzero, non-NaN value compare bits. A value that
     float32 cannot represent never matches a Float32Array element.
 - DataView:
-  - setFloat64 cost 962 instructions:
-    - about 200 for the method read;
-    - about 220 for the call frontend and argument boxing;
-    - about 190 for the conversions;
-    - about 190 for the store: an `fs_buffer_bytes` lookup and one
-      shift-and-branch iteration per byte.
+  - setFloat64 cost 962 instructions (profile shares on main):
+    - about 210 for the method read through the miss path;
+    - about 160 for the scalar call frontend and the Number box of the
+      argument;
+    - about 310 for the native body and its conversions (ToIndex, ToNumber,
+      the call check);
+    - about 210 for the store: the buffer record, the view length, an
+      `fs_buffer_bytes` lookup and one shift-and-branch iteration per byte.
   - The accessors now have a direct case (`fs_dataview_get_direct`,
     `fs_dataview_set_direct`). It applies when the receiver is a fixed-length
     DataView over an ordinary fixed-length attached buffer with byte storage,
