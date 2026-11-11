@@ -40,3 +40,30 @@ Per run, mean of 50 (two passes, off -> on):
 Long runs (three each): app-objects 0.46 -> 0.46 s, peak RSS 37.7 ->
 36.9-38.3 MiB, minor faults 3,055 -> 1,523; tooling-acorn 0.61-0.63 ->
 0.61-0.63 s, peak RSS 77.1 -> 77.4-77.8 MiB, faults 13,370 -> 7,246.
+
+## Round 3: the start-up GC heap (measurement, no default changed)
+
+What decides it: the CLI's `--gc-heap-mib` (default 4 MiB for `run`, see
+`src/cli/mod.rs`; `runtime_config`'s 8 MiB is not what `run` uses), and the
+nursery is `min(capacity / 4, NURSERY_BYTES = 4 MiB)` (`place_nursery`). At
+4 MiB the warm page's nursery is 1 MiB: three minor collections, then the
+old space has no room for a fourth and the next collection is full (`minor_collection_suffices`).
+
+Collections per run (FERROSCRIPT_TIMINGS): page 4 MiB: 3 minor + 1 full;
+8 MiB: 2 minor; 16 MiB: 1 minor; 16 MiB with a start-up nursery of half the
+heap (an experiment, `FERROSCRIPT_GC_STARTUP_NURSERY=1`, not committed): 0.
+Burst: 4 MiB: 7 minor + 2 full and one growth; 16 MiB: 3 minor.
+
+| Run, heap | Instructions (all threads) | Wall median (two passes of 40) | Peak RssAnon |
+| --- | ---: | ---: | ---: |
+| page 4 MiB | 241 M | 40.0 / 40.5 ms | 31.2 MiB |
+| page 16 MiB | 219 M | 38.2 / 40.0 ms | 35.4 MiB |
+| page 16 MiB + start-up nursery | 208 M | 36.2 / 37.4 ms | 33.4 MiB |
+| burst 4 MiB | 564 M | 40.0 / 39.8 ms | 17.0-17.4 MiB |
+| burst 16 MiB | 491 M | 33.6 / 35.3 ms | 14.8 MiB |
+| app-objects 4 MiB | 9,521 M | 0.51 s | 34.1-34.7 MiB (max RSS) |
+| app-objects 16 MiB | 9,229 M | 0.48-0.52 s | 41.7-41.9 MiB |
+| tooling-acorn 4 MiB | 9,118 M | 0.61-0.63 s | 75.9-77.3 MiB |
+| tooling-acorn 16 MiB | 8,955 M | 0.58-0.60 s | 72.6-73.2 MiB |
+
+(load average 27-42; wall times are indicative, instruction counts are not.)
