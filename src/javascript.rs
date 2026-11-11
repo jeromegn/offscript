@@ -38,6 +38,10 @@ pub fn install(translator: &mut WasmTranslator) -> Result<()> {
         ("atanh", "hostAtanh", vec![T::F64], T::F64),
         ("pow", "hostPow", vec![T::F64, T::F64], T::F64),
         ("hypot", "hostHypot", vec![T::F64, T::F64], T::F64),
+        // Tests pin the local time zone (docs/date-local-time.md): one
+        // character code at a time, then select the zone by that name.
+        ("local_zone_push", "hostLocalZonePush", vec![T::F64], T::F64),
+        ("local_zone_select", "hostLocalZoneSelect", vec![], T::F64),
     ] {
         translator.module.add_import(
             "ferroscript:js",
@@ -126,6 +130,35 @@ pub fn install(translator: &mut WasmTranslator) -> Result<()> {
         }
         setup.add_instruction(W::call("$set_property"));
     }
+    // Local time (docs/date-local-time.md): the runtime's stubs call the
+    // host's zone, and selecting a zone empties the runtime's offset cache.
+    for (name, stub, result) in [
+        ("local_offset", "fs_date_host_offset", T::F64),
+        ("local_period_start", "fs_date_host_period_start", T::F64),
+        ("local_period_end", "fs_date_host_period_end", T::F64),
+        ("local_abbreviation", "fs_date_host_abbreviation", T::I64),
+    ] {
+        translator.module.add_import(
+            "ferroscript:js",
+            name,
+            T::Func {
+                name: Some(format!("$fs_js_host_{name}").into()),
+                signature: Box::new(Signature { params: vec![(None, T::F64)], result: Some(result.clone()) }),
+            },
+        );
+        let mut function = WatFunction::new(stub);
+        function.add_param("$time", &T::F64);
+        function.add_result(result);
+        function.add_instructions(vec![W::local_get("$time"), W::call(format!("$fs_js_host_{name}"))]);
+        translator.module.get_function_mut(stub).context("local-time stub")?.replace(function);
+    }
+    translator
+        .module
+        .get_function_mut("fs_js_local_zone_select")
+        .context("zone select")?
+        .body
+        .borrow_mut()
+        .insert(0, W::call("$fs_date_cache_reset"));
     // Bulk numeric builtins stay in Wasm. Fold in source order and coerce every
     // argument, including those after NaN; f64.min/max preserve signed zero.
     for (name, initial, operation) in [

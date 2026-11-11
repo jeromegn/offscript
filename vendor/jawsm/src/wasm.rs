@@ -4693,6 +4693,203 @@ pub fn generate_module() -> WatModule {
             return new_boolean(0);
         }
 
+        // Local time (docs/date-local-time.md). The host's time zone is
+        // asked through the `ferroscript:js` local-time imports, which
+        // src/javascript.rs puts behind these stubs: the offset in effect
+        // at an instant and the instants where that offset began and ends
+        // (milliseconds; a host without zone data answers 0 and an
+        // unbounded period). Up to eight periods are cached, so getters
+        // on dates within a cached offset period make no host call. The
+        // zone is read once per store; JAWSM.setLocalTimeZone (tests)
+        // empties the cache.
+        fn fs_date_host_offset(time: f64) -> f64 { return 0.0; }
+        fn fs_date_host_period_start(time: f64) -> f64 { return time - 1000000000000000000.0; }
+        fn fs_date_host_period_end(time: f64) -> f64 { return time + 1000000000000000000.0; }
+        fn fs_date_host_abbreviation(time: f64) -> i64 { return 0 as i64; }
+        static mut fs_date_period_starts: F64Array = [];
+        static mut fs_date_period_ends: F64Array = [];
+        static mut fs_date_period_offsets: F64Array = [];
+        static mut fs_date_period_next: i32 = 0;
+
+        fn fs_date_cache_reset() {
+            fs_date_period_starts = [0.0; 8];
+            fs_date_period_ends = [0.0; 8];
+            fs_date_period_offsets = [0.0; 8];
+            fs_date_period_next = 0;
+        }
+
+        // LocalTZA(time, true): the zone's offset at the instant `time`.
+        fn fs_date_local_offset(time: f64) -> f64 {
+            if time != time { return 0.0; }
+            if len!(fs_date_period_starts) == 0 { fs_date_cache_reset(); }
+            let starts: F64Array = fs_date_period_starts;
+            let ends: F64Array = fs_date_period_ends;
+            let offsets: F64Array = fs_date_period_offsets;
+            let k: i32 = 0;
+            while k < 8 {
+                if starts[k] <= time && time < ends[k] { return offsets[k]; }
+                k += 1;
+            }
+            let offset: f64 = fs_date_host_offset(time);
+            let start: f64 = fs_date_host_period_start(time);
+            let end: f64 = fs_date_host_period_end(time);
+            if !(start <= time && time < end) { return offset; }
+            let slot: i32 = fs_date_period_next;
+            fs_date_period_next = (slot + 1) & 7;
+            starts[slot] = start;
+            ends[slot] = end;
+            offsets[slot] = offset;
+            return offset;
+        }
+
+        // UTC(local): LocalTZA(local, false). Around a transition (the
+        // offsets a day either side differ), a repeated wall-clock time
+        // takes the earlier instant and a skipped one the offset before
+        // the transition.
+        fn fs_date_utc_from_local(local: f64) -> f64 {
+            if local != local { return local; }
+            let before: f64 = fs_date_local_offset(local - 86400000.0);
+            let after: f64 = fs_date_local_offset(local + 86400000.0);
+            if before == after { return local - before; }
+            let first: f64 = local - before;
+            let second: f64 = local - after;
+            let first_ok: i32 = fs_date_local_offset(first) == before;
+            let second_ok: i32 = fs_date_local_offset(second) == after;
+            if first_ok && second_ok {
+                if first < second { return first; }
+                return second;
+            }
+            if first_ok { return first; }
+            if second_ok { return second; }
+            return first;
+        }
+
+        // A time value's calendar field (0 year, 1 month, 2 date, 3 weekday,
+        // 4 hours, 5 minutes, 6 seconds, 7 milliseconds), in the proleptic
+        // Gregorian calendar.
+        fn fs_time_field(time: f64, field: i32) -> f64 {
+            let days: f64 = time / 86400000.0;
+            let day: f64 = floor!(days);
+            let within: i32 = (time - day * 86400000.0) as i32;
+            if field == 4 { return (within / 3600000) as f64; }
+            if field == 5 { return ((within / 60000) % 60) as f64; }
+            if field == 6 { return ((within / 1000) % 60) as f64; }
+            if field == 7 { return (within % 1000) as f64; }
+            if field == 3 {
+                let weeks: f64 = (day + 4.0) / 7.0;
+                let whole: f64 = floor!(weeks);
+                return day + 4.0 - whole * 7.0;
+            }
+            let z: f64 = day + 719468.0;
+            let eras: f64 = z / 146097.0;
+            let era: f64 = floor!(eras);
+            let doe: f64 = z - era * 146097.0;
+            let q1: f64 = doe / 1460.0;
+            let q2: f64 = doe / 36524.0;
+            let q3: f64 = doe / 146096.0;
+            let f1: f64 = floor!(q1);
+            let f2: f64 = floor!(q2);
+            let f3: f64 = floor!(q3);
+            let years: f64 = (doe - f1 + f2 - f3) / 365.0;
+            let yoe: f64 = floor!(years);
+            let year: f64 = yoe + era * 400.0;
+            let q4: f64 = yoe / 4.0;
+            let q5: f64 = yoe / 100.0;
+            let f4: f64 = floor!(q4);
+            let f5: f64 = floor!(q5);
+            let doy: f64 = doe - (365.0 * yoe + f4 - f5);
+            let q6: f64 = (5.0 * doy + 2.0) / 153.0;
+            let mp: f64 = floor!(q6);
+            let q7: f64 = (153.0 * mp + 2.0) / 5.0;
+            let f7: f64 = floor!(q7);
+            let date: f64 = doy - f7 + 1.0;
+            let month: f64 = mp + 3.0;
+            if mp >= 10.0 { month = mp - 9.0; }
+            if month <= 2.0 { year = year + 1.0; }
+            if field == 0 { return year; }
+            if field == 1 { return month - 1.0; }
+            return date;
+        }
+
+        // __es.date_field(receiver, field, local): the field of a Date's time
+        // value (local time when `local`), NaN for an invalid Date, or
+        // undefined when the receiver is no Date.
+        fn fs_date_field(receiver: anyref, field: i32, local: i32) -> anyref {
+            if !ref_test!(receiver, Object) { return null; }
+            let slot: anyref = (receiver as Object).value;
+            if !ref_test!(slot, DateRecord) { return null; }
+            let time: f64 = (slot as DateRecord).time_value.value;
+            if time != time { return new_number(time); }
+            if local { time = time + fs_date_local_offset(time); }
+            return new_number(fs_time_field(time, field));
+        }
+
+        // Date.prototype's getters (src/ecmascript/mod.rs installs them as
+        // built-ins): the field, or a TypeError for a receiver that is no
+        // Date. Field 8 is the time value itself (getTime, valueOf).
+        fn fs_date_get(receiver: anyref, field: i32, local: i32) -> anyref {
+            if field == 8 {
+                if ref_test!(receiver, Object) {
+                    let record: anyref = (receiver as Object).value;
+                    if ref_test!(record, DateRecord) { return (record as DateRecord).time_value; }
+                }
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Date method called on incompatible receiver")));
+            }
+            if field == 9 {
+                // getTimezoneOffset: whole minutes, truncated toward zero.
+                if ref_test!(receiver, Object) {
+                    let zone_record: anyref = (receiver as Object).value;
+                    if ref_test!(zone_record, DateRecord) {
+                        let instant: f64 = (zone_record as DateRecord).time_value.value;
+                        if instant != instant { return new_number(instant); }
+                        let minutes: f64 = (0.0 - fs_date_local_offset(instant)) / 60000.0;
+                        let whole: f64 = trunc!(minutes);
+                        if whole == 0.0 { return new_number(0.0); }
+                        return new_number(whole);
+                    }
+                }
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Date method called on incompatible receiver")));
+            }
+            let value: anyref = fs_date_field(receiver, field, local);
+            if ref_test!(value, null) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Date method called on incompatible receiver")));
+            }
+            return value;
+        }
+
+        // The zone's abbreviation at `time` ("EDT", "+0530"), or "UTC".
+        fn fs_date_zone_abbreviation(time: f64) -> String {
+            let packed: i64 = fs_date_host_abbreviation(time);
+            let length: i32 = ((packed >> (56 as i64)) & (255 as i64)) as i32;
+            if length == 0 || length > 7 { return create_string_from_array("UTC"); }
+            let bytes: StringBytes = [0; length];
+            let i: i32 = 0;
+            while i < length {
+                bytes[i] = ((packed >> ((i * 8) as i64)) & (255 as i64)) as i32;
+                i += 1;
+            }
+            return fs_string_wrap(bytes, length, 1);
+        }
+
+        // Whether `value` is this realm's intrinsic %Array%.
+        fn fs_is_array_constructor_value(value: anyref) -> i32 {
+            if !ref_test!(value, Function) || ref_test!(fs_array_constructor, null) { return 0; }
+            return (value as Function) == (fs_array_constructor as Function);
+        }
+
+        // Array.from's iterator path for the intrinsic %Array% (or no
+        // constructor) into a fresh, empty result: the spread's bulk copies.
+        fn fs_array_from_bulk(result: anyref, constructor: anyref, iterator: anyref, next_method: anyref) -> i32 {
+            if !ref_test!(result, Array) { return 0; }
+            if !ref_test!(constructor, null) {
+                if !fs_is_array_constructor_value(constructor) { return 0; }
+            }
+            let target: Array = result as Array;
+            if target.length != 0 || !ref_test!(target.properties, null) { return 0; }
+            if fs_spread_array_bulk(target, iterator, next_method) { return 1; }
+            return fs_spread_collection_bulk(target, iterator, next_method);
+        }
+
         fn Array_from(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             let array: anyref = first_argument_or_null(arguments);
             let constructor: anyref = null;
@@ -4770,6 +4967,20 @@ pub fn generate_module() -> WatModule {
             if is_null_or_undefined(array) {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Array.from requires an array-like or iterable object")));
             }
+            // A plain Array while the array iteration protector holds:
+            // GetMethod(@@iterator) and every step are unobservable, so
+            // the result is its values with holes as undefined.
+            if ref_test!(mapper, null) && ref_test!(array, Array) && fs_array_indexed_prototype_clean != 0 {
+                let plain_source: Array = array as Array;
+                let intrinsic_target: i32 = 1;
+                if !ref_test!(constructor, null) { intrinsic_target = fs_is_array_constructor_value(constructor); }
+                if intrinsic_target && fs_array_iterates_plainly(plain_source) {
+                    if fs_array_dense_plain(plain_source) { return clone_array(plain_source); }
+                    let copied: Array = create_array(0);
+                    fs_spread_array_copy(copied, plain_source);
+                    return copied;
+                }
+            }
             let iterator_method: anyref = get_property_value_sym(array, symbol_iterator as Symbol);
             if !is_null_or_undefined(iterator_method) {
                 if !ref_test!(iterator_method, Function) {
@@ -4796,7 +5007,7 @@ pub fn generate_module() -> WatModule {
                                 }
                             }
                             let source: Array = array as Array;
-                            if default_next != 0 && source.length >= 16 {
+                            if default_next != 0 {
                                 if fs_array_dense_plain(source) { return clone_array(source); }
                             }
                         }
@@ -4810,6 +5021,17 @@ pub fn generate_module() -> WatModule {
                 let next_method: anyref = get_property_value(iterator, data!("next"));
                 if !ref_test!(next_method, Function) {
                     throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Iterator next is not callable")));
+                }
+                // The intrinsic %Array% without a mapper: CreateDataProperty
+                // on a fresh Array and the final length are unobservable, so
+                // an intrinsic Array, Map or Set iterator's values go in as a
+                // spread's do (no code runs between their steps).
+                // The intrinsic %Array% without a mapper: CreateDataProperty
+                // on a fresh Array and the final length are unobservable, so
+                // an intrinsic Array, Map or Set iterator's values go in as a
+                // spread's do (no code runs between their steps).
+                if ref_test!(mapper, null) {
+                    if fs_array_from_bulk(result, constructor, iterator, next_method) { return result; }
                 }
                 let mut index: f64 = 0.0;
                 while 1 {
@@ -12985,6 +13207,76 @@ pub fn generate_module() -> WatModule {
         // mode 0 is indexOf, 1 is lastIndexOf, and 2 is includes. Typed-array
         // length is captured before fromIndex coercion, while each indexed
         // read remains live so a resize during coercion is observed.
+        // The first element index from `at` up to `bound` (or, `backwards`,
+        // from `at` down to 0) whose `size` stored bytes are `expected`, or
+        // -1: loops by storage kind, without per-element storage tests.
+        fn fs_typedarray_scan_bits(storage: anyref, byte_offset: i32, size: i32, at: i32, bound: i32, expected: i64, backwards: i32) -> i32 {
+            let i: i32 = at;
+            let step: i32 = 1;
+            if backwards { step = -1; }
+            if ref_test!(storage, ArrayBufferBytes) && size == 1 {
+                let bytes: ArrayBufferBytes = storage as ArrayBufferBytes;
+                let wanted: i32 = expected as i32;
+                while i >= 0 && i < bound {
+                    if (bytes[byte_offset + i] & 255) == wanted { return i; }
+                    i += step;
+                }
+                return -1;
+            }
+            if ref_test!(storage, ArrayBufferBytes) && size == 2 {
+                let pairs: ArrayBufferBytes = storage as ArrayBufferBytes;
+                let wanted_pair: i32 = expected as i32;
+                while i >= 0 && i < bound {
+                    let o: i32 = byte_offset + i * 2;
+                    if ((pairs[o] & 255) | ((pairs[o + 1] & 255) << 8)) == wanted_pair { return i; }
+                    i += step;
+                }
+                return -1;
+            }
+            if ref_test!(storage, I32Array) && size == 4 && (byte_offset & 3) == 0 {
+                let words: I32Array = storage as I32Array;
+                let wanted_word: i32 = expected as i32;
+                let base: i32 = byte_offset >> 2;
+                while i >= 0 && i < bound {
+                    if words[base + i] == wanted_word { return i; }
+                    i += step;
+                }
+                return -1;
+            }
+            while i >= 0 && i < bound {
+                if fs_storage_load(storage, byte_offset + i * size, size) == expected { return i; }
+                i += step;
+            }
+            return -1;
+        }
+
+        // As fs_typedarray_scan_bits for Float64 (I64Array) and Float32
+        // (I32Array) storage, comparing values; -2 for other storage.
+        fn fs_typedarray_scan_float(storage: anyref, byte_offset: i32, size: i32, at: i32, bound: i32, wanted: f64, backwards: i32) -> i32 {
+            let i: i32 = at;
+            let step: i32 = 1;
+            if backwards { step = -1; }
+            if size == 8 && ref_test!(storage, I64Array) && (byte_offset & 7) == 0 {
+                let longs: I64Array = storage as I64Array;
+                let base: i32 = byte_offset >> 3;
+                while i >= 0 && i < bound {
+                    if f64_from_bits!(longs[base + i]) == wanted { return i; }
+                    i += step;
+                }
+                return -1;
+            }
+            if size == 4 && ref_test!(storage, I32Array) && (byte_offset & 3) == 0 {
+                let quads: I32Array = storage as I32Array;
+                let base4: i32 = byte_offset >> 2;
+                while i >= 0 && i < bound {
+                    if (f32_from_bits!(quads[base4 + i]) as f64) == wanted { return i; }
+                    i += step;
+                }
+                return -1;
+            }
+            return -2;
+        }
+
         fn fs_typedarray_search(this: anyref, arguments: JSArgs, mode: i32) -> anyref {
             let view: Uint8ArrayRecord = fs_uint8array_record(this);
             let length: i32 = fs_uint8array_length(view);
@@ -13027,6 +13319,59 @@ pub fn generate_module() -> WatModule {
                     let search_number: f64 = (search as Number).value;
                     let search_is_nan: i32 = (search_number != search_number) as i32;
                     let element_size: i32 = fs_uint8array_element_size(view);
+                    // Integer kinds: an element equals the search only when
+                    // the search is an integer in the kind's range, and then
+                    // exactly when its bits are the search's bits, so the
+                    // scan compares stored bits without converting each one.
+                    let kind: i32 = view.length_tracking;
+                    if (kind & (64 | 128 | 1024)) == 0 && element_size <= 4 {
+                        let low: f64 = 0.0;
+                        let high: f64 = 255.0;
+                        if element_size == 2 { high = 65535.0; }
+                        if element_size == 4 { high = 4294967295.0; }
+                        if (kind & 2) != 0 {
+                            high = (high - 1.0) / 2.0;
+                            low = 0.0 - high - 1.0;
+                        }
+                        let found: i32 = -1;
+                        if search_number == trunc!(search_number) && search_number >= low && search_number <= high {
+                            let mask: i64 = ((1 as i64) << ((element_size * 8) as i64)) - (1 as i64);
+                            let expected: i64 = fs_typedarray_number_bits(search_number, kind) & mask;
+                            let bound: i32 = length;
+                            if live_length < bound { bound = live_length; }
+                            if index < bound as f64 || mode == 1 {
+                                let at: i32 = 0;
+                                if mode == 1 {
+                                    at = (live_length - 1);
+                                    if index < at as f64 { at = index as i32; }
+                                } else {
+                                    at = index as i32;
+                                }
+                                found = fs_typedarray_scan_bits(bytes, view.byte_offset, element_size, at, bound, expected, mode == 1);
+                            }
+                        }
+                        if mode == 2 { return new_boolean(found >= 0); }
+                        return new_number(found as f64);
+                    }
+                    // Float64 and Float32 over word storage: compare values
+                    // read in place (a NaN search never matches; includes of
+                    // NaN takes the loop below).
+                    if (kind & (128 | 64)) != 0 && search_is_nan == 0 {
+                        let float_bound: i32 = length;
+                        if live_length < float_bound { float_bound = live_length; }
+                        let float_at: i32 = 0;
+                        if mode == 1 {
+                            float_at = live_length - 1;
+                            if index < float_at as f64 { float_at = index as i32; }
+                        } else {
+                            if index >= float_bound as f64 { float_at = float_bound; } else { float_at = index as i32; }
+                        }
+                        let float_found: i32 = fs_typedarray_scan_float(bytes, view.byte_offset, element_size, float_at, float_bound, search_number, mode == 1);
+                        if float_found != -2 {
+                            if mode == 2 { return new_boolean(float_found >= 0); }
+                            return new_number(float_found as f64);
+                        }
+                    }
                     if mode == 1 {
                         if index >= live_length as f64 { index = (live_length - 1) as f64; }
                         while index >= 0.0 {

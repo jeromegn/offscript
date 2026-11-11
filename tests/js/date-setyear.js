@@ -1,3 +1,5 @@
+// These checks assume local time is UTC: pin the zone.
+if (typeof JAWSM !== 'undefined' && JAWSM.hostLocalZoneSelect) { JAWSM.hostLocalZonePush(85); JAWSM.hostLocalZonePush(84); JAWSM.hostLocalZonePush(67); JAWSM.hostLocalZoneSelect(); }
 function check(value, label) { if (!value) throw new Error(label); }
 function isNaNValue(value) { return value !== value; }
 

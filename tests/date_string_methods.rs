@@ -3,6 +3,7 @@ use ferroscript::{compile_javascript, execute_javascript};
 #[test]
 fn date_string_methods_format_utc_roundtrip_and_callable_date_ignores_arguments() {
     let source = r#"
+      if (typeof JAWSM !== 'undefined' && JAWSM.hostLocalZoneSelect) { JAWSM.hostLocalZonePush(85); JAWSM.hostLocalZonePush(84); JAWSM.hostLocalZonePush(67); JAWSM.hostLocalZoneSelect(); }
       function check(value, message) { if (!value) throw new Error('Date strings: ' + message); }
       var utc = Date.prototype.toUTCString, local = Date.prototype.toString;
       check(utc.name === 'toUTCString' && utc.length === 0 && local.name === 'toString' && local.length === 0,
