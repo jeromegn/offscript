@@ -11418,6 +11418,19 @@ pub fn generate_module() -> WatModule {
             if !ref_test!(storage, ArrayBufferBytes) { return null; }
             return storage as ArrayBufferBytes;
         }
+        // fs_dataview_direct_bytes's storage, which may also be external
+        // (ExternalBytes: fixed-length, and attached while it is the storage).
+        fn fs_dataview_direct_storage(view: DataViewRecord, index: i32, width: i32) -> anyref {
+            let owner: Nullable<ArrayBufferRecord> = view.owner;
+            if ref_test!(owner, null) { return null; }
+            let record: ArrayBufferRecord = owner as ArrayBufferRecord;
+            if (record.resizable | record.detached | (view.length_tracking & 1)) != 0 { return null; }
+            if index > view.byte_length - width { return null; }
+            let storage: anyref = record.storage;
+            if ref_test!(storage, ArrayBufferBytes) { return storage; }
+            if ref_test!(storage, ExternalBytes) { return storage; }
+            return null;
+        }
         // DataView element codes for the direct accessors (and the call-site
         // intrinsics, src/intrinsics.rs): 1 Int8, 2 Uint8, 3 Int16, 4 Uint16,
         // 5 Int32, 6 Uint32, 7 Float32, 8 Float64.
@@ -11427,11 +11440,12 @@ pub fn generate_module() -> WatModule {
             if code == 8 { return 8; }
             return 4;
         }
-        // The bytes and start of a DataView access that needs no conversion
-        // and no check beyond its range: `this` a DataView whose bytes are
-        // directly accessible (fs_dataview_direct_bytes) and `index` an
-        // integral Number covering `width` bytes in it. Null otherwise.
-        fn fs_dataview_direct_target(this: anyref, index: f64, width: i32) -> Nullable<ArrayBufferBytes> {
+        // The storage of a DataView access that needs no conversion and no
+        // check beyond its range: `this` a DataView whose bytes are directly
+        // accessible (fs_dataview_direct_storage: byte or external storage)
+        // and `index` an integral Number covering `width` bytes in it. Null
+        // otherwise.
+        fn fs_dataview_direct_target(this: anyref, index: f64, width: i32) -> anyref {
             if !ref_test!(this, Object) { return null; }
             let inner: anyref = (this as Object).value;
             if !ref_test!(inner, DataViewRecord) { return null; }
@@ -11440,7 +11454,7 @@ pub fn generate_module() -> WatModule {
             if !(index >= 0.0 && index <= (2147483647 as f64)) { return null; }
             let whole: i32 = index as i32;
             if (whole as f64) != index { return null; }
-            return fs_dataview_direct_bytes(view, whole, width);
+            return fs_dataview_direct_storage(view, whole, width);
         }
         // GetViewValue when every step is direct (fs_dataview_direct_target;
         // ToBoolean of `little` runs no user code): the element as a Number,
@@ -11448,10 +11462,16 @@ pub fn generate_module() -> WatModule {
         // having happened.
         fn fs_dataview_get_direct(this: anyref, index: f64, little: anyref, code: i32) -> anyref {
             let width: i32 = fs_dataview_code_width(code);
-            let target: Nullable<ArrayBufferBytes> = fs_dataview_direct_target(this, index, width);
+            let target: anyref = fs_dataview_direct_target(this, index, width);
             if ref_test!(target, null) { return null; }
             let start: i32 = ((this as Object).value as DataViewRecord).byte_offset + (index as i32);
-            let bits: i64 = fs_bytes_get_bits(target as ArrayBufferBytes, start, width, is_true(ToBoolean(little)));
+            let bits: i64 = 0 as i64;
+            if ref_test!(target, ArrayBufferBytes) { bits = fs_bytes_get_bits(target as ArrayBufferBytes, start, width, is_true(ToBoolean(little))); }
+            else {
+                // One accessor call; it loads little-endian.
+                bits = fs_external_call_load((target as ExternalBytes).base, start, width);
+                if !is_true(ToBoolean(little)) { bits = fs_shared_swap(bits, width); }
+            }
             let low: i32 = bits as i32;
             if code == 8 { return new_number(f64_from_bits!(bits)); }
             if code == 7 { return new_number(f32_from_bits!(low) as f64); }
@@ -11464,14 +11484,16 @@ pub fn generate_module() -> WatModule {
         // 0 when the caller makes the general call.
         fn fs_dataview_set_direct(this: anyref, index: f64, value: f64, little: anyref, code: i32) -> i32 {
             let width: i32 = fs_dataview_code_width(code);
-            let target: Nullable<ArrayBufferBytes> = fs_dataview_direct_target(this, index, width);
+            let target: anyref = fs_dataview_direct_target(this, index, width);
             if ref_test!(target, null) { return 0; }
             let start: i32 = ((this as Object).value as DataViewRecord).byte_offset + (index as i32);
             let bits: i64 = 0 as i64;
             if code == 8 { bits = f64_to_bits!(value); }
             else if code == 7 { bits = f32_to_bits!(value as f32) as i64; }
             else { bits = fs_typedarray_number_bits(value, 2); }
-            fs_bytes_put_bits(target as ArrayBufferBytes, start, width, is_true(ToBoolean(little)), bits);
+            if ref_test!(target, ArrayBufferBytes) { fs_bytes_put_bits(target as ArrayBufferBytes, start, width, is_true(ToBoolean(little)), bits); return 1; }
+            if !is_true(ToBoolean(little)) { bits = fs_shared_swap(bits, width); }
+            fs_external_call_store((target as ExternalBytes).base, start, width, bits);
             return 1;
         }
         // A DataView index argument: an integral Number in range directly,
@@ -11513,13 +11535,10 @@ pub fn generate_module() -> WatModule {
                 return result;
             }
             if ref_test!(storage, ExternalBytes) {
-                while i < width {
-                    let external_source: i32 = i;
-                    if little { external_source = width - i - 1; }
-                    result = (result << (8 as i64)) | fs_external_load(storage as ExternalBytes, start + external_source, 1);
-                    i += 1;
-                }
-                return result;
+                // One accessor call; it loads little-endian.
+                let external_bits: i64 = fs_external_load(storage as ExternalBytes, start, width);
+                if little { return external_bits; }
+                return fs_shared_swap(external_bits, width);
             }
             let bytes: ArrayBufferBytes = fs_buffer_bytes(buffer);
             while i < width {
@@ -11615,12 +11634,9 @@ pub fn generate_module() -> WatModule {
                 return;
             }
             if ref_test!(storage, ExternalBytes) {
-                while i < width {
-                    let external_shift: i32 = (width - i - 1) * 8;
-                    if little { external_shift = i * 8; }
-                    fs_external_store(storage as ExternalBytes, start + i, 1, bits >> (external_shift as i64));
-                    i += 1;
-                }
+                let external_bits: i64 = bits;
+                if !little { external_bits = fs_shared_swap(bits, width); }
+                fs_external_store(storage as ExternalBytes, start, width, external_bits);
                 return;
             }
             let bytes: ArrayBufferBytes = fs_buffer_bytes(buffer);

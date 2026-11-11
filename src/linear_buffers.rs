@@ -104,13 +104,67 @@ fn element_paths(module: &mut WatModule) -> Result<()> {
           local.get $flags i32.const 128 i32.and i32.eqz br_if $fs_words_other
           (block $fs_words (result (ref $I64Array))
             local.get $storage br_on_cast $fs_words anyref (ref $I64Array)
-            drop br $fs_slow)
+            drop br $fs_words_other)
           local.get $i local.get $length i32.const 3 i32.shr_u i32.ge_u br_if $fs_slow
           local.get $offset i32.const 3 i32.shr_u local.get $i i32.add {access})"
         )
     };
     let get_words = words("array.get $I64Array f64.reinterpret_i64 return");
     let set_words = words("local.get $value i64.reinterpret_f64 array.set $I64Array return");
+    // Storage over another module's memory (ExternalBytes,
+    // docs/typedarray-storage.md), tested after every runtime-owned storage:
+    // one call_indirect into the memory's accessor block (load at `base`,
+    // store at `base + 1`). Such a buffer is fixed-length and attached while
+    // its storage is ExternalBytes (detaching replaces the storage), and the
+    // fixed view's extent was checked against its length on construction, so
+    // the element bound is the only check. Kinds as in the linear block.
+    let external = |byte: &str, word: &str, wide: &str, half: &str| {
+        format!(
+            "(block $fs_external (result (ref $ExternalBytes))
+          local.get $storage br_on_cast $fs_external anyref (ref $ExternalBytes)
+          drop br $fs_slow)
+        struct.get $ExternalBytes $base local.set $base
+        local.get $flags i32.const 776 i32.and br_if $fs_slow
+        local.get $flags i32.const 2032 i32.and i32.eqz
+        if
+          local.get $i local.get $length i32.ge_u br_if $fs_slow
+          local.get $offset local.get $i i32.add i32.const 1 {byte}
+        end
+        local.get $flags i32.const 96 i32.and
+        if
+          local.get $i local.get $length i32.const 2 i32.shr_u i32.ge_u br_if $fs_slow
+          local.get $offset local.get $i i32.const 2 i32.shl i32.add i32.const 4 {word}
+        end
+        local.get $flags i32.const 128 i32.and
+        if
+          local.get $i local.get $length i32.const 3 i32.shr_u i32.ge_u br_if $fs_slow
+          local.get $offset local.get $i i32.const 3 i32.shl i32.add i32.const 8 {wide}
+        end
+        local.get $i local.get $length i32.const 1 i32.shr_u i32.ge_u br_if $fs_slow
+        local.get $offset local.get $i i32.const 1 i32.shl i32.add i32.const 2 {half}"
+        )
+    };
+    let load = "local.get $base call_indirect $fs_external_table (type $ExternalLoad)";
+    let get_external = external(
+        &format!("{load} i32.wrap_i64 local.set $word
+          local.get $flags i32.const 2 i32.and
+          if local.get $word i32.const 24 i32.shl i32.const 24 i32.shr_s f64.convert_i32_s return end
+          local.get $word f64.convert_i32_u return"),
+        &format!("{load} i32.wrap_i64 local.set $word {WORD_NUMBER}"),
+        &format!("{load} f64.reinterpret_i64 return"),
+        // Two-byte kinds, binary16 included.
+        &format!("{load} local.get $flags call $fs_typedarray_bits_number return"),
+    );
+    let store = "local.get $base i32.const 1 i32.add call_indirect $fs_external_table (type $ExternalStore) return";
+    let (integer_bits, byte_bits, word_bits) = store_number_bits();
+    let set_external = external(
+        &format!("{byte_bits} i64.extend_i32_u {store}"),
+        &format!("{word_bits} i64.extend_i32_u {store}"),
+        &format!("local.get $value i64.reinterpret_f64 {store}"),
+        &format!("local.get $flags i32.const 1024 i32.and
+          if (result i64) local.get $value local.get $flags call $fs_typedarray_number_bits
+          else {integer_bits} i64.extend_i32_u end {store}"),
+    );
     // Construction bounds offset + byte_length by an i32-sized buffer.
     // That immutable extent cannot wrap, even after a resizable buffer shrinks.
     // Validate the entire fixed view with one unsigned end check; the element
@@ -153,23 +207,25 @@ fn element_paths(module: &mut WatModule) -> Result<()> {
           local.get $flags i32.const 96 i32.and i32.eqz br_if $fs_bytes_other
           (block $fs_quads (result (ref $I32Array))
             local.get $storage br_on_cast $fs_quads anyref (ref $I32Array)
-            drop br $fs_slow)
+            drop br $fs_bytes_other)
           local.get $i local.get $length i32.const 2 i32.shr_u i32.ge_u br_if $fs_slow
           local.get $offset i32.const 2 i32.shr_u local.get $i i32.add array.get $I32Array local.set $word
           {WORD_NUMBER})
-        local.get $flags i32.const 2032 i32.and br_if $fs_slow
-        (block $fs_bytes (result (ref $ArrayBufferBytes))
-          local.get $storage br_on_cast $fs_bytes anyref (ref $ArrayBufferBytes)
-          drop br $fs_slow)
-        local.tee $bytes array.len local.set $base
-        local.get $offset local.get $length i32.add local.get $base i32.gt_u br_if $fs_slow
-        local.get $i local.get $length i32.ge_u br_if $fs_slow
-        local.get $offset local.get $i i32.add local.set $base
-        local.get $flags i32.const 2 i32.and
-        if
-          local.get $bytes local.get $base array.get_s $ArrayBufferBytes f64.convert_i32_s return
-        end
-        local.get $bytes local.get $base array.get_u $ArrayBufferBytes f64.convert_i32_u return
+        (block $fs_bytes_wide
+          local.get $flags i32.const 2032 i32.and br_if $fs_bytes_wide
+          (block $fs_bytes (result (ref $ArrayBufferBytes))
+            local.get $storage br_on_cast $fs_bytes anyref (ref $ArrayBufferBytes)
+            drop br $fs_bytes_wide)
+          local.tee $bytes array.len local.set $base
+          local.get $offset local.get $length i32.add local.get $base i32.gt_u br_if $fs_slow
+          local.get $i local.get $length i32.ge_u br_if $fs_slow
+          local.get $offset local.get $i i32.add local.set $base
+          local.get $flags i32.const 2 i32.and
+          if
+            local.get $bytes local.get $base array.get_s $ArrayBufferBytes f64.convert_i32_s return
+          end
+          local.get $bytes local.get $base array.get_u $ArrayBufferBytes f64.convert_i32_u return)
+        {get_external}
         end
         local.get $view local.get $index call $fs_typedarray_get_f64_slow"
     );
@@ -178,7 +234,6 @@ fn element_paths(module: &mut WatModule) -> Result<()> {
     // inline float/clamped/binary16 handling into every integer store.
     // Below 2^63, truncation preserves the low bits; the general conversion
     // handles NaN, infinities and larger magnitudes with the original modulo.
-    let (integer_bits, byte_bits, word_bits) = store_number_bits();
     let set = format!(
         "block $fs_slow
         {set_prefix}
@@ -210,18 +265,20 @@ fn element_paths(module: &mut WatModule) -> Result<()> {
           local.get $flags i32.const 96 i32.and i32.eqz br_if $fs_bytes_other
           (block $fs_quads (result (ref $I32Array))
             local.get $storage br_on_cast $fs_quads anyref (ref $I32Array)
-            drop br $fs_slow)
+            drop br $fs_bytes_other)
           local.get $i local.get $length i32.const 2 i32.shr_u i32.ge_u br_if $fs_slow
           local.get $offset i32.const 2 i32.shr_u local.get $i i32.add {word_bits} array.set $I32Array return)
-        local.get $flags i32.const 2032 i32.and br_if $fs_slow
-        (block $fs_bytes (result (ref $ArrayBufferBytes))
-          local.get $storage br_on_cast $fs_bytes anyref (ref $ArrayBufferBytes)
-          drop br $fs_slow)
-        local.tee $bytes array.len local.set $base
-        local.get $offset local.get $length i32.add local.get $base i32.gt_u br_if $fs_slow
-        local.get $i local.get $length i32.ge_u br_if $fs_slow
-        local.get $bytes local.get $offset local.get $i i32.add
-        {byte_bits} array.set $ArrayBufferBytes return
+        (block $fs_bytes_wide
+          local.get $flags i32.const 2032 i32.and br_if $fs_bytes_wide
+          (block $fs_bytes (result (ref $ArrayBufferBytes))
+            local.get $storage br_on_cast $fs_bytes anyref (ref $ArrayBufferBytes)
+            drop br $fs_bytes_wide)
+          local.tee $bytes array.len local.set $base
+          local.get $offset local.get $length i32.add local.get $base i32.gt_u br_if $fs_slow
+          local.get $i local.get $length i32.ge_u br_if $fs_slow
+          local.get $bytes local.get $offset local.get $i i32.add
+          {byte_bits} array.set $ArrayBufferBytes return)
+        {set_external}
         end
         local.get $view local.get $index local.get $value call $fs_typedarray_set_f64_slow"
     );
