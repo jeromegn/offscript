@@ -271,8 +271,11 @@ var Date = (function () {
   defineProperty(Date, 'prototype', {writable: false});
   var nowMethod = ({now() { return hostNow(); }}).now;
   defineProperty(Date, 'now', {value: nowMethod, writable: true, configurable: true});
-  var valueOfMethod = ({valueOf() { return thisTimeValue(this); }}).valueOf;
-  var getTimeMethod = ({getTime() { return thisTimeValue(this); }}).getTime;
+  // The getters are built-ins (__es.date_method_*): no JavaScript frame.
+  var valueOfMethod = __es.date_method_valueOf;
+  var getTimeMethod = __es.date_method_getTime;
+  delete __es.date_method_valueOf;
+  delete __es.date_method_getTime;
   var setTimeMethod = ({setTime(value) {
     'use strict';
     var receiver = this;
@@ -463,23 +466,39 @@ var Date = (function () {
     updateDateRecord(receiver, clipped);
     return clipped;
   }}).setYear;
-  var getUTCFullYearMethod = ({getUTCFullYear() { return dateField(this, 0, 0); }}).getUTCFullYear;
-  var getUTCMonthMethod = ({getUTCMonth() { return dateField(this, 1, 0); }}).getUTCMonth;
-  var getUTCDateMethod = ({getUTCDate() { return dateField(this, 2, 0); }}).getUTCDate;
-  var getUTCDayMethod = ({getUTCDay() { return dateField(this, 3, 0); }}).getUTCDay;
-  var getUTCHoursMethod = ({getUTCHours() { return dateField(this, 4, 0); }}).getUTCHours;
-  var getUTCMinutesMethod = ({getUTCMinutes() { return dateField(this, 5, 0); }}).getUTCMinutes;
-  var getUTCSecondsMethod = ({getUTCSeconds() { return dateField(this, 6, 0); }}).getUTCSeconds;
-  var getUTCMillisecondsMethod = ({getUTCMilliseconds() { return dateField(this, 7, 0); }}).getUTCMilliseconds;
-  var getFullYearMethod = ({getFullYear() { return dateField(this, 0, 1); }}).getFullYear;
+  var getUTCFullYearMethod = __es.date_method_getUTCFullYear;
+  delete __es.date_method_getUTCFullYear;
+  var getUTCMonthMethod = __es.date_method_getUTCMonth;
+  delete __es.date_method_getUTCMonth;
+  var getUTCDateMethod = __es.date_method_getUTCDate;
+  delete __es.date_method_getUTCDate;
+  var getUTCDayMethod = __es.date_method_getUTCDay;
+  delete __es.date_method_getUTCDay;
+  var getUTCHoursMethod = __es.date_method_getUTCHours;
+  delete __es.date_method_getUTCHours;
+  var getUTCMinutesMethod = __es.date_method_getUTCMinutes;
+  delete __es.date_method_getUTCMinutes;
+  var getUTCSecondsMethod = __es.date_method_getUTCSeconds;
+  delete __es.date_method_getUTCSeconds;
+  var getUTCMillisecondsMethod = __es.date_method_getUTCMilliseconds;
+  delete __es.date_method_getUTCMilliseconds;
+  var getFullYearMethod = __es.date_method_getFullYear;
+  delete __es.date_method_getFullYear;
   var getYearMethod = ({getYear() { return dateField(this, 0, 1) - 1900; }}).getYear;
-  var getMonthMethod = ({getMonth() { return dateField(this, 1, 1); }}).getMonth;
-  var getDateMethod = ({getDate() { return dateField(this, 2, 1); }}).getDate;
-  var getDayMethod = ({getDay() { return dateField(this, 3, 1); }}).getDay;
-  var getHoursMethod = ({getHours() { return dateField(this, 4, 1); }}).getHours;
-  var getMinutesMethod = ({getMinutes() { return dateField(this, 5, 1); }}).getMinutes;
-  var getSecondsMethod = ({getSeconds() { return dateField(this, 6, 1); }}).getSeconds;
-  var getMillisecondsMethod = ({getMilliseconds() { return dateField(this, 7, 1); }}).getMilliseconds;
+  var getMonthMethod = __es.date_method_getMonth;
+  delete __es.date_method_getMonth;
+  var getDateMethod = __es.date_method_getDate;
+  delete __es.date_method_getDate;
+  var getDayMethod = __es.date_method_getDay;
+  delete __es.date_method_getDay;
+  var getHoursMethod = __es.date_method_getHours;
+  delete __es.date_method_getHours;
+  var getMinutesMethod = __es.date_method_getMinutes;
+  delete __es.date_method_getMinutes;
+  var getSecondsMethod = __es.date_method_getSeconds;
+  delete __es.date_method_getSeconds;
+  var getMillisecondsMethod = __es.date_method_getMilliseconds;
+  delete __es.date_method_getMilliseconds;
   var toPrimitiveMethod = ({[symbolToPrimitive](hint) {
     'use strict';
     var receiver = this;
@@ -610,14 +629,10 @@ var Date = (function () {
     var time = thisTimeValue(this);
     return time !== time ? 'Invalid Date' : formatTimePart(localTime(time));
   }}).toLocaleTimeString;
-  var getTimezoneOffsetMethod = ({getTimezoneOffset() {
-    var time = thisTimeValue(this);
-    // Whole minutes, as V8 reports them for offsets with seconds (local
-    // mean time before 1900).
-    if (time !== time) return NaN;
-    var minutes = truncate((time - localTime(time)) / 60000);
-    return minutes === 0 ? 0 : minutes;
-  }}).getTimezoneOffset;
+  // Whole minutes, truncated, as V8 reports offsets with seconds (local
+  // mean time before 1900): a built-in (fs_date_get).
+  var getTimezoneOffsetMethod = __es.date_method_getTimezoneOffset;
+  delete __es.date_method_getTimezoneOffset;
   defineProperty(Date.prototype, 'getTimezoneOffset', {value: getTimezoneOffsetMethod, writable: true, configurable: true});
   defineProperty(Date.prototype, 'toDateString', {value: toDateStringMethod, writable: true, configurable: true});
   defineProperty(Date.prototype, 'toTimeString', {value: toTimeStringMethod, writable: true, configurable: true});

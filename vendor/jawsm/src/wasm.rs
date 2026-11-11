@@ -4824,6 +4824,39 @@ pub fn generate_module() -> WatModule {
             return new_number(fs_time_field(time, field));
         }
 
+        // Date.prototype's getters (src/ecmascript/mod.rs installs them as
+        // built-ins): the field, or a TypeError for a receiver that is no
+        // Date. Field 8 is the time value itself (getTime, valueOf).
+        fn fs_date_get(receiver: anyref, field: i32, local: i32) -> anyref {
+            if field == 8 {
+                if ref_test!(receiver, Object) {
+                    let record: anyref = (receiver as Object).value;
+                    if ref_test!(record, DateRecord) { return (record as DateRecord).time_value; }
+                }
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Date method called on incompatible receiver")));
+            }
+            if field == 9 {
+                // getTimezoneOffset: whole minutes, truncated toward zero.
+                if ref_test!(receiver, Object) {
+                    let zone_record: anyref = (receiver as Object).value;
+                    if ref_test!(zone_record, DateRecord) {
+                        let instant: f64 = (zone_record as DateRecord).time_value.value;
+                        if instant != instant { return new_number(instant); }
+                        let minutes: f64 = (0.0 - fs_date_local_offset(instant)) / 60000.0;
+                        let whole: f64 = trunc!(minutes);
+                        if whole == 0.0 { return new_number(0.0); }
+                        return new_number(whole);
+                    }
+                }
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Date method called on incompatible receiver")));
+            }
+            let value: anyref = fs_date_field(receiver, field, local);
+            if ref_test!(value, null) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Date method called on incompatible receiver")));
+            }
+            return value;
+        }
+
         // The zone's abbreviation at `time` ("EDT", "+0530"), or "UTC".
         fn fs_date_zone_abbreviation(time: f64) -> String {
             let packed: i64 = fs_date_host_abbreviation(time);
