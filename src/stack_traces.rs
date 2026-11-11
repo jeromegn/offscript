@@ -105,8 +105,9 @@ impl Entry {
 #[derive(Default)]
 pub(crate) struct Frames {
     /// Return address to the entry of its function (or `NOT_JAVASCRIPT`, or
-    /// `INTERPRETER`) and a hash of its Wasm function's name.
-    pcs: Fast<usize, (u32, u32)>,
+    /// `INTERPRETER`), a hash of its Wasm function's name, and the entry of
+    /// the function Cranelift inlined there (or `NOT_JAVASCRIPT`).
+    pcs: Fast<usize, (u32, u32, u32)>,
     /// Stacks seen: a hash of their return addresses and interpreted
     /// functions, the limit asked for and the function to skip, to the
     /// handle of their frames, or -1 for none.
@@ -197,25 +198,31 @@ impl Frames {
     }
 
     /// Remember what a return address is.
-    fn learn(&mut self, pc: usize, frame: Option<(bool, Option<String>, String)>) -> (u32, u32) {
-        let hash = frame.as_ref().map_or(0, |(_, _, function)| {
-            function.bytes().fold(0x811c_9dc5_u32, |hash, byte| (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193))
+    fn learn(&mut self, pc: usize, frame: Option<FrameNames>) -> (u32, u32, u32) {
+        let hash = frame.as_ref().map_or(0, |frame| {
+            frame.function.bytes().fold(0x811c_9dc5_u32, |hash, byte| (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193))
         });
-        let id = match frame {
-            None => NOT_JAVASCRIPT,
-            Some((true, _, _)) => INTERPRETER,
-            Some((false, module_name, function)) => parse_function_name(&function)
+        let mut located = |module_name: Option<&str>, function: &str| {
+            parse_function_name(function)
                 .and_then(|(script, start, shown)| {
-                    let identity = module_script(module_name.as_deref()?, script)?;
+                    let identity = module_script(module_name?, script)?;
                     Some(self.entry(identity, start, shown))
                 })
-                .unwrap_or(NOT_JAVASCRIPT),
+                .unwrap_or(NOT_JAVASCRIPT)
+        };
+        let (id, inlined) = match &frame {
+            None => (NOT_JAVASCRIPT, NOT_JAVASCRIPT),
+            Some(frame) if frame.interpreter => (INTERPRETER, NOT_JAVASCRIPT),
+            Some(frame) => {
+                let inlined = frame.inlined.as_deref().map_or(NOT_JAVASCRIPT, |name| located(frame.module.as_deref(), name));
+                (located(frame.module.as_deref(), &frame.function), inlined)
+            }
         };
         if self.pcs.len() >= MAX_PCS_KNOWN {
             self.pcs.clear();
         }
-        self.pcs.insert(pc, (id, hash));
-        (id, hash)
+        self.pcs.insert(pc, (id, hash, inlined));
+        (id, hash, inlined)
     }
 
     /// A handle for a list of frames: a generation over the list's index.
@@ -250,13 +257,29 @@ impl Frames {
 /// or for a function without a name. Functions of the runtime (and of its
 /// JavaScript preludes) have no located names, so they are not JavaScript
 /// frames.
-fn frame_names<T>(caller: &Caller<'_, T>, pc: usize) -> Option<(bool, Option<String>, String)> {
+fn frame_names<T>(caller: &Caller<'_, T>, pc: usize) -> Option<FrameNames> {
     let info = WasmBacktrace::frame_for_pc(caller, pc)?;
     let function = info.func_name()?;
     if function == "fs_tier0_loop" {
-        return Some((true, None, String::new()));
+        return Some(FrameNames { interpreter: true, module: None, function: String::new(), inlined: None });
     }
-    Some((false, info.module().name().map(str::to_owned), function.to_owned()))
+    Some(FrameNames {
+        interpreter: false,
+        module: info.module().name().map(str::to_owned),
+        function: function.to_owned(),
+        // The call is in code Cranelift inlined from another function: that
+        // function's frame comes first (one level: what the inlined function
+        // itself inlined is not known).
+        inlined: info.inlined_function().and_then(|(_, name)| name.map(str::to_owned)),
+    })
+}
+
+/// What a return address's frame is, by name (`frame_names`).
+struct FrameNames {
+    interpreter: bool,
+    module: Option<String>,
+    function: String,
+    inlined: Option<String>,
 }
 
 /// A source descriptor (jawsm::function_source): the start of the function's
@@ -365,7 +388,26 @@ fn capture<T: crate::embedding::Host>(
                 caller.data_mut().ferroscript_mut().stacks.learn(pc, names)
             }
         };
-        let (id, function) = id;
+        let (id, function, inlined) = id;
+        // A frame of a function inlined at this call, before the frame of
+        // the function that holds the code.
+        if inlined != NOT_JAVASCRIPT && inlined != id {
+            let entry = &caller.data().ferroscript().stacks.entries[inlined as usize];
+            let key = (entry.identity, entry.start);
+            if skipping {
+                if all.len() < limit {
+                    all.push(inlined);
+                }
+                if skip == Some(key) {
+                    skipping = false;
+                }
+            } else {
+                list.push(inlined);
+                if list.len() == limit {
+                    break;
+                }
+            }
+        }
         let (identity, start, id) = match id {
             NOT_JAVASCRIPT => {
                 adjacent = None;
@@ -375,7 +417,8 @@ fn capture<T: crate::embedding::Host>(
                 adjacent = None;
                 let Some(&descriptor) = descriptors.get(next_interpreted) else { break };
                 next_interpreted += 1;
-                if descriptor == 0 {
+                // An activation of a function without a source descriptor.
+                if descriptor == 0 || descriptor == u32::MAX {
                     continue;
                 }
                 let Some(memory) = memory else { continue };

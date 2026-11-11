@@ -53,7 +53,7 @@ pub fn generate_module() -> WatModule {
         // stack of the calling program, innermost first, and returns a handle
         // for up to `limit` of its JavaScript frames, or -1 when there are
         // none. Each frame of the interpreter loop takes the next of the
-        // `count` source descriptor addresses at `interpreted` (0: a function
+        // `count` source descriptor addresses at `interpreted` (0 or -1: a function
         // without one). With a nonzero `skip` (a source descriptor), the
         // frames up to and including the last call of that function are left
         // out, unless it is not on the stack (it may have been inlined into
