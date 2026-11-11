@@ -49,10 +49,24 @@ function __fsModulePop(list) {
   return value;
 }
 
+// A key-less unit's record names its bindings: their keys are their
+// names' offsets in this store (native 5).
+function __fsModuleBindingKeys(d) {
+  var i;
+  for (i = 0; i < d.i.length; i++) d.i[i][2] = __fsModuleNative(5, d.i[i][2]);
+  for (i = 0; i < d.l.length; i++) d.l[i][1] = __fsModuleNative(5, d.l[i][1]);
+  if (d.d) d.d = __fsModuleNative(5, d.d);
+  if (d.m) d.m = __fsModuleNative(5, d.m);
+  if (d.q) d.q = __fsModuleNative(5, d.q);
+}
+
 function __fsModuleRegister(info, wrapper) {
   var d = __fsModuleParse(info);
   var m = __fsModuleObjectCreate(null);
-  m.key = d.k; m.requests = d.r; m.attributes = d.a; m.imports = d.i; m.local = d.l; m.indirect = d.x;
+  // A unit cached by its text alone has no key: the host gives the record
+  // the key it was loaded under (src/units/module_cache.rs).
+  if (d.k === '') __fsModuleBindingKeys(d);
+  m.key = d.k !== '' ? d.k : __fsModuleNative(4); m.requests = d.r; m.attributes = d.a; m.imports = d.i; m.local = d.l; m.indirect = d.x;
   m.star = d.s; m.tla = d.t; m.status = 0; m.loaded = __fsModuleObjectCreate(null);
   m.dfsIndex = -1; m.dfsAncestor = -1; m.cycleRoot = null; m.asyncEvaluation = false;
   m.asyncOrder = 0; m.pending = 0; m.asyncParents = []; m.error = undefined;

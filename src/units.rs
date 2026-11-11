@@ -3744,7 +3744,7 @@ impl Runtime {
           self.manifest.tables.get("$fs_js_code_table").map_or(0,|table|table.functions.len()))
     }
     pub(crate) fn compile_independent_script(&self,request:&DynamicRequest)->std::result::Result<CompiledLazyUnit,DynamicError> {self.compile_dynamic_tracked(request,true,true,None)}
-    fn compile_dynamic_tracked(&self,request:&DynamicRequest,track:bool,relocatable:bool,lazy:Option<&crate::lazy::LazyOptions>)->std::result::Result<CompiledLazyUnit,DynamicError> {
+    pub(crate) fn compile_dynamic_tracked(&self,request:&DynamicRequest,track:bool,relocatable:bool,lazy:Option<&crate::lazy::LazyOptions>)->std::result::Result<CompiledLazyUnit,DynamicError> {
         let unsupported = |error: anyhow::Error| DynamicError::Unsupported(format!("{error:#}"));
         if request.kind == DynamicKind::Script {
             if let Some(policy) = lazy.filter(|policy| policy.tier_threshold.is_some_and(|threshold| threshold != 0)) {
@@ -5316,6 +5316,7 @@ const NATIVE_LIMIT: u64 = 2 << 30;
 
 pub(crate) mod lazy_native_cache;
 pub(crate) mod tier_up_cache;
+pub(crate) mod module_cache;
 
 /// Maps stored native code, or `None`.
 pub(crate) fn map_native(engine: &wasmtime::Engine, store: &FileStore, name: &str) -> Option<wasmtime::Module> {

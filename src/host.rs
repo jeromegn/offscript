@@ -26,6 +26,8 @@ impl crate::embedding::Host for Host {
     fn ferroscript(&self) -> &crate::embedding::State { &self.embedded }
     fn ferroscript_mut(&mut self) -> &mut crate::embedding::State { &mut self.embedded }
     fn runtime_charge(&mut self, _: usize) -> wasmtime::Result<()> { self.import_calls += 1; Ok(()) }
+    // The CLI's answer is its switch, FERROSCRIPT_MODULE_CACHE.
+    fn module_cache(&self) -> bool { crate::units::module_cache::enabled() }
 }
 
 /// Which sentinels the collector has swept, for weak collections and
