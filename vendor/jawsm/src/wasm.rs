@@ -22271,8 +22271,9 @@ pub fn generate_module() -> WatModule {
             return -1;
         }
 
-        // The first index in [start, last] whose unit is `code`, or -1: one
-        // loop specialized by the text's storage.
+        // The first index in [start, last] whose unit is `code`, or -1, by the
+        // text's storage: a loop over a literal's linear memory, or
+        // `fs_units_index_of_u8`/`_u16` over a heap string's units.
         fn fs_text_scan(text: anyref, code: i32, start: i32, last: i32) -> i32 {
             let i: i32 = start;
             if ref_test!(text, StaticString) {
@@ -22286,23 +22287,47 @@ pub fn generate_module() -> WatModule {
             let string: String = text as String;
             let data: anyref = fs_string_flat(string);
             let from: i32 = string.info & 536870911;
-            // Absolute indices: the loop body is the element's load and its
-            // checks, with nothing recomputed per unit.
+            // Absolute indices into the units.
             let at: i32 = from + i;
             let stop: i32 = from + last;
             if ref_test!(data, StringBytes) {
                 if code >= 256 { return -1; }
-                let bytes: StringBytes = data as StringBytes;
-                while at <= stop {
-                    if bytes[at] == code { return at - from; }
-                    at += 1;
-                }
-                return -1;
+                let found: i32 = fs_units_index_of_u8(data as StringBytes, code, at, stop + 1);
+                if found < 0 { return -1; }
+                return found - from;
             }
-            let chars: StringChars = data as StringChars;
-            while at <= stop {
-                if chars[at] == code { return at - from; }
-                at += 1;
+            let found: i32 = fs_units_index_of_u16(data as StringChars, code, at, stop + 1);
+            if found < 0 { return -1; }
+            return found - from;
+        }
+
+        // The first index in [max(start, 0), min(end, length)) of `units`
+        // whose unit is `code`, or -1; traps only on null. Wasmtime compiles
+        // calls to these two (found by name and signature) into a host scan
+        // for long ranges and calls these bodies for short ones
+        // (docs/gc-array-access.md), so they must keep exactly this meaning.
+        fn fs_units_index_of_u8(units: StringBytes, code: i32, start: i32, end: i32) -> i32 {
+            let length: i32 = len!(units);
+            let i: i32 = start;
+            let stop: i32 = end;
+            if i < 0 { i = 0; }
+            if stop > length { stop = length; }
+            while i < stop {
+                if units[i] == code { return i; }
+                i += 1;
+            }
+            return -1;
+        }
+
+        fn fs_units_index_of_u16(units: StringChars, code: i32, start: i32, end: i32) -> i32 {
+            let length: i32 = len!(units);
+            let i: i32 = start;
+            let stop: i32 = end;
+            if i < 0 { i = 0; }
+            if stop > length { stop = length; }
+            while i < stop {
+                if units[i] == code { return i; }
+                i += 1;
             }
             return -1;
         }
@@ -43579,6 +43604,121 @@ pub fn generate_module() -> WatModule {
                 value: AccessorMethod { get: getter, set: setter },
                 flags: PROPERTY_IS_GETTER | PROPERTY_IS_SETTER | PROPERTY_CONFIGURABLE, key: 0
             });
+        }
+
+        // ---- Constructor field runs (oxc `oxc_field_run`) ----
+        // A function whose body starts with stores of plain values (its
+        // parameters, literals) to distinct names of `this` gives the run a
+        // cache in the unit: the shape `this` has before it, the shape after
+        // it, the prototype's watched identity and the watch epoch. When they
+        // still hold, `fs_ctor_install` makes the stores in one step.
+
+        // The shape of a plain compact Object that is extensible and not
+        // watched, else null.
+        fn fs_ctor_shape(target: anyref) -> Nullable<PropertyShape> {
+            if !ref_test!(target, Object) { return null; }
+            let object: Object = target as Object;
+            if !ref_test!(object.value, null) { return null; }
+            if object.identity < 0 || (object.identity & FS_MAP_WATCHED) != 0 { return null; }
+            return object.shape;
+        }
+
+        fn fs_ctor_epoch() -> i32 {
+            return fs_watch_epoch;
+        }
+
+        // Give `target`, of shape `initial`, the run's `values` and the shape
+        // `final_shape` they lead to, when the prototype chain is still the
+        // recorded one (`prototype`, `epoch`): 1, else 0 and nothing changed.
+        fn fs_ctor_install(target: anyref, initial: Nullable<PropertyShape>, final_shape: Nullable<PropertyShape>, prototype: i32, epoch: i32, values: PropertyValuesArray) -> i32 {
+            let current: Nullable<PropertyShape> = fs_ctor_shape(target);
+            if ref_test!(current, null) || ref_test!(initial, null) { return 0; }
+            if !((current as PropertyShape) == (initial as PropertyShape)) { return 0; }
+            if epoch != fs_watch_epoch { return 0; }
+            let object: Object = target as Object;
+            let first: anyref = object.own_prototype;
+            if !ref_test!(first, Object) { return 0; }
+            if ((first as Object).identity & (FS_MAP_WATCHED | FS_MAP_ID_MASK)) != prototype { return 0; }
+            let size: i32 = object.size;
+            if size == 0 {
+                object.values = values;
+            } else {
+                let count: i32 = len!(values);
+                let grown: PropertyValuesArray = [null; size + count];
+                array_copy(PropertyValuesArray, PropertyValuesArray, grown, 0, object.values, 0, size);
+                array_copy(PropertyValuesArray, PropertyValuesArray, grown, size, values, 0, count);
+                object.values = grown;
+            }
+            object.shape = final_shape;
+            object.size = (final_shape as PropertyShape).count & 127;
+            return 1;
+        }
+
+        // After a run of `count` stores made `target`'s shape from
+        // `initial`: whether they were `count` adds of plain data properties
+        // that no prototype has other than as writable data (no setter or
+        // read-only property), with the chain watched. Returns the first prototype's watched
+        // identity for fs_ctor_install, or 0.
+        fn fs_ctor_proof(target: anyref, initial: Nullable<PropertyShape>, count: i32) -> i32 {
+            if ref_test!(initial, null) || fs_watch_epoch <= 0 { return 0; }
+            let current: Nullable<PropertyShape> = fs_ctor_shape(target);
+            if ref_test!(current, null) { return 0; }
+            let object: Object = target as Object;
+            if !ref_test!((current as PropertyShape).attributes, null) { return 0; }
+            if ((current as PropertyShape).count & 127) != ((initial as PropertyShape).count & 127) + count { return 0; }
+            if !ref_test!(object.own_prototype, Object) { return 0; }
+            let walk: Nullable<PropertyShape> = current;
+            let step: i32 = 0;
+            let levels: i32 = 0;
+            while step < count {
+                if ref_test!(walk, null) { return 0; }
+                let name: i32 = (walk as PropertyShape).key;
+                let level: anyref = object.own_prototype;
+                let depth: i32 = 0;
+                while !ref_test!(level, null) {
+                    if !ref_test!(level, Object) { return 0; }
+                    let held: Object = level as Object;
+                    if !ref_test!(held.value, null) { return 0; }
+                    // An inherited writable data property is shadowed by the
+                    // store, as OrdinarySet does; anything else stops.
+                    if !ref_test!(held.shape, null) {
+                        let slot: i32 = fs_compact_slot(held, name);
+                        if slot >= 0 && !ref_test!((held.shape as PropertyShape).attributes, null) {
+                            if (fs_shape_flags(held.shape as PropertyShape, slot) & 25) != PROPERTY_WRITABLE { return 0; }
+                        }
+                    } else {
+                        let index: i32 = fs_dictionary_index(held, name);
+                        if index >= 0 {
+                            let held_entries: PropertyEntriesArray = held.entries;
+                            let entry: Nullable<Property> = held_entries[index];
+                            if ref_test!(entry, null) { return 0; }
+                            if ((entry as Property).flags & (PROPERTY_WRITABLE | PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) != PROPERTY_WRITABLE { return 0; }
+                        }
+                    }
+                    depth += 1;
+                    if depth > 64 { return 0; }
+                    level = held.own_prototype;
+                }
+                levels = depth;
+                walk = (walk as PropertyShape).parent;
+                step += 1;
+            }
+            if ref_test!(walk, null) { return 0; }
+            if !((walk as PropertyShape) == (initial as PropertyShape)) { return 0; }
+            // Watch every level, so that any change to the chain moves the
+            // epoch.
+            let first: i32 = 0;
+            let level: anyref = object.own_prototype;
+            let depth: i32 = 0;
+            while depth < levels {
+                let id: i32 = fs_watch_map(level as Object);
+                if id == 0 { return 0; }
+                if depth == 0 { first = id; }
+                level = (level as Object).own_prototype;
+                depth += 1;
+            }
+            if first == 0 { return 0; }
+            return FS_MAP_WATCHED | first;
         }
     };
     add_decimal_table(&mut module);

@@ -8720,3 +8720,99 @@
      /// Returns the debug symbols found, if any, for this function frame.
      ///
      /// When a wasm program is compiled with DWARF debug information then this
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -308,6 +308,10 @@ default-features = true
+ version = "0.4.28"
+ default-features = false
+ 
++[dependencies.memchr]
++version = "2.7"
++default-features = false
++
+ [dependencies.object]
+ version = "0.40.0"
+ features = [
+--- a/src/runtime/vm/libcalls.rs
++++ b/src/runtime/vm/libcalls.rs
+@@ -394,6 +394,80 @@ unsafe fn memory_fill(
+     }
+ }
+ 
++// Ferroscript: `array_index_of_u8`/`array_index_of_u16`, the bulk search the
++// compiler emits for the runtime's `fs_units_index_of_u8`/`_u16`
++// (wasmtime-internal-cranelift `translate_ferroscript_array_search`). `ptr`
++// is the first of `len` in-bounds elements of a GC array, already checked;
++// the result is the index of the first element equal to `val`, or `len`.
++// `val` is in the element's range (the caller tests that first). Nothing is
++// allocated and nothing can collect, so the elements stay put.
++unsafe fn array_index_of_u8(
++    _store: &mut dyn VMStore,
++    _instance: InstanceId,
++    ptr: *mut u8,
++    val: u32,
++    len: usize,
++) -> usize {
++    // SAFETY: the compiled caller passes `len` in-bounds bytes of a live GC
++    // array, which nothing writes during this call.
++    let bytes = unsafe { core::slice::from_raw_parts(ptr.cast_const(), len) };
++    #[expect(clippy::cast_possible_truncation, reason = "val < 256, checked by the caller")]
++    memchr::memchr(val as u8, bytes).unwrap_or(len)
++}
++
++unsafe fn array_index_of_u16(
++    _store: &mut dyn VMStore,
++    _instance: InstanceId,
++    ptr: *mut u8,
++    val: u32,
++    len: usize,
++) -> usize {
++    // SAFETY: as for `array_index_of_u8`; i16 elements of a GC array start
++    // at an 8-aligned object's 8-aligned element offset, so `ptr` is aligned.
++    let units = unsafe { core::slice::from_raw_parts(ptr.cast_const().cast::<u16>(), len) };
++    #[expect(clippy::cast_possible_truncation, reason = "val < 65536, checked by the caller")]
++    index_of_u16(units, val as u16)
++}
++
++/// The index of the first `val` in `units`, or `units.len()`.
++fn index_of_u16(units: &[u16], val: u16) -> usize {
++    #[cfg(target_arch = "x86_64")]
++    {
++        // SSE2 is part of x86-64. 32 units per step, then 8, then one.
++        use core::arch::x86_64::*;
++        let n = units.len();
++        let p = units.as_ptr();
++        let mut i = 0;
++        // SAFETY: every load reads 8 units at `i <= n - 8`.
++        unsafe {
++            let needle = _mm_set1_epi16(val as i16);
++            while i + 32 <= n {
++                let a = _mm_cmpeq_epi16(_mm_loadu_si128(p.add(i).cast()), needle);
++                let b = _mm_cmpeq_epi16(_mm_loadu_si128(p.add(i + 8).cast()), needle);
++                let c = _mm_cmpeq_epi16(_mm_loadu_si128(p.add(i + 16).cast()), needle);
++                let d = _mm_cmpeq_epi16(_mm_loadu_si128(p.add(i + 24).cast()), needle);
++                let any = _mm_or_si128(_mm_or_si128(a, b), _mm_or_si128(c, d));
++                if _mm_movemask_epi8(any) != 0 {
++                    break;
++                }
++                i += 32;
++            }
++            while i + 8 <= n {
++                let mask = _mm_movemask_epi8(_mm_cmpeq_epi16(_mm_loadu_si128(p.add(i).cast()), needle));
++                if mask != 0 {
++                    return i + (mask.trailing_zeros() as usize) / 2;
++                }
++                i += 8;
++            }
++        }
++        units[i..].iter().position(|&unit| unit == val).map_or(n, |at| i + at)
++    }
++    #[cfg(not(target_arch = "x86_64"))]
++    {
++        units.iter().position(|&unit| unit == val).unwrap_or(units.len())
++    }
++}
++
+ // Implementation of `ref.func`.
+ fn ref_func(store: &mut dyn VMStore, instance: InstanceId, func_index: u32) -> NonNull<u8> {
+     let (instance, registry) = store.instance_and_module_registry_mut(instance);

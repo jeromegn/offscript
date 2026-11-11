@@ -411,6 +411,10 @@ pub struct NameSection<'a> {
     pub module_name: Option<&'a str>,
     pub func_names: HashMap<FuncIndex, &'a str>,
     pub locals_names: HashMap<FuncIndex, HashMap<u32, &'a str>>,
+    /// Ferroscript: the functions named `fs_units_index_of_u8` and
+    /// `fs_units_index_of_u16`, whose calls the compiler may turn into a bulk
+    /// search after checking their signatures.
+    pub ferroscript_array_search: [Option<FuncIndex>; 2],
 }
 
 #[derive(Debug, Default)]
@@ -1130,6 +1134,12 @@ and for re-adding support for interface types you can see this issue:
                         // names are almost always present in the
                         // final compilation artifact.
                         let index = FuncIndex::from_u32(index);
+                        let search = &mut self.result.debuginfo.name_section.ferroscript_array_search;
+                        match name {
+                            "fs_units_index_of_u8" => search[0] = Some(index),
+                            "fs_units_index_of_u16" => search[1] = Some(index),
+                            _ => {}
+                        }
                         self.result
                             .debuginfo
                             .name_section

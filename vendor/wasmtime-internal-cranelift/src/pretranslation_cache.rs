@@ -127,6 +127,10 @@ impl Metadata {
         // VMFunctionImport slot. It does not read VMFuncRef placement. Keeping
         // escape layout here would invalidate every escaping function whenever
         // an unrelated defined global moves the func_refs array.
+        // Ferroscript: calls to the bulk-search functions translate to the
+        // search (`ferroscript_array_search_functions`), so that is part of
+        // the callee's fingerprint.
+        let searches = crate::func_environ::ferroscript_array_search_functions(t, types);
         let functions: Vec<_> = m
             .functions
             .iter()
@@ -134,11 +138,13 @@ impl Metadata {
                 let import_offset = m
                     .is_imported_function(i)
                     .then(|| offsets.imported_functions().at(i));
+                let search = searches.iter().position(|entry| entry.is_some_and(|(index, _)| index == i));
                 digest(&(
                     f.signature,
                     f.non_collecting,
                     signatures[f.signature.unwrap_module_type_index().as_u32() as usize].unwrap(),
                     import_offset,
+                    search,
                 ))
             })
             .collect();

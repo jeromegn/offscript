@@ -4135,6 +4135,7 @@ dependencies = [
  "libc",
  "log",
  "mach2",
+ "memchr",
  "memfd",
  "object",
  "once_cell",

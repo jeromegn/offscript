@@ -163,6 +163,20 @@ pub fn translate_operator(
          ***********************************************************************************/
         Operator::LocalGet { local_index } => {
             let val = builder.use_var(Variable::from_u32(*local_index));
+            // Ferroscript: a loop header's parameter for a local of an array
+            // type may be loop-invariant; its length can then be loaded once
+            // before the loop (`gc::hoist_loop_array_lengths`).
+            if let ir::ValueDef::Param(block, _) = builder.func.dfg.value_def(val)
+                && environ.stacks.array_lengths.is_loop_header(block)
+                && validator.get_local_type(*local_index).is_some_and(|ty| {
+                    validator.resources().is_subtype(
+                        ty,
+                        wasmparser::ValType::Ref(wasmparser::RefType::ARRAYREF),
+                    )
+                })
+            {
+                environ.stacks.array_lengths.record_param(val, block);
+            }
             environ.stacks.push1(val);
             let label = ValueLabel::from_u32(*local_index);
             builder.set_val_label(val, label);
@@ -284,12 +298,20 @@ pub fn translate_operator(
             let (params, results) = blocktype_params_results(validator, *blockty)?;
             let loop_body = block_with_params(builder, params.clone(), environ)?;
             let next = block_with_params(builder, results.clone(), environ)?;
+            let preheader = builder.current_block();
             canonicalise_then_jump(
                 environ,
                 builder,
                 loop_body,
                 environ.stacks.peekn(params.len()),
             );
+            if let Some(preheader) = preheader {
+                let blocks = builder.func.dfg.num_blocks();
+                environ
+                    .stacks
+                    .array_lengths
+                    .record_loop(loop_body, preheader, blocks);
+            }
             environ
                 .stacks
                 .push_loop(loop_body, next, params.len(), results.len());
@@ -504,7 +526,9 @@ pub fn translate_operator(
 
             // If it is a loop we also have to seal the body loop block
             if let ControlStackFrame::Loop { header, .. } = frame {
-                builder.seal_block(header)
+                builder.seal_block(header);
+                let blocks = builder.func.dfg.num_blocks();
+                environ.stacks.array_lengths.end_loop(header, blocks);
             }
 
             frame.restore_catch_handlers(&mut environ.stacks.handlers, builder);
@@ -745,6 +769,14 @@ pub fn translate_operator(
                 } else {
                     environ.ferroscript_is_small_integer(builder, value)
                 };
+                environ.stacks.push1(result);
+                return Ok(());
+            }
+            if let Some(search) = environ.ferroscript_array_search_call(function_index) {
+                let args = environ.stacks.peekn(4).to_vec();
+                let result =
+                    environ.translate_ferroscript_array_search(builder, function_index, search, &args)?;
+                environ.stacks.popn(4);
                 environ.stacks.push1(result);
                 return Ok(());
             }
@@ -3587,6 +3619,8 @@ fn translate_unreachable_operator(
                 // If it is a loop we also have to seal the body loop block
                 ControlStackFrame::Loop { header, .. } => {
                     builder.seal_block(header);
+                    let blocks = builder.func.dfg.num_blocks();
+                    environ.stacks.array_lengths.end_loop(header, blocks);
                     // And loops can't have branches to the end.
                     false
                 }

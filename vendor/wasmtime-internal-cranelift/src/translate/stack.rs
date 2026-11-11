@@ -296,6 +296,8 @@ pub struct FuncTranslationStacks {
     /// Ferroscript: what earlier tests and casts proved about references,
     /// with one scope per control frame (`cast_facts.rs`).
     pub(crate) cast_facts: super::cast_facts::CastFacts,
+    /// Ferroscript: loop-invariant array lengths (`gc::hoist_loop_array_lengths`).
+    pub(crate) array_lengths: crate::func_environ::gc::LoopArrayLengths,
 }
 
 // Public methods that are exposed to non- API consumers.
@@ -318,6 +320,7 @@ impl FuncTranslationStacks {
             handlers: HandlerState::default(),
             reachable: true,
             cast_facts: Default::default(),
+            array_lengths: Default::default(),
         }
     }
 
@@ -329,6 +332,7 @@ impl FuncTranslationStacks {
         self.block_param_vars.clear();
         self.reachable = true;
         self.cast_facts.clear();
+        self.array_lengths.clear();
     }
 
     /// Initialize the state for compiling a function with the given signature.

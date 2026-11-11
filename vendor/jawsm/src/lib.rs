@@ -670,6 +670,8 @@ pub struct WasmTranslator {
     pub oxc_frame_anchor: Option<u32>,
     pub oxc_pending_anchor: Option<u32>,
     oxc_class_anchor: Option<u32>,
+    /// Constructor field runs translated so far (`oxc_field_run`).
+    field_runs: usize,
     oxc_plans: Vec<oxc::Plan>,
     // Native class-side initializer inherited only by lexical constructor arrows.
     oxc_constructor_initializer: Option<String>,
@@ -887,6 +889,7 @@ impl WasmTranslator {
             oxc_frame_anchor: None,
             oxc_pending_anchor: None,
             oxc_class_anchor: None,
+            field_runs: 0,
             oxc_plans: Vec::new(),
             oxc_constructor_initializer: None,
             oxc_classes: Vec::new(),
