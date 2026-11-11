@@ -34804,11 +34804,7 @@ pub fn generate_module() -> WatModule {
                     // A DataView's or typed array's methods: the site records
                     // their holder as for a primitive (fs_view_holder).
                     if (ref_test!(inner, DataViewRecord) || ref_test!(inner, Uint8ArrayRecord)) && name != data!("length") && object.size == 0 {
-                        let view_hit: anyref = fs_read_view_method_at(object, name, site);
-                        if !ref_test!(view_hit, Number) { return view_hit; }
-                        if !((view_hit as Number) == fs_inherited_miss) { return view_hit; }
-                        fs_view_read_name = name;
-                        return fs_read_primitive_holder_at(target, name, site);
+                        return fs_read_view_named_at(object, name, site);
                     }
                     // A Map, Set, Date, RegExp, Error or wrapper object has
                     // ordinary named properties, as a plain Object does: its
@@ -35325,6 +35321,17 @@ pub fn generate_module() -> WatModule {
             if !ref_test!(kind_prototype.value, null) { return fs_inherited_miss; }
             if fs_map_may_hold(kind_prototype, name) { return fs_inherited_miss; }
             return fs_read_holder_at(kind_prototype.own_prototype, name, site);
+        }
+
+        // The miss path's read of a typed array's or DataView's inherited
+        // name: the site's holder record, else recording it (out of line,
+        // so the miss path's other receivers keep its size).
+        fn fs_read_view_named_at(view: Object, name: i32, site: i32) -> anyref {
+            let view_hit: anyref = fs_read_view_method_at(view, name, site);
+            if !ref_test!(view_hit, Number) { return view_hit; }
+            if !((view_hit as Number) == fs_inherited_miss) { return view_hit; }
+            fs_view_read_name = name;
+            return fs_read_primitive_holder_at(view, name, site);
         }
 
         // Whether a named read of `name` on a typed array is an ordinary
