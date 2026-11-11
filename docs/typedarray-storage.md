@@ -132,16 +132,47 @@ memory shares), and makes every buffer of that memory from it, so:
 - copies to and from a GC byte array run a byte loop inside the accessor
   module (`read`, `write`), not a call per byte.
 
-Only the general storage helpers know this kind: `fs_view_storage`,
+The general storage helpers know this kind (`fs_view_storage`,
 `fs_storage_load`, `_byte`, `_store`, `_copy`, `fs_storage_copy_bytes`, the
-DataView byte and integer paths, and `fill`. The element fast paths test for
-the storages they handle and otherwise call the general functions unchanged,
-so they gain no test, and an access to external storage always takes the
-general path (the helper call plus the indirect call): about 470
-instructions more per element than an ordinary buffer's fast path. The accessors run no
+DataView byte and integer paths, and `fill`), and so do the element and
+DataView fast paths, each testing it after every runtime-owned storage:
+
+- typed-array element reads and writes (`fs_typedarray_get_f64_fast`,
+  `_set_f64_fast`, which every compiled and interpreted Number element
+  access reaches) call `fs_typedarray_get_f64_other` / `_set_f64_other`
+  where they used to call the general function. That function handles
+  multi-byte views of byte storage and then external storage, with one
+  `call_indirect` into the memory's block (`load` at `base`, `store` at
+  `base + 1`) and the kind's conversion in line (binary16 through
+  `fs_typedarray_bits_number` / `_number_bits`), and otherwise calls the
+  general function. A buffer is attached while its storage is
+  `ExternalBytes` (detaching replaces the storage) and fixed-length, and a
+  fixed view's extent was checked on construction, so the element bound
+  is the only check. Keeping this out of the fast functions keeps their
+  code: in line, or as a separate exit, it made them save two or three
+  more registers on every call (+6 to +12 instructions per element of an
+  ordinary Uint8Array loop);
+- DataView getters and setters take linear and external storage through
+  `fs_dataview_get_other` / `_set_other` (one load or store, little-endian,
+  then a byte swap for big-endian accesses), which the call-site intrinsics
+  and the DataView built-ins call after `fs_dataview_get_direct` /
+  `_set_direct` decline; the general integer paths make one external load
+  or store instead of one per byte.
+
+Measured with the library probe (`external_buffer_loop_probe`, a script
+unit, `i < v.length` in the loop): external element reads and writes went
+from about 1,300 to 920–960 instructions per element (ordinary byte storage
+about 840 for Uint8Array, 905–955 for the other kinds); external DataView
+`getUint32`/`setUint32` from about 3,400 to 2,550 (ordinary 2,280–2,380).
+An external access remains 50–100 instructions above an ordinary one: the
+fast path's failed casts, the call to the out-of-line function and its
+checks, and the accessor's own width tests. A per-site or per-view cache of
+the block's base would not help: the base is one field read after the
+storage cast, which the access needs anyway. The accessors run no
 JavaScript, and the call protocol pass knows their signatures
-(`enters_code` in `src/call_protocol.rs`): otherwise each helper that calls
-one, and so nearly every built-in, would count as observing the protocol.
+(`enters_code` in `src/call_protocol.rs`): otherwise each function that
+calls one, and so nearly every built-in, would count as observing the
+protocol.
 
 An external buffer is fixed-length and its storage is never replaced.
 `fs_buffer_bytes` therefore returns a copy for it, where it converts wide and
@@ -157,8 +188,13 @@ lives exactly as long as the accessor instance it points to, which the store
 keeps until it is dropped. An embedder makes accessors once per memory.
 
 `external_buffers_behave_as_ordinary_buffers` (library) checks every
-storage operation on an external buffer against an ordinary one. A new
-typed-array fast path must keep it passing. A program cannot detach or
+storage operation on an external buffer against an ordinary one, including
+each kind's element reads, arithmetic reads and stores at the first and last
+element of an offset view, out of range and inexact indices, every store
+conversion, DataView range errors, and every element path and DataView
+accessor on views kept across the host's detach (against views of a
+transferred ordinary buffer). A new typed-array fast path must keep it
+passing. A program cannot detach or
 transfer such a buffer (`transfer` throws a TypeError); the host detaches it
 (`embedding::detach_external_buffer`) when the memory grows, since a memory
 only grows and the buffer's length does not follow. Nothing in a program can

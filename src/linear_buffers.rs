@@ -49,8 +49,10 @@ pub(crate) const BOXED_HOLE_TEST: &str = "block $fs_boxed_hole (param anyref) (r
 /// and the Float64Array cases of `fs_typedarray_get_f64`/`_set_f64` (8-byte
 /// storage, and SharedArrayBuffers, whose fixed-length views stay in
 /// bounds), so the runtime's unhinted element paths call these directly.
-/// Anything else, including detached, length-tracking and out-of-range
-/// accesses, takes the general function, which they call unchanged.
+/// Anything else goes to `fs_typedarray_get_f64_other`/`_set_f64_other`:
+/// multi-byte views of byte storage, then external storage (ExternalBytes),
+/// and for the rest, including detached, length-tracking and out-of-range
+/// accesses, the general function, unchanged.
 fn element_paths(module: &mut WatModule) -> Result<()> {
     let view = T::r#ref("$Uint8ArrayRecord");
     let locals = [
