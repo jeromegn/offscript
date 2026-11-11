@@ -733,3 +733,40 @@ fn inline_scripts_read_keys_created_at_run_time() {
         .unwrap();
     assert_eq!(success(output), "8 true true apiKeyZz,nested {\"aZz\":1,\"bZz\":10} 5\n");
 }
+
+#[test]
+fn error_stacks_of_pages_and_bundled_module_graphs() {
+    let dir = Directory::new();
+    let file = |name: &str, source: &str| fs::write(dir.0.join(name), source).unwrap();
+    let cache = dir.0.join("cache");
+    fs::create_dir(&cache).unwrap();
+    // A page of several cached script units: each frame names its own
+    // script and the line and column of its call, on the first visit and on
+    // the cached one. (A frame whose call Cranelift inlined from a function
+    // placed before it in the module used to panic computing its offset.)
+    file("a.js", "function fromA() {\n  return new Error('a').stack;\n}\n");
+    file("b.js", "function inB() {\n  return fromA();\n}\nconsole.log(inB());\nfunction thrower() { throw new Error('b fails'); }\nthrower();\n");
+    let canonical = fs::canonicalize(&dir.0).unwrap();
+    for _ in 0..2 {
+        let output = Command::new(env!("CARGO_BIN_EXE_ferroscript"))
+            .current_dir(&dir.0)
+            .env("FERROSCRIPT_CACHE_DIR", &cache)
+            .args(["run", "a.js", "b.js"])
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!stderr.contains("panicked"), "{stderr}");
+        assert!(stdout.starts_with(&format!("Error: a\n    at fromA ({}:2:10)\n    at inB ({}:2:10)\n",
+            canonical.join("a.js").display(), canonical.join("b.js").display())), "{stdout}");
+        assert!(stdout.contains("error encountered b fails"), "{stdout}");
+    }
+    // A module graph bundled into one whole module, the runtime inside it.
+    file("m2.mjs", "export function f() {\n  return new Error('m').stack;\n}\n");
+    file("main.mjs", "import { f } from './m2.mjs';\nfunction g() { return f(); }\nconsole.log(g());\nnew Promise(() => { throw new TypeError('bundled'); });\n");
+    success(dir.call(&["compile", "main.mjs", "-o", "bundle.wasm"]));
+    let output = dir.call(&["run", "bundle.wasm"]);
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(!String::from_utf8_lossy(&output.stderr).contains("panicked"));
+    assert!(stdout.starts_with("Error: m\n    at f (") && stdout.contains("\n    at g ("), "{stdout}");
+}

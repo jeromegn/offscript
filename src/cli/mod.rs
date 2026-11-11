@@ -748,8 +748,10 @@ pub fn run() -> Result<()> {
                     .page
                     .iter()
                     .map(|(path, _)| {
+                        // Each named by its path, as a single script is.
+                        let shown = fs::canonicalize(path).unwrap_or_else(|_| path.clone());
                         fs::read_to_string(path)
-                            .map(ferroscript::script_sources::register_owned)
+                            .map(|text| ferroscript::script_sources::register_owned_named(text, &shown.display().to_string()))
                             .with_context(|| format!("reading {}", path.display()))
                     })
                     .collect::<Result<Vec<_>>>()?;

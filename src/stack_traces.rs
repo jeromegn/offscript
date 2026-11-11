@@ -358,15 +358,20 @@ fn frame_names<T>(caller: &Caller<'_, T>, pc: usize) -> Option<FrameNames> {
     if function == "fs_tier0_loop" {
         return Some(FrameNames { interpreter: true, module: None, function: String::new(), offset: None, inlined: None });
     }
+    // The call is in code Cranelift inlined from another function: that
+    // function's frame comes first (one level: what the inlined function
+    // itself inlined is not known). The instruction is then the inlined
+    // function's, so it gives no position in this frame's own function (the
+    // inlined body can even precede it in the module, which made
+    // `func_offset` subtract past zero): that frame keeps its function's
+    // start, as a frame without a recorded site does.
+    let inlined = info.inlined_function();
     Some(FrameNames {
         interpreter: false,
         module: info.module().name().map(str::to_owned),
         function: function.to_owned(),
-        offset: info.func_offset().and_then(|offset| u32::try_from(offset).ok()),
-        // The call is in code Cranelift inlined from another function: that
-        // function's frame comes first (one level: what the inlined function
-        // itself inlined is not known).
-        inlined: info.inlined_function().and_then(|(_, name, offset)| name.map(|name| (name.to_owned(), offset))),
+        offset: if inlined.is_some() { None } else { info.func_offset().and_then(|offset| u32::try_from(offset).ok()) },
+        inlined: inlined.and_then(|(_, name, offset)| name.map(|name| (name.to_owned(), offset))),
     })
 }
 
