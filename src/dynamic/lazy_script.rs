@@ -47,6 +47,9 @@ pub struct LazyScriptUnit {
 
 /// The data of a unit restored from its stored record: its range there.
 pub(crate) struct Placed {
+    /// The record's name in the private cache, removed when the unit fails
+    /// to link (`link_independent_script`).
+    pub(crate) name: Option<String>,
     pub(crate) file: std::fs::File,
     pub(crate) data_at: u64,
     pub(crate) len: usize,
@@ -241,7 +244,7 @@ impl LazyScriptUnit {
     /// to exactly this text, so the script identity it stores (the FNV-1a
     /// pair the reflection registry keys text by) is taken as `source`'s,
     /// without hashing the source again.
-    pub(crate) fn restore_file(wasm: Vec<u8>, file: std::fs::File, size: u64, source: &str, source_key: [u8; 32]) -> Result<Self> {
+    pub(crate) fn restore_file(wasm: Vec<u8>, file: std::fs::File, size: u64, source: &str, source_key: [u8; 32], name: Option<String>) -> Result<Self> {
         use std::io::Read;
         let mut file = file;
         let mut prefix = [0; LINK_PREFIX];
@@ -259,7 +262,7 @@ impl LazyScriptUnit {
         // The data stays in the file: validated here through a read-only
         // private mapping (no copy), placed into linear memory at link.
         let view = ReadOnlyView::map(&file, data_at, data_len)?;
-        let placed = Placed { file, data_at, len: data_len };
+        let placed = Placed { name, file, data_at, len: data_len };
         Self::restore_parts(wasm, fields, Vec::new(), Some((placed, view.bytes())), source, true)
     }
 
@@ -285,7 +288,13 @@ impl LazyScriptUnit {
         validate_sites(bytes, &program, &sites)?;
         crate::units::script_record::validate(&unit.wasm, bytes, unit.data_start)?;
         let tier0 = crate::tier0::linked::Data::read(&unit.wasm)?;
-        if let Some(data) = &tier0 { data.validate(&unit.wasm, bytes, program.functions())?; }
+        // A unit placed from its file checks its relocation addresses at link,
+        // before anything is placed (tier0::linked::Data::plan); see
+        // docs/placed-data-mapping.md for why that is as safe.
+        if let Some(data) = &tier0 {
+            if placed.is_some() { data.validate_structure(bytes.len(), program.functions())?; }
+            else { data.validate(&unit.wasm, bytes, program.functions())?; }
+        }
         ensure!(!program.tiered || program.functions() == 0 || tier0.is_some(), "tiered script cache lacks bytecode placement; recompile the source");
         Ok(Self { unit, program: Arc::new(program), sites, tier0, script_index, runtime_id, variant, options, placed })
     }
@@ -510,7 +519,7 @@ mod source_ownership_tests {
             &crate::lazy::LazyOptions { tier_threshold: Some(u32::MAX), ..Default::default() }).bytes();
         let restore_file = |files: &crate::runtime_cache::FileStore, source: &str| {
             let (file, size) = files.open_file(name, u64::MAX).unwrap();
-            LazyScriptUnit::restore_file(unit.unit.wasm.clone(), file, size, source, key(source))
+            LazyScriptUnit::restore_file(unit.unit.wasm.clone(), file, size, source, key(source), None)
         };
         // Other lengths check the layout; the compiled length restores too
         // (the unit's sites and placement must stay inside its data).

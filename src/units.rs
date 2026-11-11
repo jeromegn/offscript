@@ -5319,6 +5319,12 @@ pub(crate) mod tier_up_cache;
 pub(crate) mod module_cache;
 
 /// Maps stored native code, or `None`.
+/// Remove a unit record that failed to link, so the next run recompiles it.
+/// Unlinking leaves a process that has it open or mapped unaffected.
+pub(crate) fn remove_cached(name: &str) {
+    if let Some(files) = FileStore::open() { files.remove(name); }
+}
+
 pub(crate) fn map_native(engine: &wasmtime::Engine, store: &FileStore, name: &str) -> Option<wasmtime::Module> {
     let (file, _) = store.open_file(name, NATIVE_LIMIT)?;
     // SAFETY: the private cache directory and file were verified to belong
@@ -6059,7 +6065,7 @@ pub(crate) fn tier0_program_script(
     let cached = match (&files, &names) {
         (Some(files), Some((wasm, link))) => files.read(wasm, NATIVE_LIMIT).zip(files.open_file(link, LAZY_DESCRIPTOR_LIMIT))
             .and_then(|(wasm, (link, size))| {
-                let restore = || LazyScriptUnit::restore_file(wasm, link, size, source, source_key).ok();
+                let restore = || LazyScriptUnit::restore_file(wasm, link, size, source, source_key, names.as_ref().map(|(_, link)| link.clone())).ok();
                 if let Some(snapshot) = &snapshot { snapshot.with_source(restore) } else { restore() }
             }),
         _ => None,

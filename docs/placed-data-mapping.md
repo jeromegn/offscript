@@ -223,3 +223,50 @@ Other runs:
   the cold path compiles.
 - **Long run** (`tooling-acorn.long.js`, 680 KB mapped): 6.1-6.5 s either
   way. The host was noisy, and there is no difference beyond it.
+
+## Checking a placed record: what runs where
+
+A lazy script's record (`fslazy2`) restored from its cache file is checked in
+two places, before the guest runs either way.
+
+- **At restore**, the checks that cost nothing per relocation:
+  - the header, the size and the source-bound identity;
+  - the tier 0 directory's count against the descriptors, and its bounds;
+  - each lazy site's id against the descriptor count;
+  - the script record's consistency.
+
+  An obviously bad record is a miss: the script compiles.
+- **At link**, `tier0::linked::Data::plan` walks the relocation section once,
+  before memory is grown or data placed.
+  - It checks every run's kind and addresses against the data's length.
+  - It returns only the runs that change words; `apply` applies them after
+    placement.
+  - A failure leaves the store unchanged. The record's `.lazy-link` file is
+    unlinked (only that file; a process that has it open or mapped keeps its
+    inode), and the run reports the error. The next run compiles the script
+    and writes a new record. The script does not fall back to compiling in
+    the same run: the link happens after the run path has chosen the cached
+    unit.
+
+**Trust model.** The cache directory is private (0700, owned by the user).
+Files are 0600 with one link and are replaced by rename, never written in
+place. Each record carries, and is named by, a SHA-256 identity bound to its
+source. So a record that fails these checks comes from disk corruption or
+from a process running as the same user, which could equally write a record
+that passes them. The checks are a clean-fallback mechanism, not a security
+boundary. A "validated" marker would add nothing: whoever can tamper with
+the record can forge the marker.
+
+**Nothing unvalidated reaches the interpreter or native code as a host
+hazard.**
+
+- Every write the host makes into linear memory goes through checked
+  accesses: relocations through `plan`'s bounds, sites, directory entries and
+  names through checked slices. A bad offset is an error, never an
+  out-of-bounds host access.
+- The words the interpreter reads from placed data are either covered by a
+  check that runs before the guest does (directory entries, lazy-site ids
+  against the namespace, relocated pointers and code indices) or are
+  ordinary data in the sandboxed linear memory: bytecode operands, constants,
+  strings. The worst case for those is a trap or wrong output for that
+  script, not a host fault.
