@@ -3466,7 +3466,7 @@ pub struct DynamicUnit {
     pub sources: Vec<crate::script_sources::HeldScript>,
 }
 
-const DATA_LITERAL_KEYS: &str = "ferroscript.data-literal-keys.v1";
+pub(crate) const DATA_LITERAL_KEYS: &str = "ferroscript.data-literal-keys.v1";
 
 /// Relocations of encoded member keys: (byte position in unit data, name
 /// offset). A linker can leave a map-local name unregistered and tag just
@@ -3961,7 +3961,8 @@ fn compile_direct_source(runtime: &Runtime, request: &DynamicRequest,
         }).collect()
     }).unwrap_or_default();
     Ok(Some(CompiledLazyUnit { unit: DynamicUnit { wasm, data, names, sources },
-        dependencies, lazy_program: Some(program), lazy_sites, eval_root: (request.kind != DynamicKind::Script).then_some(emitted.root) }))
+        dependencies, lazy_program: Some(program), lazy_sites, eval_root: (request.kind != DynamicKind::Script).then_some(emitted.root),
+        reclaimable: request.kind != DynamicKind::Script && !relocatable }))
 }
 
 /// The text a dynamic unit's functions report from `toString`: the source it
@@ -4399,7 +4400,10 @@ fn compile_dynamic_unit(
             Some(request.names[at].clone())
         }).collect()
     }).unwrap_or_default();
-    Ok(CompiledLazyUnit {unit:DynamicUnit {wasm,data,names,sources},dependencies,lazy_program,lazy_sites,eval_root})
+    // An eval root that runs as data, with no native function of its own,
+    // links like a direct-path unit: its data may be reclaimed after release.
+    let reclaimable = eval_root.is_some() && matches!(request.kind, DynamicKind::Eval | DynamicKind::DirectEval) && !relocatable;
+    Ok(CompiledLazyUnit {unit:DynamicUnit {wasm,data,names,sources},dependencies,lazy_program,lazy_sites,eval_root,reclaimable})
 }
 
 impl Runtime {
@@ -4433,6 +4437,9 @@ pub(crate) struct CompiledLazyUnit {
     pub lazy_program: Option<std::sync::Arc<crate::lazy::Program>>,
     pub lazy_sites: Vec<u32>,
     pub eval_root: Option<u32>,
+    /// Prepared by the direct oxc-to-data path as eval or Function code: its
+    /// data may be reclaimed after release (`dynamic::regions`).
+    pub reclaimable: bool,
 }
 
 /// The text of the store's canonical name at `offset` (names are ordered by
@@ -4776,7 +4783,7 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
             Some(request.names[at].clone())
         }).collect()
     } else { Vec::new() };
-    Ok(CompiledLazyUnit { unit: DynamicUnit { wasm, data, names, sources: Vec::new() }, dependencies, lazy_program: None, lazy_sites: Vec::new(), eval_root: None })
+    Ok(CompiledLazyUnit { unit: DynamicUnit { wasm, data, names, sources: Vec::new() }, dependencies, lazy_program: None, lazy_sites: Vec::new(), eval_root: None, reclaimable: false })
 }
 
 /// The relocations of the encoded literal member keys in a unit's `data`

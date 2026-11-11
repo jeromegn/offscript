@@ -300,6 +300,12 @@ pub(super) fn register_tier0_data<T: crate::embedding::Host>(
         if old_count != 0 {
             memory.data_mut(&mut *store).copy_within(directory as usize..directory as usize + old_count as usize * 4, start as usize);
         }
+        // The old arena's rest and a superseded host-grown directory can be
+        // reused (`regions`); the initial unit's directory is part of its data.
+        let (arena_start, arena_end) = super::arena_bounds(store, runtime)?;
+        let old = store.as_context().data().ferroscript().dynamic.as_ref().unwrap().tier0_capacity;
+        let superseded = (old != 0).then(|| (directory, directory + old * 4));
+        super::arena_moved(store, memory, (arena_start, arena_end), superseded);
         directory = start;
         set_arena(store, runtime, start + capacity * 4, end)?;
         runtime.get_global(&mut *store, "global/fs_tier0_directory").context("tier0 directory")?

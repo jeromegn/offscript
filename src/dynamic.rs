@@ -10,6 +10,7 @@
 //! same store and returns its entry, which the runtime calls.
 mod lazy_script;
 mod background;
+mod regions;
 pub use background::*;
 pub use lazy_script::*;
 use crate::embedding::Host as _;
@@ -1236,6 +1237,38 @@ fn filter_interned_names<'a, N: Copy>(
     Ok(kept)
 }
 
+/// Whether `wasm` has a custom section called `name`: a walk over section
+/// headers only, cheaper than parsing a unit's payloads for every link.
+/// Malformed input answers true, so the caller's full parse reports it.
+fn has_custom_section(wasm: &[u8], name: &str) -> bool {
+    fn leb(bytes: &[u8], at: &mut usize) -> Option<usize> {
+        let (mut value, mut shift) = (0usize, 0u32);
+        loop {
+            let byte = *bytes.get(*at)?;
+            *at += 1;
+            value |= usize::from(byte & 0x7f) << shift;
+            if byte & 0x80 == 0 { return Some(value); }
+            shift += 7;
+            if shift > 28 { return None; }
+        }
+    }
+    let mut at = 8;
+    if wasm.len() < 8 { return true; }
+    while at < wasm.len() {
+        let id = wasm[at];
+        at += 1;
+        let Some(size) = leb(wasm, &mut at) else { return true };
+        let Some(end) = at.checked_add(size).filter(|&end| end <= wasm.len()) else { return true };
+        if id == 0 {
+            let mut inner = at;
+            let Some(length) = leb(wasm, &mut inner) else { return true };
+            if wasm.get(inner..inner + length) == Some(name.as_bytes()) { return true; }
+        }
+        at = end;
+    }
+    false
+}
+
 /// Only a name omitted from canonical registration needs the encoded
 /// literal's string-key fallback. Patch its relocated key words in `data`,
 /// the unit's data where it was placed; the normal link path neither scans
@@ -1321,6 +1354,13 @@ pub(crate) struct State {
     /// inside when a function's code is not an index this host can census,
     /// which disables releasing.
     census_types: Option<Option<(wasmtime::StructType, wasmtime::StructType)>>,
+    /// Reclaimable, pending and free arena regions of released eval units.
+    regions: regions::Regions,
+    /// While a unit compiles and links in a free region (`restore_arena`).
+    switch: Option<Switched>,
+    /// The runtime's `StaticString` type, once looked up; `None` inside when
+    /// it cannot be censused, which keeps released regions pending.
+    static_string_type: Option<Option<wasmtime::StructType>>,
     #[cfg(test)]
     pub(crate) lazy_native_hits: usize,
     #[cfg(test)]
@@ -1387,6 +1427,9 @@ impl State {
             release_min_weight: release_min_weight(),
             released: 0,
             census_types: None,
+            regions: Default::default(),
+            switch: None,
+            static_string_type: None,
             #[cfg(test)]
             lazy_native_hits: 0,
             #[cfg(test)]
@@ -1665,6 +1708,8 @@ struct Releasable {
     /// the namespace; reflected source descriptors can occur in any module.
     namespace: Option<u32>,
     identity: Option<(u64, u32)>,
+    /// Its reclaimable data region (`regions`), when it has one.
+    region: Option<regions::Region>,
 }
 
 /// How many functions a unit appends to the code tables: the length of its
@@ -2173,9 +2218,79 @@ fn compile<T: crate::embedding::Host>(
         })
     } else { None };
     let mut reserve = 16 * 1024 + 3 * request.body.len();
+    // Eval and Function code reuses a free region of released units' data
+    // when one holds its whole reservation (`regions`); the arena points at
+    // that region while the unit compiles and links, then at its top again.
+    let reclaimable_kind = threshold.is_some() && reclaim_enabled();
+    let switched = reclaimable_kind && switch_to_free_region(caller, runtime, reserve)?;
+    let placed = place_and_link(caller, runtime, memory, variant, options, kind, key, table_length, threshold, &mut request, reserve);
+    if switched { restore_arena(caller, runtime)?; }
+    placed
+}
+
+/// `FERROSCRIPT_EVAL_RECLAIM=0` keeps released eval data, as before
+/// (`regions`), for comparison. Read once per process.
+fn reclaim_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("FERROSCRIPT_EVAL_RECLAIM").is_none_or(|value| value != "0"))
+}
+
+/// The saved arena top and the free region the arena points at instead,
+/// where the unit's data went, and where the arena was when something
+/// moved it to fresh memory (`arena_moved`).
+struct Switched { top: (u32, u32), region: (u32, u32), placed: Option<u32>, left_at: Option<u32> }
+
+fn switch_to_free_region<T: crate::embedding::Host>(
+    caller: &mut wasmtime::Caller<'_, T>, runtime: wasmtime::Instance, reserve: usize,
+) -> std::result::Result<bool, Failure> {
+    let memory = runtime.get_memory(&mut *caller, "memory").context("runtime memory")?;
+    let floor = name_floor(caller, runtime, memory)?;
+    let Some(region) = caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().regions.take(reserve, floor) else { return Ok(false) };
+    let top = arena_bounds(caller, runtime)?;
+    set_arena(caller, runtime, region.0, region.1)?;
+    caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().switch = Some(Switched { top, region, placed: None, left_at: None });
+    Ok(true)
+}
+
+/// Return what a unit left of its free region to the free list and point
+/// the arena at its top again. Everything written into the region (the unit,
+/// names that linking allocated after it) lies below where the arena stood
+/// when it left the region, or stands now; the rest is still zero. If the
+/// arena moved to fresh memory meanwhile (a unit that outgrew the region, a
+/// directory that grew), it stays there and the old top's remainder is free.
+fn restore_arena<T: crate::embedding::Host>(
+    caller: &mut wasmtime::Caller<'_, T>, runtime: wasmtime::Instance,
+) -> std::result::Result<(), Failure> {
+    let Some(Switched { top, region, placed, left_at }) = caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().switch.take()
+    else { return Ok(()) };
+    let (start, end) = arena_bounds(caller, runtime)?;
+    let inside = |at: u32| at >= region.0 && at <= region.1;
+    let still_here = left_at.is_none() && end == region.1 && inside(start);
+    let used_end = match left_at {
+        Some(at) => at,
+        None if still_here => start,
+        // Outgrew the region before placing anything in it.
+        None => { debug_assert!(!placed.is_some_and(inside)); region.0 }
+    };
+    let regions = &mut caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().regions;
+    regions.free((used_end.clamp(region.0, region.1), region.1));
+    if still_here {
+        set_arena(caller, runtime, top.0, top.1)?;
+    } else {
+        regions.free(top);
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn place_and_link<T: crate::embedding::Host>(
+    caller: &mut wasmtime::Caller<'_, T>, runtime: wasmtime::Instance, memory: wasmtime::Memory,
+    variant: Variant, options: crate::JavascriptOptions, kind: DynamicKind, key: Option<[u8; 32]>,
+    table_length: usize, threshold: Option<u32>, request: &mut DynamicRequest, mut reserve: usize,
+) -> std::result::Result<wasmtime::Func, Failure> {
     let mut compiled = loop {
         request.data_start = unit_arena(caller, memory, reserve)?;
-        let mut unit = match crate::timings::time("dynamic unit", || compiler(variant, options, &request, threshold))? {
+        let mut unit = match crate::timings::time("dynamic unit", || compiler(variant, options, request, threshold))? {
             Ok(unit) => unit,
             Err(DynamicError::Syntax(message)) => {
                 crate::units::report(&anyhow::anyhow!("dynamic source is a SyntaxError: {message}"));
@@ -2208,7 +2323,10 @@ fn compile<T: crate::embedding::Host>(
     };
     let data_start = request.data_start;
     let identity = compiled.lazy_program.as_ref().and_then(|program| program.scripts.first()).map(|script| script.identity);
-    drop(request);
+    // The store's name cache must be the only holder of its list again
+    // before linking appends to it (`link_names`), or the append copies it.
+    request.names = Default::default();
+    if let Some(switch) = caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().switch.as_mut() { switch.placed = Some(data_start); }
     let base = caller.data().ferroscript().dynamic.as_ref().unwrap().next_lazy_base();
     if let Some(program) = &compiled.lazy_program {
         if u64::from(base) + program.functions() as u64 > i32::MAX as u64 { return Err(anyhow::anyhow!("lazy namespace exhausted").into()); }
@@ -2220,8 +2338,10 @@ fn compile<T: crate::embedding::Host>(
     }
     let unit = &mut compiled.unit;
     let root = compiled.eval_root.unwrap_or(0);
+    let mut registered = usize::MAX;
     let (entry, instance, weight) = if root != 0 {
-        let entry = link_unit_with_root(caller, runtime, memory, unit, root)?;
+        let entry = link_unit_with_root(caller, runtime, memory, unit, root,
+            (compiled.reclaimable && reclaim_enabled()).then_some(&mut registered))?;
         (entry, None, UNIT_OVERHEAD)
     } else {
         let (entry, instance, weight) = link_unit(caller, runtime, memory, unit)?;
@@ -2238,12 +2358,30 @@ fn compile<T: crate::embedding::Host>(
     } else { None };
     let count = code_count(&unit.wasm);
     let sources = std::mem::take(&mut unit.sources);
+    let name_bytes: usize = unit.names.iter().map(|(_, bytes)| bytes.len()).sum();
+    // Only a data root of the direct path that made no new canonical name
+    // leaves nothing outside its data naming an offset inside it, except
+    // strings, functions and frames, which the release pass censuses.
+    let region = (compiled.reclaimable && root != 0 && instance.is_none() && registered == 0)
+        .then(|| regions::Region::new(data_start, data_start + regions::align(unit.data.len()), &request.body,
+            !unit.names.is_empty() || request.parameters.contains(['"', '\'', '`', '/'])));
     let state = caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap();
+    let stats = &mut state.regions.stats;
+    if compiled.reclaimable {
+        stats.direct_units += 1; stats.direct_bytes += unit.data.len() as u64; stats.direct_name_bytes += name_bytes as u64;
+    } else {
+        stats.unit_units += 1; stats.unit_bytes += unit.data.len() as u64; stats.unit_name_bytes += name_bytes as u64;
+    }
+    if let Some(region) = region {
+        stats.reclaimable_bytes += u64::from(region.end - region.start);
+        if let Some(base) = namespace { state.regions.track_namespace(base); }
+    }
+    let _ = kind;
     if let Some(key) = key {
         state.linked.insert(key, Linked { entry, root });
         if let Some(count) = count {
             let code = table_length as u32..table_length as u32 + count;
-            state.releasable.push(Releasable { instance, root, key, code, weight, sources, namespace, identity });
+            state.releasable.push(Releasable { instance, root, key, code, weight, sources, namespace, identity, region });
             state.release_pending += weight;
         }
     }
@@ -2448,9 +2586,11 @@ fn release_units<T: crate::embedding::Host>(
                 survivor.namespace = survivor.namespace.or(unit.namespace);
                 survivor.root = survivor.root.max(unit.root);
                 survivor.identity = survivor.identity.or(unit.identity);
+                survivor.region = survivor.region.or(unit.region);
                 survivor.sources.append(&mut unit.sources);
             } else {
                 state.linked.remove(&unit.key);
+                state.regions.released(unit.region, unit.namespace);
                 if let Some(base) = unit.namespace {
                     retired.insert(base);
                 }
@@ -2462,8 +2602,120 @@ fn release_units<T: crate::embedding::Host>(
         crate::timings::size("dynamic units kept", kept.len());
         state.released += freed;
         restore(caller, kept);
-        Ok(())
+        // After this pass's collection: free released data no live string uses.
+        reclaim_regions(caller, runtime)
     })
+}
+
+/// The runtime's `StaticString` struct type (offset, length), from the
+/// signature of `new_static_string`; `None` when it is not two i32 fields.
+fn static_string_type<T: crate::embedding::Host>(
+    caller: &mut wasmtime::Caller<'_, T>, runtime: wasmtime::Instance,
+) -> Option<wasmtime::StructType> {
+    use wasmtime::{HeapType, StorageType, ValType};
+    let new = runtime.get_func(&mut *caller, "func/new_static_string")?;
+    let ty = match new.ty(&*caller).results().next()? {
+        ValType::Ref(reference) => match reference.heap_type() { HeapType::ConcreteStruct(ty) => ty.clone(), _ => return None },
+        _ => return None,
+    };
+    let fields: Vec<_> = ty.fields().map(|field| field.element_type().clone()).collect();
+    (fields.len() == 2 && fields.iter().all(|field| matches!(field, StorageType::ValType(ValType::I32)))).then_some(ty)
+}
+
+/// Census the live `StaticString`s (the caller has just collected) and
+/// free every pending region none of them points into (`regions`).
+fn reclaim_regions<T: crate::embedding::Host>(
+    caller: &mut wasmtime::Caller<'_, T>, runtime: wasmtime::Instance,
+) -> std::result::Result<(), Failure> {
+    let state = caller.data().ferroscript().dynamic.as_ref().unwrap();
+    if !state.regions.has_pending() { return Ok(()); }
+    // Regions that hold no text need no census; the others need one walk of
+    // the heap's StaticStrings, kept to the offsets they span.
+    let mut live = None;
+    if let Some((low, high)) = state.regions.census_span().filter(|_| state.regions.census_due()) {
+        let ty = match state.static_string_type.clone() {
+            Some(ty) => ty,
+            None => {
+                let ty = static_string_type(caller, runtime);
+                caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().static_string_type = Some(ty.clone());
+                ty
+            }
+        };
+        if let Some(ty) = ty {
+            let mut offsets = Vec::new();
+            let walked = wasmtime::ferroscript::gc_heap_struct_i32_values(&*caller, &ty, 0, |offset| {
+                if let Ok(offset) = u32::try_from(offset) && offset >= low && offset < high { offsets.push(offset); }
+            }).map_err(|error| Failure::Trap(anyhow::anyhow!("{error:#}")))?;
+            if walked {
+                offsets.sort_unstable();
+                offsets.dedup();
+                live = Some(offsets);
+            }
+        }
+    }
+    // Without a census, regions that may hold text stay pending.
+    let freed = caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().regions.census(live.as_deref());
+    if freed.is_empty() { return Ok(()); }
+    let memory = runtime.get_memory(&mut *caller, "memory").context("runtime memory")?;
+    for &(start, end) in &freed {
+        // Arena memory starts zeroed, and placed data relies on it.
+        memory.data_mut(&mut *caller).get_mut(start as usize..end as usize).context("freed region out of bounds")?.fill(0);
+    }
+    let (mut top, end) = arena_bounds(caller, runtime)?;
+    let floor = name_floor(caller, runtime, memory)?;
+    let regions = &mut caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().regions;
+    for region in freed {
+        regions.stats.reclaimed_bytes += u64::from(region.1 - region.0);
+        regions.free(region);
+    }
+    let lowered = top;
+    while let Some(start) = regions.take_ending_at(top, floor) { top = start; }
+    if top != lowered { set_arena(caller, runtime, top, end)?; }
+    Ok(())
+}
+
+/// One stderr line on what the dynamic compiler has placed, released and
+/// reclaimed (`FERROSCRIPT_TIMINGS=1` or `FERROSCRIPT_RETENTION_REPORT=1`):
+/// docs/eval-direct-path.md, "Retention".
+/// The arena moves to fresh memory (`lazy_script::register_tier0_data`):
+/// the old arena's unused remainder and a superseded host-grown directory
+/// become free regions (both zeroed; the directory is zeroed here).
+pub(super) fn arena_moved<T: crate::embedding::Host>(
+    store: &mut impl wasmtime::AsContextMut<Data = T>, memory: wasmtime::Memory,
+    remainder: (u32, u32), directory: Option<(u32, u32)>,
+) {
+    if let Some((start, end)) = directory {
+        if let Some(bytes) = memory.data_mut(&mut *store).get_mut(start as usize..end as usize) { bytes.fill(0); } else { return; }
+    }
+    let mut context = store.as_context_mut();
+    let state = context.data_mut().ferroscript_mut().dynamic.as_mut().unwrap();
+    // Inside a free region, `restore_arena` frees its rest and the old top.
+    match state.switch.as_mut() {
+        Some(switch) if switch.left_at.is_none() && remainder.1 == switch.region.1 => switch.left_at = Some(remainder.0),
+        _ => state.regions.free(remainder),
+    }
+    if let Some(directory) = directory { state.regions.free(directory); }
+}
+
+pub(crate) fn retention_report<T: crate::embedding::Host>(store: &mut wasmtime::Store<T>) {
+    static REQUESTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let requested = *REQUESTED.get_or_init(|| std::env::var_os("FERROSCRIPT_RETENTION_REPORT").is_some_and(|value| value != "0"));
+    if !requested && !crate::timings::enabled() { return; }
+    let Some(state) = store.data().ferroscript().dynamic.as_ref() else { return };
+    let runtime = state.runtime;
+    let r = &state.regions;
+    let s = r.stats;
+    let line = format!("[timings] dynamic retention direct_units={} direct_bytes={} direct_name_bytes={} unit_units={} unit_bytes={} unit_name_bytes={} \
+        body_regions={} body_bytes={} body_name_bytes={} reclaimable_bytes={} reclaimed_bytes={} pending_bytes={} pending_regions={} free_bytes={} free_regions={} \
+        reused_regions={} top_returns={} censuses={} released_units={} releasable={} linked={} namespaces={} tracked_namespaces={} lazy_ids={} directory_capacity={} expression_entries={} expression_bytes={}",
+        s.direct_units, s.direct_bytes, s.direct_name_bytes, s.unit_units, s.unit_bytes, s.unit_name_bytes,
+        s.body_regions, s.body_bytes, s.body_name_bytes, s.reclaimable_bytes, s.reclaimed_bytes, r.pending_bytes(), r.pending_regions(), r.free_bytes(), r.free_regions(),
+        s.reused_regions, s.top_returns, s.censuses, state.released, state.releasable.len(), state.linked.len(), state.lazy_scripts.len(), r.tracked_namespaces(),
+        state.lazy_next, state.tier0_capacity,
+        state.expressions.as_ref().map_or(0, |cache| cache.entries.len()), state.expressions.as_ref().map_or(0, |cache| cache.bytes));
+    let arena = arena_bounds(store, runtime).map_or(String::new(), |(start, end)| format!(" arena_start={start} arena_end={end}"));
+    let table = runtime.get_table(&mut *store, "table/fs_tier0_constants").map_or(0, |table| table.size(&*store));
+    eprintln!("{line}{arena} tier0_constants={table}");
 }
 
 /// Materialize a bounded source range on the calling thread. No compiler
@@ -2495,7 +2747,15 @@ fn emit_tier0<T: crate::embedding::Host>(
     let translation_ms = translation_started.map_or(0., |start| start.elapsed().as_secs_f64() * 1000.);
     if let Some(body) = emitted {
         let bound = crate::tier0::deferred::storage_bound(&body);
-        let start = unit_arena(caller, memory, bound)?;
+        // A reclaimable namespace's body may take a free region (`regions`).
+        let floor = name_floor(caller, runtime, memory)?;
+        let region = {
+            let state = caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap();
+            let at = state.lazy_scripts.partition_point(|script| script.base <= id);
+            let base = at.checked_sub(1).and_then(|at| state.lazy_scripts.get(at)).map(|script| script.base);
+            base.filter(|&base| state.regions.tracks(base)).and_then(|_| state.regions.take(bound, floor))
+        };
+        let start = match region { Some((start, _)) => start, None => unit_arena(caller, memory, bound)? };
         let static_table = global_i32(caller, runtime, RuntimeGlobal::DataOffsetsOffset)? as usize;
         let static_index = global_i32(caller, runtime, RuntimeGlobal::StringIndexOffset)? as usize;
         let static_slots = global_i32(caller, runtime, RuntimeGlobal::StringIndexSize)? as usize;
@@ -2521,8 +2781,28 @@ fn emit_tier0<T: crate::embedding::Host>(
         if interned_names_with_values(memory.data(&*caller), filter, borrowed_names(&unit.names), |_| false).is_ok() {
             let (_, end) = arena_bounds(caller, runtime)?;
             memory.write(&mut *caller, start as usize, &unit.data).map_err(|e| Failure::Trap(anyhow::anyhow!("{e:#}")))?;
-            set_arena(caller, runtime, start + unit.data.len() as u32, end)?;
+            match region {
+                // The rest of the region is still zero.
+                Some((_, region_end)) => caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap()
+                    .regions.free((start + regions::align(unit.data.len()), region_end)),
+                None => set_arena(caller, runtime, start + unit.data.len() as u32, end)?,
+            }
             register_names(caller, runtime, memory, borrowed_names(&unit.names))?;
+            {
+                // A reclaimable namespace's body that made no canonical name
+                // is released with the namespace (`regions`).
+                let state = caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap();
+                let at = state.lazy_scripts.partition_point(|script| script.base <= id);
+                let base = at.checked_sub(1).and_then(|at| state.lazy_scripts.get(at)).map(|script| script.base);
+                let name_bytes: usize = unit.names.iter().map(|(_, bytes)| bytes.len()).sum();
+                let stats = &mut state.regions.stats;
+                stats.body_bytes += unit.data.len() as u64;
+                stats.body_name_bytes += name_bytes as u64;
+                if let Some(base) = base.filter(|&base| unit.names.is_empty() && state.regions.tracks(base)) {
+                    state.regions.stats.body_regions += 1;
+                    state.regions.add_body(base, regions::Region::new(start, start + unit.data.len() as u32, source, false));
+                }
+            }
             // Duplicate function descriptors share their original placeholder.
             // Publish a forwarding address in it, then patch this directory
             // entry. Other identities resolve the same emitted body on entry.
@@ -2531,6 +2811,7 @@ fn emit_tier0<T: crate::embedding::Host>(
             let directory = global_i32(caller, runtime, RuntimeGlobal::Tier0Directory)? as u32;
             memory.write(&mut *caller, (directory + id * 4) as usize, &start.to_le_bytes()).map_err(|e| Failure::Trap(anyhow::anyhow!("{e:#}")))?;
         } else {
+            if let Some(region) = region { caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().regions.free(region); }
             // Map-local name collisions keep the native general fallback.
             memory.write(&mut *caller, record as usize + 12, &0u32.to_le_bytes()).map_err(|e| Failure::Trap(anyhow::anyhow!("{e:#}")))?;
             memory.write(&mut *caller, record as usize + 20, &0u32.to_le_bytes()).map_err(|e| Failure::Trap(anyhow::anyhow!("{e:#}")))?;
@@ -2667,7 +2948,7 @@ fn compile_lazy<T: crate::embedding::Host>(
             let linking = std::time::Instant::now();
             let link_cpu = if profiling { crate::timings::cpu_ms() } else { 0. };
             let (entry, _) = link_unit_with_hashed_names(caller, runtime, memory, cached.record.data(), cached.record.hashed_names(),
-                Some(&cached.module), |offset| cached.record.is_value(offset), None, None)?;
+                Some(&cached.module), |offset| cached.record.is_value(offset), None, None, None)?;
             if crate::lazy::stats() {
                 eprintln!("ferroscript-lazy: batch {batch} ({} functions, {text} bytes) for function {id}: compile {:.1} ms, Wasmtime and link {:.1} ms, total {:.1} ms; unit {} bytes; native cache hit, lookup {:.3} ms, link {:.3} ms, data {} bytes, names {}, compiler attempts {attempts}",
                     ids.len(), translation_time.as_secs_f64() * 1e3, (lookup_time + linking.elapsed()).as_secs_f64() * 1e3,
@@ -2824,7 +3105,7 @@ fn retain_eval_promotion<T: crate::embedding::Host>(
     let Some(key) = state.eval_key(base) else { return; };
     let image = module.image_range();
     let weight = (image.end as usize).saturating_sub(image.start as usize) + UNIT_OVERHEAD;
-    state.releasable.push(Releasable { instance: Some(instance), root: 0, key, code, weight, sources: Vec::new(), namespace: None, identity: None });
+    state.releasable.push(Releasable { instance: Some(instance), root: 0, key, code, weight, sources: Vec::new(), namespace: None, identity: None, region: None });
     state.release_pending += weight;
 }
 
@@ -2837,15 +3118,18 @@ fn compile_unit_module<T: crate::embedding::Host>(
     crate::timings::time("dynamic unit: Wasmtime compile", || caller.data_mut().compile_native(&engine, &unit.wasm, full)).map_err(Failure::Trap)
 }
 
+/// `registered`, when given, makes the unit's value-only names unit-local
+/// (`regions`: a reclaimable unit) and receives how many names became
+/// canonical.
 fn link_unit_with_root<T: crate::embedding::Host>(
     caller: &mut wasmtime::Caller<'_, T>, runtime: wasmtime::Instance, memory: wasmtime::Memory,
-    unit: &crate::units::DynamicUnit, record: u32,
+    unit: &crate::units::DynamicUnit, record: u32, registered: Option<&mut usize>,
 ) -> std::result::Result<wasmtime::Func, Failure> {
     let offsets: Vec<_> = unit.names.iter().map(|(at, _)| *at).collect();
     let values = crate::units::value_names(&unit.wasm, &offsets);
     link_unit_with_hashed_names(caller, runtime, memory, &unit.data,
         hashed_names(borrowed_names(&unit.names)), None,
-        |offset| values.binary_search(&offset).is_ok(), Some(&unit.wasm), Some(record)).map(|(entry, _)| entry)
+        |offset| values.binary_search(&offset).is_ok(), Some(&unit.wasm), Some(record), registered).map(|(entry, _)| entry)
 }
 
 fn link_unit_module<T: crate::embedding::Host>(
@@ -2875,7 +3159,7 @@ fn link_unit_with_names<'a, T: crate::embedding::Host>(
     values: impl FnMut(u32) -> bool,
     wasm: Option<&[u8]>,
 ) -> std::result::Result<(wasmtime::Func, wasmtime::Instance), Failure> {
-    link_unit_with_hashed_names(caller, runtime, memory, data, hashed_names(names), Some(module), values, wasm, None)
+    link_unit_with_hashed_names(caller, runtime, memory, data, hashed_names(names), Some(module), values, wasm, None, None)
 }
 
 fn link_unit_with_hashed_names<'a, T: crate::embedding::Host>(
@@ -2885,14 +3169,15 @@ fn link_unit_with_hashed_names<'a, T: crate::embedding::Host>(
     data: &[u8],
     names: impl ExactSizeIterator<Item = (u32, &'a [u8], u32)> + Clone,
     module: Option<&wasmtime::Module>,
-    values: impl FnMut(u32) -> bool,
+    mut values: impl FnMut(u32) -> bool,
     wasm: Option<&[u8]>,
     root: Option<u32>,
+    registered: Option<&mut usize>,
 ) -> std::result::Result<(wasmtime::Func, wasmtime::Instance), Failure> {
     let convert = |error: wasmtime::Error| Failure::Trap(anyhow::anyhow!("{error:#}"));
     // A string a map interned under its own key cannot become canonical.
     let filter = global_i32(caller, runtime, RuntimeGlobal::InternedFilter)? as usize;
-    let checked = interned_hashed_names_with_values(memory.data(&*caller), filter, names.clone(), values);
+    let checked = interned_hashed_names_with_values(memory.data(&*caller), filter, names.clone(), &mut values);
     let filtered = match checked {
         Ok(names) => names,
         Err(name) => {
@@ -2900,12 +3185,29 @@ fn link_unit_with_hashed_names<'a, T: crate::embedding::Host>(
             return Err(Failure::Report(UNSUPPORTED));
         }
     };
+    // A reclaimable unit keeps names used only as string values unit-local,
+    // as the map-local case above does: a StaticString of one finds its
+    // canonical key by text (get_data_offset_static_str), and encoded literal
+    // keys among them are tagged below. Only names used as keys or bindings
+    // become canonical; a unit that makes none can give its data back.
+    let filtered = match registered {
+        Some(registered) => {
+            let all = filtered.is_none();
+            let kept: Vec<_> = filtered.unwrap_or_else(|| names.clone().collect()).into_iter()
+                .filter(|&(offset, _, _)| !values(offset)).collect();
+            *registered = kept.len();
+            // Nothing omitted: register as before, without tagging encoded keys.
+            if all && kept.len() == names.len() { None } else { Some(kept) }
+        }
+        None => filtered,
+    };
     let (data_start, end) = arena_bounds(caller, runtime)?;
     set_arena(caller, runtime, data_start + ((data.len() as u32 + 3) & !3), end)?;
     memory
         .write(&mut *caller, data_start as usize, data)
         .map_err(|error| Failure::Trap(error.into()))?;
-    if let (Some(kept), Some(wasm)) = (&filtered, wasm) {
+    // Encoded literal keys exist only in units with their custom section.
+    if let (Some(kept), Some(wasm)) = (&filtered, wasm) && has_custom_section(wasm, crate::units::DATA_LITERAL_KEYS) {
         // Names left map-local: their encoded literal keys take the
         // string-key fallback. Tagged in the store's copy only.
         let kept: std::collections::HashSet<u32> = kept.iter().map(|(offset, _, _)| *offset).collect();
@@ -3830,6 +4132,20 @@ fn read_names<T: crate::embedding::Host>(
 }
 
 /// The linked-unit name table's address and entry count.
+/// Just above the last registered canonical name: where the next one may be
+/// (`register_hashed_names` keeps the table in increasing offset order).
+fn name_floor<T: crate::embedding::Host>(
+    caller: &mut impl wasmtime::AsContextMut<Data = T>,
+    runtime: wasmtime::Instance,
+    memory: wasmtime::Memory,
+) -> Result<u32> {
+    let (table, count) = name_table(caller, runtime, memory)?;
+    if count == 0 { return Ok(0); }
+    let at = table as usize + 4 + (count as usize - 1) * 8;
+    let data = memory.data(&*caller);
+    Ok(read_u32(data, at)?.saturating_add(read_u32(data, at + 4)?).saturating_add(1))
+}
+
 fn name_table<T: crate::embedding::Host>(
     caller: &mut impl wasmtime::AsContextMut<Data = T>,
     runtime: wasmtime::Instance,
@@ -4157,7 +4473,7 @@ fn compiler(
                 && matches!(request.kind, DynamicKind::Eval | DynamicKind::DirectEval) =>
                 runtime.compile_native_lazy_eval(request),
             None => runtime.compile_dynamic(request).map(|unit| crate::units::CompiledLazyUnit {
-                unit, dependencies: Vec::new(), lazy_program: None, lazy_sites: Vec::new(), eval_root: None,
+                unit, dependencies: Vec::new(), lazy_program: None, lazy_sites: Vec::new(), eval_root: None, reclaimable: false,
             }),
         })
     })
@@ -4304,6 +4620,45 @@ mod tests {
             else { assert_eq!(totals.requests, 0, "interpreter-only bodies never compile"); }
             assert_eq!(super::global_i32(&mut store, runtime, RuntimeGlobal::Tier0Top).unwrap(), 0);
             assert_eq!(super::global_i32(&mut store, runtime, RuntimeGlobal::Tier0EvalActive).unwrap(), 0);
+        }
+    }
+
+    /// Released eval units give their data back (`regions`): for a pure
+    /// expression, a function declared and called, and string literals whose
+    /// result objects escape into a bounded window, and a direct eval that
+    /// reads its caller (the unit pipeline), the arena stops growing with the
+    /// number of distinct evals. Without reclamation, 3,000 more
+    /// evals of each shape keep 480-950 KB more.
+    #[test]
+    fn reclaimed_eval_data_keeps_the_arena_bounded() {
+        use crate::units::{Variant, testing};
+        let options = crate::JavascriptOptions::default();
+        let shapes = [
+            "var s = 0; for (var i = 0; i < COUNT; i++) s += (0, eval)('1 + ' + i); print(s);",
+            "var s = 0; for (var i = 0; i < COUNT; i++) s += (0, eval)('function f(a) { return a + ' + i + '; } f(1)'); print(s);",
+            "var s = 0; (function () { var loc = 1; for (var i = 0; i < COUNT; i++) s += eval('loc + ' + i); })(); print(s);",
+            "var s = 0, keep = []; for (var i = 0; i < COUNT; i++) { var o = (0, eval)('({ label: \"item' + i + '\", value: ' + i + ', tags: [\"a\", \"b' + i + '\"] })'); keep[i % 64] = o; s += o.value + o.label.length + o.tags[1].length; } print(s);",
+        ];
+        for shape in shapes {
+            let run = |count: usize| {
+                let source = shape.replace("COUNT", &count.to_string());
+                let artifact = crate::units::on_compiler_thread(|| {
+                    crate::units::runtime(Variant::Script, options)?.compile_lazy_program(
+                        &[&source, "__fsDrain();"], &crate::lazy::LazyOptions { tier_threshold: Some(u32::MAX), batch_bytes: 1, ..Default::default() })
+                }).unwrap();
+                RELEASE_MIN_WEIGHT.with(|cell| cell.set(Some(256 * 1024)));
+                let (mut store, runtime, result) = testing::start(options, &artifact.wasm, true);
+                RELEASE_MIN_WEIGHT.with(|cell| cell.set(None));
+                assert_eq!(result.unwrap(), 0, "{}", String::from_utf8_lossy(&store.data().stdout));
+                let (start, _) = super::arena_bounds(&mut store, runtime).unwrap();
+                let stats = store.data().ferroscript().dynamic.as_ref().unwrap().regions.stats;
+                (start, stats.reclaimed_bytes, String::from_utf8_lossy(&store.data().stdout).into_owned())
+            };
+            let (small, _, _) = run(1500);
+            let (large, reclaimed, output) = run(4500);
+            eprintln!("eval reclaim: arena {small} -> {large}, reclaimed {reclaimed}, {output}");
+            assert!(reclaimed > 0, "nothing reclaimed: {shape}");
+            assert!(large <= small + 128 * 1024, "eval data retained: {small} -> {large}: {shape}");
         }
     }
 
