@@ -2060,3 +2060,83 @@ script is unchanged: 25.18M against 25.17M instructions.
 Fault counts moved by up to 70 between two copies of the same build. That
 depends on the page-cache state of each copy of the binary: freshly copied
 binaries of both builds fault 1,050 and 1,049 times.
+
+## Start-up round 7: class definitions
+
+### What the page needed
+
+The warm page defines 1,345 classes, each from its own site and each once.
+A cache keyed by site does nothing for a site that runs once. In
+instructions per class, distinct sites (one class per site, as on the page,
+including first-execution emission) cost more than one site repeated:
+
+| Methods | Distinct sites | One site repeated |
+|---:|---:|---:|
+| 1 | 5,976 | 6,037 |
+| 5 | 18,429 | 13,202 |
+| 20 | 65,948 | 39,857 |
+
+### What changed
+
+- **The class constructor's `prototype` becomes read-only inside its compact
+  shape.** `fs_class_prototype_readonly` reconfigures the attribute in place.
+  Before, `fs_class_prototype_readonly` looked the record up with
+  `propertymap_get`, which turned the constructor's compact map into an
+  entries map for every class. The static members were then defined into
+  that entries map.
+- **The redefinition check of a class method no longer builds a key index
+  for every intermediate shape.** It used `fs_compact_slot`, which indexes a
+  shape of more than four keys on a filter hit. Every method gives the
+  prototype a new shape, so each shape got a table. Now the check uses the
+  absence filter, then any index that already exists, then a scan of the
+  keys (`fs_compact_slot_no_index`).
+
+### Results
+
+- **Warm page** (main `bf246208` with rounds 2–6): 164.9M → 151.4M
+  instructions (-8.1%), and peak RssAnon 20.9 → 17.4 MiB. The prototype
+  change is almost all of it: the variant without the scan gives 152.2M.
+- **Controls:** app-classes +0.04%, tooling-acorn unchanged.
+- **Class rows** (instructions per class, before → after):
+
+  | Methods | Mode | Distinct sites | One site repeated |
+  |---:|---|---:|---:|
+  | 1 | native | 4,978 → 5,077 | 4,972 → 5,067 |
+  | 1 | interpreter | 5,976 → 5,670 | 6,037 → 5,799 |
+  | 5 | native | 14,535 → 14,521 | 7,346 → 7,317 |
+  | 5 | interpreter | 18,429 → 18,009 | 13,202 → 12,851 |
+  | 20 | native | 53,326 → 52,975 | 15,874 → 15,559 |
+  | 20 | interpreter | 65,948 → 65,240 | 39,857 → 39,086 |
+
+  The tiered rows match the interpreter rows to within 15 instructions.
+
+### Tried and dropped
+
+**Pre-sizing the prototype's values array** from the count of declared
+methods (an intrinsic emitted after class set-up). It made no difference on
+the page (151.43M against 151.41M), and the extra dispatch cost the
+five-method row about 260 instructions.
+
+**Deferring each method's `name` string** was not done:
+
+- A unit name's interned id is an offset into the unit's data. Turning it
+  back into text needs that unit's name table: `offset_to_string` searches
+  the table of the unit current at the time of the call.
+- A function from one unit can be reflected while another unit is current,
+  so an id stored on the function would be read against the wrong table.
+  `fs_named_builtin` keeps lazy ids for runtime names only, for this reason.
+- A sound deferral would store the table as well as the offset. It would
+  also have to keep that unit's data alive for as long as the function
+  lives, which the dynamic-retention accounting does not model.
+- The measured gain is small anyway. Passing the name's length from the
+  emitter, so that the string needed no search, moved the page by under 0.1%
+  and the 20-method distinct-site row by 0.7%.
+
+### What remains
+
+What remains per class is mostly interpreter dispatch per method and lazy
+function creation, plus first-execution emission of each site, which belongs
+to the host. A bulk "define these methods" intrinsic driven by a static
+record per site would remove the per-method dispatch. Native code already
+has such a batch (src/tier0/class_methods.rs). Doing it for tier 0 means a
+new bytecode record format, which is outside this round.

@@ -63,3 +63,18 @@ console.log(new H().inheritedSetterTrap(), log.indexOf('setter ran'));
 delete Object.prototype.inheritedSetterTrap;
 class I { toString() { return 'I!'; } valueOf() { return 42; } }
 console.log(String(new I()), +new I(), describe(I.prototype, 'toString'));
+// The constructor's prototype property: non-writable, non-enumerable,
+// non-configurable, in an ordinary own-key order with the statics.
+class P { static s() {} m() {} }
+var pd = Object.getOwnPropertyDescriptor(P, 'prototype');
+console.log('prototype attrs', pd.writable, pd.enumerable, pd.configurable, Reflect.ownKeys(P).join());
+P.prototype = {};
+console.log('assignment ignored', Object.getPrototypeOf(new P()) === Object.getOwnPropertyDescriptor(P, 'prototype').value);
+try { (function () { 'use strict'; P.prototype = {}; })(); } catch (e) { console.log('strict assignment', e.name); }
+try { Object.defineProperty(P, 'prototype', { value: {} }); } catch (e) { console.log('redefine', e.name); }
+console.log('delete', delete P.prototype, typeof P.prototype);
+class Q extends P { static t() {} }
+var qd = Object.getOwnPropertyDescriptor(Q, 'prototype');
+console.log('derived prototype attrs', qd.writable, qd.enumerable, qd.configurable, Reflect.ownKeys(Q).join(), Object.getPrototypeOf(Q.prototype) === P.prototype);
+var BigProto = class { a1() {} a2() {} a3() {} a4() {} a5() {} a6() {} a7() {} a8() {} a9() {} a1() { return 'last'; } };
+console.log('many methods', Reflect.ownKeys(BigProto.prototype).join(), new BigProto().a1());
