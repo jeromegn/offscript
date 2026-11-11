@@ -1237,9 +1237,10 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
            local.get $first i32.const 1 i32.add table.get $fs_tier0_registers
            local.get $cell
            local.get $first table.get $fs_tier0_registers
+           local.get $pc i32.const 8 i32.add
            local.get $pc i32.load8_u offset=7 call $fs_field_cache_record
          end
-         local.get $pc i32.const 8 i32.add", check = crate::tier0::FIELD_RUN_CHECK, try_op = crate::tier0::FIELD_RUN_CHECK + 1),
+         local.get $pc i32.const 8 i32.add local.get $pc i32.load8_u offset=7 i32.const 2 i32.shl i32.add", check = crate::tier0::FIELD_RUN_CHECK, try_op = crate::tier0::FIELD_RUN_CHECK + 1),
     );
     let field_ops = handlers.len();
     debug_assert_eq!(field_ops, crate::tier0::FIELD_RUN_CHECK as usize);

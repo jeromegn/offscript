@@ -705,7 +705,7 @@ impl<'a> Emitter<'a, '_> {
     ///   register, count), which installs them in one step and jumps past
     ///   the run when the cache holds;
     /// - the stores, then FieldRunRecord (the cell's address, the shape
-    ///   register, count), which records the cache the first time.
+    ///   register, count, the names), which records the cache the first time.
     /// The cell's address is relocated like a jump target. All three take
     /// one shared handler that calls one helper with the pc and the window
     /// (src/tier0/runtime.rs): a call site in the loop costs stack on every
@@ -736,11 +736,21 @@ impl<'a> Emitter<'a, '_> {
         Some((end, cell, stores, first))
     }
 
-    fn field_run_end(&mut self, (end, cell, _, first): (usize, usize, usize, u16), count: usize) {
+    fn field_run_end(&mut self, (end, cell, _, first): (usize, usize, usize, u16), run: &'a [Statement<'a>]) {
+        let count = run.len();
         self.op(Op::FieldRunRecord);
         self.cell_address(cell);
         self.word(first + count as u16);
         self.body.code.push(count as u8);
+        // The names, for the record's proof.
+        for statement in run {
+            let Statement::ExpressionStatement(s) = statement else { unreachable!() };
+            let Expression::AssignmentExpression(a) = &s.expression else { unreachable!() };
+            let AssignmentTarget::StaticMemberExpression(member) = &a.left else { unreachable!() };
+            let index = self.name_index(member.property.name.as_str());
+            self.body.fixups.push(self.body.code.len() as u32);
+            self.body.code.extend(index.to_le_bytes());
+        }
         let after = self.body.code.len();
         self.patch(end, after);
         self.next = first;
@@ -3513,8 +3523,8 @@ fn emit_body_consuming<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>
             // and base class constructors, not methods or accessors.
             let constructible = scope_id.and_then(|id| fields.scopes.get(id.index()))
                 .and_then(|scope| fields.functions.get(scope.function as usize))
-                .is_some_and(|function| matches!(function.kind, crate::function_catalog::Kind::Function | crate::function_catalog::Kind::BaseConstructor));
-            let (run_start, run_length) = if constructible && consumed.is_none() && !script && !arrow && suspension == 0 && constructor != 2 && !completion {
+                .is_some_and(|function| matches!(function.kind, crate::function_catalog::Kind::Function | crate::function_catalog::Kind::BaseConstructor | crate::function_catalog::Kind::DerivedConstructor));
+            let (run_start, run_length) = if constructible && consumed.is_none() && !script && !arrow && suspension == 0 && !completion {
                 jawsm::oxc::field_run(statements, params)
             } else { (0, 0) };
             let mut run = None;
@@ -3538,7 +3548,7 @@ fn emit_body_consuming<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>
                     consumed(Some(statement), &emitter.body);
                 }
                 if run_length > 0 && index + 1 == run_start + run_length {
-                    if let Some(run) = run.take() { emitter.field_run_end(run, run_length); }
+                    if let Some(run) = run.take() { emitter.field_run_end(run, &statements[run_start..run_start + run_length]); }
                 }
             }
             emitter.end_resources(resources)?;
