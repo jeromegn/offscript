@@ -49,8 +49,10 @@ pub(crate) const BOXED_HOLE_TEST: &str = "block $fs_boxed_hole (param anyref) (r
 /// and the Float64Array cases of `fs_typedarray_get_f64`/`_set_f64` (8-byte
 /// storage, and SharedArrayBuffers, whose fixed-length views stay in
 /// bounds), so the runtime's unhinted element paths call these directly.
-/// Anything else, including detached, length-tracking and out-of-range
-/// accesses, takes the general function, which they call unchanged.
+/// Anything else goes to `fs_typedarray_get_f64_other`/`_set_f64_other`:
+/// multi-byte views of byte storage, then external storage (ExternalBytes),
+/// and for the rest, including detached, length-tracking and out-of-range
+/// accesses, the general function, unchanged.
 fn element_paths(module: &mut WatModule) -> Result<()> {
     let view = T::r#ref("$Uint8ArrayRecord");
     let locals = [
@@ -62,6 +64,7 @@ fn element_paths(module: &mut WatModule) -> Result<()> {
         ("$word", T::I32),
         ("$storage", T::Anyref),
         ("$bytes", T::ref_null("$ArrayBufferBytes")),
+        ("$bits", T::I64),
     ];
     // Shared prefix: flags, an exact signed-i32 index, an ArrayBufferRecord's
     // storage, and the view's offset and length. Every storage path bounds the
@@ -111,6 +114,106 @@ fn element_paths(module: &mut WatModule) -> Result<()> {
     };
     let get_words = words("array.get $I64Array f64.reinterpret_i64 return");
     let set_words = words("local.get $value i64.reinterpret_f64 array.set $I64Array return");
+    // Storage over another module's memory (ExternalBytes,
+    // docs/typedarray-storage.md), tested after every runtime-owned storage:
+    // one call_indirect into the memory's accessor block (load at `base`,
+    // store at `base + 1`). Such a buffer is fixed-length and attached while
+    // its storage is ExternalBytes (detaching replaces the storage), and the
+    // fixed view's extent was checked against its length on construction, so
+    // the element bound is the only check. Kinds as in the linear block.
+    let external = |byte: &str, word: &str, wide: &str, half: &str| {
+        format!(
+            "(block $fs_external (result (ref $ExternalBytes))
+          local.get $storage br_on_cast $fs_external anyref (ref $ExternalBytes)
+          drop br $fs_slow)
+        struct.get $ExternalBytes $base local.set $base
+        local.get $flags i32.const 776 i32.and br_if $fs_slow
+        local.get $flags i32.const 2032 i32.and i32.eqz
+        if
+          local.get $i local.get $length i32.ge_u br_if $fs_slow
+          local.get $offset local.get $i i32.add i32.const 1 {byte}
+        end
+        local.get $flags i32.const 96 i32.and
+        if
+          local.get $i local.get $length i32.const 2 i32.shr_u i32.ge_u br_if $fs_slow
+          local.get $offset local.get $i i32.const 2 i32.shl i32.add i32.const 4 {word}
+        end
+        local.get $flags i32.const 128 i32.and
+        if
+          local.get $i local.get $length i32.const 3 i32.shr_u i32.ge_u br_if $fs_slow
+          local.get $offset local.get $i i32.const 3 i32.shl i32.add i32.const 8 {wide}
+        end
+        local.get $i local.get $length i32.const 1 i32.shr_u i32.ge_u br_if $fs_slow
+        local.get $offset local.get $i i32.const 1 i32.shl i32.add i32.const 2 {half}"
+        )
+    };
+    let load = "local.get $base call_indirect $fs_external_table (type $ExternalLoad)";
+    let get_external = external(
+        &format!("{load} i32.wrap_i64 local.set $word
+          local.get $flags i32.const 2 i32.and
+          if local.get $word i32.const 24 i32.shl i32.const 24 i32.shr_s f64.convert_i32_s return end
+          local.get $word f64.convert_i32_u return"),
+        &format!("{load} i32.wrap_i64 local.set $word {WORD_NUMBER}"),
+        &format!("{load} f64.reinterpret_i64 return"),
+        // Two-byte kinds, binary16 included.
+        &format!("{load} local.get $flags call $fs_typedarray_bits_number return"),
+    );
+    let store = "local.get $base i32.const 1 i32.add call_indirect $fs_external_table (type $ExternalStore) return";
+    let (integer_bits, byte_bits, word_bits) = store_number_bits();
+    let set_external = external(
+        &format!("{byte_bits} i64.extend_i32_u {store}"),
+        &format!("{word_bits} i64.extend_i32_u {store}"),
+        &format!("local.get $value i64.reinterpret_f64 {store}"),
+        &format!("local.get $flags i32.const 1024 i32.and
+          if (result i64) local.get $value local.get $flags call $fs_typedarray_number_bits
+          else {integer_bits} i64.extend_i32_u end {store}"),
+    );
+    // Multi-byte views of byte storage (a `new ArrayBuffer` below the linear
+    // threshold, read through another kind): the element's bytes, little
+    // endian. View offsets are element-aligned and the caller checked the
+    // view's extent against the bytes. Kinds as in the linear block.
+    let byte_at = |k: u32| format!("local.get $bytes local.get $base{} array.get_u $ArrayBufferBytes", if k == 0 { String::new() } else { format!(" i32.const {k} i32.add") });
+    let word_at = |first: u32| format!("{} {} i32.const 8 i32.shl i32.or {} i32.const 16 i32.shl i32.or {} i32.const 24 i32.shl i32.or",
+        byte_at(first), byte_at(first + 1), byte_at(first + 2), byte_at(first + 3));
+    let put_at = |k: u32, value: &str| format!("local.get $bytes local.get $base{} {value} array.set $ArrayBufferBytes",
+        if k == 0 { String::new() } else { format!(" i32.const {k} i32.add") });
+    let wide_bytes = |four: &str, eight: &str, two: &str| format!(
+        "local.get $flags i32.const 776 i32.and br_if $fs_slow
+          local.get $flags i32.const 96 i32.and
+          if
+            local.get $i local.get $length i32.const 2 i32.shr_u i32.ge_u br_if $fs_slow
+            local.get $offset local.get $i i32.const 2 i32.shl i32.add local.set $base
+            {four}
+          end
+          local.get $flags i32.const 128 i32.and
+          if
+            local.get $i local.get $length i32.const 3 i32.shr_u i32.ge_u br_if $fs_slow
+            local.get $offset local.get $i i32.const 3 i32.shl i32.add local.set $base
+            {eight}
+          end
+          local.get $i local.get $length i32.const 1 i32.shr_u i32.ge_u br_if $fs_slow
+          local.get $offset local.get $i i32.const 1 i32.shl i32.add local.set $base
+          {two}");
+    let get_bytes_wide = wide_bytes(
+        &format!("{} local.set $word {WORD_NUMBER}", word_at(0)),
+        &format!("{} i64.extend_i32_u {} i64.extend_i32_u i64.const 32 i64.shl i64.or f64.reinterpret_i64 return", word_at(0), word_at(4)),
+        &format!("{} {} i32.const 8 i32.shl i32.or local.set $word
+            local.get $flags i32.const 1024 i32.and
+            if local.get $word i64.extend_i32_u local.get $flags call $fs_typedarray_bits_number return end
+            local.get $flags i32.const 2 i32.and
+            if local.get $word i32.const 16 i32.shl i32.const 16 i32.shr_s f64.convert_i32_s return end
+            local.get $word f64.convert_i32_u return", byte_at(0), byte_at(1)),
+    );
+    let word_put = |first: u32| (0..4).map(|k| put_at(first + k, &format!("local.get $word{}", if k == 0 { String::new() } else { format!(" i32.const {} i32.shr_u", 8 * k) }))).collect::<Vec<_>>().join(" ");
+    let set_bytes_wide = wide_bytes(
+        &format!("{word_bits} local.set $word {} return", word_put(0)),
+        &format!("local.get $value i64.reinterpret_f64 local.tee $bits i32.wrap_i64 local.set $word {}
+            local.get $bits i64.const 32 i64.shr_u i32.wrap_i64 local.set $word {} return", word_put(0), word_put(4)),
+        &format!("local.get $flags i32.const 1024 i32.and
+            if (result i32) local.get $value local.get $flags call $fs_typedarray_number_bits i32.wrap_i64
+            else {integer_bits} end local.set $word
+            {} {} return", put_at(0, "local.get $word"), put_at(1, "local.get $word i32.const 8 i32.shr_u")),
+    );
     // Construction bounds offset + byte_length by an i32-sized buffer.
     // That immutable extent cannot wrap, even after a resizable buffer shrinks.
     // Validate the entire fixed view with one unsigned end check; the element
@@ -171,14 +274,13 @@ fn element_paths(module: &mut WatModule) -> Result<()> {
         end
         local.get $bytes local.get $base array.get_u $ArrayBufferBytes f64.convert_i32_u return
         end
-        local.get $view local.get $index call $fs_typedarray_get_f64_slow"
+        local.get $view local.get $index call $fs_typedarray_get_f64_other"
     );
     // The storage branches already establish the element width. Keep the
     // integer conversion independent of flags so its uncommon fallback cannot
     // inline float/clamped/binary16 handling into every integer store.
     // Below 2^63, truncation preserves the low bits; the general conversion
     // handles NaN, infinities and larger magnitudes with the original modulo.
-    let (integer_bits, byte_bits, word_bits) = store_number_bits();
     let set = format!(
         "block $fs_slow
         {set_prefix}
@@ -223,7 +325,7 @@ fn element_paths(module: &mut WatModule) -> Result<()> {
         local.get $bytes local.get $offset local.get $i i32.add
         {byte_bits} array.set $ArrayBufferBytes return
         end
-        local.get $view local.get $index local.get $value call $fs_typedarray_set_f64_slow"
+        local.get $view local.get $index local.get $value call $fs_typedarray_set_f64_other"
     );
     for (name, store, body) in [("fs_typedarray_get_f64_fast", false, get), ("fs_typedarray_set_f64_fast", true, set)] {
         let mut function = tarnik_ast::WatFunction::new(name);
@@ -243,6 +345,53 @@ fn element_paths(module: &mut WatModule) -> Result<()> {
             .with_context(|| format!("missing typed-array stub {name}"))?;
         anyhow::ensure!(stub.params.len() == function.params.len(), "typed-array stub {name} changed");
         stub.replace(function);
+    }
+    // The storages the fast paths test last, out of line: multi-byte views of
+    // byte storage, then external storage. Every access the fast path does
+    // not complete comes here before the general function, so the fast
+    // functions keep their code and their saved registers (in line, or with
+    // a separate exit to this function, they saved two or three more
+    // registers on every call). Shared and length-tracking views, inexact
+    // indices and other storages go on to the general function.
+    let other = |body: &str, bytes_wide: &str, external: &str, slow: &str| format!(
+        "block $fs_slow
+        local.get $index i32.trunc_sat_f64_s local.tee $i f64.convert_i32_s local.get $index f64.ne br_if $fs_slow
+        local.get $view struct.get $Uint8ArrayRecord $length_tracking i32.const 1 i32.and br_if $fs_slow
+        local.get $view struct.get $Uint8ArrayRecord $owner br_on_null $fs_slow
+        struct.get $ArrayBufferRecord $storage local.set $storage
+        local.get $view struct.get $Uint8ArrayRecord $length_tracking local.set $flags
+        local.get $view struct.get $Uint8ArrayRecord $byte_offset local.set $offset
+        local.get $view struct.get $Uint8ArrayRecord $byte_length local.set $length
+        (block $fs_bytes_wide
+          (block $fs_bytes (result (ref $ArrayBufferBytes))
+            local.get $storage br_on_cast $fs_bytes anyref (ref $ArrayBufferBytes)
+            drop br $fs_bytes_wide)
+          local.tee $bytes array.len local.set $base
+          local.get $offset local.get $length i32.add local.get $base i32.gt_u br_if $fs_slow
+          local.get $flags i32.const 2032 i32.and i32.eqz br_if $fs_slow
+          {bytes_wide})
+        {external}
+        end
+        {body} {slow}");
+    let get_other = other("local.get $view local.get $index", &get_bytes_wide, &get_external, "return_call $fs_typedarray_get_f64_slow");
+    let set_other = other("local.get $view local.get $index local.get $value", &set_bytes_wide, &set_external, "return_call $fs_typedarray_set_f64_slow");
+    for (name, store, body) in [("fs_typedarray_get_f64_other", false, get_other), ("fs_typedarray_set_f64_other", true, set_other)] {
+        let mut function = tarnik_ast::WatFunction::new(name);
+        function.add_param("$view", &view);
+        function.add_param("$index", &T::F64);
+        if store {
+            function.add_param("$value", &T::F64);
+        } else {
+            function.add_result(T::F64);
+        }
+        for (local, ty) in &locals {
+            function.add_local_exact(*local, ty.clone());
+        }
+        function.add_instruction(W::Identifier(crate::allocator::flat_body(&body)));
+        match module.get_function_mut(name) {
+            Some(existing) => existing.replace(function),
+            None => { module.add_function(function); }
+        }
     }
     // Ordinary numeric Array stores use the same exact signed index check as
     // split reads. Validate against the live length before the populated-cell

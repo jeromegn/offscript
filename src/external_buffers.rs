@@ -318,9 +318,55 @@ function exercise(buffer) {
   var r1 = new Uint8Array(buffer, 6100, 8).setFromBase64('AQIDBAUGBwg='); out.push('setFromBase64 ' + r1.read + ' ' + r1.written + ' ' + text(new Uint8Array(buffer, 6096, 16)));
   var r2 = new Uint8Array(buffer, 6200, 4).setFromHex('deadbeefcafe'); out.push('setFromHex ' + r2.read + ' ' + r2.written + ' ' + text(new Uint8Array(buffer, 6196, 12)));
   try { new Uint8Array(buffer, 6300, 4).setFromHex('zz'); } catch (e) { out.push('setFromHex error ' + e.name); }
+  // Element paths: each kind's first and last element of an offset view,
+  // out of range and inexact indices, in reads that feed arithmetic, plain
+  // reads and stores (ToInt, clamping, binary16, float and BigInt
+  // conversions), and DataView range errors.
+  kinds.forEach(function (K, k) {
+    var v = new K(buffer, 1024 + 64 * k, 5), last = v.length - 1, seen = [];
+    var values = big(K) ? [-1n, 2n ** 63n + 3n, 2n ** 64n - 1n, 77n] : [-1.5, 300.7, 1e10, -0, NaN, 65504.6, 2.5, -129, 4294967297.5, 1 / 3];
+    for (var pass = 0; pass < 2; pass++) {
+      seen.push(readAt(v, 0), readAt(v, last), readAt(v, last + 1), readAt(v, -1), readAt(v, 1.5), readAt(v, '0'));
+      if (!big(K)) seen.push(arithmeticAt(v, 0), arithmeticAt(v, last), arithmeticAt(v, last + 1));
+      values.forEach(function (x) { writeAt(v, 0, x); writeAt(v, last, x); seen.push(readAt(v, 0), readAt(v, last)); });
+      writeAt(v, last + 1, values[0]); writeAt(v, -1, values[0]); writeAt(v, 0.5, values[0]);
+      seen.push((last + 1) in v, v[last + 1], Object.keys(v).length);
+    }
+    out.push(K.name + ' elements ' + seen.map(String).join(','));
+  });
+  var data = new DataView(buffer, 7001, 40), errors = [];
+  [0, 1, 4, 7].forEach(function (j) {
+    data.setUint32(j, 0x01020304 + j); data.setFloat64(j + 8, -j - 0.5, true); data.setInt16(j + 20, -2 - j, false);
+    errors.push(data.getUint32(j), data.getUint32(j, true), data.getFloat64(j + 8, true), data.getFloat64(j + 8),
+      data.getInt16(j + 20), data.getInt16(j + 20, true), data.getUint8(j + 20), data.getFloat32(j, true), data.getFloat16(j + 2));
+  });
+  [37, 40, -1, 1.5].forEach(function (j) {
+    try { errors.push(data.getInt32(j)); } catch (e) { errors.push(e.name); }
+    try { data.setFloat64(j, 1); errors.push('stored'); } catch (e) { errors.push(e.name); }
+  });
+  out.push('dataview elements ' + errors.join(','));
   // Every byte, as a checksum.
   var sum = 0; for (i = 0; i < 8192; i++) sum = (sum * 31 + u8[i]) >>> 0; out.push('checksum ' + sum);
   return out;
+}
+function readAt(v, j) { return v[j]; }
+function arithmeticAt(v, j) { return v[j] * 2 + 1; }
+function writeAt(v, j, x) { v[j] = x; }
+// Views kept across the host's detach, and the same over an ordinary
+// buffer that the test transfers (detaches) at that point.
+function views(buffer) {
+  return { typed: kinds.map(function (K) { return new K(buffer, 64, 2); }), data: new DataView(buffer, 64, 16) };
+}
+function afterDetach(kept) {
+  var out = kept.typed.map(function (v) {
+    var before = v[0], small = big(v.constructor) ? 1n : 1;
+    v[0] = small;
+    var line = v.constructor.name + ' ' + before + ' ' + v[0] + ' ' + v.length + ' ' + (0 in v) + ' ' + Object.keys(v).length;
+    return big(v.constructor) ? line : line + ' ' + arithmeticAt(v, 0);
+  });
+  try { kept.data.getInt8(0); out.push('getInt8'); } catch (e) { out.push('getInt8 ' + e.name); }
+  try { kept.data.setFloat64(0, 1); out.push('setFloat64'); } catch (e) { out.push('setFloat64 ' + e.name); }
+  return out.join('; ');
 }
 var external = exercise(externalBuffer), ordinary = exercise(new ArrayBuffer(externalBuffer.byteLength));
 var differences = 0;
@@ -331,11 +377,15 @@ console.log('compared ' + external.length + ' differences ' + differences);
 try { externalBuffer.transfer(); console.log('transfer succeeded'); } catch (e) { console.log('transfer ' + e.name); }
 console.log('first ' + text(new Uint8Array(externalBuffer, 0, 8)));
 globalThis.keptView = new Uint8Array(externalBuffer, 16, 8);
+globalThis.keptViews = views(externalBuffer);
+globalThis.ordinaryBuffer = new ArrayBuffer(128);
+globalThis.ordinaryViews = views(ordinaryBuffer);
 "#;
 
     /// A read or write loop over a view (instructions per element are
     /// measured from outside, N passes against none):
-    /// FERROSCRIPT_PROBE=external|ordinary,Uint8Array|Float64Array,read|write,N.
+    /// FERROSCRIPT_PROBE=external|ordinary,Uint8Array|Float64Array,read|write,N,
+    /// or external|ordinary,DataView,getle|getbe|setle|setbe,N.
     #[test]
     #[ignore = "measurement probe; set FERROSCRIPT_PROBE"]
     fn external_buffer_loop_probe() {
@@ -343,10 +393,19 @@ globalThis.keptView = new Uint8Array(externalBuffer, 16, 8);
         let [target, kind, operation, passes] = probe.split(',').collect::<Vec<_>>()[..] else { panic!("{probe}") };
         // The loop is in the first script, compiled as `run` compiles it.
         let body = if operation == "read" { "sum += v[i];" } else { "v[i] = i;" };
+        // A DataView reads and writes 32-bit words in either byte order
+        // (operation get|set, then le|be).
+        let (body, count) = match operation {
+            "getle" => ("sum += v.getUint32(i << 2, true);", "(v.byteLength >> 2)"),
+            "getbe" => ("sum += v.getUint32(i << 2);", "(v.byteLength >> 2)"),
+            "setle" => ("v.setUint32(i << 2, i, true);", "(v.byteLength >> 2)"),
+            "setbe" => ("v.setUint32(i << 2, i);", "(v.byteLength >> 2)"),
+            _ => (body, "v.length"),
+        };
         let mut fixture = Fixture::with_initial(&format!("globalThis.probe = function (buffer, passes) {{\
-            var v = new {kind}(buffer), sum = 0;\
-            for (var pass = 0; pass < passes; pass++) for (var i = 0; i < v.length; i++) {body}\
-            return v.length * passes + ' ' + sum; }};"));
+            var v = new {kind}(buffer), sum = 0, n = {count};\
+            for (var pass = 0; pass < passes; pass++) for (var i = 0; i < {count}; i++) {body}\
+            return n * passes + ' ' + sum; }};"));
         let buffer = fixture.buffer();
         fixture.deliver("externalBuffer", buffer);
         let buffer = if target == "external" { "externalBuffer" } else { "new ArrayBuffer(externalBuffer.byteLength)" };
@@ -361,7 +420,7 @@ globalThis.keptView = new Uint8Array(externalBuffer, 16, 8);
         fixture.deliver("externalBuffer", buffer);
         let output = fixture.run(DIFFERENTIAL);
         assert!(output.contains("differences 0"), "{output}");
-        assert!(output.contains("compared 97 "), "{output}");
+        assert!(output.contains("compared 110 "), "{output}");
         assert!(output.contains("transfer TypeError"), "{output}");
         // The buffer is the memory: the host sees what the script wrote.
         let first: Vec<String> = fixture.memory_bytes(0..8).iter().map(u8::to_string).collect();
@@ -375,6 +434,13 @@ globalThis.keptView = new Uint8Array(externalBuffer, 16, 8);
         let output = fixture.run("console.log('detached ' + externalBuffer.byteLength + ' ' + keptView.length + ' ' + keptView[0]);\
             try { new DataView(externalBuffer); } catch (e) { console.log('dataview ' + e.name); }");
         assert_eq!(output, "detached 0 0 undefined\ndataview TypeError\n");
+        // Every element path and the DataView accessors on views of the
+        // detached buffer, as on views of a detached ordinary buffer.
+        let output = fixture.run("ordinaryBuffer.transfer();\
+            var external = afterDetach(keptViews), ordinary = afterDetach(ordinaryViews);\
+            console.log(external === ordinary ? 'same ' + external : 'external ' + external + '\\nordinary ' + ordinary);");
+        assert!(output.starts_with("same Int8Array undefined undefined 0 false 0 NaN;"), "{output}");
+        assert!(output.contains("; getInt8 TypeError; setFloat64 TypeError"), "{output}");
         let grown = fixture.buffer();
         fixture.deliver("externalBuffer", grown);
         let output = fixture.run("var grown = new Uint8Array(externalBuffer); console.log('grown ' + externalBuffer.byteLength + ' ' + grown[16] + ' ' + grown[131071]);\

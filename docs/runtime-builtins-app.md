@@ -2140,3 +2140,100 @@ to the host. A bulk "define these methods" intrinsic driven by a static
 record per site would remove the per-method dispatch. Native code already
 has such a batch (src/tier0/class_methods.rs). Doing it for tier 0 means a
 new bytecode record format, which is outside this round.
+
+## External buffers: element and DataView fast paths
+
+Views over another module's memory (`ExternalBytes`, docs/typedarray-storage.md)
+used to take the general element path: about 1,300 instructions per element
+in the library probe, against about 840 for an ordinary Uint8Array.
+
+### What changed
+
+- **Element reads and writes.** `fs_typedarray_get_f64_fast` and
+  `_set_f64_fast` now call `fs_typedarray_get_f64_other` / `_set_f64_other`
+  where they called the general function. That function tests multi-byte
+  views of byte storage first, then external storage: one `call_indirect`
+  into the memory's accessor block, with the kind's conversion in line. The
+  rest goes to the general function, as before.
+- **Why out of line.** In line, or as a separate exit with its own call, the
+  external case made the fast functions save two or three more registers on
+  every call: an ordinary Uint8Array loop got 6 to 12 instructions slower per
+  element. Calling the new function at the existing slow-path exit keeps the
+  fast functions' machine code as it was.
+- **DataView.** `fs_dataview_get_other` / `_set_other` handle linear storage
+  (large buffers) and external storage with one load or store, plus a byte
+  swap for big-endian accesses. They run after the byte-storage direct
+  functions decline, called from the call-site intrinsics and the DataView
+  built-ins. The direct functions are unchanged: making them test the extra
+  storages cost ordinary DataView loops 3 to 13 instructions (one more
+  saved register).
+- The general integer DataView paths make one external call instead of one
+  per byte.
+
+### Measured
+
+Instructions per element.
+
+**Library probe** (a script unit; `i < v.length` in the loop):
+
+| Row | Before | After |
+|---|---|---|
+| external, typed arrays, read and write | 1,261–1,316 | 913–957 |
+| ordinary Uint8Array, read / write | 837 / 833 | 838 / 834 |
+| ordinary Int16, Int32, Float32, Float64 | 1,062–1,096 | 906–957 |
+| external DataView `getUint32`/`setUint32` | 3,343–3,548 | 2,551–2,607 |
+| ordinary DataView | 2,275–2,378 | 2,276–2,380 |
+
+**Native `run`, ordinary 64 KiB buffer, length hoisted:**
+
+| Row | Before | After |
+|---|---|---|
+| Uint8Array read / write | 207 / 182 | 207 / 182 |
+| Int16Array read / write | 397 / 407 | 279 / 251 |
+| Int32Array read / write | 425 / 432 | 299 / 269 |
+| Float32Array read / write | 416 / 416 | 298 / 261 |
+| Float64Array read / write | 436 / 433 | 325 / 284 |
+| DataView (four rows) | 578–692 | 578–695 |
+| DataView over a 4 MiB buffer, `getUint32` LE | 1,166 | 762 |
+| DataView over a 4 MiB buffer, `setUint32` BE | 1,141 | 706 |
+
+**Interpreter, ordinary buffer** (tier threshold inf):
+
+| Row | Before | After |
+|---|---|---|
+| Uint8Array read / write | 761 / 728 | unchanged |
+| Int16Array read / write | 951 / 953 | 833 / 797 |
+| Float64Array read / write | 990 / 979 | 879 / 830 |
+
+**Workload:** app-typedarray 4,499.4M → 4,498.5M.
+
+Multi-byte views of a small `new ArrayBuffer` (below the linear threshold,
+256 KiB) used to go to the general path as well. They are the ordinary rows
+that improve.
+
+An external access stays 50–100 instructions above an ordinary one:
+
+- the fast path's failed casts;
+- the call to the out-of-line function and its checks;
+- the accessor's width tests.
+
+A per-site or per-view cache of the block's base would not remove any of
+these. The base is one field read after the storage cast, which every access
+needs anyway.
+
+### The 640–840 instructions per element of an ordinary loop
+
+This is not caused by top-level code. Native, the same loop measures:
+
+| Loop | Per element |
+|---|---|
+| in a function (as the probe has it) | 639 |
+| at top level | 875 |
+| `v.length` hoisted | 207 |
+| `v.length` in the condition, no element read | 462 |
+
+Most of the cost is the `v.length` read in the loop condition. A typed
+array's `length` read has no fast case: it reaches
+`fs_read_named_property_miss` and the intrinsic getter, and its result is
+compared boxed. The element read itself is about 18 instructions; the rest
+is the generic element dispatch and the addition.
