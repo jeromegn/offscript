@@ -3659,6 +3659,7 @@ fn link_script_unit_with_lazy<T: crate::embedding::Host>(
         let table_length = runtime.get_table(&mut *store, "table/fs_js_code_table").map_or(0, |table| table.size(&*store) as u32);
         return link_independent_script(store, runtime, memory, data_start, table_length, unit, module, lazy, None);
     }
+    ensure!(lazy.is_none_or(|(lazy, _)| lazy.placed.is_none()), "a unit placed from its file must be position independent");
     let (runtime, memory, names_digest, data_start, table_length) = link_state(store)?;
     ensure!(
         data_start == unit.data_start && table_length == unit.table_length && names_digest == unit.names_digest,
@@ -3734,11 +3735,15 @@ fn link_independent_script<T:crate::embedding::Host>(
 )->Result<wasmtime::Func> {
     use wasmtime::{Extern,Global,GlobalType,Mutability,Val,ValType};
     let names_phase = crate::timings::phase("script link: names");
+    // A unit restored from its cache file leaves its data there (`Placed`):
+    // it goes from the file straight into linear memory below.
+    let placed = lazy.and_then(|(lazy, _)| lazy.placed.as_ref());
+    let data_len = placed.map_or(unit.data.len(), |placed| placed.len);
     // Reuse the runtime's unused arena tail when the entire relocated unit
     // fits. The arena bump pointer includes run-time name allocations, so no
     // live data is overwritten. Otherwise retain the fresh-page placement.
     let key_table=module.imports().any(|import|import.module()=="ferroscript:unit" && import.name()=="fs_unit_key_table");
-    let aligned_bytes=unit.data.len().checked_add(3).context("unit data size overflow")? & !3;
+    let aligned_bytes=data_len.checked_add(3).context("unit data size overflow")? & !3;
     let key_bytes=if key_table {unit.names.len().checked_mul(4).context("unit key table size overflow")?} else {0};
     let bytes=aligned_bytes.checked_add(key_bytes).context("unit data size overflow")?;
     let (arena_start,arena_end)=arena_bounds(store,runtime)?;
@@ -3764,7 +3769,7 @@ fn link_independent_script<T:crate::embedding::Host>(
     let mut keys:Vec<u32>=if key_table {Vec::with_capacity(unit.names.len())} else {Vec::new()};
     for (offset,text) in &unit.names {
         let relative=offset.checked_sub(unit.data_start).context("unit name precedes data")?;
-        ensure!((relative as usize).checked_add(text.len()).is_some_and(|end|end<=unit.data.len()),"unit name outside data");
+        ensure!((relative as usize).checked_add(text.len()).is_some_and(|end|end<=data_len),"unit name outside data");
         let physical=data_start.checked_add(relative).context("unit data address overflow")?;
         let hash = fallback.is_none().then(|| name_hash(text));
         let resolved=match &fallback { Some(names) => names.get(text.as_slice()).copied(), None => existing.find(text,hash.unwrap())? }.unwrap_or(physical);
@@ -3783,7 +3788,7 @@ fn link_independent_script<T:crate::embedding::Host>(
     let names_end = addresses.last().map_or(0, |(offset, _, length)| u64::from(*offset) + u64::from(*length));
     let address=|virtual_address:u32|->Result<u32>{
         let relative=virtual_address.checked_sub(unit.data_start).context("relocation precedes unit data")?;
-        ensure!((relative as usize)<unit.data.len(),"relocation outside unit data");
+        ensure!((relative as usize)<data_len,"relocation outside unit data");
         if u64::from(virtual_address) < names_end {
             let upper = addresses.partition_point(|(offset,_,_)| *offset <= virtual_address);
             if upper != 0 {
@@ -3812,7 +3817,7 @@ fn link_independent_script<T:crate::embedding::Host>(
         }
     }
     // After the unit's data, within the selected arena or fresh pages.
-    let data_end=data_start.checked_add(u32::try_from(unit.data.len())?).and_then(|end|end.checked_add(3)).context("unit data overflow")? & !3;
+    let data_end=data_start.checked_add(u32::try_from(data_len)?).and_then(|end|end.checked_add(3)).context("unit data overflow")? & !3;
     let table_end=data_end.checked_add(u32::try_from(keys.len()*4)?).context("unit key table overflow")?;
     drop(names_phase);
     let imports_phase = crate::timings::phase("script link: imports");
@@ -3836,7 +3841,7 @@ fn link_independent_script<T:crate::embedding::Host>(
     })?;
     drop(imports_phase);
     let bound = lazy.map(|(lazy, base)| lazy.program.bind(base, |key| {
-        if key >= 0 && key as u32 >= unit.data_start && (key as u64) < u64::from(unit.data_start) + unit.data.len() as u64 { Ok(i32::try_from(address(key as u32)?)?) } else { Ok(key) }
+        if key >= 0 && key as u32 >= unit.data_start && (key as u64) < u64::from(unit.data_start) + data_len as u64 { Ok(i32::try_from(address(key as u32)?)?) } else { Ok(key) }
     })).transpose()?;
     let data_phase = crate::timings::phase("script link: data and registration");
     let end=if packed.is_some() {arena_end} else {
@@ -3845,7 +3850,15 @@ fn link_independent_script<T:crate::embedding::Host>(
         memory.grow(&mut *store,pages).map_err(|e|anyhow::anyhow!("{e:#}"))?;
         end
     };
-    memory.write(&mut *store,data_start as usize,&unit.data)?;
+    match placed {
+        // SAFETY: cache entries are replaced by rename, never written in
+        // place (runtime_cache::FileStore); `intact` catches a truncation.
+        Some(placed) => {
+            unsafe { crate::placed_data::place(&mut *store, memory, data_start as usize, &placed.file, placed.data_at, placed.len)? };
+            crate::placed_data::intact(&mut *store, memory)?;
+        }
+        None => memory.write(&mut *store,data_start as usize,&unit.data)?,
+    }
     if key_table {
         let table=memory.data_mut(&mut *store).get_mut(data_end as usize..table_end as usize).context("unit key table out of bounds")?;
         for (word,key) in table.chunks_exact_mut(4).zip(&keys) {word.copy_from_slice(&key.to_le_bytes());}
@@ -3853,7 +3866,7 @@ fn link_independent_script<T:crate::embedding::Host>(
     if let Some((lazy, base)) = lazy {
         lazy_script::patch_sites(store, memory, data_start, lazy, base)?;
         if let Some(tier0) = &lazy.tier0 {
-            tier0.relocate(&unit.wasm, &mut memory.data_mut(&mut *store)[data_start as usize..data_start as usize + unit.data.len()], unit.data_start, unit.table_length, table_length, base, address)?;
+            tier0.relocate(&unit.wasm, &mut memory.data_mut(&mut *store)[data_start as usize..data_start as usize + data_len], unit.data_start, unit.table_length, table_length, base, address)?;
         }
     }
     set_arena(store,runtime,table_end,end)?;
