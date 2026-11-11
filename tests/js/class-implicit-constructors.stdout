@@ -1,0 +1,5 @@
+41400 41400 6000
+Forward a,b,rest,target a,b,rest,target,c x,y,z,w
+TypeError
+static ok
+0 0 0 Forward
