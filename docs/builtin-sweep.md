@@ -196,3 +196,53 @@ Instructions per operation, round 10's head (`1c36ab52`) to round 11:
 | `array.from-set` | 5268 | 3873 | 608 | 8925 |
 | `set.spread-8` | 3363 | 2485 | 363 | 7478 |
 | `map.keys-spread-8` | 3660 | 2899 | 779 | 7847 |
+
+## Round 12 fixes
+
+Instructions per operation, round 11's head (`ed67a475`) to round 12:
+
+| Row | Before | After | V8 jitless | QuickJS |
+| --- | ---: | ---: | ---: | ---: |
+| `string.encodeURIComponent` | 35179 | 3901 | 1097 | 1780 |
+| `string.decodeURIComponent` | 31668 | 3899 | 1655 | 2378 |
+| `string.toUpperCase/twobyte` | 132995 | 15096 | 5588 | 6434 |
+| `string.toLowerCase/twobyte` | 53341 | 15613 | 1961 | 5978 |
+| `string.unary-plus` | 1099 | 471 | 101 | 1048 |
+| `string.Number-ctor` | 1338 | 710 | 543 | 1349 |
+| `string.parseFloat` | 1651 | 1302 | 314 | 1201 |
+| `string.template-accumulate` | 2683 | 1977 | 452 | 3341 |
+| `string.long-indexOf/10k` | 190888 | 170891 | 922 | 400739 |
+| `string.template-2` | 1565 | 1597 | 784 | 1856 |
+
+`string.long-toUpperCase/1k` (45k) is ASCII and takes the one-byte fast
+path, which this round did not change. V8's negative figure there means its
+loop cost less than the base loop it is measured against.
+
+## Round 13 fixes
+
+252 rows rerun, `81f89a74` against round 13. 49 rows improve by 3% or
+more and one is 3% worse (`set.difference`). Instructions per operation:
+
+| Row | Before | After | V8 jitless |
+| --- | ---: | ---: | ---: |
+| `array.slice/num8` | 1494 | 990 | 612 |
+| `array.splice-insert-remove` | 3109 | 2348 | 1378 |
+| `array.fill` | 618 | 490 | 635 |
+| `array.concat/num8` | 2217 | 1850 | 1766 |
+| `array.map` | 3433 | 2977 | 2458 |
+| `array.flat` | 3540 | 3097 | 3112 |
+| `array.reduce` | 2628 | 2301 | 2157 |
+| `array.with` | 1145 | 1012 | 610 |
+| `array.reverse/num8` | 577 | 514 | 324 |
+| `array.filter` | 4364 | 3909 | 2562 |
+| `string.padStart` | 1189 | 1069 | 851 |
+| `Error.new` | 1211 | 1090 | 15790 |
+| `typed.DataView.getInt32` | 1357 | 1225 | 329 |
+| `array.Array.from/num8` | 1373 | 1270 | 295 |
+| `typed.Int32Array.new-16` | 1839 | 1752 | 675 |
+| `array.find` | 1797 | 1726 | 1243 |
+| `object.defineProperty-value` | 4746 | 4591 | 2793 |
+| `set.difference` | 12616 | 13000 | — |
+
+The other slice, concat and reverse variants, the typed-array
+constructors and the find variants move the same way.

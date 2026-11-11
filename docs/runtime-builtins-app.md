@@ -1335,3 +1335,146 @@ What remains on these rows is fixed cost per call. The arguments vector
 `fs_array_species_is_default` looks up `constructor` and `@@species` on
 every call. For a Set source, `Array.from` also has to look up `@@iterator`
 and `next` and create the iterator object.
+
+## Round 12: strings
+
+- `encodeURI`, `encodeURIComponent`, `decodeURI` and `decodeURIComponent`
+  run in Wasm (`fs_uri_encode`, `fs_uri_decode`). Each counts its output,
+  then writes it into storage of the exact size. Input with nothing to
+  change is returned as is. src/ecmascript/uri.js now only converts the
+  argument.
+- `toUpperCase` and `toLowerCase` of strings outside the one-byte fast path
+  use the Unicode 17 tables from Wasm (`fs_string_case_general`), including
+  Final_Sigma and multi-unit expansions. The table lookups are generated in
+  src/ecmascript/strings.rs. The runtime declares stubs of them, and
+  `raw()` now replaces a stub's body instead of adding a second function.
+- ToNumber of a String tries `fs_string_number_fast` first. It accepts an
+  optional sign, at most 15 significant digits with an optional point, and
+  an optional exponent of up to three digits, with a power-of-ten scale
+  within ±22. That integer times or divided by an exact power of ten is
+  correctly rounded. Anything else takes StringToNumber.
+- A template whose first part is a String of at least 64 units, longer than
+  the rest, appends the rest with `fs_string_concat`. It appends into the
+  owner's spare capacity, so an accumulation copies O(n) units in all
+  instead of the whole text every time.
+- `fs_text_scan` (used by indexOf, includes and split) loops over absolute
+  indices.
+
+### Long-string indexOf
+
+A 10,000-unit scan costs 17 instructions per unit (191k before this round,
+171k after). V8 jitless takes 922 instructions, because it uses a
+vectorized memchr. The loop is one `array.get_u` per unit, and Wasmtime
+lowers each of those to:
+
+- the loop bound: `cmp`, `jg`;
+- the array bounds check, which reloads the length from the object
+  (`cmp 0xc(%rdi)`, `jae`);
+- a GC-heap check that the 64-bit address of the element fits the 32-bit
+  heap (`lea`, `shr $32`, `test`, `jne`);
+- the load itself: `lea`, `movzbl`, `cmp`, `je`;
+- the increment and moves.
+
+Wasm GC has no wider load from an i8 array and no bulk search, so the DSL
+cannot do better than one element per access. Closing the gap needs
+Wasmtime or Cranelift work:
+
+1. Drop the GC-heap address check once the array bounds check has passed.
+   An in-bounds element lies inside its object, which lies inside the heap.
+   This is about 4 instructions per access on every GC array access, not
+   only here.
+2. Hoist the length load out of loops over an unchanged array.
+3. Add a builtin libcall that runs memchr (or a SIMD search) over an i8 or
+   i16 GC array range, for `fs_text_scan` and `fs_string_contains_at`.
+
+(1) and (2) would bring this row to about 9 instructions per unit. Only (3)
+gets near V8.
+
+## Round 13: per-call overhead of native built-ins
+
+### What the scalar fallback costs
+
+src/call_arguments.rs gives a function a scalar body only when every use of
+its argument vector is a recognised read: the count, `first_argument_or_null`,
+`second_argument_or_null`, `get_arguments_element(arguments, k)` or
+`arguments[k]` for k < 4. Any other use makes the function ineligible.
+Passing the vector to a helper is enough. Each call to an ineligible
+function goes through `fs_scalar_fallback`, which:
+
+1. dispatches on the count;
+2. allocates a JSArgs array of 1–4 elements (no allocation for zero);
+3. makes an indirect call into the vector body.
+
+Making `Array.prototype.slice` eligible saved 108 instructions per call
+(1,614 to 1,506), and `TypedArray.prototype.indexOf` saved 324. The rest of
+the 1.1–1.5k fixed cost of a call such as `a.slice()` breaks down as:
+
+- the scalar dispatch `fs_call_scalar0`, about 100 instructions;
+- the method lookup, `fs_read_method_nonobject` and `fs_read_method_at`;
+- before this round, the species check, about 400 instructions.
+
+To count rows, a build with a counter in `fs_scalar_fallback` (never
+committed) ran each row 200 times and subtracted the base loop. 121 of the
+549 measurable rows made at least one fallback call per iteration. After
+this round, 56 do. 306 runtime functions were ineligible before and 224
+are now.
+
+### What changed
+
+- The helpers behind the following natives take the argument count and the
+  first three values instead of the vector: the Array callback methods, the
+  reduce methods, `Array.from`, the DataView getters and setters, the
+  TypedArray search and callback methods, the typed-array constructors
+  (including shared views), `Map`/`Set` `has`/`delete`/`forEach`,
+  `WeakMap`/`WeakSet` `delete`, String
+  `includes`/`startsWith`/`endsWith`/`padStart`/`padEnd`, the Error
+  constructors, `Object.defineProperty`/`Reflect.defineProperty` and
+  `Iterator.prototype.take`/`drop`. Their natives read only recognised
+  forms, so they are eligible.
+- Natives that fall back to the prelude (`pop`, `shift`, `slice`, `sort`,
+  `reverse`, `fill`, `flat`, `flatMap`, `with`, and the callback and reduce
+  methods) rebuild the vector only on that slow path
+  (`fs_array_generic_args`). Each has at most three parameters. Arguments
+  past the third become undefined, which their prelude algorithms never
+  read, and the count is kept.
+- The species check (`fs_array_species_is_default`) has a protector,
+  `fs_array_species_intact`. On first use it pins two cells:
+  %Array.prototype%'s "constructor" entry (record and index in its
+  dictionary map) and %Array%'s @@species entry (record, index and
+  accessor cell). Each later check compares those cells and their values
+  with the intrinsics. A write, redefinition, deletion, map
+  re-materialisation or a realm with a different Array.prototype fails the
+  comparison. The protector then turns off for good, and every check takes
+  the full lookups again (`fs_array_species_lookup`), so restoring the
+  intrinsics still works.
+- A native that is now eligible but is called through the vector ABI
+  (`Function.prototype.call`, `apply`, spread calls) goes through its
+  adapter, which reads the vector into scalars. `set.difference`, whose
+  prelude calls `has` and `delete` through `call1`, is 3% slower.
+
+### What needs compiler-side changes
+
+The remaining 56 rows are blocked by three things, none of which can be
+fixed inside the runtime DSL:
+
+1. **Variadic natives.** `push`, `unshift`, `splice`, `concat`,
+   `toSpliced`, `Array.of`, the Array constructor, `Object.assign`,
+   `Math.max`/`min`/`hypot`, `String.prototype.concat`,
+   `String.fromCharCode`/`fromCodePoint`, `console.log` and `bind`. A
+   scalar body sees only four values, so these must stay ineligible. The
+   fix in src/call_arguments.rs: let a function be eligible with a guard
+   (count > 4 calls an unchanged copy of the vector body), keeping both
+   bodies for such functions.
+2. **JavaScript functions that use `arguments`.** The Date constructor and
+   setters, `toLocale*`, the Intl and Temporal prelude, and user code (the
+   `call.arguments-*` and `rest-params` rows) are in this group. Their
+   compiled body materialises an arguments object. Eligibility needs the
+   frontend to lower `arguments.length` and `arguments[k]` (k < 4) of a
+   non-escaping `arguments` to the recognised reads.
+3. **Protocol entries.** The generator resume path keeps the vector for
+   the resumed frame (`resume_arguments`). The others are Promise
+   combinators and reactions, bound-function, proxy and `new Function`
+   calls. Each needs its own scalar entry in the call protocol.
+
+The ~100-instruction `fs_call_scalar0` dispatch (callee type checks, the
+code-table load and an indirect call) is also compiler-generated.

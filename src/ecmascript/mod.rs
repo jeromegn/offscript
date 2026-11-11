@@ -228,6 +228,16 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
             "local.get $a0 ref.cast (ref $Number) struct.get $Number $value call $fs_date_utc_from_local call $new_number",
         ),
         (
+            "uri_encode",
+            vec![T::Anyref, T::Anyref],
+            "local.get $a0 local.get $a1 ref.cast (ref $Number) struct.get $Number $value i32.trunc_sat_f64_s call $fs_uri_encode",
+        ),
+        (
+            "uri_decode",
+            vec![T::Anyref, T::Anyref],
+            "local.get $a0 local.get $a1 ref.cast (ref $Number) struct.get $Number $value i32.trunc_sat_f64_s call $fs_uri_decode",
+        ),
+        (
             "date_zone_abbreviation",
             vec![T::Anyref],
             "local.get $a0 ref.cast (ref $Number) struct.get $Number $value call $fs_date_zone_abbreviation",
