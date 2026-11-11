@@ -1260,6 +1260,24 @@ pub fn generate_module() -> WatModule {
         // %TypedArray%.prototype's original `length` getter. Reads that find
         // it compute the length without a call.
         static mut fs_typedarray_length_getter: Nullable<Function> = null;
+        // The typed-array length protector (fs_typedarray_length_intact):
+        // the %TypedArray%.prototype it pinned; for a compact map its shape
+        // and `length`'s slot, otherwise its `length` record and that
+        // record's index in its entries map; and the getter it held. Pinned
+        // on first use; fs_typedarray_length_off is set once a change (or a
+        // failed pin) is seen, and the reads then take the general lookup.
+        static mut fs_typedarray_length_map: Nullable<Object> = null;
+        static mut fs_typedarray_length_shape: Nullable<PropertyShape> = null;
+        static mut fs_typedarray_length_cell: Nullable<Property> = null;
+        static mut fs_typedarray_length_index: i32 = 0;
+        static mut fs_typedarray_length_pinned_getter: Nullable<Function> = null;
+        static mut fs_typedarray_length_off: i32 = 0;
+        // For fs_typedarray_length_fast: a compact pinned map's accessor
+        // record, and `length`'s bits in an entries map's key filter and in
+        // a shape's filter.
+        static mut fs_typedarray_length_accessor: Nullable<AccessorMethod> = null;
+        static mut fs_typedarray_length_map_bit: i32 = 0;
+        static mut fs_typedarray_length_shape_bit: i64 = 0 as i64;
         // The intrinsic Map and Set size getters (fs_call_getter).
         static mut fs_map_size_getter: Nullable<Function> = null;
         // The intrinsic Set.prototype and its has and values (= keys), for
@@ -12521,7 +12539,7 @@ pub fn generate_module() -> WatModule {
         // accessor. Returns -1 otherwise (and for DataViews), so the caller
         // performs the ordinary lookup.
         fn fs_typedarray_intrinsic_length(object: Object, view: Uint8ArrayRecord) -> i32 {
-            if view.length_tracking & 8 != 0 || ref_test!(fs_typedarray_length_getter, null) || ref_test!(global_typedarray_prototype, null) { return -1; }
+            if view.length_tracking & 8 != 0 { return -1; }
             // A clear key-filter bit proves that a map has no `length`.
             let own: PropertyMap = object;
             if fs_map_may_hold(own, data!("length")) { if !ref_test!(propertymap_peek(own, data!("length")), null) { return -1; } }
@@ -12531,20 +12549,161 @@ pub fn generate_module() -> WatModule {
             if !ref_test!(direct.value, null) { return -1; }
             let shared: anyref = direct.own_prototype;
             if !ref_test!(shared, Object) { return -1; }
-            let intrinsic: Object = shared as Object;
-            if !(intrinsic == (global_typedarray_prototype as Object)) { return -1; }
+            if !fs_typedarray_length_intact(shared as Object) { return -1; }
             let direct_map: PropertyMap = direct;
             if fs_map_may_hold(direct_map, data!("length")) { if !ref_test!(propertymap_peek(direct_map, data!("length")), null) { return -1; } }
-            let property: Nullable<Property> = propertymap_get(intrinsic, data!("length"));
-            if ref_test!(property, null) { return -1; }
-            let accessor: anyref = (property as Property).value;
-            if !ref_test!(accessor, AccessorMethod) { return -1; }
-            let getter: anyref = (accessor as AccessorMethod).get;
-            if !ref_test!(getter, Function) { return -1; }
-            if !((getter as Function) == (fs_typedarray_length_getter as Function)) { return -1; }
             let length: i32 = fs_typedarray_live_length(view);
             if length < 0 { return 0; }
             return length;
+        }
+        // The typed-array length protector: 1 when `intrinsic` is the pinned
+        // %TypedArray%.prototype and its `length` is still the pinned
+        // accessor holding the pinned intrinsic getter: in a compact map, the
+        // same shape (whose keys and attributes do not change) with that
+        // accessor at the pinned slot; in an entries map, the same record at
+        // the same index, an accessor holding that getter. A redefinition,
+        // deletion or replacement changes the shape, the slot's value, or
+        // the record, its value or its index; the protector then turns off
+        // for good, and every read takes the general lookup. Another realm's
+        // %TypedArray%.prototype is not the pinned one: its reads take the
+        // general lookup.
+        fn fs_typedarray_length_intact(intrinsic: Object) -> i32 {
+            let pinned: Nullable<Object> = fs_typedarray_length_map;
+            if ref_test!(pinned, null) {
+                if fs_typedarray_length_off != 0 { return 0; }
+                return fs_typedarray_length_pin(intrinsic);
+            }
+            if !(intrinsic == (pinned as Object)) { return 0; }
+            let map: PropertyMap = intrinsic;
+            let accessor_value: anyref = null;
+            let pinned_shape: Nullable<PropertyShape> = fs_typedarray_length_shape;
+            if !ref_test!(pinned_shape, null) {
+                if !ref_test!(map.shape, null) {
+                    if (map.shape as PropertyShape) == (pinned_shape as PropertyShape) {
+                        let values: PropertyValuesArray = map.values;
+                        accessor_value = values[fs_typedarray_length_index];
+                    }
+                }
+            } else if fs_typedarray_length_index < map.size && ref_test!(map.shape, null) {
+                let entries: PropertyEntriesArray = map.entries;
+                let record: Nullable<Property> = entries[fs_typedarray_length_index];
+                if !ref_test!(record, null) {
+                    let cell: Property = fs_typedarray_length_cell as Property;
+                    if (record as Property) == cell && (cell.flags & PROPERTY_IS_GETTER) != 0 { accessor_value = cell.value; }
+                }
+            }
+            if ref_test!(accessor_value, AccessorMethod) {
+                let getter: anyref = (accessor_value as AccessorMethod).get;
+                if ref_test!(getter, Function) {
+                    if (getter as Function) == (fs_typedarray_length_pinned_getter as Function) { return 1; }
+                }
+            }
+            fs_typedarray_length_map = null;
+            fs_typedarray_length_shape = null;
+            fs_typedarray_length_cell = null;
+            fs_typedarray_length_accessor = null;
+            fs_typedarray_length_off = 1;
+            return 0;
+        }
+        // The common case of fs_typedarray_intrinsic_length, without calls:
+        // a fixed-length typed array (not a DataView) over an attached
+        // non-resizable ordinary buffer, whose map and whose ordinary direct
+        // prototype's map have no `length` by their key filters, and whose
+        // prototype's prototype is the pinned compact %TypedArray%.prototype
+        // with its shape and the pinned accessor unchanged. -1 otherwise:
+        // fs_typedarray_intrinsic_length then decides (and turns the
+        // protector off on a change).
+        fn fs_typedarray_length_fast(object: Object, view: Uint8ArrayRecord) -> i32 {
+            let flags: i32 = view.length_tracking;
+            if flags & 9 != 0 { return -1; }
+            let own_shape: Nullable<PropertyShape> = object.shape;
+            if ref_test!(own_shape, null) {
+                if (object.key_filter & fs_typedarray_length_map_bit) != 0 { return -1; }
+            } else if ((own_shape as PropertyShape).filter & fs_typedarray_length_shape_bit) != (0 as i64) { return -1; }
+            let prototype: anyref = object.own_prototype;
+            if !ref_test!(prototype, Object) { return -1; }
+            let direct: Object = prototype as Object;
+            if !ref_test!(direct.value, null) { return -1; }
+            let direct_shape: Nullable<PropertyShape> = direct.shape;
+            if ref_test!(direct_shape, null) {
+                if (direct.key_filter & fs_typedarray_length_map_bit) != 0 { return -1; }
+            } else if ((direct_shape as PropertyShape).filter & fs_typedarray_length_shape_bit) != (0 as i64) { return -1; }
+            let shared: anyref = direct.own_prototype;
+            let pinned_shape: Nullable<PropertyShape> = fs_typedarray_length_shape;
+            if ref_test!(pinned_shape, null) || !ref_test!(shared, Object) { return -1; }
+            let intrinsic: Object = shared as Object;
+            if !(intrinsic == (fs_typedarray_length_map as Object)) { return -1; }
+            let intrinsic_shape: Nullable<PropertyShape> = intrinsic.shape;
+            if ref_test!(intrinsic_shape, null) { return -1; }
+            if !((intrinsic_shape as PropertyShape) == (pinned_shape as PropertyShape)) { return -1; }
+            let values: PropertyValuesArray = intrinsic.values;
+            let accessor_value: anyref = values[fs_typedarray_length_index];
+            if !ref_test!(accessor_value, AccessorMethod) { return -1; }
+            let accessor: AccessorMethod = accessor_value as AccessorMethod;
+            if !(accessor == (fs_typedarray_length_accessor as AccessorMethod)) { return -1; }
+            let getter: anyref = accessor.get;
+            if !ref_test!(getter, Function) { return -1; }
+            if !((getter as Function) == (fs_typedarray_length_pinned_getter as Function)) { return -1; }
+            let owner: Nullable<ArrayBufferRecord> = view.owner;
+            if ref_test!(owner, null) { return -1; }
+            let buffer: ArrayBufferRecord = owner as ArrayBufferRecord;
+            if (buffer.resizable | buffer.detached) != 0 { return -1; }
+            let shift: i32 = 0;
+            if flags & 896 != 0 { shift = 3; }
+            else if flags & 96 != 0 { shift = 2; }
+            else if flags & 16 != 0 { shift = 1; }
+            return view.byte_length >> shift;
+        }
+        // Pins this realm's %TypedArray%.prototype `length`, once, if
+        // `intrinsic` is it and it holds the intrinsic getter.
+        fn fs_typedarray_length_pin(intrinsic: Object) -> i32 {
+            if ref_test!(global_typedarray_prototype, null) || ref_test!(fs_typedarray_length_getter, null) { return 0; }
+            if !(intrinsic == (global_typedarray_prototype as Object)) { return 0; }
+            fs_typedarray_length_off = 1;
+            let map: PropertyMap = intrinsic;
+            let index: i32 = -1;
+            let accessor_value: anyref = null;
+            let pinned_shape: Nullable<PropertyShape> = null;
+            let pinned_cell: Nullable<Property> = null;
+            if !ref_test!(map.shape, null) {
+                let shape: PropertyShape = map.shape as PropertyShape;
+                index = fs_compact_slot(map, data!("length"));
+                if index < 0 { return 0; }
+                if (fs_shape_flags(shape, index) & PROPERTY_IS_GETTER) == 0 { return 0; }
+                let values: PropertyValuesArray = map.values;
+                accessor_value = values[index];
+                pinned_shape = shape;
+            } else {
+                let entries: PropertyEntriesArray = map.entries;
+                let i: i32 = 0;
+                while i < map.size {
+                    let record: Nullable<Property> = entries[i];
+                    if !ref_test!(record, null) {
+                        if (record as Property).key == data!("length") { index = i; }
+                    }
+                    i += 1;
+                }
+                if index < 0 { return 0; }
+                let cell: Property = entries[index] as Property;
+                if (cell.flags & PROPERTY_IS_GETTER) == 0 { return 0; }
+                accessor_value = cell.value;
+                pinned_cell = cell;
+            }
+            if !ref_test!(accessor_value, AccessorMethod) { return 0; }
+            let getter: anyref = (accessor_value as AccessorMethod).get;
+            if !ref_test!(getter, Function) { return 0; }
+            if !((getter as Function) == (fs_typedarray_length_getter as Function)) { return 0; }
+            // Every pinned value is set together, after every check.
+            fs_typedarray_length_shape = pinned_shape;
+            fs_typedarray_length_cell = pinned_cell;
+            fs_typedarray_length_accessor = accessor_value as AccessorMethod;
+            fs_typedarray_length_map_bit = fs_map_key_bit(data!("length"));
+            fs_typedarray_length_shape_bit = fs_property_key_bit(data!("length"));
+            fs_typedarray_length_map = intrinsic;
+            fs_typedarray_length_index = index;
+            fs_typedarray_length_pinned_getter = getter as Function;
+            fs_typedarray_length_off = 0;
+            return 1;
         }
         // Non-negative integers return their index, -2 denotes another
         // canonical numeric index (such as -0 or 1.5), and -1 denotes an
@@ -35570,6 +35729,14 @@ pub fn generate_module() -> WatModule {
                 } else {
                     let object: Object = target as Object;
                     let inner: anyref = object.value;
+                    // A typed array's `length` while the read reaches the
+                    // intrinsic getter (fs_typedarray_length_fast, then the
+                    // full check, which may turn its protector off).
+                    if name == data!("length") && ref_test!(inner, Uint8ArrayRecord) {
+                        let typed_length: i32 = fs_typedarray_length_fast(object, inner as Uint8ArrayRecord);
+                        if typed_length < 0 { typed_length = fs_typedarray_intrinsic_length(object, inner as Uint8ArrayRecord); }
+                        if typed_length >= 0 { return new_number(typed_length as f64); }
+                    }
                     // A DataView's or typed array's methods: the site records
                     // their holder as for a primitive (fs_view_holder).
                     if (ref_test!(inner, DataViewRecord) || ref_test!(inner, Uint8ArrayRecord)) && name != data!("length") && object.size == 0 {
@@ -35589,10 +35756,6 @@ pub fn generate_module() -> WatModule {
                     // reads of their methods are served here.
                     let ordinary: i32 = ref_test!(inner, null);
                     if !ordinary {
-                        if name == data!("length") && ref_test!(inner, Uint8ArrayRecord) {
-                            let typed_length: i32 = fs_typedarray_intrinsic_length(object, inner as Uint8ArrayRecord);
-                            if typed_length >= 0 { return new_number(typed_length as f64); }
-                        }
                         ordinary = fs_plain_object_value(inner);
                     }
                     if ordinary {

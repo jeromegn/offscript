@@ -249,6 +249,19 @@ fn comparison(name: &str) -> Option<Option<&'static str>> {
     // A unit's own copy of a helper (numeric_locals::localize).
     let local = name.strip_prefix("$fs_local_").map(|rest| format!("${rest}"));
     let name = local.as_deref().unwrap_or(name);
+    // A comparison's pair helper (src/addition_pairs.rs, `$fs_pair_{op}_{inputs}_value`,
+    // such as `i < v.length` with a split length) returns that comparison's
+    // i31 boolean: its fast path `ref.i31` of an f64 comparison, otherwise
+    // the comparison function's result.
+    if let Some(rest) = name.strip_prefix("$fs_pair_") {
+        let operation = rest.strip_suffix("_value").and_then(|rest| rest.rsplit_once('_')).map(|(operation, _)| operation);
+        return matches!(
+            operation,
+            Some("strict_equal" | "loose_equal" | "strict_not_equal" | "loose_not_equal" | "less_than"
+                | "less_than_or_equal" | "greater_than" | "greater_than_or_equal")
+        )
+        .then_some(None);
+    }
     let base = name.strip_prefix("$fs_unboxed_").and_then(|rest| rest.rsplit_once('_')).map_or(name, |(op, _)| op);
     let base = base.strip_prefix('$').unwrap_or(base);
     Some(match base {
