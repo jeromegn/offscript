@@ -1,0 +1,15 @@
+sizes: [2,3,3,2,"TypeError"]
+own size: [42,"TypeError"]
+symbol reads: ["p",null,"Symbol.iterator","Symbol(p)","function",null]
+symbol getter receiver: "object"
+DataView: [1.5,-7,"RangeError","RangeError",255,16]
+typed method reads: [1,7,"5-6-7",null,null,null,null,"function"]
+patched kind prototype: "patched"
+own method: "own"
+after: [1,1]
+BigInt search: [1,4,true,-1,-1,4,1,1,-1,true,-1]
+set methods: [[1,2,3,4,5,6],[3,4],[1,2],[1,2,5,6],false,true,true,true]
+set-like: [[1,2,3,4,10,20],[],[1,2,3,4]]
+foreign next: "TypeError"
+patched set iterator next: [[1,2,3,4,5,6],true]
+restored: [1,2,3,4,5,6]

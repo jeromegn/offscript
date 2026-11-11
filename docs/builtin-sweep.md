@@ -246,3 +246,37 @@ more and one is 3% worse (`set.difference`). Instructions per operation:
 
 The other slice, concat and reverse variants, the typed-array
 constructors and the find variants move the same way.
+
+## Round 14 fixes
+
+157 rows rerun, `a9ddbb04` against round 14. Instructions per operation:
+
+| Row | Before | After | V8 jitless |
+| --- | ---: | ---: | ---: |
+| `typed.BigInt64Array.indexOf` | 647552 | 26766 | 4459 |
+| `bigint.div` | 9541 | 972 | 474 |
+| `date.toDateString` | 24103 | 3252 | 4061 |
+| `date.toISOString` | 17447 | 2758 | 7472 |
+| `date.toUTCString` | 18674 | 2980 | 6606 |
+| `date.toString` | 28904 | 4845 | 9347 |
+| `date.parse-iso` | 25598 | 4380 | 2380 |
+| `date.UTC` | 11443 | 2657 | 810 |
+| `date.new-string` | 28899 | 7639 | 3004 |
+| `date.new-fields` | 16141 | 6028 | 2900 |
+| `date.toJSON` | 23686 | 9027 | 10275 |
+| `symbol.description` | 1159 | 611 | 106 |
+| `typed.DataView.getInt32` | 1225 | 905 | 329 |
+| `typed.DataView.setFloat64` | 1369 | 1051 | 73 |
+| `map.size` | 481 | 385 | 23 |
+| `set.union` | 16718 | 14081 | 1451 |
+| `typed.Int8Array.new-16` | 1721 | 1586 | 694 |
+| `typed.Int8Array.subarray` | 4532 | 4361 | 733 |
+| `map.new-empty` | 1811 | 2061 | — |
+| `typed.Int32Array.set-from` | 1658 | 1734 | 243 |
+
+The other typed-array constructors and `subarray` rows move like their
+Int8Array rows. 36 rows improve by 3% or more and 12 get worse.
+`map.new-empty`, `map.new-from-pairs-4` and the `set-from` rows run none of
+the changed code. On `new Map()`, `fs_global_slot`'s share rose from 9% to
+30%. A bisection points to layout: the prelude JavaScript edits account for
+most of it, and the native changes for little.

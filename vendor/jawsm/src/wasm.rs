@@ -1169,6 +1169,12 @@ pub fn generate_module() -> WatModule {
         // %TypedArray%.prototype's original `length` getter. Reads that find
         // it compute the length without a call.
         static mut fs_typedarray_length_getter: Nullable<Function> = null;
+        // The intrinsic Map and Set size getters (fs_call_getter).
+        static mut fs_map_size_getter: Nullable<Function> = null;
+        static mut fs_set_size_getter: Nullable<Function> = null;
+        static mut fs_symbol_description_getter: Nullable<Function> = null;
+        // The name of the typed-array method read in progress (fs_view_holder).
+        static mut fs_view_read_name: i32 = 0;
         static mut fs_uint8array_constructor: Nullable<Function> = null;
         static mut fs_int8array_constructor: Nullable<Function> = null;
         static mut fs_int16array_constructor: Nullable<Function> = null;
@@ -1995,7 +2001,9 @@ pub fn generate_module() -> WatModule {
             set_property(object, data!("toString"), Property { value: fs_named_builtin(new_function(global_scope as Scope, Symbol_toString, null), data!("toString"), 0), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
 
             set_property(object, data!("valueOf"), Property { value: fs_named_builtin(new_function(global_scope as Scope, Symbol_valueOf, null), data!("valueOf"), 0), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
-            fs_binary_getter(object, data!("description"), fs_named_builtin(new_function(global_scope as Scope, Symbol_description, null), data!("get description"), 0));
+            let description_getter: Function = fs_named_builtin(new_function(global_scope as Scope, Symbol_description, null), data!("get description"), 0);
+            fs_symbol_description_getter = description_getter;
+            fs_binary_getter(object, data!("description"), description_getter);
 
             object.own_prototype = global_object_prototype as Object;
             return object;
@@ -5264,6 +5272,360 @@ pub fn generate_module() -> WatModule {
             if field == 0 { return year; }
             if field == 1 { return month - 1.0; }
             return date;
+        }
+
+        // `value` (0 <= value) in at least `width` decimal digits at `at`;
+        // returns the index after them.
+        fn fs_date_put_digits(bytes: StringBytes, at: i32, value: i32, width: i32) -> i32 {
+            let digits: i32 = 1;
+            let probe: i32 = value;
+            while probe >= 10 { probe = probe / 10; digits += 1; }
+            if digits < width { digits = width; }
+            let end: i32 = at + digits;
+            let cursor: i32 = end;
+            let rest: i32 = value;
+            while cursor > at {
+                cursor -= 1;
+                bytes[cursor] = 48 + rest % 10;
+                rest = rest / 10;
+            }
+            return end;
+        }
+
+        // Three ASCII letters of a literal's units from `index * 3`.
+        fn fs_date_put_name(bytes: StringBytes, at: i32, names: i32, index: i32) -> i32 {
+            let k: i32 = 0;
+            while k < 3 {
+                bytes[at + k] = memory::<u16>[names + (index * 3 + k) * 2];
+                k += 1;
+            }
+            return at + 3;
+        }
+
+        // The Date string forms of a valid time value: 0 toISOString,
+        // 1 toUTCString, 2 toString (in local time, with the zone), 3 the
+        // date part and 4 the time part of `time` as given, 5 the local time
+        // part with the zone (toTimeString).
+        fn fs_date_format(time: f64, style: i32) -> String {
+            let shown: f64 = time;
+            if style == 2 || style == 5 { shown = time + fs_date_local_offset(time); }
+            let year: i32 = fs_time_field(shown, 0) as i32;
+            let month: i32 = fs_time_field(shown, 1) as i32;
+            let date: i32 = fs_time_field(shown, 2) as i32;
+            let weekday: i32 = fs_time_field(shown, 3) as i32;
+            let hour: i32 = fs_time_field(shown, 4) as i32;
+            let minute: i32 = fs_time_field(shown, 5) as i32;
+            let second: i32 = fs_time_field(shown, 6) as i32;
+            let milli: i32 = fs_time_field(shown, 7) as i32;
+            let weekdays: i32 = data!("SunMonTueWedThuFriSat");
+            let months: i32 = data!("JanFebMarAprMayJunJulAugSepOctNovDec");
+            let buffer: StringBytes = [0; 48];
+            let at: i32 = 0;
+            let magnitude: i32 = year;
+            if year < 0 { magnitude = 0 - year; }
+            if style == 0 {
+                if year >= 0 && year <= 9999 {
+                    at = fs_date_put_digits(buffer, at, year, 4);
+                } else {
+                    if year < 0 { buffer[at] = 45; } else { buffer[at] = 43; }
+                    at = fs_date_put_digits(buffer, at + 1, magnitude, 6);
+                }
+                buffer[at] = 45;
+                at = fs_date_put_digits(buffer, at + 1, month + 1, 2);
+                buffer[at] = 45;
+                at = fs_date_put_digits(buffer, at + 1, date, 2);
+                buffer[at] = 84;
+                at = fs_date_put_digits(buffer, at + 1, hour, 2);
+                buffer[at] = 58;
+                at = fs_date_put_digits(buffer, at + 1, minute, 2);
+                buffer[at] = 58;
+                at = fs_date_put_digits(buffer, at + 1, second, 2);
+                buffer[at] = 46;
+                at = fs_date_put_digits(buffer, at + 1, milli, 3);
+                buffer[at] = 90;
+                at += 1;
+            } else if style == 1 {
+                at = fs_date_put_name(buffer, at, weekdays, weekday);
+                buffer[at] = 44;
+                buffer[at + 1] = 32;
+                at = fs_date_put_digits(buffer, at + 2, date, 2);
+                buffer[at] = 32;
+                at = fs_date_put_name(buffer, at + 1, months, month);
+                buffer[at] = 32;
+                at += 1;
+                if year < 0 { buffer[at] = 45; at += 1; }
+                at = fs_date_put_digits(buffer, at, magnitude, 4);
+                buffer[at] = 32;
+                at = fs_date_put_digits(buffer, at + 1, hour, 2);
+                buffer[at] = 58;
+                at = fs_date_put_digits(buffer, at + 1, minute, 2);
+                buffer[at] = 58;
+                at = fs_date_put_digits(buffer, at + 1, second, 2);
+                buffer[at] = 32;
+                buffer[at + 1] = 71;
+                buffer[at + 2] = 77;
+                buffer[at + 3] = 84;
+                at += 4;
+            } else {
+                if style != 4 && style != 5 {
+                    at = fs_date_put_name(buffer, at, weekdays, weekday);
+                    buffer[at] = 32;
+                    at = fs_date_put_name(buffer, at + 1, months, month);
+                    buffer[at] = 32;
+                    at = fs_date_put_digits(buffer, at + 1, date, 2);
+                    buffer[at] = 32;
+                    at += 1;
+                    if year < 0 { buffer[at] = 45; at += 1; }
+                    at = fs_date_put_digits(buffer, at, magnitude, 4);
+                    if style == 2 { buffer[at] = 32; at += 1; }
+                }
+                if style != 3 {
+                    at = fs_date_put_digits(buffer, at, hour, 2);
+                    buffer[at] = 58;
+                    at = fs_date_put_digits(buffer, at + 1, minute, 2);
+                    buffer[at] = 58;
+                    at = fs_date_put_digits(buffer, at + 1, second, 2);
+                }
+                if style == 2 || style == 5 {
+                    // " GMT+hhmm (" then the zone's abbreviation and ")".
+                    let offset_ms: f64 = fs_date_local_offset(time) / 60000.0;
+                    let minutes: i32 = trunc!(offset_ms) as i32;
+                    buffer[at] = 32;
+                    buffer[at + 1] = 71;
+                    buffer[at + 2] = 77;
+                    buffer[at + 3] = 84;
+                    if minutes < 0 { buffer[at + 4] = 45; minutes = 0 - minutes; } else { buffer[at + 4] = 43; }
+                    at = fs_date_put_digits(buffer, at + 5, minutes / 60, 2);
+                    at = fs_date_put_digits(buffer, at, minutes % 60, 2);
+                    buffer[at] = 32;
+                    buffer[at + 1] = 40;
+                    at += 2;
+                }
+            }
+            let head: StringBytes = [0; at];
+            array_copy(StringBytes, StringBytes, head, 0, buffer, 0, at);
+            let text: String = fs_string_wrap(head, at, 1);
+            if style == 2 || style == 5 {
+                let closing: String = fs_string_concat(text, fs_date_zone_abbreviation(time));
+                return fs_string_concat(closing, new_static_string(data!(")"), 1));
+            }
+            return text;
+        }
+
+        // The unit at `index` of a String or StaticString, or -1 past its end.
+        fn fs_date_code(text: anyref, index: i32, length: i32) -> i32 {
+            if index < 0 || index >= length { return -1; }
+            return fs_regex_string_code(text, index);
+        }
+
+        // `count` decimal digits at `start`, or NaN.
+        fn fs_date_digits(text: anyref, start: i32, count: i32, length: i32) -> f64 {
+            let value: f64 = 0.0;
+            let i: i32 = 0;
+            while i < count {
+                let code: i32 = fs_date_code(text, start + i, length);
+                if code < 48 || code > 57 { return f64::NAN; }
+                value = value * 10.0 + ((code - 48) as f64);
+                i += 1;
+            }
+            return value;
+        }
+
+        fn fs_date_day_from_year(year: f64) -> f64 {
+            let days: f64 = 365.0 * (year - 1970.0);
+            let q4: f64 = (year - 1969.0) / 4.0;
+            let q100: f64 = (year - 1901.0) / 100.0;
+            let q400: f64 = (year - 1601.0) / 400.0;
+            days = days + floor!(q4);
+            days = days - floor!(q100);
+            return days + floor!(q400);
+        }
+
+        fn fs_date_month_offset(month: f64, leap: i32) -> f64 {
+            let m: i32 = month as i32;
+            let offset: f64 = 0.0;
+            if m == 2 { offset = 31.0; } else if m == 3 { offset = 59.0; } else if m == 4 { offset = 90.0; }
+            else if m == 5 { offset = 120.0; } else if m == 6 { offset = 151.0; } else if m == 7 { offset = 181.0; }
+            else if m == 8 { offset = 212.0; } else if m == 9 { offset = 243.0; } else if m == 10 { offset = 273.0; }
+            else if m == 11 { offset = 304.0; } else if m == 12 { offset = 334.0; }
+            if leap && m > 2 { offset = offset + 1.0; }
+            return offset;
+        }
+
+        // Date.parse of the date-time string format (and its date-only and
+        // offset forms) of a String or StaticString: the time value or NaN,
+        // or null for the legacy toString/toUTCString forms, which the
+        // prelude parses (src/javascript.js, parseLegacyDateString).
+        fn fs_date_parse(text: anyref) -> anyref {
+            let length: i32 = fs_regex_string_length(text);
+            if length >= 24 && fs_date_code(text, 3, length) == 44 { return null; }
+            if length >= 30 && fs_date_code(text, 3, length) == 32 && fs_date_code(text, 7, length) == 32 && fs_date_code(text, 10, length) == 32 { return null; }
+            let invalid: f64 = f64::NAN;
+            let pos: i32 = 0;
+            let year: f64 = 0.0;
+            let month: f64 = 1.0;
+            let day: f64 = 1.0;
+            let first: i32 = fs_date_code(text, 0, length);
+            if first == 43 || first == 45 {
+                year = fs_date_digits(text, 1, 6, length);
+                if year != year || (first == 45 && year == 0.0) { return new_number(invalid); }
+                if first == 45 { year = 0.0 - year; }
+                pos = 7;
+            } else {
+                year = fs_date_digits(text, 0, 4, length);
+                if year != year { return new_number(invalid); }
+                pos = 4;
+            }
+            if fs_date_code(text, pos, length) == 45 {
+                pos += 1;
+                month = fs_date_digits(text, pos, 2, length);
+                pos += 2;
+                if month != month || month < 1.0 || month > 12.0 { return new_number(invalid); }
+                if fs_date_code(text, pos, length) == 45 {
+                    pos += 1;
+                    day = fs_date_digits(text, pos, 2, length);
+                    pos += 2;
+                    if day != day { return new_number(invalid); }
+                }
+            }
+            if day < 1.0 || day > 31.0 { return new_number(invalid); }
+            let leap: i32 = fs_f64_rem(year, 4.0) == 0.0 && (fs_f64_rem(year, 100.0) != 0.0 || fs_f64_rem(year, 400.0) == 0.0);
+            let limit: f64 = (86400000 as f64) * (100000000 as f64);
+            if pos == length {
+                let date_only: f64 = (fs_date_day_from_year(year) + fs_date_month_offset(month, leap) + day - 1.0) * 86400000.0;
+                if date_only >= 0.0 - limit && date_only <= limit { return new_number(date_only); }
+                return new_number(invalid);
+            }
+            if fs_date_code(text, pos, length) != 84 || pos + 6 > length { return new_number(invalid); }
+            pos += 1;
+            let hour: f64 = fs_date_digits(text, pos, 2, length);
+            pos += 2;
+            if fs_date_code(text, pos, length) != 58 { return new_number(invalid); }
+            pos += 1;
+            let minute: f64 = fs_date_digits(text, pos, 2, length);
+            pos += 2;
+            let second: f64 = 0.0;
+            let millisecond: f64 = 0.0;
+            if fs_date_code(text, pos, length) == 58 {
+                pos += 1;
+                second = fs_date_digits(text, pos, 2, length);
+                pos += 2;
+                if fs_date_code(text, pos, length) == 46 {
+                    pos += 1;
+                    let fraction_start: i32 = pos;
+                    while pos < length && fs_date_code(text, pos, length) >= 48 && fs_date_code(text, pos, length) <= 57 { pos += 1; }
+                    let fraction_length: i32 = pos - fraction_start;
+                    if fraction_length < 1 || fraction_length > 3 { return new_number(invalid); }
+                    let scale: f64 = 1.0;
+                    if fraction_length == 1 { scale = 100.0; } else if fraction_length == 2 { scale = 10.0; }
+                    millisecond = fs_date_digits(text, fraction_start, fraction_length, length) * scale;
+                }
+            }
+            if hour != hour || minute != minute || second != second || hour > 24.0 || minute > 59.0 || second > 59.0 { return new_number(invalid); }
+            if hour == 24.0 && (minute != 0.0 || second != 0.0 || millisecond != 0.0) { return new_number(invalid); }
+            let offset_minutes: f64 = 0.0;
+            let zoned: i32 = 1;
+            let designator: i32 = fs_date_code(text, pos, length);
+            if designator == 90 {
+                pos += 1;
+            } else if pos >= length {
+                zoned = 0;
+            } else if designator == 43 || designator == 45 {
+                pos += 1;
+                let offset_hour: f64 = fs_date_digits(text, pos, 2, length);
+                pos += 2;
+                if fs_date_code(text, pos, length) != 58 { return new_number(invalid); }
+                pos += 1;
+                let offset_minute: f64 = fs_date_digits(text, pos, 2, length);
+                pos += 2;
+                if offset_hour != offset_hour || offset_minute != offset_minute || offset_hour > 23.0 || offset_minute > 59.0 { return new_number(invalid); }
+                offset_minutes = offset_hour * 60.0 + offset_minute;
+                if designator == 45 { offset_minutes = 0.0 - offset_minutes; }
+            }
+            if pos != length { return new_number(invalid); }
+            let day_number: f64 = fs_date_day_from_year(year) + fs_date_month_offset(month, leap) + day - 1.0;
+            let within: f64 = ((hour * 3600000.0 + (minute - offset_minutes) * 60000.0) + second * 1000.0) + millisecond;
+            let result: f64 = day_number * 86400000.0 + within;
+            if !zoned { result = fs_date_utc_from_local(result); }
+            if result >= 0.0 - limit && result <= limit { return new_number(result); }
+            return new_number(invalid);
+        }
+
+        // x % y of finite Numbers with y nonzero, exactly (fmod): repeated
+        // subtraction of y scaled by powers of two, each step exact.
+        fn fs_f64_rem(x: f64, y: f64) -> f64 {
+            let negative: i32 = x < 0.0;
+            let r: f64 = x;
+            if negative { r = 0.0 - x; }
+            let d: f64 = y;
+            if d < 0.0 { d = 0.0 - y; }
+            while r >= d {
+                let t: f64 = d;
+                while t * 2.0 <= r { t = t * 2.0; }
+                r = r - t;
+            }
+            if negative { return 0.0 - r; }
+            return r;
+        }
+
+        // Date.UTC's and the Date constructor's field conversion: ToNumber
+        // of each of the first `count` (at most seven) values in order, then
+        // ToIntegerOrInfinity (NaN stays NaN); missing fields take their
+        // defaults (month 0, date 1, the rest 0). MakeDay and MakeTime follow
+        // the specification's floating-point expressions term by term, as
+        // the prelude's dateUTC did. NaN for a non-finite field or a result
+        // outside the time value range; otherwise the unclipped time value.
+        fn fs_date_from_values(count: i32, values: anyref) -> f64 {
+            if count == 0 { return f64::NAN; }
+            if count > 7 { count = 7; }
+            let fields: F64Array = [0.0; 7];
+            fields[2] = 1.0;
+            let k: i32 = 0;
+            while k < count {
+                let raw: f64 = ToNumber(fs_get_numeric_index(values, k as f64)).value;
+                if raw != raw { fields[k] = raw; }
+                else if raw == 0.0 { fields[k] = 0.0; }
+                else { fields[k] = trunc!(raw); }
+                k += 1;
+            }
+            let j: i32 = 0;
+            while j < 7 {
+                let field: f64 = fields[j];
+                if field != field || field - field != 0.0 { return f64::NAN; }
+                j += 1;
+            }
+            let y: f64 = fields[0];
+            let m: f64 = fields[1];
+            if y >= 0.0 && y <= 99.0 { y = y + 1900.0; }
+            let month_ratio: f64 = m / 12.0;
+            y = y + floor!(month_ratio);
+            m = fs_f64_rem(m, 12.0);
+            if m < 0.0 { m = m + 12.0; }
+            let days: f64 = 365.0 * (y - 1970.0);
+            let q4: f64 = (y - 1969.0) / 4.0;
+            let q100: f64 = (y - 1901.0) / 100.0;
+            let q400: f64 = (y - 1601.0) / 400.0;
+            days = days + floor!(q4);
+            days = days - floor!(q100);
+            days = days + floor!(q400);
+            let leap: i32 = fs_f64_rem(y, 4.0) == 0.0 && (fs_f64_rem(y, 100.0) != 0.0 || fs_f64_rem(y, 400.0) == 0.0);
+            let month: i32 = m as i32;
+            let offset: f64 = 0.0;
+            if month == 1 { offset = 31.0; } else if month == 2 { offset = 59.0; } else if month == 3 { offset = 90.0; }
+            else if month == 4 { offset = 120.0; } else if month == 5 { offset = 151.0; } else if month == 6 { offset = 181.0; }
+            else if month == 7 { offset = 212.0; } else if month == 8 { offset = 243.0; } else if month == 9 { offset = 273.0; }
+            else if month == 10 { offset = 304.0; } else if month == 11 { offset = 334.0; }
+            if leap && month > 1 { offset = offset + 1.0; }
+            let day_number: f64 = days + offset;
+            day_number = day_number + fields[2];
+            day_number = day_number - 1.0;
+            let within: f64 = ((fields[3] * 3600000.0 + fields[4] * 60000.0) + fields[5] * 1000.0) + fields[6];
+            let result: f64 = day_number * 86400000.0 + within;
+            // 8.64e15 (written as a product: the DSL's float literals are
+            // f32 constants).
+            let limit: f64 = (86400000 as f64) * (100000000 as f64);
+            if result >= 0.0 - limit && result <= limit { return result; }
+            return f64::NAN;
         }
 
         // __es.date_field(receiver, field, local): the field of a Date's time
@@ -10233,6 +10595,14 @@ pub fn generate_module() -> WatModule {
         // fail as allocation limits rather than wrapping or trapping.
         fn fs_binary_to_index(value: anyref) -> i32 {
             if ref_test!(value, null) { return 0; }
+            if ref_test!(value, Number) {
+                // An integral Number in range is its own index.
+                let direct: f64 = (value as Number).value;
+                if direct >= 0.0 && direct <= (2147483647 as f64) {
+                    let whole: i32 = direct as i32;
+                    if (whole as f64) == direct { return whole; }
+                }
+            }
             let integer: Number = ToIntegerOrInfinity(value);
             if integer.value < 0.0 || integer.value > (2147483647 as f64) || is_infinity(integer) {
                 throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid byte index")));
@@ -13723,6 +14093,15 @@ pub fn generate_module() -> WatModule {
                 }
                 return -1;
             }
+            if ref_test!(storage, I64Array) && size == 8 && (byte_offset & 7) == 0 {
+                let longs: I64Array = storage as I64Array;
+                let long_base: i32 = byte_offset >> 3;
+                while i >= 0 && i < bound {
+                    if longs[long_base + i] == expected { return i; }
+                    i += step;
+                }
+                return -1;
+            }
             while i >= 0 && i < bound {
                 if fs_storage_load(storage, byte_offset + i * size, size) == expected { return i; }
                 i += step;
@@ -13791,6 +14170,32 @@ pub fn generate_module() -> WatModule {
             // callbacks or host crossings in this scan, so the snapshot stays
             // valid for the full operation. This avoids boxing every element
             // and reacquiring the buffer/length on each index.
+            // BigInt64 and BigUint64: a BigInt search matches only the bits of
+            // its own value when that value fits the kind; the scan compares
+            // stored words without making a BigInt of each element.
+            if view.length_tracking & 768 != 0 && ref_test!(search, BigInt) && ref_test!(view.buffer.value, ArrayBufferRecord) {
+                let big_buffer: ArrayBufferRecord = fs_arraybuffer_record(view.buffer);
+                let big_live: i32 = fs_uint8array_length_for(view, big_buffer);
+                if big_live >= 0 {
+                    let wanted_bits: i64 = fs_dataview_bigint_bits(search);
+                    let exact: i32 = fs_bigint_compare_bigint(fs_bigint_from_64_bits(wanted_bits, view.length_tracking & 2 != 0), search as BigInt) == 0;
+                    let big_found: i32 = -1;
+                    let big_bound: i32 = length;
+                    if big_live < big_bound { big_bound = big_live; }
+                    if exact && (index < big_bound as f64 || mode == 1) {
+                        let big_at: i32 = 0;
+                        if mode == 1 {
+                            big_at = big_live - 1;
+                            if index < big_at as f64 { big_at = index as i32; }
+                        } else {
+                            big_at = index as i32;
+                        }
+                        big_found = fs_typedarray_scan_bits(fs_view_storage(view, big_buffer), view.byte_offset, 8, big_at, big_bound, wanted_bits, mode == 1);
+                    }
+                    if mode == 2 { return new_boolean(big_found >= 0); }
+                    return new_number(big_found as f64);
+                }
+            }
             if view.length_tracking & 768 == 0 && ref_test!(search, Number) {
                 let buffer: ArrayBufferRecord = fs_arraybuffer_record(view.buffer);
                 let live_length: i32 = fs_uint8array_length_for(view, buffer);
@@ -31695,7 +32100,7 @@ pub fn generate_module() -> WatModule {
             fs_collection_method(map_prototype, data!("has"), new_function(global_scope as Scope, Map_has, null), 1);
             fs_collection_method(map_prototype, data!("keys"), new_function(global_scope as Scope, Map_keys, null), 0);
             fs_collection_method(map_prototype, data!("set"), new_function(global_scope as Scope, Map_set, null), 2);
-            fs_collection_getter(map_prototype, data!("size"), data!("get size"), new_function(global_scope as Scope, Map_size, null));
+            fs_map_size_getter = fs_collection_getter(map_prototype, data!("size"), data!("get size"), new_function(global_scope as Scope, Map_size, null));
             fs_collection_method(map_prototype, data!("values"), new_function(global_scope as Scope, Map_values, null), 0);
             set_property_sym(map_prototype, symbol_iterator as Symbol, Property {
                 value: map_entries, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
@@ -31712,7 +32117,7 @@ pub fn generate_module() -> WatModule {
             let set_values: Function = fs_lazy_builtin(new_function(global_scope as Scope, Set_values, null), data!("values"), 0);
             let values_property: Property = Property { value: set_values, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 };
             set_property(set_prototype, data!("keys"), values_property);
-            fs_collection_getter(set_prototype, data!("size"), data!("get size"), new_function(global_scope as Scope, Set_size, null));
+            fs_set_size_getter = fs_collection_getter(set_prototype, data!("size"), data!("get size"), new_function(global_scope as Scope, Set_size, null));
             set_property(set_prototype, data!("values"), Property { value: set_values, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property_sym(set_prototype, symbol_iterator as Symbol, Property {
                 value: set_values, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
@@ -32937,6 +33342,13 @@ pub fn generate_module() -> WatModule {
                             return fs_read_primitive_holder_at(target, name, site);
                         }
                         if ref_test!(target, Function) { return fs_read_function_at(target as Function, name, site); }
+                        // A Symbol's properties are Symbol.prototype's, then
+                        // its chain's: an own one of Symbol.prototype is read
+                        // here, a getter called with the Symbol.
+                        if ref_test!(target, Symbol) && !ref_test!(global_symbol_prototype, null) {
+                            let symbol_held: Nullable<Property> = get_own_property(global_symbol_prototype as Object, name);
+                            if !ref_test!(symbol_held, null) { return get_value_of_property(symbol_held, target); }
+                        }
                     } else {
                         // An Array's length is its own intrinsic data
                         // property, and a string's its length.
@@ -32946,6 +33358,12 @@ pub fn generate_module() -> WatModule {
                 } else {
                     let object: Object = target as Object;
                     let inner: anyref = object.value;
+                    // A DataView's or typed array's methods: the site records
+                    // their holder as for a primitive (fs_view_holder).
+                    if (ref_test!(inner, DataViewRecord) || ref_test!(inner, Uint8ArrayRecord)) && name != data!("length") && object.size == 0 {
+                        fs_view_read_name = name;
+                        return fs_read_primitive_holder_at(target, name, site);
+                    }
                     // A Map, Set, Date, RegExp, Error or wrapper object has
                     // ordinary named properties, as a plain Object does: its
                     // map and its prototype's (fs_plain_object_value). The
@@ -33398,6 +33816,7 @@ pub fn generate_module() -> WatModule {
         // (site + 4) has that key: the walk would find exactly that property
         // first. -1 marks a site whose receiver could not be recorded.
         fn fs_primitive_holder(target: anyref, mark: i32) -> anyref {
+            if mark <= -5 { return fs_view_holder(target, mark); }
             if mark == -2 {
                 if ref_test!(target, Array) {
                     let array: Array = target as Array;
@@ -33412,6 +33831,45 @@ pub fn generate_module() -> WatModule {
                 if ref_test!(target, Number) { return global_number_prototype; }
             }
             return null;
+        }
+
+        // The method holder of a DataView (mark -5) or typed array (mark -6)
+        // without own named properties: a DataView's direct prototype, and a
+        // typed array's prototype's prototype (%TypedArray%.prototype) while
+        // its direct prototype (Int8Array.prototype, say) is an ordinary
+        // object whose map provably lacks the read name (fs_view_read_name
+        // records it). Null otherwise.
+        fn fs_view_holder(target: anyref, mark: i32) -> anyref {
+            if !ref_test!(target, Object) { return null; }
+            let view: Object = target as Object;
+            if view.size != 0 { return null; }
+            let inner: anyref = view.value;
+            if mark == -5 {
+                if ref_test!(inner, DataViewRecord) { return view.own_prototype; }
+                return null;
+            }
+            if !ref_test!(inner, Uint8ArrayRecord) { return null; }
+            let parent: anyref = view.own_prototype;
+            if !ref_test!(parent, Object) { return null; }
+            let kind_prototype: Object = parent as Object;
+            if !ref_test!(kind_prototype.value, null) { return null; }
+            if fs_map_may_hold(kind_prototype, fs_view_read_name) { return null; }
+            return kind_prototype.own_prototype;
+        }
+
+        // Whether a named read of `name` on a typed array is an ordinary
+        // lookup: no CanonicalNumericIndexString (those start with a digit
+        // or '-', or are "Infinity" or "NaN"), which the typed array answers
+        // itself.
+        fn fs_view_named_key(name: i32) -> i32 {
+            let text: Nullable<String> = offset_to_string(name);
+            if ref_test!(text, null) { return 0; }
+            let key: String = text as String;
+            if key.length == 0 { return 0; }
+            let first: i32 = fs_string_code(key, 0);
+            if (first >= 48 && first <= 57) || first == 45 { return 0; }
+            if name == data!("Infinity") || name == data!("NaN") { return 0; }
+            return 1;
         }
 
         // The data property at the site's hint (site + 4) in `held`, if it
@@ -33505,7 +33963,16 @@ pub fn generate_module() -> WatModule {
             let mark: i32 = -3;
             if ref_test!(target, Array) { mark = -2; }
             if ref_test!(target, Number) { mark = -4; }
-            let holder: anyref = fs_primitive_holder(target, mark);
+            let holder: anyref = null;
+            if ref_test!(target, Object) {
+                mark = -6;
+                if ref_test!((target as Object).value, DataViewRecord) { mark = -5; }
+                // A site reads one name: a typed array's numeric-looking one
+                // is never recorded (the site then takes the complete lookup).
+                if mark == -5 || fs_view_named_key(name) { holder = fs_primitive_holder(target, mark); }
+            } else {
+                holder = fs_primitive_holder(target, mark);
+            }
             if name != data!("length") && ref_test!(holder, Object) {
                 let object: Object = holder as Object;
                 let inner: anyref = object.value;
@@ -34171,24 +34638,42 @@ pub fn generate_module() -> WatModule {
             }
         }
 
+        // Call a getter with `receiver`. The intrinsic typed-array length and
+        // Map and Set size getters have no effects on a receiver of their
+        // own kind: their result is read without the call.
+        fn fs_call_getter(getter: Function, receiver: anyref) -> anyref {
+            if ref_test!(receiver, Symbol) && !ref_test!(fs_symbol_description_getter, null) {
+                if getter == (fs_symbol_description_getter as Function) { return (receiver as Symbol).description; }
+            }
+            if ref_test!(receiver, Object) {
+                let inner: anyref = (receiver as Object).value;
+                if ref_test!(inner, CollectionTable) {
+                    let table: CollectionTable = inner as CollectionTable;
+                    let set: i32 = table.flags & 1;
+                    let size_getter: Nullable<Function> = fs_map_size_getter;
+                    if set { size_getter = fs_set_size_getter; }
+                    if !ref_test!(size_getter, null) {
+                        if getter == (size_getter as Function) { return new_number(table.size as f64); }
+                    }
+                }
+            }
+            if !ref_test!(fs_typedarray_length_getter, null) {
+                if getter == (fs_typedarray_length_getter as Function) && fs_is_uint8array(receiver) {
+                    let length: i32 = fs_typedarray_live_length(fs_uint8array_record(receiver));
+                    if length < 0 { length = 0; }
+                    return new_number(length as f64);
+                }
+            }
+            return call_function(getter, receiver, create_arguments_0(), null);
+        }
+
         fn get_value_of_property(property_arg: anyref, target: anyref) -> anyref {
             if ref_test!(property_arg, Property) {
                 let property: Property = property_arg as Property;
                 if ref_test!(property.value, AccessorMethod) {
                     let accessor: AccessorMethod = property.value as AccessorMethod;
                     if ref_test!(accessor.get, null) { return null; }
-                    let function: Function = accessor.get as Function;
-                    // The intrinsic typed-array length getter has no effects
-                    // on a typed-array receiver; skip the call.
-                    if !ref_test!(fs_typedarray_length_getter, null) {
-                        if function == (fs_typedarray_length_getter as Function) && fs_is_uint8array(target) {
-                            let length: i32 = fs_typedarray_live_length(fs_uint8array_record(target));
-                            if length < 0 { length = 0; }
-                            return new_number(length as f64);
-                        }
-                    }
-                    let value: anyref = call_function(function, target, create_arguments_0(), null);
-                    return value;
+                    return fs_call_getter(accessor.get as Function, target);
                 } else {
                     return property.value;
                 }
@@ -36261,7 +36746,7 @@ pub fn generate_module() -> WatModule {
             if !ref_test!(value, AccessorMethod) { return value; }
             let getter: Nullable<Function> = (value as AccessorMethod).get;
             if ref_test!(getter, null) { return null; }
-            return call_function(getter as Function, receiver, create_arguments_0(), null);
+            return fs_call_getter(getter as Function, receiver);
         }
 
         fn fs_property_transition_flags(parent: PropertyShape, key: i32, flags: i32) -> Nullable<PropertyShape> {
@@ -38245,6 +38730,39 @@ pub fn generate_module() -> WatModule {
                 let negative: i32 = left.negative ^ right.negative;
                 if negative == left.negative && original_dividend_len == dividend_len { return left; }
                 return BigInt { negative: negative, digits: dividend };
+            }
+            if divisor_len == 1 {
+                // A one-limb divisor: short division from the top limb, each
+                // step a 48-bit dividend in i64.
+                let small: i64 = divisor[0] as i64;
+                let short_quotient: I32Array = fs_zero_bigint.digits;
+                if remainder_only == 0 { short_quotient = [0; dividend_len]; }
+                let carried: i64 = 0 as i64;
+                let limb: i32 = dividend_len;
+                while limb > 0 {
+                    limb -= 1;
+                    let current: i64 = (carried << (24 as i64)) | (dividend[limb] as i64);
+                    if remainder_only == 0 { short_quotient[limb] = (current / small) as i32; }
+                    carried = current % small;
+                }
+                if remainder_only != 0 {
+                    if carried == (0 as i64) { return fs_zero_bigint; }
+                    let remainder_digits: I32Array = [0; 1];
+                    remainder_digits[0] = carried as i32;
+                    return BigInt { negative: left.negative, digits: remainder_digits };
+                }
+                let short_len: i32 = dividend_len;
+                while short_len > 0 {
+                    if short_quotient[short_len - 1] != 0 { break; }
+                    short_len -= 1;
+                }
+                if short_len == 0 { return fs_zero_bigint; }
+                if short_len != dividend_len {
+                    let short_trimmed: I32Array = [0; short_len];
+                    array_copy(I32Array, I32Array, short_trimmed, 0, short_quotient, 0, short_len);
+                    short_quotient = short_trimmed;
+                }
+                return BigInt { negative: left.negative ^ right.negative, digits: short_quotient };
             }
             let top: i32 = dividend_len - 1;
             while dividend[top] == 0 { top -= 1; }
