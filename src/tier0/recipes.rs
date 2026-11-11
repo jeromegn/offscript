@@ -782,9 +782,10 @@ pub(super) fn lower(
             else { program.op(5, 0, 0, 1); }
         }
         let local_count = 4 + function.locals.len();
-        // The shared register stack has the same fixed bound as fs_tier0_push.
-        // Keep a helper native if its window cannot fit even an empty stack.
-        if local_count + program.maximum > 65_536 {
+        // The shared register stack has the same fixed bound as fs_tier0_push,
+        // which adds two slots to every window. Keep a helper native if its
+        // window cannot fit even an empty stack.
+        if local_count + program.maximum > 65_534 {
             continue;
         }
         program.op(0, 0, 1, 0);
@@ -1095,7 +1096,7 @@ pub(super) fn eval_root(module: &mut WatModule) -> Result<Option<u32>> {
         return Ok(None);
     }
     let locals = 4 + function.locals.len();
-    if locals + program.maximum > 65_536 { return Ok(None); }
+    if locals + program.maximum > 65_534 { return Ok(None); }
     program.op(GLOBAL + GLOBALS.iter().position(|name| *name == "$fs_tier0_completion").unwrap() as u8, 0, 0, 1);
     program.op(0, 0, 1, 0);
     program.code[..4].copy_from_slice(&(locals as u32).to_le_bytes());
@@ -1280,7 +1281,7 @@ pub(super) fn install(module: &mut WatModule, function_tables: bool) -> Result<(
         "",
     );
     let function = module.get_function_mut("fs_tier0_recipe").unwrap();
-    function.add_instruction(W::Identifier(crate::allocator::flat_body("local.get $record i32.load offset=4 local.tee $size call $fs_tier0_push local.set $base local.get $base local.get $scope table.set $fs_tier0_registers local.get $base i32.const 1 i32.add local.get $this table.set $fs_tier0_registers local.get $base i32.const 2 i32.add local.get $arguments table.set $fs_tier0_registers local.get $base i32.const 3 i32.add local.get $meta table.set $fs_tier0_registers")));
+    function.add_instruction(W::Identifier(crate::allocator::flat_body("local.get $record i32.load offset=4 local.tee $size i32.const 0 call $fs_tier0_push local.set $base local.get $base local.get $scope table.set $fs_tier0_registers local.get $base i32.const 1 i32.add local.get $this table.set $fs_tier0_registers local.get $base i32.const 2 i32.add local.get $arguments table.set $fs_tier0_registers local.get $base i32.const 3 i32.add local.get $meta table.set $fs_tier0_registers")));
     let cleanup = |exception: &str| {
         vec![W::Identifier(crate::allocator::flat_body(&format!(
             "local.set $result local.get $base local.get $size call $fs_tier0_pop local.get $result throw {exception}"

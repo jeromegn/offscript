@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
 use tarnik_ast::{Global, WasmType as T, WatInstruction as W, WatModule};
 
 pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: bool) -> Result<()> {
@@ -218,14 +218,19 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         "i32.const {kind} i32.const {text} i32.const {} call $new_static_string call $convert_static_string_to_string call $create_error throw $JSException",
         message.len()
     );
+    // A window is `size` registers and two trailing slots: the source
+    // descriptor of the function an activation of the interpreter loop runs
+    // (null for other windows, and for a function without one), then the
+    // window's size, both as i31. A stack capture walks them down from the
+    // top (fs_tier0_activations; docs/error-stack.md).
     crate::ecmascript::raw(
         module,
         "fs_tier0_push",
-        &[("$size", T::I32)],
+        &[("$size", T::I32), ("$descriptor", T::I32)],
         Some(T::I32),
         &[("$base", T::I32), ("$end", T::I32), ("$capacity", T::I32)],
         &format!(
-            "global.get $fs_tier0_top local.tee $base local.get $size i32.add local.tee $end
+            "global.get $fs_tier0_top local.tee $base local.get $size i32.add i32.const 2 i32.add local.tee $end
          i32.const 65536 i32.gt_u if {overflow} end
          local.get $end table.size $fs_tier0_registers i32.gt_u
          if
@@ -236,18 +241,52 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
            ref.null any local.get $capacity table.size $fs_tier0_registers i32.sub
            table.grow $fs_tier0_registers i32.const -1 i32.eq if {overflow} end
          end
+         local.get $descriptor
+         if local.get $base local.get $size i32.add local.get $descriptor ref.i31 table.set $fs_tier0_registers end
+         local.get $end i32.const 1 i32.sub local.get $size ref.i31 table.set $fs_tier0_registers
          local.get $end global.set $fs_tier0_top local.get $base"
         ),
     );
+    // Windows are popped in order: everything from `base` to the top is the
+    // popped window's.
     crate::ecmascript::raw(
         module,
         "fs_tier0_pop",
         &[("$base", T::I32), ("$size", T::I32)],
         None,
         &[],
-        "local.get $base ref.null any local.get $size table.fill $fs_tier0_registers
+        "local.get $base ref.null any global.get $fs_tier0_top local.get $base i32.sub table.fill $fs_tier0_registers
          local.get $base global.set $fs_tier0_top",
     );
+    // The source descriptors of the innermost `limit` activations of the
+    // interpreter loop, innermost first, written to `destination`
+    // (fs_stack_capture in the runtime).
+    let activations = module.get_function_mut("fs_tier0_activations").context("fs_tier0_activations")?;
+    if tarnik_ast::keep_body("fs_tier0_activations") {
+        activations.add_local_exact("$at", T::I32);
+        activations.add_local_exact("$count", T::I32);
+        activations.add_local_exact("$slot", T::Anyref);
+        activations.body.borrow_mut().clear();
+        activations.add_instruction(W::Identifier(crate::allocator::flat_body(
+            "global.get $fs_tier0_top local.set $at
+             block $done loop $windows
+               local.get $at i32.const 2 i32.lt_s br_if $done
+               local.get $count local.get $limit i32.ge_u br_if $done
+               local.get $at i32.const 1 i32.sub table.get $fs_tier0_registers local.tee $slot
+               ref.test (ref i31) i32.eqz br_if $done
+               local.get $at i32.const 2 i32.sub table.get $fs_tier0_registers
+               local.get $at i32.const 2 i32.sub local.get $slot ref.cast (ref i31) i31.get_u i32.sub local.set $at
+               local.tee $slot ref.test (ref i31)
+               if
+                 local.get $destination local.get $count i32.const 2 i32.shl i32.add
+                 local.get $slot ref.cast (ref i31) i31.get_u i32.store
+                 local.get $count i32.const 1 i32.add local.set $count
+               end
+               br $windows
+             end end
+             local.get $count",
+        )));
+    }
     crate::ecmascript::raw(
         module,
         "fs_tier0_cold",
@@ -427,7 +466,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
                if local.get $crecord call $fs_tier0_cold i32.eqz br_if $ordinary_call end
                {copy_args}
                local.get $callee ref.as_non_null {this} call $fs_tier0_receiver local.set $call_this
-               local.get $crecord i32.load local.tee $csize call $fs_tier0_push local.set $cbase
+               local.get $crecord i32.load local.tee $csize local.get $callee ref.as_non_null struct.get $Function $source call $fs_tier0_push local.set $cbase
                global.get $current_home_object local.set $saved_home
                global.get $global_strict_mode local.set $saved_strict
                global.get $fs_call_budget local.tee $saved_budget i32.const 1 i32.sub global.set $fs_call_budget
@@ -1353,7 +1392,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
     let cleanup = "local.get $record i32.load offset=20 i32.const 32 i32.and if local.get $base local.get $size i32.add i32.const 1 i32.sub table.get $fs_tier0_registers ref.cast (ref $Scope) local.set $current_scope block $done loop $unwind local.get $current_scope local.get $scope ref.eq br_if $done local.get $current_scope call $fs_tier0_leave_scope local.set $current_scope br $unwind end end end local.get $record i32.load offset=20 i32.const 24 i32.and if local.get $scope local.get $record call $fs_tier0_release end local.get $base local.get $size call $fs_tier0_pop";
     crate::ecmascript::raw(module, "fs_tier0_run",
         &[("$record", T::I32), ("$scope", T::r#ref("$Scope")), ("$this", T::Anyref), ("$arguments", T::r#ref("$JSArgs")), ("$identity", T::I32), ("$meta", T::Anyref)], Some(T::Anyref),
-        &[("$base", T::I32), ("$size", T::I32), ("$index", T::I32), ("$count", T::I32), ("$result", T::Anyref), ("$function", T::Anyref), ("$parent", T::r#ref("$Scope")), ("$tail_args", T::ref_null("$JSArgs")), ("$tail_this", T::Anyref), ("$current_scope", T::r#ref("$Scope")), ("$binding", T::I32), ("$flags", T::I32), ("$frame", T::ref_null("$fs_tier0_frame")), ("$promise", T::Anyref), ("$initialized", T::I32)],
+        &[("$base", T::I32), ("$size", T::I32), ("$index", T::I32), ("$count", T::I32), ("$result", T::Anyref), ("$function", T::Anyref), ("$parent", T::r#ref("$Scope")), ("$tail_args", T::ref_null("$JSArgs")), ("$tail_this", T::Anyref), ("$current_scope", T::r#ref("$Scope")), ("$binding", T::I32), ("$flags", T::I32), ("$frame", T::ref_null("$fs_tier0_frame")), ("$promise", T::Anyref), ("$initialized", T::I32), ("$descriptor", T::I32)],
         &format!(
         "global.get $current_function local.set $function
          local.get $scope local.set $parent
@@ -1362,17 +1401,28 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
          local.get $record i32.load offset=20 i32.const 8 i32.shr_u i32.const 3 i32.and i32.const 2 i32.eq
          if local.get $meta call $is_new_target call $fs_async_start local.set $promise end
          global.get $fs_tier0_entries i32.const 1 i32.add global.set $fs_tier0_entries
-         local.get $record i32.load local.tee $size call $fs_tier0_push local.set $base
+         local.get $function ref.test (ref $Function)
+         if
+           local.get $function ref.cast (ref $Function) struct.get $Function $strict i32.const 16 i32.and
+           if local.get $function ref.cast (ref $Function) struct.get $Function $source local.set $descriptor end
+         end
+         local.get $record i32.load local.tee $size
+         local.get $record i32.load offset=20 i32.const 1152 i32.and i32.const 128 i32.eq
+         if (result i32) i32.const 0 else local.get $descriptor end
+         call $fs_tier0_push local.set $base
         "));
     // Structured EH lets the normal landing-pad pass restore the call budget,
     // and lets both the binary encoder and legacy formatter see the catches.
     let run = module.get_function_mut("fs_tier0_run").unwrap();
     let invoke = W::Identifier(crate::allocator::flat_body(
         "local.get $record i32.load offset=20 i32.const 1152 i32.and i32.const 128 i32.eq
-         if local.get $this local.get $meta call $fs_tier0_initialize_fields end
+         if
+           local.get $this local.get $meta call $fs_tier0_initialize_fields
+           local.get $descriptor if local.get $base local.get $size i32.add local.get $descriptor ref.i31 table.set $fs_tier0_registers end
+         end
          local.get $record local.get $scope local.get $arguments local.get $base local.get $size call $fs_tier0_init local.set $scope i32.const 1 local.set $initialized
          local.get $record i32.load offset=20 i32.const 768 i32.and
-         if local.get $record local.get $scope local.get $this local.get $arguments local.get $identity local.get $meta local.get $promise call $fs_tier0_new_frame local.set $frame end
+         if local.get $record local.get $scope local.get $this local.get $arguments local.get $identity local.get $meta local.get $promise call $fs_tier0_new_frame local.tee $frame local.get $descriptor struct.set $fs_tier0_frame $descriptor end
          local.get $record i32.const 36 i32.add local.get $record local.get $identity local.get $function local.get $base local.get $scope local.get $this local.get $arguments local.get $meta local.get $scope local.get $frame ref.null any call $fs_tier0_loop local.set $result",
     ));
     let caught = |tag| {

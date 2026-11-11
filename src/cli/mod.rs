@@ -729,6 +729,10 @@ pub fn run() -> Result<()> {
     match command.as_str() {
         "run" => {
             ferroscript::load_timings::start();
+            // Stack traces name the script by its path (docs/error-stack.md).
+            if let Some(path) = options.input.as_ref().filter(|_| !options.is_wasm()) {
+                ferroscript::script_sources::name_file(path);
+            }
             let run_options = || ferroscript::RunOptions {
                 initial_heap_bytes: Some(options.heap),
                 fuel: options.fuel,

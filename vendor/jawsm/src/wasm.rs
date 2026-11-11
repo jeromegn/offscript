@@ -49,6 +49,24 @@ pub fn generate_module() -> WatModule {
         #[import("ferroscript:js", "script_source")]
         fn host_script_source(id_low: i32, id_high: i32, length: i32, start: i32, destination: i32, count: i32) -> i32;
 
+        // Error stacks (docs/error-stack.md). stack_capture walks the Wasm
+        // stack of the calling program, innermost first, and returns a handle
+        // for up to `limit` of its JavaScript frames, or -1 when there are
+        // none. Each frame of the interpreter loop takes the next of the
+        // `count` source descriptor addresses at `interpreted` (0: a function
+        // without one). With a nonzero `skip` (a source descriptor), the
+        // frames up to and including the last call of that function are left
+        // out, unless it is not on the stack (it may have been inlined into
+        // its caller). stack_format writes the frames of a handle as UTF-16 to
+        // `destination`, at most `capacity` units, one `\n    at ...` line a
+        // frame, and returns the number of units, 0 for a handle it does not
+        // know. A host without frames returns -1 and 0.
+        #[import("ferroscript:js", "stack_capture")]
+        fn host_stack_capture(limit: i32, skip: i32, interpreted: i32, count: i32) -> i32;
+
+        #[import("ferroscript:js", "stack_format")]
+        fn host_stack_format(chain: i32, destination: i32, capacity: i32) -> i32;
+
         #[export("memory")]
         memory!("memory", 1);
 
@@ -544,6 +562,14 @@ pub fn generate_module() -> WatModule {
         struct AccessorMethod {
             get: mut Nullable<Function>,
             set: mut Nullable<Function>,
+        }
+
+        // The [[ErrorData]] of an error that captured stack frames: the host's
+        // handle for them until the text of the stack is first read, then the
+        // text (docs/error-stack.md).
+        struct ErrorStack {
+            chain: mut i32,
+            text: mut anyref,
         }
 
         // Object types
@@ -16340,6 +16366,10 @@ pub fn generate_module() -> WatModule {
         // reading message, preserving getter and conversion side effects.
         fn Error_toString(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
+            return fs_error_to_string(this);
+        }
+
+        fn fs_error_to_string(this: anyref) -> anyref {
             if !is_object(this) {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Error.prototype.toString requires an object")));
             }
@@ -16375,8 +16405,9 @@ pub fn generate_module() -> WatModule {
 
         fn fs_is_error(value: anyref) -> i32 {
             if !ref_test!(value, Object) { return 0; }
-            if ref_test!(fs_error_data_marker, null) { return 0; }
             let stored: anyref = (value as Object).value;
+            if ref_test!(stored, ErrorStack) { return 1; }
+            if ref_test!(fs_error_data_marker, null) { return 0; }
             if !ref_test!(stored, Object) { return 0; }
             return ((stored as Object) == (fs_error_data_marker as Object)) as i32;
         }
@@ -16433,7 +16464,7 @@ pub fn generate_module() -> WatModule {
                 object.own_prototype = prototype;
                 error = object;
             }
-            if ref_test!(error, Object) { (error as Object).value = fs_error_data_marker as Object; }
+            if ref_test!(error, Object) { fs_error_attach(error as Object, meta); }
             if len!(arguments) > 0 {
                 let message: anyref = arguments[0];
                 if !ref_test!(message, null) {
@@ -16468,7 +16499,7 @@ pub fn generate_module() -> WatModule {
                 object.own_prototype = fs_aggregate_error_prototype as Object;
                 error = object;
             }
-            if ref_test!(error, Object) { (error as Object).value = fs_error_data_marker as Object; }
+            if ref_test!(error, Object) { fs_error_attach(error as Object, meta); }
 
             if len!(arguments) > 1 {
                 let message: anyref = arguments[1];
@@ -16525,7 +16556,7 @@ pub fn generate_module() -> WatModule {
                 object.own_prototype = fs_suppressed_error_prototype as Object;
                 error = object;
             }
-            if ref_test!(error, Object) { (error as Object).value = fs_error_data_marker as Object; }
+            if ref_test!(error, Object) { fs_error_attach(error as Object, meta); }
 
             if len!(arguments) > 2 {
                 let message: anyref = arguments[2];
@@ -40242,6 +40273,7 @@ pub fn generate_module() -> WatModule {
             fs_error_prototype = error_prototype;
             // [[ErrorData]] is one brand for every realm of the agent.
             if ref_test!(fs_error_data_marker, null) { fs_error_data_marker = create_object(); }
+            fs_error_stack_install(error_constructor, error_prototype);
             set_property(error_constructor, data!("isError"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Error_isError, null), data!("isError"), 1),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
@@ -41169,6 +41201,212 @@ pub fn generate_module() -> WatModule {
             fs_atomics_method(atomics, fs_shared_text(42), new_function(global_scope as Scope, Atomics_xor, null), 3);
             set_property_sym(atomics, symbol_to_string_tag as Symbol, Property { value: new_static_string(fs_shared_text(43), 7), flags: PROPERTY_CONFIGURABLE, key: 0 });
             declare_variable(global_scope as Scope, fs_shared_text(43), atomics, VARIABLE_VAR);
+        }
+
+        // ---- Error stacks (docs/error-stack.md) ----
+        // This block is last in the runtime so that the strings it adds come
+        // after every other name and literal: the lookup caches hash data
+        // offsets, and moving a literal changes the speed of unrelated code.
+
+        // Units of text one formatting call may write into the scratch area.
+        static FS_STACK_TEXT_UNITS: i32 = 8000;
+
+        // The source descriptors of the innermost `limit` interpreted
+        // activations, innermost first, written to `destination`; returns
+        // how many. The interpreter's install replaces this body
+        // (src/tier0/runtime.rs); a runtime without it has none.
+        fn fs_tier0_activations(destination: i32, limit: i32) -> i32 {
+            return 0;
+        }
+
+        // The number of frames Error.stackTraceLimit asks for: none unless it
+        // is a positive number, and at most 100.
+        fn fs_stack_limit() -> i32 {
+            if ref_test!(fs_error_constructor, null) { return 0; }
+            // An own data property of Error: no prototype walk, no Proxy
+            // dispatch, no getter. An accessor or any other value asks for none.
+            let entry: Nullable<Property> = propertymap_get(fs_function_properties(fs_error_constructor as Function), data!("stackTraceLimit"));
+            if ref_test!(entry, null) { return 0; }
+            let value: anyref = (entry as Property).value;
+            if !ref_test!(value, Number) { return 0; }
+            let limit: f64 = (value as Number).value;
+            if !(limit > 0.0) { return 0; }
+            if limit > 100.0 { return 100; }
+            return limit as i32;
+        }
+
+        // The host's handle for the JavaScript frames of the stack that is
+        // running, innermost first, at most Error.stackTraceLimit of them, or
+        // -1 when there are none. The frames above the last call of `skip`, a
+        // function with source text, and that call itself, are left out
+        // (Error.captureStackTrace's constructorOpt), when it is on the stack.
+        fn fs_stack_capture(skip: anyref) -> i32 {
+            let limit: i32 = fs_stack_limit();
+            if limit == 0 { return -1; }
+            let skip_descriptor: i32 = 0;
+            // Without a skip, at most `limit` interpreted frames are shown; a
+            // skip may first pass over as many frames as the host walks.
+            let wanted: i32 = limit;
+            if ref_test!(skip, Function) {
+                let function: Function = skip as Function;
+                if function.strict & 16 != 0 {
+                    skip_descriptor = function.source;
+                    wanted = limit * 6 + 16;
+                }
+            }
+            let base: i32 = free_memory_offset;
+            let count: i32 = fs_tier0_activations(base, wanted);
+            free_memory_offset = base + count * 4;
+            let chain: i32 = host_stack_capture(limit, skip_descriptor, base, count);
+            free_memory_offset = base;
+            return chain;
+        }
+
+        // Give a new error its [[ErrorData]]: the frames it was created at, if
+        // any, which become text only when its stack is read.
+        // As in V8, the frames up to and including the constructor `new` was
+        // applied to are left out, when it is a function with source text (a
+        // subclass): the stack starts where the error was made.
+        fn fs_error_attach(error: Object, meta: anyref) {
+            let skip: anyref = null;
+            if is_new_target(meta) { skip = (meta as FunctionMetadata).new_target; }
+            let chain: i32 = fs_stack_capture(skip);
+            if chain < 0 {
+                error.value = fs_error_data_marker as Object;
+                return;
+            }
+            error.value = ErrorStack { chain: chain, text: null };
+        }
+
+        // The lines of a stack, each starting with a line feed, or null.
+        fn fs_stack_frames_text(chain: i32) -> anyref {
+            let text_at: i32 = free_memory_offset;
+            let written: i32 = host_stack_format(chain, text_at, FS_STACK_TEXT_UNITS);
+            if written <= 0 { return null; }
+            return fs_memory_utf16_string(text_at, written);
+        }
+
+        // `Name: message` and a line for each captured frame.
+        fn fs_stack_text(header_source: anyref, chain: i32) -> anyref {
+            let text: anyref = fs_error_to_string(header_source);
+            if chain < 0 { return text; }
+            let lines: anyref = fs_stack_frames_text(chain);
+            if ref_test!(lines, null) { return text; }
+            return add_strings(ToString(text), lines as String);
+        }
+
+        // The implementation-defined string of get Error.prototype.stack: the
+        // stack of an object with [[ErrorData]], formatted the first time, and
+        // undefined for any other object.
+        fn fs_error_stack_string(error: anyref) -> anyref {
+            if !ref_test!(error, Object) { return null; }
+            let stored: anyref = (error as Object).value;
+            if ref_test!(stored, ErrorStack) {
+                let record: ErrorStack = stored as ErrorStack;
+                if !ref_test!(record.text, null) { return record.text; }
+                let text: anyref = fs_stack_text(error, record.chain);
+                record.text = text;
+                record.chain = -1;
+                return text;
+            }
+            if fs_is_error(error) { return fs_error_to_string(error); }
+            return null;
+        }
+
+        fn Error_stack_get(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            if !is_object(this) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Error.prototype.stack getter requires an object")));
+            }
+            return fs_error_stack_string(this);
+        }
+
+        // SetterThatIgnoresPrototypeProperties(this, %Error.prototype%, "stack", v).
+        fn Error_stack_set(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            if !is_object(this) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Error.prototype.stack setter requires an object")));
+            }
+            let value: anyref = first_argument_or_null(arguments);
+            if !ref_test!(value, String) && !ref_test!(value, StaticString) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Error.prototype.stack must be set to a string")));
+            }
+            if ref_test!(this, Object) {
+                if (this as Object) == (fs_error_prototype as Object) {
+                    throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot set stack on Error.prototype")));
+                }
+            }
+            let key: anyref = offset_to_string(data!("stack"));
+            if fs_has_own_key(this, key) {
+                let result: anyref = Reflect_set(global_scope as Scope, null, create_arguments_4(this, key, value, this), null);
+                if !is_true(result) {
+                    throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot assign to read only property 'stack'")));
+                }
+                return null;
+            }
+            let descriptor: Object = create_object();
+            set_property_value(descriptor, data!("value"), value);
+            set_property_value(descriptor, data!("writable"), new_boolean(1));
+            set_property_value(descriptor, data!("enumerable"), new_boolean(1));
+            set_property_value(descriptor, data!("configurable"), new_boolean(1));
+            if !fs_define_property(create_arguments_3(this, key, descriptor)) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot define property stack")));
+            }
+            return null;
+        }
+
+        // Error.captureStackTrace(target[, constructorOpt]) (V8): give `target`
+        // the stack of the caller. An error that has no own `stack` keeps
+        // using the accessor of Error.prototype with the new frames; any other
+        // object gets an own data property holding the text now.
+        fn Error_captureStackTrace(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let target: anyref = first_argument_or_null(arguments);
+            if !is_object(target) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Error.captureStackTrace requires an object")));
+            }
+            let chain: i32 = fs_stack_capture(second_argument_or_null(arguments));
+            let key: anyref = offset_to_string(data!("stack"));
+            if fs_is_error(target) {
+                let own: Nullable<Property> = get_own_property_str(target, key);
+                // The accessor is reachable only through Error.prototype.
+                let inherits: i32 = 0;
+                let ancestor: anyref = (target as Object).own_prototype;
+                while ref_test!(ancestor, Object) {
+                    if (ancestor as Object) == (fs_error_prototype as Object) { inherits = 1; break; }
+                    ancestor = (ancestor as Object).own_prototype;
+                }
+                if ref_test!(own, null) && inherits {
+                    if chain < 0 { (target as Object).value = fs_error_data_marker as Object; }
+                    else { (target as Object).value = ErrorStack { chain: chain, text: null }; }
+                    return null;
+                }
+            }
+            let descriptor: Object = create_object();
+            set_property_value(descriptor, data!("value"), fs_stack_text(target, chain));
+            set_property_value(descriptor, data!("writable"), new_boolean(1));
+            set_property_value(descriptor, data!("enumerable"), new_boolean(0));
+            set_property_value(descriptor, data!("configurable"), new_boolean(1));
+            if !fs_define_property(create_arguments_3(target, key, descriptor)) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot define property stack")));
+            }
+            return null;
+        }
+
+        // Error.stackTraceLimit, Error.captureStackTrace and the accessor
+        // Error.prototype.stack, for one realm.
+        fn fs_error_stack_install(error_constructor: Function, error_prototype: Object) {
+            set_property(error_constructor, data!("stackTraceLimit"), Property { value: new_number(10.0), flags: PROPERTY_WRITABLE | PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(error_constructor, data!("captureStackTrace"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Error_captureStackTrace, null), data!("captureStackTrace"), 2),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            let getter: Function = fs_named_builtin(new_function(global_scope as Scope, Error_stack_get, null), data!("get stack"), 0);
+            let setter: Function = fs_named_builtin(new_function(global_scope as Scope, Error_stack_set, null), data!("set stack"), 1);
+            set_property(error_prototype, data!("stack"), Property {
+                value: AccessorMethod { get: getter, set: setter },
+                flags: PROPERTY_IS_GETTER | PROPERTY_IS_SETTER | PROPERTY_CONFIGURABLE, key: 0
+            });
         }
     };
     add_decimal_table(&mut module);
