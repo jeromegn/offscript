@@ -102,6 +102,14 @@ to the previously installed handler: Rust's stack-overflow handler, or
   write made between the two maps can be lost. Only a damaged range can be
   affected, and its data is already wrong.
 
+`placed_data_sigbus_chains_to_an_earlier_handler` (library, in a child
+process) checks the order:
+
+1. An embedder `SIGBUS` handler is installed before the first engine.
+2. A truncated mapped range is still repaired, and its handler is never
+   called.
+3. A `SIGBUS` from a file mapping of the embedder's own reaches that handler.
+
 An embedder's crash handler (a browser's) must leave Wasmtime's `SIGBUS` and
 `SIGSEGV` handling first:
 
@@ -121,6 +129,14 @@ a trap. Covering them would need either:
 The test `placed_data_survives_a_truncated_file` (library) truncates a mapped
 file. The host and a Wasm load then read zeros, the process survives, and
 `intact` fails.
+
+The same case was run end to end on the experiment branch:
+
+1. A 400 KB script (424 KiB mapped) busy-waits for 800 ms, then calls 4,000
+   lazy functions.
+2. Its warm run's `.lazy-link` file is truncated to 8 KiB 350 ms in.
+3. The process exits with status 1 and `error: the script's cache file was
+   truncated while mapped`. There is no SIGBUS crash.
 
 ## Trust model and validation
 
