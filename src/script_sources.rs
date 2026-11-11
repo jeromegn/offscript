@@ -576,10 +576,22 @@ pub(crate) fn retain(identity: (u64, u32)) -> Option<Registered> {
     lookup(identity).map(Registered)
 }
 
+/// `register_owned`, naming the script for stack traces (`set_name`): a
+/// page's scripts, each read from its own file.
+pub fn register_owned_named(text: String, name: &str) -> Registered {
+    let identity = jawsm::script_identity(&text);
+    set_name(identity, name);
+    register_owned_with(identity, text)
+}
+
 /// `register` that keeps `text` itself rather than a copy, and returns it:
 /// a host that reads a script to run it then holds the text once.
 pub fn register_owned(text: String) -> Registered {
     let identity = jawsm::script_identity(&text);
+    register_owned_with(identity, text)
+}
+
+fn register_owned_with(identity: (u64, u32), text: String) -> Registered {
     let script = insert_script(identity, text.into_boxed_str());
     let mut registry = registry().lock().unwrap_or_else(|e| e.into_inner());
     let address = script.text.as_ptr() as usize;
