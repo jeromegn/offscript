@@ -1,6 +1,18 @@
 //! Per-body names usually contain short minified identifiers. Keep up to seven
 //! ASCII bytes in an eight-byte entry; longer/non-ASCII spellings use the
 //! existing owned string representation. Indices and insertion order are stable.
+// Stored bodies (deferred `persisted`) keep the words and the spellings.
+impl serde::Serialize for Names {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serde::Serialize::serialize(&(&self.words, self.heap.iter().map(|text| text.as_str()).collect::<Vec<_>>()), serializer)
+    }
+}
+impl<'de> serde::Deserialize<'de> for Names {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let (words, heap): (Vec<[u8; 8]>, Vec<&str>) = serde::Deserialize::deserialize(deserializer)?;
+        Ok(Self { words, heap: heap.into_iter().map(compact_str::CompactString::from).collect() })
+    }
+}
 #[derive(Default)]
 pub(super) struct Names {
     pub(super) words: Vec<[u8; 8]>,
