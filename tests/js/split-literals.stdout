@@ -1,0 +1,8 @@
+literal: [["The","quick","brown","fox","jumps","over","the","lazy","dog"],["The","quick","brown"],[],["The quick br","wn f","x jumps ","ver the lazy d","g"],["","he quick brown fox jumps over the lazy dog"],["The quick brown fox jumps over the lazy do",""],["The quick brown fox jumps over the lazy dog"]]
+built: [["alpha","beta","","gamma",""],["alpha","beta"],["","lph",",bet",",,g","mm",","],["",""],[""],["",""]]
+long: [40,40,0,1]
+two-byte: [["世","界","x"],["a","b","c"],["a","b"]]
+slices of literals: ["quick","brown","dog","T","The quick brown fox jumps over the lazy dog","fox"]
+repeated: ["TheTh","quickhe","browne ","fox q","jumpsqu"]
+pieces are independent: ["The!","The","The quick brown fox jumps over the lazy dog"]
+limit coercion: [["The","quick"],9,["The"]]

@@ -116,3 +116,77 @@ lookups per call, about three probes each, with no table rebuilds. Its
 Until those are fixed, a prelude addition can still move a control by a
 percent or two. Bisect with K-name variants before attributing such a move
 to the code that was added.
+
+## Round 16: the rest of the mechanism
+
+### `new Map()` and globals read from functions
+
+A diagnostic build (not committed) recorded the keys that reached
+`fs_global_slot`. On `new Map()` inside a function it was "Map", twice per
+call, about three probes each. The cached slot was always 0.
+
+`Map` is an own property of the global object with no binding in the global
+scope. Every read from an inner scope therefore went this way:
+
+1. walk to the global scope;
+2. miss the variable slot cache, because there is nothing to cache;
+3. probe the global slot table to an empty element (the probe length
+   depends on how ids cluster);
+4. look the name up in the global object's index.
+
+The global read cache (`fs_global_read`) cached only bindings.
+
+Changes:
+
+- `fs_global_read` also caches a plain own data property of the global
+  object. Deletion, accessor changes and lexical declarations already start
+  a new read epoch.
+- `get_variable_slow`, on reaching the global scope from an inner scope,
+  reads through `get_variable`'s cache.
+- An object-backed binding shadowed by a later global lexical binding is
+  marked on the binding (`VARIABLE_GLOBAL_SHADOWED`, set by
+  `fs_global_shadow`). Before, the variable slot cache tested a 64-bit
+  filter of lexical names, so an unrelated name could fail it by id
+  collision.
+- Effect: `new Map()` went from 2,244 to 1,243 instructions (on the round 14
+  base).
+
+### Dictionary indexes
+
+`fs_dictionary_hash` took the low bits of a multiplicative hash mixed with a
+shift. Keys are data offsets, which come in runs of nearby even numbers, so
+runs clustered and miss probe lengths depended on where a run fell. It now
+takes bits 16 and up of the product, which spread arithmetic runs evenly.
+
+### Acceptance (K variants, merged head)
+
+N−0 instructions:u. "Global function" declares one never-called global
+function. "K = 3" is that function plus three unused property names.
+
+| Workload | K = 0 | Global function | K = 3 |
+| --- | ---: | ---: | ---: |
+| tooling-prettier | 12.910G | −0.28% | +0.62% |
+| app-mapset | 8.264G | −0.03% | −0.03% |
+| map.new-empty | 1,197 per op | 0.0% | 0.0% |
+
+Before the dictionary hash change, prettier moved +1.18% (global function)
+and +1.85% (K = 3).
+
+The remaining +0.6% on prettier for K = 3 is not pinned down. Its profile
+shows attribution shifting between site helpers and `strict_equal`, with no
+hot lookup structure changing. These did not change it:
+
+- a 4-times larger holder cache;
+- rehashing the object and Symbol identity hash in Map/Set (an odd
+  multiplier only);
+- half-load dictionary indexes for watched maps only.
+
+All three were reverted.
+
+### The half-load dictionary index
+
+With the better hash, a half-load index gains nothing over three quarters:
+app-functional 12.261G → 12.258G, app-objects 9.840G → 9.838G, prettier
+12.910G → 12.903G, with the same peak post-GC occupancy. The earlier
+−0.9% on app-functional was clustering, which the hash now removes, so the
+index stays at three quarters.
