@@ -695,25 +695,32 @@ impl<'a> Emitter<'a, '_> {
             .and_then(|symbol| self.bindings.get(&symbol).copied())
     }
     /// A run of `this.name = value` stores (jawsm::oxc::field_run, as a unit's
-    /// `oxc_field_run`), around the run's ordinary stores:
-    /// - FieldRunCheck (slow target, the cache cell: index and state, a
-    ///   register): unless the run's
-    ///   cache is recorded, jumps to the stores, first saving `this`'s shape
-    ///   in the register when the cache is still to be recorded;
-    /// - the values into `count` registers, then FieldRunTry (end target,
-    ///   the cell's offset in the record, first register, count), which
-    ///   installs them in one step and jumps past the run when the cache
-    ///   holds;
-    /// - the stores, then FieldRunRecord (cell offset, the shape register,
-    ///   count), which records the cache the first time.
+    /// `oxc_field_run`), around the run's ordinary stores. Registers from
+    /// `first`: the values, then `this`'s shape before the run, then `this`.
+    /// - FieldRunCheck (slow target, the cache cell: index and state, the
+    ///   shape register, the `this` register): unless the run's cache is
+    ///   recorded, jumps to the stores, first saving the shape when the
+    ///   cache is still to be recorded;
+    /// - the values, then FieldRunTry (end target, the cell's address, first
+    ///   register, count), which installs them in one step and jumps past
+    ///   the run when the cache holds;
+    /// - the stores, then FieldRunRecord (the cell's address, the shape
+    ///   register, count), which records the cache the first time.
+    /// The cell's address is relocated like a jump target. All three take
+    /// one shared handler that calls one helper with the pc and the window
+    /// (src/tier0/runtime.rs): a call site in the loop costs stack on every
+    /// level of recursion.
     fn field_run_begin(&mut self, run: &'a [Statement<'a>]) -> Option<(usize, usize, usize, u16)> {
         let first = self.next;
-        for _ in 0..=run.len() { self.temp()?; }
+        for _ in 0..run.len() + 2 { self.temp()?; }
         let before = first + run.len() as u16;
+        self.op(Op::This);
+        self.reg_op(Op::Store, before + 1);
         let slow = self.jump(Op::FieldRunCheck);
         let cell = self.body.code.len();
         self.body.code.extend(0u64.to_le_bytes());
         self.word(before);
+        self.word(before + 1);
         for (index, statement) in run.iter().enumerate() {
             let Statement::ExpressionStatement(s) = statement else { return None };
             let Expression::AssignmentExpression(a) = &s.expression else { return None };
@@ -721,7 +728,7 @@ impl<'a> Emitter<'a, '_> {
             self.reg_op(Op::Store, first + index as u16);
         }
         let end = self.jump(Op::FieldRunTry);
-        self.body.code.extend((cell as u32).to_le_bytes());
+        self.cell_address(cell);
         self.word(first);
         self.body.code.push(run.len() as u8);
         let stores = self.body.code.len();
@@ -731,12 +738,20 @@ impl<'a> Emitter<'a, '_> {
 
     fn field_run_end(&mut self, (end, cell, _, first): (usize, usize, usize, u16), count: usize) {
         self.op(Op::FieldRunRecord);
-        self.body.code.extend((cell as u32).to_le_bytes());
+        self.cell_address(cell);
         self.word(first + count as u16);
         self.body.code.push(count as u8);
         let after = self.body.code.len();
         self.patch(end, after);
         self.next = first;
+    }
+
+    /// The address of a word of this record's code, relocated as jump
+    /// targets are.
+    fn cell_address(&mut self, cell: usize) {
+        let at = self.body.code.len();
+        self.body.code.extend((cell as u32).to_le_bytes());
+        self.body.jumps.push(at as u32);
     }
 
     fn jump(&mut self, op: Op) -> usize {
@@ -3494,7 +3509,12 @@ fn emit_body_consuming<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>
             if let Some(consumed) = consumed.as_mut() { consumed(None, &emitter.body); }
             // A run of field stores (field_run_begin); not in streamed bodies,
             // whose bytes leave before the run's jump is known.
-            let (run_start, run_length) = if consumed.is_none() && !script && !arrow && suspension == 0 && constructor != 2 && !completion {
+            // Only in functions that can be constructors: ordinary functions
+            // and base class constructors, not methods or accessors.
+            let constructible = scope_id.and_then(|id| fields.scopes.get(id.index()))
+                .and_then(|scope| fields.functions.get(scope.function as usize))
+                .is_some_and(|function| matches!(function.kind, crate::function_catalog::Kind::Function | crate::function_catalog::Kind::BaseConstructor));
+            let (run_start, run_length) = if constructible && consumed.is_none() && !script && !arrow && suspension == 0 && constructor != 2 && !completion {
                 jawsm::oxc::field_run(statements, params)
             } else { (0, 0) };
             let mut run = None;
@@ -3688,6 +3708,10 @@ pub(crate) fn owners(translator: &mut jawsm::WasmTranslator, stubs: &[jawsm::laz
 /// scope keys: pairs of (pc offset in the record, byte offset of the call in
 /// the function's text), ascending by pc, then their count, then this word
 /// (src/stack_traces.rs reads it back from the scope keys' address).
+/// The first field-run opcode (`field_run_begin`), which the interpreter's
+/// dispatch gives the handler of all three.
+pub(crate) const FIELD_RUN_CHECK: u8 = Op::FieldRunCheck as u8;
+
 pub(crate) const CALL_SITES_MAGIC: u32 = 0x5354_4b31;
 
 fn call_sites_len(sites: &[(u32, u32)]) -> usize {

@@ -1200,24 +1200,52 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
          end end
          local.get $this local.get $cell local.get $values ref.as_non_null call $fs_field_cache_install",
     );
-    // The state word, inline: recorded runs go on to their values; others
-    // go to the stores, saving `this`'s shape first for the record.
-    handlers.push("local.get $pc i32.load offset=9 local.tee $index i32.const 1 i32.ne
+    // Field runs (src/tier0.rs field_run_begin): one helper for the three
+    // ops, called with the pc and the window only, which returns the pc to go
+    // on at. One call site with plain integers keeps the loop's frame as it
+    // was (its depth accounting assumes that size: tests/js/stack-overflow-*.js).
+    crate::ecmascript::raw(
+        module,
+        "fs_tier0_field_op",
+        &[("$pc", T::I32), ("$base", T::I32)],
+        Some(T::I32),
+        &[("$cell", T::I32), ("$state", T::I32), ("$first", T::I32), ("$count", T::I32), ("$this", T::Anyref)],
+        &format!("local.get $pc i32.load8_u i32.const {check} i32.eq
          if
-           local.get $index i32.eqz
-           if local.get $base local.get $pc i32.load16_u offset=13 i32.add local.get $this call $fs_ctor_shape table.set $fs_tier0_registers end
-           local.get $pc i32.load offset=1 local.set $pc br $dispatch
-         end".into());
-    handlers.push("local.get $this local.get $record local.get $pc i32.load offset=5 i32.add
-         local.get $base local.get $pc i32.load16_u offset=9 i32.add local.get $pc i32.load8_u offset=11
-         call $fs_tier0_field_run
-         if local.get $pc i32.load offset=1 local.set $pc br $dispatch end".into());
-    handlers.push("local.get $record local.get $pc i32.load offset=1 i32.add local.tee $index i32.load offset=4 i32.eqz
+           local.get $pc i32.load offset=9 local.tee $state i32.const 1 i32.eq
+           if local.get $pc i32.const 17 i32.add return end
+           local.get $state i32.eqz
+           if
+             local.get $base local.get $pc i32.load16_u offset=13 i32.add
+             local.get $base local.get $pc i32.load16_u offset=15 i32.add table.get $fs_tier0_registers call $fs_ctor_shape
+             table.set $fs_tier0_registers
+           end
+           local.get $pc i32.load offset=1 return
+         end
+         local.get $pc i32.load8_u i32.const {try_op} i32.eq
          if
-           local.get $this local.get $index
-           local.get $base local.get $pc i32.load16_u offset=5 i32.add table.get $fs_tier0_registers
+           local.get $base local.get $pc i32.load16_u offset=9 i32.add local.set $first
+           local.get $pc i32.load8_u offset=11 local.set $count
+           local.get $first local.get $count i32.add i32.const 1 i32.add table.get $fs_tier0_registers
+           local.get $pc i32.load offset=5 local.get $first local.get $count call $fs_tier0_field_run
+           if local.get $pc i32.load offset=1 return end
+           local.get $pc i32.const 12 i32.add return
+         end
+         local.get $pc i32.load offset=1 local.tee $cell i32.load offset=4 i32.eqz
+         if
+           local.get $base local.get $pc i32.load16_u offset=5 i32.add local.set $first
+           local.get $first i32.const 1 i32.add table.get $fs_tier0_registers
+           local.get $cell
+           local.get $first table.get $fs_tier0_registers
            local.get $pc i32.load8_u offset=7 call $fs_field_cache_record
-         end".into());
+         end
+         local.get $pc i32.const 8 i32.add", check = crate::tier0::FIELD_RUN_CHECK, try_op = crate::tier0::FIELD_RUN_CHECK + 1),
+    );
+    let field_ops = handlers.len();
+    debug_assert_eq!(field_ops, crate::tier0::FIELD_RUN_CHECK as usize);
+    handlers.push("local.get $pc local.get $base call $fs_tier0_field_op local.set $pc br $dispatch".into());
+    handlers.push("unreachable".into());
+    handlers.push("unreachable".into());
     let lengths = [
         1, 1, 1, 1, 1, 9, 3, 3, 1, 5, 7, 5 + crate::lookups::SITE_BYTES, 8, 3, 3, 3, 3, 3, 3, 1, 5, 5, 5, 5, 3, 3, 3, 3, 3, 3,
         3, 3, 3, 3, 3, 3, 3, 1, 1, 1, 1, 1, 5, 1, 1, 1, 9, 5, 5, 7, 5, 3, 7, 3, 7, 5, 3, 1, 7, 3,
@@ -1235,7 +1263,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         9, 9, 10,
         9, 9,
         9, 9,
-        15, 12, 8,
+        17, 12, 8,
     ];
     debug_assert_eq!(lengths.len(), handlers.len());
     // Call sites (docs/error-stack.md): a call or construction records its
@@ -1267,7 +1295,8 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         let mut dispatch = format!(
             "local.get $pc i32.load8_u br_table {} $bad",
             (0..handlers.len())
-                .map(|i| format!("$op{i}"))
+                // The field-run ops share the first one's handler.
+                .map(|i| format!("$op{}", if i == field_ops + 1 || i == field_ops + 2 { field_ops } else { i }))
                 .collect::<Vec<_>>()
                 .join(" ")
         );
