@@ -251,6 +251,11 @@ fn load<T: crate::embedding::Host>(caller: &mut wasmtime::Caller<'_, T>, index: 
         }
     }
     let instance = linker.instantiate(&mut *caller, &module).map_err(wasm)?;
+    if let Some((memory, backtrack)) = crate::regex_engine::embedder_limits().filter(|_| spec.key() == "regex") {
+        // The embedder's bounds on the RegExp engine (docs/regexp-engine.md).
+        let set = instance.get_typed_func::<(u32, u32), ()>(&mut *caller, "fs_regex_set_limits").map_err(wasm)?;
+        set.call(&mut *caller, (memory, backtrack)).map_err(wasm)?;
+    }
     let entries: Vec<(String, wasmtime::Func)> = instance
         .exports(&mut *caller)
         .filter_map(|export| {

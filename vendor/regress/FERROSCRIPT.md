@@ -77,3 +77,10 @@ program (docs/regexp-engine.md). Local changes:
   with a `Units` outside a lookbehind (`emit::guard_alternatives`). Any other
   unit at the position goes to the secondary branch without a backtrack
   entry; acorn's keyword test `/^(?:break|case|...)$/` costs 34% less.
+- The backtrack stack has a limit (`set_backtrack_limit`, in bytes; none by
+  default here, 32 MiB in the engine) and grows with `try_reserve_exact`.
+  When it cannot grow, `grow_bt` drops its entries and leaves one
+  `BacktrackInsn::Overflow` at the bottom, so backtracking stops at once;
+  `exec_into` sees it after the attempt and `Regex::exec_utf16_with`
+  returns None (an overflow) rather than a match, with the scratch emptied
+  for the next execution.

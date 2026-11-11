@@ -18391,16 +18391,33 @@ pub fn generate_module() -> WatModule {
             refs[victim * 2 + 1] = data;
             ints[victim * 3] = start;
             ints[victim * 3 + 1] = length;
+            let pointer: i32 = fs_regex_engine_subject(victim, length);
+            if pointer == 0 && length != 0 {
+                // The engine's memory budget cannot hold the subject; the
+                // buffer is empty and must not be taken for this string.
+                refs[victim * 2] = null;
+                refs[victim * 2 + 1] = null;
+                ints[victim * 3 + 1] = -1;
+                fs_regex_range_error();
+            }
             fs_regex_use_subject(ints, victim, 0);
-            fs_regex_write_units(text, fs_regex_engine_subject(victim, length), length);
+            fs_regex_write_units(text, pointer, length);
             return length;
         }
 
         // Flag bits follow the canonical "dgimsuvy" order. The engine takes
         // i, m, s, u and v, which are bits 2 through 6.
+        // The engine's backtrack stack limit or memory budget was reached.
+        // V8 throws a RangeError when a match exhausts its backtrack stack.
+        fn fs_regex_range_error() {
+            throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Maximum call stack size exceeded")));
+        }
+
         fn fs_regex_compile_pattern(pattern: anyref, bits: i32) -> i64 {
             let length: i32 = fs_regex_string_length(pattern);
-            fs_regex_write_units(pattern, fs_regex_engine_input(length), length);
+            let input: i32 = fs_regex_engine_input(length);
+            if input == 0 && length != 0 { fs_regex_range_error(); }
+            fs_regex_write_units(pattern, input, length);
             let handle: i64 = fs_regex_engine_compile(length, (bits >> 2) & 31);
             if handle == 0 as i64 {
                 let message_length: i32 = fs_regex_engine_output_length();
@@ -18924,12 +18941,15 @@ pub fn generate_module() -> WatModule {
         fn fs_regex_run(record: RegExpRecord, text: anyref, start: i32, sticky: i32) -> i32 {
             let units: i32 = fs_regex_load_subject(text);
             let found: i32 = fs_regex_engine_exec(record.handle, fs_regex_subject_slot, fs_regex_subject_base, units, start, sticky);
-            if found < 0 {
+            if found == -1 {
                 if record.handle == 0 as i64 { fs_regexp_materialize(record); }
                 else { record.handle = fs_regex_compile_pattern(record.source, record.bits); }
                 found = fs_regex_engine_exec(record.handle, fs_regex_subject_slot, fs_regex_subject_base, units, start, sticky);
             }
             if found > 0 { fs_regex_captures_pointer = fs_regex_engine_captures(); }
+            // The backtrack stack reached the engine's limit: the engine has
+            // dropped the attempt and stays usable (docs/regexp-engine.md).
+            if found == -2 { fs_regex_range_error(); }
             return found;
         }
 

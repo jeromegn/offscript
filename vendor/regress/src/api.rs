@@ -533,15 +533,18 @@ impl Regex {
     /// `start` when `sticky`), interpreting surrogate pairs as code points when
     /// `full_unicode`. On success writes `2 * (captures + 1)` code unit offsets
     /// to `out` (-1 for unmatched groups) and returns true. Allocates only the
-    /// backtracking state.
+    /// backtracking state. An execution that overflows its backtrack stack
+    /// reports no match.
     #[cfg(feature = "utf16")]
     pub fn exec_utf16(&self, text: &[u16], start: usize, sticky: bool, out: &mut [i32]) -> bool {
-        self.exec_utf16_with(&mut ExecScratch::default(), text, start, sticky, out)
+        self.exec_utf16_with(&mut ExecScratch::default(), text, start, sticky, out).unwrap_or(false)
     }
 
     /// Ferroscript: `exec_utf16` with the backtracking state's vectors taken
     /// from and returned to `scratch`, so that repeated matches do not
-    /// allocate.
+    /// allocate. None when the backtrack stack overflowed its limit
+    /// (`set_backtrack_limit`) or could not be allocated; the scratch is
+    /// then empty again and the next execution starts afresh.
     #[cfg(feature = "utf16")]
     pub fn exec_utf16_with(
         &self,
@@ -550,7 +553,7 @@ impl Regex {
         start: usize,
         sticky: bool,
         out: &mut [i32],
-    ) -> bool {
+    ) -> Option<bool> {
         debug_assert!(out.len() >= 2 * (self.cr.groups as usize + 1));
         // Utf16Input reads code units as characters without u or v, which
         // keeps one instance of the backtracker in a Wasm build.

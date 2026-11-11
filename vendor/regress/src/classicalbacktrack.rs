@@ -25,6 +25,11 @@ enum BacktrackInsn<Input: InputIndexer> {
     /// This "backstops" our stack.
     Exhausted,
 
+    /// Ferroscript: the stack reached its limit (`set_backtrack_limit`) or
+    /// could not grow. Its entries were dropped and this one backstops what
+    /// remains of the execution, which is abandoned.
+    Overflow,
+
     /// Restore the IP and position.
     SetPosition { ip: IP, pos: Input::Position },
 
@@ -61,16 +66,27 @@ enum BacktrackInsn<Input: InputIndexer> {
     },
 }
 
+/// Ferroscript: the backtrack stack's limit in bytes (default: none).
+static BACKTRACK_LIMIT: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(usize::MAX);
+
+/// Ferroscript: limit every backtrack stack to `bytes` (at least 16
+/// entries). An execution whose stack would grow beyond it, or whose stack
+/// cannot be allocated, stops and reports the overflow
+/// (`Regex::exec_utf16_with` returns None) instead of aborting.
+pub fn set_backtrack_limit(bytes: usize) {
+    BACKTRACK_LIMIT.store(bytes, core::sync::atomic::Ordering::Relaxed);
+}
+
 /// Ferroscript: `Vec::push` whose common case is inlined into the
 /// backtracker even in a size-optimized build; growing stays out of line.
 #[inline(always)]
-fn push_bt<T>(vector: &mut Vec<T>, value: T) {
+fn push_bt<Input: InputIndexer>(vector: &mut Vec<BacktrackInsn<Input>>, value: BacktrackInsn<Input>) {
     if cfg!(feature = "prohibit-unsafe") {
         vector.push(value);
         return;
     }
-    if vector.len() == vector.capacity() {
-        grow_bt(vector);
+    if vector.len() == vector.capacity() && !grow_bt(vector) {
+        return;
     }
     // SAFETY: the capacity exceeds the length.
     unsafe {
@@ -80,10 +96,23 @@ fn push_bt<T>(vector: &mut Vec<T>, value: T) {
     }
 }
 
+/// Double the stack, within the limit. When it cannot grow, drop every
+/// entry and leave one `Overflow` at the bottom: backtracking then stops at
+/// once wherever it is, and the executor reports the overflow.
 #[cold]
 #[inline(never)]
-fn grow_bt<T>(vector: &mut Vec<T>) {
-    vector.reserve(vector.capacity().max(16));
+fn grow_bt<Input: InputIndexer>(vector: &mut Vec<BacktrackInsn<Input>>) -> bool {
+    let size = core::mem::size_of::<BacktrackInsn<Input>>();
+    let limit = (BACKTRACK_LIMIT.load(core::sync::atomic::Ordering::Relaxed) / size).max(16);
+    let capacity = vector.capacity();
+    let additional = capacity.max(16).min(limit.saturating_sub(capacity));
+    if additional > 0 && vector.try_reserve_exact(additional).is_ok() {
+        return true;
+    }
+    // The stack always holds its bottom entry, so capacity remains for one.
+    vector.clear();
+    vector.push(BacktrackInsn::Overflow);
+    false
 }
 
 #[derive(Debug, Default)]
@@ -501,7 +530,7 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
         let saved = self.saved.len();
         self.saved.extend_from_slice(self.s.groups.iat(range.clone()));
         let base = self.bts.len();
-        self.bts.push(BacktrackInsn::Exhausted);
+        push_bt(&mut self.bts, BacktrackInsn::Exhausted);
         let outer = core::mem::replace(&mut self.base, base);
 
         // Enter into the lookaround's instruction stream.
@@ -550,7 +579,7 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                 None => rs_unreachable!("BT stack should never be empty"),
             };
             match bt {
-                BacktrackInsn::Exhausted => return false,
+                BacktrackInsn::Exhausted | BacktrackInsn::Overflow => return false,
 
                 BacktrackInsn::SetPosition {
                     ip: saved_ip,
@@ -1183,11 +1212,11 @@ impl<'t> BacktrackExecutor<'_, crate::indexing::Utf16Input<'t>> {
     /// anchored at the input's start (`^` without `m` heading every
     /// alternative) can only match at the start: trying the first position
     /// is enough, rather than failing at every later one.
-    pub(crate) fn exec_into(&mut self, start: usize, sticky: bool, out: &mut [i32]) -> bool {
+    pub(crate) fn exec_into(&mut self, start: usize, sticky: bool, out: &mut [i32]) -> Option<bool> {
         let inp = self.input;
         let units = inp.units();
         if start > units.len() {
-            return false;
+            return Some(false);
         }
         let re = self.matcher.re;
         let once = sticky || matches!(re.start_pred, StartPredicate::StartAnchored);
@@ -1197,16 +1226,22 @@ impl<'t> BacktrackExecutor<'_, crate::indexing::Utf16Input<'t>> {
         loop {
             if once {
                 if !predicate.may_start_at(units, at) {
-                    return false;
+                    return Some(false);
                 }
             } else {
                 match predicate.next_candidate(units, at, unicode) {
                     Some(found) => at = found,
-                    None => return false,
+                    None => return Some(false),
                 }
             }
             let pos = inp.left_end() + at;
-            if let Some(end) = self.matcher.try_at_pos(inp, 0, pos, Forward::new()) {
+            let found = self.matcher.try_at_pos(inp, 0, pos, Forward::new());
+            // Ferroscript: an overflow abandons the execution, whatever the
+            // attempt returned.
+            if matches!(self.matcher.bts.first(), Some(BacktrackInsn::Overflow)) {
+                return None;
+            }
+            if let Some(end) = found {
                 out[0] = at as i32;
                 out[1] = inp.pos_to_offset(end) as i32;
                 for (index, group) in self.matcher.s.groups.iter_mut().enumerate() {
@@ -1222,14 +1257,14 @@ impl<'t> BacktrackExecutor<'_, crate::indexing::Utf16Input<'t>> {
                     group.start = None;
                     group.end = None;
                 }
-                return true;
+                return Some(true);
             }
             if once {
-                return false;
+                return Some(false);
             }
             match inp.next_right_pos(pos) {
                 Some(next) => at = inp.pos_to_offset(next),
-                None => return false,
+                None => return Some(false),
             }
         }
     }
