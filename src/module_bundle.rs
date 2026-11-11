@@ -442,12 +442,25 @@ fn compile_whole(
                     Some(needs.temporal),
                     Some(needs.intl),
                     |translator, index| {
+                        // The bundle's support code (the loader and its
+                        // prelude) is not the program's: its frames stay out
+                        // of stack traces, as the runtime's do.
+                        if index == first - 2 || index == first - 1 {
+                            let support = if index == first - 2 { prelude.as_str() } else { loader.as_str() };
+                            translator.source_table.hide_script(jawsm::script_identity(support));
+                        }
                         let Some(module) = index.checked_sub(first).and_then(|i| modules.get(i)) else { return };
                         if failure.is_some() {
                             return;
                         }
                         let result = crate::oxc_module::translate(translator, &module.source, &module.key)
                             .map_err(|error| anyhow::anyhow!("{}: {error}", module.key));
+                        // A bundle's keys are relative to its entry's
+                        // directory: name its frames by the module's path
+                        // there, as import.meta.url does.
+                        if result.is_ok() && !base.is_empty() {
+                            crate::script_sources::set_name(jawsm::script_identity(&module.source), &format!("{base}{}", module.key));
+                        }
                         if let Err(error) = result {
                             failure = Some(error);
                         }

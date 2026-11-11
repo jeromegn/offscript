@@ -183,7 +183,8 @@ impl LazyScriptUnit {
     /// The record: `LINK_MAGIC`, the header's length (u64), the header
     /// (postcard: the unit's fields but its data, the descriptors, digest,
     /// sites, script index, runtime, variant, options and the data's length),
-    /// zero padding to `DATA_ALIGN`, then the unit's data. A cached load
+    /// zero padding to `DATA_ALIGN`, then the unit's data, zero padded to
+    /// `DATA_ALIGN` too: whole pages, which a loader could map where they go. A cached load
     /// reads the header and then the data straight into its own buffer, with
     /// no buffer of the whole file and no copy out of it.
     fn encode_link_metadata<W: std::io::Write>(&self, source_key: [u8; 32], output: impl FnOnce(usize) -> Result<W>) -> Result<W> {
@@ -193,13 +194,14 @@ impl LazyScriptUnit {
             &self.sites, self.script_index, &self.runtime_id, self.variant, self.options, source_key, self.unit.data.len() as u64);
         let header_len = metadata_size(&header)?;
         let data_at = data_offset(header_len)?;
-        let len = data_at.checked_add(self.unit.data.len()).context("lazy script metadata too large")?;
+        let len = data_at.checked_add(self.unit.data.len().next_multiple_of(DATA_ALIGN)).context("lazy script metadata too large")?;
         let mut out = output(len)?;
         out.write_all(LINK_MAGIC)?;
         out.write_all(&(header_len as u64).to_le_bytes())?;
         append_metadata(&mut out, &header)?;
         out.write_all(&[0; DATA_ALIGN][..data_at - LINK_PREFIX - header_len])?;
         out.write_all(&self.unit.data)?;
+        out.write_all(&[0; DATA_ALIGN][..self.unit.data.len().next_multiple_of(DATA_ALIGN) - self.unit.data.len()])?;
         ferroscript_preparation_buffer::recycle(descriptors);
         Ok(out)
     }
@@ -210,8 +212,9 @@ impl LazyScriptUnit {
         let fields: LinkHeader<'_> = postcard::from_bytes(header)?;
         let data_at = data_offset(header_len)?;
         let data_len = usize::try_from(fields.9)?;
-        ensure!(data_at.checked_add(data_len) == Some(metadata.len()), "lazy script link record size mismatch");
-        Self::restore_parts(wasm, fields, metadata[data_at..].to_vec(), source, false)
+        ensure!(data_at.checked_add(data_len.next_multiple_of(DATA_ALIGN)) == Some(metadata.len()), "lazy script link record size mismatch");
+        ensure!(metadata[data_at + data_len..].iter().all(|&byte| byte == 0), "lazy script link record padding");
+        Self::restore_parts(wasm, fields, metadata[data_at..data_at + data_len].to_vec(), source, false)
     }
 
     /// `restore` from the stored record `file` of `size` bytes, reading its
@@ -235,7 +238,7 @@ impl LazyScriptUnit {
         let fields: LinkHeader<'_> = postcard::from_bytes(&header)?;
         ensure!(source_key != [0; 32] && fields.8 == source_key, "lazy script link record for other source");
         let data_at = data_offset(header_len)? as u64;
-        ensure!(data_at.checked_add(fields.9) == Some(size), "lazy script link record size mismatch");
+        ensure!(data_at.checked_add(fields.9.next_multiple_of(DATA_ALIGN as u64)) == Some(size), "lazy script link record size mismatch");
         let data_len = usize::try_from(fields.9)?;
         file.seek(std::io::SeekFrom::Start(data_at))?;
         let mut data = Vec::with_capacity(data_len);
@@ -468,7 +471,8 @@ mod source_ownership_tests {
             assert_eq!(&encoded[..8], LINK_MAGIC);
             let header_len = link_header_len(&encoded[..LINK_PREFIX]).unwrap();
             assert_eq!(data_offset(header_len).unwrap() % DATA_ALIGN, 0);
-            assert_eq!(encoded.len(), data_offset(header_len).unwrap() + len);
+            assert_eq!(encoded.len(), data_offset(header_len).unwrap() + len.next_multiple_of(DATA_ALIGN));
+            assert_eq!(encoded.len() % DATA_ALIGN, 0);
             files.write_with(name, |file| unit.write_link_metadata(file, encoded.len() as u64, key(source))).unwrap();
             assert_eq!(files.read(name, u64::MAX).unwrap(), encoded);
             if len != compiled.len() { continue; }
@@ -498,6 +502,7 @@ mod source_ownership_tests {
             assert_eq!(files.read(name, u64::MAX).unwrap(), encoded);
             // Truncated, extended or older records are refused, never used.
             for damaged in [encoded[..encoded.len() - 1].to_vec(), [encoded.as_slice(), &[0]].concat(),
+                [encoded.as_slice(), &[0; DATA_ALIGN]].concat(),
                 encoded[..LINK_PREFIX + header_len].to_vec()] {
                 files.write(name, &damaged).unwrap();
                 assert!(restore_file(&files, source).is_err());
