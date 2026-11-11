@@ -32,6 +32,11 @@ ROWS = []
 NAMES = set()
 
 
+# Web platform APIs, not ECMAScript: an embedder supplies them, so a failure
+# is "host API, by design" rather than a missing built-in.
+HOST_APIS = {'typed.TextEncoder.encode', 'typed.TextDecoder.decode', 'typed.structuredClone-object'}
+
+
 def row(area, name, body, setup='', base='s = i;', n=100000, glob=''):
     assert name not in NAMES, name
     NAMES.add(name)
@@ -619,6 +624,8 @@ def cmd_table(args):
             return rec.get('per_op') if rec['status'] == 'ok' else None
         f, v, q, it = val('ferro'), val('v8'), val('qjs'), val('interp')
         status = ';'.join(f"{e}:{by[e]['status'][:120]}" for e in by if by[e]['status'] != 'ok') or 'ok'
+        if name in HOST_APIS and status != 'ok':
+            status = 'host API, by design: ' + status
         digests = {e: by[e].get('digest') for e in by if by[e]['status'] == 'ok' and e != 'interp'}
         match = 'yes' if len(set(digests.values())) <= 1 else 'NO ' + ' '.join(f'{e}={d}' for e, d in digests.items())
         # Costs below 20 instructions are within noise; floor both for the ratio.

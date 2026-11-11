@@ -48,12 +48,20 @@ of 52, calls 5 of 21, proxies 5 of 16, async 4 of 13, generators 4 of 11,
 JSON 4 of 10, syntax 4 of 14, symbols 2 of 6, Intl 2 of 3, exceptions 1 of
 10, classes 1 of 16.
 
-Unsupported in Ferroscript: `TextEncoder`, `TextDecoder`,
-`structuredClone` (QuickJS lacks them too; QuickJS also lacks `Intl`).
+Not in Ferroscript, by design: `TextEncoder`, `TextDecoder` and
+`structuredClone` are web platform APIs, not ECMAScript, and belong to an
+optional module or to the embedding browser (the sweep marks them "host API,
+by design"; QuickJS lacks them too, and also `Intl`). For an embedder to
+implement them well the engine would need to expose: UTF-8 encoding of a
+string into a Uint8Array's storage and decoding a byte range into a string,
+each as one bulk operation (no per-code-unit JavaScript loop); and, for
+structuredClone, a way to enumerate an object's own data properties and to
+create objects and arrays with a given set of properties in one step.
 
 Results that differ between engines:
 
-- **Local time is UTC in Ferroscript.** `new Date(2024, 4, 17, 13, 45, 30)`
+- **Local time was UTC in Ferroscript** (fixed in round 9,
+  docs/date-local-time.md). `new Date(2024, 4, 17, 13, 45, 30)`
   on a host in America/New_York gives 13:45 UTC in Ferroscript and 17:45 UTC
   in node and QuickJS; `getTimezoneOffset()` is 0, `toString()` says
   `GMT+0000 (UTC)`. Every local-time Date row differs for this reason
@@ -120,3 +128,34 @@ Results that differ between engines:
 | `date.getSeconds` | dates | 2192 | 176 | 1465 | 2486 | 12.45 |
 | `typed.Float32Array.sort-64` | typedarrays | 87811 | 7146 | 4269 | 88018 | 12.29 |
 | `array.with` | array | 7398 | 610 | 1726 | 7886 | 12.13 |
+
+## Round 9 fixes (rows rerun at 29ec4ee3)
+
+Instructions per operation, 5779d5a9 -> 29ec4ee3, with node --jitless and
+QuickJS from the 5779d5a9 sweep:
+
+| Row | Before | After | V8 jitless | QuickJS |
+| --- | ---: | ---: | ---: | ---: |
+| `array.Array.from/num8` | 10,752 | 1,374 | 295 | 10,279 |
+| `array.Array.from/str8` | 10,584 | 1,373 | 316 | 10,394 |
+| `array.Array.from/obj8` | 10,580 | 1,371 | 370 | 10,408 |
+| `array.from-set` | 10,089 | 5,268 | 608 | 8,925 |
+| `typed.Uint8Array.indexOf` (1,024, miss) | 143,571 | 23,971 | 5,762 | 855 |
+| `typed.Int16Array.indexOf` | 157,911 | 38,340 | 5,782 | 5,806 |
+| `typed.Int32Array.indexOf` | 133,358 | 24,055 | 5,597 | 5,806 |
+| `typed.Float32Array.indexOf` | 126,185 | 28,024 | 6,016 | 6,834 |
+| `typed.Float64Array.indexOf` | 119,003 | 25,963 | 6,567 | 6,827 |
+| `date.getFullYear` | 6,169 | 544 | 153 | 1,465 |
+| `date.getMonth` | 6,256 | 557 | 289 | 1,465 |
+| `date.getDate` | 6,209 | 555 | 402 | 1,465 |
+| `date.getHours` | 2,002 | 471 | 193 | 1,465 |
+| `date.getUTCFullYear` | 6,169 | 487 | 349 | 688 |
+| `date.getTime` | 664 | 332 | 59 | 339 |
+| `date.getTimezoneOffset` | 757 | 467 | 357 | 1,142 |
+
+The Int8, Uint8Clamped, Uint16 and Uint32 indexOf rows moved as their
+same-width neighbours did. Every Date row now agrees with node and QuickJS
+except `toString`'s parenthesized name (an abbreviation, `EDT`, where node
+prints `Eastern Daylight Time`) and the clock rows. Date rows that format or
+parse are unchanged or slower by the zone work: `toString` 21,294 -> 28,858,
+`setMinutes` 10,915 -> 12,577, `new Date(y, m, d)` 15,315 -> 16,111.

@@ -35,8 +35,11 @@ either side; where they differ, a wall-clock time that occurs twice takes the
 earlier instant, and one that a transition skips takes the offset before the
 transition (so 02:30 on a spring-forward night becomes 03:30), as node does.
 
-`__es.date_field(receiver, field, local)` computes a Date's calendar field in
-Wasm (formerly a JavaScript function with fifteen `Math.floor` calls).
+The getters (`getFullYear` ... `getUTCMilliseconds`, `getTime`, `valueOf`,
+`getTimezoneOffset`) are built-ins (`fs_date_get`, installed as
+`__es.date_method_*` with their names and lengths): the calendar field is
+computed in Wasm, where it was a JavaScript function with fifteen
+`Math.floor` calls.
 
 ## The paths
 
