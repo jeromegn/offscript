@@ -1,0 +1,68 @@
+fill i16: [object Int16Array][0,-2,-2,-2,-2,-2,-2,-2,-2,0]
+fill u16 offset: [object Uint16Array][4660,4660,4660,4660,4660]
+fill f64 bytes: [object Float64Array][0,1.5,1.5,1.5]
+fill f32 bytes: [object Float32Array][0,0,0,0,0,-0.25,-0.25,0]
+fill big bytes: [object BigInt64Array][-3,-3,-3,0]
+fill i16 one: [object Int16Array][0,0,7]
+fill i16 empty: [object Int16Array][0,0,0]
+fill shrinks: [object Int16Array][9,9]
+fill shrunk buffer: [object Int16Array][9,9]
+set overlap forward: [object Int32Array][1,2,1,2,3,4,5,8]
+set overlap back: [object Int32Array][4,5,6,7,8,6,7,8]
+set f64 at 3: [object Float64Array][0,0,0,1.5,0,NaN]
+set too large: RangeError
+set negative: RangeError
+set offset 1.5: [object Int8Array][0,9,0,0]
+set offset string: [object Int8Array][0,0,9,0]
+set offset object: [object Int8Array][0,0,0,9]
+set same buffer: [object Uint8Array][0,1,0,1,2,3,4,5,8,9,10,11,12,13,14,15]
+set detached source: TypeError
+set u8 clamped: [object Uint8ClampedArray][200,255,1]
+set cross kind: [object Int8Array][1,127,44]
+set from array: [object Float32Array][1,2.5,NaN,NaN]
+copyWithin forward: [object Int16Array][0,1,0,1,2,3,4,7]
+copyWithin back: [object Int16Array][3,4,5,6,7,5,6,7]
+copyWithin negative: [object Uint8Array][0,1,2,3,0,1]
+subarray shares: [object Int16Array][10,99,12,13,14,15]
+subarray proto: true
+subarray offset: 2 3
+slice copies: [object Int16Array][13,14,15]
+slice empty: [object Int16Array][]
+subarray tracks: 14
+subarray fixed: 4
+own constructor slice: [object Uint8Array][2,3,4]
+calls: constructor
+subclass slice: true
+subclass subarray: true
+species getter slice: [object Int8Array][5,6]
+species getter calls: 1
+replaced constructor slice: [object Uint8Array]
+replaced constructor subarray: [object Uint8Array]
+own species undefined: [object Uint16Array][8]
+own species deleted: [object Uint16Array][8]
+subarray detaching: TypeError
+from array: [object Float64Array][1,2.5,NaN,NaN,0]
+from mixed: [object Int8Array][1,2,3]
+from mapper: [object Uint8Array][10,21]
+new from array: [object Int16Array][1,4464,-1]
+new from typed: [object Float32Array][1,-2,3]
+new from buffer: 2
+new bad offset: RangeError
+big from numbers: TypeError
+from subclass: true
+from patched iterator: [object Int8Array][42]
+new patched iterator: [object Int8Array][42]
+from hole with proto: [object Int8Array][1,7,3]
+dv float64: 3.141592653589793 -1e-300 2.112387116241322e+125
+dv int32: -123456 4294843840 -1071776001
+dv uint16: 48879 61374 -16657
+dv float32: 1.100000023841858
+dv int8: -1 255
+dv index string: -123456
+dv out of range: RangeError
+dv negative: RangeError
+dv shrunk: RangeError
+dv regrown: 2.5
+dv detached: TypeError
+dv on typed: [object Uint8Array][1,2,3,4,0,0,0,0]
+typed method on dataview: -1

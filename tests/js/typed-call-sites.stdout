@@ -1,0 +1,34 @@
+loop 135518
+bytes 214,254,255,255,213,254,255,255,3,129,43,0
+getFloat32 little: -2.5 1.1748486324899266e-41
+getUint32: 4294967295 -1 4294967295
+setInt16 big: 4464 4464
+setInt8 NaN: 0 255 0
+little object: 2 1
+index string: 7
+index fraction: 200
+index -0: 3
+value object: index,value 9
+end: 8.601874943593199e-292
+past end: RangeError
+set past end: RangeError
+negative: RangeError
+huge index: RangeError
+offset view: 43981 43981
+non dataview receiver: TypeError
+object with getInt8: own 5
+replaced method: replaced 0 1
+prototype replaced: patched
+detached: TypeError
+resizable: 4.25 11 16
+shared: deadbeef 222
+bigint: -5 -5
+wide storage: 3.5 64
+map 122
+typed 7,8,0,0,1,2
+weakmap v
+custom 12
+typed set offset object: 0,0,0,5
+typed set other kind: 0,255,2,0
+typed set too large: RangeError
+typed set on non-typed: TypeError
