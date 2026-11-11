@@ -571,32 +571,42 @@ fn fast(intrinsic: &Intrinsic, emit: &Emit) -> Option<Body> {
         // DataView getters with a Number index (and, given, a littleEndian
         // argument, whose ToBoolean runs no user code): the runtime's direct
         // load, which declines (null) unless the index is an index and the
-        // view's bytes are directly accessible; the built-in then runs.
+        // view's bytes are directly accessible; then the same for linear and
+        // external storage (fs_dataview_get_other); the built-in then runs.
         (method, 1 | 2) if method.starts_with("get") && dataview_code(method).is_some() => {
             let little = if intrinsic.arity == 2 { "local.get $a1" } else { "ref.null any" };
+            let code = dataview_code(method).unwrap();
             Body {
                 locals: vec![("$fs_value", T::Anyref)],
                 text: format!(
-                    "{}local.get $this local.get $x0 {little} i32.const {} call $fs_dataview_get_direct
+                    "{}(block $fs_dataview_other
+                       local.get $this local.get $x0 {little} i32.const {code} call $fs_dataview_get_direct
+                       local.tee $fs_value ref.is_null br_if $fs_dataview_other
+                       local.get $fs_value return)
+                     local.get $this local.get $x0 {little} i32.const {code} call $fs_dataview_get_other
                      local.tee $fs_value ref.is_null br_if $fs_slow
                      local.get $fs_value return",
                     emit.number(0),
-                    dataview_code(method).unwrap()
                 ),
             }
         }
-        // DataView setters of a Number at a Number index: the direct store.
+        // DataView setters of a Number at a Number index: the direct store,
+        // then the store to linear or external storage.
         (method, 2 | 3) if method.starts_with("set") && dataview_code(method).is_some() => {
             let little = if intrinsic.arity == 3 { "local.get $a2" } else { "ref.null any" };
+            let code = dataview_code(method).unwrap();
             Body {
                 locals: Vec::new(),
                 text: format!(
-                    "{}{}local.get $this local.get $x0 local.get $x1 {little} i32.const {} call $fs_dataview_set_direct
+                    "{}{}(block $fs_dataview_other
+                       local.get $this local.get $x0 local.get $x1 {little} i32.const {code} call $fs_dataview_set_direct
+                       i32.eqz br_if $fs_dataview_other
+                       ref.null any return)
+                     local.get $this local.get $x0 local.get $x1 {little} i32.const {code} call $fs_dataview_set_other
                      i32.eqz br_if $fs_slow
                      ref.null any return",
                     emit.number(0),
                     emit.number(1),
-                    dataview_code(method).unwrap()
                 ),
             }
         }
