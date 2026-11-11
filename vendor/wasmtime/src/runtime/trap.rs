@@ -666,8 +666,10 @@ impl FrameInfo {
     /// Ferroscript: the defined function of this frame's module whose code
     /// this frame's instruction comes from, when it is not the frame's own
     /// function: Cranelift inlined it. Its index in the module's function
-    /// index space and its name. `None` without address-map information.
-    pub fn inlined_function(&self) -> Option<(u32, Option<&str>)> {
+    /// index space, its name, and the instruction's offset from the start of
+    /// that function (as `func_offset` is from this frame's function's).
+    /// `None` without address-map information.
+    pub fn inlined_function(&self) -> Option<(u32, Option<&str>, u32)> {
         use wasmtime_environ::EntityRef as _;
         let offset = self.instr?.file_offset()?;
         let own = self.func_start.file_offset()?;
@@ -693,11 +695,12 @@ impl FrameInfo {
             }
         }
         let found = low.checked_sub(1)?;
-        if start(found)? == own {
+        let found_start = start(found)?;
+        if found_start == own {
             return None;
         }
         let index = env.func_index(wasmtime_environ::DefinedFuncIndex::new(found));
-        Some((index.as_u32(), compiled.func_name(index)))
+        Some((index.as_u32(), compiled.func_name(index), offset - found_start))
     }
 
     /// Returns the debug symbols found, if any, for this function frame.

@@ -1280,7 +1280,7 @@ pub(super) fn install(module: &mut WatModule, function_tables: bool) -> Result<(
         "",
     );
     let function = module.get_function_mut("fs_tier0_recipe").unwrap();
-    function.add_instruction(W::Identifier(crate::allocator::flat_body("local.get $record i32.load offset=4 local.tee $size i32.const 0 call $fs_tier0_push local.set $base local.get $base local.get $scope table.set $fs_tier0_registers local.get $base i32.const 1 i32.add local.get $this table.set $fs_tier0_registers local.get $base i32.const 2 i32.add local.get $arguments table.set $fs_tier0_registers local.get $base i32.const 3 i32.add local.get $meta table.set $fs_tier0_registers")));
+    function.add_instruction(W::Identifier(crate::allocator::flat_body("local.get $record i32.load offset=4 local.tee $size i32.const 0 local.get $record call $fs_tier0_push local.set $base local.get $base local.get $scope table.set $fs_tier0_registers local.get $base i32.const 1 i32.add local.get $this table.set $fs_tier0_registers local.get $base i32.const 2 i32.add local.get $arguments table.set $fs_tier0_registers local.get $base i32.const 3 i32.add local.get $meta table.set $fs_tier0_registers")));
     let cleanup = |exception: &str| {
         vec![W::Identifier(crate::allocator::flat_body(&format!(
             "local.set $result local.get $base local.get $size call $fs_tier0_pop local.get $result throw {exception}"
