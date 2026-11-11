@@ -1,0 +1,13 @@
+captured star threw RangeError Maximum call stack size exceeded
+after returned aa
+lookahead in a loop threw RangeError Maximum call stack size exceeded
+global replace threw RangeError Maximum call stack size exceeded
+split threw RangeError Maximum call stack size exceeded
+match threw RangeError Maximum call stack size exceeded
+sticky exec threw RangeError Maximum call stack size exceeded
+after all returned x+y+z 10,20
+nested empty loops returned false
+nested empty loops, captures returned null
+nested empty loops, match returned aa
+repeated 20 bb
+modest false true

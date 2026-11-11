@@ -511,7 +511,11 @@ impl<'a> Emitter<'a, '_> {
     fn read_name(&mut self, name: &'a str, site: Site) {
         if site == Site::Own && self.static_own {
             self.static_site(name, false);
-        } else if self.cached {
+        } else if self.cached && !(site == Site::Capture && self.field_captures.dynamic_enclosing) {
+            // A name this function does not declare may gain a binding in an
+            // enclosing Scope after the site first ran (an enclosing direct
+            // eval or `with`, which a body parsed alone cannot see): such
+            // sites stay by name.
             self.cached_site(Op::ReadCached, name, site, false);
         } else {
             self.name(Op::Read, name);

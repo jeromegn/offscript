@@ -55,6 +55,20 @@ pub(crate) struct Spec {
     pub(crate) host: Option<fn(&mut wasmtime::Linker<crate::host::Host>) -> wasmtime::Result<()>>,
 }
 
+/// The embedder's limits on the RegExp engine, in bytes: its heap budget
+/// and its backtrack stack (`FERROSCRIPT_REGEX_MEMORY_LIMIT`,
+/// `FERROSCRIPT_REGEX_BACKTRACK_LIMIT`; 0 or unset keeps the engine's
+/// defaults of 1 GiB and 64 MiB). A host that loads the engine on first use
+/// passes them to its `fs_regex_set_limits` export.
+pub(crate) fn embedder_limits() -> Option<(u32, u32)> {
+    static LIMITS: std::sync::OnceLock<Option<(u32, u32)>> = std::sync::OnceLock::new();
+    *LIMITS.get_or_init(|| {
+        let read = |name: &str| std::env::var(name).ok().and_then(|value| value.trim().parse::<u32>().ok()).unwrap_or(0);
+        let limits = (read("FERROSCRIPT_REGEX_MEMORY_LIMIT"), read("FERROSCRIPT_REGEX_BACKTRACK_LIMIT"));
+        (limits != (0, 0)).then_some(limits)
+    })
+}
+
 pub(crate) static REGEX: Spec = Spec {
     name: "regex",
     module: include_bytes!("regex_engine.wasm"),

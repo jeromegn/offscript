@@ -2885,7 +2885,7 @@ fn emit_tier0<T: crate::embedding::Host>(
     let header: [u8; 36] = memory.data(&*caller).get(record as usize..record as usize + 36)
         .context("deferred function header")?.try_into().context("deferred header length")?;
     let translation_started = started.map(|_| std::time::Instant::now());
-    let emitted = crate::tier0::deferred::cached(source, candidate.kind, function.enclosing_strict);
+    let emitted = crate::tier0::deferred::cached(source, candidate.kind, function.enclosing_strict, function.dynamic_scope);
     let translation_ms = translation_started.map_or(0., |start| start.elapsed().as_secs_f64() * 1000.);
     if let Some(body) = emitted {
         let bound = crate::tier0::deferred::storage_bound(&body);

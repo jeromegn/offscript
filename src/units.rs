@@ -1563,6 +1563,22 @@ fn table_link(module: &WatModule, bases: &BTreeMap<String, usize>) -> Result<Str
     Ok(link)
 }
 
+/// The Wasm names of the source-defined functions a unit created, with their
+/// scripts and starts, for `wasm_names::locate_frames`, and `extra` ones (the
+/// bodies a lazy batch installs). Lazy stubs are left out: a stub forwards
+/// to its body, whose frame names the function.
+fn frame_sites<'a>(
+    translator: &'a jawsm::WasmTranslator,
+    extra: impl Iterator<Item = (&'a str, ((u64, u32), u32))>,
+) -> HashMap<&'a str, ((u64, u32), u32)> {
+    let mut sites = translator.source_table.frame_sites();
+    for stub in &translator.lazy_stubs {
+        sites.remove(stub.function.as_str());
+    }
+    sites.extend(extra);
+    sites
+}
+
 fn finish_unit(
     mut translator: WasmTranslator,
     runtime: &Runtime,
@@ -1873,6 +1889,7 @@ fn finish_unit(
     )?;
     crate::timings::time("drop module", || drop(module));
     let wasm = crate::timings::time("prune names", || crate::wasm_names::prune(wasm))?;
+    let wasm = crate::wasm_names::locate_frames(wasm, &frame_sites(&translator, std::iter::empty()))?;
     // Lazy descriptors also name scripts without source-defined functions
     // (including the drain script), which the reflection table omits.
     let wasm = match &lazy_program {
@@ -1957,6 +1974,7 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
         digest.update(b" tier0-cached-names-v1\0");
         digest.update(b" tier0-flat-plan-capture-slots-v1\0");
         digest.update(b" tierup-held-free-names-v1\0");
+        digest.update(b" tier0-dynamic-enclosing-captures-v1\0");
         digest.update(threshold.to_le_bytes());
     } else {
         digest.update(b" ordinary-lazy-oxc-full-check-array-targets-v14-array-literal\0");
@@ -2081,6 +2099,8 @@ fn lazy_program(
             expected_arguments: stub.expected_arguments,
             free: (start, u32::try_from(stub.free_ids.len())?),
             batch: 0,
+            // Native lazy bodies have no tier-0 first-call emission.
+            dynamic_scope: false,
         });
     }
     let mut batches = crate::lazy::form_batches(&mut functions, options, sources);
@@ -4436,7 +4456,10 @@ fn compile_dynamic_unit(
     }
     let data_only = data_entry.is_some();
     let wasm = if let Some(wasm) = data_entry { wasm } else { emit_unit(&module, manifest, baseline_globals, Entry::Dynamic)?.1 };
-    let mut wasm = if data_only { wasm } else { time("prune binary names", || crate::wasm_names::prune(wasm))? };
+    let mut wasm = if data_only { wasm } else {
+        let wasm = time("prune binary names", || crate::wasm_names::prune(wasm))?;
+        crate::wasm_names::locate_frames(wasm, &frame_sites(&translator, std::iter::empty()))?
+    };
     append_data_literal_keys(&mut wasm, &relocations);
     crate::tier0::linked::append(&mut wasm, &module, request.data_start, &names, tier0.as_ref().map(|(at, count, _)| (*at, *count)))?;
     crate::tier0::report_wasm(&wasm)?;
@@ -4800,7 +4823,14 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
     entry.add_instructions(vec![W::call("$init"), W::ref_null_any()]);
     module.add_function(entry);
     let (_, wasm) = time("lazy emit", || emit_unit(&module, manifest, runtime.baseline_globals()?, Entry::Dynamic))?;
-    let mut wasm = time("lazy prune names", || crate::wasm_names::prune(wasm))?;
+    let wasm = time("lazy prune names", || crate::wasm_names::prune(wasm))?;
+    // The batch's own bodies were created by the stubs of an earlier unit.
+    let roots = installs.iter().filter_map(|(id, wat, _, _)| {
+        let function = program.function(*id as usize)?;
+        let script = program.scripts.get(function.candidate.script as usize)?;
+        Some((wat.as_str(), (script.identity, function.candidate.start_unit)))
+    });
+    let mut wasm = crate::wasm_names::locate_frames(wasm, &frame_sites(&translator, roots))?;
     append_data_literal_keys(&mut wasm, &relocations);
     if std::env::var_os("FERROSCRIPT_TIER_STATS").is_some() {
         let spans: Vec<_> = ids.iter().map(|id| {

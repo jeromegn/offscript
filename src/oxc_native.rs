@@ -876,6 +876,7 @@ mod tests {
                     expected_arguments: record.length as i32,
                     free: (0, 0),
                     batch: 0,
+                    dynamic_scope: false,
                 };
                 let mut parent = record.parent;
                 let mut contextual = false;

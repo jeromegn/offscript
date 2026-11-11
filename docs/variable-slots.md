@@ -812,3 +812,120 @@ run-to-run split). Peak RssAnon on the page 36.7–36.9 MB before and after.
 - Bodies of scripts with a direct eval or `with` anywhere (above).
 - A free-name key no held layer spells (none on these inputs): only its
   possible references.
+
+# Capture reads under an enclosing direct eval
+
+From `907178f0`. A closure inside a function with a direct eval kept reading
+what its capture site found the first time it ran, after the eval declared
+the name in the enclosing function:
+
+```js
+var dynamicOuter = 10;
+function sometimes(doEval) {
+  var g = function () { return dynamicOuter; };
+  if (doEval) eval('var dynamicOuter = 23');
+  return g();
+}
+// node: 10,23,10,23; before the fix, tiered scripts: 10,10,10,10
+```
+
+## Cause
+
+The cached variable sites (`3510cb98`). `cached_names` (src/tier0.rs)
+refuses caching when the function or an enclosing one has a direct eval or
+`with`, by walking the function catalog's scope chain. A first-call
+(deferred) body is emitted by `tier0::deferred::emit_inner`, which parses
+the function's text alone: its catalog has no enclosing functions, so the
+walk found none, `g`'s read of `dynamicOuter` became a `ReadCached`, and its
+first execution filled the cache with whatever it found then: the global
+(`−1`), a slot, or, for a name not yet declared, `−1` before the
+ReferenceError. The eval's `var` later appears in `sometimes`' Scope, above
+the cached hit and below the global, where no cache check can see it.
+Eagerly emitted bodies see their parents and were correct; so were own
+bindings (no enclosing eval can declare a name nearer than a function's own
+Scopes), static capture placement and `CaptureSlots` (both need free-name
+tables, which only scripts with no eval or `with` anywhere get), tier-up
+global resolution (the `nested` flag), and every native analysis
+(`bindings.rs` and `environments.rs` make a function with a direct eval
+opaque, and its children's outer references `Dynamic`).
+
+Affected before the fix: `run --tiered` at every threshold (1, 2, 1000,
+10000, inf, with and without `FERROSCRIPT_TIER_DETERMINISTIC=1`) for script
+code, and also plain `run` for code compiled at run time (the Function
+constructor, eval), whose functions take the same first-call emission. The
+shape needs the capture site to run before the eval declares the name, or
+on a call that skips the eval: the example in the eval-path notes, where the
+closure first runs after the eval, gave the right answer at `907178f0`.
+
+## Change
+
+`e2aaece1`: the prepared descriptor records, per function, whether an
+enclosing function has a direct eval or an enclosing function or the script
+has `with` (`lazy::Function::dynamic_scope`, flag bit 7; computed in one
+pass by `tier0::direct::dynamic_enclosing`). A script-level direct eval does
+not count: it declares globals, which cached global reads look up every
+time. `dynamic::emit_tier0` passes it to `deferred::cached` (which keys its
+body cache on it) and on to `emit_inner`, which sets
+`FunctionCatalog::dynamic_enclosing`; `Emitter::read_name` then emits that
+body's capture reads as by-name `Read`. Own bindings keep their static and
+cached sites. Functions touched: `lazy::Function` (field; encode and both
+decoders), `tier0::direct::emit` (descriptor), new
+`tier0::direct::dynamic_enclosing`, `tier0::deferred::{emit,
+emit_with_checks, emit_inner, cached}` (the flag), `dynamic::emit_tier0`
+(passes it), `tier0::Emitter::read_name`, and the field
+`FunctionCatalog::dynamic_enclosing`. Lazy identity tag
+`tier0-dynamic-enclosing-captures-v1`.
+
+Functions reclassified: octane-typescript 2 of 1,753; none in any other
+workload of the shared bench set (55 inputs) or the page (15,518).
+
+## Variants
+
+Script form (`run --tiered`, all thresholds; plain `run` was right) and
+Function-constructor form (`tests/js/tier0-eval-dynamic-captures.js`, plain
+`run` and `run --tiered`):
+
+| case | node | before | after |
+| --- | --- | --- | --- |
+| closure made before the eval, first read after it; after; arrow; hoisted declaration; two levels down; eval in a block; eval adding a function; shadowing a global `let`; shadowing `Math`; shadowing an enclosing function's variable | the eval's binding | right | right |
+| name absent, then declared by the eval | ReferenceError/defined | ReferenceError/ReferenceError | right |
+| read before the eval and after | 10/24 | 10/10 | right |
+| eval declares, `delete`, read again (repeated calls) | 22/10 | 10/10 from the second call | right |
+| eval on some calls only | 10,23,10,23 | 10,10,10,10 | right |
+| generator: read, yield, eval, read | 10/20 | 10/10 | right |
+| async: read, await, eval, read | 10/21 | 10/10 | right |
+| `with`: object gains the property later (one level, nested) | 10/prop | right | right |
+| strict caller; strict eval code | 10 | right | right |
+| indirect eval | 10:number | right | right |
+
+The regression's cases are Function-constructor bodies, so the direct evals
+are real in the linked runs and the whole-module harness (no dynamic
+compiler) prints the same line. `tier0_js_corpus` (both variants, at inf
+and 2) and `tier0_independent_js_corpus` execute every case. Before the fix
+the file fails in `tier0_js_corpus` at inf (one of its two variants) and in
+`tier0_independent_js_corpus`; at threshold 2 the closures are promoted
+before the stale caches matter, so that run passes either way.
+
+## Controls
+
+Instructions:u, n − 0, `907178f0` → `e2aaece1`: tiered (deterministic) and
+interpreter-only app-objects, app-mapset, tooling-acorn and zoo-richards all
+within ±0.001%, digests unchanged. page.js (`run --tiered`, deterministic,
+minimum of five): cold 1,076.88 M → 1,077.66 M (+0.07%), cached 244.17 M →
+244.21 M (+0.02%).
+
+## Audited for the same mistake
+
+Every place that decides "this name is the global" or "this capture is at
+slot N": the interpreter's cached sites (fixed), static own slots (not
+affected), first-call capture placement and `CaptureSlots` (gated on
+free-name tables, absent in any script with eval or `with`),
+`ParentLayout::of_body` (refuses parents with dynamic bindings), the
+streaming emitter (never caches), creation plans and flat plans (only read
+through `CaptureSlots`), tier-up `outer_names` and the `nested` flag (whole
+script), `translate`'s own `scope.dynamic` test, global records in units
+(only on `fs_global_get` sites, which need the nested-name set), native
+`resolves_globally`/`global_names::nested_bindings` (none for a script with
+eval or `with`), `bindings.rs`/`environments.rs` (direct eval: opaque;
+children `Dynamic`), deferral itself (`in_with` functions are never
+deferred), and the eval direct path (falls back on any dynamic scope).

@@ -1,0 +1,8 @@
+branches: ["xyab","xycd","yabe","yabf",71,73,74]
+loop: [300,"abcde","jklmn",23]
+latin-1: [83,233,"aÿ","ÉAŸ"]
+two-byte: [83,8364,"€zα","€ZΑ"]
+kept: [90,"mAbC","mabc",true]
+pieces: [80,"abcdefghijklmnoà"]
+own slices: [75,"zzzzzz"]
+as key: [1,true]
