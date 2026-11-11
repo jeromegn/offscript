@@ -1576,3 +1576,144 @@ code-table load and an indirect call) is also compiler-generated.
     allocating a Number.
   - A getter shortcut in the miss path's dictionary-holder branch: map.size
     became slower.
+
+## Round 18: typed arrays
+
+Measured with the sweep's per-operation instructions (`bench/sweep/builtins.py`,
+rows `typed.*`), main `b460c1a4` against the branch at `d59f0fdd`. Every
+digest is unchanged. Over the 86 measured rows, the typed-array group's
+geomean against node --jitless went from 2.92x to 1.71x.
+
+| Rows | main | branch | jitless |
+| --- | ---: | ---: | ---: |
+| Int16/Uint16 indexOf (1024 elements) | 30,000 | 1,461–1,471 | 5,782–6,003 |
+| 4- and 8-byte indexOf | 19,805–23,778 | 10,037–10,737 | 4,459–6,567 |
+| Float64Array.from(array of 8) | 12,201 | 2,484 | 1,620 |
+| Int16/Uint16 fill (64 elements) | 6,178 | 1,996 | 546–683 |
+| subarray | 4,147–4,174 | 1,560–1,611 | 558–756 |
+| slice | 4,643–4,765 | 2,253–2,682 | 715–3,357 |
+| set from a typed array (32 elements) | 1,539–1,631 | 660–702 | 93–574 |
+| DataView setFloat64 | 962 | 563 | 73 |
+| DataView getInt32 | 839 | 621 | 329 |
+| new-16 | 1,543–1,610 | 1,059–1,114 | 491–3,261 |
+| other fill rows | 1,452–2,202 | 1,187–1,752 | 578–814 |
+
+What each change does:
+
+- Method reads on typed arrays were never cached.
+  - DataViewRecord and Uint8ArrayRecord are identical structs, so Wasm GC
+    gives them one type, and `ref.test` cannot tell them apart.
+  - As a result, the holder fill marked every typed-array site as a DataView
+    site (mark -5). It then failed to find the name on the kind prototype and
+    gave the site up (mark -1).
+  - From then on, every `ta.method(...)` call took the complete lookup, which
+    cost about 265 instructions per call.
+  - Bit 8 of `length_tracking` now tells the two record kinds apart.
+  - The miss path reads a view's method through the site's holder record in
+    an out-of-line function. Keeping it out of line keeps map.size at its
+    cost: when the code was inlined into the miss path, map.size went from
+    321 to 352.
+- `fill` of 2-, 4- or 8-byte elements over byte storage stores the first
+  element, then doubles the filled run with `array.copy` (log2(n) host
+  memmoves). Before, it made one generic store call per element.
+- `set` from a typed array of the same kind has a direct case
+  (`fs_typedarray_set_direct`).
+  - It applies to fixed-length views over ordinary non-resizable attached
+    buffers, an undefined or non-negative integral offset, and a source that
+    fits.
+  - It does one `fs_storage_copy`, which is a memmove within one buffer, as
+    the specification's same-type copy requires.
+  - Every other case takes the existing general path, unchanged.
+- Species protector for typed arrays (`fs_typedarray_default_species`).
+  - Conditions for SpeciesConstructor to be the intrinsic without running
+    user code:
+    - The receiver has no own properties.
+    - Its prototype is the kind's intrinsic prototype, whose "constructor"
+      is a data property holding the intrinsic constructor.
+    - That constructor has no own symbol-keyed properties and inherits from
+      %TypedArray%.
+    - %TypedArray%'s @@species is the intrinsic getter.
+  - The last condition is a pinned-cell protector, as for Array (round 13).
+    A write, redefinition or deletion of %TypedArray%[@@species] turns it off
+    for good. Every other condition is checked on each call.
+  - When the conditions hold, slice allocates the result directly and
+    subarray wraps the source buffer directly. They repeat the constructor's
+    detach and range checks, because index coercion can detach or shrink the
+    buffer.
+- Construction:
+  - When NewTarget is the intrinsic constructor itself, the constructor
+    skips the `prototype` read: that property is non-writable and
+    non-configurable.
+  - The view and buffer objects are allocated with their records in one
+    step.
+  - `new T(array)` and `T.from(array)` without a mapper convert an Array of
+    Numbers (holes and undefined become NaN) directly. This applies when the
+    Array iterates plainly (the array iteration protector holds) and its
+    storage is plain (a hole reads as undefined).
+  - Any other element, or a BigInt kind, takes the iterator path.
+- `copyWithin` over byte storage is one `array.copy` (a memmove) once both
+  ranges are inside the live buffer. Before, it copied byte by byte.
+- indexOf, lastIndexOf and includes:
+  - Two-byte elements over byte storage use the bulk byte search (round 15)
+    for the low byte, then check alignment and the high byte. After 8 false
+    hits, the search falls back to the element loop.
+  - Forward 4- and 8-byte scans are unrolled by four.
+  - Float searches for a nonzero, non-NaN value compare bits. A value that
+    float32 cannot represent never matches a Float32Array element.
+- DataView:
+  - setFloat64 cost 962 instructions (profile shares on main):
+    - about 210 for the method read through the miss path;
+    - about 160 for the scalar call frontend and the Number box of the
+      argument;
+    - about 310 for the native body and its conversions (ToIndex, ToNumber,
+      the call check);
+    - about 210 for the store: the buffer record, the view length, an
+      `fs_buffer_bytes` lookup and one shift-and-branch iteration per byte.
+  - The accessors now have a direct case (`fs_dataview_get_direct`,
+    `fs_dataview_set_direct`). It applies when the receiver is a fixed-length
+    DataView over an ordinary fixed-length attached buffer with byte storage,
+    the index is an integral Number in range, and the value is a Number.
+    Stores and loads are then unrolled for each byte order.
+  - The DataView getters (arity 1 and 2) and setters (arity 2 and 3) are
+    call-site intrinsics (src/intrinsics.rs). With unboxed variants, the
+    index and value reach the direct store without a Number box.
+  - The "set" intrinsic now also covers TypedArray.prototype.set. It checks
+    its callee for each built-in, so Map.prototype.set still costs one
+    comparison. With the shared check it had cost 7 more instructions per
+    call.
+
+Controls:
+
+- Instructions, N minus 0, median of 3, main `b460c1a4` against `d59f0fdd`:
+
+  | Workload | Change |
+  | --- | ---: |
+  | app-objects | 0.000% |
+  | app-json | +0.000% |
+  | app-functional | +0.001% |
+  | tooling-prettier | +0.001% |
+  | zoo-navier-stokes | +0.001% |
+  | app-mapset | +0.018% |
+
+- The 22 Map and Set sweep rows move by at most 0.19%.
+- Whole-link output grows by about 13 KB (+0.5% for app-objects, +0.9% for
+  app-json). This comes from the new runtime code and intrinsic helpers.
+  Runtime-linked units are unchanged.
+
+What is left:
+
+- Float32Array set-from is still 7.5x jitless (700 against 93). Most of the
+  remaining cost is the call: the method read, the intrinsic dispatch and
+  `fs_typedarray_set_same_kind`'s type tests.
+- DataView setFloat64 is 7.7x (563 against 73). About 170 instructions are
+  still the method read through `fs_read_method_at` and the holder record,
+  and about 150 are the direct store's checks and byte stores.
+- 2-byte element access costs twice as much as 4-byte (write-read 694
+  against 322): 2-byte kinds live in byte storage. An i16 storage array, as
+  4- and 8-byte kinds have, would make element access one load. It would
+  also let indexOf use the `[i16]` bulk search. It is a storage-format
+  change across the element paths, so it was not made this round.
+- 4- and 8-byte indexOf is 1.6–2.4x jitless at about 9.5 instructions per
+  element (a bounds check per load). A host search for i32 and i64 arrays
+  would need a Wasmtime builtin, as `fs_units_index_of_u8` has.
+- sort-64 rows remain 3–5.7x (rounds 10 and 15).

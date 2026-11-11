@@ -435,6 +435,24 @@ fn fast(intrinsic: &Intrinsic, emit: &Emit) -> Option<Body> {
                           i32.const 0 i32.ge_s ref.i31 return",
                 _ => "local.get $object ref.as_non_null local.get $table ref.as_non_null local.get $a0 call $fs_collection_remove ref.i31 return",
             };
+            // "set" checks its callee itself (dispatches_itself): Map.prototype.set
+            // with one comparison, as when it was the only built-in, then
+            // TypedArray.prototype.set's direct case (fs_typedarray_set_direct).
+            let text = if dispatches_itself(intrinsic) {
+                format!(
+                    "(block $fs_not_map
+                       local.get $function struct.get $Function $func i32.const {} i32.ne br_if $fs_not_map
+                       {receiver}{operation})
+                     local.get $function struct.get $Function $func i32.const {} i32.ne br_if $fs_slow
+                     local.get $this local.get $a0 local.get $a1 call $fs_typedarray_set_direct
+                     i32.eqz br_if $fs_slow
+                     ref.null any return ",
+                    emit.codes[0],
+                    emit.codes[1]
+                )
+            } else {
+                format!("{receiver}{operation}")
+            };
             Body {
                 locals: vec![
                     ("$object", T::ref_null("$Object")),
@@ -442,7 +460,7 @@ fn fast(intrinsic: &Intrinsic, emit: &Emit) -> Option<Body> {
                     ("$table", T::ref_null("$CollectionTable")),
                     ("$found", T::I32),
                 ],
-                text: format!("{receiver}{operation}"),
+                text,
             }
         }
         // ToUint16 of an integral Number in i32 range (truncation is
@@ -550,10 +568,65 @@ fn fast(intrinsic: &Intrinsic, emit: &Emit) -> Option<Body> {
                 ),
             }
         }
+        // DataView getters with a Number index (and, given, a littleEndian
+        // argument, whose ToBoolean runs no user code): the runtime's direct
+        // load, which declines (null) unless the index is an index and the
+        // view's bytes are directly accessible; the built-in then runs.
+        (method, 1 | 2) if method.starts_with("get") && dataview_code(method).is_some() => {
+            let little = if intrinsic.arity == 2 { "local.get $a1" } else { "ref.null any" };
+            Body {
+                locals: vec![("$fs_value", T::Anyref)],
+                text: format!(
+                    "{}local.get $this local.get $x0 {little} i32.const {} call $fs_dataview_get_direct
+                     local.tee $fs_value ref.is_null br_if $fs_slow
+                     local.get $fs_value return",
+                    emit.number(0),
+                    dataview_code(method).unwrap()
+                ),
+            }
+        }
+        // DataView setters of a Number at a Number index: the direct store.
+        (method, 2 | 3) if method.starts_with("set") && dataview_code(method).is_some() => {
+            let little = if intrinsic.arity == 3 { "local.get $a2" } else { "ref.null any" };
+            Body {
+                locals: Vec::new(),
+                text: format!(
+                    "{}{}local.get $this local.get $x0 local.get $x1 {little} i32.const {} call $fs_dataview_set_direct
+                     i32.eqz br_if $fs_slow
+                     ref.null any return",
+                    emit.number(0),
+                    emit.number(1),
+                    dataview_code(method).unwrap()
+                ),
+            }
+        }
         _ => return None,
     };
     body.locals.extend(numbers);
     Some(body)
+}
+
+/// Whether the fast path compares the callee's code itself, per built-in,
+/// instead of the common check: "set", whose Map.prototype.set case then
+/// costs one comparison and TypedArray.prototype.set's comes after it.
+fn dispatches_itself(intrinsic: &Intrinsic) -> bool {
+    intrinsic.method == "set" && intrinsic.builtins.len() > 1
+}
+
+/// The runtime's DataView element code (fs_dataview_code_width) of an
+/// accessor's name.
+fn dataview_code(method: &str) -> Option<i32> {
+    Some(match &method[3..] {
+        "Int8" => 1,
+        "Uint8" => 2,
+        "Int16" => 3,
+        "Uint16" => 4,
+        "Int32" => 5,
+        "Uint32" => 6,
+        "Float32" => 7,
+        "Float64" => 8,
+        _ => return None,
+    })
 }
 
 /// Give each helper whose built-ins are in the module's code table its fast
@@ -598,6 +671,10 @@ pub(crate) fn lower(module: &mut WatModule) -> Result<Stats> {
             .collect::<Vec<_>>()
             .join("\n");
         check.push_str(&" i32.or".repeat(codes.len() - 1));
+        check.push_str(" i32.eqz br_if $fs_slow");
+        if dispatches_itself(intrinsic) {
+            check.clear();
+        }
         // One control instruction per line (crate::exceptions).
         function.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
             "(block $fs_slow
@@ -605,7 +682,7 @@ pub(crate) fn lower(module: &mut WatModule) -> Result<Stats> {
                  local.get $func br_on_cast $fs_code anyref (ref $Function)
                  drop br $fs_slow)
                local.set $function
-               {check} i32.eqz br_if $fs_slow
+               {check}
                {})
              {}",
             body.text,
