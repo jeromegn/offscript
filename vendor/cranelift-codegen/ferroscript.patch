@@ -33,3 +33,42 @@
              // Copy over debug tags, translating referenced entities
              // as appropriate.
              let debug_tags = callee.debug_tags.get(callee_inst);
+--- a/vendor/cranelift-codegen/src/isa/x64/lower/isle.rs
++++ b/vendor/cranelift-codegen/src/isa/x64/lower/isle.rs
+@@ -711,6 +711,24 @@ impl Context for IsleContext<'_, '_, MInst, X64Backend> {
+ 
+     fn sink_load(&mut self, load: &SinkableLoad) -> SyntheticAmode {
+         self.lower_ctx.sink_inst(load.inst);
++        // Ferroscript: form the sunk load's address with the same rules as
++        // an ordinary load (`to_amode`), which look through nested `iadd`s
++        // for a base, an index and a displacement. `lower_to_amode` looks
++        // one `iadd` deep, so `load (iadd (iadd base (uextend ref)) 12)`
++        // folded into a `cmp` became `mov; add; cmp 0xc(reg)` instead of
++        // `cmp 0xc(base,ref,1)`: the array bounds check's length operand.
++        if ferroscript_sink_load_full_amode() {
++            if let InstructionData::Load {
++                opcode: Opcode::Load,
++                flags,
++                arg,
++                offset,
++            } = self.lower_ctx.dfg().insts[load.inst]
++            {
++                let flags = self.lower_ctx.dfg().mem_flags[flags];
++                return generated_code::constructor_to_amode(self, flags, arg, offset);
++            }
++        }
+         let addr = lower_to_amode(self.lower_ctx, load.addr_input, load.offset);
+         SyntheticAmode::Real(addr)
+     }
+@@ -2095,3 +2113,11 @@ const I8X16_USHR_MASKS: [u8; 128] = [
+     0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03,
+     0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+ ];
++
++/// Ferroscript: whether a load sunk into another instruction gets the full
++/// `to_amode` address folding (`FERROSCRIPT_SINK_LOAD_AMODE=0` keeps the
++/// one-level `lower_to_amode`, for measurement).
++fn ferroscript_sink_load_full_amode() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| std::env::var("FERROSCRIPT_SINK_LOAD_AMODE").as_deref() != Ok("0"))
++}
