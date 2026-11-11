@@ -149,3 +149,10 @@ Expected effect on the warm page:
   the mapped range should be a fast checksum, or none at all. Mapped
   runtime `.cwasm` images already rely on the same trust in the private
   cache directory.
+
+Built (step 2): docs/placed-data-mapping.md. The Wasmtime API, the SIGBUS
+handling and `src/placed_data.rs` are in place; the caller belongs to the
+restore path. Measured with an experimental caller on the warm page: 1,973
+fewer faults, 3.4 ms less wall time (median), 8.0 MiB less peak RssAnon and
+3.7 MiB more RssFile. This needs relocation and lazy-site writes that skip
+unchanged words; without them, relocation copies 989 of the 1,141 pages.
