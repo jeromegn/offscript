@@ -17944,6 +17944,8 @@ pub fn generate_module() -> WatModule {
         fn fs_regex_engine_group_names(handle: i64) -> i32 { fs_regex_engine_missing(); return 0; }
         #[export("fs-regex:fs_regex_exec")]
         fn fs_regex_engine_exec(handle: i64, slot: i32, base: i32, units: i32, start: i32, sticky: i32) -> i32 { fs_regex_engine_missing(); return 0; }
+        #[export("fs-regex:fs_regex_exec_all")]
+        fn fs_regex_engine_exec_all(handle: i64, slot: i32, base: i32, units: i32, start: i32, flags: i32, max: i32) -> i32 { fs_regex_engine_missing(); return 0; }
 
         // Stubs for the Unicode normalizer's exports (crates/normalizer). The
         // linker replaces each body with a call into the normalizer. A program
@@ -18213,11 +18215,17 @@ pub fn generate_module() -> WatModule {
         static mut fs_regex_held_refs: anyref = null;
         static mut fs_regex_held_ints: anyref = null;
         static mut fs_regex_held_clock: i32 = 0;
+        // The subject buffer that holds a short slice of a long string, or -1.
+        static mut fs_regex_sparse_slot: i32 = -1;
         // The buffer of the subject loaded last, which the next run matches,
         // and the index of the subject's first unit in it.
         static mut fs_regex_subject_slot: i32 = 0;
         static mut fs_regex_subject_base: i32 = 0;
         static mut fs_regex_captures_pointer: i32 = 0;
+        // The capture buffer of the last fs_regex_run_all, and the most
+        // matches one call returns.
+        static mut fs_regex_batch_pointer: i32 = 0;
+        static FS_REGEX_BATCH: i32 = 256;
 
         fn fs_regexp_record_of(value: anyref) -> anyref {
             if ref_test!(value, Object) {
@@ -18250,10 +18258,20 @@ pub fn generate_module() -> WatModule {
             let string: String = text as String;
             let data: anyref = fs_string_flat(string);
             let from: i32 = string.info & FS_STRING_START;
+            // Four units per step (two stores), then pairs, then the odd
+            // one: the loop's own work was half of each step's.
+            let quads: i32 = length & -4;
             let pairs: i32 = length & -2;
             if ref_test!(data, StringBytes) {
                 let bytes: StringBytes = data as StringBytes;
-                while i < pairs {
+                while i < quads {
+                    let at: i32 = from + i;
+                    let to: i32 = pointer + i * 2;
+                    fs_regex_memory::<i32>[to] = bytes[at] | (bytes[at + 1] << 16);
+                    fs_regex_memory::<i32>[to + 4] = bytes[at + 2] | (bytes[at + 3] << 16);
+                    i += 4;
+                }
+                if i < pairs {
                     fs_regex_memory::<i32>[pointer + i * 2] = bytes[from + i] | (bytes[from + i + 1] << 16);
                     i += 2;
                 }
@@ -18261,7 +18279,14 @@ pub fn generate_module() -> WatModule {
                 return;
             }
             let chars: StringChars = data as StringChars;
-            while i < pairs {
+            while i < quads {
+                let at: i32 = from + i;
+                let to: i32 = pointer + i * 2;
+                fs_regex_memory::<i32>[to] = chars[at] | (chars[at + 1] << 16);
+                fs_regex_memory::<i32>[to + 4] = chars[at + 2] | (chars[at + 3] << 16);
+                i += 4;
+            }
+            if i < pairs {
                 fs_regex_memory::<i32>[pointer + i * 2] = chars[from + i] | (chars[from + i + 1] << 16);
                 i += 2;
             }
@@ -18372,6 +18397,26 @@ pub fn generate_module() -> WatModule {
                 if ints[slot * 3 + 2] < ints[victim * 3 + 2] { victim = slot; }
                 slot += 1;
             }
+            // A short slice of a long string keeps its whole backing array
+            // alive while a buffer holds it. At most one buffer holds such a
+            // slice (it is replaced first), so what the buffers keep alive
+            // beyond their own copies is bounded by one backing array, while
+            // matching the same slice again still finds it.
+            let sparse: i32 = 0;
+            if !ref_test!(data, null) {
+                let backing: i32 = 0;
+                if ref_test!(data, StringBytes) {
+                    let backing_bytes: StringBytes = data as StringBytes;
+                    backing = len!(backing_bytes);
+                } else {
+                    let backing_chars: StringChars = data as StringChars;
+                    backing = len!(backing_chars);
+                }
+                sparse = backing > length * 4 + 65536;
+            }
+            if sparse != 0 && fs_regex_sparse_slot >= 0 { victim = fs_regex_sparse_slot; }
+            if sparse != 0 { fs_regex_sparse_slot = victim; }
+            else if victim == fs_regex_sparse_slot { fs_regex_sparse_slot = -1; }
             let evicted: i32 = ints[victim * 3 + 2];
             if evicted > fs_regex_held_clock { fs_regex_held_clock = evicted; }
             if fs_regex_held_clock > 1073741823 {
@@ -18391,16 +18436,38 @@ pub fn generate_module() -> WatModule {
             refs[victim * 2 + 1] = data;
             ints[victim * 3] = start;
             ints[victim * 3 + 1] = length;
+            let pointer: i32 = fs_regex_engine_subject(victim, length);
+            if pointer == 0 { fs_regex_subject_refused(victim, length); }
             fs_regex_use_subject(ints, victim, 0);
-            fs_regex_write_units(text, fs_regex_engine_subject(victim, length), length);
+            fs_regex_write_units(text, pointer, length);
             return length;
+        }
+
+        // The engine's memory budget cannot hold a subject of `length`
+        // units: buffer `victim` is empty and must not be taken for it.
+        fn fs_regex_subject_refused(victim: i32, length: i32) {
+            if length == 0 { return; }
+            let refs: AnyrefArray = fs_regex_held_refs as AnyrefArray;
+            let ints: I32Array = fs_regex_held_ints as I32Array;
+            refs[victim * 2] = null;
+            refs[victim * 2 + 1] = null;
+            ints[victim * 3 + 1] = -1;
+            fs_regex_range_error();
         }
 
         // Flag bits follow the canonical "dgimsuvy" order. The engine takes
         // i, m, s, u and v, which are bits 2 through 6.
+        // The engine's backtrack stack limit or memory budget was reached.
+        // V8 throws a RangeError when a match exhausts its backtrack stack.
+        fn fs_regex_range_error() {
+            throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Maximum call stack size exceeded")));
+        }
+
         fn fs_regex_compile_pattern(pattern: anyref, bits: i32) -> i64 {
             let length: i32 = fs_regex_string_length(pattern);
-            fs_regex_write_units(pattern, fs_regex_engine_input(length), length);
+            let input: i32 = fs_regex_engine_input(length);
+            if input == 0 && length != 0 { fs_regex_range_error(); }
+            fs_regex_write_units(pattern, input, length);
             let handle: i64 = fs_regex_engine_compile(length, (bits >> 2) & 31);
             if handle == 0 as i64 {
                 let message_length: i32 = fs_regex_engine_output_length();
@@ -18810,15 +18877,22 @@ pub fn generate_module() -> WatModule {
             let builder: RegexBuilder = fs_regex_builder(size + 16);
             let last_index: i32 = 0;
             let next_source: i32 = 0;
-            while last_index <= size {
-                if fs_regex_run(record, text, last_index, sticky) == 0 { break; }
-                let start: i32 = fs_regex_capture(0);
-                let end: i32 = fs_regex_capture(1);
-                fs_regex_builder_append(builder, text, next_source, start);
-                fs_regex_substitute(builder, record, text, size, template);
-                next_source = end;
-                if end == start { last_index = fs_regex_advance(text, end, unicode); }
-                else { last_index = end; }
+            let more: i32 = 1;
+            while more != 0 {
+                let count: i32 = fs_regex_run_all(record, text, sticky | (unicode << 1), last_index);
+                let i: i32 = 0;
+                while i < count {
+                    fs_regex_select_match(record, i);
+                    let start: i32 = fs_regex_capture(0);
+                    let end: i32 = fs_regex_capture(1);
+                    fs_regex_builder_append(builder, text, next_source, start);
+                    fs_regex_substitute(builder, record, text, size, template);
+                    next_source = end;
+                    if end == start { last_index = fs_regex_advance(text, end, unicode); }
+                    else { last_index = end; }
+                    i += 1;
+                }
+                more = count == FS_REGEX_BATCH && last_index <= size;
             }
             fs_regex_builder_append(builder, text, next_source, size);
             return fs_regex_builder_string(builder);
@@ -18833,14 +18907,21 @@ pub fn generate_module() -> WatModule {
             let result: Array = create_array(0);
             let count: i32 = 0;
             let last_index: i32 = 0;
-            while last_index <= size {
-                if fs_regex_run(record, text, last_index, sticky) == 0 { break; }
-                let start: i32 = fs_regex_capture(0);
-                let end: i32 = fs_regex_capture(1);
-                fs_create_array_data_property(result, count, fs_regex_match_array(record, text));
-                count += 1;
-                if end == start { last_index = fs_regex_advance(text, end, unicode); }
-                else { last_index = end; }
+            let more: i32 = 1;
+            while more != 0 {
+                let found: i32 = fs_regex_run_all(record, text, sticky | (unicode << 1), last_index);
+                let i: i32 = 0;
+                while i < found {
+                    fs_regex_select_match(record, i);
+                    let start: i32 = fs_regex_capture(0);
+                    let end: i32 = fs_regex_capture(1);
+                    fs_create_array_data_property(result, count, fs_regex_match_array(record, text));
+                    count += 1;
+                    if end == start { last_index = fs_regex_advance(text, end, unicode); }
+                    else { last_index = end; }
+                    i += 1;
+                }
+                more = found == FS_REGEX_BATCH && last_index <= size;
             }
             return result;
         }
@@ -18854,14 +18935,21 @@ pub fn generate_module() -> WatModule {
             let result: Array = create_array(0);
             let count: i32 = 0;
             let last_index: i32 = 0;
-            while last_index <= size {
-                if fs_regex_run(record, text, last_index, sticky) == 0 { break; }
-                let start: i32 = fs_regex_capture(0);
-                let end: i32 = fs_regex_capture(1);
-                fs_create_array_data_property(result, count, fs_indexed_slice(text, start, end, size));
-                count += 1;
-                if end == start { last_index = fs_regex_advance(text, end, unicode); }
-                else { last_index = end; }
+            let more: i32 = 1;
+            while more != 0 {
+                let found: i32 = fs_regex_run_all(record, text, sticky | (unicode << 1), last_index);
+                let i: i32 = 0;
+                while i < found {
+                    fs_regex_select_match(record, i);
+                    let start: i32 = fs_regex_capture(0);
+                    let end: i32 = fs_regex_capture(1);
+                    fs_create_array_data_property(result, count, fs_indexed_slice(text, start, end, size));
+                    count += 1;
+                    if end == start { last_index = fs_regex_advance(text, end, unicode); }
+                    else { last_index = end; }
+                    i += 1;
+                }
+                more = found == FS_REGEX_BATCH && last_index <= size;
             }
             if count == 0 { let no_match: i31ref = 2 as i31ref; return no_match; }
             return result;
@@ -18877,15 +18965,17 @@ pub fn generate_module() -> WatModule {
             let result: Array = create_array(0);
             let count: i32 = 0;
             let p: i32 = 0;
-            let q: i32 = 0;
-            while q < size {
-                if fs_regex_run(record, text, q, 0) == 0 { break; }
-                let start: i32 = fs_regex_capture(0);
-                if start >= size { break; }
-                let end: i32 = fs_regex_capture(1);
-                if end == p {
-                    q = fs_regex_advance(text, start, unicode);
-                } else {
+            let more: i32 = size > 0;
+            while more != 0 {
+                // The engine runs the loop: it skips a match that ends at p
+                // (moving on from its start) and stops before the end; each
+                // match it records ends a piece.
+                let found: i32 = fs_regex_run_all(record, text, 4 | (unicode << 1), p);
+                let i: i32 = 0;
+                while i < found {
+                    fs_regex_select_match(record, i);
+                    let start: i32 = fs_regex_capture(0);
+                    let end: i32 = fs_regex_capture(1);
                     fs_create_array_data_property(result, count, fs_indexed_slice(text, p, start, size));
                     count += 1;
                     if (count as f64) == limit { return result; }
@@ -18897,8 +18987,9 @@ pub fn generate_module() -> WatModule {
                         if (count as f64) == limit { return result; }
                         group += 1;
                     }
-                    q = p;
+                    i += 1;
                 }
+                more = found == FS_REGEX_BATCH && p < size;
             }
             fs_create_array_data_property(result, count, fs_indexed_slice(text, p, size, size));
             return result;
@@ -18924,13 +19015,48 @@ pub fn generate_module() -> WatModule {
         fn fs_regex_run(record: RegExpRecord, text: anyref, start: i32, sticky: i32) -> i32 {
             let units: i32 = fs_regex_load_subject(text);
             let found: i32 = fs_regex_engine_exec(record.handle, fs_regex_subject_slot, fs_regex_subject_base, units, start, sticky);
-            if found < 0 {
+            if found < 0 { found = fs_regex_run_again(record, found, units, start, sticky); }
+            if found > 0 { fs_regex_captures_pointer = fs_regex_engine_captures(); }
+            return found;
+        }
+
+        // fs_regex_run's uncommon results: -1, the program was evicted from
+        // the engine's cache (recompile it and run again); -2, the backtrack
+        // stack reached the engine's limit (the engine has dropped the
+        // attempt and stays usable; docs/regexp-engine.md).
+        fn fs_regex_run_again(record: RegExpRecord, found: i32, units: i32, start: i32, sticky: i32) -> i32 {
+            if found == -1 {
                 if record.handle == 0 as i64 { fs_regexp_materialize(record); }
                 else { record.handle = fs_regex_compile_pattern(record.source, record.bits); }
                 found = fs_regex_engine_exec(record.handle, fs_regex_subject_slot, fs_regex_subject_base, units, start, sticky);
             }
-            if found > 0 { fs_regex_captures_pointer = fs_regex_engine_captures(); }
+            if found == -2 { fs_regex_range_error(); }
             return found;
+        }
+
+        // The global loops' matches from one engine call: up to
+        // FS_REGEX_BATCH from `start` (lastIndex for replace and match, q
+        // and p for split), with `flags` 1 sticky, 2 advance by code point,
+        // 4 split (fs_regex_exec_all). No guest code runs between them, so
+        // finding them ahead of their use is unobservable.
+        fn fs_regex_run_all(record: RegExpRecord, text: anyref, flags: i32, start: i32) -> i32 {
+            let units: i32 = fs_regex_load_subject(text);
+            let found: i32 = fs_regex_engine_exec_all(record.handle, fs_regex_subject_slot, fs_regex_subject_base, units, start, flags, FS_REGEX_BATCH);
+            if found < 0 {
+                if found == -1 {
+                    if record.handle == 0 as i64 { fs_regexp_materialize(record); }
+                    else { record.handle = fs_regex_compile_pattern(record.source, record.bits); }
+                    found = fs_regex_engine_exec_all(record.handle, fs_regex_subject_slot, fs_regex_subject_base, units, start, flags, FS_REGEX_BATCH);
+                }
+                if found == -2 { fs_regex_range_error(); }
+            }
+            if found > 0 { fs_regex_batch_pointer = fs_regex_engine_captures(); }
+            return found;
+        }
+
+        // Point fs_regex_capture at match `index` of the last batch.
+        fn fs_regex_select_match(record: RegExpRecord, index: i32) {
+            fs_regex_captures_pointer = fs_regex_batch_pointer + index * (record.groups + 1) * 8;
         }
 
         fn fs_regex_capture(index: i32) -> i32 {
@@ -19896,24 +20022,30 @@ pub fn generate_module() -> WatModule {
             let bounds: I32Array = fs_empty_i32_array;
             let count: i32 = 0;
             let last_index: i32 = 0;
-            while last_index <= size {
-                if fs_regex_run(record, text, last_index, sticky) == 0 { break; }
-                if (count + 1) * width > len!(bounds) {
-                    let grown: I32Array = [0; (count + 4) * 2 * width];
+            let more: i32 = 1;
+            while more != 0 {
+                let found: i32 = fs_regex_run_all(record, text, sticky | (unicode << 1), last_index);
+                if found == 0 { break; }
+                if (count + found) * width > len!(bounds) {
+                    let grown: I32Array = [0; (count + found) * 2 * width];
                     if count != 0 { array_copy(I32Array, I32Array, grown, 0, bounds, 0, count * width); }
                     bounds = grown;
                 }
+                // The batch's offsets in one pass over the engine's buffer.
                 let base: i32 = count * width;
+                let total: i32 = found * width;
                 let g: i32 = 0;
-                while g < width {
-                    bounds[base + g] = fs_regex_capture(g);
+                while g < total {
+                    bounds[base + g] = fs_regex_memory::<i32>[fs_regex_batch_pointer + g * 4];
                     g += 1;
                 }
-                count += 1;
-                let start: i32 = bounds[base];
-                let end: i32 = bounds[base + 1];
+                count += found;
+                let last: i32 = base + total - width;
+                let start: i32 = bounds[last];
+                let end: i32 = bounds[last + 1];
                 if end == start { last_index = fs_regex_advance(text, end, unicode); }
                 else { last_index = end; }
+                more = found == FS_REGEX_BATCH && last_index <= size;
             }
             fs_regexp_set_last_index(regexp, 0.0);
             if count == 0 { return text; }

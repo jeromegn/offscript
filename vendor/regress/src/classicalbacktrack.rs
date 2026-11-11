@@ -61,10 +61,21 @@ enum BacktrackInsn<Input: InputIndexer> {
     },
 }
 
+/// Ferroscript: the backtrack stack's limit in bytes (default: none).
+static BACKTRACK_LIMIT: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(usize::MAX);
+
+/// Ferroscript: limit every backtrack stack to `bytes` (at least 16
+/// entries). An execution whose stack would grow beyond it, or whose stack
+/// cannot be allocated, stops and reports the overflow
+/// (`Regex::exec_utf16_with` returns None) instead of aborting.
+pub fn set_backtrack_limit(bytes: usize) {
+    BACKTRACK_LIMIT.store(bytes, core::sync::atomic::Ordering::Relaxed);
+}
+
 /// Ferroscript: `Vec::push` whose common case is inlined into the
 /// backtracker even in a size-optimized build; growing stays out of line.
 #[inline(always)]
-fn push_bt<T>(vector: &mut Vec<T>, value: T) {
+fn push_bt<Input: InputIndexer>(vector: &mut Vec<BacktrackInsn<Input>>, value: BacktrackInsn<Input>) {
     if cfg!(feature = "prohibit-unsafe") {
         vector.push(value);
         return;
@@ -80,10 +91,56 @@ fn push_bt<T>(vector: &mut Vec<T>, value: T) {
     }
 }
 
+// Ferroscript: set when a backtrack stack could not grow; the executor
+// checks it after each attempt and clears it when it starts. One flag for
+// the process: the engine is single-threaded, and only an overflow, which
+// the executor reports, sets it (a thread-local cost instructions per
+// attempt on wasm32).
+static OVERFLOWED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+#[inline(always)]
+fn set_overflowed(value: bool) {
+    OVERFLOWED.store(value, core::sync::atomic::Ordering::Relaxed);
+}
+
+#[inline(always)]
+fn overflowed() -> bool {
+    OVERFLOWED.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+/// Double the stack, within the limit. When it cannot grow, drop every
+/// entry, leave one `Exhausted` at the bottom so that backtracking stops
+/// soon wherever it is, and mark the overflow for the executor, which
+/// abandons the execution after this attempt. Either way the caller's push
+/// has room; after an overflow it lands above the `Exhausted` and only
+/// shortens what remains of the attempt.
 #[cold]
 #[inline(never)]
-fn grow_bt<T>(vector: &mut Vec<T>) {
-    vector.reserve(vector.capacity().max(16));
+fn grow_bt<Input: InputIndexer>(vector: &mut Vec<BacktrackInsn<Input>>) {
+    if overflowed() {
+        // The attempt is being abandoned; it gets no more room.
+        vector.clear();
+        vector.push(BacktrackInsn::Exhausted);
+        assert!(vector.capacity() > vector.len());
+        return;
+    }
+    let size = core::mem::size_of::<BacktrackInsn<Input>>();
+    let limit = (BACKTRACK_LIMIT.load(core::sync::atomic::Ordering::Relaxed) / size).max(16);
+    let capacity = vector.capacity();
+    let additional = capacity.max(16).min(limit.saturating_sub(capacity));
+    if additional > 0 && vector.try_reserve_exact(additional).is_ok() {
+        return;
+    }
+    // The stack always holds its bottom entry, so capacity remains for one.
+    // Keep a little room: the rest of the attempt runs forward and drops
+    // its pushes.
+    vector.clear();
+    vector.shrink_to(16);
+    vector.push(BacktrackInsn::Exhausted);
+    // A vector's first allocation holds at least four entries, and the
+    // stack keeps its first, so the caller's push has room.
+    assert!(vector.capacity() > vector.len());
+    set_overflowed(true);
 }
 
 #[derive(Debug, Default)]
@@ -501,7 +558,7 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
         let saved = self.saved.len();
         self.saved.extend_from_slice(self.s.groups.iat(range.clone()));
         let base = self.bts.len();
-        self.bts.push(BacktrackInsn::Exhausted);
+        push_bt(&mut self.bts, BacktrackInsn::Exhausted);
         let outer = core::mem::replace(&mut self.base, base);
 
         // Enter into the lookaround's instruction stream.
@@ -1117,6 +1174,7 @@ fn emptied<T>(mut vector: Vec<T>) -> Vec<T> {
 #[cfg(feature = "utf16")]
 impl<'a, 't> MatchAttempter<'a, crate::indexing::Utf16Input<'t>> {
     /// A matcher whose vectors come from `scratch`.
+    #[inline(always)]
     pub(crate) fn with_scratch(
         re: &'a CompiledRegex,
         entry: crate::position::IndexPosition<'t>,
@@ -1138,6 +1196,7 @@ impl<'a, 't> MatchAttempter<'a, crate::indexing::Utf16Input<'t>> {
     }
 
     /// Return the vectors to `scratch`, emptied.
+    #[inline(always)]
     pub(crate) fn into_scratch(self, scratch: &mut Utf16Scratch) {
         // SAFETY: as in with_scratch.
         unsafe {
@@ -1183,7 +1242,35 @@ impl<'t> BacktrackExecutor<'_, crate::indexing::Utf16Input<'t>> {
     /// anchored at the input's start (`^` without `m` heading every
     /// alternative) can only match at the start: trying the first position
     /// is enough, rather than failing at every later one.
-    pub(crate) fn exec_into(&mut self, start: usize, sticky: bool, out: &mut [i32]) -> bool {
+    /// Ferroscript: `exec_scan`, or None when a backtrack stack overflowed.
+    /// The scan stops after the attempt that overflowed: that attempt can
+    /// still run forward to its end (its pushes are dropped), but the next
+    /// candidates would each do the same.
+    pub(crate) fn exec_into(&mut self, start: usize, sticky: bool, out: &mut [i32]) -> Option<bool> {
+        set_overflowed(false);
+        let found = self.exec_scan(start, sticky, out);
+        if overflowed() {
+            set_overflowed(false);
+            return None;
+        }
+        Some(found)
+    }
+
+    /// Ferroscript: `exec_into` for the batched entry, inlined into its
+    /// loop, so that each entry has its own copy of the scan.
+    #[inline(always)]
+    pub(crate) fn exec_into_batch(&mut self, start: usize, sticky: bool, out: &mut [i32]) -> Option<bool> {
+        set_overflowed(false);
+        let found = self.exec_scan(start, sticky, out);
+        if overflowed() {
+            set_overflowed(false);
+            return None;
+        }
+        Some(found)
+    }
+
+    #[inline(always)]
+    fn exec_scan(&mut self, start: usize, sticky: bool, out: &mut [i32]) -> bool {
         let inp = self.input;
         let units = inp.units();
         if start > units.len() {
@@ -1206,7 +1293,13 @@ impl<'t> BacktrackExecutor<'_, crate::indexing::Utf16Input<'t>> {
                 }
             }
             let pos = inp.left_end() + at;
-            if let Some(end) = self.matcher.try_at_pos(inp, 0, pos, Forward::new()) {
+            let found = self.matcher.try_at_pos(inp, 0, pos, Forward::new());
+            // Ferroscript: an overflow abandons the execution, whatever the
+            // attempt returned (exec_into reports it).
+            if overflowed() {
+                return false;
+            }
+            if let Some(end) = found {
                 out[0] = at as i32;
                 out[1] = inp.pos_to_offset(end) as i32;
                 for (index, group) in self.matcher.s.groups.iter_mut().enumerate() {

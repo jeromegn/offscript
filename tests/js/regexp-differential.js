@@ -216,6 +216,36 @@ for (var p = 0; p < PATTERNS; p++) {
     h = 2166136261;
   }
 }
+// Nested quantifiers over bodies that can match empty, the shape of the
+// pattern that backtracked without end (03d7b916): (?:(?:X)q1)q2 and
+// three-level variants, with captures, alternation and a tail.
+var BODIES = ['a*', 'a?', '(a*)', '(a|)', 'a+?', '(?:a|b)*', '\\w*', '.*?', '(a*)+', '(?:)', '(b?a?)', 'a{0,2}', '(?:a|(b))*?'];
+var QUANTS = ['*', '+', '?', '{0,2}', '{2}', '{1,3}', '{2,}', '*?', '+?', '{2}?', '{0,3}?'];
+var BOUNDED = ['?', '{0,2}', '{2}', '{1,2}', '??'];
+var TAILS = ['x', '$', 'b', '(?=a)', '', 'a', '(?!b)c?', '\\1'];
+var NESTED = 1500;
+for (var k = 0; k < NESTED; k++) {
+  var inner = '(?:' + pick(BODIES) + ')' + pick(QUANTS);
+  var deep = chance(0.5);
+  if (deep) inner = pick(['(?:', '(']) + inner + (chance(0.3) ? '|' + pick(BODIES) : '') + ')' + pick(QUANTS);
+  // Three unbounded levels are exponential in every backtracking engine.
+  var nsrc = (chance(0.2) ? '^' : '') + '(?:' + inner + ')' + (deep ? pick(BOUNDED) : pick(QUANTS)) + pick(TAILS);
+  var nflags = pick(['', 'g', 'y', 'gu', 'i', 'gm']);
+  for (var j2 = 0; j2 < 2; j2++) {
+    var ns = '';
+    var nlen = int(0, 6);
+    for (var c2 = 0; c2 < nlen; c2++) ns += pick(['a', 'a', 'b', 'x', 'c']);
+    var nres = runCase(nsrc, nflags, ns);
+    cases++;
+    if (VERBOSE) print('nested ' + k + ' ' + JSON.stringify(nsrc) + ' ' + nflags + ' ' + JSON.stringify(ns) + ' => ' + JSON.stringify(nres));
+    h = hash(h, nres);
+  }
+  if ((k + 1) % 500 === 0) {
+    if (!VERBOSE) print('nested ' + (k - 499) + '-' + k + ': ' + h.toString(16));
+    h = 2166136261;
+  }
+}
+
 // Fixed cases: nested counted loops over a nullable body backtracked
 // forever, growing the backtrack stack until the engine's memory ran out
 // (an abort that ended the program) before the loop's entry was restored.

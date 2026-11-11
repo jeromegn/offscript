@@ -533,15 +533,18 @@ impl Regex {
     /// `start` when `sticky`), interpreting surrogate pairs as code points when
     /// `full_unicode`. On success writes `2 * (captures + 1)` code unit offsets
     /// to `out` (-1 for unmatched groups) and returns true. Allocates only the
-    /// backtracking state.
+    /// backtracking state. An execution that overflows its backtrack stack
+    /// reports no match.
     #[cfg(feature = "utf16")]
     pub fn exec_utf16(&self, text: &[u16], start: usize, sticky: bool, out: &mut [i32]) -> bool {
-        self.exec_utf16_with(&mut ExecScratch::default(), text, start, sticky, out)
+        self.exec_utf16_with(&mut ExecScratch::default(), text, start, sticky, out).unwrap_or(false)
     }
 
     /// Ferroscript: `exec_utf16` with the backtracking state's vectors taken
     /// from and returned to `scratch`, so that repeated matches do not
-    /// allocate.
+    /// allocate. None when the backtrack stack overflowed its limit
+    /// (`set_backtrack_limit`) or could not be allocated; the scratch is
+    /// then empty again and the next execution starts afresh.
     #[cfg(feature = "utf16")]
     pub fn exec_utf16_with(
         &self,
@@ -550,7 +553,7 @@ impl Regex {
         start: usize,
         sticky: bool,
         out: &mut [i32],
-    ) -> bool {
+    ) -> Option<bool> {
         debug_assert!(out.len() >= 2 * (self.cr.groups as usize + 1));
         // Utf16Input reads code units as characters without u or v, which
         // keeps one instance of the backtracker in a Wasm build.
@@ -562,6 +565,83 @@ impl Regex {
         let found = executor.exec_into(start, sticky, out);
         executor.into_scratch(&mut scratch.0);
         found
+    }
+
+    /// Ferroscript: the matches of a global loop in one call, with the
+    /// executor set up once. From `start`, each match's `2 * (captures + 1)`
+    /// offsets go to the next stride of `out`, until there is no match, the
+    /// position passes the end, or `out` is full; returns how many, or None
+    /// when a backtrack stack overflowed.
+    ///
+    /// Without `split`, as RegExp.prototype[@@replace] and [@@match] loop
+    /// (only at the position when `sticky`): the next search starts at the
+    /// match's end, or past an empty match by one code point when `unicode`
+    /// (else one unit). With `split`, as [@@split]'s loop over a non-sticky
+    /// search: a match that begins at the end, or ends where the previous
+    /// recorded one ended, is not recorded (the search moves on from its
+    /// start by one character), and the search stops before the end.
+    #[cfg(feature = "utf16")]
+    #[allow(clippy::too_many_arguments)]
+    pub fn exec_utf16_all(
+        &self,
+        scratch: &mut ExecScratch,
+        text: &[u16],
+        start: usize,
+        sticky: bool,
+        unicode: bool,
+        split: bool,
+        out: &mut [i32],
+    ) -> Option<usize> {
+        let stride = 2 * (self.cr.groups as usize + 1);
+        let input = Utf16Input::new(text, self.cr.flags.unicode || self.cr.flags.unicode_sets);
+        let mut executor = super::classicalbacktrack::BacktrackExecutor::new(
+            input,
+            MatchAttempter::with_scratch(&self.cr, input.left_end(), &mut scratch.0),
+        );
+        let advance = |at: usize| {
+            if unicode
+                && at + 1 < text.len()
+                && (0xD800..=0xDBFF).contains(&text[at])
+                && (0xDC00..=0xDFFF).contains(&text[at + 1])
+            {
+                at + 2
+            } else {
+                at + 1
+            }
+        };
+        let mut count = 0;
+        let mut at = start;
+        let mut previous = start;
+        let mut result = Some(0);
+        while (count + 1) * stride <= out.len() && (if split { at < text.len() } else { at <= text.len() }) {
+            let slot = &mut out[count * stride..(count + 1) * stride];
+            match executor.exec_into_batch(at, sticky && !split, slot) {
+                None => {
+                    result = None;
+                    break;
+                }
+                Some(false) => break,
+                Some(true) => {}
+            }
+            let (first, last) = (slot[0] as usize, slot[1] as usize);
+            if split {
+                if first >= text.len() {
+                    break;
+                }
+                if last == previous {
+                    at = advance(first);
+                    continue;
+                }
+                previous = last;
+                at = last;
+            } else {
+                at = if last == first { advance(last) } else { last };
+            }
+            count += 1;
+            result = Some(count);
+        }
+        executor.into_scratch(&mut scratch.0);
+        result
     }
 
     /// Ferroscript: the number of capture groups, excluding the whole match.
