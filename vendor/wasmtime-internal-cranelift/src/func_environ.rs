@@ -1,4 +1,4 @@
-mod gc;
+pub(crate) mod gc;
 pub(crate) mod stack_switching;
 
 use crate::alias_region::{AliasRegions, GcAccess};
@@ -254,6 +254,10 @@ pub struct FuncEnvironment<'module_environment> {
     /// export or import `func/fs_small_integer`), looked up at the first call.
     pub(crate) ferroscript_small_integer: Option<[Option<FuncIndex>; 2]>,
 
+    /// Ferroscript: this module's `fs_units_index_of_u8` and `_u16`
+    /// (`ferroscript_array_search_functions`), looked up at the first call.
+    ferroscript_array_search: Option<[Option<(FuncIndex, ModuleInternedTypeIndex)>; 2]>,
+
     /// Function-local support for translating stack-switching operations.
     stack_switching: StackSwitchingSupport,
 
@@ -340,6 +344,7 @@ impl<'module_environment> FuncEnvironment<'module_environment> {
 
             stack_limit_at_function_entry: None,
             ferroscript_small_integer: None,
+            ferroscript_array_search: None,
 
             stack_switching: StackSwitchingSupport::default(),
 
@@ -3013,6 +3018,114 @@ impl FuncEnvironment<'_> {
             })
         });
         found.iter().position(|index| *index == Some(function)).map(|position| position == 1)
+    }
+
+    /// Ferroscript: when `function` is this module's `fs_units_index_of_u8`
+    /// or `fs_units_index_of_u16` (`ferroscript_array_search_functions`),
+    /// the element size its calls search (1 or 2) and the array type.
+    pub fn ferroscript_array_search_call(
+        &mut self,
+        function: FuncIndex,
+    ) -> Option<(u8, ModuleInternedTypeIndex)> {
+        let (translation, types) = (self.translation, self.types);
+        let found = *self
+            .ferroscript_array_search
+            .get_or_insert_with(|| ferroscript_array_search_functions(translation, types));
+        found.iter().enumerate().find_map(|(position, entry)| match *entry {
+            Some((index, ty)) if index == function => Some((position as u8 + 1, ty)),
+            _ => None,
+        })
+    }
+
+    /// Ferroscript: a call to `fs_units_index_of_u8`/`_u16`, which search
+    /// `array[max(start, 0) .. min(end, len)]` for the first element equal to
+    /// `code` and return its index or -1, trapping only on a null array (their
+    /// Wasm bodies do exactly this). A range of at least
+    /// `ferroscript_array_search_min()` elements calls the host's
+    /// `array_index_of_u8`/`_u16` (`memchr`; SSE2 for 16-bit units) on the
+    /// elements' native address; a shorter one calls the function itself,
+    /// whose loop costs less than the crossing.
+    pub fn translate_ferroscript_array_search(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        function: FuncIndex,
+        (elem_size, array_ty): (u8, ModuleInternedTypeIndex),
+        args: &[ir::Value],
+    ) -> WasmResult<ir::Value> {
+        let &[array, code, start, end] = args else {
+            unreachable!("checked by ferroscript_array_search_functions");
+        };
+        let len = self.translate_array_len(builder, array)?;
+        let zero = builder.ins().iconst(I32, 0);
+        let first = builder.ins().smax(start, zero);
+        let last = builder.ins().smin(end, len);
+        let count = builder.ins().isub(last, first);
+        let empty = builder.ins().icmp(IntCC::SignedLessThanOrEqual, count, zero);
+        let max_code = if elem_size == 1 { 0xff } else { 0xffff };
+        let out_of_range = builder.ins().icmp_imm(IntCC::UnsignedGreaterThan, code, max_code);
+        let none = builder.ins().bor(empty, out_of_range);
+
+        let search = builder.create_block();
+        let host = builder.create_block();
+        let wasm = builder.create_block();
+        let done = builder.create_block();
+        builder.append_block_param(done, I32);
+        let minus_one = builder.ins().iconst(I32, -1);
+        builder.ins().brif(none, done, &[minus_one.into()], search, &[]);
+
+        builder.seal_block(search);
+        builder.switch_to_block(search);
+        let short = builder.ins().icmp_imm(
+            IntCC::SignedLessThan,
+            count,
+            i64::from(ferroscript_array_search_min()),
+        );
+        builder.ins().brif(short, wasm, &[], host, &[]);
+
+        // Short: the function's own loop.
+        builder.seal_block(wasm);
+        builder.switch_to_block(wasm);
+        let ty = self.module.functions[function].signature.unwrap_module_type_index();
+        let sig_ref = self.get_or_create_interned_sig_ref(builder.func, ty);
+        let srcloc = builder.srcloc();
+        let found = match self.translate_call(builder, srcloc, function, sig_ref, &[array, code, first, last])? {
+            Reachability::Reachable(results) => results[0],
+            Reachability::Unreachable => {
+                unreachable!("a call to a defined or imported function returns")
+            }
+        };
+        builder.ins().jump(done, &[found.into()]);
+
+        // Long: the host scan. `first < last <= len`, so the element offset
+        // is exact in 32 bits (as in `gc::array_elem_addr`), and nothing
+        // collects between here and the end of the call.
+        builder.seal_block(host);
+        builder.switch_to_block(host);
+        let base_size = self.array_layout(array_ty)?.base_size;
+        let offset = builder.ins().imul_imm(first, i64::from(elem_size));
+        let offset = builder.ins().iadd_imm(offset, i64::from(base_size));
+        let offset = builder.ins().iadd(array, offset);
+        let offset = builder.ins().uextend(I64, offset);
+        let heap_base = self.get_gc_heap_base(builder)?;
+        let ptr = builder.ins().iadd(heap_base, offset);
+        let count64 = builder.ins().uextend(I64, count);
+        let vmctx = self.vmctx_val(&mut builder.cursor());
+        let libcall = if elem_size == 1 {
+            self.builtin_functions.array_index_of_u8(builder.func)
+        } else {
+            self.builtin_functions.array_index_of_u16(builder.func)
+        };
+        let call = builder.ins().call(libcall, &[vmctx, ptr, code, count64]);
+        let at = builder.func.dfg.first_result(call);
+        let at = builder.ins().ireduce(I32, at);
+        let missing = builder.ins().icmp(IntCC::Equal, at, count);
+        let index = builder.ins().iadd(first, at);
+        let result = builder.ins().select(missing, minus_one, index);
+        builder.ins().jump(done, &[result.into()]);
+
+        builder.seal_block(done);
+        builder.switch_to_block(done);
+        Ok(builder.block_params(done)[0])
     }
 
     /// Whether `value` is an immediate Number, as an `i32`.
@@ -6961,4 +7074,79 @@ impl CheckedEntity {
 fn ferroscript_inline_zero_fill() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("FERROSCRIPT_INLINE_ZERO_FILL").as_deref() != Ok("0"))
+}
+
+/// Ferroscript: whether calls to the runtime's `fs_units_index_of_u8`/`_u16`
+/// become a bulk search (`FERROSCRIPT_ARRAY_SEARCH=0` keeps them calls).
+fn ferroscript_array_search_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("FERROSCRIPT_ARRAY_SEARCH").as_deref() != Ok("0"))
+}
+
+/// Ferroscript: the shortest range, in elements, searched by the host rather
+/// than by the function's own loop (`FERROSCRIPT_ARRAY_SEARCH_MIN`).
+fn ferroscript_array_search_min() -> u32 {
+    static MIN: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *MIN.get_or_init(|| {
+        std::env::var("FERROSCRIPT_ARRAY_SEARCH_MIN")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(FERROSCRIPT_ARRAY_SEARCH_MIN)
+    })
+}
+
+/// See `ferroscript_array_search_min` and docs/gc-array-access.md.
+const FERROSCRIPT_ARRAY_SEARCH_MIN: u32 = 16;
+
+/// Ferroscript: the module's functions `fs_units_index_of_u8` and
+/// `fs_units_index_of_u16`, with their array type: defined functions found by
+/// their name-section name (the runtime's), imported ones by their import
+/// name `func/NAME` (a unit's), when the signature is `(ref null? $a, i32,
+/// i32, i32) -> i32` and `$a` is an array of `i8` (`i16`). Also part of the
+/// pre-translation cache's function fingerprint, since calls to them
+/// translate differently. Without a name section, calls stay calls.
+pub(crate) fn ferroscript_array_search_functions(
+    translation: &ModuleTranslation<'_>,
+    types: &ModuleTypesBuilder,
+) -> [Option<(FuncIndex, ModuleInternedTypeIndex)>; 2] {
+    if !ferroscript_array_search_enabled() {
+        return [None, None];
+    }
+    let module = &translation.module;
+    let named = translation.debuginfo.name_section.ferroscript_array_search;
+    let find = |position: usize, name: &str, storage: WasmStorageType| {
+        let index = match named[position] {
+            Some(index) if module.defined_func_index(index).is_some() => index,
+            _ => {
+                let atom = module.strings.get_atom(name)?;
+                module.initializers.iter().find_map(|initializer| match initializer {
+                    wasmtime_environ::Initializer::Import {
+                        field,
+                        index: wasmtime_environ::EntityIndex::Function(index),
+                        ..
+                    } if *field == atom => Some(*index),
+                    _ => None,
+                })?
+            }
+        };
+        let signature = module.functions[index].signature.unwrap_module_type_index();
+        let func = types.unwrap_func(signature).ok()?;
+        let [WasmValType::Ref(array), WasmValType::I32, WasmValType::I32, WasmValType::I32] =
+            func.params()
+        else {
+            return None;
+        };
+        if func.results() != [WasmValType::I32] {
+            return None;
+        }
+        let WasmHeapType::ConcreteArray(EngineOrModuleTypeIndex::Module(array_ty)) = array.heap_type
+        else {
+            return None;
+        };
+        (types.unwrap_array(array_ty).ok()?.0.element_type == storage).then_some((index, array_ty))
+    };
+    [
+        find(0, "func/fs_units_index_of_u8", WasmStorageType::I8),
+        find(1, "func/fs_units_index_of_u16", WasmStorageType::I16),
+    ]
 }

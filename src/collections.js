@@ -83,6 +83,8 @@ bind = natives[0]; step = natives[1]; copy = natives[2]; group = natives[3]; fil
 mapSet = MapPrototype.set; setAdd = SetPrototype.add; setHas = SetPrototype.has;
 setDelete = SetPrototype['delete']; setValues = SetPrototype.values;
 setSize = getOwnPropertyDescriptor(SetPrototype, 'size').get;
+var isSetIterator = __es.is_set_iterator;
+var setIteratorNext = Object.getPrototypeOf(call0(setValues, newSet())).next;
 
 // GetSetRecord: [size, has, keys] of a set-like argument.
 function setRecord(other) {
@@ -99,15 +101,18 @@ function setRecord(other) {
 }
 // GetIteratorFromMethod: [iterator, next]. The Set methods propagate errors
 // of IteratorStepValue without IteratorClose.
+// A Set's own values iterator whose next is the intrinsic one is stepped in
+// place (step): its next() would run no code and yield the same values.
 function keysIterator(other, keys) {
   var iterator = call0(keys, other);
   if (!__fsObject(iterator)) throw new TypeErrorConstructor('Invalid Set-like keys iterator');
   var next = iterator.next;
   if (typeof next !== 'function') throw new TypeErrorConstructor('Invalid Set-like iterator next');
-  return [iterator, next];
+  return [iterator, next, next === setIteratorNext && isSetIterator(iterator)];
 }
 // IteratorStepValue: the next value, or ABSENT when done.
 function nextKey(keys) {
+  if (keys[2]) return step(keys[0], ABSENT);
   var result = call0(keys[1], keys[0]);
   if (!__fsObject(result)) throw new TypeErrorConstructor('Invalid Set-like iterator result');
   return result.done ? ABSENT : result.value;

@@ -517,6 +517,10 @@ def engine_command(engine, path, cache):
     kind, _, binary = engine.partition('=')
     if kind == 'v8':
         return [NODE, '--jitless', path], env
+    if kind == 'node':
+        # V8 with its JIT tiers. perf stat counts every thread of the
+        # process, so background compilation is included.
+        return [NODE, path], env
     if kind == 'qjs':
         return [QJS, path], env
     env['FERROSCRIPT_CACHE_DIR'] = cache
@@ -541,14 +545,34 @@ def count(cmd, env, cpu, timeout):
     return int(m.group(1)), done[-1][5:]
 
 
+# The JIT engine runs NODE_SCALE times the row's iterations, so that its
+# optimizing tiers have taken over; it also runs the row's own count, and a
+# per-operation cost at that count more than twice the scaled one marks the
+# row as dominated by warm-up and compilation.
+NODE_SCALE = 10
+
+
 def measure(r, engine, cache, cpu, timeout):
+    if engine.split('=')[0] == 'node':
+        long = measure_at(r, engine, cache, cpu, timeout, r['n'] * NODE_SCALE)
+        if long.get('status') != 'ok':
+            return long
+        short = measure_at(r, engine, cache, cpu, timeout, r['n'])
+        if short.get('status') == 'ok':
+            long['per_op_short'] = short['per_op']
+            long['warmup'] = short['per_op'] > 2 * max(long['per_op'], 20.0)
+        return long
+    return measure_at(r, engine, cache, cpu, timeout, r['n'])
+
+
+def measure_at(r, engine, cache, cpu, timeout, iterations):
     os.makedirs(WORK, exist_ok=True)
     safe = re.sub(r'[^A-Za-z0-9_.-]', '_', r['name']) + '.' + engine.split('=')[0]
     results = {}
     digest = None
     for kind in ('op', 'base'):
         counts = []
-        for n in (r['n'], 0):
+        for n in (iterations, 0):
             path = os.path.join(WORK, f'{safe}.{kind}.{n}.js')
             with open(path, 'w') as f:
                 f.write(TEMPLATE.format(glob=r['glob'], setup=r['setup'], body=r['body'] if kind == 'op' else r['base'], n=n))
@@ -561,7 +585,7 @@ def measure(r, engine, cache, cpu, timeout):
             if kind == 'op' and n:
                 digest = extra
             counts.append(value)
-        results[kind] = (counts[0] - counts[1]) / r['n']
+        results[kind] = (counts[0] - counts[1]) / iterations
     return dict(status='ok', per_op=results['op'] - results['base'], digest=digest)
 
 
@@ -614,27 +638,38 @@ def load(path):
 def cmd_table(args):
     table = load(args.input)
     area = {r['name']: r['area'] for r in ROWS}
-    lines = ['name\tarea\tferro\tv8_jitless\tqjs\tinterp\tferro_over_v8\tstatus\tdigest_match']
+    lines = ['name\tarea\tferro\tv8_jitless\tqjs\tinterp\tferro_over_v8\tstatus\tdigest_match\tnode_jit\tferro_over_node\tjitless_over_jit\tnode_warmup']
     ratios = []
+    node_ratios = []
+    jit_effect = []
     for name, by in table.items():
         def val(e):
             rec = by.get(e)
             if not rec:
                 return None
             return rec.get('per_op') if rec['status'] == 'ok' else None
-        f, v, q, it = val('ferro'), val('v8'), val('qjs'), val('interp')
+        f, v, q, it, nj = val('ferro'), val('v8'), val('qjs'), val('interp'), val('node')
         status = ';'.join(f"{e}:{by[e]['status'][:120]}" for e in by if by[e]['status'] != 'ok') or 'ok'
         if name in HOST_APIS and status != 'ok':
             status = 'host API, by design: ' + status
-        digests = {e: by[e].get('digest') for e in by if by[e]['status'] == 'ok' and e != 'interp'}
+        digests = {e: by[e].get('digest') for e in by if by[e]['status'] == 'ok' and e not in ('interp', 'node')}
         match = 'yes' if len(set(digests.values())) <= 1 else 'NO ' + ' '.join(f'{e}={d}' for e, d in digests.items())
         # Costs below 20 instructions are within noise; floor both for the ratio.
         ratio = (max(f, 20.0) / max(v, 20.0)) if f is not None and v is not None else None
         if ratio is not None:
             ratios.append(ratio)
+        node_ratio = (max(f, 20.0) / max(nj, 20.0)) if f is not None and nj is not None else None
+        if node_ratio is not None:
+            node_ratios.append(node_ratio)
+        effect = (max(v, 20.0) / max(nj, 20.0)) if v is not None and nj is not None else None
+        warm = by.get('node', {}).get('warmup')
+        if effect is not None:
+            jit_effect.append((effect, name, v, nj, warm))
         fmt = lambda x: '' if x is None else f'{x:.0f}'
         lines.append('\t'.join([name, area.get(name, '?'), fmt(f), fmt(v), fmt(q), fmt(it),
-                                '' if ratio is None else f'{ratio:.2f}', status, match]))
+                                '' if ratio is None else f'{ratio:.2f}', status, match, fmt(nj),
+                                '' if node_ratio is None else f'{node_ratio:.2f}',
+                                '' if effect is None else f'{effect:.2f}', 'yes' if warm else '']))
     body = sorted(lines[1:], key=lambda l: -float(l.split('\t')[6] or 0))
     with open(args.tsv, 'w') as f:
         f.write('\n'.join([lines[0]] + body) + '\n')
@@ -645,10 +680,21 @@ def cmd_table(args):
             f.write(f'rows with both ferro and v8: {n}; geometric mean ferro/v8 {geo:.2f}\n\n')
             for limit in (5, 3, 2, 1.5):
                 f.write(f'- over {limit}x: {sum(1 for r in ratios if r > limit)}\n')
-            f.write('\n| row | area | ferro | v8 jitless | qjs | ratio |\n| --- | --- | ---: | ---: | ---: | ---: |\n')
+            if node_ratios:
+                m = len(node_ratios)
+                node_geo = math.exp(sum(math.log(r) for r in node_ratios) / m)
+                f.write(f'\nrows with both ferro and node (JIT): {m}; geometric mean ferro/node {node_geo:.2f}\n\n')
+                for limit in (10, 5, 3, 2, 1.5):
+                    f.write(f'- over {limit}x: {sum(1 for r in node_ratios if r > limit)}\n')
+            if jit_effect:
+                jit_effect.sort()
+                f.write('\n| row | v8 jitless | node | jitless/JIT | warm-up dominated |\n| --- | ---: | ---: | ---: | --- |\n')
+                for e, name_, v_, n_, w_ in jit_effect[::-1][:args.top // 2] + jit_effect[:args.top // 2]:
+                    f.write(f'| `{name_}` | {v_:.0f} | {n_:.0f} | {e:.2f} | {"yes" if w_ else ""} |\n')
+            f.write('\n| row | area | ferro | v8 jitless | qjs | node | ratio | ratio vs node |\n| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |\n')
             for l in body[:args.top]:
                 c = l.split('\t')
-                f.write(f'| `{c[0]}` | {c[1]} | {c[2]} | {c[3]} | {c[4]} | {c[6]} |\n')
+                f.write(f'| `{c[0]}` | {c[1]} | {c[2]} | {c[3]} | {c[4]} | {c[9]} | {c[6]} | {c[10]} |\n')
 
 
 def main():

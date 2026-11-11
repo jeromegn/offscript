@@ -64,7 +64,11 @@ var Date = (function () {
   var nativeField = __es.date_field;
   var localOffset = __es.date_local_offset;
   var utcFromLocal = __es.date_utc_from_local;
-  var zoneAbbreviation = __es.date_zone_abbreviation;
+  // Date.UTC's field conversion and MakeDate (fs_date_from_values), over
+  // the first count elements of an arguments object or Array.
+  var dateFromValues = __es.date_from_values;
+  // The Date string forms of a valid time value (fs_date_format).
+  var dateFormat = __es.date_format;
   delete __es.date_field;
   delete __es.date_local_offset;
   delete __es.date_utc_from_local;
@@ -124,13 +128,6 @@ var Date = (function () {
     if (value === undefined) throw new TypeErrorIntrinsic('Date method called on incompatible receiver');
     return value;
   }
-  // The zone designation of DateString: GMT and the offset, then the zone's
-  // abbreviation in parentheses (node prints CLDR's long name there).
-  function zoneSuffix(timestamp) {
-    var minutes = truncate(localOffset(timestamp) / 60000), sign = minutes < 0 ? '-' : '+';
-    if (minutes < 0) minutes = -minutes;
-    return 'GMT' + sign + twoDigits(floor(minutes / 60)) + twoDigits(minutes % 60) + ' (' + zoneAbbreviation(timestamp) + ')';
-  }
   function toIntegerOrInfinity(number) {
     if (number !== number || number === Infinity || number === -Infinity || number === 0) return number;
     return number < 0 ? -floor(-number) : floor(number);
@@ -157,42 +154,10 @@ var Date = (function () {
     dayNumber = dayNumber - 1;
     return timeClip(dayNumber * 86400000 + timeWithinDay);
   }
-  var weekdayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
   var monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-  function twoDigits(value) { return value < 10 ? '0' + value : '' + value; }
-  function yearString(year) {
-    if (year >= 0) {
-      var text = '' + year;
-      while (text.length < 4) text = '0' + text;
-      return text;
-    }
-    var text = '' + -year, padding = '';
-    while (text.length + padding.length < 4) padding += '0';
-    return '-' + padding + text;
-  }
   function formatDateString(timestamp, utcStyle) {
     if (timestamp !== timestamp) return 'Invalid Date';
-    var instant = timestamp;
-    if (!utcStyle) timestamp = localTime(timestamp);
-    var day = floor(timestamp / 86400000), within = timestamp - day * 86400000;
-    var z = day + 719468;
-    var era = floor(z / 146097), doe = z - era * 146097;
-    var yoe = floor((doe - floor(doe / 1460) + floor(doe / 36524) - floor(doe / 146096)) / 365);
-    var year = yoe + era * 400;
-    var doy = doe - (365 * yoe + floor(yoe / 4) - floor(yoe / 100));
-    var mp = floor((5 * doy + 2) / 153);
-    var date = doy - floor((153 * mp + 2) / 5) + 1;
-    var month = mp + (mp < 10 ? 3 : -9);
-    year += month <= 2 ? 1 : 0;
-    var weekday = (day + 4) % 7;
-    if (weekday < 0) weekday += 7;
-    var hour = floor(within / 3600000); within -= hour * 3600000;
-    var minute = floor(within / 60000); within -= minute * 60000;
-    var second = floor(within / 1000);
-    var datePart = twoDigits(date) + ' ' + monthNames[month - 1] + ' ' + yearString(year);
-    var timePart = twoDigits(hour) + ':' + twoDigits(minute) + ':' + twoDigits(second);
-    if (utcStyle) return weekdayNames[weekday] + ', ' + datePart + ' ' + timePart + ' GMT';
-    return weekdayNames[weekday] + ' ' + monthNames[month - 1] + ' ' + twoDigits(date) + ' ' + yearString(year) + ' ' + timePart + ' ' + zoneSuffix(instant);
+    return dateFormat(timestamp, utcStyle ? 1 : 2);
   }
   function currentDateString() {
     var timestamp = hostNow();
@@ -203,14 +168,8 @@ var Date = (function () {
     return formatDateString(timestamp, false);
   }
   // DateString and TimeString for a valid time value, in this runtime's UTC time.
-  function formatDatePart(timestamp) {
-    return weekdayNames[timeField(timestamp, 3)] + ' ' + monthNames[timeField(timestamp, 1)] + ' ' +
-      twoDigits(timeField(timestamp, 2)) + ' ' + yearString(timeField(timestamp, 0));
-  }
-  function formatTimePart(timestamp) {
-    return twoDigits(timeField(timestamp, 4)) + ':' + twoDigits(timeField(timestamp, 5)) + ':' +
-      twoDigits(timeField(timestamp, 6));
-  }
+  function formatDatePart(timestamp) { return dateFormat(timestamp, 3); }
+  function formatTimePart(timestamp) { return dateFormat(timestamp, 4); }
   function isPrimitive(value) {
     return value === null || (typeof value !== 'object' && typeof value !== 'function');
   }
@@ -242,14 +201,7 @@ var Date = (function () {
     else if (arguments.length > 1) {
       // Call with the actual supplied arity so omitted Date fields receive
       // their specified defaults while explicit undefined still becomes NaN.
-      switch (arguments.length) {
-        case 2: timestamp = dateUTCForConstruction(arguments[0], arguments[1]); break;
-        case 3: timestamp = dateUTCForConstruction(arguments[0], arguments[1], arguments[2]); break;
-        case 4: timestamp = dateUTCForConstruction(arguments[0], arguments[1], arguments[2], arguments[3]); break;
-        case 5: timestamp = dateUTCForConstruction(arguments[0], arguments[1], arguments[2], arguments[3], arguments[4]); break;
-        case 6: timestamp = dateUTCForConstruction(arguments[0], arguments[1], arguments[2], arguments[3], arguments[4], arguments[5]); break;
-        default: timestamp = dateUTCForConstruction(arguments[0], arguments[1], arguments[2], arguments[3], arguments[4], arguments[5], arguments[6]);
-      }
+      timestamp = dateFromValues(arguments.length, arguments);
       // The fields are local time.
       timestamp = utcTime(timestamp);
     }
@@ -524,37 +476,11 @@ var Date = (function () {
     throw new TypeErrorIntrinsic('Cannot convert object to primitive value');
   }})[symbolToPrimitive];
   defineProperty(toPrimitiveMethod, 'name', {value: '[Symbol.toPrimitive]', configurable: true});
-  var toISOStringMethod = (function () {
-    var floor = Math.floor;
-    function two(value) { return value < 10 ? '0' + value : '' + value; }
-    function three(value) { return value < 10 ? '00' + value : value < 100 ? '0' + value : '' + value; }
-    function four(value) { return value < 10 ? '000' + value : value < 100 ? '00' + value : value < 1000 ? '0' + value : '' + value; }
-    function yearString(year) {
-      if (year >= 0 && year <= 9999) return four(year);
-      var magnitude = year < 0 ? -year : year, digits = '' + magnitude, padding = '';
-      while (digits.length + padding.length < 6) padding += '0';
-      return (year < 0 ? '-' : '+') + padding + digits;
-    }
-    return ({toISOString() {
-      var time = thisTimeValue(this);
-      if (time !== time) throw new RangeErrorIntrinsic('Invalid time value');
-      var day = floor(time / 86400000), within = time - day * 86400000;
-      // Convert an epoch day to a proleptic Gregorian civil date.
-      var z = day + 719468;
-      var era = floor(z / 146097), doe = z - era * 146097;
-      var yoe = floor((doe - floor(doe / 1460) + floor(doe / 36524) - floor(doe / 146096)) / 365);
-      var year = yoe + era * 400;
-      var doy = doe - (365 * yoe + floor(yoe / 4) - floor(yoe / 100));
-      var mp = floor((5 * doy + 2) / 153);
-      var date = doy - floor((153 * mp + 2) / 5) + 1;
-      var month = mp + (mp < 10 ? 3 : -9);
-      year += month <= 2 ? 1 : 0;
-      var hour = floor(within / 3600000); within -= hour * 3600000;
-      var minute = floor(within / 60000); within -= minute * 60000;
-      var second = floor(within / 1000); var milli = within - second * 1000;
-      return yearString(year) + '-' + two(month) + '-' + two(date) + 'T' + two(hour) + ':' + two(minute) + ':' + two(second) + '.' + three(milli) + 'Z';
-    }}).toISOString;
-  })();
+  var toISOStringMethod = ({toISOString() {
+    var time = thisTimeValue(this);
+    if (time !== time) throw new RangeErrorIntrinsic('Invalid time value');
+    return dateFormat(time, 0);
+  }}).toISOString;
   var toUTCStringMethod = ({toUTCString() { return formatDateString(thisTimeValue(this), true); }}).toUTCString;
   var toStringMethod = ({toString() { return formatDateString(thisTimeValue(this), false); }}).toString;
   defineProperty(Date.prototype, 'valueOf', {value: valueOfMethod, writable: true, configurable: true});
@@ -616,7 +542,7 @@ var Date = (function () {
   }}).toDateString;
   var toTimeStringMethod = ({toTimeString() {
     var time = thisTimeValue(this);
-    return time !== time ? 'Invalid Date' : formatTimePart(localTime(time)) + ' ' + zoneSuffix(time);
+    return time !== time ? 'Invalid Date' : dateFormat(time, 5);
   }}).toTimeString;
   // The locale methods are implementation-defined; this runtime has no locale
   // data, so they use the same forms as the non-locale methods.
@@ -640,59 +566,10 @@ var Date = (function () {
   defineProperty(Date.prototype, 'toLocaleDateString', {value: toLocaleDateStringMethod, writable: true, configurable: true});
   defineProperty(Date.prototype, 'toLocaleTimeString', {value: toLocaleTimeStringMethod, writable: true, configurable: true});
 // Date.UTC uses the proleptic Gregorian calendar and clips the result to the
-// Date time range. Keep the calendar arithmetic in JS so this helper does not
-// add a host crossing for each argument or date field.
+// Date time range (fs_date_from_values in vendor/jawsm/src/wasm.rs).
 (function () {
-  var floor = Math.floor;
-  function toIntegerOrInfinity(value) {
-    var number = +value;
-    if (number !== number) return NaN;
-    if (number === 0) return 0;
-    if (number === Infinity || number === -Infinity) return number;
-    return number < 0 ? -floor(-number) : floor(number);
-  }
-  var dateUTC = (...args) => {
-    if (args.length === 0) return NaN;
-    var y = toIntegerOrInfinity(args[0]);
-    var m = args.length > 1 ? toIntegerOrInfinity(args[1]) : 0;
-    var dt = args.length > 2 ? toIntegerOrInfinity(args[2]) : 1;
-    var h = args.length > 3 ? toIntegerOrInfinity(args[3]) : 0;
-    var min = args.length > 4 ? toIntegerOrInfinity(args[4]) : 0;
-    var sec = args.length > 5 ? toIntegerOrInfinity(args[5]) : 0;
-    var milli = args.length > 6 ? toIntegerOrInfinity(args[6]) : 0;
-    if (y !== y || m !== m || dt !== dt || h !== h || min !== min || sec !== sec || milli !== milli ||
-        y === Infinity || y === -Infinity || m === Infinity || m === -Infinity ||
-        dt === Infinity || dt === -Infinity || h === Infinity || h === -Infinity ||
-        min === Infinity || min === -Infinity || sec === Infinity || sec === -Infinity ||
-        milli === Infinity || milli === -Infinity) return NaN;
-    if (y >= 0 && y <= 99) y += 1900;
-    // Normalize month to [0, 11] before converting to a civil day number.
-    var monthCarry = floor(m / 12);
-    y += monthCarry;
-    m = m % 12;
-    if (m < 0) m += 12;
-    // Follow DayFromYear's specified floating-point expression, then add the
-    // normalized month's start and day offset in MakeDay order. Folding these
-    // integer terms into a Gregorian cycle formula changes rounding when the
-    // supplied day is very large.
-    var days = 365 * (y - 1970);
-    days = days + floor((y - 1969) / 4);
-    days = days - floor((y - 1901) / 100);
-    days = days + floor((y - 1601) / 400);
-    var leap = y % 4 === 0 && (y % 100 !== 0 || y % 400 === 0);
-    var monthOffset = m === 0 ? 0 : m === 1 ? 31 : m === 2 ? 59 : m === 3 ? 90 :
-      m === 4 ? 120 : m === 5 ? 151 : m === 6 ? 181 : m === 7 ? 212 :
-      m === 8 ? 243 : m === 9 ? 273 : m === 10 ? 304 : 334;
-    if (leap && m > 1) monthOffset++;
-    var dayNumber = days + monthOffset;
-    dayNumber = dayNumber + dt;
-    dayNumber = dayNumber - 1;
-    // MakeTime's specified expression uses these exact multiplications and
-    // left-to-right additions; regrouping to smaller units changes rounding.
-    var time = ((h * 3600000 + min * 60000) + sec * 1000) + milli;
-    var result = dayNumber * 86400000 + time;
-    return result >= -8640000000000000 && result <= 8640000000000000 ? result : NaN;
-  };
+  var dateFromValues = __es.date_from_values;
+  var dateUTC = (...args) => dateFromValues(args.length, args);
   dateUTCForConstruction = dateUTC;
   Object.defineProperty(dateUTC, 'name', {value: 'UTC', configurable: true});
   Object.defineProperty(dateUTC, 'length', {value: 7, configurable: true});
@@ -783,8 +660,13 @@ var Date = (function () {
     days = days - floor((year - 1901) / 100);
     return days + floor((year - 1601) / 400);
   }
+  // The date-time string format parses in Wasm (fs_date_parse); undefined
+  // there means a legacy form.
+  var parseNative = __es.date_parse;
   function parseDateString(value) {
     var text = toString(value), length = text.length, pos = 0, year, month = 1, day = 1;
+    var parsed = parseNative(text);
+    if (parsed !== undefined) return parsed;
     if (length >= 24 && stringCodeAt(text, 3) === 44) return parseLegacyDateString(text, length);
     if (length >= 30 && stringCodeAt(text, 3) === 32 && stringCodeAt(text, 7) === 32 &&
         stringCodeAt(text, 10) === 32) return parseLegacyDateString(text, length);
