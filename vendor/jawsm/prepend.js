@@ -880,13 +880,13 @@
   // https://tc39.es/ecma262/#sec-array.prototype.toSorted
   Object.defineProperty(Array.prototype, "toSorted", {
     writable: true, configurable: true,
-    value: ({ toSorted(compareFn) {
+    value: nativeArrayMethod(25, ({ toSorted(compareFn) {
       if (compareFn !== undefined) aCallable(compareFn);
       var O = toObject(this);
       var length = lengthOfArrayLike(O);
       var A = arrayFromConstructorAndList($Array, O, length);
       return sortArray(A, compareFn);
-    } }).toSorted
+    } }).toSorted)
   });
 
   // `Array.prototype.toSpliced` method

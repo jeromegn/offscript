@@ -1251,6 +1251,10 @@ pub fn generate_module() -> WatModule {
         // for good once a pinned cell changed or could not be pinned.
         static mut fs_array_iteration_pins: Nullable<ArrayIterationPins> = null;
         static mut fs_array_iteration_off: i32 = 0;
+        // Literal conversions (convert_static_string_to_string).
+        static mut fs_literal_strings: Nullable<AnyrefArray> = null;
+        static mut fs_literal_keys: Nullable<I32Array> = null;
+        static FS_LITERAL_CACHE_UNITS: i32 = 256;
         // Array species protector (fs_array_species_intact): pinned on first
         // use; fs_array_species_off is set for good once a pinned cell
         // changed or could not be pinned.
@@ -4317,6 +4321,29 @@ pub fn generate_module() -> WatModule {
         // sees a private list; the values are written back with [[Set]] and the
         // rest deleted, as stores while the storage is still plain and the length
         // unchanged, and through the complete operations otherwise.
+        // Array.prototype.toSorted of a copyable Array (fs_array_copyable)
+        // with an absent or callable comparator: the copy (holes read as
+        // undefined) sorted in place by Array_sort's native path, which a
+        // fresh dense intrinsic Array always takes.
+        fn Array_toSorted(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let comparator: anyref = first_argument_or_null(arguments);
+            if !fs_array_copyable(this) || (!ref_test!(comparator, null) && !ref_test!(comparator, Function)) {
+                return fs_array_generic_args(scope, this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2));
+            }
+            let array: Array = this as Array;
+            let length: i32 = array.length;
+            let holes: i32 = !fs_array_populated_range(array, 0, length);
+            let copy: Array = create_array(0);
+            if !ref_test!(array.numbers, null) && !holes {
+                copy = fs_create_number_array(length);
+            } else {
+                copy = create_array(length);
+            }
+            fs_array_copy_range(copy, 0, array, 0, length, holes);
+            return Array_sort(scope, copy, arguments, meta);
+        }
+
         fn Array_sort(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             let comparator: anyref = first_argument_or_null(arguments);
@@ -4883,6 +4910,7 @@ pub fn generate_module() -> WatModule {
             if kind == 22 { return fs_named_builtin(new_function(closure, Array_with, null), data!("with"), 2); }
             if kind == 23 { return fs_named_builtin(new_function(closure, Array_toSpliced, null), data!("toSpliced"), 2); }
             if kind == 24 { return fs_named_builtin(new_function(closure, Array_flat, null), data!("flat"), 0); }
+            if kind == 25 { return fs_named_builtin(new_function(closure, Array_toSorted, null), data!("toSorted"), 1); }
             return fs_named_builtin(new_function(closure, Array_sort, null), data!("sort"), 1);
         }
 
@@ -14105,6 +14133,14 @@ pub fn generate_module() -> WatModule {
             if ref_test!(storage, ArrayBufferBytes) && size == 1 {
                 let bytes: ArrayBufferBytes = storage as ArrayBufferBytes;
                 let wanted: i32 = expected as i32;
+                if !backwards && ref_test!(storage, StringBytes) {
+                    // Byte storage is also a StringBytes ([mut i8]): the
+                    // bulk unit search (host memchr from 16 units).
+                    if i < 0 || i >= bound { return -1; }
+                    let hit: i32 = fs_units_index_of_u8(storage as StringBytes, wanted, byte_offset + i, byte_offset + bound);
+                    if hit < 0 { return -1; }
+                    return hit - byte_offset;
+                }
                 while i >= 0 && i < bound {
                     if (bytes[byte_offset + i] & 255) == wanted { return i; }
                     i += step;
@@ -14766,6 +14802,7 @@ pub fn generate_module() -> WatModule {
             let source_record: ArrayBufferRecord = fs_arraybuffer_record(source.buffer);
             let target_record: ArrayBufferRecord = fs_arraybuffer_record(target.buffer);
             if source_record.detached != 0 || target_record.detached != 0 { return 0; }
+            if fs_typedarray_sort_direct(source, source_record, length, target, target_record, kind) { return 1; }
             let keys: I64Array = [0 as i64; length];
             let low_bits: i64 = 9223372036854775807 as i64;
             let i: i32 = 0;
@@ -14806,6 +14843,256 @@ pub fn generate_module() -> WatModule {
                 j += 1;
             }
             return 1;
+        }
+
+        // fs_typedarray_sort_numbers over the kind's own storage, for 8-bit
+        // kinds in byte storage (a counting sort), 16-bit integer kinds in
+        // byte storage and 32-bit kinds in word storage (an LSD radix sort
+        // of keys whose unsigned order is the numeric order: a signed
+        // value's sign bit flipped, a Float32's bits mapped so that -0
+        // precedes +0 and NaN, canonicalized, comes last). Returns 0 for
+        // anything else (Float16, 64-bit kinds, linear-memory storage).
+        fn fs_typedarray_sort_direct(source: Uint8ArrayRecord, source_record: ArrayBufferRecord, length: i32, target: Uint8ArrayRecord, target_record: ArrayBufferRecord, kind: i32) -> i32 {
+            if (kind & 1024) != 0 || length < 2 { return 0; }
+            let size: i32 = fs_uint8array_element_size(target);
+            let from: anyref = fs_view_storage(source, source_record);
+            let to: anyref = fs_view_storage(target, target_record);
+            let signed: i32 = (kind & 2) != 0;
+            let i: i32 = 0;
+            if size == 8 && ref_test!(from, I64Array) && ref_test!(to, I64Array) && (source.byte_offset & 7) == 0 && (target.byte_offset & 7) == 0 {
+                // Float64 and BigInt64/BigUint64 words: i64 keys whose signed
+                // order is the numeric order, merged (fs_i64_merge_sort).
+                let longs: I64Array = from as I64Array;
+                let out_longs: I64Array = to as I64Array;
+                let long_base: i32 = source.byte_offset >> 3;
+                let low_bits: i64 = 9223372036854775807 as i64;
+                let top_bit: i64 = low_bits ^ (-1 as i64);
+                let float64: i32 = (kind & 768) == 0;
+                let long_keys: I64Array = [0 as i64; length];
+                while i < length {
+                    let word: i64 = longs[long_base + i];
+                    if float64 {
+                        // NaN (exponent all ones, nonzero fraction) sorts last.
+                        let exponent_bits: i64 = (2047 as i64) << (52 as i64);
+                        if (word & low_bits) > exponent_bits { word = 9221120237041090560 as i64; }
+                        if word < (0 as i64) { word = word ^ low_bits; }
+                    } else if !signed {
+                        word = word ^ top_bit;
+                    }
+                    long_keys[i] = word;
+                    i += 1;
+                }
+                let sorted_longs: I64Array = fs_i64_merge_sort(long_keys, length);
+                let long_at: i32 = target.byte_offset >> 3;
+                let m: i32 = 0;
+                while m < length {
+                    let long_key: i64 = sorted_longs[m];
+                    if float64 {
+                        if long_key < (0 as i64) { long_key = long_key ^ low_bits; }
+                    } else if !signed {
+                        long_key = long_key ^ top_bit;
+                    }
+                    out_longs[long_at + m] = long_key;
+                    m += 1;
+                }
+                return 1;
+            }
+            if (kind & 768) != 0 { return 0; }
+            if size == 1 && ref_test!(from, ArrayBufferBytes) && ref_test!(to, ArrayBufferBytes) {
+                let in_bytes: ArrayBufferBytes = from as ArrayBufferBytes;
+                let out_bytes: ArrayBufferBytes = to as ArrayBufferBytes;
+                let flip: i32 = 0;
+                if signed { flip = 128; }
+                let counts: I32Array = [0; 256];
+                let base: i32 = source.byte_offset;
+                while i < length {
+                    let bucket: i32 = (in_bytes[base + i] & 255) ^ flip;
+                    counts[bucket] = counts[bucket] + 1;
+                    i += 1;
+                }
+                let at: i32 = target.byte_offset;
+                let key: i32 = 0;
+                while key < 256 {
+                    let run: i32 = counts[key];
+                    let byte: i32 = key ^ flip;
+                    while run > 0 {
+                        out_bytes[at] = byte;
+                        at += 1;
+                        run -= 1;
+                    }
+                    key += 1;
+                }
+                return 1;
+            }
+            let keys: I32Array = [0; length];
+            if size == 2 && ref_test!(from, ArrayBufferBytes) && ref_test!(to, ArrayBufferBytes) {
+                let pairs: ArrayBufferBytes = from as ArrayBufferBytes;
+                let pair_flip: i32 = 0;
+                if signed { pair_flip = 32768; }
+                let pair_base: i32 = source.byte_offset;
+                while i < length {
+                    let o: i32 = pair_base + i * 2;
+                    keys[i] = ((pairs[o] & 255) | ((pairs[o + 1] & 255) << 8)) ^ pair_flip;
+                    i += 1;
+                }
+                let sorted_pairs: I32Array = fs_u32_sort(keys, length, 2);
+                let out_pairs: ArrayBufferBytes = to as ArrayBufferBytes;
+                let pair_at: i32 = target.byte_offset;
+                let j: i32 = 0;
+                while j < length {
+                    let value: i32 = sorted_pairs[j] ^ pair_flip;
+                    out_pairs[pair_at + j * 2] = value & 255;
+                    out_pairs[pair_at + j * 2 + 1] = (value >> 8) & 255;
+                    j += 1;
+                }
+                return 1;
+            }
+            if size == 4 && ref_test!(from, I32Array) && ref_test!(to, I32Array) && (source.byte_offset & 3) == 0 && (target.byte_offset & 3) == 0 {
+                let words: I32Array = from as I32Array;
+                let out_words: I32Array = to as I32Array;
+                let word_base: i32 = source.byte_offset >> 2;
+                let float: i32 = (kind & 64) != 0;
+                let sign: i32 = -2147483647 - 1;
+                while i < length {
+                    let bits: i32 = words[word_base + i];
+                    if float {
+                        // NaN (exponent all ones, nonzero fraction) sorts last.
+                        if (bits & 2147483647) > 2139095040 { bits = 2143289344; }
+                        if bits < 0 { bits = bits ^ -1; } else { bits = bits ^ sign; }
+                    } else if signed {
+                        bits = bits ^ sign;
+                    }
+                    keys[i] = bits;
+                    i += 1;
+                }
+                let sorted_words: I32Array = fs_u32_sort(keys, length, 4);
+                let word_at: i32 = target.byte_offset >> 2;
+                let k: i32 = 0;
+                while k < length {
+                    let key: i32 = sorted_words[k];
+                    if float {
+                        if key < 0 { key = key ^ sign; } else { key = key ^ -1; }
+                    } else if signed {
+                        key = key ^ sign;
+                    }
+                    out_words[word_at + k] = key;
+                    k += 1;
+                }
+                return 1;
+            }
+            return 0;
+        }
+
+        // keys[0..count) in unsigned order: merged (on keys with the sign bit
+        // flipped, whose signed order is that order) up to 512 keys, where
+        // the radix sort's fixed 256-bucket passes cost more; radix beyond.
+        fn fs_u32_sort(keys: I32Array, count: i32, bytes: i32) -> I32Array {
+            if count > 512 { return fs_u32_radix_sort(keys, count, bytes); }
+            let sign: i32 = -2147483647 - 1;
+            let i: i32 = 0;
+            while i < count { keys[i] = keys[i] ^ sign; i += 1; }
+            let sorted: I32Array = fs_i32_merge_sort(keys, count);
+            let j: i32 = 0;
+            while j < count { sorted[j] = sorted[j] ^ sign; j += 1; }
+            return sorted;
+        }
+
+        // Ascending signed order of keys[0..count): runs of 8
+        // insertion-sorted, then merged bottom-up (as fs_i64_merge_sort).
+        fn fs_i32_merge_sort(keys: I32Array, count: i32) -> I32Array {
+            let begin: i32 = 0;
+            while begin < count {
+                let stop: i32 = begin + 8;
+                if stop > count { stop = count; }
+                let i: i32 = begin + 1;
+                while i < stop {
+                    let item: i32 = keys[i];
+                    let j: i32 = i;
+                    while j > begin && keys[j - 1] > item {
+                        keys[j] = keys[j - 1];
+                        j -= 1;
+                    }
+                    keys[j] = item;
+                    i += 1;
+                }
+                begin = stop;
+            }
+            if count <= 8 { return keys; }
+            let source: I32Array = keys;
+            let target: I32Array = [0; count];
+            let width: i32 = 8;
+            while width < count {
+                let left: i32 = 0;
+                while left < count {
+                    let middle: i32 = left + width;
+                    if middle > count { middle = count; }
+                    let right_end: i32 = middle + width;
+                    if right_end > count { right_end = count; }
+                    let a: i32 = left;
+                    let b: i32 = middle;
+                    let out: i32 = left;
+                    while out < right_end {
+                        if a < middle && (b >= right_end || source[a] <= source[b]) {
+                            target[out] = source[a];
+                            a += 1;
+                        } else {
+                            target[out] = source[b];
+                            b += 1;
+                        }
+                        out += 1;
+                    }
+                    left = right_end;
+                }
+                let swap: I32Array = source;
+                source = target;
+                target = swap;
+                width = width * 2;
+            }
+            return source;
+        }
+
+        // keys[0..count) in unsigned order by an LSD radix sort over the low
+        // `bytes` bytes (8 bits a pass, a pass skipped when every key has the
+        // same byte there). Returns the array holding the result.
+        fn fs_u32_radix_sort(keys: I32Array, count: i32, bytes: i32) -> I32Array {
+            let source: I32Array = keys;
+            let target: I32Array = [0; count];
+            let counts: I32Array = [0; 256];
+            let pass: i32 = 0;
+            while pass < bytes {
+                let shift: i32 = pass * 8;
+                let c: i32 = 0;
+                while c < 256 { counts[c] = 0; c += 1; }
+                let i: i32 = 0;
+                while i < count {
+                    let digit: i32 = (source[i] >> shift) & 255;
+                    counts[digit] = counts[digit] + 1;
+                    i += 1;
+                }
+                if counts[(source[0] >> shift) & 255] != count {
+                    let total: i32 = 0;
+                    let d: i32 = 0;
+                    while d < 256 {
+                        let run: i32 = counts[d];
+                        counts[d] = total;
+                        total += run;
+                        d += 1;
+                    }
+                    let j: i32 = 0;
+                    while j < count {
+                        let key: i32 = source[j];
+                        let place: i32 = (key >> shift) & 255;
+                        target[counts[place]] = key;
+                        counts[place] = counts[place] + 1;
+                        j += 1;
+                    }
+                    let swap: I32Array = source;
+                    source = target;
+                    target = swap;
+                }
+                pass += 1;
+            }
+            return source;
         }
 
         // Ascending order of keys[0..count): runs of 8 insertion-sorted,
@@ -23058,6 +23345,12 @@ pub fn generate_module() -> WatModule {
             // when the limit is zero. ToInt32 has ToUint32's same low bits.
             let input: anyref = this;
             if !ref_test!(input, String) && !ref_test!(input, StaticString) { input = ToString(input); }
+            // Scans and substrings of a String share its storage (and use
+            // the bulk unit search); a literal converts once (cached).
+            if ref_test!(input, StaticString) {
+                let converted: String = convert_static_string_to_string(input as StaticString);
+                if ref_test!(converted.data, StringBytes) { input = converted; }
+            }
             let uint32_modulus: i64 = (1 as i64) << (32 as i64);
             let limit: i64 = uint32_modulus - (1 as i64);
             if !ref_test!(limit_arg, null) { limit = (ToInt32(limit_arg) as i64) & (uint32_modulus - (1 as i64)); }
@@ -23083,6 +23376,51 @@ pub fn generate_module() -> WatModule {
                     index += 1;
                 }
                 return result;
+            }
+            // A one-unit separator in one-byte text: one pass of the bulk
+            // unit search (fs_units_index_of_u8), recording where each piece
+            // ends, then the pieces.
+            if separator_length == 1 && ref_test!(input, String) {
+                let text: String = input as String;
+                let flat: anyref = fs_string_flat(text);
+                let separator_unit: i32 = fs_regex_string_code(separator, 0);
+                if ref_test!(flat, StringBytes) && separator_unit < 256 {
+                    let units: StringBytes = flat as StringBytes;
+                    let base: i32 = text.info & FS_STRING_START;
+                    // stops[k]: where piece k ends (the separator after it,
+                    // or the end of the text for the last piece).
+                    let stops: I32Array = [0; 16];
+                    let pieces: i32 = 0;
+                    let cursor: i32 = 0;
+                    while 1 {
+                        if pieces == len!(stops) {
+                            let grown: I32Array = [0; len!(stops) * 2];
+                            array_copy(I32Array, I32Array, grown, 0, stops, 0, len!(stops));
+                            stops = grown;
+                        }
+                        let found: i32 = fs_units_index_of_u8(units, separator_unit, base + cursor, base + input_length);
+                        if found < 0 {
+                            stops[pieces] = input_length;
+                            pieces += 1;
+                            break;
+                        }
+                        stops[pieces] = found - base;
+                        pieces += 1;
+                        if (pieces as i64) >= limit { break; }
+                        cursor = found - base + 1;
+                    }
+                    let parts: Array = create_array(pieces);
+                    let part_cells: AnyrefArray = fs_array_cells(parts);
+                    let piece_start: i32 = 0;
+                    let p: i32 = 0;
+                    while p < pieces {
+                        let piece_end: i32 = stops[p];
+                        part_cells[p] = fs_indexed_slice(text, piece_start, piece_end, input_length);
+                        piece_start = piece_end + 1;
+                        p += 1;
+                    }
+                    return parts;
+                }
             }
             // A fresh dense array has no observable setters. Count first to
             // allocate once; each emitted substring owns only its own units.
@@ -26626,6 +26964,11 @@ pub fn generate_module() -> WatModule {
         static mut fs_json_protos: i32 = 0;
         // Compact shapes known to have no array-index key, by shape id.
         static mut fs_json_plain_shapes: AnyrefArray = [];
+        // Per shape (64 entries by shape id, beside fs_json_plain_shapes):
+        // its keys already quoted for JSON, one StringBytes per slot
+        // (fs_json_key_chunks).
+        static mut fs_json_key_shapes: AnyrefArray = [];
+        static mut fs_json_key_lists: AnyrefArray = [];
 
         fn fs_json_reserve(count: i32, wide: i32) {
             let length: i32 = fs_json_out_length;
@@ -27105,6 +27448,90 @@ pub fn generate_module() -> WatModule {
             return 0;
         }
 
+        // The JSON form ("key", escaped) of each of a shape's first `size`
+        // keys as one-byte storage, cached per shape; null when a key is not
+        // all one-byte units (those take fs_json_put_string).
+        fn fs_json_key_chunks(shape: PropertyShape, size: i32) -> Nullable<AnyrefArray> {
+            if len!(fs_json_key_shapes) == 0 {
+                fs_json_key_shapes = [null; 64];
+                fs_json_key_lists = [null; 64];
+            }
+            let shapes: AnyrefArray = fs_json_key_shapes;
+            let lists: AnyrefArray = fs_json_key_lists;
+            let slot: i32 = shape.id & 63;
+            let cached: anyref = shapes[slot];
+            if ref_test!(cached, PropertyShape) {
+                if (cached as PropertyShape) == shape {
+                    let list: anyref = lists[slot];
+                    if ref_test!(list, AnyrefArray) {
+                        let cached_chunks: AnyrefArray = list as AnyrefArray;
+                        if len!(cached_chunks) >= size { return cached_chunks; }
+                    }
+                }
+            }
+            let keys: I32Array = shape.keys;
+            let chunks: AnyrefArray = [null; size];
+            let i: i32 = 0;
+            while i < size {
+                let name: Nullable<String> = offset_to_string(keys[i]);
+                if ref_test!(name, null) { return null; }
+                let text: String = name as String;
+                let length: i32 = text.length;
+                // Quotes, then each unit or its escape (at most six units).
+                let chunk: StringBytes = [0; length * 6 + 2];
+                let at: i32 = 1;
+                chunk[0] = 34;
+                let k: i32 = 0;
+                while k < length {
+                    let unit: i32 = fs_string_code(text, k);
+                    if unit >= 128 { return null; }
+                    if unit < 32 || unit == 34 || unit == 92 {
+                        chunk[at] = 92;
+                        if unit == 34 || unit == 92 { chunk[at + 1] = unit; at += 2; }
+                        else if unit == 8 { chunk[at + 1] = 98; at += 2; }
+                        else if unit == 9 { chunk[at + 1] = 116; at += 2; }
+                        else if unit == 10 { chunk[at + 1] = 110; at += 2; }
+                        else if unit == 12 { chunk[at + 1] = 102; at += 2; }
+                        else if unit == 13 { chunk[at + 1] = 114; at += 2; }
+                        else {
+                            chunk[at + 1] = 117; chunk[at + 2] = 48; chunk[at + 3] = 48;
+                            chunk[at + 4] = fs_json_hex_digit((unit >> 4) & 15);
+                            chunk[at + 5] = fs_json_hex_digit(unit & 15);
+                            at += 6;
+                        }
+                    } else {
+                        chunk[at] = unit;
+                        at += 1;
+                    }
+                    k += 1;
+                }
+                chunk[at] = 34;
+                at += 1;
+                let exact: StringBytes = [0; at];
+                array_copy(StringBytes, StringBytes, exact, 0, chunk, 0, at);
+                chunks[i] = exact;
+                i += 1;
+            }
+            shapes[slot] = shape;
+            lists[slot] = chunks;
+            return chunks;
+        }
+
+        // Append one-byte units to the output.
+        fn fs_json_put_bytes(chunk: StringBytes) {
+            let count: i32 = len!(chunk);
+            fs_json_reserve(count, 0);
+            let length: i32 = fs_json_out_length;
+            if fs_json_out_wide {
+                let chars: StringChars = fs_json_out_chars;
+                let i: i32 = 0;
+                while i < count { chars[length + i] = chunk[i]; i += 1; }
+            } else {
+                array_copy(StringBytes, StringBytes, fs_json_out_bytes, length, chunk, 0, count);
+            }
+            fs_json_out_length = length + count;
+        }
+
         fn fs_json_write_object(object: Object, depth: i32) -> i32 {
             let map: PropertyMap = object;
             if fs_json_map_has(map, data!("toJSON")) { return 2; }
@@ -27115,11 +27542,25 @@ pub fn generate_module() -> WatModule {
             if !ref_test!(map.shape, null) && ref_test!((map.shape as PropertyShape).attributes, null) && !fs_json_shape_has_index(map.shape as PropertyShape, map.size) {
                 let keys: I32Array = (map.shape as PropertyShape).keys;
                 let size: i32 = map.size;
+                let chunks: Nullable<AnyrefArray> = fs_json_key_chunks(map.shape as PropertyShape, size);
                 let i: i32 = 0;
                 while i < size {
                     let values: PropertyValuesArray = map.values;
                     let item: anyref = values[i];
                     if fs_json_emits(item) {
+                        if !ref_test!(chunks, null) {
+                            // The member with its key's cached JSON form.
+                            if !first { fs_json_put(44); }
+                            if fs_json_gap_length != 0 { fs_json_put_indent(depth + 1); }
+                            let quoted: AnyrefArray = chunks as AnyrefArray;
+                            fs_json_put_bytes(quoted[i] as StringBytes);
+                            fs_json_put(58);
+                            if fs_json_gap_length != 0 { fs_json_put(32); }
+                            if fs_json_write(item, depth + 1) == 2 { return 2; }
+                            first = 0;
+                            i += 1;
+                            continue;
+                        }
                         let key: Nullable<String> = offset_to_string(keys[i]);
                         if fs_json_write_member(key, item, depth, first) == 2 { return 2; }
                         first = 0;
@@ -27892,7 +28333,29 @@ pub fn generate_module() -> WatModule {
             let length: i32 = value.length;
             if length == 0 { return create_empty_string(); }
             if length == 1 { return fs_char_string(memory::<u16>[value.offset]); }
-            return fs_memory_utf16_string(value.offset, length);
+            if length > FS_LITERAL_CACHE_UNITS { return fs_memory_utf16_string(value.offset, length); }
+            // A literal of at most FS_LITERAL_CACHE_UNITS units converts once
+            // per cache entry (256, direct mapped by its address): the copy
+            // runs unit by unit from linear memory, and code that slices,
+            // splits or scans the same literal repeatedly would pay it
+            // every time. The strings are immutable (not owners), so sharing
+            // them is unobservable; the cache retains at most 256 of them.
+            if ref_test!(fs_literal_strings, null) {
+                fs_literal_strings = [null; 256];
+                fs_literal_keys = [0; 512];
+            }
+            let strings: AnyrefArray = fs_literal_strings as AnyrefArray;
+            let keys: I32Array = fs_literal_keys as I32Array;
+            let entry: i32 = ((value.offset * -1640531535) >> 24) & 255;
+            if keys[entry * 2] == value.offset && keys[entry * 2 + 1] == length {
+                let cached: anyref = strings[entry];
+                if ref_test!(cached, String) { return cached as String; }
+            }
+            let converted: String = fs_memory_utf16_string(value.offset, length);
+            strings[entry] = converted;
+            keys[entry * 2] = value.offset;
+            keys[entry * 2 + 1] = length;
+            return converted;
         }
 
         fn add_static_strings(ptr1: i32, len1: i32, ptr2: i32, len2: i32) -> String {
