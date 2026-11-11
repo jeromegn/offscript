@@ -137,6 +137,12 @@ pub(crate) fn lower(
             W::i32_const(index as i32)
         };
         let adapter_name = format!("fs_wide_entry_{}", name.trim_start_matches('$'));
+        // A variadic native's scalar body sees four values: wider calls keep
+        // its vector body (call_arguments::VARIADIC).
+        if crate::call_arguments::is_variadic(name.trim_start_matches('$')) && base.is_none() {
+            table.push(FALLBACK.into());
+            continue;
+        }
         if scalar[i] != "$fs_scalar_fallback" {
             // The frontend set the current code immediately before table
             // dispatch. Every four-slot body has the same signature, so all
