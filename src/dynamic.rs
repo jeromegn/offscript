@@ -2723,7 +2723,8 @@ fn frame_type<T: crate::embedding::Host>(
         _ => return None,
     };
     let fields: Vec<_> = ty.fields().map(|field| field.element_type().clone()).collect();
-    (fields.len() == 16 && fields[..7].iter().all(|field| matches!(field, StorageType::ValType(ValType::I32)))).then_some(ty)
+    // The census reads field 0, the record; the rest of the layout may grow.
+    fields.first().is_some_and(|field| matches!(field, StorageType::ValType(ValType::I32))).then_some(ty)
 }
 
 fn static_string_type<T: crate::embedding::Host>(
