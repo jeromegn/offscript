@@ -29651,7 +29651,71 @@ pub fn generate_module() -> WatModule {
             }
         }
 
+        // The interned name of a class element's string key, or 0 (a key the
+        // program never names, or a Symbol): the key's offset is looked up
+        // once for both the check and the definition.
+        fn fs_class_key_name(key: anyref) -> i32 {
+            if ref_test!(key, String) { return get_data_offset_str(key as String); }
+            if ref_test!(key, StaticString) { return get_data_offset_static_str(key as StaticString); }
+            return 0;
+        }
+
+        // An ordinary Object's own property `name`: its attribute flags, or
+        // -1 when it has none; -2 for other targets (the general check then
+        // applies). No property record is made.
+        fn fs_plain_own_flags(target: anyref, name: i32) -> i32 {
+            if !ref_test!(target, Object) { return -2; }
+            let object: Object = target as Object;
+            if !ref_test!(object.value, null) { return -2; }
+            let map: PropertyMap = object;
+            let shape: Nullable<PropertyShape> = map.shape;
+            if !ref_test!(shape, null) {
+                let slot: i32 = fs_compact_slot(map, name);
+                if slot < 0 { return -1; }
+                return fs_shape_flags(shape as PropertyShape, slot);
+            }
+            let index: i32 = fs_dictionary_index(map, name);
+            if index < 0 { return -1; }
+            let entries: PropertyEntriesArray = map.entries;
+            let entry: Nullable<Property> = entries[index];
+            if ref_test!(entry, null) { return -1; }
+            return (entry as Property).flags;
+        }
+
+        // Stores a class method (writable, configurable, not enumerable) on
+        // an ordinary Object target whose own `name` is `existing`
+        // (fs_plain_own_flags, configurable or absent): a compact map that
+        // lacks the name appends it without a second lookup. A class's
+        // prototype object is new, never an intrinsic prototype; the check
+        // keeps set_property's handling for one anyway.
+        fn fs_store_class_method(target: anyref, name: i32, existing: i32, callable: Function) {
+            let object: Object = target as Object;
+            if existing == -1 && !fs_is_intrinsic_prototype(object) {
+                let map: PropertyMap = object;
+                if !ref_test!(map.shape, null) {
+                    if fs_compact_define_new(map, name, callable, PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE) { return; }
+                }
+            }
+            set_property(target, name, Property { value: callable, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+        }
+
         fn fs_define_class_method(target: anyref, key: anyref, callable: Function) {
+            // A string key of a prototype method (an ordinary Object
+            // target): the name is found once, the redefinition check reads
+            // the target's map directly, and the method is stored by name.
+            let name: i32 = fs_class_key_name(key);
+            if name > 0 {
+                let existing: i32 = fs_plain_own_flags(target, name);
+                if existing != -2 {
+                    if existing >= 0 && (existing & PROPERTY_CONFIGURABLE) == 0 {
+                        throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot redefine property")));
+                    }
+                    fs_literal_function_name(callable, key, 0);
+                    callable.home_object = target;
+                    fs_store_class_method(target, name, existing, callable);
+                    return;
+                }
+            }
             fs_class_element_key_check(target, key);
             fs_literal_function_name(callable, key, 0);
             callable.home_object = target;
@@ -30674,6 +30738,19 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_define_class_method_named(target: anyref, name: i32, callable: Function) {
+            // The compiler's interned name: no key string to look up.
+            if name > 0 {
+                let existing: i32 = fs_plain_own_flags(target, name);
+                if existing != -2 {
+                    if existing >= 0 && (existing & PROPERTY_CONFIGURABLE) == 0 {
+                        throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot redefine property")));
+                    }
+                    fs_set_function_name(callable, offset_to_string(name));
+                    callable.home_object = target;
+                    fs_store_class_method(target, name, existing, callable);
+                    return;
+                }
+            }
             fs_define_class_method(target, offset_to_string(name), callable);
         }
 
@@ -38867,6 +38944,13 @@ pub fn generate_module() -> WatModule {
                 values[slot] = value;
                 return 1;
             }
+            return fs_compact_define_new(map, key, value, flags);
+        }
+
+        // fs_compact_define for a key the compact map lacks (its caller
+        // looked): the shape transition and the append.
+        fn fs_compact_define_new(map: PropertyMap, key: i32, value: anyref, flags: i32) -> i32 {
+            let values: PropertyValuesArray = map.values;
             let next: Nullable<PropertyShape> = fs_property_transition_flags(map.shape as PropertyShape, key, flags);
             if ref_test!(next, null) { return 0; }
             // fs_compact_append, inlined: literals and constructors add here.

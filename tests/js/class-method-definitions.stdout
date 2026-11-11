@@ -1,0 +1,18 @@
+A proto: 0,10,constructor,b,a,dup,acc,computed,quoted key,am,gen,constructorX,Symbol(tag) | 0:function(0/0) w1e0c1; 10:function(10/0) w1e0c1; constructor:function(A/0) w1e0c1; b:function(b/1) w1e0c1; a:function(a/2) w1e0c1; dup:function(dup/0) w1e0c1; acc:get(get acc)set(set acc) e0c1; computed:function(computed/0) w1e0c1; quoted key:function(quoted key/0) w1e0c1; am:function(am/0) w1e0c1; gen:function(gen/0) w1e0c1; constructorX:function(constructorX/0) w1e0c1; Symbol(tag):function([tag]/0) w1e0c1
+A static: length,name,prototype,s1,sg
+2 b1 c s zero 5 dup 0
+B proto: constructor,x | constructor:function(B/0) w1e0c1; x:function(x/0) w1e0c1
+B static: length,name,prototype
+C proto: constructor,x | constructor:function(C/0) w1e0c1; x:get(get x)- e0c1
+C static: length,name,prototype
+D proto: constructor,b | constructor:function(D/0) w1e0c1; b:function(b/0) w1e0c1
+D static: length,name,prototype
+Db2 true
+computed static prototype: TypeError
+throws: boom key2,key3
+G proto: constructor,name,length | constructor:function(G/0) w1e0c1; name:function(name/0) w1e0c1; length:function(length/0) w1e0c1
+G static: length,name,prototype
+G 0 n
+0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29 constructor,m,n
+own -1
+I! 42 toString:function(toString/0) w1e0c1
