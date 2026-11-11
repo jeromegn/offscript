@@ -4693,6 +4693,25 @@ pub fn generate_module() -> WatModule {
             return new_boolean(0);
         }
 
+        // Whether `value` is this realm's intrinsic %Array%.
+        fn fs_is_array_constructor_value(value: anyref) -> i32 {
+            if !ref_test!(value, Function) || ref_test!(fs_array_constructor, null) { return 0; }
+            return (value as Function) == (fs_array_constructor as Function);
+        }
+
+        // Array.from's iterator path for the intrinsic %Array% (or no
+        // constructor) into a fresh, empty result: the spread's bulk copies.
+        fn fs_array_from_bulk(result: anyref, constructor: anyref, iterator: anyref, next_method: anyref) -> i32 {
+            if !ref_test!(result, Array) { return 0; }
+            if !ref_test!(constructor, null) {
+                if !fs_is_array_constructor_value(constructor) { return 0; }
+            }
+            let target: Array = result as Array;
+            if target.length != 0 || !ref_test!(target.properties, null) { return 0; }
+            if fs_spread_array_bulk(target, iterator, next_method) { return 1; }
+            return fs_spread_collection_bulk(target, iterator, next_method);
+        }
+
         fn Array_from(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             let array: anyref = first_argument_or_null(arguments);
             let constructor: anyref = null;
@@ -4770,6 +4789,20 @@ pub fn generate_module() -> WatModule {
             if is_null_or_undefined(array) {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Array.from requires an array-like or iterable object")));
             }
+            // A plain Array while the array iteration protector holds:
+            // GetMethod(@@iterator) and every step are unobservable, so
+            // the result is its values with holes as undefined.
+            if ref_test!(mapper, null) && ref_test!(array, Array) && fs_array_indexed_prototype_clean != 0 {
+                let plain_source: Array = array as Array;
+                let intrinsic_target: i32 = 1;
+                if !ref_test!(constructor, null) { intrinsic_target = fs_is_array_constructor_value(constructor); }
+                if intrinsic_target && fs_array_iterates_plainly(plain_source) {
+                    if fs_array_dense_plain(plain_source) { return clone_array(plain_source); }
+                    let copied: Array = create_array(0);
+                    fs_spread_array_copy(copied, plain_source);
+                    return copied;
+                }
+            }
             let iterator_method: anyref = get_property_value_sym(array, symbol_iterator as Symbol);
             if !is_null_or_undefined(iterator_method) {
                 if !ref_test!(iterator_method, Function) {
@@ -4796,7 +4829,7 @@ pub fn generate_module() -> WatModule {
                                 }
                             }
                             let source: Array = array as Array;
-                            if default_next != 0 && source.length >= 16 {
+                            if default_next != 0 {
                                 if fs_array_dense_plain(source) { return clone_array(source); }
                             }
                         }
@@ -4810,6 +4843,17 @@ pub fn generate_module() -> WatModule {
                 let next_method: anyref = get_property_value(iterator, data!("next"));
                 if !ref_test!(next_method, Function) {
                     throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Iterator next is not callable")));
+                }
+                // The intrinsic %Array% without a mapper: CreateDataProperty
+                // on a fresh Array and the final length are unobservable, so
+                // an intrinsic Array, Map or Set iterator's values go in as a
+                // spread's do (no code runs between their steps).
+                // The intrinsic %Array% without a mapper: CreateDataProperty
+                // on a fresh Array and the final length are unobservable, so
+                // an intrinsic Array, Map or Set iterator's values go in as a
+                // spread's do (no code runs between their steps).
+                if ref_test!(mapper, null) {
+                    if fs_array_from_bulk(result, constructor, iterator, next_method) { return result; }
                 }
                 let mut index: f64 = 0.0;
                 while 1 {
