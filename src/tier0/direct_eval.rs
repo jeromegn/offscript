@@ -187,12 +187,16 @@ pub(super) fn install(module: &mut WatModule) {
            else
              local.get $initializer local.get $this global.get $fs_empty_js_args ref.null any call $call_function local.set $value
            end
+           local.get $entry ref.as_non_null struct.get $fs_direct_field $flags i32.const 8 i32.eq if
+             local.get $this local.get $entry ref.as_non_null struct.get $fs_direct_field $key call $fs_tier0_recipe_int
+             local.get $value call $fs_define_field
+           else
            local.get $entry ref.as_non_null struct.get $fs_direct_field $flags i32.const 1 i32.and if
              local.get $this local.get $entry ref.as_non_null struct.get $fs_direct_field $environment ref.cast (ref $PrivateEnvironment)
              local.get $entry ref.as_non_null struct.get $fs_direct_field $key call $fs_tier0_recipe_int local.get $value call $fs_define_private_field
            else
              local.get $this local.get $entry ref.as_non_null struct.get $fs_direct_field $key local.get $value call $fs_define_class_field
-           end end end
+           end end end end
            local.get $entry ref.as_non_null struct.get $fs_direct_field $next local.set $entry br $next
          end end");
 
@@ -683,6 +687,21 @@ impl<'a> Emitter<'a, '_> {
                 if property.r#static {
                     static_fields.push((key, initializer, property.value.is_some(), private_slot));
                     continue;
+                } else if let PropertyKey::StaticIdentifier(id) = &property.key
+                    && !property.computed && id.name != "__proto__"
+                {
+                    // An identifier name: its interned key, defined through
+                    // fs_define_field (flags 8).
+                    self.intrinsic(
+                        "$fs_tier0_class_field",
+                        &[
+                            Arg::Register(constructor),
+                            Arg::Name(id.name.as_str()),
+                            Arg::Register(initializer),
+                            Arg::Register(environment),
+                            Arg::Integer(8),
+                        ],
+                    )?;
                 } else {
                     self.intrinsic(
                         "$fs_tier0_class_field",

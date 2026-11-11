@@ -1,0 +1,25 @@
+items:[],meta:{"n":1},id:1,self:fn self,seen:"items+meta+id+self" true true
+items:[],meta:{"n":1},id:3,self:fn self,seen:"items+meta+id+self" true true
+items:[],meta:{"n":1},id:5,self:fn self,seen:"items+meta+id+self" true true
+items:[1],id:7
+items:[1],id:8
+0
+Exprs z:0,a:1,b:true true
+frozen TypeError
+non-extensible TypeError
+Exprs z:0,a:1,b:true true
+frozen TypeError
+non-extensible TypeError
+Literals z:0,a:1,b:2 true
+frozen TypeError
+non-extensible TypeError
+Literals z:0,a:1,b:2 true
+frozen TypeError
+non-extensible TypeError
+define a truetruetrue; define b truetruetrue; define a truetruetrue; define b truetruetrue; define a truetruetrue; define b truetruetrue; define a truetruetrue; define b truetruetrue
+boom a,b
+boom a,b
+2
+a:"base!",list:["base!"],fn:fn fn,arrow:fn arrow
+a:"base!",list:["base!"],fn:fn fn,arrow:fn arrow
+TypeError
