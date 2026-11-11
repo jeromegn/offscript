@@ -6045,9 +6045,9 @@ pub(crate) fn tier0_program_script(
     let stem = unit_tokens().map(|(_, current)| format!("unit-v{VERSION}{current}-independent-{}", sha256(&lazy_identity(Variant::Script, &[source], options, lazy).bytes())));
     let names = stem.as_ref().map(|stem| (format!("{stem}.wasm"), format!("{stem}.lazy-link")));
     let cached = match (&files, &names) {
-        (Some(files), Some((wasm, link))) => files.read(wasm, NATIVE_LIMIT).zip(files.read(link, LAZY_DESCRIPTOR_LIMIT))
-            .and_then(|(wasm, link)| {
-                let restore = || LazyScriptUnit::restore(wasm, &link, source).ok();
+        (Some(files), Some((wasm, link))) => files.read(wasm, NATIVE_LIMIT).zip(files.open_file(link, LAZY_DESCRIPTOR_LIMIT))
+            .and_then(|(wasm, (link, size))| {
+                let restore = || LazyScriptUnit::restore_file(wasm, link, size, source).ok();
                 if let Some(snapshot) = &snapshot { snapshot.with_source(restore) } else { restore() }
             }),
         _ => None,

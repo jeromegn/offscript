@@ -3534,9 +3534,12 @@ impl ScriptSnapshot {
 
     pub fn decode(bytes: &[u8]) -> Result<Self> { Ok(postcard::from_bytes(bytes)?) }
 }
+/// `ScriptUnit::fields_without_data`, decoded.
+pub(crate) type UnitFields = (Vec<(u32, Vec<u8>)>, u32, u32, [u8; 32], Vec<(u32, Vec<u8>)>, bool);
+
 /// Postcard encodes a byte sequence and serialize_bytes identically. Use its
 /// bulk path for multi-megabyte script data and borrow it while decoding.
-struct MetadataBytes<'a>(&'a [u8]);
+pub(crate) struct MetadataBytes<'a>(pub(crate) &'a [u8]);
 impl serde::Serialize for MetadataBytes<'_> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
         serializer.serialize_bytes(self.0)
@@ -3555,6 +3558,15 @@ impl ScriptUnit {
         let (data, names, data_start, table_length, names_digest, dependencies, position_independent):
             (&[u8], Vec<(u32, Vec<u8>)>, u32, u32, [u8; 32], Vec<(u32, Vec<u8>)>, bool) = postcard::from_bytes(metadata)?;
         Ok(Self { wasm, data: data.to_vec(), names, data_start, table_length, names_digest, dependencies, position_independent })
+    }
+    /// The link record's fields other than the data, which a lazy script's
+    /// record stores apart (lazy_script `LINK_MAGIC`).
+    pub(crate) fn fields_without_data(&self) -> impl serde::Serialize + '_ {
+        (&self.names, self.data_start, self.table_length, self.names_digest, &self.dependencies, self.position_independent)
+    }
+    pub(crate) fn with_fields(wasm: Vec<u8>, data: Vec<u8>, fields: UnitFields) -> Self {
+        let (names, data_start, table_length, names_digest, dependencies, position_independent) = fields;
+        Self { wasm, data, names, data_start, table_length, names_digest, dependencies, position_independent }
     }
 }
 
