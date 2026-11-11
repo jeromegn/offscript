@@ -29842,6 +29842,16 @@ pub fn generate_module() -> WatModule {
         fn fs_class_prototype_readonly(constructor: anyref) {
             if !ref_test!(constructor, Function) { return; }
             let properties: PropertyMap = fs_function_properties(constructor as Function);
+            // A compact map changes the attributes in its shape; the
+            // general lookup below would turn it into an entries map for
+            // every class.
+            if !ref_test!(properties.shape, null) {
+                let compact: i32 = fs_compact_slot(properties, data!("prototype"));
+                if compact >= 0 {
+                    if fs_shape_flags(properties.shape as PropertyShape, compact) == 0 { return; }
+                    if fs_compact_reconfigure(properties, compact, 0) { return; }
+                }
+            }
             let prototype: Nullable<Property> = propertymap_get(properties, data!("prototype"));
             if !ref_test!(prototype, null) {
                 (prototype as Property).flags = 0;
@@ -29867,7 +29877,7 @@ pub fn generate_module() -> WatModule {
             let map: PropertyMap = object;
             let shape: Nullable<PropertyShape> = map.shape;
             if !ref_test!(shape, null) {
-                let slot: i32 = fs_compact_slot(map, name);
+                let slot: i32 = fs_compact_slot_no_index(map, name);
                 if slot < 0 { return -1; }
                 return fs_shape_flags(shape as PropertyShape, slot);
             }
@@ -29894,6 +29904,25 @@ pub fn generate_module() -> WatModule {
                 }
             }
             set_property(target, name, Property { value: callable, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+        }
+
+        // fs_compact_slot without building the shape's key index: a class
+        // prototype gains a shape per method, and indexing each of them on
+        // the redefinition check costs a table per shape (and shape
+        // memory). The absence filter, an index already built, or a scan of
+        // the shape's keys.
+        fn fs_compact_slot_no_index(map: PropertyMap, key: i32) -> i32 {
+            if key <= 0 || ref_test!(map.shape, null) { return -1; }
+            let shape: PropertyShape = map.shape as PropertyShape;
+            if (shape.filter & fs_property_key_bit(key)) == (0 as i64) { return -1; }
+            if map.size > FS_SHAPE_INDEX_MIN && !ref_test!(shape.index, null) { return fs_shape_index_slot(shape, map.size, key); }
+            let keys: I32Array = shape.keys;
+            let slot: i32 = 0;
+            while slot < map.size {
+                if keys[slot] == key { return slot; }
+                slot += 1;
+            }
+            return -1;
         }
 
         fn fs_define_class_method(target: anyref, key: anyref, callable: Function) {
