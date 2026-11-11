@@ -280,6 +280,37 @@ impl WasmBacktrace {
         }
     }
 
+    /// Ferroscript: visit the program counters of at most `limit` Wasm frames
+    /// on the store's current stack, innermost first, without allocating or
+    /// symbolizing them. `visit` returns `Break` to stop early.
+    ///
+    /// [`WasmBacktrace::capture`] walks the whole stack and truncates the
+    /// result afterwards, so its cost grows with the depth of the stack even
+    /// when only a few frames are kept. This walk stops after `limit` frames.
+    /// A program counter identifies a call site; [`WasmBacktrace::frame_for_pc`]
+    /// resolves one to its function.
+    pub fn visit_pcs(
+        store: impl AsContext,
+        limit: usize,
+        visit: impl FnMut(usize) -> core::ops::ControlFlow<()>,
+    ) {
+        let store = store.as_context();
+        crate::runtime::vm::Backtrace::visit_pcs(store.0, limit, visit);
+    }
+
+    /// Ferroscript: the frame a program counter from
+    /// [`WasmBacktrace::visit_pcs`] belongs to, looked up as a backtrace
+    /// frame's would be (at the call instruction before the return address).
+    /// `None` for a pc outside the store's modules.
+    pub fn frame_for_pc(store: impl AsContext, pc: usize) -> Option<FrameInfo> {
+        let store = store.as_context();
+        store
+            .0
+            .modules()
+            .lookup_frame_info(pc.wrapping_sub(1))
+            .map(|(info, _)| info)
+    }
+
     /// Unconditionally captures a trace of the WebAssembly frames on the stack
     /// for the provided store.
     ///

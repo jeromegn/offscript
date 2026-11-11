@@ -82,6 +82,7 @@ mod regex_engine;
 pub mod repl;
 mod scalar;
 pub mod script_sources;
+mod stack_traces;
 mod scope_storage;
 mod shapes;
 mod shared_memory;

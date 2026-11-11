@@ -1009,6 +1009,12 @@ fn finish_partition(
     let wasm = time("link engines and prune names", || {
         crate::regex_engine::link(wasm).and_then(crate::wasm_names::prune)
     })?;
+    // A separately compiled runtime has no script functions to locate.
+    let wasm = if matches!(partition, Partition::Runtime(_)) {
+        wasm
+    } else {
+        crate::wasm_names::locate_frames(wasm, &translator.source_table.frame_sites())?
+    };
     crate::timings::size("Wasm", wasm.len());
     // A separately compiled runtime is shared by every process of the
     // executable and rebuilt by whichever one misses the cache, so its bytes

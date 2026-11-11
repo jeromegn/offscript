@@ -9,6 +9,8 @@ pub struct State {
     pub(crate) lazy_profiles: Option<Vec<LazyCompilation>>,
     pub(crate) lazy_totals: LazyTotals,
     lazy_promotion: Option<Vec<u64>>,
+    /// The JavaScript frames stack traces have seen (src/stack_traces.rs).
+    pub(crate) stacks: crate::stack_traces::Frames,
 }
 
 /// Aggregate first-use work since the last drain. Clocks and updates are opt-in
@@ -56,7 +58,7 @@ impl Default for State {
 }
 impl State {
     pub fn with_weak_limit(limit: usize) -> Self {
-        Self { dynamic: None, weak: Default::default(), temporal: None, intl_payload: None, weak_limit: limit, lazy_profiles: None, lazy_totals: LazyTotals::default(), lazy_promotion: None }
+        Self { dynamic: None, weak: Default::default(), temporal: None, intl_payload: None, weak_limit: limit, lazy_profiles: None, lazy_totals: LazyTotals::default(), lazy_promotion: None, stacks: Default::default() }
     }
 
     /// Disabled by default. At most 128 compilations and 256 phases per
@@ -173,6 +175,7 @@ pub fn link<T: Host>(linker: &mut wasmtime::Linker<T>) -> wasmtime::Result<()> {
         "script_source",
         |_: i32, _: i32, _: i32, _: i32, _: i32, _: i32| -> i32 { -1 },
     )?;
+    crate::stack_traces::link_without_frames(linker)?;
     crate::temporal::link_host(linker)?;
     crate::intl::link_host(linker)
 }
@@ -294,6 +297,7 @@ console.log([
 pub fn link_page<T: Host>(linker: &mut wasmtime::Linker<T>) -> wasmtime::Result<()> {
     crate::javascript::link_host(linker)?;
     crate::script_sources::link(linker)?;
+    crate::stack_traces::link(linker)?;
     crate::engines::link_host(linker)?;
     crate::temporal::link_host(linker)?;
     crate::intl::link_host(linker)
