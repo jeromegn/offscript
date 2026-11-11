@@ -461,6 +461,9 @@ pub fn generate_module() -> WatModule {
         // Unlike intrinsic properties, declared global vars prevent later
         // global lexical declarations with the same name.
         static VARIABLE_GLOBAL_DECLARED: i32 = 0b01000000;
+        // An object-backed global binding that a later global lexical
+        // binding of the same name shadows (fs_global_shadow).
+        static VARIABLE_GLOBAL_SHADOWED: i32 = 0b10000000;
         // Compiler source identifiers use positive module-data offsets. This
         // negative key is an internal Scope entry and is never read through
         // JavaScript binding or reflection operations.
@@ -30141,10 +30144,24 @@ pub fn generate_module() -> WatModule {
             throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot declare global function")));
         }
 
+        // Before a global lexical binding of `name` is added to the global
+        // scope: mark an object-backed binding of the same name as shadowed,
+        // so that the variable slot cache, which may hold its slot, no longer
+        // answers for it (variablemap_get).
+        fn fs_global_shadow(scope: Scope, name: i32) {
+            let existing: i32 = fs_global_slot(scope, name);
+            if existing < 0 { return; }
+            let entries: EntriesArray = scope.entries;
+            let flags: i32 = fs_binding_flags(entries[existing * 2]);
+            if flags & VARIABLE_GLOBAL_OBJECT == 0 { return; }
+            entries[existing * 2] = BindingMetadata { flags: flags | VARIABLE_GLOBAL_SHADOWED, key: name };
+        }
+
         fn fs_predeclare_global_lexical(scope: Scope, name: i32, var_flag: i32) {
             let uninitialized: i31ref = 4 as i31ref;
             // All names were validated before any of them were installed, so
             // avoid repeating global lookup and descriptor checks here.
+            fs_global_shadow(scope, name);
             variablemap_set(scope, fs_binding_metadata(name, var_flag), uninitialized);
             fs_global_lexical_filter = fs_global_lexical_filter | fs_property_key_bit(name);
             fs_global_read_epoch += 1;
@@ -30232,6 +30249,7 @@ pub fn generate_module() -> WatModule {
                 }
                 // A global lexical binding is distinct from, and shadows, a
                 // configurable object property of the same name.
+                fs_global_shadow(scope, name);
                 variablemap_set(scope, fs_binding_metadata(name, var_flag), value);
                 fs_global_lexical_filter = fs_global_lexical_filter | fs_property_key_bit(name);
                 fs_global_read_epoch += 1;
@@ -30735,6 +30753,22 @@ pub fn generate_module() -> WatModule {
                 // The global index keeps a lexical binding ahead of an
                 // object-backed one of the same name.
                 let slot: i32 = variablemap_get(scope, name);
+                if slot < 0 {
+                    // No binding: an own data property of the global object
+                    // (a built-in such as Map, or an implicit global) is read
+                    // and cached as an object-backed binding's would be.
+                    // Declarations, deletions and accessor changes start a
+                    // new read epoch.
+                    let own_index: i32 = fs_global_own_property_index(map, name);
+                    if own_index >= 0 {
+                        let own_properties: PropertyEntriesArray = map.entries;
+                        let own_value: anyref = (own_properties[own_index] as Property).value;
+                        if !ref_test!(own_value, AccessorMethod) {
+                            fs_global_read_fill(name, own_index, own_properties[own_index]);
+                            return own_value;
+                        }
+                    }
+                }
                 if slot >= 0 {
                     let entries: EntriesArray = scope.entries;
                     let metadata: anyref = entries[slot * 2];
@@ -30797,6 +30831,13 @@ pub fn generate_module() -> WatModule {
                 if slot >= 0 { if !fs_binding_present(current_scope as Scope, slot, name) { slot = -1; } }
                 if slot < 0 {
                     current_scope = current_scope.parent;
+                    // Reached from an inner scope, the global scope reads
+                    // through get_variable's global read cache, as top-level
+                    // code does (its misses come back here with the global
+                    // scope itself, which takes the lookups below).
+                    if fs_lookup_cache_enabled && !ref_test!(current_scope, null) && !ref_test!(global_scope, null) && !ref_test!(global_this, null) {
+                        if (current_scope as Scope) == (global_scope as Scope) { return get_variable(current_scope as Scope, name); }
+                    }
                     if ref_test!(current_scope, null) {
                         if !ref_test!(global_this, null) {
                             let global_property: Nullable<Property> = fs_global_own_property(name);
@@ -37868,9 +37909,12 @@ pub fn generate_module() -> WatModule {
                     i = memory::<i32>[fs_variable_slots_offset + cache_slot * 4];
                     if i < map.size {
                         if fs_binding_key(entries[i * 2]) == key {
-                            if fs_binding_flags(entries[i * 2]) & VARIABLE_GLOBAL_OBJECT == 0 { return i; }
-                            let possible: i64 = fs_global_lexical_filter & fs_property_key_bit(key);
-                            if possible == (0 as i64) { return i; }
+                            // An object-backed binding answers unless a later
+                            // lexical binding shadows it. That is marked
+                            // exactly on the binding (fs_global_shadow): a
+                            // filter of lexical names, tested here before,
+                            // let unrelated names fail by id collision.
+                            if fs_binding_flags(entries[i * 2]) & VARIABLE_GLOBAL_SHADOWED == 0 { return i; }
                         }
                     }
                 }
