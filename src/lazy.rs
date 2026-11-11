@@ -2106,6 +2106,7 @@ mod tests {
             function.candidate.start_unit = id as u32;
             function.expected_arguments = (id % 7) as i32 - 3;
             function.enclosing_strict = id % 3 == 0;
+            function.dynamic_scope = id % 5 == 0;
             function.strict = id % 5 == 0;
             function.free = if free_count == 0 { (0, 0) } else { ((id % free_count) as u32, 1) };
         }
@@ -2214,8 +2215,7 @@ mod tests {
         let verified = super::decode_cached_identified(canonical.clone(), identity, &sources).unwrap();
         assert_eq!(verified.native_digest(), program.native_digest());
         let mut unusual = canonical.clone();
-        unusual[32] |= 128; // ignored script flag
-        unusual[50 + 16] |= 128; // ignored candidate flag
+        unusual[32] |= 128; // ignored script flag (a candidate's bit 7 is `dynamic_scope`)
         let altered = super::decode_cached_identified(unusual.clone(), identity, &sources).unwrap();
         assert_eq!(super::encode(&altered), canonical, "canonical encoding masks ignored bits");
         assert_ne!(altered.native_digest(), verified.native_digest(), "verified digest binds actual wire bytes");
@@ -2234,7 +2234,7 @@ mod tests {
         let canonical = super::encode(&program);
         let identity = program.input_identity.unwrap();
         let sources: Vec<&str> = program.scripts.iter().map(|script| &*script.text).collect();
-        let mut unusual = canonical.clone(); unusual[32] |= 128; unusual[50 + 16] |= 128;
+        let mut unusual = canonical.clone(); unusual[32] |= 128;
         let mut excessive = Vec::with_capacity(63 * 1024 * 1024); // valid, BELOW the absolute64MiB bound
         excessive.extend_from_slice(&unusual);
         let recovered = super::decode_cached_identified(excessive, identity, &sources).unwrap();

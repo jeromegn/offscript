@@ -1102,9 +1102,9 @@ mod tests {
         let plan = crate::tier0::direct::prepared_body(source, 0, source.len() as u32).unwrap();
         assert!(plan.deferred.is_some());
         assert_eq!(plan.code.len(), 36);
-        let one = cached(source, LazyKind::Declaration, false).unwrap();
+        let one = cached(source, LazyKind::Declaration, false, false).unwrap();
         let (two, phases) =
-            crate::timings::capture(|| cached(source, LazyKind::Declaration, false).unwrap());
+            crate::timings::capture(|| cached(source, LazyKind::Declaration, false, false).unwrap());
         assert!(std::sync::Arc::ptr_eq(&one, &two));
         assert!(
             !phases
