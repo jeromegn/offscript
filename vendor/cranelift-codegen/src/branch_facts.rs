@@ -322,6 +322,64 @@ impl<'a> Pass<'a> {
         call
     }
 
+    /// Ferroscript: when the edge `source -> call` (an unconditional jump)
+    /// enters a threadable block whose only instruction is `brif p, a, b` on
+    /// a value the edge supplies, the condition and both targets as seen from
+    /// `source`: the jump can become that `brif`. A boolean computed for the
+    /// jump's argument (`icmp`, `select` of constants) then feeds the branch
+    /// directly instead of being materialized (`setcc`, `movzx`), passed and
+    /// tested again (`FERROSCRIPT_BRANCH_PAST=0` turns this off).
+    fn branch_past(
+        &self,
+        source: Block,
+        call: crate::ir::BlockCall,
+    ) -> Option<(Value, Vec<(Block, Vec<BlockArg>)>)> {
+        if !branch_past_enabled() {
+            return None;
+        }
+        let block = call.block(&self.func.dfg.value_lists);
+        if block == source || !self.threadable.contains(block) || self.processed.contains(block) {
+            return None;
+        }
+        let terminator = self.func.layout.last_inst(block)?;
+        if self.func.layout.first_inst(block) != Some(terminator) {
+            return None;
+        }
+        let InstructionData::Brif { arg, blocks, .. } = self.func.dfg.insts[terminator] else {
+            return None;
+        };
+        let params = self.func.dfg.block_params(block);
+        let mut subst = Vec::with_capacity(params.len());
+        for (param, edge_arg) in params.iter().zip(call.args(&self.func.dfg.value_lists)) {
+            let BlockArg::Value(value) = edge_arg else {
+                return None;
+            };
+            subst.push((*param, value));
+        }
+        // Values not defined by this block (it defines none but its
+        // parameters) dominate it, and so dominate `source`.
+        let condition = self.resolve(arg, &subst);
+        let mut targets = Vec::with_capacity(2);
+        for target in blocks {
+            let next = target.block(&self.func.dfg.value_lists);
+            if next == block || next == source {
+                return None;
+            }
+            let mut next_args = Vec::new();
+            for target_arg in target.args(&self.func.dfg.value_lists) {
+                let BlockArg::Value(value) = target_arg else {
+                    return None;
+                };
+                next_args.push(BlockArg::Value(self.resolve(value, &subst)));
+            }
+            targets.push((next, next_args));
+        }
+        if targets[0].0 == targets[1].0 {
+            return None;
+        }
+        Some((condition, targets))
+    }
+
     fn visit(&mut self, block: Block, entry: Block) {
         let terminator = self.func.layout.last_inst(block).unwrap();
         if block != entry && self.preds[block].is_empty() {
@@ -362,9 +420,30 @@ impl<'a> Pass<'a> {
 
         match self.func.dfg.insts[terminator] {
             InstructionData::Jump { destination, .. } => {
-                let call = self.finish_edge(block, destination, Rc::new(facts));
-                self.func.dfg.insts[terminator] =
-                    InstructionData::Jump { opcode: Opcode::Jump, destination: call };
+                let call = self.finish_edge(block, destination, Rc::new(facts.clone()));
+                let target = call.block(&self.func.dfg.value_lists);
+                if let Some((arg, targets)) = self.branch_past(block, call) {
+                    // Undo the edge's bookkeeping, then walk the two new edges.
+                    self.incoming[target].pop();
+                    self.remove_pred(target, block);
+                    self.changed = true;
+                    let cond = self.canon(arg, &[], 0);
+                    let mut calls = [call; 2];
+                    for (index, (next, next_args)) in targets.into_iter().enumerate() {
+                        self.preds[next].push(block);
+                        let mut edge = facts.clone();
+                        if let Cond::Key(key, when) = cond {
+                            add_fact(&mut edge, key, when == (index == 0));
+                        }
+                        let next_call = self.func.dfg.block_call(next, next_args.iter());
+                        calls[index] = self.finish_edge(block, next_call, Rc::new(edge));
+                    }
+                    self.func.dfg.insts[terminator] =
+                        InstructionData::Brif { opcode: Opcode::Brif, arg, blocks: calls };
+                } else {
+                    self.func.dfg.insts[terminator] =
+                        InstructionData::Jump { opcode: Opcode::Jump, destination: call };
+                }
             }
             InstructionData::Brif { arg, blocks, .. } => {
                 let cond = self.canon(arg, &[], 0);
@@ -401,6 +480,11 @@ impl<'a> Pass<'a> {
         }
         self.processed.insert(block);
     }
+}
+
+fn branch_past_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("FERROSCRIPT_BRANCH_PAST").as_deref() != Ok("0"))
 }
 
 /// Runs the pass. Returns whether the function changed; the caller then

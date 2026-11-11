@@ -39,3 +39,18 @@ Effect: instruction counts are unchanged, and only cycles move.
   function, so error stacks show it (docs/error-stack.md). Generated code is
   unchanged. Only calls are tagged: tagging every inlined instruction grew
   compiled modules by 4.5% against 0.4-0.8% for calls only.
+
+- `src/isa/x64/lower/isle.rs`, `sink_load`: a load folded into another
+  instruction (`cmp`, `add`, ...) gets its address from the ISLE `to_amode`
+  rules, as an ordinary load does, instead of the one-level
+  `lower_to_amode`. `load (iadd (iadd base (uextend ref)) 12)` folded into a
+  `cmp` (every Wasm GC array bounds check's length operand) was `mov; add;
+  cmp 0xc(reg)` and is `cmp 0xc(base,ref,1)`. Instruction selection only.
+  `FERROSCRIPT_SINK_LOAD_AMODE=0` restores the old path. In
+  `ferroscript.patch`.
+- `src/branch_facts.rs`, `branch_past`: a `jump` into a threadable block
+  whose only instruction is `brif p, a, b` on a value the edge passes
+  becomes that `brif` with the edge's arguments substituted, so a boolean
+  computed for the jump feeds the branch instead of being materialized and
+  tested again. `FERROSCRIPT_BRANCH_PAST=0` turns it off. Design and
+  measurements of both: docs/runtime-code-classes.md.
