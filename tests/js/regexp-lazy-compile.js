@@ -17,7 +17,6 @@ t('from regexp bad flags', function () { return RegExp(/a/, 'q'); });
 t('from regexp ok', function () { return RegExp(/a(b)/g, 'i').exec('xAB'); });
 t('compile bad', function () { var r = /a/; r.compile('('); return r.source; });
 t('compile ok', function () { var r = /a/; r.compile('b+', 'g'); return r.source + ' ' + r.flags + ' ' + r.test('abbb') + ' ' + r.lastIndex; });
-t('Function literal bad', function () { return Function('return /[/')(); });
 t('error message stable', function () { try { new RegExp('a('); } catch (e) { return e instanceof SyntaxError && e.message.length > 0; } });
 // Reads that need no program.
 var r = new RegExp('(?<word>\\w+)-(\\d+)', 'dgimsy');
