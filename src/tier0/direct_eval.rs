@@ -39,6 +39,8 @@ const CALLS: &[&str] = &[
     "$fs_async_resource_scope_suppressed_error",
     "$fs_async_resource_scope_rejected",
     "$fs_tier0_class_field_run",
+    "$fs_define_class_method_named",
+    "$fs_define_class_accessor_named",
 ];
 
 /// Class definitions the interpreter compiled (FERROSCRIPT_TIER_STATS):
@@ -258,6 +260,17 @@ pub(super) fn install(module: &mut WatModule) {
         &[],
         &code,
     );
+}
+
+/// Whether a class element's literal key can be passed as an interned name:
+/// nonempty, and not starting with a digit or '-' (so never an array index or
+/// other canonical numeric string, whose property order and handling stay on
+/// the string path).
+fn plain_class_name(name: &str) -> bool {
+    match name.as_bytes().first() {
+        None => false,
+        Some(first) => !first.is_ascii_digit() && *first != b'-',
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -752,7 +765,21 @@ impl<'a> Emitter<'a, '_> {
             } else {
                 None
             };
-            let key = if private_slot.is_none() {
+            // A non-computed identifier or string key that is not an array
+            // index or other numeric-looking string: the interned name, as
+            // native code passes it, without a string constant or
+            // ToPropertyKey (fs_define_class_method_named).
+            let named = if private_slot.is_none() && !method.computed {
+                match &method.key {
+                    PropertyKey::StaticIdentifier(id) => Some(id.name.as_str()),
+                    PropertyKey::StringLiteral(text) => text.value.as_str(),
+                    _ => None,
+                }
+                .filter(|name| plain_class_name(name))
+            } else {
+                None
+            };
+            let key = if private_slot.is_none() && named.is_none() {
                 Some(self.class_key(&method.key, method.computed)?)
             } else {
                 None
@@ -788,6 +815,23 @@ impl<'a> Emitter<'a, '_> {
                         Arg::Name(name),
                     ],
                 )?;
+            } else if let Some(name) = named {
+                if matches!(method.kind, MethodDefinitionKind::Get | MethodDefinitionKind::Set) {
+                    self.intrinsic(
+                        "$fs_define_class_accessor_named",
+                        &[
+                            Arg::Register(target),
+                            Arg::Name(name),
+                            Arg::Register(function),
+                            Arg::Integer(u32::from(method.kind == MethodDefinitionKind::Set)),
+                        ],
+                    )?;
+                } else {
+                    self.intrinsic(
+                        "$fs_define_class_method_named",
+                        &[Arg::Register(target), Arg::Name(name), Arg::Register(function)],
+                    )?;
+                }
             } else if matches!(
                 method.kind,
                 MethodDefinitionKind::Get | MethodDefinitionKind::Set
