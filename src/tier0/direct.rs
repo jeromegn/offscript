@@ -1149,6 +1149,7 @@ pub(crate) fn emit_showing(
     let global_names = prepared.catalog.global_names;
     let root_scope = prepared.catalog.functions[0].scope;
     let mut free = Vec::new();
+    let dynamic = dynamic_enclosing(&prepared.catalog);
     let mut slots = CaptureSlots::new(&prepared.catalog, &prepared.bodies, &prepared.root,
         &prepared.declarations, prepared.deferred_root);
 
@@ -1208,6 +1209,7 @@ pub(crate) fn emit_showing(
             expected_arguments: f.length as i32,
             free: (free_start, free.len() as u32 - free_start),
             batch: id,
+            dynamic_scope: dynamic.get(record as usize).copied().unwrap_or(true),
         });
     }
     drop(slots);
@@ -1634,6 +1636,8 @@ pub(crate) fn emit_showing(
             expected_arguments: 0,
             free: (0, 0),
             batch: id,
+            // Native helpers and the deferred root: no capture site caches.
+            dynamic_scope: false,
         });
         contexts.push((
             id,
@@ -1916,6 +1920,29 @@ pub(super) struct Stub {
     pub context: Option<std::sync::Arc<jawsm::lazy::BodyContext>>,
 }
 fn stub(id: u32, strict: bool) -> Stub { Stub { id, strict, context: None } }
+
+/// Whether a function enclosing `record` can gain bindings at run time:
+/// an enclosing function (not the script, whose direct eval declares
+/// globals) has a direct eval, or an enclosing function or the script has a
+/// `with` statement. The first-call emission of `record` parses it alone and
+/// cannot see this, so its descriptor carries it (`lazy::Function::dynamic_scope`).
+/// One pass over the catalog: a parent precedes its children.
+fn dynamic_enclosing(catalog: &PlacementCatalog) -> Vec<bool> {
+    let functions = &catalog.functions;
+    let mut dynamic = Vec::with_capacity(functions.len());
+    for (index, f) in functions.iter().enumerate() {
+        let enclosing = match f.parent {
+            None => false,
+            Some(parent) if (parent as usize) < index => {
+                let p = &functions[parent as usize];
+                p.with || p.direct_eval && p.parent.is_some() || dynamic[parent as usize]
+            }
+            Some(_) => true,
+        };
+        dynamic.push(enclosing);
+    }
+    dynamic
+}
 
 fn is_declaration(catalog: &PlacementCatalog, declarations: &HashSet<u32>, id: u32) -> bool {
     // The catalog preserves syntax kind separately from constructibility.
