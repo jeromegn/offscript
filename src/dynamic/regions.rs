@@ -76,6 +76,7 @@ pub(super) struct Stats {
     pub(super) reused_regions: u64,
     pub(super) top_returns: u64,
     pub(super) censuses: u64,
+    pub(super) segment_bytes: u64,
 }
 
 /// Pending text-holding bytes that start a census: a walk of the GC heap's

@@ -3491,6 +3491,10 @@ pub struct DynamicRequest {
     pub names_key: (u64, u64),
     /// Where the unit's data will be placed.
     pub data_start: u32,
+    /// Where new strings go instead of among the unit's other data, so the
+    /// rest can be reclaimed (`dynamic::names_segment`); the direct path only.
+    #[serde(default)]
+    pub names_start: Option<u32>,
     /// The code tables' current length.
     pub table_length: usize,
 }
@@ -3942,6 +3946,7 @@ fn compile_direct_source(runtime: &Runtime, request: &DynamicRequest,
         translator.module.shared_data_offsets.insert(0, store_names(request.names_key, request_names));
     }
     translator.module.data_offset = start;
+    translator.module.name_segment = request.names_start.filter(|_| !relocatable).map(|at| at as usize);
     translator.module.stage_compact_packed_data();
     translator.module.unit_lazy_sites = Some(Vec::new());
     // Dependencies are drawn exclusively from the request's canonical names.
