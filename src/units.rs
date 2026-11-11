@@ -3364,18 +3364,24 @@ fn emit_unit(
 /// eval code and plain `Function` bodies that define no generator or async
 /// function. A suspended generator or async frame keeps positions in its
 /// unit's bytecode without its Function object, which the release census
-/// cannot see, so a unit that may make one keeps its data. Conservative by
-/// text: `async`, `await`, `yield`, or a `*` that is not a binary operator.
-pub(crate) fn reclaimable_request(request: &DynamicRequest) -> bool {
+/// cannot see, so a unit that may make one keeps its data. The direct path
+/// asks its function catalog (`tier0::direct::may_suspend`); the unit
+/// pipeline, which has none at hand, asks the text (`reclaimable_request`).
+fn reclaimable_kind(request: &DynamicRequest) -> bool {
     matches!(request.kind, DynamicKind::Function | DynamicKind::Eval | DynamicKind::DirectEval)
-        && !may_suspend(&request.parameters) && !may_suspend(&request.body)
+}
+
+/// Conservative by text: `async`, `await`, `yield`, or a `*` that is not a
+/// binary operator.
+pub(crate) fn reclaimable_request(request: &DynamicRequest) -> bool {
+    reclaimable_kind(request) && !may_suspend(&request.parameters) && !may_suspend(&request.body)
 }
 
 fn may_suspend(text: &str) -> bool {
-    if text.contains("async") || text.contains("await") || text.contains("yield") { return true; }
+    // One pass: eval sources can be large and this runs for each one.
     let bytes = text.as_bytes();
     let word = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$') || b >= 0x80;
-    bytes.iter().enumerate().any(|(at, &byte)| byte == b'*' && {
+    let star = |at: usize| {
         let end = bytes[..at].iter().rposition(|byte| !byte.is_ascii_whitespace()).map_or(0, |at| at + 1);
         let start = bytes[..end].iter().rposition(|&b| !word(b)).map_or(0, |at| at + 1);
         // After an operand, or the first `*` of `**`, it is not a
@@ -3386,6 +3392,12 @@ fn may_suspend(text: &str) -> bool {
             Some(_) if start < end => matches!(&bytes[start..end], b"function" | b"static"),
             Some(&b) => !matches!(b, b')' | b']' | b'"' | b'\'' | b'`' | b'*'),
         }
+    };
+    bytes.iter().enumerate().any(|(at, &byte)| match byte {
+        b'a' => bytes[at..].starts_with(b"async") || bytes[at..].starts_with(b"await"),
+        b'y' => bytes[at..].starts_with(b"yield"),
+        b'*' => star(at),
+        _ => false,
     })
 }
 
@@ -3910,6 +3922,7 @@ fn compile_direct_source(runtime: &Runtime, request: &DynamicRequest,
     // Decide before any source text is registered: a rejected eval keeps no
     // registry entry (a dropped hold would keep its text for the process).
     if !crate::tier0::direct::eval_eligible(&prepared, eval_code) { return Ok(None); }
+    let reclaimable = reclaimable_kind(request) && !relocatable && !crate::tier0::direct::may_suspend(&prepared);
     // Direct setup only places data and fixed-ABI recipes. It does not inspect
     // runtime IR, types, globals, or function-name counters. Keep canonical
     // runtime names shared, without cloning the native compiler's whole view.
@@ -3991,7 +4004,7 @@ fn compile_direct_source(runtime: &Runtime, request: &DynamicRequest,
     }).unwrap_or_default();
     Ok(Some(CompiledLazyUnit { unit: DynamicUnit { wasm, data, names, sources },
         dependencies, lazy_program: Some(program), lazy_sites, eval_root: (request.kind != DynamicKind::Script).then_some(emitted.root),
-        reclaimable: reclaimable_request(request) && !relocatable }))
+        reclaimable }))
 }
 
 /// The text a dynamic unit's functions report from `toString`: the source it
@@ -4432,7 +4445,7 @@ fn compile_dynamic_unit(
     // An eval root that runs as data, with no native function of its own,
     // links like a direct-path unit: its data may be reclaimed after release.
     let reclaimable = eval_root.is_some() && matches!(request.kind, DynamicKind::Eval | DynamicKind::DirectEval)
-        && reclaimable_request(request) && !relocatable;
+        && !relocatable && reclaimable_request(request);
     Ok(CompiledLazyUnit {unit:DynamicUnit {wasm,data,names,sources},dependencies,lazy_program,lazy_sites,eval_root,reclaimable})
 }
 
