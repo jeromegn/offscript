@@ -54,3 +54,10 @@ Effect: instruction counts are unchanged, and only cycles move.
   computed for the jump feeds the branch instead of being materialized and
   tested again. `FERROSCRIPT_BRANCH_PAST=0` turns it off. Design and
   measurements of both: docs/runtime-code-classes.md.
+- `src/isa/x64/inst.isle`, `value32_zeros_upper32`: an i32 `load`, `uload8`
+  or `uload16` (little-endian or native) counts as having zero upper bits,
+  so `uextend.i64` of it, the zero extension of a GC reference read from a
+  field before it indexes the heap, needs no `mov r32, r32`. Those loads lower
+  to `movl`/`movzbq`/`movzwq`, which write the whole register; integer
+  spills and moves are 64-bit. `FERROSCRIPT_LOAD_ZEROS_UPPER=0` turns it
+  off. In `ferroscript.patch`.

@@ -72,3 +72,45 @@
 +    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 +    *ON.get_or_init(|| std::env::var("FERROSCRIPT_SINK_LOAD_AMODE").as_deref() != Ok("0"))
 +}
+--- a/vendor/cranelift-codegen/src/isa/x64/inst.isle
++++ b/vendor/cranelift-codegen/src/isa/x64/inst.isle
+@@ -1640,7 +1640,25 @@
+ (rule (value32_zeros_upper32 (ishl _ _ _)) true)
+ (rule (value32_zeros_upper32 (ushr _ _ _)) true)
+ (rule (value32_zeros_upper32 (uload32 _ _ _ _)) true)
++;; Ferroscript: an i32 `load` lowers to `movl` (`load_sub64_x64_movzx`), and a
++;; `uload8`/`uload16` to `movzbq`/`movzwq`, all of which write the whole
++;; 64-bit register with zeros above the loaded bits. The rules hold only for
++;; little-endian (native) loads, the ones those lowerings cover; a big-endian
++;; load, a sign-extending load or a load reached through a block parameter
++;; does not match. A load that is also sunk into another instruction cannot be
++;; this value's input: sinking requires a single use, and here the value is
++;; put in a register. Spills and moves of an integer register are always
++;; 64-bit, so the zeros survive regalloc. `FERROSCRIPT_LOAD_ZEROS_UPPER=0`
++;; turns these three rules off.
++(rule 1 (value32_zeros_upper32 (load $I32 (little_or_native_endian _) _ _))
++      (ferroscript_load_zeros_upper))
++(rule 1 (value32_zeros_upper32 (uload8 $I32 (little_or_native_endian _) _ _))
++      (ferroscript_load_zeros_upper))
++(rule 1 (value32_zeros_upper32 (uload16 $I32 (little_or_native_endian _) _ _))
++      (ferroscript_load_zeros_upper))
+ (rule -1 (value32_zeros_upper32 _) false)
++(decl pure ferroscript_load_zeros_upper () bool)
++(extern constructor ferroscript_load_zeros_upper ferroscript_load_zeros_upper)
+ 
+ ;;;; Helpers for Working SSE tidbits ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+ 
+--- a/vendor/cranelift-codegen/src/isa/x64/lower/isle.rs
++++ b/vendor/cranelift-codegen/src/isa/x64/lower/isle.rs
+@@ -709,6 +709,11 @@ impl Context for IsleContext<'_, '_, MInst, X64Backend> {
+         XmmMem128::unwrap_new(RegMem::mem(self.sink_load(&load.0)))
+     }
+ 
++    fn ferroscript_load_zeros_upper(&mut self) -> bool {
++        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++        *ON.get_or_init(|| std::env::var("FERROSCRIPT_LOAD_ZEROS_UPPER").as_deref() != Ok("0"))
++    }
++
+     fn sink_load(&mut self, load: &SinkableLoad) -> SyntheticAmode {
+         self.lower_ctx.sink_inst(load.inst);
+         // Ferroscript: form the sunk load's address with the same rules as

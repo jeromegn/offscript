@@ -709,6 +709,11 @@ impl Context for IsleContext<'_, '_, MInst, X64Backend> {
         XmmMem128::unwrap_new(RegMem::mem(self.sink_load(&load.0)))
     }
 
+    fn ferroscript_load_zeros_upper(&mut self) -> bool {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| std::env::var("FERROSCRIPT_LOAD_ZEROS_UPPER").as_deref() != Ok("0"))
+    }
+
     fn sink_load(&mut self, load: &SinkableLoad) -> SyntheticAmode {
         self.lower_ctx.sink_inst(load.inst);
         // Ferroscript: form the sunk load's address with the same rules as
