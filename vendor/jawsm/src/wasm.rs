@@ -44122,52 +44122,104 @@ pub fn generate_module() -> WatModule {
             return 1;
         }
 
-        // After a run of `count` stores made `target`'s shape from
-        // `initial`: whether they were `count` adds of plain data properties
-        // that no prototype has other than as writable data (no setter or
-        // read-only property), with the chain watched. Returns the first prototype's watched
-        // identity for fs_ctor_install, or 0.
-        fn fs_ctor_proof(target: anyref, initial: Nullable<PropertyShape>, count: i32) -> i32 {
+        // fs_ctor_install where some stores were to own properties (so the
+        // object has some): `slots` gives each value's slot (fs_ctor_slots).
+        // Apart, so that the common case stays as small (the interpreter's
+        // runs only: fs_field_cache_install).
+        fn fs_ctor_install_at(target: anyref, initial: Nullable<PropertyShape>, final_shape: Nullable<PropertyShape>, prototype: i32, epoch: i32, values: PropertyValuesArray, slots: Nullable<I32Array>) -> i32 {
+            let current: Nullable<PropertyShape> = fs_ctor_shape(target);
+            if ref_test!(current, null) || ref_test!(initial, null) || ref_test!(slots, null) { return 0; }
+            if !((current as PropertyShape) == (initial as PropertyShape)) { return 0; }
+            if epoch != fs_watch_epoch { return 0; }
+            let object: Object = target as Object;
+            let first: anyref = object.own_prototype;
+            if !ref_test!(first, Object) { return 0; }
+            if ((first as Object).identity & (FS_MAP_WATCHED | FS_MAP_ID_MASK)) != prototype { return 0; }
+            let size: i32 = object.size;
+            let final_count: i32 = (final_shape as PropertyShape).count & 127;
+            let target_values: PropertyValuesArray = object.values;
+            if final_count != size {
+                target_values = [null; final_count];
+                array_copy(PropertyValuesArray, PropertyValuesArray, target_values, 0, object.values, 0, size);
+                object.values = target_values;
+            }
+            let positions: I32Array = slots as I32Array;
+            let index: i32 = 0;
+            let count: i32 = len!(values);
+            while index < count {
+                target_values[positions[index]] = values[index];
+                index += 1;
+            }
+            object.shape = final_shape;
+            object.size = final_count;
+            return 1;
+        }
+
+        // After a run of stores to the distinct names `keys` made `target`'s
+        // shape from `initial`: whether each was a store to an own property
+        // of `initial` (all plain writable data, as the shape has no
+        // attributes) or an add of a plain data property that no prototype
+        // has other than as writable data (no setter or read-only property),
+        // with the chain watched. Returns the first prototype's watched
+        // identity for fs_ctor_install, or 0. Also right for a run of field
+        // definitions, which do not look at the prototypes. Stores to own
+        // properties count when `overwrites` is 1 and the run also adds, or
+        // when it is 2: compiled code's own stores do those as cheaply (0),
+        // the interpreter's do short runs of them as cheaply (1).
+        fn fs_ctor_proof(target: anyref, initial: Nullable<PropertyShape>, keys: I32Array, overwrites: i32) -> i32 {
             if ref_test!(initial, null) || fs_watch_epoch <= 0 { return 0; }
             let current: Nullable<PropertyShape> = fs_ctor_shape(target);
             if ref_test!(current, null) { return 0; }
             let object: Object = target as Object;
             if !ref_test!((current as PropertyShape).attributes, null) { return 0; }
-            if ((current as PropertyShape).count & 127) != ((initial as PropertyShape).count & 127) + count { return 0; }
             if !ref_test!(object.own_prototype, Object) { return 0; }
-            let walk: Nullable<PropertyShape> = current;
+            let initial_count: i32 = (initial as PropertyShape).count & 127;
+            let count: i32 = len!(keys);
+            let added: i32 = 0;
             let step: i32 = 0;
-            let levels: i32 = 0;
             while step < count {
-                if ref_test!(walk, null) { return 0; }
-                let name: i32 = (walk as PropertyShape).key;
-                let level: anyref = object.own_prototype;
-                let depth: i32 = 0;
-                while !ref_test!(level, null) {
-                    if !ref_test!(level, Object) { return 0; }
-                    let held: Object = level as Object;
-                    if !ref_test!(held.value, null) { return 0; }
-                    // An inherited writable data property is shadowed by the
-                    // store, as OrdinarySet does; anything else stops.
-                    if !ref_test!(held.shape, null) {
-                        let slot: i32 = fs_compact_slot(held, name);
-                        if slot >= 0 && !ref_test!((held.shape as PropertyShape).attributes, null) {
-                            if (fs_shape_flags(held.shape as PropertyShape, slot) & 25) != PROPERTY_WRITABLE { return 0; }
+                let name: i32 = keys[step];
+                let own: i32 = fs_compact_slot(object, name);
+                if own < 0 { return 0; }
+                if own >= initial_count {
+                    added += 1;
+                    let level: anyref = object.own_prototype;
+                    let depth: i32 = 0;
+                    while !ref_test!(level, null) {
+                        if !ref_test!(level, Object) { return 0; }
+                        let held: Object = level as Object;
+                        if !ref_test!(held.value, null) { return 0; }
+                        // An inherited writable data property is shadowed by the
+                        // store, as OrdinarySet does; anything else stops.
+                        if !ref_test!(held.shape, null) {
+                            let slot: i32 = fs_compact_slot(held, name);
+                            if slot >= 0 && !ref_test!((held.shape as PropertyShape).attributes, null) {
+                                if (fs_shape_flags(held.shape as PropertyShape, slot) & 25) != PROPERTY_WRITABLE { return 0; }
+                            }
+                        } else {
+                            let index: i32 = fs_dictionary_index(held, name);
+                            if index >= 0 {
+                                let held_entries: PropertyEntriesArray = held.entries;
+                                let entry: Nullable<Property> = held_entries[index];
+                                if ref_test!(entry, null) { return 0; }
+                                if ((entry as Property).flags & (PROPERTY_WRITABLE | PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) != PROPERTY_WRITABLE { return 0; }
+                            }
                         }
-                    } else {
-                        let index: i32 = fs_dictionary_index(held, name);
-                        if index >= 0 {
-                            let held_entries: PropertyEntriesArray = held.entries;
-                            let entry: Nullable<Property> = held_entries[index];
-                            if ref_test!(entry, null) { return 0; }
-                            if ((entry as Property).flags & (PROPERTY_WRITABLE | PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) != PROPERTY_WRITABLE { return 0; }
-                        }
+                        depth += 1;
+                        if depth > 64 { return 0; }
+                        level = held.own_prototype;
                     }
-                    depth += 1;
-                    if depth > 64 { return 0; }
-                    level = held.own_prototype;
                 }
-                levels = depth;
+                step += 1;
+            }
+            if ((current as PropertyShape).count & 127) != initial_count + added { return 0; }
+            if added != count && overwrites == 0 { return 0; }
+            if added == 0 && overwrites != 2 { return 0; }
+            // The new shape extends the old one by the added names.
+            let walk: Nullable<PropertyShape> = current;
+            step = 0;
+            while step < added {
+                if ref_test!(walk, null) { return 0; }
                 walk = (walk as PropertyShape).parent;
                 step += 1;
             }
@@ -44178,15 +44230,120 @@ pub fn generate_module() -> WatModule {
             let first: i32 = 0;
             let level: anyref = object.own_prototype;
             let depth: i32 = 0;
-            while depth < levels {
+            while ref_test!(level, Object) {
                 let id: i32 = fs_watch_map(level as Object);
                 if id == 0 { return 0; }
                 if depth == 0 { first = id; }
                 level = (level as Object).own_prototype;
                 depth += 1;
+                if depth > 64 { return 0; }
             }
             if first == 0 { return 0; }
             return FS_MAP_WATCHED | first;
+        }
+
+        // After fs_ctor_proof: each key's slot, or null when they are the
+        // slots after `initial`'s in order (all adds).
+        fn fs_ctor_slots(target: anyref, initial: PropertyShape, keys: I32Array) -> Nullable<I32Array> {
+            let object: Object = target as Object;
+            let initial_count: i32 = initial.count & 127;
+            let count: i32 = len!(keys);
+            let slots: I32Array = [0; count];
+            let in_order: i32 = 1;
+            let step: i32 = 0;
+            while step < count {
+                let slot: i32 = fs_compact_slot(object, keys[step]);
+                slots[step] = slot;
+                if slot != initial_count + step { in_order = 0; }
+                step += 1;
+            }
+            if in_order { return null; }
+            return slots;
+        }
+
+        // The interpreter's field runs (src/tier0.rs field_run_begin) keep
+        // the same cache as a unit's globals in one of these, numbered in a
+        // word of the run's bytecode (0 until the run first executes, then
+        // the index + 1); the next word is the state, which the interpreter
+        // reads inline (0 to record, 1 recorded, 2 recorded with slots, -1
+        // given up).
+        struct FieldRunCache {
+            initial: mut Nullable<PropertyShape>,
+            final_shape: mut Nullable<PropertyShape>,
+            slots: mut Nullable<I32Array>,
+            prototype: mut i32,
+            epoch: mut i32,
+            misses: mut i32,
+        }
+        static mut fs_field_caches: Nullable<AnyrefArray> = null;
+        static mut fs_field_cache_count: i32 = 0;
+
+        fn fs_field_cache(cell: i32) -> FieldRunCache {
+            let index: i32 = memory::<i32>[cell];
+            if index > 0 {
+                let existing: AnyrefArray = fs_field_caches as AnyrefArray;
+                return existing[index - 1] as FieldRunCache;
+            }
+            if ref_test!(fs_field_caches, null) { fs_field_caches = [null; 16]; }
+            let caches: AnyrefArray = fs_field_caches as AnyrefArray;
+            if fs_field_cache_count == len!(caches) {
+                let grown: AnyrefArray = [null; fs_field_cache_count * 2];
+                array_copy(AnyrefArray, AnyrefArray, grown, 0, caches, 0, fs_field_cache_count);
+                fs_field_caches = grown;
+                caches = grown;
+            }
+            let cache: FieldRunCache = FieldRunCache { initial: null, final_shape: null, slots: null, prototype: 0, epoch: 0, misses: 0 };
+            caches[fs_field_cache_count] = cache;
+            fs_field_cache_count += 1;
+            memory::<i32>[cell] = fs_field_cache_count;
+            return cache;
+        }
+
+        // fs_ctor_install with the run's cache; sixteen misses give up.
+        fn fs_field_cache_install(target: anyref, cell: i32, values: PropertyValuesArray) -> i32 {
+            let cache: FieldRunCache = fs_field_cache(cell);
+            if fs_ctor_install(target, cache.initial, cache.final_shape, cache.prototype, cache.epoch, values) { return 1; }
+            cache.misses = cache.misses + 1;
+            if cache.misses > 16 { memory::<i32>[cell + 4] = -1; }
+            return 0;
+        }
+
+        // The same for a run with stores to own properties (state 2).
+        fn fs_field_cache_install_at(target: anyref, cell: i32, values: PropertyValuesArray) -> i32 {
+            let cache: FieldRunCache = fs_field_cache(cell);
+            if fs_ctor_install_at(target, cache.initial, cache.final_shape, cache.prototype, cache.epoch, values, cache.slots) { return 1; }
+            cache.misses = cache.misses + 1;
+            if cache.misses > 16 { memory::<i32>[cell + 4] = -1; }
+            return 0;
+        }
+
+        // After the run's stores, the first time: record the cache, or give
+        // up. The run's `count` names are the words at `names`.
+        fn fs_field_cache_record(target: anyref, cell: i32, before: anyref, names: i32, count: i32) {
+            if memory::<i32>[cell + 4] != 0 { return; }
+            let cache: FieldRunCache = fs_field_cache(cell);
+            let initial: Nullable<PropertyShape> = null;
+            if ref_test!(before, PropertyShape) { initial = before as PropertyShape; }
+            let keys: I32Array = [0; count];
+            let step: i32 = 0;
+            while step < count {
+                keys[step] = memory::<i32>[names + step * 4];
+                step += 1;
+            }
+            // Runs of only stores to own properties need three: the
+            // interpreter's own stores are about 90 instructions each (b3
+            // rows), a run's install 270 (tests/js richards' one-store
+            // `this.link = null` run: +0.38% as a run).
+            let overwrites: i32 = 1;
+            if count >= 3 { overwrites = 2; }
+            let word: i32 = fs_ctor_proof(target, initial, keys, overwrites);
+            if word == 0 { memory::<i32>[cell + 4] = -1; return; }
+            cache.initial = initial;
+            cache.slots = fs_ctor_slots(target, initial as PropertyShape, keys);
+            cache.final_shape = fs_ctor_shape(target);
+            cache.prototype = word;
+            cache.epoch = fs_watch_epoch;
+            if ref_test!(cache.slots, null) { memory::<i32>[cell + 4] = 1; } else { memory::<i32>[cell + 4] = 2; }
         }
     };
     add_decimal_table(&mut module);
