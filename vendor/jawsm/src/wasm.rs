@@ -625,6 +625,34 @@ pub fn generate_module() -> WatModule {
             length: i32,
             sentinel: anyref,
         }
+        // The data of a buffer over memory that another module owns, such as
+        // a WebAssembly.Memory in a browser (docs/typedarray-storage.md):
+        // `length` bytes that only these functions reach. The embedding host
+        // supplies them (embedding::ExternalMemory); a program cannot make
+        // one. Offsets are within the memory, addresses within the runtime's
+        // own linear memory. Only the general storage helpers know this
+        // kind, so the element fast paths of the other kinds do not test it.
+        type ExternalLoad = fn(i32, i32) -> i64;
+        type ExternalStore = fn(i32, i32, i64);
+        type ExternalRange = fn(i32, i32, i32);
+        type ExternalArray = fn(ArrayBufferBytes, i32, i32, i32);
+        struct ExternalBytes {
+            length: i32,
+            // The little-endian bits of a 1-, 2-, 4- or 8-byte element.
+            load: ExternalLoad,
+            store: ExternalStore,
+            // (address, offset, count): to the runtime's memory, and
+            // (offset, address, count): from it.
+            copy_out: ExternalRange,
+            copy_in: ExternalRange,
+            // (target offset, source offset, count), as memmove, and
+            // (offset, byte, count).
+            shift: ExternalRange,
+            fill: ExternalRange,
+            // (bytes, index, offset, count): to a GC byte array, and from one.
+            read: ExternalArray,
+            write: ExternalArray,
+        }
         // Wasm GC canonicalizes structurally identical types. Bit 3 of the
         // shared flags field distinguishes DataView from byte-array records
         // without increasing either view's allocation size.
@@ -10952,6 +10980,88 @@ pub fn generate_module() -> WatModule {
             record.storage = fs_empty_binary_bytes;
             record.detached = 1;
         }
+        // An ArrayBuffer of `length` bytes over memory another module owns,
+        // for the embedding host. The host keeps `length` within that memory
+        // for as long as the buffer is attached.
+        fn fs_external_buffer(length: i32, load: ExternalLoad, store: ExternalStore, copy_out: ExternalRange, copy_in: ExternalRange, shift: ExternalRange, fill: ExternalRange, read: ExternalArray, write: ExternalArray) -> anyref {
+            let buffer: Object = create_object();
+            buffer.own_prototype = global_arraybuffer_prototype;
+            buffer.value = ArrayBufferRecord {
+                storage: ExternalBytes { length: length, load: load, store: store, copy_out: copy_out, copy_in: copy_in, shift: shift, fill: fill, read: read, write: write },
+                max_byte_length: length, resizable: 0, detached: 0 };
+            return buffer;
+        }
+        // Detach such a buffer, as when its memory grows. Returns whether
+        // `value` was one; programs cannot detach or transfer them.
+        fn fs_external_detach(value: anyref) -> i32 {
+            if !ref_test!(value, Object) { return 0; }
+            let record: anyref = (value as Object).value;
+            if !ref_test!(record, ArrayBufferRecord) { return 0; }
+            if !ref_test!((record as ArrayBufferRecord).storage, ExternalBytes) { return 0; }
+            fs_arraybuffer_detach(record as ArrayBufferRecord);
+            return 1;
+        }
+        fn fs_external_load(storage: ExternalBytes, offset: i32, size: i32) -> i64 {
+            let load: ExternalLoad = storage.load;
+            return load(offset, size);
+        }
+        fn fs_external_store(storage: ExternalBytes, offset: i32, size: i32, bits: i64) {
+            let store: ExternalStore = storage.store;
+            store(offset, size, bits);
+        }
+        // Copy `count` bytes between external storage and any byte storage.
+        // Returns 0 when the other storage holds wide elements.
+        fn fs_external_copy(target: anyref, target_offset: i32, source: anyref, source_offset: i32, count: i32) -> i32 {
+            if ref_test!(source, ExternalBytes) {
+                let from: ExternalBytes = source as ExternalBytes;
+                if ref_test!(target, ExternalBytes) {
+                    if from == (target as ExternalBytes) {
+                        let shift: ExternalRange = from.shift;
+                        shift(target_offset, source_offset, count);
+                        return 1;
+                    }
+                    // Two memories: through a GC array, as nothing addresses both.
+                    let between: ArrayBufferBytes = [0; count];
+                    let read_between: ExternalArray = from.read;
+                    read_between(between, 0, source_offset, count);
+                    let write_between: ExternalArray = (target as ExternalBytes).write;
+                    write_between(between, 0, target_offset, count);
+                    return 1;
+                }
+                if ref_test!(target, LinearBytes) {
+                    let copy_out: ExternalRange = from.copy_out;
+                    copy_out((target as LinearBytes).address + target_offset, source_offset, count);
+                    return 1;
+                }
+                if ref_test!(target, ArrayBufferBytes) {
+                    let read: ExternalArray = from.read;
+                    read(target as ArrayBufferBytes, target_offset, source_offset, count);
+                    return 1;
+                }
+                return 0;
+            }
+            let to: ExternalBytes = target as ExternalBytes;
+            if ref_test!(source, LinearBytes) {
+                let copy_in: ExternalRange = to.copy_in;
+                copy_in(target_offset, (source as LinearBytes).address + source_offset, count);
+                return 1;
+            }
+            if ref_test!(source, ArrayBufferBytes) {
+                let write: ExternalArray = to.write;
+                write(source as ArrayBufferBytes, source_offset, target_offset, count);
+                return 1;
+            }
+            return 0;
+        }
+        // After an operation wrote the bytes that fs_buffer_bytes returned:
+        // external storage is never replaced, so the bytes were a copy.
+        fn fs_buffer_commit(record: ArrayBufferRecord, bytes: ArrayBufferBytes) {
+            let storage: anyref = record.storage;
+            if ref_test!(storage, ExternalBytes) {
+                let write: ExternalArray = (storage as ExternalBytes).write;
+                write(bytes, 0, 0, len!(bytes));
+            }
+        }
 
         fn fs_arraybuffer_copy_index(value: anyref) -> i32 {
             if !ref_test!(value, Number) {
@@ -10989,7 +11099,7 @@ pub fn generate_module() -> WatModule {
             // Copying out of wide storage leaves the source's representation
             // alone; the target (normally a new ArrayBuffer) takes bytes.
             let target_storage: anyref = target.storage;
-            if !ref_test!(target_storage, LinearBytes) { target_storage = fs_buffer_bytes(target); }
+            if !ref_test!(target_storage, LinearBytes) && !ref_test!(target_storage, ExternalBytes) { target_storage = fs_buffer_bytes(target); }
             fs_storage_copy_bytes(target_storage, target_start, source.storage, source_start, count);
             return null;
         }
@@ -11107,6 +11217,8 @@ pub fn generate_module() -> WatModule {
             let source_length: i32 = fs_buffer_byte_length(source);
             let copy_length: i32 = source_length;
             if new_length < copy_length { copy_length = new_length; }
+            // Only the host that supplied another module's memory detaches it.
+            if ref_test!(source.storage, ExternalBytes) { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("ArrayBuffer cannot be transferred"))); }
             let target_storage: anyref = fs_empty_binary_bytes;
             if new_length == source_length {
                 // The source is detached immediately below, so an exact-size
@@ -11241,6 +11353,7 @@ pub fn generate_module() -> WatModule {
                 throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid DataView access"))); }
             let storage: anyref = buffer.storage;
             if ref_test!(storage, LinearBytes) { return fs_linear_load((storage as LinearBytes).address + view.byte_offset + index, 1) as i32; }
+            if ref_test!(storage, ExternalBytes) { return fs_external_load(storage as ExternalBytes, view.byte_offset + index, 1) as i32; }
             let bytes: ArrayBufferBytes = fs_buffer_bytes(buffer);
             return bytes[view.byte_offset + index] as i32;
         }
@@ -11282,6 +11395,7 @@ pub fn generate_module() -> WatModule {
                 throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid DataView access"))); }
             let storage: anyref = buffer.storage;
             if ref_test!(storage, LinearBytes) { fs_linear_store((storage as LinearBytes).address + view.byte_offset + index, 1, number as i64); return null; }
+            if ref_test!(storage, ExternalBytes) { fs_external_store(storage as ExternalBytes, view.byte_offset + index, 1, number as i64); return null; }
             let bytes: ArrayBufferBytes = fs_buffer_bytes(buffer);
             bytes[view.byte_offset + index] = number;
             return null;
@@ -11398,6 +11512,15 @@ pub fn generate_module() -> WatModule {
                 }
                 return result;
             }
+            if ref_test!(storage, ExternalBytes) {
+                while i < width {
+                    let external_source: i32 = i;
+                    if little { external_source = width - i - 1; }
+                    result = (result << (8 as i64)) | fs_external_load(storage as ExternalBytes, start + external_source, 1);
+                    i += 1;
+                }
+                return result;
+            }
             let bytes: ArrayBufferBytes = fs_buffer_bytes(buffer);
             while i < width {
                 let source: i32 = i;
@@ -11487,6 +11610,15 @@ pub fn generate_module() -> WatModule {
                     let shift: i32 = (width - i - 1) * 8;
                     if little { shift = i * 8; }
                     fs_linear_store(address + i, 1, bits >> (shift as i64));
+                    i += 1;
+                }
+                return;
+            }
+            if ref_test!(storage, ExternalBytes) {
+                while i < width {
+                    let external_shift: i32 = (width - i - 1) * 8;
+                    if little { external_shift = i * 8; }
+                    fs_external_store(storage as ExternalBytes, start + i, 1, bits >> (external_shift as i64));
                     i += 1;
                 }
                 return;
@@ -11953,6 +12085,7 @@ pub fn generate_module() -> WatModule {
             let target_bytes: ArrayBufferBytes = fs_buffer_bytes(buffer);
             if decoded.written != 0 {
                 array_copy(ArrayBufferBytes, ArrayBufferBytes, target_bytes, target.byte_offset, decoded.bytes, 0, decoded.written);
+                fs_buffer_commit(buffer, target_bytes);
             }
             if decoded.error != 0 { throw!(JSException, create_error(data!("SyntaxError"), create_string_from_array("Invalid base64 input"))); }
             let result: Object = create_object();
@@ -12155,11 +12288,13 @@ pub fn generate_module() -> WatModule {
             while written < capacity {
                 let value: i32 = fs_uint8array_hex_byte(text, written * 2);
                 if value < 0 {
+                    fs_buffer_commit(buffer, bytes);
                     throw!(JSException, create_error(data!("SyntaxError"), create_string_from_array("Invalid hexadecimal input")));
                 }
                 bytes[target.byte_offset + written] = value;
                 written += 1;
             }
+            fs_buffer_commit(buffer, bytes);
             let result: Object = create_object();
             set_property(result, data!("read"), create_property(new_number((written * 2) as f64)));
             set_property(result, data!("written"), create_property(new_number(written as f64)));
@@ -12474,6 +12609,9 @@ pub fn generate_module() -> WatModule {
                 fs_linear_copy((target as LinearBytes).address + target_offset, (source as LinearBytes).address + source_offset, count);
                 return;
             }
+            if ref_test!(target, ExternalBytes) || ref_test!(source, ExternalBytes) {
+                if fs_external_copy(target, target_offset, source, source_offset, count) != 0 { return; }
+            }
             // Different storages: no overlap.
             let i: i32 = 0;
             while i < count {
@@ -12506,6 +12644,13 @@ pub fn generate_module() -> WatModule {
             let storage: anyref = record.storage;
             let bytes: ArrayBufferBytes = [0; fs_buffer_byte_length(record)];
             let i: i32 = 0;
+            if ref_test!(storage, ExternalBytes) {
+                // Another module's memory stays the storage: these bytes are
+                // a copy, and an operation that writes them commits them
+                // (fs_buffer_commit).
+                fs_storage_copy_bytes(bytes, 0, storage, 0, len!(bytes));
+                return bytes;
+            }
             if ref_test!(storage, LinearBytes) {
                 // Operations without a linear path (DataView over shared
                 // memory, base64 and hex, host copies) take bytes; the
@@ -12563,6 +12708,7 @@ pub fn generate_module() -> WatModule {
             let size: i32 = fs_uint8array_element_size(view);
             if size == 8 { if ref_test!(storage, I64Array) { return storage; } }
             if size == 4 { if ref_test!(storage, I32Array) { return storage; } }
+            if ref_test!(storage, ExternalBytes) { return storage; }
             return fs_buffer_materialize(record);
         }
         // The little-endian bits of the `size`-byte element at byte `offset`,
@@ -12574,6 +12720,7 @@ pub fn generate_module() -> WatModule {
                 if ref_test!(storage, I32Array) { let quads: I32Array = storage as I32Array; let low: i64 = 4294967295 as i64; return (quads[offset >> 2] as i64) & low; }
             }
             if ref_test!(storage, LinearBytes) { return fs_linear_load((storage as LinearBytes).address + offset, size); }
+            if ref_test!(storage, ExternalBytes) { return fs_external_load(storage as ExternalBytes, offset, size); }
             let bytes: ArrayBufferBytes = storage as ArrayBufferBytes;
             let value: i64 = bytes[offset] as i64;
             if size >= 2 { value = value | ((bytes[offset + 1] as i64) << (8 as i64)); }
@@ -12600,6 +12747,7 @@ pub fn generate_module() -> WatModule {
                 return (quads[offset >> 2] >> ((offset & 3) * 8)) & 255;
             }
             if ref_test!(storage, LinearBytes) { return fs_linear_load((storage as LinearBytes).address + offset, 1) as i32; }
+            if ref_test!(storage, ExternalBytes) { return fs_external_load(storage as ExternalBytes, offset, 1) as i32; }
             let bytes: ArrayBufferBytes = storage as ArrayBufferBytes;
             return bytes[offset];
         }
@@ -12610,6 +12758,7 @@ pub fn generate_module() -> WatModule {
                 if ref_test!(storage, I32Array) { let quads: I32Array = storage as I32Array; quads[offset >> 2] = bits as i32; return; }
             }
             if ref_test!(storage, LinearBytes) { fs_linear_store((storage as LinearBytes).address + offset, size, bits); return; }
+            if ref_test!(storage, ExternalBytes) { fs_external_store(storage as ExternalBytes, offset, size, bits); return; }
             let bytes: ArrayBufferBytes = storage as ArrayBufferBytes;
             bytes[offset] = bits as i32;
             if size >= 2 { bytes[offset + 1] = (bits >> (8 as i64)) as i32; }
@@ -12643,6 +12792,9 @@ pub fn generate_module() -> WatModule {
             if ref_test!(target, LinearBytes) && ref_test!(source, LinearBytes) {
                 fs_linear_copy((target as LinearBytes).address + target_offset, (source as LinearBytes).address + source_offset, byte_count);
                 return;
+            }
+            if ref_test!(target, ExternalBytes) || ref_test!(source, ExternalBytes) {
+                if fs_external_copy(target, target_offset, source, source_offset, byte_count) != 0 { return; }
             }
             // Different storage kinds are different arrays: no overlap.
             let i: i32 = 0;
@@ -14407,6 +14559,15 @@ pub fn generate_module() -> WatModule {
                 array_fill(I32Array, storage as I32Array, (view.byte_offset >> 2) + start_index, fill_bits as i32, count);
             } else if element_size == 1 && ref_test!(storage, LinearBytes) {
                 fs_linear_fill((storage as LinearBytes).address + view.byte_offset + start_index, fill_bits as i32, count);
+            } else if element_size == 1 && ref_test!(storage, ExternalBytes) {
+                let external_fill: ExternalRange = (storage as ExternalBytes).fill;
+                external_fill(view.byte_offset + start_index, fill_bits as i32, count);
+            } else if ref_test!(storage, ExternalBytes) {
+                let external_index: i32 = start_index;
+                while external_index < final_index {
+                    fs_external_store(storage as ExternalBytes, view.byte_offset + external_index * element_size, element_size, fill_bits);
+                    external_index += 1;
+                }
             } else if element_size == 1 {
                 array_fill(ArrayBufferBytes, storage as ArrayBufferBytes, view.byte_offset + start_index, fill_bits as i32, count);
             } else {
@@ -44731,7 +44892,10 @@ pub fn generate_module() -> WatModule {
                 } else if target_shared {
                     fs_shared_copy(1, fs_buffer_bytes(fs_arraybuffer_record(source.buffer)), source.byte_offset, fs_shared_address(target, offset), byte_count);
                 } else {
-                    fs_shared_copy(0, fs_buffer_bytes(fs_arraybuffer_record(target.buffer)), target.byte_offset + offset * size, fs_shared_address(source, 0), byte_count);
+                    let set_record: ArrayBufferRecord = fs_arraybuffer_record(target.buffer);
+                    let set_bytes: ArrayBufferBytes = fs_buffer_bytes(set_record);
+                    fs_shared_copy(0, set_bytes, target.byte_offset + offset * size, fs_shared_address(source, 0), byte_count);
+                    fs_buffer_commit(set_record, set_bytes);
                 }
                 return;
             }
@@ -44760,7 +44924,10 @@ pub fn generate_module() -> WatModule {
                 if source_shared && fs_is_shared_buffer(target.buffer) {
                     while i < count { fs_shared_store_bits(target, i, fs_shared_load_bits(source, begin + i)); i += 1; }
                 } else if source_shared {
-                    fs_shared_copy(0, fs_buffer_bytes(fs_arraybuffer_record(target.buffer)), target.byte_offset, fs_shared_address(source, begin), byte_count);
+                    let slice_record: ArrayBufferRecord = fs_arraybuffer_record(target.buffer);
+                    let slice_bytes: ArrayBufferBytes = fs_buffer_bytes(slice_record);
+                    fs_shared_copy(0, slice_bytes, target.byte_offset, fs_shared_address(source, begin), byte_count);
+                    fs_buffer_commit(slice_record, slice_bytes);
                 } else {
                     fs_shared_copy(1, fs_buffer_bytes(fs_arraybuffer_record(source.buffer)), source.byte_offset + begin * fs_uint8array_element_size(source), fs_shared_address(target, 0), byte_count);
                 }

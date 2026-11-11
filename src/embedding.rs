@@ -304,6 +304,8 @@ pub fn link_page<T: Host>(linker: &mut wasmtime::Linker<T>) -> wasmtime::Result<
 }
 pub use crate::dynamic::{compile_lazy_script_snapshot_layout, compile_lazy_script_unit, compile_lazy_script_snapshot, snapshot_lazy_script_unit,
     snapshot_independent_lazy_script_unit, link_lazy_script_unit, LazyScriptUnit, LazyScriptSnapshot};
+/// ArrayBuffers over another module's memory, for a host's `WebAssembly.Memory`.
+pub use crate::external_buffers::{ExternalMemory, detach_external_buffer};
 pub use crate::dynamic::{enable as enable_dynamic, compile_script_unit, snapshot_script_unit, snapshot_independent_script_unit, compile_script_snapshot, link_script_unit, ScriptUnit, ScriptSnapshot, ScriptCacheIdentity};
 
 #[cfg(test)]
