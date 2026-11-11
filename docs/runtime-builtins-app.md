@@ -1335,3 +1335,57 @@ What remains on these rows is fixed cost per call. The arguments vector
 `fs_array_species_is_default` looks up `constructor` and `@@species` on
 every call. For a Set source, `Array.from` also has to look up `@@iterator`
 and `next` and create the iterator object.
+
+## Round 12: strings
+
+- `encodeURI`, `encodeURIComponent`, `decodeURI` and `decodeURIComponent`
+  run in Wasm (`fs_uri_encode`, `fs_uri_decode`). Each counts its output,
+  then writes it into storage of the exact size. Input with nothing to
+  change is returned as is. src/ecmascript/uri.js now only converts the
+  argument.
+- `toUpperCase` and `toLowerCase` of strings outside the one-byte fast path
+  use the Unicode 17 tables from Wasm (`fs_string_case_general`), including
+  Final_Sigma and multi-unit expansions. The table lookups are generated in
+  src/ecmascript/strings.rs. The runtime declares stubs of them, and
+  `raw()` now replaces a stub's body instead of adding a second function.
+- ToNumber of a String tries `fs_string_number_fast` first. It accepts an
+  optional sign, at most 15 significant digits with an optional point, and
+  an optional exponent of up to three digits, with a power-of-ten scale
+  within ±22. That integer times or divided by an exact power of ten is
+  correctly rounded. Anything else takes StringToNumber.
+- A template whose first part is a String of at least 64 units, longer than
+  the rest, appends the rest with `fs_string_concat`. It appends into the
+  owner's spare capacity, so an accumulation copies O(n) units in all
+  instead of the whole text every time.
+- `fs_text_scan` (used by indexOf, includes and split) loops over absolute
+  indices.
+
+### Long-string indexOf
+
+A 10,000-unit scan costs 17 instructions per unit (191k before this round,
+171k after). V8 jitless takes 922 instructions, because it uses a
+vectorized memchr. The loop is one `array.get_u` per unit, and Wasmtime
+lowers each of those to:
+
+- the loop bound: `cmp`, `jg`;
+- the array bounds check, which reloads the length from the object
+  (`cmp 0xc(%rdi)`, `jae`);
+- a GC-heap check that the 64-bit address of the element fits the 32-bit
+  heap (`lea`, `shr $32`, `test`, `jne`);
+- the load itself: `lea`, `movzbl`, `cmp`, `je`;
+- the increment and moves.
+
+Wasm GC has no wider load from an i8 array and no bulk search, so the DSL
+cannot do better than one element per access. Closing the gap needs
+Wasmtime or Cranelift work:
+
+1. Drop the GC-heap address check once the array bounds check has passed.
+   An in-bounds element lies inside its object, which lies inside the heap.
+   This is about 4 instructions per access on every GC array access, not
+   only here.
+2. Hoist the length load out of loops over an unchanged array.
+3. Add a builtin libcall that runs memchr (or a SIMD search) over an i8 or
+   i16 GC array range, for `fs_text_scan` and `fs_string_contains_at`.
+
+(1) and (2) would bring this row to about 9 instructions per unit. Only (3)
+gets near V8.

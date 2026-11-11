@@ -4734,8 +4734,7 @@ pub fn generate_module() -> WatModule {
             if !ref_test!(input, String) && !ref_test!(input, StaticString) { input = ToString(this); }
             let mapped: anyref = fs_string_case_fast(input, upper);
             if !ref_test!(mapped, null) { return mapped; }
-            let entries: EntriesArray = scope.entries;
-            return fs_call_explicit(entries[0] as Function, input, create_arguments_0(), null);
+            return fs_string_case_general(input, upper);
         }
 
         fn Array_indexOf(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
@@ -14752,15 +14751,85 @@ pub fn generate_module() -> WatModule {
             }
 
             if ref_test!(target, StaticString) {
+                let literal_number: anyref = fs_string_number_fast(target);
+                if !ref_test!(literal_number, null) { return literal_number as Number; }
                 str = convert_static_string_to_string(target as StaticString);
                 return StringToNumber(str);
             }
 
             if ref_test!(target, String) {
+                let text_number: anyref = fs_string_number_fast(target);
+                if !ref_test!(text_number, null) { return text_number as Number; }
                 return StringToNumber(target as String);
             }
 
             return ToNumber(ToPrimitive(target, TO_PRIMITIVE_NUMBER));
+        }
+
+        // StringToNumber of a short plain decimal: an optional sign, at most
+        // 15 significant digits with an optional point, and an optional
+        // exponent, with nothing else. The digits make an exact integer and
+        // the power of ten is exact, so one multiplication or division gives
+        // the correctly rounded value. Null for anything else.
+        fn fs_string_number_fast(text: anyref) -> anyref {
+            let length: i32 = fs_regex_string_length(text);
+            if length == 0 || length > 24 { return null; }
+            let i: i32 = 0;
+            let negative: i32 = 0;
+            let first: i32 = fs_regex_string_code(text, 0);
+            if first == 45 { negative = 1; i = 1; } else if first == 43 { i = 1; }
+            let mantissa: i64 = 0 as i64;
+            let digits: i32 = 0;
+            let fraction: i32 = 0;
+            let point: i32 = 0;
+            let code: i32 = 0;
+            while i < length {
+                code = fs_regex_string_code(text, i);
+                if code >= 48 && code <= 57 {
+                    if digits > 0 || code != 48 { digits += 1; }
+                    if digits > 15 { return null; }
+                    mantissa = mantissa * (10 as i64) + ((code - 48) as i64);
+                    if point { fraction += 1; }
+                } else if code == 46 && !point {
+                    point = 1;
+                } else {
+                    break;
+                }
+                i += 1;
+            }
+            // At least one digit before the exponent.
+            let mantissa_end: i32 = i;
+            let start: i32 = negative;
+            if first == 43 { start = 1; }
+            if mantissa_end - start - point <= 0 { return null; }
+            let exponent: i32 = 0;
+            if i < length {
+                if code != 101 && code != 69 { return null; }
+                i += 1;
+                let exponent_negative: i32 = 0;
+                if i < length {
+                    let exponent_sign: i32 = fs_regex_string_code(text, i);
+                    if exponent_sign == 45 { exponent_negative = 1; i += 1; } else if exponent_sign == 43 { i += 1; }
+                }
+                if i >= length || length - i > 3 { return null; }
+                while i < length {
+                    let exponent_digit: i32 = fs_regex_string_code(text, i);
+                    if exponent_digit < 48 || exponent_digit > 57 { return null; }
+                    exponent = exponent * 10 + (exponent_digit - 48);
+                    i += 1;
+                }
+                if exponent_negative { exponent = 0 - exponent; }
+            }
+            let scale: i32 = exponent - fraction;
+            if scale > 22 || scale < -22 { return null; }
+            let value: f64 = mantissa as f64;
+            let power: f64 = 1.0;
+            let steps: i32 = scale;
+            if steps < 0 { steps = 0 - steps; }
+            while steps > 0 { power = power * 10.0; steps -= 1; }
+            if scale >= 0 { value = value * power; } else { value = value / power; }
+            if negative { value = value * (-1 as f64); }
+            return new_number(value);
         }
 
         // ToInt32 truncates modulo 2^32, including NaN, infinities, and values
@@ -21492,21 +21561,343 @@ pub fn generate_module() -> WatModule {
             let string: String = text as String;
             let data: anyref = fs_string_flat(string);
             let from: i32 = string.info & 536870911;
+            // Absolute indices: the loop body is the element's load and its
+            // checks, with nothing recomputed per unit.
+            let at: i32 = from + i;
+            let stop: i32 = from + last;
             if ref_test!(data, StringBytes) {
                 if code >= 256 { return -1; }
                 let bytes: StringBytes = data as StringBytes;
-                while i <= last {
-                    if bytes[from + i] == code { return i; }
-                    i += 1;
+                while at <= stop {
+                    if bytes[at] == code { return at - from; }
+                    at += 1;
                 }
                 return -1;
             }
             let chars: StringChars = data as StringChars;
-            while i <= last {
-                if chars[from + i] == code { return i; }
-                i += 1;
+            while at <= stop {
+                if chars[at] == code { return at - from; }
+                at += 1;
             }
             return -1;
+        }
+
+        // The Unicode 17 case tables' lookups. These bodies are stubs; the
+        // generated ones (src/ecmascript/strings.rs) replace them.
+        fn fs_unicode_uppercase_scalar(source: i32) -> i32 { return source; }
+        fn fs_unicode_lowercase_scalar(source: i32) -> i32 { return source; }
+        fn fs_unicode_uppercase_expansion_length(entry: i32) -> i32 { return 0; }
+        fn fs_unicode_lowercase_expansion_length(entry: i32) -> i32 { return 0; }
+        fn fs_unicode_uppercase_expansion_value(entry: i32, index: i32) -> i32 { return 0; }
+        fn fs_unicode_lowercase_expansion_value(entry: i32, index: i32) -> i32 { return 0; }
+        fn fs_unicode_is_cased(point: i32) -> i32 { return 0; }
+        fn fs_unicode_is_case_ignorable(point: i32) -> i32 { return 0; }
+
+        // The code point starting at `index` (a lone surrogate is its unit).
+        fn fs_case_point_after(input: anyref, index: i32, length: i32) -> i32 {
+            let first: i32 = fs_regex_string_code(input, index);
+            if first >= 55296 && first <= 56319 && index + 1 < length {
+                let low: i32 = fs_regex_string_code(input, index + 1);
+                if low >= 56320 && low <= 57343 { return 65536 + ((first - 55296) << 10) + (low - 56320); }
+            }
+            return first;
+        }
+
+        // The code point ending just before `index`.
+        fn fs_case_point_before(input: anyref, index: i32) -> i32 {
+            let last: i32 = fs_regex_string_code(input, index - 1);
+            if last >= 56320 && last <= 57343 && index > 1 {
+                let high: i32 = fs_regex_string_code(input, index - 2);
+                if high >= 55296 && high <= 56319 { return 65536 + ((high - 55296) << 10) + (last - 56320); }
+            }
+            return last;
+        }
+
+        // Final_Sigma for the capital sigma at `index`: a cased letter before
+        // it and none after, skipping case-ignorable points both ways.
+        fn fs_case_final_sigma(input: anyref, index: i32, length: i32) -> i32 {
+            let cursor: i32 = index;
+            let preceded: i32 = 0;
+            while cursor > 0 && !preceded {
+                let before: i32 = fs_case_point_before(input, cursor);
+                if fs_unicode_is_case_ignorable(before) {
+                    if before > 65535 { cursor -= 2; } else { cursor -= 1; }
+                } else {
+                    if !fs_unicode_is_cased(before) { return 0; }
+                    preceded = 1;
+                }
+            }
+            if !preceded { return 0; }
+            cursor = index + 1;
+            while cursor < length {
+                let after: i32 = fs_case_point_after(input, cursor, length);
+                if !fs_unicode_is_case_ignorable(after) { return !fs_unicode_is_cased(after); }
+                if after > 65535 { cursor += 2; } else { cursor += 1; }
+            }
+            return 1;
+        }
+
+        // Stores `point` as one or two units at `at` when `out` is not null;
+        // returns the index after them.
+        fn fs_case_put(out: anyref, at: i32, point: i32) -> i32 {
+            if point < 65536 {
+                if !ref_test!(out, null) { fs_units_set(out, at, point); }
+                return at + 1;
+            }
+            if !ref_test!(out, null) {
+                let offset: i32 = point - 65536;
+                fs_units_set(out, at, 55296 + (offset >> 10));
+                fs_units_set(out, at + 1, 56320 + (offset & 1023));
+            }
+            return at + 2;
+        }
+
+        // One pass of the default case mapping. With `out` null it returns
+        // the output length, plus (largest unit << 32), plus 1 << 60 when a
+        // point changes; otherwise it writes the units into `out`.
+        fn fs_case_pass(input: anyref, upper: i32, out: anyref) -> i64 {
+            let length: i32 = fs_regex_string_length(input);
+            let k: i32 = 0;
+            let largest: i32 = 0;
+            let changed: i32 = 0;
+            let index: i32 = 0;
+            while index < length {
+                let point: i32 = fs_case_point_after(input, index, length);
+                let width: i32 = 1;
+                if point > 65535 { width = 2; }
+                let mapped: i32 = point;
+                if upper {
+                    if point >= 97 && point <= 122 { mapped = point - 32; }
+                    else if point >= 128 { mapped = fs_unicode_uppercase_scalar(point); }
+                } else {
+                    if point == 931 && fs_case_final_sigma(input, index, length) { mapped = 962; }
+                    else if point >= 65 && point <= 90 { mapped = point + 32; }
+                    else if point >= 128 { mapped = fs_unicode_lowercase_scalar(point); }
+                }
+                if mapped >= 0 {
+                    if mapped != point { changed = 1; }
+                    k = fs_case_put(out, k, mapped);
+                    if mapped > 65535 { largest = 57343; } else if mapped > largest { largest = mapped; }
+                } else {
+                    changed = 1;
+                    let entry: i32 = 0 - mapped;
+                    let parts: i32 = 0;
+                    if upper { parts = fs_unicode_uppercase_expansion_length(entry); }
+                    else { parts = fs_unicode_lowercase_expansion_length(entry); }
+                    let part: i32 = 0;
+                    while part < parts {
+                        let value: i32 = 0;
+                        if upper { value = fs_unicode_uppercase_expansion_value(entry, part); }
+                        else { value = fs_unicode_lowercase_expansion_value(entry, part); }
+                        k = fs_case_put(out, k, value);
+                        if value > 65535 { largest = 57343; } else if value > largest { largest = value; }
+                        part += 1;
+                    }
+                }
+                if k > 1073741823 { fs_generated_string_limit(); }
+                index += width;
+            }
+            return (k as i64) | ((largest as i64) << (32 as i64)) | ((changed as i64) << (60 as i64));
+        }
+
+        // The default case mapping of a String or StaticString in Wasm: the
+        // input itself when no point changes.
+        fn fs_string_case_general(input: anyref, upper: i32) -> anyref {
+            let counted: i64 = fs_case_pass(input, upper, null);
+            if (counted >> (60 as i64)) == (0 as i64) { return input; }
+            let out_length: i32 = counted as i32;
+            let largest: i32 = ((counted >> (32 as i64)) & (268435455 as i64)) as i32;
+            let out: anyref = fs_string_alloc(out_length, largest >= 256);
+            fs_case_pass(input, upper, out);
+            return fs_string_wrap(out, out_length, largest < 128);
+        }
+
+        // URI coding (src/ecmascript/uri.js): Encode and Decode over a String
+        // or StaticString, with URIError for malformed input. Each counts its
+        // output first, then writes it into storage of the exact size.
+        fn fs_uri_malformed() {
+            throw!(JSException, create_error(data!("URIError"), create_string_from_array("URI malformed")));
+        }
+
+        fn fs_uri_hex_value(code: i32) -> i32 {
+            if code >= 48 && code <= 57 { return code - 48; }
+            if code >= 65 && code <= 70 { return code - 55; }
+            if code >= 97 && code <= 102 { return code - 87; }
+            return -1;
+        }
+
+        fn fs_uri_hex_digit(value: i32) -> i32 {
+            if value < 10 { return 48 + value; }
+            return 55 + value;
+        }
+
+        // The unreserved marks and alphanumerics, plus the reserved set and
+        // '#' unless encoding a component.
+        fn fs_uri_unescaped(code: i32, component: i32) -> i32 {
+            if (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || (code >= 48 && code <= 57) { return 1; }
+            if code == 45 || code == 95 || code == 46 || code == 33 || code == 126 || code == 42 || code == 39 || code == 40 || code == 41 { return 1; }
+            if component { return 0; }
+            return fs_uri_reserved(code);
+        }
+
+        // ";/?:@&=+$,#": what Decode keeps escaped outside a component.
+        fn fs_uri_reserved(code: i32) -> i32 {
+            return code == 59 || code == 47 || code == 63 || code == 58 || code == 64 || code == 38
+                || code == 61 || code == 43 || code == 36 || code == 44 || code == 35;
+        }
+
+        fn fs_uri_put_byte(bytes: StringBytes, at: i32, byte: i32) -> i32 {
+            bytes[at] = 37;
+            bytes[at + 1] = fs_uri_hex_digit((byte >> 4) & 15);
+            bytes[at + 2] = fs_uri_hex_digit(byte & 15);
+            return at + 3;
+        }
+
+        // The code point at `index` for Encode, or a URIError for a lone
+        // surrogate; a pair's point is at least 0x10000.
+        fn fs_uri_point(input: anyref, index: i32, length: i32) -> i32 {
+            let first: i32 = fs_regex_string_code(input, index);
+            if first < 55296 || first > 57343 { return first; }
+            if first > 56319 || index + 1 >= length { fs_uri_malformed(); }
+            let second: i32 = fs_regex_string_code(input, index + 1);
+            if second < 56320 || second > 57343 { fs_uri_malformed(); }
+            return 65536 + ((first - 55296) << 10) + (second - 56320);
+        }
+
+        fn fs_uri_encode(input: anyref, component: i32) -> anyref {
+            let length: i32 = fs_regex_string_length(input);
+            let out_length: i32 = 0;
+            let i: i32 = 0;
+            while i < length {
+                let code: i32 = fs_regex_string_code(input, i);
+                if code < 128 && fs_uri_unescaped(code, component) {
+                    out_length += 1;
+                    i += 1;
+                } else {
+                    let point: i32 = fs_uri_point(input, i, length);
+                    if point >= 65536 { out_length += 12; i += 2; }
+                    else if point >= 2048 { out_length += 9; i += 1; }
+                    else if point >= 128 { out_length += 6; i += 1; }
+                    else { out_length += 3; i += 1; }
+                }
+                if out_length > 1073741823 { fs_generated_string_limit(); }
+            }
+            if out_length == length { return input; }
+            let bytes: StringBytes = fs_string_alloc(out_length, 0) as StringBytes;
+            let at: i32 = 0;
+            let j: i32 = 0;
+            while j < length {
+                let unit: i32 = fs_regex_string_code(input, j);
+                if unit < 128 && fs_uri_unescaped(unit, component) {
+                    bytes[at] = unit;
+                    at += 1;
+                    j += 1;
+                } else {
+                    let p: i32 = fs_uri_point(input, j, length);
+                    j += 1;
+                    if p < 128 {
+                        at = fs_uri_put_byte(bytes, at, p);
+                    } else if p < 2048 {
+                        at = fs_uri_put_byte(bytes, at, 192 | (p >> 6));
+                        at = fs_uri_put_byte(bytes, at, 128 | (p & 63));
+                    } else if p < 65536 {
+                        at = fs_uri_put_byte(bytes, at, 224 | (p >> 12));
+                        at = fs_uri_put_byte(bytes, at, 128 | ((p >> 6) & 63));
+                        at = fs_uri_put_byte(bytes, at, 128 | (p & 63));
+                    } else {
+                        j += 1;
+                        at = fs_uri_put_byte(bytes, at, 240 | (p >> 18));
+                        at = fs_uri_put_byte(bytes, at, 128 | ((p >> 12) & 63));
+                        at = fs_uri_put_byte(bytes, at, 128 | ((p >> 6) & 63));
+                        at = fs_uri_put_byte(bytes, at, 128 | (p & 63));
+                    }
+                }
+            }
+            return fs_string_wrap(bytes, out_length, 1);
+        }
+
+        // One pass of Decode: with `out` null it validates and returns the
+        // output length plus (largest unit << 32); otherwise it writes the
+        // units into `out`.
+        fn fs_uri_decode_pass(input: anyref, component: i32, out: anyref) -> i64 {
+            let length: i32 = fs_regex_string_length(input);
+            let writing: i32 = !ref_test!(out, null);
+            let k: i32 = 0;
+            let largest: i32 = 0;
+            let index: i32 = 0;
+            while index < length {
+                let current: i32 = fs_regex_string_code(input, index);
+                if current != 37 {
+                    if writing { fs_units_set(out, k, current); }
+                    if current > largest { largest = current; }
+                    k += 1;
+                    index += 1;
+                } else {
+                    if index + 2 >= length { fs_uri_malformed(); }
+                    let high: i32 = fs_uri_hex_value(fs_regex_string_code(input, index + 1));
+                    let low: i32 = fs_uri_hex_value(fs_regex_string_code(input, index + 2));
+                    if high < 0 || low < 0 { fs_uri_malformed(); }
+                    let first: i32 = (high << 4) | low;
+                    let point: i32 = 0;
+                    let byte_count: i32 = 0;
+                    let minimum: i32 = 0;
+                    if first < 128 { point = first; byte_count = 1; }
+                    else if first >= 194 && first <= 223 { point = first & 31; byte_count = 2; minimum = 128; }
+                    else if first >= 224 && first <= 239 { point = first & 15; byte_count = 3; minimum = 2048; }
+                    else if first >= 240 && first <= 244 { point = first & 7; byte_count = 4; minimum = 65536; }
+                    else { fs_uri_malformed(); }
+                    let cursor: i32 = index + 3;
+                    let continuation: i32 = 1;
+                    while continuation < byte_count {
+                        if cursor + 2 >= length { fs_uri_malformed(); }
+                        if fs_regex_string_code(input, cursor) != 37 { fs_uri_malformed(); }
+                        let next_high: i32 = fs_uri_hex_value(fs_regex_string_code(input, cursor + 1));
+                        let next_low: i32 = fs_uri_hex_value(fs_regex_string_code(input, cursor + 2));
+                        if next_high < 0 || next_low < 0 { fs_uri_malformed(); }
+                        let next: i32 = (next_high << 4) | next_low;
+                        if next < 128 || next > 191 { fs_uri_malformed(); }
+                        point = (point << 6) | (next & 63);
+                        cursor += 3;
+                        continuation += 1;
+                    }
+                    if point < minimum || point > 1114111 || (point >= 55296 && point <= 57343) { fs_uri_malformed(); }
+                    if !component && byte_count == 1 && fs_uri_reserved(point) {
+                        if writing {
+                            fs_units_set(out, k, 37);
+                            fs_units_set(out, k + 1, fs_regex_string_code(input, index + 1));
+                            fs_units_set(out, k + 2, fs_regex_string_code(input, index + 2));
+                        }
+                        if largest < 128 { largest = 127; }
+                        k += 3;
+                    } else if point < 65536 {
+                        if writing { fs_units_set(out, k, point); }
+                        if point > largest { largest = point; }
+                        k += 1;
+                    } else {
+                        let offset: i32 = point - 65536;
+                        if writing {
+                            fs_units_set(out, k, 55296 + (offset >> 10));
+                            fs_units_set(out, k + 1, 56320 + (offset & 1023));
+                        }
+                        largest = 57343;
+                        k += 2;
+                    }
+                    index = cursor;
+                }
+            }
+            return (k as i64) | ((largest as i64) << (32 as i64));
+        }
+
+        fn fs_uri_decode(input: anyref, component: i32) -> anyref {
+            let length: i32 = fs_regex_string_length(input);
+            if length == 0 { return input; }
+            if fs_text_scan(input, 37, 0, length - 1) < 0 { return input; }
+            let counted: i64 = fs_uri_decode_pass(input, component, null);
+            let out_length: i32 = counted as i32;
+            let largest: i32 = (counted >> (32 as i64)) as i32;
+            let out: anyref = fs_string_alloc(out_length, largest >= 256);
+            fs_uri_decode_pass(input, component, out);
+            return fs_string_wrap(out, out_length, largest < 128);
         }
 
         fn fs_string_replacement_length(input: anyref, replacement: anyref, match_start: i32, match_length: i32) -> i32 {
@@ -22281,6 +22672,22 @@ pub fn generate_module() -> WatModule {
             }
             if nonempty == 0 { return create_empty_string(); }
             if nonempty == 1 && ref_test!(last, String) { return last as String; }
+            // `${text}...` with a long leading String and a shorter rest: an
+            // accumulation. Append the rest as `+` does (fs_string_concat),
+            // in place into an owner's spare capacity, so that a run of them
+            // copies O(n) units in all rather than the whole text each time.
+            if ref_test!(parts[0], String) {
+                let head_length: i32 = (parts[0] as String).length;
+                if head_length >= 64 && total - head_length <= head_length {
+                    let accumulated: String = parts[0] as String;
+                    let p: i32 = 1;
+                    while p < count {
+                        if fs_regex_string_length(parts[p]) != 0 { accumulated = fs_string_concat(accumulated, parts[p]); }
+                        p += 1;
+                    }
+                    return accumulated;
+                }
+            }
             let output: anyref = fs_string_alloc(total, kind == 2);
             let at: i32 = 0;
             i = 0;
