@@ -280,3 +280,55 @@ Int8Array rows. 36 rows improve by 3% or more and 12 get worse.
 the changed code. On `new Map()`, `fs_global_slot`'s share rose from 9% to
 30%. A bisection points to layout: the prelude JavaScript edits account for
 most of it, and the native changes for little.
+
+## Rerun after rounds 9–14 (at `11ee34e9`, main merged)
+
+All rows were rerun for Ferroscript (`11ee34e9`: rounds 9–14 with main at
+`b2a386e2`, including Error.stack) and for node with its JIT on. The node
+--jitless and QuickJS columns are the 5779d5a9 sweep's: same binaries,
+same method. Per-row numbers are in docs/builtin-sweep-11ee34e9.tsv. The
+node column runs ten times each row's iterations, so the optimizing tiers
+have taken over. perf stat counts the whole process, so V8's background
+compilation is included. A row is flagged warm-up dominated (120 rows) when
+its cost at the row's own count is more than twice that.
+
+Ferroscript over each engine, rows with both measured, floored at 20
+instructions:
+
+| | Rows | Geomean | Median | > 10x | > 5x | > 3x | > 2x | > 1.5x | ≤ 1x |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| vs V8 jitless, 5779d5a9 | 546 | 2.62 | 2.24 | 63 | 127 | 199 | 303 | 381 | 79 |
+| vs V8 jitless, now | 546 | 2.18 | 2.06 | 23 | 93 | 177 | 287 | 368 | 87 |
+| vs QuickJS, 5779d5a9 | 544 | 1.02 | 0.96 | 30 | 44 | 64 | 85 | 132 | 282 |
+| vs QuickJS, now | 544 | 0.85 | 0.86 | 12 | 23 | 42 | 74 | 117 | 310 |
+| vs node (JIT), now | 546 | 5.64 | 5.64 | 148 | 294 | 394 | 461 | 491 | 35 |
+
+### What the JIT changes in V8's cost
+
+Over 470 rows where V8 jitless spends at least 200 instructions, jitless
+over JIT has a geometric mean of 2.6 and a median of 1.8. The expectation
+holds:
+
+- Script-dominated rows and small inlinable built-ins move a lot. Iteration
+  (`array.values-iterate` 120x, `for-of` ~60x), destructuring (67x), class
+  operations (median 15x), calls (median 7x), and callbacks the JIT inlines
+  (`every` 48x, `findIndex` 41x, `reduce` 31x). Several JIT costs are near
+  zero or negative: the optimizer hoisted or removed the body. Those rows
+  measure what Ferroscript would need to inline, not built-in cost.
+- Heavy built-ins barely move: `sort-default/num8` 1.02, `toSorted` 1.04,
+  `flat` 1.05, `toSpliced` 1.11, typed-array sort 1.07, `Date.parse` 1.11,
+  `new Date(string)` 1.10, `Date.prototype.toString` 1.00,
+  `JSON.parse` 1.02. By area, date's median is 1.12, json's 1.09, set's
+  1.25 and typed arrays' 1.45.
+- Promises and async functions get slower with the JIT (0.55–0.94). That
+  is most likely compilation on background threads, which the count
+  includes and the rows' iteration counts do not amortise. Not
+  investigated.
+
+Against plain node, Ferroscript's gap is concentrated in script code the
+JIT optimises. On the 150 rows where the JIT changes V8's cost by less than
+1.3x, the median of Ferroscript over node is 2.55. On the 317 rows where it
+changes more, the median is 7.56: iteration, calls, classes and callbacks.
+The heavy rows that remain slow are slow because of Ferroscript's own
+built-ins: typed-array sort (13x), `toSorted` (4x), `JSON.stringify` (7x)
+and `split` (11x).
