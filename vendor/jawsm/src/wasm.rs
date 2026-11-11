@@ -33639,10 +33639,16 @@ pub fn generate_module() -> WatModule {
             slots[1] = new_number(kind as f64);
             closure.entries = slots;
             let method: Function = new_function(closure, Set_setMethod, null);
+            // The general function's name as it keeps it, unmaterialized: a
+            // name offset (i31) or a name string in Function.properties.
+            let raw: anyref = null;
+            if ref_test!(general, Function) { raw = (general as Function).properties; }
+            if !ref_test!(raw, null) && ref_test!(raw, i31ref) { return fs_named_builtin(method, (raw as i31ref) as i32, 1); }
+            fs_named_builtin(method, 0, 1);
+            if ref_test!(raw, String) || ref_test!(raw, StaticString) { method.properties = raw; return method; }
             let name: anyref = get_property_value(general, data!("name"));
-            let name_offset: i32 = 0;
-            if ref_test!(name, String) { name_offset = get_data_offset_str(name as String); }
-            return fs_named_builtin(method, name_offset, 1);
+            if ref_test!(name, String) { method.properties = name; }
+            return method;
         }
 
         // The internal operations of src/collections.js, which JAWSM's
