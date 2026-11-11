@@ -805,3 +805,46 @@ fn error_stacks_through_module_graphs() {
         format!("Error: m\n    at f ({})\n    at g ({})\nError: dyn\n    at h ({})\nError: eval\n    at boom ({})\n",
             at("m2.mjs"), at("main.mjs"), at("dyn.mjs"), at("bad.mjs")));
 }
+
+#[test]
+fn module_units_are_cached_by_their_text() {
+    let dir = Directory::new();
+    let file = |name: &str, source: &str| fs::write(dir.0.join(name), source).unwrap();
+    let cache = dir.0.join("cache");
+    fs::create_dir(&cache).unwrap();
+    fs::create_dir(dir.0.join("sub")).unwrap();
+    let same = "export const url = import.meta.url;\nexport let count = 0;\nexport function bump() { count++; }\n";
+    file("same.mjs", same);
+    file("sub/same.mjs", same);
+    file("dep.mjs", "export const dep = 'one';\n");
+    file("main.mjs", "import * as a from './same.mjs';\nimport * as b from './sub/same.mjs';\nimport { dep } from './dep.mjs';\na.bump(); a.bump(); b.bump();\nconsole.log(a.url.endsWith('/same.mjs'), b.url.endsWith('/sub/same.mjs'), a.url !== b.url, a.count, b.count, dep);\nconst c = await import('./sub/same.mjs');\nconsole.log(c === b, c.count);\n");
+    let run = || {
+        let output = Command::new(env!("CARGO_BIN_EXE_ferroscript"))
+            .current_dir(&dir.0)
+            .env("FERROSCRIPT_CACHE_DIR", &cache)
+            .env("FERROSCRIPT_TIMINGS", "1")
+            .args(["run", "main.mjs"])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        let compiled: Vec<String> = stderr.lines().filter_map(|line| line.strip_prefix("[timings] module unit compiled: "))
+            .map(|key| key.rsplit('/').next().unwrap().to_owned()).collect();
+        (String::from_utf8(output.stdout).unwrap(), compiled)
+    };
+    // One unit serves both URLs of the same text, each record with its own
+    // import.meta and bindings, the same as node prints.
+    let expected = "true true true 2 1 one\ntrue 1\n";
+    let (stdout, mut compiled) = run();
+    compiled.sort();
+    assert_eq!(stdout, expected);
+    assert_eq!(compiled, ["dep.mjs", "main.mjs", "same.mjs"]);
+    // The next run compiles nothing.
+    let (stdout, compiled) = run();
+    assert_eq!(stdout, expected);
+    assert!(compiled.is_empty(), "{compiled:?}");
+    // An edited dependency is compiled again, alone.
+    file("dep.mjs", "export const dep = 'two';\n");
+    let (stdout, compiled) = run();
+    assert_eq!(stdout, expected.replace("one", "two"));
+    assert_eq!(compiled, ["dep.mjs"]);
+}

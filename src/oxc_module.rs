@@ -216,9 +216,16 @@ pub(crate) fn with_module<T>(
     }
     let record = &parsed.module_record;
     let native = |translator: &mut jawsm::WasmTranslator| -> Result<()> {
-        let local_key = |translator: &mut jawsm::WasmTranslator, name: &str| {
+        // A binding's key: the name's data offset, or for a unit compiled
+        // without a key (position independent, units::module_cache) the name
+        // itself, which the runtime turns into its key when the record
+        // registers (src/modules.js): offsets in the record's JSON are not
+        // relocated.
+        let keyless = key.is_empty();
+        let local_key = |translator: &mut jawsm::WasmTranslator, name: &str| -> Value {
             let sym = translator.interner.get_or_intern(name);
-            translator.add_identifier_symbol(sym)
+            let offset = translator.add_identifier_symbol(sym);
+            if keyless { json!(name) } else { json!(offset) }
         };
         let imported_name = |entry: &ImportEntry<'_>| match &entry.import_name {
             ImportImportName::NamespaceObject => Value::Null,
@@ -330,7 +337,7 @@ pub(crate) fn with_module<T>(
             crate::script_sources::register_identified(identity, source);
             // Stack traces name a module's frames by its host key (its
             // path), as a script's by its name.
-            crate::script_sources::set_name(identity, key);
+            if !key.is_empty() { crate::script_sources::set_name(identity, key); }
         }
         if crate::oxc_native::stats() {
             eprintln!("ferroscript-oxc-native: eager-module=oxc");
