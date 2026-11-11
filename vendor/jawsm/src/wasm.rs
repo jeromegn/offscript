@@ -13174,6 +13174,76 @@ pub fn generate_module() -> WatModule {
         // mode 0 is indexOf, 1 is lastIndexOf, and 2 is includes. Typed-array
         // length is captured before fromIndex coercion, while each indexed
         // read remains live so a resize during coercion is observed.
+        // The first element index from `at` up to `bound` (or, `backwards`,
+        // from `at` down to 0) whose `size` stored bytes are `expected`, or
+        // -1: loops by storage kind, without per-element storage tests.
+        fn fs_typedarray_scan_bits(storage: anyref, byte_offset: i32, size: i32, at: i32, bound: i32, expected: i64, backwards: i32) -> i32 {
+            let i: i32 = at;
+            let step: i32 = 1;
+            if backwards { step = -1; }
+            if ref_test!(storage, ArrayBufferBytes) && size == 1 {
+                let bytes: ArrayBufferBytes = storage as ArrayBufferBytes;
+                let wanted: i32 = expected as i32;
+                while i >= 0 && i < bound {
+                    if (bytes[byte_offset + i] & 255) == wanted { return i; }
+                    i += step;
+                }
+                return -1;
+            }
+            if ref_test!(storage, ArrayBufferBytes) && size == 2 {
+                let pairs: ArrayBufferBytes = storage as ArrayBufferBytes;
+                let wanted_pair: i32 = expected as i32;
+                while i >= 0 && i < bound {
+                    let o: i32 = byte_offset + i * 2;
+                    if ((pairs[o] & 255) | ((pairs[o + 1] & 255) << 8)) == wanted_pair { return i; }
+                    i += step;
+                }
+                return -1;
+            }
+            if ref_test!(storage, I32Array) && size == 4 && (byte_offset & 3) == 0 {
+                let words: I32Array = storage as I32Array;
+                let wanted_word: i32 = expected as i32;
+                let base: i32 = byte_offset >> 2;
+                while i >= 0 && i < bound {
+                    if words[base + i] == wanted_word { return i; }
+                    i += step;
+                }
+                return -1;
+            }
+            while i >= 0 && i < bound {
+                if fs_storage_load(storage, byte_offset + i * size, size) == expected { return i; }
+                i += step;
+            }
+            return -1;
+        }
+
+        // As fs_typedarray_scan_bits for Float64 (I64Array) and Float32
+        // (I32Array) storage, comparing values; -2 for other storage.
+        fn fs_typedarray_scan_float(storage: anyref, byte_offset: i32, size: i32, at: i32, bound: i32, wanted: f64, backwards: i32) -> i32 {
+            let i: i32 = at;
+            let step: i32 = 1;
+            if backwards { step = -1; }
+            if size == 8 && ref_test!(storage, I64Array) && (byte_offset & 7) == 0 {
+                let longs: I64Array = storage as I64Array;
+                let base: i32 = byte_offset >> 3;
+                while i >= 0 && i < bound {
+                    if f64_from_bits!(longs[base + i]) == wanted { return i; }
+                    i += step;
+                }
+                return -1;
+            }
+            if size == 4 && ref_test!(storage, I32Array) && (byte_offset & 3) == 0 {
+                let quads: I32Array = storage as I32Array;
+                let base4: i32 = byte_offset >> 2;
+                while i >= 0 && i < bound {
+                    if (f32_from_bits!(quads[base4 + i]) as f64) == wanted { return i; }
+                    i += step;
+                }
+                return -1;
+            }
+            return -2;
+        }
+
         fn fs_typedarray_search(this: anyref, arguments: JSArgs, mode: i32) -> anyref {
             let view: Uint8ArrayRecord = fs_uint8array_record(this);
             let length: i32 = fs_uint8array_length(view);
@@ -13216,6 +13286,59 @@ pub fn generate_module() -> WatModule {
                     let search_number: f64 = (search as Number).value;
                     let search_is_nan: i32 = (search_number != search_number) as i32;
                     let element_size: i32 = fs_uint8array_element_size(view);
+                    // Integer kinds: an element equals the search only when
+                    // the search is an integer in the kind's range, and then
+                    // exactly when its bits are the search's bits, so the
+                    // scan compares stored bits without converting each one.
+                    let kind: i32 = view.length_tracking;
+                    if (kind & (64 | 128 | 1024)) == 0 && element_size <= 4 {
+                        let low: f64 = 0.0;
+                        let high: f64 = 255.0;
+                        if element_size == 2 { high = 65535.0; }
+                        if element_size == 4 { high = 4294967295.0; }
+                        if (kind & 2) != 0 {
+                            high = (high - 1.0) / 2.0;
+                            low = 0.0 - high - 1.0;
+                        }
+                        let found: i32 = -1;
+                        if search_number == trunc!(search_number) && search_number >= low && search_number <= high {
+                            let mask: i64 = ((1 as i64) << ((element_size * 8) as i64)) - (1 as i64);
+                            let expected: i64 = fs_typedarray_number_bits(search_number, kind) & mask;
+                            let bound: i32 = length;
+                            if live_length < bound { bound = live_length; }
+                            if index < bound as f64 || mode == 1 {
+                                let at: i32 = 0;
+                                if mode == 1 {
+                                    at = (live_length - 1);
+                                    if index < at as f64 { at = index as i32; }
+                                } else {
+                                    at = index as i32;
+                                }
+                                found = fs_typedarray_scan_bits(bytes, view.byte_offset, element_size, at, bound, expected, mode == 1);
+                            }
+                        }
+                        if mode == 2 { return new_boolean(found >= 0); }
+                        return new_number(found as f64);
+                    }
+                    // Float64 and Float32 over word storage: compare values
+                    // read in place (a NaN search never matches; includes of
+                    // NaN takes the loop below).
+                    if (kind & (128 | 64)) != 0 && search_is_nan == 0 {
+                        let float_bound: i32 = length;
+                        if live_length < float_bound { float_bound = live_length; }
+                        let float_at: i32 = 0;
+                        if mode == 1 {
+                            float_at = live_length - 1;
+                            if index < float_at as f64 { float_at = index as i32; }
+                        } else {
+                            if index >= float_bound as f64 { float_at = float_bound; } else { float_at = index as i32; }
+                        }
+                        let float_found: i32 = fs_typedarray_scan_float(bytes, view.byte_offset, element_size, float_at, float_bound, search_number, mode == 1);
+                        if float_found != -2 {
+                            if mode == 2 { return new_boolean(float_found >= 0); }
+                            return new_number(float_found as f64);
+                        }
+                    }
                     if mode == 1 {
                         if index >= live_length as f64 { index = (live_length - 1) as f64; }
                         while index >= 0.0 {
