@@ -1,0 +1,30 @@
+{"id":1,"type":"a","x":2,"y":3,"z":4}
+{"quote\"d":1,"back\\slash":2,"tab\tnew\nline":3,"\u0001ctl":4,"café":5,"世":6,"":7}
+{"id":1,"type":"a","x":2,"y":3,"z":4}
+{"quote\"d":1,"back\\slash":2,"tab\tnew\nline":3,"\u0001ctl":4,"café":5,"世":6,"":7}
+{"id":1,"type":"a","x":2,"y":3,"z":4}
+{"quote\"d":1,"back\\slash":2,"tab\tnew\nline":3,"\u0001ctl":4,"café":5,"世":6,"":7}
+{
+  "id": 1,
+  "type": "a",
+  "x": 2,
+  "y": 3,
+  "z": 4
+}
+{
+	"quote\"d": 1,
+	"back\\slash": 2,
+	"tab\tnew\nline": 3,
+	"\u0001ctl": 4,
+	"café": 5,
+	"世": 6,
+	"": 7
+}
+{"a":{"b":{"c":[1,{"d":"e"}]}},"h":null}
+[{"k":1},{"k":2,"l":3},{"k":3}]
+{"t":"custom","u":{"a":1}}
+{"p":1}
+{"p":1,"q":2}
+{"q":2}
+{"世界":"é","ascii":"x"}
+[{"世界":"é","ascii":"x"},{"id":1,"type":"a","x":2,"y":3,"z":4}]

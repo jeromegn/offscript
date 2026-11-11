@@ -1515,3 +1515,33 @@ code-table load and an indirect call) is also compiler-generated.
     out-of-range years) behave as before. They differ from V8.
   - Not done: the setters, which still use the prelude's
     `makeDateFromParts`, and toLocaleDateString, which goes through Intl.
+
+## Round 15: heavy built-ins with no JIT benefit
+
+- Typed-array default sort and toSorted sort on the kind's own storage
+  (`fs_typedarray_sort_direct`). No element is boxed or converted.
+  - 8-bit kinds: a counting sort.
+  - 16- and 32-bit kinds: keys whose unsigned order is the numeric order (a
+    signed value's sign bit flipped; a Float32's bits mapped so that -0
+    precedes +0 and NaN, canonicalized, comes last). Up to 512 elements
+    they are merged as i32 (`fs_i32_merge_sort`); beyond that, an LSD radix
+    sort with 256 buckets per byte. The radix sort's fixed bucket passes cost
+    more than a merge for short arrays.
+  - Float64 and BigInt64/BigUint64 words: i64 keys read straight from the
+    word storage and merged.
+  - Float16 views and linear-memory storage keep the previous path.
+- `String.prototype.split` with a one-unit separator in one-byte text makes
+  one pass of the bulk unit search (`fs_units_index_of_u8`, host memchr from
+  16 units), recording where each piece ends, then builds the pieces. A
+  literal input converts to a String once: `convert_static_string_to_string`
+  now caches conversions of literals of up to 256 units, 256 entries direct
+  mapped by address. Two-byte literals keep the earlier path.
+- 8-bit typed-array `indexOf`/`includes` use the same bulk search. Byte
+  storage (`[mut i8]`) is the same type as `StringBytes`.
+- `toSorted` is native (`Array_toSorted`, kind 25): it copies a copyable
+  Array, with holes read as undefined, then sorts the copy through
+  Array_sort's native path.
+- JSON.stringify caches each shape's keys in their quoted JSON form, one
+  byte array per key, for 64 shapes by id (`fs_json_key_chunks`). It
+  appends them with one array copy instead of converting the name and
+  escaping it unit by unit.
