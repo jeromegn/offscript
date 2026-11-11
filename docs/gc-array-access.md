@@ -107,3 +107,117 @@ Code and compile cost: the runtime's `.cwasm` 12,400,888 -> 11,692,280 bytes
 (-5.7%); compiling the runtime 46.98 -> 44.43 G instructions (-5.4%); a
 unit's compile, tooling-acorn 11.66 -> 11.36 G (-2.5%), zoo-richards 1.51 ->
 1.47 G (-3.2%).
+
+## 2. Array lengths of loop-invariant locals, loaded once per loop
+
+### Why Cranelift reloads the length
+
+`translate_array_len` loads the length with `readonly`, a trap code
+(`TRAP_GC_HEAP_CORRUPT`) and the array-length alias region. Only loads that
+are `readonly`, `notrap` and `can_move` are pure for the egraph
+(`inst_predicates::is_pure_for_egraph`), so this one stays where Wasm put it
+and LICM never sees it. Alias analysis does merge a second load of the same
+length when the first dominates it, but in a loop nothing before the loop
+loads it.
+
+Marking it pure would be unsound. Casts that `cast_facts` answers keep the
+tested value: in `if ref_test!(data, StringBytes) { let bytes = data as
+StringBytes; while .. { bytes[i] } }` the array is the `anyref` SSA value
+`data`, and a pure load could be hoisted out of an enclosing loop above the
+test, where `data` may be an `i31` or a struct, and fault outside any trap
+site (an abort, not a trap).
+
+### The change (at the lowering)
+
+The translator knows what Cranelift does not: by Wasm typing, a local whose
+declared type is a subtype of `(ref null array)` holds null or an array at
+every point. `local.get` of such a local inside a loop returns, while the
+loop header is unsealed, a header parameter. If the SSA builder later finds
+that parameter trivial (the local is not changed in the loop), it becomes an
+alias of the value the local holds on entry. `gc::hoist_loop_array_lengths`
+(run before `FunctionBuilder::finalize`, so the safepoint pass sees the new
+use) then loads that array's length once at the end of the loop's preheader,
+with the original load's flags, and makes every length load of it in the
+loop an alias of that one:
+
+- a non-null value is an array, whose length field lies inside it;
+- null reads heap index 12, mapped once the GC heap exists (allocated at
+  instantiation for a module that uses it; required: a nonzero
+  `gc_heap_initial_size`, 8 MiB in Ferroscript). The value is then unused:
+  each access in the loop still checks for null first;
+- with a guard-covered heap the address stays inside the reservation for any
+  reference;
+- an array's length never changes, and a moving collector keeps it, so the
+  value stays valid across safepoints in the loop.
+
+A parameter may also be found equal, throughout the loop, to another
+parameter of the same header (a local that copies another); the value on
+entry is then the argument the preheader passes for that one. (A first
+version missed this case and used the header parameter in the preheader; the
+interpreter's dispatch loop read a stack slot before it was written. The
+CLIF verifier catches it.)
+
+It is applied only where it pays, from measurements of the unrestricted
+version: on x64 a single length load per iteration folds into the bounds
+check (`cmp 0xc(%rdi),%r10d`), so hoisting it saves no instruction per
+iteration and costs one per loop entry plus a register across the loop. Run
+on every candidate, it cost +0.3% to +0.8% instructions on app-objects,
+app-functional, app-mapset, prettier and raytrace and +0.9% on the
+interpreter's zoo-richards (its dispatch loop). So a length is hoisted when
+the loop loads it at least twice (`FERROSCRIPT_HOIST_ARRAY_LENGTHS_MIN`,
+default 2), and not out of loops of more than 1,024 blocks (the egraph's
+`FERROSCRIPT_LICM_MAX_LOOP_BLOCKS`). `FERROSCRIPT_HOIST_ARRAY_LENGTHS=0`
+turns it off.
+
+`fs_text_scan` loads each length once per iteration, so its loops are
+unchanged (13 and 11 instructions per unit). Hoisting them gives `cmp
+%esi,%edi` instead of `cmp 0xc(%rsi),%edi`: one load fewer, no instruction
+fewer. What remains per unit is the loop bound (`cmp`, `jg`), the bounds
+check (`lea`/`add`, `cmp`, `jae`), the address `lea`, the load, compare and
+branch, the increment and the back-edge `jmp`; the bounds check can only go
+with a range proof (`i <= last` is signed and unrelated to the length), not
+by hoisting.
+
+Other header fields: a `ref.test` in a loop loads the header at offset 4 of
+a reference that, in the runtime, is nearly always an `anyref` (a local of a
+concrete type needs no test). An `anyref` may be an `i31`, so its header load
+cannot be speculated before the loop by this argument; nothing was changed.
+
+### Also tried: no rematerialization into loops
+
+The byte loop of `fs_text_scan` recomputes `string.info & 0x1fffffff` on
+every unit (`mov`, `and`): the egraph rematerializes `band`/`iadd` with a
+constant (`opts/remat.isle`) in each block that uses it, loops included,
+which undoes LICM for these values. Not copying them into a loop that does
+not contain the original took that loop to 11 instructions per unit, but
+cost elsewhere (register pressure): app-objects +0.4%, tooling-acorn +0.5%,
+app-functional +0.2%, octane-regexp -1.3%, the runtime's `.cwasm` +0.6%, a
+tooling-acorn unit's compile +1.9%. Not kept; a version that skips the copy
+only when the operand is not otherwise live in the loop might pay.
+
+### Measured
+
+Release CLI of `af09c7f0` (round 1 merged with main `e3f4289c`) plus this
+change, `FERROSCRIPT_HOIST_ARRAY_LENGTHS=0` against the default, same
+binary, separate caches; instructions as in round 1.
+
+| Workload | Off (G) | On (G) | Change |
+| --- | ---: | ---: | ---: |
+| app-objects | 9.8586 | 9.8582 | -0.00% |
+| app-json | 17.0608 | 17.0692 | +0.05% |
+| app-text | 7.7380 | 7.7231 | -0.19% |
+| app-functional | 12.3170 | 12.3164 | -0.00% |
+| app-mapset | 8.5043 | 8.4885 | -0.19% |
+| tooling-acorn | 9.5421 | 9.5408 | -0.01% |
+| tooling-prettier | 12.9057 | 12.9031 | -0.02% |
+| octane-regexp | 7.4279 | 7.3529 | -1.01% |
+| zoo-richards | 7.2449 | 7.2448 | -0.00% |
+| zoo-raytrace | 7.6963 | 7.6963 | 0.00% |
+| zoo-navier-stokes | 8.0356 | 8.0522 | +0.21% |
+| zoo-richards, interpreter | 27.2286 | 27.2286 | 0.00% |
+| app-objects, interpreter | 19.8190 | 19.8309 | +0.06% |
+
+Runtime `.cwasm` 11,792,256 -> 11,796,352 bytes (+0.03%); runtime compile
+44.68 -> 44.71 G instructions; a tooling-acorn unit's compile 11.415 ->
+11.425 G (+0.1%). Cycles were not compared: the differences are below this
+host's noise.

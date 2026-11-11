@@ -1,4 +1,4 @@
-mod gc;
+pub(crate) mod gc;
 pub(crate) mod stack_switching;
 
 use crate::alias_region::{AliasRegions, GcAccess};

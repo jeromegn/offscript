@@ -1279,8 +1279,251 @@ pub fn translate_array_len(
         .gc_memflags(&mut builder.func, GcAccess::ArrayLength)
         .with_readonly();
     let result = builder.ins().load(ir::types::I32, flags, len_field, 0);
+    if let Some(header) = func_env.stacks.array_lengths.param_header(array_ref) {
+        let load = builder.func.dfg.value_def(result).unwrap_inst();
+        func_env.stacks.array_lengths.loads.push((header, array_ref, load));
+    }
     log::trace!("translate_array_len(..) -> {result:?}");
     Ok(result)
+}
+
+/// Ferroscript: what `hoist_loop_array_lengths` needs, gathered while a
+/// function is translated. Empty unless the function has loops that read an
+/// array-typed local.
+#[derive(Default)]
+pub(crate) struct LoopArrayLengths {
+    /// Each reachable Wasm loop's header and its preheader, the block whose
+    /// `jump` enters the loop (no other block outside the loop branches to
+    /// its header), with the number of blocks created while the loop was
+    /// translated (its body, nested loops and exits; `u32::MAX` until its
+    /// `end`).
+    preheaders: std::collections::HashMap<ir::Block, (ir::Block, u32)>,
+    /// Loop-header parameters that `local.get` returned for a local whose
+    /// type is a subtype of `(ref null array)`, with their header.
+    params: std::collections::HashMap<ir::Value, ir::Block>,
+    /// The array length loads of such parameters: header, reference, load.
+    loads: Vec<(ir::Block, ir::Value, ir::Inst)>,
+}
+
+impl LoopArrayLengths {
+    pub(crate) fn clear(&mut self) {
+        self.preheaders.clear();
+        self.params.clear();
+        self.loads.clear();
+    }
+
+    pub(crate) fn record_loop(&mut self, header: ir::Block, preheader: ir::Block, blocks: usize) {
+        if ferroscript_hoist_array_lengths() {
+            // Until the loop's `end`, `u32::MAX - blocks` (the count is
+            // `blocks_at_end - blocks_now`).
+            let start = u32::try_from(blocks).unwrap_or(u32::MAX);
+            self.preheaders.insert(header, (preheader, u32::MAX - start));
+        }
+    }
+
+    pub(crate) fn end_loop(&mut self, header: ir::Block, blocks: usize) {
+        if let Some((_, size)) = self.preheaders.get_mut(&header) {
+            let start = u32::MAX - *size;
+            *size = u32::try_from(blocks).unwrap_or(u32::MAX).saturating_sub(start);
+        }
+    }
+
+    pub(crate) fn is_loop_header(&self, block: ir::Block) -> bool {
+        !self.preheaders.is_empty() && self.preheaders.contains_key(&block)
+    }
+
+    pub(crate) fn record_param(&mut self, param: ir::Value, header: ir::Block) {
+        self.params.insert(param, header);
+    }
+
+    fn param_header(&self, value: ir::Value) -> Option<ir::Block> {
+        if self.params.is_empty() {
+            return None;
+        }
+        self.params.get(&value).copied()
+    }
+}
+
+/// Ferroscript: whether loop-invariant array lengths are loaded once before
+/// the loop (`hoist_loop_array_lengths`). `FERROSCRIPT_HOIST_ARRAY_LENGTHS=0`
+/// turns it off, for measurement.
+fn ferroscript_hoist_array_lengths() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("FERROSCRIPT_HOIST_ARRAY_LENGTHS").as_deref() != Ok("0"))
+}
+
+/// Ferroscript: how many length loads of one array a loop needs before its
+/// length is hoisted (`FERROSCRIPT_HOIST_ARRAY_LENGTHS_MIN`, default 2).
+fn ferroscript_min_hoisted_loads() -> u32 {
+    static MIN: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *MIN.get_or_init(|| {
+        std::env::var("FERROSCRIPT_HOIST_ARRAY_LENGTHS_MIN")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(2)
+    })
+}
+
+/// Ferroscript: the largest loop, in blocks created while translating it,
+/// that an array length is hoisted out of; the egraph's LICM limit
+/// (`FERROSCRIPT_LICM_MAX_LOOP_BLOCKS`, default 1,024; 0: no limit).
+fn ferroscript_hoist_max_loop_blocks() -> u32 {
+    static MAX: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *MAX.get_or_init(|| {
+        match std::env::var("FERROSCRIPT_LICM_MAX_LOOP_BLOCKS")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(1024)
+        {
+            0 => u32::MAX - 1,
+            limit => limit,
+        }
+    })
+}
+
+/// Ferroscript: load the length of an array that a loop reads through an
+/// unchanged local once, in the loop's preheader, instead of on every access.
+///
+/// Cranelift cannot hoist the length load itself: it may trap (a corrupt
+/// reference faults, with `TRAP_GC_HEAP_CORRUPT`), so it stays where Wasm put
+/// it, and a pure (`notrap`, `can_move`) load could be moved above the type
+/// test that makes its reference an array (casts answered by `cast_facts` keep
+/// the tested `anyref` value). The translator knows more. A loop header's
+/// parameter for a local whose declared type is an array type, once sealed as
+/// trivial (the local is not changed in the loop), is an alias of the value
+/// the local holds on entry, and by Wasm typing that value is null or an
+/// array. So at the end of the preheader:
+///
+/// - a non-null reference is an array, and its length field lies inside it;
+/// - null addresses the length offset (heap index 12), mapped once the GC heap exists
+///   (allocated at instantiation for any module whose functions use it, at
+///   least `gc_heap_initial_size` bytes, required here to be nonzero). The
+///   loaded value is then unused: every access in the loop still checks for
+///   null first;
+/// - with a guard-covered heap (`index_space_slack`) the address is inside
+///   the reservation whatever the reference is.
+///
+/// The hoisted load keeps the original's flags (readonly, the trap code, the
+/// array-length alias region), and every length load of that reference in the
+/// loop becomes an alias of it. An array's length never changes and a moving
+/// collector keeps it, so the value stays right across safepoints in the
+/// loop. Runs before `FunctionBuilder::finalize`, so the safepoint pass sees
+/// the new use of the reference.
+pub(crate) fn hoist_loop_array_lengths(
+    func_env: &mut FuncEnvironment<'_>,
+    builder: &mut FunctionBuilder<'_>,
+) {
+    if func_env.stacks.array_lengths.loads.is_empty() {
+        return;
+    }
+    let loads = core::mem::take(&mut func_env.stacks.array_lengths.loads);
+    let usable = func_env.pointer_type() == ir::types::I64 && func_env.tunables.gc_heap_initial_size > 0;
+    let gc_heap = func_env.get_gc_heap(&mut builder.func);
+    let gc_heap = func_env.heaps[gc_heap].clone();
+    let Ok(len_offset) = gc_compiler(func_env).map(|gc| gc.layouts().array_length_field_offset()) else {
+        return;
+    };
+    let covered = crate::bounds_checks::index_space_slack(func_env, &gc_heap)
+        .is_some_and(|slack| u64::from(len_offset) + 4 <= slack);
+    if !(usable && covered) {
+        func_env.stacks.array_lengths.loads = loads;
+        func_env.stacks.array_lengths.loads.clear();
+        return;
+    }
+    use cranelift_codegen::cursor::Cursor;
+    // A loop with one length load of the array gains no instruction from the
+    // hoist on x64, where the load folds into the bounds check's `cmp`, and
+    // pays one per entry (and a register across the loop): measured, that
+    // was a net loss on short runtime loops. Two or more loads of the same
+    // length per loop (`array.len` in the condition and an access, or
+    // accesses on different paths) save at least one load per iteration.
+    let preheaders = &func_env.stacks.array_lengths.preheaders;
+    // The value each candidate's local holds on entry to its loop, with the
+    // preheader's `jump`.
+    let entries: Vec<Option<(ir::Value, ir::Inst)>> = loads
+        .iter()
+        .map(|&(header, param, load)| {
+            let func = &builder.func;
+            func.layout.inst_block(load)?;
+            let (preheader, size) = *preheaders.get(&header)?;
+            // A huge loop (the interpreter's dispatch loop): a length held in
+            // a register across it costs more in spills than it saves, as the
+            // egraph's LICM limit (`FERROSCRIPT_LICM_MAX_LOOP_BLOCKS`) found.
+            if size > ferroscript_hoist_max_loop_blocks() {
+                return None;
+            }
+            let jump = func.layout.last_inst(preheader)?;
+            let ir::InstructionData::Jump { destination, .. } = func.dfg.insts[jump] else {
+                return None;
+            };
+            if destination.block(&func.dfg.value_lists) != header {
+                return None;
+            }
+            let value = func.dfg.resolve_aliases(param);
+            // Still a parameter: the local changes in the loop.
+            if value == param {
+                return None;
+            }
+            match func.dfg.value_def(value) {
+                // Equal throughout the loop to another of the header's
+                // parameters (a local that copies another): on entry, the
+                // argument the preheader passes for it.
+                ir::ValueDef::Param(block, index) if block == header => {
+                    match destination.args(&func.dfg.value_lists).nth(index) {
+                        Some(ir::BlockArg::Value(arg)) => Some((func.dfg.resolve_aliases(arg), jump)),
+                        _ => None,
+                    }
+                }
+                ir::ValueDef::Result(inst, _) if func.layout.inst_block(inst) == Some(header) => None,
+                // Otherwise the value reaches the header from the preheader,
+                // so it is defined before the loop.
+                _ => Some((value, jump)),
+            }
+        })
+        .collect();
+    let mut counts: std::collections::HashMap<(ir::Block, ir::Value), u32> =
+        std::collections::HashMap::new();
+    for (&(header, _, _), entry) in loads.iter().zip(&entries) {
+        if let Some((value, _)) = *entry {
+            *counts.entry((header, value)).or_default() += 1;
+        }
+    }
+    let mut hoisted: std::collections::HashMap<(ir::Block, ir::Value), ir::Inst> =
+        std::collections::HashMap::new();
+    for (&(header, _, load), entry) in loads.iter().zip(&entries) {
+        let Some((value, jump)) = *entry else {
+            continue;
+        };
+        if counts[&(header, value)] < ferroscript_min_hoisted_loads() {
+            continue;
+        }
+        let func = &mut builder.func;
+        let first = match hoisted.entry((header, value)) {
+            std::collections::hash_map::Entry::Occupied(entry) => *entry.get(),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                let srcloc = func.srcloc(load);
+                let copy = func.dfg.clone_inst(load);
+                let mut pos = FuncCursor::new(func).at_inst(jump);
+                pos.set_srcloc(srcloc);
+                let index = pos.ins().uextend(ir::types::I64, value);
+                let address = crate::bounds_checks::compute_addr(
+                    &mut pos,
+                    &gc_heap,
+                    ir::types::I64,
+                    index,
+                    len_offset,
+                );
+                pos.insert_inst(copy);
+                pos.func.dfg.inst_args_mut(copy)[0] = address;
+                *entry.insert(copy)
+            }
+        };
+        let func = &mut builder.func;
+        func.layout.remove_inst(load);
+        func.dfg.replace_with_aliases(load, first);
+    }
+    func_env.stacks.array_lengths.loads = loads;
+    func_env.stacks.array_lengths.loads.clear();
 }
 
 struct ArraySizeInfo {

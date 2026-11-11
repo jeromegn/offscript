@@ -117,6 +117,10 @@ impl FuncTranslator {
 
         parse_function_body(validator, reader, &mut builder, environ)?;
 
+        // Ferroscript: before `finalize`, whose safepoint pass must see the
+        // hoisted loads' uses of GC references.
+        crate::func_environ::gc::hoist_loop_array_lengths(environ, &mut builder);
+
         builder.finalize(environ.target_config());
         crate::alias_region::debug_assert_all_mem_insts_have_alias_regions(func);
         log::trace!("translated Wasm to CLIF:\n{}", func.display());

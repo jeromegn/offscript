@@ -68,7 +68,8 @@
     "The generational card mark is card_table_biased[address >> 9] = 1, without the heap base",
     "Infer bounded non-collecting Wasm call graphs, validate import effect requirements against actual linked functions, omit GC spills and reloads for proven callees, and assert in debug builds before any collection in those callees (docs/compile-calls.md)",
     "Wasm pre-translation cache: standalone no-inlining dependency fingerprints; exact-module inlining keys; CacheStore index records sharing Cranelift stencils; validation and verification; optional phase telemetry.",
-    "GC array element addresses under index_space_slack skip the heap-range check (FERROSCRIPT_GC_ADDRESS_CHECK=1 keeps it): the element offset is array_ref + base_size + index * elem_size in wrapping 32-bit arithmetic, zero-extended and added to the GC heap base, so the access stays inside the reservation and guard whatever the length field says; a constant index keeps the reference plus a guard-sized constant offset. For a valid array the index < length check already proves the 32-bit sum exact (an allocated array lies inside the 32-bit GC heap). A corrupt length now reads or writes elsewhere in the GC heap or faults (TRAP_GC_HEAP_CORRUPT) instead of trapping first, which is what a corrupt reference in any struct field already allows. docs/gc-array-access.md"
+    "GC array element addresses under index_space_slack skip the heap-range check (FERROSCRIPT_GC_ADDRESS_CHECK=1 keeps it): the element offset is array_ref + base_size + index * elem_size in wrapping 32-bit arithmetic, zero-extended and added to the GC heap base, so the access stays inside the reservation and guard whatever the length field says; a constant index keeps the reference plus a guard-sized constant offset. For a valid array the index < length check already proves the 32-bit sum exact (an allocated array lies inside the 32-bit GC heap). A corrupt length now reads or writes elsewhere in the GC heap or faults (TRAP_GC_HEAP_CORRUPT) instead of trapping first, which is what a corrupt reference in any struct field already allows. docs/gc-array-access.md",
+    "Array lengths of loop-invariant locals load once per loop (src/func_environ/gc.rs hoist_loop_array_lengths, recorded in translate/code_translator.rs at loop and local.get, called from translate/func_translator.rs before finalize): a loop header parameter that local.get returned for a local whose declared type is a subtype of (ref null array), once sealed as trivial, is the local's value on entry (or, when it equals another parameter of the same header, the preheader's argument for that one); by Wasm typing that is null or an array, so its length is loaded at the end of the preheader with the original flags and every length load of it in the loop becomes an alias. Requires a guard-covered GC heap and a nonzero gc_heap_initial_size (null reads heap index 12). Only when the loop loads that length at least twice (FERROSCRIPT_HOIST_ARRAY_LENGTHS_MIN, default 2) and has at most FERROSCRIPT_LICM_MAX_LOOP_BLOCKS (1,024) blocks; FERROSCRIPT_HOIST_ARRAY_LENGTHS=0 turns it off. docs/gc-array-access.md"
   ],
   "modified_files": [
     "src/alias_region.rs",
@@ -84,7 +85,7 @@
     "Cargo.toml",
     "build.rs"
   ],
-  "patch_sha256": "f81be7fd7667173f1674f41c501fb5074d0e74f8fcf2505d18b27a3fc59210fb",
+  "patch_sha256": "e109359113b9d84ff722a69d83151c93ec14afc53e1e7d8d2aedd09cc9cd424e",
   "patched_sha256": {
     "Cargo.toml": "f38f6fe8ccc3040c9252744214360f9b2f52fe9b9a334443580fcfbffb7f4c70",
     "build.rs": "25d57bb7dd1bbb7d49cea6074deb3a4a19dcb1b5663fd683e7317899ff0c459b",
