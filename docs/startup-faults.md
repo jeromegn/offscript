@@ -74,3 +74,35 @@ still overrides it). `runtime_config()` keeps 8 MiB and the Bowser profile
 numbers above apply directly (at 1 MiB the nursery is 256 KiB and a page
 collects many more times than at 4 MiB); its memory budget per page decides.
 The start-up nursery experiment was not adopted.
+
+## Round 4: instance set-up (investigation, no change)
+
+The 506 faults of round 1's "instance set-up" row are all in one 7.5 MiB
+anonymous mapping, a jemalloc extent shared by many allocations, not one
+over-reserved vector. Faults in it, by what wrote them (a memmove or memset
+is counted with the code that faulted just before it):
+
+| What | Faults | Paid per |
+| --- | ---: | --- |
+| The names record of `link_independent_script` (`added`: 32 bytes per new name, about 32,000 names, 1 MB written once; the few copies suggest it grows in place) | 153 | script link |
+| Module metadata deserialization (postcard: exports, function and global maps, address maps, string pool) | 143 | `Module` load |
+| Type registry registration (rec groups, GC layouts, cloned value types) | 117 | `Module` per engine |
+| `Instance::new` and the vmctx's funcrefs (31 faults: the unit's functions joining the code table) | 41 | instance |
+| `Vec<(i32, lazy::Placed)>` | 29 | script link |
+| Linker hash table (the `Linker` is rebuilt for every store, `host::linker`) | 18 | store |
+
+A second store in the same process (reasoned from the code: the CLI runs one
+store per process, so there is no two-page harness): the type registry and
+module metadata are paid once per `Module` per engine (the runtime and engine
+modules are cached per engine, `engines::MODULES`, and `serve` keeps its
+`Module`), so a second store pays the instance, linker and script-link rows,
+about 240 of the 506 faults (about 0.5 ms of system time), plus its own GC
+heap and prepared data.
+
+Not changed, because the cost is spread thin: the largest item, the names
+record, is 2.6% of the warm page's faults; packing it to 12 bytes (an index
+into `unit.names` and the hash) would save about 95 faults, 0.2 ms of system
+time, 0.5% of the page's wall time, inside a function the compiler work
+owns. Module metadata and type registration are Wasmtime's own structures,
+paid once per process here. Building the `Linker` once per engine (or an
+`InstancePre`) would matter only to an embedder creating many stores.
