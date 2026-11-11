@@ -217,3 +217,32 @@ Instructions per operation, round 11's head (`ed67a475`) to round 12:
 `string.long-toUpperCase/1k` (45k) is ASCII and takes the one-byte fast
 path, which this round did not change. V8's negative figure there means its
 loop cost less than the base loop it is measured against.
+
+## Round 13 fixes
+
+252 rows rerun, `81f89a74` against round 13. 49 rows improve by 3% or
+more and one is 3% worse (`set.difference`). Instructions per operation:
+
+| Row | Before | After | V8 jitless |
+| --- | ---: | ---: | ---: |
+| `array.slice/num8` | 1494 | 990 | 612 |
+| `array.splice-insert-remove` | 3109 | 2348 | 1378 |
+| `array.fill` | 618 | 490 | 635 |
+| `array.concat/num8` | 2217 | 1850 | 1766 |
+| `array.map` | 3433 | 2977 | 2458 |
+| `array.flat` | 3540 | 3097 | 3112 |
+| `array.reduce` | 2628 | 2301 | 2157 |
+| `array.with` | 1145 | 1012 | 610 |
+| `array.reverse/num8` | 577 | 514 | 324 |
+| `array.filter` | 4364 | 3909 | 2562 |
+| `string.padStart` | 1189 | 1069 | 851 |
+| `Error.new` | 1211 | 1090 | 15790 |
+| `typed.DataView.getInt32` | 1357 | 1225 | 329 |
+| `array.Array.from/num8` | 1373 | 1270 | 295 |
+| `typed.Int32Array.new-16` | 1839 | 1752 | 675 |
+| `array.find` | 1797 | 1726 | 1243 |
+| `object.defineProperty-value` | 4746 | 4591 | 2793 |
+| `set.difference` | 12616 | 13000 | — |
+
+The other slice, concat and reverse variants, the typed-array
+constructors and the find variants move the same way.
