@@ -961,7 +961,7 @@ impl WasmTranslator {
         wat.add_local_exact("$scope", WasmType::r#ref("$Scope"));
         let borrowed = env.preparation.is_some();
         if borrowed {
-            wat.add_instruction(W::Identifier("local.get $parentScope local.set $scope ".into()));
+            wat.add_instruction(W::Identifier("local.get $parentScope local.set $scope \n".into()));
         } else {
             wat.add_instructions(vec![W::local_get("$parentScope"), W::call("$new_scope"), W::local_set("$scope")]);
         }
@@ -1251,7 +1251,7 @@ impl WasmTranslator {
                 self.current_function().add_instructions(code);
             } else {
                 // A leading run of `this.name = value` (oxc_field_run).
-                let (start, run) = if !f.arrow && f.suspension == 0 && !env.derived { field_run(&body.statements, f.params) } else { (0, 0) };
+                let (start, run) = if !f.arrow && f.suspension == 0 { field_run(&body.statements, f.params) } else { (0, 0) };
                 let mut parts: Vec<InstructionsList> = Vec::with_capacity(body.statements.len());
                 parts.extend(body.statements[..start].iter().map(|s| self.oxc_statement(s)));
                 if run > 0 { parts.push(self.oxc_field_run(&body.statements[start..start + run])); }
@@ -1724,6 +1724,7 @@ impl WasmTranslator {
     }
     fn oxc_field_initializers(&mut self, class: &Class<'_>, is_static: bool, keys: &[(u32, i32)]) -> InstructionsList {
         let mut code = Vec::new();
+        let mut pending: Vec<(i32, InstructionsList, InstructionsList)> = Vec::new();
         // Methods/accessors are branded before any field initializer executes.
         let own_private = class.body.body.iter().any(|e| match e {
             ClassElement::MethodDefinition(m) => matches!(m.key, PropertyKey::PrivateIdentifier(_)),
@@ -1804,11 +1805,13 @@ impl WasmTranslator {
                 continue;
             }
             let ClassElement::PropertyDefinition(field) = element else {
+                if !matches!(element, ClassElement::MethodDefinition(_)) { self.oxc_flush_field_run(&mut code, &mut pending); }
                 continue;
             };
             if field.r#static != is_static {
                 continue;
             }
+            let mark = code.len();
             let private = match &field.key {
                 PropertyKey::PrivateIdentifier(id) => Some(id.name.as_str()),
                 _ => None,
@@ -1890,8 +1893,43 @@ impl WasmTranslator {
             } else {
                 "$fs_define_field"
             }));
+            // A run of instance fields with literal values (or none) to
+            // distinct plain names: one cached step (oxc_cached_run).
+            let literal = |value: &Expression<'_>| match value.get_inner_expression() {
+                Expression::NumericLiteral(_) | Expression::StringLiteral(_) | Expression::BooleanLiteral(_)
+                | Expression::NullLiteral(_) => true,
+                Expression::UnaryExpression(u) => u.operator == oxc_syntax::operator::UnaryOperator::UnaryNegation
+                    && matches!(u.argument, Expression::NumericLiteral(_)),
+                _ => false,
+            };
+            let defined = code.split_off(mark);
+            let key = (!is_static && private.is_none() && !field.computed && numeric_name.is_none() && field.decorators.is_empty()
+                && field.value.as_ref().is_none_or(literal))
+                .then(|| name.filter(|name| *name != "__proto__").map(|name| self.oxc_key(name))).flatten()
+                .filter(|key| !pending.iter().any(|(other, _, _)| other == key) && pending.len() < 16);
+            if let Some(key) = key {
+                let value = match field.value.as_ref() { Some(value) => self.oxc_expression(value), None => vec![W::ref_null_any()] };
+                pending.push((key, value, defined));
+            } else {
+                self.oxc_flush_field_run(&mut code, &mut pending);
+                code.extend(defined);
+            }
         }
+        self.oxc_flush_field_run(&mut code, &mut pending);
         code
+    }
+
+    /// Field definitions held for a run (oxc_field_initializers): two or more
+    /// become one cached run, fewer stay as they were.
+    fn oxc_flush_field_run(&mut self, code: &mut InstructionsList, pending: &mut Vec<(i32, InstructionsList, InstructionsList)>) {
+        if pending.len() >= 2 {
+            let (keys, values, ordinary): (Vec<_>, Vec<_>, Vec<_>) = pending.drain(..).fold((Vec::new(), Vec::new(), Vec::new()), |(mut k, mut v, mut o), (key, value, defined)| {
+                k.push(key); v.push(value); o.extend(defined); (k, v, o)
+            });
+            code.extend(self.oxc_cached_run(values, keys, ordinary, false));
+        } else {
+            for (_, _, defined) in pending.drain(..) { code.extend(defined); }
+        }
     }
     fn oxc_method_start(&self, method: &MethodDefinition<'_>) -> u32 {
         if !method.r#static {
@@ -2916,6 +2954,24 @@ impl WasmTranslator {
     /// The values have no effects and observe nothing, so evaluating them
     /// before the stores, or twice, is not observable.
     fn oxc_field_run(&mut self, statements: &[Statement<'_>]) -> InstructionsList {
+        let mut values = Vec::with_capacity(statements.len());
+        let mut keys = Vec::with_capacity(statements.len());
+        for statement in statements {
+            let Statement::ExpressionStatement(s) = statement else { unreachable!() };
+            let Expression::AssignmentExpression(a) = &s.expression else { unreachable!() };
+            let AssignmentTarget::StaticMemberExpression(member) = &a.left else { unreachable!() };
+            keys.push(self.oxc_key(member.property.name.as_str()));
+            values.push(self.oxc_expression(&a.right));
+        }
+        let ordinary = statements.iter().flat_map(|statement| self.oxc_statement(statement)).collect();
+        self.oxc_cached_run(values, keys, ordinary, true)
+    }
+
+    /// The cache around a run of stores or field definitions (`ordinary`)
+    /// of `values` to the names `keys` on `this` (oxc_field_run); `stores`
+    /// reads `this` as the function's own code does (a derived constructor
+    /// checks it), field definitions have it in `$this`.
+    pub(crate) fn oxc_cached_run(&mut self, values: Vec<InstructionsList>, keys: Vec<i32>, ordinary: InstructionsList, stores: bool) -> InstructionsList {
         use tarnik_ast::Global;
         let n = self.field_runs;
         self.field_runs += 1;
@@ -2936,45 +2992,52 @@ impl WasmTranslator {
         }
         let before = self.current_function().add_local("$field_shape", WasmType::ref_null("$PropertyShape"));
         let word = self.current_function().add_local("$field_word", WasmType::I32);
+        // `this`, checked once in a derived constructor (a run there follows
+        // `super()`; before it, the check throws as the first store would).
+        let this_code = if stores { self.derived_this_access_value() } else { vec![W::local_get("$this")] };
+        let (enter, this) = if this_code == [W::local_get("$this")] { (Vec::new(), "$this".to_owned()) } else {
+            let local = self.current_function().add_local("$field_this", WasmType::Anyref);
+            ([this_code, vec![W::local_set(&local)]].concat(), local.to_string())
+        };
         let label = format!("$fs_field_run_{n}");
+        let count = values.len();
         let mut fast = vec![
-            W::local_get("$this"), W::global_get(&initial), W::global_get(&after),
+            W::local_get(&this), W::global_get(&initial), W::global_get(&after),
             W::global_get(&prototype), W::global_get(&epoch),
         ];
-        for statement in statements {
-            let Statement::ExpressionStatement(s) = statement else { unreachable!() };
-            let Expression::AssignmentExpression(a) = &s.expression else { unreachable!() };
-            fast.extend(self.oxc_expression(&a.right));
-        }
+        fast.extend(values.into_iter().flatten());
         fast.extend([
-            W::ArrayNewFixed("$PropertyValuesArray".into(), statements.len() as u16),
+            W::ArrayNewFixed("$PropertyValuesArray".into(), count as u16),
             W::call("$fs_ctor_install"),
             W::br_if(&label),
             W::global_get(&misses), W::i32_const(1), W::I32Add, W::global_set(&misses),
             W::global_get(&misses), W::i32_const(16), W::I32GtU,
             W::r#if(vec![W::i32_const(-1), W::global_set(&state)], None),
         ]);
-        let mut code = vec![
+        let mut code = enter;
+        code.extend([
             W::global_get(&state), W::i32_const(1), W::I32Eq, W::r#if(fast, None),
             W::global_get(&state), W::I32Eqz,
-            W::r#if(vec![W::local_get("$this"), W::call("$fs_ctor_shape"), W::local_set(&before)],
+            W::r#if(vec![W::local_get(&this), W::call("$fs_ctor_shape"), W::local_set(&before)],
                 Some(vec![W::RefNull(WasmType::ref_null("$PropertyShape")), W::local_set(&before)])),
-        ];
-        for statement in statements { code.extend(self.oxc_statement(statement)); }
-        code.extend([
-            W::global_get(&state), W::I32Eqz,
-            W::r#if(vec![
-                W::local_get("$this"), W::local_get(&before), W::i32_const(statements.len() as i32),
-                W::call("$fs_ctor_proof"), W::local_tee(&word),
-                W::r#if(vec![
-                    W::local_get(&before), W::global_set(&initial),
-                    W::local_get("$this"), W::call("$fs_ctor_shape"), W::global_set(&after),
-                    W::local_get(&word), W::global_set(&prototype),
-                    W::call("$fs_ctor_epoch"), W::global_set(&epoch),
-                    W::i32_const(1), W::global_set(&state),
-                ], Some(vec![W::i32_const(-1), W::global_set(&state)])),
-            ], None),
         ]);
+        code.extend(ordinary);
+        let mut record = vec![W::local_get(&this), W::local_get(&before)];
+        record.extend(keys.iter().map(|&key| self.module.data_address(key)));
+        record.push(W::ArrayNewFixed("$I32Array".into(), count as u16));
+        // Only adds: compiled stores to existing properties are as fast one
+        // by one (3 stores over initialised fields: 1,201 instructions per
+        // `new` one by one, 1,261 as a run).
+        record.extend([W::i32_const(0), W::call("$fs_ctor_proof"), W::local_tee(&word)]);
+        let recorded = vec![
+            W::local_get(&before), W::global_set(&initial),
+            W::local_get(&this), W::call("$fs_ctor_shape"), W::global_set(&after),
+            W::local_get(&word), W::global_set(&prototype),
+            W::call("$fs_ctor_epoch"), W::global_set(&epoch),
+            W::i32_const(1), W::global_set(&state),
+        ];
+        record.push(W::r#if(recorded, Some(vec![W::i32_const(-1), W::global_set(&state)])));
+        code.extend([W::global_get(&state), W::I32Eqz, W::r#if(record, None)]);
         vec![W::block(&label, Signature::default(), code)]
     }
 
@@ -5506,7 +5569,7 @@ pub(super) fn initialize_island_bindings(cursor: &mut tarnik_ast::cursor::Instru
 /// than `__proto__`, and values that are parameters, literals, or `||`, `&&`,
 /// `??` and `?:` of those, so that no code runs between the stores. A run
 /// after other statements needs two stores. (0, 0) when there is none.
-fn field_run(statements: &[Statement<'_>], params: &FormalParameters<'_>) -> (usize, usize) {
+pub fn field_run(statements: &[Statement<'_>], params: &FormalParameters<'_>) -> (usize, usize) {
     let parameters: Vec<&str> = params.items.iter().filter_map(|item| match &item.pattern {
         BindingPattern::BindingIdentifier(id) => Some(id.name.as_str()),
         _ => None,
