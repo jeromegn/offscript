@@ -62,11 +62,45 @@ differences:
   level of a script (`Object.<anonymous>`) are not shown, nor are eval's
   `eval at f (...)` origins: eval and `Function` code is the script
   `<anonymous>`, with its own lines (Function code's text starts with `(`).
-- **A position is the start of the function's text**, in every tier: line and
-  column of `function`, `async`, `class`, the method key or the arrow's
-  parameters. V8 gives the position of the call (or of the `new Error`) in
-  each frame. No call-site position table exists; adding one would cost
-  size and memory for every call site in every tier.
+- **A position is the call's**, as in V8: the line and column of the call
+  the frame is making (the callee's name in a member call, `f` in `f()`,
+  `new` in a construction, `super` in a super call), or of the `new` that
+  made the error in the innermost frame. Where no call is known the
+  position is the start of the function's text: an error the runtime throws
+  from an operation that is not a call (`null.x` shows where `readNull`
+  starts, where V8 shows `.x`), a frame whose call Cranelift inlined away
+  (below), and calls the compilers do not mark (optional calls in a chain,
+  private-method calls, which point at the name where V8 points at `(`).
+
+### How call sites are found
+
+- **Native code.** The front end ends every call and `new` with a no-op
+  (`i32.const jawsm::SITE_MARKER | offset; drop`), the offset being the
+  site's byte distance from the start of its function's text; a statement
+  ends with a reset marker. After encoding, `wasm_names::locate_frames`
+  removes the markers, gives every call instruction before a marker (back
+  to the previous one) that marker's offset, and appends each function's
+  table to its located name: `~` and base64-VLQ pairs of differences
+  (instruction offset in the body, text offset). Names survive the `.cwasm`
+  cache. The host looks a return address's instruction offset
+  (`FrameInfo::func_offset`) up in the table. A call Cranelift inlined keeps
+  the callee's Wasm offset (part 3), so the inlined frame has its call site;
+  the caller that held the call has none, since the call is gone. The
+  markers change nothing but locals' numbering in the encoded code (a
+  `local.set`/`local.get` pair the passes no longer fold), which Cranelift's
+  SSA removes: the controls run the same instructions with markers on or
+  off (`FERROSCRIPT_CALL_SITES=0`).
+- **Interpreter.** The bytecode compiler records each call, construction
+  and super call's pc and text offset; placement writes the table just
+  before the record's scope keys (pairs, count, `CALL_SITES_MAGIC`). The
+  side-array entry of a window has its record and a pc: a call op stores its
+  pc while it runs and clears it when it returns, so the innermost frame of
+  a runtime error has none rather than a stale one. The host looks the pc up
+  in the record's table.
+- **Offsets to positions.** The host adds the offset to the byte at which
+  the function's text starts in the registered script and counts lines and
+  UTF-16 columns there; for the text CreateDynamicFunction shows, it adds
+  the length of `anonymous`, which the parsed text does not have.
 
 ## Capture (eager, compact)
 
@@ -189,7 +223,7 @@ register each script's text and name: the browser embedder calls
 for each page script, otherwise locations read `<anonymous>`.
 
 Left for later: source maps, async stack traces (`await` chains), nested
-inlined frames, call-site positions, `Error.prepareStackTrace` and structured call
+inlined frames, positions of non-call operations, `Error.prepareStackTrace` and structured call
 sites, receiver-qualified names, module host keys as script names.
 
 ## Measurements
@@ -239,3 +273,31 @@ runs each): native 140-143 MB before and after (no frames: `make` is
 inlined); interpreter 119.5 MB before, 223 MB after: about 16 MB more live
 data pushed the generational heap past a growth step. A read stack keeps its
 string (the frames' text) in the error.
+
+### Call-site positions (part 4)
+
+Release builds at the part-3 head (b78ec16e) and with call sites (both
+after merging main e282d436 for size and controls; instruction counts per
+operation as above):
+
+| Instructions | native before | native after | interpreter before | interpreter after |
+| --- | ---: | ---: | ---: | ---: |
+| `new Error('x')`, never read | 2,731 | 2,727 | 5,864 | 5,969 |
+| `new Error('x')` and `String(e.stack)` | 10,646 | 10,818 | 14,231 | 14,543 |
+| throw and catch, depth 1 | 5,754 | 5,749 | 11,295 | 11,394 |
+| throw and catch, depth 50 | 42,591 | 42,581 | 189,281 | 191,029 |
+| 50 recursive calls, no error | 10,701 | 10,701 | 76,516 | 77,601 |
+
+The interpreter pays about 22 more instructions an interpreted call (the pc
+store and clear around the call, two more stores at a push). Native code
+is unchanged: zoo-richards 7.831 G, app-objects 10.513 G, tooling-acorn
+10.170 G, octane-earley-boyer 8.155 G with markers on and off.
+
+Size: units (`compile --link runtime`) tooling-acorn +37,401 bytes
+(+3.55%), octane-typescript +139,166 (+2.72%), app-objects +1,745
+(+3.11%), all in the name section; whole modules (the perf gate's Zoo
+outputs) +0.34% (richards) and +0.45% (splay). Compiled units: octane-
+typescript 13,803,208 to 13,987,416 bytes (+1.3%), tooling-acorn
+2,955,560 to 3,013,504 (+2.0%); a cold run that compiles them +0.71% and
++0.37% instructions. Formatted lines for call sites are cached per (frame,
+site), at most 65,536.
