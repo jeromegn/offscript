@@ -29975,6 +29975,17 @@ pub fn generate_module() -> WatModule {
         // target; a bound function's own prototype property is irrelevant.
         fn fs_constructor_prototype(function: Function) -> anyref {
             let target: Function = fs_unwrap_bound_constructor(function);
+            // The Proxy constructor makes its result without
+            // OrdinaryCreateFromConstructor: it never reads its own
+            // "prototype" (it has none; a user-defined one, even a getter,
+            // must not be read), and the instance a caller allocates for it
+            // is discarded. Every construct path that derives a receiver's
+            // prototype comes here (the interpreter's fs_tier0_construct, the
+            // native new-site's miss, the general construct), as the native
+            // new-site's own record does (fs_new_site_record).
+            if !ref_test!(fs_proxy_constructor, null) {
+                if target == (fs_proxy_constructor as Function) { return global_object_prototype; }
+            }
             if fs_realm_count != 0 { return fs_realm_constructor_prototype(target); }
             return get_property_value(target, data!("prototype"));
         }
