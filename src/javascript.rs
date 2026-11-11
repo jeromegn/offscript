@@ -541,6 +541,11 @@ fn discard_linear_run<T: crate::embedding::Host>(caller: &mut Caller<'_, T>, id:
         let Some(run) = start.checked_add(length).and_then(|end| data.get_mut(start..end)) else {
             return false;
         };
+        // A file range mapped into the memory (placed_data) would read its
+        // file again after MADV_DONTNEED, not zeros.
+        if wasmtime::ferroscript_file_mapped(run.as_ptr(), run.len()) {
+            return false;
+        }
         // SAFETY: the run is a page-aligned range of this memory that no
         // live buffer uses; afterwards it reads as zero.
         unsafe {
