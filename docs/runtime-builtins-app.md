@@ -2237,3 +2237,118 @@ array's `length` read has no fast case: it reaches
 `fs_read_named_property_miss` and the intrinsic getter, and its result is
 compared boxed. The element read itself is about 18 instructions; the rest
 is the generic element dispatch and the addition.
+
+## Typed-array `length` reads
+
+`for (i = 0; i < v.length; i++)` over a typed array cost about 430
+instructions per iteration for the length alone:
+
+- the length sites (`fs_length_read_at`, `_split_at`) had no typed-array
+  case, so the read went to `fs_read_named_property_miss`;
+- that path looked up %TypedArray%.prototype's `length` (a property-map
+  lookup per read) and compared the getter with the intrinsic;
+- the result was then compared boxed: `fs_pair_less_than_ne_value`, then
+  `cast_ref_to_i32_bool`.
+
+### What changed
+
+- **The length sites** send an Object holding a Uint8ArrayRecord to
+  `fs_length_typed_read` / `_split`, passing the same arguments as the
+  final read call. Arrays and strings are tested first and keep their code
+  and saved registers. A plain object's `length` pays two more tests.
+- **`fs_typedarray_length_fast`** makes no calls. It answers for:
+  - a fixed-length typed array, not a DataView, over an attached
+    non-resizable ordinary buffer;
+  - whose own map and ordinary direct prototype have no `length`, judged
+    by their key filters;
+  - whose prototype's prototype is the pinned compact %TypedArray%.prototype,
+    with the same shape and the pinned accessor and getter.
+
+  Anything else goes to `fs_typedarray_intrinsic_length`. That function's
+  getter lookup is replaced by the protector below.
+- **The protector** (`fs_typedarray_length_intact`, pinned on first use by
+  `fs_typedarray_length_pin`, the same pattern as the array iteration and
+  species protectors):
+  - It holds the pinned %TypedArray%.prototype and, for a compact map, its
+    shape and `length`'s slot; for an entries map, the `length` record and
+    its index. It also holds the accessor and the intrinsic getter.
+  - Redefining, deleting or replacing `length` changes the shape (shapes
+    are immutable transitions), the slot's accessor, or the record or its
+    index.
+  - The first read that sees any such change turns the protector off for
+    good, and reads take the general lookup from then on.
+  - An own `length` on an instance, or on a kind or other direct prototype,
+    and a different prototype chain fail the per-read checks only.
+  - Another realm's %TypedArray%.prototype is not the pinned one.
+- **Length cases that read the buffer each time.** Detached,
+  length-tracking and out-of-bounds views go through
+  `fs_typedarray_live_length`. So does external storage after the host
+  detaches it, since detaching replaces the storage and marks the record
+  detached.
+- **The miss path** (the interpreter's reads) takes the same two checks for
+  a typed array's `length`. It does so after the view-method return, so
+  that DataView method reads keep their cost; before that the checks cost
+  them 6 instructions.
+- **The compare.** `late_cleanup` turns `cast_ref_to_i32_bool` of a
+  comparison's pair helper (`$fs_pair_{op}_{inputs}_value`) into
+  `i31.get_u`, as it already did for the comparison functions. A pair
+  helper's result is that comparison's i31 boolean.
+
+### Measured
+
+Instructions per element or per read.
+
+**Native, Uint8Array** (Int32 and Float64 alike):
+
+| Loop shape | Before | After |
+|---|---|---|
+| `i < v.length` in a function | 639 | 458 |
+| at top level | 875 | 744 |
+| length hoisted | 207 | 207 |
+| `v.length` in the condition, no element read | 462 | 281 |
+
+**Interpreter** (tier threshold inf): in a function 1,179 → 1,049; length
+only 938 → 808. Tiered is the same: the loop does not tier up.
+
+**Single reads:**
+
+| Read | Before | After |
+|---|---|---|
+| `ta.length` | 444 | 313 |
+| `if (i < ta.length)` | 489 | 309 |
+| `a.length` (Array) | 83 | 83 |
+| `if (i < a.length)` (the compare cleanup) | 124 | 109 |
+| `str.length` | 151 | 152 |
+| `o.length` (plain object, two more tests) | 116 | 122 |
+| `arguments.length` | 392 | 393 |
+
+**Sweep rows** (`length|write-read|DataView`, native and interpreter): all
+within 1%, `call.function-length-read` +0.5%. The typed-array sweep has no
+row that reads `length` in its loop.
+
+**Workloads** (instructions):
+
+| Workload | Change |
+|---|---|
+| app-typedarray | 4,498.5M → 4,204.3M (−6.5%) |
+| zoo-navier-stokes | 2,533.1M → 2,518.2M (−0.6%; it uses plain Arrays) |
+| app-objects | −0.06% |
+| app-json | −0.14% |
+| app-functional | −0.23% |
+| tooling-prettier | +0.02% |
+
+### What remains
+
+A typed length read still costs about 250 instructions. The time goes to
+the failed Array and string casts in the entry, the cast and the call into
+the typed function, the protector's loads, and the pair-compare call. A
+per-site cache keyed on the receiver's kind would remove most of it.
+
+`byteLength` and `byteOffset` (typed arrays) and a DataView's `byteLength`
+cost about 1,000 per read. They are generic named reads, served through
+`fs_read_view_named_at` and a getter call. That is not the length site, so
+it is not the same small change. The same protector, generalized to a table
+of pinned intrinsic accessors, would serve them.
+
+DataView method reads (`dv.getInt32`) also miss on every call, about 600
+instructions each, which is the larger gap on DataView-heavy code.
