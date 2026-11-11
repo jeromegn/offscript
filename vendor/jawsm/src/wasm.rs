@@ -632,6 +632,17 @@ pub fn generate_module() -> WatModule {
             next_index: mut f64,
             kind: i32,
         }
+        // The cells fs_array_species_intact checks (fs_array_species_pin):
+        // %Array.prototype%'s "constructor" entry and %Array%'s @@species.
+        struct ArraySpeciesPins {
+            prototype: Object,
+            constructor_cell: Property,
+            constructor_index: i32,
+            species_map: PropertyMap,
+            species_entry: SymPropertyMapEntry,
+            species_index: i32,
+            species_cell: Property,
+        }
         // The cells fs_array_iteration_intact checks (fs_array_iteration_pin).
         struct ArrayIterationPins {
             prototype: Object,
@@ -1196,6 +1207,11 @@ pub fn generate_module() -> WatModule {
         // for good once a pinned cell changed or could not be pinned.
         static mut fs_array_iteration_pins: Nullable<ArrayIterationPins> = null;
         static mut fs_array_iteration_off: i32 = 0;
+        // Array species protector (fs_array_species_intact): pinned on first
+        // use; fs_array_species_off is set for good once a pinned cell
+        // changed or could not be pinned.
+        static mut fs_array_species_pins: Nullable<ArraySpeciesPins> = null;
+        static mut fs_array_species_off: i32 = 0;
         // The %ArrayIteratorPrototype% whose chain was last found to lack
         // "return", and the watch epoch then (fs_array_iterator_lacks_return).
         static mut fs_array_return_checked: Nullable<Object> = null;
@@ -3221,7 +3237,14 @@ pub fn generate_module() -> WatModule {
             if !((array.own_prototype as Object) == (global_array_prototype as Object)) { return 0; }
             // Arrays without a property map have no own "constructor" to observe.
             if !ref_test!(array.properties, null) && !ref_test!(get_own_property(object, data!("constructor")), null) { return 0; }
+            if fs_array_species_intact() { return 1; }
+            return fs_array_species_lookup();
+        }
 
+        // The species check's lookups: %Array.prototype%.constructor is the
+        // data property holding %Array%, whose @@species is the intrinsic
+        // getter.
+        fn fs_array_species_lookup() -> i32 {
             let prototype_constructor: Nullable<Property> = get_own_property(global_array_prototype, data!("constructor"));
             if ref_test!(prototype_constructor, null) { return 0; }
             let constructor_value: anyref = (prototype_constructor as Property).value;
@@ -3235,6 +3258,112 @@ pub fn generate_module() -> WatModule {
             let accessor: AccessorMethod = species_property.value as AccessorMethod;
             if ref_test!(accessor.get, null) { return 0; }
             return (accessor.get as Function) == (fs_array_species_getter as Function);
+        }
+
+        // The array species protector: 1 while the pinned cells still hold
+        // the intrinsic values: %Array.prototype%'s "constructor" entry is
+        // the same record at the same index of its (dictionary) map holding
+        // %Array%, and %Array%'s @@species entry is the same record holding
+        // the same cell, an accessor whose getter is the intrinsic one. A
+        // write, redefinition or deletion changes one of those; the protector
+        // then turns off for good and each check takes the lookups again.
+        fn fs_array_species_intact() -> i32 {
+            let pinned: Nullable<ArraySpeciesPins> = fs_array_species_pins;
+            if ref_test!(pinned, null) {
+                if fs_array_species_off != 0 { return 0; }
+                return fs_array_species_pin();
+            }
+            let pins: ArraySpeciesPins = pinned as ArraySpeciesPins;
+            if !ref_test!(global_array_prototype, null) && !ref_test!(fs_array_constructor, null) {
+                let prototype: Object = pins.prototype;
+                if (global_array_prototype as Object) == prototype && ref_test!(prototype.shape, null) && pins.constructor_index < prototype.size {
+                    let entries: PropertyEntriesArray = prototype.entries;
+                    let record: Nullable<Property> = entries[pins.constructor_index];
+                    if !ref_test!(record, null) {
+                        let cell: Property = pins.constructor_cell;
+                        if (record as Property) == cell && ref_test!(cell.value, Function) && (cell.flags & PROPERTY_IS_GETTER) == 0 {
+                            let constructor: Function = fs_array_constructor as Function;
+                            if (cell.value as Function) == constructor && ref_test!(constructor.properties, PropertyMap) {
+                                if (constructor.properties as PropertyMap) == pins.species_map {
+                                    let interner: Nullable<Interner> = fs_map_interner(pins.species_map);
+                                    if !ref_test!(interner, null) {
+                                        let cold: Interner = interner as Interner;
+                                        if pins.species_index < cold.sym_size {
+                                            let species_symbols: SymPropertyEntriesArray = cold.sym_entries;
+                                            let entry: Nullable<SymPropertyMapEntry> = species_symbols[pins.species_index];
+                                            if !ref_test!(entry, null) {
+                                                let species_entry: SymPropertyMapEntry = pins.species_entry;
+                                                let species_cell: Property = pins.species_cell;
+                                                if (entry as SymPropertyMapEntry) == species_entry && species_entry.value == species_cell {
+                                                    if (species_cell.flags & PROPERTY_IS_GETTER) != 0 && ref_test!(species_cell.value, AccessorMethod) {
+                                                        let accessor: AccessorMethod = species_cell.value as AccessorMethod;
+                                                        if ref_test!(accessor.get, Function) && !ref_test!(fs_array_species_getter, null) {
+                                                            if (accessor.get as Function) == (fs_array_species_getter as Function) { return 1; }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            fs_array_species_pins = null;
+            fs_array_species_off = 1;
+            return 0;
+        }
+
+        // Pins the species cells while the lookups find the intrinsics.
+        fn fs_array_species_pin() -> i32 {
+            fs_array_species_off = 1;
+            if !fs_array_species_lookup() { return 0; }
+            let prototype: Object = global_array_prototype as Object;
+            fs_materialize_propertymap(prototype);
+            if !ref_test!(prototype.shape, null) { return 0; }
+            let entries: PropertyEntriesArray = prototype.entries;
+            let constructor_index: i32 = -1;
+            let i: i32 = 0;
+            while i < prototype.size {
+                let record: Nullable<Property> = entries[i];
+                if !ref_test!(record, null) {
+                    if (record as Property).key == data!("constructor") { constructor_index = i; }
+                }
+                i += 1;
+            }
+            if constructor_index < 0 { return 0; }
+            let constructor: Function = fs_array_constructor as Function;
+            let map: PropertyMap = fs_function_properties(constructor);
+            if !ref_test!(constructor.properties, PropertyMap) { return 0; }
+            if !((constructor.properties as PropertyMap) == map) { return 0; }
+            let interner: Nullable<Interner> = fs_map_interner(map);
+            if ref_test!(interner, null) { return 0; }
+            let cold: Interner = interner as Interner;
+            let species_symbols: SymPropertyEntriesArray = cold.sym_entries;
+            let species_index: i32 = -1;
+            i = 0;
+            while i < cold.sym_size {
+                let candidate: Nullable<SymPropertyMapEntry> = species_symbols[i];
+                if !ref_test!(candidate, null) {
+                    if (candidate as SymPropertyMapEntry).key == (symbol_species as Symbol) { species_index = i; }
+                }
+                i += 1;
+            }
+            if species_index < 0 { return 0; }
+            let species_entry: SymPropertyMapEntry = species_symbols[species_index] as SymPropertyMapEntry;
+            fs_array_species_pins = ArraySpeciesPins {
+                prototype: prototype,
+                constructor_cell: entries[constructor_index] as Property,
+                constructor_index: constructor_index,
+                species_map: map,
+                species_entry: species_entry,
+                species_index: species_index,
+                species_cell: species_entry.value,
+            };
+            fs_array_species_off = 0;
+            return fs_array_species_intact();
         }
 
         fn JAWSM_ArraySpeciesIsDefault(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
@@ -3354,6 +3483,19 @@ pub fn generate_module() -> WatModule {
         // other receiver or argument calls the method's complete algorithm in
         // vendor/jawsm/prepend.js, which JAWSM.ArrayNativeMethod keeps in the
         // native function's scope, with the same receiver and arguments.
+
+        // fs_array_generic from a native's scalar reads: its arguments as
+        // `count` values, of which these methods (all of at most three
+        // parameters) read only the first three; later ones are undefined.
+        // Reading the vector this way leaves the native eligible for the
+        // scalar call protocol (src/call_arguments.rs).
+        fn fs_array_generic_args(scope: Scope, this: anyref, count: i32, arg0: anyref, arg1: anyref, arg2: anyref) -> anyref {
+            let rebuilt: JSArgs = [null; count];
+            if count > 0 { rebuilt[0] = arg0; }
+            if count > 1 { rebuilt[1] = arg1; }
+            if count > 2 { rebuilt[2] = arg2; }
+            return fs_array_generic(scope, this, rebuilt);
+        }
 
         fn fs_array_generic(scope: Scope, this: anyref, arguments: JSArgs) -> anyref {
             let entries: EntriesArray = scope.entries;
@@ -3601,7 +3743,7 @@ pub fn generate_module() -> WatModule {
                 if !ref_test!(value, Number) { return value; }
                 if !((value as Number) == fs_inherited_miss) { return value; }
             }
-            return fs_array_generic(scope, this, arguments);
+            return fs_array_generic_args(scope, this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2));
         }
 
         fn Array_shift(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
@@ -3629,7 +3771,7 @@ pub fn generate_module() -> WatModule {
                     return value;
                 }
             }
-            return fs_array_generic(scope, this, arguments);
+            return fs_array_generic_args(scope, this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2));
         }
 
         fn Array_unshift(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
@@ -3773,7 +3915,7 @@ pub fn generate_module() -> WatModule {
                     return result;
                 }
             }
-            return fs_array_generic(scope, this, arguments);
+            return fs_array_generic_args(scope, this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2));
         }
 
         // forEach (0), map (1), filter (2), some (3), every (4), find (5),
@@ -3876,51 +4018,51 @@ pub fn generate_module() -> WatModule {
             return null;
         }
 
-        fn fs_array_iteration_method(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref, mode: i32) -> anyref {
+        fn fs_array_iteration_method(scope: Scope, this: anyref, count: i32, arg0: anyref, arg1: anyref, arg2: anyref, meta: anyref, mode: i32) -> anyref {
             fs_require_call(meta);
-            let callback: anyref = first_argument_or_null(arguments);
+            let callback: anyref = arg0;
             if ref_test!(this, Array) && ref_test!(callback, Function) {
                 // map and filter create their result with ArraySpeciesCreate.
                 if (mode != 1 && mode != 2) || fs_array_species_is_default(this) {
-                    return fs_array_iterate(this as Array, callback, second_argument_or_null(arguments), mode);
+                    return fs_array_iterate(this as Array, callback, arg1, mode);
                 }
             }
-            return fs_array_generic(scope, this, arguments);
+            return fs_array_generic_args(scope, this, count, arg0, arg1, arg2);
         }
 
         fn Array_forEach(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
-            return fs_array_iteration_method(scope, this, arguments, meta, 0);
+            return fs_array_iteration_method(scope, this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), meta, 0);
         }
         fn Array_map(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
-            return fs_array_iteration_method(scope, this, arguments, meta, 1);
+            return fs_array_iteration_method(scope, this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), meta, 1);
         }
         fn Array_filter(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
-            return fs_array_iteration_method(scope, this, arguments, meta, 2);
+            return fs_array_iteration_method(scope, this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), meta, 2);
         }
         fn Array_some(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
-            return fs_array_iteration_method(scope, this, arguments, meta, 3);
+            return fs_array_iteration_method(scope, this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), meta, 3);
         }
         fn Array_every(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
-            return fs_array_iteration_method(scope, this, arguments, meta, 4);
+            return fs_array_iteration_method(scope, this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), meta, 4);
         }
         fn Array_find(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
-            return fs_array_iteration_method(scope, this, arguments, meta, 5);
+            return fs_array_iteration_method(scope, this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), meta, 5);
         }
         fn Array_findIndex(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
-            return fs_array_iteration_method(scope, this, arguments, meta, 6);
+            return fs_array_iteration_method(scope, this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), meta, 6);
         }
         fn Array_findLast(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
-            return fs_array_iteration_method(scope, this, arguments, meta, 7);
+            return fs_array_iteration_method(scope, this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), meta, 7);
         }
         fn Array_findLastIndex(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
-            return fs_array_iteration_method(scope, this, arguments, meta, 8);
+            return fs_array_iteration_method(scope, this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), meta, 8);
         }
 
-        fn fs_array_reduce_method(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref, right: i32) -> anyref {
+        fn fs_array_reduce_method(scope: Scope, this: anyref, count: i32, arg0: anyref, arg1: anyref, arg2: anyref, meta: anyref, right: i32) -> anyref {
             fs_require_call(meta);
-            let callback: anyref = first_argument_or_null(arguments);
+            let callback: anyref = arg0;
             if !ref_test!(this, Array) || !ref_test!(callback, Function) {
-                return fs_array_generic(scope, this, arguments);
+                return fs_array_generic_args(scope, this, count, arg0, arg1, arg2);
             }
             let array: Array = this as Array;
             if !ref_test!(array.numbers, null) { fs_numbers_callback_pass(array); }
@@ -3932,8 +4074,8 @@ pub fn generate_module() -> WatModule {
                 step = -1;
             }
             let accumulator: anyref = null;
-            if len!(arguments) >= 2 {
-                accumulator = arguments[1];
+            if count >= 2 {
+                accumulator = arg1;
             } else {
                 let found: i32 = 0;
                 while !found && k >= 0 && k < length {
@@ -3968,10 +4110,10 @@ pub fn generate_module() -> WatModule {
         }
 
         fn Array_reduce(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
-            return fs_array_reduce_method(scope, this, arguments, meta, 0);
+            return fs_array_reduce_method(scope, this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), meta, 0);
         }
         fn Array_reduceRight(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
-            return fs_array_reduce_method(scope, this, arguments, meta, 1);
+            return fs_array_reduce_method(scope, this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), meta, 1);
         }
 
         // SortCompare of two values that are not undefined: the comparator's result
@@ -4133,12 +4275,12 @@ pub fn generate_module() -> WatModule {
             fs_require_call(meta);
             let comparator: anyref = first_argument_or_null(arguments);
             if !ref_test!(this, Array) || (!ref_test!(comparator, null) && !ref_test!(comparator, Function)) {
-                return fs_array_generic(scope, this, arguments);
+                return fs_array_generic_args(scope, this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2));
             }
             let array: Array = this as Array;
             let length: i32 = array.length;
             if !fs_array_plain_storage(array) || !fs_array_dense_range(array, 0, length) {
-                return fs_array_generic(scope, this, arguments);
+                return fs_array_generic_args(scope, this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2));
             }
             let items: AnyrefArray = [null; length];
             let count: i32 = 0;
@@ -4245,7 +4387,7 @@ pub fn generate_module() -> WatModule {
             fs_require_call(meta);
             let mapper: anyref = first_argument_or_null(arguments);
             if !ref_test!(this, Array) || !ref_test!(mapper, Function) || !fs_array_species_is_default(this) {
-                return fs_array_generic(scope, this, arguments);
+                return fs_array_generic_args(scope, this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2));
             }
             let array: Array = this as Array;
             if !ref_test!(array.numbers, null) { fs_numbers_callback_pass(array); }
@@ -4446,7 +4588,7 @@ pub fn generate_module() -> WatModule {
                     return this;
                 }
             }
-            return fs_array_generic(scope, this, arguments);
+            return fs_array_generic_args(scope, this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2));
         }
 
         // Array.prototype.fill of an Array with plain storage and Number or
@@ -4477,7 +4619,7 @@ pub fn generate_module() -> WatModule {
                     return this;
                 }
             }
-            return fs_array_generic(scope, this, arguments);
+            return fs_array_generic_args(scope, this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2));
         }
 
         // Get of `array`'s elements [from, from + count) into `result` at `at`.
@@ -4520,7 +4662,7 @@ pub fn generate_module() -> WatModule {
             fs_require_call(meta);
             let index: anyref = first_argument_or_null(arguments);
             if !fs_array_copyable(this) || !fs_array_plain_number_argument(index) {
-                return fs_array_generic(scope, this, arguments);
+                return fs_array_generic_args(scope, this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2));
             }
             let array: Array = this as Array;
             let length: i32 = array.length;
@@ -4612,7 +4754,7 @@ pub fn generate_module() -> WatModule {
             fs_require_call(meta);
             let depth_argument: anyref = first_argument_or_null(arguments);
             if !ref_test!(this, Array) || !fs_array_plain_number_argument(depth_argument) || !fs_array_species_is_default(this) {
-                return fs_array_generic(scope, this, arguments);
+                return fs_array_generic_args(scope, this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2));
             }
             let depth: f64 = 1.0;
             if ref_test!(depth_argument, Number) {
@@ -5216,7 +5358,7 @@ pub fn generate_module() -> WatModule {
                 let candidate: Function = this as Function;
                 if candidate.builtin & 2 == 0 { constructor = candidate; }
             }
-            return array_from(array, constructor, arguments);
+            return array_from(array, constructor, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2));
         }
 
         // Array.of creates one element per argument (unlike Array's
@@ -5273,16 +5415,16 @@ pub fn generate_module() -> WatModule {
             return result;
         }
 
-        fn array_from(array: anyref, constructor: anyref, arguments: JSArgs) -> anyref {
+        fn array_from(array: anyref, constructor: anyref, count: i32, arg0: anyref, arg1: anyref, arg2: anyref) -> anyref {
             let mapper: anyref = null;
             let mapper_this: anyref = null;
-            if len!(arguments) > 1 {
-                mapper = arguments[1];
+            if count > 1 {
+                mapper = arg1;
                 if !ref_test!(mapper, null) && !ref_test!(mapper, Function) {
                     throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Array.from mapper must be callable")));
                 }
             }
-            if len!(arguments) > 2 { mapper_this = arguments[2]; }
+            if count > 2 { mapper_this = arg2; }
             if is_null_or_undefined(array) {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Array.from requires an array-like or iterable object")));
             }
@@ -8034,13 +8176,13 @@ pub fn generate_module() -> WatModule {
 
         // ToPropertyDescriptor failures throw, while an incompatible definition
         // is reported as false so callers can choose their own failure policy.
-        fn fs_define_property(arguments: JSArgs) -> i32 {
-            let target: anyref = first_argument_or_null(arguments);
+        fn fs_define_property(count: i32, arg0: anyref, arg1: anyref, arg2: anyref) -> i32 {
+            let target: anyref = arg0;
             if is_primitive(target) { fs_invalid_descriptor(); }
             // ToPropertyKey precedes ToPropertyDescriptor, and may run user code.
-            let key: anyref = ToPropertyKey(second_argument_or_null(arguments));
+            let key: anyref = ToPropertyKey(arg1);
             let descriptor: anyref = null;
-            if len!(arguments) >= 3 { descriptor = arguments[2]; }
+            if count >= 3 { descriptor = arg2; }
             if is_primitive(descriptor) { fs_invalid_descriptor(); }
 
             // HasProperty/Get are intentionally ordered, and each Get occurs only
@@ -8258,13 +8400,13 @@ pub fn generate_module() -> WatModule {
         }
 
         fn Object_defineProperty(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
-            if !fs_define_property(arguments) { fs_invalid_descriptor(); }
+            if !fs_define_property(len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2)) { fs_invalid_descriptor(); }
             return first_argument_or_null(arguments);
         }
 
         fn Reflect_defineProperty(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
-            return new_boolean(fs_define_property(arguments));
+            return new_boolean(fs_define_property(len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2)));
         }
 
         fn fs_proxy_record(target: anyref) -> Nullable<ProxyRecord> {
@@ -10384,9 +10526,9 @@ pub fn generate_module() -> WatModule {
             fs_dataview_live_length(view);
             return new_number(view.byte_offset as f64);
         }
-        fn fs_dataview_get_byte(this: anyref, arguments: JSArgs) -> i32 {
+        fn fs_dataview_get_byte(this: anyref, count: i32, arg0: anyref, arg1: anyref, arg2: anyref) -> i32 {
             let view: DataViewRecord = fs_dataview_record(this);
-            let index: i32 = fs_binary_to_index(first_argument_or_null(arguments));
+            let index: i32 = fs_binary_to_index(arg0);
             // Offset coercion can resize the backing buffer; fetch it only
             // afterwards, and use the same reference for bounds and the read.
             let buffer: ArrayBufferRecord = fs_arraybuffer_record(view.buffer);
@@ -10401,11 +10543,11 @@ pub fn generate_module() -> WatModule {
         }
         fn DataView_getUint8(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
-            return new_number(fs_dataview_get_byte(this, arguments) as f64);
+            return new_number(fs_dataview_get_byte(this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2)) as f64);
         }
         fn DataView_getInt8(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
-            let value: i32 = fs_dataview_get_byte(this, arguments);
+            let value: i32 = fs_dataview_get_byte(this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2));
             if value >= 128 { value = value - 256; }
             return new_number(value as f64);
         }
@@ -10430,11 +10572,11 @@ pub fn generate_module() -> WatModule {
         // Multi-byte integer operations work directly on the existing packed
         // guest bytes. They allocate no temporary byte arrays and obtain the
         // live backing storage only after all observable conversions.
-        fn fs_dataview_get_integer(this: anyref, arguments: JSArgs, width: i32) -> i64 {
+        fn fs_dataview_get_integer(this: anyref, count: i32, arg0: anyref, arg1: anyref, arg2: anyref, width: i32) -> i64 {
             let view: DataViewRecord = fs_dataview_record(this);
-            let index: i32 = fs_binary_to_index(first_argument_or_null(arguments));
+            let index: i32 = fs_binary_to_index(arg0);
             let little: i32 = 0;
-            if len!(arguments) > 1 { little = is_true(ToBoolean(arguments[1])); }
+            if count > 1 { little = is_true(ToBoolean(arg1)); }
             let buffer: ArrayBufferRecord = fs_arraybuffer_record(view.buffer);
             let available: i32 = fs_dataview_length_for(view, buffer);
             if index > available - width {
@@ -10463,12 +10605,12 @@ pub fn generate_module() -> WatModule {
             }
             return result;
         }
-        fn fs_dataview_set_integer(this: anyref, arguments: JSArgs, width: i32) {
+        fn fs_dataview_set_integer(this: anyref, count: i32, arg0: anyref, arg1: anyref, arg2: anyref, width: i32) {
             let view: DataViewRecord = fs_dataview_record(this);
-            let index: i32 = fs_binary_to_index(first_argument_or_null(arguments));
-            let number: i32 = ToInt32(second_argument_or_null(arguments));
+            let index: i32 = fs_binary_to_index(arg0);
+            let number: i32 = ToInt32(arg1);
             let little: i32 = 0;
-            if len!(arguments) > 2 { little = is_true(ToBoolean(arguments[2])); }
+            if count > 2 { little = is_true(ToBoolean(arg2)); }
             fs_dataview_write_bits(view, index, width, little, number as i64);
         }
         fn fs_dataview_write_bits(view: DataViewRecord, index: i32, width: i32, little: i32, bits: i64) {
@@ -10500,36 +10642,36 @@ pub fn generate_module() -> WatModule {
         }
         fn DataView_getUint16(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
-            return new_number(fs_dataview_get_integer(this, arguments, 2) as f64);
+            return new_number(fs_dataview_get_integer(this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), 2) as f64);
         }
         fn DataView_getInt16(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
-            let value: i64 = fs_dataview_get_integer(this, arguments, 2);
+            let value: i64 = fs_dataview_get_integer(this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), 2);
             if value >= (32768 as i64) { value = value - (65536 as i64); }
             return new_number(value as f64);
         }
         fn DataView_getUint32(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
-            return new_number(fs_dataview_get_integer(this, arguments, 4) as f64);
+            return new_number(fs_dataview_get_integer(this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), 4) as f64);
         }
         fn DataView_getInt32(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
-            let value: i32 = fs_dataview_get_integer(this, arguments, 4) as i32;
+            let value: i32 = fs_dataview_get_integer(this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), 4) as i32;
             return new_number(value as f64);
         }
         fn DataView_setInt16(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
-            fs_dataview_set_integer(this, arguments, 2);
+            fs_dataview_set_integer(this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), 2);
             return null;
         }
         fn DataView_setInt32(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
-            fs_dataview_set_integer(this, arguments, 4);
+            fs_dataview_set_integer(this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), 4);
             return null;
         }
         fn DataView_getFloat32(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
-            let bits: i32 = fs_dataview_get_integer(this, arguments, 4) as i32;
+            let bits: i32 = fs_dataview_get_integer(this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), 4) as i32;
             let value: f32 = f32_from_bits!(bits);
             return new_number(value as f64);
         }
@@ -10553,12 +10695,12 @@ pub fn generate_module() -> WatModule {
         }
         fn DataView_getFloat16(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
-            let bits: i32 = fs_dataview_get_integer(this, arguments, 2) as i32;
+            let bits: i32 = fs_dataview_get_integer(this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), 2) as i32;
             return new_number(fs_dataview_float16_to_f64(bits));
         }
         fn DataView_getFloat64(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
-            let bits: i64 = fs_dataview_get_integer(this, arguments, 8);
+            let bits: i64 = fs_dataview_get_integer(this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), 8);
             return new_number(f64_from_bits!(bits));
         }
         fn DataView_setFloat32(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
@@ -10685,11 +10827,11 @@ pub fn generate_module() -> WatModule {
         }
         fn DataView_getBigInt64(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
-            return fs_bigint_from_64_bits(fs_dataview_get_integer(this, arguments, 8), 1);
+            return fs_bigint_from_64_bits(fs_dataview_get_integer(this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), 8), 1);
         }
         fn DataView_getBigUint64(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
-            return fs_bigint_from_64_bits(fs_dataview_get_integer(this, arguments, 8), 0);
+            return fs_bigint_from_64_bits(fs_dataview_get_integer(this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), 8), 0);
         }
         fn DataView_setBigInt64(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
@@ -12152,9 +12294,9 @@ pub fn generate_module() -> WatModule {
             }
             return view;
         }
-        fn fs_bytearray_constructor(arguments: JSArgs, meta: anyref, kind: i32) -> anyref {
+        fn fs_bytearray_constructor(argc: i32, argv0: anyref, argv1: anyref, argv2: anyref, meta: anyref, kind: i32) -> anyref {
             if !is_new_target(meta) { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray requires new"))); }
-            let source: anyref = first_argument_or_null(arguments);
+            let source: anyref = argv0;
             let fallback: anyref = global_uint8array_prototype;
             if kind == 2 { fallback = global_int8array_prototype; }
             if kind == 4 { fallback = global_uint8clampedarray_prototype; }
@@ -12209,13 +12351,13 @@ pub fn generate_module() -> WatModule {
             if ref_test!(source, Object) {
                 if ref_test!((source as Object).value, ArrayBufferRecord) {
                     let record: ArrayBufferRecord = fs_arraybuffer_record(source);
-                    let offset: i32 = fs_binary_to_index(second_argument_or_null(arguments));
+                    let offset: i32 = fs_binary_to_index(argv1);
                     let alignment_mask: i32 = element_size - 1;
                     if offset & alignment_mask != 0 { throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid TypedArray offset"))); }
                     let explicit: i32 = 0;
                     let count: i32 = 0;
-                    if len!(arguments) > 2 {
-                        if !ref_test!(arguments[2], null) { explicit = 1; count = fs_binary_to_index(arguments[2]); }
+                    if argc > 2 {
+                        if !ref_test!(argv2, null) { explicit = 1; count = fs_binary_to_index(argv2); }
                     }
                     let byte_length: i32 = 0;
                     if explicit { byte_length = fs_typedarray_byte_length(count, element_size); }
@@ -12236,36 +12378,36 @@ pub fn generate_module() -> WatModule {
                     return fs_uint8array_wrap(source as Object, offset, byte_length, tracking | (kind), prototype);
                 }
                 if ref_test!((source as Object).value, SharedArrayBufferRecord) {
-                    return fs_shared_view_create(source as Object, arguments, element_size, kind, prototype);
+                    return fs_shared_view_create(source as Object, argc, argv0, argv1, argv2, element_size, kind, prototype);
                 }
             }
             return fs_uint8array_from_object(source, prototype, kind);
         }
         fn Uint8Array_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
-            return fs_bytearray_constructor(arguments, meta, 0);
+            return fs_bytearray_constructor(len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), meta, 0);
         }
         fn Int8Array_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
-            return fs_bytearray_constructor(arguments, meta, 2);
+            return fs_bytearray_constructor(len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), meta, 2);
         }
         fn Uint16Array_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
-            return fs_bytearray_constructor(arguments, meta, 16);
+            return fs_bytearray_constructor(len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), meta, 16);
         }
         fn Int16Array_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
-            return fs_bytearray_constructor(arguments, meta, 18);
+            return fs_bytearray_constructor(len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), meta, 18);
         }
         fn Uint32Array_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
-            return fs_bytearray_constructor(arguments, meta, 32);
+            return fs_bytearray_constructor(len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), meta, 32);
         }
         fn Int32Array_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
-            return fs_bytearray_constructor(arguments, meta, 34);
+            return fs_bytearray_constructor(len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), meta, 34);
         }
-        fn Float32Array_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref { return fs_bytearray_constructor(arguments, meta, 64); }
-        fn Float64Array_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref { return fs_bytearray_constructor(arguments, meta, 128); }
-        fn Float16Array_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref { return fs_bytearray_constructor(arguments, meta, 1040); }
-        fn BigInt64Array_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref { return fs_bytearray_constructor(arguments, meta, 258); }
-        fn BigUint64Array_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref { return fs_bytearray_constructor(arguments, meta, 512); }
+        fn Float32Array_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref { return fs_bytearray_constructor(len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), meta, 64); }
+        fn Float64Array_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref { return fs_bytearray_constructor(len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), meta, 128); }
+        fn Float16Array_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref { return fs_bytearray_constructor(len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), meta, 1040); }
+        fn BigInt64Array_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref { return fs_bytearray_constructor(len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), meta, 258); }
+        fn BigUint64Array_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref { return fs_bytearray_constructor(len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), meta, 512); }
         fn Uint8ClampedArray_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
-            return fs_bytearray_constructor(arguments, meta, 4);
+            return fs_bytearray_constructor(len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), meta, 4);
         }
         fn TypedArray_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray is abstract")));
@@ -12651,7 +12793,7 @@ pub fn generate_module() -> WatModule {
             return helper;
         }
 
-        fn fs_iterator_take_or_drop(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref, kind: i32) -> anyref {
+        fn fs_iterator_take_or_drop(scope: Scope, this: anyref, count: i32, arg0: anyref, arg1: anyref, arg2: anyref, meta: anyref, kind: i32) -> anyref {
             fs_require_call(meta);
             if !is_object(this) {
                 if kind == 2 {
@@ -12664,7 +12806,7 @@ pub fn generate_module() -> WatModule {
             // can close its receiver without ever reading `next`.
             let mut number_limit: anyref;
             try {
-                number_limit = ToNumber(first_argument_or_null(arguments));
+                number_limit = ToNumber(arg0);
             } catch(JSException, error: anyref) {
                 fs_iterator_close(this, 1);
                 throw!(JSException, error);
@@ -12710,11 +12852,11 @@ pub fn generate_module() -> WatModule {
         }
 
         fn Iterator_take(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
-            return fs_iterator_take_or_drop(scope, this, arguments, meta, 2);
+            return fs_iterator_take_or_drop(scope, this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), meta, 2);
         }
 
         fn Iterator_drop(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
-            return fs_iterator_take_or_drop(scope, this, arguments, meta, 3);
+            return fs_iterator_take_or_drop(scope, this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), meta, 3);
         }
 
         fn fs_iterator_helper_record(receiver: anyref) -> IteratorHelperRecord {
@@ -13615,7 +13757,7 @@ pub fn generate_module() -> WatModule {
             return -2;
         }
 
-        fn fs_typedarray_search(this: anyref, arguments: JSArgs, mode: i32) -> anyref {
+        fn fs_typedarray_search(this: anyref, count: i32, arg0: anyref, arg1: anyref, arg2: anyref, mode: i32) -> anyref {
             let view: Uint8ArrayRecord = fs_uint8array_record(this);
             let length: i32 = fs_uint8array_length(view);
             if length < 0 { length = fs_typedarray_shared_length(view); }
@@ -13624,11 +13766,11 @@ pub fn generate_module() -> WatModule {
                 if mode == 2 { return new_boolean(0); }
                 return new_number(-1 as f64);
             }
-            let search: anyref = first_argument_or_null(arguments);
+            let search: anyref = arg0;
             let index: f64 = 0.0;
             if mode == 1 { index = (length - 1) as f64; }
-            if len!(arguments) > 1 {
-                let from: Number = ToIntegerOrInfinity(arguments[1]);
+            if count > 1 {
+                let from: Number = ToIntegerOrInfinity(arg1);
                 if mode == 1 {
                     if is_infinity(from) {
                         if from.value < 0.0 { return new_number(-1 as f64); }
@@ -13770,17 +13912,17 @@ pub fn generate_module() -> WatModule {
         }
         fn TypedArray_indexOf(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
-            return fs_typedarray_search(this, arguments, 0);
+            return fs_typedarray_search(this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), 0);
         }
         fn TypedArray_lastIndexOf(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
-            return fs_typedarray_search(this, arguments, 1);
+            return fs_typedarray_search(this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), 1);
         }
         fn TypedArray_includes(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
-            return fs_typedarray_search(this, arguments, 2);
+            return fs_typedarray_search(this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), 2);
         }
-        fn fs_typedarray_every_some(this: anyref, arguments: JSArgs, every: i32) -> anyref {
+        fn fs_typedarray_every_some(this: anyref, count: i32, arg0: anyref, arg1: anyref, arg2: anyref, every: i32) -> anyref {
             // ValidateTypedArray and capture the iteration bound before
             // checking the callback. Each element read remains live across
             // callbacks, so shrinking or detaching the buffer yields
@@ -13789,10 +13931,10 @@ pub fn generate_module() -> WatModule {
             let length: i32 = fs_uint8array_length(view);
             if length < 0 { length = fs_typedarray_shared_length(view); }
             if length < 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray is out of bounds"))); }
-            let callback: anyref = first_argument_or_null(arguments);
+            let callback: anyref = arg0;
             if !ref_test!(callback, Function) { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray callback must be callable"))); }
             let callback_this: anyref = null;
-            if len!(arguments) > 1 { callback_this = arguments[1]; }
+            if count > 1 { callback_this = arg1; }
             let index: i32 = 0;
             while index < length {
                 let value: anyref = fs_uint8array_get_index(view, index as f64);
@@ -13813,11 +13955,11 @@ pub fn generate_module() -> WatModule {
         }
         fn TypedArray_every(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
-            return fs_typedarray_every_some(this, arguments, 1);
+            return fs_typedarray_every_some(this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), 1);
         }
         fn TypedArray_some(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
-            return fs_typedarray_every_some(this, arguments, 0);
+            return fs_typedarray_every_some(this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), 0);
         }
         fn TypedArray_at(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
@@ -13835,7 +13977,7 @@ pub fn generate_module() -> WatModule {
             // making an originally in-range element unavailable.
             return fs_uint8array_get_index(view, index);
         }
-        fn fs_typedarray_reduce(this: anyref, arguments: JSArgs, direction: i32) -> anyref {
+        fn fs_typedarray_reduce(this: anyref, count: i32, arg0: anyref, arg1: anyref, arg2: anyref, direction: i32) -> anyref {
             let view: Uint8ArrayRecord = fs_uint8array_record(this);
             // Validate once and retain the iteration-length witness. Indexed
             // reads stay live across callbacks, so buffer shrink/detachment
@@ -13844,9 +13986,9 @@ pub fn generate_module() -> WatModule {
             let length: i32 = fs_uint8array_length(view);
             if length < 0 { length = fs_typedarray_shared_length(view); }
             if length < 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray is out of bounds"))); }
-            let callback: anyref = first_argument_or_null(arguments);
+            let callback: anyref = arg0;
             if !ref_test!(callback, Function) { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray reducer must be callable"))); }
-            let has_initial: i32 = len!(arguments) > 1;
+            let has_initial: i32 = count > 1;
             if length == 0 && !has_initial {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Reduce of empty TypedArray with no initial value")));
             }
@@ -13856,7 +13998,7 @@ pub fn generate_module() -> WatModule {
             if direction != 0 { step = -1; }
             let accumulator: anyref = null;
             if has_initial {
-                accumulator = arguments[1];
+                accumulator = arg1;
             } else {
                 accumulator = fs_uint8array_get_index(view, index as f64);
                 index += step;
@@ -13877,25 +14019,25 @@ pub fn generate_module() -> WatModule {
         }
         fn TypedArray_reduce(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
-            return fs_typedarray_reduce(this, arguments, 0);
+            return fs_typedarray_reduce(this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), 0);
         }
         fn TypedArray_reduceRight(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
-            return fs_typedarray_reduce(this, arguments, 1);
+            return fs_typedarray_reduce(this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), 1);
         }
         // forEach and the find family share one loop. Mode 0 is forEach,
         // 1 find, 2 findIndex, 3 findLast and 4 findLastIndex; modes 3 and 4
         // walk from the end. Element reads stay live, so a callback that
         // shrinks or detaches the buffer makes later elements undefined.
-        fn fs_typedarray_iterate(this: anyref, arguments: JSArgs, mode: i32) -> anyref {
+        fn fs_typedarray_iterate(this: anyref, count: i32, arg0: anyref, arg1: anyref, arg2: anyref, mode: i32) -> anyref {
             let view: Uint8ArrayRecord = fs_uint8array_record(this);
             let length: i32 = fs_uint8array_length(view);
             if length < 0 { length = fs_typedarray_shared_length(view); }
             if length < 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray is out of bounds"))); }
-            let callback: anyref = first_argument_or_null(arguments);
+            let callback: anyref = arg0;
             if !ref_test!(callback, Function) { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray callback must be callable"))); }
             let callback_this: anyref = null;
-            if len!(arguments) > 1 { callback_this = arguments[1]; }
+            if count > 1 { callback_this = arg1; }
             let descending: i32 = 0;
             if mode >= 3 { descending = 1; }
             let index: i32 = 0;
@@ -13925,23 +14067,23 @@ pub fn generate_module() -> WatModule {
         }
         fn TypedArray_forEach(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
-            return fs_typedarray_iterate(this, arguments, 0);
+            return fs_typedarray_iterate(this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), 0);
         }
         fn TypedArray_find(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
-            return fs_typedarray_iterate(this, arguments, 1);
+            return fs_typedarray_iterate(this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), 1);
         }
         fn TypedArray_findIndex(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
-            return fs_typedarray_iterate(this, arguments, 2);
+            return fs_typedarray_iterate(this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), 2);
         }
         fn TypedArray_findLast(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
-            return fs_typedarray_iterate(this, arguments, 3);
+            return fs_typedarray_iterate(this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), 3);
         }
         fn TypedArray_findLastIndex(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
-            return fs_typedarray_iterate(this, arguments, 4);
+            return fs_typedarray_iterate(this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), 4);
         }
         // Integer-indexed [[Set]] on a TypedArray target. The value is
         // converted first, which can run user code, and only then is the
@@ -17236,7 +17378,7 @@ pub fn generate_module() -> WatModule {
         }
 
         fn Error_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
-            return fs_native_error(this, arguments, meta, fs_error_prototype as Object);
+            return fs_native_error(this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), meta, fs_error_prototype as Object);
         }
 
         fn fs_is_error(value: anyref) -> i32 {
@@ -17258,7 +17400,10 @@ pub fn generate_module() -> WatModule {
         // and an explicitly present `cause: undefined` still creates a slot.
         fn fs_install_error_cause(error: anyref, arguments: JSArgs, options_index: i32) {
             if len!(arguments) <= options_index { return; }
-            let options: anyref = arguments[options_index];
+            fs_install_error_cause_value(error, arguments[options_index]);
+        }
+
+        fn fs_install_error_cause_value(error: anyref, options: anyref) {
             if is_object(options) {
                 if fs_has_property_key(options, fs_error_cause_key as String) {
                     let cause: anyref = get_property_value(options, data!("cause"));
@@ -17272,25 +17417,25 @@ pub fn generate_module() -> WatModule {
         }
 
         fn ReferenceError_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
-            return fs_native_error(this, arguments, meta, fs_reference_error_prototype as Object);
+            return fs_native_error(this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), meta, fs_reference_error_prototype as Object);
         }
 
         fn TypeError_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
-            return fs_native_error(this, arguments, meta, fs_type_error_prototype as Object);
+            return fs_native_error(this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), meta, fs_type_error_prototype as Object);
         }
 
         fn RangeError_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
-            return fs_native_error(this, arguments, meta, fs_range_error_prototype as Object);
+            return fs_native_error(this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), meta, fs_range_error_prototype as Object);
         }
 
         fn SyntaxError_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
-            return fs_native_error(this, arguments, meta, fs_syntax_error_prototype as Object);
+            return fs_native_error(this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), meta, fs_syntax_error_prototype as Object);
         }
 
         // NativeError constructors return a fresh intrinsic error object when
         // called as functions and preserve the already allocated receiver on
         // [[Construct]], including a subclass's newTarget-derived prototype.
-        fn fs_native_error(this: anyref, arguments: JSArgs, meta: anyref, prototype: Object) -> anyref {
+        fn fs_native_error(this: anyref, count: i32, arg0: anyref, arg1: anyref, arg2: anyref, meta: anyref, prototype: Object) -> anyref {
             let error: anyref;
             if is_new_target(meta) {
                 error = this;
@@ -17300,8 +17445,8 @@ pub fn generate_module() -> WatModule {
                 error = object;
             }
             if ref_test!(error, Object) { (error as Object).value = fs_error_data_marker as Object; }
-            if len!(arguments) > 0 {
-                let message: anyref = arguments[0];
+            if count > 0 {
+                let message: anyref = arg0;
                 if !ref_test!(message, null) {
                     set_property(error, data!("message"), Property {
                         value: ToString(message),
@@ -17310,16 +17455,16 @@ pub fn generate_module() -> WatModule {
                     });
                 }
             }
-            fs_install_error_cause(error, arguments, 1);
+            if count > 1 { fs_install_error_cause_value(error, arg1); }
             return error;
         }
 
         fn EvalError_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
-            return fs_native_error(this, arguments, meta, fs_eval_error_prototype as Object);
+            return fs_native_error(this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), meta, fs_eval_error_prototype as Object);
         }
 
         fn URIError_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
-            return fs_native_error(this, arguments, meta, fs_uri_error_prototype as Object);
+            return fs_native_error(this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), meta, fs_uri_error_prototype as Object);
         }
 
         // IterableToList deliberately propagates failures from next, done, or
@@ -21392,13 +21537,13 @@ pub fn generate_module() -> WatModule {
         // Modes: 0 = includes, 1 = startsWith, 2 = endsWith. Conversion and
         // @@match observation happen in specification order. Existing strings
         // remain in their original GC/static representation, avoiding copies.
-        fn fs_string_predicate(this: anyref, arguments: JSArgs, mode: i32) -> anyref {
+        fn fs_string_predicate(this: anyref, count: i32, arg0: anyref, arg1: anyref, arg2: anyref, mode: i32) -> anyref {
             if is_null_or_undefined(this) {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Invalid string receiver")));
             }
             let text: anyref = this;
             if !ref_test!(text, String) && !ref_test!(text, StaticString) { text = ToString(text); }
-            let search: anyref = first_argument_or_null(arguments);
+            let search: anyref = arg0;
             if fs_search_is_regexp(search) {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("RegExp search is not permitted")));
             }
@@ -21406,7 +21551,7 @@ pub fn generate_module() -> WatModule {
             let length: i32 = fs_regex_string_length(text);
             let search_length: i32 = fs_regex_string_length(search);
             let position: anyref = null;
-            if len!(arguments) > 1 { position = arguments[1]; }
+            if count > 1 { position = arg1; }
             let start: i32 = 0;
             if ref_test!(position, null) {
                 if mode == 2 { start = length; }
@@ -21473,17 +21618,17 @@ pub fn generate_module() -> WatModule {
 
         fn String_includes(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
-            return fs_string_predicate(this, arguments, 0);
+            return fs_string_predicate(this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), 0);
         }
 
         fn String_startsWith(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
-            return fs_string_predicate(this, arguments, 1);
+            return fs_string_predicate(this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), 1);
         }
 
         fn String_endsWith(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
-            return fs_string_predicate(this, arguments, 2);
+            return fs_string_predicate(this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), 2);
         }
 
         // String.length is represented as a signed i32. Check that limit
@@ -22190,13 +22335,13 @@ pub fn generate_module() -> WatModule {
             return fs_string_wrap(output, output_length, kind == 0);
         }
 
-        fn fs_string_pad(this: anyref, arguments: JSArgs, prepend: i32) -> anyref {
+        fn fs_string_pad(this: anyref, count: i32, arg0: anyref, arg1: anyref, arg2: anyref, prepend: i32) -> anyref {
             if is_null_or_undefined(this) {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Invalid string receiver")));
             }
             let text: anyref = this;
             if !ref_test!(text, String) && !ref_test!(text, StaticString) { text = ToString(text); }
-            let max_arg: anyref = first_argument_or_null(arguments);
+            let max_arg: anyref = arg0;
             let max_length: f64 = 0.0;
             if !ref_test!(max_arg, null) { max_length = ToNumber(max_arg).value; }
             if max_length != max_length || max_length <= 0.0 { max_length = 0.0; }
@@ -22204,7 +22349,7 @@ pub fn generate_module() -> WatModule {
             let length: i32 = fs_regex_string_length(text);
             if max_length <= (length as f64) { return text; }
             let filler: anyref = null;
-            if len!(arguments) > 1 { filler = arguments[1]; }
+            if count > 1 { filler = arg1; }
             let default_filler: i32 = ref_test!(filler, null);
             let filler_length: i32 = 1;
             if !default_filler {
@@ -22229,12 +22374,12 @@ pub fn generate_module() -> WatModule {
 
         fn String_padStart(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
-            return fs_string_pad(this, arguments, 1);
+            return fs_string_pad(this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), 1);
         }
 
         fn String_padEnd(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
-            return fs_string_pad(this, arguments, 0);
+            return fs_string_pad(this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), 0);
         }
 
         fn fs_string_regex_protocol(this: anyref, pattern_arg: anyref, symbol: Symbol, match_result: i32) -> anyref {
@@ -27351,7 +27496,7 @@ pub fn generate_module() -> WatModule {
             fs_define_literal_property(descriptor, new_static_string(data!("writable"), 8), new_boolean(1));
             fs_define_literal_property(descriptor, new_static_string(data!("enumerable"), 10), new_boolean(1));
             fs_define_literal_property(descriptor, new_static_string(data!("configurable"), 12), new_boolean(1));
-            fs_define_property(create_arguments_3(target, key, descriptor));
+            fs_define_property(3, target, key, descriptor);
         }
 
         // JSON.parse(text, reviver) after parsing with nodes: the walk from
@@ -30627,10 +30772,10 @@ pub fn generate_module() -> WatModule {
             return fs_weak_current(table as WeakTable, found, collection);
         }
 
-        fn fs_weak_delete(this: anyref, arguments: JSArgs, kind: i32) -> anyref {
+        fn fs_weak_delete(this: anyref, count: i32, arg0: anyref, arg1: anyref, arg2: anyref, kind: i32) -> anyref {
             let collection: WeakCollection = fs_weak_receiver(this, kind);
             if collection.slot < 0 { return new_boolean(0); }
-            let table: Nullable<WeakTable> = fs_weak_table_of(first_argument_or_null(arguments));
+            let table: Nullable<WeakTable> = fs_weak_table_of(arg0);
             if ref_test!(table, null) { return new_boolean(0); }
             return new_boolean(fs_weak_remove(table as WeakTable, collection));
         }
@@ -30679,7 +30824,7 @@ pub fn generate_module() -> WatModule {
 
         fn WeakMap_delete(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
-            return fs_weak_delete(this, arguments, 3);
+            return fs_weak_delete(this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), 3);
         }
 
         fn WeakMap_getOrInsert(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
@@ -30716,7 +30861,7 @@ pub fn generate_module() -> WatModule {
 
         fn WeakSet_delete(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
-            return fs_weak_delete(this, arguments, 4);
+            return fs_weak_delete(this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), 4);
         }
 
         // FinalizationRegistry support. A target's table also keeps the JS array
@@ -31142,13 +31287,13 @@ pub fn generate_module() -> WatModule {
             return fs_collection_iterator_next(this, 1);
         }
 
-        fn fs_collection_for_each(this: anyref, arguments: JSArgs, set: i32) -> anyref {
+        fn fs_collection_for_each(this: anyref, count: i32, arg0: anyref, arg1: anyref, arg2: anyref, set: i32) -> anyref {
             let table: CollectionTable = fs_collection_receiver(this, set);
-            let callback: anyref = first_argument_or_null(arguments);
+            let callback: anyref = arg0;
             if !ref_test!(callback, Function) {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("forEach callback must be callable")));
             }
-            let callback_this: anyref = second_argument_or_null(arguments);
+            let callback_this: anyref = arg1;
             let record: CollectionIteratorRecord = fs_collection_cursor(table, 0);
             let stride: i32 = 2 - set;
             let mut position: i32 = fs_collection_cursor_next(record);
@@ -31184,25 +31329,25 @@ pub fn generate_module() -> WatModule {
             return this;
         }
 
-        fn fs_collection_has(this: anyref, arguments: JSArgs, set: i32) -> anyref {
+        fn fs_collection_has(this: anyref, count: i32, arg0: anyref, arg1: anyref, arg2: anyref, set: i32) -> anyref {
             let table: CollectionTable = fs_collection_receiver(this, set);
-            let key: anyref = first_argument_or_null(arguments);
+            let key: anyref = arg0;
             return new_boolean(fs_collection_find(table, key, fs_collection_hash(key)) >= 0);
         }
 
-        fn fs_collection_delete(this: anyref, arguments: JSArgs, set: i32) -> anyref {
+        fn fs_collection_delete(this: anyref, count: i32, arg0: anyref, arg1: anyref, arg2: anyref, set: i32) -> anyref {
             let table: CollectionTable = fs_collection_receiver(this, set);
-            return new_boolean(fs_collection_remove(this as Object, table, first_argument_or_null(arguments)));
+            return new_boolean(fs_collection_remove(this as Object, table, arg0));
         }
 
         fn Map_has(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
-            return fs_collection_has(this, arguments, 0);
+            return fs_collection_has(this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), 0);
         }
 
         fn Map_delete(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
-            return fs_collection_delete(this, arguments, 0);
+            return fs_collection_delete(this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), 0);
         }
 
         fn Map_clear(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
@@ -31214,7 +31359,7 @@ pub fn generate_module() -> WatModule {
 
         fn Map_forEach(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
-            return fs_collection_for_each(this, arguments, 0);
+            return fs_collection_for_each(this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), 0);
         }
 
         fn Map_keys(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
@@ -31281,12 +31426,12 @@ pub fn generate_module() -> WatModule {
 
         fn Set_has(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
-            return fs_collection_has(this, arguments, 1);
+            return fs_collection_has(this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), 1);
         }
 
         fn Set_delete(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
-            return fs_collection_delete(this, arguments, 1);
+            return fs_collection_delete(this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), 1);
         }
 
         fn Set_clear(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
@@ -31298,7 +31443,7 @@ pub fn generate_module() -> WatModule {
 
         fn Set_forEach(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
-            return fs_collection_for_each(this, arguments, 1);
+            return fs_collection_for_each(this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), 1);
         }
 
         fn Set_values(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
@@ -41936,15 +42081,15 @@ pub fn generate_module() -> WatModule {
         }
         // `new TA(sharedArrayBuffer, byteOffset, length)`:
         // InitializeTypedArrayFromArrayBuffer.
-        fn fs_shared_view_create(buffer: Object, arguments: JSArgs, element_size: i32, kind: i32, prototype: anyref) -> Object {
+        fn fs_shared_view_create(buffer: Object, argc: i32, argv0: anyref, argv1: anyref, argv2: anyref, element_size: i32, kind: i32, prototype: anyref) -> Object {
             let record: SharedArrayBufferRecord = buffer.value as SharedArrayBufferRecord;
-            let offset: i32 = fs_binary_to_index(second_argument_or_null(arguments));
+            let offset: i32 = fs_binary_to_index(argv1);
             let mask: i32 = element_size - 1;
             if offset & mask != 0 { fs_shared_throw(data!("RangeError"), fs_shared_text(11), 25); }
             let explicit: i32 = 0;
             let byte_length: i32 = 0;
-            if len!(arguments) > 2 {
-                if !ref_test!(arguments[2], null) { explicit = 1; byte_length = fs_typedarray_byte_length(fs_binary_to_index(arguments[2]), element_size); }
+            if argc > 2 {
+                if !ref_test!(argv2, null) { explicit = 1; byte_length = fs_typedarray_byte_length(fs_binary_to_index(argv2), element_size); }
             }
             let size: i32 = fs_shared_byte_length(record);
             if offset > size { fs_shared_throw(data!("RangeError"), fs_shared_text(11), 25); }
