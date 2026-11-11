@@ -331,11 +331,13 @@ fn scan(body: &tarnik_ast::InstructionsListWrapped, index: &HashMap<Name, usize>
 /// Whether an indirect call through this table or signature can enter code
 /// that observes the protocol: JS functions' signatures and code tables, and
 /// dynamically compiled units. The RegExp, normalizer and Temporal engines,
-/// the shared-memory host, the dynamic compiler and the frontends' cold
+/// the shared-memory host, an external buffer's accessors
+/// (docs/typedarray-storage.md), the dynamic compiler and the frontends' cold
 /// helpers run no JS code.
 fn enters_code(name: &str) -> bool {
     !(name.starts_with("$fs_engine")
         || name.starts_with("$fs_shared_")
+        || name.starts_with("$External")
         || name == "$fs_dynamic_compile_type"
         || name == "$fs_throw_type"
         || name == RECEIVER_TYPE
@@ -1827,6 +1829,23 @@ mod tests {
         guard.set_body(vec![W::CallRef(crate::construction::GUARD_TYPE.into())]);
         module.add_function(guard);
         assert!(runtime_observers(&module).contains("$guard"));
+    }
+
+    /// An external buffer's accessors only move bytes, so the storage helpers
+    /// that call them, which nearly every built-in reaches, stay unobserving.
+    #[test]
+    fn external_buffer_accessors_are_not_protocol_observers() {
+        for signature in ["$ExternalLoad", "$ExternalStore", "$ExternalRange", "$ExternalArray"] {
+            for raw in [false, true] {
+                let mut module = WatModule::new();
+                let mut helper = tarnik_ast::WatFunction::new("helper");
+                helper.set_body(vec![if raw {
+                    W::Identifier(format!("call_ref {signature}\n"))
+                } else { W::CallRef(signature.into()) }]);
+                module.add_function(helper);
+                assert!(!runtime_observers(&module).contains("$helper"), "{signature}");
+            }
+        }
     }
 
     #[test]

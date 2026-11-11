@@ -57,6 +57,7 @@ pub mod lazy;
 pub mod tier0;
 pub mod layout;
 mod lexical_locals;
+mod external_buffers;
 mod linear_buffers;
 pub mod load_timings;
 mod lookups;
