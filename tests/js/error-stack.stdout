@@ -1,0 +1,62 @@
+accessor function function false true get stack set stack 0 1
+own false true
+nested: Error: boom | inner@21:1 inner@21:1 inner@21:1 method@22:30 outer@22:1
+arrow: TypeError: arrow | arrow@23:13
+constructors: RangeError: base | new Base@24:1 new Derived@25:1
+static: Error: static | make@24:76
+getter: Error: getter | get made@24:115
+setter: Error: setter | set made@24:158
+generator: Error: generator | generator@26:1
+function: Error: legacy | Legacy@27:1
+private: Error: private | #hidden@28:17 run@28:60
+static private: Error: static private | #make@28:100 go@28:155
+property: Error: property | property@29:26
+quoted: Error: quoted | quoted key@29:73
+runtime TypeError | readNull@53:1 each@57:55
+runtime TypeError | callUndefined@54:1 each@57:55
+runtime RangeError | badLength@55:1 each@57:55
+runtime SyntaxError | badJson@56:1 each@57:55
+map: Error: map | mapper@62:36 mapped@62:1
+sort: Error: sort | compare@64:43 sorted@64:1
+replace: Error: replace | replacer@66:51 replaced@66:1
+limit 10 true
+default 10 10
+three 3
+fraction 2
+capped true
+kept 3
+none 0 "Error: deep"
+none -1 "Error: deep"
+none many "Error: deep"
+none NaN "Error: deep"
+none undefined "Error: deep"
+deleted "Error: deep"
+unread 60000
+Renamed: changed
+Renamed: changed
+set mine {"value":"mine","writable":true,"enumerable":true,"configurable":true}
+delete true Error: deep
+set number TypeError
+set on prototype TypeError
+get primitive TypeError
+get plain undefined
+set plain {"value":"text","writable":true,"enumerable":true,"configurable":true}
+set frozen TypeError
+captured false Custom: text | capture@120:1 viaCapture@121:1
+constructorOpt viaSkip@124:1
+constructorOpt not on the stack capture@120:1
+custom: MyError: custom | raise@133:1
+detached string true
+recaptured false recapture@138:1
+needs an object TypeError
+captureStackTrace 2 captureStackTrace
+subclass: Problem: problem | makeProblem@147:1
+subclass of subclass: Problem: worse | makeWorse@148:1
+new.target not on the stack: Error: reflect | viaReflect@151:1
+aggregate: AggregateError: all | aggregate@153:1
+Function anonymous@1:2
+eval evaluated@1:2
+async runtime: TypeError: Cannot read property of null or undefined | rejecting@172:1
+async: Error: async | asynchronous@169:1
+job: Error: job | job@171:17
+async generator: Error: async generator | asyncGenerator@174:1

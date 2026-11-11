@@ -916,41 +916,30 @@ something the runtime can do:
 
 ## Pending branches
 
-Not on trunk at `3662c9dc`: the compiled-code cache for pages (`agent/lazy-functions`),
-Intl (`agent/intl`) and a shelved prototype of error stacks. Heads are the ones
+Not on trunk at `3662c9dc`: the compiled-code cache for pages (`agent/lazy-functions`)
+and Intl (`agent/intl`). Error stacks, once a shelved prototype here, are
+described in the section after it. Heads are the ones
 verified when the document was written; `git log test262/trunk..<branch>` shows
 what has moved.
 
-### Error stacks (shelved prototype, `agent/error-stack`)
+### Error stacks (`docs/error-stack.md`)
 
-Not for merging now; recorded because it adds host imports. Head `bb7b4895`
-(two commits for the vendored Wasmtime and the feature, and follow-ups). It
-implements the accessor, `Error.captureStackTrace` and `Error.stackTraceLimit`
-with V8's line format (`    at name (script:line:column)`); positions are where
-each function starts, not the line running. Two imports in every module
-(a whole-module `print(1)` would import 37 functions, the runtime 45):
+Two imports in every runtime and whole module, called only when an error is
+created (with `Error.stackTraceLimit` positive) and when its `stack` is first
+read:
 
 | Import | Signature | Meaning |
 | --- | --- | --- |
-| `ferroscript:js` `stack_capture` | `(limit i32, skip_hash_low i32, skip_hash_high i32, skip_start i32) -> i32` | Walk the Wasm stack, innermost first, and return a handle (a non-negative integer of the host's choosing) for up to `limit` JavaScript frames, or -1 for none. Frames up to and including the first whose script hash (two words) and function start offset are given are left out, unless `skip_start` is negative (`constructorOpt`). The guest keeps the handle (4 bytes) in the error. |
+| `ferroscript:js` `stack_capture` | `(limit i32, skip i32, interpreted i32, count i32) -> i32` | Walk the Wasm stack, innermost first, for at most `limit * 6 + 16` frames, and return a handle (a non-negative integer of the host's choosing) for up to `limit` JavaScript frames, or -1 for none. A frame of a function whose Wasm name ends in `@<script>.<start>` is that function (the module name lists the scripts, `ferroscript:<hash>.<length>+...`); each frame of the runtime's `fs_tier0_loop` takes the next of the `count` source-descriptor addresses at `interpreted` (0: none). With `skip` nonzero (a source descriptor), the frames up to and including the last call of that function are left out when it is on the stack. The guest keeps the handle in the error. |
 | `ferroscript:js` `stack_format` | `(handle i32, destination i32, capacity i32) -> i32` | Write, as UTF-16 at `destination` in guest memory, `\n    at name (location)` for each frame of the handle, at most `capacity` units (8,000), and return the units written (0 for an unknown handle). Called at most once for each error whose stack is read. |
 
-A host that returns -1 from `stack_capture` is correct: errors get the header
-only. A host that provides frames needs a Wasm stack walk bounded by the number of
-frames (stock Wasmtime 50's `WasmBacktrace::capture` walks the whole stack, so its
-cost grows with recursion depth; the prototype adds `visit_pcs` and `frame_for_pc`
-to the vendored Wasmtime), the Wasm name section (a source-defined function is
-named `<name>-<n>@<start>`, `@<script>.<start>` with several scripts, `@n…` for a
-class constructor), and the module's name, which lists its scripts
-(`ferroscript:<hash>.<length>+...`, the identities `script_source` uses). Measured
-on the prototype against trunk: +3,479 instructions (+68%) for an error created ten
-calls deep (5,095 to 8,574), +325 with `Error.stackTraceLimit = 0`, 400,000
-retained errors add 3 MiB, `base.js` output grows 0.44%, the perf gate shows
--0.1% to +0.2% instructions on the Zoo workloads. All 35 accessor tests and the
-Error, NativeErrors, AggregateError and SuppressedError directories pass, and a
-624-variant sample matches trunk. Not finished: the `--lib`, `js_regressions` and
-CLI suites did not run (no test slot became free) and the full Test262 comparison
-was stopped at about 70%, matching trunk so far.
+A host that returns -1 and 0 is correct: errors get the header only
+(`embedding::link` does, for standalone artifacts). One that shows frames
+needs a Wasm stack walk bounded by the number of frames (stock Wasmtime 50's
+`WasmBacktrace::capture` walks the whole stack; the vendored Wasmtime adds
+`visit_pcs` and `frame_for_pc`), the name section, and the script registry
+for names, lines and columns: `stack_traces::link` with
+`script_sources::set_name(identity, url)` for each page script.
 
 ### Compiled-code cache and page units (`agent/lazy-functions`)
 
@@ -1084,7 +1073,7 @@ names the feature as the engine's `Spec` does; not run).
    `SharedArrayBuffer` are wanted. Give the guest `max_wasm_stack` of 2 MiB (or
    lower `ferroscript.max_call_depth` to match) and run it on a thread with at
    least 2 MiB more native stack than that.
-2. **The 33 always-present imports.**
+2. **The 35 always-present imports.**
    - `fd_write` to the page console (fd 1 stdout: log, info, debug, dir,
      table, group, count, time; fd 2 stderr: warn, error, trace, failed
      assert and console warnings; at most 64 iovecs and 8 KiB of text a call).
@@ -1095,6 +1084,10 @@ names the feature as the engine's `Spec` does; not run).
    - `ferroscript:js` `script_source`: answer from the page source you already
      cache, keyed by `(hash, length)`, or return -1 and live with native-code
      `toString`.
+   - `ferroscript:js` `stack_capture` and `stack_format` (`docs/error-stack.md`):
+     link `stack_traces::link` through `embedding::link_page` and name each
+     page script by its URL (`script_sources::set_name`), or return -1 and 0
+     for header-only stacks.
 3. **Run a program.** Instantiate, optionally set the microtask budget (use a
    finite budget in a page), call `wasi:cli/run@0.2.1#run`, treat a trap as an
    uncaught error, and keep one store per page (per agent cluster).
