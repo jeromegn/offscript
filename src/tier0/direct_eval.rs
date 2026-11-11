@@ -41,6 +41,16 @@ const CALLS: &[&str] = &[
     "$fs_tier0_class_field_run",
 ];
 
+/// Class definitions the interpreter compiled (FERROSCRIPT_TIER_STATS):
+/// classes, those with an implicit base or derived constructor (a runtime
+/// function, never interpreted), instance fields in literal runs, and
+/// instance fields with an initialiser function (interpreted bodies that
+/// never tier up: tier0::direct `emit_initializers`).
+pub(crate) static CLASS_STATS: [std::sync::atomic::AtomicUsize; 5] = [const { std::sync::atomic::AtomicUsize::new(0) }; 5];
+fn class_stat(index: usize) {
+    CLASS_STATS[index].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
 pub(super) fn install(module: &mut WatModule) {
     crate::ecmascript::raw(module, "fs_tier0_class_setup",
         &[("$constructor", T::r#ref("$Function")), ("$super", T::Anyref), ("$derived", T::I32)],
@@ -187,12 +197,16 @@ pub(super) fn install(module: &mut WatModule) {
            else
              local.get $initializer local.get $this global.get $fs_empty_js_args ref.null any call $call_function local.set $value
            end
+           local.get $entry ref.as_non_null struct.get $fs_direct_field $flags i32.const 8 i32.eq if
+             local.get $this local.get $entry ref.as_non_null struct.get $fs_direct_field $key call $fs_tier0_recipe_int
+             local.get $value call $fs_define_field
+           else
            local.get $entry ref.as_non_null struct.get $fs_direct_field $flags i32.const 1 i32.and if
              local.get $this local.get $entry ref.as_non_null struct.get $fs_direct_field $environment ref.cast (ref $PrivateEnvironment)
              local.get $entry ref.as_non_null struct.get $fs_direct_field $key call $fs_tier0_recipe_int local.get $value call $fs_define_private_field
            else
              local.get $this local.get $entry ref.as_non_null struct.get $fs_direct_field $key local.get $value call $fs_define_class_field
-           end end end
+           end end end end
            local.get $entry ref.as_non_null struct.get $fs_direct_field $next local.set $entry br $next
          end end");
 
@@ -482,6 +496,7 @@ impl<'a> Emitter<'a, '_> {
         self.reg_op(Op::Store, superclass);
         let constructor = self.temp()?;
         let mut constructor_record = None;
+        class_stat(0);
         if let Some(method) = class.body.body.iter().find_map(|e| match e {
             ClassElement::MethodDefinition(m) if m.kind == MethodDefinitionKind::Constructor => {
                 Some(m)
@@ -492,6 +507,7 @@ impl<'a> Emitter<'a, '_> {
                 Some(self.field_captures.scopes[method.value.scope_id.get()?.index()].function);
             self.method_closure(&method.value)?;
         } else {
+            class_stat(if class.heritage.is_some() { 2 } else { 1 });
             self.intrinsic(
                 if class.heritage.is_some() {
                     "$fs_tier0_default_derived_function"
@@ -607,6 +623,7 @@ impl<'a> Emitter<'a, '_> {
                     let value = self.temp()?;
                     self.reg_op(Op::Store, value);
                     self.intrinsic("$fs_tier0_class_field_run", &[Arg::Register(constructor), Arg::Name(id.name.as_str()), Arg::Register(value)])?;
+                    class_stat(3);
                     for register in saved..self.next {
                         self.clear(register);
                     }
@@ -638,6 +655,7 @@ impl<'a> Emitter<'a, '_> {
                     .field_initializers
                     .get(&(property.span.start, property.span.end))
                 {
+                    if !property.r#static { class_stat(4); }
                     let f = &self.field_captures.functions[record as usize];
                     self.closure(oxc_span::Span::new(f.start.byte, f.end.byte));
                     self.reg_op(Op::Store, initializer);
@@ -683,6 +701,21 @@ impl<'a> Emitter<'a, '_> {
                 if property.r#static {
                     static_fields.push((key, initializer, property.value.is_some(), private_slot));
                     continue;
+                } else if let PropertyKey::StaticIdentifier(id) = &property.key
+                    && !property.computed && id.name != "__proto__"
+                {
+                    // An identifier name: its interned key, defined through
+                    // fs_define_field (flags 8).
+                    self.intrinsic(
+                        "$fs_tier0_class_field",
+                        &[
+                            Arg::Register(constructor),
+                            Arg::Name(id.name.as_str()),
+                            Arg::Register(initializer),
+                            Arg::Register(environment),
+                            Arg::Integer(8),
+                        ],
+                    )?;
                 } else {
                     self.intrinsic(
                         "$fs_tier0_class_field",
