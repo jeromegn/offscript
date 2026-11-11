@@ -3883,7 +3883,15 @@ fn link_independent_script<T:crate::embedding::Host>(
     if let Some((lazy, base)) = lazy {
         lazy_script::patch_sites(store, memory, data_start, lazy, base)?;
         if let Some(tier0) = &lazy.tier0 {
-            tier0.relocate(&unit.wasm, &mut memory.data_mut(&mut *store)[data_start as usize..data_start as usize + data_len], unit.data_start, unit.table_length, table_length, base, address)?;
+            // A unit placed where it was compiled for, with no name aliased to
+            // another address, keeps every data pointer; one whose code table
+            // starts where it was compiled for keeps every code index: those
+            // runs need no walk (tier0::linked::Data::relocate).
+            let keeps = crate::tier0::linked::Keeps {
+                data: data_start == unit.data_start && addresses.is_empty(),
+                code: table_length == unit.table_length,
+            };
+            tier0.relocate(&unit.wasm, &mut memory.data_mut(&mut *store)[data_start as usize..data_start as usize + data_len], unit.data_start, unit.table_length, table_length, base, keeps, address)?;
         }
     }
     set_arena(store,runtime,table_end,end)?;
