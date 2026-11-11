@@ -4178,6 +4178,9 @@ fn place_inner<B: PlacementBody, P: PlacementStub>(translator: &mut jawsm::WasmT
         eprintln!("ferroscript-tier0-creators: {} native creation helpers", translator.tier0_creators.iter().filter(|creator| creator.island.is_none()).count());
         eprintln!("ferroscript-tier0-islands: {} native expression helpers", translator.tier0_creators.iter().filter(|c| c.island.is_some_and(|(kind, _)| kind != jawsm::lazy::TIER0_FIELD_INITIALIZER)).count());
         eprintln!("ferroscript-tier0-fields: {} class initializer helpers", translator.tier0_creators.iter().filter(|c| c.island == Some((jawsm::lazy::TIER0_FIELD_INITIALIZER, 0))).count());
+        let stat = |index: usize| direct_eval::CLASS_STATS[index].load(std::sync::atomic::Ordering::Relaxed);
+        eprintln!("ferroscript-tier0-classes: {} interpreted class definitions, {} implicit base and {} implicit derived constructors, {} literal instance fields in runs, {} instance field initialiser functions",
+            stat(0), stat(1), stat(2), stat(3), stat(4));
     }
     Ok(Some((at, stubs.len(), patches)))
 }
