@@ -145,7 +145,7 @@ pub(crate) fn place(mut body: Body, module: &mut WatModule, start: u32,
         let (at, index) = Body::operand(&body.code, offset);
         body.code[at..at + 4].copy_from_slice(&keys[index as usize].to_le_bytes());
     }
-    body.code[..4].copy_from_slice(&u32::from(body.registers).to_le_bytes());
+    body.code[..4].copy_from_slice(&u32::from(body.registers.max(1)).to_le_bytes());
     body.code[12..16].copy_from_slice(&u32::MAX.to_le_bytes());
     for at in body.jumps {
         let at = at as usize;

@@ -218,11 +218,19 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         "i32.const {kind} i32.const {text} i32.const {} call $new_static_string call $convert_static_string_to_string call $create_error throw $JSException",
         message.len()
     );
-    // A window is `size` registers and two trailing slots: the source
+    // Stack traces (docs/error-stack.md): a side array in linear memory,
+    // indexed by a window's end, holds the window's size and the source
     // descriptor of the function an activation of the interpreter loop runs
-    // (null for other windows, and for a function without one), then the
-    // window's size, both as i31. A stack capture walks them down from the
-    // top (fs_tier0_activations; docs/error-stack.md).
+    // (0 for other windows): two plain stores a push, nothing at a pop. A
+    // live window's entry is never overwritten, since every window above it
+    // ends higher (no window is empty: placement gives every function at
+    // least one register). It is allocated with the first table growth, for
+    // the table's largest size (8 bytes an entry; untouched pages cost no
+    // memory). fs_tier0_activations walks the entries down from the top.
+    module.globals.insert(
+        "$fs_tier0_side".into(),
+        Global { name: "$fs_tier0_side".into(), ty: T::I32, mutable: true, init: vec![W::i32_const(0)] },
+    );
     crate::ecmascript::raw(
         module,
         "fs_tier0_push",
@@ -230,10 +238,15 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         Some(T::I32),
         &[("$base", T::I32), ("$end", T::I32), ("$capacity", T::I32)],
         &format!(
-            "global.get $fs_tier0_top local.tee $base local.get $size i32.add i32.const 2 i32.add local.tee $end
+            "global.get $fs_tier0_top local.tee $base local.get $size i32.add local.tee $end
          i32.const 65536 i32.gt_u if {overflow} end
          local.get $end table.size $fs_tier0_registers i32.gt_u
          if
+           global.get $fs_tier0_side i32.eqz
+           if
+             i32.const 9 memory.grow local.tee $capacity i32.const -1 i32.eq if {overflow} end
+             local.get $capacity i32.const 16 i32.shl global.set $fs_tier0_side
+           end
            table.size $fs_tier0_registers i32.const 2 i32.mul local.tee $capacity
            local.get $end i32.lt_u if local.get $end local.set $capacity end
            local.get $capacity i32.const 64 i32.lt_u if i32.const 64 local.set $capacity end
@@ -241,15 +254,12 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
            ref.null any local.get $capacity table.size $fs_tier0_registers i32.sub
            table.grow $fs_tier0_registers i32.const -1 i32.eq if {overflow} end
          end
-         local.get $base local.get $size i32.add
-         local.get $descriptor if (result anyref) local.get $descriptor ref.i31 else ref.null any end
-         table.set $fs_tier0_registers
-         local.get $end i32.const 1 i32.sub local.get $size ref.i31 table.set $fs_tier0_registers
+         global.get $fs_tier0_side local.get $end i32.const 3 i32.shl i32.add local.tee $capacity
+         local.get $size i32.store
+         local.get $capacity local.get $descriptor i32.store offset=4
          local.get $end global.set $fs_tier0_top local.get $base"
         ),
     );
-    // A later window's registers start where these trailing slots are, and
-    // registers start null: clear both.
     crate::ecmascript::raw(
         module,
         "fs_tier0_pop",
@@ -257,8 +267,6 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         None,
         &[],
         "local.get $base ref.null any local.get $size table.fill $fs_tier0_registers
-         local.get $base local.get $size i32.add local.tee $size ref.null any table.set $fs_tier0_registers
-         local.get $size i32.const 1 i32.add ref.null any table.set $fs_tier0_registers
          local.get $base global.set $fs_tier0_top",
     );
     // The source descriptors of the innermost `limit` activations of the
@@ -268,23 +276,26 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
     if tarnik_ast::keep_body("fs_tier0_activations") {
         activations.add_local_exact("$at", T::I32);
         activations.add_local_exact("$count", T::I32);
-        activations.add_local_exact("$slot", T::Anyref);
+        activations.add_local_exact("$entry", T::I32);
+        activations.add_local_exact("$size", T::I32);
         activations.body.borrow_mut().clear();
         activations.add_instruction(W::Identifier(crate::allocator::flat_body(
             "global.get $fs_tier0_top local.set $at
+             global.get $fs_tier0_side i32.eqz if i32.const 0 return end
              block $done loop $windows
-               local.get $at i32.const 2 i32.lt_s br_if $done
+               local.get $at i32.const 0 i32.le_s br_if $done
                local.get $count local.get $limit i32.ge_u br_if $done
-               local.get $at i32.const 1 i32.sub table.get $fs_tier0_registers local.tee $slot
-               ref.test (ref i31) i32.eqz br_if $done
-               local.get $at i32.const 2 i32.sub table.get $fs_tier0_registers
-               local.get $at i32.const 2 i32.sub local.get $slot ref.cast (ref i31) i31.get_u i32.sub local.set $at
-               local.tee $slot ref.test (ref i31)
+               global.get $fs_tier0_side local.get $at i32.const 3 i32.shl i32.add local.tee $entry
+               i32.load local.tee $size
+               i32.const 0 i32.le_s br_if $done
+               local.get $size local.get $at i32.gt_s br_if $done
+               local.get $entry i32.load offset=4
                if
                  local.get $destination local.get $count i32.const 2 i32.shl i32.add
-                 local.get $slot ref.cast (ref i31) i31.get_u i32.store
+                 local.get $entry i32.load offset=4 i32.store
                  local.get $count i32.const 1 i32.add local.set $count
                end
+               local.get $at local.get $size i32.sub local.set $at
                br $windows
              end end
              local.get $count",
@@ -460,7 +471,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
                if local.get $callee ref.as_non_null struct.get $Function $strict global.get $fs_realm_tag i32.xor i32.const -256 i32.and br_if $ordinary_call end
                local.get $callee ref.as_non_null struct.get $Function $strict i32.const 32 i32.and br_if $ordinary_call
                global.get $fs_call_budget i32.const 0 i32.le_s br_if $ordinary_call
-               local.get $callee ref.as_non_null struct.get $Function $source i32.load offset=16 local.tee $cid
+               local.get $callee ref.as_non_null struct.get $Function $source local.tee $csource i32.load offset=16 local.tee $cid
                global.get $fs_tier0_count i32.ge_u br_if $ordinary_call
                global.get $fs_tier0_directory local.get $cid i32.const 2 i32.shl i32.add i32.load local.tee $crecord
                i32.eqz br_if $ordinary_call
@@ -469,7 +480,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
                if local.get $crecord call $fs_tier0_cold i32.eqz br_if $ordinary_call end
                {copy_args}
                local.get $callee ref.as_non_null {this} call $fs_tier0_receiver local.set $call_this
-               local.get $crecord i32.load local.tee $csize local.get $callee ref.as_non_null struct.get $Function $source call $fs_tier0_push local.set $cbase
+               local.get $crecord i32.load local.tee $csize local.get $csource call $fs_tier0_push local.set $cbase
                global.get $current_home_object local.set $saved_home
                global.get $global_strict_mode local.set $saved_strict
                global.get $fs_call_budget local.tee $saved_budget i32.const 1 i32.sub global.set $fs_call_budget
@@ -1253,6 +1264,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
             ("$callee", T::ref_null("$Function")),
             ("$call_this", T::Anyref),
             ("$cid", T::I32),
+            ("$csource", T::I32),
             ("$crecord", T::I32),
             ("$csize", T::I32),
             ("$cbase", T::I32),
@@ -1421,7 +1433,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         "local.get $record i32.load offset=20 i32.const 1152 i32.and i32.const 128 i32.eq
          if
            local.get $this local.get $meta call $fs_tier0_initialize_fields
-           local.get $descriptor if local.get $base local.get $size i32.add local.get $descriptor ref.i31 table.set $fs_tier0_registers end
+           global.get $fs_tier0_side local.get $base local.get $size i32.add i32.const 3 i32.shl i32.add local.get $descriptor i32.store offset=4
          end
          local.get $record local.get $scope local.get $arguments local.get $base local.get $size call $fs_tier0_init local.set $scope i32.const 1 local.set $initialized
          local.get $record i32.load offset=20 i32.const 768 i32.and
