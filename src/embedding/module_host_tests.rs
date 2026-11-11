@@ -137,3 +137,79 @@ fn module_cache_opt_out_keeps_no_unit() {
         assert_eq!((reused, stored), (cache && crate::units::module_cache::enabled(), cache && crate::units::module_cache::enabled()), "cache {cache}");
     }
 }
+
+/// The page adapter a browser shipped before `load_module` (Bowser
+/// 33d392d, page_ferroscript.rs), as closely as a script can play it: it
+/// captures the private `__es` entries before author code, replaces the
+/// loader (`module_set_compile`) with one over a preloaded source map that
+/// compiles with kind 6, pokes `import.meta.url` into the environment slot
+/// (`module_native(3, env, fields.m)`) from a wrapped `module_register`,
+/// runs an entry through `module_import` with the `root` workaround, and
+/// reads the result with the `promise_*` intrinsics; its host refuses
+/// `ModuleLoad`. Pinned until that browser migrates.
+const LEGACY_ADAPTER: &str = r#"
+var legacy = (function () {
+  var es = __es, parse = JSON.parse;
+  var registry = es.module_map, native = es.module_native;
+  var register = es.module_register, importModule = es.module_import;
+  var settled = es.promise_state, reason = es.promise_result;
+  var urls = Object.create(null), root = null;
+  var base = 'https://example.test/app/';
+  var sources = {
+    'https://example.test/app/entry.js': "import { dep } from './dep.js'; const lazy = await import('./lazy.js');\n" +
+      "console.log('legacy ' + dep + ' ' + lazy.value + ' ' + import.meta.url);",
+    'https://example.test/app/dep.js': "export const dep = 'dep:' + import.meta.url;",
+    'https://example.test/app/lazy.js': "export const value = 'lazy';"
+  };
+  function resolveKey(referrer, specifier) {
+    if (specifier.indexOf('https://') === 0) return specifier;
+    var from = referrer === '' ? base : referrer.slice(0, referrer.lastIndexOf('/') + 1);
+    return from + specifier.replace('./', '');
+  }
+  var compile = es.module_set_compile(function (kind, referrer, specifier) {
+    var type = kind >> 8, key = root;
+    root = null;
+    if ((kind & 255) !== 7 || type > 1) throw new TypeError('Unsupported module request');
+    if (key === null) key = resolveKey(referrer, specifier);
+    if (key in registry) return key;
+    var text = sources[key];
+    if (text === undefined) throw new TypeError('Module was not preloaded');
+    urls[key] = key + '?response';
+    return compile(6, key, text);
+  });
+  es.module_register = function (info, wrapper) {
+    var record = register(info, wrapper), fields = parse(info);
+    if (fields.m && urls[record.key] !== undefined) native(3, record.env, fields.m).url = urls[record.key];
+    return record;
+  };
+  es.module_set_referrer('');
+  es.module_import = function (referrer, specifier, options) { return importModule(referrer, specifier, options); };
+  return {
+    run: function (key) {
+      root = key;
+      var evaluation;
+      try { evaluation = importModule(undefined, key); } finally { root = null; }
+      return evaluation;
+    },
+    state: function (promise) { return settled(promise) === 2 ? 'rejected ' + reason(promise) : String(settled(promise)); }
+  };
+})();
+"#;
+
+#[test]
+fn legacy_adapter_modules_keep_working() {
+    for cache in [true, false] {
+        let options = crate::JavascriptOptions::default();
+        let unit = testing::units(crate::units::Variant::Script, options, &[LEGACY_ADAPTER]).remove(0);
+        let (store, runtime, result) = testing::start(options, &unit, true);
+        assert_eq!(result.unwrap(), 0);
+        let mut page = Page { store, runtime };
+        page.store.data_mut().module_cache = Some(cache);
+        page.store.data_mut().allow_module_load = Some(false);
+        page.script("var evaluation = legacy.run('https://example.test/app/entry.js');");
+        page.script("console.log('state ' + legacy.state(evaluation));");
+        let output = page.output();
+        assert!(output.contains("legacy dep:https://example.test/app/dep.js?response lazy https://example.test/app/entry.js?response\n"), "cache {cache}: {output}");
+        assert!(output.contains("state 1\n"), "cache {cache}: {output}");
+    }
+}

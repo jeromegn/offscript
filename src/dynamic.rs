@@ -962,7 +962,10 @@ pub(crate) fn install_module_runtime(module: &mut WatModule) -> Result<()> {
     // __fsModuleNative(op, ...): 0 takes the environment the last wrapper
     // registered; 1 (env, key, targetEnv, targetKey) makes `key` an import of
     // the target binding; 2 (env, key, value) initializes `key` immutably
-    // (namespace imports); 3 (env, key) reads a binding.
+    // (namespace imports); 3 (env, key) reads a binding. Op 3 also takes the
+    // binding's name, as a key-less cached unit's record writes it (op 5
+    // resolves it): a host that reads a record's fields itself (a browser
+    // setting import.meta.url) passes it unresolved.
     let number = |index: i32| {
         format!(
             "local.get $arguments i32.const {index} call $get_arguments_element call $ToNumber
@@ -1014,7 +1017,12 @@ pub(crate) fn install_module_runtime(module: &mut WatModule) -> Result<()> {
              end
              local.get $op i32.const 1 i32.eq if {import} end
              local.get $op i32.const 2 i32.eq if {bound} end
-             {env1} local.set $env local.get $env ref.as_non_null {key2} call $fs_module_slot local.set $slot
+             {env1} local.set $env
+             local.get $arguments i32.const 2 call $get_arguments_element local.tee $value ref.test (ref $Number)
+             if (result i32) {key2}
+             else local.get $value call $fs_string_key_offset end
+             local.set $key
+             local.get $env ref.as_non_null local.get $key call $fs_module_slot local.set $slot
              local.get $env ref.as_non_null local.get $slot call $fs_scope_read",
             op = number(0),
             import = bind(&import_value),

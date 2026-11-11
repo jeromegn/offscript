@@ -24,6 +24,8 @@ pub(crate) struct Host {
     /// `Host::load_module`), and its `Host::module_cache` answer.
     pub module_loader: Option<Box<dyn FnMut(&str, &str, crate::embedding::ModuleKind) -> crate::embedding::ModuleAnswer + Send>>,
     pub module_cache: Option<bool>,
+    /// A test's `allow_dynamic(ModuleLoad)` answer (a browser refuses it).
+    pub allow_module_load: Option<bool>,
 }
 
 impl crate::embedding::Host for Host {
@@ -32,6 +34,9 @@ impl crate::embedding::Host for Host {
     fn runtime_charge(&mut self, _: usize) -> wasmtime::Result<()> { self.import_calls += 1; Ok(()) }
     // The CLI's answer is its switch, FERROSCRIPT_MODULE_CACHE.
     fn module_cache(&self) -> bool { self.module_cache.unwrap_or_else(crate::units::module_cache::enabled) }
+    fn allow_dynamic(&self, kind: crate::units::DynamicKind) -> bool {
+        kind != crate::units::DynamicKind::ModuleLoad || self.allow_module_load != Some(false)
+    }
     /// Files: a relative or absolute path, or a `file:` URL, resolved
     /// against the referrer's directory; no bare specifiers. JSON and text
     /// modules are keyed apart from a JavaScript module at the same path.
