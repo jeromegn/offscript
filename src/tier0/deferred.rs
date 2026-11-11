@@ -748,7 +748,7 @@ pub(crate) fn place(
         code[creation.at - 1..creation.at + 4].copy_from_slice(&entry[4..9]);
     }
     code[..36].copy_from_slice(header);
-    code[..4].copy_from_slice(&u32::from(body.registers).to_le_bytes());
+    code[..4].copy_from_slice(&u32::from(body.registers.max(1)).to_le_bytes());
     code[4..8].copy_from_slice(&body.parameters.to_le_bytes());
     code[8..12].fill(0);
     let flags = (u32::from(lexical) << 12)

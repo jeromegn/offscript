@@ -179,7 +179,13 @@ impl Frames {
             self.by_function.clear();
         }
         let id = self.entries.len() as u32;
-        self.entries.push(Entry { identity, start, fallback: percent_decode(fallback).into_boxed_str(), line: None });
+        let mut entry = Entry { identity, start, fallback: percent_decode(fallback).into_boxed_str(), line: None };
+        // Eval and Function text leaves the registry with its units: name
+        // and place the frame while the text is there.
+        if crate::script_sources::is_transient(identity) {
+            entry.line();
+        }
+        self.entries.push(entry);
         self.by_function.insert(key, id);
         id
     }

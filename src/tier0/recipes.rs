@@ -782,10 +782,9 @@ pub(super) fn lower(
             else { program.op(5, 0, 0, 1); }
         }
         let local_count = 4 + function.locals.len();
-        // The shared register stack has the same fixed bound as fs_tier0_push,
-        // which adds two slots to every window. Keep a helper native if its
-        // window cannot fit even an empty stack.
-        if local_count + program.maximum > 65_534 {
+        // The shared register stack has the same fixed bound as fs_tier0_push.
+        // Keep a helper native if its window cannot fit even an empty stack.
+        if local_count + program.maximum > 65_536 {
             continue;
         }
         program.op(0, 0, 1, 0);
@@ -1096,7 +1095,7 @@ pub(super) fn eval_root(module: &mut WatModule) -> Result<Option<u32>> {
         return Ok(None);
     }
     let locals = 4 + function.locals.len();
-    if locals + program.maximum > 65_534 { return Ok(None); }
+    if locals + program.maximum > 65_536 { return Ok(None); }
     program.op(GLOBAL + GLOBALS.iter().position(|name| *name == "$fs_tier0_completion").unwrap() as u8, 0, 0, 1);
     program.op(0, 0, 1, 0);
     program.code[..4].copy_from_slice(&(locals as u32).to_le_bytes());
