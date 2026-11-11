@@ -410,23 +410,8 @@ fn fast(intrinsic: &Intrinsic, emit: &Emit) -> Option<Body> {
                 // The Set built-in is the second.
                 _ => format!("local.get $function struct.get $Function $func i32.const {} i32.eq", emit.codes[1]),
             };
-            // TypedArray.prototype.set (the "set" intrinsic's second
-            // built-in): its direct case, fs_typedarray_set_direct.
-            let typed_set = if intrinsic.method == "set" && emit.codes.len() > 1 {
-                format!(
-                    "local.get $function struct.get $Function $func i32.const {} i32.eq
-                     if
-                     local.get $this local.get $a0 local.get $a1 call $fs_typedarray_set_direct
-                     i32.eqz br_if $fs_slow
-                     ref.null any return
-                     end ",
-                    emit.codes[1]
-                )
-            } else {
-                String::new()
-            };
             let receiver = format!(
-                "{typed_set}(block $fs_object (result (ref $Object))
+                "(block $fs_object (result (ref $Object))
                    local.get $this br_on_cast $fs_object anyref (ref $Object)
                    drop br $fs_slow)
                  local.tee $object struct.get $Object $value local.set $inner
@@ -450,6 +435,24 @@ fn fast(intrinsic: &Intrinsic, emit: &Emit) -> Option<Body> {
                           i32.const 0 i32.ge_s ref.i31 return",
                 _ => "local.get $object ref.as_non_null local.get $table ref.as_non_null local.get $a0 call $fs_collection_remove ref.i31 return",
             };
+            // "set" checks its callee itself (dispatches_itself): Map.prototype.set
+            // with one comparison, as when it was the only built-in, then
+            // TypedArray.prototype.set's direct case (fs_typedarray_set_direct).
+            let text = if dispatches_itself(intrinsic) {
+                format!(
+                    "(block $fs_not_map
+                       local.get $function struct.get $Function $func i32.const {} i32.ne br_if $fs_not_map
+                       {receiver}{operation})
+                     local.get $function struct.get $Function $func i32.const {} i32.ne br_if $fs_slow
+                     local.get $this local.get $a0 local.get $a1 call $fs_typedarray_set_direct
+                     i32.eqz br_if $fs_slow
+                     ref.null any return ",
+                    emit.codes[0],
+                    emit.codes[1]
+                )
+            } else {
+                format!("{receiver}{operation}")
+            };
             Body {
                 locals: vec![
                     ("$object", T::ref_null("$Object")),
@@ -457,7 +460,7 @@ fn fast(intrinsic: &Intrinsic, emit: &Emit) -> Option<Body> {
                     ("$table", T::ref_null("$CollectionTable")),
                     ("$found", T::I32),
                 ],
-                text: format!("{receiver}{operation}"),
+                text,
             }
         }
         // ToUint16 of an integral Number in i32 range (truncation is
@@ -603,6 +606,13 @@ fn fast(intrinsic: &Intrinsic, emit: &Emit) -> Option<Body> {
     Some(body)
 }
 
+/// Whether the fast path compares the callee's code itself, per built-in,
+/// instead of the common check: "set", whose Map.prototype.set case then
+/// costs one comparison and TypedArray.prototype.set's comes after it.
+fn dispatches_itself(intrinsic: &Intrinsic) -> bool {
+    intrinsic.method == "set" && intrinsic.builtins.len() > 1
+}
+
 /// The runtime's DataView element code (fs_dataview_code_width) of an
 /// accessor's name.
 fn dataview_code(method: &str) -> Option<i32> {
@@ -661,6 +671,10 @@ pub(crate) fn lower(module: &mut WatModule) -> Result<Stats> {
             .collect::<Vec<_>>()
             .join("\n");
         check.push_str(&" i32.or".repeat(codes.len() - 1));
+        check.push_str(" i32.eqz br_if $fs_slow");
+        if dispatches_itself(intrinsic) {
+            check.clear();
+        }
         // One control instruction per line (crate::exceptions).
         function.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
             "(block $fs_slow
@@ -668,7 +682,7 @@ pub(crate) fn lower(module: &mut WatModule) -> Result<Stats> {
                  local.get $func br_on_cast $fs_code anyref (ref $Function)
                  drop br $fs_slow)
                local.set $function
-               {check} i32.eqz br_if $fs_slow
+               {check}
                {})
              {}",
             body.text,
