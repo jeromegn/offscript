@@ -961,7 +961,7 @@ impl WasmTranslator {
         wat.add_local_exact("$scope", WasmType::r#ref("$Scope"));
         let borrowed = env.preparation.is_some();
         if borrowed {
-            wat.add_instruction(W::Identifier("local.get $parentScope local.set $scope ".into()));
+            wat.add_instruction(W::Identifier("local.get $parentScope local.set $scope \n".into()));
         } else {
             wat.add_instructions(vec![W::local_get("$parentScope"), W::call("$new_scope"), W::local_set("$scope")]);
         }
