@@ -805,6 +805,15 @@ fn finish_partition(
         .optimize_function_tables
         .then(|| crate::function_tables::lower(&mut module, None))
         .transpose()?;
+    // External buffers' accessor blocks (jawsm add_external_accessors),
+    // which the host fills: declared by the module that owns the accessor
+    // calls, a runtime or a whole program (units call the runtime's).
+    if module.get_function(&jawsm::wasm::EXTERNAL_TABLE_USER[1..]).is_some() {
+        module.function_tables.insert(
+            jawsm::wasm::EXTERNAL_TABLE.into(),
+            tarnik_ast::StaticFunctionTable { signature: "func".into(), functions: Vec::new() },
+        );
+    }
     let call_argument_stats = (options.optimize_call_arguments
         && options.optimize_function_tables
         && module.get_function("fs_call_scalar").is_some())
