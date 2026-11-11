@@ -140,14 +140,20 @@ the text's byte length, so the script is not hashed again).
 `tests/js/error-stack.js` prints the same frames in interpreter-only,
 deterministic tiered and the harness's whole-module mode. Known differences:
 
-- **Cranelift inlining (CLI `run`, tier-up batches).** A source function that
-  Wasmtime inlined into its caller (callee body at most 250 bytes, same
-  module) has no frame of its own. The test harnesses compile without
-  inlining. In the regression under `run`, `method` (inlined into `outer`)
-  and `capture` (into `viaCapture`) disappear. A fix would carry the callee's
-  source locations through `cranelift_codegen::inline` and map a return
-  address's Wasm offset back to the function containing it; it recovers the
-  innermost inlined function of each call site only.
+- **Cranelift inlining (CLI `run`, tier-up batches).** Wasmtime inlines a
+  callee whose body is at most 250 bytes into its caller in the same module.
+  The vendored Cranelift keeps an inlined call's source location (the
+  callee's Wasm offset), and the host asks `FrameInfo::inlined_function` for
+  the defined function whose body holds it: that function's frame comes
+  before the frame of the function holding the code. One level only: when a
+  function that had others inlined into it is itself inlined, the middle
+  function's frame is missing. Under `run` the regression now prints the
+  same frames as the other modes. Cost: compiled modules (`.cwasm`) +0.4%
+  to +0.8% (address-map entries: runtime 12,296,880 to 12,393,152 bytes,
+  octane-typescript's unit +0.51%, tooling-acorn's +0.42%), a cold run that
+  compiles the runtime and a unit +0.47% instructions (47.92 G to 48.14 G),
+  Wasm output, machine code and run time unchanged (zoo-richards 7.832 G,
+  app-objects 10.367 G native).
 - Eval and `Function` frames are formed when first captured, since their
   text leaves the registry with their units.
 - Interpreted and native frames of one program interleave correctly; a
@@ -178,8 +184,8 @@ register each script's text and name: the browser embedder calls
 `script_sources::set_name(identity, url)` (or `register_named(text, url)`)
 for each page script, otherwise locations read `<anonymous>`.
 
-Left for later: source maps, async stack traces (`await` chains), inlined
-frames, call-site positions, `Error.prepareStackTrace` and structured call
+Left for later: source maps, async stack traces (`await` chains), nested
+inlined frames, call-site positions, `Error.prepareStackTrace` and structured call
 sites, receiver-qualified names, module host keys as script names.
 
 ## Measurements

@@ -30,3 +30,12 @@ Effect: instruction counts are unchanged, and only cycles move.
   whose outcome an earlier branch decided and threads edges past blocks that
   only re-test a known condition. Design and measurements:
   docs/codegen-passes.md. This file is not in `ferroscript.patch` yet.
+
+- `src/inline.rs`, `inline_one`: a call instruction copied from an inlined
+  callee keeps the callee's source location (rebased to the caller's base
+  source location) instead of none. Wasmtime's address map then gives the
+  return address of a call in inlined code the callee's Wasm offset, and
+  `FrameInfo::inlined_function` (vendored Wasmtime) names the inlined
+  function, so error stacks show it (docs/error-stack.md). Generated code is
+  unchanged. Only calls are tagged: tagging every inlined instruction grew
+  compiled modules by 4.5% against 0.4-0.8% for calls only.
