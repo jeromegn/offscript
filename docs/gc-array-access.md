@@ -221,3 +221,107 @@ Runtime `.cwasm` 11,792,256 -> 11,796,352 bytes (+0.03%); runtime compile
 44.68 -> 44.71 G instructions; a tooling-acorn unit's compile 11.415 ->
 11.425 G (+0.1%). Cycles were not compared: the differences are below this
 host's noise.
+
+## 3. A bulk search over a GC array range
+
+### What the runtime calls
+
+Two runtime functions (`vendor/jawsm/src/wasm.rs`) define the primitive:
+
+```
+fs_units_index_of_u8(units: StringBytes, code: i32, start: i32, end: i32) -> i32
+fs_units_index_of_u16(units: StringChars, code: i32, start: i32, end: i32) -> i32
+```
+
+Each returns the first index in `[max(start, 0), min(end, len(units)))`
+whose unit is `code`, or -1, and traps only on a null array. Their bodies are
+the plain loop and remain the reference semantics: a module without a name
+section, `FERROSCRIPT_ARRAY_SEARCH=0`, or a call through a reference runs
+them. The single-unit search `fs_text_scan` (the first-unit scan of
+`fs_string_index_of`, which serves `indexOf` and `includes`, and the scans
+of `String_split` and `fs_uri_decode`) now calls them for a heap
+string's units; a literal's linear-memory units keep their loop. Nothing else
+in the runtime was changed (one commit, functions `fs_text_scan`,
+`fs_units_index_of_u8`, `fs_units_index_of_u16`). Other searches (typed
+arrays, `split` with longer separators, multi-unit needles past the first
+unit) can adopt the same two functions.
+
+### What the compiler does with a call
+
+`FuncEnvironment::translate_ferroscript_array_search`
+(`vendor/wasmtime-internal-cranelift/src/func_environ.rs`) replaces a direct
+call to either function when the callee is the module's function of that
+name (name section, recorded by `wasmtime-environ`'s name parser) or an
+import `func/NAME` (a unit importing the runtime's), and its signature is
+`(ref null? $a, i32, i32, i32) -> i32` with `$a` an array of `i8` (`i16`):
+
+1. the array's null check and length load (as `array.len`);
+2. the clamped range; an empty range, or a `code` outside the element's
+   range, gives -1 without searching;
+3. a range shorter than `FERROSCRIPT_ARRAY_SEARCH_MIN` (default 16)
+   elements calls the function itself (Wasmtime inlines it);
+4. a longer one calls a new Wasmtime builtin, `array_index_of_u8` or
+   `array_index_of_u16`, with the first element's native address (heap base
+   plus the 32-bit element offset, exact because the range is in bounds),
+   the unit and the count. The host runs `memchr::memchr` (`memchr` 2.8.3
+   was already in Cargo.lock) or, for 16-bit units, an SSE2 compare of 32
+   units per step (scalar off x86-64), and returns the index or the count.
+   Nothing allocates or collects during the call, so the address stays
+   valid.
+
+The embedder provides nothing: the builtins are part of Wasmtime's builtin
+table, like `memory_fill`. The pre-translation cache's function fingerprint
+includes whether a callee is one of the two functions, since calls to it
+translate differently.
+
+### The threshold
+
+Per `s.indexOf('y')` call on `'x' * L + 'y'` (heap strings), same binary,
+host path forced (`FERROSCRIPT_ARRAY_SEARCH_MIN=1`) against the loop forced:
+
+| L | One-byte, loop | One-byte, host | Two-byte, loop | Two-byte, host |
+| ---: | ---: | ---: | ---: | ---: |
+| 4 | 630 | 673 | 639 | 667 |
+| 8 | 670 | 697 | 683 | 653 |
+| 12 | 710 | 721 | 727 | 677 |
+| 16 | 750 | 663 | 771 | 663 |
+| 32 | 910 | 670 | 947 | 660 |
+| 128 | 1,870 | 692 | 2,003 | 711 |
+| 1,000 | 10,590 | 797 | 11,595 | 1,180 |
+
+(instructions per call, `indexOf`'s dispatch included). The inlined loop
+costs 10 (one-byte) and 11 (two-byte) instructions per unit; the crossing,
+the builtin's entry and `memchr`'s setup about 70. `memchr` below 16 bytes
+takes a scalar path (the one-byte host column rises to L = 12 and then drops).
+In cycles, on a quiet moment of this shared host (minimum of five), the host
+path stayed at about 125 cycles per call from L = 24 to 64, while the loop
+took 167 at L = 24 and 286 at L = 64; below 24 the cycle counts were too
+noisy to rank. The threshold is 16: the instruction crossover for one-byte
+units, past it for two-byte ones, and below the cycle crossover.
+
+### Measured
+
+Sweep rows (`bench/sweep/builtins.py`, instructions per operation), release
+CLIs: `e282d436` (main before these rounds), round 2 (`d6ee992c`), and round
+3 on main `b2a386e2` with `FERROSCRIPT_ARRAY_SEARCH=0` and with the default:
+
+| Row | e282d436 | Round 2 | Round 3, off | Round 3 | V8 jitless |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `string.long-indexOf/10k` | 190,889 | 130,844 | 120,857 | 2,129 | 697 |
+| `string.indexOf/ascii` | 1,248 | 1,231 | 1,231 | 1,231 | 478 |
+| `string.indexOf/twobyte` | 916 | 906 | 906 | 906 | 478 |
+| `string.includes/ascii` | 1,045 | 1,030 | 1,030 | 1,030 | 550 |
+| `string.includes/twobyte` | 749 | 740 | 740 | 740 | 633 |
+
+The short rows search 43-character string literals, which live in linear
+memory and never reach the GC-array path; `long-indexOf/10k`'s remaining
+2,129 instructions are `indexOf`'s fixed cost (about 590) and one call that
+scans 10,000 bytes.
+
+Workloads (instructions, N minus 0, same binary off -> on): app-text 7.7370
+-> 7.6476 G (-1.16%), interpreter-only app-text 14.984 -> 14.895 G (-0.60%);
+app-objects, app-json, app-functional, app-mapset, tooling-acorn,
+tooling-prettier, octane-regexp, zoo-richards, zoo-raytrace and
+zoo-navier-stokes unchanged (within 0.002%), interpreter-only zoo-richards
+and app-objects unchanged. Runtime `.cwasm` +136 bytes; runtime compile
+44.36 -> 44.37 G instructions; unit compiles unchanged.
