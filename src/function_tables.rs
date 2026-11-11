@@ -390,6 +390,15 @@ pub(crate) fn lower(module: &mut WatModule, runtime: Option<(&RuntimeEntries, us
             functions: table,
         },
     );
+    // External buffers' accessor blocks (jawsm add_external_accessors),
+    // filled by the host: declared by the module that owns the accessor
+    // calls, a runtime or a whole program, never by a unit.
+    if runtime.is_none() && module.get_function(&jawsm::wasm::EXTERNAL_TABLE_USER[1..]).is_some() {
+        module.function_tables.insert(
+            jawsm::wasm::EXTERNAL_TABLE.into(),
+            StaticFunctionTable { signature: "func".into(), functions: Vec::new() },
+        );
+    }
     let mut unused = HashSet::new();
     for key in keys {
         visit(&mut module.get_function_by_key_unchecked(key).body.borrow_mut(), &eligible, &mut unused, Some(&indices), &mut stats)?;
