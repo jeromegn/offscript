@@ -38,6 +38,7 @@ const CALLS: &[&str] = &[
     "$fs_async_resource_call",
     "$fs_async_resource_scope_suppressed_error",
     "$fs_async_resource_scope_rejected",
+    "$fs_tier0_class_field_run",
 ];
 
 pub(super) fn install(module: &mut WatModule) {
@@ -150,12 +151,33 @@ pub(super) fn install(module: &mut WatModule) {
            local.get $last ref.as_non_null local.get $entry struct.set $fs_direct_field $next
          end
          local.get $fields local.get $entry struct.set $fs_direct_fields $last");
+    // A field of a run (FieldDefineRun, flags 4): joins the class's last
+    // entry when that is a run, else starts one.
+    crate::ecmascript::raw(module, "fs_tier0_class_field_run",
+        &[("$constructor", T::r#ref("$Function")), ("$key", T::I32), ("$value", T::Anyref)], None,
+        &[("$last", T::ref_null(field))],
+        "local.get $constructor struct.get $Function $this ref.test (ref $fs_direct_fields) if
+           local.get $constructor struct.get $Function $this ref.cast (ref $fs_direct_fields) struct.get $fs_direct_fields $last local.tee $last
+           ref.is_null i32.eqz if
+             local.get $last ref.as_non_null struct.get $fs_direct_field $flags i32.const 4 i32.eq if
+               local.get $last ref.as_non_null struct.get $fs_direct_field $environment ref.cast (ref $FieldDefineRun)
+               local.get $key local.get $value call $fs_field_define_run_add
+               return
+             end
+           end
+         end
+         local.get $constructor ref.null any ref.null any local.get $key local.get $value call $fs_field_define_run_new
+         i32.const 4 call $fs_tier0_class_field");
     crate::ecmascript::raw(module, "fs_tier0_direct_initialize_fields",
         &[("$constructor", T::r#ref("$Function")), ("$this", T::Anyref)], None,
         &[("$entry", T::ref_null(field)), ("$initializer", T::Anyref), ("$value", T::Anyref)],
         "local.get $constructor struct.get $Function $this ref.cast (ref $fs_direct_fields) struct.get $fs_direct_fields $first local.set $entry
          block $done loop $next
            local.get $entry ref.is_null br_if $done
+           local.get $entry ref.as_non_null struct.get $fs_direct_field $flags i32.const 4 i32.eq if
+             local.get $this local.get $entry ref.as_non_null struct.get $fs_direct_field $environment ref.cast (ref $FieldDefineRun)
+             call $fs_field_define_run
+           else
            local.get $entry ref.as_non_null struct.get $fs_direct_field $flags i32.const 2 i32.and if
              local.get $this local.get $entry ref.as_non_null struct.get $fs_direct_field $environment ref.cast (ref $PrivateEnvironment)
              local.get $entry ref.as_non_null struct.get $fs_direct_field $key call $fs_tier0_recipe_int call $fs_brand_private_element
@@ -170,7 +192,7 @@ pub(super) fn install(module: &mut WatModule) {
              local.get $entry ref.as_non_null struct.get $fs_direct_field $key call $fs_tier0_recipe_int local.get $value call $fs_define_private_field
            else
              local.get $this local.get $entry ref.as_non_null struct.get $fs_direct_field $key local.get $value call $fs_define_class_field
-           end end
+           end end end
            local.get $entry ref.as_non_null struct.get $fs_direct_field $next local.set $entry br $next
          end end");
 
@@ -564,6 +586,33 @@ impl<'a> Emitter<'a, '_> {
             }
             if let ClassElement::PropertyDefinition(property) = element {
                 let saved = self.next;
+                // A public instance field named by an identifier, with a
+                // literal value or none: part of a run (FieldDefineRun), no
+                // initialiser function.
+                let literal = |value: &Expression<'_>| match value.get_inner_expression() {
+                    Expression::NumericLiteral(_) | Expression::StringLiteral(_) | Expression::BooleanLiteral(_)
+                    | Expression::NullLiteral(_) => true,
+                    Expression::UnaryExpression(u) => u.operator == oxc_syntax::operator::UnaryOperator::UnaryNegation
+                        && matches!(u.argument, Expression::NumericLiteral(_)),
+                    _ => false,
+                };
+                if let PropertyKey::StaticIdentifier(id) = &property.key
+                    && !property.r#static && !property.computed && property.decorators.is_empty()
+                    && id.name != "__proto__" && property.value.as_ref().is_none_or(literal)
+                {
+                    match &property.value {
+                        Some(value) => self.expr(value)?,
+                        None => self.op(Op::Undefined),
+                    }
+                    let value = self.temp()?;
+                    self.reg_op(Op::Store, value);
+                    self.intrinsic("$fs_tier0_class_field_run", &[Arg::Register(constructor), Arg::Name(id.name.as_str()), Arg::Register(value)])?;
+                    for register in saved..self.next {
+                        self.clear(register);
+                    }
+                    self.next = saved;
+                    continue;
+                }
                 let private_slot = if let PropertyKey::PrivateIdentifier(id) = &property.key {
                     Some(
                         private
