@@ -1,11 +1,13 @@
 // Error.prototype.stack, Error.captureStackTrace and Error.stackTraceLimit
 // (docs/error-stack.md). A frame names its function and gives the line and
-// column where the function's text starts, so the expected output depends
-// on the line numbers below: keep the functions where they are. Frame names
-// and order match V8's for the same program, except that V8 qualifies
-// methods with their receiver (`K.m`), shows built-in frames
-// (`Array.map`) and the top level (`Object.<anonymous>`), which Ferroscript
-// leaves out.
+// column of the call it is making (or of the `new` that made the error),
+// else where the function's text starts, so the expected output depends on
+// the positions below: keep the code where it is. Frames and positions
+// match V8's for the same program, except that V8 qualifies methods with
+// their receiver (`K.m`), shows built-in frames (`Array.map`) and the top
+// level (`Object.<anonymous>`), which Ferroscript leaves out, and places
+// runtime errors (`null.x`) where they happen where Ferroscript shows the
+// function's start.
 function frames(error) { return error.stack.split('\n').slice(1); }
 // "    at name (location)" or "    at location": name@line:column.
 function shape(error) {

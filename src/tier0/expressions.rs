@@ -92,7 +92,7 @@ pub(super) fn install(module: &mut WatModule) -> Result<()> {
     root.add_local_exact("$base", T::I32);
     root.add_local_exact("$previous", T::I32);
     root.add_instruction(W::Identifier(crate::allocator::flat_body(
-        "i32.const 2 i32.const 0 call $fs_tier0_push local.set $base
+        "i32.const 2 i32.const 0 local.get $record call $fs_tier0_push local.set $base
          global.get $fs_tier0_eval_active local.set $previous
          local.get $base local.get $previous ref.i31 table.set $fs_tier0_registers
          local.get $base i32.const 1 i32.add local.get $record ref.i31 table.set $fs_tier0_registers

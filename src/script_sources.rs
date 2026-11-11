@@ -188,6 +188,52 @@ pub(crate) fn locate(identity: (u64, u32), offset: u32) -> Located {
     Located { script, position, function: function_name(&before, &after) }
 }
 
+/// The 1-based line and column (UTF-16 units) of the place `delta` bytes
+/// after the start of a function whose text starts at UTF-16 offset `start`
+/// of a registered script: a call site (docs/error-stack.md).
+pub(crate) fn position_after(identity: (u64, u32), start: u32, delta: u32) -> Option<(u32, u32)> {
+    let script = lookup(identity)?;
+    let text: &str = &script.text;
+    // CreateDynamicFunction shows its code with the name `anonymous`, which
+    // the text it parses and counts sites in does not have
+    // (`units::Runtime` compiling a dynamic function).
+    let delta = match dynamic_function_name(text) {
+        Some(at) if start < at && start + delta >= at => delta + "anonymous".len() as u32,
+        _ => delta,
+    };
+    let offset = if script.ascii {
+        let at = start.checked_add(delta)?;
+        (at as usize <= text.len()).then_some(at)?
+    } else {
+        // The byte at which the function starts, then the units of `delta`
+        // bytes after it.
+        let mut units = 0_u32;
+        let mut byte = text.len();
+        for (index, c) in text.char_indices() {
+            if units >= start {
+                byte = index;
+                break;
+            }
+            units += c.len_utf16() as u32;
+        }
+        let end = byte.checked_add(delta as usize).filter(|end| *end <= text.len() && text.is_char_boundary(*end))?;
+        start + text[byte..end].encode_utf16().count() as u32
+    };
+    let lines = script.lines.get_or_init(|| line_starts(&script.text));
+    let line = lines.partition_point(|&at| at <= offset);
+    let first = *lines.get(line.checked_sub(1)?)?;
+    Some((line as u32, offset - first + 1))
+}
+
+/// Where `anonymous` is in the text CreateDynamicFunction shows, `(function
+/// anonymous(` or one of its generator and async forms.
+fn dynamic_function_name(text: &str) -> Option<u32> {
+    ["(function anonymous(", "(function* anonymous(", "(async function anonymous(", "(async function* anonymous("]
+        .iter()
+        .find(|prefix| text.starts_with(*prefix))
+        .map(|prefix| (prefix.len() - "anonymous(".len()) as u32)
+}
+
 /// The UTF-16 offsets at which the lines of a script start. Line terminators
 /// are LF, CR, CR LF, U+2028 and U+2029, as in the language's grammar.
 fn line_starts(text: &str) -> Box<[u32]> {

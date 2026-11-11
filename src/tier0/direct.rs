@@ -1882,6 +1882,7 @@ pub(crate) struct Bodies {
 }
 impl Bodies {
     fn capacity(&self) -> usize { self.entries.capacity() }
+
     pub(super) fn values(&self) -> impl Iterator<Item = &PreparedBody> {
         self.entries.iter().filter_map(Option::as_ref).chain(self.root.iter())
     }

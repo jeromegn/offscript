@@ -53,8 +53,9 @@ pub fn generate_module() -> WatModule {
         // stack of the calling program, innermost first, and returns a handle
         // for up to `limit` of its JavaScript frames, or -1 when there are
         // none. Each frame of the interpreter loop takes the next of the
-        // `count` source descriptor addresses at `interpreted` (0 or -1: a function
-        // without one). With a nonzero `skip` (a source descriptor), the
+        // `count` activations at `interpreted`: a source descriptor address
+        // (0 or -1: a function without one), its record and the pc of the call
+        // it is making (0: none), three words each. With a nonzero `skip` (a source descriptor), the
         // frames up to and including the last call of that function are left
         // out, unless it is not on the stack (it may have been inlined into
         // its caller). stack_format writes the frames of a handle as UTF-16 to
@@ -42000,9 +42001,9 @@ pub fn generate_module() -> WatModule {
         // Units of text one formatting call may write into the scratch area.
         static FS_STACK_TEXT_UNITS: i32 = 8000;
 
-        // The source descriptors of the innermost `limit` interpreted
-        // activations, innermost first, written to `destination`; returns
-        // how many. The interpreter's install replaces this body
+        // The innermost `limit` interpreted activations, innermost first, as
+        // (source descriptor, record, pc of their call) written to
+        // `destination`; returns how many. The interpreter's install replaces this body
         // (src/tier0/runtime.rs); a runtime without it has none.
         fn fs_tier0_activations(destination: i32, limit: i32) -> i32 {
             return 0;
@@ -42045,7 +42046,7 @@ pub fn generate_module() -> WatModule {
             }
             let base: i32 = free_memory_offset;
             let count: i32 = fs_tier0_activations(base, wanted);
-            free_memory_offset = base + count * 4;
+            free_memory_offset = base + count * 12;
             let chain: i32 = host_stack_capture(limit, skip_descriptor, base, count);
             free_memory_offset = base;
             return chain;
