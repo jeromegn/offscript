@@ -25749,7 +25749,66 @@ pub fn generate_module() -> WatModule {
         }
 
         // Concatenate two strings or literals (each String or StaticString).
+        // An owner `text` of one-byte spare capacity (its info's sign bit)
+        // appending a literal or flat one-byte string of 1 to 4 one-byte
+        // units: the units go in place and the result takes ownership, as
+        // fs_string_concat's general owner path does, without its kind
+        // scans and copy helper. Null when the piece does not qualify.
+        fn fs_string_append_short(text: String, right: anyref) -> Nullable<String> {
+            let data: anyref = text.data;
+            if !ref_test!(data, StringBytes) { return null; }
+            let bytes: StringBytes = data as StringBytes;
+            let length: i32 = text.length;
+            let units: i32 = 0;
+            let i: i32 = 0;
+            if ref_test!(right, StaticString) {
+                let literal: StaticString = right as StaticString;
+                let count: i32 = literal.length;
+                let end: i32 = length + count;
+                if count <= 0 || count > 4 || end <= length || end > len!(bytes) { return null; }
+                while i < count {
+                    units = units | memory::<u16>[literal.offset + i * 2];
+                    i += 1;
+                }
+                if units >= 256 { return null; }
+                i = 0;
+                while i < count {
+                    bytes[length + i] = memory::<u16>[literal.offset + i * 2];
+                    i += 1;
+                }
+                let info: i32 = text.info & FS_STRING_ASCII;
+                text.info = info;
+                if units >= 128 { info = 0; }
+                return String { data: data, info: info | FS_STRING_OWNER, length: end };
+            }
+            if !ref_test!(right, String) { return null; }
+            let piece: String = right as String;
+            let count: i32 = piece.length;
+            let end: i32 = length + count;
+            if count <= 0 || count > 4 || end <= length || end > len!(bytes) { return null; }
+            let source_data: anyref = piece.data;
+            if !ref_test!(source_data, StringBytes) { return null; }
+            let source: StringBytes = source_data as StringBytes;
+            let from: i32 = piece.info & FS_STRING_START;
+            while i < count {
+                bytes[length + i] = source[from + i];
+                i += 1;
+            }
+            let info: i32 = text.info & FS_STRING_ASCII;
+            text.info = info;
+            if (piece.info & FS_STRING_ASCII) == 0 { info = 0; }
+            return String { data: data, info: info | FS_STRING_OWNER, length: end };
+        }
+
         fn fs_string_concat(left: anyref, right: anyref) -> String {
+            // `s += 'ab'`, `s += String.fromCharCode(c)`: an owner of spare
+            // capacity appending a short piece (fs_string_append_short).
+            if ref_test!(left, String) {
+                if (left as String).info < 0 {
+                    let appended: Nullable<String> = fs_string_append_short(left as String, right);
+                    if !ref_test!(appended, null) { return appended as String; }
+                }
+            }
             let left_length: i32 = fs_regex_string_length(left);
             let right_length: i32 = fs_regex_string_length(right);
             if right_length == 0 {
