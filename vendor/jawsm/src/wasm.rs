@@ -34671,11 +34671,15 @@ pub fn generate_module() -> WatModule {
             let view: Object = target as Object;
             if view.size != 0 { return null; }
             let inner: anyref = view.value;
+            // DataViewRecord and Uint8ArrayRecord are the same Wasm type
+            // (identical structs canonicalize); bit 8 marks a DataView.
+            if !ref_test!(inner, Uint8ArrayRecord) { return null; }
+            let is_dataview: i32 = ((inner as Uint8ArrayRecord).length_tracking & 8) != 0;
             if mark == -5 {
-                if ref_test!(inner, DataViewRecord) { return view.own_prototype; }
+                if is_dataview { return view.own_prototype; }
                 return null;
             }
-            if !ref_test!(inner, Uint8ArrayRecord) { return null; }
+            if is_dataview { return null; }
             let parent: anyref = view.own_prototype;
             if !ref_test!(parent, Object) { return null; }
             let kind_prototype: Object = parent as Object;
@@ -34793,7 +34797,11 @@ pub fn generate_module() -> WatModule {
             let holder: anyref = null;
             if ref_test!(target, Object) {
                 mark = -6;
-                if ref_test!((target as Object).value, DataViewRecord) { mark = -5; }
+                // A DataView's record is a Uint8ArrayRecord with bit 8.
+                let view_inner: anyref = (target as Object).value;
+                if ref_test!(view_inner, Uint8ArrayRecord) {
+                    if ((view_inner as Uint8ArrayRecord).length_tracking & 8) != 0 { mark = -5; }
+                }
                 // A site reads one name: a typed array's numeric-looking one
                 // is never recorded (the site then takes the complete lookup).
                 if mark == -5 || fs_view_named_key(name) { holder = fs_primitive_holder(target, mark); }
