@@ -43833,6 +43833,131 @@ pub fn generate_module() -> WatModule {
             cache.epoch = fs_watch_epoch;
             if ref_test!(cache.slots, null) { memory::<i32>[cell + 4] = 1; } else { memory::<i32>[cell + 4] = 2; }
         }
+
+        // ---- Field-definition runs (the interpreter's class fields) ----
+        // Consecutive public instance fields with literal or no initialisers
+        // (src/tier0/direct_eval.rs): their names, their values (immutable),
+        // and a cache of the shape the object has before and after them. A
+        // definition does not look at the prototypes, so the shapes are the
+        // whole condition.
+        struct FieldDefineRun {
+            keys: mut I32Array,
+            values: mut PropertyValuesArray,
+            initial: mut Nullable<PropertyShape>,
+            final_shape: mut Nullable<PropertyShape>,
+            slots: mut Nullable<I32Array>,
+            state: mut i32,
+        }
+
+        fn fs_field_define_run_new(key: i32, value: anyref) -> FieldDefineRun {
+            let keys: I32Array = [0; 1];
+            keys[0] = key;
+            let values: PropertyValuesArray = [null; 1];
+            values[0] = value;
+            return FieldDefineRun { keys: keys, values: values, initial: null, final_shape: null, slots: null, state: 0 };
+        }
+
+        // One more field at the end of the run (once, at class definition).
+        fn fs_field_define_run_add(run: FieldDefineRun, key: i32, value: anyref) {
+            let old_keys: I32Array = run.keys;
+            let old_values: PropertyValuesArray = run.values;
+            let count: i32 = len!(old_keys);
+            let keys: I32Array = [0; count + 1];
+            let values: PropertyValuesArray = [null; count + 1];
+            array_copy(I32Array, I32Array, keys, 0, old_keys, 0, count);
+            array_copy(PropertyValuesArray, PropertyValuesArray, values, 0, old_values, 0, count);
+            keys[count] = key;
+            values[count] = value;
+            run.keys = keys;
+            run.values = values;
+        }
+
+        // After the run's definitions made `target`'s shape from `initial`:
+        // whether each added a plain data property or replaced the value of
+        // one `initial` had (all plain, as the shape has no attributes).
+        fn fs_field_define_proof(target: anyref, initial: PropertyShape, keys: I32Array) -> i32 {
+            let current: Nullable<PropertyShape> = fs_ctor_shape(target);
+            if ref_test!(current, null) { return 0; }
+            if !ref_test!((current as PropertyShape).attributes, null) { return 0; }
+            let object: Object = target as Object;
+            let initial_count: i32 = initial.count & 127;
+            let count: i32 = len!(keys);
+            let added: i32 = 0;
+            let step: i32 = 0;
+            while step < count {
+                let slot: i32 = fs_compact_slot(object, keys[step]);
+                if slot < 0 { return 0; }
+                if slot >= initial_count { added += 1; }
+                step += 1;
+            }
+            if ((current as PropertyShape).count & 127) != initial_count + added { return 0; }
+            let walk: Nullable<PropertyShape> = current;
+            step = 0;
+            while step < added {
+                if ref_test!(walk, null) { return 0; }
+                walk = (walk as PropertyShape).parent;
+                step += 1;
+            }
+            if ref_test!(walk, null) { return 0; }
+            if !((walk as PropertyShape) == initial) { return 0; }
+            return 1;
+        }
+
+        // Define the run's fields on `target`, in order: in one step while
+        // its shape is the recorded one, else one by one (which throws as a
+        // definition does), recording the cache the first time.
+        fn fs_field_define_run(target: anyref, run: FieldDefineRun) {
+            let current: Nullable<PropertyShape> = fs_ctor_shape(target);
+            let values: PropertyValuesArray = run.values;
+            let count: i32 = len!(values);
+            if run.state == 1 && !ref_test!(current, null) {
+                if (current as PropertyShape) == (run.initial as PropertyShape) {
+                    let object: Object = target as Object;
+                    let size: i32 = object.size;
+                    let final_count: i32 = (run.final_shape as PropertyShape).count & 127;
+                    if ref_test!(run.slots, null) {
+                        let grown: PropertyValuesArray = [null; size + count];
+                        if size > 0 {
+                            array_copy(PropertyValuesArray, PropertyValuesArray, grown, 0, object.values, 0, size);
+                        }
+                        array_copy(PropertyValuesArray, PropertyValuesArray, grown, size, values, 0, count);
+                        object.values = grown;
+                    } else {
+                        let target_values: PropertyValuesArray = object.values;
+                        if final_count != size {
+                            target_values = [null; final_count];
+                            array_copy(PropertyValuesArray, PropertyValuesArray, target_values, 0, object.values, 0, size);
+                            object.values = target_values;
+                        }
+                        let positions: I32Array = run.slots as I32Array;
+                        let index: i32 = 0;
+                        while index < count {
+                            target_values[positions[index]] = values[index];
+                            index += 1;
+                        }
+                    }
+                    object.shape = run.final_shape;
+                    object.size = final_count;
+                    return;
+                }
+            }
+            let keys: I32Array = run.keys;
+            let step: i32 = 0;
+            while step < count {
+                fs_define_field(target, keys[step], values[step]);
+                step += 1;
+            }
+            if run.state == 0 && !ref_test!(current, null) {
+                if fs_field_define_proof(target, current as PropertyShape, keys) {
+                    run.initial = current;
+                    run.final_shape = fs_ctor_shape(target);
+                    run.slots = fs_ctor_slots(target, current as PropertyShape, keys);
+                    run.state = 1;
+                } else {
+                    run.state = -1;
+                }
+            }
+        }
     };
     add_decimal_table(&mut module);
     module
