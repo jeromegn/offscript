@@ -248,8 +248,8 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
          local.get $end global.set $fs_tier0_top local.get $base"
         ),
     );
-    // The trailing slots hold no heap references and every push writes both,
-    // so popping clears the registers only.
+    // A later window's registers start where these trailing slots are, and
+    // registers start null: clear both.
     crate::ecmascript::raw(
         module,
         "fs_tier0_pop",
@@ -257,6 +257,8 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         None,
         &[],
         "local.get $base ref.null any local.get $size table.fill $fs_tier0_registers
+         local.get $base local.get $size i32.add local.tee $size ref.null any table.set $fs_tier0_registers
+         local.get $size i32.const 1 i32.add ref.null any table.set $fs_tier0_registers
          local.get $base global.set $fs_tier0_top",
     );
     // The source descriptors of the innermost `limit` activations of the
