@@ -663,6 +663,13 @@ pub struct WasmTranslator {
     // Capture positions are wrapper-local declaration byte offsets.
     pub oxc_eager_metadata: Option<fn(&mut WasmTranslator, &oxc_ast::ast::Program<'_>, lazy::LazySource<'_>) -> Option<oxc::Metadata>>,
     oxc_annex: std::collections::HashMap<u32, Sym>,
+    /// Call-site positions (docs/error-stack.md): the byte offset at which
+    /// the text of the function being translated starts (its source
+    /// descriptor's start), and the anchor the next body translated takes.
+    /// A call's marker holds its offset from the anchor.
+    pub oxc_frame_anchor: Option<u32>,
+    pub oxc_pending_anchor: Option<u32>,
+    oxc_class_anchor: Option<u32>,
     oxc_plans: Vec<oxc::Plan>,
     // Native class-side initializer inherited only by lexical constructor arrows.
     oxc_constructor_initializer: Option<String>,
@@ -768,6 +775,10 @@ pub struct WasmTranslator {
     pending_derived_constructor: bool,
     tier0_constructor_hooks: bool,
     derived_constructor_frames: Vec<bool>,
+    /// Per translated function body (not leaf creations, which contain no
+    /// direct eval): whether it is an arrow. new.target exists for a direct
+    /// eval only inside some non-arrow function (or field initializer).
+    pub(crate) arrow_frames: Vec<bool>,
     /// Derived constructors whose this binding lives in a shared cell
     /// because an arrow function inside them calls super().
     derived_super_cell_frames: Vec<bool>,
@@ -797,6 +808,19 @@ pub struct WasmTranslator {
 /// `é() {}`. Every other byte, and `%` itself, becomes `%XX` of its UTF-8
 /// encoding. Two names can still map to the same text (`a%20b` and `a b`), which
 /// is harmless: generated names are made unique by a counter keyed on this text.
+/// The high bits of a call-site marker's constant (`oxc_site_marker`); the
+/// low 24 bits are the site's offset from its frame's anchor.
+pub const SITE_MARKER: i32 = 0x7A00_0000;
+/// The offset of a marker that only ends the preceding calls' site.
+pub const SITE_RESET: i32 = 0x00FF_FFFF;
+
+/// Whether call sites are marked (`FERROSCRIPT_CALL_SITES=0` turns it off,
+/// for comparing generated code).
+pub fn site_markers() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("FERROSCRIPT_CALL_SITES").as_deref() != Ok("0"))
+}
+
 fn wat_name_fragment(name: &str) -> String {
     let mut fragment = String::with_capacity(name.len());
     for byte in name.bytes() {
@@ -860,6 +884,9 @@ impl WasmTranslator {
             lexical_functions: Vec::new(),
             oxc_eager_metadata: None,
             oxc_annex: Default::default(),
+            oxc_frame_anchor: None,
+            oxc_pending_anchor: None,
+            oxc_class_anchor: None,
             oxc_plans: Vec::new(),
             oxc_constructor_initializer: None,
             oxc_classes: Vec::new(),
@@ -902,6 +929,7 @@ impl WasmTranslator {
             pending_derived_constructor: false,
             tier0_constructor_hooks: false,
             derived_constructor_frames: Vec::new(),
+            arrow_frames: Vec::new(),
             derived_super_cell_frames: Vec::new(),
             pending_derived_super_cell: false,
             pending_derived_arrow_context: false,
@@ -1229,7 +1257,11 @@ impl WasmTranslator {
             || self.derived_lexical_context_frames.last() == Some(&true);
         // new.target is available where the function has its own; at top
         // level of direct eval code, the eval's caller's is passed on.
-        let new_target = (self.current_function().locals.contains_key(tarnik_ast::NameText::new("$new_target"))
+        // An arrow's $new_target local captures its owner's; arrows only up
+        // to script code have none (ordinary eval code inherits its caller's).
+        let owner_has_new_target = self.arrow_frames.iter().any(|arrow| !arrow)
+            || self.eval_environment.as_ref().is_some_and(|environment| !environment.global);
+        let new_target = (self.current_function().locals.contains_key(tarnik_ast::NameText::new("$new_target")) && owner_has_new_target
             || self.in_field_initializer
             || self.in_static_initialization)
             .then(|| vec![self.new_target_value()]);

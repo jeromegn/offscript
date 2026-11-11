@@ -1057,6 +1057,12 @@ pub(crate) fn eval_eligible(prepared: &Prepared, eval_code: EvalCode) -> bool {
     }
 }
 
+/// Whether the code defines a generator or async function, whose suspended
+/// frames keep positions in its bytecode (`units::reclaimable_request`).
+pub(crate) fn may_suspend(prepared: &Prepared) -> bool {
+    prepared.catalog.functions.iter().any(|function| function.generator || function.asynchronous)
+}
+
 /// Source descriptors can show CreateDynamicFunction's inserted name while
 /// bytecode and promotion ranges continue to address the unbound expression.
 pub(crate) fn emit_showing(
@@ -1876,6 +1882,7 @@ pub(crate) struct Bodies {
 }
 impl Bodies {
     fn capacity(&self) -> usize { self.entries.capacity() }
+
     pub(super) fn values(&self) -> impl Iterator<Item = &PreparedBody> {
         self.entries.iter().filter_map(Option::as_ref).chain(self.root.iter())
     }

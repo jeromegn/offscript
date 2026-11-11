@@ -74,6 +74,9 @@ struct Script {
     ascii: bool,
     /// Built on first use by the first fetch of a script with non-ASCII text.
     utf16: OnceLock<Box<[u16]>>,
+    /// The UTF-16 offset at which each line starts, built by the first stack
+    /// trace that shows a position in the script (4 bytes a line).
+    lines: OnceLock<Box<[u32]>>,
     units: u32,
     used: std::sync::atomic::AtomicU64,
     /// Registered only by dynamic units (`transient`): the registry drops
@@ -86,6 +89,7 @@ struct Script {
 impl Script {
     fn weight(&self) -> usize {
         self.text.retained_bytes() + if self.ascii { 0 } else { 2 * self.units as usize }
+            + self.lines.get().map_or(0, |lines| 4 * lines.len())
     }
 }
 
@@ -100,8 +104,315 @@ struct Registry {
     /// length. A cached visit registers every script, and few print a
     /// function from more than one of them.
     pending: Vec<(Box<str>, u32)>,
+    /// What a stack trace calls a script: its path or URL (`set_name`).
+    names: HashMap<(u64, u32), Arc<str>>,
+    /// Names of files whose text has not been hashed, with the length of
+    /// the text in bytes (`name_file`).
+    file_names: Vec<(usize, Arc<str>)>,
     bytes: usize,
     clock: u64,
+}
+
+/// Names beyond this many are dropped together (a name is a path or a URL).
+const NAME_CAPACITY: usize = 4096;
+
+/// Name a script for stack traces: its path or URL, shown before the line
+/// and column of its frames (docs/error-stack.md). Scripts without a name
+/// show `<anonymous>`. At most a few thousand names are kept.
+pub fn set_name(identity: (u64, u32), name: &str) {
+    let mut registry = registry().lock().unwrap_or_else(|e| e.into_inner());
+    if registry.names.len() >= NAME_CAPACITY && !registry.names.contains_key(&identity) {
+        registry.names.clear();
+    }
+    registry.names.insert(identity, name.into());
+}
+
+/// Whether the registry may drop this script's text when the dynamic units
+/// that registered it are released (eval and `Function` code): a stack
+/// trace forms such a frame's line when it captures it.
+pub(crate) fn is_transient(identity: (u64, u32)) -> bool {
+    registry().lock().unwrap_or_else(|e| e.into_inner()).scripts.get(&identity)
+        .is_some_and(|script| script.transient.load(Ordering::Relaxed))
+}
+
+/// Name the script read from the file at `path` by its canonical path,
+/// without reading or hashing it: a stack trace takes the name for the
+/// registered script whose text is as long as the file.
+pub fn name_file(path: &std::path::Path) {
+    let Ok(length) = std::fs::metadata(path).map(|metadata| metadata.len() as usize) else { return };
+    let shown = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut registry = registry().lock().unwrap_or_else(|e| e.into_inner());
+    if registry.file_names.len() >= 64 {
+        registry.file_names.clear();
+    }
+    registry.file_names.push((length, shown.display().to_string().into()));
+}
+
+/// What a stack trace shows for a function whose text starts at UTF-16
+/// offset `offset` of a script: the script's name, the 1-based line and
+/// column of the offset, and the function's name as its text gives it, the
+/// last two when the script's text is registered.
+pub(crate) struct Located {
+    pub script: Option<Arc<str>>,
+    pub position: Option<(u32, u32)>,
+    pub function: Option<String>,
+}
+
+pub(crate) fn locate(identity: (u64, u32), offset: u32) -> Located {
+    let text = lookup(identity);
+    let script = {
+        let registry = registry().lock().unwrap_or_else(|e| e.into_inner());
+        registry.names.get(&identity).cloned().or_else(|| {
+            let length = text.as_ref()?.text.len();
+            registry.file_names.iter().find(|(file, _)| *file == length).map(|(_, name)| name.clone())
+        })
+    };
+    let Some(text) = text.filter(|text| offset <= text.units) else {
+        return Located { script, position: None, function: None };
+    };
+    let lines = text.lines.get_or_init(|| line_starts(&text.text));
+    let line = lines.partition_point(|&start| start <= offset);
+    let position = line.checked_sub(1).map(|index| (line as u32, offset - lines[index] + 1));
+    // The function's name is in the few hundred units around its start.
+    let window = |from: u32, to: u32| -> String {
+        let (from, to) = (from.min(text.units) as usize, to.min(text.units) as usize);
+        if text.ascii {
+            text.text[from..to].to_owned()
+        } else {
+            let all = text.utf16.get_or_init(|| text.text.encode_utf16().collect());
+            String::from_utf16_lossy(&all[from..to])
+        }
+    };
+    let before = window(offset.saturating_sub(256), offset);
+    let after = window(offset, offset.saturating_add(256));
+    Located { script, position, function: function_name(&before, &after) }
+}
+
+/// The 1-based line and column (UTF-16 units) of the place `delta` bytes
+/// after the start of a function whose text starts at UTF-16 offset `start`
+/// of a registered script: a call site (docs/error-stack.md).
+pub(crate) fn position_after(identity: (u64, u32), start: u32, delta: u32) -> Option<(u32, u32)> {
+    let script = lookup(identity)?;
+    let text: &str = &script.text;
+    // CreateDynamicFunction shows its code with the name `anonymous`, which
+    // the text it parses and counts sites in does not have
+    // (`units::Runtime` compiling a dynamic function).
+    let delta = match dynamic_function_name(text) {
+        Some(at) if start < at && start + delta >= at => delta + "anonymous".len() as u32,
+        _ => delta,
+    };
+    let offset = if script.ascii {
+        let at = start.checked_add(delta)?;
+        (at as usize <= text.len()).then_some(at)?
+    } else {
+        // The byte at which the function starts, then the units of `delta`
+        // bytes after it.
+        let mut units = 0_u32;
+        let mut byte = text.len();
+        for (index, c) in text.char_indices() {
+            if units >= start {
+                byte = index;
+                break;
+            }
+            units += c.len_utf16() as u32;
+        }
+        let end = byte.checked_add(delta as usize).filter(|end| *end <= text.len() && text.is_char_boundary(*end))?;
+        start + text[byte..end].encode_utf16().count() as u32
+    };
+    let lines = script.lines.get_or_init(|| line_starts(&script.text));
+    let line = lines.partition_point(|&at| at <= offset);
+    let first = *lines.get(line.checked_sub(1)?)?;
+    Some((line as u32, offset - first + 1))
+}
+
+/// Where `anonymous` is in the text CreateDynamicFunction shows, `(function
+/// anonymous(` or one of its generator and async forms.
+fn dynamic_function_name(text: &str) -> Option<u32> {
+    ["(function anonymous(", "(function* anonymous(", "(async function anonymous(", "(async function* anonymous("]
+        .iter()
+        .find(|prefix| text.starts_with(*prefix))
+        .map(|prefix| (prefix.len() - "anonymous(".len()) as u32)
+}
+
+/// The UTF-16 offsets at which the lines of a script start. Line terminators
+/// are LF, CR, CR LF, U+2028 and U+2029, as in the language's grammar.
+fn line_starts(text: &str) -> Box<[u32]> {
+    let mut starts = vec![0_u32];
+    let mut offset = 0_u32;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        offset += c.len_utf16() as u32;
+        match c {
+            '\r' => {
+                if chars.next_if_eq(&'\n').is_some() {
+                    offset += 1;
+                }
+                starts.push(offset);
+            }
+            '\n' | '\u{2028}' | '\u{2029}' => starts.push(offset),
+            _ => {}
+        }
+    }
+    starts.into_boxed_slice()
+}
+
+fn identifier_char(c: char) -> bool {
+    c == '$' || c == '_' || c.is_alphanumeric() || c == '\u{200c}' || c == '\u{200d}'
+}
+
+/// The name a stack trace shows for the function whose text is `after`, with
+/// `before` the text that precedes it: a declared or method name (`get x`
+/// for an accessor, `new C` for a class constructor), else the name the
+/// function takes from the binding or property it initializes (`f = () =>`,
+/// `f: function () {}`), else none.
+fn function_name(before: &str, after: &str) -> Option<String> {
+    let inferred = || inferred_name(before);
+    let text = after.trim_start();
+    let (first, tail) = split_word(text);
+    match first {
+        "class" => {
+            let (name, _) = split_word(tail);
+            let name = Some(name).filter(|name| !name.is_empty() && *name != "extends").map(str::to_owned).or_else(inferred);
+            return Some(format!("new {}", name.as_deref().unwrap_or("<anonymous>")));
+        }
+        "function" => return declared_function(tail).or_else(inferred),
+        "async" => {
+            let (second, rest) = split_word(tail);
+            if second == "function" {
+                return declared_function(rest).or_else(inferred);
+            }
+            if is_arrow(tail) {
+                return inferred();
+            }
+        }
+        _ => {}
+    }
+    if is_arrow(text) {
+        return inferred();
+    }
+    method_name(text)
+}
+
+/// The identifier at the start of `text` (after white space) and the text
+/// after it; empty when there is none.
+fn split_word(text: &str) -> (&str, &str) {
+    let text = text.trim_start();
+    let length = text.find(|c: char| !identifier_char(c)).unwrap_or(text.len());
+    text.split_at(length)
+}
+
+/// Whether `text` starts an arrow function: parenthesized parameters or one
+/// identifier, then `=>`.
+fn is_arrow(text: &str) -> bool {
+    let text = text.trim_start();
+    if text.starts_with('(') {
+        return arrow_after_parameters(text);
+    }
+    let (word, rest) = split_word(text);
+    !word.is_empty() && rest.trim_start().starts_with("=>")
+}
+
+/// The name after `function` (and an optional `*`).
+fn declared_function(rest: &str) -> Option<String> {
+    let rest = rest.trim_start();
+    let rest = rest.strip_prefix('*').unwrap_or(rest);
+    let (name, _) = split_word(rest);
+    (!name.is_empty()).then(|| name.to_owned())
+}
+
+/// Whether the parenthesized parameters at the start of `text` are followed
+/// by `=>`.
+fn arrow_after_parameters(text: &str) -> bool {
+    let mut depth = 0_usize;
+    for (index, c) in text.char_indices() {
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return text[index + 1..].trim_start().starts_with("=>");
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// The name of a method, accessor or class element whose text is `text`.
+fn method_name(text: &str) -> Option<String> {
+    let mut rest = text;
+    let mut accessor = None;
+    loop {
+        let (keyword, probe) = split_word(rest);
+        let modifier = matches!(keyword, "static" | "async" | "get" | "set");
+        // A modifier is a method's own name when `(` follows it.
+        if !modifier || probe.trim_start().starts_with(['(', '=']) {
+            break;
+        }
+        if keyword == "get" || keyword == "set" {
+            accessor = Some(keyword);
+        }
+        rest = probe;
+    }
+    let rest = rest.trim_start();
+    let rest = rest.strip_prefix('*').map_or(rest, str::trim_start);
+    let key = if let Some(tail) = rest.strip_prefix('#') {
+        let (name, _) = split_word(tail);
+        format!("#{name}")
+    } else if rest.starts_with(['"', '\'']) {
+        let quote = rest.chars().next()?;
+        let end = rest[1..].find(quote)?;
+        rest[1..1 + end].to_owned()
+    } else {
+        let (name, _) = split_word(rest);
+        if name.is_empty() {
+            return None;
+        }
+        name.to_owned()
+    };
+    Some(match accessor {
+        Some(kind) => format!("{kind} {key}"),
+        None => key,
+    })
+}
+
+/// The name an anonymous function takes from what precedes it: the binding
+/// or property before `=` or `:`.
+fn inferred_name(before: &str) -> Option<String> {
+    let mut text = before.trim_end();
+    text = text.strip_suffix('(').map_or(text, str::trim_end);
+    let operator = text.chars().next_back()?;
+    match operator {
+        '=' => {
+            let head = &text[..text.len() - 1];
+            if head.ends_with(['=', '!', '<', '>']) {
+                return None;
+            }
+            text = head.strip_suffix(['|', '&', '?']).unwrap_or(head);
+            text = text.strip_suffix(['|', '&', '?']).unwrap_or(text).trim_end();
+        }
+        ':' => text = text[..text.len() - 1].trim_end(),
+        _ => return None,
+    }
+    if let Some(head) = text.strip_suffix(['"', '\'']) {
+        let quote = text.chars().next_back()?;
+        let start = head.rfind(quote)?;
+        return Some(head[start + 1..].to_owned());
+    }
+    let start = text.rfind(|c: char| !identifier_char(c)).map_or(0, |at| at + text[at..].chars().next().map_or(1, char::len_utf8));
+    let name = &text[start..];
+    let private = text[..start].ends_with('#');
+    (!name.is_empty() && !name.starts_with(|c: char| c.is_ascii_digit()))
+        .then(|| if private { format!("#{name}") } else { name.to_owned() })
+}
+
+/// `register` and `set_name` in one step: keep `text` and show `name` for it
+/// in stack traces.
+pub fn register_named(text: &str, name: &str) -> (u64, u32) {
+    let identity = register(text);
+    set_name(identity, name);
+    identity
 }
 
 thread_local! {
@@ -364,6 +675,7 @@ fn insert_text_into(registry: &mut Registry, identity: (u64, u32), text: ScriptT
         ascii: text.is_ascii(),
         text,
         utf16: OnceLock::new(),
+        lines: OnceLock::new(),
         units: identity.1,
         used: clock.into(),
         transient: AtomicBool::new(true),

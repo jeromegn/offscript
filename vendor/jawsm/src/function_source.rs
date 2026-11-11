@@ -112,8 +112,13 @@ pub struct SourceTable {
     scripts: Vec<(u64, u32)>,
     sites: Vec<Site>,
     by_site: HashMap<(usize, u32, u32, i32, Option<NonZeroU32>), usize>,
-    /// Measurement-only attribution, populated when FERROSCRIPT_TIER_CENSUS is set.
+    /// The Wasm name of each source-defined function's body and its site:
+    /// what a stack trace names a native frame by (`frame_sites`), and
+    /// FERROSCRIPT_TIER_CENSUS attribution.
     functions: Vec<(String, usize)>,
+    /// Wasm functions that run the body of another (a generator's
+    /// callback), and that function's name.
+    derived: Vec<(String, String)>,
     record_origins: bool,
     // Only constructors with class-side initialization need this extension.
     // Compiler-owned metadata dies after placement; guest descriptors retain
@@ -129,12 +134,26 @@ impl SourceTable {
     pub(crate) fn records_origins(&self) -> bool { self.record_origins }
 
     pub(crate) fn record_function(&mut self, name: &str, placeholder: i32) {
-        if self.record_origins {
-            self.functions.push((name.to_owned(), (!placeholder) as usize));
+        self.functions.push((name.to_owned(), (!placeholder) as usize));
+    }
+
+    /// The Wasm name, script identity and start (UTF-16 units) of every
+    /// source-defined function created in this module (docs/error-stack.md).
+    pub fn frame_sites(&self) -> HashMap<&str, ((u64, u32), u32)> {
+        let mut sites: HashMap<&str, ((u64, u32), u32)> = self.functions.iter().map(|(name, index)| {
+            let site = &self.sites[*index];
+            (name.as_str(), (self.scripts[site.script], site.start))
+        }).collect();
+        for (derived, original) in &self.derived {
+            if let Some(&site) = sites.get(original.as_str()) {
+                sites.insert(derived, site);
+            }
         }
+        sites
     }
 
     pub(crate) fn record_derived_function(&mut self, original: &str, derived: &str) {
+        self.derived.push((derived.to_owned(), original.to_owned()));
         if self.record_origins {
             if let Some((_, site)) = self.functions.iter().find(|(name, _)| name == original) {
                 self.functions.push((derived.to_owned(), *site));

@@ -49,6 +49,25 @@ pub fn generate_module() -> WatModule {
         #[import("ferroscript:js", "script_source")]
         fn host_script_source(id_low: i32, id_high: i32, length: i32, start: i32, destination: i32, count: i32) -> i32;
 
+        // Error stacks (docs/error-stack.md). stack_capture walks the Wasm
+        // stack of the calling program, innermost first, and returns a handle
+        // for up to `limit` of its JavaScript frames, or -1 when there are
+        // none. Each frame of the interpreter loop takes the next of the
+        // `count` activations at `interpreted`: a source descriptor address
+        // (0 or -1: a function without one), its record and the pc of the call
+        // it is making (0: none), three words each. With a nonzero `skip` (a source descriptor), the
+        // frames up to and including the last call of that function are left
+        // out, unless it is not on the stack (it may have been inlined into
+        // its caller). stack_format writes the frames of a handle as UTF-16 to
+        // `destination`, at most `capacity` units, one `\n    at ...` line a
+        // frame, and returns the number of units, 0 for a handle it does not
+        // know. A host without frames returns -1 and 0.
+        #[import("ferroscript:js", "stack_capture")]
+        fn host_stack_capture(limit: i32, skip: i32, interpreted: i32, count: i32) -> i32;
+
+        #[import("ferroscript:js", "stack_format")]
+        fn host_stack_format(chain: i32, destination: i32, capacity: i32) -> i32;
+
         #[export("memory")]
         memory!("memory", 1);
 
@@ -544,6 +563,14 @@ pub fn generate_module() -> WatModule {
         struct AccessorMethod {
             get: mut Nullable<Function>,
             set: mut Nullable<Function>,
+        }
+
+        // The [[ErrorData]] of an error that captured stack frames: the host's
+        // handle for them until the text of the stack is first read, then the
+        // text (docs/error-stack.md).
+        struct ErrorStack {
+            chain: mut i32,
+            text: mut anyref,
         }
 
         // Object types
@@ -17753,6 +17780,10 @@ pub fn generate_module() -> WatModule {
         // reading message, preserving getter and conversion side effects.
         fn Error_toString(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
+            return fs_error_to_string(this);
+        }
+
+        fn fs_error_to_string(this: anyref) -> anyref {
             if !is_object(this) {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Error.prototype.toString requires an object")));
             }
@@ -17788,8 +17819,9 @@ pub fn generate_module() -> WatModule {
 
         fn fs_is_error(value: anyref) -> i32 {
             if !ref_test!(value, Object) { return 0; }
-            if ref_test!(fs_error_data_marker, null) { return 0; }
             let stored: anyref = (value as Object).value;
+            if ref_test!(stored, ErrorStack) { return 1; }
+            if ref_test!(fs_error_data_marker, null) { return 0; }
             if !ref_test!(stored, Object) { return 0; }
             return ((stored as Object) == (fs_error_data_marker as Object)) as i32;
         }
@@ -17849,7 +17881,7 @@ pub fn generate_module() -> WatModule {
                 object.own_prototype = prototype;
                 error = object;
             }
-            if ref_test!(error, Object) { (error as Object).value = fs_error_data_marker as Object; }
+            if ref_test!(error, Object) { fs_error_attach(error as Object, meta); }
             if count > 0 {
                 let message: anyref = arg0;
                 if !ref_test!(message, null) {
@@ -17884,7 +17916,7 @@ pub fn generate_module() -> WatModule {
                 object.own_prototype = fs_aggregate_error_prototype as Object;
                 error = object;
             }
-            if ref_test!(error, Object) { (error as Object).value = fs_error_data_marker as Object; }
+            if ref_test!(error, Object) { fs_error_attach(error as Object, meta); }
 
             if len!(arguments) > 1 {
                 let message: anyref = arguments[1];
@@ -17941,7 +17973,7 @@ pub fn generate_module() -> WatModule {
                 object.own_prototype = fs_suppressed_error_prototype as Object;
                 error = object;
             }
-            if ref_test!(error, Object) { (error as Object).value = fs_error_data_marker as Object; }
+            if ref_test!(error, Object) { fs_error_attach(error as Object, meta); }
 
             if len!(arguments) > 2 {
                 let message: anyref = arguments[2];
@@ -19360,6 +19392,8 @@ pub fn generate_module() -> WatModule {
         fn fs_regex_engine_group_names(handle: i64) -> i32 { fs_regex_engine_missing(); return 0; }
         #[export("fs-regex:fs_regex_exec")]
         fn fs_regex_engine_exec(handle: i64, slot: i32, base: i32, units: i32, start: i32, sticky: i32) -> i32 { fs_regex_engine_missing(); return 0; }
+        #[export("fs-regex:fs_regex_exec_all")]
+        fn fs_regex_engine_exec_all(handle: i64, slot: i32, base: i32, units: i32, start: i32, flags: i32, max: i32) -> i32 { fs_regex_engine_missing(); return 0; }
 
         // Stubs for the Unicode normalizer's exports (crates/normalizer). The
         // linker replaces each body with a call into the normalizer. A program
@@ -19629,11 +19663,17 @@ pub fn generate_module() -> WatModule {
         static mut fs_regex_held_refs: anyref = null;
         static mut fs_regex_held_ints: anyref = null;
         static mut fs_regex_held_clock: i32 = 0;
+        // The subject buffer that holds a short slice of a long string, or -1.
+        static mut fs_regex_sparse_slot: i32 = -1;
         // The buffer of the subject loaded last, which the next run matches,
         // and the index of the subject's first unit in it.
         static mut fs_regex_subject_slot: i32 = 0;
         static mut fs_regex_subject_base: i32 = 0;
         static mut fs_regex_captures_pointer: i32 = 0;
+        // The capture buffer of the last fs_regex_run_all, and the most
+        // matches one call returns.
+        static mut fs_regex_batch_pointer: i32 = 0;
+        static FS_REGEX_BATCH: i32 = 256;
 
         fn fs_regexp_record_of(value: anyref) -> anyref {
             if ref_test!(value, Object) {
@@ -19666,10 +19706,20 @@ pub fn generate_module() -> WatModule {
             let string: String = text as String;
             let data: anyref = fs_string_flat(string);
             let from: i32 = string.info & FS_STRING_START;
+            // Four units per step (two stores), then pairs, then the odd
+            // one: the loop's own work was half of each step's.
+            let quads: i32 = length & -4;
             let pairs: i32 = length & -2;
             if ref_test!(data, StringBytes) {
                 let bytes: StringBytes = data as StringBytes;
-                while i < pairs {
+                while i < quads {
+                    let at: i32 = from + i;
+                    let to: i32 = pointer + i * 2;
+                    fs_regex_memory::<i32>[to] = bytes[at] | (bytes[at + 1] << 16);
+                    fs_regex_memory::<i32>[to + 4] = bytes[at + 2] | (bytes[at + 3] << 16);
+                    i += 4;
+                }
+                if i < pairs {
                     fs_regex_memory::<i32>[pointer + i * 2] = bytes[from + i] | (bytes[from + i + 1] << 16);
                     i += 2;
                 }
@@ -19677,7 +19727,14 @@ pub fn generate_module() -> WatModule {
                 return;
             }
             let chars: StringChars = data as StringChars;
-            while i < pairs {
+            while i < quads {
+                let at: i32 = from + i;
+                let to: i32 = pointer + i * 2;
+                fs_regex_memory::<i32>[to] = chars[at] | (chars[at + 1] << 16);
+                fs_regex_memory::<i32>[to + 4] = chars[at + 2] | (chars[at + 3] << 16);
+                i += 4;
+            }
+            if i < pairs {
                 fs_regex_memory::<i32>[pointer + i * 2] = chars[from + i] | (chars[from + i + 1] << 16);
                 i += 2;
             }
@@ -19788,6 +19845,26 @@ pub fn generate_module() -> WatModule {
                 if ints[slot * 3 + 2] < ints[victim * 3 + 2] { victim = slot; }
                 slot += 1;
             }
+            // A short slice of a long string keeps its whole backing array
+            // alive while a buffer holds it. At most one buffer holds such a
+            // slice (it is replaced first), so what the buffers keep alive
+            // beyond their own copies is bounded by one backing array, while
+            // matching the same slice again still finds it.
+            let sparse: i32 = 0;
+            if !ref_test!(data, null) {
+                let backing: i32 = 0;
+                if ref_test!(data, StringBytes) {
+                    let backing_bytes: StringBytes = data as StringBytes;
+                    backing = len!(backing_bytes);
+                } else {
+                    let backing_chars: StringChars = data as StringChars;
+                    backing = len!(backing_chars);
+                }
+                sparse = backing > length * 4 + 65536;
+            }
+            if sparse != 0 && fs_regex_sparse_slot >= 0 { victim = fs_regex_sparse_slot; }
+            if sparse != 0 { fs_regex_sparse_slot = victim; }
+            else if victim == fs_regex_sparse_slot { fs_regex_sparse_slot = -1; }
             let evicted: i32 = ints[victim * 3 + 2];
             if evicted > fs_regex_held_clock { fs_regex_held_clock = evicted; }
             if fs_regex_held_clock > 1073741823 {
@@ -19807,16 +19884,38 @@ pub fn generate_module() -> WatModule {
             refs[victim * 2 + 1] = data;
             ints[victim * 3] = start;
             ints[victim * 3 + 1] = length;
+            let pointer: i32 = fs_regex_engine_subject(victim, length);
+            if pointer == 0 { fs_regex_subject_refused(victim, length); }
             fs_regex_use_subject(ints, victim, 0);
-            fs_regex_write_units(text, fs_regex_engine_subject(victim, length), length);
+            fs_regex_write_units(text, pointer, length);
             return length;
+        }
+
+        // The engine's memory budget cannot hold a subject of `length`
+        // units: buffer `victim` is empty and must not be taken for it.
+        fn fs_regex_subject_refused(victim: i32, length: i32) {
+            if length == 0 { return; }
+            let refs: AnyrefArray = fs_regex_held_refs as AnyrefArray;
+            let ints: I32Array = fs_regex_held_ints as I32Array;
+            refs[victim * 2] = null;
+            refs[victim * 2 + 1] = null;
+            ints[victim * 3 + 1] = -1;
+            fs_regex_range_error();
         }
 
         // Flag bits follow the canonical "dgimsuvy" order. The engine takes
         // i, m, s, u and v, which are bits 2 through 6.
+        // The engine's backtrack stack limit or memory budget was reached.
+        // V8 throws a RangeError when a match exhausts its backtrack stack.
+        fn fs_regex_range_error() {
+            throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Maximum call stack size exceeded")));
+        }
+
         fn fs_regex_compile_pattern(pattern: anyref, bits: i32) -> i64 {
             let length: i32 = fs_regex_string_length(pattern);
-            fs_regex_write_units(pattern, fs_regex_engine_input(length), length);
+            let input: i32 = fs_regex_engine_input(length);
+            if input == 0 && length != 0 { fs_regex_range_error(); }
+            fs_regex_write_units(pattern, input, length);
             let handle: i64 = fs_regex_engine_compile(length, (bits >> 2) & 31);
             if handle == 0 as i64 {
                 let message_length: i32 = fs_regex_engine_output_length();
@@ -20226,15 +20325,22 @@ pub fn generate_module() -> WatModule {
             let builder: RegexBuilder = fs_regex_builder(size + 16);
             let last_index: i32 = 0;
             let next_source: i32 = 0;
-            while last_index <= size {
-                if fs_regex_run(record, text, last_index, sticky) == 0 { break; }
-                let start: i32 = fs_regex_capture(0);
-                let end: i32 = fs_regex_capture(1);
-                fs_regex_builder_append(builder, text, next_source, start);
-                fs_regex_substitute(builder, record, text, size, template);
-                next_source = end;
-                if end == start { last_index = fs_regex_advance(text, end, unicode); }
-                else { last_index = end; }
+            let more: i32 = 1;
+            while more != 0 {
+                let count: i32 = fs_regex_run_all(record, text, sticky | (unicode << 1), last_index);
+                let i: i32 = 0;
+                while i < count {
+                    fs_regex_select_match(record, i);
+                    let start: i32 = fs_regex_capture(0);
+                    let end: i32 = fs_regex_capture(1);
+                    fs_regex_builder_append(builder, text, next_source, start);
+                    fs_regex_substitute(builder, record, text, size, template);
+                    next_source = end;
+                    if end == start { last_index = fs_regex_advance(text, end, unicode); }
+                    else { last_index = end; }
+                    i += 1;
+                }
+                more = count == FS_REGEX_BATCH && last_index <= size;
             }
             fs_regex_builder_append(builder, text, next_source, size);
             return fs_regex_builder_string(builder);
@@ -20249,14 +20355,21 @@ pub fn generate_module() -> WatModule {
             let result: Array = create_array(0);
             let count: i32 = 0;
             let last_index: i32 = 0;
-            while last_index <= size {
-                if fs_regex_run(record, text, last_index, sticky) == 0 { break; }
-                let start: i32 = fs_regex_capture(0);
-                let end: i32 = fs_regex_capture(1);
-                fs_create_array_data_property(result, count, fs_regex_match_array(record, text));
-                count += 1;
-                if end == start { last_index = fs_regex_advance(text, end, unicode); }
-                else { last_index = end; }
+            let more: i32 = 1;
+            while more != 0 {
+                let found: i32 = fs_regex_run_all(record, text, sticky | (unicode << 1), last_index);
+                let i: i32 = 0;
+                while i < found {
+                    fs_regex_select_match(record, i);
+                    let start: i32 = fs_regex_capture(0);
+                    let end: i32 = fs_regex_capture(1);
+                    fs_create_array_data_property(result, count, fs_regex_match_array(record, text));
+                    count += 1;
+                    if end == start { last_index = fs_regex_advance(text, end, unicode); }
+                    else { last_index = end; }
+                    i += 1;
+                }
+                more = found == FS_REGEX_BATCH && last_index <= size;
             }
             return result;
         }
@@ -20270,14 +20383,21 @@ pub fn generate_module() -> WatModule {
             let result: Array = create_array(0);
             let count: i32 = 0;
             let last_index: i32 = 0;
-            while last_index <= size {
-                if fs_regex_run(record, text, last_index, sticky) == 0 { break; }
-                let start: i32 = fs_regex_capture(0);
-                let end: i32 = fs_regex_capture(1);
-                fs_create_array_data_property(result, count, fs_indexed_slice(text, start, end, size));
-                count += 1;
-                if end == start { last_index = fs_regex_advance(text, end, unicode); }
-                else { last_index = end; }
+            let more: i32 = 1;
+            while more != 0 {
+                let found: i32 = fs_regex_run_all(record, text, sticky | (unicode << 1), last_index);
+                let i: i32 = 0;
+                while i < found {
+                    fs_regex_select_match(record, i);
+                    let start: i32 = fs_regex_capture(0);
+                    let end: i32 = fs_regex_capture(1);
+                    fs_create_array_data_property(result, count, fs_indexed_slice(text, start, end, size));
+                    count += 1;
+                    if end == start { last_index = fs_regex_advance(text, end, unicode); }
+                    else { last_index = end; }
+                    i += 1;
+                }
+                more = found == FS_REGEX_BATCH && last_index <= size;
             }
             if count == 0 { let no_match: i31ref = 2 as i31ref; return no_match; }
             return result;
@@ -20293,15 +20413,17 @@ pub fn generate_module() -> WatModule {
             let result: Array = create_array(0);
             let count: i32 = 0;
             let p: i32 = 0;
-            let q: i32 = 0;
-            while q < size {
-                if fs_regex_run(record, text, q, 0) == 0 { break; }
-                let start: i32 = fs_regex_capture(0);
-                if start >= size { break; }
-                let end: i32 = fs_regex_capture(1);
-                if end == p {
-                    q = fs_regex_advance(text, start, unicode);
-                } else {
+            let more: i32 = size > 0;
+            while more != 0 {
+                // The engine runs the loop: it skips a match that ends at p
+                // (moving on from its start) and stops before the end; each
+                // match it records ends a piece.
+                let found: i32 = fs_regex_run_all(record, text, 4 | (unicode << 1), p);
+                let i: i32 = 0;
+                while i < found {
+                    fs_regex_select_match(record, i);
+                    let start: i32 = fs_regex_capture(0);
+                    let end: i32 = fs_regex_capture(1);
                     fs_create_array_data_property(result, count, fs_indexed_slice(text, p, start, size));
                     count += 1;
                     if (count as f64) == limit { return result; }
@@ -20313,8 +20435,9 @@ pub fn generate_module() -> WatModule {
                         if (count as f64) == limit { return result; }
                         group += 1;
                     }
-                    q = p;
+                    i += 1;
                 }
+                more = found == FS_REGEX_BATCH && p < size;
             }
             fs_create_array_data_property(result, count, fs_indexed_slice(text, p, size, size));
             return result;
@@ -20340,13 +20463,48 @@ pub fn generate_module() -> WatModule {
         fn fs_regex_run(record: RegExpRecord, text: anyref, start: i32, sticky: i32) -> i32 {
             let units: i32 = fs_regex_load_subject(text);
             let found: i32 = fs_regex_engine_exec(record.handle, fs_regex_subject_slot, fs_regex_subject_base, units, start, sticky);
-            if found < 0 {
+            if found < 0 { found = fs_regex_run_again(record, found, units, start, sticky); }
+            if found > 0 { fs_regex_captures_pointer = fs_regex_engine_captures(); }
+            return found;
+        }
+
+        // fs_regex_run's uncommon results: -1, the program was evicted from
+        // the engine's cache (recompile it and run again); -2, the backtrack
+        // stack reached the engine's limit (the engine has dropped the
+        // attempt and stays usable; docs/regexp-engine.md).
+        fn fs_regex_run_again(record: RegExpRecord, found: i32, units: i32, start: i32, sticky: i32) -> i32 {
+            if found == -1 {
                 if record.handle == 0 as i64 { fs_regexp_materialize(record); }
                 else { record.handle = fs_regex_compile_pattern(record.source, record.bits); }
                 found = fs_regex_engine_exec(record.handle, fs_regex_subject_slot, fs_regex_subject_base, units, start, sticky);
             }
-            if found > 0 { fs_regex_captures_pointer = fs_regex_engine_captures(); }
+            if found == -2 { fs_regex_range_error(); }
             return found;
+        }
+
+        // The global loops' matches from one engine call: up to
+        // FS_REGEX_BATCH from `start` (lastIndex for replace and match, q
+        // and p for split), with `flags` 1 sticky, 2 advance by code point,
+        // 4 split (fs_regex_exec_all). No guest code runs between them, so
+        // finding them ahead of their use is unobservable.
+        fn fs_regex_run_all(record: RegExpRecord, text: anyref, flags: i32, start: i32) -> i32 {
+            let units: i32 = fs_regex_load_subject(text);
+            let found: i32 = fs_regex_engine_exec_all(record.handle, fs_regex_subject_slot, fs_regex_subject_base, units, start, flags, FS_REGEX_BATCH);
+            if found < 0 {
+                if found == -1 {
+                    if record.handle == 0 as i64 { fs_regexp_materialize(record); }
+                    else { record.handle = fs_regex_compile_pattern(record.source, record.bits); }
+                    found = fs_regex_engine_exec_all(record.handle, fs_regex_subject_slot, fs_regex_subject_base, units, start, flags, FS_REGEX_BATCH);
+                }
+                if found == -2 { fs_regex_range_error(); }
+            }
+            if found > 0 { fs_regex_batch_pointer = fs_regex_engine_captures(); }
+            return found;
+        }
+
+        // Point fs_regex_capture at match `index` of the last batch.
+        fn fs_regex_select_match(record: RegExpRecord, index: i32) {
+            fs_regex_captures_pointer = fs_regex_batch_pointer + index * (record.groups + 1) * 8;
         }
 
         fn fs_regex_capture(index: i32) -> i32 {
@@ -21312,24 +21470,30 @@ pub fn generate_module() -> WatModule {
             let bounds: I32Array = fs_empty_i32_array;
             let count: i32 = 0;
             let last_index: i32 = 0;
-            while last_index <= size {
-                if fs_regex_run(record, text, last_index, sticky) == 0 { break; }
-                if (count + 1) * width > len!(bounds) {
-                    let grown: I32Array = [0; (count + 4) * 2 * width];
+            let more: i32 = 1;
+            while more != 0 {
+                let found: i32 = fs_regex_run_all(record, text, sticky | (unicode << 1), last_index);
+                if found == 0 { break; }
+                if (count + found) * width > len!(bounds) {
+                    let grown: I32Array = [0; (count + found) * 2 * width];
                     if count != 0 { array_copy(I32Array, I32Array, grown, 0, bounds, 0, count * width); }
                     bounds = grown;
                 }
+                // The batch's offsets in one pass over the engine's buffer.
                 let base: i32 = count * width;
+                let total: i32 = found * width;
                 let g: i32 = 0;
-                while g < width {
-                    bounds[base + g] = fs_regex_capture(g);
+                while g < total {
+                    bounds[base + g] = fs_regex_memory::<i32>[fs_regex_batch_pointer + g * 4];
                     g += 1;
                 }
-                count += 1;
-                let start: i32 = bounds[base];
-                let end: i32 = bounds[base + 1];
+                count += found;
+                let last: i32 = base + total - width;
+                let start: i32 = bounds[last];
+                let end: i32 = bounds[last + 1];
                 if end == start { last_index = fs_regex_advance(text, end, unicode); }
                 else { last_index = end; }
+                more = found == FS_REGEX_BATCH && last_index <= size;
             }
             fs_regexp_set_last_index(regexp, 0.0);
             if count == 0 { return text; }
@@ -42182,6 +42346,7 @@ pub fn generate_module() -> WatModule {
             fs_error_prototype = error_prototype;
             // [[ErrorData]] is one brand for every realm of the agent.
             if ref_test!(fs_error_data_marker, null) { fs_error_data_marker = create_object(); }
+            fs_error_stack_install(error_constructor, error_prototype);
             set_property(error_constructor, data!("isError"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Error_isError, null), data!("isError"), 1),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
@@ -43109,6 +43274,212 @@ pub fn generate_module() -> WatModule {
             fs_atomics_method(atomics, fs_shared_text(42), new_function(global_scope as Scope, Atomics_xor, null), 3);
             set_property_sym(atomics, symbol_to_string_tag as Symbol, Property { value: new_static_string(fs_shared_text(43), 7), flags: PROPERTY_CONFIGURABLE, key: 0 });
             declare_variable(global_scope as Scope, fs_shared_text(43), atomics, VARIABLE_VAR);
+        }
+
+        // ---- Error stacks (docs/error-stack.md) ----
+        // This block is last in the runtime so that the strings it adds come
+        // after every other name and literal: the lookup caches hash data
+        // offsets, and moving a literal changes the speed of unrelated code.
+
+        // Units of text one formatting call may write into the scratch area.
+        static FS_STACK_TEXT_UNITS: i32 = 8000;
+
+        // The innermost `limit` interpreted activations, innermost first, as
+        // (source descriptor, record, pc of their call) written to
+        // `destination`; returns how many. The interpreter's install replaces this body
+        // (src/tier0/runtime.rs); a runtime without it has none.
+        fn fs_tier0_activations(destination: i32, limit: i32) -> i32 {
+            return 0;
+        }
+
+        // The number of frames Error.stackTraceLimit asks for: none unless it
+        // is a positive number, and at most 100.
+        fn fs_stack_limit() -> i32 {
+            if ref_test!(fs_error_constructor, null) { return 0; }
+            // An own data property of Error: no prototype walk, no Proxy
+            // dispatch, no getter. An accessor or any other value asks for none.
+            let entry: Nullable<Property> = propertymap_get(fs_function_properties(fs_error_constructor as Function), data!("stackTraceLimit"));
+            if ref_test!(entry, null) { return 0; }
+            let value: anyref = (entry as Property).value;
+            if !ref_test!(value, Number) { return 0; }
+            let limit: f64 = (value as Number).value;
+            if !(limit > 0.0) { return 0; }
+            if limit > 100.0 { return 100; }
+            return limit as i32;
+        }
+
+        // The host's handle for the JavaScript frames of the stack that is
+        // running, innermost first, at most Error.stackTraceLimit of them, or
+        // -1 when there are none. The frames above the last call of `skip`, a
+        // function with source text, and that call itself, are left out
+        // (Error.captureStackTrace's constructorOpt), when it is on the stack.
+        fn fs_stack_capture(skip: anyref) -> i32 {
+            let limit: i32 = fs_stack_limit();
+            if limit == 0 { return -1; }
+            let skip_descriptor: i32 = 0;
+            // Without a skip, at most `limit` interpreted frames are shown; a
+            // skip may first pass over as many frames as the host walks.
+            let wanted: i32 = limit;
+            if ref_test!(skip, Function) {
+                let function: Function = skip as Function;
+                if function.strict & 16 != 0 {
+                    skip_descriptor = function.source;
+                    wanted = limit * 6 + 16;
+                }
+            }
+            let base: i32 = free_memory_offset;
+            let count: i32 = fs_tier0_activations(base, wanted);
+            free_memory_offset = base + count * 12;
+            let chain: i32 = host_stack_capture(limit, skip_descriptor, base, count);
+            free_memory_offset = base;
+            return chain;
+        }
+
+        // Give a new error its [[ErrorData]]: the frames it was created at, if
+        // any, which become text only when its stack is read.
+        // As in V8, the frames up to and including the constructor `new` was
+        // applied to are left out, when it is a function with source text (a
+        // subclass): the stack starts where the error was made.
+        fn fs_error_attach(error: Object, meta: anyref) {
+            let skip: anyref = null;
+            if is_new_target(meta) { skip = (meta as FunctionMetadata).new_target; }
+            let chain: i32 = fs_stack_capture(skip);
+            if chain < 0 {
+                error.value = fs_error_data_marker as Object;
+                return;
+            }
+            error.value = ErrorStack { chain: chain, text: null };
+        }
+
+        // The lines of a stack, each starting with a line feed, or null.
+        fn fs_stack_frames_text(chain: i32) -> anyref {
+            let text_at: i32 = free_memory_offset;
+            let written: i32 = host_stack_format(chain, text_at, FS_STACK_TEXT_UNITS);
+            if written <= 0 { return null; }
+            return fs_memory_utf16_string(text_at, written);
+        }
+
+        // `Name: message` and a line for each captured frame.
+        fn fs_stack_text(header_source: anyref, chain: i32) -> anyref {
+            let text: anyref = fs_error_to_string(header_source);
+            if chain < 0 { return text; }
+            let lines: anyref = fs_stack_frames_text(chain);
+            if ref_test!(lines, null) { return text; }
+            return add_strings(ToString(text), lines as String);
+        }
+
+        // The implementation-defined string of get Error.prototype.stack: the
+        // stack of an object with [[ErrorData]], formatted the first time, and
+        // undefined for any other object.
+        fn fs_error_stack_string(error: anyref) -> anyref {
+            if !ref_test!(error, Object) { return null; }
+            let stored: anyref = (error as Object).value;
+            if ref_test!(stored, ErrorStack) {
+                let record: ErrorStack = stored as ErrorStack;
+                if !ref_test!(record.text, null) { return record.text; }
+                let text: anyref = fs_stack_text(error, record.chain);
+                record.text = text;
+                record.chain = -1;
+                return text;
+            }
+            if fs_is_error(error) { return fs_error_to_string(error); }
+            return null;
+        }
+
+        fn Error_stack_get(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            if !is_object(this) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Error.prototype.stack getter requires an object")));
+            }
+            return fs_error_stack_string(this);
+        }
+
+        // SetterThatIgnoresPrototypeProperties(this, %Error.prototype%, "stack", v).
+        fn Error_stack_set(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            if !is_object(this) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Error.prototype.stack setter requires an object")));
+            }
+            let value: anyref = first_argument_or_null(arguments);
+            if !ref_test!(value, String) && !ref_test!(value, StaticString) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Error.prototype.stack must be set to a string")));
+            }
+            if ref_test!(this, Object) {
+                if (this as Object) == (fs_error_prototype as Object) {
+                    throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot set stack on Error.prototype")));
+                }
+            }
+            let key: anyref = offset_to_string(data!("stack"));
+            if fs_has_own_key(this, key) {
+                let result: anyref = Reflect_set(global_scope as Scope, null, create_arguments_4(this, key, value, this), null);
+                if !is_true(result) {
+                    throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot assign to read only property 'stack'")));
+                }
+                return null;
+            }
+            let descriptor: Object = create_object();
+            set_property_value(descriptor, data!("value"), value);
+            set_property_value(descriptor, data!("writable"), new_boolean(1));
+            set_property_value(descriptor, data!("enumerable"), new_boolean(1));
+            set_property_value(descriptor, data!("configurable"), new_boolean(1));
+            if !fs_define_property(3, this, key, descriptor) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot define property stack")));
+            }
+            return null;
+        }
+
+        // Error.captureStackTrace(target[, constructorOpt]) (V8): give `target`
+        // the stack of the caller. An error that has no own `stack` keeps
+        // using the accessor of Error.prototype with the new frames; any other
+        // object gets an own data property holding the text now.
+        fn Error_captureStackTrace(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let target: anyref = first_argument_or_null(arguments);
+            if !is_object(target) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Error.captureStackTrace requires an object")));
+            }
+            let chain: i32 = fs_stack_capture(second_argument_or_null(arguments));
+            let key: anyref = offset_to_string(data!("stack"));
+            if fs_is_error(target) {
+                let own: Nullable<Property> = get_own_property_str(target, key);
+                // The accessor is reachable only through Error.prototype.
+                let inherits: i32 = 0;
+                let ancestor: anyref = (target as Object).own_prototype;
+                while ref_test!(ancestor, Object) {
+                    if (ancestor as Object) == (fs_error_prototype as Object) { inherits = 1; break; }
+                    ancestor = (ancestor as Object).own_prototype;
+                }
+                if ref_test!(own, null) && inherits {
+                    if chain < 0 { (target as Object).value = fs_error_data_marker as Object; }
+                    else { (target as Object).value = ErrorStack { chain: chain, text: null }; }
+                    return null;
+                }
+            }
+            let descriptor: Object = create_object();
+            set_property_value(descriptor, data!("value"), fs_stack_text(target, chain));
+            set_property_value(descriptor, data!("writable"), new_boolean(1));
+            set_property_value(descriptor, data!("enumerable"), new_boolean(0));
+            set_property_value(descriptor, data!("configurable"), new_boolean(1));
+            if !fs_define_property(3, target, key, descriptor) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot define property stack")));
+            }
+            return null;
+        }
+
+        // Error.stackTraceLimit, Error.captureStackTrace and the accessor
+        // Error.prototype.stack, for one realm.
+        fn fs_error_stack_install(error_constructor: Function, error_prototype: Object) {
+            set_property(error_constructor, data!("stackTraceLimit"), Property { value: new_number(10.0), flags: PROPERTY_WRITABLE | PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(error_constructor, data!("captureStackTrace"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Error_captureStackTrace, null), data!("captureStackTrace"), 2),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            let getter: Function = fs_named_builtin(new_function(global_scope as Scope, Error_stack_get, null), data!("get stack"), 0);
+            let setter: Function = fs_named_builtin(new_function(global_scope as Scope, Error_stack_set, null), data!("set stack"), 1);
+            set_property(error_prototype, data!("stack"), Property {
+                value: AccessorMethod { get: getter, set: setter },
+                flags: PROPERTY_IS_GETTER | PROPERTY_IS_SETTER | PROPERTY_CONFIGURABLE, key: 0
+            });
         }
     };
     add_decimal_table(&mut module);

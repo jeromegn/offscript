@@ -92,7 +92,7 @@ pub(super) fn install(module: &mut WatModule) -> Result<()> {
     root.add_local_exact("$base", T::I32);
     root.add_local_exact("$previous", T::I32);
     root.add_instruction(W::Identifier(crate::allocator::flat_body(
-        "i32.const 2 call $fs_tier0_push local.set $base
+        "i32.const 2 i32.const 0 local.get $record call $fs_tier0_push local.set $base
          global.get $fs_tier0_eval_active local.set $previous
          local.get $base local.get $previous ref.i31 table.set $fs_tier0_registers
          local.get $base i32.const 1 i32.add local.get $record ref.i31 table.set $fs_tier0_registers
@@ -145,7 +145,7 @@ pub(crate) fn place(mut body: Body, module: &mut WatModule, start: u32,
         let (at, index) = Body::operand(&body.code, offset);
         body.code[at..at + 4].copy_from_slice(&keys[index as usize].to_le_bytes());
     }
-    body.code[..4].copy_from_slice(&u32::from(body.registers).to_le_bytes());
+    body.code[..4].copy_from_slice(&u32::from(body.registers.max(1)).to_le_bytes());
     body.code[12..16].copy_from_slice(&u32::MAX.to_le_bytes());
     for at in body.jumps {
         let at = at as usize;

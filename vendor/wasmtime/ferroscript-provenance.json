@@ -300,7 +300,9 @@
     "GC marking: the prefetching tracing loops are specialized (no per-field flag test) and the prefetch ring index is masked (no bounds check)",
     "GC marking: the prefetching tracing loops skip referents already marked before queueing them",
     "GC marking: FERROSCRIPT_GC_PREFETCH_MIN sets the prefetching heap threshold",
-    "gc-major: estimate nursery survival before a retry"
+    "gc-major: estimate nursery survival before a retry",
+    "Bounded Wasm stack walk and return-address resolution for embedders (WasmBacktrace::visit_pcs follows the frame pointer chain for at most a given number of frames; frame_for_pc resolves a return address): error stack capture cost grows with the frames asked for, not the depth of the stack",
+    "Inlined-call frames for embedders: FrameInfo::inlined_function names the defined function whose code a frame's instruction comes from when Cranelift inlined it (with cranelift-codegen keeping inlined calls' source locations)"
   ],
   "dropped_patch": "Cranelift context cache cap; upstream 50 releases cached contexts between compilations",
   "modified_files": [
@@ -337,9 +339,11 @@
     "src/runtime/vm/traphandlers.rs",
     "src/runtime/vm/vmcontext.rs",
     "src/runtime/vm/vmcontext/vm_host_func_context.rs",
-    "src/runtime/vm/libcalls.rs"
+    "src/runtime/vm/libcalls.rs",
+    "src/runtime/trap.rs",
+    "src/runtime/vm/traphandlers/backtrace.rs"
   ],
-  "patch_sha256": "97b93eb8802999146425be9c54def6f6d388d3d1880397d7400dd7d97bc064ef",
+  "patch_sha256": "beabf40e09243bf2c0caca82605f545c2f06f8de91c085ddbe023f338caf5cf9",
   "patched_sha256": {
     "src/compile.rs": "70d3fc8d1a012d54aca75aeb4cf4306a554071854fb3bfc5ff519e4dcaa2802f",
     "src/compile/code_builder.rs": "32baee0238b350436a85018c6c271d7d79077fef9eab60ccad613dc8ae1755eb",
@@ -377,7 +381,9 @@
     "src/runtime/vm/traphandlers.rs": "efa7040d54853061f74a1cc12330a51782479e52c430ed1fe64056202bb63409",
     "src/runtime/vm/vmcontext.rs": "6234411980aa6aea84f611b4fee5caa0a891d759da0558eb71698854134eef69",
     "src/runtime/vm/vmcontext/vm_host_func_context.rs": "a659c8902e20280a78ee4834a8b43521aafaa2a39c4d3faf8e1e3c7a5f7ad7dc",
-    "src/runtime/vm/libcalls.rs": "97da6dfaccfde64f170ff4212b3c20c01774ba7c10940332368838239a7504c8"
+    "src/runtime/vm/libcalls.rs": "97da6dfaccfde64f170ff4212b3c20c01774ba7c10940332368838239a7504c8",
+    "src/runtime/trap.rs": "685789bd3506ad386a7536d7fa66eae10d60155008d55864b49f205949fc8746",
+    "src/runtime/vm/traphandlers/backtrace.rs": "58bf1e9d76ff0d74c352d253f31a82657ff1fbce1ab074cb39f76e859200fdc4"
   },
   "added_files": [
     "src/runtime/ferroscript.rs",

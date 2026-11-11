@@ -930,6 +930,14 @@ impl WasmTranslator {
     }
 
     fn oxc_body_checked(&mut self, f: &Function<'_, '_>, env: Environment<'_>, class_body: Option<ClassBody<'_, '_>>) -> String {
+        let anchor = self.oxc_pending_anchor.take();
+        let outer_anchor = std::mem::replace(&mut self.oxc_frame_anchor, anchor);
+        let name = self.oxc_body_anchored(f, env, class_body);
+        self.oxc_frame_anchor = outer_anchor;
+        name
+    }
+
+    fn oxc_body_anchored(&mut self, f: &Function<'_, '_>, env: Environment<'_>, class_body: Option<ClassBody<'_, '_>>) -> String {
         let (direct_eval, block_functions) = function_facts(f);
         // A creator's finally/resource regions cannot protect a child call.
         let outer_barrier = std::mem::replace(&mut self.tail_call_barrier_depth, 0);
@@ -962,6 +970,8 @@ impl WasmTranslator {
             wat.add_instructions(vec![W::global_get("$global_this"), W::local_set("$this")]);
         }
         self.enter_function(wat);
+        // Script code (a prepared script's completion body) has no new.target either.
+        self.arrow_frames.push(f.arrow || env.preparation == Some(0));
         self.derived_constructor_frames.push(env.derived);
         self.derived_super_cell_frames.push(env.super_cell);
         self.derived_lexical_context_frames
@@ -1281,6 +1291,7 @@ impl WasmTranslator {
         self.async_function_scopes.pop();
         self.suspendable_function_scopes.pop();
         self.derived_constructor_frames.pop();
+        self.arrow_frames.pop();
         self.derived_super_cell_frames.pop();
         self.derived_lexical_context_frames.pop();
         self.exit_lexical_function();
@@ -1546,8 +1557,11 @@ impl WasmTranslator {
         }, Some(ClassBody::Fields(class, true, &field_keys))));
         let previous_initializer = std::mem::replace(&mut self.oxc_constructor_initializer, initializer.clone());
         let code = if let Some(m) = constructor {
+            // A constructor's frame is the class's: its text is the class.
+            self.oxc_class_anchor = (site < 0).then_some(class.span.start);
             self.oxc_closure(&Function { params: &m.value.params, body: m.value.body.as_deref(), expression: None, arrow: false, suspension: 0 }, m.span.start, false)
         } else if has_initializers {
+            self.oxc_pending_anchor = (site < 0).then_some(class.span.start);
             let body = self.oxc_body(&empty, Environment {
                 preparation: None, strict: true, derived: false, lexical_cell: false, constructor_hooks: false,
                 super_cell: false, new_target: class.heritage.is_some(), own_arguments: false, mapped_arguments: false,
@@ -1993,6 +2007,7 @@ impl WasmTranslator {
     }
 
     fn oxc_closure_with_plan(&mut self, f: &Function<'_, '_>, start: u32, named: bool, plan: Plan) -> InstructionsList {
+        let anchor = self.oxc_class_anchor.take().unwrap_or(start);
         let name = plan
             .name
             .map(|sym| self.interner.resolve_expect(sym).to_string());
@@ -2052,7 +2067,7 @@ impl WasmTranslator {
                 }
             }
             result
-        } else { (self.oxc_body(
+        } else { self.oxc_pending_anchor = (plan.site < 0).then_some(anchor); (self.oxc_body(
             f,
             Environment {
                 preparation: None,
@@ -2358,7 +2373,15 @@ impl WasmTranslator {
                 return code;
             }
         }
-        self.oxc_statement_inner(s)
+        let mut code = self.oxc_statement_inner(s);
+        // A statement's end closes the calls of its last call site: the
+        // runtime calls after it (a property read) get no call's position.
+        if self.oxc_frame_anchor.is_some() && crate::site_markers()
+            && !matches!(s, Statement::EmptyStatement(_) | Statement::BlockStatement(_) | Statement::FunctionDeclaration(_))
+        {
+            code.extend([W::i32_const(crate::SITE_MARKER | crate::SITE_RESET), W::Drop]);
+        }
+        code
     }
     fn oxc_statement_inner(&mut self, s: &Statement<'_>) -> InstructionsList {
         match s {
@@ -4498,6 +4521,29 @@ impl WasmTranslator {
             W::ref_null(WasmType::ref_null("$JSArgs")), W::local_set(args)]
     }
     fn oxc_call(&mut self, e: &CallExpression<'_>, tail: Option<&str>) -> InstructionsList {
+        let mut code = self.oxc_call_unmarked(e, tail);
+        let at = match e.callee.get_inner_expression() {
+            Expression::StaticMemberExpression(member) => member.property.span.start,
+            Expression::ComputedMemberExpression(member) => member.expression.span().start,
+            Expression::PrivateFieldExpression(member) => member.field.span.start,
+            callee => callee.span().start,
+        };
+        self.oxc_site_marker(&mut code, at);
+        code
+    }
+
+    /// Mark the end of a call or `new` (docs/error-stack.md): `i32.const
+    /// SITE_MARKER | offset; drop`, the offset of the site from the frame's
+    /// anchor. `wasm_names::locate_frames` gives the calls before it their
+    /// position and removes it.
+    fn oxc_site_marker(&mut self, code: &mut InstructionsList, at: u32) {
+        let Some(anchor) = self.oxc_frame_anchor else { return };
+        let Some(offset) = at.checked_sub(anchor).filter(|offset| *offset < crate::SITE_RESET as u32) else { return };
+        if !crate::site_markers() { return; }
+        code.extend([W::i32_const(crate::SITE_MARKER | offset as i32), W::Drop]);
+    }
+
+    fn oxc_call_unmarked(&mut self, e: &CallExpression<'_>, tail: Option<&str>) -> InstructionsList {
         if matches!(e.callee, Expression::Super(_)) {
             return self.oxc_super_call(e);
         }
@@ -4779,6 +4825,12 @@ impl WasmTranslator {
         c
     }
     fn oxc_new(&mut self, e: &NewExpression<'_>) -> InstructionsList {
+        let mut code = self.oxc_new_unmarked(e);
+        self.oxc_site_marker(&mut code, e.span.start);
+        code
+    }
+
+    fn oxc_new_unmarked(&mut self, e: &NewExpression<'_>) -> InstructionsList {
         // Each nested expression owns its locals; coroutine snapshots must keep
         // the callee/earlier arguments across a yield in a later argument.
         let callee = self.current_function().add_local("$new_callee", WasmType::Anyref);

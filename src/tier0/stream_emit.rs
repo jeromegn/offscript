@@ -147,6 +147,7 @@ impl ListEmitter {
             last_call: None, dynamic_bindings: false, completion_register: self.script.then_some(0),
             eval_flags: u16::from(self.strict) | if self.script { 0 } else { 2 | if !catalog.functions[catalog.scopes[root.index()].function as usize].kind.eq(&crate::function_catalog::Kind::Arrow) { 32 } else { 0 } },
             in_parameters: false, with_bindings: false, function_scope_id: Some(root), cached: false, static_own: false,
+            site_anchor: None,
         };
         let classes = emitter.body.class_sources.len();
         for statement in statements {

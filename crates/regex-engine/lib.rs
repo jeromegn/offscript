@@ -9,7 +9,67 @@
 //! The module is single-threaded, so the state lives in one `static`.
 
 use regress::{ExecScratch, Flags, Regex};
+use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::UnsafeCell;
+
+/// The engine's heap budget: live bytes the allocator hands out (programs,
+/// buffers, the backtracker's vectors), checked on every allocation. Wasm
+/// memory never shrinks, so this also bounds the memory's high-water mark
+/// up to the allocator's fragmentation. The embedder sets both limits with
+/// `fs_regex_set_limits` (docs/regexp-engine.md, "Bounds").
+const DEFAULT_MEMORY_LIMIT: usize = 1 << 30;
+/// The backtrack stack: 1.6 M entries of 20 bytes. V8 allows its own 64 MiB
+/// of 4-byte entries; growth by doubling leaves a high-water mark of about
+/// twice the limit in the engine's memory (docs/regexp-engine.md).
+const DEFAULT_BACKTRACK_LIMIT: usize = 32 << 20;
+
+struct Budget;
+
+static mut LIVE: usize = 0;
+static mut LIMIT: usize = DEFAULT_MEMORY_LIMIT;
+
+// SAFETY: wasm32-unknown-unknown without atomics is single-threaded; the
+// counters are only touched here.
+unsafe impl GlobalAlloc for Budget {
+    #[inline(never)]
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        unsafe {
+            if layout.size() > LIMIT.saturating_sub(LIVE) {
+                return core::ptr::null_mut();
+            }
+            let pointer = System.alloc(layout);
+            if !pointer.is_null() {
+                LIVE += layout.size();
+            }
+            pointer
+        }
+    }
+
+    #[inline(never)]
+    unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
+        unsafe {
+            System.dealloc(pointer, layout);
+            LIVE -= layout.size();
+        }
+    }
+
+    #[inline(never)]
+    unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+        unsafe {
+            if size > layout.size() && size - layout.size() > LIMIT.saturating_sub(LIVE) {
+                return core::ptr::null_mut();
+            }
+            let moved = System.realloc(pointer, layout, size);
+            if !moved.is_null() {
+                LIVE = LIVE - layout.size() + size;
+            }
+            moved
+        }
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: Budget = Budget;
 
 /// Compiled programs that stay cached, at most CACHE_SLOTS of them and at
 /// most CACHE_BYTES of program and pattern. A handle whose program was
@@ -82,6 +142,7 @@ fn state() -> &'static mut State {
 fn create_state() -> &'static mut State {
     // SAFETY: as in `state`.
     let state = unsafe { &mut *STATE.0.get() };
+    regress::set_backtrack_limit(DEFAULT_BACKTRACK_LIMIT);
     state.get_or_insert_with(|| State {
         input: Vec::new(),
         subjects: [const { Vec::new() }; SUBJECT_BUFFERS],
@@ -96,19 +157,24 @@ fn create_state() -> &'static mut State {
 }
 
 /// Size `buffer` to `units` code units without initializing them; the caller
-/// overwrites every unit before use.
+/// overwrites every unit before use. Null when the budget cannot hold them
+/// (the buffer is then empty).
 fn prepare(buffer: &mut Vec<u16>, units: usize) -> *mut u16 {
     if buffer.capacity() > RETAINED_UNITS && units.saturating_mul(4) < buffer.capacity() {
         *buffer = Vec::new();
     }
     buffer.clear();
-    buffer.reserve_exact(units);
+    if buffer.try_reserve_exact(units).is_err() {
+        *buffer = Vec::new();
+        return core::ptr::null_mut();
+    }
     // SAFETY: u16 has no invalid representations and the capacity suffices.
     unsafe { buffer.set_len(units) };
     buffer.as_mut_ptr()
 }
 
 /// The slot of a live handle, marked as recently used.
+#[inline(always)]
 fn lookup(state: &mut State, id: i64) -> Option<usize> {
     let id = u64::try_from(id).ok().filter(|&id| id != 0)?;
     let slot = ((id - 1) % CACHE_SLOTS) as usize;
@@ -126,6 +192,22 @@ fn lookup(state: &mut State, id: i64) -> Option<usize> {
 fn write_output(output: &mut Vec<u16>, text: &str) {
     output.clear();
     output.extend(text.encode_utf16());
+}
+
+/// Set the heap budget and the backtrack stack's limit, in bytes; 0 keeps
+/// a limit. A budget below what is already allocated only refuses further
+/// allocations.
+#[unsafe(no_mangle)]
+pub extern "C" fn fs_regex_set_limits(memory: u32, backtrack: u32) {
+    // Creating the state sets the default backtrack limit first.
+    state();
+    if memory != 0 {
+        // SAFETY: as in Budget.
+        unsafe { LIMIT = (memory as usize).max(1 << 20) };
+    }
+    if backtrack != 0 {
+        regress::set_backtrack_limit(backtrack as usize);
+    }
 }
 
 /// The scratch buffer for a pattern or other input of `units` code units.
@@ -286,7 +368,8 @@ pub extern "C" fn fs_regex_group_names(id: i64) -> i32 {
 /// Match the `units` code units of subject buffer `buffer` (0 to 3) that
 /// begin at unit `base`, from `start`: a subject that is a slice of the one
 /// copied. Returns 1 with the offsets (relative to `base`) in the capture
-/// buffer, 0 for no match, and -1 when the handle was evicted.
+/// buffer, 0 for no match, -1 when the handle was evicted, and -2 when the
+/// backtrack stack reached its limit (or the budget could not hold it).
 #[unsafe(no_mangle)]
 pub extern "C" fn fs_regex_exec(id: i64, buffer: u32, base: u32, units: u32, start: u32, sticky: u32) -> i32 {
     let state = state();
@@ -300,5 +383,49 @@ pub extern "C" fn fs_regex_exec(id: i64, buffer: u32, base: u32, units: u32, sta
         captures.resize(count, -1);
     }
     let subject = &state.subjects[buffer as usize % SUBJECT_BUFFERS][base as usize..(base + units) as usize];
-    i32::from(entry.regex.exec_utf16_with(&mut state.scratch, subject, start as usize, sticky != 0, &mut captures[..count]))
+    match entry.regex.exec_utf16_with(&mut state.scratch, subject, start as usize, sticky != 0, &mut captures[..count]) {
+        Some(found) => i32::from(found),
+        None => -2,
+    }
+}
+
+/// Matches written by one `fs_regex_exec_all` call at most.
+const BATCH_LIMIT: u32 = 1024;
+
+/// The matches of a global loop over subject buffer `buffer`'s `units`
+/// units from `base`, from `start`, in one call (`Regex::exec_utf16_all`):
+/// up to `max` (at most 1,024) matches' offsets, a stride of
+/// `2 * (groups + 1)` each, in the capture buffer. `flags`: 1 sticky,
+/// 2 advance past empty matches by code point, 4 [@@split]'s loop. Returns
+/// the count (fewer than `max` when the loop ended), -1 when the handle
+/// was evicted, -2 when the backtrack stack reached its limit.
+#[unsafe(no_mangle)]
+pub extern "C" fn fs_regex_exec_all(id: i64, buffer: u32, base: u32, units: u32, start: u32, flags: u32, max: u32) -> i32 {
+    let state = state();
+    let Some(slot) = lookup(state, id) else {
+        return -1;
+    };
+    let entry = state.slots[slot].as_ref().unwrap();
+    let stride = 2 * (entry.regex.capture_group_count() + 1);
+    let room = max.clamp(1, BATCH_LIMIT) as usize * stride;
+    let captures = &mut state.captures;
+    if captures.len() < room {
+        if captures.try_reserve(room - captures.len()).is_err() {
+            return -2;
+        }
+        captures.resize(room, -1);
+    }
+    let subject = &state.subjects[buffer as usize % SUBJECT_BUFFERS][base as usize..(base + units) as usize];
+    match entry.regex.exec_utf16_all(
+        &mut state.scratch,
+        subject,
+        start as usize,
+        flags & 1 != 0,
+        flags & 2 != 0,
+        flags & 4 != 0,
+        &mut captures[..room],
+    ) {
+        Some(count) => count as i32,
+        None => -2,
+    }
 }

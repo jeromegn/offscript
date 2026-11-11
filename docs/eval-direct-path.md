@@ -241,24 +241,195 @@ Loops of distinct small indirect evals (`var tN = i; tN + 1`,
 | 1,000,000 evals: peak RssAnon | not run (about 78 min) | 203 MiB |
 | linear memory after 20,000 evals | 4.19 MB | 4.65 MB |
 
-**Retention is not bounded, before or after.** Both paths leave each
-compiled unit's data in the dynamic arena: about 176 bytes per distinct eval
-before and 200 after (bytecode, root recipe, descriptor directory). Units
-themselves are released (the reuse map entry, namespace and sources go), but
-`dynamic.rs` never reclaims arena data, because a unit's data can hold
-canonical names that other code keeps by offset and string literals that
-escaped as StaticStrings. A million distinct evals keep about 200 MB; the
-faster path makes that reachable in 30 s instead of hours. Bounding it needs
-a reclaiming arena: place a unit's new canonical names apart from its code
-region, and free the code region once the release pass has freed the unit and
-a heap census finds no StaticString, string view, interned key or RegExp
-record pointing into it (the release pass already censuses Function code
-indices and source descriptors the same way). That is a runtime change I have
-not made.
+Those measurements predate reclamation; see "Reclaiming eval data" below
+for the curves since.
 
 The expression cache keeps its role: at 125 K for a distinct expression it is
 no longer cheaper than the direct path (112 K), but its hit (3.8 K) beats the
 reuse map's (4.7 K), and its retention is bounded (128 entries, 1 MiB).
+
+## Reclaiming eval data
+
+### What a distinct eval retained (on `907178f0`)
+
+Every compiled dynamic unit wrote its data into the dynamic arena (a bump
+region of linear memory) for good. The release pass already dropped the
+host-side records of a released unit (reuse map entry, namespace, sources,
+code-table slots; `released_units` in the report below), but never its
+data. Slopes over 10,000 to 100,000 distinct evals, from
+`FERROSCRIPT_RETENTION_REPORT=1` (shapes in `target/evalfix/ret/`):
+
+| shape | path | unit data | first-call body | directory | names | total arena |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| S1 `(0, eval)('1 + ' + i)` | direct (first 128: expression cache) | 164 B | - | - | - | 164 B |
+| S2 `function f(a) { return a + i } f(1)` | direct | 316 B | 56 B | 4 B per id (doubling) | - | 384 B |
+| S3 object of string literals, kept in a 64-slot window | direct | 272 B | - | - | 30 B, all canonical | 426 B |
+| S4 direct eval reading a caller local | unit pipeline, data root | 140 B | - | - | - | 140 B |
+| S5 `new Function('a', 'return a + i')` | direct | 188 B | 56 B | 4 B per id | - | 256 B |
+
+Unit data is bytecode, root recipe, descriptor directory, property-site
+cells, literal text and names; S3's literal values ("item123") were
+registered as canonical names, so they also grew the name table (8 B each)
+and the host's name list. Peak RssAnon (MiB) before:
+
+| N | S1 | S2 | S3 |
+| ---: | ---: | ---: | ---: |
+| 10,000 | 6 | 8 | 11 |
+| 100,000 | 20 | 41 | 68 |
+| 1,000,000 | 161 | 367 | 773 |
+
+Bounded already: the expression cache (128 entries, 1 MiB), the same-source
+reuse map (released with its unit), releasable/linked unit records between
+passes (50 to 300 here), GC objects (collected once unreferenced).
+
+### Design (`src/dynamic/regions.rs`)
+
+A unit is *reclaimable* when it is an eval, direct eval or plain `Function`
+unit whose root runs as data (no native instance), that defines no
+generator or async function (the direct preparer's function catalog,
+`tier0::direct::may_suspend`; for the unit pipeline a conservative text
+check, `units::reclaimable_request`), and that registers no canonical name. Such a unit keeps value-only names (string
+literal values) unit-local instead of registering them: a StaticString finds
+its canonical key by text, and encoded literal keys are tagged as the
+map-local case already does. A unit that registers some name registers its
+value names too, as before, since it stays anyway and later units then
+share them.
+
+- **Pending.** When the release pass releases a reclaimable unit, its data
+  region and the first-call bytecode regions of its functions become
+  pending.
+- **Census.** After the pass's collection, the GC heap's StaticStrings are
+  walked (`gc_heap_struct_i32_values`, offset field) once the pending
+  regions that may hold text (source with a quote, backtick or slash, or
+  placed names) reach 256 KiB; regions without text need no census. A
+  region no live StaticString points into is zeroed and freed; held regions
+  are retried on the next pass. Function code indices, source descriptors
+  and active frames were already censused by the release pass itself.
+- **Free list.** Coalesced, sorted by address. A free region ending at the
+  arena top lowers the top. Otherwise a later eval unit whose reservation
+  fits compiles and links inside the lowest fitting region (first fit), and
+  the rest returns; first-call bodies of tracked namespaces reuse regions
+  the same way. When the interpreter directory grows, the old arena
+  remainder and the superseded directory become free regions too.
+- **Floor.** The canonical-name table must stay in increasing offset order,
+  so neither reuse nor a lowered top goes below the last registered name.
+- **Bounds.** Free and pending lists hold one entry per non-adjacent
+  region of memory the arena already has; text regions wait for at most
+  256 KiB more before a census. Fragmentation is bounded by the largest
+  footprint the program reached; freed memory below the floor is reused
+  only after it rejoins the top.
+- **Invalidation rule.** Data is freed only after (1) the release pass found
+  no Function, descriptor or active frame of its unit, (2) the unit could
+  not have made a suspended generator or async frame, (3) no live
+  StaticString points into it, and (4) it registered no canonical name.
+
+`FERROSCRIPT_EVAL_RECLAIM=0` restores the old behaviour.
+
+### Results (head `a93dd382`, release CLI rebuilt there)
+
+Peak RssAnon (MiB), each run under a capped scope with a timeout:
+
+| N | S1 before / after | S2 before / after | S3 before / after |
+| ---: | ---: | ---: | ---: |
+| 10,000 | 6 / 5 | 8 / 5 | 11 / 5 |
+| 100,000 | 20 / 5 | 41 / 6 | 68 / 5 |
+| 1,000,000 | 161 / 5 | 367 / 13 | 773 / 5 |
+
+Arena slope after, 10,000 to 100,000: S1 0, S2 11 B, S3 0.4 B, S4 0.2 B,
+S5 11 B per eval. S1 and S3 stay at 0.48 and 0.79 MB through 1,000,000
+evals.
+
+**What is still retained per distinct eval**
+
+- *Functions made by eval or Function (S2, S5):* 4 B of interpreter
+  directory per function id (ids are never reused), doubling in capacity;
+  superseded directories become free regions (reusable, but resident). S2
+  at 1,000,000: directory 4.2 MB plus 4.3 MB free, 13 MiB RssAnon.
+- *Genuinely new identifiers:* a unit that registers a new canonical name
+  (a new property key or global binding) keeps its whole data, because the
+  packer (`take_packed_data`) interleaves names with the rest of the unit.
+  Distinct keys `({ keyI: i }).keyI`: 288 B arena and about 390 B RssAnon
+  per eval, as before (10 to 45 MiB from 10,000 to 100,000). Bounding that
+  needs names placed apart from the unit (a trailing name segment, so only
+  the names stay) and a name table that accepts names below the floor.
+- *Units that may suspend* (generator or async text) and units with native
+  roots keep their data, as before.
+
+**Instruction cost** against `907178f0`. The same 1,000,000-eval runs: S1
++1.1%, S2 +2.4%, S3 +0.9%. Per operation (N-0 instructions; native, tiered,
+interpreter):
+
+| operation | before | after | change |
+| --- | ---: | ---: | --- |
+| distinct tiny indirect eval | 112,608 | 114,160 | +1.4% / +3.4% / +3.0% |
+| distinct tiny direct eval | 118,871 | 120,035 | +1.0% / +3.0% / +2.9% |
+| distinct 1 KB indirect eval | 822,111 | 828,874 | +0.8% / +1.0% / +1.0% |
+| distinct 10 KB indirect eval | 5,516,386 | 5,528,491 | +0.2% / +0.2% / +0.2% |
+| distinct 10 KB direct eval | 25,760,993 | 25,934,324 | +0.7% / +0.6% / +0.6% |
+| small `new Function` | 172,809 | 177,291 | +2.6% / +2.8% / +2.6% |
+| 10 KB `new Function` | 5,367,101 | 5,374,798 | +0.1% / +0.3% / +0.2% |
+| same-source evals (four rows) | | | -1.6% to +0.0% |
+
+The cost per distinct eval is the free-list switch, zeroing what is freed,
+and the census (amortized). Workloads, N-0 instructions native / tiered /
+interpreter: octane-code-load -0.35% / -0.18% / +0.41% (47-48 MiB both),
+tooling-uglify -0.19% / -0.16% / -0.07%, tooling-acorn, zoo-richards and
+app-objects unchanged to 0.01%, peak RssAnon unchanged. Cached tiered page:
+244.18 M before, 244.26 M after (+0.03%).
+
+A suspended-frame check by text cost 13 instructions per source byte
+(+2.4% on a 10 KB eval); the catalog check costs nothing measurable.
+
+### Follow-ups: names segment, suspended frames, directory ids
+
+**Names segment.** Eval and Function units with sources up to about 8 KB
+place new strings in a names segment (`reserve_names`; tarnik-ast
+`name_segment`), used only while it lies above every registered canonical
+name. The rest of such a unit is reclaimable whatever it registered. A
+unit whose strings still land among its data below the last name (the unit
+pipeline), or that overflows the segment, is placed again at the top with
+them inline. Superseded name tables and indexes the host allocated are
+freed, and those allocations take free regions first. Distinct keys
+`({ keyI: i }).keyI`: arena 288 to 78 B per eval (the name, its table entry
+and its index slots at load 1/4). Peak RssAnon 10 / 48 / 449 MiB at 10k /
+100k / 1M before, 8 / 27 / 257 after; most of the rest is the host's name
+lists (compiler views of every canonical name), about 190 B per name.
+Larger sources keep their strings inline: on octane-code-load a segment per
+large unit reclaimed 13 MiB but cost 1% of instructions.
+
+**Suspended frames.** Units defining generators or async functions wait for
+a census of live interpreter frames (`$fs_tier0_frame.record`, the function
+record's address) besides StaticStrings. Native suspensions keep their
+instance alive, and the release pass cannot release it while anything
+refers to it. Distinct generator evals, finished or dropped: arena 321 to
+11 B per eval; RssAnon 8 / 36 / 310 MiB to 6 / 6 / 13 MiB at 10k / 100k /
+1M; instructions +3.6% to +3.9%. The unit pipeline still excludes them by
+text.
+
+**Directory ids.** Not done. The release pass deliberately never reuses a
+retired namespace's ids (a library test asserts it) because tier-up,
+background compilations, native hits and profiles key on them; a dead id
+costs 4 B of a flat directory the interpreter indexes directly, which only
+a paged directory in the dispatch path could give back.
+
+### Not freed too early
+
+`tests/js/eval-reclaim-lifetimes.js` (node and QuickJS give the expected
+output) keeps functions from indirect evals, direct evals and Function
+constructors, strings, array literals, RegExps and template objects from
+eval'd literals, a closure that tiers up, suspended generators (started and
+unstarted), a GeneratorFunction, async functions awaiting across the churn,
+and a function stored on the global object and deleted, across about 11,000
+distinct evals and several release passes and censuses, then makes new ones
+in reused memory. It runs where eval is a function: `tier0_js_corpus`,
+`tier0_independent_js_corpus`, `js_regressions` and the CLI. (Running
+2,800 more evals from a promise job during the corpus harness's final drain
+hit Wasmtime's 10,000-instance limit, with reclamation on or off; the CLI
+runs them. The test keeps its churn out of that job.) The generator
+cases fail on the head before `88cd77de`. The library test
+`reclaimed_eval_data_keeps_the_arena_bounded` checks that 1,500 and 4,500
+distinct evals of four shapes leave the same arena; it fails with
+reclamation off.
 
 ## What remains on octane-code-load
 
@@ -277,7 +448,14 @@ field), `src/tier0/recipes.rs` (`fs_tier0_eval_bindings`), `src/units.rs`
 (routing in `compile_dynamic_tracked`, `compile_direct_source`'s eligibility
 check and release of unowned holds, `may_start_with_directive`,
 `likely_declares`), `tests/js/eval-indirect-paths.*`,
-`tests/js/eval-direct-paths.*`.
+`tests/js/eval-direct-paths.*`. Reclamation: `src/dynamic/regions.rs`,
+`src/dynamic.rs` (`compile`, `switch_to_free_region`, `restore_arena`,
+`place_and_link`, `link_unit_with_hashed_names`, `release_units`,
+`reclaim_regions`, `arena_moved`, `emit_tier0`, `retention_report`),
+`src/dynamic/lazy_script.rs` (`register_tier0_data`), `src/units.rs`
+(`reclaimable_kind`, `reclaimable_request`, `may_suspend`, the
+`reclaimable` flag in `compile_direct_source` and `compile_dynamic_unit`),
+`src/tier0/direct.rs` (`may_suspend`), `tests/js/eval-reclaim-lifetimes.*`.
 
 ## Checks
 

@@ -63,6 +63,292 @@ fn prune_names(mut module: Vec<u8>) -> Result<Vec<u8>> {
     Ok(module)
 }
 
+/// The name of the Wasm function whose JavaScript body `name` runs part of,
+/// for the functions the compiler derives from a body: the scalar entry
+/// (`fs_scalar_body_f-1`), the pieces of an async function
+/// (`fs_async_f-1_b3`, `fs_async_f-1_b0_resume`, `fs_async_f-1_settle`) and
+/// the continuations of an await (`fc-f-1-2`).
+pub(crate) fn derived_base(name: &str) -> Option<&str> {
+    let name = name.strip_prefix("fs_scalar_body_").unwrap_or(name);
+    if let Some(rest) = name.strip_prefix("fs_async_") {
+        // `f-1` then `_b<digits>` or `_settle`.
+        let cut = rest.rfind("_settle").filter(|&at| at + 7 == rest.len()).or_else(|| {
+            let at = rest.find("_b")?;
+            rest[at + 2..].starts_with(|c: char| c.is_ascii_digit()).then_some(at)
+        })?;
+        return Some(&rest[..cut]);
+    }
+    if let Some(rest) = name.strip_prefix("fc-") {
+        let (base, counter) = rest.rsplit_once('-')?;
+        return counter.bytes().all(|b| b.is_ascii_digit()).then_some(base);
+    }
+    Some(name)
+}
+
+/// The call sites of each function (by function index): the offset of each
+/// call instruction from the start of the function's body, and the byte
+/// offset of the call in the function's text, ascending by instruction.
+type CallSites = std::collections::HashMap<u32, Vec<(u32, u32)>>;
+
+/// Remove the call-site markers the front end leaves after every call and
+/// `new` (`i32.const jawsm::SITE_MARKER | offset; drop`, a no-op) and give
+/// the calls before each marker, back to the previous marker, its offset.
+/// A marker with `jawsm::SITE_RESET` (a statement's end) gives none. The
+/// rest of the module is unchanged; without markers it is returned as it is.
+fn strip_call_sites(module: Vec<u8>) -> Result<(Vec<u8>, CallSites)> {
+    use wasmparser::{Operator, Parser, Payload};
+    let mut sites = CallSites::new();
+    let mut imported = 0_u32;
+    let mut code: Option<Range<usize>> = None;
+    // Byte ranges to remove, per body: (body range, marker ranges).
+    let mut bodies: Vec<(Range<usize>, Vec<Range<usize>>)> = Vec::new();
+    let mut any = false;
+    for payload in Parser::new(0).parse_all(&module) {
+        match payload? {
+            Payload::ImportSection(reader) => {
+                for import in reader.into_imports() {
+                    if matches!(import?.ty, wasmparser::TypeRef::Func(_) | wasmparser::TypeRef::FuncExact(_)) {
+                        imported += 1;
+                    }
+                }
+            }
+            Payload::CodeSectionStart { unchecked_range, .. } => code = Some(unchecked_range.start as usize..unchecked_range.end as usize),
+            Payload::CodeSectionEntry(body) => {
+                let index = imported + bodies.len() as u32;
+                let range = body.range();
+                let range = range.start as usize..range.end as usize;
+                let mut markers = Vec::new();
+                let mut pending: Vec<u32> = Vec::new();
+                let mut found = Vec::new();
+                let mut removed = 0_u32;
+                let mut previous: Option<(i32, usize)> = None;
+                let mut reader = body.get_operators_reader()?;
+                while !reader.eof() {
+                    let (operator, offset) = reader.read_with_offset()?;
+                    let offset = offset as usize;
+                    match operator {
+                        Operator::Drop => {
+                            if let Some((value, at)) = previous.filter(|(value, _)| value & !0x00FF_FFFF == jawsm::SITE_MARKER) {
+                                let end = reader.original_position() as usize;
+                                markers.push(at..end);
+                                removed += (end - at) as u32;
+                                let delta = (value & 0x00FF_FFFF) as u32;
+                                if delta != jawsm::SITE_RESET as u32 {
+                                    found.extend(pending.drain(..).map(|call| (call, delta)));
+                                } else {
+                                    pending.clear();
+                                }
+                                previous = None;
+                                continue;
+                            }
+                        }
+                        Operator::Call { .. } | Operator::CallRef { .. } | Operator::CallIndirect { .. }
+                        | Operator::ReturnCall { .. } | Operator::ReturnCallRef { .. } | Operator::ReturnCallIndirect { .. } => {
+                            pending.push((offset - range.start) as u32 - removed);
+                        }
+                        _ => {}
+                    }
+                    previous = match operator {
+                        Operator::I32Const { value } => Some((value, offset)),
+                        _ => None,
+                    };
+                }
+                any |= !markers.is_empty();
+                if !found.is_empty() {
+                    sites.insert(index, found);
+                }
+                bodies.push((range, markers));
+            }
+            _ => {}
+        }
+    }
+    if !any {
+        return Ok((module, sites));
+    }
+    let code = code.context("code section")?;
+    let mut section = Vec::with_capacity(code.len());
+    leb(&mut section, bodies.len() as u32);
+    for (range, markers) in &bodies {
+        let mut body = Vec::with_capacity(range.len());
+        let mut at = range.start;
+        for marker in markers {
+            body.extend_from_slice(&module[at..marker.start]);
+            at = marker.end;
+        }
+        body.extend_from_slice(&module[at..range.end]);
+        leb(&mut section, body.len() as u32);
+        section.extend_from_slice(&body);
+    }
+    // The section's id, size and contents replace the old ones.
+    let header_start = section_header_start(&module, code.start)?;
+    let mut out = Vec::with_capacity(module.len());
+    out.extend_from_slice(&module[..header_start]);
+    out.push(10);
+    leb(&mut out, section.len() as u32);
+    out.extend_from_slice(&section);
+    out.extend_from_slice(&module[code.end..]);
+    Ok((out, sites))
+}
+
+/// Where the header (id and size) of the section whose contents start at
+/// `contents` begins.
+fn section_header_start(module: &[u8], contents: usize) -> Result<usize> {
+    let mut offset = 8;
+    while offset < module.len() {
+        let (size, length) = read_u32(&module[offset + 1..])?;
+        let start = offset + 1 + length;
+        if start == contents {
+            return Ok(offset);
+        }
+        offset = start + size as usize;
+    }
+    anyhow::bail!("code section header")
+}
+
+/// Base64 VLQ, as source maps write numbers: five bits a digit, low bits
+/// first, continuation in the sixth; the first digit's lowest bit is the sign.
+fn vlq(out: &mut String, value: i64) {
+    const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut rest = if value < 0 { ((-value) << 1) | 1 } else { value << 1 } as u64;
+    loop {
+        let mut digit = (rest & 31) as usize;
+        rest >>= 5;
+        if rest != 0 {
+            digit |= 32;
+        }
+        out.push(DIGITS[digit] as char);
+        if rest == 0 {
+            return;
+        }
+    }
+}
+
+/// Locate source-defined functions for stack traces (docs/error-stack.md):
+/// each function whose Wasm name is a key of `sites` (or a derived name of
+/// one) gets `@<script>.<start>` appended in the name section, `<script>`
+/// indexing the scripts the module name lists
+/// (`ferroscript:<hash>.<length>+...`, hash in hexadecimal) and `<start>`
+/// being the UTF-16 offset of the function's text. Only the name section
+/// changes; a module without sites, or without a name section, is returned
+/// as it is.
+pub(crate) fn locate_frames(
+    module: Vec<u8>,
+    sites: &std::collections::HashMap<&str, ((u64, u32), u32)>,
+) -> Result<Vec<u8>> {
+    let (mut module, calls) = strip_call_sites(module)?;
+    if sites.is_empty() {
+        return Ok(module);
+    }
+    let Some((section, subsections)) = name_section(&module)? else {
+        return Ok(module);
+    };
+    let mut scripts: Vec<(u64, u32)> = Vec::new();
+    let mut functions = Vec::new();
+    let mut rest = Vec::new();
+    let mut offset = subsections.start;
+    let mut located = 0_usize;
+    while offset < subsections.end {
+        let start = offset;
+        let id = module[offset];
+        let (size, length) = read_u32(&module[offset + 1..subsections.end])?;
+        let body = offset + 1 + length;
+        offset = body + size as usize;
+        ensure!(offset <= subsections.end, "truncated name subsection");
+        match id {
+            // The module name is replaced below.
+            0 => {}
+            1 => {
+                let bytes = &module[body..offset];
+                let (count, mut at) = read_u32(bytes)?;
+                leb(&mut functions, count);
+                for _ in 0..count {
+                    let (index, length) = read_u32(&bytes[at..])?;
+                    at += length;
+                    let (name_length, length) = read_u32(&bytes[at..])?;
+                    at += length;
+                    let name = std::str::from_utf8(&bytes[at..at + name_length as usize])
+                        .context("function name")?;
+                    at += name_length as usize;
+                    leb(&mut functions, index);
+                    let site = sites.get(name).or_else(|| {
+                        let base = derived_base(name)?;
+                        // A continuation of a piece: `fc-fs_async_f-1_b2-1`.
+                        sites.get(base).or_else(|| sites.get(derived_base(base)?))
+                    });
+                    match site {
+                        Some(&(identity, position)) => {
+                            let script = scripts.iter().position(|known| *known == identity).unwrap_or_else(|| {
+                                scripts.push(identity);
+                                scripts.len() - 1
+                            });
+                            let mut located_name = format!("{name}@{script}.{position}");
+                            // The function's call sites: `~` and pairs of
+                            // VLQ differences, instruction offset then text
+                            // offset.
+                            if let Some(calls) = calls.get(&index) {
+                                located_name.push('~');
+                                let (mut offset, mut text) = (0_i64, 0_i64);
+                                for &(call, at) in calls {
+                                    vlq(&mut located_name, i64::from(call) - offset);
+                                    vlq(&mut located_name, i64::from(at) - text);
+                                    (offset, text) = (i64::from(call), i64::from(at));
+                                }
+                            }
+                            leb(&mut functions, located_name.len() as u32);
+                            functions.extend_from_slice(located_name.as_bytes());
+                            located += 1;
+                        }
+                        None => {
+                            leb(&mut functions, name_length);
+                            functions.extend_from_slice(name.as_bytes());
+                        }
+                    }
+                }
+            }
+            _ => rest.extend_from_slice(&module[start..offset]),
+        }
+    }
+    if located == 0 {
+        return Ok(module);
+    }
+    let mut payload = Vec::with_capacity(subsections.len() + 64 + located * 8);
+    leb(&mut payload, 4);
+    payload.extend_from_slice(b"name");
+    let mut module_name = String::from("ferroscript:");
+    for (index, (hash, length)) in scripts.iter().enumerate() {
+        if index > 0 {
+            module_name.push('+');
+        }
+        let _ = std::fmt::Write::write_fmt(&mut module_name, format_args!("{hash:016x}.{length}"));
+    }
+    let mut name = Vec::with_capacity(module_name.len() + 5);
+    leb(&mut name, module_name.len() as u32);
+    name.extend_from_slice(module_name.as_bytes());
+    payload.push(0);
+    leb(&mut payload, name.len() as u32);
+    payload.extend_from_slice(&name);
+    payload.push(1);
+    leb(&mut payload, functions.len() as u32);
+    payload.extend_from_slice(&functions);
+    payload.extend_from_slice(&rest);
+    let mut replacement = Vec::with_capacity(payload.len() + 6);
+    replacement.push(0);
+    leb(&mut replacement, payload.len() as u32);
+    replacement.extend_from_slice(&payload);
+    module.splice(section, replacement);
+    Ok(module)
+}
+
+/// The module without its `name` section, for comparing two encodings of a
+/// module whose names were rewritten afterwards (`locate_frames`).
+#[cfg(test)]
+pub(crate) fn without_names(mut module: Vec<u8>) -> Result<Vec<u8>> {
+    if let Some((section, _)) = name_section(&module)? {
+        module.drain(section);
+    }
+    Ok(module)
+}
+
 /// The range of the whole `name` custom section and of its subsections.
 fn name_section(module: &[u8]) -> Result<Option<(Range<usize>, Range<usize>)>> {
     ensure!(

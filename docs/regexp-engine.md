@@ -641,3 +641,192 @@ is in the interface (below).
   would pay the export's lookup and the matcher's setup once per string
   instead of once per match; it changes no observable behaviour when the
   runtime already runs those loops natively (`fs_regexp_exec_is_builtin`).
+
+## Bounds, batched global loops and subject copies (agent/regex-engine, round 2)
+
+Measured against 907178f0 ("main": main 77ad11da plus the previous round
+and built-ins round 6) and this branch's head 44e7ec76, as in the previous
+round: release CLIs built in this worktree, `instructions:u` on CPU 14,
+native `run`, N minus 0, one warmed cache directory per workload and
+binary. Every hostile or generated-input run below ran inside
+`systemd-run --user --scope -p MemoryMax=2G` (8G for builds and workloads).
+
+### Bounds
+
+- **What is limited.** The engine's heap: every allocation goes through a
+  counting global allocator (`crates/regex-engine/lib.rs`, `Budget`) that
+  refuses beyond a budget of live bytes, 1 GiB by default. Within it, the
+  backtrack stack: 32 MiB by default (1.6 M entries of 20 bytes; V8 allows
+  its own 64 MiB of 4-byte entries). Wasm memory never shrinks, so the
+  budget also bounds the memory's high-water mark, up to dlmalloc's
+  fragmentation.
+- **How it is configured.** `fs_regex_set_limits(memory, backtrack)` (bytes;
+  0 keeps a limit). A host that loads the engine on first use
+  (`src/engines.rs`, the runtime-split path the CLI and Bowser use) calls it
+  after instantiation with `FERROSCRIPT_REGEX_MEMORY_LIMIT` and
+  `FERROSCRIPT_REGEX_BACKTRACK_LIMIT` when set (`regex_engine::embedder_limits`).
+  A whole module that links the engine statically uses the defaults.
+- **What happens when it trips.** The backtrack stack grows with
+  `try_reserve_exact` (`grow_bt`). When it would pass its limit or the budget
+  refuses, it drops its entries, keeps one `Exhausted` at the bottom (with
+  room for the push in progress), and sets a static flag; backtracking stops
+  at once, the attempt runs forward to its end, and the executor, which
+  checks the flag after each attempt, abandons the execution
+  (`exec_utf16_with` returns None). `fs_regex_exec` returns -2 and the
+  runtime throws a **RangeError, "Maximum call stack size exceeded"**: V8
+  throws exactly that when a match exhausts its backtrack stack
+  (`/^(a)*c/.test("a".repeat(5e6))` under node 26, with and without
+  `--jitless`), and code that guards against deep recursion with
+  `instanceof RangeError` handles both. QuickJS-NG has no bound: the same
+  test with 4·10⁷ units grew until the 4 GiB cap killed it. The subject and
+  pattern buffers are reserved fallibly too; a refused one (a subject the
+  budget cannot hold) also throws the RangeError. No allocation is left
+  behind: the scratch vectors are emptied, and one that grew past 16 Ki
+  entries is freed, so the next call starts afresh. Compiling a pattern
+  still allocates infallibly; its memory is linear in the pattern.
+- **Memory after a failure.** One overflow on a 5 MB subject (`^(a)*c`)
+  peaks at 120 MB RssAnon against 34 MB for the same script without the
+  match: the stack doubles to its limit (the 16 and 32 MiB blocks are both
+  live while it moves), and the subject's copy is 10 MB. The engine's
+  memory stays at that high-water mark, but its allocator reuses it: 16
+  overflows in a row peak at the same 120 MB (before this change one
+  overflow of this shape reached 900 MB, and the runaway pattern of the
+  last round 3.3 GB). In ordinary use the high-water mark is the largest
+  backtrack stack and the four subject buffers (each the largest subject it
+  held, shrunk when a much smaller one replaces it). A long-lived page that
+  once matched a huge subject keeps that memory in the engine's linear
+  memory (reused by later matches), and the subject cache keeps up to four
+  strings alive until other subjects replace them.
+- **Time.** Exponential patterns (`(a+)+b`) still take exponential time and
+  allocate nothing. Fuel and epoch interruption, which Wasmtime compiles
+  into every function and loop of the module, reach into the engine's
+  loops: `ferroscript run --fuel 2e9` on `/(a+)+b/.test("a".repeat(40))`
+  traps inside the engine's functions ("all fuel consumed"), and Bowser's
+  configuration enables epoch interruption, so a host deadline stops a
+  runaway match (as an uncatchable trap). A step budget inside the engine
+  was measured, not enabled: a counter decremented on every backtrack (the
+  cheapest place that bounds exponential work) costs octane-regexp +0.19%,
+  app-text +0.62%, tooling-marked +3.3% and tooling-acorn +0.03%.
+- **Cost on the ordinary path.** Measurable but small: +13 to +20
+  instructions per single exec (micro-loops), +0.3-0.6% of octane-regexp
+  before the batching below. It comes from code generation, not from the
+  checks: the overflow flag is one load per attempt, and moving the checks
+  around (a stack-bottom marker, the flag, a check only at the end) gave the
+  same counts; keeping the allocator's methods out of line shrinks the
+  engine by 21 KB (dlmalloc is no longer inlined at every allocation).
+
+### Batched global loops
+
+`fs_regex_exec_all(handle, buffer, base, units, start, flags, max)`
+(`Regex::exec_utf16_all`) runs a global loop inside the engine with the
+executor set up once and writes up to `max` (the runtime asks for 256)
+matches' offsets, a stride of `2 * (groups + 1)` each, into the capture
+buffer; `flags` are sticky, advance by code point past an empty match, and
+`@@split`'s loop. The runtime's native loops use it: `@@replace` with a
+string replacement (`fs_regexp_replace_global`), with a function
+(`fs_regexp_replace_global_function`, which collects every match's bounds
+before the first call, as the specification's loop does), the collected
+match arrays (`fs_regexp_collect_global`), `@@match`
+(`fs_regexp_match_global`) and `@@split` (`fs_regexp_split`). These loops
+only run when no guest code can run between matches: exec is the builtin
+and the RegExp protector holds (`fs_regexp_exec_is_builtin`,
+`fs_regexp_fast_bits`), as the previous round established; a patched exec,
+an own property, a `Symbol.*` override, a subclass or a non-builtin flags
+getter takes the specification's per-match path unchanged. `lastIndex` is
+written once, as before. A replacer function runs only after every match
+is found, so it cannot observe or change the matching. `matchAll`'s
+iterator stays lazy (one exec per `next`), since user code runs between
+steps.
+
+Inlining had to be managed: with two callers LLVM stopped inlining the
+matcher's setup and the candidate search into `fs_regex_exec`, which cost
+single execs 60-100 instructions and long scans 2-5%. The batched entry
+has its own always-inlined `exec_into_batch`; `with_scratch`,
+`into_scratch`, `may_start_at` and `next_candidate` are always inlined.
+
+### Subject copies
+
+The copy of each new subject into the engine (`fs_regex_write_units`, 12.8%
+of octane-regexp's samples at the batched head) is inherent: simulating the
+subject cache on octane's calls under node, 256 buffers instead of four
+would copy only 13% fewer units, since most subjects are distinct strings.
+The copy itself spent half of each two-unit step on the loop; it now
+stores four units per step (octane -0.75%). A buffer that holds a short
+slice of a long string (the backing array more than four times the slice
+plus 64 Ki units) keeps the whole backing array alive; at most one buffer
+now holds such a slice and it is replaced first, so the cache keeps alive
+at most one backing array beyond its own copies, while matching the same
+slice again still finds it. A loop of 30 global replaces, splits and
+matches over distinct 1 MB subjects peaks at 66.9 MB RssAnon at main and
+at head.
+
+The ten-cell protector check (`fs_regexp_prototype_intact`, 3.9% of
+octane's samples) runs once per `replace`/`match`/`split` call, not per
+match, so batching did not change it; a cheaper sound check needs the
+property writes to invalidate it, which this round did not take on.
+
+### Results
+
+Workloads, G instructions:
+
+| Workload | main 907178f0 | bounds 844af8a0 | head 44e7ec76 | head vs main |
+| --- | ---: | ---: | ---: | ---: |
+| `octane-regexp` | 8.3685 | 8.4194 | 8.1070 | -3.1% |
+| `app-text` | 8.3896 | 8.4257 | 8.1317 | -3.1% |
+| `app-templating` | 10.2162 | 10.2423 | 10.1653 | -0.5% |
+| `tooling-marked` | 1.2688 | 1.2698 | 1.2719 | +0.25% |
+| `tooling-source-map` | 10.6566 | | 10.6885 | +0.30% |
+| `tooling-acorn` | 10.0743 | | 10.0880 | +0.14% |
+| `zoo-richards` (no RegExp) | 7.8314 | | 7.8314 | 0.0% |
+| `zoo-navier-stokes` (no RegExp) | 8.6130 | | 8.6130 | 0.0% |
+
+Peak RssAnon of octane-regexp: 15.5 MiB at main and at head. Engine Wasm
+316,095 -> 300,561 bytes; engine native code (`.cwasm`) 691,208 -> 691,936;
+runtime `.cwasm` 12,256,432 -> 12,270,512 bytes.
+
+Micro-loops, instructions per operation (node --jitless and QuickJS from
+the previous round, or measured now for the last five):
+
+| Pattern (operation) | main | head | node --jitless | QuickJS |
+| --- | ---: | ---: | ---: | ---: |
+| `/\s+/g` replace | 10,726 | 9,400 | 4,803 | 28,128 |
+| `/[&<>"']/g` replace, string | 9,414 | 8,110 | 4,275 | 26,359 |
+| `/[&<>"']/g` replace, function, 3 matches | 12,348 | 10,829 | 7,301 | 33,414 |
+| `/[&<>"']/g` replace, function, no match | 4,228 | 4,302 | 2,135 | 12,530 |
+| `/\B(?=(\d{3})+(?!\d))/g` replace | 17,382 | 16,645 | 8,131 | 28,091 |
+| `/\*\*(.+?)\*\*/g` replace | 17,560 | 16,774 | 8,489 | 36,216 |
+| `/\w+/g` match | 10,221 | 8,429 | 5,219 | 22,764 |
+| `/\s*,\s*/` split | 12,256 | 10,465 | 7,046 | 40,502 |
+| Octane JSON replace, 2,257 units | 115,863 | 115,999 | 21,173 | 856,509 |
+| Octane URL exec, 11 groups | 9,362 | 9,427 | 2,617 | 16,291 |
+| `/^ba/` test | 1,916 | 1,964 | 1,284 | 2,529 |
+| `/=/` exec | 3,582 | 3,638 | 798 | 5,379 |
+| `/[a-z']+/g` exec loop (lastIndex) | 1,378,594 | 1,405,003 | 962,511 | 1,617,836 |
+| sticky lexer | 114,216 | 115,730 | 62,387 | 179,970 |
+| acorn keywords test | 3,636 | 3,688 | 1,564 | 7,489 |
+| `/(\w+)@([\w.]+\.\w+)/g` replace, 3,000 words | 4,042,497 | 4,018,756 | 7,241,394 | 10,784,313 |
+
+On app-text's 189 K-unit document (M per operation): `\s+` split 59.8 ->
+45.3, `\b(\w)(\w*)\b` replace with a function 20.3 -> 18.0, `\s{2,}`
+replace 8.8 -> 8.5, `[\w.]+@[\w.]+` replace 79.6 -> 79.6, the `[a-z']+`
+exec loop 97.8 -> 99.8.
+
+Single execs (`exec`, `test`, the lastIndex loops of lexers) cost 1-2%
+more than at main: the bounds' code generation (above) and what remains of
+the inlining effects. Global replace, match and split, and every long
+scan, cost less.
+
+### Tests
+
+- `tests/js/regexp-limits.js`: the hostile patterns (a captured star, a
+  lookahead in a loop, global replace, split, match and a sticky exec over
+  10⁶ units) throw the RangeError; the engine is usable after each, after 20
+  in a row, and on modest inputs; the patterns of the previous round's
+  runaway return node's results. Its expected output is Ferroscript's: node
+  does not overflow on most of these (its stack holds more entries) and its
+  global replace over 10⁶ units is quadratic (it did not finish in 300 s).
+- `tests/js/regexp-differential.js` gains 3,000 cases of nested
+  quantifiers over bodies that can match empty, two and three levels with
+  captures, alternation and tails (the shape of the runaway; three
+  unbounded levels are left out, being exponential in node as well): 6,978
+  cases in all, identical to node v26.

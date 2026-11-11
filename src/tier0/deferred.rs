@@ -691,6 +691,7 @@ pub(crate) fn storage_bound(body: &Body) -> usize {
             .map(|s| (s.len() * 2).next_multiple_of(4))
             .sum::<usize>()
         + body.scope_keys.len() * 8
+        + super::call_sites_len(&body.call_sites)
         + body
             .layouts
             .iter()
@@ -748,7 +749,7 @@ pub(crate) fn place(
         code[creation.at - 1..creation.at + 4].copy_from_slice(&entry[4..9]);
     }
     code[..36].copy_from_slice(header);
-    code[..4].copy_from_slice(&u32::from(body.registers).to_le_bytes());
+    code[..4].copy_from_slice(&u32::from(body.registers.max(1)).to_le_bytes());
     code[4..8].copy_from_slice(&body.parameters.to_le_bytes());
     code[8..12].fill(0);
     let flags = (u32::from(lexical) << 12)
@@ -764,6 +765,7 @@ pub(crate) fn place(
     code[20..24].copy_from_slice(&flags.to_le_bytes());
     code[28..32].copy_from_slice(&(body.scope_keys.len() as u32).to_le_bytes());
     code[32..36].fill(255);
+    super::append_call_sites(&mut code, &body.call_sites);
     let scope_at = code.len();
     code[24..28].copy_from_slice(&(start + scope_at as u32).to_le_bytes());
     code.resize(code.len() + body.scope_keys.len() * 8, 0);

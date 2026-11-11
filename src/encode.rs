@@ -1080,7 +1080,12 @@ mod tests {
                     assert!(super::enabled());
                     let text = wat::parse_str(&artifact.wat).unwrap();
                     let text = crate::regex_engine::link(text).and_then(crate::wasm_names::prune).unwrap();
-                    assert!(artifact.wasm == text, "{source}");
+                    // The artifact's function names carry source locations
+                    // and call sites (`wasm_names::locate_frames`), which the
+                    // text does not, and its call-site markers are removed.
+                    let text = crate::wasm_names::locate_frames(text, &Default::default()).unwrap();
+                    let names = crate::wasm_names::without_names;
+                    assert!(names(artifact.wasm).unwrap() == names(text).unwrap(), "{source}");
                 }
             })
             .unwrap()

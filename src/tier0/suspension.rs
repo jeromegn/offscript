@@ -14,6 +14,9 @@ pub(super) fn install(module: &mut WatModule) -> Result<()> {
         "handler_slot",
         "done",
         "resume_kind",
+        // The source descriptor of the generator's function, for stack
+        // traces (fs_tier0_push).
+        "descriptor",
     ] {
         fields.push(StructField {
             name: Some(format!("${name}").into()),
@@ -178,7 +181,7 @@ pub(super) fn install(module: &mut WatModule) -> Result<()> {
     crate::ecmascript::raw(module, "fs_tier0_step",
         &[("$frame", frame.clone()), ("$value", T::Anyref)], Some(T::Anyref),
         &[("$base", T::I32), ("$size", T::I32), ("$record", T::I32), ("$pc", T::I32), ("$i", T::I32), ("$scope", T::r#ref("$Scope")), ("$current_scope", T::r#ref("$Scope")), ("$result", T::Anyref), ("$registers", T::r#ref("$AnyrefArray"))],
-        "local.get $frame struct.get $fs_tier0_frame $record local.tee $record i32.load local.tee $size call $fs_tier0_push local.set $base
+        "local.get $frame struct.get $fs_tier0_frame $record local.tee $record i32.load local.tee $size local.get $frame struct.get $fs_tier0_frame $descriptor local.get $record call $fs_tier0_push local.set $base
          local.get $frame struct.get $fs_tier0_frame $pc local.set $pc
          local.get $frame i32.const 0 struct.set $fs_tier0_frame $pc
          local.get $frame i32.const 1 struct.set $fs_tier0_frame $done
