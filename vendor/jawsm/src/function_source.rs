@@ -124,9 +124,17 @@ pub struct SourceTable {
     // Compiler-owned metadata dies after placement; guest descriptors retain
     // a direct record address, independent of the currently linked program.
     tier0_initializers: HashMap<u32, u32>,
+    /// Scripts whose functions are not JavaScript frames for a stack trace:
+    /// support code a whole module carries (a bundle's module loader).
+    hidden: Vec<(u64, u32)>,
 }
 
 impl SourceTable {
+    /// Leave the functions of the script with `identity` out of
+    /// `frame_sites`: support code, not the program's.
+    pub fn hide_script(&mut self, identity: (u64, u32)) {
+        self.hidden.push(identity);
+    }
     pub fn record_tier0_initializer(&mut self, lazy_id: u32, record: u32) {
         self.tier0_initializers.insert(lazy_id, record);
     }
@@ -140,9 +148,10 @@ impl SourceTable {
     /// The Wasm name, script identity and start (UTF-16 units) of every
     /// source-defined function created in this module (docs/error-stack.md).
     pub fn frame_sites(&self) -> HashMap<&str, ((u64, u32), u32)> {
-        let mut sites: HashMap<&str, ((u64, u32), u32)> = self.functions.iter().map(|(name, index)| {
+        let mut sites: HashMap<&str, ((u64, u32), u32)> = self.functions.iter().filter_map(|(name, index)| {
             let site = &self.sites[*index];
-            (name.as_str(), (self.scripts[site.script], site.start))
+            let script = self.scripts[site.script];
+            (!self.hidden.contains(&script)).then_some((name.as_str(), (script, site.start)))
         }).collect();
         for (derived, original) in &self.derived {
             if let Some(&site) = sites.get(original.as_str()) {

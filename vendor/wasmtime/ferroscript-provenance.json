@@ -303,7 +303,8 @@
     "gc-major: estimate nursery survival before a retry",
     "Bounded Wasm stack walk and return-address resolution for embedders (WasmBacktrace::visit_pcs follows the frame pointer chain for at most a given number of frames; frame_for_pc resolves a return address): error stack capture cost grows with the frames asked for, not the depth of the stack",
     "Inlined-call frames for embedders: FrameInfo::inlined_function names the defined function whose code a frame's instruction comes from when Cranelift inlined it (with cranelift-codegen keeping inlined calls' source locations)",
-    "array_index_of_u8 (memchr) and array_index_of_u16 (SSE2 on x86-64, scalar elsewhere): the index of the first unit equal to val in len units at ptr, or len, for the compiler's bulk search over a GC array range (memchr 2.7 dependency, default features off). docs/gc-array-access.md"
+    "array_index_of_u8 (memchr) and array_index_of_u16 (SSE2 on x86-64, scalar elsewhere): the index of the first unit equal to val in len units at ptr, or len, for the compiler's bulk search over a GC array range (memchr 2.7 dependency, default features off). docs/gc-array-access.md",
+    "Mark-compact GC heaps ask for transparent huge pages on their accessible range (madvise MADV_HUGEPAGE in resize_space, at attach and after every growth; FERROSCRIPT_GC_HUGEPAGES=0 turns it off). With THP in madvise mode the heap's first touches otherwise fault 4 KiB at a time. docs/startup-faults.md"
   ],
   "dropped_patch": "Cranelift context cache cap; upstream 50 releases cached contexts between compilations",
   "modified_files": [
@@ -344,7 +345,7 @@
     "src/runtime/trap.rs",
     "src/runtime/vm/traphandlers/backtrace.rs"
   ],
-  "patch_sha256": "4558b446a6771613a2c95fbdd5a85f13059397ede1ca5b31504286f712a9ef36",
+  "patch_sha256": "255b235eaf5ff9c5bb85e3b6d29e6113d62aeb19a6e2dc1fc8ad10d1eeed21b8",
   "patched_sha256": {
     "src/compile.rs": "70d3fc8d1a012d54aca75aeb4cf4306a554071854fb3bfc5ff519e4dcaa2802f",
     "src/compile/code_builder.rs": "32baee0238b350436a85018c6c271d7d79077fef9eab60ccad613dc8ae1755eb",

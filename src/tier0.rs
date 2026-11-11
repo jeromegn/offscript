@@ -247,15 +247,20 @@ enum Op {
     FieldRunRecord,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 struct LexicalBinding { key: u32, flags: u32, release: bool }
+#[derive(serde::Serialize, serde::Deserialize)]
 struct LexicalLayout { bindings: Vec<LexicalBinding>, captured: bool }
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Creation { at: usize, start: u32, end: u32, environments: Vec<usize> }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 struct TemplateSite { at: usize, start: u32, quasis: Vec<(Vec<u16>, Option<Vec<u16>>)> }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 struct RegExpSite { at: usize, pattern: Vec<u16>, flags: Vec<u16> }
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Body {
     deferred: Option<usize>,
     /// A creation plan's body whose children are all created in its own

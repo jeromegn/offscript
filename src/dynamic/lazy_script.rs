@@ -159,14 +159,20 @@ impl LazyScriptUnit {
     }
 
     pub fn link_metadata(&self) -> Result<Vec<u8>> {
-        self.encode_link_metadata(|len| Ok(Vec::with_capacity(len)))
+        self.link_metadata_for([0; 32])
+    }
+
+    /// The record for a cache entry whose name binds the source by
+    /// `source_key` (see `restore_file`).
+    pub(crate) fn link_metadata_for(&self, source_key: [u8; 32]) -> Result<Vec<u8>> {
+        self.encode_link_metadata(source_key, |len| Ok(Vec::with_capacity(len)))
     }
 
     /// Stream the unchanged link record without a second bulk data buffer.
     /// Count before writing so oversized records never reach the cache file.
-    pub(crate) fn write_link_metadata(&self, writer: &mut std::fs::File, limit: u64) -> Result<()> {
+    pub(crate) fn write_link_metadata(&self, writer: &mut std::fs::File, limit: u64, source_key: [u8; 32]) -> Result<()> {
         use std::io::Write;
-        let mut out = self.encode_link_metadata(|len| {
+        let mut out = self.encode_link_metadata(source_key, |len| {
             ensure!(len as u64 <= limit, "lazy script metadata too large");
             Ok(std::io::BufWriter::new(writer))
         })?;
@@ -174,35 +180,83 @@ impl LazyScriptUnit {
         Ok(())
     }
 
-    fn encode_link_metadata<W: std::io::Write>(&self, output: impl FnOnce(usize) -> Result<W>) -> Result<W> {
-        // The nested byte string is a length followed by the unit's postcard
-        // fields. Count without touching the bulk data, then serialize those
-        // fields directly into the destination. Keep the existing wire format
-        // without another multi-megabyte unit buffer or output reallocations.
-        let unit = self.unit.metadata_fields();
-        let unit_len = metadata_size(&unit)?;
+    /// The record: `LINK_MAGIC`, the header's length (u64), the header
+    /// (postcard: the unit's fields but its data, the descriptors, digest,
+    /// sites, script index, runtime, variant, options and the data's length),
+    /// zero padding to `DATA_ALIGN`, then the unit's data, zero padded to
+    /// `DATA_ALIGN` too: whole pages, which a loader could map where they go. A cached load
+    /// reads the header and then the data straight into its own buffer, with
+    /// no buffer of the whole file and no copy out of it.
+    fn encode_link_metadata<W: std::io::Write>(&self, source_key: [u8; 32], output: impl FnOnce(usize) -> Result<W>) -> Result<W> {
         let descriptors = crate::lazy::encode_pooled(&self.program);
         self.program.seed_native_digest(&descriptors);
-        let head = (b"lazy-link-v1".as_slice(), unit_len);
-        let tail = (MetadataBytes(&descriptors), self.program.native_digest(), &self.sites,
-            self.script_index, &self.runtime_id, self.variant, self.options);
-        let tail_len = metadata_size(&tail)?;
-        let len = metadata_size(&head)?.checked_add(unit_len)
-            .and_then(|len| len.checked_add(tail_len))
-            .context("lazy script metadata too large")?;
+        let header = (self.unit.fields_without_data(), super::MetadataBytes(&descriptors), self.program.native_digest(),
+            &self.sites, self.script_index, &self.runtime_id, self.variant, self.options, source_key, self.unit.data.len() as u64);
+        let header_len = metadata_size(&header)?;
+        let data_at = data_offset(header_len)?;
+        let len = data_at.checked_add(self.unit.data.len().next_multiple_of(DATA_ALIGN)).context("lazy script metadata too large")?;
         let mut out = output(len)?;
-        append_metadata(&mut out, &head)?;
-        append_metadata(&mut out, &unit)?;
-        append_metadata(&mut out, &tail)?;
+        out.write_all(LINK_MAGIC)?;
+        out.write_all(&(header_len as u64).to_le_bytes())?;
+        append_metadata(&mut out, &header)?;
+        out.write_all(&[0; DATA_ALIGN][..data_at - LINK_PREFIX - header_len])?;
+        out.write_all(&self.unit.data)?;
+        out.write_all(&[0; DATA_ALIGN][..self.unit.data.len().next_multiple_of(DATA_ALIGN) - self.unit.data.len()])?;
         ferroscript_preparation_buffer::recycle(descriptors);
         Ok(out)
     }
+
     pub fn restore(wasm: Vec<u8>, metadata: &[u8], source: &str) -> Result<Self> {
-        let (magic, unit, descriptors, digest, sites, script_index, runtime_id, variant, options):
-            (&[u8], &[u8], &[u8], [u8; 32], Vec<u32>, usize, String, Variant, crate::JavascriptOptions) = postcard::from_bytes(metadata)?;
-        ensure!(magic == b"lazy-link-v1", "unsupported lazy script link record");
+        let header_len = link_header_len(metadata.get(..LINK_PREFIX).context("lazy script link record truncated")?)?;
+        let header = metadata.get(LINK_PREFIX..LINK_PREFIX + header_len).context("lazy script link record truncated")?;
+        let fields: LinkHeader<'_> = postcard::from_bytes(header)?;
+        let data_at = data_offset(header_len)?;
+        let data_len = usize::try_from(fields.9)?;
+        ensure!(data_at.checked_add(data_len.next_multiple_of(DATA_ALIGN)) == Some(metadata.len()), "lazy script link record size mismatch");
+        ensure!(metadata[data_at + data_len..].iter().all(|&byte| byte == 0), "lazy script link record padding");
+        Self::restore_parts(wasm, fields, metadata[data_at..data_at + data_len].to_vec(), source, false)
+    }
+
+    /// `restore` from the stored record `file` of `size` bytes, reading its
+    /// header and then its data into the unit's own buffer. `source_key` is
+    /// a collision-resistant digest whose input includes `source`'s bytes
+    /// (units::tier0_program_script: `lazy_identity`), which the record must
+    /// have been written with (`link_metadata_for`). The record then belongs
+    /// to exactly this text, so the script identity it stores (the FNV-1a
+    /// pair the reflection registry keys text by) is taken as `source`'s,
+    /// without hashing the source again.
+    pub(crate) fn restore_file(wasm: Vec<u8>, file: std::fs::File, size: u64, source: &str, source_key: [u8; 32]) -> Result<Self> {
+        use std::io::{Read, Seek};
+        let mut file = file;
+        let mut prefix = [0; LINK_PREFIX];
+        file.read_exact(&mut prefix)?;
+        let header_len = link_header_len(&prefix)?;
+        ensure!((LINK_PREFIX + header_len) as u64 <= size, "lazy script link record truncated");
+        let mut header = Vec::with_capacity(header_len);
+        (&mut file).take(header_len as u64).read_to_end(&mut header)?;
+        ensure!(header.len() == header_len, "lazy script link record truncated");
+        let fields: LinkHeader<'_> = postcard::from_bytes(&header)?;
+        ensure!(source_key != [0; 32] && fields.8 == source_key, "lazy script link record for other source");
+        let data_at = data_offset(header_len)? as u64;
+        ensure!(data_at.checked_add(fields.9.next_multiple_of(DATA_ALIGN as u64)) == Some(size), "lazy script link record size mismatch");
+        let data_len = usize::try_from(fields.9)?;
+        file.seek(std::io::SeekFrom::Start(data_at))?;
+        let mut data = Vec::with_capacity(data_len);
+        file.take(fields.9).read_to_end(&mut data)?;
+        ensure!(data.len() == data_len, "lazy script link record truncated");
+        Self::restore_parts(wasm, fields, data, source, true)
+    }
+
+    fn restore_parts(wasm: Vec<u8>, fields: LinkHeader<'_>, data: Vec<u8>, source: &str, bound: bool) -> Result<Self> {
+        let (unit, descriptors, digest, sites, script_index, runtime_id, variant, options, _, _) = fields;
+        let stored = bound.then(|| crate::lazy::script_identities(descriptors)).flatten()
+            .filter(|identities| identities.len() == 1 && identities[0].1 as usize >= source.len().div_ceil(3)
+                && identities[0].1 as usize <= source.len());
         let (program, sources) = crate::script_sources::transient(|| {
-            crate::script_sources::register(source);
+            match &stored {
+                Some(identities) => crate::script_sources::register_identified(identities[0], source),
+                None => { crate::script_sources::register(source); }
+            }
             crate::lazy::decode(descriptors)
         });
         let sources = crate::script_sources::ProgramSources(sources);
@@ -210,7 +264,7 @@ impl LazyScriptUnit {
         program.source_lifetime = sources;
         let _ = program.native_digest.set(digest);
         ensure!(program.matches_sources(&[source]), "lazy script source mismatch");
-        let unit = ScriptUnit::restore(wasm, unit)?;
+        let unit = ScriptUnit::with_fields(wasm, data, unit);
         validate_sites(&unit, &program, &sites)?;
         crate::units::script_record::validate(&unit.wasm, &unit.data, unit.data_start)?;
         let tier0 = crate::tier0::linked::Data::read(&unit.wasm)?;
@@ -218,6 +272,26 @@ impl LazyScriptUnit {
         ensure!(!program.tiered || program.functions() == 0 || tier0.is_some(), "tiered script cache lacks bytecode placement; recompile the source");
         Ok(Self { unit, program: Arc::new(program), sites, tier0, script_index, runtime_id, variant, options })
     }
+}
+
+/// A lazy script's stored link record (`encode_link_metadata`): this magic,
+/// then the header's length as a little-endian u64.
+const LINK_MAGIC: &[u8; 8] = b"fslazy2\0";
+const LINK_PREFIX: usize = 16;
+/// The data starts at a multiple of this in the record (a page), so that it
+/// could be mapped where it goes.
+const DATA_ALIGN: usize = 4096;
+type LinkHeader<'a> = (super::UnitFields<'a>, &'a [u8], [u8; 32], Vec<u32>, usize, String, Variant, crate::JavascriptOptions, [u8; 32], u64);
+
+fn link_header_len(prefix: &[u8]) -> Result<usize> {
+    ensure!(prefix.len() == LINK_PREFIX && &prefix[..8] == LINK_MAGIC, "unsupported lazy script link record");
+    let len = u64::from_le_bytes(prefix[8..16].try_into()?);
+    ensure!(len <= crate::units::LAZY_DESCRIPTOR_LIMIT, "lazy script link header too large");
+    Ok(len as usize)
+}
+
+fn data_offset(header_len: usize) -> Result<usize> {
+    LINK_PREFIX.checked_add(header_len).map(|end| end.next_multiple_of(DATA_ALIGN)).context("lazy script metadata too large")
 }
 
 fn validate_sites(unit: &ScriptUnit, program: &crate::lazy::Program, sites: &[u32]) -> Result<()> {
@@ -355,7 +429,7 @@ mod source_ownership_tests {
     }
 
     #[test]
-    fn lazy_link_metadata_matches_nested_wire_format() {
+    fn lazy_link_metadata_round_trips_from_files() {
         let source = "function metadataWire() { return 'wire'; }";
         let snapshot = LazyScriptSnapshot::independent(Variant::Script, Default::default(),
             source.into(), 0, crate::lazy::LazyOptions {
@@ -366,8 +440,13 @@ mod source_ownership_tests {
         let restored = LazyScriptUnit::restore(unit.unit.wasm.clone(), &metadata, source).unwrap();
         assert_eq!(restored.unit.data, unit.unit.data);
         assert_eq!(restored.link_metadata().unwrap(), metadata);
-        // Cross both byte-string length varint boundaries, including a large
-        // bulk data payload. Names, dependencies and policy remain nonempty.
+        // The ScriptUnit's own record keeps its format.
+        let legacy_unit = postcard::to_allocvec(&(&unit.unit.data, &unit.unit.names,
+            unit.unit.data_start, unit.unit.table_length, unit.unit.names_digest,
+            &unit.unit.dependencies, unit.unit.position_independent)).unwrap();
+        assert_eq!(unit.unit.link_metadata().unwrap(), legacy_unit);
+        // Cross the header's varint boundaries and a large bulk data payload.
+        // Names, dependencies and policy remain nonempty.
         unit.unit.names.push((127, vec![0x80, 0xff, 0]));
         unit.unit.dependencies.push((128, vec![0, 0xff]));
         unit.script_index = 128;
@@ -376,24 +455,43 @@ mod source_ownership_tests {
         let _ = std::fs::remove_dir_all(&root);
         let files = crate::runtime_cache::FileStore::for_test(&root).unwrap();
         let name = "unit-stream-link.lazy-link";
-        for len in [0, 127, 128, 16_383, 16_384, 1 << 20] {
-            unit.unit.data.resize(len, 0x83);
-            let legacy_unit = postcard::to_allocvec(&(&unit.unit.data, &unit.unit.names,
-                unit.unit.data_start, unit.unit.table_length, unit.unit.names_digest,
-                &unit.unit.dependencies, unit.unit.position_independent)).unwrap();
-            assert_eq!(unit.unit.link_metadata().unwrap(), legacy_unit);
-            let descriptors = crate::lazy::encode(&unit.program);
-            let legacy = postcard::to_allocvec(&(b"lazy-link-v1".as_slice(),
-                MetadataBytes(&legacy_unit), MetadataBytes(&descriptors),
-                unit.program.native_digest(), &unit.sites, unit.script_index,
-                &unit.runtime_id, unit.variant, unit.options)).unwrap();
-            let encoded = unit.link_metadata().unwrap();
-            assert_eq!(encoded, legacy, "data length {len}");
+        let key = |source: &str| crate::units::lazy_identity(Variant::Script, &[source], Default::default(),
+            &crate::lazy::LazyOptions { tier_threshold: Some(u32::MAX), ..Default::default() }).bytes();
+        let restore_file = |files: &crate::runtime_cache::FileStore, source: &str| {
+            let (file, size) = files.open_file(name, u64::MAX).unwrap();
+            LazyScriptUnit::restore_file(unit.unit.wasm.clone(), file, size, source, key(source))
+        };
+        // Other lengths check the layout; the compiled length restores too
+        // (the unit's sites and placement must stay inside its data).
+        let compiled = unit.unit.data.clone();
+        for len in [0, 127, 128, 4095, 4096, 16_383, 16_384, 1 << 20, compiled.len()] {
+            if len == compiled.len() { unit.unit.data = compiled.clone(); } else { unit.unit.data.resize(len, 0x83); }
+            let encoded = unit.link_metadata_for(key(source)).unwrap();
             assert_eq!(encoded.capacity(), encoded.len());
-            files.write_with(name, |file| unit.write_link_metadata(file, encoded.len() as u64)).unwrap();
+            assert_eq!(&encoded[..8], LINK_MAGIC);
+            let header_len = link_header_len(&encoded[..LINK_PREFIX]).unwrap();
+            assert_eq!(data_offset(header_len).unwrap() % DATA_ALIGN, 0);
+            assert_eq!(encoded.len(), data_offset(header_len).unwrap() + len.next_multiple_of(DATA_ALIGN));
+            assert_eq!(encoded.len() % DATA_ALIGN, 0);
+            files.write_with(name, |file| unit.write_link_metadata(file, encoded.len() as u64, key(source))).unwrap();
             assert_eq!(files.read(name, u64::MAX).unwrap(), encoded);
+            if len != compiled.len() { continue; }
+            let restored = restore_file(&files, source).unwrap();
+            assert_eq!(restored.unit.data, unit.unit.data, "data length {len}");
+            assert_eq!(restored.unit.names, unit.unit.names);
+            assert_eq!(restored.unit.dependencies, unit.unit.dependencies);
+            assert_eq!(restored.script_index, 128);
+            assert_eq!(restored.link_metadata_for(key(source)).unwrap(), encoded);
+            // Other source text misses, from bytes and from the file alike,
+            // the same length included; a record without a key never loads
+            // from a file.
+            assert!(restore_file(&files, "function metadataWire() { return 'wirf'; }").is_err());
+            files.write(name, &unit.link_metadata().unwrap()).unwrap();
+            assert!(restore_file(&files, source).is_err());
+            files.write(name, &encoded).unwrap();
+            assert!(LazyScriptUnit::restore(unit.unit.wasm.clone(), &encoded, "function other() {}").is_err());
             assert!(files.write_with(name, |file|
-                unit.write_link_metadata(file, encoded.len() as u64 - 1)).is_err());
+                unit.write_link_metadata(file, encoded.len() as u64 - 1, key(source))).is_err());
             assert_eq!(files.read(name, u64::MAX).unwrap(), encoded);
             // A failed producer must discard partial bytes and keep the old entry.
             assert!(files.write_with(name, |file| {
@@ -402,7 +500,19 @@ mod source_ownership_tests {
                 anyhow::bail!("injected producer failure")
             }).is_err());
             assert_eq!(files.read(name, u64::MAX).unwrap(), encoded);
-            files.write_with(name, |file| unit.write_link_metadata(file, u64::MAX)).unwrap();
+            // Truncated, extended or older records are refused, never used.
+            for damaged in [encoded[..encoded.len() - 1].to_vec(), [encoded.as_slice(), &[0]].concat(),
+                [encoded.as_slice(), &[0; DATA_ALIGN]].concat(),
+                encoded[..LINK_PREFIX + header_len].to_vec()] {
+                files.write(name, &damaged).unwrap();
+                assert!(restore_file(&files, source).is_err());
+                assert!(LazyScriptUnit::restore(unit.unit.wasm.clone(), &damaged, source).is_err());
+            }
+            let mut older = encoded.clone();
+            older[..8].copy_from_slice(b"lazy-lin");
+            files.write(name, &older).unwrap();
+            assert!(restore_file(&files, source).is_err());
+            files.write_with(name, |file| unit.write_link_metadata(file, u64::MAX, key(source))).unwrap();
         }
         drop(files);
         std::fs::remove_dir_all(root).unwrap();

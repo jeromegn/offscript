@@ -1,0 +1,108 @@
+# Start-up page faults (2026-11-11)
+
+## Attribution (warm page and warm burst)
+
+`perf record -e page-faults:u -c 1 -d` (every user fault with its address
+and faulting instruction) joined with the run's MMAP2 events; faults inside
+Wasmtime's 4 GiB reservations told apart by their committed sub-mappings.
+About 2 µs of system time per fault. The release CLI after main `10e7fd39`.
+
+Warm page (`shared-bench/page.js`, `run --tiered`, about 8,100 minor faults,
+5,890 recorded in user mode):
+
+| Cause | Faults | Paid |
+| --- | ---: | --- |
+| Prepared data: a 13 MB decode buffer (`lazy::decode`, serde), the lazy unit's placed data copied into the runtime's linear memory (about 4.7 MB), names written into it, decode scratch | about 3,350 (57%) | per page |
+| GC heap first touch (allocation, and the mark-compact collector copying into fresh pages) | 942 (16%) | per store |
+| Instance set-up: linking, type registry, primary maps | 506 (8.6%) | per store |
+| Binary relocations (`_dl_relocate_object_no_relro`) | 300 (5%) | per process |
+| Binary text and rodata, the runtime and Intl `.cwasm` images (file-backed, mapped) | about 320 | per process |
+| jemalloc metadata, five threads' stacks and TLS | about 180 | per process |
+
+Warm burst (`app-objects-i1`, about 4,100 faults): GC heap 1,939 (42%), the
+tier-up worker 1,184 (26%: its stack and a 7 MB allocation rebuilding WAT),
+host heap 483, per-process items about 670.
+
+## Round 2: huge pages for the GC heap
+
+`MarkCompactHeap::resize_space` (vendored Wasmtime) advises
+`MADV_HUGEPAGE` on the heap's accessible range at attach and after every
+growth (the host's THP mode is `madvise`, so nothing is backed by huge pages
+unless asked). `FERROSCRIPT_GC_HUGEPAGES=0` turns it off.
+
+Per run, mean of 50 (two passes, off -> on):
+
+| Run | Minor faults | User ms | Sys ms | Wall ms (median) | Peak RssAnon KiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| warm page | 8,073 / 8,077 -> 7,136 / 7,136 | 22.4 / 20.8 -> 21.2 / 21.1 | 16.0 / 14.5 -> 15.2 / 13.3 | 39.1 / 35.8 -> 35.3 / 34.9 | 30,936 -> 31,264 |
+| warm burst | 4,160 / 4,049 -> 2,539 / 2,524 | 33.6 / 31.8 -> 30.8 / 30.7 | 9.9 / 8.3 -> 7.8 / 7.4 | 39.2 / 36.9 -> 34.7 / 34.5 | 13,812 -> 14,056 |
+
+Long runs (three each): app-objects 0.46 -> 0.46 s, peak RSS 37.7 ->
+36.9-38.3 MiB, minor faults 3,055 -> 1,523; tooling-acorn 0.61-0.63 ->
+0.61-0.63 s, peak RSS 77.1 -> 77.4-77.8 MiB, faults 13,370 -> 7,246.
+
+## Round 3: the start-up GC heap
+
+What decides it: the CLI's `--gc-heap-mib` (default 4 MiB for `run`, see
+`src/cli/mod.rs`; `runtime_config`'s 8 MiB is not what `run` uses), and the
+nursery is `min(capacity / 4, NURSERY_BYTES = 4 MiB)` (`place_nursery`). At
+4 MiB the warm page's nursery is 1 MiB: three minor collections, then the
+old space has no room for a fourth and the next collection is full (`minor_collection_suffices`).
+
+Collections per run (FERROSCRIPT_TIMINGS): page 4 MiB: 3 minor + 1 full;
+8 MiB: 2 minor; 16 MiB: 1 minor; 16 MiB with a start-up nursery of half the
+heap (an experiment, `FERROSCRIPT_GC_STARTUP_NURSERY=1`, not committed): 0.
+Burst: 4 MiB: 7 minor + 2 full and one growth; 16 MiB: 3 minor.
+
+| Run, heap | Instructions (all threads) | Wall median (two passes of 40) | Peak RssAnon |
+| --- | ---: | ---: | ---: |
+| page 4 MiB | 241 M | 40.0 / 40.5 ms | 31.2 MiB |
+| page 16 MiB | 219 M | 38.2 / 40.0 ms | 35.4 MiB |
+| page 16 MiB + start-up nursery | 208 M | 36.2 / 37.4 ms | 33.4 MiB |
+| burst 4 MiB | 564 M | 40.0 / 39.8 ms | 17.0-17.4 MiB |
+| burst 16 MiB | 491 M | 33.6 / 35.3 ms | 14.8 MiB |
+| app-objects 4 MiB | 9,521 M | 0.51 s | 34.1-34.7 MiB (max RSS) |
+| app-objects 16 MiB | 9,229 M | 0.48-0.52 s | 41.7-41.9 MiB |
+| tooling-acorn 4 MiB | 9,118 M | 0.61-0.63 s | 75.9-77.3 MiB |
+| tooling-acorn 16 MiB | 8,955 M | 0.58-0.60 s | 72.6-73.2 MiB |
+
+(load average 27-42; wall times are indicative, instruction counts are not.)
+
+Decision (2026-11-11): the CLI's `run` defaults to 16 MiB (`--gc-heap-mib`
+still overrides it). `runtime_config()` keeps 8 MiB and the Bowser profile
+1 MiB: those are the embedder's settings. For a page-like embedder the
+numbers above apply directly (at 1 MiB the nursery is 256 KiB and a page
+collects many more times than at 4 MiB); its memory budget per page decides.
+The start-up nursery experiment was not adopted.
+
+## Round 4: instance set-up (investigation, no change)
+
+The 506 faults of round 1's "instance set-up" row are all in one 7.5 MiB
+anonymous mapping, a jemalloc extent shared by many allocations, not one
+over-reserved vector. Faults in it, by what wrote them (a memmove or memset
+is counted with the code that faulted just before it):
+
+| What | Faults | Paid per |
+| --- | ---: | --- |
+| The names record of `link_independent_script` (`added`: 32 bytes per new name, about 32,000 names, 1 MB written once; the few copies suggest it grows in place) | 153 | script link |
+| Module metadata deserialization (postcard: exports, function and global maps, address maps, string pool) | 143 | `Module` load |
+| Type registry registration (rec groups, GC layouts, cloned value types) | 117 | `Module` per engine |
+| `Instance::new` and the vmctx's funcrefs (31 faults: the unit's functions joining the code table) | 41 | instance |
+| `Vec<(i32, lazy::Placed)>` | 29 | script link |
+| Linker hash table (the `Linker` is rebuilt for every store, `host::linker`) | 18 | store |
+
+A second store in the same process (reasoned from the code: the CLI runs one
+store per process, so there is no two-page harness): the type registry and
+module metadata are paid once per `Module` per engine (the runtime and engine
+modules are cached per engine, `engines::MODULES`, and `serve` keeps its
+`Module`), so a second store pays the instance, linker and script-link rows,
+about 240 of the 506 faults (about 0.5 ms of system time), plus its own GC
+heap and prepared data.
+
+Not changed, because the cost is spread thin: the largest item, the names
+record, is 2.6% of the warm page's faults; packing it to 12 bytes (an index
+into `unit.names` and the hash) would save about 95 faults, 0.2 ms of system
+time, 0.5% of the page's wall time, inside a function the compiler work
+owns. Module metadata and type registration are Wasmtime's own structures,
+paid once per process here. Building the `Linker` once per engine (or an
+`InstancePre`) would matter only to an embedder creating many stores.

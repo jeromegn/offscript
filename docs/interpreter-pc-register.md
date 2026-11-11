@@ -65,3 +65,7 @@ instructions; r15 is callee-saved in the host ABI, so libcalls preserve it.
 Cost: one register fewer for all generated code (measure that separately),
 and the pc must be written back to the frame where error stacks read it.
 About a day including measurement.
+
+Stage 1 result (2026-11-11): reserving r15 in every compiled function (the flag is per engine) left native instructions flat (-0.2% on average) but made native zoo-richards 3-4% slower in cycles over three alternating passes, so the pinned register was dropped before the interpreter was touched; the diff is in the session scratchpad (`pinned-reg-stage1.diff`).
+
+Absolute bytecode pointer: not applicable. `fs_tier0_loop` already keeps pc as an absolute linear-memory address (dispatch is `local.get $pc i32.load8_u`); the per-dispatch reload from the stack (`mov 0x220(%rsp),%r10` before `movzbq (%r10,%rcx,1)`) is the linear memory's base, which Wasm cannot hold as a value. Rematerialising it from vmctx instead would cost two loads (vmctx is itself reloaded from a slot 3.3 times per dispatch), so there is nothing to gain at this level.
