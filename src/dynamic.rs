@@ -3185,19 +3185,30 @@ fn link_unit_with_hashed_names<'a, T: crate::embedding::Host>(
             return Err(Failure::Report(UNSUPPORTED));
         }
     };
-    // A reclaimable unit keeps names used only as string values unit-local,
-    // as the map-local case above does: a StaticString of one finds its
+    // A reclaimable unit whose names are all used only as string values
+    // keeps them unit-local, as the map-local case above does: a StaticString of one finds its
     // canonical key by text (get_data_offset_static_str), and encoded literal
-    // keys among them are tagged below. Only names used as keys or bindings
-    // become canonical; a unit that makes none can give its data back.
+    // keys among them are tagged below. A unit that registers no name can
+    // give its data back.
     let filtered = match registered {
         Some(registered) => {
+            // Value-only names stay unit-local only when that leaves the unit
+            // nothing to register (it can then be reclaimed). A unit that
+            // registers some name stays anyway, and registering its values
+            // too lets later units share them instead of placing copies.
             let all = filtered.is_none();
-            let kept: Vec<_> = filtered.unwrap_or_else(|| names.clone().collect()).into_iter()
-                .filter(|&(offset, _, _)| !values(offset)).collect();
-            *registered = kept.len();
-            // Nothing omitted: register as before, without tagging encoded keys.
-            if all && kept.len() == names.len() { None } else { Some(kept) }
+            let candidates = filtered.unwrap_or_else(|| names.clone().collect());
+            if candidates.is_empty() {
+                *registered = 0;
+                if all { None } else { Some(candidates) }
+            } else if candidates.iter().all(|&(offset, _, _)| values(offset)) {
+                *registered = 0;
+                Some(Vec::new())
+            } else {
+                *registered = candidates.len();
+                // Nothing omitted: register as before, without tagging encoded keys.
+                if all { None } else { Some(candidates) }
+            }
         }
         None => filtered,
     };
