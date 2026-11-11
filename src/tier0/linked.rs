@@ -351,7 +351,7 @@ impl Data {
             if mask == 2 {
                 for _ in 0..count {
                     let word = data.get_mut(at as usize..at as usize + 4).context("tier0 relocation outside data")?;
-                    word.copy_from_slice(&namespace.to_le_bytes());
+                    if *word != namespace.to_le_bytes() { word.copy_from_slice(&namespace.to_le_bytes()); }
                     at += delta;
                 }
                 continue;
@@ -361,7 +361,7 @@ impl Data {
                     let word = data.get_mut(at as usize..at as usize + 4).context("tier0 relocation outside data")?;
                     let value = u32::from_le_bytes((&*word).try_into()?);
                     let index = value.checked_sub(code_base).and_then(|index| physical_code_base.checked_add(index)).context("tier0 code relocation overflow")?;
-                    word.copy_from_slice(&index.to_le_bytes());
+                    if index != value { word.copy_from_slice(&index.to_le_bytes()); }
                     at += delta;
                 }
                 continue;
@@ -374,7 +374,8 @@ impl Data {
                 if pointer >= start {
                     let physical = address(pointer)?;
                     ensure!(physical < 0x8000_0000, "tier0 data relocation exceeds address space");
-                    word.copy_from_slice(&(physical | (value & tag)).to_le_bytes());
+                    let relocated = physical | (value & tag);
+                    if relocated != value { word.copy_from_slice(&relocated.to_le_bytes()); }
                 }
                 at += delta;
             }
