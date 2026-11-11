@@ -678,6 +678,14 @@ pub fn generate_module() -> WatModule {
             species_index: i32,
             species_cell: Property,
         }
+        // The cells fs_typedarray_species_intact checks: %TypedArray%'s
+        // @@species entry.
+        struct TypedArraySpeciesPins {
+            species_map: PropertyMap,
+            species_entry: SymPropertyMapEntry,
+            species_index: i32,
+            species_cell: Property,
+        }
         // The cells fs_array_iteration_intact checks (fs_array_iteration_pin).
         struct ArrayIterationPins {
             prototype: Object,
@@ -1197,6 +1205,11 @@ pub fn generate_module() -> WatModule {
         static mut fs_array_constructor: Nullable<Function> = null;
         // The intrinsic get [Symbol.species] accessor function, for the species fast-path check.
         static mut fs_array_species_getter: Nullable<Function> = null;
+        // %TypedArray%'s intrinsic @@species getter, and its protector's
+        // pinned cells (fs_typedarray_species_intact).
+        static mut fs_typedarray_species_getter: Nullable<Function> = null;
+        static mut fs_typedarray_species_pins: Nullable<TypedArraySpeciesPins> = null;
+        static mut fs_typedarray_species_off: i32 = 0;
         static mut fs_number_constructor: Nullable<Function> = null;
         static mut fs_boolean_constructor: Nullable<Function> = null;
         static mut fs_string_constructor: Nullable<Function> = null;
@@ -10822,6 +10835,18 @@ pub fn generate_module() -> WatModule {
             throw!(JSException, create_error(data!("TypeError"), create_string_from_array("DataView receiver required")));
         }
 
+        // fs_binary_prototype for a typed-array constructor of `kind`: when
+        // NewTarget is that intrinsic constructor itself, its "prototype" is
+        // a non-writable, non-configurable data property holding `fallback`,
+        // so the read is unobservable and skipped.
+        fn fs_typedarray_prototype_from(meta: anyref, fallback: anyref, kind: i32) -> anyref {
+            let new_target: anyref = (meta as FunctionMetadata).new_target;
+            let intrinsic: anyref = fs_typedarray_constructor_for_kind(kind);
+            if ref_test!(new_target, Function) && ref_test!(intrinsic, Function) {
+                if (new_target as Function) == (intrinsic as Function) { return fallback; }
+            }
+            return fs_binary_prototype(meta, fallback);
+        }
         fn fs_binary_prototype(meta: anyref, fallback: anyref) -> anyref {
             let new_target: anyref = (meta as FunctionMetadata).new_target;
             let prototype: anyref = get_property_value(new_target, data!("prototype"));
@@ -11080,11 +11105,39 @@ pub fn generate_module() -> WatModule {
         // Multi-byte integer operations work directly on the existing packed
         // guest bytes. They allocate no temporary byte arrays and obtain the
         // live backing storage only after all observable conversions.
+        // The bytes of a fixed-length DataView over an ordinary fixed-length
+        // attached buffer whose `width` bytes at `index` are in its extent
+        // (construction validated it, and such a buffer cannot shrink), or
+        // null: the caller then takes the general path.
+        fn fs_dataview_direct_bytes(view: DataViewRecord, index: i32, width: i32) -> Nullable<ArrayBufferBytes> {
+            let owner: Nullable<ArrayBufferRecord> = view.owner;
+            if ref_test!(owner, null) { return null; }
+            let record: ArrayBufferRecord = owner as ArrayBufferRecord;
+            if (record.resizable | record.detached | (view.length_tracking & 1)) != 0 { return null; }
+            if index > view.byte_length - width { return null; }
+            let storage: anyref = record.storage;
+            if !ref_test!(storage, ArrayBufferBytes) { return null; }
+            return storage as ArrayBufferBytes;
+        }
+        // A DataView index argument: an integral Number in range directly,
+        // anything else through ToIndex.
+        fn fs_dataview_index(value: anyref) -> i32 {
+            if ref_test!(value, Number) {
+                let direct: f64 = (value as Number).value;
+                if direct >= 0.0 && direct <= (2147483647 as f64) {
+                    let whole: i32 = direct as i32;
+                    if (whole as f64) == direct { return whole; }
+                }
+            }
+            return fs_binary_to_index(value);
+        }
         fn fs_dataview_get_integer(this: anyref, count: i32, arg0: anyref, arg1: anyref, arg2: anyref, width: i32) -> i64 {
             let view: DataViewRecord = fs_dataview_record(this);
-            let index: i32 = fs_binary_to_index(arg0);
+            let index: i32 = fs_dataview_index(arg0);
             let little: i32 = 0;
             if count > 1 { little = is_true(ToBoolean(arg1)); }
+            let direct: Nullable<ArrayBufferBytes> = fs_dataview_direct_bytes(view, index, width);
+            if !ref_test!(direct, null) { return fs_bytes_get_bits(direct as ArrayBufferBytes, view.byte_offset + index, width, little); }
             let buffer: ArrayBufferRecord = fs_arraybuffer_record(view.buffer);
             let available: i32 = fs_dataview_length_for(view, buffer);
             if index > available - width {
@@ -11113,15 +11166,72 @@ pub fn generate_module() -> WatModule {
             }
             return result;
         }
+        // The `width` bytes at `start`, read in the given byte order and
+        // zero-extended; unrolled, without a per-byte order test.
+        fn fs_bytes_get_bits(bytes: ArrayBufferBytes, start: i32, width: i32, little: i32) -> i64 {
+            let mask32: i64 = 4294967295 as i64;
+            if width == 8 {
+                let low: i64 = 0 as i64;
+                let high: i64 = 0 as i64;
+                if little {
+                    low = ((bytes[start] | (bytes[start + 1] << 8) | (bytes[start + 2] << 16) | (bytes[start + 3] << 24)) as i64) & mask32;
+                    high = ((bytes[start + 4] | (bytes[start + 5] << 8) | (bytes[start + 6] << 16) | (bytes[start + 7] << 24)) as i64) & mask32;
+                } else {
+                    high = ((bytes[start + 3] | (bytes[start + 2] << 8) | (bytes[start + 1] << 16) | (bytes[start] << 24)) as i64) & mask32;
+                    low = ((bytes[start + 7] | (bytes[start + 6] << 8) | (bytes[start + 5] << 16) | (bytes[start + 4] << 24)) as i64) & mask32;
+                }
+                return (high << (32 as i64)) | low;
+            }
+            if width == 4 {
+                let word: i32 = 0;
+                if little { word = bytes[start] | (bytes[start + 1] << 8) | (bytes[start + 2] << 16) | (bytes[start + 3] << 24); }
+                else { word = bytes[start + 3] | (bytes[start + 2] << 8) | (bytes[start + 1] << 16) | (bytes[start] << 24); }
+                return (word as i64) & mask32;
+            }
+            if width == 2 {
+                if little { return (bytes[start] | (bytes[start + 1] << 8)) as i64; }
+                return (bytes[start + 1] | (bytes[start] << 8)) as i64;
+            }
+            return bytes[start] as i64;
+        }
+        // Stores the low `width` bytes of `bits` at `start` in the given byte
+        // order; unrolled.
+        fn fs_bytes_put_bits(bytes: ArrayBufferBytes, start: i32, width: i32, little: i32, bits: i64) {
+            let low: i32 = bits as i32;
+            if width == 8 {
+                let high: i32 = (bits >> (32 as i64)) as i32;
+                if little {
+                    bytes[start] = low; bytes[start + 1] = low >> 8; bytes[start + 2] = low >> 16; bytes[start + 3] = low >> 24;
+                    bytes[start + 4] = high; bytes[start + 5] = high >> 8; bytes[start + 6] = high >> 16; bytes[start + 7] = high >> 24;
+                } else {
+                    bytes[start + 7] = low; bytes[start + 6] = low >> 8; bytes[start + 5] = low >> 16; bytes[start + 4] = low >> 24;
+                    bytes[start + 3] = high; bytes[start + 2] = high >> 8; bytes[start + 1] = high >> 16; bytes[start] = high >> 24;
+                }
+                return;
+            }
+            if width == 4 {
+                if little { bytes[start] = low; bytes[start + 1] = low >> 8; bytes[start + 2] = low >> 16; bytes[start + 3] = low >> 24; }
+                else { bytes[start + 3] = low; bytes[start + 2] = low >> 8; bytes[start + 1] = low >> 16; bytes[start] = low >> 24; }
+                return;
+            }
+            if width == 2 {
+                if little { bytes[start] = low; bytes[start + 1] = low >> 8; }
+                else { bytes[start + 1] = low; bytes[start] = low >> 8; }
+                return;
+            }
+            bytes[start] = low;
+        }
         fn fs_dataview_set_integer(this: anyref, count: i32, arg0: anyref, arg1: anyref, arg2: anyref, width: i32) {
             let view: DataViewRecord = fs_dataview_record(this);
-            let index: i32 = fs_binary_to_index(arg0);
+            let index: i32 = fs_dataview_index(arg0);
             let number: i32 = ToInt32(arg1);
             let little: i32 = 0;
             if count > 2 { little = is_true(ToBoolean(arg2)); }
             fs_dataview_write_bits(view, index, width, little, number as i64);
         }
         fn fs_dataview_write_bits(view: DataViewRecord, index: i32, width: i32, little: i32, bits: i64) {
+            let direct: Nullable<ArrayBufferBytes> = fs_dataview_direct_bytes(view, index, width);
+            if !ref_test!(direct, null) { fs_bytes_put_bits(direct as ArrayBufferBytes, view.byte_offset + index, width, little, bits); return; }
             let buffer: ArrayBufferRecord = fs_arraybuffer_record(view.buffer);
             let available: i32 = fs_dataview_length_for(view, buffer);
             if index > available - width {
@@ -11214,8 +11324,11 @@ pub fn generate_module() -> WatModule {
         fn DataView_setFloat32(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             let view: DataViewRecord = fs_dataview_record(this);
-            let index: i32 = fs_binary_to_index(first_argument_or_null(arguments));
-            let value: f64 = ToNumber(second_argument_or_null(arguments)).value;
+            let index: i32 = fs_dataview_index(first_argument_or_null(arguments));
+            let value_argument: anyref = second_argument_or_null(arguments);
+            let value: f64 = 0 as f64;
+            if ref_test!(value_argument, Number) { value = (value_argument as Number).value; }
+            else { value = ToNumber(value_argument).value; }
             let little: i32 = 0;
             if len!(arguments) > 2 { little = is_true(ToBoolean(arguments[2])); }
             let rounded: f32 = value as f32;
@@ -11273,8 +11386,11 @@ pub fn generate_module() -> WatModule {
         fn DataView_setFloat16(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             let view: DataViewRecord = fs_dataview_record(this);
-            let index: i32 = fs_binary_to_index(first_argument_or_null(arguments));
-            let value: f64 = ToNumber(second_argument_or_null(arguments)).value;
+            let index: i32 = fs_dataview_index(first_argument_or_null(arguments));
+            let value_argument: anyref = second_argument_or_null(arguments);
+            let value: f64 = 0 as f64;
+            if ref_test!(value_argument, Number) { value = (value_argument as Number).value; }
+            else { value = ToNumber(value_argument).value; }
             let little: i32 = 0;
             if len!(arguments) > 2 { little = is_true(ToBoolean(arguments[2])); }
             fs_dataview_write_bits(view, index, 2, little, fs_dataview_number_to_float16_bits(value) as i64);
@@ -11283,8 +11399,11 @@ pub fn generate_module() -> WatModule {
         fn DataView_setFloat64(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             let view: DataViewRecord = fs_dataview_record(this);
-            let index: i32 = fs_binary_to_index(first_argument_or_null(arguments));
-            let value: f64 = ToNumber(second_argument_or_null(arguments)).value;
+            let index: i32 = fs_dataview_index(first_argument_or_null(arguments));
+            let value_argument: anyref = second_argument_or_null(arguments);
+            let value: f64 = 0 as f64;
+            if ref_test!(value_argument, Number) { value = (value_argument as Number).value; }
+            else { value = ToNumber(value_argument).value; }
             let little: i32 = 0;
             if len!(arguments) > 2 { little = is_true(ToBoolean(arguments[2])); }
             let bits: i64 = f64_to_bits!(value);
@@ -12143,10 +12262,7 @@ pub fn generate_module() -> WatModule {
                 else if size == 4 { let quads: I32Array = [0; byte_length >> 2]; storage = quads; }
                 else { let bytes: ArrayBufferBytes = [0; byte_length]; storage = bytes; }
             }
-            let buffer: Object = create_object();
-            buffer.own_prototype = global_arraybuffer_prototype;
-            buffer.value = ArrayBufferRecord { storage: storage, max_byte_length: byte_length, resizable: 0, detached: 0 };
-            return buffer;
+            return fs_new_object(global_arraybuffer_prototype, ArrayBufferRecord { storage: storage, max_byte_length: byte_length, resizable: 0, detached: 0 });
         }
         // The storage through which `view` reads and writes its elements.
         fn fs_view_storage(view: Uint8ArrayRecord, record: ArrayBufferRecord) -> anyref {
@@ -12698,6 +12814,54 @@ pub fn generate_module() -> WatModule {
                 index += 1;
             }
         }
+        // TypedArray.prototype.set's common case, or 0 to take the general
+        // path (which then does every step itself): the offset is undefined
+        // or a Number holding a non-negative integer, the source a typed
+        // array of the target's kind, both fixed-length views of ordinary
+        // non-resizable attached buffers (their extents are then valid), and
+        // the source fits. Same-buffer copies are memmoves, as the
+        // specification's same-type byte copy requires.
+        fn fs_typedarray_set_same_kind(target: Uint8ArrayRecord, offset_argument: anyref, source: anyref) -> i32 {
+            let offset: i32 = 0;
+            if !ref_test!(offset_argument, null) {
+                if !ref_test!(offset_argument, Number) { return 0; }
+                let offset_number: f64 = (offset_argument as Number).value;
+                if !(offset_number >= 0.0 && offset_number <= (2147483647 as f64)) { return 0; }
+                offset = offset_number as i32;
+                if (offset as f64) != offset_number { return 0; }
+            }
+            if !ref_test!(source, Object) { return 0; }
+            let inner: anyref = (source as Object).value;
+            if !ref_test!(inner, Uint8ArrayRecord) { return 0; }
+            let from: Uint8ArrayRecord = inner as Uint8ArrayRecord;
+            // Same kind, neither a DataView (bit 8) nor length-tracking (bit 1).
+            if (from.length_tracking | 9) != (target.length_tracking | 9) || ((from.length_tracking | target.length_tracking) & 9) != 0 { return 0; }
+            let target_owner: Nullable<ArrayBufferRecord> = target.owner;
+            let source_owner: Nullable<ArrayBufferRecord> = from.owner;
+            if ref_test!(target_owner, null) || ref_test!(source_owner, null) { return 0; }
+            let target_record: ArrayBufferRecord = target_owner as ArrayBufferRecord;
+            let source_record: ArrayBufferRecord = source_owner as ArrayBufferRecord;
+            if (target_record.resizable | target_record.detached | source_record.resizable | source_record.detached) != 0 { return 0; }
+            let size: i32 = fs_uint8array_element_size(target);
+            let source_bytes: i32 = from.byte_length;
+            if source_bytes > target.byte_length { return 0; }
+            if offset > (target.byte_length - source_bytes) / size { return 0; }
+            // Storage that suits both views as it is (fs_view_storage without
+            // a conversion); other storage takes the general path.
+            let target_storage: anyref = target_record.storage;
+            let source_storage: anyref = source_record.storage;
+            if !fs_storage_suits(target_storage, size) || !fs_storage_suits(source_storage, size) { return 0; }
+            fs_storage_copy(target_storage, target.byte_offset + offset * size, source_storage, from.byte_offset, source_bytes, size);
+            return 1;
+        }
+        // Whether a view of `size`-byte elements reads `storage` directly
+        // (fs_view_storage would return it unchanged).
+        fn fs_storage_suits(storage: anyref, size: i32) -> i32 {
+            if ref_test!(storage, ArrayBufferBytes) || ref_test!(storage, LinearBytes) { return 1; }
+            if size == 8 { return ref_test!(storage, I64Array); }
+            if size == 4 { return ref_test!(storage, I32Array); }
+            return 0;
+        }
         fn fs_typedarray_set_from_arraylike(target: Uint8ArrayRecord, target_offset: Number, source: anyref) {
             let target_buffer: ArrayBufferRecord = fs_arraybuffer_record(target.buffer);
             let target_length: i32 = fs_uint8array_length_for(target, target_buffer);
@@ -12720,9 +12884,14 @@ pub fn generate_module() -> WatModule {
         fn TypedArray_set(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             let target: Uint8ArrayRecord = fs_uint8array_record(this);
-            let target_offset: Number = ToIntegerOrInfinity(second_argument_or_null(arguments));
-            if target_offset.value < 0.0 { throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid TypedArray offset"))); }
+            let offset_argument: anyref = second_argument_or_null(arguments);
             let source: anyref = first_argument_or_null(arguments);
+            // A typed array of the same kind into a fixed-length view over an
+            // ordinary fixed-length buffer, at a non-negative integral offset
+            // (no conversion runs user code): one bulk copy.
+            if fs_typedarray_set_same_kind(target, offset_argument, source) { return null; }
+            let target_offset: Number = ToIntegerOrInfinity(offset_argument);
+            if target_offset.value < 0.0 { throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid TypedArray offset"))); }
             if fs_is_uint8array(source) {
                 fs_typedarray_set_from_typedarray(target, target_offset, fs_uint8array_record(source));
             } else {
@@ -12739,14 +12908,56 @@ pub fn generate_module() -> WatModule {
             return buffer;
         }
         fn fs_uint8array_wrap(buffer: Object, offset: i32, length: i32, tracking: i32, prototype: anyref) -> Object {
-            let result: Object = create_object();
-            result.own_prototype = prototype;
             let owner: Nullable<ArrayBufferRecord> = null;
             if ref_test!(buffer.value, ArrayBufferRecord) { owner = buffer.value as ArrayBufferRecord; }
-            result.value = Uint8ArrayRecord { buffer: buffer, byte_offset: offset, byte_length: length, length_tracking: tracking, owner: owner };
-            return result;
+            return fs_new_object(prototype, Uint8ArrayRecord { buffer: buffer, byte_offset: offset, byte_length: length, length_tracking: tracking, owner: owner });
+        }
+        // A typed array of `kind` from an Array of Numbers, or null when the
+        // general path is needed. The Array iterates plainly (its @@iterator
+        // lookup and the iteration run no user code and yield its elements
+        // by index), its storage is plain (a hole reads as undefined from a
+        // prototype chain without indexed properties) and every element is a
+        // Number, a hole or undefined, so the conversions run no user code
+        // either: IteratorToList's snapshot equals the Array, whose elements
+        // are then converted in order. BigInt kinds, whose conversion of a
+        // Number throws, take the general path.
+        fn fs_typedarray_from_number_array(source: anyref, prototype: anyref, kind: i32) -> anyref {
+            if (kind & 768) != 0 || !ref_test!(source, Array) { return null; }
+            let array: Array = source as Array;
+            if !fs_array_plain_storage(array) || !fs_array_iterates_plainly(array) { return null; }
+            let count: i32 = array.length;
+            let cells: AnyrefArray = array.array;
+            let numbers: Nullable<F64Array> = array.numbers;
+            if ref_test!(numbers, null) {
+                let check: i32 = 0;
+                while check < count {
+                    let cell: anyref = cells[check];
+                    if !ref_test!(cell, null) && !ref_test!(cell, Number) && !is_empty(cell) { return null; }
+                    check += 1;
+                }
+            }
+            let element_size: i32 = fs_typedarray_element_size(kind);
+            let byte_length: i32 = fs_typedarray_byte_length(count, element_size);
+            let buffer: Object = fs_typedarray_new_buffer(byte_length, kind);
+            let storage: anyref = (buffer.value as ArrayBufferRecord).storage;
+            let i: i32 = 0;
+            while i < count {
+                let number: f64 = f64::NAN;
+                if !ref_test!(numbers, null) {
+                    let held: f64 = numbers[i];
+                    if !fs_is_number_hole(held) { number = held; }
+                } else {
+                    let element: anyref = cells[i];
+                    if ref_test!(element, Number) { number = (element as Number).value; }
+                }
+                fs_typedarray_write_number(storage, i * element_size, kind, number);
+                i += 1;
+            }
+            return fs_uint8array_wrap(buffer, 0, byte_length, kind, prototype);
         }
         fn fs_uint8array_from_object(source: anyref, prototype: anyref, kind: i32) -> Object {
+            let direct: anyref = fs_typedarray_from_number_array(source, prototype, kind);
+            if !ref_test!(direct, null) { return direct as Object; }
             let method: anyref = get_property_value_sym(source, symbol_iterator as Symbol);
             let values: AnyrefArray = fs_empty_array_elements;
             let count: i32 = 0;
@@ -12823,10 +13034,10 @@ pub fn generate_module() -> WatModule {
             if !is_object(source) {
                 let count: i32 = fs_binary_to_index(source);
                 let byte_length: i32 = fs_typedarray_byte_length(count, element_size);
-                let prototype: anyref = fs_binary_prototype(meta, fallback);
+                let prototype: anyref = fs_typedarray_prototype_from(meta, fallback, kind);
                 return fs_uint8array_wrap(fs_typedarray_new_buffer(byte_length, kind), 0, byte_length, kind, prototype);
             }
-            let prototype: anyref = fs_binary_prototype(meta, fallback);
+            let prototype: anyref = fs_typedarray_prototype_from(meta, fallback, kind);
             if fs_is_uint8array(source) {
                 let source_view: Uint8ArrayRecord = fs_uint8array_record(source);
                 let source_buffer: ArrayBufferRecord = fs_arraybuffer_record(source_view.buffer);
@@ -13013,6 +13224,16 @@ pub fn generate_module() -> WatModule {
             let mapper_this: anyref = null;
             if len!(arguments) > 2 { mapper_this = arguments[2]; }
             if is_null_or_undefined(source) { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray.from requires an array-like or iterable object"))); }
+            // An intrinsic constructor (whose construction runs no user code)
+            // without a mapper, from an Array of Numbers: fs_uint8array_from_object's
+            // direct case.
+            if ref_test!(mapper, null) && ref_test!(this, Function) {
+                let from_kind: i32 = fs_typedarray_kind_of_constructor(this as Function);
+                if from_kind >= 0 {
+                    let direct: anyref = fs_typedarray_from_number_array(source, fs_typedarray_prototype_for_kind(from_kind), from_kind);
+                    if !ref_test!(direct, null) { return direct; }
+                }
+            }
             let method: anyref = get_property_value_sym(source, symbol_iterator as Symbol);
             if !is_null_or_undefined(method) {
                 return fs_typedarray_from_iterable(this, source, method, mapper, mapper_this);
@@ -13820,6 +14041,12 @@ pub fn generate_module() -> WatModule {
             }
             let bytes: ArrayBufferBytes = storage as ArrayBufferBytes;
             let buffer_byte_limit: i32 = len!(bytes);
+            // Both ranges lie in the live view (count was capped above), so
+            // in the buffer: one array.copy, which moves as memmove does.
+            if source + byte_count <= buffer_byte_limit && destination + byte_count <= buffer_byte_limit {
+                array_copy(ArrayBufferBytes, ArrayBufferBytes, bytes, destination, bytes, source, byte_count);
+                return this;
+            }
             if destination > source && destination < source + byte_count {
                 let i: i32 = byte_count - 1;
                 while i >= 0 {
@@ -13885,10 +14112,18 @@ pub fn generate_module() -> WatModule {
             } else if element_size == 1 {
                 array_fill(ArrayBufferBytes, storage as ArrayBufferBytes, view.byte_offset + start_index, fill_bits as i32, count);
             } else {
-                let index: i32 = start_index;
-                while index < final_index {
-                    fs_storage_store(storage, view.byte_offset + index * element_size, element_size, fill_bits);
-                    index += 1;
+                // Wider elements in bytes: store the first element, then
+                // double the filled run with array.copy or memory.copy (a
+                // host memmove each), log2(count) copies in all.
+                let fill_start: i32 = view.byte_offset + start_index * element_size;
+                let fill_total: i32 = count * element_size;
+                fs_storage_store(storage, fill_start, element_size, fill_bits);
+                let filled: i32 = element_size;
+                while filled < fill_total {
+                    let chunk: i32 = filled;
+                    if chunk > fill_total - filled { chunk = fill_total - filled; }
+                    fs_storage_copy_bytes(storage, fill_start + filled, storage, fill_start, chunk);
+                    filled += chunk;
                 }
             }
             return this;
@@ -13903,6 +14138,33 @@ pub fn generate_module() -> WatModule {
             if kind & 4 != 0 { return global_uint8clampedarray_prototype; }
             if kind & 2 != 0 { return global_int8array_prototype; }
             return global_uint8array_prototype;
+        }
+        // The kind (as fs_bytearray_constructor takes it) of an intrinsic
+        // typed-array constructor of this realm, or -1.
+        fn fs_typedarray_kind_of_constructor(constructor: Function) -> i32 {
+            if !ref_test!(constructor.own_prototype, Function) || ref_test!(fs_typedarray_constructor, null) { return -1; }
+            if !((constructor.own_prototype as Function) == (fs_typedarray_constructor as Function)) { return -1; }
+            let kind: i32 = 0;
+            while kind < 1041 {
+                // The kinds fs_bytearray_constructor takes, in turn.
+                let candidate: anyref = fs_typedarray_constructor_for_kind(kind);
+                if ref_test!(candidate, Function) {
+                    if (candidate as Function) == constructor { return kind; }
+                }
+                if kind == 0 { kind = 2; }
+                else if kind == 2 { kind = 4; }
+                else if kind == 4 { kind = 16; }
+                else if kind == 16 { kind = 18; }
+                else if kind == 18 { kind = 32; }
+                else if kind == 32 { kind = 34; }
+                else if kind == 34 { kind = 64; }
+                else if kind == 64 { kind = 128; }
+                else if kind == 128 { kind = 258; }
+                else if kind == 258 { kind = 512; }
+                else if kind == 512 { kind = 1040; }
+                else { kind = 2000; }
+            }
+            return -1;
         }
         fn fs_typedarray_constructor_for_kind(kind: i32) -> anyref {
             if kind & 768 != 0 { if kind & 2 != 0 { return fs_bigint64array_constructor; } return fs_biguint64array_constructor; }
@@ -14017,7 +14279,134 @@ pub fn generate_module() -> WatModule {
         // constructor follows the source's concrete element type. The result
         // must be a TypedArray with at least `count` elements and the same
         // Number or BigInt content type as the source.
+        // Whether SpeciesConstructor(this, the intrinsic constructor of
+        // `kind`) is that intrinsic without running user code: `this` has no
+        // own properties and the kind's intrinsic prototype, whose
+        // "constructor" is a data property holding the intrinsic; that
+        // constructor has no own symbol-keyed properties (so no own
+        // @@species) and inherits from %TypedArray%, whose @@species is the
+        // intrinsic getter (which returns its receiver). Every check but the
+        // last reads the current state; the last is a protector
+        // (fs_typedarray_species_intact). Otherwise the caller takes the
+        // observable lookups.
+        fn fs_typedarray_default_species(this: anyref, kind: i32) -> i32 {
+            if !ref_test!(this, Object) { return 0; }
+            let view: Object = this as Object;
+            if view.size != 0 { return 0; }
+            let prototype: anyref = fs_typedarray_prototype_for_kind(kind);
+            if !ref_test!(prototype, Object) || !ref_test!(view.own_prototype, Object) { return 0; }
+            if !((view.own_prototype as Object) == (prototype as Object)) { return 0; }
+            let kind_map: PropertyMap = prototype as Object;
+            if ref_test!(kind_map.shape, null) { return 0; }
+            let slot: i32 = fs_compact_slot(kind_map, data!("constructor"));
+            if slot < 0 { return 0; }
+            let kind_values: PropertyValuesArray = kind_map.values;
+            let held: anyref = kind_values[slot];
+            let intrinsic: anyref = fs_typedarray_constructor_for_kind(kind);
+            if !ref_test!(held, Function) || !ref_test!(intrinsic, Function) { return 0; }
+            let constructor: Function = intrinsic as Function;
+            if !((held as Function) == constructor) { return 0; }
+            let own: anyref = constructor.properties;
+            if ref_test!(own, PropertyMap) {
+                let interner: Nullable<Interner> = fs_map_interner(own as PropertyMap);
+                if !ref_test!(interner, null) {
+                    if (interner as Interner).sym_size != 0 { return 0; }
+                }
+            }
+            if !ref_test!(constructor.own_prototype, Function) || ref_test!(fs_typedarray_constructor, null) { return 0; }
+            if !((constructor.own_prototype as Function) == (fs_typedarray_constructor as Function)) { return 0; }
+            return fs_typedarray_species_intact();
+        }
+
+        // The typed-array species protector: 1 while %TypedArray%'s @@species
+        // entry is the pinned record at the pinned index of its map, holding
+        // the pinned cell, an accessor whose getter is the intrinsic one. A
+        // write, redefinition or deletion changes one of those; the protector
+        // then turns off for good.
+        fn fs_typedarray_species_intact() -> i32 {
+            let pinned: Nullable<TypedArraySpeciesPins> = fs_typedarray_species_pins;
+            if ref_test!(pinned, null) {
+                if fs_typedarray_species_off != 0 { return 0; }
+                return fs_typedarray_species_pin();
+            }
+            let pins: TypedArraySpeciesPins = pinned as TypedArraySpeciesPins;
+            let typedarray: Function = fs_typedarray_constructor as Function;
+            if ref_test!(typedarray.properties, PropertyMap) {
+                if (typedarray.properties as PropertyMap) == pins.species_map {
+                    let interner: Nullable<Interner> = fs_map_interner(pins.species_map);
+                    if !ref_test!(interner, null) {
+                        let cold: Interner = interner as Interner;
+                        if pins.species_index < cold.sym_size {
+                            let species_symbols: SymPropertyEntriesArray = cold.sym_entries;
+                            let entry: Nullable<SymPropertyMapEntry> = species_symbols[pins.species_index];
+                            if !ref_test!(entry, null) {
+                                let species_entry: SymPropertyMapEntry = pins.species_entry;
+                                let species_cell: Property = pins.species_cell;
+                                if (entry as SymPropertyMapEntry) == species_entry && species_entry.value == species_cell {
+                                    if (species_cell.flags & PROPERTY_IS_GETTER) != 0 && ref_test!(species_cell.value, AccessorMethod) {
+                                        let accessor: AccessorMethod = species_cell.value as AccessorMethod;
+                                        if ref_test!(accessor.get, Function) {
+                                            if (accessor.get as Function) == (fs_typedarray_species_getter as Function) { return 1; }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            fs_typedarray_species_pins = null;
+            fs_typedarray_species_off = 1;
+            return 0;
+        }
+
+        // Pins %TypedArray%'s @@species cells while they hold the intrinsic
+        // getter.
+        fn fs_typedarray_species_pin() -> i32 {
+            fs_typedarray_species_off = 1;
+            if ref_test!(fs_typedarray_constructor, null) || ref_test!(fs_typedarray_species_getter, null) { return 0; }
+            let typedarray: Function = fs_typedarray_constructor as Function;
+            let map: PropertyMap = fs_function_properties(typedarray);
+            if !ref_test!(typedarray.properties, PropertyMap) { return 0; }
+            if !((typedarray.properties as PropertyMap) == map) { return 0; }
+            let interner: Nullable<Interner> = fs_map_interner(map);
+            if ref_test!(interner, null) { return 0; }
+            let cold: Interner = interner as Interner;
+            let species_symbols: SymPropertyEntriesArray = cold.sym_entries;
+            let species_index: i32 = -1;
+            let i: i32 = 0;
+            while i < cold.sym_size {
+                let candidate: Nullable<SymPropertyMapEntry> = species_symbols[i];
+                if !ref_test!(candidate, null) {
+                    if (candidate as SymPropertyMapEntry).key == (symbol_species as Symbol) { species_index = i; }
+                }
+                i += 1;
+            }
+            if species_index < 0 { return 0; }
+            let species_entry: SymPropertyMapEntry = species_symbols[species_index] as SymPropertyMapEntry;
+            let cell: Property = species_entry.value;
+            if (cell.flags & PROPERTY_IS_GETTER) == 0 || !ref_test!(cell.value, AccessorMethod) { return 0; }
+            let accessor: AccessorMethod = cell.value as AccessorMethod;
+            if !ref_test!(accessor.get, Function) { return 0; }
+            if !((accessor.get as Function) == (fs_typedarray_species_getter as Function)) { return 0; }
+            fs_typedarray_species_pins = TypedArraySpeciesPins {
+                species_map: map,
+                species_entry: species_entry,
+                species_index: species_index,
+                species_cell: cell,
+            };
+            fs_typedarray_species_off = 0;
+            return fs_typedarray_species_intact();
+        }
+
         fn fs_typedarray_species_create(this: anyref, source_kind: i32, count: i32) -> anyref {
+            if fs_typedarray_default_species(this, source_kind) {
+                // `new C(count)` for the intrinsic C: unobservable, and the
+                // result has the source's content type and `count` elements.
+                let direct_size: i32 = fs_typedarray_element_size(source_kind);
+                let direct_bytes: i32 = fs_typedarray_byte_length(count, direct_size);
+                return fs_uint8array_wrap(fs_typedarray_new_buffer(direct_bytes, source_kind), 0, direct_bytes, source_kind, fs_typedarray_prototype_for_kind(source_kind));
+            }
             let constructor: anyref = get_property_value(this, data!("constructor"));
             let species: anyref = null;
             if ref_test!(constructor, null) {
@@ -14153,6 +14542,26 @@ pub fn generate_module() -> WatModule {
             let size: i32 = fs_uint8array_element_size(source);
             let byte_offset: i32 = source.byte_offset + begin_index * size;
 
+            // The intrinsic species over an ordinary buffer: `new C(buffer,
+            // byteOffset[, length])` for the intrinsic C, without the calls.
+            // Coercions above may have detached or shrunk the buffer, so the
+            // constructor's checks are repeated.
+            let source_kind: i32 = source.length_tracking & 2046;
+            if ref_test!(source.buffer.value, ArrayBufferRecord) && fs_typedarray_default_species(this, source_kind) {
+                let record: ArrayBufferRecord = source.buffer.value as ArrayBufferRecord;
+                if record.detached != 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("ArrayBuffer is detached"))); }
+                let buffer_size: i32 = fs_buffer_byte_length(record);
+                if byte_offset > buffer_size { throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid TypedArray offset"))); }
+                let view_prototype: anyref = fs_typedarray_prototype_for_kind(source_kind);
+                if record.resizable != 0 && source.length_tracking & 1 != 0 && end_is_undefined != 0 {
+                    // Length-tracking: the new view tracks the buffer too.
+                    return fs_uint8array_wrap(source.buffer, byte_offset, buffer_size - byte_offset, record.resizable | source_kind, view_prototype);
+                }
+                let view_bytes: i32 = fs_typedarray_byte_length(new_length, size);
+                if view_bytes > buffer_size - byte_offset { throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid TypedArray length"))); }
+                return fs_uint8array_wrap(source.buffer, byte_offset, view_bytes, source_kind, view_prototype);
+            }
+
             // SpeciesConstructor on the source. The inherited @@species getter
             // on %TypedArray% returns the concrete constructor by default.
             let constructor: anyref = get_property_value(this, data!("constructor"));
@@ -14222,6 +14631,26 @@ pub fn generate_module() -> WatModule {
             if ref_test!(storage, ArrayBufferBytes) && size == 2 {
                 let pairs: ArrayBufferBytes = storage as ArrayBufferBytes;
                 let wanted_pair: i32 = expected as i32;
+                if !backwards && ref_test!(storage, StringBytes) && i >= 0 {
+                    // The bulk search for the low byte; a hit at an odd
+                    // position or with another high byte resumes after it.
+                    // Data that keeps matching the low byte (8 false hits)
+                    // finishes with the loop below.
+                    let low_byte: i32 = wanted_pair & 255;
+                    let high_byte: i32 = wanted_pair >> 8;
+                    let pair_end: i32 = byte_offset + bound * 2;
+                    let false_hits: i32 = 0;
+                    while i < bound && false_hits < 8 {
+                        let pair_hit: i32 = fs_units_index_of_u8(storage as StringBytes, low_byte, byte_offset + i * 2, pair_end);
+                        if pair_hit < 0 { return -1; }
+                        let pair_index: i32 = (pair_hit - byte_offset) >> 1;
+                        if ((pair_hit - byte_offset) & 1) == 0 {
+                            if pairs[pair_hit + 1] == high_byte { return pair_index; }
+                        }
+                        i = pair_index + 1;
+                        false_hits += 1;
+                    }
+                }
                 while i >= 0 && i < bound {
                     let o: i32 = byte_offset + i * 2;
                     if ((pairs[o] & 255) | ((pairs[o + 1] & 255) << 8)) == wanted_pair { return i; }
@@ -14233,6 +14662,23 @@ pub fn generate_module() -> WatModule {
                 let words: I32Array = storage as I32Array;
                 let wanted_word: i32 = expected as i32;
                 let base: i32 = byte_offset >> 2;
+                if !backwards && i >= 0 {
+                    // Forward: one index, unrolled by four.
+                    let word_at: i32 = base + i;
+                    let word_stop: i32 = base + bound;
+                    while word_at + 4 <= word_stop {
+                        if words[word_at] == wanted_word { return word_at - base; }
+                        if words[word_at + 1] == wanted_word { return word_at + 1 - base; }
+                        if words[word_at + 2] == wanted_word { return word_at + 2 - base; }
+                        if words[word_at + 3] == wanted_word { return word_at + 3 - base; }
+                        word_at += 4;
+                    }
+                    while word_at < word_stop {
+                        if words[word_at] == wanted_word { return word_at - base; }
+                        word_at += 1;
+                    }
+                    return -1;
+                }
                 while i >= 0 && i < bound {
                     if words[base + i] == wanted_word { return i; }
                     i += step;
@@ -14242,6 +14688,22 @@ pub fn generate_module() -> WatModule {
             if ref_test!(storage, I64Array) && size == 8 && (byte_offset & 7) == 0 {
                 let longs: I64Array = storage as I64Array;
                 let long_base: i32 = byte_offset >> 3;
+                if !backwards && i >= 0 {
+                    let long_at: i32 = long_base + i;
+                    let long_stop: i32 = long_base + bound;
+                    while long_at + 4 <= long_stop {
+                        if longs[long_at] == expected { return long_at - long_base; }
+                        if longs[long_at + 1] == expected { return long_at + 1 - long_base; }
+                        if longs[long_at + 2] == expected { return long_at + 2 - long_base; }
+                        if longs[long_at + 3] == expected { return long_at + 3 - long_base; }
+                        long_at += 4;
+                    }
+                    while long_at < long_stop {
+                        if longs[long_at] == expected { return long_at - long_base; }
+                        long_at += 1;
+                    }
+                    return -1;
+                }
                 while i >= 0 && i < bound {
                     if longs[long_base + i] == expected { return i; }
                     i += step;
@@ -14397,7 +14859,25 @@ pub fn generate_module() -> WatModule {
                         } else {
                             if index >= float_bound as f64 { float_at = float_bound; } else { float_at = index as i32; }
                         }
-                        let float_found: i32 = fs_typedarray_scan_float(bytes, view.byte_offset, element_size, float_at, float_bound, search_number, mode == 1);
+                        let float_found: i32 = -2;
+                        if search_number != 0.0 {
+                            // A nonzero, non-NaN value equals an element
+                            // exactly when their bits are equal; a Float32
+                            // element never equals a value that float32
+                            // cannot represent.
+                            if element_size == 8 {
+                                float_found = fs_typedarray_scan_bits(bytes, view.byte_offset, 8, float_at, float_bound, f64_to_bits!(search_number), mode == 1);
+                            } else {
+                                let narrow: f32 = search_number as f32;
+                                float_found = -1;
+                                if (narrow as f64) == search_number {
+                                    let narrow_bits: i64 = (f32_to_bits!(narrow) as i64) & ((((1 as i64) << (32 as i64))) - (1 as i64));
+                                    float_found = fs_typedarray_scan_bits(bytes, view.byte_offset, 4, float_at, float_bound, narrow_bits, mode == 1);
+                                }
+                            }
+                        } else {
+                            float_found = fs_typedarray_scan_float(bytes, view.byte_offset, element_size, float_at, float_bound, search_number, mode == 1);
+                        }
                         if float_found != -2 {
                             if mode == 2 { return new_boolean(float_found >= 0); }
                             return new_number(float_found as f64);
@@ -15432,7 +15912,9 @@ pub fn generate_module() -> WatModule {
             let typedarray: Function = fs_named_builtin(new_function(global_scope as Scope, TypedArray_constructor, null), data!("TypedArray"), 0);
             fs_typedarray_constructor = typedarray;
             typedarray.builtin = typedarray.builtin & -3;
-            set_property_sym(typedarray, symbol_species as Symbol, Property { value: AccessorMethod { get: fs_named_builtin(new_function(global_scope as Scope, TypedArray_species, null), data!("get [Symbol.species]"), 0), set: null }, flags: PROPERTY_IS_GETTER | PROPERTY_CONFIGURABLE, key: 0 });
+            let typedarray_species_getter: Function = fs_named_builtin(new_function(global_scope as Scope, TypedArray_species, null), data!("get [Symbol.species]"), 0);
+            fs_typedarray_species_getter = typedarray_species_getter;
+            set_property_sym(typedarray, symbol_species as Symbol, Property { value: AccessorMethod { get: typedarray_species_getter, set: null }, flags: PROPERTY_IS_GETTER | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(typedarray, data!("from"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_from, null), data!("from"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(typedarray, data!("of"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_of, null), data!("of"), 0), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             let iterator_prototype: Object = global_iterator_prototype as Object;
@@ -34130,6 +34612,12 @@ pub fn generate_module() -> WatModule {
                                 }
                             }
                         }
+                    } else if ref_test!(object.value, Uint8ArrayRecord) {
+                        // A typed array's or DataView's method through the
+                        // site's recorded holder (fs_view_holder).
+                        let view_hit: anyref = fs_read_view_method_at(object, name, site);
+                        if !ref_test!(view_hit, Number) { return view_hit; }
+                        if !((view_hit as Number) == fs_inherited_miss) { return view_hit; }
                     }
                 } else {
                     // Functions (Object.keys, f.call), Arrays and
@@ -34686,6 +35174,26 @@ pub fn generate_module() -> WatModule {
             if !ref_test!(kind_prototype.value, null) { return null; }
             if fs_map_may_hold(kind_prototype, fs_view_read_name) { return null; }
             return kind_prototype.own_prototype;
+        }
+
+        // A typed array's (site mark -6) or DataView's (-5) inherited data
+        // property through the site's holder record, as
+        // fs_read_primitive_holder_at's hit path; fs_inherited_miss
+        // otherwise (the miss path then records or gives up).
+        fn fs_read_view_method_at(view: Object, name: i32, site: i32) -> anyref {
+            if view.size != 0 { return fs_inherited_miss; }
+            let mark: i32 = memory::<i32>[site + 8];
+            let flags: i32 = (view.value as Uint8ArrayRecord).length_tracking;
+            let parent: anyref = view.own_prototype;
+            if mark == -5 {
+                if (flags & 8) == 0 { return fs_inherited_miss; }
+                return fs_read_holder_at(parent, name, site);
+            }
+            if mark != -6 || (flags & 8) != 0 || !ref_test!(parent, Object) { return fs_inherited_miss; }
+            let kind_prototype: Object = parent as Object;
+            if !ref_test!(kind_prototype.value, null) { return fs_inherited_miss; }
+            if fs_map_may_hold(kind_prototype, name) { return fs_inherited_miss; }
+            return fs_read_holder_at(kind_prototype.own_prototype, name, site);
         }
 
         // Whether a named read of `name` on a typed array is an ordinary

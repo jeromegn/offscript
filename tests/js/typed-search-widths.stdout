@@ -1,0 +1,34 @@
+i16 1: 40 40 true
+i16 256: 41 41 true
+i16 -1: 50 50 true
+i16 from: -1 40 false
+i16 0: 42 39 true
+u16 low matches: 38 38 true
+u16 missing: -1 -1 false
+u16 high: 0 36 true
+u16 offset: 33 33 true
+i32: 33 33 true
+i32 tail: 36 36 true
+i32 none: -1 -1 false
+u32 max: 8 8 true
+u32 -1: -1 -1 false
+f64 1.5: 2 5 true
+f64 -0: 0 1 true
+f64 0: 0 1 true
+f64 NaN: -1 -1 true
+f64 inf: 4 4 true
+f64 from: 5 2 true
+f32 0.1: -1 -1 false
+f32 f32(0.1): 0 0 true
+f32 2.5: 1 1 true
+f32 0: 2 2 true
+f32 NaN: -1 -1 true
+f32 big: -1 -1 false
+f32 fround: 4 4 true
+f64 bytes: 2 2 true
+f32 bytes: 3 3 true
+big: 9 9 true
+big number: -1 -1 false
+i16 string: -1 -1 false
+i16 fraction: -1 -1 false
+i16 big range: -1 -1 false
