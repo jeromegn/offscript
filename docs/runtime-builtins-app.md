@@ -1955,3 +1955,54 @@ Emitting the interned name and calling `fs_define_class_method_named`, as
 native code does, would remove the lookup, the conversion and the string
 constant. That is the compiler agent's code. The rest is shape transitions
 for new prototype maps and interpreter dispatch per method.
+
+## Start-up round 4: tier-0 class keys
+
+### What changed
+
+- In src/tier0/direct_eval.rs, the class method loop now handles a
+  non-computed identifier or string-literal key directly. It covers such keys
+  when they are nonempty, have no lone surrogate, and do not start with a
+  digit or '-' (so they are never canonical numeric strings).
+- For those keys it passes the interned name (`Arg::Name`) to
+  `fs_define_class_method_named` or `fs_define_class_accessor_named`, as
+  native code does.
+- Before, it pushed a string constant, applied `Op::PropertyKey` (a
+  StaticString → String conversion through ToPrimitive and ToString), and
+  called the string-keyed entry, which looked the name up again.
+- The two calls are appended to the intrinsic table, so the indices of
+  existing entries do not change.
+- Computed keys, numeric-looking literals, private names and the constructor
+  keep their previous paths.
+
+### Measured
+
+Instructions per class definition, against round 3 on the same main
+(`3ea70533`):
+
+| Methods | Tiered (threshold 2) | Interpreter |
+|---:|---:|---:|
+| 1 | 6,473 → 6,042 | 6,468 → 6,037 |
+| 5 | 15,352 → 13,207 | 15,348 → 13,202 |
+| 20 | 48,460 → 39,861 | 48,456 → 39,856 |
+
+The warm page went from 174.8M to 171.8M instructions (-1.8%).
+
+### Deferred-bodies cache
+
+Bodies stored by the previous build are not reused: the build is part of the
+`.tier0-bodies` stem. A shared cache directory held both builds' files after
+a warm run of each, and both outputs matched node.
+
+### What remains in fs_define_class_method_named
+
+Of `fs_define_class_method_named`'s page samples:
+
+- About a quarter is `offset_to_string`, which makes the method's `name`
+  string from a unit name.
+- About a third is shape work for the new prototype maps.
+
+Passing each name's UTF-16 length from the emitter, so that the string came
+from the literal cache without a search, left the page unchanged
+(171.74M against 171.76M). It also made the 20-method interpreter row worse
+(43.5k against 39.9k), because of the extra operand, so it was not kept.
