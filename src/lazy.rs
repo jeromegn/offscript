@@ -1130,6 +1130,23 @@ fn decode_contexts(bytes: &[u8], count: usize) -> Option<BodyContexts> {
 
 /// `encode`'s inverse, with each script's text from the script registry;
 /// None if the bytes are not a program's or a script is not registered.
+/// The script identities a descriptor record (`encode`) names, in order,
+/// without decoding the rest.
+pub(crate) fn script_identities(bytes: &[u8]) -> Option<Vec<(u64, u32)>> {
+    let magic = bytes.get(..8)?;
+    let at = if magic == COALESCED_MAGIC { 17 } else if magic == MAGIC || magic == TIERED_MAGIC { 16 } else { return None };
+    let count = u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?) as usize;
+    let mut identities = Vec::with_capacity(count.min(16));
+    let mut at = at + 4;
+    for _ in 0..count {
+        let hash = u64::from_le_bytes(bytes.get(at..at + 8)?.try_into().ok()?);
+        let units = u32::from_le_bytes(bytes.get(at + 8..at + 12)?.try_into().ok()?);
+        identities.push((hash, units));
+        at += 13;
+    }
+    Some(identities)
+}
+
 pub(crate) fn decode(bytes: &[u8]) -> Option<Program> {
     struct Reader<'a>(&'a [u8]);
     impl Reader<'_> {

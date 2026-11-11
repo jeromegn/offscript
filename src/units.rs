@@ -6042,12 +6042,13 @@ pub(crate) fn tier0_program_script(
     };
     let source = snapshot.as_ref().map_or(borrowed, LazyScriptSnapshot::source);
     let files = FileStore::open();
-    let stem = unit_tokens().map(|(_, current)| format!("unit-v{VERSION}{current}-independent-{}", sha256(&lazy_identity(Variant::Script, &[source], options, lazy).bytes())));
+    let source_key = lazy_identity(Variant::Script, &[source], options, lazy).bytes();
+    let stem = unit_tokens().map(|(_, current)| format!("unit-v{VERSION}{current}-independent-{}", sha256(&source_key)));
     let names = stem.as_ref().map(|stem| (format!("{stem}.wasm"), format!("{stem}.lazy-link")));
     let cached = match (&files, &names) {
-        (Some(files), Some((wasm, link))) => files.read(wasm, NATIVE_LIMIT).zip(files.read(link, LAZY_DESCRIPTOR_LIMIT))
-            .and_then(|(wasm, link)| {
-                let restore = || LazyScriptUnit::restore(wasm, &link, source).ok();
+        (Some(files), Some((wasm, link))) => files.read(wasm, NATIVE_LIMIT).zip(files.open_file(link, LAZY_DESCRIPTOR_LIMIT))
+            .and_then(|(wasm, (link, size))| {
+                let restore = || LazyScriptUnit::restore_file(wasm, link, size, source, source_key).ok();
                 if let Some(snapshot) = &snapshot { snapshot.with_source(restore) } else { restore() }
             }),
         _ => None,
@@ -6062,13 +6063,13 @@ pub(crate) fn tier0_program_script(
             // Keep tiny scripts' allocation/write order: their final record
             // costs less than adding a streaming buffer and another write.
             if unit.unit.data.len() < 64 << 10 {
-                if let Ok(metadata) = unit.link_metadata() {
+                if let Ok(metadata) = unit.link_metadata_for(source_key) {
                     if metadata.len() as u64 <= LAZY_DESCRIPTOR_LIMIT && files.write(wasm, &unit.unit.wasm).is_ok() {
                         let _ = files.write(link, &metadata);
                     }
                 }
             } else if files.write(wasm, &unit.unit.wasm).is_ok() {
-                let _ = files.write_with(link, |file| unit.write_link_metadata(file, LAZY_DESCRIPTOR_LIMIT));
+                let _ = files.write_with(link, |file| unit.write_link_metadata(file, LAZY_DESCRIPTOR_LIMIT, source_key));
             }
         }
         unit
