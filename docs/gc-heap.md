@@ -178,11 +178,25 @@ growth 33%, by initial size (instructions M / resident MiB):
 
 From 8 to 4 MiB, small programs hold half the heap for 0.4% to 3.4% more Zoo
 instructions and 3% to 9% on the allocation microbenchmarks; from 4 to 2 MiB
-another 2 MiB costs up to 9% (crypto) and 24% (objects). The defaults:
-`runtime_config()` 8 MiB (and the gate's `--gc-heap-mib 8`), the CLI's `run`
-and `repl` 4 MiB (2 MiB until the measurements in docs/memory.md showed the
-empty script's floor does not move and allocating programs hold exactly
-2 MiB more), `serve` 2 MiB per session. **For the browser host, which
+another 2 MiB costs up to 9% (crypto) and 24% (objects). The defaults, by
+entry point:
+
+- `runtime_config()`, the embedder-facing configuration: 8 MiB. The library
+  tests, `js_regressions` and the tier 0 corpus use it (they do not go
+  through the CLI), and the perf gate passes `--gc-heap-mib 8` explicitly.
+- The CLI's `run`: 16 MiB since 2026-11-11 (4 MiB before, 2 MiB before
+  that). With the generational collector's nursery at a quarter of the heap
+  (up to 4 MiB), the 4 MiB heap collected a warm page four times, once
+  fully; 16 MiB collects it once, for 9-14% fewer instructions on short runs
+  and 2-3% on long ones, and about 4 MiB more resident on a page, 7 MiB at
+  peak on app-objects, 3.5 MiB less on tooling-acorn
+  (docs/startup-faults.md).
+- The CLI's `repl`: 4 MiB (2 MiB until the measurements in docs/memory.md
+  showed the empty script's floor does not move and allocating programs hold
+  exactly 2 MiB more).
+- `serve`: 2 MiB per session.
+- The Bowser profile (`bowser_runtime_config`): 1 MiB, the embedder's own
+  choice. **For the browser host, which
 configures its own engine, 4 MiB with `configure_gc_heap` is the
 recommendation**, plus `Store::gc` and `reclaim_gc_heap_pages` when a page is
 idle (the HTTP server's idle reclaim): that returns the touched pages beyond
