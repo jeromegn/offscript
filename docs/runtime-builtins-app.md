@@ -1857,3 +1857,45 @@ that runs:
 - Iteration and spread rows were not reached.
 - proxy.set-trap and the other traps keep the descriptor-object invariant
   checks.
+
+## Start-up: what the runtime does before the first statement
+
+Attribution (round 1). Profiled with `perf record --call-graph fp` over 300
+runs of an empty script and 60 runs of the warm page (`run --tiered`), on
+main `586f8f60` with round 19.
+
+**Empty script:** 25.0M instructions per run.
+- `fs_runtime_start` is about 4.1M instructions and 1.76M cycles: about 17%
+  of instructions and 17% of user cycles (20% of the guest thread's).
+- Within that:
+  - Prelude JavaScript run at start (`init`): 80%.
+  - `install_globals`, which creates about 400 native functions eagerly:
+    19%.
+- The prelude's share by top-level function:
+
+  | Source | Share |
+  |---|---:|
+  | prepend.js | 17% |
+  | javascript.js | 16% |
+  | temporal.js | 15% |
+  | intl.js | 11% |
+  | collections.js | 9% |
+  | iterables.js | 7% |
+
+- At the first statement the GC heap holds 472 KiB. There are 924 shapes and
+  about 900 function objects.
+
+**Warm page:** runtime start-up is 1.7% of the page's instructions.
+
+**Sized and deferred:** lazy Temporal, lazy Intl and lazy intrinsic tables.
+Together they are under 1% of the warm page, at most about 0.4 ms per store.
+- Temporal and Intl are added to the script runtime by src/units.rs, which
+  another agent owns.
+- A runtime-only variant would wrap temporal.js in a function that the first
+  `Temporal` access runs.
+
+The page's larger items, in order:
+1. RegExp compile at construction (9.6%, from 33 `RegExp("…")` calls). Done
+   as start-up round 2; see docs/regexp-engine.md, "Lazy compilation of
+   constructed RegExps".
+2. Class method definition (about 8%).
