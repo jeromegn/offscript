@@ -223,9 +223,29 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
             "local.get $a0 ref.cast (ref $Number) struct.get $Number $value call $fs_date_local_offset call $new_number",
         ),
         (
+            "date_parse",
+            vec![T::Anyref],
+            "local.get $a0 call $fs_date_parse",
+        ),
+        (
+            "date_format",
+            vec![T::Anyref, T::Anyref],
+            "local.get $a0 ref.cast (ref $Number) struct.get $Number $value local.get $a1 ref.cast (ref $Number) struct.get $Number $value i32.trunc_sat_f64_s call $fs_date_format",
+        ),
+        (
+            "date_from_values",
+            vec![T::Anyref, T::Anyref],
+            "local.get $a0 ref.cast (ref $Number) struct.get $Number $value i32.trunc_sat_f64_s local.get $a1 call $fs_date_from_values call $new_number",
+        ),
+        (
             "date_utc_from_local",
             vec![T::Anyref],
             "local.get $a0 ref.cast (ref $Number) struct.get $Number $value call $fs_date_utc_from_local call $new_number",
+        ),
+        (
+            "is_set_iterator",
+            vec![T::Anyref],
+            "local.get $a0 ref.test (ref $Object) if local.get $a0 ref.cast (ref $Object) struct.get $Object $value ref.test (ref $CollectionIteratorRecord) if local.get $a0 ref.cast (ref $Object) struct.get $Object $value ref.cast (ref $CollectionIteratorRecord) struct.get $CollectionIteratorRecord $kind i32.const 2 i32.shr_u i32.const 1 i32.eq call $new_boolean return end end i32.const 0 call $new_boolean",
         ),
         (
             "uri_encode",

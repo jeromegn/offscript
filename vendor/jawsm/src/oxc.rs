@@ -1250,7 +1250,12 @@ impl WasmTranslator {
                 let code = self.oxc_end_resources(code, resources);
                 self.current_function().add_instructions(code);
             } else {
-                let parts = body.statements.iter().map(|s| self.oxc_statement(s)).collect();
+                // A leading run of `this.name = value` (oxc_field_run).
+                let (start, run) = if !f.arrow && f.suspension == 0 && !env.derived { field_run(&body.statements, f.params) } else { (0, 0) };
+                let mut parts: Vec<InstructionsList> = Vec::with_capacity(body.statements.len());
+                parts.extend(body.statements[..start].iter().map(|s| self.oxc_statement(s)));
+                if run > 0 { parts.push(self.oxc_field_run(&body.statements[start..start + run])); }
+                parts.extend(body.statements[start + run..].iter().map(|s| self.oxc_statement(s)));
                 let code = self.oxc_split_parts(parts);
                 self.current_function().add_instructions(code);
             }
@@ -2902,6 +2907,77 @@ impl WasmTranslator {
     }
     // Retain stack-neutral boundaries only in large, non-suspending regions.
     // Move the instruction vectors; never clone growing bodies or AST nodes.
+    /// A run of stores of pure values to distinct names of `this` at the start
+    /// of a function (`field_run`). Its unit globals cache the shape `this`
+    /// had before the run and after it, with the prototype chain's proof
+    /// (runtime `fs_ctor_proof`); while they hold, the run is one
+    /// `fs_ctor_install`. Otherwise the stores run one by one as before, and
+    /// the first such run records the cache (state 1) or gives up (-1).
+    /// The values have no effects and observe nothing, so evaluating them
+    /// before the stores, or twice, is not observable.
+    fn oxc_field_run(&mut self, statements: &[Statement<'_>]) -> InstructionsList {
+        use tarnik_ast::Global;
+        let n = self.field_runs;
+        self.field_runs += 1;
+        let global = |what: &str| format!("$fs_field_{what}_{}_{n}", self.tagged_template_namespace);
+        let (initial, after, prototype, epoch, state) = (global("initial"), global("final"), global("prototype"), global("epoch"), global("state"));
+        // State 1 counts down on each miss of the fast path: a run that sees
+        // other shapes stops building values it cannot install.
+        let misses = global("misses");
+        for (name, ty, init) in [
+            (&initial, WasmType::ref_null("$PropertyShape"), W::RefNull(WasmType::ref_null("$PropertyShape"))),
+            (&after, WasmType::ref_null("$PropertyShape"), W::RefNull(WasmType::ref_null("$PropertyShape"))),
+            (&prototype, WasmType::I32, W::i32_const(0)),
+            (&epoch, WasmType::I32, W::i32_const(0)),
+            (&state, WasmType::I32, W::i32_const(0)),
+            (&misses, WasmType::I32, W::i32_const(0)),
+        ] {
+            self.module.globals.insert(name.clone().into(), Global { name: name.clone().into(), ty, init: vec![init], mutable: true });
+        }
+        let before = self.current_function().add_local("$field_shape", WasmType::ref_null("$PropertyShape"));
+        let word = self.current_function().add_local("$field_word", WasmType::I32);
+        let label = format!("$fs_field_run_{n}");
+        let mut fast = vec![
+            W::local_get("$this"), W::global_get(&initial), W::global_get(&after),
+            W::global_get(&prototype), W::global_get(&epoch),
+        ];
+        for statement in statements {
+            let Statement::ExpressionStatement(s) = statement else { unreachable!() };
+            let Expression::AssignmentExpression(a) = &s.expression else { unreachable!() };
+            fast.extend(self.oxc_expression(&a.right));
+        }
+        fast.extend([
+            W::ArrayNewFixed("$PropertyValuesArray".into(), statements.len() as u16),
+            W::call("$fs_ctor_install"),
+            W::br_if(&label),
+            W::global_get(&misses), W::i32_const(1), W::I32Add, W::global_set(&misses),
+            W::global_get(&misses), W::i32_const(16), W::I32GtU,
+            W::r#if(vec![W::i32_const(-1), W::global_set(&state)], None),
+        ]);
+        let mut code = vec![
+            W::global_get(&state), W::i32_const(1), W::I32Eq, W::r#if(fast, None),
+            W::global_get(&state), W::I32Eqz,
+            W::r#if(vec![W::local_get("$this"), W::call("$fs_ctor_shape"), W::local_set(&before)],
+                Some(vec![W::RefNull(WasmType::ref_null("$PropertyShape")), W::local_set(&before)])),
+        ];
+        for statement in statements { code.extend(self.oxc_statement(statement)); }
+        code.extend([
+            W::global_get(&state), W::I32Eqz,
+            W::r#if(vec![
+                W::local_get("$this"), W::local_get(&before), W::i32_const(statements.len() as i32),
+                W::call("$fs_ctor_proof"), W::local_tee(&word),
+                W::r#if(vec![
+                    W::local_get(&before), W::global_set(&initial),
+                    W::local_get("$this"), W::call("$fs_ctor_shape"), W::global_set(&after),
+                    W::local_get(&word), W::global_set(&prototype),
+                    W::call("$fs_ctor_epoch"), W::global_set(&epoch),
+                    W::i32_const(1), W::global_set(&state),
+                ], Some(vec![W::i32_const(-1), W::global_set(&state)])),
+            ], None),
+        ]);
+        vec![W::block(&label, Signature::default(), code)]
+    }
+
     fn oxc_split_parts(&self, parts: Vec<InstructionsList>) -> InstructionsList {
         let split = parts.len() > 1 && self.can_split_expression_sequence()
             && parts.iter().map(|code| tarnik_ast::instruction_count(code)).sum::<usize>() >= crate::SPLIT_BODY_INSTRUCTIONS;
@@ -5423,4 +5499,49 @@ pub(super) fn initialize_island_bindings(cursor: &mut tarnik_ast::cursor::Instru
             cursor.exit_block();
         }
     }
+}
+
+/// The first run of `this.name = value;` statements in a function body's
+/// statement list (`oxc_field_run`), as (start, length): distinct names other
+/// than `__proto__`, and values that are parameters, literals, or `||`, `&&`,
+/// `??` and `?:` of those, so that no code runs between the stores. A run
+/// after other statements needs two stores. (0, 0) when there is none.
+fn field_run(statements: &[Statement<'_>], params: &FormalParameters<'_>) -> (usize, usize) {
+    let parameters: Vec<&str> = params.items.iter().filter_map(|item| match &item.pattern {
+        BindingPattern::BindingIdentifier(id) => Some(id.name.as_str()),
+        _ => None,
+    }).collect();
+    fn pure(e: &Expression<'_>, parameters: &[&str]) -> bool {
+        match e {
+            Expression::NumericLiteral(_) | Expression::StringLiteral(_) | Expression::BooleanLiteral(_)
+            | Expression::NullLiteral(_) => true,
+            Expression::Identifier(id) => parameters.contains(&id.name.as_str()),
+            Expression::ParenthesizedExpression(p) => pure(&p.expression, parameters),
+            Expression::LogicalExpression(l) => pure(&l.left, parameters) && pure(&l.right, parameters),
+            Expression::ConditionalExpression(c) => pure(&c.test, parameters) && pure(&c.consequent, parameters) && pure(&c.alternate, parameters),
+            Expression::UnaryExpression(u) => u.operator == U::UnaryNegation && matches!(u.argument, Expression::NumericLiteral(_)),
+            _ => false,
+        }
+    }
+    let store = |statement: &Statement<'_>, names: &[&str]| -> Option<String> {
+        let Statement::ExpressionStatement(s) = statement else { return None };
+        let Expression::AssignmentExpression(a) = &s.expression else { return None };
+        if a.operator != A::Assign { return None; }
+        let AssignmentTarget::StaticMemberExpression(member) = &a.left else { return None };
+        if !matches!(member.object, Expression::ThisExpression(_)) { return None; }
+        let name = member.property.name.as_str();
+        (name != "__proto__" && !names.contains(&name) && names.len() < 16 && pure(&a.right, &parameters)).then(|| name.to_owned())
+    };
+    let mut start = 0;
+    while start < statements.len() {
+        let mut names: Vec<String> = Vec::new();
+        while let Some(name) = statements.get(start + names.len()).and_then(|s| store(s, &names.iter().map(String::as_str).collect::<Vec<_>>())) {
+            names.push(name);
+        }
+        if names.len() >= 2 || (start == 0 && !names.is_empty()) {
+            return (start, names.len());
+        }
+        start += names.len().max(1);
+    }
+    (0, 0)
 }

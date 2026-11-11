@@ -1478,3 +1478,40 @@ fixed inside the runtime DSL:
 
 The ~100-instruction `fs_call_scalar0` dispatch (callee type checks, the
 code-table load and an indirect call) is also compiler-generated.
+
+## Round 14: small frequent built-ins and Date
+
+- Getters: `fs_call_getter` reads the intrinsic Map/Set `size` and
+  `Symbol.prototype.description` getters without calling them, when the
+  receiver is of their own kind. The typed-array `length` getter already
+  worked this way.
+- A Symbol's named reads look up Symbol.prototype's own properties directly
+  instead of the generic walk.
+- DataView and typed-array method reads use the per-site holder record that
+  primitives use (`fs_view_holder`):
+  - a DataView's holder is its direct prototype;
+  - a typed array's holder is %TypedArray%.prototype, valid while its kind
+    prototype's map provably lacks the name;
+  - neither applies to receivers with own named properties;
+  - a site whose name is a CanonicalNumericIndexString is never recorded.
+- `fs_binary_to_index` takes an integral Number in range directly.
+- BigInt64/BigUint64 `indexOf`/`lastIndexOf`/`includes` compare stored
+  words with the search's 64 bits when the BigInt fits the kind.
+- BigInt division by a one-limb divisor (below 2^24) uses short division.
+  Before, every BigInt division went bit by bit.
+- The Set methods step a Set's own values iterator in place when its `next`
+  is the intrinsic (`__es.is_set_iterator`). The spec's Gets of `keys` and
+  `next` still happen.
+- Date:
+  - Date.UTC and the Date constructor's field form convert and compute in
+    Wasm (`fs_date_from_values`). They keep the specification's
+    floating-point expressions, and `%` is computed exactly by `fs_f64_rem`.
+  - The string forms (toISOString, toUTCString, toString, toDateString,
+    toTimeString) format in Wasm (`fs_date_format`).
+  - Date.parse of the date-time string format parses in Wasm
+    (`fs_date_parse`). The legacy toString and toUTCString forms still take
+    the prelude.
+  - Implementation-defined inputs (four-digit fractions, a space separator,
+    out-of-range years) behave as before. They differ from V8.
+  - Not done: the setters, which still use the prelude's
+    `makeDateFromParts`, and toLocaleDateString, which goes through Intl.

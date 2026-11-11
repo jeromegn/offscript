@@ -87,6 +87,172 @@ fn buffer(function: &mut WatFunction) -> Vec<W> {
     vec![W::Identifier(crate::allocator::flat_body(&body))]
 }
 
+/// Natives that read any number of arguments (`push`, `Math.max`, ...). The
+/// scalar ABI gives them at most four values and the count; their scalar
+/// body reads those, and builds a vector of them only where the vector body
+/// passes its vector on (`variadic_body`).
+///
+/// `Array_push` is left out: its scalar body made tooling-acorn 0.7% slower
+/// (bisected; one-argument pushes take the `push` intrinsic either way).
+const VARIADIC: &[&str] = &[
+    "Array_unshift", "Array_splice", "Array_concat", "Array_toSpliced", "Array_of",
+    "Array_constructor", "Object_assign", "fs_js_math_max", "fs_js_math_min", "fs_js_math_hypot",
+    "String_concat", "String_fromCharCode", "String_fromCodePoint", "Function_bind",
+];
+/// Whether `name` (without `$`) is a variadic native with a scalar body.
+pub(crate) fn is_variadic(name: &str) -> bool {
+    VARIADIC.contains(&name)
+}
+
+const ARG_AT: &str = "$fs_scalar_arg_at";
+const ARG_OR_NULL: &str = "$fs_scalar_arg_or_null";
+const VECTOR: &str = "$fs_scalar_arguments";
+
+/// The scalar body of a variadic native: a copy of its vector body in which
+/// the argument vector's count and reads become the scalar parameters (a
+/// read at a computed index selects among them), and any other use, such as
+/// passing the vector to a helper, gets a fresh vector of the scalar values,
+/// as the shared fallback would have built. `None` when the body assigns the
+/// vector to a local (an alias whose writes the scalars would not see).
+fn variadic_body(function: &WatFunction, parameter: &str) -> Option<WatFunction> {
+    let mut scalar = function.clone();
+    scalar.name = format!("fs_scalar_body_{}", function.name).into();
+    change_params(&mut scalar);
+    let mut body = detach(&function.body.borrow());
+    variadic_reads(&mut body, parameter)?;
+    scalar.set_body(body);
+    Some(scalar)
+}
+
+/// A fresh vector of the scalar values. Each use gets its own: the natives
+/// never write into their vector or compare it, and building it once and
+/// keeping it in a local measured slower (`splice`, `concat`).
+fn fresh_vector() -> String {
+    let values: String = (0..WIDTH).map(|i| format!("local.get {} ", arg(i))).collect();
+    format!("{values}local.get {COUNT} call {VECTOR} ")
+}
+
+fn variadic_reads(list: &mut Vec<W>, parameter: &str) -> Option<()> {
+    let count = || W::local_get(COUNT);
+    let mut i = 0;
+    while i < list.len() {
+        match &mut list[i] {
+            W::Block { instructions, .. } | W::Loop { instructions, .. } => {
+                variadic_reads(&mut instructions.borrow_mut(), parameter)?;
+            }
+            W::If { then, r#else } => {
+                variadic_reads(&mut then.borrow_mut(), parameter)?;
+                if let Some(arm) = r#else { variadic_reads(&mut arm.borrow_mut(), parameter)?; }
+            }
+            W::Try { try_block, catches, catch_all } => {
+                variadic_reads(&mut try_block.borrow_mut(), parameter)?;
+                for (_, arm) in catches.iter_mut() { variadic_reads(&mut arm.borrow_mut(), parameter)?; }
+                if let Some(arm) = catch_all { variadic_reads(&mut arm.borrow_mut(), parameter)?; }
+            }
+            W::LocalSet(name) | W::LocalTee(name) if name == parameter => return None,
+            W::Identifier(text) if raw_tokens(text).any(|token| token == parameter) => {
+                let rewritten = variadic_raw(text, parameter)?;
+                list[i] = W::Identifier(rewritten);
+            }
+            W::LocalGet(name) if name == parameter => {
+                let following = &list[i + 1..];
+                let (end, code): (usize, Vec<W>) = match following {
+                    [W::ArrayLen, ..] => (i + 2, vec![count()]),
+                    [W::Call(name), ..] if name == "$first_argument_or_null" => (i + 2, vec![W::local_get(arg(0))]),
+                    [W::Call(name), ..] if name == "$second_argument_or_null" => (i + 2, vec![W::local_get(arg(1))]),
+                    [W::I32Const(index), W::Call(name), ..] if name == "$get_arguments_element" && (0..WIDTH as i32).contains(index) => {
+                        (i + 3, vec![W::local_get(arg(*index as usize))])
+                    }
+                    [index @ (W::LocalGet(_) | W::I32Const(_)), W::Call(name), ..] if name == "$get_arguments_element" => {
+                        let mut code = vec![index.clone()];
+                        code.extend(values());
+                        code.extend([count(), W::call(ARG_OR_NULL)]);
+                        (i + 3, code)
+                    }
+                    [index @ (W::LocalGet(_) | W::I32Const(_)), W::ArrayGet(name), ..] if name == "$JSArgs" => {
+                        let mut code = vec![index.clone()];
+                        code.extend(values());
+                        code.extend([count(), W::call(ARG_AT)]);
+                        (i + 3, code)
+                    }
+                    _ => {
+                        let mut code = values();
+                        code.extend([count(), W::call(VECTOR)]);
+                        (i + 1, code)
+                    }
+                };
+                let added = code.len();
+                list.splice(i..end, code);
+                i += added;
+                continue;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    Some(())
+}
+
+/// `variadic_reads` for a raw fragment (`fs_js_math_max`'s loop): the count,
+/// a read at a local index, else a fresh vector.
+fn variadic_raw(text: &str, parameter: &str) -> Option<String> {
+    let tokens: Vec<&str> = text.split_whitespace().collect();
+    let values: String = (0..WIDTH).map(|i| format!("local.get {} ", arg(i))).collect();
+    let mut out = String::with_capacity(text.len() + 64);
+    let mut i = 0;
+    while i < tokens.len() {
+        if tokens[i] == "local.get" && tokens.get(i + 1) == Some(&parameter) {
+            match &tokens[i + 2..] {
+                ["array.len", ..] => { out.push_str(&format!("local.get {COUNT} ")); i += 3; }
+                ["local.get", index, "array.get", "$JSArgs", ..] => {
+                    out.push_str(&format!("local.get {index} {values}local.get {COUNT} call {ARG_AT} "));
+                    i += 6;
+                }
+                _ => { out.push_str(&fresh_vector()); i += 2; }
+            }
+            continue;
+        }
+        if matches!(tokens[i], "local.set" | "local.tee") && tokens.get(i + 1) == Some(&parameter) {
+            return None;
+        }
+        out.push_str(tokens[i]);
+        out.push(' ');
+        i += 1;
+    }
+    Some(crate::allocator::flat_body(&out))
+}
+
+/// The helpers of variadic scalar bodies, in the runtime: the value at a
+/// computed index (a trap past the count, as `array.get` would), or null
+/// there (`get_arguments_element`), and a vector of the scalar values.
+fn variadic_helpers(module: &mut WatModule) {
+    for (name, missing) in [(ARG_AT, "unreachable"), (ARG_OR_NULL, "ref.null any return")] {
+        let mut function = WatFunction::new(name.trim_start_matches('$'));
+        function.add_param("$index", &T::I32);
+        scalar_params(&mut function);
+        function.add_result(T::Anyref);
+        function.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
+            "local.get $index local.get {COUNT} i32.ge_u if {missing} end
+             block $none block $a3 block $a2 block $a1 block $a0
+               local.get $index br_table $a0 $a1 $a2 $a3 $none
+             end local.get {a0} return
+             end local.get {a1} return
+             end local.get {a2} return
+             end local.get {a3} return
+             end ref.null any",
+            a0 = arg(0), a1 = arg(1), a2 = arg(2), a3 = arg(3)
+        ))));
+        module.add_function(function);
+    }
+    let mut vector = WatFunction::new(VECTOR.trim_start_matches('$'));
+    scalar_params(&mut vector);
+    vector.add_result(T::r#ref("$JSArgs"));
+    let mut body = buffer(&mut vector);
+    body.extend([W::local_get("$fs_scalar_buffer"), W::ref_cast(T::r#ref("$JSArgs"))]);
+    vector.set_body(body);
+    module.add_function(vector);
+}
+
 /// Declare the frontend call signature before async/hoisting passes need it.
 /// Its complete fallback keeps intermediate modules executable as well.
 pub(crate) fn install_stub(module: &mut WatModule) {
@@ -432,6 +598,18 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>, program: Option
             continue;
         }
         let Some(read_count) = eligible else {
+            // A variadic native keeps its vector body for every call through
+            // the vector ABI, and gets a scalar body for the scalar ABI
+            // (docs/runtime-builtins-app.md, round 13).
+            if base.is_none() && VARIADIC.contains(&name.trim_start_matches('$')) {
+                if let Some(scalar) = variadic_body(module.get_function(&name).unwrap(), &parameter) {
+                    let scalar_name = scalar.name.to_string();
+                    module.add_function(scalar);
+                    stats.eligible += 1;
+                    table.push(format!("${scalar_name}"));
+                    continue;
+                }
+            }
             stats.fallback += 1;
             table.push(FALLBACK.into());
             continue;
@@ -515,6 +693,7 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>, program: Option
         crate::wide_calls::lower(module, base, program)?;
         return Ok(stats);
     }
+    variadic_helpers(module);
     let mut fallback = WatFunction::new(FALLBACK.trim_start_matches('$'));
     fallback.add_param("$scope", &T::r#ref("$Scope"));
     fallback.add_param("$this", &T::Anyref);
