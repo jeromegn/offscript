@@ -1717,3 +1717,241 @@ What is left:
   element (a bounds check per load). A host search for i32 and i64 arrays
   would need a Wasmtime builtin, as `fs_units_index_of_u8` has.
 - sort-64 rows remain 3–5.7x (rounds 10 and 15).
+
+## Round 19: collections, reflection and Proxy
+
+Measured with the sweep's per-operation instructions. Main is `586f8f60`
+(main with round 18). The branch is at the round's last code commit. Every
+digest is unchanged.
+
+| Row | main | branch | jitless |
+| --- | ---: | ---: | ---: |
+| object.values | 4,926 | 877 | 1,631 |
+| set.union | 13,177 | 3,204 | 1,451 |
+| set.intersection | 11,470 | 3,068 | 1,614 |
+| set.difference | 12,179 | 3,410 | 1,811 |
+| object.entries | 5,445 | 1,530 | 3,808 |
+| proxy.new | 1,494 | 530 | 152 |
+| object.getOwnPropertyNames | 2,209 | 807 | 275 |
+| proxy.get-no-trap | 1,119 | 655 | 122 |
+| proxy.get-trap | 2,253 | 1,321 | 443 |
+| map.size | 321 | 258 | 23 |
+
+### Records that share a Wasm type
+
+Wasm GC canonicalizes structurally identical struct types, so `ref.test`
+cannot tell such records apart. These pairs in vendor/jawsm/src/wasm.rs have
+identical field layouts:
+
+- DataViewRecord and Uint8ArrayRecord. Round 18 fixed the misfiled method
+  sites; the code tells them apart by bit 8 of `length_tracking`.
+- DisposableStackRecord and ErrorStack. This was a real bug:
+  `Error.isError(new DisposableStack())` was true, and the DisposableStack
+  methods accepted Error objects (`dispose.call(new Error)` returned instead
+  of throwing). DisposableStackRecord now has a `brand` field.
+- AsyncFromSyncIteratorRecord and WrapForValidIteratorRecord. Each is tested
+  by `ref.test` on an Object's value. The async-from-sync record now has an
+  i64 `brand`, because an i32 would have made it a StringRope.
+- StaticString and BindingMetadata. BindingMetadata never reaches a
+  JavaScript value position.
+- RegexBuilder and Property. RegexBuilder is never type-tested.
+- Pollable and GeneratorResume. Neither is type-tested.
+- PropertyMap and Object. This pair is intended (docs/object-model.md).
+
+ProxyRecord and AsyncDisposableStackRecord already carried brands. A script
+that groups the struct definitions by field types lists the pairs (see the
+round-19 report).
+
+### Map and Set reads
+
+- Map, Set and WeakMap records (CollectionTable) do not share a type with
+  anything.
+- Their method sites are cached: src/lookups.rs's `fs_read_method_at` treats
+  slot objects like plain Objects. Its `fs_read_named_property_at` does not,
+  so `map.size` took the runtime miss path. Map.prototype is a watched chain
+  (depth 257), so the miss's depth-1 shortcut failed and the read went
+  through `fs_read_inherited_at` and `fs_call_getter`.
+- The miss path now reads a Map's or Set's inherited name through the site's
+  record (`fs_read_collection_at`, out of line) and answers the size getters
+  from the table. Result: 321 to 258.
+- The rest of the cost is the read entry and the miss function's frame. A
+  further gain needs src/lookups.rs to route CollectionTable receivers before
+  the miss.
+- src/lookups.rs replaces `fs_read_named_property_at`, `fs_read_method_at`
+  and `offset_to_string` wholesale. The DSL bodies of these functions in
+  wasm.rs are not what runs.
+
+### Set methods
+
+- union, intersection, difference, symmetricDifference, isSubsetOf,
+  isSupersetOf and isDisjointFrom are natives (`fs_set_method_direct`).
+  They are installed as `JAWSM.ArrayNativeMethod(100 + kind, general)`.
+- The direct case applies when the receiver is a Set and the argument is a
+  Set without own properties, whose prototype is the intrinsic Set.prototype.
+  That prototype's size accessor, has and keys must be the intrinsics, and so
+  must %SetIteratorPrototype%.next. These are checked on every call against
+  the stored values, without allocating a descriptor.
+- In that case GetSetRecord and the iteration run no user code, so the result
+  is computed on the tables. The specification's size branches keep its
+  result order.
+- Every other case runs the prelude algorithm unchanged.
+- The natives take their names from the prelude functions' unmaterialized
+  names, so the runtime adds no name strings. Name strings are data offsets,
+  and adding them moved object.for-in-inherited by +19% through
+  src/lookups.rs's offset-keyed caches.
+
+### Proxy
+
+- **Construction.** `new Proxy(...)` read `Proxy.prototype` on every
+  construction: Proxy has no such property, so the read walked to
+  Function.prototype. That read was also observable: a getter defined on
+  `Proxy.prototype` ran.
+  - The new site now treats the Proxy constructor as one whose prototype
+    never matters, since it discards the ordinary instance.
+- **Named reads.** These no longer turn the name into a string and back
+  (`fs_proxy_get_named`). A handler without a get trap is answered by its own
+  shape and %Object.prototype%'s, without the walk.
+- **Get-trap invariant check.** It reads a plain compact target's shape
+  attributes instead of building a descriptor object.
+- The fast handler read applies only to the get trap. For handlers that have
+  their trap, the extra own-slot test made has, set, apply and construct
+  traps 53 instructions slower.
+
+### Objects
+
+- For a plain Object whose compact shape holds only default-attribute data
+  properties under non-index names, Object.values and Object.entries copy
+  the shape's values directly. Getters and index keys take the general path.
+- Object.getOwnPropertyNames uses the shape's shared name list when every
+  property has default attributes.
+
+### Controls
+
+Instructions, N minus 0, median of 3, main `586f8f60` against the branch:
+
+| Workload | Change |
+| --- | ---: |
+| app-objects | +0.90% |
+| app-json | -0.17% |
+| app-functional | -0.32% |
+| tooling-prettier | +0.04% |
+| app-mapset | -0.15% |
+| app-proxy | -1.76% |
+
+The app-objects change comes from garbage-collection phase, not from code
+that runs:
+
+- app-objects uses no Set or Proxy.
+- With the branch, the run has one fewer minor collection and a peak live
+  size after collection of 5.07 MB instead of 4.80 MB.
+- Main plus 14 closures allocated at start-up, and no other change, gives
+  +0.69% with the same collection counts and the same 5.07 MB peak.
+- Main plus three unused names (the round-16 K=3 probe) gives -0.03%.
+
+### Not done
+
+- Map and Set construction (new-from-pairs 6,014 and new-from-array 6,089,
+  against 1,029 and 1,539 jitless) goes through the prelude constructors.
+  The table is already pre-sized, and the remaining cost is the JS
+  constructor call and the linear find in small tables.
+- Iteration and spread rows were not reached.
+- proxy.set-trap and the other traps keep the descriptor-object invariant
+  checks.
+
+## Start-up: what the runtime does before the first statement
+
+Attribution (round 1). Profiled with `perf record --call-graph fp` over 300
+runs of an empty script and 60 runs of the warm page (`run --tiered`), on
+main `586f8f60` with round 19.
+
+**Empty script:** 25.0M instructions per run.
+- `fs_runtime_start` is about 4.1M instructions and 1.76M cycles: about 17%
+  of instructions and 17% of user cycles (20% of the guest thread's).
+- Within that:
+  - Prelude JavaScript run at start (`init`): 80%.
+  - `install_globals`, which creates about 400 native functions eagerly:
+    19%.
+- The prelude's share by top-level function:
+
+  | Source | Share |
+  |---|---:|
+  | prepend.js | 17% |
+  | javascript.js | 16% |
+  | temporal.js | 15% |
+  | intl.js | 11% |
+  | collections.js | 9% |
+  | iterables.js | 7% |
+
+- At the first statement the GC heap holds 472 KiB. There are 924 shapes and
+  about 900 function objects.
+
+**Warm page:** runtime start-up is 1.7% of the page's instructions.
+
+**Sized and deferred:** lazy Temporal, lazy Intl and lazy intrinsic tables.
+Together they are under 1% of the warm page, at most about 0.4 ms per store.
+- Temporal and Intl are added to the script runtime by src/units.rs, which
+  another agent owns.
+- A runtime-only variant would wrap temporal.js in a function that the first
+  `Temporal` access runs.
+
+The page's larger items, in order:
+1. RegExp compile at construction (9.6%, from 33 `RegExp("…")` calls). Done
+   as start-up round 2; see docs/regexp-engine.md, "Lazy compilation of
+   constructed RegExps".
+2. Class method definition (about 8%).
+
+## Start-up round 3: class method definition
+
+Before this round, defining one method cost about 1,290 instructions native
+and 2,770 in the interpreter. `fs_define_class_method` did the following for
+each method:
+
+- turned the key string into a name with a hash lookup;
+- checked for a non-configurable existing property through
+  `get_own_property_str`, which looked the name up again and allocated a
+  property record from a compact map;
+- set the function name;
+- stored through `set_property_str`, which looked the name up a third time
+  before the compact map searched for its slot again.
+
+`fs_define_class_method_named`, which native code calls with an interned
+name, first turned that name into a string (`offset_to_string`) and then did
+all of the above.
+
+Now:
+
+- The key's name is looked up once (`fs_class_key_name`). The named variant
+  uses the compiler's name directly.
+- The redefinition check reads the target's map without making a record
+  (`fs_plain_own_flags`).
+- A method new to a compact map is appended with its shape transition and no
+  second lookup (`fs_compact_define_new`, split out of `fs_compact_define`).
+- Static methods (a Function target), Symbol keys and keys the program never
+  names take the previous general path.
+
+Instructions per class definition (one class expression with M methods,
+20,000 per run):
+
+| Methods | native | tiered (threshold 2) | interpreter (inf) |
+|---:|---:|---:|---:|
+| 1 | 5,584 → 5,020 | 6,934 → 6,523 | 6,929 → 6,518 |
+| 5 | 10,750 → 7,348 | 18,087 → 15,447 | 18,082 → 15,443 |
+| 20 | 30,145 → 16,022 | 59,713 → 48,719 | 59,709 → 48,714 |
+
+The warm page went from 223.5M to 221.2M instructions (-1.0%).
+
+On the page, `fs_define_class_method` remains 4.3% of samples. About a
+fifth of that is the key's name lookup: the page's names are the unit's, so
+it goes through `fs_find_unit_string`. The interpreter makes that lookup
+because the tier-0 class lowering (src/tier0/direct_eval.rs `class_key`)
+does three things for a non-computed identifier key:
+
+- pushes a string constant;
+- applies `Op::PropertyKey`, which turns a StaticString into a String
+  through ToPrimitive and ToString;
+- calls `fs_define_class_method`.
+
+Emitting the interned name and calling `fs_define_class_method_named`, as
+native code does, would remove the lookup, the conversion and the string
+constant. That is the compiler agent's code. The rest is shape transitions
+for new prototype maps and interpreter dispatch per method.

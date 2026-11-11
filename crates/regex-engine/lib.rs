@@ -103,7 +103,27 @@ struct Entry {
     size: usize,
 }
 
+/// A pattern that `fs_regex_validate` parsed: its parse tree, to finish
+/// compiling (optimize and emit) on the first `fs_regex_compile` without
+/// parsing again; afterwards the entry only records that the pattern is
+/// valid. The tree's type is private to regress, so the entry keeps the
+/// finishing step as a closure.
+struct Parsed {
+    hash: u32,
+    flags: u32,
+    pattern: Box<[u16]>,
+    finish: Option<Box<dyn FnOnce() -> Regex>>,
+    /// The program's handle once compiled (0 before).
+    compiled: u64,
+    used: u64,
+}
+
+/// Validated patterns kept: a page's dynamic constructions, and the
+/// repeated `new RegExp(p)` of one pattern, validate once.
+const PARSED_SLOTS: usize = 32;
+
 struct State {
+    parsed: Vec<Option<Parsed>>,
     input: Vec<u16>,
     /// Four subject buffers, so that matches can alternate between long
     /// subjects (a tokenizer's source text) and short ones without copying
@@ -144,6 +164,7 @@ fn create_state() -> &'static mut State {
     let state = unsafe { &mut *STATE.0.get() };
     regress::set_backtrack_limit(DEFAULT_BACKTRACK_LIMIT);
     state.get_or_insert_with(|| State {
+        parsed: (0..PARSED_SLOTS).map(|_| None).collect(),
         input: Vec::new(),
         subjects: [const { Vec::new() }; SUBJECT_BUFFERS],
         output: Vec::new(),
@@ -266,6 +287,95 @@ fn oldest(slots: &[Option<Entry>]) -> Option<usize> {
     found.map(|(index, _)| index)
 }
 
+fn parse_options(flags: u32) -> Flags {
+    Flags {
+        icase: flags & FLAG_IGNORE_CASE != 0,
+        multiline: flags & FLAG_MULTILINE != 0,
+        dot_all: flags & FLAG_DOT_ALL != 0,
+        unicode: flags & FLAG_UNICODE != 0,
+        unicode_sets: flags & FLAG_UNICODE_SETS != 0,
+        no_opt: false,
+    }
+}
+
+/// Without u or v, a pattern is a sequence of code units; surrogate pairs
+/// form one character only in Unicode mode. One iterator type keeps a
+/// single instance of the generic parser in the module.
+fn code_points(pattern: &[u16], flags: u32) -> Vec<u32> {
+    if flags & (FLAG_UNICODE | FLAG_UNICODE_SETS) != 0 {
+        char::decode_utf16(pattern.iter().copied())
+            .map(|unit| unit.map_or_else(|lone| u32::from(lone.unpaired_surrogate()), u32::from))
+            .collect()
+    } else {
+        pattern.iter().map(|&unit| u32::from(unit)).collect()
+    }
+}
+
+/// Check the pattern in the input buffer without compiling it: the parse
+/// that `fs_regex_compile` starts with, whose errors are the only ones it
+/// reports. Returns the handle of the pattern's program when it is already
+/// compiled (as `fs_regex_compile` would), -1 for a valid pattern not yet
+/// compiled, or 0 with the same SyntaxError message in the output buffer.
+/// The runtime compiles a validated pattern on its first run (lazy RegExp
+/// compilation, docs/regexp-engine.md).
+#[unsafe(no_mangle)]
+pub extern "C" fn fs_regex_validate(units: u32, flags: u32) -> i64 {
+    let state = state();
+    let pattern = &state.input[..units as usize];
+    let hash = pattern_hash(pattern, flags);
+    state.clock += 1;
+    let clock = state.clock;
+    // Only the few validated patterns are searched: a scan of the program
+    // cache's 1024 slots would cost a new pattern as much as its parse.
+    let mut known = None;
+    for entry in state.parsed.iter_mut().flatten() {
+        if entry.hash == hash && entry.flags == flags && *entry.pattern == *pattern {
+            entry.used = clock;
+            known = Some(entry.compiled);
+            break;
+        }
+    }
+    if let Some(compiled) = known {
+        // Its program, while the cache still holds it; else compile again
+        // on first use.
+        if compiled != 0 && lookup(state, compiled as i64).is_some() {
+            return compiled as i64;
+        }
+        return -1;
+    }
+    let points = code_points(pattern, flags);
+    let options = parse_options(flags);
+    match regress::backends::try_parse(points.iter().copied(), options) {
+        Ok(mut tree) => {
+            let finish: Box<dyn FnOnce() -> Regex> = Box::new(move || {
+                if !options.no_opt {
+                    regress::backends::optimize(&mut tree);
+                }
+                Regex::from(regress::backends::emit(&tree))
+            });
+            let slot = match state.parsed.iter().position(Option::is_none) {
+                Some(slot) => slot,
+                None => {
+                    let mut oldest = 0;
+                    for (index, entry) in state.parsed.iter().enumerate() {
+                        if entry.as_ref().map_or(0, |e| e.used) < state.parsed[oldest].as_ref().map_or(0, |e| e.used) {
+                            oldest = index;
+                        }
+                    }
+                    oldest
+                }
+            };
+            let pattern = pattern.into();
+            state.parsed[slot] = Some(Parsed { hash, flags, pattern, finish: Some(finish), compiled: 0, used: clock });
+            -1
+        }
+        Err(error) => {
+            write_output(&mut state.output, &format!("Invalid regular expression: {error}"));
+            0
+        }
+    }
+}
+
 /// Compile the pattern in the input buffer. Returns a positive handle, or 0
 /// with the SyntaxError message in the output buffer.
 #[unsafe(no_mangle)]
@@ -281,26 +391,25 @@ pub extern "C" fn fs_regex_compile(units: u32, flags: u32) -> i64 {
             return entry.id as i64;
         }
     }
-    let unicode = flags & (FLAG_UNICODE | FLAG_UNICODE_SETS) != 0;
-    let options = Flags {
-        icase: flags & FLAG_IGNORE_CASE != 0,
-        multiline: flags & FLAG_MULTILINE != 0,
-        dot_all: flags & FLAG_DOT_ALL != 0,
-        unicode: flags & FLAG_UNICODE != 0,
-        unicode_sets: flags & FLAG_UNICODE_SETS != 0,
-        no_opt: false,
+    // A validated pattern's parse tree, if it is still kept.
+    let mut finish = None;
+    let mut parsed_slot = None;
+    for (index, entry) in state.parsed.iter_mut().enumerate() {
+        if let Some(entry) = entry {
+            if entry.hash == hash && entry.flags == flags && *entry.pattern == *pattern {
+                finish = entry.finish.take();
+                parsed_slot = Some(index);
+                break;
+            }
+        }
+    }
+    let compiled = match finish {
+        Some(finish) => Ok(finish()),
+        None => {
+            let points = code_points(pattern, flags);
+            Regex::from_unicode(points.iter().copied(), parse_options(flags))
+        }
     };
-    // Without u or v, a pattern is a sequence of code units; surrogate pairs
-    // form one character only in Unicode mode. One iterator type keeps a
-    // single instance of the generic parser in the module.
-    let points: Vec<u32> = if unicode {
-        char::decode_utf16(pattern.iter().copied())
-            .map(|unit| unit.map_or_else(|lone| u32::from(lone.unpaired_surrogate()), u32::from))
-            .collect()
-    } else {
-        pattern.iter().map(|&unit| u32::from(unit)).collect()
-    };
-    let compiled = Regex::from_unicode(points.iter().copied(), options);
     let regex = match compiled {
         Ok(regex) => regex,
         Err(error) => {
@@ -328,6 +437,11 @@ pub extern "C" fn fs_regex_compile(units: u32, flags: u32) -> i64 {
     let pattern = pattern.into();
     state.bytes += size;
     state.slots[slot] = Some(Entry { id, hash, flags, pattern, regex, used: clock, size });
+    if let Some(index) = parsed_slot {
+        if let Some(entry) = &mut state.parsed[index] {
+            entry.compiled = id;
+        }
+    }
     id as i64
 }
 

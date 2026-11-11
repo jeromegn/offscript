@@ -183,6 +183,66 @@ mod tests {
         std::fs::remove_file(path).unwrap();
     }
 
+    /// Handler order: an embedder handler installed before Wasmtime's still
+    /// gets every SIGBUS that is not a mapped range's (here, a file mapping
+    /// of its own), and a mapped range's fault never reaches it. Run in a
+    /// child process, since the expected outcome is the embedder's handler
+    /// ending the process.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn placed_data_sigbus_chains_to_an_earlier_handler() {
+        const NAME: &str = "placed_data::tests::placed_data_sigbus_chains_to_an_earlier_handler";
+        if std::env::var_os("FERROSCRIPT_SIGBUS_CHILD").is_some() {
+            sigbus_child();
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", NAME, "--nocapture", "--test-threads=1"])
+            .env("FERROSCRIPT_SIGBUS_CHILD", "1").env_remove("FERROSCRIPT_MAP_PLACED_DATA")
+            .output().unwrap();
+        assert_eq!(output.status.code(), Some(42), "{}", String::from_utf8_lossy(&output.stderr));
+        assert!(String::from_utf8_lossy(&output.stdout).contains("mapped range survived"));
+    }
+
+    #[cfg(target_os = "linux")]
+    fn sigbus_child() -> ! {
+        extern "C" fn embedder(_: libc::c_int, _: *mut libc::siginfo_t, _: *mut libc::c_void) {
+            // SAFETY: async-signal-safe.
+            unsafe { libc::_exit(42) }
+        }
+        // SAFETY: installs a SA_SIGINFO handler before any Wasmtime engine.
+        unsafe {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            action.sa_sigaction = embedder as usize;
+            action.sa_flags = libc::SA_SIGINFO;
+            libc::sigemptyset(&mut action.sa_mask);
+            assert_eq!(libc::sigaction(libc::SIGBUS, &action, std::ptr::null_mut()), 0);
+        }
+        set_default(true);
+        let data = vec![0x33_u8; 128 << 10];
+        let (path, file) = file("chain", 4096, &data);
+        let (mut store, memory, load) = fixture();
+        memory.grow(&mut store, 4).unwrap();
+        let placement = unsafe { place(&mut store, memory, 65536, &file, 4096, data.len()) }.unwrap();
+        assert!(matches!(placement, Placement::Mapped { .. }));
+        std::fs::OpenOptions::new().write(true).open(&path).unwrap().set_len(4096).unwrap();
+        assert_eq!(load.call(&mut store, 65536 + 64 * 1024).unwrap(), 0);
+        assert!(intact(&mut store, memory).is_err());
+        println!("mapped range survived");
+        std::fs::remove_file(&path).unwrap();
+        // A file mapping Wasmtime knows nothing about: its SIGBUS is the
+        // embedder's.
+        // SAFETY: maps the (now one-page) file for two pages and reads the
+        // second, which lies beyond its end.
+        unsafe {
+            let fd = std::os::fd::AsRawFd::as_raw_fd(&file);
+            let other = libc::mmap(std::ptr::null_mut(), 8192, libc::PROT_READ, libc::MAP_PRIVATE, fd, 0);
+            assert_ne!(other, libc::MAP_FAILED);
+            let _ = std::ptr::read_volatile(other.cast::<u8>().add(4096));
+        }
+        // SAFETY: async-signal-safe exit with a distinct status.
+        unsafe { libc::_exit(1) }
+    }
+
     /// A cache file truncated while mapped: the host and the guest read
     /// zeros instead of crashing, and `intact` fails.
     #[test]

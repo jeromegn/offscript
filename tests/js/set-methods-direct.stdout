@@ -1,0 +1,85 @@
+union 0: Set{1,2,3,4,5,6} true
+intersection 0: Set{3,4} true
+difference 0: Set{1,2} true
+symmetricDifference 0: Set{1,2,5,6} true
+isSubsetOf 0: false
+isSupersetOf 0: false
+isDisjointFrom 0: false
+union 1: Set{1,2,0,-1} true
+intersection 1: Set{1,2} true
+difference 1: Set{} true
+symmetricDifference 1: Set{0,-1} true
+isSubsetOf 1: true
+isSupersetOf 1: false
+isDisjointFrom 1: false
+union 2: Set{5,4,3,2,1} true
+intersection 2: Set{1,3} true
+difference 2: Set{5,4,2} true
+symmetricDifference 2: Set{5,4,2} true
+isSubsetOf 2: false
+isSupersetOf 2: true
+isDisjointFrom 2: false
+union 3: Set{1} true
+intersection 3: Set{} true
+difference 3: Set{} true
+symmetricDifference 3: Set{1} true
+isSubsetOf 3: true
+isSupersetOf 3: false
+isDisjointFrom 3: true
+union 4: Set{1} true
+intersection 4: Set{} true
+difference 4: Set{1} true
+symmetricDifference 4: Set{1} true
+isSubsetOf 4: false
+isSupersetOf 4: true
+isDisjointFrom 4: true
+union 5: Set{NaN,0,a,b,c} true
+intersection 5: Set{NaN,0,b} true
+difference 5: Set{a} true
+symmetricDifference 5: Set{a,c} true
+isSubsetOf 5: false
+isSupersetOf 5: false
+isDisjointFrom 5: false
+union 6: Set{1,2,3} true
+intersection 6: Set{1,2,3} true
+difference 6: Set{} true
+symmetricDifference 6: Set{} true
+isSubsetOf 6: true
+isSupersetOf 6: true
+isDisjointFrom 6: false
+union 7: Set{3,1,2,4} true
+intersection 7: Set{3,1,2} true
+difference 7: Set{} true
+symmetricDifference 7: Set{4} true
+isSubsetOf 7: true
+isSupersetOf 7: false
+isDisjointFrom 7: false
+union self: Set{1,2,3} true
+intersection self: Set{1,2,3} true
+difference self: Set{} true
+symmetricDifference self: Set{} true
+isSubsetOf self: true
+isSupersetOf self: true
+isDisjointFrom self: false
+big union: 40
+big intersection: Set{[object Object],7,k8} true
+big difference: Set{k0,1} true
+union set-like: Set{5,0,1} true
+log: size,has,keys,next,next,next
+isSubsetOf set-like: true
+log: size,has,keys
+bad size: TypeError
+negative size: RangeError
+no has: TypeError
+not object: TypeError
+array receiver: TypeError
+map argument: Set{1} true
+own has: Set{2,3} true
+subclass argument: Set{1,2,3} true
+subclass receiver: true
+patched keys: Set{1,2} true
+log: patched keys
+patched next: Set{10,200} true
+patched size: false
+restored size: false
+names: union/1 intersection/1 difference/1 symmetricDifference/1 isSubsetOf/1 isSupersetOf/1 isDisjointFrom/1

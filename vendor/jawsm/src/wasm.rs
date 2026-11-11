@@ -230,6 +230,10 @@ pub fn generate_module() -> WatModule {
         struct DisposableStackRecord {
             disposed: mut i32,
             resources: mut anyref,
+            // Wasm GC canonicalizes structurally identical structs: without
+            // this field the record is an ErrorStack to ref.test, so
+            // Error.isError and the DisposableStack methods confused the two.
+            brand: i32,
         }
         struct AsyncDisposableStackRecord {
             disposed: mut i32,
@@ -621,6 +625,34 @@ pub fn generate_module() -> WatModule {
             length: i32,
             sentinel: anyref,
         }
+        // The data of a buffer over memory that another module owns, such as
+        // a WebAssembly.Memory in a browser (docs/typedarray-storage.md):
+        // `length` bytes that only these functions reach. The embedding host
+        // supplies them (embedding::ExternalMemory); a program cannot make
+        // one. Offsets are within the memory, addresses within the runtime's
+        // own linear memory. Only the general storage helpers know this
+        // kind, so the element fast paths of the other kinds do not test it.
+        type ExternalLoad = fn(i32, i32) -> i64;
+        type ExternalStore = fn(i32, i32, i64);
+        type ExternalRange = fn(i32, i32, i32);
+        type ExternalArray = fn(ArrayBufferBytes, i32, i32, i32);
+        struct ExternalBytes {
+            length: i32,
+            // The little-endian bits of a 1-, 2-, 4- or 8-byte element.
+            load: ExternalLoad,
+            store: ExternalStore,
+            // (address, offset, count): to the runtime's memory, and
+            // (offset, address, count): from it.
+            copy_out: ExternalRange,
+            copy_in: ExternalRange,
+            // (target offset, source offset, count), as memmove, and
+            // (offset, byte, count).
+            shift: ExternalRange,
+            fill: ExternalRange,
+            // (bytes, index, offset, count): to a GC byte array, and from one.
+            read: ExternalArray,
+            write: ExternalArray,
+        }
         // Wasm GC canonicalizes structurally identical types. Bit 3 of the
         // shared flags field distinguishes DataView from byte-array records
         // without increasing either view's allocation size.
@@ -862,6 +894,10 @@ pub fn generate_module() -> WatModule {
         struct AsyncFromSyncIteratorRecord {
             iterator: anyref,
             next: anyref,
+            // Distinct from WrapForValidIteratorRecord's identical layout
+            // (Wasm GC canonicalizes structurally identical structs); an i32
+            // would make it a StringRope.
+            brand: i64,
         }
 
         struct GeneratorResume {
@@ -1222,6 +1258,11 @@ pub fn generate_module() -> WatModule {
         static mut fs_typedarray_length_getter: Nullable<Function> = null;
         // The intrinsic Map and Set size getters (fs_call_getter).
         static mut fs_map_size_getter: Nullable<Function> = null;
+        // The intrinsic Set.prototype and its has and values (= keys), for
+        // the Set methods' direct case (fs_set_like_direct).
+        static mut fs_set_prototype: Nullable<Object> = null;
+        static mut fs_set_has_function: Nullable<Function> = null;
+        static mut fs_set_values_function: Nullable<Function> = null;
         static mut fs_set_size_getter: Nullable<Function> = null;
         static mut fs_symbol_description_getter: Nullable<Function> = null;
         // The name of the typed-array method read in progress (fs_view_holder).
@@ -1443,6 +1484,17 @@ pub fn generate_module() -> WatModule {
             site.fast = null;
             site.map = null;
             site.record = null;
+            // The Proxy constructor makes its result without
+            // OrdinaryCreateFromConstructor: it never reads its own
+            // "prototype" (it has none) and discards the instance, so the
+            // site's fast case may give any prototype.
+            if !ref_test!(fs_proxy_constructor, null) {
+                if constructor == (fs_proxy_constructor as Function) {
+                    site.prototype = global_object_prototype;
+                    site.fast = constructor;
+                    return;
+                }
+            }
             if fs_realm_count != 0 || constructor.builtin & 16 != 0 { return; }
             let map: PropertyMap = fs_function_properties(constructor);
             // This cache keeps a live descriptor, unlike ordinary named reads.
@@ -4897,6 +4949,7 @@ pub fn generate_module() -> WatModule {
         // `kind`, which calls `generic`, the complete algorithm, for everything else.
         fn JAWSM_ArrayNativeMethod(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             let kind: i32 = (first_argument_or_null(arguments) as Number).value as i32;
+            if kind >= 100 { return fs_set_native_method(kind - 100, second_argument_or_null(arguments)); }
             let closure: Scope = new_scope(null);
             closure.entries = [second_argument_or_null(arguments); 1];
             if kind == 0 { return fs_named_builtin(new_function(closure, Array_push, null), data!("push"), 1); }
@@ -7811,7 +7864,55 @@ pub fn generate_module() -> WatModule {
             return fs_object_values_or_entries(ToObject(first_argument_or_null(arguments)), 1);
         }
 
+        // A plain Object whose compact shape holds only default-attribute
+        // data properties (attributes null: writable, enumerable,
+        // configurable) under names that are not array indices: its own
+        // string keys, in slot order, are exactly its enumerable names in
+        // property order, and reading them runs no user code. Its map then,
+        // or null.
+        fn fs_plain_data_map(target: anyref) -> Nullable<PropertyMap> {
+            if !ref_test!(target, Object) { return null; }
+            let object: Object = target as Object;
+            if !ref_test!(object.value, null) { return null; }
+            let map: PropertyMap = object;
+            let maybe_shape: Nullable<PropertyShape> = map.shape;
+            if ref_test!(maybe_shape, null) { return null; }
+            let shape: PropertyShape = maybe_shape as PropertyShape;
+            if !ref_test!(shape.attributes, null) || map.size != (shape.count & 127) { return null; }
+            let keys: I32Array = shape.keys;
+            let i: i32 = 0;
+            while i < map.size {
+                let key: i32 = keys[i];
+                if key <= 0 { return null; }
+                if !fs_name_not_array_index(key) { return null; }
+                i += 1;
+            }
+            return map;
+        }
         fn fs_object_values_or_entries(target: anyref, entries: i32) -> anyref {
+            let plain: Nullable<PropertyMap> = fs_plain_data_map(target);
+            if !ref_test!(plain, null) {
+                let map: PropertyMap = plain as PropertyMap;
+                let count_direct: i32 = map.size;
+                let values: PropertyValuesArray = map.values;
+                let direct: Array = create_array(count_direct);
+                let direct_data: AnyrefArray = fs_array_cells(direct);
+                if entries == 0 {
+                    if count_direct > 0 { array_copy(AnyrefArray, PropertyValuesArray, direct_data, 0, values, 0, count_direct); }
+                    return direct;
+                }
+                let names: StringArray = fs_own_enumerable_names_shared(target);
+                let k: i32 = 0;
+                while k < count_direct {
+                    let pair_direct: Array = create_array(2);
+                    let pair_cells: AnyrefArray = fs_array_cells(pair_direct);
+                    pair_cells[0] = names[k];
+                    pair_cells[1] = values[k];
+                    direct_data[k] = pair_direct;
+                    k += 1;
+                }
+                return direct;
+            }
             // Keep every own string key in the snapshot, including currently
             // non-enumerable keys: an earlier getter may make one enumerable.
             let keys: StringArray = get_own_property_names(target);
@@ -8189,7 +8290,7 @@ pub fn generate_module() -> WatModule {
             fs_require_call(meta);
             // Unlike Object.keys, this includes non-enumerable own string keys.
             let target: anyref = ToObject(first_argument_or_null(arguments));
-            let strings: StringArray = get_own_property_names(target);
+            let strings: StringArray = fs_empty_string_array_or_names(target);
             let result: Array = create_array(len!(strings));
             let result_array: AnyrefArray = fs_array_cells(result);
             let length: i32 = len!(strings);
@@ -8200,6 +8301,23 @@ pub fn generate_module() -> WatModule {
             }
 
             return result;
+        }
+
+        // get_own_property_names, from the shape's shared name list when
+        // every own property has default attributes (so every one is
+        // enumerable and the lists agree).
+        fn fs_empty_string_array_or_names(target: anyref) -> StringArray {
+            if ref_test!(target, Object) {
+                let object: Object = target as Object;
+                if ref_test!(object.value, null) {
+                    let map: PropertyMap = object;
+                    let maybe_shape: Nullable<PropertyShape> = map.shape;
+                    if !ref_test!(maybe_shape, null) {
+                        if ref_test!((maybe_shape as PropertyShape).attributes, null) { return fs_own_enumerable_names_shared(target); }
+                    }
+                }
+            }
+            return get_own_property_names(target);
         }
 
         fn Object_getOwnPropertySymbols(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
@@ -9042,6 +9160,36 @@ pub fn generate_module() -> WatModule {
             if ref_test!(method, Function) { return method as Function; }
             throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Proxy trap is not callable")));
         }
+        // fs_proxy_get_method for the get trap, which handlers often lack
+        // (a `{}` handler): the lookup answers a missing trap without the
+        // walk (fs_proxy_handler_read).
+        fn fs_proxy_get_trap(handler: anyref) -> Nullable<Function> {
+            let method: anyref = fs_proxy_handler_read(handler, data!("get"));
+            if is_null_or_undefined(method) { return null; }
+            if ref_test!(method, Function) { return method as Function; }
+            throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Proxy trap is not callable")));
+        }
+
+        // Get(handler, name) for a trap: a plain compact handler's own
+        // property, or, when it has none and inherits directly from
+        // %Object.prototype% without that name there either, undefined;
+        // otherwise the general read.
+        fn fs_proxy_handler_read(handler: anyref, name: i32) -> anyref {
+            let slot: i32 = fs_plain_own_slot(handler, name);
+            if slot >= 0 { return fs_compact_value(handler as Object, slot, handler); }
+            if slot == -1 && !ref_test!(global_object_prototype, null) {
+                let parent: anyref = (handler as Object).own_prototype;
+                if ref_test!(parent, Object) {
+                    if (parent as Object) == (global_object_prototype as Object) {
+                        let inherited: anyref = fs_own_stored(parent as Object, name);
+                        if ref_test!(inherited, Number) {
+                            if (inherited as Number) == fs_inherited_miss { return null; }
+                        }
+                    }
+                }
+            }
+            return get_property_value(handler, name);
+        }
 
         fn fs_proxy_target_own_descriptor(target: anyref, key: anyref) -> anyref {
             // Central descriptor dispatch preserves nested proxy traps and
@@ -9054,15 +9202,65 @@ pub fn generate_module() -> WatModule {
             return fs_proxy_get_with_record(record, key, receiver);
         }
 
+        // The plain compact Object `target`'s own slot for the interned
+        // `name`, -1 when it has none, or -2 when `target` is not such an
+        // Object (its own properties are then found the general way).
+        fn fs_plain_own_slot(target: anyref, name: i32) -> i32 {
+            if !ref_test!(target, Object) { return -2; }
+            let object: Object = target as Object;
+            if !ref_test!(object.value, null) { return -2; }
+            let map: PropertyMap = object;
+            if ref_test!(map.shape, null) { return -2; }
+            return fs_compact_slot(map, name);
+        }
+        // [[Get]] of a Proxy for an interned (non-index) name: as
+        // fs_proxy_get_with_record, without turning the name into a string
+        // and back when the target is a plain compact Object.
+        fn fs_proxy_get_named(record: ProxyRecord, name: i32, receiver: anyref) -> anyref {
+            fs_proxy_require_active(record);
+            let target: anyref = record.target;
+            let handler: anyref = record.handler;
+            let trap: Nullable<Function> = fs_proxy_get_trap(handler);
+            if ref_test!(trap, null) {
+                let slot: i32 = fs_plain_own_slot(target, name);
+                if slot >= 0 { return fs_compact_value(target as Object, slot, receiver); }
+                if slot == -1 {
+                    // Not own: the target's prototype chain, with the proxy
+                    // as receiver.
+                    let parent: anyref = (target as Object).own_prototype;
+                    if ref_test!(parent, null) { return null; }
+                    return fs_reflect_get(parent, fs_name_text(name), receiver);
+                }
+                return fs_reflect_get(target, fs_name_text(name), receiver);
+            }
+            return fs_proxy_get_trapped(record, trap as Function, fs_name_text(name), name, receiver);
+        }
         fn fs_proxy_get_with_record(record: ProxyRecord, key: anyref, receiver: anyref) -> anyref {
             fs_proxy_require_active(record);
             let target: anyref = record.target;
             let handler: anyref = record.handler;
-            let trap: Nullable<Function> = fs_proxy_get_method(handler, data!("get"));
+            let trap: Nullable<Function> = fs_proxy_get_trap(handler);
             if ref_test!(trap, null) {
                 return fs_reflect_get(target, key, receiver);
             }
-            let result: anyref = call_function(trap as Function, handler, create_arguments_3(target, key, receiver), null);
+            return fs_proxy_get_trapped(record, trap as Function, key, 0, receiver);
+        }
+        // The get trap's call and its invariant checks. `name` is the key's
+        // interned name, or 0 when unknown. A plain compact target whose own
+        // property is configurable (or absent) imposes no invariant, which
+        // the shape answers without a descriptor object.
+        fn fs_proxy_get_trapped(record: ProxyRecord, trap: Function, key: anyref, name: i32, receiver: anyref) -> anyref {
+            let target: anyref = record.target;
+            let handler: anyref = record.handler;
+            let result: anyref = call_function(trap, handler, create_arguments_3(target, key, receiver), null);
+            if name > 0 {
+                let own_slot: i32 = fs_plain_own_slot(target, name);
+                if own_slot == -1 { return result; }
+                if own_slot >= 0 {
+                    let own_map: PropertyMap = target as Object;
+                    if (fs_shape_flags(own_map.shape as PropertyShape, own_slot) & PROPERTY_CONFIGURABLE) != 0 { return result; }
+                }
+            }
             let target_descriptor: anyref = fs_proxy_target_own_descriptor(target, key);
             if is_null_or_undefined(target_descriptor) { return result; }
             let configurable: i32 = is_true(ToBoolean(get_property_value(target_descriptor, data!("configurable"))));
@@ -10108,7 +10306,7 @@ pub fn generate_module() -> WatModule {
                 let next: anyref = get_property_value(sync_iterator, data!("next"));
                 let wrapper: Object = create_object();
                 wrapper.own_prototype = fs_async_from_sync_prototype;
-                wrapper.value = AsyncFromSyncIteratorRecord { iterator: sync_iterator, next: next };
+                wrapper.value = AsyncFromSyncIteratorRecord { iterator: sync_iterator, next: next, brand: 0 as i64 };
                 return wrapper;
             }
             if !ref_test!(method, Function) {
@@ -10782,6 +10980,88 @@ pub fn generate_module() -> WatModule {
             record.storage = fs_empty_binary_bytes;
             record.detached = 1;
         }
+        // An ArrayBuffer of `length` bytes over memory another module owns,
+        // for the embedding host. The host keeps `length` within that memory
+        // for as long as the buffer is attached.
+        fn fs_external_buffer(length: i32, load: ExternalLoad, store: ExternalStore, copy_out: ExternalRange, copy_in: ExternalRange, shift: ExternalRange, fill: ExternalRange, read: ExternalArray, write: ExternalArray) -> anyref {
+            let buffer: Object = create_object();
+            buffer.own_prototype = global_arraybuffer_prototype;
+            buffer.value = ArrayBufferRecord {
+                storage: ExternalBytes { length: length, load: load, store: store, copy_out: copy_out, copy_in: copy_in, shift: shift, fill: fill, read: read, write: write },
+                max_byte_length: length, resizable: 0, detached: 0 };
+            return buffer;
+        }
+        // Detach such a buffer, as when its memory grows. Returns whether
+        // `value` was one; programs cannot detach or transfer them.
+        fn fs_external_detach(value: anyref) -> i32 {
+            if !ref_test!(value, Object) { return 0; }
+            let record: anyref = (value as Object).value;
+            if !ref_test!(record, ArrayBufferRecord) { return 0; }
+            if !ref_test!((record as ArrayBufferRecord).storage, ExternalBytes) { return 0; }
+            fs_arraybuffer_detach(record as ArrayBufferRecord);
+            return 1;
+        }
+        fn fs_external_load(storage: ExternalBytes, offset: i32, size: i32) -> i64 {
+            let load: ExternalLoad = storage.load;
+            return load(offset, size);
+        }
+        fn fs_external_store(storage: ExternalBytes, offset: i32, size: i32, bits: i64) {
+            let store: ExternalStore = storage.store;
+            store(offset, size, bits);
+        }
+        // Copy `count` bytes between external storage and any byte storage.
+        // Returns 0 when the other storage holds wide elements.
+        fn fs_external_copy(target: anyref, target_offset: i32, source: anyref, source_offset: i32, count: i32) -> i32 {
+            if ref_test!(source, ExternalBytes) {
+                let from: ExternalBytes = source as ExternalBytes;
+                if ref_test!(target, ExternalBytes) {
+                    if from == (target as ExternalBytes) {
+                        let shift: ExternalRange = from.shift;
+                        shift(target_offset, source_offset, count);
+                        return 1;
+                    }
+                    // Two memories: through a GC array, as nothing addresses both.
+                    let between: ArrayBufferBytes = [0; count];
+                    let read_between: ExternalArray = from.read;
+                    read_between(between, 0, source_offset, count);
+                    let write_between: ExternalArray = (target as ExternalBytes).write;
+                    write_between(between, 0, target_offset, count);
+                    return 1;
+                }
+                if ref_test!(target, LinearBytes) {
+                    let copy_out: ExternalRange = from.copy_out;
+                    copy_out((target as LinearBytes).address + target_offset, source_offset, count);
+                    return 1;
+                }
+                if ref_test!(target, ArrayBufferBytes) {
+                    let read: ExternalArray = from.read;
+                    read(target as ArrayBufferBytes, target_offset, source_offset, count);
+                    return 1;
+                }
+                return 0;
+            }
+            let to: ExternalBytes = target as ExternalBytes;
+            if ref_test!(source, LinearBytes) {
+                let copy_in: ExternalRange = to.copy_in;
+                copy_in(target_offset, (source as LinearBytes).address + source_offset, count);
+                return 1;
+            }
+            if ref_test!(source, ArrayBufferBytes) {
+                let write: ExternalArray = to.write;
+                write(source as ArrayBufferBytes, source_offset, target_offset, count);
+                return 1;
+            }
+            return 0;
+        }
+        // After an operation wrote the bytes that fs_buffer_bytes returned:
+        // external storage is never replaced, so the bytes were a copy.
+        fn fs_buffer_commit(record: ArrayBufferRecord, bytes: ArrayBufferBytes) {
+            let storage: anyref = record.storage;
+            if ref_test!(storage, ExternalBytes) {
+                let write: ExternalArray = (storage as ExternalBytes).write;
+                write(bytes, 0, 0, len!(bytes));
+            }
+        }
 
         fn fs_arraybuffer_copy_index(value: anyref) -> i32 {
             if !ref_test!(value, Number) {
@@ -10819,7 +11099,7 @@ pub fn generate_module() -> WatModule {
             // Copying out of wide storage leaves the source's representation
             // alone; the target (normally a new ArrayBuffer) takes bytes.
             let target_storage: anyref = target.storage;
-            if !ref_test!(target_storage, LinearBytes) { target_storage = fs_buffer_bytes(target); }
+            if !ref_test!(target_storage, LinearBytes) && !ref_test!(target_storage, ExternalBytes) { target_storage = fs_buffer_bytes(target); }
             fs_storage_copy_bytes(target_storage, target_start, source.storage, source_start, count);
             return null;
         }
@@ -10937,6 +11217,8 @@ pub fn generate_module() -> WatModule {
             let source_length: i32 = fs_buffer_byte_length(source);
             let copy_length: i32 = source_length;
             if new_length < copy_length { copy_length = new_length; }
+            // Only the host that supplied another module's memory detaches it.
+            if ref_test!(source.storage, ExternalBytes) { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("ArrayBuffer cannot be transferred"))); }
             let target_storage: anyref = fs_empty_binary_bytes;
             if new_length == source_length {
                 // The source is detached immediately below, so an exact-size
@@ -11071,6 +11353,7 @@ pub fn generate_module() -> WatModule {
                 throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid DataView access"))); }
             let storage: anyref = buffer.storage;
             if ref_test!(storage, LinearBytes) { return fs_linear_load((storage as LinearBytes).address + view.byte_offset + index, 1) as i32; }
+            if ref_test!(storage, ExternalBytes) { return fs_external_load(storage as ExternalBytes, view.byte_offset + index, 1) as i32; }
             let bytes: ArrayBufferBytes = fs_buffer_bytes(buffer);
             return bytes[view.byte_offset + index] as i32;
         }
@@ -11112,6 +11395,7 @@ pub fn generate_module() -> WatModule {
                 throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid DataView access"))); }
             let storage: anyref = buffer.storage;
             if ref_test!(storage, LinearBytes) { fs_linear_store((storage as LinearBytes).address + view.byte_offset + index, 1, number as i64); return null; }
+            if ref_test!(storage, ExternalBytes) { fs_external_store(storage as ExternalBytes, view.byte_offset + index, 1, number as i64); return null; }
             let bytes: ArrayBufferBytes = fs_buffer_bytes(buffer);
             bytes[view.byte_offset + index] = number;
             return null;
@@ -11228,6 +11512,15 @@ pub fn generate_module() -> WatModule {
                 }
                 return result;
             }
+            if ref_test!(storage, ExternalBytes) {
+                while i < width {
+                    let external_source: i32 = i;
+                    if little { external_source = width - i - 1; }
+                    result = (result << (8 as i64)) | fs_external_load(storage as ExternalBytes, start + external_source, 1);
+                    i += 1;
+                }
+                return result;
+            }
             let bytes: ArrayBufferBytes = fs_buffer_bytes(buffer);
             while i < width {
                 let source: i32 = i;
@@ -11317,6 +11610,15 @@ pub fn generate_module() -> WatModule {
                     let shift: i32 = (width - i - 1) * 8;
                     if little { shift = i * 8; }
                     fs_linear_store(address + i, 1, bits >> (shift as i64));
+                    i += 1;
+                }
+                return;
+            }
+            if ref_test!(storage, ExternalBytes) {
+                while i < width {
+                    let external_shift: i32 = (width - i - 1) * 8;
+                    if little { external_shift = i * 8; }
+                    fs_external_store(storage as ExternalBytes, start + i, 1, bits >> (external_shift as i64));
                     i += 1;
                 }
                 return;
@@ -11783,6 +12085,7 @@ pub fn generate_module() -> WatModule {
             let target_bytes: ArrayBufferBytes = fs_buffer_bytes(buffer);
             if decoded.written != 0 {
                 array_copy(ArrayBufferBytes, ArrayBufferBytes, target_bytes, target.byte_offset, decoded.bytes, 0, decoded.written);
+                fs_buffer_commit(buffer, target_bytes);
             }
             if decoded.error != 0 { throw!(JSException, create_error(data!("SyntaxError"), create_string_from_array("Invalid base64 input"))); }
             let result: Object = create_object();
@@ -11985,11 +12288,13 @@ pub fn generate_module() -> WatModule {
             while written < capacity {
                 let value: i32 = fs_uint8array_hex_byte(text, written * 2);
                 if value < 0 {
+                    fs_buffer_commit(buffer, bytes);
                     throw!(JSException, create_error(data!("SyntaxError"), create_string_from_array("Invalid hexadecimal input")));
                 }
                 bytes[target.byte_offset + written] = value;
                 written += 1;
             }
+            fs_buffer_commit(buffer, bytes);
             let result: Object = create_object();
             set_property(result, data!("read"), create_property(new_number((written * 2) as f64)));
             set_property(result, data!("written"), create_property(new_number(written as f64)));
@@ -12304,6 +12609,9 @@ pub fn generate_module() -> WatModule {
                 fs_linear_copy((target as LinearBytes).address + target_offset, (source as LinearBytes).address + source_offset, count);
                 return;
             }
+            if ref_test!(target, ExternalBytes) || ref_test!(source, ExternalBytes) {
+                if fs_external_copy(target, target_offset, source, source_offset, count) != 0 { return; }
+            }
             // Different storages: no overlap.
             let i: i32 = 0;
             while i < count {
@@ -12336,6 +12644,13 @@ pub fn generate_module() -> WatModule {
             let storage: anyref = record.storage;
             let bytes: ArrayBufferBytes = [0; fs_buffer_byte_length(record)];
             let i: i32 = 0;
+            if ref_test!(storage, ExternalBytes) {
+                // Another module's memory stays the storage: these bytes are
+                // a copy, and an operation that writes them commits them
+                // (fs_buffer_commit).
+                fs_storage_copy_bytes(bytes, 0, storage, 0, len!(bytes));
+                return bytes;
+            }
             if ref_test!(storage, LinearBytes) {
                 // Operations without a linear path (DataView over shared
                 // memory, base64 and hex, host copies) take bytes; the
@@ -12393,6 +12708,7 @@ pub fn generate_module() -> WatModule {
             let size: i32 = fs_uint8array_element_size(view);
             if size == 8 { if ref_test!(storage, I64Array) { return storage; } }
             if size == 4 { if ref_test!(storage, I32Array) { return storage; } }
+            if ref_test!(storage, ExternalBytes) { return storage; }
             return fs_buffer_materialize(record);
         }
         // The little-endian bits of the `size`-byte element at byte `offset`,
@@ -12404,6 +12720,7 @@ pub fn generate_module() -> WatModule {
                 if ref_test!(storage, I32Array) { let quads: I32Array = storage as I32Array; let low: i64 = 4294967295 as i64; return (quads[offset >> 2] as i64) & low; }
             }
             if ref_test!(storage, LinearBytes) { return fs_linear_load((storage as LinearBytes).address + offset, size); }
+            if ref_test!(storage, ExternalBytes) { return fs_external_load(storage as ExternalBytes, offset, size); }
             let bytes: ArrayBufferBytes = storage as ArrayBufferBytes;
             let value: i64 = bytes[offset] as i64;
             if size >= 2 { value = value | ((bytes[offset + 1] as i64) << (8 as i64)); }
@@ -12430,6 +12747,7 @@ pub fn generate_module() -> WatModule {
                 return (quads[offset >> 2] >> ((offset & 3) * 8)) & 255;
             }
             if ref_test!(storage, LinearBytes) { return fs_linear_load((storage as LinearBytes).address + offset, 1) as i32; }
+            if ref_test!(storage, ExternalBytes) { return fs_external_load(storage as ExternalBytes, offset, 1) as i32; }
             let bytes: ArrayBufferBytes = storage as ArrayBufferBytes;
             return bytes[offset];
         }
@@ -12440,6 +12758,7 @@ pub fn generate_module() -> WatModule {
                 if ref_test!(storage, I32Array) { let quads: I32Array = storage as I32Array; quads[offset >> 2] = bits as i32; return; }
             }
             if ref_test!(storage, LinearBytes) { fs_linear_store((storage as LinearBytes).address + offset, size, bits); return; }
+            if ref_test!(storage, ExternalBytes) { fs_external_store(storage as ExternalBytes, offset, size, bits); return; }
             let bytes: ArrayBufferBytes = storage as ArrayBufferBytes;
             bytes[offset] = bits as i32;
             if size >= 2 { bytes[offset + 1] = (bits >> (8 as i64)) as i32; }
@@ -12473,6 +12792,9 @@ pub fn generate_module() -> WatModule {
             if ref_test!(target, LinearBytes) && ref_test!(source, LinearBytes) {
                 fs_linear_copy((target as LinearBytes).address + target_offset, (source as LinearBytes).address + source_offset, byte_count);
                 return;
+            }
+            if ref_test!(target, ExternalBytes) || ref_test!(source, ExternalBytes) {
+                if fs_external_copy(target, target_offset, source, source_offset, byte_count) != 0 { return; }
             }
             // Different storage kinds are different arrays: no overlap.
             let i: i32 = 0;
@@ -14237,6 +14559,15 @@ pub fn generate_module() -> WatModule {
                 array_fill(I32Array, storage as I32Array, (view.byte_offset >> 2) + start_index, fill_bits as i32, count);
             } else if element_size == 1 && ref_test!(storage, LinearBytes) {
                 fs_linear_fill((storage as LinearBytes).address + view.byte_offset + start_index, fill_bits as i32, count);
+            } else if element_size == 1 && ref_test!(storage, ExternalBytes) {
+                let external_fill: ExternalRange = (storage as ExternalBytes).fill;
+                external_fill(view.byte_offset + start_index, fill_bits as i32, count);
+            } else if ref_test!(storage, ExternalBytes) {
+                let external_index: i32 = start_index;
+                while external_index < final_index {
+                    fs_external_store(storage as ExternalBytes, view.byte_offset + external_index * element_size, element_size, fill_bits);
+                    external_index += 1;
+                }
             } else if element_size == 1 {
                 array_fill(ArrayBufferBytes, storage as ArrayBufferBytes, view.byte_offset + start_index, fill_bits as i32, count);
             } else {
@@ -19175,7 +19506,7 @@ pub fn generate_module() -> WatModule {
         fn fs_new_disposable_stack(prototype: anyref) -> Object {
             let stack: Object = create_object();
             stack.own_prototype = prototype;
-            stack.value = DisposableStackRecord { disposed: 0, resources: null };
+            stack.value = DisposableStackRecord { disposed: 0, resources: null, brand: 0 };
             return stack;
         }
 
@@ -20366,6 +20697,8 @@ pub fn generate_module() -> WatModule {
         fn fs_regex_engine_captures() -> i32 { fs_regex_engine_missing(); return 0; }
         #[export("fs-regex:fs_regex_compile")]
         fn fs_regex_engine_compile(units: i32, flags: i32) -> i64 { fs_regex_engine_missing(); return 0 as i64; }
+        #[export("fs-regex:fs_regex_validate")]
+        fn fs_regex_engine_validate(units: i32, flags: i32) -> i64 { fs_regex_engine_missing(); return 0 as i64; }
         #[export("fs-regex:fs_regex_group_count")]
         fn fs_regex_engine_group_count(handle: i64) -> i32 { fs_regex_engine_missing(); return 0; }
         #[export("fs-regex:fs_regex_group_names")]
@@ -20907,6 +21240,27 @@ pub fn generate_module() -> WatModule {
             return handle;
         }
 
+        // The early SyntaxError of a pattern the engine cannot parse, with
+        // the message fs_regex_compile_pattern would give, without
+        // compiling it (fs_regex_validate parses only). The handle of the
+        // pattern's program when the engine has one already, else 0.
+        fn fs_regex_validate_pattern(pattern: anyref, bits: i32) -> i64 {
+            let length: i32 = fs_regex_string_length(pattern);
+            let input: i32 = fs_regex_engine_input(length);
+            if input == 0 && length != 0 { fs_regex_range_error(); }
+            fs_regex_write_units(pattern, input, length);
+            let verdict: i64 = fs_regex_engine_validate(length, (bits >> 2) & 31);
+            if verdict > (0 as i64) { return verdict; }
+            if verdict == (0 as i64) {
+                let message_length: i32 = fs_regex_engine_output_length();
+                if message_length == 0 {
+                    throw!(JSException, create_error(data!("TypeError"), create_string_from_array("The regular expression engine is not linked")));
+                }
+                throw!(JSException, create_error(data!("SyntaxError"), fs_regex_read_units(fs_regex_engine_output(), message_length)));
+            }
+            return 0 as i64;
+        }
+
         fn fs_regex_flag_bits(flags: anyref) -> i32 {
             let length: i32 = fs_regex_string_length(flags);
             let bits: i32 = 0;
@@ -20934,33 +21288,27 @@ pub fn generate_module() -> WatModule {
             return bits;
         }
 
-        // RegExpInitialize after ToString of the pattern and flags: validate,
-        // compile and describe the capture groups.
+        // RegExpInitialize after ToString of the pattern and flags: validate
+        // now (a bad pattern or flags throw their SyntaxError here), compile
+        // on the first run. Handle 0 is no program: the engine answers -1
+        // for it, as for an evicted one, and fs_regexp_materialize then
+        // compiles the pattern and describes its capture groups; readers of
+        // the group count or names before a run materialize first.
         fn fs_regexp_record(pattern: anyref, flags: anyref) -> RegExpRecord {
             let bits: i32 = fs_regex_flag_bits(flags);
-            let handle: i64 = fs_regex_compile_pattern(pattern, bits);
-            let groups: i32 = fs_regex_engine_group_count(handle);
-            let names: anyref = null;
-            if fs_regex_engine_group_names(handle) > 0 {
-                let list: AnyrefArray = [null; groups + 1];
-                let pointer: i32 = fs_regex_engine_output();
-                let index: i32 = 1;
-                while index <= groups {
-                    let length: i32 = fs_regex_memory::<u16>[pointer];
-                    if length != 0 { list[index] = fs_regex_read_units(pointer + 2, length); }
-                    pointer = pointer + 2 + length * 2;
-                    index += 1;
-                }
-                names = list;
-            }
-            return RegExpRecord {
+            let record: RegExpRecord = RegExpRecord {
                 source: pattern,
                 flags: flags,
                 bits: bits,
-                handle: handle,
-                groups: groups,
-                names: names,
+                handle: 0 as i64,
+                groups: 0,
+                names: null,
             };
+            // A pattern the engine has compiled already (its cache is keyed
+            // by pattern and flags) keeps that program.
+            let compiled: i64 = fs_regex_validate_pattern(pattern, bits);
+            if compiled != (0 as i64) { fs_regexp_describe(record, compiled); }
+            return record;
         }
 
         // The record of a literal site: compiled on first evaluation, then
@@ -20988,7 +21336,10 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_regexp_materialize(record: RegExpRecord) {
-            let handle: i64 = fs_regex_compile_pattern(record.source, record.bits);
+            fs_regexp_describe(record, fs_regex_compile_pattern(record.source, record.bits));
+        }
+        // Give the record the program `handle` and its capture groups.
+        fn fs_regexp_describe(record: RegExpRecord, handle: i64) {
             let groups: i32 = fs_regex_engine_group_count(handle);
             let names: anyref = null;
             if fs_regex_engine_group_names(handle) > 0 {
@@ -29461,7 +29812,71 @@ pub fn generate_module() -> WatModule {
             }
         }
 
+        // The interned name of a class element's string key, or 0 (a key the
+        // program never names, or a Symbol): the key's offset is looked up
+        // once for both the check and the definition.
+        fn fs_class_key_name(key: anyref) -> i32 {
+            if ref_test!(key, String) { return get_data_offset_str(key as String); }
+            if ref_test!(key, StaticString) { return get_data_offset_static_str(key as StaticString); }
+            return 0;
+        }
+
+        // An ordinary Object's own property `name`: its attribute flags, or
+        // -1 when it has none; -2 for other targets (the general check then
+        // applies). No property record is made.
+        fn fs_plain_own_flags(target: anyref, name: i32) -> i32 {
+            if !ref_test!(target, Object) { return -2; }
+            let object: Object = target as Object;
+            if !ref_test!(object.value, null) { return -2; }
+            let map: PropertyMap = object;
+            let shape: Nullable<PropertyShape> = map.shape;
+            if !ref_test!(shape, null) {
+                let slot: i32 = fs_compact_slot(map, name);
+                if slot < 0 { return -1; }
+                return fs_shape_flags(shape as PropertyShape, slot);
+            }
+            let index: i32 = fs_dictionary_index(map, name);
+            if index < 0 { return -1; }
+            let entries: PropertyEntriesArray = map.entries;
+            let entry: Nullable<Property> = entries[index];
+            if ref_test!(entry, null) { return -1; }
+            return (entry as Property).flags;
+        }
+
+        // Stores a class method (writable, configurable, not enumerable) on
+        // an ordinary Object target whose own `name` is `existing`
+        // (fs_plain_own_flags, configurable or absent): a compact map that
+        // lacks the name appends it without a second lookup. A class's
+        // prototype object is new, never an intrinsic prototype; the check
+        // keeps set_property's handling for one anyway.
+        fn fs_store_class_method(target: anyref, name: i32, existing: i32, callable: Function) {
+            let object: Object = target as Object;
+            if existing == -1 && !fs_is_intrinsic_prototype(object) {
+                let map: PropertyMap = object;
+                if !ref_test!(map.shape, null) {
+                    if fs_compact_define_new(map, name, callable, PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE) { return; }
+                }
+            }
+            set_property(target, name, Property { value: callable, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+        }
+
         fn fs_define_class_method(target: anyref, key: anyref, callable: Function) {
+            // A string key of a prototype method (an ordinary Object
+            // target): the name is found once, the redefinition check reads
+            // the target's map directly, and the method is stored by name.
+            let name: i32 = fs_class_key_name(key);
+            if name > 0 {
+                let existing: i32 = fs_plain_own_flags(target, name);
+                if existing != -2 {
+                    if existing >= 0 && (existing & PROPERTY_CONFIGURABLE) == 0 {
+                        throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot redefine property")));
+                    }
+                    fs_literal_function_name(callable, key, 0);
+                    callable.home_object = target;
+                    fs_store_class_method(target, name, existing, callable);
+                    return;
+                }
+            }
             fs_class_element_key_check(target, key);
             fs_literal_function_name(callable, key, 0);
             callable.home_object = target;
@@ -29785,6 +30200,17 @@ pub fn generate_module() -> WatModule {
         // target; a bound function's own prototype property is irrelevant.
         fn fs_constructor_prototype(function: Function) -> anyref {
             let target: Function = fs_unwrap_bound_constructor(function);
+            // The Proxy constructor makes its result without
+            // OrdinaryCreateFromConstructor: it never reads its own
+            // "prototype" (it has none; a user-defined one, even a getter,
+            // must not be read), and the instance a caller allocates for it
+            // is discarded. Every construct path that derives a receiver's
+            // prototype comes here (the interpreter's fs_tier0_construct, the
+            // native new-site's miss, the general construct), as the native
+            // new-site's own record does (fs_new_site_record).
+            if !ref_test!(fs_proxy_constructor, null) {
+                if target == (fs_proxy_constructor as Function) { return global_object_prototype; }
+            }
             if fs_realm_count != 0 { return fs_realm_constructor_prototype(target); }
             return get_property_value(target, data!("prototype"));
         }
@@ -30473,6 +30899,19 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_define_class_method_named(target: anyref, name: i32, callable: Function) {
+            // The compiler's interned name: no key string to look up.
+            if name > 0 {
+                let existing: i32 = fs_plain_own_flags(target, name);
+                if existing != -2 {
+                    if existing >= 0 && (existing & PROPERTY_CONFIGURABLE) == 0 {
+                        throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot redefine property")));
+                    }
+                    fs_set_function_name(callable, offset_to_string(name));
+                    callable.home_object = target;
+                    fs_store_class_method(target, name, existing, callable);
+                    return;
+                }
+            }
             fs_define_class_method(target, offset_to_string(name), callable);
         }
 
@@ -33305,6 +33744,182 @@ pub fn generate_module() -> WatModule {
             return fs_collection_size(this, 1);
         }
 
+        // Set methods with a set-like argument (src/collections.js keeps the
+        // general algorithms). Their direct case: the receiver is a Set and
+        // the argument a Set without own properties whose prototype is the
+        // intrinsic Set.prototype, whose size, has and keys are the
+        // intrinsic accessor and methods, and whose keys iterator's next
+        // (%SetIteratorPrototype%.next) is the intrinsic one. GetSetRecord and
+        // the iteration then run no user code, so the result is computed on
+        // the tables. The argument's table, or null for the general case.
+        fn fs_set_like_direct(other: anyref) -> Nullable<CollectionTable> {
+            if !ref_test!(other, Object) || ref_test!(fs_set_prototype, null) { return null; }
+            let object: Object = other as Object;
+            if object.size != 0 || !ref_test!(object.value, CollectionTable) { return null; }
+            let table: CollectionTable = object.value as CollectionTable;
+            if (table.flags & 1) == 0 || !ref_test!(object.own_prototype, Object) { return null; }
+            let prototype: Object = fs_set_prototype as Object;
+            if !((object.own_prototype as Object) == prototype) { return null; }
+            if ref_test!(fs_set_size_getter, null) { return null; }
+            let size_value: anyref = fs_own_stored(prototype, data!("size"));
+            if !ref_test!(size_value, AccessorMethod) { return null; }
+            let size_getter: Nullable<Function> = (size_value as AccessorMethod).get;
+            if ref_test!(size_getter, null) { return null; }
+            if !((size_getter as Function) == (fs_set_size_getter as Function)) { return null; }
+            if !fs_own_data_is(prototype, data!("has"), fs_set_has_function) { return null; }
+            if !fs_own_data_is(prototype, data!("keys"), fs_set_values_function) { return null; }
+            if ref_test!(global_set_iterator_prototype, null) { return null; }
+            if !fs_own_data_is(global_set_iterator_prototype as Object, data!("next"), global_set_iterator_next) { return null; }
+            return table;
+        }
+        // `object`'s own `name` as stored, without allocating a property
+        // record: a data value, an AccessorMethod (for an accessor), or
+        // fs_inherited_miss when absent.
+        fn fs_own_stored(object: Object, name: i32) -> anyref {
+            let map: PropertyMap = object;
+            if !ref_test!(map.shape, null) {
+                let slot: i32 = fs_compact_slot(map, name);
+                if slot < 0 { return fs_inherited_miss; }
+                let values: PropertyValuesArray = map.values;
+                return values[slot];
+            }
+            let index: i32 = fs_dictionary_index(map, name);
+            if index < 0 { return fs_inherited_miss; }
+            let entries: PropertyEntriesArray = map.entries;
+            let entry: Nullable<Property> = entries[index];
+            if ref_test!(entry, null) { return fs_inherited_miss; }
+            return (entry as Property).value;
+        }
+        // Whether `object`'s own `name` is a data property holding `expected`.
+        fn fs_own_data_is(object: Object, name: i32, expected: anyref) -> i32 {
+            if !ref_test!(expected, Function) { return 0; }
+            let held: anyref = fs_own_stored(object, name);
+            if !ref_test!(held, Function) { return 0; }
+            return (held as Function) == (expected as Function);
+        }
+        fn fs_set_table_has(table: CollectionTable, key: anyref) -> i32 {
+            return fs_collection_find(table, key, fs_collection_hash(key)) >= 0;
+        }
+        // A new Set holding `source`'s values in order.
+        fn fs_set_copy(source: CollectionTable) -> Object {
+            let result: Object = fs_new_object(fs_set_prototype, fs_collection_table(1));
+            fs_set_copy_into(result, result.value as CollectionTable, source);
+            return result;
+        }
+        // The Set method `kind` (0 union, 1 intersection, 2 difference,
+        // 3 symmetricDifference, 4 isSubsetOf, 5 isSupersetOf,
+        // 6 isDisjointFrom) in its direct case, or null. Without user code
+        // the receiver's and argument's SetData do not change during the
+        // operation, so each specification loop is a loop over a table; the
+        // branches on the sizes keep the specification's result order.
+        fn fs_set_method_direct(this: anyref, other_value: anyref, kind: i32) -> anyref {
+            if !ref_test!(this, Object) { return null; }
+            let receiver: Object = this as Object;
+            if !ref_test!(receiver.value, CollectionTable) { return null; }
+            let mine: CollectionTable = receiver.value as CollectionTable;
+            if (mine.flags & 1) == 0 { return null; }
+            let maybe_other: Nullable<CollectionTable> = fs_set_like_direct(other_value);
+            if ref_test!(maybe_other, null) { return null; }
+            let other: CollectionTable = maybe_other as CollectionTable;
+            let other_object: Object = other_value as Object;
+            let mine_entries: AnyrefArray = mine.entries;
+            let other_entries: AnyrefArray = other.entries;
+            let position: i32 = 0;
+            let key: anyref = null;
+            if kind == 0 || kind == 2 || kind == 3 {
+                let result: Object = fs_set_copy(mine);
+                let rtable: CollectionTable = result.value as CollectionTable;
+                if kind == 2 && mine.size <= other.size {
+                    while position < mine.used {
+                        key = mine_entries[position];
+                        if !is_empty(key) {
+                            if fs_set_table_has(other, key) { fs_collection_remove(result, result.value as CollectionTable, key); }
+                        }
+                        position += 1;
+                    }
+                    return result;
+                }
+                while position < other.used {
+                    key = other_entries[position];
+                    if !is_empty(key) {
+                        rtable = result.value as CollectionTable;
+                        if kind == 0 { fs_collection_put(result, rtable, key, null); }
+                        else if kind == 2 { fs_collection_remove(result, rtable, key); }
+                        else if fs_set_table_has(mine, key) { fs_collection_remove(result, rtable, key); }
+                        else { fs_collection_put(result, rtable, key, null); }
+                    }
+                    position += 1;
+                }
+                return result;
+            }
+            if kind == 1 {
+                let found: Object = fs_new_object(fs_set_prototype, fs_collection_table(1));
+                let scan: CollectionTable = other;
+                let probe: CollectionTable = mine;
+                if mine.size <= other.size { scan = mine; probe = other; }
+                let scan_entries: AnyrefArray = scan.entries;
+                while position < scan.used {
+                    key = scan_entries[position];
+                    if !is_empty(key) {
+                        if fs_set_table_has(probe, key) { fs_collection_put(found, found.value as CollectionTable, key, null); }
+                    }
+                    position += 1;
+                }
+                return found;
+            }
+            // The predicates: every (4, 5) or no (6) scanned value is in the
+            // other table.
+            let scan_table: CollectionTable = mine;
+            let probe_table: CollectionTable = other;
+            if kind == 4 && mine.size > other.size { return new_boolean(0); }
+            if kind == 5 {
+                if mine.size < other.size { return new_boolean(0); }
+                scan_table = other; probe_table = mine;
+            }
+            if kind == 6 && mine.size > other.size { scan_table = other; probe_table = mine; }
+            let scanned: AnyrefArray = scan_table.entries;
+            while position < scan_table.used {
+                key = scanned[position];
+                if !is_empty(key) {
+                    let inside: i32 = fs_set_table_has(probe_table, key);
+                    if kind == 6 && inside { return new_boolean(0); }
+                    if kind != 6 && !inside { return new_boolean(0); }
+                }
+                position += 1;
+            }
+            return new_boolean(1);
+        }
+        fn Set_setMethod(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let entries: EntriesArray = scope.entries;
+            let kind: i32 = (entries[1] as Number).value as i32;
+            let direct: anyref = fs_set_method_direct(this, first_argument_or_null(arguments), kind);
+            if !ref_test!(direct, null) { return direct; }
+            return fs_array_generic_args(scope, this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2));
+        }
+        // The Set method `kind` (fs_set_method_direct) whose general
+        // algorithm is the prelude's `general`, named as `general` is (so the
+        // runtime adds no name strings: names are data offsets, and new ones
+        // move every other name). JAWSM.ArrayNativeMethod(100 + kind, general).
+        fn fs_set_native_method(kind: i32, general: anyref) -> anyref {
+            let closure: Scope = new_scope(null);
+            let slots: EntriesArray = [null; 2];
+            slots[0] = general;
+            slots[1] = new_number(kind as f64);
+            closure.entries = slots;
+            let method: Function = new_function(closure, Set_setMethod, null);
+            // The general function's name as it keeps it, unmaterialized: a
+            // name offset (i31) or a name string in Function.properties.
+            let raw: anyref = null;
+            if ref_test!(general, Function) { raw = (general as Function).properties; }
+            if !ref_test!(raw, null) && ref_test!(raw, i31ref) { return fs_named_builtin(method, (raw as i31ref) as i32, 1); }
+            fs_named_builtin(method, 0, 1);
+            if ref_test!(raw, String) || ref_test!(raw, StaticString) { method.properties = raw; return method; }
+            let name: anyref = get_property_value(general, data!("name"));
+            if ref_test!(name, String) { method.properties = name; }
+            return method;
+        }
+
         // The internal operations of src/collections.js, which JAWSM's
         // collectionInstall returns. They check their arguments: user code
         // can reach them through JAWSM.
@@ -33351,6 +33966,12 @@ pub fn generate_module() -> WatModule {
             if into.used != 0 {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Collection copy target must be empty")));
             }
+            fs_set_copy_into(target as Object, into, from);
+            return target;
+        }
+        // Copies a Set's live values in order into the empty table `into`
+        // of `target`.
+        fn fs_set_copy_into(target: Object, into: CollectionTable, from: CollectionTable) {
             let source: AnyrefArray = from.entries;
             if from.used == from.size && from.used > 0 {
                 // Nothing deleted: the same positions and chains.
@@ -33366,15 +33987,14 @@ pub fn generate_module() -> WatModule {
                 into.index = index;
                 into.used = from.used;
                 into.size = from.size;
-                return target;
+                return;
             }
             let mut position: i32 = 0;
             while position < from.used {
                 let key: anyref = source[position];
-                if !is_empty(key) { into = fs_collection_put(target as Object, into, key, null); }
+                if !is_empty(key) { into = fs_collection_put(target, into, key, null); }
                 position += 1;
             }
-            return target;
         }
 
         // (map, key, value): append value to the group array for key,
@@ -33552,8 +34172,10 @@ pub fn generate_module() -> WatModule {
             fs_collection_method(set_prototype, data!("delete"), new_function(global_scope as Scope, Set_delete, null), 1);
             fs_collection_method(set_prototype, data!("entries"), new_function(global_scope as Scope, Set_entries, null), 0);
             fs_collection_method(set_prototype, data!("forEach"), new_function(global_scope as Scope, Set_forEach, null), 1);
-            fs_collection_method(set_prototype, data!("has"), new_function(global_scope as Scope, Set_has, null), 1);
+            fs_set_has_function = fs_collection_method(set_prototype, data!("has"), new_function(global_scope as Scope, Set_has, null), 1);
             let set_values: Function = fs_lazy_builtin(new_function(global_scope as Scope, Set_values, null), data!("values"), 0);
+            fs_set_values_function = set_values;
+            fs_set_prototype = set_prototype;
             let values_property: Property = Property { value: set_values, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 };
             set_property(set_prototype, data!("keys"), values_property);
             fs_set_size_getter = fs_collection_getter(set_prototype, data!("size"), data!("get size"), new_function(global_scope as Scope, Set_size, null));
@@ -34808,6 +35430,13 @@ pub fn generate_module() -> WatModule {
                     if (ref_test!(inner, DataViewRecord) || ref_test!(inner, Uint8ArrayRecord)) && name != data!("length") && object.size == 0 {
                         return fs_read_view_named_at(object, name, site);
                     }
+                    // A Map's or Set's inherited read (map.size, a method)
+                    // through the site's record, out of line.
+                    if ref_test!(inner, CollectionTable) {
+                        let collection_hit: anyref = fs_read_collection_at(object, name, site);
+                        if !ref_test!(collection_hit, Number) { return collection_hit; }
+                        if !((collection_hit as Number) == fs_inherited_miss) { return collection_hit; }
+                    }
                     // A Map, Set, Date, RegExp, Error or wrapper object has
                     // ordinary named properties, as a plain Object does: its
                     // map and its prototype's (fs_plain_object_value). The
@@ -35305,6 +35934,58 @@ pub fn generate_module() -> WatModule {
             return kind_prototype.own_prototype;
         }
 
+        // A Map's or Set's inherited property through the site's record of
+        // its direct prototype, which the miss path's ordinary branch makes
+        // for them as for plain Objects: the recorded receiver shape lacks
+        // the name, and the hint is checked against the holder's keys. The
+        // size getters answer from the table; other getters are called.
+        // fs_inherited_miss when the record does not apply.
+        fn fs_read_collection_at(object: Object, name: i32, site: i32) -> anyref {
+            let own: PropertyMap = object;
+            let shape: Nullable<PropertyShape> = own.shape;
+            if ref_test!(shape, null) { return fs_inherited_miss; }
+            if memory::<i32>[site + 8] != (shape as PropertyShape).id + 1 { return fs_inherited_miss; }
+            // Depth 1, or depth 1 of a watched chain (Map.prototype and
+            // Set.prototype usually are) whose epoch still holds.
+            let depth: i32 = memory::<i32>[site + 20];
+            if depth == 257 {
+                if !fs_watched_chain_holds(object, site) { return fs_inherited_miss; }
+            } else if depth != 1 { return fs_inherited_miss; }
+            let parent: anyref = object.own_prototype;
+            if !ref_test!(parent, Object) { return fs_inherited_miss; }
+            let holder: Object = parent as Object;
+            if !ref_test!(holder.value, null) { return fs_inherited_miss; }
+            let held: PropertyMap = holder;
+            let hint: i32 = memory::<i32>[site + 4];
+            if hint >= held.size { return fs_inherited_miss; }
+            let held_shape: Nullable<PropertyShape> = held.shape;
+            let value: anyref = null;
+            if !ref_test!(held_shape, null) {
+                let held_keys: I32Array = (held_shape as PropertyShape).keys;
+                if held_keys[hint] != name { return fs_inherited_miss; }
+                let held_values: PropertyValuesArray = held.values;
+                value = held_values[hint];
+            } else {
+                let entries: PropertyEntriesArray = held.entries;
+                let hinted: Nullable<Property> = entries[hint];
+                if ref_test!(hinted, null) { return fs_inherited_miss; }
+                let property: Property = hinted as Property;
+                if property.key != name { return fs_inherited_miss; }
+                value = property.value;
+                if (property.flags & (PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) == 0 { return value; }
+            }
+            if !ref_test!(value, AccessorMethod) { return value; }
+            let getter: Nullable<Function> = (value as AccessorMethod).get;
+            if ref_test!(getter, null) { return null; }
+            let table: CollectionTable = object.value as CollectionTable;
+            let size_getter: Nullable<Function> = fs_map_size_getter;
+            if (table.flags & 1) != 0 { size_getter = fs_set_size_getter; }
+            if !ref_test!(size_getter, null) {
+                if (getter as Function) == (size_getter as Function) { return new_number(table.size as f64); }
+            }
+            return fs_call_getter(getter as Function, object);
+        }
+
         // A typed array's (site mark -6) or DataView's (-5) inherited data
         // property through the site's holder record, as
         // fs_read_primitive_holder_at's hit path; fs_inherited_miss
@@ -35689,7 +36370,9 @@ pub fn generate_module() -> WatModule {
             if is_null_or_undefined(target) {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot read property of null or undefined")));
             }
-            if !ref_test!(fs_proxy_record(target), null) {
+            let named_proxy: Nullable<ProxyRecord> = fs_proxy_record(target);
+            if !ref_test!(named_proxy, null) {
+                if name > 0 { return fs_proxy_get_named(named_proxy as ProxyRecord, name, target); }
                 return fs_proxy_get(target, fs_name_text(name), target);
             }
             if fs_lookup_cache_enabled && name != 0 && ref_test!(target, Object) {
@@ -36052,7 +36735,7 @@ pub fn generate_module() -> WatModule {
         fn fs_create_disposable_resources() -> DisposableStackRecord {
             // These stacks are never exposed to JavaScript, so avoid wrapping
             // the record in a separate Object for every using scope/iteration.
-            return DisposableStackRecord { disposed: 0, resources: null };
+            return DisposableStackRecord { disposed: 0, resources: null, brand: 0 };
         }
 
         fn fs_unsupported_resource_management() {
@@ -38422,6 +39105,13 @@ pub fn generate_module() -> WatModule {
                 values[slot] = value;
                 return 1;
             }
+            return fs_compact_define_new(map, key, value, flags);
+        }
+
+        // fs_compact_define for a key the compact map lacks (its caller
+        // looked): the shape transition and the append.
+        fn fs_compact_define_new(map: PropertyMap, key: i32, value: anyref, flags: i32) -> i32 {
+            let values: PropertyValuesArray = map.values;
             let next: Nullable<PropertyShape> = fs_property_transition_flags(map.shape as PropertyShape, key, flags);
             if ref_test!(next, null) { return 0; }
             // fs_compact_append, inlined: literals and constructors add here.
@@ -43223,6 +43913,7 @@ pub fn generate_module() -> WatModule {
             fs_install_weak_collections(JAWSM);
             set_property(JAWSM, data!("collectionInstall"),
                 create_property_function(global_scope as Scope, JAWSM_CollectionInstall, null));
+
         }
 
         fn setup_math_namespace() {
@@ -44201,7 +44892,10 @@ pub fn generate_module() -> WatModule {
                 } else if target_shared {
                     fs_shared_copy(1, fs_buffer_bytes(fs_arraybuffer_record(source.buffer)), source.byte_offset, fs_shared_address(target, offset), byte_count);
                 } else {
-                    fs_shared_copy(0, fs_buffer_bytes(fs_arraybuffer_record(target.buffer)), target.byte_offset + offset * size, fs_shared_address(source, 0), byte_count);
+                    let set_record: ArrayBufferRecord = fs_arraybuffer_record(target.buffer);
+                    let set_bytes: ArrayBufferBytes = fs_buffer_bytes(set_record);
+                    fs_shared_copy(0, set_bytes, target.byte_offset + offset * size, fs_shared_address(source, 0), byte_count);
+                    fs_buffer_commit(set_record, set_bytes);
                 }
                 return;
             }
@@ -44230,7 +44924,10 @@ pub fn generate_module() -> WatModule {
                 if source_shared && fs_is_shared_buffer(target.buffer) {
                     while i < count { fs_shared_store_bits(target, i, fs_shared_load_bits(source, begin + i)); i += 1; }
                 } else if source_shared {
-                    fs_shared_copy(0, fs_buffer_bytes(fs_arraybuffer_record(target.buffer)), target.byte_offset, fs_shared_address(source, begin), byte_count);
+                    let slice_record: ArrayBufferRecord = fs_arraybuffer_record(target.buffer);
+                    let slice_bytes: ArrayBufferBytes = fs_buffer_bytes(slice_record);
+                    fs_shared_copy(0, slice_bytes, target.byte_offset, fs_shared_address(source, begin), byte_count);
+                    fs_buffer_commit(slice_record, slice_bytes);
                 } else {
                     fs_shared_copy(1, fs_buffer_bytes(fs_arraybuffer_record(source.buffer)), source.byte_offset + begin * fs_uint8array_element_size(source), fs_shared_address(target, 0), byte_count);
                 }
