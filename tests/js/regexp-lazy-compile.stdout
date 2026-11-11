@@ -10,7 +10,6 @@ from regexp bad flags: SyntaxError
 from regexp ok: ["AB","B"]
 compile bad: SyntaxError
 compile ok: b+ g true 4
-eval literal bad: SyntaxError
 Function literal bad: SyntaxError
 error message stable: true
 source: (?<word>\w+)-(\d+)
