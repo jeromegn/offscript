@@ -42904,7 +42904,7 @@ pub fn generate_module() -> WatModule {
             set_property_value(descriptor, data!("writable"), new_boolean(1));
             set_property_value(descriptor, data!("enumerable"), new_boolean(1));
             set_property_value(descriptor, data!("configurable"), new_boolean(1));
-            if !fs_define_property(create_arguments_3(this, key, descriptor)) {
+            if !fs_define_property(3, this, key, descriptor) {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot define property stack")));
             }
             return null;
@@ -42942,7 +42942,7 @@ pub fn generate_module() -> WatModule {
             set_property_value(descriptor, data!("writable"), new_boolean(1));
             set_property_value(descriptor, data!("enumerable"), new_boolean(0));
             set_property_value(descriptor, data!("configurable"), new_boolean(1));
-            if !fs_define_property(create_arguments_3(target, key, descriptor)) {
+            if !fs_define_property(3, target, key, descriptor) {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot define property stack")));
             }
             return null;
