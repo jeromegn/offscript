@@ -396,10 +396,44 @@
     S_TRAILING_ZERO = 18, S_NOTATION = 19, S_COMPACT_DISPLAY = 20, S_USE_GROUPING = 21,
     S_SIGN_DISPLAY = 22, S_BOUND_FORMAT = 23, S_TYPE = 24;
 
+  // An array literal defines its elements as data properties: no setter
+  // on Array.prototype runs, as with append, without a descriptor object
+  // and defineProperty call per slot.
   function newSlots() {
-    var s = [];
-    for (var i = 0; i <= S_TYPE; i++) append(s, undefined);
-    return s;
+    return [undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+      undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+      undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined];
+  }
+
+  function copySlots(t) {
+    return [t[0], t[1], t[2], t[3], t[4], t[5], t[6], t[7], t[8], t[9], t[10], t[11], t[12],
+      t[13], t[14], t[15], t[16], t[17], t[18], t[19], t[20], t[21], t[22], t[23], t[24]];
+  }
+
+  // NumberFormat records for calls without options and with no locales or
+  // one locale string (Number.prototype.toLocaleString(), new
+  // Intl.NumberFormat('en')): such a call reads options only from a fresh
+  // null-prototype object and canonicalizes a string, so no step is
+  // observable and the record depends on the string alone (and the default
+  // locale). Each instance gets a copy. Bounded: cleared at 32 entries.
+  // Per realm, as every prelude binding is.
+  var numberFormatTemplates = create(null), numberFormatTemplateCount = 0;
+
+  // ResolveLocale for NumberFormat, by requested locales and numbering
+  // system: pure, so kept for 32 distinct requests (cleared when full).
+  var numberLocaleCache = create(null), numberLocaleCount = 0;
+  function resolveNumberLocale(requestedLocales, numberingSystem) {
+    var key = numberingSystem === undefined ? '|' : `|${numberingSystem}`;
+    for (var i = 0; i < requestedLocales.length; i++) key = `${key},${requestedLocales[i]}`;
+    var cached = numberLocaleCache[key];
+    if (cached !== undefined) return cached;
+    var opt = create(null);
+    opt.nu = numberingSystem;
+    var r = ResolveLocale(requestedLocales, opt, ['nu'], numberingSystemData);
+    if (numberLocaleCount >= 32) { numberLocaleCache = create(null); numberLocaleCount = 0; }
+    numberLocaleCache[key] = r;
+    numberLocaleCount++;
+    return r;
   }
 
   // SetNumberFormatDigitOptions (16.1.3).
@@ -548,16 +582,20 @@
 
   // InitializeNumberFormat (16.1.2).
   function InitializeNumberFormat(object, locales, options) {
+    var templateKey;
+    if (options === undefined && (locales === undefined || typeof locales === 'string')) {
+      templateKey = locales === undefined ? '' : `L${locales}`;
+      var template = numberFormatTemplates[templateKey];
+      if (template !== undefined) return init(object, NUMBER_FORMAT, copySlots(template));
+    }
     var requestedLocales = CanonicalizeLocaleList(locales);
     options = CoerceOptionsToObject(options);
-    var opt = create(null);
     GetOption(options, 'localeMatcher', 'string', ['lookup', 'best fit'], 'best fit');
     var numberingSystem = GetOption(options, 'numberingSystem', 'string', undefined, undefined);
     if (numberingSystem !== undefined && !isUnicodeType(numberingSystem)) {
       throw new RangeErrorCtor('Invalid numberingSystem');
     }
-    opt.nu = numberingSystem;
-    var r = ResolveLocale(requestedLocales, opt, ['nu'], numberingSystemData);
+    var r = resolveNumberLocale(requestedLocales, numberingSystem);
     var s = newSlots();
     s[S_LOCALE] = r.locale;
     s[S_DATA_LOCALE] = r.dataLocale;
@@ -583,6 +621,11 @@
     s[S_USE_GROUPING] = useGrouping;
     s[S_SIGN_DISPLAY] = GetOption(options, 'signDisplay', 'string', SIGN_DISPLAYS, 'auto');
     if (notation === 'compact') s[S_COMPACT_DISPLAY] = compactDisplay;
+    if (templateKey !== undefined) {
+      if (numberFormatTemplateCount >= 32) { numberFormatTemplates = create(null); numberFormatTemplateCount = 0; }
+      numberFormatTemplates[templateKey] = copySlots(s);
+      numberFormatTemplateCount++;
+    }
     return init(object, NUMBER_FORMAT, s);
   }
 
@@ -885,8 +928,8 @@
   function InitializeCollator(object, locales, options) {
     var requestedLocales = CanonicalizeLocaleList(locales);
     options = CoerceOptionsToObject(options);
-    var c = [];
-    for (var i = 0; i <= C_BOUND_COMPARE; i++) append(c, undefined);
+    // C_BOUND_COMPARE + 1 slots, defined by the literal (see newSlots).
+    var c = [undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined];
     var usage = GetOption(options, 'usage', 'string', ['sort', 'search'], 'sort');
     c[C_USAGE] = usage;
     var opt = create(null);
@@ -1391,8 +1434,8 @@
     if (hour12 !== undefined) hourCycle = null;
     opt.hc = hourCycle;
     var r = ResolveLocale(requestedLocales, opt, ['ca', 'hc', 'nu'], dateTimeData);
-    var d = [];
-    for (var i = 0; i <= D_BOUND_FORMAT; i++) append(d, undefined);
+    // D_BOUND_FORMAT + 1 slots, defined by the literal (see newSlots).
+    var d = [undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined];
     d[D_LOCALE] = r.locale;
     d[D_DATA_LOCALE] = r.dataLocale;
     d[D_CALENDAR] = r.ca;

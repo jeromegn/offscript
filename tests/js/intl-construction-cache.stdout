@@ -1,0 +1,21 @@
+toLocaleString: 1,234.5 | 1,234.5 | 0.5 | 1.000.000 | -0
+repeated en: 0 39,009.75
+locales: 1,234,567.891 | 1.234.567,891 | 1 234 567,891 | 12,34,567.891 | ١٬٢٣٤٬٥٦٧٫٨٩١ | 1,234,567.891 | 1,234,567.891
+resolved: de,latn,decimal,0,3,auto
+instances independent: true,true,12,345.6,1,true
+bad locale: RangeError
+bad locale again: RangeError
+bad locale type: [object Intl.NumberFormat]
+option order: localeMatcher,numberingSystem,style,currency,currencyDisplay,currencySign,unit,unitDisplay,notation,minimumIntegerDigits,minimumFractionDigits,maximumFractionDigits,minimumSignificantDigits,maximumSignificantDigits,roundingIncrement,roundingMode,roundingPriority,trailingZeroDisplay,compactDisplay,useGrouping,signDisplay
+options each time: 2
+bad option: RangeError
+bad numberingSystem: RangeError
+numberingSystem: ١٢٣ arab
+locale object: 2
+locales array: RangeError
+subclass: true 1.5
+array prototype setters: 2.5 1/1/1970 -1 one
+collator: a,b,C 0
+plural rules: other,one,other
+date time: Jan 1970
+supportedLocalesOf: en,de
