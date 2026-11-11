@@ -92,7 +92,8 @@
     "VMCopyingHeapData::card_table_biased (a usize, zero except for the generational collector) replaces card_table",
     "Infer bounded non-collecting Wasm call graphs, validate import effect requirements against actual linked functions, omit GC spills and reloads for proven callees, and assert in debug builds before any collection in those callees (docs/compile-calls.md)",
     "Wasm pre-translation cache: standalone no-inlining dependency fingerprints; exact-module inlining keys; CacheStore index records sharing Cranelift stencils; validation and verification; optional phase telemetry.",
-    "Restore the unchanged upstream .gitignore packaging file, omitted before this lane, so the complete upstream source tree reproduces."
+    "Restore the unchanged upstream .gitignore packaging file, omitted before this lane, so the complete upstream source tree reproduces.",
+    "Builtins array_index_of_u8 and array_index_of_u16 (vmctx, ptr, val, len) -> size, which cannot trap; the name-section parser records the functions named fs_units_index_of_u8 and fs_units_index_of_u16 (NameSection::ferroscript_array_search). docs/gc-array-access.md"
   ],
   "modified_files": [
     "src/compile/mod.rs",
@@ -103,7 +104,7 @@
     "src/vmtypes.rs",
     "src/compile/module_environ.rs"
   ],
-  "patch_sha256": "174d7224db5d9a35a961522dafbb9e58d232797426e391af9817f9abb2b3341e",
+  "patch_sha256": "65a3ce0fe64f1c722b8eb6751a161bd349a2a171df79e650de34b53331a15e5f",
   "patched_sha256": {
     "src/compile/mod.rs": "dfac6da583e7c6208737197b6801eb0ea5bb6995c4bea4cd43a48fe0b9438695",
     "src/compile/module_environ.rs": "753fb7a2b3355e1bc133864c649f737981a6536e9cc4f8ae26dd46432c572a7d",

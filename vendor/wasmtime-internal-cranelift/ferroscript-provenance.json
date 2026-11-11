@@ -67,7 +67,10 @@
     "Collector::Generational compiles as Collector::Copying plus a card mark after every reference stored into a GC object (write_field_at_addr: card_table[(addr - heap base) >> 9] = 1, no branch) and a card-range loop after an array.copy memmove of references; the card table's stores have their own alias region",
     "The generational card mark is card_table_biased[address >> 9] = 1, without the heap base",
     "Infer bounded non-collecting Wasm call graphs, validate import effect requirements against actual linked functions, omit GC spills and reloads for proven callees, and assert in debug builds before any collection in those callees (docs/compile-calls.md)",
-    "Wasm pre-translation cache: standalone no-inlining dependency fingerprints; exact-module inlining keys; CacheStore index records sharing Cranelift stencils; validation and verification; optional phase telemetry."
+    "Wasm pre-translation cache: standalone no-inlining dependency fingerprints; exact-module inlining keys; CacheStore index records sharing Cranelift stencils; validation and verification; optional phase telemetry.",
+    "GC array element addresses under index_space_slack skip the heap-range check (FERROSCRIPT_GC_ADDRESS_CHECK=1 keeps it): the element offset is array_ref + base_size + index * elem_size in wrapping 32-bit arithmetic, zero-extended and added to the GC heap base, so the access stays inside the reservation and guard whatever the length field says; a constant index keeps the reference plus a guard-sized constant offset. For a valid array the index < length check already proves the 32-bit sum exact (an allocated array lies inside the 32-bit GC heap). A corrupt length now reads or writes elsewhere in the GC heap or faults (TRAP_GC_HEAP_CORRUPT) instead of trapping first, which is what a corrupt reference in any struct field already allows. docs/gc-array-access.md",
+    "Array lengths of loop-invariant locals load once per loop (src/func_environ/gc.rs hoist_loop_array_lengths, recorded in translate/code_translator.rs at loop and local.get, called from translate/func_translator.rs before finalize): a loop header parameter that local.get returned for a local whose declared type is a subtype of (ref null array), once sealed as trivial, is the local's value on entry (or, when it equals another parameter of the same header, the preheader's argument for that one); by Wasm typing that is null or an array, so its length is loaded at the end of the preheader with the original flags and every length load of it in the loop becomes an alias. Requires a guard-covered GC heap and a nonzero gc_heap_initial_size (null reads heap index 12). Only when the loop loads that length at least twice (FERROSCRIPT_HOIST_ARRAY_LENGTHS_MIN, default 2) and has at most FERROSCRIPT_LICM_MAX_LOOP_BLOCKS (1,024) blocks; FERROSCRIPT_HOIST_ARRAY_LENGTHS=0 turns it off. docs/gc-array-access.md",
+    "Calls to fs_units_index_of_u8/_u16 (defined functions found by name-section name, imported ones by import name func/NAME, with the signature (ref null? array of i8/i16, i32, i32, i32) -> i32) become a bulk search: the null trap and length load, the range clamped to [max(start, 0), min(end, len)), -1 for an empty range or a unit outside the element range, the function's own loop below FERROSCRIPT_ARRAY_SEARCH_MIN (default 16) elements and the array_index_of_u8/_u16 builtin on the elements' native address above it. FERROSCRIPT_ARRAY_SEARCH=0 keeps plain calls. The pre-translation cache's function fingerprint includes whether a callee is one of them. docs/gc-array-access.md"
   ],
   "modified_files": [
     "src/alias_region.rs",
@@ -83,7 +86,7 @@
     "Cargo.toml",
     "build.rs"
   ],
-  "patch_sha256": "61df2b8e9facf9ef35a79f45e35e05beeb0cf14ce495c75497b5e9c0078256ee",
+  "patch_sha256": "b5df667c1de16f4441314bb2712cc076f5a6339825fc1b11ea7a3e013f78693f",
   "patched_sha256": {
     "Cargo.toml": "f38f6fe8ccc3040c9252744214360f9b2f52fe9b9a334443580fcfbffb7f4c70",
     "build.rs": "25d57bb7dd1bbb7d49cea6074deb3a4a19dcb1b5663fd683e7317899ff0c459b",
