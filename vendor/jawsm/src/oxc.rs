@@ -2980,11 +2980,9 @@ impl WasmTranslator {
         // State 1 counts down on each miss of the fast path: a run that sees
         // other shapes stops building values it cannot install.
         let misses = global("misses");
-        let slots = global("slots");
         for (name, ty, init) in [
             (&initial, WasmType::ref_null("$PropertyShape"), W::RefNull(WasmType::ref_null("$PropertyShape"))),
             (&after, WasmType::ref_null("$PropertyShape"), W::RefNull(WasmType::ref_null("$PropertyShape"))),
-            (&slots, WasmType::ref_null("$I32Array"), W::RefNull(WasmType::ref_null("$I32Array"))),
             (&prototype, WasmType::I32, W::i32_const(0)),
             (&epoch, WasmType::I32, W::i32_const(0)),
             (&state, WasmType::I32, W::i32_const(0)),
@@ -3010,7 +3008,6 @@ impl WasmTranslator {
         fast.extend(values.into_iter().flatten());
         fast.extend([
             W::ArrayNewFixed("$PropertyValuesArray".into(), count as u16),
-            W::global_get(&slots),
             W::call("$fs_ctor_install"),
             W::br_if(&label),
             W::global_get(&misses), W::i32_const(1), W::I32Add, W::global_set(&misses),
@@ -3025,24 +3022,20 @@ impl WasmTranslator {
                 Some(vec![W::RefNull(WasmType::ref_null("$PropertyShape")), W::local_set(&before)])),
         ]);
         code.extend(ordinary);
-        let mut key_array: InstructionsList = keys.iter().map(|&key| self.module.data_address(key)).collect();
-        key_array.push(W::ArrayNewFixed("$I32Array".into(), count as u16));
         let mut record = vec![W::local_get(&this), W::local_get(&before)];
-        record.extend(key_array.iter().cloned());
-        // Short runs of stores to existing properties only are as fast one by
-        // one (b3 rows: 1,201 instructions per `new` one by one, 1,261 as a
-        // run; with 8 fields 2,071 and 1,812).
-        record.extend([W::i32_const(i32::from(count >= 6)), W::call("$fs_ctor_proof"), W::local_tee(&word)]);
-        let mut recorded = vec![W::local_get(&before), W::global_set(&initial), W::local_get(&this), W::local_get(&before),
-            W::RefAsNonNull];
-        recorded.extend(key_array);
-        recorded.extend([
-            W::call("$fs_ctor_slots"), W::global_set(&slots),
+        record.extend(keys.iter().map(|&key| self.module.data_address(key)));
+        record.push(W::ArrayNewFixed("$I32Array".into(), count as u16));
+        // Only adds: compiled stores to existing properties are as fast one
+        // by one (3 stores over initialised fields: 1,201 instructions per
+        // `new` one by one, 1,261 as a run).
+        record.extend([W::i32_const(0), W::call("$fs_ctor_proof"), W::local_tee(&word)]);
+        let recorded = vec![
+            W::local_get(&before), W::global_set(&initial),
             W::local_get(&this), W::call("$fs_ctor_shape"), W::global_set(&after),
             W::local_get(&word), W::global_set(&prototype),
             W::call("$fs_ctor_epoch"), W::global_set(&epoch),
             W::i32_const(1), W::global_set(&state),
-        ]);
+        ];
         record.push(W::r#if(recorded, Some(vec![W::i32_const(-1), W::global_set(&state)])));
         code.extend([W::global_get(&state), W::I32Eqz, W::r#if(record, None)]);
         vec![W::block(&label, Signature::default(), code)]

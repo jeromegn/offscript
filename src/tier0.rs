@@ -3721,6 +3721,9 @@ pub(crate) fn owners(translator: &mut jawsm::WasmTranslator, stubs: &[jawsm::laz
 /// The first field-run opcode (`field_run_begin`), which the interpreter's
 /// dispatch gives the handler of all three.
 pub(crate) const FIELD_RUN_CHECK: u8 = Op::FieldRunCheck as u8;
+/// An unconditional jump (an absolute target after the opcode), which a field
+/// run's ops become once its cache gives up.
+pub(crate) const JUMP: u8 = Op::Jump as u8;
 
 pub(crate) const CALL_SITES_MAGIC: u32 = 0x5354_4b31;
 
