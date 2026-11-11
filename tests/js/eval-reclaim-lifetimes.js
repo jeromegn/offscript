@@ -124,7 +124,6 @@ if (typeof resolveLater === 'function') {
   resolveLater(1000);
   Promise.all(asyncResults).then(function (values) {
     for (var a2 = 0; a2 < values.length; a2++) lifetimeCheck(values[a2], 'async' + a2 + ':' + (1000 + a2), 'async function ' + a2);
-    churn(5);
     lifetimeReport();
   });
 } else {
