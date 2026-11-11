@@ -1412,6 +1412,10 @@ pub struct WatModule {
     // Data-only clients can use exact-size keys, saving one capacity word per
     // hash bucket. General/native modules retain the public Vec-keyed map.
     packed_name_offsets: Option<HashMap<Box<[u8]>, usize, foldhash::fast::RandomState>>,
+    /// Where a packed unit places new strings instead of among its other
+    /// data (`place_data`): a separate segment the host writes and keeps
+    /// apart, so the rest of the unit can be reclaimed. Advances per string.
+    pub name_segment: Option<usize>,
     inherited_data: Option<Shared<Vec<(usize, Vec<u8>)>>>,
     /// Offsets of the segments in `data` that hold bytes other than a
     /// string (`add_raw_data`): they are not names, so name tables and
@@ -1524,6 +1528,7 @@ impl WatModule {
             packed_data: None,
             staged_packed_data: false,
             packed_name_offsets: None,
+            name_segment: None,
             inherited_data: None,
             raw_data: Default::default(),
             data_literal_keys: Vec::new(),
@@ -1815,8 +1820,9 @@ impl WatModule {
             bytes[at..at + content.len()].copy_from_slice(content);
         };
         for (at, content) in std::mem::take(&mut self.data) { write(at, &content); }
+        let end = *base + len;
         if let Some(names) = &self.packed_name_offsets {
-            for (content, &at) in names { write(at, content); }
+            for (content, &at) in names { if at >= *base && at < end { write(at, content); } }
         } else {
             for (content, &at) in &self.data_offsets { write(at, content); }
         }
@@ -1881,7 +1887,9 @@ impl WatModule {
                 bytes.resize(at, 0);
                 bytes.extend_from_slice(content);
             };
-            let mut pending_names = names.iter().peekable();
+            // Names in a separate segment (`name_segment`) are not part of it.
+            let end = base + len;
+            let mut pending_names = names.iter().filter(|(at, _)| *at >= base && *at < end).peekable();
             for (offset, content) in std::mem::take(&mut self.data) {
                 while pending_names.peek().is_some_and(|(at, _)| *at < offset) {
                     let (at, name) = pending_names.next().unwrap();
@@ -1934,6 +1942,13 @@ impl WatModule {
             self.data_offsets.insert(content.clone(), hinted);
             self.data.push((hinted, content));
             (hinted, len)
+        } else if let Some(at) = self.name_segment.filter(|_| self.packed_data.is_some()) {
+            let len = content.len();
+            if let Some(names) = &mut self.packed_name_offsets {
+                names.insert(content.into_boxed_slice(), at);
+            } else { self.data_offsets.insert(content, at); }
+            self.name_segment = Some(at + if len == 0 { 4 } else { len.next_multiple_of(4) });
+            (at, len)
         } else {
             self._add_data_raw(self.data_offset, content)
         }

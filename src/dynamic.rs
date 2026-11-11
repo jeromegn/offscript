@@ -1358,9 +1358,15 @@ pub(crate) struct State {
     regions: regions::Regions,
     /// While a unit compiles and links in a free region (`restore_arena`).
     switch: Option<Switched>,
+    /// Where eval units place new strings (`reserve_names`): cursor and end.
+    names_segment: (u32, u32),
+    /// Name tables and indexes the host allocated, by start: their sizes.
+    host_allocations: std::collections::HashMap<u32, u32>,
     /// The runtime's `StaticString` type, once looked up; `None` inside when
     /// it cannot be censused, which keeps released regions pending.
     static_string_type: Option<Option<wasmtime::StructType>>,
+    /// `$fs_tier0_frame`, for the census of suspended activations.
+    frame_type: Option<Option<wasmtime::StructType>>,
     #[cfg(test)]
     pub(crate) lazy_native_hits: usize,
     #[cfg(test)]
@@ -1429,7 +1435,10 @@ impl State {
             census_types: None,
             regions: Default::default(),
             switch: None,
+            names_segment: (0, 0),
+            host_allocations: Default::default(),
             static_string_type: None,
+            frame_type: None,
             #[cfg(test)]
             lazy_native_hits: 0,
             #[cfg(test)]
@@ -1710,6 +1719,8 @@ struct Releasable {
     identity: Option<(u64, u32)>,
     /// Its reclaimable data region (`regions`), when it has one.
     region: Option<regions::Region>,
+    /// Its strings in the names segment, when none of them became canonical.
+    names_region: Option<regions::Region>,
 }
 
 /// How many functions a unit appends to the code tables: the length of its
@@ -2208,6 +2219,7 @@ fn compile<T: crate::embedding::Host>(
             names,
             names_key,
             data_start: 0,
+            names_start: None,
             table_length,
         };
     let threshold = if matches!(kind, DynamicKind::Eval | DynamicKind::DirectEval | DynamicKind::Function | DynamicKind::Generator | DynamicKind::AsyncFunction | DynamicKind::AsyncGenerator) && options.optimize_function_tables && caller.data().ferroscript().dynamic.as_ref().unwrap().tiered {
@@ -2222,7 +2234,20 @@ fn compile<T: crate::embedding::Host>(
     // when one holds its whole reservation (`regions`); the arena points at
     // that region while the unit compiles and links, then at its top again.
     let reclaimable_kind = threshold.is_some() && reclaim_enabled();
-    let switched = reclaimable_kind && switch_to_free_region(caller, runtime, reserve)?;
+    // New strings go to the names segment, so the rest of the unit can be
+    // reclaimed even when some of them become canonical. Then the rest may
+    // go below the last canonical name, unless the unit pipeline (likely for
+    // a direct eval) places its strings among it (`place_and_link` retries).
+    // Strings take at most twice their source text's bytes (UTF-16) plus
+    // alignment; a unit that overflows is placed again with them inline.
+    // Sources over about 8 KB keep their strings inline: on octane-code-load
+    // a segment per large unit reclaimed 13 MiB but cost 1% of instructions.
+    let bound = 2 * (request.body.len() + request.parameters.len()) + 64;
+    if reclaimable_kind && bound <= NAMES_SEGMENT && matches!(kind, DynamicKind::Eval | DynamicKind::DirectEval | DynamicKind::Function) {
+        request.names_start = Some(reserve_names(caller, runtime, memory, bound)?);
+    }
+    let below_floor = request.names_start.is_some() && kind != DynamicKind::DirectEval;
+    let switched = reclaimable_kind && switch_to_free_region(caller, runtime, reserve, below_floor)?;
     let placed = place_and_link(caller, runtime, memory, variant, options, kind, key, table_length, threshold, &mut request, reserve);
     if switched { restore_arena(caller, runtime)?; }
     placed
@@ -2235,16 +2260,52 @@ fn reclaim_enabled() -> bool {
     *ENABLED.get_or_init(|| std::env::var_os("FERROSCRIPT_EVAL_RECLAIM").is_none_or(|value| value != "0"))
 }
 
+/// Bytes of a names segment, and the most an eval unit may reserve in one.
+const NAMES_SEGMENT: usize = 16 << 10;
+
+/// The start of at least `bound` bytes of the names segment: the rest of
+/// the current one, or a fresh one at the arena top. Canonical names must be
+/// registered in increasing offset order; a segment is used only while it
+/// lies above every registered name, and strings fill it in order.
+fn reserve_names<T: crate::embedding::Host>(
+    caller: &mut wasmtime::Caller<'_, T>, runtime: wasmtime::Instance, memory: wasmtime::Memory, bound: usize,
+) -> Result<u32> {
+    let (cursor, end) = caller.data().ferroscript().dynamic.as_ref().unwrap().names_segment;
+    // Names placed elsewhere since (inline in a unit, a first-call body, the
+    // runtime) may lie above the segment: it is then behind them.
+    if (end - cursor) as usize >= bound && cursor >= name_floor(caller, runtime, memory)? { return Ok(cursor); }
+    let size = regions::align(bound.max(NAMES_SEGMENT));
+    let floor = name_floor(caller, runtime, memory)?;
+    let reused = caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().regions.take(size as usize, floor);
+    let start = match reused {
+        Some((start, region_end)) => {
+            caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().regions.free((start + size, region_end));
+            start
+        }
+        None => {
+            let start = unit_arena(caller, memory, size as usize)?;
+            let (_, arena_end) = arena_bounds(caller, runtime)?;
+            set_arena(caller, runtime, start + size, arena_end)?;
+            start
+        }
+    };
+    let state = caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap();
+    // The old segment's unused rest is still zero.
+    state.regions.free((cursor, end));
+    state.names_segment = (start, start + size);
+    Ok(start)
+}
+
 /// The saved arena top and the free region the arena points at instead,
 /// where the unit's data went, and where the arena was when something
 /// moved it to fresh memory (`arena_moved`).
 struct Switched { top: (u32, u32), region: (u32, u32), placed: Option<u32>, left_at: Option<u32> }
 
 fn switch_to_free_region<T: crate::embedding::Host>(
-    caller: &mut wasmtime::Caller<'_, T>, runtime: wasmtime::Instance, reserve: usize,
+    caller: &mut wasmtime::Caller<'_, T>, runtime: wasmtime::Instance, reserve: usize, below_floor: bool,
 ) -> std::result::Result<bool, Failure> {
     let memory = runtime.get_memory(&mut *caller, "memory").context("runtime memory")?;
-    let floor = name_floor(caller, runtime, memory)?;
+    let floor = if below_floor { 0 } else { name_floor(caller, runtime, memory)? };
     let Some(region) = caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().regions.take(reserve, floor) else { return Ok(false) };
     let top = arena_bounds(caller, runtime)?;
     set_arena(caller, runtime, region.0, region.1)?;
@@ -2269,8 +2330,10 @@ fn restore_arena<T: crate::embedding::Host>(
     let used_end = match left_at {
         Some(at) => at,
         None if still_here => start,
+        // Moved without notice with data placed in it: keep the region.
+        None if placed.is_some_and(inside) => region.1,
         // Outgrew the region before placing anything in it.
-        None => { debug_assert!(!placed.is_some_and(inside)); region.0 }
+        None => region.0
     };
     let regions = &mut caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().regions;
     regions.free((used_end.clamp(region.0, region.1), region.1));
@@ -2307,6 +2370,23 @@ fn place_and_link<T: crate::embedding::Host>(
             }
         };
         crate::timings::size("dynamic unit data", unit.unit.data.len());
+        if request.names_start.is_some() {
+            // Strings among the data below the last canonical name (the unit
+            // pipeline ignores the segment), or past the segment's end: place
+            // the unit at the top with its strings inline instead.
+            let main = request.data_start..request.data_start + unit.unit.data.len() as u32;
+            let segment_end = caller.data().ferroscript().dynamic.as_ref().unwrap().names_segment.1;
+            let inline = unit.unit.names.iter().any(|(at, _)| main.contains(at));
+            let overflow = unit.unit.names.iter().any(|(at, bytes)| !main.contains(at) && at + regions::align(bytes.len().max(1)) > segment_end);
+            if overflow || inline && request.data_start < name_floor(caller, runtime, memory)? {
+                for source in unit.unit.sources.drain(..) { source.release(); }
+                restore_arena(caller, runtime)?;
+                let stats = &mut caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().regions.stats;
+                if overflow { stats.segment_overflows += 1; } else { stats.inline_retries += 1; }
+                request.names_start = None;
+                continue;
+            }
+        }
         let (start, end) = arena_bounds(caller, runtime)?;
         if unit.unit.data.len() as u64 <= u64::from(end - start) {
             break unit;
@@ -2337,6 +2417,19 @@ fn place_and_link<T: crate::embedding::Host>(
         }
     }
     let unit = &mut compiled.unit;
+    // Strings in the names segment are written apart from the unit's data.
+    let main = data_start..data_start + unit.data.len() as u32;
+    let mut segment: Option<(u32, u32)> = None;
+    for (at, bytes) in unit.names.iter().filter(|(at, _)| !main.contains(at)) {
+        memory.write(&mut *caller, *at as usize, bytes).map_err(|error| Failure::Trap(error.into()))?;
+        let end = at + regions::align(bytes.len().max(1));
+        segment = Some(segment.map_or((*at, end), |(start, high)| (start.min(*at), high.max(end))));
+    }
+    if let Some((_, end)) = segment {
+        let state = caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap();
+        state.names_segment.0 = state.names_segment.0.max(end);
+    }
+    let inline_names = unit.names.iter().any(|(at, _)| main.contains(at));
     let root = compiled.eval_root.unwrap_or(0);
     let mut registered = usize::MAX;
     let (entry, instance, weight) = if root != 0 {
@@ -2362,9 +2455,15 @@ fn place_and_link<T: crate::embedding::Host>(
     // Only a data root of the direct path that made no new canonical name
     // leaves nothing outside its data naming an offset inside it, except
     // strings, functions and frames, which the release pass censuses.
-    let region = (compiled.reclaimable && root != 0 && instance.is_none() && registered == 0)
+    // With its strings in the names segment, the rest is reclaimable even
+    // when some became canonical; the segment part only when none did.
+    let data_root = compiled.reclaimable && root != 0 && instance.is_none();
+    let region = (data_root && (registered == 0 || !inline_names))
         .then(|| regions::Region::new(data_start, data_start + regions::align(unit.data.len()), &request.body,
-            !unit.names.is_empty() || request.parameters.contains(['"', '\'', '`', '/'])));
+            inline_names || request.parameters.contains(['"', '\'', '`', '/'])));
+    let region = region.map(|region| regions::Region { frames: compiled.suspends, ..region });
+    let names_region = segment.filter(|_| data_root && registered == 0)
+        .map(|(start, end)| regions::Region { start, end, strings: true, frames: false });
     let state = caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap();
     let stats = &mut state.regions.stats;
     if compiled.reclaimable {
@@ -2381,7 +2480,8 @@ fn place_and_link<T: crate::embedding::Host>(
         state.linked.insert(key, Linked { entry, root });
         if let Some(count) = count {
             let code = table_length as u32..table_length as u32 + count;
-            state.releasable.push(Releasable { instance, root, key, code, weight, sources, namespace, identity, region });
+            if let Some((start, end)) = segment { state.regions.stats.segment_bytes += u64::from(end - start); }
+            state.releasable.push(Releasable { instance, root, key, code, weight, sources, namespace, identity, region, names_region });
             state.release_pending += weight;
         }
     }
@@ -2587,10 +2687,12 @@ fn release_units<T: crate::embedding::Host>(
                 survivor.root = survivor.root.max(unit.root);
                 survivor.identity = survivor.identity.or(unit.identity);
                 survivor.region = survivor.region.or(unit.region);
+                survivor.names_region = survivor.names_region.or(unit.names_region);
                 survivor.sources.append(&mut unit.sources);
             } else {
                 state.linked.remove(&unit.key);
                 state.regions.released(unit.region, unit.namespace);
+                state.regions.released(unit.names_region, None);
                 if let Some(base) = unit.namespace {
                     retired.insert(base);
                 }
@@ -2609,6 +2711,21 @@ fn release_units<T: crate::embedding::Host>(
 
 /// The runtime's `StaticString` struct type (offset, length), from the
 /// signature of `new_static_string`; `None` when it is not two i32 fields.
+/// The interpreter's frame struct (`tier0::suspension`): its first field is
+/// the function record's address.
+fn frame_type<T: crate::embedding::Host>(
+    caller: &mut wasmtime::Caller<'_, T>, runtime: wasmtime::Instance,
+) -> Option<wasmtime::StructType> {
+    use wasmtime::{HeapType, StorageType, ValType};
+    let new = runtime.get_func(&mut *caller, "func/fs_tier0_new_frame")?;
+    let ty = match new.ty(&*caller).results().next()? {
+        ValType::Ref(reference) => match reference.heap_type() { HeapType::ConcreteStruct(ty) => ty.clone(), _ => return None },
+        _ => return None,
+    };
+    let fields: Vec<_> = ty.fields().map(|field| field.element_type().clone()).collect();
+    (fields.len() == 16 && fields[..7].iter().all(|field| matches!(field, StorageType::ValType(ValType::I32)))).then_some(ty)
+}
+
 fn static_string_type<T: crate::embedding::Host>(
     caller: &mut wasmtime::Caller<'_, T>, runtime: wasmtime::Instance,
 ) -> Option<wasmtime::StructType> {
@@ -2653,8 +2770,33 @@ fn reclaim_regions<T: crate::embedding::Host>(
             }
         }
     }
-    // Without a census, regions that may hold text stay pending.
-    let freed = caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().regions.census(live.as_deref());
+    // Interpreter frames of suspended generator and async activations name
+    // their function's record, which lies in their unit's regions.
+    let mut frames = None;
+    let state = caller.data().ferroscript().dynamic.as_ref().unwrap();
+    if let Some((low, high)) = state.regions.frame_span().filter(|_| state.regions.census_due()) {
+        let ty = match state.frame_type.clone() {
+            Some(ty) => ty,
+            None => {
+                let ty = frame_type(caller, runtime);
+                caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().frame_type = Some(ty.clone());
+                ty
+            }
+        };
+        if let Some(ty) = ty {
+            let mut records = Vec::new();
+            let walked = wasmtime::ferroscript::gc_heap_struct_i32_values(&*caller, &ty, 0, |record| {
+                if let Ok(record) = u32::try_from(record) && record >= low && record < high { records.push(record); }
+            }).map_err(|error| Failure::Trap(anyhow::anyhow!("{error:#}")))?;
+            if walked {
+                records.sort_unstable();
+                records.dedup();
+                frames = Some(records);
+            }
+        }
+    }
+    // Without a census, regions that may hold text or frames stay pending.
+    let freed = caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().regions.census(live.as_deref(), frames.as_deref());
     if freed.is_empty() { return Ok(()); }
     let memory = runtime.get_memory(&mut *caller, "memory").context("runtime memory")?;
     for &(start, end) in &freed {
@@ -2707,12 +2849,12 @@ pub(crate) fn retention_report<T: crate::embedding::Host>(store: &mut wasmtime::
     let s = r.stats;
     let line = format!("[timings] dynamic retention direct_units={} direct_bytes={} direct_name_bytes={} unit_units={} unit_bytes={} unit_name_bytes={} \
         body_regions={} body_bytes={} body_name_bytes={} reclaimable_bytes={} reclaimed_bytes={} pending_bytes={} pending_regions={} free_bytes={} free_regions={} \
-        reused_regions={} top_returns={} censuses={} released_units={} releasable={} linked={} namespaces={} tracked_namespaces={} lazy_ids={} directory_capacity={} expression_entries={} expression_bytes={}",
+        reused_regions={} top_returns={} censuses={} released_units={} releasable={} linked={} namespaces={} tracked_namespaces={} lazy_ids={} directory_capacity={} expression_entries={} expression_bytes={} segment_bytes={} segment_overflows={} inline_retries={}",
         s.direct_units, s.direct_bytes, s.direct_name_bytes, s.unit_units, s.unit_bytes, s.unit_name_bytes,
         s.body_regions, s.body_bytes, s.body_name_bytes, s.reclaimable_bytes, s.reclaimed_bytes, r.pending_bytes(), r.pending_regions(), r.free_bytes(), r.free_regions(),
         s.reused_regions, s.top_returns, s.censuses, state.released, state.releasable.len(), state.linked.len(), state.lazy_scripts.len(), r.tracked_namespaces(),
         state.lazy_next, state.tier0_capacity,
-        state.expressions.as_ref().map_or(0, |cache| cache.entries.len()), state.expressions.as_ref().map_or(0, |cache| cache.bytes));
+        state.expressions.as_ref().map_or(0, |cache| cache.entries.len()), state.expressions.as_ref().map_or(0, |cache| cache.bytes), s.segment_bytes, s.segment_overflows, s.inline_retries);
     let arena = arena_bounds(store, runtime).map_or(String::new(), |(start, end)| format!(" arena_start={start} arena_end={end}"));
     let table = runtime.get_table(&mut *store, "table/fs_tier0_constants").map_or(0, |table| table.size(&*store));
     eprintln!("{line}{arena} tier0_constants={table}");
@@ -3105,7 +3247,7 @@ fn retain_eval_promotion<T: crate::embedding::Host>(
     let Some(key) = state.eval_key(base) else { return; };
     let image = module.image_range();
     let weight = (image.end as usize).saturating_sub(image.start as usize) + UNIT_OVERHEAD;
-    state.releasable.push(Releasable { instance: Some(instance), root: 0, key, code, weight, sources: Vec::new(), namespace: None, identity: None, region: None });
+    state.releasable.push(Releasable { instance: Some(instance), root: 0, key, code, weight, sources: Vec::new(), namespace: None, identity: None, region: None, names_region: None });
     state.release_pending += weight;
 }
 
@@ -3335,7 +3477,7 @@ impl ScriptSnapshot {
             kind:DynamicKind::Script,strict_caller:false,in_function:false,in_parameters:false,
             in_derived_constructor:false,in_field_initializer:false,has_new_target:false,
             in_method:false,in_class:false,in_with:false,in_parameter_expressions:false,
-            parameters:String::new(),body:source,names:Default::default(),names_key:(0,0),data_start:0,table_length:0,
+            parameters:String::new(),body:source,names:Default::default(),names_key:(0,0),data_start:0,names_start:None,table_length:0,
         })}
     }
     pub fn cache_identity(&self) -> Result<ScriptCacheIdentity> {
@@ -3446,6 +3588,7 @@ fn snapshot_unit<T:crate::embedding::Host>(store:&mut impl wasmtime::AsContextMu
             names,
             names_key,
             data_start,
+            names_start: None,
             table_length: table_length as usize,
         };
 
@@ -4006,6 +4149,8 @@ fn arena<T: crate::embedding::Host>(
     let previous = memory
         .grow(&mut *caller, pages)
         .map_err(|error| anyhow::anyhow!("{error:#}"))?;
+    // The old arena's rest is free, or a switched placement records it.
+    if start != 0 && caller.as_context().data().ferroscript().dynamic.is_some() { arena_moved(caller, memory, (start, end), None); }
     let start = u32::try_from(previous * 65_536)?;
     let end = u32::try_from((previous + pages) * 65_536)?;
     set_arena(caller, runtime, start, end)?;
@@ -4107,6 +4252,37 @@ fn set_arena<T: crate::embedding::Host>(
 }
 
 /// Allocate arena space that is not handed to a unit.
+/// Zero a superseded `allocate_reusing` allocation and add it to the free
+/// regions eval units reuse (`regions`); anything else stays.
+fn free_host_allocation<T: crate::embedding::Host>(
+    caller: &mut impl wasmtime::AsContextMut<Data = T>, memory: wasmtime::Memory, at: u32,
+) -> Result<()> {
+    let Some(bytes) = caller.as_context_mut().data_mut().ferroscript_mut().dynamic.as_mut().unwrap().host_allocations.remove(&at) else { return Ok(()) };
+    let (start, end) = (at as usize, (at + bytes) as usize);
+    memory.data_mut(&mut *caller).get_mut(start..end).context("freed memory out of bounds")?.fill(0);
+    let region = (u32::try_from(start)?, u32::try_from(end)?);
+    let mut context = caller.as_context_mut();
+    context.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().regions.free(region);
+    Ok(())
+}
+
+/// `allocate` for the name table and its index, which hold no names: a
+/// zeroed free region serves as well as the top, and the host records it so
+/// that only its own allocations are freed when superseded.
+fn allocate_reusing<T: crate::embedding::Host>(
+    caller: &mut impl wasmtime::AsContextMut<Data = T>, memory: wasmtime::Memory, bytes: usize,
+) -> Result<u32> {
+    let aligned = regions::align(bytes);
+    let mut context = caller.as_context_mut();
+    let state = context.data_mut().ferroscript_mut().dynamic.as_mut().unwrap();
+    let start = match state.regions.take(aligned as usize, 0) {
+        Some((start, end)) => { state.regions.free((start + aligned, end)); start }
+        None => allocate(caller, memory, bytes)?,
+    };
+    caller.as_context_mut().data_mut().ferroscript_mut().dynamic.as_mut().unwrap().host_allocations.insert(start, aligned);
+    Ok(start)
+}
+
 fn allocate<T: crate::embedding::Host>(
     caller: &mut impl wasmtime::AsContextMut<Data = T>,
     memory: wasmtime::Memory,
@@ -4377,7 +4553,7 @@ fn register_hashed_names<'a, T: crate::embedding::Host>(
         table
     } else {
         let capacity = (count * 2).max(64);
-        let moved = allocate(caller, memory, 4 + capacity * 8)? as usize;
+        let moved = allocate_reusing(caller, memory, 4 + capacity * 8)? as usize;
         set_global_i32(caller, runtime, RuntimeGlobal::UnitNamesCapacity, capacity as u32)?;
         if first != 0 {
             let data = memory.data_mut(&mut *caller);
@@ -4385,6 +4561,9 @@ fn register_hashed_names<'a, T: crate::embedding::Host>(
             data.copy_within(table + 4..table + 4 + first * 8, moved + 4);
         }
         set_global_i32(caller, runtime, RuntimeGlobal::UnitNames, moved as u32)?;
+        // Nothing reads a superseded table the host allocated: the global
+        // names the table (an initial one may belong to source metadata).
+        if table != 0 { free_host_allocation(caller, memory, table as u32)?; }
         moved
     };
     {
@@ -4409,9 +4588,14 @@ fn register_hashed_names<'a, T: crate::embedding::Host>(
         let index = global_i32(caller, runtime, RuntimeGlobal::UnitIndexOffset)? as usize;
         insert(caller, memory, index, size, names)?;
     } else {
-        // Rebuild with every name at a load of at most one quarter.
+        // Rebuild with every name at a load of at most one quarter. The
+        // superseded index is free: the global names the index.
+        if state_count != 0 {
+            let old = global_i32(caller, runtime, RuntimeGlobal::UnitIndexOffset)? as u32;
+            if old != 0 { free_host_allocation(caller, memory, old)?; }
+        }
         let slots = count * 4;
-        let index = allocate(caller, memory, slots * 8)? as usize;
+        let index = allocate_reusing(caller, memory, slots * 8)? as usize;
         memory.data_mut(&mut *caller).get_mut(index..index + slots * 8).context("name index out of bounds")?.fill(0);
         set_global_i32(caller, runtime, RuntimeGlobal::UnitIndexOffset, index as u32)?;
         set_global_i32(caller, runtime, RuntimeGlobal::UnitIndexSize, slots as u32)?;
@@ -4484,7 +4668,7 @@ fn compiler(
                 && matches!(request.kind, DynamicKind::Eval | DynamicKind::DirectEval) =>
                 runtime.compile_native_lazy_eval(request),
             None => runtime.compile_dynamic(request).map(|unit| crate::units::CompiledLazyUnit {
-                unit, dependencies: Vec::new(), lazy_program: None, lazy_sites: Vec::new(), eval_root: None, reclaimable: false,
+                unit, dependencies: Vec::new(), lazy_program: None, lazy_sites: Vec::new(), eval_root: None, reclaimable: false, suspends: false,
             }),
         })
     })
@@ -4637,8 +4821,9 @@ mod tests {
     /// Released eval units give their data back (`regions`): for a pure
     /// expression, a function declared and called, and string literals whose
     /// result objects escape into a bounded window, and a direct eval that
-    /// reads its caller (the unit pipeline), the arena stops growing with the
-    /// number of distinct evals. Without reclamation, 3,000 more
+    /// reads its caller (the unit pipeline), and generators finished or
+    /// dropped while suspended, the arena stops growing with the number of
+    /// distinct evals. Without reclamation, 3,000 more
     /// evals of each shape keep 480-950 KB more.
     #[test]
     fn reclaimed_eval_data_keeps_the_arena_bounded() {
@@ -4648,6 +4833,7 @@ mod tests {
             "var s = 0; for (var i = 0; i < COUNT; i++) s += (0, eval)('1 + ' + i); print(s);",
             "var s = 0; for (var i = 0; i < COUNT; i++) s += (0, eval)('function f(a) { return a + ' + i + '; } f(1)'); print(s);",
             "var s = 0; (function () { var loc = 1; for (var i = 0; i < COUNT; i++) s += eval('loc + ' + i); })(); print(s);",
+            "var s = 0; for (var i = 0; i < COUNT; i++) { var g = (0, eval)('(function* () { var x = yield ' + i + '; yield x; })')(); s += g.next().value; if (i % 2) s += g.next(1).value; } print(s);",
             "var s = 0, keep = []; for (var i = 0; i < COUNT; i++) { var o = (0, eval)('({ label: \"item' + i + '\", value: ' + i + ', tags: [\"a\", \"b' + i + '\"] })'); keep[i % 64] = o; s += o.value + o.label.length + o.tags[1].length; } print(s);",
         ];
         for shape in shapes {
