@@ -19,6 +19,10 @@
 // points programs, module units and bundles call are properties of the
 // private __es object, as are the natives they compile and bind through.
 var __fsModuleCompile = __es.module_compile;
+// The host's own entry, which a bundle's or an embedder's replaced loader
+// does not change: import.meta.url comes from it (__fsModuleMeta).
+var __fsModuleHostCompile = __es.module_compile;
+var __fsModuleLoadError = TypeError;
 var __fsModuleNative = __es.module_native;
 var __fsModuleParse = JSON.parse;
 var __fsModuleObjectCreate = Object.create;
@@ -86,6 +90,16 @@ function __fsModuleRegister(info, wrapper) {
 
 // Status: 0 new, 1 unlinked, 2 linking, 3 linked, 4 evaluating,
 // 5 evaluating-async, 6 evaluated.
+// What HostLoadImportedModule gave: the record a compiled unit registered,
+// the key of one already in the map, or, for a string that names no record,
+// the host's load failure (Host::load_module), a TypeError.
+function __fsModuleLoaded(result) {
+  if (typeof result !== 'string') return result;
+  var m = __fsModuleMap[result];
+  if (m === undefined) throw new __fsModuleLoadError(result);
+  return m;
+}
+
 function __fsModuleLoad(m) {
   var requests = m.requests;
   for (var i = 0; i < requests.length; i++) {
@@ -95,8 +109,7 @@ function __fsModuleLoad(m) {
     var flags = m.attributes === undefined ? 0 : m.attributes[i];
     if (flags === 3) throw new __fsModuleSyntaxError('Unsupported import attribute');
     if (flags === 4) throw new __fsModuleTypeError('Unsupported module type');
-    var loaded = __fsModuleCompile(7 | (flags << 8), m.key, specifier);
-    if (typeof loaded === 'string') loaded = __fsModuleMap[loaded];
+    var loaded = __fsModuleLoaded(__fsModuleCompile(7 | (flags << 8), m.key, specifier));
     m.loaded[i] = loaded;
     if (loaded.status === 0) {
       loaded.status = 1;
@@ -319,7 +332,11 @@ function __fsModuleEscape(text, character, escape) {
 }
 function __fsModuleMeta(key) {
   var meta = __fsModuleObjectCreate(null);
-  if (__fsModuleFileUrls && key.indexOf(':') < 0) {
+  // The url the host answered with (Host::load_module), if any.
+  var url = __fsModuleHostCompile(7 | (8 << 8), key, '');
+  if (typeof url === 'string' && url !== '') {
+    meta.url = url;
+  } else if (__fsModuleFileUrls && key.indexOf(':') < 0) {
     var path = key.charAt(0) === '/' ? key : __fsModuleUrlBase + key;
     meta.url = 'file://' + __fsModuleEscape(__fsModuleEscape(__fsModuleEncodeURI(path), '#', '%23'), '?', '%3F');
   }
@@ -523,8 +540,7 @@ function __fsModuleImport(referrer, specifier, options) {
     var flags = __fsModuleAttributes(options);
     var key = referrer === undefined ? __fsModuleScriptReferrer : referrer;
     if (key === undefined) throw new __fsModuleTypeError('Cannot resolve ' + text + ' without a referrer');
-    var m = __fsModuleCompile(7 | (flags << 8), key, text);
-    if (typeof m === 'string') m = __fsModuleMap[m];
+    var m = __fsModuleLoaded(__fsModuleCompile(7 | (flags << 8), key, text));
     if (m.status === 0) {
       m.status = 1;
       __fsModuleLoad(m);
@@ -557,3 +573,65 @@ function __fsModuleImport(referrer, specifier, options) {
 
 __es.module_set_referrer = __fsModuleSetReferrer;
 __es.module_import = __fsModuleImport;
+
+// Module scripts for an embedding host (embedding::import_module and
+// settled_module_entries, through the runtime's fs_module_host):
+// operation 0 runs the module script `argument` names (a specifier the
+// host's loader resolves from the script referrer): HTML's "run a module
+// script", loading, linking and evaluating the graph now (not in a
+// reaction, as import() does) and then a microtask checkpoint. It returns
+// true when the evaluation fulfilled, false while it is pending (top-level
+// await), or the error's text. Pending entries are reported once they
+// settle: operation 1 gives the next one's specifier (undefined when there
+// is none) and operation 2 its result, as operation 0's.
+var __fsModuleEntriesSettled = [];
+var __fsModuleSettledResult = true;
+var __fsModuleString = String;
+function __fsModuleErrorText(error) {
+  try { return __fsModuleString(error); } catch (_) { return 'Error'; }
+}
+function __fsModuleEntryResult(promise) {
+  var state = __es.promise_state(promise);
+  if (state === 1) return true;
+  if (state === 2) return __fsModuleErrorText(__es.promise_result(promise));
+  return false;
+}
+function __fsModuleRunEntry(specifier) {
+  var promise;
+  try {
+    var key = __fsModuleScriptReferrer === undefined ? '' : __fsModuleScriptReferrer;
+    var m = __fsModuleLoaded(__fsModuleCompile(7, key, `${specifier}`));
+    if (m.status === 0) {
+      m.status = 1;
+      __fsModuleLoad(m);
+    }
+    if (m.status === 1) __fsModuleLink(m);
+    promise = __fsModuleEvaluate(m);
+  } catch (error) {
+    __es.promise_drain();
+    return __fsModuleErrorText(error);
+  }
+  __es.promise_drain();
+  var result = __fsModuleEntryResult(promise);
+  if (result === false) {
+    var entry = [specifier, promise];
+    __es.promise_await_callbacks(promise, function () { __fsModuleEntrySettled(entry); },
+      function () { __fsModuleEntrySettled(entry); });
+  }
+  return result;
+}
+function __fsModuleEntrySettled(entry) {
+  __fsModulePush(__fsModuleEntriesSettled, entry);
+}
+__es.module_host = function (operation, argument) {
+  if (operation === 0) return __fsModuleRunEntry(argument);
+  if (operation === 1) {
+    if (__fsModuleEntriesSettled.length === 0) return undefined;
+    var entry = __fsModuleEntriesSettled[0];
+    for (var i = 1; i < __fsModuleEntriesSettled.length; i++) __fsModuleEntriesSettled[i - 1] = __fsModuleEntriesSettled[i];
+    __fsModuleEntriesSettled.length = __fsModuleEntriesSettled.length - 1;
+    __fsModuleSettledResult = __fsModuleEntryResult(entry[1]);
+    return entry[0];
+  }
+  return __fsModuleSettledResult;
+};

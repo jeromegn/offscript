@@ -20,6 +20,10 @@ pub(crate) struct Host {
     pub shared: crate::shared_memory::State,
     /// Test262's `$262.agent` (src/test262_agents.rs).
     pub agent: Option<crate::test262_agents::Role>,
+    /// A test's module loader in place of the file loader (an embedder's
+    /// `Host::load_module`), and its `Host::module_cache` answer.
+    pub module_loader: Option<Box<dyn FnMut(&str, &str, crate::embedding::ModuleKind) -> crate::embedding::ModuleAnswer + Send>>,
+    pub module_cache: Option<bool>,
 }
 
 impl crate::embedding::Host for Host {
@@ -27,7 +31,29 @@ impl crate::embedding::Host for Host {
     fn ferroscript_mut(&mut self) -> &mut crate::embedding::State { &mut self.embedded }
     fn runtime_charge(&mut self, _: usize) -> wasmtime::Result<()> { self.import_calls += 1; Ok(()) }
     // The CLI's answer is its switch, FERROSCRIPT_MODULE_CACHE.
-    fn module_cache(&self) -> bool { crate::units::module_cache::enabled() }
+    fn module_cache(&self) -> bool { self.module_cache.unwrap_or_else(crate::units::module_cache::enabled) }
+    /// Files: a relative or absolute path, or a `file:` URL, resolved
+    /// against the referrer's directory; no bare specifiers. JSON and text
+    /// modules are keyed apart from a JavaScript module at the same path.
+    /// `import.meta.url` stays the prelude's `file:` URL of the key.
+    fn load_module(&mut self, referrer: &str, specifier: &str, kind: crate::embedding::ModuleKind) -> crate::embedding::ModuleAnswer {
+        use crate::embedding::{ModuleAnswer, ModuleKind};
+        if let Some(loader) = &mut self.module_loader {
+            return loader(referrer, specifier, kind);
+        }
+        let Some(path) = crate::dynamic::resolve_module(referrer, specifier) else {
+            return ModuleAnswer::Failed(format!("Cannot find module {specifier}"));
+        };
+        let key = match kind {
+            ModuleKind::Json => format!("json:{path}"),
+            ModuleKind::Text => format!("text:{path}"),
+            ModuleKind::JavaScript => path.clone(),
+        };
+        match std::fs::read_to_string(&path) {
+            Ok(source) => ModuleAnswer::Ready { key, url: String::new(), source },
+            Err(error) => ModuleAnswer::Failed(format!("Cannot load module {specifier}: {error}")),
+        }
+    }
 }
 
 /// Which sentinels the collector has swept, for weak collections and

@@ -2160,20 +2160,38 @@ fn compile<T: crate::embedding::Host>(
             (kind, key, body)
         }
         DynamicKind::ModuleLoad => {
-            let path = resolve_module(&parameters, &body).ok_or(Failure::Report(NOT_FOUND))?;
-            // The module type from import attributes: 1 JSON, 2 text. They
-            // are keyed apart from the JavaScript module at the same path.
-            let key = match flags {
-                1 => format!("json:{path}"),
-                2 => format!("text:{path}"),
-                _ => path.clone(),
+            // Flag 8: the `import.meta.url` of the module keyed `parameters`,
+            // from the host's answer ("" if it gave none; __fsModuleMeta).
+            if flags == 8 {
+                let url = caller.data().ferroscript().module_urls.get(&parameters).cloned().unwrap_or_default();
+                return literal_entry(caller, runtime, Literal::String(url.encode_utf16().collect()));
+            }
+            // The host resolves and fetches (Host::load_module); the module
+            // type comes from import attributes: 1 JSON, 2 text.
+            let kind = match flags {
+                1 => crate::embedding::ModuleKind::Json,
+                2 => crate::embedding::ModuleKind::Text,
+                _ => crate::embedding::ModuleKind::JavaScript,
             };
+            let (key, url, text) = match caller.data_mut().load_module(&parameters, &body, kind) {
+                crate::embedding::ModuleAnswer::Ready { key, url, source } => (key, url, source),
+                // A string that names no record: the prelude throws it as a
+                // TypeError (__fsModuleLoaded).
+                crate::embedding::ModuleAnswer::Failed(mut message) => {
+                    if caller.data().ferroscript().dynamic.as_ref().unwrap().modules.contains(&message) {
+                        message.push_str(" (load failed)");
+                    }
+                    return literal_entry(caller, runtime, Literal::String(message.encode_utf16().collect()));
+                }
+            };
+            if !url.is_empty() {
+                caller.data_mut().ferroscript_mut().module_urls.insert(key.clone(), url);
+            }
             let state = caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap();
             if state.modules.contains(&key) {
                 let units = key.encode_utf16().collect();
                 return literal_entry(caller, runtime, Literal::String(units));
             }
-            let text = std::fs::read_to_string(&path).map_err(|_| Failure::Report(NOT_FOUND))?;
             let source = match flags {
                 // JSON.parse of the text, after checking it is JSON.
                 1 => {
@@ -3970,7 +3988,7 @@ pub fn decode_script_unit(bytes: &[u8]) -> Option<ScriptUnit> {
 /// The host key of the module `specifier` names from the module keyed
 /// `referrer`: a relative or absolute path, resolved against the referrer's
 /// directory. Bare specifiers have no resolution yet.
-fn resolve_module(referrer: &str, specifier: &str) -> Option<String> {
+pub(crate) fn resolve_module(referrer: &str, specifier: &str) -> Option<String> {
     if let Some(path) = specifier.strip_prefix("file://") {
         let path = percent_decode(path)?;
         let path = std::fs::canonicalize(path).ok()?;

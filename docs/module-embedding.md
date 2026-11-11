@@ -1,4 +1,4 @@
-# Module pages for embedders (design, revised 2026-11-11)
+# Module pages for embedders (2026-11-11)
 
 Stage 1 of module support (docs/tiered-modules-sizing.md on agent/var-slots).
 The first version of this note proposed a three-call API. It was written
@@ -188,3 +188,135 @@ The three review notes, applied to this usage:
   (`wasm_compiler::ferro_engine`, a `OnceLock`), so the cache holds one
   entry. It matters only to processes that create many engines (tests).
   Bounding it as `engines::MODULES` does (4 engines) would cover that.
+
+## Built: the loader hook and the entry call
+
+Items 1 and 2 above are implemented. Item 3 (`module_requests`) is not.
+Stage 0's module cache sits behind the hook: the answer's `source` goes to
+`dynamic::module_unit`, the record registers under the answer's `key`, and
+the unit is cached by its text unless `Host::module_cache()` answers false.
+
+### The API (`ferroscript::embedding`)
+
+```rust
+pub enum ModuleKind { JavaScript, Json, Text }              // from import attributes
+pub enum ModuleAnswer { Ready { key: String, url: String, source: String }, Failed(String) }
+
+trait Host {
+    // HostLoadImportedModule, synchronous. Default: Failed("this host loads no modules").
+    fn load_module(&mut self, referrer: &str, specifier: &str, kind: ModuleKind) -> ModuleAnswer;
+}
+
+pub enum ModuleEntry { Evaluated, Pending, Threw(String) }
+pub fn import_module(store, runtime: Instance, specifier: &str) -> Result<ModuleEntry>;
+pub fn settled_module_entries(store, runtime: Instance) -> Result<Vec<(String, Result<(), String>)>>;
+```
+
+- **`load_module`.** The runtime asks it for every module request, static or
+  `import()`, when `allow_dynamic(DynamicKind::ModuleLoad)` allows it.
+  - `referrer` is the importing module's key, or the script referrer for a
+    script's `import()` and for entries (`""` unless the host set one).
+  - The host resolves (relative URLs, import maps, redirects) and answers
+    `Ready` with:
+    - `key`: the record's identity in the realm's module map, so the same
+      key always gets the same record, compiled once;
+    - `url`: `import.meta.url`;
+    - `source`: the text.
+  - For `Json` the runtime checks the text and makes a module whose default
+    export is the parsed value; for `Text`, one whose default export is the
+    string.
+  - `Failed(message)` rejects the import, or fails the entry, with a
+    TypeError carrying the message.
+  - The CLI's host implements it with its file loader (relative and
+    absolute paths, `file:` URLs, `json:`/`text:` keys). It answers an empty
+    `url`, so `import.meta.url` stays the prelude's `file:` URL.
+- **`import_module`** runs a module script, as HTML's "run a module
+  script" does:
+  - It asks `load_module(script referrer, specifier)` for the entry, loads
+    and links the graph, evaluates it now, then runs a microtask checkpoint.
+  - It returns `Evaluated` (the evaluation fulfilled), `Pending` (top-level
+    await not finished), or `Threw` with `String(error)` for a load, link
+    or evaluation error.
+  - Entries share the realm's module map, so a dependency of several entries
+    is fetched, compiled and evaluated once.
+  - Importing an entry that already ran gives its result again without
+    running it.
+- **`settled_module_entries`** reports the pending entries whose evaluation
+  has since settled, as `(specifier, Ok | Err(text))`, in settling order.
+  Call it after each turn; it does nothing when no entry is pending.
+
+Behind them:
+- `ModuleLoad` (src/dynamic.rs, the `DynamicKind::ModuleLoad` arm of
+  `compile`) asks the host instead of reading files. A failure comes back as
+  a string that names no record, and the prelude throws it as a TypeError
+  (`__fsModuleLoaded`, src/modules.js).
+- The prelude asks for a module's url when it creates its `import.meta`.
+  `__fsModuleMeta` makes a flag-8 `ModuleLoad` request through the host's
+  own compile entry, which a replaced loader does not intercept.
+- The entry operations are `__es.module_host` in the prelude, reached
+  through the runtime export `fs_module_host` (`embedding::install_module_host`).
+
+### What the browser would change
+
+For the user, a description, not a patch to Bowser.
+
+**Delete:**
+- From the adapter (`page_ferroscript.rs` BOOTSTRAP):
+  - the module loader that replaces the runtime's compile hook
+    (`es.module_set_compile`);
+  - its captures of `__es`: `module_map`, `module_native`, `module_register`
+    and the `import.meta.url` patch through `module_native(3, …)`,
+    `module_import`, `module_set_referrer`, and the `promise_*` intrinsics;
+  - the `root` variable that injects an entry's key into the first compile
+    call;
+  - `modules.run`.
+- From the host I/O bridge: the `moduleSource` operation (sources sent to
+  JavaScript in JSON-escaped pieces, `bridge_text_end`) and `moduleResolve`.
+- The loader token as far as modules go. Only `workerImport*`, if workers
+  keep that path, still needs it.
+- In `page_script.rs`, `Pending::Module` and the `{"moduleEntry": key}`
+  event.
+
+**Call instead:**
+1. **`allow_dynamic`:** allow `ModuleLoad`. The runtime no longer reads files
+   for it; it asks the host.
+2. **`Host::load_module`:**
+   - resolve `specifier` against the referrer's URL with the store's
+     `import_map`;
+   - answer `Ready` from `module_sources`: the resolved URL (or the
+     `bowser-json:` key for a JSON request) as `key`, the response URL as
+     `url`, and the text as `source`;
+   - answer `Failed` with the preload notice for a URL whose preload failed,
+     or for one not preloaded.
+3. **Module roots:** for each, in `ScriptOrder::Module` order, after the
+   classic scripts, call `embedding::import_module(store, runtime, key)`.
+   - The host answers `load_module("", key)` with the root itself. An inline
+     module's key is its `#bowser-inline-module-N` key, with the document
+     base URL as `url`.
+   - Report `Threw` as a script error, as `__bowserReport('exception')` does
+     today.
+4. **After each turn:** call `settled_module_entries` and report the `Err`
+   ones.
+5. **`import()` of a graph that is not preloaded:** keep the adapter's
+   `import()` wrapper and its `moduleQueue` request. Once `complete_import`
+   has merged the graph's sources, call the captured `module_import` again;
+   the hook now answers `Ready`. This wrapper, and its capture of
+   `__es.module_import`, is the one private capture left. The loader is
+   synchronous by design (the pending and resume step was dropped), so a
+   module that is still not preloaded fails with the host's message.
+6. **Disk caching:** answer `Host::module_cache()` false where module units
+   must not reach disk (private browsing). Compiled module units are
+   otherwise cached by their text.
+
+Tests (library, `src/embedding/module_host_tests.rs`), with a host that
+answers from an in-memory graph by URL:
+- `module_scripts_run_through_the_hosts_loader`: a classic script and module
+  entries with a static import, a JSON module, a cycle, `import.meta.url`
+  from the answer, a dynamic import of a preloaded module, top-level await
+  that a later classic script releases (`Pending`, then
+  `settled_module_entries`), a failed load (TypeError with the host's
+  message), a module that throws (run once, its error kept), a rejection
+  after an await, and two entries sharing a dependency that runs once.
+- `module_cache_opt_out_keeps_no_unit`: a host answering false from
+  `module_cache` compiles the module in each store and leaves no reused or
+  stored unit for its text; one answering true leaves both.

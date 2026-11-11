@@ -149,6 +149,10 @@ cycle root, so a later Evaluate of it rejects with the same error.
 
 ## Loader interface
 
+(Built for embedders as `Host::load_module`, synchronous, with
+`embedding::import_module` for module scripts: docs/module-embedding.md.
+The description below is the original asynchronous design.)
+
 The runtime asks the host for modules through one asynchronous hook and the
 host answers through one export, so a browser can fetch and compile without
 blocking and the CLI and Test262 can answer immediately:
