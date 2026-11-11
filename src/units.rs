@@ -3360,6 +3360,35 @@ fn emit_unit(
     Ok((wat, wasm))
 }
 
+/// Whether a released unit's data may be reclaimed (`dynamic::regions`):
+/// eval code and plain `Function` bodies that define no generator or async
+/// function. A suspended generator or async frame keeps positions in its
+/// unit's bytecode without its Function object, which the release census
+/// cannot see, so a unit that may make one keeps its data. Conservative by
+/// text: `async`, `await`, `yield`, or a `*` that is not a binary operator.
+pub(crate) fn reclaimable_request(request: &DynamicRequest) -> bool {
+    matches!(request.kind, DynamicKind::Function | DynamicKind::Eval | DynamicKind::DirectEval)
+        && !may_suspend(&request.parameters) && !may_suspend(&request.body)
+}
+
+fn may_suspend(text: &str) -> bool {
+    if text.contains("async") || text.contains("await") || text.contains("yield") { return true; }
+    let bytes = text.as_bytes();
+    let word = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$') || b >= 0x80;
+    bytes.iter().enumerate().any(|(at, &byte)| byte == b'*' && {
+        let end = bytes[..at].iter().rposition(|byte| !byte.is_ascii_whitespace()).map_or(0, |at| at + 1);
+        let start = bytes[..end].iter().rposition(|&b| !word(b)).map_or(0, |at| at + 1);
+        // After an operand, or the first `*` of `**`, it is not a
+        // generator star (one after a comment may be); after `function`
+        // or `static` it is.
+        match bytes[..end].last() {
+            None => true,
+            Some(_) if start < end => matches!(&bytes[start..end], b"function" | b"static"),
+            Some(&b) => !matches!(b, b')' | b']' | b'"' | b'\'' | b'`' | b'*'),
+        }
+    })
+}
+
 /// Source compiled while a program runs: CreateDynamicFunction's kinds and
 /// PerformEval (docs/runtime-split.md).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -3962,7 +3991,7 @@ fn compile_direct_source(runtime: &Runtime, request: &DynamicRequest,
     }).unwrap_or_default();
     Ok(Some(CompiledLazyUnit { unit: DynamicUnit { wasm, data, names, sources },
         dependencies, lazy_program: Some(program), lazy_sites, eval_root: (request.kind != DynamicKind::Script).then_some(emitted.root),
-        reclaimable: request.kind != DynamicKind::Script && !relocatable }))
+        reclaimable: reclaimable_request(request) && !relocatable }))
 }
 
 /// The text a dynamic unit's functions report from `toString`: the source it
@@ -4402,7 +4431,8 @@ fn compile_dynamic_unit(
     }).unwrap_or_default();
     // An eval root that runs as data, with no native function of its own,
     // links like a direct-path unit: its data may be reclaimed after release.
-    let reclaimable = eval_root.is_some() && matches!(request.kind, DynamicKind::Eval | DynamicKind::DirectEval) && !relocatable;
+    let reclaimable = eval_root.is_some() && matches!(request.kind, DynamicKind::Eval | DynamicKind::DirectEval)
+        && reclaimable_request(request) && !relocatable;
     Ok(CompiledLazyUnit {unit:DynamicUnit {wasm,data,names,sources},dependencies,lazy_program,lazy_sites,eval_root,reclaimable})
 }
 
@@ -6406,6 +6436,17 @@ pub(crate) mod testing {
 mod tests {
     use crate::embedding::Host as _;
     use super::*;
+
+    #[test]
+    fn generator_and_async_sources_are_not_reclaimable() {
+        for text in ["function* g() {}", "(function *() {})", "({ *g() {} })", "class C { static *g() {} }",
+            "class C { a() {} *g() {} }", "async () => 1", "x = await y", "yield", "/* c */ *g"] {
+            assert!(super::may_suspend(text), "{text}");
+        }
+        for text in ["1 + 2", "a * b", "f() * 2", "x[1] * y", "'s' * 2", "2 ** 3", "a ** b", "/a*b/.test(s)", "function f(a) { return a * 3; }"] {
+            assert!(!super::may_suspend(text), "{text}");
+        }
+    }
 
     #[test]
     fn native_unit_primitives_match_the_runtime_compiler_view() {

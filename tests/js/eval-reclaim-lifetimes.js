@@ -2,8 +2,9 @@
 // "Reclaiming eval data"). Nothing an eval made may be freed while it is
 // still reachable: functions that outlive the eval and are called much later,
 // strings and RegExps from its literals, template objects, closures that tier
-// up, Function constructors, a function stored on the global object and then
-// deleted. Each `churn` makes hundreds of distinct evals whose results are
+// up, Function constructors, generators and async functions suspended across
+// many evals (their frames hold bytecode positions, not their Function), a
+// function stored on the global object and then deleted. Each `churn` makes hundreds of distinct evals whose results are
 // dropped, enough for the release pass (and its collection) to run several
 // times and for later evals to reuse the freed memory.
 // Whole-module runs have no dynamic compiler; the cases run where eval is a
@@ -42,6 +43,21 @@ if (typeof globalThis.eval === 'function') {
   // Functions and literals from direct evals that read their caller.
   var directMade = [];
   for (var d = 0; d < 30; d++) directMade.push(indirect('(function (k) { return eval("(function () { return [\\"d' + d + '\\", k]; })"); })')(d));
+  // Generators and async functions suspended across the churn: their frames
+  // keep positions in the eval's bytecode without its Function object.
+  var generators = [];
+  for (var g = 0; g < 20; g++) {
+    var generator = indirect('(function* () { var x = yield ' + g + '; yield x + ' + g + '; return "g' + g + '"; })')();
+    lifetimeCheck(generator.next().value, g, 'generator start ' + g);
+    generators.push(generator);
+  }
+  var bareGenerator = indirect('(function* () { return "bare"; })')();
+  var constructed = Object.getPrototypeOf(function* () {}).constructor('a', 'var b = yield a; return a * b;')(6);
+  lifetimeCheck(constructed.next().value, 6, 'GeneratorFunction start');
+  var resolveLater;
+  var later = new Promise(function (resolve) { resolveLater = resolve; });
+  var asyncResults = [];
+  for (var a = 0; a < 20; a++) asyncResults.push(indirect('(async function (p) { var s = "async' + a + ':"; var v = await p; return s + (v + ' + a + '); })')(later));
   // A closure called often enough to tier up, then kept.
   var hot = indirect('(function (n) { var acc = 0; for (var i = 0; i < n; i++) acc += i % 7; return acc; })');
   var hotSum = 0;
@@ -79,6 +95,12 @@ if (typeof globalThis.eval === 'function') {
     lifetimeCheck(templates[q2].raw[1], 'two' + q2, 'template raw ' + q2);
   }
   for (var d2 = 0; d2 < directMade.length; d2++) lifetimeCheck(directMade[d2]().join('/'), 'd' + d2 + '/' + d2, 'direct eval function ' + d2);
+  for (var g2 = 0; g2 < generators.length; g2++) {
+    lifetimeCheck(generators[g2].next(100).value, 100 + g2, 'generator resumed ' + g2);
+    lifetimeCheck(generators[g2].next().value, 'g' + g2, 'generator returned ' + g2);
+  }
+  lifetimeCheck(bareGenerator.next().value, 'bare', 'unstarted generator');
+  lifetimeCheck(constructed.next(7).value, 42, 'GeneratorFunction resumed');
   var hotAgain = 0;
   for (var h2 = 0; h2 < 1000; h2++) hotAgain += hot(20);
   lifetimeCheck(hotSum, 3000 * 57, 'hot closure before');
@@ -86,7 +108,7 @@ if (typeof globalThis.eval === 'function') {
   lifetimeCheck(globalRef(), 'global-eval-fn', 'deleted global function still callable');
   lifetimeCheck(made[7].toString(), '(function (x) { var s = "m7"; return s + ":" + (x + 7); })'.slice(1, -1), 'eval function source');
   // Drop everything, churn again, and make new ones in the reused memory.
-  made = newFunctions = strings = regexps = templates = hot = globalRef = directMade = null;
+  made = newFunctions = strings = regexps = templates = hot = globalRef = directMade = generators = null;
   churn(3);
   var fresh = [];
   for (var n = 0; n < 40; n++) fresh.push(indirect('({ name: "fresh' + n + '", f: function () { return ' + n + ' * 2; } })'));
@@ -97,4 +119,14 @@ if (typeof globalThis.eval === 'function') {
   }
   lifetimeCheck(churned, 5892600, 'churn results');
 }
-print(lifetimeLog.length ? lifetimeLog.join('\n') : 'eval reclaim lifetimes ok');
+function lifetimeReport() { print(lifetimeLog.length ? lifetimeLog.join('\n') : 'eval reclaim lifetimes ok'); }
+if (typeof resolveLater === 'function') {
+  resolveLater(1000);
+  Promise.all(asyncResults).then(function (values) {
+    for (var a2 = 0; a2 < values.length; a2++) lifetimeCheck(values[a2], 'async' + a2 + ':' + (1000 + a2), 'async function ' + a2);
+    churn(5);
+    lifetimeReport();
+  });
+} else {
+  lifetimeReport();
+}

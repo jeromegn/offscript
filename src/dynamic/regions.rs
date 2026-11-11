@@ -8,10 +8,13 @@
 //! name tables, and literal strings may have escaped as `StaticString`s that
 //! point into the data.
 //!
-//! A *reclaimable* region is the data of a unit prepared by the direct
-//! oxc-to-data path (eval code and Function constructors, `compile_direct_source`)
-//! that registered no new canonical name, or the first-call bytecode of one of
-//! its functions that registered none: nothing outside the region can then
+//! A *reclaimable* region is the data of an eval or `Function` unit whose root
+//! runs as data (the direct oxc-to-data path, `compile_direct_source`, or a
+//! data root of the unit pipeline), that may define no generator or async
+//! function (`units::reclaimable_request`: a suspended frame keeps bytecode
+//! positions without its Function object) and that registered no new
+//! canonical name, or the first-call bytecode of one of its functions that
+//! registered none: nothing outside the region can then
 //! name an offset inside it except a `StaticString` (literal text) or the
 //! unit's own functions, descriptors and active frames, which the release pass
 //! already censuses. When the pass releases such a unit, its regions become
@@ -38,8 +41,8 @@
 //! Bounds: the free and pending lists hold at most one entry per released
 //! region that is not adjacent to another (coalescing merges neighbours); the
 //! memory they describe is memory the arena already has. Regions that register
-//! new canonical names, units of the general unit pipeline, the expression
-//! cache and run-time names stay permanent, as before (see
+//! new canonical names, units with native roots, units that may suspend, the
+//! expression cache and run-time names stay permanent, as before (see
 //! docs/eval-direct-path.md, "Retention").
 
 use std::collections::HashMap;
