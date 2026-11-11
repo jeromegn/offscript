@@ -855,7 +855,7 @@ impl UnitPredicate {
     /// The first index at or after `from` (at most `hay.len()`) where a match
     /// may begin, or None. `unicode`: positions inside a surrogate pair that
     /// begins at or after `from` are not code point boundaries.
-    #[inline]
+    #[inline(always)]
     pub fn next_candidate(&self, hay: &[u16], from: usize, unicode: bool) -> Option<usize> {
         if from == 0 {
             if let Some(first) = &self.first {

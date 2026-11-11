@@ -562,7 +562,7 @@ impl Regex {
             input,
             MatchAttempter::with_scratch(&self.cr, input.left_end(), &mut scratch.0),
         );
-        let found = executor.exec_into::<false>(start, sticky, out);
+        let found = executor.exec_into(start, sticky, out);
         executor.into_scratch(&mut scratch.0);
         found
     }
@@ -615,7 +615,7 @@ impl Regex {
         let mut result = Some(0);
         while (count + 1) * stride <= out.len() && (if split { at < text.len() } else { at <= text.len() }) {
             let slot = &mut out[count * stride..(count + 1) * stride];
-            match executor.exec_into::<true>(at, sticky && !split, slot) {
+            match executor.exec_into_batch(at, sticky && !split, slot) {
                 None => {
                     result = None;
                     break;

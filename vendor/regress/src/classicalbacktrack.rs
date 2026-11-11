@@ -1246,10 +1246,20 @@ impl<'t> BacktrackExecutor<'_, crate::indexing::Utf16Input<'t>> {
     /// The scan stops after the attempt that overflowed: that attempt can
     /// still run forward to its end (its pushes are dropped), but the next
     /// candidates would each do the same.
-    ///
-    /// `BATCH` gives the batched entry its own copy, so that each copy has
-    /// one caller and is inlined there.
-    pub(crate) fn exec_into<const BATCH: bool>(&mut self, start: usize, sticky: bool, out: &mut [i32]) -> Option<bool> {
+    pub(crate) fn exec_into(&mut self, start: usize, sticky: bool, out: &mut [i32]) -> Option<bool> {
+        set_overflowed(false);
+        let found = self.exec_scan(start, sticky, out);
+        if overflowed() {
+            set_overflowed(false);
+            return None;
+        }
+        Some(found)
+    }
+
+    /// Ferroscript: `exec_into` for the batched entry, inlined into its
+    /// loop, so that each entry has its own copy of the scan.
+    #[inline(always)]
+    pub(crate) fn exec_into_batch(&mut self, start: usize, sticky: bool, out: &mut [i32]) -> Option<bool> {
         set_overflowed(false);
         let found = self.exec_scan(start, sticky, out);
         if overflowed() {
