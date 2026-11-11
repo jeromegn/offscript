@@ -4921,6 +4921,7 @@ pub fn generate_module() -> WatModule {
         // `kind`, which calls `generic`, the complete algorithm, for everything else.
         fn JAWSM_ArrayNativeMethod(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             let kind: i32 = (first_argument_or_null(arguments) as Number).value as i32;
+            if kind >= 100 { return fs_set_native_method(kind - 100, second_argument_or_null(arguments)); }
             let closure: Scope = new_scope(null);
             closure.entries = [second_argument_or_null(arguments); 1];
             if kind == 0 { return fs_named_builtin(new_function(closure, Array_push, null), data!("push"), 1); }
@@ -9126,7 +9127,16 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_proxy_get_method(handler: anyref, name: i32) -> Nullable<Function> {
-            let method: anyref = fs_proxy_handler_read(handler, name);
+            let method: anyref = get_property_value(handler, name);
+            if is_null_or_undefined(method) { return null; }
+            if ref_test!(method, Function) { return method as Function; }
+            throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Proxy trap is not callable")));
+        }
+        // fs_proxy_get_method for the get trap, which handlers often lack
+        // (a `{}` handler): the lookup answers a missing trap without the
+        // walk (fs_proxy_handler_read).
+        fn fs_proxy_get_trap(handler: anyref) -> Nullable<Function> {
+            let method: anyref = fs_proxy_handler_read(handler, data!("get"));
             if is_null_or_undefined(method) { return null; }
             if ref_test!(method, Function) { return method as Function; }
             throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Proxy trap is not callable")));
@@ -9182,7 +9192,7 @@ pub fn generate_module() -> WatModule {
             fs_proxy_require_active(record);
             let target: anyref = record.target;
             let handler: anyref = record.handler;
-            let trap: Nullable<Function> = fs_proxy_get_method(handler, data!("get"));
+            let trap: Nullable<Function> = fs_proxy_get_trap(handler);
             if ref_test!(trap, null) {
                 let slot: i32 = fs_plain_own_slot(target, name);
                 if slot >= 0 { return fs_compact_value(target as Object, slot, receiver); }
@@ -9201,7 +9211,7 @@ pub fn generate_module() -> WatModule {
             fs_proxy_require_active(record);
             let target: anyref = record.target;
             let handler: anyref = record.handler;
-            let trap: Nullable<Function> = fs_proxy_get_method(handler, data!("get"));
+            let trap: Nullable<Function> = fs_proxy_get_trap(handler);
             if ref_test!(trap, null) {
                 return fs_reflect_get(target, key, receiver);
             }
@@ -33618,23 +33628,21 @@ pub fn generate_module() -> WatModule {
             if !ref_test!(direct, null) { return direct; }
             return fs_array_generic_args(scope, this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2));
         }
-        // (kind, general): the Set method `kind` (fs_set_method_direct)
-        // whose general algorithm is the prelude's `general`.
-        fn JAWSM_SetNativeMethod(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
-            let kind: i32 = (first_argument_or_null(arguments) as Number).value as i32;
+        // The Set method `kind` (fs_set_method_direct) whose general
+        // algorithm is the prelude's `general`, named as `general` is (so the
+        // runtime adds no name strings: names are data offsets, and new ones
+        // move every other name). JAWSM.ArrayNativeMethod(100 + kind, general).
+        fn fs_set_native_method(kind: i32, general: anyref) -> anyref {
             let closure: Scope = new_scope(null);
             let slots: EntriesArray = [null; 2];
-            slots[0] = second_argument_or_null(arguments);
+            slots[0] = general;
             slots[1] = new_number(kind as f64);
             closure.entries = slots;
             let method: Function = new_function(closure, Set_setMethod, null);
-            if kind == 0 { return fs_named_builtin(method, data!("union"), 1); }
-            if kind == 1 { return fs_named_builtin(method, data!("intersection"), 1); }
-            if kind == 2 { return fs_named_builtin(method, data!("difference"), 1); }
-            if kind == 3 { return fs_named_builtin(method, data!("symmetricDifference"), 1); }
-            if kind == 4 { return fs_named_builtin(method, data!("isSubsetOf"), 1); }
-            if kind == 5 { return fs_named_builtin(method, data!("isSupersetOf"), 1); }
-            return fs_named_builtin(method, data!("isDisjointFrom"), 1);
+            let name: anyref = get_property_value(general, data!("name"));
+            let name_offset: i32 = 0;
+            if ref_test!(name, String) { name_offset = get_data_offset_str(name as String); }
+            return fs_named_builtin(method, name_offset, 1);
         }
 
         // The internal operations of src/collections.js, which JAWSM's
@@ -43623,8 +43631,7 @@ pub fn generate_module() -> WatModule {
             fs_install_weak_collections(JAWSM);
             set_property(JAWSM, data!("collectionInstall"),
                 create_property_function(global_scope as Scope, JAWSM_CollectionInstall, null));
-            set_property(JAWSM, data!("SetNativeMethod"),
-                create_property_function(global_scope as Scope, JAWSM_SetNativeMethod, null));
+
         }
 
         fn setup_math_namespace() {
