@@ -1857,3 +1857,101 @@ that runs:
 - Iteration and spread rows were not reached.
 - proxy.set-trap and the other traps keep the descriptor-object invariant
   checks.
+
+## Start-up: what the runtime does before the first statement
+
+Attribution (round 1). Profiled with `perf record --call-graph fp` over 300
+runs of an empty script and 60 runs of the warm page (`run --tiered`), on
+main `586f8f60` with round 19.
+
+**Empty script:** 25.0M instructions per run.
+- `fs_runtime_start` is about 4.1M instructions and 1.76M cycles: about 17%
+  of instructions and 17% of user cycles (20% of the guest thread's).
+- Within that:
+  - Prelude JavaScript run at start (`init`): 80%.
+  - `install_globals`, which creates about 400 native functions eagerly:
+    19%.
+- The prelude's share by top-level function:
+
+  | Source | Share |
+  |---|---:|
+  | prepend.js | 17% |
+  | javascript.js | 16% |
+  | temporal.js | 15% |
+  | intl.js | 11% |
+  | collections.js | 9% |
+  | iterables.js | 7% |
+
+- At the first statement the GC heap holds 472 KiB. There are 924 shapes and
+  about 900 function objects.
+
+**Warm page:** runtime start-up is 1.7% of the page's instructions.
+
+**Sized and deferred:** lazy Temporal, lazy Intl and lazy intrinsic tables.
+Together they are under 1% of the warm page, at most about 0.4 ms per store.
+- Temporal and Intl are added to the script runtime by src/units.rs, which
+  another agent owns.
+- A runtime-only variant would wrap temporal.js in a function that the first
+  `Temporal` access runs.
+
+The page's larger items, in order:
+1. RegExp compile at construction (9.6%, from 33 `RegExp("…")` calls). Done
+   as start-up round 2; see docs/regexp-engine.md, "Lazy compilation of
+   constructed RegExps".
+2. Class method definition (about 8%).
+
+## Start-up round 3: class method definition
+
+Before this round, defining one method cost about 1,290 instructions native
+and 2,770 in the interpreter. `fs_define_class_method` did the following for
+each method:
+
+- turned the key string into a name with a hash lookup;
+- checked for a non-configurable existing property through
+  `get_own_property_str`, which looked the name up again and allocated a
+  property record from a compact map;
+- set the function name;
+- stored through `set_property_str`, which looked the name up a third time
+  before the compact map searched for its slot again.
+
+`fs_define_class_method_named`, which native code calls with an interned
+name, first turned that name into a string (`offset_to_string`) and then did
+all of the above.
+
+Now:
+
+- The key's name is looked up once (`fs_class_key_name`). The named variant
+  uses the compiler's name directly.
+- The redefinition check reads the target's map without making a record
+  (`fs_plain_own_flags`).
+- A method new to a compact map is appended with its shape transition and no
+  second lookup (`fs_compact_define_new`, split out of `fs_compact_define`).
+- Static methods (a Function target), Symbol keys and keys the program never
+  names take the previous general path.
+
+Instructions per class definition (one class expression with M methods,
+20,000 per run):
+
+| Methods | native | tiered (threshold 2) | interpreter (inf) |
+|---:|---:|---:|---:|
+| 1 | 5,584 → 5,020 | 6,934 → 6,523 | 6,929 → 6,518 |
+| 5 | 10,750 → 7,348 | 18,087 → 15,447 | 18,082 → 15,443 |
+| 20 | 30,145 → 16,022 | 59,713 → 48,719 | 59,709 → 48,714 |
+
+The warm page went from 223.5M to 221.2M instructions (-1.0%).
+
+On the page, `fs_define_class_method` remains 4.3% of samples. About a
+fifth of that is the key's name lookup: the page's names are the unit's, so
+it goes through `fs_find_unit_string`. The interpreter makes that lookup
+because the tier-0 class lowering (src/tier0/direct_eval.rs `class_key`)
+does three things for a non-computed identifier key:
+
+- pushes a string constant;
+- applies `Op::PropertyKey`, which turns a StaticString into a String
+  through ToPrimitive and ToString;
+- calls `fs_define_class_method`.
+
+Emitting the interned name and calling `fs_define_class_method_named`, as
+native code does, would remove the lookup, the conversion and the string
+constant. That is the compiler agent's code. The rest is shape transitions
+for new prototype maps and interpreter dispatch per method.

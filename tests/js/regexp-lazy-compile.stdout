@@ -1,0 +1,41 @@
+ctor bad pattern: SyntaxError
+ctor bad class: SyntaxError
+ctor bad flags: SyntaxError
+ctor unknown flag: SyntaxError
+ctor u and v: SyntaxError
+ctor bad unicode escape: SyntaxError
+ctor bad named group: SyntaxError
+call bad pattern: SyntaxError
+from regexp bad flags: SyntaxError
+from regexp ok: ["AB","B"]
+compile bad: SyntaxError
+compile ok: b+ g true 4
+error message stable: true
+source: (?<word>\w+)-(\d+)
+flags: dgimsy
+flag getters: true,true,true,true,false,false,true,true
+lastIndex: 3
+toString: /(?<word>\w+)-(\d+)/dgimsy /(?<word>\w+)-(\d+)/dgimsy
+never used: object
+exec: ["ab1","ab","1",0,"ab"]
+test: true
+match: ["ab1","cd2"]
+matchAll: ["ab","cd"]
+replace string: ab[1] cd[2]
+replace fn: ab1 cd2
+replaceAll: <ab> <cd>
+search: 3
+split: ["a","1","b","2","c"]
+sticky: [true,2]
+indices: [1,2]
+symbol replace: f00
+symbol split limit: ["a","b"]
+literal in loop: 5
+ctor in loop: 5
+subclass exec: ["7",true]
+subclass test: true
+subclass match: ["q1","q2"]
+subclass bad: SyntaxError
+own exec override: true X
+symbol match override: ["overridden"]
+species: ["a","b"]

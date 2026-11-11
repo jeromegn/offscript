@@ -830,3 +830,56 @@ scan, cost less.
   captures, alternation and tails (the shape of the runaway; three
   unbounded levels are left out, being exponential in node as well): 6,978
   cases in all, identical to node v26.
+
+## Lazy compilation of constructed RegExps (start-up round 2)
+
+A RegExp now compiles its program on its first run, not when it is created.
+Its creation still reports every SyntaxError, with the same messages.
+
+- **Validation.** `fs_regex_validate(units, flags)` is a new engine export.
+  It runs only the parse that `fs_regex_compile` starts with
+  (`regress::backends::try_parse`), and that parse produces the only errors
+  compilation can report. It returns 0 for an invalid pattern, with the
+  identical message in the output buffer.
+  - For a valid pattern it returns -1, or the handle of the pattern's
+    program when the engine has one already. That handle comes from a
+    validated pattern whose program is still cached; the 1024 program slots
+    are not scanned.
+- **Parsed patterns.** The last 32 validated patterns keep their parse tree,
+  as a closure that optimizes and emits it. The first `fs_regex_compile` of
+  such a pattern finishes it without parsing again, and the entry then keeps
+  the program's handle.
+  - Repeating `new RegExp(p)` for one pattern validates once.
+  - The tree counts against the engine's memory budget, like any other
+    allocation.
+- **Runtime records.** `fs_regexp_record` serves the constructor,
+  `RegExp(re, flags)`, `compile()` and RegExpCreate. It checks the flags,
+  validates the pattern, and keeps handle 0 unless the engine already has a
+  program for it.
+  - Handle 0 takes the path that tier-0 literals already used: the engine
+    answers -1 for it, as for an evicted program, and `fs_regexp_materialize`
+    compiles the pattern and describes its groups.
+  - The match path has no new test.
+- **Literals.**
+  - Native-compiled literals now also validate, and compile on first use.
+    Their record is shared per site, as before.
+  - Tier-0 literals were already lazy. They were validated by oxc's parser,
+    not by the engine, so a pattern that oxc accepts and regress rejects
+    would throw on first use instead of at parse time. 26 edge cases agree
+    under node, native and tiered runs: modifiers, `v`-mode sets and
+    strings, property escapes, duplicate named groups, Annex B forms.
+
+Measurements, instructions per operation, before and after:
+
+| Case | Before | After |
+|---|---:|---:|
+| `new RegExp(p)` repeated, one pattern | 2,186 | 1,919 |
+| repeated, and used | 4,739 | 4,732 |
+| unique patterns with a Hebrew/Arabic range, never used | 81,704 | 13,188 |
+| unique patterns, used once | 83,451 | 85,257 |
+| literal | 258 | 257 |
+
+The warm page (`run --tiered`) went from 241.5M to 223.5M instructions
+(-7.4%). The regex engine fell from 9.4% to 2.9% of the page's samples, of
+which the validating parse is 2.5%. octane-regexp and app-text changed by
++0.03% and +0.04%.

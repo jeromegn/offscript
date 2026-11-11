@@ -100,6 +100,49 @@ from shared memory, resizing, which needs a resizable buffer anyway) convert it
 to bytes as they convert wide storage. A fixed-length buffer's byte length is
 its record's `max_byte_length`, whatever the storage.
 
+## Buffers over another module's memory
+
+A host that runs other Wasm modules in the runtime's store (a browser's
+`WebAssembly.Memory`) needs an `ArrayBuffer` whose bytes are that module's
+linear memory. The runtime cannot address another instance's memory, and
+neither of the alternatives is acceptable: copying the whole memory whenever
+control crosses between the module and JavaScript costs the memory's size per
+call, and a host call per element costs far more than the access.
+
+`ExternalBytes` is a fourth storage: a length and eight function references
+that the embedding host supplies (`embedding::ExternalMemory`). The host
+instantiates one small accessor module per memory (`src/external_buffers.rs`),
+on that memory and the runtime's own, and makes every buffer of that memory
+from it, so:
+
+- an element read or write is one `call_ref` into a function that is a
+  single load or store on the other memory (`load`, `store`);
+- copies between external storage and linear storage are one `memory.copy`
+  between the two memories (`copy_out`, `copy_in`), copies within one memory
+  a `memory.copy` (`shift`), and fills a `memory.fill`;
+- copies to and from a GC byte array run a byte loop inside the accessor
+  module (`read`, `write`), not a call per byte.
+
+Only the general storage helpers know this kind: `fs_view_storage`,
+`fs_storage_load`, `_byte`, `_store`, `_copy`, `fs_storage_copy_bytes`, the
+DataView byte and integer paths, and `fill`. The element fast paths test for
+the storages they handle and otherwise call the general functions unchanged,
+so they gain no test, and an access to external storage always takes the
+general path (the helper call plus the indirect call). The accessors run no
+JavaScript, and the call protocol pass knows their signatures
+(`enters_code` in `src/call_protocol.rs`): otherwise each helper that calls
+one, and so nearly every built-in, would count as observing the protocol.
+
+An external buffer is fixed-length and its storage is never replaced.
+`fs_buffer_bytes` therefore returns a copy for it, where it converts wide and
+linear storage in place; the operations that write through those bytes into a
+caller's buffer (`setFromBase64`, `setFromHex`, copies from shared memory)
+commit them afterwards (`fs_buffer_commit`). A program cannot detach or
+transfer such a buffer (`transfer` throws a TypeError); the host detaches it
+(`embedding::detach_external_buffer`) when the memory grows, since a memory
+only grows and the buffer's length does not follow. Nothing in a program can
+construct one: `fs_external_buffer` is reachable only as a runtime export.
+
 ## Float16Array
 
 Float16Array (ES2025) is kind 1040: the two-byte width bit (16) plus bit 10
