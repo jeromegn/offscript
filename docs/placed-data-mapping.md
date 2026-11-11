@@ -102,6 +102,14 @@ to the previously installed handler: Rust's stack-overflow handler, or
   write made between the two maps can be lost. Only a damaged range can be
   affected, and its data is already wrong.
 
+`placed_data_sigbus_chains_to_an_earlier_handler` (library, in a child
+process) checks the order:
+
+1. An embedder `SIGBUS` handler is installed before the first engine.
+2. A truncated mapped range is still repaired, and its handler is never
+   called.
+3. A `SIGBUS` from a file mapping of the embedder's own reaches that handler.
+
 An embedder's crash handler (a browser's) must leave Wasmtime's `SIGBUS` and
 `SIGSEGV` handling first:
 
