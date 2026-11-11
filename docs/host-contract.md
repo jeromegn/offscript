@@ -88,7 +88,7 @@ The modules need Wasmtime 50.0.0 (the Cargo pin is `=50.0.0`) with:
 | `wasm_exceptions(true)` | JavaScript exceptions are Wasm exceptions (`JSException` tag) |
 | multi-memory and bulk memory (Wasmtime's defaults) | the runtime exports two memories, `memory` and `ferroscript.temporal.memory` (the Temporal engine's); units copy data with `memory.init` |
 | `shared_memory(true)` | only for a host that supports `SharedArrayBuffer` |
-| `gc_heap_initial_size`: 8 MiB in `runtime_config()` | optional; `run` passes `--gc-heap-mib` (default 2 MiB) |
+| `gc_heap_initial_size`: 8 MiB in `runtime_config()` | optional, the embedder's choice; the CLI's `run` uses `--gc-heap-mib` (default 16 MiB), `repl` 4 MiB, `serve` 2 MiB (docs/gc-heap.md) |
 | `collector(Collector::Generational)` in `runtime_config()` | optional: any of the vendored Wasmtime's collectors runs the modules (`Copying`, `MarkCompact`, `Generational`; not `DeferredReferenceCounting`, which leaks cyclic garbage). Generational is Ferroscript's default (docs/gc-generational.md); `FERROSCRIPT_GC=copying` or `mark-compact` selects another for `runtime_config()`. Native code compiled for one collector is refused by an engine using another |
 | `max_wasm_stack`: 2 MiB in `runtime_config()` | the runtime throws a `RangeError` after `ferroscript.max_call_depth` nested calls (default 1,000), and a call can cost up to about 1.2 KiB of Wasm stack; with Wasmtime's default 512 KiB, set the depth to about 250. The native stack under it must be larger: see "The call depth limit and the native stack" |
 

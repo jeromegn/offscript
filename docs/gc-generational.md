@@ -92,8 +92,8 @@ become the problem, mark-region is the alternative for the old space then.
 
 `Collector::Generational` is the mark-compact heap with a nursery (the same
 file, `MarkCompactHeap` with a `Nursery`). The nursery is the top of the heap,
-`start .. capacity`: 4 MiB, or a quarter of a smaller heap (1 MiB in the CLI's
-4 MiB initial heap, 256 KiB in Bowser's 1 MiB one). The old space is `ALIGN ..
+`start .. capacity`: 4 MiB, or a quarter of a smaller heap (4 MiB in the CLI's
+16 MiB `run` heap, 1 MiB at 4 MiB, 256 KiB in Bowser's 1 MiB one). The old space is `ALIGN ..
 old_end` below it, dense, allocated in address order. Compiled code
 bump-allocates in the nursery with the copying collector's inline sequence (its
 limit is the capacity). When the nursery is full, the allocation's slow path

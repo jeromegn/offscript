@@ -101,7 +101,7 @@ addresses, capacities and GC counters; does not collect garbage).
 
 REPL: persistent synchronous JavaScript by default; checked TypeScript is available
 with repl --lang ts --mode js. Enter .help for commands. No native-subset REPL yet.
-Initial GC heap defaults to 4 MiB for run and repl, 2 MiB for serve; it can grow.
+Initial GC heap defaults to 16 MiB for run, 4 MiB for repl, 2 MiB for serve; it can grow.
 The old positional comparison invocation remains supported.
 ";
 
@@ -193,12 +193,20 @@ impl Options {
             lazy: false,
             tiered: false,
             eval_tier0: None,
-            // Pages are committed as they are touched: a program that never
-            // fills the first semi-space keeps the same floor, and one that
-            // allocates holds 2 MiB more than at 2 MiB for 1-10% fewer
-            // instructions (docs/memory.md). Each HTTP session has its own
-            // heap, so `serve` keeps 2 MiB.
-            heap: if command == "serve" { 2 } else { 4 } * 1024 * 1024,
+            // Pages are committed as they are touched (and the GC heap asks
+            // for huge pages). `run` starts at 16 MiB: the nursery is a
+            // quarter of the heap up to 4 MiB, so a 4 MiB heap collected a
+            // warm page four times (once fully) where 16 MiB collects once,
+            // for 9-14% fewer instructions on short runs and 2-3% on long
+            // ones, about 4 MiB more resident on a page and 7 MiB at peak on
+            // app-objects (docs/startup-faults.md). `repl` keeps 4 MiB (docs/
+            // memory.md); each HTTP session has its own heap, so `serve`
+            // keeps 2 MiB.
+            heap: match command {
+                "serve" => 2,
+                "run" => 16,
+                _ => 4,
+            } * 1024 * 1024,
             fuel: None,
             microtask_budget: 0,
             max_call_depth: None,
