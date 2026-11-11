@@ -25,11 +25,6 @@ enum BacktrackInsn<Input: InputIndexer> {
     /// This "backstops" our stack.
     Exhausted,
 
-    /// Ferroscript: the stack reached its limit (`set_backtrack_limit`) or
-    /// could not grow. Its entries were dropped and this one backstops what
-    /// remains of the execution, which is abandoned.
-    Overflow,
-
     /// Restore the IP and position.
     SetPosition { ip: IP, pos: Input::Position },
 
@@ -85,8 +80,8 @@ fn push_bt<Input: InputIndexer>(vector: &mut Vec<BacktrackInsn<Input>>, value: B
         vector.push(value);
         return;
     }
-    if vector.len() == vector.capacity() && !grow_bt(vector) {
-        return;
+    if vector.len() == vector.capacity() {
+        grow_bt(vector);
     }
     // SAFETY: the capacity exceeds the length.
     unsafe {
@@ -96,23 +91,56 @@ fn push_bt<Input: InputIndexer>(vector: &mut Vec<BacktrackInsn<Input>>, value: B
     }
 }
 
+// Ferroscript: set when a backtrack stack could not grow; the executor
+// checks it after each attempt and clears it when it starts. One flag for
+// the process: the engine is single-threaded, and only an overflow, which
+// the executor reports, sets it (a thread-local cost instructions per
+// attempt on wasm32).
+static OVERFLOWED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+#[inline(always)]
+fn set_overflowed(value: bool) {
+    OVERFLOWED.store(value, core::sync::atomic::Ordering::Relaxed);
+}
+
+#[inline(always)]
+fn overflowed() -> bool {
+    OVERFLOWED.load(core::sync::atomic::Ordering::Relaxed)
+}
+
 /// Double the stack, within the limit. When it cannot grow, drop every
-/// entry and leave one `Overflow` at the bottom: backtracking then stops at
-/// once wherever it is, and the executor reports the overflow.
+/// entry, leave one `Exhausted` at the bottom so that backtracking stops
+/// soon wherever it is, and mark the overflow for the executor, which
+/// abandons the execution after this attempt. Either way the caller's push
+/// has room; after an overflow it lands above the `Exhausted` and only
+/// shortens what remains of the attempt.
 #[cold]
 #[inline(never)]
-fn grow_bt<Input: InputIndexer>(vector: &mut Vec<BacktrackInsn<Input>>) -> bool {
+fn grow_bt<Input: InputIndexer>(vector: &mut Vec<BacktrackInsn<Input>>) {
+    if overflowed() {
+        // The attempt is being abandoned; it gets no more room.
+        vector.clear();
+        vector.push(BacktrackInsn::Exhausted);
+        assert!(vector.capacity() > vector.len());
+        return;
+    }
     let size = core::mem::size_of::<BacktrackInsn<Input>>();
     let limit = (BACKTRACK_LIMIT.load(core::sync::atomic::Ordering::Relaxed) / size).max(16);
     let capacity = vector.capacity();
     let additional = capacity.max(16).min(limit.saturating_sub(capacity));
     if additional > 0 && vector.try_reserve_exact(additional).is_ok() {
-        return true;
+        return;
     }
     // The stack always holds its bottom entry, so capacity remains for one.
+    // Keep a little room: the rest of the attempt runs forward and drops
+    // its pushes.
     vector.clear();
-    vector.push(BacktrackInsn::Overflow);
-    false
+    vector.shrink_to(16);
+    vector.push(BacktrackInsn::Exhausted);
+    // A vector's first allocation holds at least four entries, and the
+    // stack keeps its first, so the caller's push has room.
+    assert!(vector.capacity() > vector.len());
+    set_overflowed(true);
 }
 
 #[derive(Debug, Default)]
@@ -579,7 +607,7 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                 None => rs_unreachable!("BT stack should never be empty"),
             };
             match bt {
-                BacktrackInsn::Exhausted | BacktrackInsn::Overflow => return false,
+                BacktrackInsn::Exhausted => return false,
 
                 BacktrackInsn::SetPosition {
                     ip: saved_ip,
@@ -1212,11 +1240,26 @@ impl<'t> BacktrackExecutor<'_, crate::indexing::Utf16Input<'t>> {
     /// anchored at the input's start (`^` without `m` heading every
     /// alternative) can only match at the start: trying the first position
     /// is enough, rather than failing at every later one.
+    /// Ferroscript: `exec_scan`, or None when a backtrack stack overflowed.
+    /// The scan stops after the attempt that overflowed: that attempt can
+    /// still run forward to its end (its pushes are dropped), but the next
+    /// candidates would each do the same.
     pub(crate) fn exec_into(&mut self, start: usize, sticky: bool, out: &mut [i32]) -> Option<bool> {
+        set_overflowed(false);
+        let found = self.exec_scan(start, sticky, out);
+        if overflowed() {
+            set_overflowed(false);
+            return None;
+        }
+        Some(found)
+    }
+
+    #[inline(always)]
+    fn exec_scan(&mut self, start: usize, sticky: bool, out: &mut [i32]) -> bool {
         let inp = self.input;
         let units = inp.units();
         if start > units.len() {
-            return Some(false);
+            return false;
         }
         let re = self.matcher.re;
         let once = sticky || matches!(re.start_pred, StartPredicate::StartAnchored);
@@ -1226,20 +1269,20 @@ impl<'t> BacktrackExecutor<'_, crate::indexing::Utf16Input<'t>> {
         loop {
             if once {
                 if !predicate.may_start_at(units, at) {
-                    return Some(false);
+                    return false;
                 }
             } else {
                 match predicate.next_candidate(units, at, unicode) {
                     Some(found) => at = found,
-                    None => return Some(false),
+                    None => return false,
                 }
             }
             let pos = inp.left_end() + at;
             let found = self.matcher.try_at_pos(inp, 0, pos, Forward::new());
             // Ferroscript: an overflow abandons the execution, whatever the
-            // attempt returned.
-            if matches!(self.matcher.bts.first(), Some(BacktrackInsn::Overflow)) {
-                return None;
+            // attempt returned (exec_into reports it).
+            if overflowed() {
+                return false;
             }
             if let Some(end) = found {
                 out[0] = at as i32;
@@ -1257,14 +1300,14 @@ impl<'t> BacktrackExecutor<'_, crate::indexing::Utf16Input<'t>> {
                     group.start = None;
                     group.end = None;
                 }
-                return Some(true);
+                return true;
             }
             if once {
-                return Some(false);
+                return false;
             }
             match inp.next_right_pos(pos) {
                 Some(next) => at = inp.pos_to_offset(next),
-                None => return Some(false),
+                None => return false,
             }
         }
     }

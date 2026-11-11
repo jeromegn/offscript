@@ -80,7 +80,8 @@ program (docs/regexp-engine.md). Local changes:
 - The backtrack stack has a limit (`set_backtrack_limit`, in bytes; none by
   default here, 32 MiB in the engine) and grows with `try_reserve_exact`.
   When it cannot grow, `grow_bt` drops its entries and leaves one
-  `BacktrackInsn::Overflow` at the bottom, so backtracking stops at once;
+  `Exhausted` at the bottom, so backtracking stops at once, and marks the
+  overflow (a static flag);
   `exec_into` sees it after the attempt and `Regex::exec_utf16_with`
   returns None (an overflow) rather than a match, with the scratch emptied
   for the next execution.

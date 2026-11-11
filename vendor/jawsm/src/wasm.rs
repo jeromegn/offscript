@@ -18392,17 +18392,22 @@ pub fn generate_module() -> WatModule {
             ints[victim * 3] = start;
             ints[victim * 3 + 1] = length;
             let pointer: i32 = fs_regex_engine_subject(victim, length);
-            if pointer == 0 && length != 0 {
-                // The engine's memory budget cannot hold the subject; the
-                // buffer is empty and must not be taken for this string.
-                refs[victim * 2] = null;
-                refs[victim * 2 + 1] = null;
-                ints[victim * 3 + 1] = -1;
-                fs_regex_range_error();
-            }
+            if pointer == 0 { fs_regex_subject_refused(victim, length); }
             fs_regex_use_subject(ints, victim, 0);
             fs_regex_write_units(text, pointer, length);
             return length;
+        }
+
+        // The engine's memory budget cannot hold a subject of `length`
+        // units: buffer `victim` is empty and must not be taken for it.
+        fn fs_regex_subject_refused(victim: i32, length: i32) {
+            if length == 0 { return; }
+            let refs: AnyrefArray = fs_regex_held_refs as AnyrefArray;
+            let ints: I32Array = fs_regex_held_ints as I32Array;
+            refs[victim * 2] = null;
+            refs[victim * 2 + 1] = null;
+            ints[victim * 3 + 1] = -1;
+            fs_regex_range_error();
         }
 
         // Flag bits follow the canonical "dgimsuvy" order. The engine takes
@@ -18941,14 +18946,21 @@ pub fn generate_module() -> WatModule {
         fn fs_regex_run(record: RegExpRecord, text: anyref, start: i32, sticky: i32) -> i32 {
             let units: i32 = fs_regex_load_subject(text);
             let found: i32 = fs_regex_engine_exec(record.handle, fs_regex_subject_slot, fs_regex_subject_base, units, start, sticky);
+            if found < 0 { found = fs_regex_run_again(record, found, units, start, sticky); }
+            if found > 0 { fs_regex_captures_pointer = fs_regex_engine_captures(); }
+            return found;
+        }
+
+        // fs_regex_run's uncommon results: -1, the program was evicted from
+        // the engine's cache (recompile it and run again); -2, the backtrack
+        // stack reached the engine's limit (the engine has dropped the
+        // attempt and stays usable; docs/regexp-engine.md).
+        fn fs_regex_run_again(record: RegExpRecord, found: i32, units: i32, start: i32, sticky: i32) -> i32 {
             if found == -1 {
                 if record.handle == 0 as i64 { fs_regexp_materialize(record); }
                 else { record.handle = fs_regex_compile_pattern(record.source, record.bits); }
                 found = fs_regex_engine_exec(record.handle, fs_regex_subject_slot, fs_regex_subject_base, units, start, sticky);
             }
-            if found > 0 { fs_regex_captures_pointer = fs_regex_engine_captures(); }
-            // The backtrack stack reached the engine's limit: the engine has
-            // dropped the attempt and stays usable (docs/regexp-engine.md).
             if found == -2 { fs_regex_range_error(); }
             return found;
         }
