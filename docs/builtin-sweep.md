@@ -332,3 +332,118 @@ changes more, the median is 7.56: iteration, calls, classes and callbacks.
 The heavy rows that remain slow are slow because of Ferroscript's own
 built-ins: typed-array sort (13x), `toSorted` (4x), `JSON.stringify` (7x)
 and `split` (11x).
+
+## Rerun at `3d24e3c6` (main with rounds 14–16)
+
+All rows were rerun for Ferroscript (native) at `3d24e3c6`. That main
+includes:
+
+- the GC array address-check removal;
+- the bulk unit search;
+- direct entries for variadic natives;
+- constructor field runs;
+- rounds 14–16.
+
+The node --jitless and QuickJS columns are the 5779d5a9 sweep's. The node
+JIT column is the 11ee34e9 sweep's. Per-row numbers are in
+docs/builtin-sweep-3d24e3c6.tsv.
+
+| | Rows | Geomean | Median | > 10x | > 5x | > 3x | > 2x | > 1.5x | ≤ 1x |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| vs V8 jitless, 5779d5a9 | 546 | 2.62 | 2.24 | 63 | 127 | 199 | 303 | 381 | 79 |
+| vs V8 jitless, 11ee34e9 | 546 | 2.18 | 2.06 | 23 | 93 | 177 | 287 | 368 | 87 |
+| vs V8 jitless, now | 546 | 1.95 | 1.90 | 11 | 75 | 152 | 257 | 350 | 99 |
+| vs node JIT, 11ee34e9 | 546 | 5.64 | 5.64 | 148 | 294 | 394 | 461 | 491 | 35 |
+| vs node JIT, now | 546 | 5.04 | 4.96 | 128 | 269 | 382 | 443 | 475 | 42 |
+| vs QuickJS, 5779d5a9 | 544 | 1.02 | 0.96 | 30 | 44 | 64 | 85 | 132 | 282 |
+| vs QuickJS, 11ee34e9 | 544 | 0.85 | 0.86 | 12 | 23 | 42 | 74 | 117 | 310 |
+| vs QuickJS, now | 544 | 0.76 | 0.80 | 2 | 10 | 30 | 57 | 95 | 339 |
+
+Every digest matches node --jitless except:
+
+- `math.random` and `date.now`: their values differ by nature.
+- `math.hypot`: the last digit.
+- `date.toString`: node prints the long zone name.
+- `error-from-builtin`: the message text differs.
+
+The three host APIs remain unsupported by design.
+
+### The fifty worst rows against node --jitless
+
+Several rows' jitless cost is near zero or negative, because the operation
+costs no more than the base loop. Their ratio uses the floor of 20
+instructions, which inflates it. They are marked "floor".
+
+| Row | Ferroscript | Jitless | Node JIT | QuickJS | Ratio | Cause |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| `string.long-toUpperCase/1k` | 34120 | -966 | 3074 | 85218 | floor | One-byte case loop, about 34 per unit; V8 is fast and below its base loop. |
+| `intl.Collator-compare` | 9167 | -1113 | 136 | — | floor | Intl in the prelude: the collator per call. |
+| `math.asinh` | 511 | 26 | 115 | 518 | 19.4 | Host libm call and boxing; V8's is inlined. |
+| `symbol.keyed-read` | 366 | -152 | -5 | 209 | floor | Symbol-keyed read takes the symbol property map path. |
+| `typed.Float32Array.set-from` | 1662 | 93 | 185 | 819 | 17.9 | Element-wise conversion in `set`; same kind could be a bulk copy. |
+| `Error.message-read` | 332 | -15 | -2 | 80 | floor | Own data read through the error object's dictionary. |
+| `map.size` | 332 | 23 | 36 | 420 | 14.3 | Getter read through the miss path, then the shortcut. |
+| `typed.DataView.setFloat64` | 980 | 73 | 7 | 513 | 13.5 | Argument conversion and byte-wise store. |
+| `typed.Int16Array.fill` | 6204 | 546 | 351 | 1188 | 11.4 | `fill` stores element by element on byte storage. |
+| `date.toLocaleDateString` | 307225 | 28861 | 10723 | 3172 | 10.6 | Intl.DateTimeFormat construction per call. |
+| `proxy.new` | 1541 | 152 | 142 | 1098 | 10.1 | Proxy creation with handler validation. |
+| `string.index/ascii` | 200 | -96 | 54 | 464 | floor | Indexed read making a one-unit string. |
+| `string.normalize-NFC/twobyte` | 7689 | 775 | 1200 | 54380 | 9.9 | Normalization tables walked per unit. |
+| `proxy.get-no-trap` | 1155 | 122 | 181 | 400 | 9.5 | Proxy [[Get]] with a handler lookup per access. |
+| `set.union` | 13457 | 1451 | 1256 | 6903 | 9.3 | Prelude JS with the iterator protocol and calls per element. |
+| `typed.Uint16Array.fill` | 6204 | 683 | 350 | 1188 | 9.1 | As Int16Array fill. |
+| `bigint.to-number` | 1999 | 222 | 279 | 520 | 9.0 | Limb-wise conversion. |
+| `syntax.void-and-in` | 274 | 31 | 36 | 584 | 8.8 | `in` operator through the generic HasProperty. |
+| `bigint.compare` | 894 | 107 | -19 | 310 | 8.4 | Generic BigInt relational compare. |
+| `object.getOwnPropertyNames` | 2282 | 275 | 150 | 5367 | 8.3 | Key list materialised as strings. |
+| `typed.Float64Array.from-array` | 12505 | 1620 | 1301 | 12897 | 7.7 | Iterator protocol in `from`. |
+| `string.split-string/ascii` | 5278 | 689 | 513 | 9706 | 7.7 | Per-call and per-piece allocation. |
+| `typed.Float64Array.subarray` | 4240 | 558 | 460 | 2482 | 7.6 | Species constructor path in `subarray`. |
+| `string.toLowerCase/twobyte` | 14607 | 1961 | 1637 | 5978 | 7.4 | General case-mapping table per point. |
+| `map.groupBy` | 25068 | 3382 | 2520 | 16567 | 7.4 | Prelude JS. |
+| `call.bind-create` | 4175 | 568 | 67 | 2879 | 7.3 | Bound function creation copies arguments and name/length. |
+| `call.arrow-call` | 210 | 29 | 8 | 389 | 7.3 | Call protocol overhead. |
+| `typed.Uint8Array.subarray` | 4259 | 586 | 448 | 2499 | 7.3 | As above. |
+| `set.intersection` | 11652 | 1614 | 1295 | 5352 | 7.2 | Prelude JS. |
+| `string.split-string/twobyte` | 4678 | 658 | 519 | 8571 | 7.1 | As ascii; two-byte keeps the old path. |
+| `typed.Int32Array.set-from` | 1672 | 243 | 189 | 819 | 6.9 | As Float32Array set-from. |
+| `set.difference` | 12394 | 1811 | 1386 | 5352 | 6.8 | Prelude JS. |
+| `object.in-literal-key` | 251 | 37 | 31 | 354 | 6.8 | `in` through the generic path. |
+| `typed.Float32Array.subarray` | 4250 | 627 | 459 | 2482 | 6.8 | As above. |
+| `typed.Int16Array.slice` | 4759 | 715 | 674 | 3719 | 6.7 | Species path, then a copy. |
+| `typed.Uint8ClampedArray.subarray` | 4261 | 653 | 453 | 2482 | 6.5 | As above. |
+| `typed.Uint16Array.subarray` | 4264 | 655 | 481 | 2482 | 6.5 | As above. |
+| `string.localeCompare` | 12419 | 1959 | 1097 | 1669 | 6.3 | Intl collation in the prelude. |
+| `set.spread-8` | 2275 | 363 | 379 | 7478 | 6.3 | Iterator creation and lookups before the bulk copy. |
+| `string.length/ascii` | 124 | -118 | 24 | 87 | floor | Not investigated. |
+| `typed.Uint8ClampedArray.slice` | 4746 | 765 | 672 | 3721 | 6.2 | As above. |
+| `string.length/twobyte` | 124 | -106 | -14 | 87 | floor | Not investigated. |
+| `proxy.set-trap` | 2476 | 402 | 377 | 1426 | 6.2 | Trap call through the general call path. |
+| `string.toLowerCase/ascii` | 3295 | 540 | 331 | 4321 | 6.1 | One-byte case loop. |
+| `string.equal-literals` | 122 | -1 | -9 | 145 | floor | Not investigated. |
+| `typed.Uint8Array.set-from` | 1577 | 260 | 169 | 819 | 6.1 | As above. |
+| `bigint.toString` | 4716 | 777 | 602 | 1520 | 6.1 | Limb division per digit group. |
+| `object.for-in-inherited` | 16490 | 2728 | 1999 | 18841 | 6.0 | Key collection over the chain with a shadowing set. |
+| `typed.Uint32Array.sort-64` | 11141 | 1853 | 2250 | 2883 | 6.0 | Merge over GC arrays; see round 15. |
+| `array.new-Array(n)` | 1200 | 201 | 162 | 1659 | 6.0 | Variadic constructor entry. |
+
+### All rounds combined
+
+Rounds 15 and 16 and the classification round, measured together on 12
+workloads: N−0 instructions:u, median of 3, `a5d9c722` → `3d24e3c6`.
+
+| Workload | Change |
+| --- | --- |
+| app-classes | −1.24% |
+| app-functional | −2.34% |
+| app-json | −3.52% |
+| app-mapset | −1.05% |
+| app-objects | −2.60% |
+| app-templating | −1.88% |
+| app-text | −1.54% |
+| app-vdom | −1.36% |
+| tooling-prettier | −1.02% |
+| tooling-acorn | −0.98% |
+| zoo-richards | −1.42% |
+| zoo-raytrace | −0.98% |
+| **Geometric mean** | **−1.66%** |
