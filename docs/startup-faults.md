@@ -41,7 +41,7 @@ Long runs (three each): app-objects 0.46 -> 0.46 s, peak RSS 37.7 ->
 36.9-38.3 MiB, minor faults 3,055 -> 1,523; tooling-acorn 0.61-0.63 ->
 0.61-0.63 s, peak RSS 77.1 -> 77.4-77.8 MiB, faults 13,370 -> 7,246.
 
-## Round 3: the start-up GC heap (measurement, no default changed)
+## Round 3: the start-up GC heap
 
 What decides it: the CLI's `--gc-heap-mib` (default 4 MiB for `run`, see
 `src/cli/mod.rs`; `runtime_config`'s 8 MiB is not what `run` uses), and the
@@ -67,3 +67,10 @@ Burst: 4 MiB: 7 minor + 2 full and one growth; 16 MiB: 3 minor.
 | tooling-acorn 16 MiB | 8,955 M | 0.58-0.60 s | 72.6-73.2 MiB |
 
 (load average 27-42; wall times are indicative, instruction counts are not.)
+
+Decision (2026-11-11): the CLI's `run` defaults to 16 MiB (`--gc-heap-mib`
+still overrides it). `runtime_config()` keeps 8 MiB and the Bowser profile
+1 MiB: those are the embedder's settings. For a page-like embedder the
+numbers above apply directly (at 1 MiB the nursery is 256 KiB and a page
+collects many more times than at 4 MiB); its memory budget per page decides.
+The start-up nursery experiment was not adopted.
