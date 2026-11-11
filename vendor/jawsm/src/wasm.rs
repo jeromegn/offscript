@@ -20536,6 +20536,8 @@ pub fn generate_module() -> WatModule {
         fn fs_regex_engine_captures() -> i32 { fs_regex_engine_missing(); return 0; }
         #[export("fs-regex:fs_regex_compile")]
         fn fs_regex_engine_compile(units: i32, flags: i32) -> i64 { fs_regex_engine_missing(); return 0 as i64; }
+        #[export("fs-regex:fs_regex_validate")]
+        fn fs_regex_engine_validate(units: i32, flags: i32) -> i64 { fs_regex_engine_missing(); return 0 as i64; }
         #[export("fs-regex:fs_regex_group_count")]
         fn fs_regex_engine_group_count(handle: i64) -> i32 { fs_regex_engine_missing(); return 0; }
         #[export("fs-regex:fs_regex_group_names")]
@@ -21077,6 +21079,27 @@ pub fn generate_module() -> WatModule {
             return handle;
         }
 
+        // The early SyntaxError of a pattern the engine cannot parse, with
+        // the message fs_regex_compile_pattern would give, without
+        // compiling it (fs_regex_validate parses only). The handle of the
+        // pattern's program when the engine has one already, else 0.
+        fn fs_regex_validate_pattern(pattern: anyref, bits: i32) -> i64 {
+            let length: i32 = fs_regex_string_length(pattern);
+            let input: i32 = fs_regex_engine_input(length);
+            if input == 0 && length != 0 { fs_regex_range_error(); }
+            fs_regex_write_units(pattern, input, length);
+            let verdict: i64 = fs_regex_engine_validate(length, (bits >> 2) & 31);
+            if verdict > (0 as i64) { return verdict; }
+            if verdict == (0 as i64) {
+                let message_length: i32 = fs_regex_engine_output_length();
+                if message_length == 0 {
+                    throw!(JSException, create_error(data!("TypeError"), create_string_from_array("The regular expression engine is not linked")));
+                }
+                throw!(JSException, create_error(data!("SyntaxError"), fs_regex_read_units(fs_regex_engine_output(), message_length)));
+            }
+            return 0 as i64;
+        }
+
         fn fs_regex_flag_bits(flags: anyref) -> i32 {
             let length: i32 = fs_regex_string_length(flags);
             let bits: i32 = 0;
@@ -21104,33 +21127,27 @@ pub fn generate_module() -> WatModule {
             return bits;
         }
 
-        // RegExpInitialize after ToString of the pattern and flags: validate,
-        // compile and describe the capture groups.
+        // RegExpInitialize after ToString of the pattern and flags: validate
+        // now (a bad pattern or flags throw their SyntaxError here), compile
+        // on the first run. Handle 0 is no program: the engine answers -1
+        // for it, as for an evicted one, and fs_regexp_materialize then
+        // compiles the pattern and describes its capture groups; readers of
+        // the group count or names before a run materialize first.
         fn fs_regexp_record(pattern: anyref, flags: anyref) -> RegExpRecord {
             let bits: i32 = fs_regex_flag_bits(flags);
-            let handle: i64 = fs_regex_compile_pattern(pattern, bits);
-            let groups: i32 = fs_regex_engine_group_count(handle);
-            let names: anyref = null;
-            if fs_regex_engine_group_names(handle) > 0 {
-                let list: AnyrefArray = [null; groups + 1];
-                let pointer: i32 = fs_regex_engine_output();
-                let index: i32 = 1;
-                while index <= groups {
-                    let length: i32 = fs_regex_memory::<u16>[pointer];
-                    if length != 0 { list[index] = fs_regex_read_units(pointer + 2, length); }
-                    pointer = pointer + 2 + length * 2;
-                    index += 1;
-                }
-                names = list;
-            }
-            return RegExpRecord {
+            let record: RegExpRecord = RegExpRecord {
                 source: pattern,
                 flags: flags,
                 bits: bits,
-                handle: handle,
-                groups: groups,
-                names: names,
+                handle: 0 as i64,
+                groups: 0,
+                names: null,
             };
+            // A pattern the engine has compiled already (its cache is keyed
+            // by pattern and flags) keeps that program.
+            let compiled: i64 = fs_regex_validate_pattern(pattern, bits);
+            if compiled != (0 as i64) { fs_regexp_describe(record, compiled); }
+            return record;
         }
 
         // The record of a literal site: compiled on first evaluation, then
@@ -21158,7 +21175,10 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_regexp_materialize(record: RegExpRecord) {
-            let handle: i64 = fs_regex_compile_pattern(record.source, record.bits);
+            fs_regexp_describe(record, fs_regex_compile_pattern(record.source, record.bits));
+        }
+        // Give the record the program `handle` and its capture groups.
+        fn fs_regexp_describe(record: RegExpRecord, handle: i64) {
             let groups: i32 = fs_regex_engine_group_count(handle);
             let names: anyref = null;
             if fs_regex_engine_group_names(handle) > 0 {
