@@ -11076,16 +11076,31 @@ pub fn generate_module() -> WatModule {
         }
         fn DataView_getUint8(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
+            let direct_index: anyref = first_argument_or_null(arguments);
+            if ref_test!(direct_index, Number) {
+                let direct_value: anyref = fs_dataview_get_direct(this, (direct_index as Number).value, second_argument_or_null(arguments), 2);
+                if !ref_test!(direct_value, null) { return direct_value; }
+            }
             return new_number(fs_dataview_get_byte(this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2)) as f64);
         }
         fn DataView_getInt8(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
+            let direct_index: anyref = first_argument_or_null(arguments);
+            if ref_test!(direct_index, Number) {
+                let direct_value: anyref = fs_dataview_get_direct(this, (direct_index as Number).value, second_argument_or_null(arguments), 1);
+                if !ref_test!(direct_value, null) { return direct_value; }
+            }
             let value: i32 = fs_dataview_get_byte(this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2));
             if value >= 128 { value = value - 256; }
             return new_number(value as f64);
         }
         fn DataView_setUint8(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
+            let direct_index: anyref = first_argument_or_null(arguments);
+            let direct_number: anyref = second_argument_or_null(arguments);
+            if ref_test!(direct_index, Number) && ref_test!(direct_number, Number) {
+                if fs_dataview_set_direct(this, (direct_index as Number).value, (direct_number as Number).value, get_arguments_element(arguments, 2), 2) { return null; }
+            }
             let view: DataViewRecord = fs_dataview_record(this);
             let index: i32 = fs_binary_to_index(first_argument_or_null(arguments));
             let number: i32 = ToInt32(second_argument_or_null(arguments));
@@ -11118,6 +11133,62 @@ pub fn generate_module() -> WatModule {
             let storage: anyref = record.storage;
             if !ref_test!(storage, ArrayBufferBytes) { return null; }
             return storage as ArrayBufferBytes;
+        }
+        // DataView element codes for the direct accessors (and the call-site
+        // intrinsics, src/intrinsics.rs): 1 Int8, 2 Uint8, 3 Int16, 4 Uint16,
+        // 5 Int32, 6 Uint32, 7 Float32, 8 Float64.
+        fn fs_dataview_code_width(code: i32) -> i32 {
+            if code <= 2 { return 1; }
+            if code <= 4 { return 2; }
+            if code == 8 { return 8; }
+            return 4;
+        }
+        // The bytes and start of a DataView access that needs no conversion
+        // and no check beyond its range: `this` a DataView whose bytes are
+        // directly accessible (fs_dataview_direct_bytes) and `index` an
+        // integral Number covering `width` bytes in it. Null otherwise.
+        fn fs_dataview_direct_target(this: anyref, index: f64, width: i32) -> Nullable<ArrayBufferBytes> {
+            if !ref_test!(this, Object) { return null; }
+            let inner: anyref = (this as Object).value;
+            if !ref_test!(inner, DataViewRecord) { return null; }
+            let view: DataViewRecord = inner as DataViewRecord;
+            if (view.length_tracking & 8) == 0 { return null; }
+            if !(index >= 0.0 && index <= (2147483647 as f64)) { return null; }
+            let whole: i32 = index as i32;
+            if (whole as f64) != index { return null; }
+            return fs_dataview_direct_bytes(view, whole, width);
+        }
+        // GetViewValue when every step is direct (fs_dataview_direct_target;
+        // ToBoolean of `little` runs no user code): the element as a Number,
+        // or null, and the caller makes the general call, nothing observable
+        // having happened.
+        fn fs_dataview_get_direct(this: anyref, index: f64, little: anyref, code: i32) -> anyref {
+            let width: i32 = fs_dataview_code_width(code);
+            let target: Nullable<ArrayBufferBytes> = fs_dataview_direct_target(this, index, width);
+            if ref_test!(target, null) { return null; }
+            let start: i32 = ((this as Object).value as DataViewRecord).byte_offset + (index as i32);
+            let bits: i64 = fs_bytes_get_bits(target as ArrayBufferBytes, start, width, is_true(ToBoolean(little)));
+            let low: i32 = bits as i32;
+            if code == 8 { return new_number(f64_from_bits!(bits)); }
+            if code == 7 { return new_number(f32_from_bits!(low) as f64); }
+            if code == 6 { return new_number(bits as f64); }
+            if code == 1 { low = (low << 24) >> 24; }
+            if code == 3 { low = (low << 16) >> 16; }
+            return new_number(low as f64);
+        }
+        // SetViewValue of a Number when every step is direct: 1 when stored,
+        // 0 when the caller makes the general call.
+        fn fs_dataview_set_direct(this: anyref, index: f64, value: f64, little: anyref, code: i32) -> i32 {
+            let width: i32 = fs_dataview_code_width(code);
+            let target: Nullable<ArrayBufferBytes> = fs_dataview_direct_target(this, index, width);
+            if ref_test!(target, null) { return 0; }
+            let start: i32 = ((this as Object).value as DataViewRecord).byte_offset + (index as i32);
+            let bits: i64 = 0 as i64;
+            if code == 8 { bits = f64_to_bits!(value); }
+            else if code == 7 { bits = f32_to_bits!(value as f32) as i64; }
+            else { bits = fs_typedarray_number_bits(value, 2); }
+            fs_bytes_put_bits(target as ArrayBufferBytes, start, width, is_true(ToBoolean(little)), bits);
+            return 1;
         }
         // A DataView index argument: an integral Number in range directly,
         // anything else through ToIndex.
@@ -11260,35 +11331,70 @@ pub fn generate_module() -> WatModule {
         }
         fn DataView_getUint16(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
+            let direct_index: anyref = first_argument_or_null(arguments);
+            if ref_test!(direct_index, Number) {
+                let direct_value: anyref = fs_dataview_get_direct(this, (direct_index as Number).value, second_argument_or_null(arguments), 4);
+                if !ref_test!(direct_value, null) { return direct_value; }
+            }
             return new_number(fs_dataview_get_integer(this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), 2) as f64);
         }
         fn DataView_getInt16(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
+            let direct_index: anyref = first_argument_or_null(arguments);
+            if ref_test!(direct_index, Number) {
+                let direct_value: anyref = fs_dataview_get_direct(this, (direct_index as Number).value, second_argument_or_null(arguments), 3);
+                if !ref_test!(direct_value, null) { return direct_value; }
+            }
             let value: i64 = fs_dataview_get_integer(this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), 2);
             if value >= (32768 as i64) { value = value - (65536 as i64); }
             return new_number(value as f64);
         }
         fn DataView_getUint32(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
+            let direct_index: anyref = first_argument_or_null(arguments);
+            if ref_test!(direct_index, Number) {
+                let direct_value: anyref = fs_dataview_get_direct(this, (direct_index as Number).value, second_argument_or_null(arguments), 6);
+                if !ref_test!(direct_value, null) { return direct_value; }
+            }
             return new_number(fs_dataview_get_integer(this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), 4) as f64);
         }
         fn DataView_getInt32(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
+            let direct_index: anyref = first_argument_or_null(arguments);
+            if ref_test!(direct_index, Number) {
+                let direct_value: anyref = fs_dataview_get_direct(this, (direct_index as Number).value, second_argument_or_null(arguments), 5);
+                if !ref_test!(direct_value, null) { return direct_value; }
+            }
             let value: i32 = fs_dataview_get_integer(this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), 4) as i32;
             return new_number(value as f64);
         }
         fn DataView_setInt16(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
+            let direct_index: anyref = first_argument_or_null(arguments);
+            let direct_number: anyref = second_argument_or_null(arguments);
+            if ref_test!(direct_index, Number) && ref_test!(direct_number, Number) {
+                if fs_dataview_set_direct(this, (direct_index as Number).value, (direct_number as Number).value, get_arguments_element(arguments, 2), 4) { return null; }
+            }
             fs_dataview_set_integer(this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), 2);
             return null;
         }
         fn DataView_setInt32(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
+            let direct_index: anyref = first_argument_or_null(arguments);
+            let direct_number: anyref = second_argument_or_null(arguments);
+            if ref_test!(direct_index, Number) && ref_test!(direct_number, Number) {
+                if fs_dataview_set_direct(this, (direct_index as Number).value, (direct_number as Number).value, get_arguments_element(arguments, 2), 6) { return null; }
+            }
             fs_dataview_set_integer(this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), 4);
             return null;
         }
         fn DataView_getFloat32(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
+            let direct_index: anyref = first_argument_or_null(arguments);
+            if ref_test!(direct_index, Number) {
+                let direct_value: anyref = fs_dataview_get_direct(this, (direct_index as Number).value, second_argument_or_null(arguments), 7);
+                if !ref_test!(direct_value, null) { return direct_value; }
+            }
             let bits: i32 = fs_dataview_get_integer(this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), 4) as i32;
             let value: f32 = f32_from_bits!(bits);
             return new_number(value as f64);
@@ -11318,11 +11424,21 @@ pub fn generate_module() -> WatModule {
         }
         fn DataView_getFloat64(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
+            let direct_index: anyref = first_argument_or_null(arguments);
+            if ref_test!(direct_index, Number) {
+                let direct_value: anyref = fs_dataview_get_direct(this, (direct_index as Number).value, second_argument_or_null(arguments), 8);
+                if !ref_test!(direct_value, null) { return direct_value; }
+            }
             let bits: i64 = fs_dataview_get_integer(this, len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2), 8);
             return new_number(f64_from_bits!(bits));
         }
         fn DataView_setFloat32(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
+            let direct_index: anyref = first_argument_or_null(arguments);
+            let direct_number: anyref = second_argument_or_null(arguments);
+            if ref_test!(direct_index, Number) && ref_test!(direct_number, Number) {
+                if fs_dataview_set_direct(this, (direct_index as Number).value, (direct_number as Number).value, get_arguments_element(arguments, 2), 7) { return null; }
+            }
             let view: DataViewRecord = fs_dataview_record(this);
             let index: i32 = fs_dataview_index(first_argument_or_null(arguments));
             let value_argument: anyref = second_argument_or_null(arguments);
@@ -11398,6 +11514,11 @@ pub fn generate_module() -> WatModule {
         }
         fn DataView_setFloat64(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
+            let direct_index: anyref = first_argument_or_null(arguments);
+            let direct_number: anyref = second_argument_or_null(arguments);
+            if ref_test!(direct_index, Number) && ref_test!(direct_number, Number) {
+                if fs_dataview_set_direct(this, (direct_index as Number).value, (direct_number as Number).value, get_arguments_element(arguments, 2), 8) { return null; }
+            }
             let view: DataViewRecord = fs_dataview_record(this);
             let index: i32 = fs_dataview_index(first_argument_or_null(arguments));
             let value_argument: anyref = second_argument_or_null(arguments);
@@ -12821,6 +12942,13 @@ pub fn generate_module() -> WatModule {
         // non-resizable attached buffers (their extents are then valid), and
         // the source fits. Same-buffer copies are memmoves, as the
         // specification's same-type byte copy requires.
+        // TypedArray.prototype.set's direct case for any receiver (also the
+        // call-site intrinsic's, src/intrinsics.rs): 1 when done, 0 when the
+        // caller makes the general call, nothing observable having happened.
+        fn fs_typedarray_set_direct(this: anyref, source: anyref, offset_argument: anyref) -> i32 {
+            if !fs_is_uint8array(this) { return 0; }
+            return fs_typedarray_set_same_kind((this as Object).value as Uint8ArrayRecord, offset_argument, source);
+        }
         fn fs_typedarray_set_same_kind(target: Uint8ArrayRecord, offset_argument: anyref, source: anyref) -> i32 {
             let offset: i32 = 0;
             if !ref_test!(offset_argument, null) {
@@ -12883,13 +13011,13 @@ pub fn generate_module() -> WatModule {
         }
         fn TypedArray_set(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
-            let target: Uint8ArrayRecord = fs_uint8array_record(this);
             let offset_argument: anyref = second_argument_or_null(arguments);
             let source: anyref = first_argument_or_null(arguments);
             // A typed array of the same kind into a fixed-length view over an
             // ordinary fixed-length buffer, at a non-negative integral offset
             // (no conversion runs user code): one bulk copy.
-            if fs_typedarray_set_same_kind(target, offset_argument, source) { return null; }
+            if fs_typedarray_set_direct(this, source, offset_argument) { return null; }
+            let target: Uint8ArrayRecord = fs_uint8array_record(this);
             let target_offset: Number = ToIntegerOrInfinity(offset_argument);
             if target_offset.value < 0.0 { throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid TypedArray offset"))); }
             if fs_is_uint8array(source) {
@@ -34676,6 +34804,9 @@ pub fn generate_module() -> WatModule {
                     // A DataView's or typed array's methods: the site records
                     // their holder as for a primitive (fs_view_holder).
                     if (ref_test!(inner, DataViewRecord) || ref_test!(inner, Uint8ArrayRecord)) && name != data!("length") && object.size == 0 {
+                        let view_hit: anyref = fs_read_view_method_at(object, name, site);
+                        if !ref_test!(view_hit, Number) { return view_hit; }
+                        if !((view_hit as Number) == fs_inherited_miss) { return view_hit; }
                         fs_view_read_name = name;
                         return fs_read_primitive_holder_at(target, name, site);
                     }

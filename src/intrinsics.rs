@@ -410,8 +410,23 @@ fn fast(intrinsic: &Intrinsic, emit: &Emit) -> Option<Body> {
                 // The Set built-in is the second.
                 _ => format!("local.get $function struct.get $Function $func i32.const {} i32.eq", emit.codes[1]),
             };
+            // TypedArray.prototype.set (the "set" intrinsic's second
+            // built-in): its direct case, fs_typedarray_set_direct.
+            let typed_set = if intrinsic.method == "set" && emit.codes.len() > 1 {
+                format!(
+                    "local.get $function struct.get $Function $func i32.const {} i32.eq
+                     if
+                     local.get $this local.get $a0 local.get $a1 call $fs_typedarray_set_direct
+                     i32.eqz br_if $fs_slow
+                     ref.null any return
+                     end ",
+                    emit.codes[1]
+                )
+            } else {
+                String::new()
+            };
             let receiver = format!(
-                "(block $fs_object (result (ref $Object))
+                "{typed_set}(block $fs_object (result (ref $Object))
                    local.get $this br_on_cast $fs_object anyref (ref $Object)
                    drop br $fs_slow)
                  local.tee $object struct.get $Object $value local.set $inner
@@ -550,10 +565,58 @@ fn fast(intrinsic: &Intrinsic, emit: &Emit) -> Option<Body> {
                 ),
             }
         }
+        // DataView getters with a Number index (and, given, a littleEndian
+        // argument, whose ToBoolean runs no user code): the runtime's direct
+        // load, which declines (null) unless the index is an index and the
+        // view's bytes are directly accessible; the built-in then runs.
+        (method, 1 | 2) if method.starts_with("get") && dataview_code(method).is_some() => {
+            let little = if intrinsic.arity == 2 { "local.get $a1" } else { "ref.null any" };
+            Body {
+                locals: vec![("$fs_value", T::Anyref)],
+                text: format!(
+                    "{}local.get $this local.get $x0 {little} i32.const {} call $fs_dataview_get_direct
+                     local.tee $fs_value ref.is_null br_if $fs_slow
+                     local.get $fs_value return",
+                    emit.number(0),
+                    dataview_code(method).unwrap()
+                ),
+            }
+        }
+        // DataView setters of a Number at a Number index: the direct store.
+        (method, 2 | 3) if method.starts_with("set") && dataview_code(method).is_some() => {
+            let little = if intrinsic.arity == 3 { "local.get $a2" } else { "ref.null any" };
+            Body {
+                locals: Vec::new(),
+                text: format!(
+                    "{}{}local.get $this local.get $x0 local.get $x1 {little} i32.const {} call $fs_dataview_set_direct
+                     i32.eqz br_if $fs_slow
+                     ref.null any return",
+                    emit.number(0),
+                    emit.number(1),
+                    dataview_code(method).unwrap()
+                ),
+            }
+        }
         _ => return None,
     };
     body.locals.extend(numbers);
     Some(body)
+}
+
+/// The runtime's DataView element code (fs_dataview_code_width) of an
+/// accessor's name.
+fn dataview_code(method: &str) -> Option<i32> {
+    Some(match &method[3..] {
+        "Int8" => 1,
+        "Uint8" => 2,
+        "Int16" => 3,
+        "Uint16" => 4,
+        "Int32" => 5,
+        "Uint32" => 6,
+        "Float32" => 7,
+        "Float64" => 8,
+        _ => return None,
+    })
 }
 
 /// Give each helper whose built-ins are in the module's code table its fast
