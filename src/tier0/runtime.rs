@@ -241,21 +241,22 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
            ref.null any local.get $capacity table.size $fs_tier0_registers i32.sub
            table.grow $fs_tier0_registers i32.const -1 i32.eq if {overflow} end
          end
-         local.get $descriptor
-         if local.get $base local.get $size i32.add local.get $descriptor ref.i31 table.set $fs_tier0_registers end
+         local.get $base local.get $size i32.add
+         local.get $descriptor if (result anyref) local.get $descriptor ref.i31 else ref.null any end
+         table.set $fs_tier0_registers
          local.get $end i32.const 1 i32.sub local.get $size ref.i31 table.set $fs_tier0_registers
          local.get $end global.set $fs_tier0_top local.get $base"
         ),
     );
-    // Windows are popped in order: everything from `base` to the top is the
-    // popped window's.
+    // The trailing slots hold no heap references and every push writes both,
+    // so popping clears the registers only.
     crate::ecmascript::raw(
         module,
         "fs_tier0_pop",
         &[("$base", T::I32), ("$size", T::I32)],
         None,
         &[],
-        "local.get $base ref.null any global.get $fs_tier0_top local.get $base i32.sub table.fill $fs_tier0_registers
+        "local.get $base ref.null any local.get $size table.fill $fs_tier0_registers
          local.get $base global.set $fs_tier0_top",
     );
     // The source descriptors of the innermost `limit` activations of the

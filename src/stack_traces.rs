@@ -76,6 +76,28 @@ struct Entry {
     identity: (u64, u32),
     start: u32,
     fallback: Box<str>,
+    /// The frame's line as UTF-16 (`\n    at name (location)`), formed by
+    /// the first stack that shows it: errors made at one place share it.
+    line: Option<Box<[u16]>>,
+}
+
+impl Entry {
+    fn line(&mut self) -> &[u16] {
+        if self.line.is_none() {
+            let located = crate::script_sources::locate(self.identity, self.start);
+            let mut location = located.script.as_deref().unwrap_or("<anonymous>").to_owned();
+            if let Some((line, column)) = located.position {
+                location.push_str(&format!(":{line}:{column}"));
+            }
+            let name = located.function.as_deref().or((!self.fallback.is_empty()).then_some(&*self.fallback));
+            let text = match name {
+                Some(name) => format!("\n    at {name} ({location})"),
+                None => format!("\n    at {location}"),
+            };
+            self.line = Some(text.encode_utf16().collect());
+        }
+        self.line.as_deref().unwrap_or_default()
+    }
 }
 
 /// What a store knows about the frames it has seen
@@ -157,7 +179,7 @@ impl Frames {
             self.by_function.clear();
         }
         let id = self.entries.len() as u32;
-        self.entries.push(Entry { identity, start, fallback: percent_decode(fallback).into_boxed_str() });
+        self.entries.push(Entry { identity, start, fallback: percent_decode(fallback).into_boxed_str(), line: None });
         self.by_function.insert(key, id);
         id
     }
@@ -200,14 +222,20 @@ impl Frames {
         handle as i32
     }
 
-    /// The frames a handle stands for, unless it is from before the lists were
-    /// last dropped.
-    fn list(&self, handle: i32) -> Option<&[u32]> {
+    /// The index of the frames a handle stands for, unless it is from before
+    /// the lists were last dropped.
+    fn list_index(&self, handle: i32) -> Option<usize> {
         let handle = u32::try_from(handle).ok()?;
         if handle >> INDEX_BITS != self.generation {
             return None;
         }
-        self.lists.get((handle & ((1 << INDEX_BITS) - 1)) as usize).map(|list| &**list)
+        let index = (handle & ((1 << INDEX_BITS) - 1)) as usize;
+        (index < self.lists.len()).then_some(index)
+    }
+
+    #[cfg(test)]
+    fn list(&self, handle: i32) -> Option<&[u32]> {
+        self.list_index(handle).map(|index| &*self.lists[index])
     }
 }
 
@@ -403,32 +431,16 @@ fn format<T: crate::embedding::Host>(
     };
     let mut units: Vec<u16> = Vec::new();
     {
-        let stacks = &caller.data().ferroscript().stacks;
-        let Some(list) = stacks.list(handle) else { return Ok(0) };
-        for &id in list {
-            let Some(entry) = stacks.entries.get(id as usize) else { continue };
-            let located = crate::script_sources::locate(entry.identity, entry.start);
-            let mut line = String::from("\n    at ");
-            let mut location = located.script.as_deref().unwrap_or("<anonymous>").to_owned();
-            if let Some((line, column)) = located.position {
-                location.push_str(&format!(":{line}:{column}"));
-            }
-            let name = located.function.as_deref().or((!entry.fallback.is_empty()).then_some(&*entry.fallback));
-            match name {
-                Some(name) => {
-                    line.push_str(name);
-                    line.push_str(" (");
-                    line.push_str(&location);
-                    line.push(')');
-                }
-                None => line.push_str(&location),
-            }
-            let before = units.len();
-            units.extend(line.encode_utf16());
-            if units.len() > capacity {
-                units.truncate(before);
+        let stacks = &mut caller.data_mut().ferroscript_mut().stacks;
+        let Some(index) = stacks.list_index(handle) else { return Ok(0) };
+        let Frames { lists, entries, .. } = stacks;
+        for &id in lists[index].iter() {
+            let Some(entry) = entries.get_mut(id as usize) else { continue };
+            let line = entry.line();
+            if units.len() + line.len() > capacity {
                 break;
             }
+            units.extend_from_slice(line);
         }
     }
     let memory = caller.get_export("memory").and_then(|export| export.into_memory());
