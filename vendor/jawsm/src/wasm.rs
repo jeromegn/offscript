@@ -35729,6 +35729,11 @@ pub fn generate_module() -> WatModule {
                 } else {
                     let object: Object = target as Object;
                     let inner: anyref = object.value;
+                    // A DataView's or typed array's methods: the site records
+                    // their holder as for a primitive (fs_view_holder).
+                    if (ref_test!(inner, DataViewRecord) || ref_test!(inner, Uint8ArrayRecord)) && name != data!("length") && object.size == 0 {
+                        return fs_read_view_named_at(object, name, site);
+                    }
                     // A typed array's `length` while the read reaches the
                     // intrinsic getter (fs_typedarray_length_fast, then the
                     // full check, which may turn its protector off).
@@ -35736,11 +35741,6 @@ pub fn generate_module() -> WatModule {
                         let typed_length: i32 = fs_typedarray_length_fast(object, inner as Uint8ArrayRecord);
                         if typed_length < 0 { typed_length = fs_typedarray_intrinsic_length(object, inner as Uint8ArrayRecord); }
                         if typed_length >= 0 { return new_number(typed_length as f64); }
-                    }
-                    // A DataView's or typed array's methods: the site records
-                    // their holder as for a primitive (fs_view_holder).
-                    if (ref_test!(inner, DataViewRecord) || ref_test!(inner, Uint8ArrayRecord)) && name != data!("length") && object.size == 0 {
-                        return fs_read_view_named_at(object, name, site);
                     }
                     // A Map's or Set's inherited read (map.size, a method)
                     // through the site's record, out of line.
