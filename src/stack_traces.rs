@@ -417,7 +417,8 @@ fn capture<T: crate::embedding::Host>(
                 adjacent = None;
                 let Some(&descriptor) = descriptors.get(next_interpreted) else { break };
                 next_interpreted += 1;
-                if descriptor == 0 {
+                // An activation of a function without a source descriptor.
+                if descriptor == 0 || descriptor == u32::MAX {
                     continue;
                 }
                 let Some(memory) = memory else { continue };

@@ -80,8 +80,9 @@ SuppressedError; `captureStackTrace`) the runtime reads the limit
    array in linear memory, indexed by the window's end: the window's size
    and the source descriptor address of the function an activation of
    `fs_tier0_loop` runs (`Function.source`, the descriptor
-   `Function.prototype.toString` uses; 0 for recipes, eval roots and
-   functions without one). Two plain stores a push, nothing at a pop. A live
+   `Function.prototype.toString` uses; -1 for an activation of a function
+   without one, such as eval code's top level, and 0 for recipes and eval
+   roots, so that every loop frame on the Wasm stack has its entry). Two plain stores a push, nothing at a pop. A live
    window's entry is never overwritten, since every window above it ends
    higher; placement gives every function at least one register, so no
    window is empty. The array is allocated (`memory.grow`, 9 pages, for the
@@ -147,8 +148,11 @@ deterministic tiered and the harness's whole-module mode. Known differences:
   the defined function whose body holds it: that function's frame comes
   before the frame of the function holding the code. One level only: when a
   function that had others inlined into it is itself inlined, the middle
-  function's frame is missing. Under `run` the regression now prints the
-  same frames as the other modes. Cost: compiled modules (`.cwasm`) +0.4%
+  function's frame is missing; so is a function into which a runtime
+  helper was inlined in a whole module (`--link whole`, where the runtime
+  shares the module: the call's location is the helper's). Under `run`,
+  where runtime functions are imports, the regression now prints the same
+  frames as the other modes. Cost: compiled modules (`.cwasm`) +0.4%
   to +0.8% (address-map entries: runtime 12,296,880 to 12,393,152 bytes,
   octane-typescript's unit +0.51%, tooling-acorn's +0.42%), a cold run that
   compiles the runtime and a unit +0.47% instructions (47.92 G to 48.14 G),
