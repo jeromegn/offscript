@@ -278,7 +278,7 @@ const LINK_PREFIX: usize = 16;
 /// The data starts at a multiple of this in the record (a page), so that it
 /// could be mapped where it goes.
 const DATA_ALIGN: usize = 4096;
-type LinkHeader<'a> = (super::UnitFields, &'a [u8], [u8; 32], Vec<u32>, usize, String, Variant, crate::JavascriptOptions, [u8; 32], u64);
+type LinkHeader<'a> = (super::UnitFields<'a>, &'a [u8], [u8; 32], Vec<u32>, usize, String, Variant, crate::JavascriptOptions, [u8; 32], u64);
 
 fn link_header_len(prefix: &[u8]) -> Result<usize> {
     ensure!(prefix.len() == LINK_PREFIX && &prefix[..8] == LINK_MAGIC, "unsupported lazy script link record");

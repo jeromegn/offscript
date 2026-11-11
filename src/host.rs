@@ -351,8 +351,10 @@ fn run_lazy_source_with_reclaimers(
                 }).map_err(|error| wasmtime::format_err!("{error:#}"))?;
             }
             crate::load_timings::mark("program native");
-            return run_module_with_script(&engine, &shell, options, Some((unit, module)), true,
+            let output = run_module_with_script(&engine, &shell, options, Some((unit, module)), true,
                 release_native_view_memory.filter(|_| prepared && source_len >= 1 << 20));
+            if output.is_ok() { crate::units::store_tier0_bodies(); }
+            return output;
         }
         let registered;
         let source = match source {

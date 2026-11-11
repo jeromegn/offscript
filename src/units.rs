@@ -6045,6 +6045,16 @@ pub(crate) fn tier0_program_script(
     let source_key = lazy_identity(Variant::Script, &[source], options, lazy).bytes();
     let stem = unit_tokens().map(|(_, current)| format!("unit-v{VERSION}{current}-independent-{}", sha256(&source_key)));
     let names = stem.as_ref().map(|stem| (format!("{stem}.wasm"), format!("{stem}.lazy-link")));
+    // First-call bytecode of the program's deferred functions, which earlier
+    // runs emitted (tier0::deferred `load_stored`); written back after the
+    // run (`store_tier0_bodies`).
+    if let (Some(files), Some(stem)) = (&files, &stem) && lazy.tier_threshold.is_some() && crate::tier0::deferred::storable() {
+        let name = format!("{stem}.tier0-bodies");
+        if let Some(bytes) = files.read(&name, crate::tier0::deferred::STORED_LIMIT) {
+            crate::tier0::deferred::load_stored(bytes);
+        }
+        *BODY_RECORD.lock().unwrap_or_else(|e| e.into_inner()) = Some(name);
+    }
     let cached = match (&files, &names) {
         (Some(files), Some((wasm, link))) => files.read(wasm, NATIVE_LIMIT).zip(files.open_file(link, LAZY_DESCRIPTOR_LIMIT))
             .and_then(|(wasm, (link, size))| {
@@ -6091,6 +6101,17 @@ pub(crate) fn tier0_program_script(
         module
     };
     Ok((unit, module, prepared))
+}
+
+static BODY_RECORD: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// After a run: store the program's deferred bodies with those this run
+/// emitted, replacing the record by rename (a reader sees the old record or
+/// the new one). Nothing when the run emitted none.
+pub(crate) fn store_tier0_bodies() {
+    let Some(name) = BODY_RECORD.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
+    let Some(record) = crate::tier0::deferred::stored_record() else { return };
+    if let Some(files) = FileStore::open() { let _ = files.write(&name, &record); }
 }
 
 /// `compile_script` with functions that need not run at load compiled on

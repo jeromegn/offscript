@@ -3534,8 +3534,10 @@ impl ScriptSnapshot {
 
     pub fn decode(bytes: &[u8]) -> Result<Self> { Ok(postcard::from_bytes(bytes)?) }
 }
-/// `ScriptUnit::fields_without_data`, decoded.
-pub(crate) type UnitFields = (Vec<(u32, Vec<u8>)>, u32, u32, [u8; 32], Vec<(u32, Vec<u8>)>, bool);
+/// `ScriptUnit::fields_without_data`, decoded. Names borrow the record:
+/// postcard writes a `Vec<u8>` as its length and bytes, so they decode as
+/// slices without a visitor call per byte.
+pub(crate) type UnitFields<'a> = (Vec<(u32, &'a [u8])>, u32, u32, [u8; 32], Vec<(u32, &'a [u8])>, bool);
 
 /// Postcard encodes a byte sequence and serialize_bytes identically. Use its
 /// bulk path for multi-megabyte script data and borrow it while decoding.
@@ -3564,9 +3566,10 @@ impl ScriptUnit {
     pub(crate) fn fields_without_data(&self) -> impl serde::Serialize + '_ {
         (&self.names, self.data_start, self.table_length, self.names_digest, &self.dependencies, self.position_independent)
     }
-    pub(crate) fn with_fields(wasm: Vec<u8>, data: Vec<u8>, fields: UnitFields) -> Self {
+    pub(crate) fn with_fields(wasm: Vec<u8>, data: Vec<u8>, fields: UnitFields<'_>) -> Self {
         let (names, data_start, table_length, names_digest, dependencies, position_independent) = fields;
-        Self { wasm, data, names, data_start, table_length, names_digest, dependencies, position_independent }
+        let owned = |names: Vec<(u32, &[u8])>| names.into_iter().map(|(offset, name)| (offset, name.to_vec())).collect();
+        Self { wasm, data, names: owned(names), data_start, table_length, names_digest, dependencies: owned(dependencies), position_independent }
     }
 }
 

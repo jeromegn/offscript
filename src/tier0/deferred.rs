@@ -885,6 +885,99 @@ pub(crate) fn place(
     })
 }
 
+// ---- Stored bodies ----
+// A body is a function of the function's text, its kind, the enclosing
+// strictness, the dynamic-scope flag, this build and two emission switches:
+// nothing a Store binds (addresses, canonical names, capture slots, creators,
+// directory ids, first-call order) is in it; `place` binds those on every
+// load. So a body emitted by one run can serve the same text in another,
+// under the same content key `cached` computes. The units module reads a
+// program's record before it runs (`load_stored`) and writes the bodies the
+// run emitted afterwards (`stored_record`).
+const STORED_MAGIC: &[u8; 8] = b"fsbody1\0";
+/// At most this many bytes in one program's record, and this many bodies
+/// emitted by a run kept for writing.
+pub(crate) const STORED_LIMIT: u64 = 32 << 20;
+const FRESH_ENTRIES: usize = 16384;
+
+#[derive(Default)]
+struct Stored {
+    /// The program's record as read, and where each body is in it.
+    bytes: Vec<u8>,
+    index: HashMap<[u8; 32], (usize, usize)>,
+    /// Bodies this process emitted, not in the record.
+    fresh: Vec<([u8; 32], std::sync::Arc<Body>)>,
+}
+static STORED: std::sync::Mutex<Option<Stored>> = std::sync::Mutex::new(None);
+
+/// Whether bodies may be stored: not when a switch that changes emission is
+/// set or an oracle instruments it.
+pub(crate) fn storable() -> bool {
+    ["FERROSCRIPT_TIER0_CACHED_NAMES", "FERROSCRIPT_TIER0_STATIC_SLOTS", "FERROSCRIPT_EMISSION_SCOPES_ORACLE_SOURCE",
+        "FERROSCRIPT_CREATION_PLAN_ORACLE_SOURCE"].iter().all(|name| std::env::var_os(name).is_none())
+}
+
+/// Take a program's stored record (`stored_record`'s format); its bodies are
+/// decoded when first called. A malformed record is ignored whole.
+pub(crate) fn load_stored(bytes: Vec<u8>) {
+    let Some(index) = stored_index(&bytes) else { return };
+    let mut guard = STORED.lock().unwrap_or_else(|e| e.into_inner());
+    let stored = guard.get_or_insert_with(Stored::default);
+    stored.bytes = bytes;
+    stored.index = index;
+}
+
+fn stored_index(bytes: &[u8]) -> Option<HashMap<[u8; 32], (usize, usize)>> {
+    if bytes.get(..8)? != STORED_MAGIC { return None; }
+    let mut index = HashMap::default();
+    let mut at = 8;
+    while at < bytes.len() {
+        let key: [u8; 32] = bytes.get(at..at + 32)?.try_into().ok()?;
+        let len = u32::from_le_bytes(bytes.get(at + 32..at + 36)?.try_into().ok()?) as usize;
+        let start = at + 36;
+        bytes.get(start..start.checked_add(len)?)?;
+        index.insert(key, (start, len));
+        at = start + len;
+    }
+    Some(index)
+}
+
+fn stored_body(key: &[u8; 32]) -> Option<Body> {
+    let guard = STORED.try_lock().ok()?;
+    let stored = guard.as_ref()?;
+    let &(start, len) = stored.index.get(key)?;
+    postcard::from_bytes(&stored.bytes[start..start + len]).ok()
+}
+
+fn note_fresh(key: [u8; 32], body: &std::sync::Arc<Body>) {
+    if let Ok(mut guard) = STORED.try_lock() {
+        let stored = guard.get_or_insert_with(Stored::default);
+        if stored.fresh.len() < FRESH_ENTRIES && !stored.index.contains_key(&key) {
+            stored.fresh.push((key, body.clone()));
+        }
+    }
+}
+
+/// The program's record with the bodies this process emitted appended, or
+/// None when it emitted none. Bodies past `STORED_LIMIT` are left out.
+pub(crate) fn stored_record() -> Option<Vec<u8>> {
+    let mut guard = STORED.lock().unwrap_or_else(|e| e.into_inner());
+    let stored = guard.as_mut()?;
+    if stored.fresh.is_empty() { return None; }
+    let mut out = if stored.bytes.is_empty() { STORED_MAGIC.to_vec() } else { std::mem::take(&mut stored.bytes) };
+    let mut seen = std::collections::HashSet::new();
+    for (key, body) in std::mem::take(&mut stored.fresh) {
+        if stored.index.contains_key(&key) || !seen.insert(key) { continue; }
+        let Ok(encoded) = postcard::to_allocvec(&*body) else { continue };
+        if (out.len() + 36 + encoded.len()) as u64 > STORED_LIMIT { break; }
+        out.extend(key);
+        out.extend((encoded.len() as u32).to_le_bytes());
+        out.extend(encoded);
+    }
+    stored.index.clear();
+    Some(out)
+}
+
 // Symbolic bodies contain no Store addresses. A small process cache allows a
 // warm visit to relocate the emitted body without parsing/emitting again. Work
 // and destruction happen outside the lock; contention simply bypasses caching.
@@ -939,10 +1032,13 @@ pub(crate) fn cached(source: &str, kind: LazyKind, strict: bool, dynamic: bool) 
     {
         return Some(body.clone());
     }
-    let body = std::sync::Arc::new(crate::timings::time(
+    let stored = stored_body(&key);
+    let fresh = stored.is_none();
+    let body = match stored { Some(body) => std::sync::Arc::new(body), None => std::sync::Arc::new(crate::timings::time(
         "tier0 deferred parse/scopes/emission",
         || emit_with_checks::<false>(source, kind, strict, dynamic),
-    )?);
+    )?) };
+    if fresh { note_fresh(key, &body); }
     let bytes = retained(&body) + 64; // Arc and hash-table bookkeeping allowance.
     if bytes <= CACHE_BYTES {
         let mut evicted = Vec::new();
@@ -968,6 +1064,47 @@ pub(crate) fn cached(source: &str, kind: LazyKind, strict: bool, dynamic: bool) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stored_bodies_round_trip_and_bind_their_text() {
+        let key = |source: &str| -> [u8; 32] {
+            use sha2::Digest;
+            let mut hash = sha2::Sha256::new();
+            hash.update([LazyKind::Declaration as u8, 0, 0]);
+            hash.update(source.as_bytes());
+            hash.finalize().into()
+        };
+        let source = "function storedBodyProbe(a, b) { var c = a + b; return function () { return c * 2; }; }";
+        let body = emit_with_checks::<false>(source, LazyKind::Declaration, false, false).unwrap();
+        let encoded = postcard::to_allocvec(&body).unwrap();
+        let decoded: Body = postcard::from_bytes(&encoded).unwrap();
+        assert_eq!(postcard::to_allocvec(&decoded).unwrap(), encoded, "a stored body decodes to the same body");
+        // A record holding it serves its exact text and nothing else.
+        let mut record = STORED_MAGIC.to_vec();
+        record.extend(key(source));
+        record.extend((encoded.len() as u32).to_le_bytes());
+        record.extend(&encoded);
+        let index = stored_index(&record).unwrap();
+        assert!(index.contains_key(&key(source)));
+        assert!(!index.contains_key(&key(&source.replace("* 2", "* 3"))));
+        // Damaged records are ignored whole.
+        assert!(stored_index(&record[..record.len() - 1]).is_none());
+        assert!(stored_index(b"fsbody0\0").is_none());
+        // Written by rename: a reader holds the old record or the new one.
+        let root = std::env::current_dir().unwrap().join("target").join(format!("stored-bodies-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let files = crate::runtime_cache::FileStore::for_test(&root).unwrap();
+        let name = "unit-stored.tier0-bodies";
+        files.write(name, STORED_MAGIC).unwrap();
+        let (mut old, _) = files.open_file(name, u64::MAX).unwrap();
+        files.write(name, &record).unwrap();
+        let mut read = Vec::new();
+        std::io::Read::read_to_end(&mut old, &mut read).unwrap();
+        assert_eq!(read, STORED_MAGIC);
+        assert_eq!(files.read(name, u64::MAX).unwrap(), record);
+        drop(files);
+        std::fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn emission_catalog_preserves_relocated_bytecode() {
         fn placed(body: &Body) -> (Vec<u8>, Vec<(u32, Vec<u8>)>) {
