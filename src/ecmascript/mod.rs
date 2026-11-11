@@ -118,6 +118,121 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
             "local.get $a0 ref.cast (ref $Object) local.get $a1 ref.cast (ref $Number) i32.const 1146243405 ref.null $Function struct.new $DateRecord struct.set $Object $value ref.null any",
         ),
         (
+            "date_field",
+            vec![T::Anyref, T::Anyref, T::Anyref],
+            "local.get $a0 local.get $a1 ref.cast (ref $Number) struct.get $Number $value i32.trunc_sat_f64_s local.get $a2 ref.cast (ref $Number) struct.get $Number $value i32.trunc_sat_f64_s call $fs_date_field",
+        ),
+        (
+            "date_method_getFullYear",
+            vec![],
+            "local.get $meta call $fs_require_call local.get $this i32.const 0 i32.const 1 call $fs_date_get",
+        ),
+        (
+            "date_method_getMonth",
+            vec![],
+            "local.get $meta call $fs_require_call local.get $this i32.const 1 i32.const 1 call $fs_date_get",
+        ),
+        (
+            "date_method_getDate",
+            vec![],
+            "local.get $meta call $fs_require_call local.get $this i32.const 2 i32.const 1 call $fs_date_get",
+        ),
+        (
+            "date_method_getDay",
+            vec![],
+            "local.get $meta call $fs_require_call local.get $this i32.const 3 i32.const 1 call $fs_date_get",
+        ),
+        (
+            "date_method_getHours",
+            vec![],
+            "local.get $meta call $fs_require_call local.get $this i32.const 4 i32.const 1 call $fs_date_get",
+        ),
+        (
+            "date_method_getMinutes",
+            vec![],
+            "local.get $meta call $fs_require_call local.get $this i32.const 5 i32.const 1 call $fs_date_get",
+        ),
+        (
+            "date_method_getSeconds",
+            vec![],
+            "local.get $meta call $fs_require_call local.get $this i32.const 6 i32.const 1 call $fs_date_get",
+        ),
+        (
+            "date_method_getMilliseconds",
+            vec![],
+            "local.get $meta call $fs_require_call local.get $this i32.const 7 i32.const 1 call $fs_date_get",
+        ),
+        (
+            "date_method_getUTCFullYear",
+            vec![],
+            "local.get $meta call $fs_require_call local.get $this i32.const 0 i32.const 0 call $fs_date_get",
+        ),
+        (
+            "date_method_getUTCMonth",
+            vec![],
+            "local.get $meta call $fs_require_call local.get $this i32.const 1 i32.const 0 call $fs_date_get",
+        ),
+        (
+            "date_method_getUTCDate",
+            vec![],
+            "local.get $meta call $fs_require_call local.get $this i32.const 2 i32.const 0 call $fs_date_get",
+        ),
+        (
+            "date_method_getUTCDay",
+            vec![],
+            "local.get $meta call $fs_require_call local.get $this i32.const 3 i32.const 0 call $fs_date_get",
+        ),
+        (
+            "date_method_getUTCHours",
+            vec![],
+            "local.get $meta call $fs_require_call local.get $this i32.const 4 i32.const 0 call $fs_date_get",
+        ),
+        (
+            "date_method_getUTCMinutes",
+            vec![],
+            "local.get $meta call $fs_require_call local.get $this i32.const 5 i32.const 0 call $fs_date_get",
+        ),
+        (
+            "date_method_getUTCSeconds",
+            vec![],
+            "local.get $meta call $fs_require_call local.get $this i32.const 6 i32.const 0 call $fs_date_get",
+        ),
+        (
+            "date_method_getUTCMilliseconds",
+            vec![],
+            "local.get $meta call $fs_require_call local.get $this i32.const 7 i32.const 0 call $fs_date_get",
+        ),
+        (
+            "date_method_getTimezoneOffset",
+            vec![],
+            "local.get $meta call $fs_require_call local.get $this i32.const 9 i32.const 0 call $fs_date_get",
+        ),
+        (
+            "date_method_getTime",
+            vec![],
+            "local.get $meta call $fs_require_call local.get $this i32.const 8 i32.const 0 call $fs_date_get",
+        ),
+        (
+            "date_method_valueOf",
+            vec![],
+            "local.get $meta call $fs_require_call local.get $this i32.const 8 i32.const 0 call $fs_date_get",
+        ),
+        (
+            "date_local_offset",
+            vec![T::Anyref],
+            "local.get $a0 ref.cast (ref $Number) struct.get $Number $value call $fs_date_local_offset call $new_number",
+        ),
+        (
+            "date_utc_from_local",
+            vec![T::Anyref],
+            "local.get $a0 ref.cast (ref $Number) struct.get $Number $value call $fs_date_utc_from_local call $new_number",
+        ),
+        (
+            "date_zone_abbreviation",
+            vec![T::Anyref],
+            "local.get $a0 ref.cast (ref $Number) struct.get $Number $value call $fs_date_zone_abbreviation",
+        ),
+        (
             "date_record_get",
             vec![T::Anyref],
             "local.get $a0 ref.test (ref $Object) if local.get $a0 ref.cast (ref $Object) struct.get $Object $value ref.test (ref $DateRecord) if local.get $a0 ref.cast (ref $Object) struct.get $Object $value ref.cast (ref $DateRecord) struct.get $DateRecord $time_value return end end ref.null any",
@@ -560,7 +675,9 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
         function.add_instruction(W::Identifier(body.into()));
         m.add_function(function);
         let (key, _) = m.add_data(name.encode_utf16().flat_map(u16::to_le_bytes).collect());
-        let public_builtin = name == "promise_then";
+        // Date.prototype's getters are named for their methods.
+        let method_name = name.strip_prefix("date_method_");
+        let public_builtin = name == "promise_then" || method_name.is_some();
         let mut property = Vec::with_capacity(if public_builtin { 14 } else { 8 });
         property.extend([
             W::local_get("$object"),
@@ -571,11 +688,16 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
             W::ref_null_any(),
         ]);
         if public_builtin {
-            // This function becomes Promise.prototype.then. Install lazy
-            // length/name metadata together, before either key materializes.
+            // This function becomes Promise.prototype.then (or a Date
+            // getter). Install lazy length/name metadata together, before
+            // either key materializes.
+            let name_key = match method_name {
+                Some(method) => m.add_data(method.encode_utf16().flat_map(u16::to_le_bytes).collect()).0,
+                None => key,
+            };
             property.extend([
                 W::call("$new_function"),
-                W::i32_const(key as i32),
+                W::i32_const(name_key as i32),
                 W::i32_const(parameters.len() as i32),
                 W::call("$fs_named_builtin"),
                 W::i32_const(5), W::i32_const(0), W::struct_new("$Property"),

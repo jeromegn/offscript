@@ -1276,3 +1276,15 @@ allocation is a minority. Not recommended now.
 - for-in key lists (babel-parser), `===` on computed strings (343 / 145),
   instanceof chain walks (uglify), Map/Set and the Set constructor: as in
   round 6.
+
+## Round 9: the built-in sweep, Date local time (from `5779d5a9`)
+
+The sweep (bench/sweep/builtins.py, docs/builtin-sweep.md) measured 551
+operations: geometric mean Ferroscript / node --jitless 2.62, 127 rows over
+5x. This round fixed `Array.from` (`8ef37dad`), typed-array
+`indexOf`/`lastIndexOf`/`includes` (`ec0e9e6a`) and Date: local time is now
+the host's zone (`ee380251`, `2b6a7632`; docs/date-local-time.md) and the
+getters are built-ins (`29ec4ee3`). Per-row numbers are in
+docs/builtin-sweep.md, "Round 9 fixes". The remaining worst rows (typed-array
+and default sort, long-string `indexOf`, URI coding, two-byte case mapping,
+`toSpliced`, `flat`, `map.size`, Date formatting and parsing) are round 10.

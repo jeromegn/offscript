@@ -188,6 +188,16 @@ pub(crate) fn locate_frames(
     Ok(module)
 }
 
+/// The module without its `name` section, for comparing two encodings of a
+/// module whose names were rewritten afterwards (`locate_frames`).
+#[cfg(test)]
+pub(crate) fn without_names(mut module: Vec<u8>) -> Result<Vec<u8>> {
+    if let Some((section, _)) = name_section(&module)? {
+        module.drain(section);
+    }
+    Ok(module)
+}
+
 /// The range of the whole `name` custom section and of its subsections.
 fn name_section(module: &[u8]) -> Result<Option<(Range<usize>, Range<usize>)>> {
     ensure!(
