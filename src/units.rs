@@ -6039,6 +6039,24 @@ pub(crate) fn tier0_program_script(
     engine: &wasmtime::Engine, source: std::borrow::Cow<'_, str>, options: crate::JavascriptOptions,
     lazy: &crate::lazy::LazyOptions,
 ) -> Result<(crate::embedding::LazyScriptUnit, wasmtime::Module, bool)> {
+    tier0_program_script_with(engine, source, options, lazy, true)
+}
+
+/// `tier0_program_script` without reading the cached record: the script
+/// compiled now, its record written again. For a cached unit that failed its
+/// link-time checks (the store is unchanged then), so the run continues as
+/// if the record had been a miss.
+pub(crate) fn tier0_program_script_fresh(
+    engine: &wasmtime::Engine, source: &str, options: crate::JavascriptOptions, lazy: &crate::lazy::LazyOptions,
+) -> Result<(crate::embedding::LazyScriptUnit, wasmtime::Module)> {
+    let (unit, module, _) = tier0_program_script_with(engine, std::borrow::Cow::Borrowed(source), options, lazy, false)?;
+    Ok((unit, module))
+}
+
+fn tier0_program_script_with(
+    engine: &wasmtime::Engine, source: std::borrow::Cow<'_, str>, options: crate::JavascriptOptions,
+    lazy: &crate::lazy::LazyOptions, read: bool,
+) -> Result<(crate::embedding::LazyScriptUnit, wasmtime::Module, bool)> {
     use crate::embedding::{LazyScriptSnapshot, LazyScriptUnit};
     // Keep the owned buffer in a snapshot on both cold and cached visits.
     // The registry can share its immutable request before decoding descriptors.
@@ -6063,7 +6081,7 @@ pub(crate) fn tier0_program_script(
         *BODY_RECORD.lock().unwrap_or_else(|e| e.into_inner()) = Some(name);
     }
     let cached = match (&files, &names) {
-        (Some(files), Some((wasm, link))) => files.read(wasm, NATIVE_LIMIT).zip(files.open_file(link, LAZY_DESCRIPTOR_LIMIT))
+        (Some(files), Some((wasm, link))) if read => files.read(wasm, NATIVE_LIMIT).zip(files.open_file(link, LAZY_DESCRIPTOR_LIMIT))
             .and_then(|(wasm, (link, size))| {
                 let restore = || LazyScriptUnit::restore_file(wasm, link, size, source, source_key, names.as_ref().map(|(_, link)| link.clone())).ok();
                 if let Some(snapshot) = &snapshot { snapshot.with_source(restore) } else { restore() }

@@ -247,7 +247,7 @@ fn run_native_program_with_link(source: &str, linked: Option<bool>, options: Run
         let (module, runtime) = crate::units::native_program_module(&engine, source, linked)
             .map_err(|error| wasmtime::format_err!("{error:#}"))?;
         crate::load_timings::mark("program native");
-        run_module_preloaded(&engine, &module, options, None, runtime, false, None)
+        run_module_preloaded(&engine, &module, options, None, runtime, false, None, None)
     })().map_err(|error| anyhow::anyhow!("{error:#}"))
 }
 
@@ -384,8 +384,15 @@ fn run_lazy_source_with_reclaimers(
                 }).map_err(|error| wasmtime::format_err!("{error:#}"))?;
             }
             crate::load_timings::mark("program native");
-            let output = run_module_with_script(&engine, &shell, options, Some((unit, module)), true,
-                release_native_view_memory.filter(|_| prepared && source_len >= 1 << 20));
+            // A cached unit that fails its link-time checks (which run before
+            // anything is placed, leaving the store unchanged) is compiled
+            // again from its text in the same run (`link_or_recompile`).
+            let recompile = |unit: &crate::embedding::LazyScriptUnit| -> Result<(crate::embedding::LazyScriptUnit, Module)> {
+                let text = unit.program.scripts.first().context("cached script text")?.text.clone();
+                crate::units::tier0_program_script_fresh(&engine, &text, js, lazy).map_err(|error| wasmtime::format_err!("{error:#}"))
+            };
+            let output = run_module_preloaded(&engine, &shell, options, Some((unit, module)), None, true,
+                release_native_view_memory.filter(|_| prepared && source_len >= 1 << 20), Some(&recompile));
             if output.is_ok() { crate::units::store_tier0_bodies(); }
             return output;
         }
@@ -559,7 +566,7 @@ fn run_module_with_script(
     tiered: bool,
     reclaim: Option<fn() -> bool>,
 ) -> Result<String> {
-    run_module_preloaded(engine, module, options, script, None, tiered, reclaim)
+    run_module_preloaded(engine, module, options, script, None, tiered, reclaim, None)
 }
 
 fn run_module_preloaded(
@@ -568,6 +575,7 @@ fn run_module_preloaded(
     runtime: Option<Module>,
     tiered: bool,
     reclaim: Option<fn() -> bool>,
+    recompile: Option<&dyn Fn(&crate::embedding::LazyScriptUnit) -> Result<(crate::embedding::LazyScriptUnit, Module)>>,
 ) -> Result<String> {
     // This standalone preparation batch is complete. Keep worker scratch
     // between consecutive compiles, but release it before execution allocates.
@@ -673,8 +681,19 @@ fn run_module_preloaded(
                         ));
                     }
                     instance.get_typed_func::<(), ()>(&mut store, crate::units::PAGE_START)?.call(&mut store, ())?;
-                    let entry = crate::embedding::link_lazy_script_unit(&mut store, unit, module)
-                        .map_err(|error| wasmtime::format_err!("{error:#}"))?;
+                    let entry = match crate::embedding::link_lazy_script_unit(&mut store, unit, module) {
+                        Ok(entry) => entry,
+                        // Only a unit placed from its record can fail after
+                        // restore (its relocations are checked at link, before
+                        // the store changes); the record is gone by now.
+                        Err(error) if unit.placed.is_some() && recompile.is_some() => {
+                            crate::load_timings::note(&format!("cached script unit failed to link, compiling it: {error:#}"));
+                            let (fresh, module) = recompile.unwrap()(unit)?;
+                            crate::embedding::link_lazy_script_unit(&mut store, &fresh, &module)
+                                .map_err(|error| wasmtime::format_err!("{error:#}"))?
+                        }
+                        Err(error) => return Err(wasmtime::format_err!("{error:#}")),
+                    };
                     // All stores now own their descriptors and linked guest data.
                     // Release the transport Wasm/data before guest allocations.
                     if page + 1 == pages { script = None; }

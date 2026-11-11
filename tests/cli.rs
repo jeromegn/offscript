@@ -870,7 +870,7 @@ fn module_units_are_cached_by_their_text() {
 }
 
 #[test]
-fn a_cached_record_that_fails_to_link_is_removed_and_recompiled() {
+fn a_cached_record_that_fails_to_link_is_recompiled_in_the_same_run() {
     let dir = Directory::new();
     let cache = dir.0.join("cache");
     fs::create_dir(&cache).unwrap();
@@ -899,13 +899,15 @@ fn a_cached_record_that_fails_to_link_is_removed_and_recompiled() {
     fs::write(&replacement, &bytes).unwrap();
     fs::set_permissions(&replacement, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
     fs::rename(&replacement, &wasm[0]).unwrap();
-    // The run fails cleanly (no crash) and removes the record ...
+    // The run ends as if the record had been a miss: the bad record is
+    // removed, the script compiled again in this run and run, and a new
+    // record written ...
     let output = run();
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(!output.status.success() && !stderr.contains("panicked"), "{stderr}");
-    assert!(stderr.contains("cached script record"), "{stderr}");
-    assert!(named(".lazy-link").is_empty());
-    // ... and the next run compiles the script again and succeeds.
-    assert_eq!(String::from_utf8(run().stdout).unwrap(), "1560\n");
+    assert!(output.status.success() && !stderr.contains("panicked"), "{stderr}");
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), "1560\n");
     assert_eq!(named(".lazy-link").len(), 1);
+    assert_ne!(fs::read(&wasm[0]).unwrap(), bytes, "the damaged Wasm was replaced");
+    // ... which the next run uses.
+    assert_eq!(String::from_utf8(run().stdout).unwrap(), "1560\n");
 }
