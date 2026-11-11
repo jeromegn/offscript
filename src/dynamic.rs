@@ -1360,9 +1360,13 @@ pub(crate) struct State {
     switch: Option<Switched>,
     /// Where eval units place new strings (`reserve_names`): cursor and end.
     names_segment: (u32, u32),
+    /// Name tables and indexes the host allocated, by start: their sizes.
+    host_allocations: std::collections::HashMap<u32, u32>,
     /// The runtime's `StaticString` type, once looked up; `None` inside when
     /// it cannot be censused, which keeps released regions pending.
     static_string_type: Option<Option<wasmtime::StructType>>,
+    /// `$fs_tier0_frame`, for the census of suspended activations.
+    frame_type: Option<Option<wasmtime::StructType>>,
     #[cfg(test)]
     pub(crate) lazy_native_hits: usize,
     #[cfg(test)]
@@ -1432,7 +1436,9 @@ impl State {
             regions: Default::default(),
             switch: None,
             names_segment: (0, 0),
+            host_allocations: Default::default(),
             static_string_type: None,
+            frame_type: None,
             #[cfg(test)]
             lazy_native_hits: 0,
             #[cfg(test)]
@@ -2324,8 +2330,10 @@ fn restore_arena<T: crate::embedding::Host>(
     let used_end = match left_at {
         Some(at) => at,
         None if still_here => start,
+        // Moved without notice with data placed in it: keep the region.
+        None if placed.is_some_and(inside) => region.1,
         // Outgrew the region before placing anything in it.
-        None => { debug_assert!(!placed.is_some_and(inside)); region.0 }
+        None => region.0
     };
     let regions = &mut caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().regions;
     regions.free((used_end.clamp(region.0, region.1), region.1));
@@ -2453,8 +2461,9 @@ fn place_and_link<T: crate::embedding::Host>(
     let region = (data_root && (registered == 0 || !inline_names))
         .then(|| regions::Region::new(data_start, data_start + regions::align(unit.data.len()), &request.body,
             inline_names || request.parameters.contains(['"', '\'', '`', '/'])));
+    let region = region.map(|region| regions::Region { frames: compiled.suspends, ..region });
     let names_region = segment.filter(|_| data_root && registered == 0)
-        .map(|(start, end)| regions::Region { start, end, strings: true });
+        .map(|(start, end)| regions::Region { start, end, strings: true, frames: false });
     let state = caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap();
     let stats = &mut state.regions.stats;
     if compiled.reclaimable {
@@ -2702,6 +2711,21 @@ fn release_units<T: crate::embedding::Host>(
 
 /// The runtime's `StaticString` struct type (offset, length), from the
 /// signature of `new_static_string`; `None` when it is not two i32 fields.
+/// The interpreter's frame struct (`tier0::suspension`): its first field is
+/// the function record's address.
+fn frame_type<T: crate::embedding::Host>(
+    caller: &mut wasmtime::Caller<'_, T>, runtime: wasmtime::Instance,
+) -> Option<wasmtime::StructType> {
+    use wasmtime::{HeapType, StorageType, ValType};
+    let new = runtime.get_func(&mut *caller, "func/fs_tier0_new_frame")?;
+    let ty = match new.ty(&*caller).results().next()? {
+        ValType::Ref(reference) => match reference.heap_type() { HeapType::ConcreteStruct(ty) => ty.clone(), _ => return None },
+        _ => return None,
+    };
+    let fields: Vec<_> = ty.fields().map(|field| field.element_type().clone()).collect();
+    (fields.len() == 16 && fields[..7].iter().all(|field| matches!(field, StorageType::ValType(ValType::I32)))).then_some(ty)
+}
+
 fn static_string_type<T: crate::embedding::Host>(
     caller: &mut wasmtime::Caller<'_, T>, runtime: wasmtime::Instance,
 ) -> Option<wasmtime::StructType> {
@@ -2746,8 +2770,33 @@ fn reclaim_regions<T: crate::embedding::Host>(
             }
         }
     }
-    // Without a census, regions that may hold text stay pending.
-    let freed = caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().regions.census(live.as_deref());
+    // Interpreter frames of suspended generator and async activations name
+    // their function's record, which lies in their unit's regions.
+    let mut frames = None;
+    let state = caller.data().ferroscript().dynamic.as_ref().unwrap();
+    if let Some((low, high)) = state.regions.frame_span().filter(|_| state.regions.census_due()) {
+        let ty = match state.frame_type.clone() {
+            Some(ty) => ty,
+            None => {
+                let ty = frame_type(caller, runtime);
+                caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().frame_type = Some(ty.clone());
+                ty
+            }
+        };
+        if let Some(ty) = ty {
+            let mut records = Vec::new();
+            let walked = wasmtime::ferroscript::gc_heap_struct_i32_values(&*caller, &ty, 0, |record| {
+                if let Ok(record) = u32::try_from(record) && record >= low && record < high { records.push(record); }
+            }).map_err(|error| Failure::Trap(anyhow::anyhow!("{error:#}")))?;
+            if walked {
+                records.sort_unstable();
+                records.dedup();
+                frames = Some(records);
+            }
+        }
+    }
+    // Without a census, regions that may hold text or frames stay pending.
+    let freed = caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().regions.census(live.as_deref(), frames.as_deref());
     if freed.is_empty() { return Ok(()); }
     let memory = runtime.get_memory(&mut *caller, "memory").context("runtime memory")?;
     for &(start, end) in &freed {
@@ -4100,6 +4149,8 @@ fn arena<T: crate::embedding::Host>(
     let previous = memory
         .grow(&mut *caller, pages)
         .map_err(|error| anyhow::anyhow!("{error:#}"))?;
+    // The old arena's rest is free, or a switched placement records it.
+    if start != 0 && caller.as_context().data().ferroscript().dynamic.is_some() { arena_moved(caller, memory, (start, end), None); }
     let start = u32::try_from(previous * 65_536)?;
     let end = u32::try_from((previous + pages) * 65_536)?;
     set_arena(caller, runtime, start, end)?;
@@ -4201,13 +4252,13 @@ fn set_arena<T: crate::embedding::Host>(
 }
 
 /// Allocate arena space that is not handed to a unit.
-/// Zero `bytes` of linear memory at `start` and add them to the free
-/// regions eval units reuse (`regions`); for host allocations nothing reads
-/// any more.
-fn free_memory<T: crate::embedding::Host>(
-    caller: &mut impl wasmtime::AsContextMut<Data = T>, memory: wasmtime::Memory, start: usize, bytes: usize,
+/// Zero a superseded `allocate_reusing` allocation and add it to the free
+/// regions eval units reuse (`regions`); anything else stays.
+fn free_host_allocation<T: crate::embedding::Host>(
+    caller: &mut impl wasmtime::AsContextMut<Data = T>, memory: wasmtime::Memory, at: u32,
 ) -> Result<()> {
-    let end = (start + bytes).next_multiple_of(4);
+    let Some(bytes) = caller.as_context_mut().data_mut().ferroscript_mut().dynamic.as_mut().unwrap().host_allocations.remove(&at) else { return Ok(()) };
+    let (start, end) = (at as usize, (at + bytes) as usize);
     memory.data_mut(&mut *caller).get_mut(start..end).context("freed memory out of bounds")?.fill(0);
     let region = (u32::try_from(start)?, u32::try_from(end)?);
     let mut context = caller.as_context_mut();
@@ -4215,19 +4266,28 @@ fn free_memory<T: crate::embedding::Host>(
     Ok(())
 }
 
+/// `allocate` for the name table and its index, which hold no names: a
+/// zeroed free region serves as well as the top, and the host records it so
+/// that only its own allocations are freed when superseded.
+fn allocate_reusing<T: crate::embedding::Host>(
+    caller: &mut impl wasmtime::AsContextMut<Data = T>, memory: wasmtime::Memory, bytes: usize,
+) -> Result<u32> {
+    let aligned = regions::align(bytes);
+    let mut context = caller.as_context_mut();
+    let state = context.data_mut().ferroscript_mut().dynamic.as_mut().unwrap();
+    let start = match state.regions.take(aligned as usize, 0) {
+        Some((start, end)) => { state.regions.free((start + aligned, end)); start }
+        None => allocate(caller, memory, bytes)?,
+    };
+    caller.as_context_mut().data_mut().ferroscript_mut().dynamic.as_mut().unwrap().host_allocations.insert(start, aligned);
+    Ok(start)
+}
+
 fn allocate<T: crate::embedding::Host>(
     caller: &mut impl wasmtime::AsContextMut<Data = T>,
     memory: wasmtime::Memory,
     bytes: usize,
 ) -> Result<u32> {
-    // A free region (zeroed) serves a host allocation as well as the top.
-    let aligned = regions::align(bytes);
-    let mut context = caller.as_context_mut();
-    let regions = &mut context.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().regions;
-    if let Some((start, end)) = regions.take(aligned as usize, 0) {
-        regions.free((start + aligned, end));
-        return Ok(start);
-    }
     let start = arena(caller, memory, bytes)?;
     let runtime = caller.as_context().data().ferroscript().dynamic.as_ref().unwrap().runtime;
     let (_, end) = arena_bounds(caller, runtime)?;
@@ -4493,7 +4553,7 @@ fn register_hashed_names<'a, T: crate::embedding::Host>(
         table
     } else {
         let capacity = (count * 2).max(64);
-        let moved = allocate(caller, memory, 4 + capacity * 8)? as usize;
+        let moved = allocate_reusing(caller, memory, 4 + capacity * 8)? as usize;
         set_global_i32(caller, runtime, RuntimeGlobal::UnitNamesCapacity, capacity as u32)?;
         if first != 0 {
             let data = memory.data_mut(&mut *caller);
@@ -4501,8 +4561,9 @@ fn register_hashed_names<'a, T: crate::embedding::Host>(
             data.copy_within(table + 4..table + 4 + first * 8, moved + 4);
         }
         set_global_i32(caller, runtime, RuntimeGlobal::UnitNames, moved as u32)?;
-        // Nothing reads a superseded table: the global names the table.
-        if table != 0 { free_memory(caller, memory, table, 4 + first * 8)?; }
+        // Nothing reads a superseded table the host allocated: the global
+        // names the table (an initial one may belong to source metadata).
+        if table != 0 { free_host_allocation(caller, memory, table as u32)?; }
         moved
     };
     {
@@ -4530,11 +4591,11 @@ fn register_hashed_names<'a, T: crate::embedding::Host>(
         // Rebuild with every name at a load of at most one quarter. The
         // superseded index is free: the global names the index.
         if state_count != 0 {
-            let old = global_i32(caller, runtime, RuntimeGlobal::UnitIndexOffset)? as usize;
-            if old != 0 { free_memory(caller, memory, old, size * 8)?; }
+            let old = global_i32(caller, runtime, RuntimeGlobal::UnitIndexOffset)? as u32;
+            if old != 0 { free_host_allocation(caller, memory, old)?; }
         }
         let slots = count * 4;
-        let index = allocate(caller, memory, slots * 8)? as usize;
+        let index = allocate_reusing(caller, memory, slots * 8)? as usize;
         memory.data_mut(&mut *caller).get_mut(index..index + slots * 8).context("name index out of bounds")?.fill(0);
         set_global_i32(caller, runtime, RuntimeGlobal::UnitIndexOffset, index as u32)?;
         set_global_i32(caller, runtime, RuntimeGlobal::UnitIndexSize, slots as u32)?;
@@ -4607,7 +4668,7 @@ fn compiler(
                 && matches!(request.kind, DynamicKind::Eval | DynamicKind::DirectEval) =>
                 runtime.compile_native_lazy_eval(request),
             None => runtime.compile_dynamic(request).map(|unit| crate::units::CompiledLazyUnit {
-                unit, dependencies: Vec::new(), lazy_program: None, lazy_sites: Vec::new(), eval_root: None, reclaimable: false,
+                unit, dependencies: Vec::new(), lazy_program: None, lazy_sites: Vec::new(), eval_root: None, reclaimable: false, suspends: false,
             }),
         })
     })
@@ -4760,8 +4821,9 @@ mod tests {
     /// Released eval units give their data back (`regions`): for a pure
     /// expression, a function declared and called, and string literals whose
     /// result objects escape into a bounded window, and a direct eval that
-    /// reads its caller (the unit pipeline), the arena stops growing with the
-    /// number of distinct evals. Without reclamation, 3,000 more
+    /// reads its caller (the unit pipeline), and generators finished or
+    /// dropped while suspended, the arena stops growing with the number of
+    /// distinct evals. Without reclamation, 3,000 more
     /// evals of each shape keep 480-950 KB more.
     #[test]
     fn reclaimed_eval_data_keeps_the_arena_bounded() {
@@ -4771,6 +4833,7 @@ mod tests {
             "var s = 0; for (var i = 0; i < COUNT; i++) s += (0, eval)('1 + ' + i); print(s);",
             "var s = 0; for (var i = 0; i < COUNT; i++) s += (0, eval)('function f(a) { return a + ' + i + '; } f(1)'); print(s);",
             "var s = 0; (function () { var loc = 1; for (var i = 0; i < COUNT; i++) s += eval('loc + ' + i); })(); print(s);",
+            "var s = 0; for (var i = 0; i < COUNT; i++) { var g = (0, eval)('(function* () { var x = yield ' + i + '; yield x; })')(); s += g.next().value; if (i % 2) s += g.next(1).value; } print(s);",
             "var s = 0, keep = []; for (var i = 0; i < COUNT; i++) { var o = (0, eval)('({ label: \"item' + i + '\", value: ' + i + ', tags: [\"a\", \"b' + i + '\"] })'); keep[i % 64] = o; s += o.value + o.label.length + o.tags[1].length; } print(s);",
         ];
         for shape in shapes {
