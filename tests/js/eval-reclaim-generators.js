@@ -2,7 +2,9 @@
 // suspended activation can resume into them (a census of interpreter
 // frames). Many distinct generator evals are finished or dropped, while a
 // few stay suspended across them and must still resume correctly.
-var out = [];
+var log = [];
+function check(actual, expected, label) { if (actual !== expected) log.push(label + ': ' + actual + ' !== ' + expected); }
+function report() { print(log.length ? log.join('\n') : 'eval reclaim generators ok'); }
 if (typeof globalThis.eval === 'function') {
   var indirect = globalThis.eval;
   var held = [];
@@ -17,10 +19,17 @@ if (typeof globalThis.eval === 'function') {
     if (i % 500 === 7) held.push({ i: i, g: g });
     if (i % 800 === 11) pending.push(indirect('(async function (p) { var tag = "async' + i + '"; return tag + "=" + (await p); })')(later));
   }
-  out.push('total ' + total);
-  for (var h = 0; h < held.length; h++) out.push(held[h].g.next(held[h].i * 2).value);
+  check(total, 8002000, 'total');
+  for (var h = 0; h < held.length; h++) {
+    var at = held[h].i;
+    // Those resumed once already (i % 3 == 0) have yielded their label.
+    check(held[h].g.next(at * 2).value, at % 3 === 0 ? undefined : 'gen' + at + ':' + at * 2, 'resumed ' + at);
+  }
   resolveLater('done');
-  Promise.all(pending).then(function (values) { out.push(values.join(',')); print(out.join('\n')); });
+  Promise.all(pending).then(function (values) {
+    check(values.join(','), 'async11=done,async811=done,async1611=done,async2411=done,async3211=done', 'async');
+    report();
+  });
 } else {
-  print('no eval');
+  report();
 }
