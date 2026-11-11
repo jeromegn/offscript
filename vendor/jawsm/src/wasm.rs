@@ -28805,8 +28805,10 @@ pub fn generate_module() -> WatModule {
                     }
                 }
             }
+            // A Proxy's [[DefineOwnProperty]] is its defineProperty trap, not
+            // a store through its set trap.
             if !ref_test!(fs_proxy_record(target), null) {
-                set_property_value(target, name, value);
+                fs_define_class_field(target, offset_to_string(name), value);
                 return;
             }
             // CreateDataPropertyOrThrow fails for an existing non-configurable own
