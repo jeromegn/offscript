@@ -106,3 +106,46 @@ time, 0.5% of the page's wall time, inside a function the compiler work
 owns. Module metadata and type registration are Wasmtime's own structures,
 paid once per process here. Building the `Linker` once per engine (or an
 `InstancePre`) would matter only to an embedder creating many stores.
+
+## Round 5: mapping placed data copy-on-write, sized (step 1)
+
+Measured on the warm page (`shared-bench/page.js`) with an experiment build
+(branch `exp/cow-dirty`, `FERROSCRIPT_EXP_DIRTY=1`). It compares the unit's
+data range in linear memory with the record's bytes, page by page, right
+after linking and at the end of the run.
+
+- **Size and alignment.** The placed data is 4,672,156 bytes, 1,141 pages.
+  It lands at `data_start = 0x70000`, which is page-aligned. On the
+  fresh-pages path it is always aligned: `data_start` is the memory's size,
+  a multiple of 64 KiB. Units packed into the arena tail are not aligned,
+  but on the burst those are under 1 KiB each, so they would keep the copy.
+- **Pages dirtied.** Linking dirties 0 pages: a position-independent unit
+  receives its addresses through imports, so the data in linear memory
+  equals the record byte for byte. By the end of the page's run the guest
+  has written 268 of the 1,141 pages (23.5%).
+- **Burst.** On `app-objects-i1` the data is 6.7 KB, so there is nothing to
+  save there.
+
+A C model of the two ways in, using the same length, a page-aligned file
+offset, a guest that reads every page and writes 23.5% of them, and fresh
+mappings each time (200 iterations, two passes):
+
+| Way in | Faults | User ms | Sys ms | Wall ms |
+| --- | ---: | ---: | ---: | ---: |
+| `pread` into a fresh buffer, copy into linear memory | 2,282 | 0.47-0.52 | 3.73-3.74 | 4.22-4.29 |
+| `MAP_PRIVATE \| MAP_FIXED` file mapping, copy-on-write | 340 | 0.05-0.07 | 0.59-0.60 | 0.65-0.68 |
+| The same with every page written | 1,213 | 0.26 | 2.07 | 2.35 |
+
+Expected effect on the warm page:
+
+- **Faults and time.** About 1,900 fewer faults and about 3.5 ms less
+  system and user time, out of about 35 ms of wall time. Read faults on
+  clean pages are mapped 16 pages at a time (fault-around).
+- **Anonymous memory.** The transient 4.5 MiB host buffer is gone. About
+  873 clean pages (3.4 MiB) move from anonymous to file-backed memory,
+  which is shared with the page cache.
+- **Validation.** The link record has no integrity hash today. A SHA-256
+  over 4.7 MB costs 1.8 ms on this host, half of the saving, so a hash over
+  the mapped range should be a fast checksum, or none at all. Mapped
+  runtime `.cwasm` images already rely on the same trust in the private
+  cache directory.
