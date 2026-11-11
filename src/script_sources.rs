@@ -791,11 +791,45 @@ pub(crate) fn link<T: crate::embedding::Host>(linker: &mut wasmtime::Linker<T>) 
 /// Append the registered text of `scripts` to `wasm` as a custom section, when
 /// embedding is enabled. Does nothing without scripts.
 pub(crate) fn embed<'a>(wasm: Vec<u8>, scripts: impl IntoIterator<Item = &'a (u64, u32)>) -> Vec<u8> {
+    let scripts: Vec<&(u64, u32)> = scripts.into_iter().collect();
+    // Names (a bundle's module paths) travel with the module whether or not
+    // the text does: a host in another process shows them in stack traces.
+    let wasm = append_names(wasm, scripts.iter().copied());
     if EMBED.load(Ordering::Relaxed) {
         append_section(wasm, scripts)
     } else {
         wasm
     }
+}
+
+/// The custom section of script names (`set_name`) a module carries:
+/// (hash, units, name length, name) per named script.
+pub const NAMES_SECTION: &str = "ferroscript.script_names";
+
+fn append_names<'a>(wasm: Vec<u8>, scripts: impl IntoIterator<Item = &'a (u64, u32)>) -> Vec<u8> {
+    let registry = registry().lock().unwrap_or_else(|e| e.into_inner());
+    let mut payload = Vec::new();
+    for &identity in scripts {
+        let Some(name) = registry.names.get(&identity) else { continue };
+        payload.extend_from_slice(&identity.0.to_le_bytes());
+        payload.extend_from_slice(&identity.1.to_le_bytes());
+        payload.extend_from_slice(&(name.len() as u32).to_le_bytes());
+        payload.extend_from_slice(name.as_bytes());
+    }
+    drop(registry);
+    if payload.is_empty() { return wasm; }
+    custom_section(wasm, NAMES_SECTION, &payload)
+}
+
+fn custom_section(mut wasm: Vec<u8>, name: &str, payload: &[u8]) -> Vec<u8> {
+    wasm.push(0);
+    let mut section = Vec::with_capacity(payload.len() + name.len() + 16);
+    leb128(&mut section, name.len() as u64);
+    section.extend_from_slice(name.as_bytes());
+    section.extend_from_slice(payload);
+    leb128(&mut wasm, section.len() as u64);
+    wasm.extend_from_slice(&section);
+    wasm
 }
 
 fn append_section<'a>(mut wasm: Vec<u8>, scripts: impl IntoIterator<Item = &'a (u64, u32)>) -> Vec<u8> {
@@ -869,9 +903,24 @@ pub fn load_embedded(wasm: &[u8]) -> Result<()> {
                 .and_then(|length| section.get(cursor..cursor.checked_add(length as usize)?));
             if name == Some(SECTION.as_bytes()) {
                 read_section(&section[cursor + SECTION.len()..])?;
+            } else if name == Some(NAMES_SECTION.as_bytes()) {
+                read_names(&section[cursor + NAMES_SECTION.len()..])?;
             }
         }
         at = end;
+    }
+    Ok(())
+}
+
+fn read_names(mut payload: &[u8]) -> Result<()> {
+    while !payload.is_empty() {
+        ensure!(payload.len() >= 16, "truncated script name record");
+        let identity = (u64::from_le_bytes(payload[..8].try_into()?), u32::from_le_bytes(payload[8..12].try_into()?));
+        let length = u32::from_le_bytes(payload[12..16].try_into()?) as usize;
+        payload = &payload[16..];
+        ensure!(payload.len() >= length, "truncated script name");
+        set_name(identity, std::str::from_utf8(&payload[..length])?);
+        payload = &payload[length..];
     }
     Ok(())
 }

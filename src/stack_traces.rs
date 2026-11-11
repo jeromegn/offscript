@@ -170,10 +170,47 @@ fn parse_function_name(name: &str) -> Option<(usize, u32, &str)> {
 }
 
 /// The text offset of the call at instruction offset `offset` in a located
-/// name's call sites (`wasm_names::locate_frames`: `~` and VLQ pairs of
-/// differences), plus 1, or 0.
+/// name's call sites (`wasm_names::locate_frames`: `~` and VLQ triples),
+/// plus 1, or 0.
 fn call_site(name: &str, offset: u32) -> u32 {
+    site_where(name, |call, _| if call == i64::from(offset) { Some(true) } else if call > i64::from(offset) { None } else { Some(false) })
+}
+
+/// The text offset of the calls of function `callee` in a located name's
+/// call sites, plus 1, when they all have the same one; else 0. A frame whose
+/// instruction comes from a function Cranelift inlined has no offset of its
+/// own (`frame_names`): the inlined function is the callee of its call.
+fn callee_site(name: &str, callee: u32) -> u32 {
+    let mut found: Option<u32> = None;
+    let mut unique = true;
     let Some((_, table)) = name.split_once('~') else { return 0 };
+    for_sites(table, |_, text, entry| {
+        if entry == i64::from(callee) + 1 {
+            let at = u32::try_from(text + 1).unwrap_or(0);
+            if found.is_some_and(|found| found != at) { unique = false; }
+            found = Some(at);
+        }
+        true
+    });
+    if unique { found.unwrap_or(0) } else { 0 }
+}
+
+/// The text offset (plus 1) of the first call site `matches` accepts, given
+/// its instruction offset and callee entry; `None` from `matches` stops.
+fn site_where(name: &str, mut matches: impl FnMut(i64, i64) -> Option<bool>) -> u32 {
+    let Some((_, table)) = name.split_once('~') else { return 0 };
+    let mut result = 0;
+    for_sites(table, |call, text, callee| match matches(call, callee) {
+        Some(true) => { result = u32::try_from(text + 1).unwrap_or(0); false }
+        Some(false) => true,
+        None => false,
+    });
+    result
+}
+
+/// Each call site of a table: instruction offset, text offset, callee + 1;
+/// `visit` returns whether to go on.
+fn for_sites(table: &str, mut visit: impl FnMut(i64, i64, i64) -> bool) {
     let mut digits = table.bytes();
     let mut next = || -> Option<i64> {
         let mut value = 0_u64;
@@ -197,17 +234,13 @@ fn call_site(name: &str, offset: u32) -> u32 {
         Some(if value & 1 != 0 { -magnitude } else { magnitude })
     };
     let (mut call, mut text) = (0_i64, 0_i64);
-    while let (Some(d_call), Some(d_text)) = (next(), next()) {
+    while let (Some(d_call), Some(d_text), Some(callee)) = (next(), next(), next()) {
         call += d_call;
         text += d_text;
-        if call == i64::from(offset) {
-            return u32::try_from(text + 1).unwrap_or(0);
-        }
-        if call > i64::from(offset) {
+        if !visit(call, text, callee) {
             break;
         }
     }
-    0
 }
 
 /// The identity of script `index` in a module's name
@@ -293,7 +326,13 @@ impl Frames {
                     (located(frame.module.as_deref(), name), call_site(name, *offset))
                 });
                 // Inside inlined code, the call is the inlined function's.
-                let site = if inlined == NOT_JAVASCRIPT { frame.offset.map_or(0, |offset| call_site(&frame.function, offset)) } else { 0 };
+                // Inside inlined code the frame's own call is the one to the
+                // inlined function, when that is the only callee it calls.
+                let site = match (frame.offset, frame.inlined_index) {
+                    (Some(offset), _) => call_site(&frame.function, offset),
+                    (None, Some(callee)) => callee_site(&frame.function, callee),
+                    (None, None) => 0,
+                };
                 Pc { id: located(frame.module.as_deref(), &frame.function), function: hash, site, inlined, inlined_site }
             }
         };
@@ -356,7 +395,7 @@ fn frame_names<T>(caller: &Caller<'_, T>, pc: usize) -> Option<FrameNames> {
     let info = WasmBacktrace::frame_for_pc(caller, pc)?;
     let function = info.func_name()?;
     if function == "fs_tier0_loop" {
-        return Some(FrameNames { interpreter: true, module: None, function: String::new(), offset: None, inlined: None });
+        return Some(FrameNames { interpreter: true, module: None, function: String::new(), offset: None, inlined: None, inlined_index: None });
     }
     // The call is in code Cranelift inlined from another function: that
     // function's frame comes first (one level: what the inlined function
@@ -372,6 +411,7 @@ fn frame_names<T>(caller: &Caller<'_, T>, pc: usize) -> Option<FrameNames> {
         function: function.to_owned(),
         offset: if inlined.is_some() { None } else { info.func_offset().and_then(|offset| u32::try_from(offset).ok()) },
         inlined: inlined.and_then(|(_, name, offset)| name.map(|name| (name.to_owned(), offset))),
+        inlined_index: inlined.map(|(index, _, _)| index),
     })
 }
 
@@ -383,6 +423,8 @@ struct FrameNames {
     module: Option<String>,
     function: String,
     offset: Option<u32>,
+    /// The function Cranelift inlined, by index, when the instruction is its.
+    inlined_index: Option<u32>,
     inlined: Option<(String, u32)>,
 }
 

@@ -88,7 +88,9 @@ pub(crate) fn derived_base(name: &str) -> Option<&str> {
 /// The call sites of each function (by function index): the offset of each
 /// call instruction from the start of the function's body, and the byte
 /// offset of the call in the function's text, ascending by instruction.
-type CallSites = std::collections::HashMap<u32, Vec<(u32, u32)>>;
+/// Per function: its calls' (instruction offset, text offset, callee + 1 or
+/// 0 for an indirect call).
+type CallSites = std::collections::HashMap<u32, Vec<(u32, u32, u32)>>;
 
 /// Remove the call-site markers the front end leaves after every call and
 /// `new` (`i32.const jawsm::SITE_MARKER | offset; drop`, a no-op) and give
@@ -118,7 +120,7 @@ fn strip_call_sites(module: Vec<u8>) -> Result<(Vec<u8>, CallSites)> {
                 let range = body.range();
                 let range = range.start as usize..range.end as usize;
                 let mut markers = Vec::new();
-                let mut pending: Vec<u32> = Vec::new();
+                let mut pending: Vec<(u32, u32)> = Vec::new();
                 let mut found = Vec::new();
                 let mut removed = 0_u32;
                 let mut previous: Option<(i32, usize)> = None;
@@ -134,7 +136,7 @@ fn strip_call_sites(module: Vec<u8>) -> Result<(Vec<u8>, CallSites)> {
                                 removed += (end - at) as u32;
                                 let delta = (value & 0x00FF_FFFF) as u32;
                                 if delta != jawsm::SITE_RESET as u32 {
-                                    found.extend(pending.drain(..).map(|call| (call, delta)));
+                                    found.extend(pending.drain(..).map(|(call, callee)| (call, delta, callee)));
                                 } else {
                                     pending.clear();
                                 }
@@ -142,9 +144,12 @@ fn strip_call_sites(module: Vec<u8>) -> Result<(Vec<u8>, CallSites)> {
                                 continue;
                             }
                         }
-                        Operator::Call { .. } | Operator::CallRef { .. } | Operator::CallIndirect { .. }
-                        | Operator::ReturnCall { .. } | Operator::ReturnCallRef { .. } | Operator::ReturnCallIndirect { .. } => {
-                            pending.push((offset - range.start) as u32 - removed);
+                        Operator::Call { function_index } | Operator::ReturnCall { function_index } => {
+                            pending.push(((offset - range.start) as u32 - removed, function_index + 1));
+                        }
+                        Operator::CallRef { .. } | Operator::CallIndirect { .. }
+                        | Operator::ReturnCallRef { .. } | Operator::ReturnCallIndirect { .. } => {
+                            pending.push(((offset - range.start) as u32 - removed, 0));
                         }
                         _ => {}
                     }
@@ -282,15 +287,18 @@ pub(crate) fn locate_frames(
                                 scripts.len() - 1
                             });
                             let mut located_name = format!("{name}@{script}.{position}");
-                            // The function's call sites: `~` and pairs of
-                            // VLQ differences, instruction offset then text
-                            // offset.
+                            // The function's call sites: `~` and triples of
+                            // VLQ numbers: differences of the instruction
+                            // offset and of the text offset, and the callee
+                            // plus one (0 for an indirect call), by which a
+                            // call Cranelift inlined is found.
                             if let Some(calls) = calls.get(&index) {
                                 located_name.push('~');
                                 let (mut offset, mut text) = (0_i64, 0_i64);
-                                for &(call, at) in calls {
+                                for &(call, at, callee) in calls {
                                     vlq(&mut located_name, i64::from(call) - offset);
                                     vlq(&mut located_name, i64::from(at) - text);
+                                    vlq(&mut located_name, i64::from(callee));
                                     (offset, text) = (i64::from(call), i64::from(at));
                                 }
                             }
