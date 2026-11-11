@@ -109,14 +109,23 @@ neither of the alternatives is acceptable: copying the whole memory whenever
 control crosses between the module and JavaScript costs the memory's size per
 call, and a host call per element costs far more than the access.
 
-`ExternalBytes` is a fourth storage: a length and eight function references
-that the embedding host supplies (`embedding::ExternalMemory`). The host
-instantiates one small accessor module per memory (`src/external_buffers.rs`),
-on that memory and the runtime's own, and makes every buffer of that memory
-from it, so:
+`ExternalBytes` is a fourth storage: a length and the base of a block of
+eight accessor functions that the embedding host supplies
+(`embedding::ExternalMemory`). The host instantiates one small accessor
+module per memory (`src/external_buffers.rs`), on that memory and the
+runtime's own, puts its eight functions into the runtime's funcref table
+`$fs_external_table` (one block per memory, which every buffer of that
+memory shares), and makes every buffer of that memory from it, so:
 
-- an element read or write is one `call_ref` into a function that is a
-  single load or store on the other memory (`load`, `store`);
+- an element read or write is one `call_indirect` through the table into a
+  function that is a single load or store on the other memory (`load`,
+  `store`). The accessors were first function references in `ExternalBytes`
+  fields, but Wasmtime keeps a GC object's function references interned and
+  resolves one with a host call (`get_interned_func_ref`) on every read; a
+  table entry is read directly. That removed 265 instructions per element
+  access (about 1,575 to 1,310 for a Uint8Array or Float64Array read or
+  write loop in the library test probe; ordinary buffers about 840 and
+  1,100, unchanged);
 - copies between external storage and linear storage are one `memory.copy`
   between the two memories (`copy_out`, `copy_in`), copies within one memory
   a `memory.copy` (`shift`), and fills a `memory.fill`;
@@ -128,7 +137,8 @@ Only the general storage helpers know this kind: `fs_view_storage`,
 DataView byte and integer paths, and `fill`. The element fast paths test for
 the storages they handle and otherwise call the general functions unchanged,
 so they gain no test, and an access to external storage always takes the
-general path (the helper call plus the indirect call). The accessors run no
+general path (the helper call plus the indirect call): about 470
+instructions more per element than an ordinary buffer's fast path. The accessors run no
 JavaScript, and the call protocol pass knows their signatures
 (`enters_code` in `src/call_protocol.rs`): otherwise each helper that calls
 one, and so nearly every built-in, would count as observing the protocol.
@@ -136,8 +146,19 @@ one, and so nearly every built-in, would count as observing the protocol.
 An external buffer is fixed-length and its storage is never replaced.
 `fs_buffer_bytes` therefore returns a copy for it, where it converts wide and
 linear storage in place; the operations that write through those bytes into a
-caller's buffer (`setFromBase64`, `setFromHex`, copies from shared memory)
-commit them afterwards (`fs_buffer_commit`). A program cannot detach or
+caller's buffer (copies from shared memory) commit them afterwards
+(`fs_buffer_commit`). The base64 and hex methods work on one view, so over
+external storage they copy and commit only the view's range
+(`fs_view_bytes`, `fs_view_origin`, `fs_view_commit`), not the memory.
+
+The table grows by eight slots per `ExternalMemory::new`, and blocks are
+never reused: a detached buffer holds no slot of its own, and the block
+lives exactly as long as the accessor instance it points to, which the store
+keeps until it is dropped. An embedder makes accessors once per memory.
+
+`external_buffers_behave_as_ordinary_buffers` (library) checks every
+storage operation on an external buffer against an ordinary one. A new
+typed-array fast path must keep it passing. A program cannot detach or
 transfer such a buffer (`transfer` throws a TypeError); the host detaches it
 (`embedding::detach_external_buffer`) when the memory grows, since a memory
 only grows and the buffer's length does not follow. Nothing in a program can
