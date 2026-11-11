@@ -18215,6 +18215,8 @@ pub fn generate_module() -> WatModule {
         static mut fs_regex_held_refs: anyref = null;
         static mut fs_regex_held_ints: anyref = null;
         static mut fs_regex_held_clock: i32 = 0;
+        // The subject buffer that holds a short slice of a long string, or -1.
+        static mut fs_regex_sparse_slot: i32 = -1;
         // The buffer of the subject loaded last, which the next run matches,
         // and the index of the subject's first unit in it.
         static mut fs_regex_subject_slot: i32 = 0;
@@ -18256,10 +18258,20 @@ pub fn generate_module() -> WatModule {
             let string: String = text as String;
             let data: anyref = fs_string_flat(string);
             let from: i32 = string.info & FS_STRING_START;
+            // Four units per step (two stores), then pairs, then the odd
+            // one: the loop's own work was half of each step's.
+            let quads: i32 = length & -4;
             let pairs: i32 = length & -2;
             if ref_test!(data, StringBytes) {
                 let bytes: StringBytes = data as StringBytes;
-                while i < pairs {
+                while i < quads {
+                    let at: i32 = from + i;
+                    let to: i32 = pointer + i * 2;
+                    fs_regex_memory::<i32>[to] = bytes[at] | (bytes[at + 1] << 16);
+                    fs_regex_memory::<i32>[to + 4] = bytes[at + 2] | (bytes[at + 3] << 16);
+                    i += 4;
+                }
+                if i < pairs {
                     fs_regex_memory::<i32>[pointer + i * 2] = bytes[from + i] | (bytes[from + i + 1] << 16);
                     i += 2;
                 }
@@ -18267,7 +18279,14 @@ pub fn generate_module() -> WatModule {
                 return;
             }
             let chars: StringChars = data as StringChars;
-            while i < pairs {
+            while i < quads {
+                let at: i32 = from + i;
+                let to: i32 = pointer + i * 2;
+                fs_regex_memory::<i32>[to] = chars[at] | (chars[at + 1] << 16);
+                fs_regex_memory::<i32>[to + 4] = chars[at + 2] | (chars[at + 3] << 16);
+                i += 4;
+            }
+            if i < pairs {
                 fs_regex_memory::<i32>[pointer + i * 2] = chars[from + i] | (chars[from + i + 1] << 16);
                 i += 2;
             }
@@ -18378,6 +18397,26 @@ pub fn generate_module() -> WatModule {
                 if ints[slot * 3 + 2] < ints[victim * 3 + 2] { victim = slot; }
                 slot += 1;
             }
+            // A short slice of a long string keeps its whole backing array
+            // alive while a buffer holds it. At most one buffer holds such a
+            // slice (it is replaced first), so what the buffers keep alive
+            // beyond their own copies is bounded by one backing array, while
+            // matching the same slice again still finds it.
+            let sparse: i32 = 0;
+            if !ref_test!(data, null) {
+                let backing: i32 = 0;
+                if ref_test!(data, StringBytes) {
+                    let backing_bytes: StringBytes = data as StringBytes;
+                    backing = len!(backing_bytes);
+                } else {
+                    let backing_chars: StringChars = data as StringChars;
+                    backing = len!(backing_chars);
+                }
+                sparse = backing > length * 4 + 65536;
+            }
+            if sparse != 0 && fs_regex_sparse_slot >= 0 { victim = fs_regex_sparse_slot; }
+            if sparse != 0 { fs_regex_sparse_slot = victim; }
+            else if victim == fs_regex_sparse_slot { fs_regex_sparse_slot = -1; }
             let evicted: i32 = ints[victim * 3 + 2];
             if evicted > fs_regex_held_clock { fs_regex_held_clock = evicted; }
             if fs_regex_held_clock > 1073741823 {
