@@ -75,17 +75,22 @@ NativeError, `Error`, and `create_error` reach; AggregateError,
 SuppressedError; `captureStackTrace`) the runtime reads the limit
 (`fs_stack_limit`: one property-map lookup on `Error`) and, if positive:
 
-1. **Interpreted frames.** Every interpreter register window
-   (`$fs_tier0_registers`, LIFO) now ends in two slots written by
-   `fs_tier0_push`: the source descriptor address of the function an
-   activation of `fs_tier0_loop` runs (`Function.source`, the descriptor
-   `Function.prototype.toString` uses), and the window's size, both as
-   `i31ref`. Windows that are not activations (recipes, eval roots) and
-   functions without a descriptor leave the first slot null. Generator frames
-   keep their descriptor in `$fs_tier0_frame.descriptor` for resumption. A
+1. **Interpreted frames.** `fs_tier0_push` writes an 8-byte entry for every
+   interpreter register window (`$fs_tier0_registers`, LIFO) into a side
+   array in linear memory, indexed by the window's end: the window's size
+   and the source descriptor address of the function an activation of
+   `fs_tier0_loop` runs (`Function.source`, the descriptor
+   `Function.prototype.toString` uses; 0 for recipes, eval roots and
+   functions without one). Two plain stores a push, nothing at a pop. A live
+   window's entry is never overwritten, since every window above it ends
+   higher; placement gives every function at least one register, so no
+   window is empty. The array is allocated (`memory.grow`, 9 pages, for the
+   table's largest size) with the first table growth; untouched pages cost
+   no memory, a used one 8 bytes a window slot of depth. Generator frames keep
+   their descriptor in `$fs_tier0_frame.descriptor` for resumption. A
    base-class constructor with fields gets its descriptor after the field
    initializers ran, so the window matches a loop frame on the Wasm stack.
-   `fs_tier0_activations` walks the windows down from `$fs_tier0_top` and
+   `fs_tier0_activations` walks the entries down from `$fs_tier0_top` and
    writes at most `limit` descriptors (`limit * 6 + 16` when a skip is asked
    for) into the scratch area. No `anyref` is stored: a captured stack keeps
    no JavaScript object alive.
@@ -143,15 +148,17 @@ deterministic tiered and the harness's whole-module mode. Known differences:
   source locations through `cranelift_codegen::inline` and map a return
   address's Wasm offset back to the function containing it; it recovers the
   innermost inlined function of each call site only.
+- Eval and `Function` frames are formed when first captured, since their
+  text leaves the registry with their units.
 - Interpreted and native frames of one program interleave correctly; a
   resumed generator or async function shows the frames of its resumption
   (the job loop is runtime code), as V8 does without async stack traces.
 
 ## Cost
 
-See "Measurements" at the end. Code that creates no error pays one more
-`table.set` of an `i31` (two for an activation) per interpreter window and
-nothing in native code. An error whose stack is never read pays the limit
+See "Measurements" at the end. Code that creates no error pays two plain
+stores per interpreter window (about 10 instructions an interpreted call)
+and nothing in native code. An error whose stack is never read pays the limit
 lookup, the window walk, one host call, the bounded walk and a hash lookup;
 with `Error.stackTraceLimit = 0`, one property-map lookup.
 
@@ -188,22 +195,24 @@ still runs); the depth-50 throw captures 10 frames in both modes.
 
 | Instructions per operation | native before | native after | interpreter before | interpreter after | QuickJS-ng | V8 `--jitless` |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `new Error('x')`, stack never read | 1,802 | 2,666 | 4,065 | 5,855 | 8,780 | 16,015 |
+| `new Error('x')`, stack never read | 1,802 | 2,666 | 4,065 | 5,788 | 8,780 | 16,015 |
 | the same with `Error.stackTraceLimit = 0` | 1,800 | 2,043 | 4,065 | 4,348 | 2,323 | 4,271 |
-| `new Error('x')` and `String(e.stack)` | 2,502 | 5,794 | 5,216 | 14,193 | 9,723 | 135,601 |
-| throw and catch, depth 1 | 4,790 | 5,708 | 9,495 | 11,284 | 9,067 | 21,802 |
-| throw and catch, depth 50 | 40,086 | 42,540 | 185,194 | 190,921 | 61,457 | 60,255 |
-| 50-deep recursion, no error (per iteration) | 10,701 | 10,701 | 76,016 | 78,134 | | |
+| `new Error('x')` and `String(e.stack)` | 2,502 | 5,794 | 5,216 | 14,126 | 9,723 | 135,601 |
+| throw and catch, depth 1 | 4,790 | 5,708 | 9,495 | 11,219 | 9,067 | 21,802 |
+| throw and catch, depth 50 | 40,086 | 42,540 | 185,194 | 189,238 | 61,457 | 60,255 |
+| 50-deep recursion, no error (per iteration) | 10,701 | 10,701 | 76,016 | 76,503 | | |
 
-Code that creates no error: native unchanged; the interpreter pays about 42
-instructions an interpreted call (two `table.set`s in `fs_tier0_push`, two in
-`fs_tier0_pop`, the callee's descriptor load), 2.8% of a 1,520-instruction
-recursive call.
+Code that creates no error: native unchanged; the interpreter pays about 10
+instructions an interpreted call (two stores into the side array), 0.6% of a
+1,520-instruction recursive call (76,016 to 76,503 per 50 calls; 78,134 with
+the first design's two table slots a window). Interpreter-only controls
+after the change: zoo-richards 28.046 G (+0.44%), app-objects 20.740 G
+(+0.03%).
 
 | Control (G instructions, `count.py`) | native before | native after | interpreter before | interpreter after |
 | --- | ---: | ---: | ---: | ---: |
-| zoo-richards | 7.831 | 7.832 | 27.924 | 28.425 (+1.8%) |
-| app-objects | 10.369 | 10.365 | 20.734 | 20.858 (+0.6%) |
+| zoo-richards | 7.831 | 7.832 | 27.924 | 28.046 (+0.44%) |
+| app-objects | 10.369 | 10.365 | 20.734 | 20.740 (+0.03%) |
 
 Size. Whole modules (`compile`, what the perf gate measures) grow 0.28-0.38%
 on the Zoo programs (+4.0 to +5.8 KB: the runtime's new functions and the
