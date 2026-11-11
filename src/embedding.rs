@@ -148,7 +148,20 @@ pub trait Host: 'static {
     /// Reject source compilation before any source or module path is read.
     fn allow_dynamic(&self, _kind: crate::units::DynamicKind) -> bool { true }
     /// Embedders can keep origin-specific native code off the CLI disk cache.
+    /// It governs eval and `Function` code only; module units have
+    /// `module_cache`.
     fn dynamic_disk_cache(&self) -> bool { true }
+    /// Whether module units are cached (units::module_cache): compiled
+    /// native code and link records derived from fetched module source,
+    /// written to Ferroscript's private cache directory
+    /// (`$FERROSCRIPT_CACHE_DIR`, `$XDG_CACHE_HOME/ferroscript` or
+    /// `~/.cache/ferroscript`, its `runtimes` directory) and kept in a
+    /// process-wide reuse list, keyed by the module's text and the compiler
+    /// configuration. Answer false for private browsing or wherever the host
+    /// must control what reaches disk: module units are then compiled for
+    /// each load as before, and nothing about them is written or kept.
+    /// `FERROSCRIPT_MODULE_CACHE=0` turns the cache off for every host.
+    fn module_cache(&self) -> bool { true }
     /// A host may isolate native code generation in a killable, bounded
     /// process. The returned module must belong to the supplied engine.
     fn compile_native(&mut self, engine: &wasmtime::Engine, wasm: &[u8], full: bool) -> anyhow::Result<wasmtime::Module> {

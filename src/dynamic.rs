@@ -2190,7 +2190,7 @@ fn compile<T: crate::embedding::Host>(
         }
         _ => (kind, parameters, body),
     };
-    if kind == DynamicKind::Module && crate::units::module_cache::enabled() {
+    if kind == DynamicKind::Module && crate::units::module_cache::enabled() && caller.data().module_cache() {
         return module_unit(caller, runtime, memory, variant, options, &parameters, &body);
     }
     if matches!(kind, DynamicKind::Eval | DynamicKind::DirectEval) {
@@ -4118,8 +4118,10 @@ fn literal(source: &str, direct: bool, strict: bool) -> Option<Literal> {
 /// an embedder's replaced loader, and `import` of a file in the CLI), so a
 /// future loader hook can share it. Module units are fetched resources, not
 /// eval code: they use the private disk cache whatever `dynamic_disk_cache`
-/// says (`FERROSCRIPT_MODULE_CACHE=0` turns both caches off). Native code
-/// is compiled by the host (`Host::compile_native`).
+/// says, unless the host's `module_cache` answers false (or
+/// `FERROSCRIPT_MODULE_CACHE=0`): then they compile as before, keyed and
+/// store-specific, and nothing is written or kept. Native code is compiled
+/// by the host (`Host::compile_native`).
 fn module_unit<T: crate::embedding::Host>(
     caller: &mut wasmtime::Caller<'_, T>, runtime: wasmtime::Instance, memory: wasmtime::Memory,
     variant: Variant, options: crate::JavascriptOptions, key: &str, source: &str,

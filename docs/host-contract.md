@@ -1365,6 +1365,16 @@ native cache/worker. It sees every newly translated batch; key by exact Wasm,
 engine and `full`. This native hook does not skip Ferroscript translation.
 Placement changes can miss; a native artifact never carries a guest instance.
 
+Module units (docs/tiered-modules-sizing.md, stage 0) have their own policy:
+`Host::module_cache()` (default true) lets Ferroscript keep each module's
+compiled unit, native code and link record derived from the fetched module
+source, in its private cache directory and a process-wide reuse list, keyed
+by the module's text and the compiler configuration (not its URL). Answer
+false for private browsing or wherever the host must control what reaches
+disk; module units are then compiled for every load and nothing about them is
+written or kept. `dynamic_disk_cache()` keeps governing eval and `Function`
+code only.
+
 `compile_lazy_script_snapshot_layout(&snapshot, previous)` additionally returns
 a `layout::LayoutRecord`. Persist the latest record by logical bundle, origin,
 compiler and policy; include its hash in a compile request's cache key when

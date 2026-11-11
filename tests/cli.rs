@@ -847,4 +847,24 @@ fn module_units_are_cached_by_their_text() {
     let (stdout, compiled) = run();
     assert_eq!(stdout, expected.replace("one", "two"));
     assert_eq!(compiled, ["dep.mjs"]);
+    // A host whose module_cache() answers false (the CLI's does with
+    // FERROSCRIPT_MODULE_CACHE=0) compiles its modules on every run, through
+    // the keyed unit path, and writes no module record.
+    let fresh = dir.0.join("uncached");
+    fs::create_dir(&fresh).unwrap();
+    for _ in 0..2 {
+        let output = Command::new(env!("CARGO_BIN_EXE_ferroscript"))
+            .current_dir(&dir.0)
+            .env("FERROSCRIPT_CACHE_DIR", &fresh)
+            .env("FERROSCRIPT_MODULE_CACHE", "0")
+            .env("FERROSCRIPT_TIMINGS", "1")
+            .args(["run", "main.mjs"])
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8(output.stdout).unwrap(), expected.replace("one", "two"));
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("[timings] module unit "));
+    }
+    let records = fs::read_dir(fresh.join("runtimes")).map_or(0, |entries| entries
+        .filter(|entry| entry.as_ref().unwrap().file_name().to_string_lossy().ends_with(".module")).count());
+    assert_eq!(records, 0);
 }
