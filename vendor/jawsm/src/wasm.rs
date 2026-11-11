@@ -37918,9 +37918,14 @@ pub fn generate_module() -> WatModule {
         // running realm's global index (fs_global_own_property_index) and
         // read cache keep, is never indexed: its `values` is
         // fs_unindexed_property_values, of length 1.
+        // A key's home in a dictionary index. Keys are data offsets, which
+        // cluster in runs of nearby even numbers; the multiplicative hash's
+        // high bits (a power-of-two table takes bits 16 and up) spread such
+        // runs evenly, where low bits mixed with a shift left them in
+        // clusters whose probe lengths depended on where the run fell.
         fn fs_dictionary_hash(key: i32, mask: i32) -> i32 {
             let mixed: i32 = key * -1640531535;
-            return (mixed ^ (mixed >> 15)) & mask;
+            return ((mixed >> 16) ^ (mixed >> 28)) & mask;
         }
 
         fn fs_dictionary_index_build(map: PropertyMap) {
