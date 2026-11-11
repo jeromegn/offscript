@@ -262,6 +262,9 @@ pub(crate) struct Body {
     source_end: u32,
     regexps: Vec<RegExpSite>,
     templates: Vec<TemplateSite>,
+    /// Calls and constructions: their pc (offset in the record) and the byte
+    /// offset of the call in the function's text (docs/error-stack.md).
+    call_sites: Vec<(u32, u32)>,
     class_sources: Vec<(usize, u32, u32, Option<u32>)>,
     no_tierup: bool,
     code: Vec<u8>,
@@ -346,7 +349,7 @@ impl Body {
         trim(&mut self.class_sources);
     }
     fn placed_code_len(&self) -> usize {
-        self.code.len() + self.scope_keys.len() * 8
+        self.code.len() + self.scope_keys.len() * 8 + call_sites_len(&self.call_sites)
             + self.layouts.iter().map(|layout| 4 + layout.bindings.len() * 8).sum::<usize>()
     }
     fn preparation_cost(&self) -> usize { self.deferred.unwrap_or(self.code.len()) }
@@ -460,6 +463,9 @@ struct Emitter<'a, 's> {
     in_parameters: bool,
     with_bindings: bool,
     function_scope_id: Option<oxc_syntax::scope::ScopeId>,
+    /// Where the function's text starts (its source descriptor's start), in
+    /// bytes: call sites are offsets from it.
+    site_anchor: Option<u32>,
     /// Variable sites may cache where their binding is (docs/variable-slots.md):
     /// no direct eval or `with` here or in any enclosing function, not eval code.
     cached: bool,
@@ -473,6 +479,14 @@ impl<'a> Emitter<'a, '_> {
         self.failure.get_or_insert(reason);
         None
     }
+    /// Record the call or construction about to be emitted at `at` (a byte
+    /// offset in the source).
+    fn call_site(&mut self, at: u32) {
+        if let Some(offset) = self.site_anchor.and_then(|anchor| at.checked_sub(anchor)) {
+            self.body.call_sites.push((self.body.code.len() as u32, offset));
+        }
+    }
+
     fn op(&mut self, op: Op) {
         self.last_call = None;
         let op = if self.with_bindings { object_env::opcode(op) } else { op };
@@ -1702,6 +1716,12 @@ impl<'a> Emitter<'a, '_> {
             return Some(());
         }
         let direct = !c.optional && matches!(name, Expression::Identifier(id) if id.name == "eval");
+        let site = match name {
+            Expression::StaticMemberExpression(member) => member.property.span.start,
+            Expression::ComputedMemberExpression(member) => oxc_span::GetSpan::span(&member.expression).start,
+            Expression::PrivateFieldExpression(member) => member.field.span.start,
+            callee => oxc_span::GetSpan::span(callee).start,
+        };
         let callee = self.temp()?;
         let receiver = self.temp()?;
         self.chain_value(&c.callee, Some(receiver), shorts)?;
@@ -1709,6 +1729,7 @@ impl<'a> Emitter<'a, '_> {
         self.reg_op(Op::Store, callee);
         if c.arguments.len() > 64 || c.arguments.iter().any(|a| matches!(a, Argument::SpreadElement(_))) {
             let arguments = self.call_arguments(&c.arguments)?;
+            if !direct { self.call_site(site); }
             self.op(if direct { Op::DirectEvalSpread } else { Op::CallSpread }); self.word(callee); self.word(receiver); self.word(arguments);
             if direct { self.eval_context(); } else { self.body.code.push(0); }
             self.clear(arguments);
@@ -1721,6 +1742,7 @@ impl<'a> Emitter<'a, '_> {
             self.reg_op(Op::Store, first + index as u16);
         }
         let call = self.body.code.len();
+        if !direct { self.call_site(site); }
         self.op(if direct { Op::DirectEval } else { Op::Call });
         if !direct { self.last_call = Some(call); }
         self.word(callee);
@@ -1746,6 +1768,7 @@ impl<'a> Emitter<'a, '_> {
         self.op(Op::SuperConstructor); self.reg_op(Op::Store, callee);
         if c.arguments.len() > 64 || c.arguments.iter().any(|a| matches!(a, Argument::SpreadElement(_))) {
             let arguments = self.call_arguments(&c.arguments)?;
+            self.call_site(c.span.start);
             self.op(Op::SuperCallSpread); self.word(callee); self.word(0); self.word(arguments); self.body.code.push(0);
             self.clear(arguments);
         } else {
@@ -1755,6 +1778,7 @@ impl<'a> Emitter<'a, '_> {
                 self.expr(argument.as_expression()?)?;
                 self.reg_op(Op::Store, first + index as u16);
             }
+            self.call_site(c.span.start);
             self.op(Op::SuperCall); self.word(callee); self.word(0); self.word(first); self.body.code.push(c.arguments.len() as u8);
         }
         Some(())
@@ -1811,6 +1835,7 @@ impl<'a> Emitter<'a, '_> {
                     self.reg_op(Op::Store, first + 1 + index as u16);
                 }
                 let call = self.body.code.len();
+                self.call_site(t.span.start);
                 self.op(Op::Call); self.last_call = Some(call);
                 self.word(callee); self.word(receiver); self.word(first);
                 self.body.code.push((t.quasi.expressions.len() + 1) as u8);
@@ -2132,6 +2157,7 @@ impl<'a> Emitter<'a, '_> {
                 self.reg_op(Op::Store, callee);
                 if c.arguments.len() > 64 || c.arguments.iter().any(|a| matches!(a, Argument::SpreadElement(_))) {
                     let arguments = self.call_arguments(&c.arguments)?;
+                    self.call_site(c.span.start);
                     self.op(Op::ConstructSpread); self.word(callee); self.word(0); self.word(arguments); self.body.code.push(0);
                     self.clear(arguments);
                     self.next = mark;
@@ -2148,6 +2174,7 @@ impl<'a> Emitter<'a, '_> {
                 }
                 // Same compact argument-vector operands as Call; no receiver
                 // is read. The runtime validates the constructor after args.
+                self.call_site(c.span.start);
                 self.op(Op::Construct);
                 self.word(callee);
                 self.word(0);
@@ -3116,6 +3143,13 @@ fn emit_body_consuming<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>
     let eval_function = !script && (initializer || eval_owner.map_or(!arrow, |f| f.kind != crate::function_catalog::Kind::Script))
         || fields.enclosing.new_target;
     let eval_derived = constructor == 2 || arrow && eval_owner.is_some_and(|f| f.kind == crate::function_catalog::Kind::DerivedConstructor);
+    let site_anchor = scope_id.and_then(|id| fields.scopes.get(id.index()))
+        .and_then(|scope| fields.functions.get(scope.function as usize))
+        .map(|function| match (function.kind, function.class) {
+            (crate::function_catalog::Kind::BaseConstructor | crate::function_catalog::Kind::DerivedConstructor, Some(class)) =>
+                fields.classes.get(class as usize).map_or(function.start.byte, |class| class.start),
+            _ => function.start.byte,
+        });
     let mut emitter = Emitter {
         body: Body {
             deferred: None,
@@ -3126,6 +3160,7 @@ fn emit_body_consuming<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>
             source_end: span.end,
             regexps: Vec::new(),
             templates: Vec::new(),
+            call_sites: Vec::new(),
             class_sources: Vec::new(),
             // Detached native bodies currently lack the enclosing object-
             // environment and field-eval early-error witnesses. Keep those
@@ -3192,6 +3227,7 @@ fn emit_body_consuming<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>
         in_parameters: non_simple,
         with_bindings,
         function_scope_id: scope_id,
+        site_anchor,
         private_name,
         cached: !with_bindings && !dynamic.0 && cached_names(fields, scope_id),
         static_own: false,
@@ -3584,6 +3620,26 @@ pub(crate) fn owners(translator: &mut jawsm::WasmTranslator, stubs: &[jawsm::laz
     owners
 }
 
+/// Marks the call-site table a record's bytecode ends with, just before its
+/// scope keys: pairs of (pc offset in the record, byte offset of the call in
+/// the function's text), ascending by pc, then their count, then this word
+/// (src/stack_traces.rs reads it back from the scope keys' address).
+pub(crate) const CALL_SITES_MAGIC: u32 = 0x5354_4b31;
+
+fn call_sites_len(sites: &[(u32, u32)]) -> usize {
+    if sites.is_empty() { 0 } else { sites.len() * 8 + 8 }
+}
+
+pub(crate) fn append_call_sites(code: &mut Vec<u8>, sites: &[(u32, u32)]) {
+    if sites.is_empty() { return; }
+    for &(pc, at) in sites {
+        code.extend(pc.to_le_bytes());
+        code.extend(at.to_le_bytes());
+    }
+    code.extend((sites.len() as u32).to_le_bytes());
+    code.extend(CALL_SITES_MAGIC.to_le_bytes());
+}
+
 pub(crate) fn place(
     translator: &mut jawsm::WasmTranslator,
     stubs: &[jawsm::lazy::LazyStub],
@@ -3950,6 +4006,7 @@ fn place_inner<B: PlacementBody, P: PlacementStub>(translator: &mut jawsm::WasmT
         // All trailing layouts are known. Avoid geometric growth while
         // the symbolic body and final packed payload overlap.
         body.code.reserve_exact(final_code_len - body.code.len());
+        append_call_sites(&mut body.code, &body.call_sites);
         let scope_keys = at + body.code.len();
         body.code[24..28].copy_from_slice(&(scope_keys as u32).to_le_bytes());
         if relocatable { module.unit_data_relocations.push((at + 24, 0)); }

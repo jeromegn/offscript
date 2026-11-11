@@ -76,28 +76,56 @@ struct Entry {
     identity: (u64, u32),
     start: u32,
     fallback: Box<str>,
+    /// Eval or Function code, whose text leaves the registry with its units:
+    /// its lines are formed when captured.
+    transient: bool,
     /// The frame's line as UTF-16 (`\n    at name (location)`), formed by
     /// the first stack that shows it: errors made at one place share it.
     line: Option<Box<[u16]>>,
 }
 
 impl Entry {
+    /// The frame's line at `site` (a call's byte offset from the start of
+    /// the function's text, plus 1; 0 for none, which shows the start).
+    fn format(&self, site: u32) -> Box<[u16]> {
+        let located = crate::script_sources::locate(self.identity, self.start);
+        let position = match site {
+            0 => located.position,
+            site => crate::script_sources::position_after(self.identity, self.start, site - 1).or(located.position),
+        };
+        let mut location = located.script.as_deref().unwrap_or("<anonymous>").to_owned();
+        if let Some((line, column)) = position {
+            location.push_str(&format!(":{line}:{column}"));
+        }
+        let name = located.function.as_deref().or((!self.fallback.is_empty()).then_some(&*self.fallback));
+        let text = match name {
+            Some(name) => format!("\n    at {name} ({location})"),
+            None => format!("\n    at {location}"),
+        };
+        text.encode_utf16().collect()
+    }
+
     fn line(&mut self) -> &[u16] {
         if self.line.is_none() {
-            let located = crate::script_sources::locate(self.identity, self.start);
-            let mut location = located.script.as_deref().unwrap_or("<anonymous>").to_owned();
-            if let Some((line, column)) = located.position {
-                location.push_str(&format!(":{line}:{column}"));
-            }
-            let name = located.function.as_deref().or((!self.fallback.is_empty()).then_some(&*self.fallback));
-            let text = match name {
-                Some(name) => format!("\n    at {name} ({location})"),
-                None => format!("\n    at {location}"),
-            };
-            self.line = Some(text.encode_utf16().collect());
+            self.line = Some(self.format(0));
         }
         self.line.as_deref().unwrap_or_default()
     }
+}
+
+/// What a return address is, once learnt.
+#[derive(Clone, Copy)]
+struct Pc {
+    /// The entry of its function, `NOT_JAVASCRIPT` or `INTERPRETER`.
+    id: u32,
+    /// A hash of its Wasm function's name.
+    function: u32,
+    /// The call's site in that function (`Entry::format`).
+    site: u32,
+    /// The function Cranelift inlined at this call (or `NOT_JAVASCRIPT`) and
+    /// the call's site in it.
+    inlined: u32,
+    inlined_site: u32,
 }
 
 /// What a store knows about the frames it has seen
@@ -107,13 +135,16 @@ pub(crate) struct Frames {
     /// Return address to the entry of its function (or `NOT_JAVASCRIPT`, or
     /// `INTERPRETER`), a hash of its Wasm function's name, and the entry of
     /// the function Cranelift inlined there (or `NOT_JAVASCRIPT`).
-    pcs: Fast<usize, (u32, u32, u32)>,
+    pcs: Fast<usize, Pc>,
     /// Stacks seen: a hash of their return addresses and interpreted
     /// functions, the limit asked for and the function to skip, to the
     /// handle of their frames, or -1 for none.
     chains: Fast<(u64, u64, u64), i32>,
-    /// The frames behind each handle's index, innermost first.
-    lists: Vec<Box<[u32]>>,
+    /// The frames behind each handle's index, innermost first: an entry in
+    /// the low half and the call's site (`Entry::format`) in the high half.
+    lists: Vec<Box<[u64]>>,
+    /// Lines of frames at a call site, formed when first shown.
+    site_lines: Fast<u64, Box<[u16]>>,
     /// Changes whenever `lists` is dropped, so that an old handle is not taken
     /// for a new one.
     generation: u32,
@@ -126,6 +157,7 @@ pub(crate) struct Frames {
 /// the JavaScript name, for when the text is not known (empty for an
 /// anonymous function).
 fn parse_function_name(name: &str) -> Option<(usize, u32, &str)> {
+    let name = name.split_once('~').map_or(name, |(name, _)| name);
     let (head, tail) = name.rsplit_once('@')?;
     let (script, start) = tail.split_once('.')?;
     let head = crate::wasm_names::derived_base(head).unwrap_or(head);
@@ -135,6 +167,47 @@ fn parse_function_name(name: &str) -> Option<(usize, u32, &str)> {
     };
     let shown = if head == "function" { "" } else { head };
     Some((script.parse().ok()?, start.parse().ok()?, shown))
+}
+
+/// The text offset of the call at instruction offset `offset` in a located
+/// name's call sites (`wasm_names::locate_frames`: `~` and VLQ pairs of
+/// differences), plus 1, or 0.
+fn call_site(name: &str, offset: u32) -> u32 {
+    let Some((_, table)) = name.split_once('~') else { return 0 };
+    let mut digits = table.bytes();
+    let mut next = || -> Option<i64> {
+        let mut value = 0_u64;
+        let mut shift = 0;
+        loop {
+            let digit = match digits.next()? {
+                c @ b'A'..=b'Z' => c - b'A',
+                c @ b'a'..=b'z' => c - b'a' + 26,
+                c @ b'0'..=b'9' => c - b'0' + 52,
+                b'+' => 62,
+                b'/' => 63,
+                _ => return None,
+            };
+            value |= u64::from(digit & 31) << shift;
+            shift += 5;
+            if digit & 32 == 0 || shift > 60 {
+                break;
+            }
+        }
+        let magnitude = (value >> 1) as i64;
+        Some(if value & 1 != 0 { -magnitude } else { magnitude })
+    };
+    let (mut call, mut text) = (0_i64, 0_i64);
+    while let (Some(d_call), Some(d_text)) = (next(), next()) {
+        call += d_call;
+        text += d_text;
+        if call == i64::from(offset) {
+            return u32::try_from(text + 1).unwrap_or(0);
+        }
+        if call > i64::from(offset) {
+            break;
+        }
+    }
+    0
 }
 
 /// The identity of script `index` in a module's name
@@ -178,12 +251,14 @@ impl Frames {
             self.pcs.clear();
             self.entries.clear();
             self.by_function.clear();
+            self.site_lines.clear();
         }
         let id = self.entries.len() as u32;
-        let mut entry = Entry { identity, start, fallback: percent_decode(fallback).into_boxed_str(), line: None };
+        let transient = crate::script_sources::is_transient(identity);
+        let mut entry = Entry { identity, start, fallback: percent_decode(fallback).into_boxed_str(), transient, line: None };
         // Eval and Function text leaves the registry with its units: name
         // and place the frame while the text is there.
-        if crate::script_sources::is_transient(identity) {
+        if transient {
             entry.line();
         }
         self.entries.push(entry);
@@ -198,7 +273,7 @@ impl Frames {
     }
 
     /// Remember what a return address is.
-    fn learn(&mut self, pc: usize, frame: Option<FrameNames>) -> (u32, u32, u32) {
+    fn learn(&mut self, pc: usize, frame: Option<FrameNames>) -> Pc {
         let hash = frame.as_ref().map_or(0, |frame| {
             frame.function.bytes().fold(0x811c_9dc5_u32, |hash, byte| (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193))
         });
@@ -210,23 +285,43 @@ impl Frames {
                 })
                 .unwrap_or(NOT_JAVASCRIPT)
         };
-        let (id, inlined) = match &frame {
-            None => (NOT_JAVASCRIPT, NOT_JAVASCRIPT),
-            Some(frame) if frame.interpreter => (INTERPRETER, NOT_JAVASCRIPT),
+        let learnt = match &frame {
+            None => Pc { id: NOT_JAVASCRIPT, function: hash, site: 0, inlined: NOT_JAVASCRIPT, inlined_site: 0 },
+            Some(frame) if frame.interpreter => Pc { id: INTERPRETER, function: hash, site: 0, inlined: NOT_JAVASCRIPT, inlined_site: 0 },
             Some(frame) => {
-                let inlined = frame.inlined.as_deref().map_or(NOT_JAVASCRIPT, |name| located(frame.module.as_deref(), name));
-                (located(frame.module.as_deref(), &frame.function), inlined)
+                let (inlined, inlined_site) = frame.inlined.as_ref().map_or((NOT_JAVASCRIPT, 0), |(name, offset)| {
+                    (located(frame.module.as_deref(), name), call_site(name, *offset))
+                });
+                // Inside inlined code, the call is the inlined function's.
+                let site = if inlined == NOT_JAVASCRIPT { frame.offset.map_or(0, |offset| call_site(&frame.function, offset)) } else { 0 };
+                Pc { id: located(frame.module.as_deref(), &frame.function), function: hash, site, inlined, inlined_site }
             }
         };
         if self.pcs.len() >= MAX_PCS_KNOWN {
             self.pcs.clear();
         }
-        self.pcs.insert(pc, (id, hash, inlined));
-        (id, hash, inlined)
+        self.pcs.insert(pc, learnt);
+        learnt
+    }
+
+    /// The line of a frame (`lists`' item) at its call site.
+    fn frame_line(&mut self, item: u64) -> Option<&[u16]> {
+        let (id, site) = (item as u32, (item >> 32) as u32);
+        if site == 0 {
+            return Some(self.entries.get_mut(id as usize)?.line());
+        }
+        if !self.site_lines.contains_key(&item) {
+            let line = self.entries.get(id as usize)?.format(site);
+            if self.site_lines.len() >= MAX_ENTRIES {
+                self.site_lines.clear();
+            }
+            self.site_lines.insert(item, line);
+        }
+        self.site_lines.get(&item).map(|line| &**line)
     }
 
     /// A handle for a list of frames: a generation over the list's index.
-    fn handle(&mut self, list: Vec<u32>) -> i32 {
+    fn handle(&mut self, list: Vec<u64>) -> i32 {
         if self.lists.len() >= MAX_LISTS {
             self.drop_lists();
         }
@@ -247,7 +342,7 @@ impl Frames {
     }
 
     #[cfg(test)]
-    fn list(&self, handle: i32) -> Option<&[u32]> {
+    fn list(&self, handle: i32) -> Option<&[u64]> {
         self.list_index(handle).map(|index| &*self.lists[index])
     }
 }
@@ -261,25 +356,29 @@ fn frame_names<T>(caller: &Caller<'_, T>, pc: usize) -> Option<FrameNames> {
     let info = WasmBacktrace::frame_for_pc(caller, pc)?;
     let function = info.func_name()?;
     if function == "fs_tier0_loop" {
-        return Some(FrameNames { interpreter: true, module: None, function: String::new(), inlined: None });
+        return Some(FrameNames { interpreter: true, module: None, function: String::new(), offset: None, inlined: None });
     }
     Some(FrameNames {
         interpreter: false,
         module: info.module().name().map(str::to_owned),
         function: function.to_owned(),
+        offset: info.func_offset().and_then(|offset| u32::try_from(offset).ok()),
         // The call is in code Cranelift inlined from another function: that
         // function's frame comes first (one level: what the inlined function
         // itself inlined is not known).
-        inlined: info.inlined_function().and_then(|(_, name)| name.map(str::to_owned)),
+        inlined: info.inlined_function().and_then(|(_, name, offset)| name.map(|name| (name.to_owned(), offset))),
     })
 }
 
-/// What a return address's frame is, by name (`frame_names`).
+/// What a return address's frame is, by name (`frame_names`): its function's
+/// name and the call's offset in it, and the same for a function inlined at
+/// the call.
 struct FrameNames {
     interpreter: bool,
     module: Option<String>,
     function: String,
-    inlined: Option<String>,
+    offset: Option<u32>,
+    inlined: Option<(String, u32)>,
 }
 
 /// A source descriptor (jawsm::function_source): the start of the function's
@@ -294,6 +393,42 @@ fn read_descriptor(memory: &[u8], descriptor: u32) -> Option<((u64, u32), u32)> 
     let header = at.checked_sub(word(at + 8)? as usize)?;
     let hash = u64::from(word(header)?) | u64::from(word(header + 4)?) << 32;
     Some(((hash, word(header + 8)?), start))
+}
+
+/// The site of an interpreted activation's call (`Entry::format`): the pc
+/// of the call it is making, looked up in the call sites its record's
+/// bytecode ends with, just before the scope keys (`tier0::append_call_sites`:
+/// pairs of the pc's offset in the record and the call's byte offset in the
+/// function's text, their count, a magic word). 0 when there is none.
+fn interpreted_site(memory: &[u8], record: u32, pc: u32) -> u32 {
+    let word = |at: usize| -> Option<u32> {
+        Some(u32::from_le_bytes(memory.get(at..at.checked_add(4)?)?.try_into().ok()?))
+    };
+    let lookup = || -> Option<u32> {
+        let offset = pc.checked_sub(record).filter(|_| pc != 0)?;
+        let end = word(record as usize + 24)? as usize;
+        if word(end.checked_sub(4)?)? != crate::tier0::CALL_SITES_MAGIC {
+            return None;
+        }
+        let count = word(end - 8)? as usize;
+        let table = end.checked_sub(8 + count.checked_mul(8)?)?;
+        if table < record as usize + 36 {
+            return None;
+        }
+        // Ascending by pc: binary search.
+        let (mut low, mut high) = (0, count);
+        while low < high {
+            let middle = (low + high) / 2;
+            let at = table + middle * 8;
+            match word(at)?.cmp(&offset) {
+                std::cmp::Ordering::Less => low = middle + 1,
+                std::cmp::Ordering::Greater => high = middle,
+                std::cmp::Ordering::Equal => return word(at + 4)?.checked_add(1),
+            }
+        }
+        None
+    };
+    lookup().unwrap_or(0)
 }
 
 fn capture<T: crate::embedding::Host>(
@@ -326,14 +461,16 @@ fn capture<T: crate::embedding::Host>(
     });
     let pcs = &pcs[..walked];
 
-    // The interpreted functions, innermost first, and the function to skip.
+    // The interpreted activations, innermost first (descriptor, record and
+    // the pc of the call it is making, three words each), and the function
+    // to skip.
     let count = usize::try_from(count).unwrap_or(0).min(MAX_PCS);
-    let mut descriptors = [0_u32; 48];
+    let mut small_activations = [(0_u32, 0_u32, 0_u32); 16];
     let mut more = Vec::new();
-    let descriptors: &mut [u32] = if count <= descriptors.len() {
-        &mut descriptors[..count]
+    let activations: &mut [(u32, u32, u32)] = if count <= small_activations.len() {
+        &mut small_activations[..count]
     } else {
-        more.resize(count, 0);
+        more.resize(count, (0, 0, 0));
         &mut more
     };
     let memory = if count > 0 || skip != 0 {
@@ -344,9 +481,10 @@ fn capture<T: crate::embedding::Host>(
     if let Some(memory) = memory {
         let data = memory.data(&caller);
         let base = interpreted as u32 as usize;
-        for (index, descriptor) in descriptors.iter_mut().enumerate() {
-            let at = base + index * 4;
-            *descriptor = data.get(at..at + 4).map_or(0, |bytes| u32::from_le_bytes(bytes.try_into().unwrap()));
+        let word = |at: usize| data.get(at..at + 4).map_or(0, |bytes| u32::from_le_bytes(bytes.try_into().unwrap()));
+        for (index, activation) in activations.iter_mut().enumerate() {
+            let at = base + index * 12;
+            *activation = (word(at), word(at + 4), word(at + 8));
         }
     }
     let skip = (skip != 0)
@@ -358,8 +496,8 @@ fn capture<T: crate::embedding::Host>(
     for &pc in pcs {
         chain = (chain ^ pc as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(23);
     }
-    for &descriptor in descriptors.iter() {
-        chain = (chain ^ u64::from(descriptor)).wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(23);
+    for &(descriptor, _, pc) in activations.iter() {
+        chain = (chain ^ (u64::from(descriptor) | u64::from(pc) << 32)).wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(23);
     }
     let skipped = skip.map_or(0, |((hash, length), start)| {
         (hash ^ u64::from(length) << 32 ^ u64::from(start)).wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1
@@ -369,90 +507,92 @@ fn capture<T: crate::embedding::Host>(
         return Ok(handle);
     }
 
-    let mut list: Vec<u32> = Vec::with_capacity(limit);
+    let mut list: Vec<u64> = Vec::with_capacity(limit);
     // Every frame walked, for when the function to skip is not found:
     // Cranelift may have inlined it into its caller.
-    let mut all: Vec<u32> = Vec::new();
+    let mut all: Vec<u64> = Vec::new();
     let mut skipping = skip.is_some();
     let mut next_interpreted = 0;
     // The function and Wasm function of the frame just walked, if it was
     // native JavaScript: one call of an async function or a generator runs
     // in pieces that call one another, each its own Wasm function.
     let mut adjacent: Option<(u32, u32)> = None;
+    // Leave out frames up to and including the function to skip; stop at
+    // the limit.
+    let mut take = |item: u64, key: ((u64, u32), u32), list: &mut Vec<u64>| -> bool {
+        if skipping {
+            if all.len() < limit {
+                all.push(item);
+            }
+            if skip == Some(key) {
+                skipping = false;
+            }
+            return false;
+        }
+        list.push(item);
+        list.len() == limit
+    };
     for &pc in pcs {
         let known = caller.data().ferroscript().stacks.pcs.get(&pc).copied();
-        let id = match known {
-            Some(id) => id,
+        let learnt = match known {
+            Some(learnt) => learnt,
             None => {
                 let names = frame_names(&caller, pc);
                 caller.data_mut().ferroscript_mut().stacks.learn(pc, names)
             }
         };
-        let (id, function, inlined) = id;
         // A frame of a function inlined at this call, before the frame of
         // the function that holds the code.
-        if inlined != NOT_JAVASCRIPT && inlined != id {
-            let entry = &caller.data().ferroscript().stacks.entries[inlined as usize];
+        if learnt.inlined != NOT_JAVASCRIPT && learnt.inlined != learnt.id {
+            let entry = &caller.data().ferroscript().stacks.entries[learnt.inlined as usize];
             let key = (entry.identity, entry.start);
-            if skipping {
-                if all.len() < limit {
-                    all.push(inlined);
-                }
-                if skip == Some(key) {
-                    skipping = false;
-                }
-            } else {
-                list.push(inlined);
-                if list.len() == limit {
-                    break;
-                }
+            if take(u64::from(learnt.inlined) | u64::from(learnt.inlined_site) << 32, key, &mut list) {
+                break;
             }
         }
-        let (identity, start, id) = match id {
+        let (key, item) = match learnt.id {
             NOT_JAVASCRIPT => {
                 adjacent = None;
                 continue;
             }
             INTERPRETER => {
                 adjacent = None;
-                let Some(&descriptor) = descriptors.get(next_interpreted) else { break };
+                let Some(&(descriptor, record, call)) = activations.get(next_interpreted) else { break };
                 next_interpreted += 1;
                 // An activation of a function without a source descriptor.
                 if descriptor == 0 || descriptor == u32::MAX {
                     continue;
                 }
                 let Some(memory) = memory else { continue };
-                let Some((identity, start)) = read_descriptor(memory.data(&caller), descriptor) else { continue };
+                let data = memory.data(&caller);
+                let Some((identity, start)) = read_descriptor(data, descriptor) else { continue };
+                let site = interpreted_site(data, record, call);
                 let id = caller.data_mut().ferroscript_mut().stacks.entry(identity, start, "");
-                (identity, start, id)
+                ((identity, start), u64::from(id) | u64::from(site) << 32)
             }
             id => {
-                let same_call = adjacent.is_some_and(|(before, wasm)| before == id && wasm != function);
-                adjacent = Some((id, function));
+                let same_call = adjacent.is_some_and(|(before, wasm)| before == id && wasm != learnt.function);
+                adjacent = Some((id, learnt.function));
                 if same_call {
                     continue;
                 }
                 let entry = &caller.data().ferroscript().stacks.entries[id as usize];
-                (entry.identity, entry.start, id)
+                ((entry.identity, entry.start), u64::from(id) | u64::from(learnt.site) << 32)
             }
         };
-        if skipping {
-            if all.len() < limit {
-                all.push(id);
-            }
-            // Frames up to and including the function itself.
-            if skip == Some((identity, start)) {
-                skipping = false;
-            }
-            continue;
-        }
-        list.push(id);
-        if list.len() == limit {
+        if take(item, key, &mut list) {
             break;
         }
     }
+    drop(take);
     if skipping {
         list = all;
+    }
+    let stacks = &mut caller.data_mut().ferroscript_mut().stacks;
+    for &item in &list {
+        if item >> 32 != 0 && stacks.entries.get(item as u32 as usize).is_some_and(|entry| entry.transient) {
+            stacks.frame_line(item);
+        }
     }
     let stacks = &mut caller.data_mut().ferroscript_mut().stacks;
     let handle = if list.is_empty() { -1 } else { stacks.handle(list) };
@@ -482,10 +622,9 @@ fn format<T: crate::embedding::Host>(
     {
         let stacks = &mut caller.data_mut().ferroscript_mut().stacks;
         let Some(index) = stacks.list_index(handle) else { return Ok(0) };
-        let Frames { lists, entries, .. } = stacks;
-        for &id in lists[index].iter() {
-            let Some(entry) = entries.get_mut(id as usize) else { continue };
-            let line = entry.line();
+        let items = stacks.lists[index].clone();
+        for item in items.iter() {
+            let Some(line) = stacks.frame_line(*item) else { continue };
             if units.len() + line.len() > capacity {
                 break;
             }

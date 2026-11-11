@@ -3382,11 +3382,12 @@ fn emit_unit(
 
 /// Whether a released unit's data may be reclaimed (`dynamic::regions`):
 /// eval code and plain `Function` bodies that define no generator or async
-/// function. A suspended generator or async frame keeps positions in its
-/// unit's bytecode without its Function object, which the release census
-/// cannot see, so a unit that may make one keeps its data. The direct path
-/// asks its function catalog (`tier0::direct::may_suspend`); the unit
-/// pipeline, which has none at hand, asks the text (`reclaimable_request`).
+/// function, or (on the direct path) that do and mark their regions to wait
+/// for a census of suspended interpreter frames (`dynamic::regions`). A
+/// suspended activation keeps its function record's address, not its
+/// Function object. The direct path asks its function catalog
+/// (`tier0::direct::may_suspend`); the unit pipeline, which has none at
+/// hand, excludes them by text (`reclaimable_request`).
 fn reclaimable_kind(request: &DynamicRequest) -> bool {
     matches!(request.kind, DynamicKind::Function | DynamicKind::Eval | DynamicKind::DirectEval)
 }
@@ -3511,6 +3512,10 @@ pub struct DynamicRequest {
     pub names_key: (u64, u64),
     /// Where the unit's data will be placed.
     pub data_start: u32,
+    /// Where new strings go instead of among the unit's other data, so the
+    /// rest can be reclaimed (`dynamic::names_segment`); the direct path only.
+    #[serde(default)]
+    pub names_start: Option<u32>,
     /// The code tables' current length.
     pub table_length: usize,
 }
@@ -3942,7 +3947,8 @@ fn compile_direct_source(runtime: &Runtime, request: &DynamicRequest,
     // Decide before any source text is registered: a rejected eval keeps no
     // registry entry (a dropped hold would keep its text for the process).
     if !crate::tier0::direct::eval_eligible(&prepared, eval_code) { return Ok(None); }
-    let reclaimable = reclaimable_kind(request) && !relocatable && !crate::tier0::direct::may_suspend(&prepared);
+    let reclaimable = reclaimable_kind(request) && !relocatable;
+    let suspends = crate::tier0::direct::may_suspend(&prepared);
     // Direct setup only places data and fixed-ABI recipes. It does not inspect
     // runtime IR, types, globals, or function-name counters. Keep canonical
     // runtime names shared, without cloning the native compiler's whole view.
@@ -3962,6 +3968,7 @@ fn compile_direct_source(runtime: &Runtime, request: &DynamicRequest,
         translator.module.shared_data_offsets.insert(0, store_names(request.names_key, request_names));
     }
     translator.module.data_offset = start;
+    translator.module.name_segment = request.names_start.filter(|_| !relocatable).map(|at| at as usize);
     translator.module.stage_compact_packed_data();
     translator.module.unit_lazy_sites = Some(Vec::new());
     // Dependencies are drawn exclusively from the request's canonical names.
@@ -4024,7 +4031,7 @@ fn compile_direct_source(runtime: &Runtime, request: &DynamicRequest,
     }).unwrap_or_default();
     Ok(Some(CompiledLazyUnit { unit: DynamicUnit { wasm, data, names, sources },
         dependencies, lazy_program: Some(program), lazy_sites, eval_root: (request.kind != DynamicKind::Script).then_some(emitted.root),
-        reclaimable }))
+        reclaimable, suspends }))
 }
 
 /// The text a dynamic unit's functions report from `toString`: the source it
@@ -4469,7 +4476,7 @@ fn compile_dynamic_unit(
     // links like a direct-path unit: its data may be reclaimed after release.
     let reclaimable = eval_root.is_some() && matches!(request.kind, DynamicKind::Eval | DynamicKind::DirectEval)
         && !relocatable && reclaimable_request(request);
-    Ok(CompiledLazyUnit {unit:DynamicUnit {wasm,data,names,sources},dependencies,lazy_program,lazy_sites,eval_root,reclaimable})
+    Ok(CompiledLazyUnit {unit:DynamicUnit {wasm,data,names,sources},dependencies,lazy_program,lazy_sites,eval_root,reclaimable,suspends:false})
 }
 
 impl Runtime {
@@ -4506,6 +4513,9 @@ pub(crate) struct CompiledLazyUnit {
     /// Prepared by the direct oxc-to-data path as eval or Function code: its
     /// data may be reclaimed after release (`dynamic::regions`).
     pub reclaimable: bool,
+    /// It defines a generator or async function: its regions also wait for
+    /// no suspended interpreter frame to name a record inside them.
+    pub suspends: bool,
 }
 
 /// The text of the store's canonical name at `offset` (names are ordered by
@@ -4856,7 +4866,7 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
             Some(request.names[at].clone())
         }).collect()
     } else { Vec::new() };
-    Ok(CompiledLazyUnit { unit: DynamicUnit { wasm, data, names, sources: Vec::new() }, dependencies, lazy_program: None, lazy_sites: Vec::new(), eval_root: None, reclaimable: false })
+    Ok(CompiledLazyUnit { unit: DynamicUnit { wasm, data, names, sources: Vec::new() }, dependencies, lazy_program: None, lazy_sites: Vec::new(), eval_root: None, reclaimable: false, suspends: false })
 }
 
 /// The relocations of the encoded literal member keys in a unit's `data`

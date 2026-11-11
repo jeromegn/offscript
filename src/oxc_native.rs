@@ -265,6 +265,8 @@ pub(crate) fn translate(
             });
             let metadata = metadata(translator, source, catalog, root, Some(native), None, true, None);
             let previous_class_self = std::mem::replace(&mut translator.oxc_class_self, metadata.class_self);
+            // Call sites are offsets from the root's start (docs/error-stack.md).
+            translator.oxc_pending_anchor = catalog.functions.get(root).map(|function| function.start.byte);
             let name = translator.translate_oxc_body(
                 native,
                 jawsm::oxc::Environment {
