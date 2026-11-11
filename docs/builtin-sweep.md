@@ -159,3 +159,27 @@ except `toString`'s parenthesized name (an abbreviation, `EDT`, where node
 prints `Eastern Daylight Time`) and the clock rows. Date rows that format or
 parse are unchanged or slower by the zone work: `toString` 21,294 -> 28,858,
 `setMinutes` 10,915 -> 12,577, `new Date(y, m, d)` 15,315 -> 16,111.
+
+## Round 10 fixes (rows rerun on the round 10 branch)
+
+Instructions per operation. The before column is round 9's head (`29ec4ee3`
+code); node --jitless and QuickJS are from the 5779d5a9 sweep:
+
+| Row | Before | After | V8 jitless | QuickJS |
+| --- | ---: | ---: | ---: | ---: |
+| `array.sort-default/num8` | 49107 | 7106 | 2989 | 6255 |
+| `array.sort-default/obj8` | 111695 | 42378 | 7122 | 14378 |
+| `array.sort-default/str8` | 6312 | 6103 | 4542 | 4770 |
+| `array.sort-default/str100` | 217576 | 219706 | 101687 | 96344 |
+| `array.sort-comparator/num8` | 8069 | 8154 | 3930 | 11733 |
+| `array.sort-comparator/num100` | 152533 | 153445 | 150195 | 282876 |
+| `array.toSorted` | 61287 | 16189 | 4227 | 6047 |
+| `object.toString` | 2256 | 1295 | 407 | 1541 |
+| `typed.Int32Array.sort-64` | 89092 | 30548 | 2442 | 2883 |
+| `typed.Float64Array.sort-64` | 84545 | 26822 | 7362 | 4011 |
+| `typed.Int16Array.sort-64` | 100999 | 44028 | 3302 | 2614 |
+| `typed.BigInt64Array.sort-64` | 89026 | 22119 | 2784 | 2889 |
+
+The other typed-array kinds move the same way: 8-bit kinds 88k to 31k,
+Uint16 101k to 44k, Uint32 89k to 31k, Float32 88k to 29k. Every row's
+output digest matches node.

@@ -3159,6 +3159,23 @@ pub fn generate_module() -> WatModule {
                 tag = get_value_of_property(property, receiver);
             }
             if ref_test!(tag, String) || ref_test!(tag, StaticString) { builtin = tag; }
+            else {
+                // Without a string @@toStringTag the result is one of the
+                // builtin tags' literals.
+                let literal: StaticString = builtin as StaticString;
+                if literal.length == 6 {
+                    let first: i32 = memory::<u16>[literal.offset];
+                    if first == 79 { return new_static_string(data!("[object Object]"), 15); }
+                    if first == 78 { return new_static_string(data!("[object Number]"), 15); }
+                    if first == 83 { return new_static_string(data!("[object String]"), 15); }
+                    if first == 82 { return new_static_string(data!("[object RegExp]"), 15); }
+                }
+                if literal.length == 5 {
+                    if memory::<u16>[literal.offset] == 65 { return new_static_string(data!("[object Array]"), 14); }
+                    return new_static_string(data!("[object Error]"), 14);
+                }
+                if literal.length == 8 { return new_static_string(data!("[object Function]"), 17); }
+            }
 
             let tag_string: String = ToString(builtin);
             if tag_string.length > 2147483638 {
@@ -3970,6 +3987,84 @@ pub fn generate_module() -> WatModule {
             return order;
         }
 
+        // The default order as a comparator, for items that include objects
+        // or Symbols: SortCompare's ToString of both operands at each
+        // comparison. Array_sort passes it, never guest code.
+        fn Array_sort_default_order(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            let x: anyref = arguments[0];
+            let y: anyref = arguments[1];
+            let left_text: anyref = x;
+            if !is_string(x) { left_text = ToString(x); }
+            let right_text: anyref = y;
+            if !is_string(y) { right_text = ToString(y); }
+            return new_number(fs_text_compare(left_text, right_text) as f64);
+        }
+
+        // fs_array_merge_sort for Array_sort's keyed default order: items are
+        // [key, value] pairs, ordered by their string keys.
+        fn fs_pair_key(pair: anyref) -> anyref {
+            let entries: AnyrefArray = pair as AnyrefArray;
+            return entries[0];
+        }
+
+        fn fs_array_merge_sort_keyed(items: AnyrefArray, count: i32) -> AnyrefArray {
+            let begin: i32 = 0;
+            while begin < count {
+                let stop: i32 = begin + 8;
+                if stop > count { stop = count; }
+                let i: i32 = begin + 1;
+                while i < stop {
+                    let item: anyref = items[i];
+                    let item_key: anyref = fs_pair_key(item);
+                    let j: i32 = i;
+                    while j > begin && fs_text_compare(fs_pair_key(items[j - 1]), item_key) > 0 {
+                        items[j] = items[j - 1];
+                        j -= 1;
+                    }
+                    items[j] = item;
+                    i += 1;
+                }
+                begin = stop;
+            }
+            if count <= 8 { return items; }
+            let source: AnyrefArray = items;
+            let target: AnyrefArray = [null; count];
+            let width: i32 = 8;
+            while width < count {
+                let left: i32 = 0;
+                while left < count {
+                    let middle: i32 = left + width;
+                    if middle > count { middle = count; }
+                    let right_end: i32 = middle + width;
+                    if right_end > count { right_end = count; }
+                    let a: i32 = left;
+                    let b: i32 = middle;
+                    let out: i32 = left;
+                    while out < right_end {
+                        let take_left: i32 = 0;
+                        if a < middle {
+                            if b >= right_end { take_left = 1; }
+                            else if fs_text_compare(fs_pair_key(source[a]), fs_pair_key(source[b])) <= 0 { take_left = 1; }
+                        }
+                        if take_left {
+                            target[out] = source[a];
+                            a += 1;
+                        } else {
+                            target[out] = source[b];
+                            b += 1;
+                        }
+                        out += 1;
+                    }
+                    left = right_end;
+                }
+                let swap: AnyrefArray = source;
+                source = target;
+                target = swap;
+                width = width * 2;
+            }
+            return source;
+        }
+
         // Stable merge sort of items[0..count): runs of 8 are insertion-sorted in
         // place, then merged bottom-up between items and a scratch vector. Returns
         // whichever of the two holds the result.
@@ -4048,6 +4143,8 @@ pub fn generate_module() -> WatModule {
             let items: AnyrefArray = [null; length];
             let count: i32 = 0;
             let undefineds: i32 = 0;
+            let keyed: i32 = 0;
+            let converting: i32 = 0;
             let k: i32 = 0;
             while k < length {
                 let value: anyref = fs_array_cell(array, k);
@@ -4055,11 +4152,16 @@ pub fn generate_module() -> WatModule {
                     if ref_test!(value, null) {
                         undefineds += 1;
                     } else {
-                        // The default order converts with ToString, which can run
-                        // user code for anything but a string: those take the
-                        // complete algorithm, before any conversion.
+                        // The default order converts with ToString. Numbers,
+                        // booleans, null and BigInts convert without user code:
+                        // those sort by their strings, converted once. Objects
+                        // and Symbols convert at each comparison.
                         if ref_test!(comparator, null) && !is_string(value) {
-                            return fs_array_generic(scope, this, arguments);
+                            if ref_test!(value, Number) || ref_test!(value, i31ref) || ref_test!(value, BigInt) {
+                                keyed = 1;
+                            } else {
+                                converting = 1;
+                            }
                         }
                         items[count] = value;
                         count += 1;
@@ -4067,7 +4169,31 @@ pub fn generate_module() -> WatModule {
                 }
                 k += 1;
             }
-            let sorted: AnyrefArray = fs_array_merge_sort(items, count, comparator);
+            let sorted: AnyrefArray = items;
+            if converting {
+                let default_order: Function = new_function(global_scope as Scope, Array_sort_default_order, null);
+                sorted = fs_array_merge_sort(items, count, default_order);
+            } else if keyed {
+                let pairs: AnyrefArray = [null; count];
+                let p: i32 = 0;
+                while p < count {
+                    let pair: AnyrefArray = [null; 2];
+                    let item_value: anyref = items[p];
+                    pair[1] = item_value;
+                    if is_string(item_value) { pair[0] = item_value; } else { pair[0] = ToString(item_value); }
+                    pairs[p] = pair;
+                    p += 1;
+                }
+                let ordered: AnyrefArray = fs_array_merge_sort_keyed(pairs, count);
+                p = 0;
+                while p < count {
+                    let ordered_pair: AnyrefArray = ordered[p] as AnyrefArray;
+                    sorted[p] = ordered_pair[1];
+                    p += 1;
+                }
+            } else {
+                sorted = fs_array_merge_sort(items, count, comparator);
+            }
             let written: i32 = count + undefineds;
             if array.length == length && fs_array_plain_storage(array) && fs_array_dense_range(array, 0, length) {
                 if !ref_test!(array.numbers, null) {
@@ -13832,6 +13958,113 @@ pub fn generate_module() -> WatModule {
             }
             return src;
         }
+        // The default numeric order of a typed array's elements (-0 before
+        // +0, NaN last), written to `target`: each value's bits become a key
+        // whose signed order is that order, the keys are sorted, and the
+        // values written back in place. Returns 0, having done nothing, for
+        // buffers that are shared or detached. No code runs during the sort.
+        fn fs_typedarray_sort_numbers(source: Uint8ArrayRecord, length: i32, target: Uint8ArrayRecord) -> i32 {
+            let kind: i32 = target.length_tracking & 2046;
+            if !ref_test!(source.buffer.value, ArrayBufferRecord) || !ref_test!(target.buffer.value, ArrayBufferRecord) { return 0; }
+            let source_record: ArrayBufferRecord = fs_arraybuffer_record(source.buffer);
+            let target_record: ArrayBufferRecord = fs_arraybuffer_record(target.buffer);
+            if source_record.detached != 0 || target_record.detached != 0 { return 0; }
+            let keys: I64Array = [0 as i64; length];
+            let low_bits: i64 = 9223372036854775807 as i64;
+            let i: i32 = 0;
+            if (kind & 768) != 0 {
+                // BigInt64 keys are the bits; BigUint64 keys flip the top bit.
+                let flip: i64 = 0 as i64;
+                if (kind & 2) == 0 { flip = low_bits ^ (-1 as i64); }
+                let source_storage: anyref = fs_view_storage(source, source_record);
+                while i < length {
+                    keys[i] = fs_storage_load(source_storage, source.byte_offset + i * 8, 8) ^ flip;
+                    i += 1;
+                }
+                let sorted_bits: I64Array = fs_i64_merge_sort(keys, length);
+                let target_storage: anyref = fs_view_storage(target, target_record);
+                let k: i32 = 0;
+                while k < length {
+                    fs_typedarray_write_bigint_bits(target_storage, target.byte_offset + k * 8, sorted_bits[k] ^ flip);
+                    k += 1;
+                }
+                return 1;
+            }
+            while i < length {
+                let value: f64 = fs_typedarray_get_f64(source, i as f64);
+                let bits: i64 = f64_to_bits!(value);
+                if value != value { bits = 9221120237041090560 as i64; }
+                if bits < (0 as i64) { bits = bits ^ low_bits; }
+                keys[i] = bits;
+                i += 1;
+            }
+            let sorted: I64Array = fs_i64_merge_sort(keys, length);
+            let storage: anyref = fs_view_storage(target, target_record);
+            let size: i32 = fs_uint8array_element_size(target);
+            let j: i32 = 0;
+            while j < length {
+                let key: i64 = sorted[j];
+                if key < (0 as i64) { key = key ^ low_bits; }
+                fs_typedarray_write_number(storage, target.byte_offset + j * size, kind, f64_from_bits!(key));
+                j += 1;
+            }
+            return 1;
+        }
+
+        // Ascending order of keys[0..count): runs of 8 insertion-sorted,
+        // then merged bottom-up. Returns the array holding the result.
+        fn fs_i64_merge_sort(keys: I64Array, count: i32) -> I64Array {
+            let begin: i32 = 0;
+            while begin < count {
+                let stop: i32 = begin + 8;
+                if stop > count { stop = count; }
+                let i: i32 = begin + 1;
+                while i < stop {
+                    let item: i64 = keys[i];
+                    let j: i32 = i;
+                    while j > begin && keys[j - 1] > item {
+                        keys[j] = keys[j - 1];
+                        j -= 1;
+                    }
+                    keys[j] = item;
+                    i += 1;
+                }
+                begin = stop;
+            }
+            if count <= 8 { return keys; }
+            let source: I64Array = keys;
+            let target: I64Array = [0 as i64; count];
+            let width: i32 = 8;
+            while width < count {
+                let left: i32 = 0;
+                while left < count {
+                    let middle: i32 = left + width;
+                    if middle > count { middle = count; }
+                    let right_end: i32 = middle + width;
+                    if right_end > count { right_end = count; }
+                    let a: i32 = left;
+                    let b: i32 = middle;
+                    let out: i32 = left;
+                    while out < right_end {
+                        if a < middle && (b >= right_end || source[a] <= source[b]) {
+                            target[out] = source[a];
+                            a += 1;
+                        } else {
+                            target[out] = source[b];
+                            b += 1;
+                        }
+                        out += 1;
+                    }
+                    left = right_end;
+                }
+                let swap: I64Array = source;
+                source = target;
+                target = swap;
+                width = width * 2;
+            }
+            return source;
+        }
+
         fn TypedArray_sort(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             // The comparator is checked before ValidateTypedArray.
@@ -13843,6 +14076,9 @@ pub fn generate_module() -> WatModule {
             let length: i32 = fs_uint8array_length(view);
             if length < 0 { length = fs_typedarray_shared_length(view); }
             if length < 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray is out of bounds"))); }
+            if ref_test!(comparefn, null) {
+                if fs_typedarray_sort_numbers(view, length, view) { return this; }
+            }
             let sorted: JSArgs = fs_typedarray_sorted_values(view, length, comparefn);
             let j: i32 = 0;
             while j < length {
@@ -13867,6 +14103,9 @@ pub fn generate_module() -> WatModule {
             let byte_length: i32 = fs_typedarray_byte_length(length, fs_uint8array_element_size(source));
             let result: anyref = fs_uint8array_wrap(fs_typedarray_new_buffer(byte_length, kind), 0, byte_length, kind, fs_typedarray_prototype_for_kind(kind));
             let target: Uint8ArrayRecord = fs_uint8array_record(result);
+            if ref_test!(comparefn, null) {
+                if fs_typedarray_sort_numbers(source, length, target) { return result; }
+            }
             let sorted: JSArgs = fs_typedarray_sorted_values(source, length, comparefn);
             let j: i32 = 0;
             while j < length {
@@ -38427,6 +38666,20 @@ pub fn generate_module() -> WatModule {
                     }
                     return x_length - y_length;
                 }
+            } else if ref_test!(x, StaticString) && ref_test!(y, StaticString) {
+                // Both literals, UTF-16 in linear memory: the same text when
+                // they share their data.
+                let lx: i32 = (x as StaticString).offset;
+                let ly: i32 = (y as StaticString).offset;
+                if lx != ly {
+                    while i < stop {
+                        let lcx: i32 = memory::<u16>[lx + i * 2];
+                        let lcy: i32 = memory::<u16>[ly + i * 2];
+                        if lcx != lcy { return lcx - lcy; }
+                        i += 1;
+                    }
+                }
+                return x_length - y_length;
             }
             while i < stop {
                 let ux: i32 = fs_regex_string_code(x, i);
