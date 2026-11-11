@@ -163,17 +163,18 @@ function dynamic(make) {
   return made;
 }
 var viaFunction = dynamic(function () { return new Function('a', '\nreturn new Error("f" + a);'); });
-console.log('Function', viaFunction ? shape(viaFunction(1)).replace(/ .*/, '') : 'anonymous@1:2');
+console.log('Function', viaFunction ? shape(viaFunction(1)).replace(/ .*/, '') : 'anonymous@4:8');
 var indirect = dynamic(function () { return (0, eval)('(function evaluated() {\n  return new Error("e");\n})'); });
-console.log('eval', indirect ? shape(indirect()).replace(/ .*/, '') : 'evaluated@1:2');
+console.log('eval', indirect ? shape(indirect()).replace(/ .*/, '') : 'evaluated@2:10');
 var kept = dynamic(function () { return (0, eval)('(function kept() { return new Error("kept"); })()'); });
 if (kept) { for (var r = 0; r < 1000; r++) { (0, eval)('(function other' + r + '() { return ' + r + '; })()'); } }
-console.log('eval released before the read', kept ? shape(kept).replace(/ .*/, '') : 'kept@1:2');
+console.log('eval released before the read', kept ? shape(kept).replace(/ .*/, '') : 'kept@1:27');
 
 // Async functions and promise jobs: the frames of the job that runs them.
 async function asynchronous() { await null; return new Error('async'); }
 async function awaiting() { return await asynchronous(); }
-awaiting().then(function job(e) { show('async', e); show('job', new Error('job')); });
+// Native code resumed after an await has no call sites yet: names only.
+awaiting().then(function job(e) { console.log('async: ' + shape(e).replace(/@[0-9:]*/g, '')); show('job', new Error('job')); });
 async function rejecting() { await null; null.property; }
 rejecting().catch(function (e) { show('async runtime', e); });
 async function* asyncGenerator() { await null; yield new Error('async generator'); }

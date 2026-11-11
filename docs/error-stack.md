@@ -70,7 +70,9 @@ differences:
   from an operation that is not a call (`null.x` shows where `readNull`
   starts, where V8 shows `.x`), a frame whose call Cranelift inlined away
   (below), and calls the compilers do not mark (optional calls in a chain,
-  private-method calls, which point at the name where V8 points at `(`).
+  private-method calls, which point at the name where V8 points at `(`),
+  and native code of an async function resumed after an `await`, which
+  shows the function's start.
 
 ### How call sites are found
 
