@@ -4703,8 +4703,8 @@ pub fn generate_module() -> WatModule {
         // zone is read once per store; JAWSM.setLocalTimeZone (tests)
         // empties the cache.
         fn fs_date_host_offset(time: f64) -> f64 { return 0.0; }
-        fn fs_date_host_period_start(time: f64) -> f64 { return -1.0 / 0.0; }
-        fn fs_date_host_period_end(time: f64) -> f64 { return 1.0 / 0.0; }
+        fn fs_date_host_period_start(time: f64) -> f64 { return time - 1000000000000000000.0; }
+        fn fs_date_host_period_end(time: f64) -> f64 { return time + 1000000000000000000.0; }
         fn fs_date_host_abbreviation(time: f64) -> i64 { return 0 as i64; }
         static mut fs_date_period_starts: F64Array = [];
         static mut fs_date_period_ends: F64Array = [];
