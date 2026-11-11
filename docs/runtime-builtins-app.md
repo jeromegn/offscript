@@ -1311,3 +1311,27 @@ V8's 2–3k. Most of that is the merge over i64 GC arrays plus a per-element
 generic load and store. An eight-object default sort (42k) is dominated by
 `ToString` of a plain object (ToPrimitive's `@@toPrimitive` miss, the
 `toString` lookup and call).
+
+## Round 11: array copies
+
+- `with`, `toSpliced` and `flat` are native for Arrays. They are wrapped with
+  `JAWSM.ArrayNativeMethod` where each one is actually installed:
+  `with` in src/ecmascript/array_copying.js, `flat` in src/iterables.js.
+  These definitions replace the ones in vendor/jawsm/prepend.js.
+  - `with` and `toSpliced` copy an Array whose indices are its dense cells,
+    when its storage is plain. A hole reads as undefined. The result keeps
+    unboxed numbers when the source has them, has no holes, and every new
+    value is a Number.
+  - `flat` takes an absent or Number depth and the default species. It runs
+    FlattenIntoArray natively, with the full lookup for array-likes and
+    proxies reached by IsArray.
+- `Array.from` and spread of a Set or Map iterator over keys or values read
+  the table's live entries in place after the first cursor step. The empty
+  `Array.from` result starts with cell storage, so its numbers are not boxed
+  first.
+
+What remains on these rows is fixed cost per call. The arguments vector
+(`fs_scalar_fallback`) is built because native builtins have no scalar body.
+`fs_array_species_is_default` looks up `constructor` and `@@species` on
+every call. For a Set source, `Array.from` also has to look up `@@iterator`
+and `next` and create the iterator object.

@@ -53,7 +53,7 @@ pub fn generate_module() -> WatModule {
         // stack of the calling program, innermost first, and returns a handle
         // for up to `limit` of its JavaScript frames, or -1 when there are
         // none. Each frame of the interpreter loop takes the next of the
-        // `count` source descriptor addresses at `interpreted` (0: a function
+        // `count` source descriptor addresses at `interpreted` (0 or -1: a function
         // without one). With a nonzero `skip` (a source descriptor), the
         // frames up to and including the last call of that function are left
         // out, unless it is not on the stack (it may have been inlined into
@@ -4506,6 +4506,191 @@ pub fn generate_module() -> WatModule {
             return fs_array_generic(scope, this, arguments);
         }
 
+        // Get of `array`'s elements [from, from + count) into `result` at `at`.
+        // `array` is copyable (fs_array_copyable), so a hole reads undefined.
+        // `result`'s storage holds numbers only when `array` has numbers and
+        // no holes (`holes` is 0).
+        fn fs_array_copy_range(result: Array, at: i32, array: Array, from: i32, count: i32, holes: i32) {
+            if count <= 0 { return; }
+            if !ref_test!(result.numbers, null) {
+                array_copy(F64Array, F64Array, result.numbers, at, array.numbers, from, count);
+                return;
+            }
+            if ref_test!(array.numbers, null) && !holes {
+                array_copy(AnyrefArray, AnyrefArray, result.array, at, array.array, from, count);
+                return;
+            }
+            let cells: AnyrefArray = result.array;
+            let k: i32 = 0;
+            while k < count {
+                let element: anyref = fs_array_cell(array, from + k);
+                if is_empty(element) { element = null; }
+                cells[at + k] = element;
+                k += 1;
+            }
+        }
+
+        // An Array whose every index is its dense cells alone, with plain
+        // storage, so Get of each index runs no code and a hole reads
+        // undefined.
+        fn fs_array_copyable(this: anyref) -> i32 {
+            if !ref_test!(this, Array) { return 0; }
+            let array: Array = this as Array;
+            return fs_array_plain_storage(array) && fs_array_dense_range(array, 0, array.length);
+        }
+
+        // Array.prototype.with of an Array without holes and a Number index:
+        // ArrayCreate(len), whose elements no code observes while they are
+        // stored.
+        fn Array_with(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let index: anyref = first_argument_or_null(arguments);
+            if !fs_array_copyable(this) || !fs_array_plain_number_argument(index) {
+                return fs_array_generic(scope, this, arguments);
+            }
+            let array: Array = this as Array;
+            let length: i32 = array.length;
+            let relative: f64 = 0.0;
+            if ref_test!(index, Number) { relative = (index as Number).value; }
+            if relative != relative { relative = 0.0; }
+            relative = trunc!(relative);
+            if relative < 0.0 { relative = relative + (length as f64); }
+            if relative < 0.0 || relative >= (length as f64) {
+                throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid index")));
+            }
+            let actual: i32 = relative as i32;
+            let value: anyref = second_argument_or_null(arguments);
+            let holes: i32 = !fs_array_populated_range(array, 0, length);
+            if !ref_test!(array.numbers, null) && ref_test!(value, Number) && !holes {
+                let numeric: Array = fs_create_number_array(length);
+                fs_array_copy_range(numeric, 0, array, 0, length, 0);
+                let numbers: Nullable<F64Array> = numeric.numbers;
+                numbers[actual] = fs_number_cell((value as Number).value);
+                return numeric;
+            }
+            let result: Array = create_array(length);
+            fs_array_copy_range(result, 0, array, 0, length, holes);
+            let cells: AnyrefArray = result.array;
+            cells[actual] = value;
+            return result;
+        }
+
+        // Array.prototype.toSpliced of an Array without holes and Number (or
+        // absent) bounds.
+        fn Array_toSpliced(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let start: anyref = first_argument_or_null(arguments);
+            let skip: anyref = second_argument_or_null(arguments);
+            if !fs_array_copyable(this) || !fs_array_plain_number_argument(start) || !fs_array_plain_number_argument(skip) {
+                return fs_array_generic(scope, this, arguments);
+            }
+            let array: Array = this as Array;
+            let length: i32 = array.length;
+            let argument_count: i32 = len!(arguments);
+            let actual_start: i32 = fs_array_relative_index(start, length, 0);
+            let deleted: i32 = 0;
+            if argument_count == 1 { deleted = length - actual_start; }
+            if argument_count > 1 {
+                let wanted: f64 = 0.0;
+                if ref_test!(skip, Number) { wanted = (skip as Number).value; }
+                if wanted != wanted { wanted = 0.0; }
+                wanted = trunc!(wanted);
+                if wanted < 0.0 { wanted = 0.0; }
+                if wanted > ((length - actual_start) as f64) { wanted = (length - actual_start) as f64; }
+                deleted = wanted as i32;
+            }
+            let inserted: i32 = 0;
+            if argument_count > 2 { inserted = argument_count - 2; }
+            if inserted > 2147483647 - length {
+                return fs_array_generic(scope, this, arguments);
+            }
+            let result_length: i32 = length + inserted - deleted;
+            let holes: i32 = !fs_array_populated_range(array, 0, length);
+            let numeric: i32 = !ref_test!(array.numbers, null) && !holes;
+            let n: i32 = 0;
+            while n < inserted && numeric {
+                if !ref_test!(arguments[n + 2], Number) { numeric = 0; }
+                n += 1;
+            }
+            let result: Array = create_array(0);
+            if numeric { result = fs_create_number_array(result_length); } else { result = create_array(result_length); }
+            fs_array_copy_range(result, 0, array, 0, actual_start, holes);
+            let item: i32 = 0;
+            while item < inserted {
+                let inserted_value: anyref = arguments[item + 2];
+                if numeric {
+                    let numbers: Nullable<F64Array> = result.numbers;
+                    numbers[actual_start + item] = fs_number_cell((inserted_value as Number).value);
+                } else {
+                    let cells: AnyrefArray = result.array;
+                    cells[actual_start + item] = inserted_value;
+                }
+                item += 1;
+            }
+            fs_array_copy_range(result, actual_start + inserted, array, actual_start + deleted, length - actual_start - deleted, holes);
+            return result;
+        }
+
+        // Array.prototype.flat of an Array with the default species and an
+        // absent or Number depth: FlattenIntoArray into a fresh intrinsic
+        // Array, which no code sees before it is returned.
+        fn Array_flat(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let depth_argument: anyref = first_argument_or_null(arguments);
+            if !ref_test!(this, Array) || !fs_array_plain_number_argument(depth_argument) || !fs_array_species_is_default(this) {
+                return fs_array_generic(scope, this, arguments);
+            }
+            let depth: f64 = 1.0;
+            if ref_test!(depth_argument, Number) {
+                depth = (depth_argument as Number).value;
+                if depth != depth { depth = 0.0; }
+                depth = trunc!(depth);
+            }
+            let result: Array = create_array(0);
+            fs_array_flatten_depth(result, 0, this, depth);
+            return result;
+        }
+
+        // FlattenIntoArray without a mapper: appends the present elements of
+        // `source`, an array by IsArray, to `result` from index `target`,
+        // flattening arrays among them while `depth` is positive. Returns the
+        // next index.
+        fn fs_array_flatten_depth(result: Array, target: i32, source: anyref, depth: f64) -> i32 {
+            if ref_test!(source, Array) {
+                let inner: Array = source as Array;
+                let inner_length: i32 = inner.length;
+                let j: i32 = 0;
+                while j < inner_length {
+                    let element: anyref = fs_array_present_element(inner, j);
+                    if !is_empty(element) {
+                        target = fs_array_flatten_element(result, target, element, depth);
+                    }
+                    j += 1;
+                }
+                return target;
+            }
+            let source_length: f64 = LengthOfArrayLike(source).value;
+            let index: f64 = 0.0;
+            while index < source_length {
+                let key: String = NumberToString(new_number(index), 10);
+                if fs_has_property_key(source, key) {
+                    target = fs_array_flatten_element(result, target, fs_reflect_get(source, key, source), depth);
+                }
+                index += 1.0;
+            }
+            return target;
+        }
+
+        fn fs_array_flatten_element(result: Array, target: i32, element: anyref, depth: f64) -> i32 {
+            if depth > 0.0 {
+                if fs_is_array_for_tag(element) {
+                    return fs_array_flatten_depth(result, target, element, depth - 1.0);
+                }
+            }
+            fs_create_array_data_property(result, target, element);
+            return target + 1;
+        }
+
         // Array.prototype methods with a dense-storage path: the native method for
         // `kind`, which calls `generic`, the complete algorithm, for everything else.
         fn JAWSM_ArrayNativeMethod(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
@@ -4533,6 +4718,9 @@ pub fn generate_module() -> WatModule {
             if kind == 19 { return fs_named_builtin(new_function(closure, Array_concat, null), data!("concat"), 1); }
             if kind == 20 { return fs_named_builtin(new_function(closure, Array_reverse, null), data!("reverse"), 0); }
             if kind == 21 { return fs_named_builtin(new_function(closure, Array_fill, null), data!("fill"), 1); }
+            if kind == 22 { return fs_named_builtin(new_function(closure, Array_with, null), data!("with"), 2); }
+            if kind == 23 { return fs_named_builtin(new_function(closure, Array_toSpliced, null), data!("toSpliced"), 2); }
+            if kind == 24 { return fs_named_builtin(new_function(closure, Array_flat, null), data!("flat"), 0); }
             return fs_named_builtin(new_function(closure, Array_sort, null), data!("sort"), 1);
         }
 
@@ -5039,6 +5227,12 @@ pub fn generate_module() -> WatModule {
             let target: Array = result as Array;
             if target.length != 0 || !ref_test!(target.properties, null) { return 0; }
             if fs_spread_array_bulk(target, iterator, next_method) { return 1; }
+            // Collection values are cells: start the empty result with cell
+            // storage rather than boxing its numbers on the first store.
+            if !ref_test!(target.numbers, null) {
+                target.numbers = null;
+                target.array = fs_empty_array_elements;
+            }
             return fs_spread_collection_bulk(target, iterator, next_method);
         }
 
@@ -5174,10 +5368,6 @@ pub fn generate_module() -> WatModule {
                 if !ref_test!(next_method, Function) {
                     throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Iterator next is not callable")));
                 }
-                // The intrinsic %Array% without a mapper: CreateDataProperty
-                // on a fresh Array and the final length are unobservable, so
-                // an intrinsic Array, Map or Set iterator's values go in as a
-                // spread's do (no code runs between their steps).
                 // The intrinsic %Array% without a mapper: CreateDataProperty
                 // on a fresh Array and the final length are unobservable, so
                 // an intrinsic Array, Map or Set iterator's values go in as a
@@ -9467,6 +9657,29 @@ pub fn generate_module() -> WatModule {
             if bound <= 2147483647 - start {
                 array_set_length(target, start + bound);
                 let cells: AnyrefArray = fs_array_cells(target);
+                if (record.kind & 3) != 2 {
+                    // Keys or values: after the first step the cursor's table
+                    // is current, so its live entries are read in place; the
+                    // record then ends as fs_collection_cursor_next leaves it.
+                    let table: CollectionTable = record.table as CollectionTable;
+                    let entries: AnyrefArray = table.entries;
+                    let stride: i32 = 2 - (table.flags & 1);
+                    let offset: i32 = 0;
+                    if (record.kind & 3) == 1 { offset = stride - 1; }
+                    let used: i32 = table.used;
+                    let slot: i32 = position;
+                    while slot < used && count < bound {
+                        let entry: anyref = entries[slot * stride];
+                        if !is_empty(entry) {
+                            cells[start + count] = entries[slot * stride + offset];
+                            count += 1;
+                        }
+                        slot += 1;
+                    }
+                    record.table = null;
+                    if count < bound { array_set_length(target, start + count); }
+                    return 1;
+                }
                 while position >= 0 && count < bound {
                     cells[start + count] = fs_collection_step_value(record, position);
                     count += 1;

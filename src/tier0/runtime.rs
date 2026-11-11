@@ -221,7 +221,8 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
     // Stack traces (docs/error-stack.md): a side array in linear memory,
     // indexed by a window's end, holds the window's size and the source
     // descriptor of the function an activation of the interpreter loop runs
-    // (0 for other windows): two plain stores a push, nothing at a pop. A
+    // (-1 for one without a descriptor, 0 for other windows): two plain
+    // stores a push, nothing at a pop. A
     // live window's entry is never overwritten, since every window above it
     // ends higher (no window is empty: placement gives every function at
     // least one register). It is allocated with the first table growth, for
@@ -1416,6 +1417,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
          local.get $record i32.load offset=20 i32.const 8 i32.shr_u i32.const 3 i32.and i32.const 2 i32.eq
          if local.get $meta call $is_new_target call $fs_async_start local.set $promise end
          global.get $fs_tier0_entries i32.const 1 i32.add global.set $fs_tier0_entries
+         i32.const -1 local.set $descriptor
          local.get $function ref.test (ref $Function)
          if
            local.get $function ref.cast (ref $Function) struct.get $Function $strict i32.const 16 i32.and

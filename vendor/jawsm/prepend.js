@@ -893,7 +893,7 @@
   // https://tc39.es/ecma262/#sec-array.prototype.toSpliced
   Object.defineProperty(Array.prototype, "toSpliced", {
     writable: true, configurable: true,
-    value: ({ toSpliced(start, deleteCount) {
+    value: nativeArrayMethod(23, ({ toSpliced(start, deleteCount) {
       'use strict';
       var O = toObject(this);
       var len = lengthOfArrayLike(O);
@@ -927,7 +927,7 @@
         k++;
       }
       return A;
-    } }).toSpliced
+    } }).toSpliced)
   });
 
 

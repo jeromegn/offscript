@@ -845,7 +845,7 @@ var __fsArrayFlat = ({ flat(depth) {
 }}).flat;
 __fsFlatDefineProperty(__fsArrayFlat, 'name', { value: 'flat', configurable: true });
 __fsFlatDefineProperty(__fsArrayFlat, 'length', { value: 0, configurable: true });
-__fsFlatDefineProperty(__fsFlatArrayPrototype, 'flat', { value: __fsArrayFlat, writable: true, enumerable: false, configurable: true });
+__fsFlatDefineProperty(__fsFlatArrayPrototype, 'flat', { value: JAWSM.ArrayNativeMethod(24, __fsArrayFlat), writable: true, enumerable: false, configurable: true });
 
 // The complete flatMap, which the installed native method (Array_flatMap in
 // vendor/jawsm/src/wasm.rs) calls for anything but an Array with the default

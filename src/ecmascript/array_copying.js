@@ -30,5 +30,7 @@
     return result;
   }}).withImpl;
   defineProperty(withMethod, 'name', {value: 'with', configurable: true});
-  defineProperty(arrayPrototype, 'with', {value: withMethod, writable: true, configurable: true});
+  // Array_with (vendor/jawsm/src/wasm.rs) copies an Array without holes
+  // directly and calls withMethod for everything else.
+  defineProperty(arrayPrototype, 'with', {value: JAWSM.ArrayNativeMethod(22, withMethod), writable: true, configurable: true});
 }());
