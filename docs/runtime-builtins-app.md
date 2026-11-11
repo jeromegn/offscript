@@ -1545,3 +1545,34 @@ code-table load and an indirect call) is also compiler-generated.
   byte array per key, for 64 shapes by id (`fs_json_key_chunks`). It
   appends them with one array copy instead of converting the name and
   escaping it unit by unit.
+
+## Round 17: picks from the 3d24e3c6 sweep
+
+- The Date time setters (setHours, setMinutes, setSeconds, setMilliseconds
+  and their UTC forms) are built-ins (`fs_date_set_time`).
+  - They read the time value, then convert each given argument in order,
+    then return NaN for an invalid date. Otherwise they compute MakeTime from
+    the given fields and the current ones, then MakeDate, UTC (for the local
+    forms) and TimeClip, and store the result.
+  - The prelude versions used `arguments.length`, which builds an arguments
+    object, and JS field arithmetic.
+- JSON.stringify:
+  - It writes int32 numbers with i32 digit arithmetic straight into the
+    output.
+  - It keeps the intrinsic prototypes' toJSON check across calls while the
+    watch epoch is unchanged. Object.prototype, Array.prototype and
+    Function.prototype are watched, so adding or deleting a key on one of
+    them, or changing a prototype, recomputes it.
+- `fs_date_local_offset` no longer queries the zone for times far outside
+  the time value range: the host's zone lookup panicked on such times, which
+  field arithmetic produces (`setHours(1e20)`), and TimeClip rejects the
+  result anyway.
+- Tried and not kept:
+  - An own-data hit in `fs_read_named_property_miss` for non-plain receivers
+    (Error objects): Error.message-read went from 332 to 197, but map.size
+    and Error.stack-read rose by about 50 each, and map.size is the more
+    common read.
+  - Shared boxes for small string lengths: a cache probe costs more than
+    allocating a Number.
+  - A getter shortcut in the miss path's dictionary-holder branch: map.size
+    became slower.
