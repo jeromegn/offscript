@@ -1184,6 +1184,40 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
          else i32.const 0 end
          if local.get $scope local.get $function_scope local.get $pc local.get $acc call $fs_tier0_write_slot
          else local.get $function_scope struct.get $Scope $entries local.get $index local.get $acc array.set $EntriesArray end"));
+    // Field runs (src/tier0.rs field_run_begin).
+    crate::ecmascript::raw(
+        module,
+        "fs_tier0_field_run",
+        &[("$this", T::Anyref), ("$cell", T::I32), ("$first", T::I32), ("$count", T::I32)],
+        Some(T::I32),
+        &[("$values", T::ref_null("$PropertyValuesArray")), ("$i", T::I32)],
+        "local.get $count array.new_default $PropertyValuesArray local.set $values
+         block $done loop $fill
+           local.get $i local.get $count i32.ge_u br_if $done
+           local.get $values local.get $i local.get $first local.get $i i32.add table.get $fs_tier0_registers
+           array.set $PropertyValuesArray
+           local.get $i i32.const 1 i32.add local.set $i br $fill
+         end end
+         local.get $this local.get $cell local.get $values ref.as_non_null call $fs_field_cache_install",
+    );
+    // The state word, inline: recorded runs go on to their values; others
+    // go to the stores, saving `this`'s shape first for the record.
+    handlers.push("local.get $pc i32.load offset=9 local.tee $index i32.const 1 i32.ne
+         if
+           local.get $index i32.eqz
+           if local.get $base local.get $pc i32.load16_u offset=13 i32.add local.get $this call $fs_ctor_shape table.set $fs_tier0_registers end
+           local.get $pc i32.load offset=1 local.set $pc br $dispatch
+         end".into());
+    handlers.push("local.get $this local.get $record local.get $pc i32.load offset=5 i32.add
+         local.get $base local.get $pc i32.load16_u offset=9 i32.add local.get $pc i32.load8_u offset=11
+         call $fs_tier0_field_run
+         if local.get $pc i32.load offset=1 local.set $pc br $dispatch end".into());
+    handlers.push("local.get $record local.get $pc i32.load offset=1 i32.add local.tee $index i32.load offset=4 i32.eqz
+         if
+           local.get $this local.get $index
+           local.get $base local.get $pc i32.load16_u offset=5 i32.add table.get $fs_tier0_registers
+           local.get $pc i32.load8_u offset=7 call $fs_field_cache_record
+         end".into());
     let lengths = [
         1, 1, 1, 1, 1, 9, 3, 3, 1, 5, 7, 5 + crate::lookups::SITE_BYTES, 8, 3, 3, 3, 3, 3, 3, 1, 5, 5, 5, 5, 3, 3, 3, 3, 3, 3,
         3, 3, 3, 3, 3, 3, 3, 1, 1, 1, 1, 1, 5, 1, 1, 1, 9, 5, 5, 7, 5, 3, 7, 3, 7, 5, 3, 1, 7, 3,
@@ -1201,6 +1235,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         9, 9, 10,
         9, 9,
         9, 9,
+        15, 12, 8,
     ];
     debug_assert_eq!(lengths.len(), handlers.len());
     // Call sites (docs/error-stack.md): a call or construction records its

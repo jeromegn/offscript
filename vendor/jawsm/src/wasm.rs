@@ -43078,6 +43078,66 @@ pub fn generate_module() -> WatModule {
             if first == 0 { return 0; }
             return FS_MAP_WATCHED | first;
         }
+
+        // The interpreter's field runs (src/tier0.rs field_run_begin) keep
+        // the same cache as a unit's globals in one of these, numbered in a
+        // word of the run's bytecode (0 until the run first executes, then
+        // the index + 1); the next word is the state, which the interpreter
+        // reads inline (0 to record, 1 recorded, -1 given up).
+        struct FieldRunCache {
+            initial: mut Nullable<PropertyShape>,
+            final_shape: mut Nullable<PropertyShape>,
+            prototype: mut i32,
+            epoch: mut i32,
+            misses: mut i32,
+        }
+        static mut fs_field_caches: Nullable<AnyrefArray> = null;
+        static mut fs_field_cache_count: i32 = 0;
+
+        fn fs_field_cache(cell: i32) -> FieldRunCache {
+            let index: i32 = memory::<i32>[cell];
+            if index > 0 {
+                let existing: AnyrefArray = fs_field_caches as AnyrefArray;
+                return existing[index - 1] as FieldRunCache;
+            }
+            if ref_test!(fs_field_caches, null) { fs_field_caches = [null; 16]; }
+            let caches: AnyrefArray = fs_field_caches as AnyrefArray;
+            if fs_field_cache_count == len!(caches) {
+                let grown: AnyrefArray = [null; fs_field_cache_count * 2];
+                array_copy(AnyrefArray, AnyrefArray, grown, 0, caches, 0, fs_field_cache_count);
+                fs_field_caches = grown;
+                caches = grown;
+            }
+            let cache: FieldRunCache = FieldRunCache { initial: null, final_shape: null, prototype: 0, epoch: 0, misses: 0 };
+            caches[fs_field_cache_count] = cache;
+            fs_field_cache_count += 1;
+            memory::<i32>[cell] = fs_field_cache_count;
+            return cache;
+        }
+
+        // fs_ctor_install with the run's cache; sixteen misses give up.
+        fn fs_field_cache_install(target: anyref, cell: i32, values: PropertyValuesArray) -> i32 {
+            let cache: FieldRunCache = fs_field_cache(cell);
+            if fs_ctor_install(target, cache.initial, cache.final_shape, cache.prototype, cache.epoch, values) { return 1; }
+            cache.misses = cache.misses + 1;
+            if cache.misses > 16 { memory::<i32>[cell + 4] = -1; }
+            return 0;
+        }
+
+        // After the run's stores, the first time: record the cache, or give up.
+        fn fs_field_cache_record(target: anyref, cell: i32, before: anyref, count: i32) {
+            if memory::<i32>[cell + 4] != 0 { return; }
+            let cache: FieldRunCache = fs_field_cache(cell);
+            let initial: Nullable<PropertyShape> = null;
+            if ref_test!(before, PropertyShape) { initial = before as PropertyShape; }
+            let word: i32 = fs_ctor_proof(target, initial, count);
+            if word == 0 { memory::<i32>[cell + 4] = -1; return; }
+            cache.initial = initial;
+            cache.final_shape = fs_ctor_shape(target);
+            cache.prototype = word;
+            cache.epoch = fs_watch_epoch;
+            memory::<i32>[cell + 4] = 1;
+        }
     };
     add_decimal_table(&mut module);
     module

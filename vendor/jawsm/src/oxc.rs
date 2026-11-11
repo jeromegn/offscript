@@ -5506,7 +5506,7 @@ pub(super) fn initialize_island_bindings(cursor: &mut tarnik_ast::cursor::Instru
 /// than `__proto__`, and values that are parameters, literals, or `||`, `&&`,
 /// `??` and `?:` of those, so that no code runs between the stores. A run
 /// after other statements needs two stores. (0, 0) when there is none.
-fn field_run(statements: &[Statement<'_>], params: &FormalParameters<'_>) -> (usize, usize) {
+pub fn field_run(statements: &[Statement<'_>], params: &FormalParameters<'_>) -> (usize, usize) {
     let parameters: Vec<&str> = params.items.iter().filter_map(|item| match &item.pattern {
         BindingPattern::BindingIdentifier(id) => Some(id.name.as_str()),
         _ => None,
