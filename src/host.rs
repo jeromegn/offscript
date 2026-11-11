@@ -469,6 +469,9 @@ pub fn run_page(external: &[&str], order: &[PageScript<'_>], options: RunOptions
                 PageScript::External(index) => match entries.get(*index).cloned().flatten() {
                     Some(Ok(entry)) => {
                         linked.call(&mut store, Some(entry))?;
+                        // A script whose mapped data lost its file pages ran
+                        // on zeros: the store is poisoned (placed_data).
+                        crate::placed_data::runtime_intact(&mut store, &runtime).map_err(|error| wasmtime::format_err!("{error:#}"))?;
                     }
                     Some(Err(error)) => {
                         failures += 1;
@@ -483,6 +486,7 @@ pub fn run_page(external: &[&str], order: &[PageScript<'_>], options: RunOptions
         }
         crate::load_timings::mark("scripts");
         page.get_typed_func::<(), i32>(&mut store, crate::units::PAGE_FINISH)?.call(&mut store, ())?;
+        crate::placed_data::runtime_intact(&mut store, &runtime).map_err(|error| wasmtime::format_err!("{error:#}"))?;
         crate::load_timings::mark("event loop");
         crate::timings::gc_report(&store);
         crate::timings::runtime_names_report(&mut store, &runtime);
@@ -666,6 +670,7 @@ fn run_module_preloaded(
                 crate::load_timings::mark(&format!("page {}", page + 1));
             }
             let code = result?;
+            crate::placed_data::runtime_intact(&mut store, &runtime).map_err(|error| wasmtime::format_err!("{error:#}"))?;
             // No guest code runs on this store after its page has finished,
             // so tier-up work still pending (an open coalescing window or a
             // compile in flight) is dropped with the store, not compiled.

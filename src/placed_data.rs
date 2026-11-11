@@ -108,6 +108,14 @@ pub fn intact(store: impl wasmtime::AsContextMut, memory: wasmtime::Memory) -> R
     Ok(())
 }
 
+/// `intact` for the runtime instance's memory, if it exports one.
+pub fn runtime_intact(mut store: impl wasmtime::AsContextMut, runtime: &wasmtime::Instance) -> Result<()> {
+    match runtime.get_memory(&mut store, "memory") {
+        Some(memory) => intact(store, memory),
+        None => Ok(()),
+    }
+}
+
 fn read_exact_at(file: &std::fs::File, mut buffer: &mut [u8], mut offset: u64) -> Result<()> {
     while !buffer.is_empty() {
         match rustix::io::pread(file, &mut *buffer, offset) {
