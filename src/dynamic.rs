@@ -2232,8 +2232,12 @@ fn compile<T: crate::embedding::Host>(
     // reclaimed even when some of them become canonical. Then the rest may
     // go below the last canonical name, unless the unit pipeline (likely for
     // a direct eval) places its strings among it (`place_and_link` retries).
-    if reclaimable_kind && matches!(kind, DynamicKind::Eval | DynamicKind::DirectEval | DynamicKind::Function) {
-        let bound = 4 * (request.body.len() + request.parameters.len()) + 64;
+    // Strings take at most twice their source text's bytes (UTF-16) plus
+    // alignment; a unit that overflows is placed again with them inline.
+    // Sources over about 8 KB keep their strings inline: on octane-code-load
+    // a segment per large unit reclaimed 13 MiB but cost 1% of instructions.
+    let bound = 2 * (request.body.len() + request.parameters.len()) + 64;
+    if reclaimable_kind && bound <= NAMES_SEGMENT && matches!(kind, DynamicKind::Eval | DynamicKind::DirectEval | DynamicKind::Function) {
         request.names_start = Some(reserve_names(caller, runtime, memory, bound)?);
     }
     let below_floor = request.names_start.is_some() && kind != DynamicKind::DirectEval;
@@ -2250,6 +2254,9 @@ fn reclaim_enabled() -> bool {
     *ENABLED.get_or_init(|| std::env::var_os("FERROSCRIPT_EVAL_RECLAIM").is_none_or(|value| value != "0"))
 }
 
+/// Bytes of a names segment, and the most an eval unit may reserve in one.
+const NAMES_SEGMENT: usize = 16 << 10;
+
 /// The start of at least `bound` bytes of the names segment: the rest of
 /// the current one, or a fresh one at the arena top. Canonical names must be
 /// registered in increasing offset order; a segment is used only while it
@@ -2261,7 +2268,7 @@ fn reserve_names<T: crate::embedding::Host>(
     // Names placed elsewhere since (inline in a unit, a first-call body, the
     // runtime) may lie above the segment: it is then behind them.
     if (end - cursor) as usize >= bound && cursor >= name_floor(caller, runtime, memory)? { return Ok(cursor); }
-    let size = regions::align(bound.max(16 << 10));
+    let size = regions::align(bound.max(NAMES_SEGMENT));
     let floor = name_floor(caller, runtime, memory)?;
     let reused = caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().regions.take(size as usize, floor);
     let start = match reused {
@@ -2366,6 +2373,8 @@ fn place_and_link<T: crate::embedding::Host>(
             if overflow || inline && request.data_start < name_floor(caller, runtime, memory)? {
                 for source in unit.unit.sources.drain(..) { source.release(); }
                 restore_arena(caller, runtime)?;
+                let stats = &mut caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().regions.stats;
+                if overflow { stats.segment_overflows += 1; } else { stats.inline_retries += 1; }
                 request.names_start = None;
                 continue;
             }
@@ -2791,12 +2800,12 @@ pub(crate) fn retention_report<T: crate::embedding::Host>(store: &mut wasmtime::
     let s = r.stats;
     let line = format!("[timings] dynamic retention direct_units={} direct_bytes={} direct_name_bytes={} unit_units={} unit_bytes={} unit_name_bytes={} \
         body_regions={} body_bytes={} body_name_bytes={} reclaimable_bytes={} reclaimed_bytes={} pending_bytes={} pending_regions={} free_bytes={} free_regions={} \
-        reused_regions={} top_returns={} censuses={} released_units={} releasable={} linked={} namespaces={} tracked_namespaces={} lazy_ids={} directory_capacity={} expression_entries={} expression_bytes={} segment_bytes={}",
+        reused_regions={} top_returns={} censuses={} released_units={} releasable={} linked={} namespaces={} tracked_namespaces={} lazy_ids={} directory_capacity={} expression_entries={} expression_bytes={} segment_bytes={} segment_overflows={} inline_retries={}",
         s.direct_units, s.direct_bytes, s.direct_name_bytes, s.unit_units, s.unit_bytes, s.unit_name_bytes,
         s.body_regions, s.body_bytes, s.body_name_bytes, s.reclaimable_bytes, s.reclaimed_bytes, r.pending_bytes(), r.pending_regions(), r.free_bytes(), r.free_regions(),
         s.reused_regions, s.top_returns, s.censuses, state.released, state.releasable.len(), state.linked.len(), state.lazy_scripts.len(), r.tracked_namespaces(),
         state.lazy_next, state.tier0_capacity,
-        state.expressions.as_ref().map_or(0, |cache| cache.entries.len()), state.expressions.as_ref().map_or(0, |cache| cache.bytes), s.segment_bytes);
+        state.expressions.as_ref().map_or(0, |cache| cache.entries.len()), state.expressions.as_ref().map_or(0, |cache| cache.bytes), s.segment_bytes, s.segment_overflows, s.inline_retries);
     let arena = arena_bounds(store, runtime).map_or(String::new(), |(start, end)| format!(" arena_start={start} arena_end={end}"));
     let table = runtime.get_table(&mut *store, "table/fs_tier0_constants").map_or(0, |table| table.size(&*store));
     eprintln!("{line}{arena} tier0_constants={table}");

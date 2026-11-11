@@ -77,6 +77,8 @@ pub(super) struct Stats {
     pub(super) top_returns: u64,
     pub(super) censuses: u64,
     pub(super) segment_bytes: u64,
+    pub(super) segment_overflows: u64,
+    pub(super) inline_retries: u64,
 }
 
 /// Pending text-holding bytes that start a census: a walk of the GC heap's
