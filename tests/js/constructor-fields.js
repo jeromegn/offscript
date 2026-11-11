@@ -85,3 +85,19 @@ var c2 = new Color(3, 4, 5);
 console.log(keys(c2), c2.green, Object.prototype.hasOwnProperty.call(c2, 'green'));
 function Mid(a, b) { var t = a + 1; log.length = 0; this.a = t; this.b = b; this.c = a; }
 console.log(keys(new Mid(1, 2)), keys(new Mid(3, 4)), keys(new Mid(5, 6)));
+// Many prototypes through one run: misses give the cache up, results stay.
+function M(a, b) { this.a = a; this.b = b; }
+var shapes = [];
+for (var v = 0; v < 24; v++) {
+  function Proto() {}
+  Proto.prototype['p' + v] = v;
+  var made = v % 2 ? new M(v, -v) : Reflect.construct(M, [v, -v], Proto);
+  shapes.push(keys(made));
+}
+console.log(shapes.slice(0, 3).join(' '), shapes.slice(-2).join(' '));
+// A method whose run overwrites existing fields.
+function Counter() { this.n = 0; this.m = 0; }
+Counter.prototype.reset = function (n) { this.n = n; this.m = n; };
+var counter = new Counter();
+for (var c = 0; c < 5; c++) counter.reset(c);
+console.log(keys(counter));
