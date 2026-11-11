@@ -1519,9 +1519,12 @@ fn site_paths(module: &mut WatModule, inline_own: bool) -> Result<()> {
             ("$holder", reference("$Object")), ("$held_shape", reference("$PropertyShape")),
             ("$property", nullable("$Property")), ("$compact_value", WasmType::Anyref),
         ] { f.add_local_exact(name, ty); }
+        // The holder cache first: sites that read through it pay nothing
+        // for the missing-name fragment, which runs only when it fails.
+        let holder = inherited.replace("br_if $miss", "br_if $holder_miss").replace("br $miss", "br $holder_miss").replace("br_on_null $miss", "br_on_null $holder_miss");
         f.add_instruction(W::Identifier(format!("local.get $object local.set $target
 local.get $object local.set $map
-(block $miss {dictionary} {own_hint} {direct_holder} {lacking} {inherited})
+(block $miss {dictionary} {own_hint} {direct_holder} (block $holder_miss {holder}) {lacking})
 local.get $object local.get $name local.get $site return_call $fs_read_named_property_miss")));
         module.add_function(f);
     }
@@ -1755,6 +1758,15 @@ local.get $object local.get $name local.get $site return_call $fs_read_named_pro
                        struct.get $Property $key local.get $name i32.ne br_if $array_miss
                        local.get $property struct.get $Property $flags i32.const 24 i32.and br_if $array_miss
                        local.get $property struct.get $Property $value return)
+                     ;; Functions (`f.apply`, `X.prototype`, class statics)
+                     ;; before the string mark test.
+                     (block $not_function
+                       (block $function_first (result (ref $Function))
+                         local.get $target
+                         br_on_cast $function_first anyref (ref $Function)
+                         drop br $not_function)
+                       local.get $name local.get $site
+                       return_call $fs_read_function_at)
                      ;; The cell's -3 mark proves this name is neither
                      ;; length nor an index: a primitive string has no own
                      ;; property to shadow its direct prototype's entry.
@@ -1780,15 +1792,9 @@ local.get $object local.get $name local.get $site return_call $fs_read_named_pro
                        struct.get $Property $key local.get $name i32.ne br_if $string_miss
                        local.get $property struct.get $Property $flags i32.const 24 i32.and br_if $string_miss
                        local.get $property struct.get $Property $value return)
-                     ;; Functions, Arrays and other primitives.
-                     (block $function_case (result (ref $Function))
-                       local.get $target
-                       br_on_cast $function_case anyref (ref $Function)
-                       drop
-                       local.get $target local.get $name local.get $site
-                       return_call $fs_read_primitive_holder_at)
-                     local.get $name local.get $site
-                     return_call $fs_read_function_at",
+                     ;; Arrays and other primitives.
+                     local.get $target local.get $name local.get $site
+                     return_call $fs_read_primitive_holder_at",
             compact_string = compact_string_holder("$string_miss"),
             compact_array = compact_string_holder("$array_miss").replace("$string_dictionary", "$array_dictionary"),
         )));

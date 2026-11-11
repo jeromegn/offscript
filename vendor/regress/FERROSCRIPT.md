@@ -77,3 +77,17 @@ program (docs/regexp-engine.md). Local changes:
   with a `Units` outside a lookbehind (`emit::guard_alternatives`). Any other
   unit at the position goes to the secondary branch without a backtrack
   entry; acorn's keyword test `/^(?:break|case|...)$/` costs 34% less.
+- The backtrack stack has a limit (`set_backtrack_limit`, in bytes; none by
+  default here, 32 MiB in the engine) and grows with `try_reserve_exact`.
+  When it cannot grow, `grow_bt` drops its entries and leaves one
+  `Exhausted` at the bottom, so backtracking stops at once, and marks the
+  overflow (a static flag);
+  `exec_into` sees it after the attempt and `Regex::exec_utf16_with`
+  returns None (an overflow) rather than a match, with the scratch emptied
+  for the next execution.
+- `Regex::exec_utf16_all` runs a global `replace`/`match` loop or
+  `split`'s loop inside the engine with the executor set up once, writing
+  each match's offsets to the next stride of a buffer. `exec_into` takes a
+  `BATCH` const parameter so that the single and batched entries each get
+  their own inlined copy; `with_scratch`, `into_scratch` and `may_start_at`
+  are always inlined.

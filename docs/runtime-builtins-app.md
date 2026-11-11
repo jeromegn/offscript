@@ -1114,3 +1114,165 @@ MB at `b531db91`), not retained data.
   constructors there are entries maps; its cost is the chain walk.
 - `===` on computed strings stays 343 against 146.
 - for-in key lists (babel-parser 5.4%).
+
+## Round 8: what round 6 left (from `907178f0`)
+
+Everything below: user-space instructions, native unless stated,
+`907178f0` against `31ceb42b` (the round's last code commit), one cache
+directory per workload and binary, per-operation rows with the survey's
+micro-loops (body minus its own baseline body, N minus 0). RegExp code is
+another lane's this round and was not touched.
+
+### Re-ranked at 907178f0
+
+| Operation | Ferroscript | V8 jitless | QuickJS | Where |
+| --- | ---: | ---: | ---: | --- |
+| `s += String.fromCharCode(c)` | 858 | 322 | 1,284 | pdfjs, postcss (string building) |
+| `s += 'abcd'` / `s += 'a'` | 519 / 460 | 155 / 151 | 979 / 621 | same |
+| `a + b`, two literals / two heap strings | 754 / 810 | 191 / 199 | 514 / 514 | same |
+| `parts.push('ab')` then `join` per 64 | 675 | 457 | 933 | |
+| `f.apply(null, args)` / `fwd.apply(this, arguments)` | 939 / 1,220 | 457 / 910 | 1,186 / 3,418 | raytrace 12%, prettier 4% |
+| rest parameters `r(i, 2, 3)` | 607 | 502 | 1,369 | |
+| `new V2(i, 2, 3)` (three fields) | 1,126 | 648 | 3,092 | raytrace 12% |
+| `objs[i & 7].type` (8 shapes) | 301 | 84 | 82 | terser about 4%, prettier 1.6%, pdfjs 0.2% (self time of the polymorphic read helpers) |
+| computed `t === 'Identifier'` | 343 | 145 | 173 | |
+
+### Changes
+
+| Commit | Operation | Before | After | V8 jitless | QuickJS |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `5075f56c` read paths reordered | zoo-raytrace | 8.234 G | 8.213 G | | |
+| | `o.nope` through a 4-deep chain | 175 | 182 | 85 | 245 |
+| | `a.push(i); a.pop()` | 758 | 758 | 495 | 1,323 |
+| `31ceb42b` short appends into an owner | `s += 'a'` | 460 | 362 | 151 | 621 |
+| | `s += 'a'`, strings up to 64 Ki units | 456 | 355 | 272 | 901 |
+| | `s += 'abcd'` | 519 | 442 | 155 | 979 |
+| | `s += String.fromCharCode(c)` | 858 | 707 | 322 | 1,284 |
+| | `a + b`, two literals | 754 | 762 | 191 | 514 |
+| | `a + b`, owner `a` and a 5-unit `b` | 810 | 893 | 199 | 514 |
+
+- **Read paths (`5075f56c`)**: round 6's missing-name fragment ran before
+  the holder cache in `fs_read_other_shape_at`, and the Array block before
+  the Function test in `fs_read_method_nonobject`. The holder cache now runs
+  first, and Function receivers are tested right after the Array mark. Six
+  orders were measured (raytrace 8.197-8.235 G, terser 8.606-8.704 G,
+  prettier 13.845-14.036 G); this one is the only one that leaves every
+  measured workload at or below `907178f0`: zoo-raytrace -0.26%,
+  tooling-prettier -0.25%, octane-pdfjs -0.21%, terser, source-map and
+  postcss within +0.03%. A missing read pays 7 instructions more (the
+  holder cache's failing test). The remaining cost in front of Function
+  reads is the Array mark test (three instructions).
+- **Appends (`31ceb42b`)**: a string that owns spare one-byte capacity and
+  appends a literal or flat one-byte piece of 1 to 4 units writes it in
+  place in `fs_string_append_short` and passes ownership on, without
+  `fs_string_concat`'s length dispatch, kind scans, capacity helper and
+  copy helper. A loop of single-character appends was already amortized
+  linear (owners grow by 50%, 25% from 64 Ki units, and pass their spare
+  capacity to the next result; ropes are built only for non-append shapes
+  and flatten on first read), so each step allocates one String and no
+  array. The cost: an owner followed by a piece that does not qualify
+  (longer than four units) pays the helper's failing tests, +83 for an
+  owner `a` and a 5-unit `b`; app-functional +0.11% with unchanged
+  collection counts.
+
+### Workloads
+
+| Workload | 907178f0 | 31ceb42b | Change |
+| --- | ---: | ---: | ---: |
+| tooling-prettier | 13.880 | 13.842 | -0.28% |
+| tooling-terser | 8.605 | 8.599 | -0.07% |
+| tooling-uglify | 5.063 | 5.054 | -0.17% |
+| tooling-source-map | 10.657 | 10.628 | -0.27% |
+| tooling-postcss | 9.803 | 9.813 | +0.10% |
+| octane-pdfjs | 14.765 | 14.250 | -3.48% |
+| tooling-marked | 1.269 | 1.269 | +0.03% |
+| zoo-raytrace | 8.234 | 8.213 | -0.26% |
+| zoo-richards | 7.831 | 7.831 | 0.00% |
+| zoo-deltablue | 10.158 | 10.150 | -0.08% |
+| app-objects | 10.369 | 10.367 | -0.02% |
+| app-vdom | 9.302 | 9.286 | -0.17% |
+| app-templating | 10.216 | 10.229 | +0.12% |
+| app-text | 8.390 | 8.372 | -0.21% |
+| app-functional | 13.052 | 13.067 | +0.11% |
+| app-json | 18.591 | 18.568 | -0.12% |
+| app-mapset | 9.004 | 9.004 | 0.00% |
+| app-classes | 10.586 | 10.594 | +0.07% |
+
+Interpreter only: octane-pdfjs 36.866 -> 36.383 G (-1.3%), zoo-raytrace
+29.284 -> 29.284 G, app-text 15.611 -> 15.592 G. Collections: app-mapset
+14 full and 55 minor, app-functional 14 and 200, before and after. Sizes:
+script runtime `.cwasm` 12,256,432 -> 12,260,792 bytes (+0.04%); a
+whole-module `print(1)` 1,008,546 -> 1,009,150 Wasm bytes (+0.06%). Peak
+RssAnon (fresh copies of both binaries, two runs): octane-pdfjs 23,480 /
+23,472 -> 23,468 / 23,468 KiB, app-text 9,288 / 9,284 -> 9,288 / 9,296
+KiB, tooling-prettier 22,016 / 22,004 -> 22,072 / 22,084 KiB.
+
+### A short-string representation: sized proposal
+
+Today a flat heap string is two GC objects: a `String` struct (`data`,
+`info`, `length`, plus `length_box` and `hash` in the shipping build: a
+28-byte object, 32 with alignment) and its `StringBytes` or `StringChars`
+array (12-byte header plus the units, rounded to 8). A 10-unit one-byte
+string is 32 + 24 = 56 bytes in two allocations. Keeping a short string's
+units inside the object (one array type whose first eight bytes hold the
+info, ASCII and hash words) would make it one allocation of 12 + 8 + 10 =
+30 -> 32 bytes.
+
+What each operation allocates today, and what it would save:
+
+| Operation | Allocations now | With inline units | Saved per operation |
+| --- | --- | --- | --- |
+| `a + b` (short result) | String + array | one object | one allocation, about 40 instructions of the ~80 two allocations cost (round 4), and ~24 bytes |
+| number to string, template, `join` of short results | String + array | one object | same |
+| `s.slice` / `substring` | one String viewing the source array | one object and a copy of the units | none: views would have to stay a separate form, or copy (worse for long sources) |
+| `s += ch` on an owner | one String (the array has spare capacity) | an owner needs spare capacity, so a separate form | none |
+| `charAt`, `str[i]`, `fromCharCode` (< 256) | none (shared pool) | none | none |
+
+So the gain is about 40 of `a + b`'s 754-893 instructions (5%), and
+about 24 bytes per live short concatenation result. The cost: a third
+representation that every reader of string units must test (one more
+type test, a few instructions, in each of the runtime's string paths, of
+which there are several hundred), views and owners kept as they are, and
+the shipping config's `String` field additions (src/string_lengths.rs),
+JSON, RegExp subject transfer, the interner and constant pools moved to
+the new layout. Literals (`StaticString` in unit data) would not change,
+so the eval census's view of literal data would not either. This round's
+measurements say the contained costs are elsewhere: `a + b`'s profile is
+`fs_string_write` (33%, of which the `array.copy` libcall above four
+units is about 9%), `fs_string_concat`'s own dispatch (22%) and the
+operator's frontend (`add`, `fs_concat_string_values`, 13%); the second
+allocation is a minority. Not recommended now.
+
+### What did not help
+
+- **Reading `apply`'s array elements in place** in
+  `fs_apply_get_index` (the scalar-argument pass's apply dispatch calls
+  it per element): `f.apply(null, [1, 2, 3])` 928 -> 913. Not kept;
+  `fwd.apply(this, arguments)` goes through `fs_forward_apply` and the
+  explicit-protocol call (`fs_call_scalar_explicit` 19%, `fs_call_explicit`
+  14%, `get_arguments_element` 14%).
+- **Checking the piece first** in `fs_string_append_short`, or gating its
+  call on the piece's length: the appends lost 14-40 instructions of their
+  gain, and the owner-plus-long-piece case gained 10-50; octane-pdfjs
+  -2.8% instead of -3.5%.
+
+### What remains
+
+- `a + b` 762 / 191 and the owner-plus-long-piece case (893); `array.copy`
+  for pieces of more than four units goes through a libcall.
+- `f.apply`: arguments are read one call per element
+  (`fs_apply_get_index`) and the forwarding form runs the full call
+  protocol.
+- Constructor field adds: `fs_set_property_add_at` is 41% of `new V2(i, 2,
+  3)`, about 155 instructions per field, with one values array (four
+  slots) per object; the per-field site checks (shape, mode, extensibility,
+  watch epoch, prototype identity, transition probe) dominate, not
+  allocation. Reaching the final shape in one step needs the compiler to
+  recognise a constructor's leading `this.x = ...` run and check the site
+  once; not attempted.
+- Megamorphic reads: terser about 4%, prettier 1.6% (self time of the
+  polymorphic read helpers); a per-site polymorphic cache needs a larger
+  site cell. Not attempted.
+- for-in key lists (babel-parser), `===` on computed strings (343 / 145),
+  instanceof chain walks (uglify), Map/Set and the Set constructor: as in
+  round 6.
