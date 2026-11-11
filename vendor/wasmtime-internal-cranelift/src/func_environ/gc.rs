@@ -1345,11 +1345,12 @@ impl LoopArrayLengths {
 }
 
 /// Ferroscript: whether loop-invariant array lengths are loaded once before
-/// the loop (`hoist_loop_array_lengths`). `FERROSCRIPT_HOIST_ARRAY_LENGTHS=0`
-/// turns it off, for measurement.
+/// the loop (`hoist_loop_array_lengths`). Off unless
+/// `FERROSCRIPT_HOIST_ARRAY_LENGTHS=1`: it gains under 1% and loads through a
+/// possibly null reference (docs/gc-array-access.md).
 fn ferroscript_hoist_array_lengths() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("FERROSCRIPT_HOIST_ARRAY_LENGTHS").as_deref() != Ok("0"))
+    *ON.get_or_init(|| std::env::var("FERROSCRIPT_HOIST_ARRAY_LENGTHS").as_deref() == Ok("1"))
 }
 
 /// Ferroscript: how many length loads of one array a loop needs before its

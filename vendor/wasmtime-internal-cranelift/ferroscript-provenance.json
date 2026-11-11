@@ -86,7 +86,7 @@
     "Cargo.toml",
     "build.rs"
   ],
-  "patch_sha256": "b5df667c1de16f4441314bb2712cc076f5a6339825fc1b11ea7a3e013f78693f",
+  "patch_sha256": "ed372d8789ca169418a7cb1474aed999c35b61f3f61d7c7d4a8d1e6573298f50",
   "patched_sha256": {
     "Cargo.toml": "f38f6fe8ccc3040c9252744214360f9b2f52fe9b9a334443580fcfbffb7f4c70",
     "build.rs": "25d57bb7dd1bbb7d49cea6074deb3a4a19dcb1b5663fd683e7317899ff0c459b",

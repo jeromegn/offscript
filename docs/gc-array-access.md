@@ -166,8 +166,12 @@ app-functional, app-mapset, prettier and raytrace and +0.9% on the
 interpreter's zoo-richards (its dispatch loop). So a length is hoisted when
 the loop loads it at least twice (`FERROSCRIPT_HOIST_ARRAY_LENGTHS_MIN`,
 default 2), and not out of loops of more than 1,024 blocks (the egraph's
-`FERROSCRIPT_LICM_MAX_LOOP_BLOCKS`). `FERROSCRIPT_HOIST_ARRAY_LENGTHS=0`
-turns it off.
+`FERROSCRIPT_LICM_MAX_LOOP_BLOCKS`). The pass is off by default and
+`FERROSCRIPT_HOIST_ARRAY_LENGTHS=1` turns it on: it gains under 1% (the
+table below) and loads the length through a reference that may be null,
+relying on the GC heap's first page being readable, which is not worth
+carrying by default for that gain. The measurements below were taken with
+it on.
 
 `fs_text_scan` loads each length once per iteration, so its loops are
 unchanged (13 and 11 instructions per unit). Hoisting them gives `cmp
