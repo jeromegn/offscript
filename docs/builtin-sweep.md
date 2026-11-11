@@ -183,3 +183,16 @@ code); node --jitless and QuickJS are from the 5779d5a9 sweep:
 The other typed-array kinds move the same way: 8-bit kinds 88k to 31k,
 Uint16 101k to 44k, Uint32 89k to 31k, Float32 88k to 29k. Every row's
 output digest matches node.
+
+## Round 11 fixes
+
+Instructions per operation, round 10's head (`1c36ab52`) to round 11:
+
+| Row | Before | After | V8 jitless | QuickJS |
+| --- | ---: | ---: | ---: | ---: |
+| `array.toSpliced` | 51634 | 1454 | 710 | 1860 |
+| `array.flat` | 39831 | 3540 | 3112 | 7134 |
+| `array.with` | 7398 | 1145 | 610 | 1726 |
+| `array.from-set` | 5268 | 3873 | 608 | 8925 |
+| `set.spread-8` | 3363 | 2485 | 363 | 7478 |
+| `map.keys-spread-8` | 3660 | 2899 | 779 | 7847 |
