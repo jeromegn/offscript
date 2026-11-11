@@ -380,6 +380,38 @@ app-objects unchanged to 0.01%, peak RssAnon unchanged. Cached tiered page:
 A suspended-frame check by text cost 13 instructions per source byte
 (+2.4% on a 10 KB eval); the catalog check costs nothing measurable.
 
+### Follow-ups: names segment, suspended frames, directory ids
+
+**Names segment.** Eval and Function units with sources up to about 8 KB
+place new strings in a names segment (`reserve_names`; tarnik-ast
+`name_segment`), used only while it lies above every registered canonical
+name. The rest of such a unit is reclaimable whatever it registered. A
+unit whose strings still land among its data below the last name (the unit
+pipeline), or that overflows the segment, is placed again at the top with
+them inline. Superseded name tables and indexes the host allocated are
+freed, and those allocations take free regions first. Distinct keys
+`({ keyI: i }).keyI`: arena 288 to 78 B per eval (the name, its table entry
+and its index slots at load 1/4). Peak RssAnon 10 / 48 / 449 MiB at 10k /
+100k / 1M before, 8 / 27 / 257 after; most of the rest is the host's name
+lists (compiler views of every canonical name), about 190 B per name.
+Larger sources keep their strings inline: on octane-code-load a segment per
+large unit reclaimed 13 MiB but cost 1% of instructions.
+
+**Suspended frames.** Units defining generators or async functions wait for
+a census of live interpreter frames (`$fs_tier0_frame.record`, the function
+record's address) besides StaticStrings. Native suspensions keep their
+instance alive, and the release pass cannot release it while anything
+refers to it. Distinct generator evals, finished or dropped: arena 321 to
+11 B per eval; RssAnon 8 / 36 / 310 MiB to 6 / 6 / 13 MiB at 10k / 100k /
+1M; instructions +3.6% to +3.9%. The unit pipeline still excludes them by
+text.
+
+**Directory ids.** Not done. The release pass deliberately never reuses a
+retired namespace's ids (a library test asserts it) because tier-up,
+background compilations, native hits and profiles key on them; a dead id
+costs 4 B of a flat directory the interpreter indexes directly, which only
+a paged directory in the dispatch path could give back.
+
 ### Not freed too early
 
 `tests/js/eval-reclaim-lifetimes.js` (node and QuickJS give the expected

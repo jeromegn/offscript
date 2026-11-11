@@ -777,6 +777,10 @@ pub struct WasmTranslator {
     pending_derived_constructor: bool,
     tier0_constructor_hooks: bool,
     derived_constructor_frames: Vec<bool>,
+    /// Per translated function body (not leaf creations, which contain no
+    /// direct eval): whether it is an arrow. new.target exists for a direct
+    /// eval only inside some non-arrow function (or field initializer).
+    pub(crate) arrow_frames: Vec<bool>,
     /// Derived constructors whose this binding lives in a shared cell
     /// because an arrow function inside them calls super().
     derived_super_cell_frames: Vec<bool>,
@@ -928,6 +932,7 @@ impl WasmTranslator {
             pending_derived_constructor: false,
             tier0_constructor_hooks: false,
             derived_constructor_frames: Vec::new(),
+            arrow_frames: Vec::new(),
             derived_super_cell_frames: Vec::new(),
             pending_derived_super_cell: false,
             pending_derived_arrow_context: false,
@@ -1255,7 +1260,11 @@ impl WasmTranslator {
             || self.derived_lexical_context_frames.last() == Some(&true);
         // new.target is available where the function has its own; at top
         // level of direct eval code, the eval's caller's is passed on.
-        let new_target = (self.current_function().locals.contains_key(tarnik_ast::NameText::new("$new_target"))
+        // An arrow's $new_target local captures its owner's; arrows only up
+        // to script code have none (ordinary eval code inherits its caller's).
+        let owner_has_new_target = self.arrow_frames.iter().any(|arrow| !arrow)
+            || self.eval_environment.as_ref().is_some_and(|environment| !environment.global);
+        let new_target = (self.current_function().locals.contains_key(tarnik_ast::NameText::new("$new_target")) && owner_has_new_target
             || self.in_field_initializer
             || self.in_static_initialization)
             .then(|| vec![self.new_target_value()]);

@@ -970,6 +970,8 @@ impl WasmTranslator {
             wat.add_instructions(vec![W::global_get("$global_this"), W::local_set("$this")]);
         }
         self.enter_function(wat);
+        // Script code (a prepared script's completion body) has no new.target either.
+        self.arrow_frames.push(f.arrow || env.preparation == Some(0));
         self.derived_constructor_frames.push(env.derived);
         self.derived_super_cell_frames.push(env.super_cell);
         self.derived_lexical_context_frames
@@ -1294,6 +1296,7 @@ impl WasmTranslator {
         self.async_function_scopes.pop();
         self.suspendable_function_scopes.pop();
         self.derived_constructor_frames.pop();
+        self.arrow_frames.pop();
         self.derived_super_cell_frames.pop();
         self.derived_lexical_context_frames.pop();
         self.exit_lexical_function();
