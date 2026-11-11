@@ -123,6 +123,46 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
             "local.get $a0 local.get $a1 ref.cast (ref $Number) struct.get $Number $value i32.trunc_sat_f64_s local.get $a2 ref.cast (ref $Number) struct.get $Number $value i32.trunc_sat_f64_s call $fs_date_field",
         ),
         (
+            "date_method_setHours",
+            vec![T::Anyref, T::Anyref, T::Anyref, T::Anyref],
+            "local.get $meta call $fs_require_call local.get $this i32.const 1 i32.const 4 local.get $arguments array.len local.get $a0 local.get $a1 local.get $a2 local.get $a3 call $fs_date_set_time",
+        ),
+        (
+            "date_method_setUTCHours",
+            vec![T::Anyref, T::Anyref, T::Anyref, T::Anyref],
+            "local.get $meta call $fs_require_call local.get $this i32.const 0 i32.const 4 local.get $arguments array.len local.get $a0 local.get $a1 local.get $a2 local.get $a3 call $fs_date_set_time",
+        ),
+        (
+            "date_method_setMinutes",
+            vec![T::Anyref, T::Anyref, T::Anyref],
+            "local.get $meta call $fs_require_call local.get $this i32.const 1 i32.const 5 local.get $arguments array.len local.get $a0 local.get $a1 local.get $a2 ref.null any call $fs_date_set_time",
+        ),
+        (
+            "date_method_setUTCMinutes",
+            vec![T::Anyref, T::Anyref, T::Anyref],
+            "local.get $meta call $fs_require_call local.get $this i32.const 0 i32.const 5 local.get $arguments array.len local.get $a0 local.get $a1 local.get $a2 ref.null any call $fs_date_set_time",
+        ),
+        (
+            "date_method_setSeconds",
+            vec![T::Anyref, T::Anyref],
+            "local.get $meta call $fs_require_call local.get $this i32.const 1 i32.const 6 local.get $arguments array.len local.get $a0 local.get $a1 ref.null any ref.null any call $fs_date_set_time",
+        ),
+        (
+            "date_method_setUTCSeconds",
+            vec![T::Anyref, T::Anyref],
+            "local.get $meta call $fs_require_call local.get $this i32.const 0 i32.const 6 local.get $arguments array.len local.get $a0 local.get $a1 ref.null any ref.null any call $fs_date_set_time",
+        ),
+        (
+            "date_method_setMilliseconds",
+            vec![T::Anyref],
+            "local.get $meta call $fs_require_call local.get $this i32.const 1 i32.const 7 local.get $arguments array.len local.get $a0 ref.null any ref.null any ref.null any call $fs_date_set_time",
+        ),
+        (
+            "date_method_setUTCMilliseconds",
+            vec![T::Anyref],
+            "local.get $meta call $fs_require_call local.get $this i32.const 0 i32.const 7 local.get $arguments array.len local.get $a0 ref.null any ref.null any ref.null any call $fs_date_set_time",
+        ),
+        (
             "date_method_getFullYear",
             vec![],
             "local.get $meta call $fs_require_call local.get $this i32.const 0 i32.const 1 call $fs_date_get",

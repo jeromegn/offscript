@@ -304,103 +304,26 @@ var Date = (function () {
     'use strict';
     return setDateValue(this, date, 0);
   }}).setUTCDate;
-  function setMillisecondsValue(receiver, millisecondsArg, local) {
-    var time = thisTimeValue(receiver);
-    if (local) time = localTime(time);
-    var milliseconds = +millisecondsArg;
-    // Keep the saved invalid value authoritative after any reentrant coercion.
-    if (time !== time) return NaN;
-    var hour = timeField(time, 4), minute = timeField(time, 5), second = timeField(time, 6);
-    var timeWithinDay = ((hour * 3600000 + minute * 60000) + second * 1000) +
-      toIntegerOrInfinity(milliseconds);
-    var day = floor(time / 86400000);
-    var clipped = local ? timeClip(utcTime(day * 86400000 + timeWithinDay)) : timeClip(day * 86400000 + timeWithinDay);
-    updateDateRecord(receiver, clipped);
-    return clipped;
-  }
-  var setMillisecondsMethod = ({setMilliseconds(milliseconds) {
-    'use strict';
-    return setMillisecondsValue(this, milliseconds, 1);
-  }}).setMilliseconds;
-  var setUTCMillisecondsMethod = ({setUTCMilliseconds(milliseconds) {
-    'use strict';
-    return setMillisecondsValue(this, milliseconds, 0);
-  }}).setUTCMilliseconds;
-  function setMinutesValue(time, minutes, seconds, milliseconds, local) {
-    if (time !== time) return NaN;
-    var hour = timeField(time, 4);
-    var timeWithinDay = ((hour * 3600000 + toIntegerOrInfinity(minutes) * 60000) +
-      toIntegerOrInfinity(seconds) * 1000) + toIntegerOrInfinity(milliseconds);
-    var day = floor(time / 86400000);
-    return local ? timeClip(utcTime(day * 86400000 + timeWithinDay)) : timeClip(day * 86400000 + timeWithinDay);
-  }
-  var setMinutesMethod = ({setMinutes(minutes, seconds, milliseconds) {
-    'use strict';
-    var receiver = this, time = localTime(thisTimeValue(receiver));
-    var minute = +minutes;
-    var second = arguments.length < 2 ? timeField(time, 6) : +seconds;
-    var milli = arguments.length < 3 ? timeField(time, 7) : +milliseconds;
-    var clipped = setMinutesValue(time, minute, second, milli, 1);
-    if (time === time) updateDateRecord(receiver, clipped);
-    return clipped;
-  }}).setMinutes;
-  var setUTCMinutesMethod = ({setUTCMinutes(minutes, seconds, milliseconds) {
-    'use strict';
-    var receiver = this, time = thisTimeValue(receiver);
-    var minute = +minutes;
-    var second = arguments.length < 2 ? timeField(time, 6) : +seconds;
-    var milli = arguments.length < 3 ? timeField(time, 7) : +milliseconds;
-    var clipped = setMinutesValue(time, minute, second, milli, 0);
-    if (time === time) updateDateRecord(receiver, clipped);
-    return clipped;
-  }}).setUTCMinutes;
-  function setSecondsValue(receiver, secondsArg, millisecondsArg, argumentCount, local) {
-    var time = thisTimeValue(receiver);
-    if (local) time = localTime(time);
-    var seconds = +secondsArg;
-    var milliseconds = argumentCount < 2 ? timeField(time, 7) : +millisecondsArg;
-    // Coerce every supplied argument before honoring an invalid saved time.
-    if (time !== time) return NaN;
-    var hour = timeField(time, 4), minute = timeField(time, 5);
-    var timeWithinDay = ((hour * 3600000 + minute * 60000) +
-      toIntegerOrInfinity(seconds) * 1000) + toIntegerOrInfinity(milliseconds);
-    var day = floor(time / 86400000);
-    var clipped = local ? timeClip(utcTime(day * 86400000 + timeWithinDay)) : timeClip(day * 86400000 + timeWithinDay);
-    updateDateRecord(receiver, clipped);
-    return clipped;
-  }
-  var setSecondsMethod = ({setSeconds(seconds, milliseconds) {
-    'use strict';
-    return setSecondsValue(this, seconds, milliseconds, arguments.length, 1);
-  }}).setSeconds;
-  var setUTCSecondsMethod = ({setUTCSeconds(seconds, milliseconds) {
-    'use strict';
-    return setSecondsValue(this, seconds, milliseconds, arguments.length, 0);
-  }}).setUTCSeconds;
-  function setHoursValue(receiver, hourArg, minuteArg, secondArg, millisecondArg, argumentCount, local) {
-    var time = thisTimeValue(receiver);
-    if (local) time = localTime(time);
-    var hours = +hourArg;
-    var minutes = argumentCount < 2 ? timeField(time, 5) : +minuteArg;
-    var seconds = argumentCount < 3 ? timeField(time, 6) : +secondArg;
-    var milliseconds = argumentCount < 4 ? timeField(time, 7) : +millisecondArg;
-    // Coerce every supplied argument before honoring an invalid saved time.
-    if (time !== time) return NaN;
-    var timeWithinDay = ((toIntegerOrInfinity(hours) * 3600000 + toIntegerOrInfinity(minutes) * 60000) +
-      toIntegerOrInfinity(seconds) * 1000) + toIntegerOrInfinity(milliseconds);
-    var local_value = floor(time / 86400000) * 86400000 + timeWithinDay;
-    var clipped = local ? timeClip(utcTime(local_value)) : timeClip(local_value);
-    updateDateRecord(receiver, clipped);
-    return clipped;
-  }
-  var setHoursMethod = ({setHours(hour, minute, second, millisecond) {
-    'use strict';
-    return setHoursValue(this, hour, minute, second, millisecond, arguments.length, 1);
-  }}).setHours;
-  var setUTCHoursMethod = ({setUTCHours(hour, minute, second, millisecond) {
-    'use strict';
-    return setHoursValue(this, hour, minute, second, millisecond, arguments.length, 0);
-  }}).setUTCHours;
+
+  var setMillisecondsMethod = __es.date_method_setMilliseconds;
+  delete __es.date_method_setMilliseconds;
+  var setUTCMillisecondsMethod = __es.date_method_setUTCMilliseconds;
+  delete __es.date_method_setUTCMilliseconds;
+
+  var setMinutesMethod = __es.date_method_setMinutes;
+  delete __es.date_method_setMinutes;
+  var setUTCMinutesMethod = __es.date_method_setUTCMinutes;
+  delete __es.date_method_setUTCMinutes;
+
+  var setSecondsMethod = __es.date_method_setSeconds;
+  delete __es.date_method_setSeconds;
+  var setUTCSecondsMethod = __es.date_method_setUTCSeconds;
+  delete __es.date_method_setUTCSeconds;
+
+  var setHoursMethod = __es.date_method_setHours;
+  delete __es.date_method_setHours;
+  var setUTCHoursMethod = __es.date_method_setUTCHours;
+  delete __es.date_method_setUTCHours;
   // Annex B.2.3.2: a two-digit year maps into the 1900s, and an invalid saved
   // time is replaced by +0 after the year argument is coerced.
   var setYearMethod = ({setYear(year) {

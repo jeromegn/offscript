@@ -5250,6 +5250,11 @@ pub fn generate_module() -> WatModule {
         // LocalTZA(time, true): the zone's offset at the instant `time`.
         fn fs_date_local_offset(time: f64) -> f64 {
             if time != time { return 0.0; }
+            // Far outside the time value range (a field arithmetic result
+            // that TimeClip will reject): no zone query, which the host
+            // answers only within Temporal's range.
+            let far: f64 = (86400000 as f64) * (100000002 as f64);
+            if time > far || time < 0.0 - far { return 0.0; }
             if len!(fs_date_period_starts) == 0 { fs_date_cache_reset(); }
             let starts: F64Array = fs_date_period_starts;
             let ends: F64Array = fs_date_period_ends;
@@ -5710,6 +5715,73 @@ pub fn generate_module() -> WatModule {
         // Date.prototype's getters (src/ecmascript/mod.rs installs them as
         // built-ins): the field, or a TypeError for a receiver that is no
         // Date. Field 8 is the time value itself (getTime, valueOf).
+        // Date.prototype.setHours/Minutes/Seconds/Milliseconds and their UTC
+        // forms: `first` is the first field set (4 hours, 5 minutes, 6
+        // seconds, 7 milliseconds), `count` the number of arguments given
+        // (values a0..a3 from the first field on). The time value is read,
+        // then each given argument converted in order (ToNumber may run
+        // code; the value read first is the one used), then NaN returns
+        // NaN unchanged; otherwise MakeTime with the fields not given taken
+        // from the (local) time, MakeDate with its day, UTC for the local
+        // forms, TimeClip, stored and returned.
+        fn fs_date_set_time(receiver: anyref, local: i32, first: i32, count: i32, a0: anyref, a1: anyref, a2: anyref, a3: anyref) -> anyref {
+            let record: Nullable<DateRecord> = null;
+            if ref_test!(receiver, Object) {
+                let inner: anyref = (receiver as Object).value;
+                if ref_test!(inner, DateRecord) { record = inner as DateRecord; }
+            }
+            if ref_test!(record, null) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Date method called on incompatible receiver")));
+            }
+            let date: DateRecord = record as DateRecord;
+            let time: f64 = date.time_value.value;
+            let fields: F64Array = [0.0; 4];
+            let given: i32 = 8 - first;
+            if count < given { given = count; }
+            if given < 1 { given = 1; }
+            let k: i32 = 0;
+            while k < given {
+                let argument: anyref = a0;
+                if k == 1 { argument = a1; }
+                if k == 2 { argument = a2; }
+                if k == 3 { argument = a3; }
+                fields[first - 4 + k] = ToNumber(argument).value;
+                k += 1;
+            }
+            if time != time { return new_number(time); }
+            if local { time = time + fs_date_local_offset(time); }
+            let f: i32 = 4;
+            while f < 8 {
+                let index: i32 = f - 4;
+                if f < first || f >= first + given { fields[index] = fs_time_field(time, f); }
+                else {
+                    let raw: f64 = fields[index];
+                    // ToIntegerOrInfinity (non-finite values give NaN below).
+                    if raw != raw || raw - raw != 0.0 { fields[index] = f64::NAN; }
+                    else { fields[index] = trunc!(raw); }
+                }
+                f += 1;
+            }
+            let hours: f64 = fields[0];
+            let minutes: f64 = fields[1];
+            let seconds: f64 = fields[2];
+            let millis: f64 = fields[3];
+            let days: f64 = time / 86400000.0;
+            let day: f64 = floor!(days);
+            let within: f64 = ((hours * 3600000.0 + minutes * 60000.0) + seconds * 1000.0) + millis;
+            let result: f64 = day * 86400000.0 + within;
+            if local && result == result { result = fs_date_utc_from_local(result); }
+            let limit: f64 = (86400000 as f64) * (100000000 as f64);
+            if result != result || result > limit || result < 0.0 - limit { result = f64::NAN; }
+            else {
+                result = trunc!(result);
+                if result == 0.0 { result = 0.0; }
+            }
+            let stored: Number = new_number(result);
+            date.time_value = stored;
+            return stored;
+        }
+
         fn fs_date_get(receiver: anyref, field: i32, local: i32) -> anyref {
             if field == 8 {
                 if ref_test!(receiver, Object) {
@@ -26968,6 +27040,8 @@ pub fn generate_module() -> WatModule {
         // its keys already quoted for JSON, one StringBytes per slot
         // (fs_json_key_chunks).
         static mut fs_json_key_shapes: AnyrefArray = [];
+        // The watch epoch in which fs_json_protos was computed, or 0.
+        static mut fs_json_protos_epoch: i32 = 0;
         static mut fs_json_key_lists: AnyrefArray = [];
 
         fn fs_json_reserve(count: i32, wide: i32) {
@@ -27184,6 +27258,46 @@ pub fn generate_module() -> WatModule {
         fn fs_json_put_f64(value: f64) {
             if value != value || value == f64::INFINITY || value == f64::NEG_INFINITY {
                 fs_json_put(110); fs_json_put(117); fs_json_put(108); fs_json_put(108);
+                return;
+            }
+            if value == trunc!(value) && value < 2147483647.0 && value > -2147483647.0 {
+                // An int32: digits by i32 division, written once.
+                let small: i32 = value as i32;
+                let small_negative: i32 = small < 0;
+                if small_negative { small = 0 - small; }
+                let small_digits: i32 = 1;
+                if small >= 10 { small_digits = 2; }
+                if small >= 100 { small_digits = 3; }
+                if small >= 1000 { small_digits = 4; }
+                if small >= 10000 { small_digits = 5; }
+                if small >= 100000 { small_digits = 6; }
+                if small >= 1000000 { small_digits = 7; }
+                if small >= 10000000 { small_digits = 8; }
+                if small >= 100000000 { small_digits = 9; }
+                if small >= 1000000000 { small_digits = 10; }
+                let width: i32 = small_digits + small_negative;
+                fs_json_reserve(width, 0);
+                let start: i32 = fs_json_out_length;
+                fs_json_out_length = start + width;
+                if fs_json_out_wide {
+                    let wide_out: StringChars = fs_json_out_chars;
+                    if small_negative { wide_out[start] = 45; }
+                    let wide_at: i32 = start + width;
+                    while wide_at > start + small_negative {
+                        wide_at -= 1;
+                        wide_out[wide_at] = 48 + small % 10;
+                        small = small / 10;
+                    }
+                } else {
+                    let byte_out: StringBytes = fs_json_out_bytes;
+                    if small_negative { byte_out[start] = 45; }
+                    let byte_at: i32 = start + width;
+                    while byte_at > start + small_negative {
+                        byte_at -= 1;
+                        byte_out[byte_at] = 48 + small % 10;
+                        small = small / 10;
+                    }
+                }
                 return;
             }
             if value == trunc!(value) && value < 9007199254740992.0 && value > -9007199254740992.0 {
@@ -27721,6 +27835,12 @@ pub fn generate_module() -> WatModule {
         // general path (null) as every other cycle does.
         // fs_json_protos for the intrinsic prototypes as they are now.
         fn fs_json_compute_protos() {
+            // Unchanged since the last call: the three prototypes (and Object.
+            // prototype, which their chains end at) are watched, so adding or
+            // deleting a key on one, or changing a prototype, starts a new
+            // watch epoch (fs_watch_bump).
+            if fs_watch_epoch > 0 && fs_json_protos_epoch == fs_watch_epoch { return; }
+            fs_json_protos_epoch = 0;
             let protos: i32 = 0;
             if !ref_test!(global_object_prototype, null) {
                 let object_prototype: Object = global_object_prototype as Object;
@@ -27736,6 +27856,12 @@ pub fn generate_module() -> WatModule {
                 if !fs_json_chain_has_tojson(global_function_prototype) { protos = protos | 4; }
             }
             fs_json_protos = protos;
+            if fs_watch_epoch > 0 && !ref_test!(global_object_prototype, null) && !ref_test!(global_array_prototype, null) && ref_test!(global_function_prototype, Function) {
+                let watched: i32 = fs_watch_map(global_object_prototype as Object);
+                if watched != 0 { watched = fs_watch_map(global_array_prototype as Object); }
+                if watched != 0 { watched = fs_watch_map(fs_function_properties(global_function_prototype as Function)); }
+                if watched != 0 { fs_json_protos_epoch = fs_watch_epoch; }
+            }
         }
 
         fn fs_json_stringify_at(value: anyref, gap: anyref, depth: i32) -> anyref {
