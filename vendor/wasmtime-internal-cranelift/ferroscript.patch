@@ -3347,3 +3347,68 @@
 +        wasmparser::for_each_operator!(operators)
 +    }
 +}
+--- a/src/func_environ/gc.rs
++++ b/src/func_environ/gc.rs
+@@ -1397,6 +1397,47 @@ fn array_elem_addr(
+             .map(|index| u64::from(index) * u64::from(elem_size) + u64::from(base_size))
+             .and_then(|offset| u32::try_from(offset).ok())
+             .filter(|offset| u64::from(*offset) + u64::from(elem_size) <= slack);
++        if ferroscript_elide_gc_address_check() {
++            // Ferroscript: no heap-range check. The address is formed so that
++            // it cannot leave the reservation and guard region whatever the
++            // array's length field says, so the check below only turns a
++            // corrupt length into `TRAP_GC_HEAP_CORRUPT` instead of an access
++            // elsewhere in the GC heap (or a fault in its unmapped tail),
++            // which a corrupt reference in any struct field, read with no
++            // check at all, already allows:
++            //
++            // - a constant index: the reference (32 bits) plus a constant
++            //   offset with `offset + elem_size <= slack`, as a struct field;
++            // - otherwise: the heap base plus `array_ref + base_size + index
++            //   * elem_size` in wrapping 32-bit arithmetic, which is below
++            //   4 GiB, so the access ends at most `elem_size <= slack` bytes
++            //   past 4 GiB.
++            //
++            // For a valid array the 32-bit sum is the exact element offset:
++            // `index < length` was checked above, and an allocated array lies
++            // wholly inside the GC heap, whose indices are 32-bit, so the sum
++            // is below the array's end and does not wrap. Under a mispredicted
++            // index check the address is still inside the reservation, as
++            // before. On x64 the sum is one 32-bit `lea`, which also
++            // zero-extends it. `FERROSCRIPT_GC_ADDRESS_CHECK=1` restores the
++            // check.
++            let (address_index, address_offset) = match constant_offset {
++                Some(offset) => (builder.ins().uextend(ir::types::I64, array_ref), offset),
++                None => {
++                    let offset = builder.ins().imul_imm_u(index, i64::from(elem_size));
++                    let offset = builder.ins().iadd_imm_u(offset, i64::from(base_size));
++                    let start = builder.ins().iadd(array_ref, offset);
++                    (builder.ins().uextend(ir::types::I64, start), 0)
++                }
++            };
++            return Ok(crate::bounds_checks::compute_addr(
++                &mut builder.cursor(),
++                &gc_heap,
++                ir::types::I64,
++                address_index,
++                address_offset,
++            ));
++        }
+         let index = builder.ins().uextend(ir::types::I64, index);
+         let offset = builder.ins().imul_imm_u(index, i64::from(elem_size));
+         let offset = builder.ins().iadd_imm_u(offset, i64::from(base_size));
+@@ -1836,6 +1877,14 @@ pub fn translate_ref_test(
+     Ok(result)
+ }
+ 
++/// Ferroscript: whether a GC array element address in a guard-covered GC heap
++/// is formed without the heap-range check (`array_elem_addr`).
++/// `FERROSCRIPT_GC_ADDRESS_CHECK=1` keeps the check, for measurement.
++fn ferroscript_elide_gc_address_check() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| std::env::var("FERROSCRIPT_GC_ADDRESS_CHECK").as_deref() != Ok("1"))
++}
++
+ /// Ferroscript: whether `val` is an immediate Number (an `i8` condition).
+ fn ferroscript_is_immediate_number(builder: &mut FunctionBuilder<'_>, val: ir::Value) -> ir::Value {
+     let bits = builder

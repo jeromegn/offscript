@@ -67,7 +67,8 @@
     "Collector::Generational compiles as Collector::Copying plus a card mark after every reference stored into a GC object (write_field_at_addr: card_table[(addr - heap base) >> 9] = 1, no branch) and a card-range loop after an array.copy memmove of references; the card table's stores have their own alias region",
     "The generational card mark is card_table_biased[address >> 9] = 1, without the heap base",
     "Infer bounded non-collecting Wasm call graphs, validate import effect requirements against actual linked functions, omit GC spills and reloads for proven callees, and assert in debug builds before any collection in those callees (docs/compile-calls.md)",
-    "Wasm pre-translation cache: standalone no-inlining dependency fingerprints; exact-module inlining keys; CacheStore index records sharing Cranelift stencils; validation and verification; optional phase telemetry."
+    "Wasm pre-translation cache: standalone no-inlining dependency fingerprints; exact-module inlining keys; CacheStore index records sharing Cranelift stencils; validation and verification; optional phase telemetry.",
+    "GC array element addresses under index_space_slack skip the heap-range check (FERROSCRIPT_GC_ADDRESS_CHECK=1 keeps it): the element offset is array_ref + base_size + index * elem_size in wrapping 32-bit arithmetic, zero-extended and added to the GC heap base, so the access stays inside the reservation and guard whatever the length field says; a constant index keeps the reference plus a guard-sized constant offset. For a valid array the index < length check already proves the 32-bit sum exact (an allocated array lies inside the 32-bit GC heap). A corrupt length now reads or writes elsewhere in the GC heap or faults (TRAP_GC_HEAP_CORRUPT) instead of trapping first, which is what a corrupt reference in any struct field already allows. docs/gc-array-access.md"
   ],
   "modified_files": [
     "src/alias_region.rs",
@@ -83,7 +84,7 @@
     "Cargo.toml",
     "build.rs"
   ],
-  "patch_sha256": "61df2b8e9facf9ef35a79f45e35e05beeb0cf14ce495c75497b5e9c0078256ee",
+  "patch_sha256": "f81be7fd7667173f1674f41c501fb5074d0e74f8fcf2505d18b27a3fc59210fb",
   "patched_sha256": {
     "Cargo.toml": "f38f6fe8ccc3040c9252744214360f9b2f52fe9b9a334443580fcfbffb7f4c70",
     "build.rs": "25d57bb7dd1bbb7d49cea6074deb3a4a19dcb1b5663fd683e7317899ff0c459b",
