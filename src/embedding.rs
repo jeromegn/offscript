@@ -11,6 +11,9 @@ pub struct State {
     lazy_promotion: Option<Vec<u64>>,
     /// The JavaScript frames stack traces have seen (src/stack_traces.rs).
     pub(crate) stacks: crate::stack_traces::Frames,
+    /// Each loaded module's `import.meta.url`, by key, from the host's
+    /// `load_module` answers.
+    pub(crate) module_urls: std::collections::HashMap<String, String>,
 }
 
 /// Aggregate first-use work since the last drain. Clocks and updates are opt-in
@@ -58,7 +61,7 @@ impl Default for State {
 }
 impl State {
     pub fn with_weak_limit(limit: usize) -> Self {
-        Self { dynamic: None, weak: Default::default(), temporal: None, intl_payload: None, weak_limit: limit, lazy_profiles: None, lazy_totals: LazyTotals::default(), lazy_promotion: None, stacks: Default::default() }
+        Self { dynamic: None, weak: Default::default(), temporal: None, intl_payload: None, weak_limit: limit, lazy_profiles: None, lazy_totals: LazyTotals::default(), lazy_promotion: None, stacks: Default::default(), module_urls: Default::default() }
     }
 
     /// Disabled by default. At most 128 compilations and 256 phases per
@@ -148,7 +151,37 @@ pub trait Host: 'static {
     /// Reject source compilation before any source or module path is read.
     fn allow_dynamic(&self, _kind: crate::units::DynamicKind) -> bool { true }
     /// Embedders can keep origin-specific native code off the CLI disk cache.
+    /// It governs eval and `Function` code only; module units have
+    /// `module_cache`.
     fn dynamic_disk_cache(&self) -> bool { true }
+    /// Whether module units are cached (units::module_cache): compiled
+    /// native code and link records derived from fetched module source,
+    /// written to Ferroscript's private cache directory
+    /// (`$FERROSCRIPT_CACHE_DIR`, `$XDG_CACHE_HOME/ferroscript` or
+    /// `~/.cache/ferroscript`, its `runtimes` directory) and kept in a
+    /// process-wide reuse list, keyed by the module's text and the compiler
+    /// configuration. Answer false for private browsing or wherever the host
+    /// must control what reaches disk: module units are then compiled for
+    /// each load as before, and nothing about them is written or kept.
+    /// `FERROSCRIPT_MODULE_CACHE=0` turns the cache off for every host.
+    fn module_cache(&self) -> bool { true }
+    /// HostLoadImportedModule: the module `specifier` names from the module
+    /// keyed `referrer` (or the script referrer, `""` unless the host set one),
+    /// answered synchronously: a host fetches a page's module graphs before
+    /// it runs them. Resolution is the host's: relative URLs, import maps,
+    /// redirects. `key` is the record's identity in the realm's module map
+    /// (the same key always gets the same record, which is compiled once),
+    /// `url` its `import.meta.url` and the base the host resolves its own
+    /// imports against, and `source` its text, which the runtime compiles
+    /// (for `ModuleKind::Json` it checks the text is JSON and makes a module
+    /// whose default export is the parsed value; for `Text`, the string).
+    /// `Failed` rejects the import with a TypeError carrying the message.
+    /// The runtime asks only when `allow_dynamic(DynamicKind::ModuleLoad)`.
+    /// By default no module can be loaded; the CLI's host reads files
+    /// (docs/module-embedding.md).
+    fn load_module(&mut self, _referrer: &str, _specifier: &str, _kind: ModuleKind) -> ModuleAnswer {
+        ModuleAnswer::Failed("this host loads no modules".into())
+    }
     /// A host may isolate native code generation in a killable, bounded
     /// process. The returned module must belong to the supplied engine.
     fn compile_native(&mut self, engine: &wasmtime::Engine, wasm: &[u8], full: bool) -> anyhow::Result<wasmtime::Module> {
@@ -160,6 +193,158 @@ pub trait Host: 'static {
     }
 
 }
+/// The kind of module an import asks for, from its import attributes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModuleKind {
+    JavaScript,
+    /// `with { type: "json" }`
+    Json,
+    /// `with { type: "text" }`
+    Text,
+}
+
+/// A host's answer to [`Host::load_module`].
+#[derive(Clone, Debug)]
+pub enum ModuleAnswer {
+    Ready { key: String, url: String, source: String },
+    Failed(String),
+}
+
+/// The state of a module entry ([`import_module`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ModuleEntry {
+    /// The graph loaded, linked and evaluated, and its evaluation fulfilled.
+    Evaluated,
+    /// Its evaluation is still pending (top-level await): the outcome comes
+    /// from [`settled_module_entries`] after a later turn.
+    Pending,
+    /// Loading, linking or evaluation threw: the error, as `String(error)`.
+    Threw(String),
+}
+
+/// Runs a module script: loads the graph the host's loader names `specifier`
+/// (asked with the script referrer, `""` by default), links it and evaluates
+/// it, then runs a microtask checkpoint, as HTML runs a module script. Every
+/// entry shares the realm's module map, so a module two entries import is
+/// loaded and evaluated once. Call it for each `<script type="module">` in
+/// document order, after the classic scripts (module scripts are deferred).
+pub fn import_module<T: Host>(
+    mut store: impl wasmtime::AsContextMut<Data = T>, runtime: wasmtime::Instance, specifier: &str,
+) -> anyhow::Result<ModuleEntry> {
+    let mut store = store.as_context_mut();
+    let specifier = guest_string(&mut store, runtime, specifier)?;
+    let result = module_host(&mut store, runtime, 0, Some(specifier))?;
+    entry_outcome(&mut store, runtime, result).map(|outcome| match outcome {
+        None => ModuleEntry::Pending,
+        Some(Ok(())) => ModuleEntry::Evaluated,
+        Some(Err(error)) => ModuleEntry::Threw(error),
+    })
+}
+
+/// The entries [`import_module`] left pending whose evaluation has since
+/// settled, with their specifiers, in settling order. Call it after each
+/// turn of the event loop (it is cheap when nothing is pending).
+pub fn settled_module_entries<T: Host>(
+    mut store: impl wasmtime::AsContextMut<Data = T>, runtime: wasmtime::Instance,
+) -> anyhow::Result<Vec<(String, Result<(), String>)>> {
+    let mut store = store.as_context_mut();
+    let mut settled = Vec::new();
+    // Operation 1 gives the next settled entry's specifier, or undefined.
+    while let Some(specifier) = module_host(&mut store, runtime, 1, None)? {
+        let specifier = host_string(&mut store, runtime, specifier)?;
+        let result = module_host(&mut store, runtime, 2, None)?;
+        let outcome = entry_outcome(&mut store, runtime, result)?.unwrap_or(Ok(()));
+        settled.push((specifier, outcome));
+    }
+    Ok(settled)
+}
+
+/// `__es.module_host(operation, argument)` (src/modules.js), through the
+/// runtime's `fs_module_host` export.
+fn module_host<T: Host>(
+    store: &mut wasmtime::StoreContextMut<'_, T>, runtime: wasmtime::Instance, operation: i32,
+    argument: Option<wasmtime::Rooted<wasmtime::AnyRef>>,
+) -> anyhow::Result<Option<wasmtime::Rooted<wasmtime::AnyRef>>> {
+    let call = runtime.get_typed_func::<(i32, Option<wasmtime::Rooted<wasmtime::AnyRef>>), Option<wasmtime::Rooted<wasmtime::AnyRef>>>(
+        &mut *store, "func/fs_module_host").map_err(|error| anyhow::anyhow!("{error:#}"))?;
+    call.call(&mut *store, (operation, argument)).map_err(|error| anyhow::anyhow!("{error:#}"))
+}
+
+/// The prelude's entry result: true fulfilled, false pending, or the
+/// error's text.
+fn entry_outcome<T: Host>(
+    store: &mut wasmtime::StoreContextMut<'_, T>, runtime: wasmtime::Instance,
+    result: Option<wasmtime::Rooted<wasmtime::AnyRef>>,
+) -> anyhow::Result<Option<Result<(), String>>> {
+    let Some(result) = result else { anyhow::bail!("module entry returned nothing") };
+    if result.is_i31(&*store).map_err(|error| anyhow::anyhow!("{error:#}"))? {
+        // Booleans are i31 references: 1 true, 0 false.
+        return Ok(match result.unwrap_i31(&*store).map_err(|error| anyhow::anyhow!("{error:#}"))?.get_i32() {
+            1 => Some(Ok(())),
+            _ => None,
+        });
+    }
+    Ok(Some(Err(host_string(store, runtime, result)?)))
+}
+
+/// A Rust string as a runtime string.
+fn guest_string<T: Host>(
+    store: &mut wasmtime::StoreContextMut<'_, T>, runtime: wasmtime::Instance, text: &str,
+) -> anyhow::Result<wasmtime::Rooted<wasmtime::AnyRef>> {
+    use anyhow::Context as _;
+    let convert = |error: wasmtime::Error| anyhow::anyhow!("{error:#}");
+    let make = runtime.get_func(&mut *store, "func/fs_string_from_units").context("runtime string constructor")?;
+    let units_type = make.ty(&*store).param(0).and_then(|ty| ty.as_ref()?.heap_type().as_concrete_array().cloned())
+        .context("runtime string units type")?;
+    let pre = wasmtime::ArrayRefPre::new(&mut *store, units_type);
+    let units: Vec<wasmtime::Val> = text.encode_utf16().map(|unit| wasmtime::Val::I32(unit as i32)).collect();
+    let units = wasmtime::ArrayRef::new_fixed(&mut *store, &pre, &units).map_err(convert)?;
+    let mut result = [wasmtime::Val::AnyRef(None)];
+    make.call(&mut *store, &[wasmtime::Val::AnyRef(Some(units.to_anyref()))], &mut result).map_err(convert)?;
+    match result[0] { wasmtime::Val::AnyRef(Some(text)) => Ok(text), _ => anyhow::bail!("runtime made no string") }
+}
+
+/// A runtime string's text.
+fn host_string<T: Host>(
+    store: &mut wasmtime::StoreContextMut<'_, T>, runtime: wasmtime::Instance, value: wasmtime::Rooted<wasmtime::AnyRef>,
+) -> anyhow::Result<String> {
+    let convert = |error: wasmtime::Error| anyhow::anyhow!("{error:#}");
+    let length = runtime.get_typed_func::<Option<wasmtime::Rooted<wasmtime::AnyRef>>, i32>(&mut *store, "func/fs_regex_string_length")
+        .map_err(convert)?.call(&mut *store, Some(value)).map_err(convert)?;
+    let unit = runtime.get_typed_func::<(Option<wasmtime::Rooted<wasmtime::AnyRef>>, i32), i32>(&mut *store, "func/fs_regex_string_code")
+        .map_err(convert)?;
+    let mut units = Vec::with_capacity(length.max(0) as usize);
+    for index in 0..length {
+        units.push(unit.call(&mut *store, (Some(value), index)).map_err(convert)? as u16);
+    }
+    Ok(String::from_utf16_lossy(&units))
+}
+
+/// The runtime's entry to the prelude's module host operations
+/// (`__es.module_host`, src/modules.js) for [`import_module`] and
+/// [`settled_module_entries`]: `fs_module_host(operation, argument)`.
+pub(crate) fn install_module_host(module: &mut tarnik_ast::WatModule) {
+    use tarnik_ast::WasmType as T;
+    let utf16 = |text: &str| text.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>();
+    let (es, _) = module.add_data(utf16("__es"));
+    let (name, _) = module.add_data(utf16("module_host"));
+    crate::ecmascript::raw(
+        module,
+        "fs_module_host",
+        &[("$operation", T::I32), ("$argument", T::Anyref)],
+        Some(T::Anyref),
+        &[],
+        &format!(
+            "global.get $global_scope ref.as_non_null i32.const {es} call $get_variable
+             i32.const {name} call $get_property_value
+             ref.null any
+             local.get $operation f64.convert_i32_s call $new_number local.get $argument call $create_arguments_2
+             ref.null any
+             call $call_function"
+        ),
+    );
+}
+
 /// Every runtime import of a standalone artifact (a custom target's, such as
 /// Bowser's app target, docs/custom-targets.md): `ferroscript:js` Math, clock
 /// and randomness through the CLI's own functions, `ferroscript:weak`,
@@ -307,6 +492,9 @@ pub use crate::dynamic::{compile_lazy_script_snapshot_layout, compile_lazy_scrip
 /// ArrayBuffers over another module's memory, for a host's `WebAssembly.Memory`.
 pub use crate::external_buffers::{ExternalMemory, detach_external_buffer};
 pub use crate::dynamic::{enable as enable_dynamic, compile_script_unit, snapshot_script_unit, snapshot_independent_script_unit, compile_script_snapshot, link_script_unit, ScriptUnit, ScriptSnapshot, ScriptCacheIdentity};
+
+#[cfg(test)]
+mod module_host_tests;
 
 #[cfg(test)]
 mod lazy_promotion_tests {

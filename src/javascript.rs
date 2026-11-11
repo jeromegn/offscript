@@ -6,6 +6,7 @@ use wasmtime::{Caller, Linker};
 
 pub fn install(translator: &mut WasmTranslator) -> Result<()> {
     crate::collections::install(translator)?;
+    crate::embedding::install_module_host(&mut translator.module);
     crate::equality::install(&mut translator.module);
     crate::lookups::install_site_paths(&mut translator.module)?;
     let scope = T::Ref("$Scope".into(), Nullable::False);

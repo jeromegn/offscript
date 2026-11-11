@@ -339,11 +339,20 @@ impl Data {
         Ok(())
     }
 
-    pub(crate) fn relocate(&self, wasm: &[u8], data: &mut [u8], start: u32, code_base: u32, physical_code_base: u32, namespace: u32, address: impl Fn(u32) -> Result<u32>) -> Result<()> {
+    pub(crate) fn relocate(&self, wasm: &[u8], data: &mut [u8], start: u32, code_base: u32, physical_code_base: u32, namespace: u32, keeps: Keeps, address: impl Fn(u32) -> Result<u32>) -> Result<()> {
         let mut records = self.records(wasm)?;
         while let Some((at, delta, mask, count)) = records.next_run()? {
             if !self.compact {
                 ensure!(mask == 0 || mask == 0x8000_0000 || mask == 1 || mask == 2, "invalid tier0 relocation tag");
+            }
+            // A run whose words would all keep their values: nothing to read.
+            // Its addresses are still checked, so a damaged record fails as
+            // it would have when its words were read.
+            if (mask == 1 && keeps.code) || ((mask == 0 || mask == 0x8000_0000) && keeps.data) {
+                let last = i64::from(at) + delta * i64::from(count.max(1) - 1);
+                ensure!(last >= 0 && i64::from(at) >= 0 && (at as usize).max(last as usize).checked_add(4).is_some_and(|end| end <= data.len()),
+                    "tier0 relocation outside data");
+                continue;
             }
             // Decode and dispatch once per arithmetic run. Its words still
             // patch in order, including overlapping and repeated addresses.
@@ -382,6 +391,15 @@ impl Data {
         }
         Ok(())
     }
+}
+
+/// Which relocations keep their words where a unit is linked: its data
+/// pointers (placed at the address it was compiled for, no aliased name) and
+/// its code indices (code table at the base it was compiled for).
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Keeps {
+    pub data: bool,
+    pub code: bool,
 }
 
 // Validation consumes only addresses: do not expand kinds, iterator results,
@@ -508,7 +526,7 @@ mod tests {
                     let mut data = [0; 17];
                     let calls = std::cell::RefCell::new(Vec::new());
                     parsed.validate(&wasm, &data, 0).unwrap();
-                    parsed.relocate(&wasm, &mut data, 0, 0, 1, 42, |value| {
+                    parsed.relocate(&wasm, &mut data, 0, 0, 1, 42, Keeps::default(), |value| {
                         calls.borrow_mut().push(value);
                         Ok(value + 1)
                     }).unwrap();
@@ -537,7 +555,14 @@ mod tests {
             let mut bound = data.clone();
             parsed.bind_namespace(&wasm, &mut bound, 42).unwrap();
             assert_eq!(u32::from_le_bytes(bound[13..17].try_into().unwrap()), 42);
-            parsed.relocate(&wasm, &mut bound, 100, 20, 50, 42, |value| Ok(value + 1000)).unwrap();
+            parsed.relocate(&wasm, &mut bound, 100, 20, 50, 42, Keeps::default(), |value| Ok(value + 1000)).unwrap();
+            // Where nothing moves, skipping the kept runs gives the walk's
+            // result; a kept run outside the data still fails.
+            let (mut walked, mut kept) = (data.clone(), data.clone());
+            parsed.relocate(&wasm, &mut walked, 100, 20, 20, 42, Keeps::default(), Ok).unwrap();
+            parsed.relocate(&wasm, &mut kept, 100, 20, 20, 42, Keeps { data: true, code: true }, |_| panic!("kept data is not relocated")).unwrap();
+            assert_eq!(walked, kept);
+            assert!(parsed.relocate(&wasm, &mut kept[..12].to_vec(), 100, 20, 20, 42, Keeps { data: true, code: true }, Ok).is_err());
             results.push(bound);
         }
         assert_eq!(results[0], results[1]);

@@ -331,9 +331,10 @@ fn scan(body: &tarnik_ast::InstructionsListWrapped, index: &HashMap<Name, usize>
 /// Whether an indirect call through this table or signature can enter code
 /// that observes the protocol: JS functions' signatures and code tables, and
 /// dynamically compiled units. The RegExp, normalizer and Temporal engines,
-/// the shared-memory host, an external buffer's accessors
-/// (docs/typedarray-storage.md), the dynamic compiler and the frontends' cold
-/// helpers run no JS code.
+/// the shared-memory host, an external buffer's accessors (their signatures,
+/// called through `$fs_external_table`; docs/typedarray-storage.md), the
+/// dynamic compiler and the frontends' cold helpers run no JS code. No table
+/// is exempt by name: a call through one observes unless its signature is.
 fn enters_code(name: &str) -> bool {
     !(name.starts_with("$fs_engine")
         || name.starts_with("$fs_shared_")
@@ -1832,20 +1833,30 @@ mod tests {
     }
 
     /// An external buffer's accessors only move bytes, so the storage helpers
-    /// that call them, which nearly every built-in reaches, stay unobserving.
+    /// that call them, which nearly every built-in reaches, stay unobserving:
+    /// through their table (jawsm's `add_external_accessors`) and through a
+    /// reference. The exemption is the accessor signatures', not a table's: a
+    /// JS signature through the accessor table, or through a code table,
+    /// still observes.
     #[test]
     fn external_buffer_accessors_are_not_protocol_observers() {
-        for signature in ["$ExternalLoad", "$ExternalStore", "$ExternalRange", "$ExternalArray"] {
-            for raw in [false, true] {
-                let mut module = WatModule::new();
-                let mut helper = tarnik_ast::WatFunction::new("helper");
-                helper.set_body(vec![if raw {
-                    W::Identifier(format!("call_ref {signature}\n"))
-                } else { W::CallRef(signature.into()) }]);
-                module.add_function(helper);
-                assert!(!runtime_observers(&module).contains("$helper"), "{signature}");
-            }
+        let observes = |instruction: W| {
+            let mut module = WatModule::new();
+            let mut helper = tarnik_ast::WatFunction::new("helper");
+            helper.set_body(vec![instruction]);
+            module.add_function(helper);
+            runtime_observers(&module).contains("$helper")
+        };
+        let table = jawsm::wasm::EXTERNAL_TABLE;
+        for (_, signature) in jawsm::wasm::EXTERNAL_ACCESSORS {
+            assert!(!observes(W::CallRef(signature.into())), "{signature}");
+            assert!(!observes(W::Identifier(format!("call_ref {signature}\n"))), "{signature}");
+            assert!(!observes(W::CallIndirect { table: table.into(), signature: signature.into() }), "{signature}");
+            assert!(!observes(W::Identifier(format!("call_indirect {table} (type {signature})\n"))), "{signature}");
         }
+        assert!(observes(W::CallIndirect { table: table.into(), signature: "$JSFunc".into() }));
+        assert!(observes(W::Identifier(format!("call_indirect {table} (type $JSFunc)\n"))));
+        assert!(observes(W::CallIndirect { table: "$fs_js_code_table".into(), signature: "$JSFunc".into() }));
     }
 
     #[test]
