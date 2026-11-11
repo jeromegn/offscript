@@ -285,9 +285,10 @@ passes (50 to 300 here), GC objects (collected once unreferenced).
 ### Design (`src/dynamic/regions.rs`)
 
 A unit is *reclaimable* when it is an eval, direct eval or plain `Function`
-unit whose root runs as data (no native instance), whose text may define no
-generator or async function (`units::reclaimable_request`), and that
-registers no canonical name. Such a unit keeps value-only names (string
+unit whose root runs as data (no native instance), that defines no
+generator or async function (the direct preparer's function catalog,
+`tier0::direct::may_suspend`; for the unit pipeline a conservative text
+check, `units::reclaimable_request`), and that registers no canonical name. Such a unit keeps value-only names (string
 literal values) unit-local instead of registering them: a StaticString finds
 its canonical key by text, and encoded literal keys are tagged as the
 map-local case already does. A unit that registers some name registers its
@@ -324,7 +325,7 @@ share them.
 
 `FERROSCRIPT_EVAL_RECLAIM=0` restores the old behaviour.
 
-### Results (head `ae127ea1`, release CLI rebuilt there)
+### Results (head `a93dd382`, release CLI rebuilt there)
 
 Peak RssAnon (MiB), each run under a capped scope with a timeout:
 
@@ -354,8 +355,30 @@ evals.
 - *Units that may suspend* (generator or async text) and units with native
   roots keep their data, as before.
 
-**Instruction cost** (the same runs, 1,000,000 evals): S1 +1.3%, S2 +2.5%,
-S3 +0.9% against `907178f0`.
+**Instruction cost** against `907178f0`. The same 1,000,000-eval runs: S1
++1.1%, S2 +2.4%, S3 +0.9%. Per operation (N-0 instructions; native, tiered,
+interpreter):
+
+| operation | before | after | change |
+| --- | ---: | ---: | --- |
+| distinct tiny indirect eval | 112,608 | 114,160 | +1.4% / +3.4% / +3.0% |
+| distinct tiny direct eval | 118,871 | 120,035 | +1.0% / +3.0% / +2.9% |
+| distinct 1 KB indirect eval | 822,111 | 828,874 | +0.8% / +1.0% / +1.0% |
+| distinct 10 KB indirect eval | 5,516,386 | 5,528,491 | +0.2% / +0.2% / +0.2% |
+| distinct 10 KB direct eval | 25,760,993 | 25,934,324 | +0.7% / +0.6% / +0.6% |
+| small `new Function` | 172,809 | 177,291 | +2.6% / +2.8% / +2.6% |
+| 10 KB `new Function` | 5,367,101 | 5,374,798 | +0.1% / +0.3% / +0.2% |
+| same-source evals (four rows) | | | -1.6% to +0.0% |
+
+The cost per distinct eval is the free-list switch, zeroing what is freed,
+and the census (amortized). Workloads, N-0 instructions native / tiered /
+interpreter: octane-code-load -0.35% / -0.18% / +0.41% (47-48 MiB both),
+tooling-uglify -0.19% / -0.16% / -0.07%, tooling-acorn, zoo-richards and
+app-objects unchanged to 0.01%, peak RssAnon unchanged. Cached tiered page:
+244.18 M before, 244.26 M after (+0.03%).
+
+A suspended-frame check by text cost 13 instructions per source byte
+(+2.4% on a 10 KB eval); the catalog check costs nothing measurable.
 
 ### Not freed too early
 
@@ -367,7 +390,10 @@ unstarted), a GeneratorFunction, async functions awaiting across the churn,
 and a function stored on the global object and deleted, across about 11,000
 distinct evals and several release passes and censuses, then makes new ones
 in reused memory. It runs where eval is a function: `tier0_js_corpus`,
-`tier0_independent_js_corpus`, `js_regressions` and the CLI. The generator
+`tier0_independent_js_corpus`, `js_regressions` and the CLI. (Running
+2,800 more evals from a promise job during the corpus harness's final drain
+hit Wasmtime's 10,000-instance limit, with reclamation on or off; the CLI
+runs them. The test keeps its churn out of that job.) The generator
 cases fail on the head before `88cd77de`. The library test
 `reclaimed_eval_data_keeps_the_arena_bounded` checks that 1,500 and 4,500
 distinct evals of four shapes leave the same arena; it fails with
@@ -395,7 +421,9 @@ check and release of unowned holds, `may_start_with_directive`,
 `place_and_link`, `link_unit_with_hashed_names`, `release_units`,
 `reclaim_regions`, `arena_moved`, `emit_tier0`, `retention_report`),
 `src/dynamic/lazy_script.rs` (`register_tier0_data`), `src/units.rs`
-(`reclaimable_request`), `tests/js/eval-reclaim-lifetimes.*`.
+(`reclaimable_kind`, `reclaimable_request`, `may_suspend`, the
+`reclaimable` flag in `compile_direct_source` and `compile_dynamic_unit`),
+`src/tier0/direct.rs` (`may_suspend`), `tests/js/eval-reclaim-lifetimes.*`.
 
 ## Checks
 
