@@ -21855,8 +21855,9 @@ pub fn generate_module() -> WatModule {
             return -1;
         }
 
-        // The first index in [start, last] whose unit is `code`, or -1: one
-        // loop specialized by the text's storage.
+        // The first index in [start, last] whose unit is `code`, or -1, by the
+        // text's storage: a loop over a literal's linear memory, or
+        // `fs_units_index_of_u8`/`_u16` over a heap string's units.
         fn fs_text_scan(text: anyref, code: i32, start: i32, last: i32) -> i32 {
             let i: i32 = start;
             if ref_test!(text, StaticString) {
@@ -21870,23 +21871,47 @@ pub fn generate_module() -> WatModule {
             let string: String = text as String;
             let data: anyref = fs_string_flat(string);
             let from: i32 = string.info & 536870911;
-            // Absolute indices: the loop body is the element's load and its
-            // checks, with nothing recomputed per unit.
+            // Absolute indices into the units.
             let at: i32 = from + i;
             let stop: i32 = from + last;
             if ref_test!(data, StringBytes) {
                 if code >= 256 { return -1; }
-                let bytes: StringBytes = data as StringBytes;
-                while at <= stop {
-                    if bytes[at] == code { return at - from; }
-                    at += 1;
-                }
-                return -1;
+                let found: i32 = fs_units_index_of_u8(data as StringBytes, code, at, stop + 1);
+                if found < 0 { return -1; }
+                return found - from;
             }
-            let chars: StringChars = data as StringChars;
-            while at <= stop {
-                if chars[at] == code { return at - from; }
-                at += 1;
+            let found: i32 = fs_units_index_of_u16(data as StringChars, code, at, stop + 1);
+            if found < 0 { return -1; }
+            return found - from;
+        }
+
+        // The first index in [max(start, 0), min(end, length)) of `units`
+        // whose unit is `code`, or -1; traps only on null. Wasmtime compiles
+        // calls to these two (found by name and signature) into a host scan
+        // for long ranges and calls these bodies for short ones
+        // (docs/gc-array-access.md), so they must keep exactly this meaning.
+        fn fs_units_index_of_u8(units: StringBytes, code: i32, start: i32, end: i32) -> i32 {
+            let length: i32 = len!(units);
+            let i: i32 = start;
+            let stop: i32 = end;
+            if i < 0 { i = 0; }
+            if stop > length { stop = length; }
+            while i < stop {
+                if units[i] == code { return i; }
+                i += 1;
+            }
+            return -1;
+        }
+
+        fn fs_units_index_of_u16(units: StringChars, code: i32, start: i32, end: i32) -> i32 {
+            let length: i32 = len!(units);
+            let i: i32 = start;
+            let stop: i32 = end;
+            if i < 0 { i = 0; }
+            if stop > length { stop = length; }
+            while i < stop {
+                if units[i] == code { return i; }
+                i += 1;
             }
             return -1;
         }
