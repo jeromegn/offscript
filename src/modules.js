@@ -332,8 +332,9 @@ function __fsModuleEscape(text, character, escape) {
 }
 function __fsModuleMeta(key) {
   var meta = __fsModuleObjectCreate(null);
-  // The url the host answered with (Host::load_module), if any.
-  var url = __fsModuleHostCompile(7 | (8 << 8), key, '');
+  // The url the host answered with (Host::load_module), if any. A whole
+  // bundle has no host compiler.
+  var url = typeof __fsModuleHostCompile === 'function' ? __fsModuleHostCompile(7 | (8 << 8), key, '') : '';
   if (typeof url === 'string' && url !== '') {
     meta.url = url;
   } else if (__fsModuleFileUrls && key.indexOf(':') < 0) {
