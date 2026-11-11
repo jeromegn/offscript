@@ -7,6 +7,19 @@ pub(crate) fn raw(
     locals: &[(&str, T)],
     body: &str,
 ) {
+    // A runtime stub of the same name (vendor/jawsm/src/wasm.rs declares
+    // one so its code can call this function) takes this body.
+    if let Some(function) = module.get_function_mut(name) {
+        function.locals.clear();
+        function.body.borrow_mut().clear();
+        if tarnik_ast::keep_body(name) {
+            for (name, ty) in locals {
+                function.add_local_exact(*name, ty.clone());
+            }
+            function.add_instruction(W::Identifier(crate::allocator::flat_body(body)));
+        }
+        return;
+    }
     let mut function = WatFunction::new(name);
     for (name, ty) in params {
         function.add_param(*name, ty);
