@@ -4859,6 +4859,22 @@ mod tests {
         }
     }
 
+    /// A plain native `run` compiles the program as one native unit, whose
+    /// direct evals pass their context flags from the native translator
+    /// (`finish_direct_eval`): a direct eval in a top-level arrow has no
+    /// new.target, though the arrow captures a $new_target local for it.
+    #[test]
+    fn native_units_pass_direct_eval_contexts() {
+        use crate::units::{Variant, testing};
+        for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions::UNOPTIMIZED] {
+            let artifact = crate::units::on_compiler_thread(|| crate::units::runtime(Variant::Script, options)?
+                .compile(&[include_str!("../tests/js/tier0-eval-function-environments.js"),
+                    "function nativeEvalTarget() { return (() => (eval)('new.target'))(); } if (new nativeEvalTarget() === undefined) throw new Error('arrow lost new.target');"], |_, _| {})).unwrap();
+            let (store, _, result) = testing::start(options, &artifact.wasm, true);
+            assert_eq!(result.unwrap(), 0, "{options:?}: {}", String::from_utf8_lossy(&store.data().stdout));
+        }
+    }
+
     #[test]
     fn completed_data_eval_roots_release_caller_scope() {
         use crate::units::{Variant, testing};
