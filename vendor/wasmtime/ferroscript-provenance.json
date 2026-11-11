@@ -304,7 +304,8 @@
     "Bounded Wasm stack walk and return-address resolution for embedders (WasmBacktrace::visit_pcs follows the frame pointer chain for at most a given number of frames; frame_for_pc resolves a return address): error stack capture cost grows with the frames asked for, not the depth of the stack",
     "Inlined-call frames for embedders: FrameInfo::inlined_function names the defined function whose code a frame's instruction comes from when Cranelift inlined it (with cranelift-codegen keeping inlined calls' source locations)",
     "array_index_of_u8 (memchr) and array_index_of_u16 (SSE2 on x86-64, scalar elsewhere): the index of the first unit equal to val in len units at ptr, or len, for the compiler's bulk search over a GC array range (memchr 2.7 dependency, default features off). docs/gc-array-access.md",
-    "Mark-compact GC heaps ask for transparent huge pages on their accessible range (madvise MADV_HUGEPAGE in resize_space, at attach and after every growth; FERROSCRIPT_GC_HUGEPAGES=0 turns it off). With THP in madvise mode the heap's first touches otherwise fault 4 KiB at a time. docs/startup-faults.md"
+    "Mark-compact GC heaps ask for transparent huge pages on their accessible range (madvise MADV_HUGEPAGE in resize_space, at attach and after every growth; FERROSCRIPT_GC_HUGEPAGES=0 turns it off). With THP in madvise mode the heap's first touches otherwise fault 4 KiB at a time. docs/startup-faults.md",
+    "Copy-on-write file ranges in linear memories: Memory::ferroscript_map_file_private maps a page-aligned file range MAP_PRIVATE|MAP_FIXED over an accessible, page-aligned range of a non-shared, non-pooled mmap linear memory (Ok(Err(reason)) to fall back); ranges live in a lock-free registry (vm/sys/unix/ferroscript_file_map.rs) dropped before the memory unmaps; Linux registers SIGBUS, and a fault inside a registered range (the file was truncated) maps a zero page over the faulting page, retries the access and marks the range damaged (Memory::ferroscript_file_map_damaged, ferroscript_file_map_faults); discard_unused_pages skips memories with mapped ranges and ferroscript_file_mapped lets embedders avoid MADV_DONTNEED there. docs/startup-faults.md"
   ],
   "dropped_patch": "Cranelift context cache cap; upstream 50 releases cached contexts between compilations",
   "modified_files": [
@@ -343,9 +344,13 @@
     "src/runtime/vm/vmcontext/vm_host_func_context.rs",
     "src/runtime/vm/libcalls.rs",
     "src/runtime/trap.rs",
-    "src/runtime/vm/traphandlers/backtrace.rs"
+    "src/runtime/vm/traphandlers/backtrace.rs",
+    "src/runtime/memory.rs",
+    "src/runtime/vm.rs",
+    "src/runtime/vm/sys/unix/mod.rs",
+    "src/runtime/vm/sys/unix/signals.rs"
   ],
-  "patch_sha256": "255b235eaf5ff9c5bb85e3b6d29e6113d62aeb19a6e2dc1fc8ad10d1eeed21b8",
+  "patch_sha256": "4f0045e8f3d4a8213b88f3b18e8b1bc0335087dd5251dce62c37a8bf53ca0a8d",
   "patched_sha256": {
     "src/compile.rs": "70d3fc8d1a012d54aca75aeb4cf4306a554071854fb3bfc5ff519e4dcaa2802f",
     "src/compile/code_builder.rs": "32baee0238b350436a85018c6c271d7d79077fef9eab60ccad613dc8ae1755eb",
@@ -379,17 +384,23 @@
     "src/runtime/vm/gc/gc_ref.rs": "94a79687117c22bb0076491afe2f75b9f7e5f515734d2118ab0081b3a00fd9a2",
     "src/runtime/vm/gc/gc_runtime.rs": "7397180e333a938f673809469f926326224db47d34218114f6d5ba02322ee45a",
     "src/runtime/vm/instance.rs": "fffe350b4051eef8c471532bedce065e5e7489e595e0f81948cc3d1ea31148be",
-    "src/runtime/vm/memory.rs": "400db242a3346e749fe3102b69e949d910c7ae44707b05a9c25253145547bdea",
+    "src/runtime/vm/memory.rs": "e7c02c2f6f373044d6da448f5cb13ce9a9b9665949aacf4282e163d8b233347f",
     "src/runtime/vm/traphandlers.rs": "efa7040d54853061f74a1cc12330a51782479e52c430ed1fe64056202bb63409",
     "src/runtime/vm/vmcontext.rs": "6234411980aa6aea84f611b4fee5caa0a891d759da0558eb71698854134eef69",
     "src/runtime/vm/vmcontext/vm_host_func_context.rs": "a659c8902e20280a78ee4834a8b43521aafaa2a39c4d3faf8e1e3c7a5f7ad7dc",
     "src/runtime/vm/libcalls.rs": "97da6dfaccfde64f170ff4212b3c20c01774ba7c10940332368838239a7504c8",
     "src/runtime/trap.rs": "685789bd3506ad386a7536d7fa66eae10d60155008d55864b49f205949fc8746",
-    "src/runtime/vm/traphandlers/backtrace.rs": "58bf1e9d76ff0d74c352d253f31a82657ff1fbce1ab074cb39f76e859200fdc4"
+    "src/runtime/vm/traphandlers/backtrace.rs": "58bf1e9d76ff0d74c352d253f31a82657ff1fbce1ab074cb39f76e859200fdc4",
+    "src/runtime/memory.rs": "98c1e1dc13d82419e0d0762150a3a05137eaa6e30c89d36ce583f7a0da3da2e3",
+    "src/runtime/vm.rs": "039630e5fc61d9241605241a301672f2e31b36edca51dd71d4bbcf90473b1948",
+    "src/runtime/vm/sys/unix/mod.rs": "e6371caecdb81fb14a8da72b90f4749244e0f00665cb3ba16ce1444ee513ae0e",
+    "src/runtime/vm/sys/unix/signals.rs": "2fdad4459b70d29dc97747182d38f7de62587aa6f1f649bfea69bab06c330bf7",
+    "src/runtime/vm/sys/unix/ferroscript_file_map.rs": "dc977e102717a279a204aa3cdec250b326143d2cc7edc87ac5fbaa4b4460f62a"
   },
   "added_files": [
     "src/runtime/ferroscript.rs",
     "src/runtime/store/release.rs",
-    "src/runtime/vm/gc/enabled/mark_compact.rs"
+    "src/runtime/vm/gc/enabled/mark_compact.rs",
+    "src/runtime/vm/sys/unix/ferroscript_file_map.rs"
   ]
 }

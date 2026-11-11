@@ -7,6 +7,9 @@ fn main() -> std::process::ExitCode {
     ferroscript_preparation_buffer::prefer_native_tables();
     native_allocator::release_loader_metadata();
     ferroscript::load_timings::start();
+    // Cached scripts' data is mapped from the private cache copy-on-write
+    // (FERROSCRIPT_MAP_PLACED_DATA=0 turns it off; docs/startup-faults.md).
+    ferroscript::placed_data::set_default(true);
     // The guest runs on the thread that calls the CLI; the main thread's stack
     // is whatever `ulimit -s` says, so give it a thread of its own that has
     // the stack Wasmtime's limit assumes (docs/stack-overflow.md).

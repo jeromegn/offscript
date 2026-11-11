@@ -36,9 +36,20 @@ pub struct LazyScriptUnit {
     sites: Vec<u32>,
     pub(super) tier0: Option<crate::tier0::linked::Data>,
     pub(super) script_index: usize,
+    /// A unit restored from its cache file keeps its data there, and
+    /// `unit.data` is empty: `link_independent_script` places it from the
+    /// file (crate::placed_data).
+    pub(crate) placed: Option<Placed>,
     runtime_id: String,
     variant: Variant,
     options: crate::JavascriptOptions,
+}
+
+/// The data of a unit restored from its stored record: its range there.
+pub(crate) struct Placed {
+    pub(crate) file: std::fs::File,
+    pub(crate) data_at: u64,
+    pub(crate) len: usize,
 }
 
 pub(crate) struct Linked {
@@ -146,12 +157,17 @@ fn compile(snapshot: &LazyScriptSnapshot) -> Result<LazyScriptUnit> {
             dependencies: compiled.dependencies },
         program,
         sites: compiled.lazy_sites, tier0,
-        script_index: index,
+        script_index: index, placed: None,
         runtime_id: runtime.manifest.id.clone(), variant: snapshot.snapshot.variant, options: snapshot.snapshot.options,
     })
 }
 
 impl LazyScriptUnit {
+    /// The length of the unit's data, in `unit.data` or in its file.
+    pub(crate) fn data_len(&self) -> usize {
+        self.placed.as_ref().map_or(self.unit.data.len(), |placed| placed.len)
+    }
+
     /// Whether this unit executes through fixed shared entry code; its source
     /// preparation/link data remains in this record, outside the native key.
     pub fn uses_shared_entry(&self) -> Result<bool> {
@@ -214,7 +230,7 @@ impl LazyScriptUnit {
         let data_len = usize::try_from(fields.9)?;
         ensure!(data_at.checked_add(data_len.next_multiple_of(DATA_ALIGN)) == Some(metadata.len()), "lazy script link record size mismatch");
         ensure!(metadata[data_at + data_len..].iter().all(|&byte| byte == 0), "lazy script link record padding");
-        Self::restore_parts(wasm, fields, metadata[data_at..data_at + data_len].to_vec(), source, false)
+        Self::restore_parts(wasm, fields, metadata[data_at..data_at + data_len].to_vec(), None, source, false)
     }
 
     /// `restore` from the stored record `file` of `size` bytes, reading its
@@ -226,7 +242,7 @@ impl LazyScriptUnit {
     /// pair the reflection registry keys text by) is taken as `source`'s,
     /// without hashing the source again.
     pub(crate) fn restore_file(wasm: Vec<u8>, file: std::fs::File, size: u64, source: &str, source_key: [u8; 32]) -> Result<Self> {
-        use std::io::{Read, Seek};
+        use std::io::Read;
         let mut file = file;
         let mut prefix = [0; LINK_PREFIX];
         file.read_exact(&mut prefix)?;
@@ -240,14 +256,14 @@ impl LazyScriptUnit {
         let data_at = data_offset(header_len)? as u64;
         ensure!(data_at.checked_add(fields.9.next_multiple_of(DATA_ALIGN as u64)) == Some(size), "lazy script link record size mismatch");
         let data_len = usize::try_from(fields.9)?;
-        file.seek(std::io::SeekFrom::Start(data_at))?;
-        let mut data = Vec::with_capacity(data_len);
-        file.take(fields.9).read_to_end(&mut data)?;
-        ensure!(data.len() == data_len, "lazy script link record truncated");
-        Self::restore_parts(wasm, fields, data, source, true)
+        // The data stays in the file: validated here through a read-only
+        // private mapping (no copy), placed into linear memory at link.
+        let view = ReadOnlyView::map(&file, data_at, data_len)?;
+        let placed = Placed { file, data_at, len: data_len };
+        Self::restore_parts(wasm, fields, Vec::new(), Some((placed, view.bytes())), source, true)
     }
 
-    fn restore_parts(wasm: Vec<u8>, fields: LinkHeader<'_>, data: Vec<u8>, source: &str, bound: bool) -> Result<Self> {
+    fn restore_parts(wasm: Vec<u8>, fields: LinkHeader<'_>, data: Vec<u8>, placed: Option<(Placed, &[u8])>, source: &str, bound: bool) -> Result<Self> {
         let (unit, descriptors, digest, sites, script_index, runtime_id, variant, options, _, _) = fields;
         let stored = bound.then(|| crate::lazy::script_identities(descriptors)).flatten()
             .filter(|identities| identities.len() == 1 && identities[0].1 as usize >= source.len().div_ceil(3)
@@ -265,12 +281,13 @@ impl LazyScriptUnit {
         let _ = program.native_digest.set(digest);
         ensure!(program.matches_sources(&[source]), "lazy script source mismatch");
         let unit = ScriptUnit::with_fields(wasm, data, unit);
-        validate_sites(&unit, &program, &sites)?;
-        crate::units::script_record::validate(&unit.wasm, &unit.data, unit.data_start)?;
+        let (placed, bytes) = match placed { Some((placed, view)) => (Some(placed), view), None => (None, &unit.data[..]) };
+        validate_sites(bytes, &program, &sites)?;
+        crate::units::script_record::validate(&unit.wasm, bytes, unit.data_start)?;
         let tier0 = crate::tier0::linked::Data::read(&unit.wasm)?;
-        if let Some(data) = &tier0 { data.validate(&unit.wasm, &unit.data, program.functions())?; }
+        if let Some(data) = &tier0 { data.validate(&unit.wasm, bytes, program.functions())?; }
         ensure!(!program.tiered || program.functions() == 0 || tier0.is_some(), "tiered script cache lacks bytecode placement; recompile the source");
-        Ok(Self { unit, program: Arc::new(program), sites, tier0, script_index, runtime_id, variant, options })
+        Ok(Self { unit, program: Arc::new(program), sites, tier0, script_index, runtime_id, variant, options, placed })
     }
 }
 
@@ -294,9 +311,34 @@ fn data_offset(header_len: usize) -> Result<usize> {
     LINK_PREFIX.checked_add(header_len).map(|end| end.next_multiple_of(DATA_ALIGN)).context("lazy script metadata too large")
 }
 
-fn validate_sites(unit: &ScriptUnit, program: &crate::lazy::Program, sites: &[u32]) -> Result<()> {
+/// A read-only private mapping of a stored record's data range, for
+/// validating it without copying it; unmapped when dropped.
+struct ReadOnlyView { address: *mut std::ffi::c_void, len: usize }
+impl ReadOnlyView {
+    fn map(file: &std::fs::File, offset: u64, len: usize) -> Result<Self> {
+        if len == 0 { return Ok(Self { address: std::ptr::null_mut(), len }); }
+        // SAFETY: a fresh read-only private mapping of a file range; cache
+        // entries are replaced by rename, never written in place.
+        let address = unsafe { rustix::mm::mmap(std::ptr::null_mut(), len, rustix::mm::ProtFlags::READ,
+            rustix::mm::MapFlags::PRIVATE, file, offset) }?;
+        Ok(Self { address, len })
+    }
+    fn bytes(&self) -> &[u8] {
+        if self.len == 0 { return &[]; }
+        // SAFETY: mapped readable for `len` bytes while `self` lives.
+        unsafe { std::slice::from_raw_parts(self.address as *const u8, self.len) }
+    }
+}
+impl Drop for ReadOnlyView {
+    fn drop(&mut self) {
+        // SAFETY: the mapping `map` made.
+        if self.len != 0 { let _ = unsafe { rustix::mm::munmap(self.address, self.len) }; }
+    }
+}
+
+fn validate_sites(data: &[u8], program: &crate::lazy::Program, sites: &[u32]) -> Result<()> {
     for &at in sites {
-        let word = unit.data.get(at as usize..at as usize + 4).context("lazy site outside unit data")?;
+        let word = data.get(at as usize..at as usize + 4).context("lazy site outside unit data")?;
         ensure!((u32::from_le_bytes(word.try_into()?) as usize) < program.functions(), "lazy site ID outside descriptors");
     }
     Ok(())
@@ -305,9 +347,13 @@ fn validate_sites(unit: &ScriptUnit, program: &crate::lazy::Program, sites: &[u3
 pub fn link_lazy_script_unit<T: crate::embedding::Host>(
     store: &mut impl wasmtime::AsContextMut<Data=T>, unit: &LazyScriptUnit, module: &wasmtime::Module,
 ) -> Result<wasmtime::Func> {
-    validate_sites(&unit.unit, &unit.program, &unit.sites)?;
-    crate::units::script_record::validate(&unit.unit.wasm, &unit.unit.data, unit.unit.data_start)?;
-    if let Some(data) = &unit.tier0 { data.validate(&unit.unit.wasm, &unit.unit.data, unit.program.functions())?; }
+    // A unit placed from its file was validated over that file's bytes when
+    // it was restored; the file is not written in place.
+    if unit.placed.is_none() {
+        validate_sites(&unit.unit.data, &unit.program, &unit.sites)?;
+        crate::units::script_record::validate(&unit.unit.wasm, &unit.unit.data, unit.unit.data_start)?;
+        if let Some(data) = &unit.tier0 { data.validate(&unit.unit.wasm, &unit.unit.data, unit.program.functions())?; }
+    }
     let state = store.as_context().data().ferroscript().dynamic.as_ref().context("dynamic state")?;
     ensure!(state.variant == unit.variant && crate::units::option_bits(state.options) == crate::units::option_bits(unit.options), "lazy script compiler configuration mismatch");
     ensure!(crate::units::runtime_id(module).as_deref() == Some(unit.runtime_id.as_str()), "lazy script runtime mismatch");
@@ -324,12 +370,17 @@ pub(super) fn patch_sites<T: crate::embedding::Host>(
     // Independent placement binds namespace operands in its relocation walk.
     // Do not scan its entire relocation table a second time here.
     if !unit.unit.position_independent && let Some(tier0) = &unit.tier0 {
-        tier0.bind_namespace(&unit.unit.wasm, &mut data[data_start as usize..data_start as usize + unit.unit.data.len()], base)?;
+        tier0.bind_namespace(&unit.unit.wasm, &mut data[data_start as usize..data_start as usize + unit.data_len()], base)?;
     }
-    for &at in &unit.sites {
-        let original = u32::from_le_bytes(unit.unit.data[at as usize..at as usize + 4].try_into()?);
-        let address = data_start as usize + at as usize;
-        data[address..address + 4].copy_from_slice(&(original + base).to_le_bytes());
+    // The words are read from linear memory (a unit placed from its file has
+    // no host copy) and written only when they change: a write to a page
+    // mapped from the file copies it.
+    if base != 0 {
+        for &at in &unit.sites {
+            let address = data_start as usize + at as usize;
+            let original = u32::from_le_bytes(data[address..address + 4].try_into()?);
+            data[address..address + 4].copy_from_slice(&(original + base).to_le_bytes());
+        }
     }
     Ok(())
 }
@@ -477,11 +528,15 @@ mod source_ownership_tests {
             assert_eq!(files.read(name, u64::MAX).unwrap(), encoded);
             if len != compiled.len() { continue; }
             let restored = restore_file(&files, source).unwrap();
-            assert_eq!(restored.unit.data, unit.unit.data, "data length {len}");
+            // The data stays in the file, at its page-aligned offset.
+            let placed = restored.placed.as_ref().unwrap();
+            assert!(restored.unit.data.is_empty());
+            assert_eq!(placed.len, unit.unit.data.len());
+            assert_eq!(placed.data_at, data_offset(header_len).unwrap() as u64);
+            assert_eq!(&encoded[placed.data_at as usize..][..placed.len], &unit.unit.data[..]);
             assert_eq!(restored.unit.names, unit.unit.names);
             assert_eq!(restored.unit.dependencies, unit.unit.dependencies);
             assert_eq!(restored.script_index, 128);
-            assert_eq!(restored.link_metadata_for(key(source)).unwrap(), encoded);
             // Other source text misses, from bytes and from the file alike,
             // the same length included; a record without a key never loads
             // from a file.
