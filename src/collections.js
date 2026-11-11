@@ -227,7 +227,7 @@ var setMethods = {
 var setMethodNames = ['union', 'intersection', 'difference', 'symmetricDifference', 'isSubsetOf', 'isSupersetOf', 'isDisjointFrom'];
 for (var i = 0; i < setMethodNames.length; i++) {
   defineProperty(SetPrototype, setMethodNames[i], {
-    value: setMethods[setMethodNames[i]], writable: true, enumerable: false, configurable: true
+    value: JAWSM.SetNativeMethod(i, setMethods[setMethodNames[i]]), writable: true, enumerable: false, configurable: true
   });
 }
 
