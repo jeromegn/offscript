@@ -118,6 +118,26 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
             "local.get $a0 ref.cast (ref $Object) local.get $a1 ref.cast (ref $Number) i32.const 1146243405 ref.null $Function struct.new $DateRecord struct.set $Object $value ref.null any",
         ),
         (
+            "date_field",
+            vec![T::Anyref, T::Anyref, T::Anyref],
+            "local.get $a0 local.get $a1 ref.cast (ref $Number) struct.get $Number $value i32.trunc_sat_f64_s local.get $a2 ref.cast (ref $Number) struct.get $Number $value i32.trunc_sat_f64_s call $fs_date_field",
+        ),
+        (
+            "date_local_offset",
+            vec![T::Anyref],
+            "local.get $a0 ref.cast (ref $Number) struct.get $Number $value call $fs_date_local_offset call $new_number",
+        ),
+        (
+            "date_utc_from_local",
+            vec![T::Anyref],
+            "local.get $a0 ref.cast (ref $Number) struct.get $Number $value call $fs_date_utc_from_local call $new_number",
+        ),
+        (
+            "date_zone_abbreviation",
+            vec![T::Anyref],
+            "local.get $a0 ref.cast (ref $Number) struct.get $Number $value call $fs_date_zone_abbreviation",
+        ),
+        (
             "date_record_get",
             vec![T::Anyref],
             "local.get $a0 ref.test (ref $Object) if local.get $a0 ref.cast (ref $Object) struct.get $Object $value ref.test (ref $DateRecord) if local.get $a0 ref.cast (ref $Object) struct.get $Object $value ref.cast (ref $DateRecord) struct.get $DateRecord $time_value return end end ref.null any",

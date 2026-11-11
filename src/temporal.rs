@@ -581,6 +581,39 @@ struct Zone {
 pub(crate) struct Zones {
     zones: Vec<Zone>,
     ids: std::collections::HashMap<String, i32>,
+    /// Date's local time zone (docs/date-local-time.md): the system zone,
+    /// read on first use and kept for the store's life, or the zone a
+    /// test selected (`local_zone_select`).
+    local: Option<jiff::tz::TimeZone>,
+    /// The name `local_zone_push` is assembling.
+    pending: String,
+}
+
+impl Zones {
+    /// Date's local zone: TZ or the system's, UTC when there is none.
+    fn local(&mut self) -> &jiff::tz::TimeZone {
+        self.local.get_or_insert_with(|| jiff::tz::TimeZone::try_system().unwrap_or(jiff::tz::TimeZone::UTC))
+    }
+}
+
+/// The local zone's offset at `time` (milliseconds since the epoch) and the
+/// period [start, end) in which it holds, in milliseconds.
+fn local_period(zone: &jiff::tz::TimeZone, time: f64) -> (f64, f64, f64) {
+    if !time.is_finite() {
+        return (0.0, f64::NEG_INFINITY, f64::INFINITY);
+    }
+    let seconds = (time / 1000.0).floor() as i64;
+    let offset = zone_offset(zone, seconds);
+    let end = transition(zone, seconds, true).map_or(f64::INFINITY, |second| second as f64 * 1000.0);
+    // The previous change is where this offset began, unless `seconds` is
+    // itself a transition (the previous change is then an earlier one):
+    // start the period at this second instead.
+    let start = match transition(zone, seconds, false) {
+        Some(second) if zone_offset(zone, second) == offset => second as f64 * 1000.0,
+        Some(_) => seconds as f64 * 1000.0,
+        None => f64::NEG_INFINITY,
+    };
+    (f64::from(offset) * 1000.0, start, end)
 }
 
 impl Zones {
@@ -768,6 +801,64 @@ pub(crate) fn link_host<T: crate::embedding::Host>(linker: &mut wasmtime::Linker
             None => Ok(0),
         }
     })?;
+    // Date's local time (docs/date-local-time.md), without memory traffic.
+    linker.func_wrap("ferroscript:js", "local_offset", |mut caller: Caller<'_, T>, time: f64| -> wasmtime::Result<f64> {
+        caller.data_mut().runtime_charge(0)?;
+        let zones = zones(&mut caller);
+        Ok(local_period(zones.local(), time).0)
+    })?;
+    linker.func_wrap("ferroscript:js", "local_period_start", |mut caller: Caller<'_, T>, time: f64| -> wasmtime::Result<f64> {
+        caller.data_mut().runtime_charge(0)?;
+        let zones = zones(&mut caller);
+        Ok(local_period(zones.local(), time).1)
+    })?;
+    linker.func_wrap("ferroscript:js", "local_period_end", |mut caller: Caller<'_, T>, time: f64| -> wasmtime::Result<f64> {
+        caller.data_mut().runtime_charge(0)?;
+        let zones = zones(&mut caller);
+        Ok(local_period(zones.local(), time).2)
+    })?;
+    // The zone's abbreviation at `time`, up to seven ASCII bytes packed
+    // little-endian with the length in the top byte; 0 when there is none.
+    linker.func_wrap("ferroscript:js", "local_abbreviation", |mut caller: Caller<'_, T>, time: f64| -> wasmtime::Result<i64> {
+        caller.data_mut().runtime_charge(0)?;
+        let zones = zones(&mut caller);
+        let seconds = if time.is_finite() { (time / 1000.0).floor() as i64 } else { 0 };
+        let info = zones.local().to_offset_info(timestamp(fold(seconds).0));
+        let text = info.abbreviation();
+        if text.is_empty() || text.len() > 7 || !text.is_ascii() {
+            return Ok(0);
+        }
+        let mut packed = (text.len() as i64) << 56;
+        for (index, byte) in text.bytes().enumerate() {
+            packed |= i64::from(byte) << (index * 8);
+        }
+        Ok(packed)
+    })?;
+    linker.func_wrap("ferroscript:js", "local_zone_push", |mut caller: Caller<'_, T>, code: f64| -> wasmtime::Result<f64> {
+        caller.data_mut().runtime_charge(0)?;
+        let zones = zones(&mut caller);
+        if zones.pending.len() < 256 {
+            zones.pending.push(char::from_u32(code as u32).unwrap_or('?'));
+        }
+        Ok(0.0)
+    })?;
+    linker.func_wrap("ferroscript:js", "local_zone_select", |mut caller: Caller<'_, T>| -> wasmtime::Result<f64> {
+        caller.data_mut().runtime_charge(0)?;
+        let zones = zones(&mut caller);
+        let name = std::mem::take(&mut zones.pending);
+        let zone = if name.eq_ignore_ascii_case("UTC") {
+            Some(jiff::tz::TimeZone::UTC)
+        } else {
+            database().and_then(|database| database.zones.get(&name).ok())
+        };
+        Ok(match zone {
+            Some(zone) => {
+                zones.local = Some(zone);
+                1.0
+            }
+            None => 0.0,
+        })
+    })?;
     linker.func_wrap(HOST_MODULE, "now_ns", |mut caller: Caller<'_, T>| -> wasmtime::Result<i64> {
         caller.data_mut().runtime_charge(0)?;
         Ok(std::time::SystemTime::now()
@@ -776,10 +867,9 @@ pub(crate) fn link_host<T: crate::embedding::Host>(linker: &mut wasmtime::Linker
     })?;
     linker.func_wrap(HOST_MODULE, "system_time_zone", |mut caller: Caller<'_, T>, out: i32, capacity: i32| -> wasmtime::Result<i32> {
         caller.data_mut().runtime_charge(0)?;
-        let name = jiff::tz::TimeZone::try_system()
-            .ok()
-            .and_then(|zone| zone.iana_name().map(str::to_owned))
-            .unwrap_or_default();
+        // Date's local zone, so that Temporal.Now and Intl's default zone
+        // agree with it (including a zone a test selected).
+        let name = zones(&mut caller).local().iana_name().map(str::to_owned).unwrap_or_default();
         write_bytes(&mut caller, out, capacity, name.as_bytes())
     })?;
     Ok(())

@@ -59,6 +59,18 @@ var Date = (function () {
   delete __es.date_record_set;
   delete __es.date_record_get;
   delete __es.date_record_update;
+  // Local time (docs/date-local-time.md): the host's zone, with the
+  // runtime's offset cache. LocalTime(t) and UTC(t) of the specification.
+  var nativeField = __es.date_field;
+  var localOffset = __es.date_local_offset;
+  var utcFromLocal = __es.date_utc_from_local;
+  var zoneAbbreviation = __es.date_zone_abbreviation;
+  delete __es.date_field;
+  delete __es.date_local_offset;
+  delete __es.date_utc_from_local;
+  delete __es.date_zone_abbreviation;
+  function localTime(t) { return t !== t ? t : t + localOffset(t); }
+  function utcTime(t) { return t !== t ? t : utcFromLocal(t); }
   var TypeErrorIntrinsic = TypeError;
   var RangeErrorIntrinsic = RangeError;
   var symbolToPrimitive = Symbol.toPrimitive;
@@ -107,8 +119,17 @@ var Date = (function () {
     if (field === 1) return month - 1;
     return date;
   }
-  function dateField(receiver, field) {
-    return timeField(thisTimeValue(receiver), field);
+  function dateField(receiver, field, local) {
+    var value = nativeField(receiver, field, local);
+    if (value === undefined) throw new TypeErrorIntrinsic('Date method called on incompatible receiver');
+    return value;
+  }
+  // The zone designation of DateString: GMT and the offset, then the zone's
+  // abbreviation in parentheses (node prints CLDR's long name there).
+  function zoneSuffix(timestamp) {
+    var minutes = truncate(localOffset(timestamp) / 60000), sign = minutes < 0 ? '-' : '+';
+    if (minutes < 0) minutes = -minutes;
+    return 'GMT' + sign + twoDigits(floor(minutes / 60)) + twoDigits(minutes % 60) + ' (' + zoneAbbreviation(timestamp) + ')';
   }
   function toIntegerOrInfinity(number) {
     if (number !== number || number === Infinity || number === -Infinity || number === 0) return number;
@@ -151,6 +172,8 @@ var Date = (function () {
   }
   function formatDateString(timestamp, utcStyle) {
     if (timestamp !== timestamp) return 'Invalid Date';
+    var instant = timestamp;
+    if (!utcStyle) timestamp = localTime(timestamp);
     var day = floor(timestamp / 86400000), within = timestamp - day * 86400000;
     var z = day + 719468;
     var era = floor(z / 146097), doe = z - era * 146097;
@@ -169,7 +192,7 @@ var Date = (function () {
     var datePart = twoDigits(date) + ' ' + monthNames[month - 1] + ' ' + yearString(year);
     var timePart = twoDigits(hour) + ':' + twoDigits(minute) + ':' + twoDigits(second);
     if (utcStyle) return weekdayNames[weekday] + ', ' + datePart + ' ' + timePart + ' GMT';
-    return weekdayNames[weekday] + ' ' + monthNames[month - 1] + ' ' + twoDigits(date) + ' ' + yearString(year) + ' ' + timePart + ' GMT+0000 (UTC)';
+    return weekdayNames[weekday] + ' ' + monthNames[month - 1] + ' ' + twoDigits(date) + ' ' + yearString(year) + ' ' + timePart + ' ' + zoneSuffix(instant);
   }
   function currentDateString() {
     var timestamp = hostNow();
@@ -227,6 +250,8 @@ var Date = (function () {
         case 6: timestamp = dateUTCForConstruction(arguments[0], arguments[1], arguments[2], arguments[3], arguments[4], arguments[5]); break;
         default: timestamp = dateUTCForConstruction(arguments[0], arguments[1], arguments[2], arguments[3], arguments[4], arguments[5], arguments[6]);
       }
+      // The fields are local time.
+      timestamp = utcTime(timestamp);
     }
     else {
       var dateTime = getDateRecord(value);
@@ -258,28 +283,30 @@ var Date = (function () {
     updateDateRecord(receiver, timestamp);
     return timestamp;
   }}).setTime;
-  function setFullYearValue(receiver, yearArg, monthArg, dateArg, argumentCount) {
+  function setFullYearValue(receiver, yearArg, monthArg, dateArg, argumentCount, local) {
     var time = thisTimeValue(receiver);
     // Full-year setters recover invalid Dates from the epoch-time defaults.
-    var base = time !== time ? 0 : time;
+    var base = time !== time ? 0 : local ? localTime(time) : time;
     var year = +yearArg;
     var month = argumentCount < 2 ? timeField(base, 1) : +monthArg;
     var date = argumentCount < 3 ? timeField(base, 2) : +dateArg;
     var timeWithinDay = base - floor(base / 86400000) * 86400000;
     var clipped = makeDateFromParts(year, month, date, timeWithinDay);
+    if (local) clipped = timeClip(utcTime(clipped));
     updateDateRecord(receiver, clipped);
     return clipped;
   }
   var setFullYearMethod = ({setFullYear(year, month, date) {
     'use strict';
-    return setFullYearValue(this, year, month, date, arguments.length);
+    return setFullYearValue(this, year, month, date, arguments.length, 1);
   }}).setFullYear;
   var setUTCFullYearMethod = ({setUTCFullYear(year, month, date) {
     'use strict';
-    return setFullYearValue(this, year, month, date, arguments.length);
+    return setFullYearValue(this, year, month, date, arguments.length, 0);
   }}).setUTCFullYear;
-  function setMonthValue(receiver, monthArg, dateArg, argumentCount) {
+  function setMonthValue(receiver, monthArg, dateArg, argumentCount, local) {
     var time = thisTimeValue(receiver);
+    if (local) time = localTime(time);
     var month = +monthArg;
     var date = argumentCount < 2 ? timeField(time, 2) : +dateArg;
     // An invalid saved time remains invalid for this operation even if an
@@ -288,19 +315,21 @@ var Date = (function () {
     var year = timeField(time, 0);
     var timeWithinDay = time - floor(time / 86400000) * 86400000;
     var clipped = makeDateFromParts(year, month, date, timeWithinDay);
+    if (local) clipped = timeClip(utcTime(clipped));
     updateDateRecord(receiver, clipped);
     return clipped;
   }
   var setMonthMethod = ({setMonth(month, date) {
     'use strict';
-    return setMonthValue(this, month, date, arguments.length);
+    return setMonthValue(this, month, date, arguments.length, 1);
   }}).setMonth;
   var setUTCMonthMethod = ({setUTCMonth(month, date) {
     'use strict';
-    return setMonthValue(this, month, date, arguments.length);
+    return setMonthValue(this, month, date, arguments.length, 0);
   }}).setUTCMonth;
-  function setDateValue(receiver, dateArg) {
+  function setDateValue(receiver, dateArg, local) {
     var time = thisTimeValue(receiver);
+    if (local) time = localTime(time);
     var date = +dateArg;
     // As with month setters, preserve invalidity from the saved time even if
     // argument conversion re-enters and changes the receiver.
@@ -308,19 +337,21 @@ var Date = (function () {
     var year = timeField(time, 0), month = timeField(time, 1);
     var timeWithinDay = time - floor(time / 86400000) * 86400000;
     var clipped = makeDateFromParts(year, month, date, timeWithinDay);
+    if (local) clipped = timeClip(utcTime(clipped));
     updateDateRecord(receiver, clipped);
     return clipped;
   }
   var setDateMethod = ({setDate(date) {
     'use strict';
-    return setDateValue(this, date);
+    return setDateValue(this, date, 1);
   }}).setDate;
   var setUTCDateMethod = ({setUTCDate(date) {
     'use strict';
-    return setDateValue(this, date);
+    return setDateValue(this, date, 0);
   }}).setUTCDate;
-  function setMillisecondsValue(receiver, millisecondsArg) {
+  function setMillisecondsValue(receiver, millisecondsArg, local) {
     var time = thisTimeValue(receiver);
+    if (local) time = localTime(time);
     var milliseconds = +millisecondsArg;
     // Keep the saved invalid value authoritative after any reentrant coercion.
     if (time !== time) return NaN;
@@ -328,33 +359,33 @@ var Date = (function () {
     var timeWithinDay = ((hour * 3600000 + minute * 60000) + second * 1000) +
       toIntegerOrInfinity(milliseconds);
     var day = floor(time / 86400000);
-    var clipped = timeClip(day * 86400000 + timeWithinDay);
+    var clipped = local ? timeClip(utcTime(day * 86400000 + timeWithinDay)) : timeClip(day * 86400000 + timeWithinDay);
     updateDateRecord(receiver, clipped);
     return clipped;
   }
   var setMillisecondsMethod = ({setMilliseconds(milliseconds) {
     'use strict';
-    return setMillisecondsValue(this, milliseconds);
+    return setMillisecondsValue(this, milliseconds, 1);
   }}).setMilliseconds;
   var setUTCMillisecondsMethod = ({setUTCMilliseconds(milliseconds) {
     'use strict';
-    return setMillisecondsValue(this, milliseconds);
+    return setMillisecondsValue(this, milliseconds, 0);
   }}).setUTCMilliseconds;
-  function setMinutesValue(time, minutes, seconds, milliseconds) {
+  function setMinutesValue(time, minutes, seconds, milliseconds, local) {
     if (time !== time) return NaN;
     var hour = timeField(time, 4);
     var timeWithinDay = ((hour * 3600000 + toIntegerOrInfinity(minutes) * 60000) +
       toIntegerOrInfinity(seconds) * 1000) + toIntegerOrInfinity(milliseconds);
     var day = floor(time / 86400000);
-    return timeClip(day * 86400000 + timeWithinDay);
+    return local ? timeClip(utcTime(day * 86400000 + timeWithinDay)) : timeClip(day * 86400000 + timeWithinDay);
   }
   var setMinutesMethod = ({setMinutes(minutes, seconds, milliseconds) {
     'use strict';
-    var receiver = this, time = thisTimeValue(receiver);
+    var receiver = this, time = localTime(thisTimeValue(receiver));
     var minute = +minutes;
     var second = arguments.length < 2 ? timeField(time, 6) : +seconds;
     var milli = arguments.length < 3 ? timeField(time, 7) : +milliseconds;
-    var clipped = setMinutesValue(time, minute, second, milli);
+    var clipped = setMinutesValue(time, minute, second, milli, 1);
     if (time === time) updateDateRecord(receiver, clipped);
     return clipped;
   }}).setMinutes;
@@ -364,12 +395,13 @@ var Date = (function () {
     var minute = +minutes;
     var second = arguments.length < 2 ? timeField(time, 6) : +seconds;
     var milli = arguments.length < 3 ? timeField(time, 7) : +milliseconds;
-    var clipped = setMinutesValue(time, minute, second, milli);
+    var clipped = setMinutesValue(time, minute, second, milli, 0);
     if (time === time) updateDateRecord(receiver, clipped);
     return clipped;
   }}).setUTCMinutes;
-  function setSecondsValue(receiver, secondsArg, millisecondsArg, argumentCount) {
+  function setSecondsValue(receiver, secondsArg, millisecondsArg, argumentCount, local) {
     var time = thisTimeValue(receiver);
+    if (local) time = localTime(time);
     var seconds = +secondsArg;
     var milliseconds = argumentCount < 2 ? timeField(time, 7) : +millisecondsArg;
     // Coerce every supplied argument before honoring an invalid saved time.
@@ -378,20 +410,21 @@ var Date = (function () {
     var timeWithinDay = ((hour * 3600000 + minute * 60000) +
       toIntegerOrInfinity(seconds) * 1000) + toIntegerOrInfinity(milliseconds);
     var day = floor(time / 86400000);
-    var clipped = timeClip(day * 86400000 + timeWithinDay);
+    var clipped = local ? timeClip(utcTime(day * 86400000 + timeWithinDay)) : timeClip(day * 86400000 + timeWithinDay);
     updateDateRecord(receiver, clipped);
     return clipped;
   }
   var setSecondsMethod = ({setSeconds(seconds, milliseconds) {
     'use strict';
-    return setSecondsValue(this, seconds, milliseconds, arguments.length);
+    return setSecondsValue(this, seconds, milliseconds, arguments.length, 1);
   }}).setSeconds;
   var setUTCSecondsMethod = ({setUTCSeconds(seconds, milliseconds) {
     'use strict';
-    return setSecondsValue(this, seconds, milliseconds, arguments.length);
+    return setSecondsValue(this, seconds, milliseconds, arguments.length, 0);
   }}).setUTCSeconds;
-  function setHoursValue(receiver, hourArg, minuteArg, secondArg, millisecondArg, argumentCount) {
+  function setHoursValue(receiver, hourArg, minuteArg, secondArg, millisecondArg, argumentCount, local) {
     var time = thisTimeValue(receiver);
+    if (local) time = localTime(time);
     var hours = +hourArg;
     var minutes = argumentCount < 2 ? timeField(time, 5) : +minuteArg;
     var seconds = argumentCount < 3 ? timeField(time, 6) : +secondArg;
@@ -400,17 +433,18 @@ var Date = (function () {
     if (time !== time) return NaN;
     var timeWithinDay = ((toIntegerOrInfinity(hours) * 3600000 + toIntegerOrInfinity(minutes) * 60000) +
       toIntegerOrInfinity(seconds) * 1000) + toIntegerOrInfinity(milliseconds);
-    var clipped = timeClip(floor(time / 86400000) * 86400000 + timeWithinDay);
+    var local_value = floor(time / 86400000) * 86400000 + timeWithinDay;
+    var clipped = local ? timeClip(utcTime(local_value)) : timeClip(local_value);
     updateDateRecord(receiver, clipped);
     return clipped;
   }
   var setHoursMethod = ({setHours(hour, minute, second, millisecond) {
     'use strict';
-    return setHoursValue(this, hour, minute, second, millisecond, arguments.length);
+    return setHoursValue(this, hour, minute, second, millisecond, arguments.length, 1);
   }}).setHours;
   var setUTCHoursMethod = ({setUTCHours(hour, minute, second, millisecond) {
     'use strict';
-    return setHoursValue(this, hour, minute, second, millisecond, arguments.length);
+    return setHoursValue(this, hour, minute, second, millisecond, arguments.length, 0);
   }}).setUTCHours;
   // Annex B.2.3.2: a two-digit year maps into the 1900s, and an invalid saved
   // time is replaced by +0 after the year argument is coerced.
@@ -419,32 +453,33 @@ var Date = (function () {
     var receiver = this, time = thisTimeValue(receiver);
     var fullYear = +year;
     if (time !== time) time = 0;
+    else time = localTime(time);
     if (fullYear === fullYear) {
       var truncated = toIntegerOrInfinity(fullYear);
       if (truncated >= 0 && truncated <= 99) fullYear = 1900 + truncated;
     }
     var timeWithinDay = time - floor(time / 86400000) * 86400000;
-    var clipped = makeDateFromParts(fullYear, timeField(time, 1), timeField(time, 2), timeWithinDay);
+    var clipped = timeClip(utcTime(makeDateFromParts(fullYear, timeField(time, 1), timeField(time, 2), timeWithinDay)));
     updateDateRecord(receiver, clipped);
     return clipped;
   }}).setYear;
-  var getUTCFullYearMethod = ({getUTCFullYear() { return dateField(this, 0); }}).getUTCFullYear;
-  var getUTCMonthMethod = ({getUTCMonth() { return dateField(this, 1); }}).getUTCMonth;
-  var getUTCDateMethod = ({getUTCDate() { return dateField(this, 2); }}).getUTCDate;
-  var getUTCDayMethod = ({getUTCDay() { return dateField(this, 3); }}).getUTCDay;
-  var getUTCHoursMethod = ({getUTCHours() { return dateField(this, 4); }}).getUTCHours;
-  var getUTCMinutesMethod = ({getUTCMinutes() { return dateField(this, 5); }}).getUTCMinutes;
-  var getUTCSecondsMethod = ({getUTCSeconds() { return dateField(this, 6); }}).getUTCSeconds;
-  var getUTCMillisecondsMethod = ({getUTCMilliseconds() { return dateField(this, 7); }}).getUTCMilliseconds;
-  var getFullYearMethod = ({getFullYear() { return dateField(this, 0); }}).getFullYear;
-  var getYearMethod = ({getYear() { return dateField(this, 0) - 1900; }}).getYear;
-  var getMonthMethod = ({getMonth() { return dateField(this, 1); }}).getMonth;
-  var getDateMethod = ({getDate() { return dateField(this, 2); }}).getDate;
-  var getDayMethod = ({getDay() { return dateField(this, 3); }}).getDay;
-  var getHoursMethod = ({getHours() { return dateField(this, 4); }}).getHours;
-  var getMinutesMethod = ({getMinutes() { return dateField(this, 5); }}).getMinutes;
-  var getSecondsMethod = ({getSeconds() { return dateField(this, 6); }}).getSeconds;
-  var getMillisecondsMethod = ({getMilliseconds() { return dateField(this, 7); }}).getMilliseconds;
+  var getUTCFullYearMethod = ({getUTCFullYear() { return dateField(this, 0, 0); }}).getUTCFullYear;
+  var getUTCMonthMethod = ({getUTCMonth() { return dateField(this, 1, 0); }}).getUTCMonth;
+  var getUTCDateMethod = ({getUTCDate() { return dateField(this, 2, 0); }}).getUTCDate;
+  var getUTCDayMethod = ({getUTCDay() { return dateField(this, 3, 0); }}).getUTCDay;
+  var getUTCHoursMethod = ({getUTCHours() { return dateField(this, 4, 0); }}).getUTCHours;
+  var getUTCMinutesMethod = ({getUTCMinutes() { return dateField(this, 5, 0); }}).getUTCMinutes;
+  var getUTCSecondsMethod = ({getUTCSeconds() { return dateField(this, 6, 0); }}).getUTCSeconds;
+  var getUTCMillisecondsMethod = ({getUTCMilliseconds() { return dateField(this, 7, 0); }}).getUTCMilliseconds;
+  var getFullYearMethod = ({getFullYear() { return dateField(this, 0, 1); }}).getFullYear;
+  var getYearMethod = ({getYear() { return dateField(this, 0, 1) - 1900; }}).getYear;
+  var getMonthMethod = ({getMonth() { return dateField(this, 1, 1); }}).getMonth;
+  var getDateMethod = ({getDate() { return dateField(this, 2, 1); }}).getDate;
+  var getDayMethod = ({getDay() { return dateField(this, 3, 1); }}).getDay;
+  var getHoursMethod = ({getHours() { return dateField(this, 4, 1); }}).getHours;
+  var getMinutesMethod = ({getMinutes() { return dateField(this, 5, 1); }}).getMinutes;
+  var getSecondsMethod = ({getSeconds() { return dateField(this, 6, 1); }}).getSeconds;
+  var getMillisecondsMethod = ({getMilliseconds() { return dateField(this, 7, 1); }}).getMilliseconds;
   var toPrimitiveMethod = ({[symbolToPrimitive](hint) {
     'use strict';
     var receiver = this;
@@ -558,28 +593,30 @@ var Date = (function () {
   defineProperty(Date.prototype, 'toString', {value: toStringMethod, writable: true, configurable: true});
   var toDateStringMethod = ({toDateString() {
     var time = thisTimeValue(this);
-    return time !== time ? 'Invalid Date' : formatDatePart(time);
+    return time !== time ? 'Invalid Date' : formatDatePart(localTime(time));
   }}).toDateString;
   var toTimeStringMethod = ({toTimeString() {
     var time = thisTimeValue(this);
-    return time !== time ? 'Invalid Date' : formatTimePart(time) + ' GMT+0000 (UTC)';
+    return time !== time ? 'Invalid Date' : formatTimePart(localTime(time)) + ' ' + zoneSuffix(time);
   }}).toTimeString;
   // The locale methods are implementation-defined; this runtime has no locale
   // data, so they use the same forms as the non-locale methods.
   var toLocaleStringMethod = ({toLocaleString() { return formatDateString(thisTimeValue(this), false); }}).toLocaleString;
   var toLocaleDateStringMethod = ({toLocaleDateString() {
     var time = thisTimeValue(this);
-    return time !== time ? 'Invalid Date' : formatDatePart(time);
+    return time !== time ? 'Invalid Date' : formatDatePart(localTime(time));
   }}).toLocaleDateString;
   var toLocaleTimeStringMethod = ({toLocaleTimeString() {
     var time = thisTimeValue(this);
-    return time !== time ? 'Invalid Date' : formatTimePart(time);
+    return time !== time ? 'Invalid Date' : formatTimePart(localTime(time));
   }}).toLocaleTimeString;
   var getTimezoneOffsetMethod = ({getTimezoneOffset() {
     var time = thisTimeValue(this);
-    // This runtime interprets Date calendar operations in UTC, so the local
-    // offset is zero for every valid time value.
-    return time === time ? 0 : NaN;
+    // Whole minutes, as V8 reports them for offsets with seconds (local
+    // mean time before 1900).
+    if (time !== time) return NaN;
+    var minutes = truncate((time - localTime(time)) / 60000);
+    return minutes === 0 ? 0 : minutes;
   }}).getTimezoneOffset;
   defineProperty(Date.prototype, 'getTimezoneOffset', {value: getTimezoneOffsetMethod, writable: true, configurable: true});
   defineProperty(Date.prototype, 'toDateString', {value: toDateStringMethod, writable: true, configurable: true});
@@ -698,16 +735,23 @@ var Date = (function () {
     var hour = digits(text, timeStart, 2), minute = digits(text, timeStart + 3, 2), second = digits(text, timeStart + 6, 2);
     var suffixStart = timeStart + 8;
     if (hour !== hour || minute !== minute || second !== second || hour > 23 || minute > 59 || second > 59) return NaN;
+    var zoneMinutes = 0;
     if (utcStyle) {
       if (length !== suffixStart + 4 || stringCodeAt(text, suffixStart) !== 32 ||
           stringCodeAt(text, suffixStart + 1) !== 71 || stringCodeAt(text, suffixStart + 2) !== 77 || stringCodeAt(text, suffixStart + 3) !== 84) return NaN;
     } else {
-      if (length !== suffixStart + 15 || stringCodeAt(text, suffixStart) !== 32 ||
-          stringCodeAt(text, suffixStart + 1) !== 71 || stringCodeAt(text, suffixStart + 2) !== 77 || stringCodeAt(text, suffixStart + 3) !== 84 ||
-          stringCodeAt(text, suffixStart + 4) !== 43 || digits(text, suffixStart + 5, 4) !== 0 ||
-          stringCodeAt(text, suffixStart + 9) !== 32 || stringCodeAt(text, suffixStart + 10) !== 40 ||
-          stringCodeAt(text, suffixStart + 11) !== 85 || stringCodeAt(text, suffixStart + 12) !== 84 ||
-          stringCodeAt(text, suffixStart + 13) !== 67 || stringCodeAt(text, suffixStart + 14) !== 41) return NaN;
+      // toString's form: " GMT", a signed hhmm offset, then optionally a
+      // parenthesized zone name, which is ignored.
+      if (length < suffixStart + 9 || stringCodeAt(text, suffixStart) !== 32 ||
+          stringCodeAt(text, suffixStart + 1) !== 71 || stringCodeAt(text, suffixStart + 2) !== 77 || stringCodeAt(text, suffixStart + 3) !== 84) return NaN;
+      var zoneSign = stringCodeAt(text, suffixStart + 4);
+      var zoneHours = digits(text, suffixStart + 5, 2), zoneRest = digits(text, suffixStart + 7, 2);
+      if ((zoneSign !== 43 && zoneSign !== 45) || zoneHours !== zoneHours || zoneRest !== zoneRest || zoneRest > 59) return NaN;
+      zoneMinutes = (zoneSign === 45 ? -1 : 1) * (zoneHours * 60 + zoneRest);
+      if (length !== suffixStart + 9) {
+        if (stringCodeAt(text, suffixStart + 9) !== 32 || stringCodeAt(text, suffixStart + 10) !== 40 ||
+            stringCodeAt(text, length - 1) !== 41) return NaN;
+      }
     }
     var leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
     var monthOffset = month === 1 ? 0 : month === 2 ? 31 : month === 3 ? 59 : month === 4 ? 90 :
@@ -715,7 +759,7 @@ var Date = (function () {
       month === 9 ? 243 : month === 10 ? 273 : month === 11 ? 304 : 334;
     if (leap && month > 2) monthOffset++;
     var result = (dayFromYear(year) + monthOffset + day - 1) * 86400000 +
-      ((hour * 3600000 + minute * 60000) + second * 1000);
+      ((hour * 3600000 + (minute - zoneMinutes) * 60000) + second * 1000);
     return result >= -8640000000000000 && result <= 8640000000000000 ? result : NaN;
   }
   function dayFromYear(year) {
@@ -780,8 +824,9 @@ var Date = (function () {
     }
     if (hour !== hour || minute !== minute || second !== second || hour > 24 || minute > 59 || second > 59) return NaN;
     if (hour === 24 && (minute !== 0 || second !== 0 || millisecond !== 0)) return NaN;
-    var offsetMinutes = 0;
+    var offsetMinutes = 0, zoned = 1;
     if (pos < length && stringCodeAt(text, pos) === 90) pos++;
+    else if (pos >= length) zoned = 0;
     else if (pos < length && (stringCodeAt(text, pos) === 43 || stringCodeAt(text, pos) === 45)) {
       var offsetSign = stringCodeAt(text, pos++) === 43 ? 1 : -1;
       var offsetHour = digits(text, pos, 2); pos += 2;
@@ -798,6 +843,8 @@ var Date = (function () {
     var dayNumber = dayFromYear(year) + monthOffset + day - 1;
     var time = ((hour * 3600000 + (minute - offsetMinutes) * 60000) + second * 1000) + millisecond;
     var result = dayNumber * 86400000 + time;
+    // A date-time form without an offset is local time.
+    if (!zoned) result = utcTime(result);
     return result >= -8640000000000000 && result <= 8640000000000000 ? result : NaN;
   }
   var parse = (value) => parseDateString(value);

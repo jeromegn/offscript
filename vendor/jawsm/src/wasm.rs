@@ -4693,6 +4693,151 @@ pub fn generate_module() -> WatModule {
             return new_boolean(0);
         }
 
+        // Local time (docs/date-local-time.md). The host's time zone is
+        // asked through the `ferroscript:js` local-time imports, which
+        // src/javascript.rs puts behind these stubs: the offset in effect
+        // at an instant and the instants where that offset began and ends
+        // (milliseconds; a host without zone data answers 0 and an
+        // unbounded period). Up to eight periods are cached, so getters
+        // on dates within a cached offset period make no host call. The
+        // zone is read once per store; JAWSM.setLocalTimeZone (tests)
+        // empties the cache.
+        fn fs_date_host_offset(time: f64) -> f64 { return 0.0; }
+        fn fs_date_host_period_start(time: f64) -> f64 { return -1.0 / 0.0; }
+        fn fs_date_host_period_end(time: f64) -> f64 { return 1.0 / 0.0; }
+        fn fs_date_host_abbreviation(time: f64) -> i64 { return 0 as i64; }
+        static mut fs_date_period_starts: F64Array = [];
+        static mut fs_date_period_ends: F64Array = [];
+        static mut fs_date_period_offsets: F64Array = [];
+        static mut fs_date_period_next: i32 = 0;
+
+        fn fs_date_cache_reset() {
+            fs_date_period_starts = [0.0; 8];
+            fs_date_period_ends = [0.0; 8];
+            fs_date_period_offsets = [0.0; 8];
+            fs_date_period_next = 0;
+        }
+
+        // LocalTZA(time, true): the zone's offset at the instant `time`.
+        fn fs_date_local_offset(time: f64) -> f64 {
+            if time != time { return 0.0; }
+            if len!(fs_date_period_starts) == 0 { fs_date_cache_reset(); }
+            let starts: F64Array = fs_date_period_starts;
+            let ends: F64Array = fs_date_period_ends;
+            let offsets: F64Array = fs_date_period_offsets;
+            let k: i32 = 0;
+            while k < 8 {
+                if starts[k] <= time && time < ends[k] { return offsets[k]; }
+                k += 1;
+            }
+            let offset: f64 = fs_date_host_offset(time);
+            let start: f64 = fs_date_host_period_start(time);
+            let end: f64 = fs_date_host_period_end(time);
+            if !(start <= time && time < end) { return offset; }
+            let slot: i32 = fs_date_period_next;
+            fs_date_period_next = (slot + 1) & 7;
+            starts[slot] = start;
+            ends[slot] = end;
+            offsets[slot] = offset;
+            return offset;
+        }
+
+        // UTC(local): LocalTZA(local, false). Around a transition (the
+        // offsets a day either side differ), a repeated wall-clock time
+        // takes the earlier instant and a skipped one the offset before
+        // the transition.
+        fn fs_date_utc_from_local(local: f64) -> f64 {
+            if local != local { return local; }
+            let before: f64 = fs_date_local_offset(local - 86400000.0);
+            let after: f64 = fs_date_local_offset(local + 86400000.0);
+            if before == after { return local - before; }
+            let first: f64 = local - before;
+            let second: f64 = local - after;
+            let first_ok: i32 = fs_date_local_offset(first) == before;
+            let second_ok: i32 = fs_date_local_offset(second) == after;
+            if first_ok && second_ok {
+                if first < second { return first; }
+                return second;
+            }
+            if first_ok { return first; }
+            if second_ok { return second; }
+            return first;
+        }
+
+        // A time value's calendar field (0 year, 1 month, 2 date, 3 weekday,
+        // 4 hours, 5 minutes, 6 seconds, 7 milliseconds), in the proleptic
+        // Gregorian calendar.
+        fn fs_time_field(time: f64, field: i32) -> f64 {
+            let days: f64 = time / 86400000.0;
+            let day: f64 = floor!(days);
+            let within: i32 = (time - day * 86400000.0) as i32;
+            if field == 4 { return (within / 3600000) as f64; }
+            if field == 5 { return ((within / 60000) % 60) as f64; }
+            if field == 6 { return ((within / 1000) % 60) as f64; }
+            if field == 7 { return (within % 1000) as f64; }
+            if field == 3 {
+                let weeks: f64 = (day + 4.0) / 7.0;
+                let whole: f64 = floor!(weeks);
+                return day + 4.0 - whole * 7.0;
+            }
+            let z: f64 = day + 719468.0;
+            let eras: f64 = z / 146097.0;
+            let era: f64 = floor!(eras);
+            let doe: f64 = z - era * 146097.0;
+            let q1: f64 = doe / 1460.0;
+            let q2: f64 = doe / 36524.0;
+            let q3: f64 = doe / 146096.0;
+            let f1: f64 = floor!(q1);
+            let f2: f64 = floor!(q2);
+            let f3: f64 = floor!(q3);
+            let years: f64 = (doe - f1 + f2 - f3) / 365.0;
+            let yoe: f64 = floor!(years);
+            let year: f64 = yoe + era * 400.0;
+            let q4: f64 = yoe / 4.0;
+            let q5: f64 = yoe / 100.0;
+            let f4: f64 = floor!(q4);
+            let f5: f64 = floor!(q5);
+            let doy: f64 = doe - (365.0 * yoe + f4 - f5);
+            let q6: f64 = (5.0 * doy + 2.0) / 153.0;
+            let mp: f64 = floor!(q6);
+            let q7: f64 = (153.0 * mp + 2.0) / 5.0;
+            let f7: f64 = floor!(q7);
+            let date: f64 = doy - f7 + 1.0;
+            let month: f64 = mp + 3.0;
+            if mp >= 10.0 { month = mp - 9.0; }
+            if month <= 2.0 { year = year + 1.0; }
+            if field == 0 { return year; }
+            if field == 1 { return month - 1.0; }
+            return date;
+        }
+
+        // __es.date_field(receiver, field, local): the field of a Date's time
+        // value (local time when `local`), NaN for an invalid Date, or
+        // undefined when the receiver is no Date.
+        fn fs_date_field(receiver: anyref, field: i32, local: i32) -> anyref {
+            if !ref_test!(receiver, Object) { return null; }
+            let slot: anyref = (receiver as Object).value;
+            if !ref_test!(slot, DateRecord) { return null; }
+            let time: f64 = (slot as DateRecord).time_value.value;
+            if time != time { return new_number(time); }
+            if local { time = time + fs_date_local_offset(time); }
+            return new_number(fs_time_field(time, field));
+        }
+
+        // The zone's abbreviation at `time` ("EDT", "+0530"), or "UTC".
+        fn fs_date_zone_abbreviation(time: f64) -> String {
+            let packed: i64 = fs_date_host_abbreviation(time);
+            let length: i32 = ((packed >> (56 as i64)) & (255 as i64)) as i32;
+            if length == 0 || length > 7 { return create_string_from_array("UTC"); }
+            let bytes: StringBytes = [0; length];
+            let i: i32 = 0;
+            while i < length {
+                bytes[i] = ((packed >> ((i * 8) as i64)) & (255 as i64)) as i32;
+                i += 1;
+            }
+            return fs_string_wrap(bytes, length, 1);
+        }
+
         // Whether `value` is this realm's intrinsic %Array%.
         fn fs_is_array_constructor_value(value: anyref) -> i32 {
             if !ref_test!(value, Function) || ref_test!(fs_array_constructor, null) { return 0; }
