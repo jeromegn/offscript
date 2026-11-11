@@ -1288,3 +1288,26 @@ getters are built-ins (`29ec4ee3`). Per-row numbers are in
 docs/builtin-sweep.md, "Round 9 fixes". The remaining worst rows (typed-array
 and default sort, long-string `indexOf`, URI coding, two-byte case mapping,
 `toSpliced`, `flat`, `map.size`, Date formatting and parsing) are round 10.
+
+## Round 10: sorting (from `12b8047a`)
+
+- `Array.prototype.sort` without a comparator stays native for every item
+  kind. Numbers, booleans, null and BigInts are converted once and sorted by
+  their strings (their ToString runs no code). Objects and Symbols are
+  compared through a built-in comparator, which calls ToString on both
+  operands at every comparison as SortCompare does. Only non-arrays and
+  arrays that are not plain or dense still take the prelude algorithm.
+- `toSorted` copies, then sorts with the intrinsic `sort`, which is captured
+  before guest code runs.
+- A typed array's default `sort` and `toSorted` map each element's bits to an
+  i64 key whose signed order is the numeric order (-0 before +0, NaN last;
+  BigUint64 flips the top bit), sort the keys and store them back. No values
+  are boxed. Shared and detached buffers keep the general path.
+- `Object.prototype.toString` returns a literal `[object Tag]` when there is
+  no string `@@toStringTag`. Two literals compare in linear memory.
+
+What remains: the 64-element typed sort is about 30k instructions against
+V8's 2–3k. Most of that is the merge over i64 GC arrays plus a per-element
+generic load and store. An eight-object default sort (42k) is dominated by
+`ToString` of a plain object (ToPrimitive's `@@toPrimitive` miss, the
+`toString` lookup and call).

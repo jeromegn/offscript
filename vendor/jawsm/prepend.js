@@ -816,6 +816,9 @@
       return array;
     } }).sort)
   });
+  // toSorted sorts its fresh copy with the intrinsic sort, captured here
+  // before guest code can replace Array.prototype.sort.
+  const sortArray = bind(call, Array.prototype.sort);
 
   // `Array.prototype.splice` method
   // https://tc39.es/ecma262/#sec-array.prototype.splice
@@ -882,7 +885,7 @@
       var O = toObject(this);
       var length = lengthOfArrayLike(O);
       var A = arrayFromConstructorAndList($Array, O, length);
-      return sort(A, getSortCompare(compareFn));
+      return sortArray(A, compareFn);
     } }).toSorted
   });
 
