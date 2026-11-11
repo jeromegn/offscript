@@ -910,6 +910,9 @@ pub(crate) fn install_module_runtime(module: &mut WatModule) -> Result<()> {
         ]),
     );
     global(module, "$fs_module_environment", T::Anyref, true, W::ref_null_any());
+    // The key a record from a key-less cached unit registers under
+    // (`module_unit`), taken by native 4.
+    global(module, "$fs_module_pending_key", T::Anyref, true, W::ref_null_any());
     // Called by a module wrapper once its declarations exist.
     crate::ecmascript::raw(
         module,
@@ -997,6 +1000,17 @@ pub(crate) fn install_module_runtime(module: &mut WatModule) -> Result<()> {
                global.get $fs_module_environment local.set $value
                ref.null any global.set $fs_module_environment
                local.get $value return
+             end
+             local.get $op i32.const 4 i32.eq
+             if
+               global.get $fs_module_pending_key local.set $value
+               ref.null any global.set $fs_module_pending_key
+               local.get $value return
+             end
+             local.get $op i32.const 5 i32.eq
+             if
+               local.get $arguments i32.const 1 call $get_arguments_element call $fs_string_key_offset
+               f64.convert_i32_s call $new_number return
              end
              local.get $op i32.const 1 i32.eq if {import} end
              local.get $op i32.const 2 i32.eq if {bound} end
@@ -2176,6 +2190,9 @@ fn compile<T: crate::embedding::Host>(
         }
         _ => (kind, parameters, body),
     };
+    if kind == DynamicKind::Module && crate::units::module_cache::enabled() && caller.data().module_cache() {
+        return module_unit(caller, runtime, memory, variant, options, &parameters, &body);
+    }
     if matches!(kind, DynamicKind::Eval | DynamicKind::DirectEval) {
         if let Some(literal) = literal(&body, kind == DynamicKind::DirectEval, flags & 1 != 0) {
             return literal_entry(caller, runtime, literal);
@@ -4094,6 +4111,103 @@ fn literal(source: &str, direct: bool, strict: bool) -> Option<Literal> {
 }
 
 /// Hand a literal's value to the runtime through `fs_dynamic_literal`.
+/// A module unit by its text (units::module_cache): this process's, the
+/// cache's, or compiled now as a position-independent unit without a key and
+/// stored. Linked like a tier-up unit; the record it registers takes `key`.
+/// Every module the runtime compiles comes here (kind 6 from the prelude or
+/// an embedder's replaced loader, and `import` of a file in the CLI), so a
+/// future loader hook can share it. Module units are fetched resources, not
+/// eval code: they use the private disk cache whatever `dynamic_disk_cache`
+/// says, unless the host's `module_cache` answers false (or
+/// `FERROSCRIPT_MODULE_CACHE=0`): then they compile as before, keyed and
+/// store-specific, and nothing is written or kept. Native code is compiled
+/// by the host (`Host::compile_native`).
+fn module_unit<T: crate::embedding::Host>(
+    caller: &mut wasmtime::Caller<'_, T>, runtime: wasmtime::Instance, memory: wasmtime::Memory,
+    variant: Variant, options: crate::JavascriptOptions, key: &str, source: &str,
+) -> std::result::Result<wasmtime::Func, Failure> {
+    use crate::units::module_cache;
+    let engine = caller.engine().clone();
+    let digest = module_cache::digest(&engine, variant, options, source);
+    let disk = true;
+    let mut found = digest.as_ref().and_then(|digest| module_cache::reused(&engine, digest)).map(|shared| (shared, "reused"));
+    if found.is_none() && disk {
+        found = digest.as_ref().and_then(|digest| module_cache::load(&engine, digest)).map(|unit| (std::sync::Arc::new(unit), "cached"));
+    }
+    let report = |how: &str| if crate::timings::enabled() { eprintln!("[timings] module unit {how}: {key}"); };
+    let shared = match found {
+        Some((shared, how)) => { report(how); shared }
+        None => {
+            let compiled = crate::units::on_compiler_thread(|| {
+                let compiler = crate::units::runtime_metadata(variant, options)?;
+                let (data_start, table_length) = compiler.independent_layout();
+                let request = DynamicRequest {
+                    kind: DynamicKind::Module, strict_caller: false, in_function: false, in_parameters: false,
+                    in_derived_constructor: false, in_field_initializer: false, has_new_target: false, in_method: false,
+                    in_class: false, in_with: false, in_parameter_expressions: false,
+                    parameters: String::new(), body: source.to_owned(), names: Default::default(), names_key: Default::default(),
+                    data_start, names_start: None, table_length,
+                };
+                Ok((compiler.compile_dynamic_tracked(&request, true, true, None), data_start, table_length))
+            })?;
+            let (compiled, data_start, table_length) = compiled;
+            let compiled = match compiled {
+                Ok(compiled) => compiled,
+                Err(DynamicError::Syntax(message)) => {
+                    crate::units::report(&anyhow::anyhow!("dynamic source is a SyntaxError: {message}"));
+                    if variant == Variant::Script { eprintln!("ferroscript: {key}: {message}"); }
+                    return Err(Failure::Report(SYNTAX_ERROR));
+                }
+                Err(DynamicError::Unsupported(message)) => {
+                    crate::units::report(&anyhow::anyhow!("dynamic source: {message}"));
+                    return Err(Failure::Report(UNSUPPORTED));
+                }
+            };
+            let crate::units::CompiledLazyUnit { unit, dependencies, .. } = compiled;
+            let unit = ScriptUnit { position_independent: true, wasm: unit.wasm, data: unit.data, names: unit.names,
+                data_start, table_length: table_length as u32, names_digest: [0; 32], dependencies };
+            let module = crate::timings::time("module unit: Wasmtime compile", || caller.data_mut().compile_native(&engine, &unit.wasm, true))
+                .map_err(Failure::Trap)?;
+            if let (true, Some(digest)) = (disk, &digest) { module_cache::store(digest, &unit, &module); }
+            report("compiled");
+            std::sync::Arc::new((unit, module))
+        }
+    };
+    if let Some(digest) = digest { module_cache::keep(digest, shared.clone()); }
+    let data_start = u32::try_from(memory.data_size(&*caller)).context("memory size")?;
+    let table_length = runtime.get_table(&mut *caller, "table/fs_js_code_table").map_or(0, |table| table.size(&*caller) as u32);
+    let entry = link_independent_script(caller, runtime, memory, data_start, table_length, &shared.0, &shared.1, None, None)?;
+    // Its text for Function.prototype.toString, its name for stack traces.
+    let identity = jawsm::script_identity(source);
+    crate::script_sources::register_identified(identity, source);
+    crate::script_sources::set_name(identity, key);
+    let units: Vec<u16> = key.encode_utf16().collect();
+    let name = host_string(caller, runtime, &units)?;
+    runtime.get_global(&mut *caller, "global/fs_module_pending_key").context("runtime module key")?
+        .set(&mut *caller, name).map_err(|e| Failure::Trap(anyhow::anyhow!("{e:#}")))?;
+    Ok(entry)
+}
+
+/// A heap string of `units` in the runtime.
+fn host_string<T: crate::embedding::Host>(
+    caller: &mut wasmtime::Caller<'_, T>, runtime: wasmtime::Instance, units: &[u16],
+) -> std::result::Result<wasmtime::Val, Failure> {
+    let convert = |error: wasmtime::Error| Failure::Trap(anyhow::anyhow!("{error:#}"));
+    let create = runtime.get_func(&mut *caller, "func/fs_string_from_units").context("runtime fs_string_from_units")?;
+    let Some(wasmtime::ValType::Ref(parameter)) = create.ty(&*caller).params().next() else {
+        return Err(Failure::Trap(anyhow::anyhow!("fs_string_from_units parameter")));
+    };
+    let wasmtime::HeapType::ConcreteArray(array) = parameter.heap_type().clone() else {
+        return Err(Failure::Trap(anyhow::anyhow!("fs_string_from_units array type")));
+    };
+    let elements: Vec<wasmtime::Val> = units.iter().map(|unit| wasmtime::Val::I32(i32::from(*unit))).collect();
+    let allocator = wasmtime::ArrayRefPre::new(&mut *caller, array);
+    let data = wasmtime::ArrayRef::new_fixed(&mut *caller, &allocator, &elements).map_err(convert)?;
+    let mut result = [wasmtime::Val::AnyRef(None)];
+    create.call(&mut *caller, &[wasmtime::Val::AnyRef(Some(data.to_anyref()))], &mut result).map_err(convert)?;
+    Ok(result[0].clone())
+}
+
 fn literal_entry<T: crate::embedding::Host>(
     caller: &mut wasmtime::Caller<'_, T>,
     runtime: wasmtime::Instance,
