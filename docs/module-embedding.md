@@ -320,3 +320,40 @@ answers from an in-memory graph by URL:
 - `module_cache_opt_out_keeps_no_unit`: a host answering false from
   `module_cache` compiles the module in each store and leaves no reused or
   stored unit for its text; one answering true leaves both.
+
+### The browser's current adapter keeps working
+
+Bowser's adapter from before these calls (33d392d) uses the private `__es`
+entries. `legacy_adapter_modules_keep_working` plays it as closely as a
+script can:
+- a replaced compile hook over a preloaded source map, compiling with kind 6;
+- `ModuleLoad` refused by the host;
+- the `import.meta.url` poke through `module_native(3, record.env, fields.m)`
+  from a wrapped `module_register`;
+- an entry through `module_import` with the `root` workaround, with a
+  static import, a dynamic import and `import.meta.url`.
+
+It runs with the module cache on and off. Two things had broken it:
+
+- **Stage 0's key-less units (1371cbcd, "Cache module units by their text
+  across runs").** A cached unit's record writes binding keys as names, and
+  the prelude resolves them (native 5). The adapter parses the record's
+  fields itself and passed the name `*import.meta*` to native 3, which read
+  it as a number (key 0). The module then failed with `ReferenceError:
+  undefined`. Native 3 now takes a binding's name as well as its key.
+  Verified: the test passes at 1371cbcd^ (d018d87b), fails at 1371cbcd and
+  at main 8842cb09, and passes with the fix.
+- **This change's url query.** `__fsModuleMeta` asks the host for the url
+  with a `ModuleLoad` request. A host that refuses `ModuleLoad` threw a
+  TypeError into registration. The query now treats a refusal as no url,
+  and the adapter's own poke sets it.
+
+Unchanged for that adapter:
+- its replaced loader is still called for every request, with the same
+  arguments (kind `7 | flags << 8`, the referrer key, the specifier);
+- kind 6 still compiles a module and returns its record;
+- a string it returns is still looked up in the module map (`__fsModuleLoaded`
+  throws a TypeError only for a string that names no record, where the old
+  code failed on `undefined`);
+- `module_register` and `module_import` keep their arguments and record
+  shape (`key`, `env` and the other fields).
