@@ -122,6 +122,14 @@ The test `placed_data_survives_a_truncated_file` (library) truncates a mapped
 file. The host and a Wasm load then read zeros, the process survives, and
 `intact` fails.
 
+The same case was run end to end on the experiment branch:
+
+1. A 400 KB script (424 KiB mapped) busy-waits for 800 ms, then calls 4,000
+   lazy functions.
+2. Its warm run's `.lazy-link` file is truncated to 8 KiB 350 ms in.
+3. The process exits with status 1 and `error: the script's cache file was
+   truncated while mapped`. There is no SIGBUS crash.
+
 ## Trust model and validation
 
 - **The CLI's cache.** It is private: the directory is 0700 and its files
