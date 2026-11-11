@@ -2006,3 +2006,57 @@ Passing each name's UTF-16 length from the emitter, so that the string came
 from the literal cache without a search, left the page unchanged
 (171.74M against 171.76M). It also made the 20-method interpreter row worse
 (43.5k against 39.9k), because of the extra operand, so it was not kept.
+
+## Start-up round 6: Intl construction
+
+Measured with main `2650c7ce` plus rounds 2–4 as the base. The page makes
+21 `Number.prototype.toLocaleString()` calls and 1 `supportedLocalesOf`
+call, and constructs no NumberFormat directly. Each `toLocaleString`
+constructed a full NumberFormat: about 250k instructions.
+
+The Intl objects' internal slot arrays (`newSlots` and the Collator and
+DateTimeFormat records) were filled with `append`. `append` is a
+`defineProperty` call with a fresh descriptor object per slot, so that
+Array.prototype setters cannot observe the internal list. That accounted for
+about half of the construction cost.
+
+Changes, all in src/intl.js:
+
+- **Slot arrays as literals.** An array literal defines its elements
+  directly, as `append` does, without a descriptor or a call per slot.
+- **NumberFormat records for calls without options**, with no locales or
+  one locale string (`toLocaleString()`, `new Intl.NumberFormat('en')`).
+  - Such a call reads its options only from a fresh null-prototype object and
+    canonicalizes a string, so none of its steps is observable.
+  - The record is kept per string, and each instance gets a copy of it.
+  - Only successful records are kept, so an invalid tag still throws every
+    time.
+  - The cache holds 32 entries and is cleared when full. It is per realm, as
+    every prelude binding is.
+- **ResolveLocale for NumberFormat, by requested locales and numbering
+  system.** The same bound applies. Every option read still happens in its
+  original order on every construction.
+
+Instructions per operation (the format of an existing instance is the
+control):
+
+| Operation | Before | After |
+|---|---:|---:|
+| `toLocaleString()` | 249,990 | 45,991 |
+| `new Intl.NumberFormat('en')` | 214,458 | 9,340 |
+| four locales in turn | 215,641 | 9,578 |
+| with an options object | — | 42,352 |
+| `nf.format(x)` | 46,158 | 37,383 |
+| `new Intl.PluralRules('en')` | 194,757 | 45,031 |
+| `new Intl.DateTimeFormat('en')` | 265,590 | 163,079 |
+| `new Intl.Collator('en')` | 132,683 | 76,971 |
+
+PluralRules shares `newSlots`; DateTimeFormat and Collator had the same slot
+loop.
+
+The warm page went from 171.8M to 168.8M instructions (-1.8%). The empty
+script is unchanged: 25.18M against 25.17M instructions.
+
+Fault counts moved by up to 70 between two copies of the same build. That
+depends on the page-cache state of each copy of the binary: freshly copied
+binaries of both builds fault 1,050 and 1,049 times.
