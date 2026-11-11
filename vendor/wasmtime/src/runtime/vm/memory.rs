@@ -281,6 +281,7 @@ impl Memory {
         assert!(memory.memory_image.is_none());
         memory.memory_image = Some(memory_image);
         memory.memory_may_move = false;
+        memory.ferroscript_pooled = true;
 
         Ok(if ty.shared {
             // FIXME(#4244): not supported with the pooling allocator (which
@@ -440,11 +441,13 @@ impl Memory {
                 return Ok(0);
             };
             // MADV_DONTNEED restores a file mapping's original contents. Only
-            // anonymous heaps with no initialization image are eligible here.
+            // anonymous heaps with no initialization image are eligible here
+            // (Ferroscript: and with no file range mapped into them).
             if memory
                 .memory_image
                 .as_ref()
                 .is_some_and(|image| image.has_image())
+                || !memory.ferroscript_file_ranges.0.is_empty()
             {
                 return Ok(0);
             }
@@ -502,6 +505,37 @@ impl Memory {
         match self {
             Memory::Local(mem) => mem.unwrap_static_image(),
             Memory::Shared(_) => panic!("expected a local memory"),
+        }
+    }
+
+    /// Ferroscript: see `LocalMemory::ferroscript_map_file_private`; a shared
+    /// memory never maps files.
+    ///
+    /// # Safety
+    ///
+    /// As for `LocalMemory::ferroscript_map_file_private`.
+    #[cfg(all(has_native_signals, has_virtual_memory, target_os = "linux", feature = "std"))]
+    pub unsafe fn ferroscript_map_file_private(
+        &mut self,
+        offset: usize,
+        fd: i32,
+        file_offset: u64,
+        len: usize,
+    ) -> Result<Result<(), &'static str>> {
+        match self {
+            // SAFETY: forwarded to the caller.
+            Memory::Local(memory) => unsafe {
+                memory.ferroscript_map_file_private(offset, fd, file_offset, len)
+            },
+            Memory::Shared(_) => Ok(Err("shared memory")),
+        }
+    }
+
+    /// Ferroscript: see `LocalMemory::ferroscript_file_map_damaged`.
+    pub fn ferroscript_file_map_damaged(&self) -> bool {
+        match self {
+            Memory::Local(memory) => memory.ferroscript_file_map_damaged(),
+            Memory::Shared(_) => false,
         }
     }
 
@@ -589,6 +623,13 @@ impl Memory {
 /// the implementation basis for a `SharedMemory` behind an `RwLock` for
 /// example.
 pub struct LocalMemory {
+    /// Ferroscript: registered file ranges mapped into this memory. Declared
+    /// first so it is dropped (unregistered) before `alloc` unmaps them.
+    ferroscript_file_ranges: FerroscriptFileRanges,
+    /// Ferroscript: a pooled slot is reset for reuse by `madvise`, which on a
+    /// private file mapping would bring the file back instead of zeros, so
+    /// pooled memories never map files.
+    ferroscript_pooled: bool,
     alloc: Box<dyn RuntimeLinearMemory>,
     ty: wasmtime_environ::Memory,
     memory_may_move: bool,
@@ -640,6 +681,8 @@ impl LocalMemory {
             None => None,
         };
         Ok(LocalMemory {
+            ferroscript_file_ranges: FerroscriptFileRanges::default(),
+            ferroscript_pooled: false,
             ty: *ty,
             alloc,
             memory_may_move: ty.memory_may_move(memory_tunables),
@@ -766,6 +809,11 @@ impl LocalMemory {
                 if required_to_not_move_memory {
                     assert_eq!(base_ptr_before, self.alloc.base().as_mut_ptr());
                 }
+                // Ferroscript: a moved memory copied its mapped ranges into
+                // anonymous memory; the old mappings are gone.
+                if base_ptr_before != self.alloc.base().as_mut_ptr() {
+                    self.ferroscript_file_ranges = FerroscriptFileRanges::default();
+                }
 
                 Ok(Some((old_byte_size, new_byte_size)))
             }
@@ -816,6 +864,122 @@ impl LocalMemory {
     #[cfg(feature = "pooling-allocator")]
     pub fn unwrap_static_image(self) -> MemoryImageSlot {
         self.memory_image.unwrap()
+    }
+
+    /// Ferroscript: maps `len` bytes of `fd` from `file_offset` over this
+    /// memory's bytes `offset..offset + len`, `MAP_PRIVATE | MAP_FIXED`, so
+    /// the pages are read from the page cache and copied only when written.
+    ///
+    /// Returns `Ok(false)` without mapping when the platform, this memory or
+    /// the arguments do not allow it: not Linux, a pooled or shared memory,
+    /// an offset, file offset or length that is not host-page-aligned, a
+    /// range beyond the accessible bytes or beyond the file's end, or a full
+    /// registry. The caller then copies the bytes in itself. After a
+    /// `false` the range's contents are unspecified (unchanged or zero).
+    ///
+    /// # Safety
+    ///
+    /// The file must not be modified in place while the memory lives: pages
+    /// not yet copied show the file's current contents. A truncation is
+    /// survived (zero pages, counted by `ferroscript_file_map_faults`).
+    #[cfg(all(has_native_signals, has_virtual_memory, target_os = "linux", feature = "std"))]
+    pub unsafe fn ferroscript_map_file_private(
+        &mut self,
+        offset: usize,
+        fd: i32,
+        file_offset: u64,
+        len: usize,
+    ) -> Result<Result<(), &'static str>> {
+        use crate::runtime::vm::sys::ferroscript_file_map as registry;
+        let page = crate::runtime::vm::host_page_size();
+        if self.ferroscript_pooled {
+            return Ok(Err("pooled memory"));
+        }
+        if len == 0 || offset % page != 0 || len % page != 0 || file_offset % page as u64 != 0 {
+            return Ok(Err("unaligned"));
+        }
+        if !matches!(self.alloc.base(), MemoryBase::Mmap(_)) {
+            return Ok(Err("not an mmap memory"));
+        }
+        let base = self.alloc.base().as_mut_ptr() as usize;
+        let Some(end) = offset.checked_add(len) else {
+            return Ok(Err("outside the memory"));
+        };
+        if base % page != 0 {
+            return Ok(Err("unaligned"));
+        }
+        if end > self.alloc.byte_size() {
+            return Ok(Err("outside the memory"));
+        }
+        // SAFETY: plain system calls on a caller-provided descriptor and on
+        // an accessible range of this memory's own mapping.
+        unsafe {
+            let mut stat: libc::stat = core::mem::zeroed();
+            if libc::fstat(fd, &mut stat) != 0 || (stat.st_mode & libc::S_IFMT) != libc::S_IFREG {
+                return Ok(Err("not a regular file"));
+            }
+            if (stat.st_size as u64) < file_offset.saturating_add(len as u64) {
+                return Ok(Err("beyond the file's end"));
+            }
+            let start = base + offset;
+            let Some(slot) = registry::register(start, len, page) else {
+                return Ok(Err("too many mapped ranges"));
+            };
+            let mapped = libc::mmap(
+                start as *mut libc::c_void,
+                len,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE | libc::MAP_FIXED,
+                fd,
+                file_offset as libc::off_t,
+            );
+            if mapped == libc::MAP_FAILED {
+                registry::unregister(slot);
+                // A failed fixed mapping may have removed the old one: make
+                // the range ordinary accessible memory again.
+                let anonymous = libc::mmap(
+                    start as *mut libc::c_void,
+                    len,
+                    libc::PROT_READ | libc::PROT_WRITE,
+                    libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED,
+                    -1,
+                    0,
+                );
+                if anonymous == libc::MAP_FAILED {
+                    bail!("failed to restore linear memory after a failed file mapping");
+                }
+                return Ok(Err("mmap failed"));
+            }
+            self.ferroscript_file_ranges.0.push(slot);
+        }
+        Ok(Ok(()))
+    }
+
+    /// Ferroscript: whether a page of a file range mapped into this memory
+    /// faulted beyond its file's end and now reads as zeros.
+    pub fn ferroscript_file_map_damaged(&self) -> bool {
+        #[cfg(all(has_native_signals, has_virtual_memory, target_os = "linux", feature = "std"))]
+        return self
+            .ferroscript_file_ranges
+            .0
+            .iter()
+            .any(|&slot| crate::runtime::vm::sys::ferroscript_file_map::damaged(slot));
+        #[allow(unreachable_code)]
+        false
+    }
+}
+
+/// Ferroscript: registry slots of a memory's file-mapped ranges, released
+/// with the memory.
+#[derive(Default)]
+struct FerroscriptFileRanges(Vec<usize>);
+
+impl Drop for FerroscriptFileRanges {
+    fn drop(&mut self) {
+        #[cfg(all(has_native_signals, has_virtual_memory, target_os = "linux", feature = "std"))]
+        for &slot in &self.0 {
+            crate::runtime::vm::sys::ferroscript_file_map::unregister(slot);
+        }
     }
 }
 

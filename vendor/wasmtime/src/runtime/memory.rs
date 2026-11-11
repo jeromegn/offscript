@@ -483,6 +483,82 @@ impl Memory {
             .as_ptr()
     }
 
+    /// Ferroscript: maps `len` bytes of `file` from `file_offset` over this
+    /// memory's bytes `offset..offset + len`, copy-on-write
+    /// (`MAP_PRIVATE | MAP_FIXED`), instead of copying them in: pages are
+    /// read from the page cache and copied only when written.
+    ///
+    /// The range must already be accessible (grow the memory first), and
+    /// `offset`, `file_offset` and `len` must be multiples of the host page
+    /// size. Returns `Ok(Err(reason))` without mapping when anything does not
+    /// allow it (not Linux, no signal-based traps, a shared or pooled memory,
+    /// misaligned arguments, a range beyond the memory or the file, too many
+    /// mapped ranges, a failed `mmap`); the caller then writes the bytes
+    /// itself, and the range's previous contents are unspecified (unchanged
+    /// or zero).
+    ///
+    /// A later `grow` keeps the mapping; dropping the memory removes it.
+    ///
+    /// # Safety
+    ///
+    /// The file must not be modified in place while the memory lives: pages
+    /// not yet written show the file's current contents. A truncation does
+    /// not crash the process: each page beyond the new end reads as zeros,
+    /// [`Memory::ferroscript_file_map_damaged`] turns true and
+    /// [`ferroscript_file_map_faults`] counts the page.
+    ///
+    /// # Panics
+    ///
+    /// Panics if this memory doesn't belong to `store`.
+    #[cfg(all(feature = "std", unix))]
+    pub unsafe fn ferroscript_map_file_private(
+        &self,
+        mut store: impl AsContextMut,
+        offset: usize,
+        file: &std::fs::File,
+        file_offset: u64,
+        len: usize,
+    ) -> Result<Result<(), &'static str>> {
+        #[cfg(all(has_native_signals, has_virtual_memory, target_os = "linux"))]
+        {
+            use std::os::fd::AsRawFd;
+            let store = store.as_context_mut().0;
+            if !store.engine().tunables().signals_based_traps {
+                return Ok(Err("no signal-based traps"));
+            }
+            let instance = self.instance.get_mut(store);
+            // SAFETY: forwarded to the caller. The memory's base and length
+            // do not change, so its `VMMemoryDefinition` stays valid.
+            return unsafe {
+                instance
+                    .get_defined_memory_mut(self.index)
+                    .ferroscript_map_file_private(offset, file.as_raw_fd(), file_offset, len)
+            };
+        }
+        #[allow(unreachable_code)]
+        {
+            let _ = (&mut store, offset, file, file_offset, len);
+            Ok(Err("unsupported platform"))
+        }
+    }
+
+    /// Ferroscript: whether a page of a file range mapped into this memory
+    /// with [`Memory::ferroscript_map_file_private`] faulted beyond its
+    /// file's end (the file was truncated) and now reads as zeros. The data
+    /// is then wrong: the embedder should fail the store's script and stop
+    /// trusting the cache entry.
+    ///
+    /// # Panics
+    ///
+    /// Panics if this memory doesn't belong to `store`.
+    pub fn ferroscript_file_map_damaged(&self, mut store: impl AsContextMut) -> bool {
+        let store = store.as_context_mut().0;
+        self.instance
+            .get_mut(store)
+            .get_defined_memory_mut(self.index)
+            .ferroscript_file_map_damaged()
+    }
+
     /// Returns the byte length of this memory.
     ///
     /// WebAssembly memories are made up of a whole number of pages, so the byte
@@ -1164,3 +1240,21 @@ mod tests {
         Ok(())
     }
 }
+
+/// Ferroscript: pages of file ranges mapped with
+/// [`Memory::ferroscript_map_file_private`] that faulted beyond their file's
+/// end (the file was truncated) and read as zeros instead, since the process
+/// started. An embedder that sees it rise should distrust the run and the
+/// cache entry.
+pub fn ferroscript_file_map_faults() -> u64 {
+    crate::runtime::vm::ferroscript_file_map_faults()
+}
+
+/// Ferroscript: whether host memory `start..start + len` overlaps a file
+/// range mapped with [`Memory::ferroscript_map_file_private`]. Code that
+/// discards linear-memory pages with `MADV_DONTNEED` expecting zeros must not
+/// do so there: a private file mapping would read the file again.
+pub fn ferroscript_file_mapped(start: *const u8, len: usize) -> bool {
+    crate::runtime::vm::ferroscript_file_mapped(start as usize, len)
+}
+

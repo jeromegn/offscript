@@ -54,6 +54,7 @@ mod global_records;
 mod late_cleanup;
 mod class_self;
 pub mod lazy;
+pub mod placed_data;
 pub mod tier0;
 pub mod layout;
 mod lexical_locals;
