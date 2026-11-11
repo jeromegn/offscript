@@ -1717,3 +1717,143 @@ What is left:
   element (a bounds check per load). A host search for i32 and i64 arrays
   would need a Wasmtime builtin, as `fs_units_index_of_u8` has.
 - sort-64 rows remain 3–5.7x (rounds 10 and 15).
+
+## Round 19: collections, reflection and Proxy
+
+Measured with the sweep's per-operation instructions. Main is `586f8f60`
+(main with round 18). The branch is at the round's last code commit. Every
+digest is unchanged.
+
+| Row | main | branch | jitless |
+| --- | ---: | ---: | ---: |
+| object.values | 4,926 | 877 | 1,631 |
+| set.union | 13,177 | 3,204 | 1,451 |
+| set.intersection | 11,470 | 3,068 | 1,614 |
+| set.difference | 12,179 | 3,410 | 1,811 |
+| object.entries | 5,445 | 1,530 | 3,808 |
+| proxy.new | 1,494 | 530 | 152 |
+| object.getOwnPropertyNames | 2,209 | 807 | 275 |
+| proxy.get-no-trap | 1,119 | 655 | 122 |
+| proxy.get-trap | 2,253 | 1,321 | 443 |
+| map.size | 321 | 258 | 23 |
+
+### Records that share a Wasm type
+
+Wasm GC canonicalizes structurally identical struct types, so `ref.test`
+cannot tell such records apart. These pairs in vendor/jawsm/src/wasm.rs have
+identical field layouts:
+
+- DataViewRecord and Uint8ArrayRecord. Round 18 fixed the misfiled method
+  sites; the code tells them apart by bit 8 of `length_tracking`.
+- DisposableStackRecord and ErrorStack. This was a real bug:
+  `Error.isError(new DisposableStack())` was true, and the DisposableStack
+  methods accepted Error objects (`dispose.call(new Error)` returned instead
+  of throwing). DisposableStackRecord now has a `brand` field.
+- AsyncFromSyncIteratorRecord and WrapForValidIteratorRecord. Each is tested
+  by `ref.test` on an Object's value. The async-from-sync record now has an
+  i64 `brand`, because an i32 would have made it a StringRope.
+- StaticString and BindingMetadata. BindingMetadata never reaches a
+  JavaScript value position.
+- RegexBuilder and Property. RegexBuilder is never type-tested.
+- Pollable and GeneratorResume. Neither is type-tested.
+- PropertyMap and Object. This pair is intended (docs/object-model.md).
+
+ProxyRecord and AsyncDisposableStackRecord already carried brands. A script
+that groups the struct definitions by field types lists the pairs (see the
+round-19 report).
+
+### Map and Set reads
+
+- Map, Set and WeakMap records (CollectionTable) do not share a type with
+  anything.
+- Their method sites are cached: src/lookups.rs's `fs_read_method_at` treats
+  slot objects like plain Objects. Its `fs_read_named_property_at` does not,
+  so `map.size` took the runtime miss path. Map.prototype is a watched chain
+  (depth 257), so the miss's depth-1 shortcut failed and the read went
+  through `fs_read_inherited_at` and `fs_call_getter`.
+- The miss path now reads a Map's or Set's inherited name through the site's
+  record (`fs_read_collection_at`, out of line) and answers the size getters
+  from the table. Result: 321 to 258.
+- The rest of the cost is the read entry and the miss function's frame. A
+  further gain needs src/lookups.rs to route CollectionTable receivers before
+  the miss.
+- src/lookups.rs replaces `fs_read_named_property_at`, `fs_read_method_at`
+  and `offset_to_string` wholesale. The DSL bodies of these functions in
+  wasm.rs are not what runs.
+
+### Set methods
+
+- union, intersection, difference, symmetricDifference, isSubsetOf,
+  isSupersetOf and isDisjointFrom are natives (`fs_set_method_direct`).
+  They are installed as `JAWSM.ArrayNativeMethod(100 + kind, general)`.
+- The direct case applies when the receiver is a Set and the argument is a
+  Set without own properties, whose prototype is the intrinsic Set.prototype.
+  That prototype's size accessor, has and keys must be the intrinsics, and so
+  must %SetIteratorPrototype%.next. These are checked on every call against
+  the stored values, without allocating a descriptor.
+- In that case GetSetRecord and the iteration run no user code, so the result
+  is computed on the tables. The specification's size branches keep its
+  result order.
+- Every other case runs the prelude algorithm unchanged.
+- The natives take their names from the prelude functions' unmaterialized
+  names, so the runtime adds no name strings. Name strings are data offsets,
+  and adding them moved object.for-in-inherited by +19% through
+  src/lookups.rs's offset-keyed caches.
+
+### Proxy
+
+- **Construction.** `new Proxy(...)` read `Proxy.prototype` on every
+  construction: Proxy has no such property, so the read walked to
+  Function.prototype. That read was also observable: a getter defined on
+  `Proxy.prototype` ran.
+  - The new site now treats the Proxy constructor as one whose prototype
+    never matters, since it discards the ordinary instance.
+- **Named reads.** These no longer turn the name into a string and back
+  (`fs_proxy_get_named`). A handler without a get trap is answered by its own
+  shape and %Object.prototype%'s, without the walk.
+- **Get-trap invariant check.** It reads a plain compact target's shape
+  attributes instead of building a descriptor object.
+- The fast handler read applies only to the get trap. For handlers that have
+  their trap, the extra own-slot test made has, set, apply and construct
+  traps 53 instructions slower.
+
+### Objects
+
+- For a plain Object whose compact shape holds only default-attribute data
+  properties under non-index names, Object.values and Object.entries copy
+  the shape's values directly. Getters and index keys take the general path.
+- Object.getOwnPropertyNames uses the shape's shared name list when every
+  property has default attributes.
+
+### Controls
+
+Instructions, N minus 0, median of 3, main `586f8f60` against the branch:
+
+| Workload | Change |
+| --- | ---: |
+| app-objects | +0.90% |
+| app-json | -0.17% |
+| app-functional | -0.32% |
+| tooling-prettier | +0.04% |
+| app-mapset | -0.15% |
+| app-proxy | -1.76% |
+
+The app-objects change comes from garbage-collection phase, not from code
+that runs:
+
+- app-objects uses no Set or Proxy.
+- With the branch, the run has one fewer minor collection and a peak live
+  size after collection of 5.07 MB instead of 4.80 MB.
+- Main plus 14 closures allocated at start-up, and no other change, gives
+  +0.69% with the same collection counts and the same 5.07 MB peak.
+- Main plus three unused names (the round-16 K=3 probe) gives -0.03%.
+
+### Not done
+
+- Map and Set construction (new-from-pairs 6,014 and new-from-array 6,089,
+  against 1,029 and 1,539 jitless) goes through the prelude constructors.
+  The table is already pre-sized, and the remaining cost is the JS
+  constructor call and the linear find in small tables.
+- Iteration and spread rows were not reached.
+- proxy.set-trap and the other traps keep the descriptor-object invariant
+  checks.
