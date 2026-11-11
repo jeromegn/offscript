@@ -1,0 +1,10 @@
+isError stack: false
+isError async stack: false
+isError error: true
+dispose on error: TypeError
+disposed on error: TypeError
+use on error: TypeError
+stack still works: a true
+wrapper next: true
+wrapper on other: TypeError
+toString stack: [object DisposableStack]

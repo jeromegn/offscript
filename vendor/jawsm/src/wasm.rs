@@ -230,6 +230,10 @@ pub fn generate_module() -> WatModule {
         struct DisposableStackRecord {
             disposed: mut i32,
             resources: mut anyref,
+            // Wasm GC canonicalizes structurally identical structs: without
+            // this field the record is an ErrorStack to ref.test, so
+            // Error.isError and the DisposableStack methods confused the two.
+            brand: i32,
         }
         struct AsyncDisposableStackRecord {
             disposed: mut i32,
@@ -862,6 +866,10 @@ pub fn generate_module() -> WatModule {
         struct AsyncFromSyncIteratorRecord {
             iterator: anyref,
             next: anyref,
+            // Distinct from WrapForValidIteratorRecord's identical layout
+            // (Wasm GC canonicalizes structurally identical structs); an i32
+            // would make it a StringRope.
+            brand: i64,
         }
 
         struct GeneratorResume {
@@ -10108,7 +10116,7 @@ pub fn generate_module() -> WatModule {
                 let next: anyref = get_property_value(sync_iterator, data!("next"));
                 let wrapper: Object = create_object();
                 wrapper.own_prototype = fs_async_from_sync_prototype;
-                wrapper.value = AsyncFromSyncIteratorRecord { iterator: sync_iterator, next: next };
+                wrapper.value = AsyncFromSyncIteratorRecord { iterator: sync_iterator, next: next, brand: 0 as i64 };
                 return wrapper;
             }
             if !ref_test!(method, Function) {
@@ -19175,7 +19183,7 @@ pub fn generate_module() -> WatModule {
         fn fs_new_disposable_stack(prototype: anyref) -> Object {
             let stack: Object = create_object();
             stack.own_prototype = prototype;
-            stack.value = DisposableStackRecord { disposed: 0, resources: null };
+            stack.value = DisposableStackRecord { disposed: 0, resources: null, brand: 0 };
             return stack;
         }
 
@@ -34806,6 +34814,13 @@ pub fn generate_module() -> WatModule {
                     if (ref_test!(inner, DataViewRecord) || ref_test!(inner, Uint8ArrayRecord)) && name != data!("length") && object.size == 0 {
                         return fs_read_view_named_at(object, name, site);
                     }
+                    // A Map's or Set's inherited read (map.size, a method)
+                    // through the site's record, out of line.
+                    if ref_test!(inner, CollectionTable) {
+                        let collection_hit: anyref = fs_read_collection_at(object, name, site);
+                        if !ref_test!(collection_hit, Number) { return collection_hit; }
+                        if !((collection_hit as Number) == fs_inherited_miss) { return collection_hit; }
+                    }
                     // A Map, Set, Date, RegExp, Error or wrapper object has
                     // ordinary named properties, as a plain Object does: its
                     // map and its prototype's (fs_plain_object_value). The
@@ -35301,6 +35316,58 @@ pub fn generate_module() -> WatModule {
             if !ref_test!(kind_prototype.value, null) { return null; }
             if fs_map_may_hold(kind_prototype, fs_view_read_name) { return null; }
             return kind_prototype.own_prototype;
+        }
+
+        // A Map's or Set's inherited property through the site's record of
+        // its direct prototype, which the miss path's ordinary branch makes
+        // for them as for plain Objects: the recorded receiver shape lacks
+        // the name, and the hint is checked against the holder's keys. The
+        // size getters answer from the table; other getters are called.
+        // fs_inherited_miss when the record does not apply.
+        fn fs_read_collection_at(object: Object, name: i32, site: i32) -> anyref {
+            let own: PropertyMap = object;
+            let shape: Nullable<PropertyShape> = own.shape;
+            if ref_test!(shape, null) { return fs_inherited_miss; }
+            if memory::<i32>[site + 8] != (shape as PropertyShape).id + 1 { return fs_inherited_miss; }
+            // Depth 1, or depth 1 of a watched chain (Map.prototype and
+            // Set.prototype usually are) whose epoch still holds.
+            let depth: i32 = memory::<i32>[site + 20];
+            if depth == 257 {
+                if !fs_watched_chain_holds(object, site) { return fs_inherited_miss; }
+            } else if depth != 1 { return fs_inherited_miss; }
+            let parent: anyref = object.own_prototype;
+            if !ref_test!(parent, Object) { return fs_inherited_miss; }
+            let holder: Object = parent as Object;
+            if !ref_test!(holder.value, null) { return fs_inherited_miss; }
+            let held: PropertyMap = holder;
+            let hint: i32 = memory::<i32>[site + 4];
+            if hint >= held.size { return fs_inherited_miss; }
+            let held_shape: Nullable<PropertyShape> = held.shape;
+            let value: anyref = null;
+            if !ref_test!(held_shape, null) {
+                let held_keys: I32Array = (held_shape as PropertyShape).keys;
+                if held_keys[hint] != name { return fs_inherited_miss; }
+                let held_values: PropertyValuesArray = held.values;
+                value = held_values[hint];
+            } else {
+                let entries: PropertyEntriesArray = held.entries;
+                let hinted: Nullable<Property> = entries[hint];
+                if ref_test!(hinted, null) { return fs_inherited_miss; }
+                let property: Property = hinted as Property;
+                if property.key != name { return fs_inherited_miss; }
+                value = property.value;
+                if (property.flags & (PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) == 0 { return value; }
+            }
+            if !ref_test!(value, AccessorMethod) { return value; }
+            let getter: Nullable<Function> = (value as AccessorMethod).get;
+            if ref_test!(getter, null) { return null; }
+            let table: CollectionTable = object.value as CollectionTable;
+            let size_getter: Nullable<Function> = fs_map_size_getter;
+            if (table.flags & 1) != 0 { size_getter = fs_set_size_getter; }
+            if !ref_test!(size_getter, null) {
+                if (getter as Function) == (size_getter as Function) { return new_number(table.size as f64); }
+            }
+            return fs_call_getter(getter as Function, object);
         }
 
         // A typed array's (site mark -6) or DataView's (-5) inherited data
@@ -36050,7 +36117,7 @@ pub fn generate_module() -> WatModule {
         fn fs_create_disposable_resources() -> DisposableStackRecord {
             // These stacks are never exposed to JavaScript, so avoid wrapping
             // the record in a separate Object for every using scope/iteration.
-            return DisposableStackRecord { disposed: 0, resources: null };
+            return DisposableStackRecord { disposed: 0, resources: null, brand: 0 };
         }
 
         fn fs_unsupported_resource_management() {
