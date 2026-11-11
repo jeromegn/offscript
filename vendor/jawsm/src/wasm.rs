@@ -413,6 +413,11 @@ pub fn generate_module() -> WatModule {
                 // Otherwise shared immutable prefix metadata, like keys.
                 attributes: Nullable<I32Array>,
                 filter: i64,
+                // Built on the first filter false positive of a shape of more
+                // than FS_SHAPE_INDEX_MIN keys (fs_shape_index_slot): open
+                // addressing from a key's hash to its slot + 1, so that such a
+                // miss no longer scans keys[0..count].
+                index: mut Nullable<I32Array>,
             }
         }
         type PropertyShapes = [mut Nullable<PropertyShape>];
@@ -1047,7 +1052,7 @@ pub fn generate_module() -> WatModule {
         static fs_one_bigint: BigInt = BigInt { negative: 0, digits: [1] };
         static fs_negative_one_bigint: BigInt = BigInt { negative: 1, digits: [1] };
         static fs_empty_property_shape: PropertyShape = PropertyShape {
-            parent: null, key: 0, keys: [], count: 896, id: 0, transition: null, attributes: null, filter: 0 as i64
+            parent: null, key: 0, keys: [], count: 896, id: 0, transition: null, attributes: null, filter: 0 as i64, index: null
         };
         // A fixed, non-evicting transition table: every shape, linearly probed
         // by parent and key. At most 512 shapes fill at most half of its 1024
@@ -1094,6 +1099,9 @@ pub fn generate_module() -> WatModule {
         // A dictionary map of at least this many entries gets a hash index
         // (fs_dictionary_slot); smaller ones are scanned.
         static FS_DICTIONARY_INDEX_MIN: i32 = 16;
+        // Compact shapes of more keys look up misses through an index
+        // (fs_shape_index_slot) instead of a scan.
+        static FS_SHAPE_INDEX_MIN: i32 = 4;
         // PropertyMap.identity: bit 31 is non-extensibility, bit 30 marks a
         // watched map, bits 0-29 hold its identity number (0 until assigned).
         static FS_MAP_WATCHED: i32 = 1073741824;
@@ -36860,6 +36868,15 @@ pub fn generate_module() -> WatModule {
             }
             let possible_key: i64 = (map.shape as PropertyShape).filter & fs_property_key_bit(key);
             if possible_key == (0 as i64) { return -1; }
+            if map.size > FS_SHAPE_INDEX_MIN {
+                // A shape this large sets most of its filter's 64 bits, so
+                // whether a missing name passes the filter depends on the
+                // name's id; look it up in the shape's index instead of
+                // scanning every key.
+                slot = fs_shape_index_slot(map.shape as PropertyShape, map.size, key);
+                if slot >= 0 && fs_lookup_cache_enabled { memory::<i32>[fs_property_slots_offset + cache_slot * 4] = slot; }
+                return slot;
+            }
             slot = 0;
             while slot < map.size {
                 if keys[slot] == key {
@@ -36867,6 +36884,44 @@ pub fn generate_module() -> WatModule {
                     return slot;
                 }
                 slot += 1;
+            }
+            return -1;
+        }
+
+        // The slot of `key` among a shape's first `count` keys, or -1, through
+        // its index (built here on first use): a power-of-two table of at
+        // least twice `count` entries holding slot + 1, probed linearly from
+        // the key's fs_global_slot_hash. At most 64 keys, so at most 128
+        // entries (512 bytes) per indexed shape.
+        fn fs_shape_index_slot(shape: PropertyShape, size: i32, key: i32) -> i32 {
+            let keys: I32Array = shape.keys;
+            let count: i32 = shape.count & 127;
+            if ref_test!(shape.index, null) {
+                let capacity: i32 = 8;
+                while capacity < count * 2 { capacity = capacity * 2; }
+                let built: I32Array = [0; capacity];
+                let built_mask: i32 = capacity - 1;
+                let i: i32 = 0;
+                while i < count {
+                    let at: i32 = fs_global_slot_hash(keys[i]) & built_mask;
+                    while built[at] != 0 { at = (at + 1) & built_mask; }
+                    built[at] = i + 1;
+                    i += 1;
+                }
+                shape.index = built;
+                fs_property_shape_words = fs_property_shape_words + capacity;
+            }
+            let table: I32Array = shape.index as I32Array;
+            let mask: i32 = len!(table) - 1;
+            let probe: i32 = fs_global_slot_hash(key) & mask;
+            while 1 {
+                let cell: i32 = table[probe];
+                if cell == 0 { return -1; }
+                if keys[cell - 1] == key {
+                    if cell - 1 < size { return cell - 1; }
+                    return -1;
+                }
+                probe = (probe + 1) & mask;
             }
             return -1;
         }
@@ -36989,7 +37044,7 @@ pub fn generate_module() -> WatModule {
             keys[size] = key;
             let shape: PropertyShape = PropertyShape {
                 parent: parent, key: key, keys: keys, count: (size + 1) | (flags << 7), id: fs_property_shape_count + 1, transition: null,
-                attributes: attributes, filter: parent.filter | fs_property_key_bit(key)
+                attributes: attributes, filter: parent.filter | fs_property_key_bit(key), index: null
             };
             parent.transition = shape;
             fs_property_shape_count += 1;
