@@ -904,29 +904,8 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
 /// again. Module code is strict and has no `with`, so nothing adds a
 /// binding between a site and the binding it found.
 fn module_variable_sites(module: &mut WatModule) {
-    let locals = [("$cache", T::I32), ("$hops", T::I32), ("$slot", T::I32), ("$flags", T::I32),
-        ("$uninitialized", T::I32), ("$current", T::ref_null("$Scope")), ("$entries", T::ref_null("$EntriesArray")),
-        ("$meta", T::Anyref), ("$value", T::Anyref)];
-    // Leaves the binding's Scope in $current and its slot in $slot, its
-    // metadata flags in $flags, its value in $value; branches to $slow when
-    // the cell does not describe it.
-    let walk = "local.get $scope local.set $current
-         local.get $cache i32.const 16 i32.shr_u i32.const 1 i32.sub local.set $hops
-         block $found loop $up
-           local.get $hops i32.eqz br_if $found
-           local.get $current ref.as_non_null struct.get $Scope $parent local.tee $current ref.is_null br_if $slow
-           local.get $hops i32.const 1 i32.sub local.set $hops br $up
-         end end
-         local.get $current global.get $global_scope ref.eq br_if $slow
-         local.get $cache i32.const 65535 i32.and local.tee $slot
-         local.get $current ref.as_non_null struct.get $Scope $size i32.ge_u br_if $slow
-         local.get $current ref.as_non_null struct.get $Scope $entries local.tee $entries
-         local.get $slot i32.const 1 i32.shl array.get $EntriesArray local.tee $meta
-         ref.test (ref i31) i32.eqz br_if $slow
-         local.get $meta ref.cast (ref i31) i31.get_u local.tee $flags i32.const 5 i32.shr_u local.get $name i32.ne br_if $slow
-         local.get $entries ref.as_non_null local.get $slot i32.const 1 i32.shl i32.const 1 i32.add array.get $EntriesArray local.set $value
-         local.get $value ref.test (ref i31)
-         if local.get $value ref.cast (ref i31) i31.get_u i32.const 4 i32.eq local.set $uninitialized end";
+    let locals = crate::module_sites::locals();
+    let walk = crate::module_sites::WALK;
     // Where `scope`'s chain holds `name`, into the cell.
     crate::ecmascript::raw(module, "fs_module_site",
         &[("$scope", T::r#ref("$Scope")), ("$name", T::I32), ("$cell", T::I32)], None,
