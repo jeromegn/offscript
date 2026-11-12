@@ -918,6 +918,107 @@ tla done true
     }
 }
 
+/// Module-scope bindings read and written from functions through their
+/// cached sites (src/module_sites.rs), as node 24 prints: TDZ reads and
+/// writes before and after initialization, const and import writes, live
+/// import reads, shadowing at several depths, generators, async functions
+/// and reassigned callees; compiled, then from the module cache.
+#[test]
+fn module_variable_sites_match_node() {
+    let dir = Directory::new();
+    let cache = dir.0.join("cache");
+    fs::create_dir(&cache).unwrap();
+    let files: [(&str, &str); 2] = [
+        ("dep.mjs", r#"export let live = 1;
+export const fixedConst = 5;
+export function setLive(v) { live = v; }
+"#),
+        ("main.mjs", r#"import { live, fixedConst, setLive } from './dep.mjs';
+import * as dep from './dep.mjs';
+function readLater() { return later; }
+function writeLater(v) { later = v; }
+for (let i = 0; i < 3; i++) {
+  try { console.log('tdz read', readLater()); } catch (e) { console.log('tdz read', e.constructor.name); }
+  try { writeLater(i); console.log('tdz write ok'); } catch (e) { console.log('tdz write', e.constructor.name); }
+}
+let later = 'init';
+for (let i = 0; i < 3; i++) console.log('after', readLater());
+writeLater('w'); console.log('written', later);
+const k = 1;
+function writeConst() { k = 2; }
+for (let i = 0; i < 2; i++) { try { writeConst(); } catch (e) { console.log('const write', e.constructor.name, k); } }
+function writeImport() { live = 9; }
+for (let i = 0; i < 2; i++) { try { writeImport(); } catch (e) { console.log('import write', e.constructor.name, live); } }
+function readImport() { return live + fixedConst; }
+for (let i = 0; i < 3; i++) { setLive(i * 10); console.log('import read', readImport(), dep.live); }
+class Point { constructor(x) { this.x = x; } }
+function makePoint(v) { return new Point(v).x; }
+console.log('class', makePoint(3), makePoint(4));
+let shadow = 'module';
+function depths() {
+  const out = [];
+  for (let i = 0; i < 2; i++) {
+    out.push(shadow);
+    { let shadow = 'block' + i; out.push((() => shadow)()); }
+    try { throw 'x'; } catch (shadow) { out.push(shadow); }
+    out.push((function () { return shadow; })());
+  }
+  return out.join(',');
+}
+console.log('depths', depths(), depths());
+function* gen() { let n = 0; while (n < 3) { yield shadow + n; shadow = 'g' + n; n++; } }
+console.log('gen', [...gen()].join(','), shadow);
+async function later2() { await null; return shadow + '!'; }
+let counter = 0;
+const inc = () => ++counter;
+for (let i = 0; i < 5; i++) inc();
+console.log('counter', counter, await later2());
+let f = function () { return 'first'; };
+function callF() { return f(); }
+console.log('reassign', callF()); f = () => 'second'; console.log('reassign', callF());
+function deep() { return (() => (() => (() => counter + k)())())(); }
+console.log('deep', deep(), deep());
+console.log('typeof', typeof later, typeof notDeclared, typeof Point);
+"#),
+    ];
+    for (name, source) in files { fs::write(dir.0.join(name), source).unwrap(); }
+    let expected = r#"tdz read ReferenceError
+tdz write ReferenceError
+tdz read ReferenceError
+tdz write ReferenceError
+tdz read ReferenceError
+tdz write ReferenceError
+after init
+after init
+after init
+written w
+const write TypeError 1
+const write TypeError 1
+import write TypeError 1
+import write TypeError 1
+import read 5 0
+import read 15 10
+import read 25 20
+class 3 4
+depths module,block0,x,module,module,block1,x,module module,block0,x,module,module,block1,x,module
+gen module0,g01,g12 g2
+counter 5 g2!
+reassign first
+reassign second
+deep 6 6
+typeof string undefined function
+"#;
+    for _ in 0..2 {
+        let output = Command::new(env!("CARGO_BIN_EXE_ferroscript"))
+            .current_dir(&dir.0)
+            .env("FERROSCRIPT_CACHE_DIR", &cache)
+            .args(["run", "main.mjs"])
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8(output.stdout).unwrap(), expected);
+    }
+}
+
 #[test]
 fn module_units_are_cached_by_their_text() {
     let dir = Directory::new();
