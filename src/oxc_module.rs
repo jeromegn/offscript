@@ -105,6 +105,28 @@ pub(crate) fn with_module<T>(
         &parsed.program,
         checked.semantic.scoping(),
     );
+    // Top-level bindings that never change once initialized: never written
+    // (a `const` write throws and leaves it), never redeclared, not
+    // imports, and the only binding of their name in the module, so that
+    // every reference of the name reads them; none when a direct eval
+    // could write one.
+    let constants: Vec<u32> = if catalog.functions.iter().any(|function| function.direct_eval) {
+        Vec::new()
+    } else {
+        let scoping = checked.semantic.scoping();
+        let mut names = std::collections::HashMap::<u32, usize>::new();
+        for binding in &catalog.bindings {
+            *names.entry(binding.name).or_default() += 1;
+        }
+        scoping.symbol_ids().filter(|&symbol| {
+            let binding = &catalog.bindings[symbol.index()];
+            binding.scope == 0
+                && names[&binding.name] == 1
+                && !scoping.symbol_flags(symbol).is_import()
+                && scoping.symbol_redeclarations(symbol).is_empty()
+                && !scoping.symbol_is_mutated(symbol)
+        }).map(|symbol| symbol.index() as u32).collect()
+    };
     drop(checked);
     let meta = !parsed.module_record.import_metas.is_empty();
     let import = !parsed.module_record.dynamic_imports.is_empty();
@@ -340,6 +362,12 @@ pub(crate) fn with_module<T>(
             .chain(["default", "*import.meta*", "*referrer*"])
             .collect();
         translator.translate_oxc_module(&function, metadata, &info, Some(non_global));
+        for &symbol in &constants {
+            let name = catalog.name(catalog.bindings[symbol as usize].name);
+            let sym = translator.interner.get_or_intern(name);
+            let key = translator.add_identifier_symbol(sym);
+            translator.module_constants.insert(key);
+        }
         if source_sites {
             crate::script_sources::register_identified(identity, source);
             // Stack traces name a module's frames by its host key (its

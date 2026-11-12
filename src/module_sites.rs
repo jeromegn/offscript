@@ -1,4 +1,4 @@
-//! Variable sites of module units (docs/module-variable-sites.md).
+//! Variable sites of module units (docs/module-execution.md).
 //!
 //! A module's top level is a generator whose environment the runtime linker
 //! and namespace objects read by name (`fs_module_environment`), so the
@@ -87,6 +87,29 @@ fn local_entries(module: &mut WatModule, used: [bool; 2]) {
 }
 
 const LOCAL_READ: &str = "$fs_local_module_read_at";
+/// A constant binding's read entry, by key (`place`).
+pub(crate) const CONSTANT_PREFIX: &str = "$fs_module_constant_";
+
+/// The read entry of the constant binding `key`: its value, once a read
+/// returned one (`undefined`, a null, is read again).
+fn constant_entry(module: &mut WatModule, key: i32) {
+    let global = format!("{CONSTANT_PREFIX}{key}_value");
+    module.globals.insert(global.as_str().into(), tarnik_ast::Global {
+        name: global.as_str().into(), ty: T::Anyref, mutable: true, init: vec![W::ref_null_any()],
+    });
+    let mut function = WatFunction::new(&format!("{CONSTANT_PREFIX}{key}")[1..]);
+    function.add_param("$scope", &T::r#ref("$Scope"));
+    function.add_param("$name", &T::I32);
+    function.add_param("$cell", &T::I32);
+    function.add_result(T::Anyref);
+    function.add_local_exact("$value", T::Anyref);
+    function.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
+        "global.get {global} local.tee $value ref.is_null i32.eqz
+         if local.get $value return end
+         local.get $scope local.get $name local.get $cell call {LOCAL_READ} local.tee $value global.set {global}
+         local.get $value"))));
+    module.add_function(function);
+}
 const LOCAL_PUT: &str = "$fs_local_module_reference_put_at";
 
 fn cached(name: &str) -> Option<&'static str> {
@@ -100,8 +123,13 @@ fn cached(name: &str) -> Option<&'static str> {
 }
 
 /// Give the name-keyed variable operations of `functions` their cells,
-/// from `start` (4-aligned) on. Returns the end of the cells.
-pub(crate) fn place(module: &mut WatModule, functions: &[String], start: usize) -> Result<usize> {
+/// from `start` (4-aligned) on. Reads of `constants` (keys of bindings
+/// whose value never changes once initialized, `WasmTranslator::
+/// module_constants`) keep the value in a global of the unit once a read
+/// returns it: the unit's instance belongs to one module record. Returns
+/// the end of the cells.
+pub(crate) fn place(module: &mut WatModule, functions: &[String], start: usize,
+    constants: &std::collections::BTreeSet<i32>) -> Result<usize> {
     ensure!(start % 4 == 0, "module variable sites must be aligned");
     if module.get_function("fs_module_read_at").is_none() {
         return Ok(start);
@@ -109,15 +137,20 @@ pub(crate) fn place(module: &mut WatModule, functions: &[String], start: usize) 
     let relocatable = module.unit_data_base.is_some();
     let mut next = start;
     let mut used = [false; 2];
+    let mut read = std::collections::BTreeSet::new();
     let mut cursor = module.cursor();
     for name in functions {
         if cursor.set_current_function(name).is_err() {
             continue;
         }
-        rewrite(&mut cursor, &mut next, relocatable, &mut used)?;
+        rewrite(&mut cursor, &mut next, relocatable, &mut used, constants, &mut read)?;
     }
     drop(cursor);
+    used[0] |= !read.is_empty();
     local_entries(module, used);
+    for key in read {
+        constant_entry(module, key);
+    }
     if relocatable {
         for address in (start..next).step_by(CELL_BYTES) {
             let _ = module.data_address(i32::try_from(address)?);
@@ -127,12 +160,22 @@ pub(crate) fn place(module: &mut WatModule, functions: &[String], start: usize) 
     Ok(next)
 }
 
-fn rewrite(cursor: &mut InstructionsCursor<'_>, next: &mut usize, relocatable: bool, used: &mut [bool; 2]) -> Result<()> {
+fn rewrite(cursor: &mut InstructionsCursor<'_>, next: &mut usize, relocatable: bool, used: &mut [bool; 2],
+    constants: &std::collections::BTreeSet<i32>, read: &mut std::collections::BTreeSet<i32>) -> Result<()> {
     while let Some((target, block)) = cursor.next_with(|instruction| {
         let target = match instruction { W::Call(name) => cached(name), _ => None };
         (target, instruction.is_block_type())
     }) {
         if let Some(target) = target {
+            let mut target = target.to_owned();
+            if target == LOCAL_READ {
+                let position = cursor.current_position();
+                let key = cursor.current_instructions_list().borrow().get(position.wrapping_sub(1)).and_then(W::i32_identity);
+                if let Some(key) = key.filter(|key| constants.contains(key)) {
+                    read.insert(key);
+                    target = format!("{CONSTANT_PREFIX}{key}");
+                }
+            }
             used[0] |= target == LOCAL_READ;
             used[1] |= target == LOCAL_PUT;
             let address = if relocatable { W::global_get(format!("$fs_unit_data_{next}")) } else { W::I32Const(i32::try_from(*next)?) };
@@ -142,7 +185,7 @@ fn rewrite(cursor: &mut InstructionsCursor<'_>, next: &mut usize, relocatable: b
         if block {
             let mut arms = cursor.enter_block().unwrap();
             while arms.next(cursor) {
-                rewrite(cursor, next, relocatable, used)?;
+                rewrite(cursor, next, relocatable, used, constants, read)?;
             }
             cursor.exit_block();
         }

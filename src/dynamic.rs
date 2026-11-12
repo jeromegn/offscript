@@ -890,7 +890,7 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
     Ok(())
 }
 
-/// Variable sites of module code (docs/module-variable-sites.md): a
+/// Variable sites of module code (docs/module-execution.md): a
 /// name-keyed read, resolution or write that remembers where it found its
 /// binding, in a 4-byte cell of the unit's data (zero until the site first
 /// runs). The cell holds `(hops + 1) << 16 | slot` for a binding `hops`

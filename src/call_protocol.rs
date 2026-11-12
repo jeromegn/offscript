@@ -990,7 +990,7 @@ fn direct_calls(
                             id.i32_identity().map(|id| (id, true))
                         }
                         // A module's cached variable read (src/module_sites.rs).
-                        [.., id, _, W::Call(read)] if read == "$fs_local_module_read_at" => {
+                        [.., id, _, W::Call(read)] if read == "$fs_local_module_read_at" || read.starts_with(crate::module_sites::CONSTANT_PREFIX) => {
                             id.i32_identity().map(|id| (id, false))
                         }
                         [.., W::LocalGet(binding)] => binding_name(binding).map(|id| (id, false)),

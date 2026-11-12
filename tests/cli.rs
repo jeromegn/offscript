@@ -921,17 +921,27 @@ tla done true
 /// Module-scope bindings read and written from functions through their
 /// cached sites (src/module_sites.rs), as node 24 prints: TDZ reads and
 /// writes before and after initialization, const and import writes, live
-/// import reads, shadowing at several depths, generators, async functions
-/// and reassigned callees; compiled, then from the module cache.
+/// import reads, shadowing at several depths, generators, async functions,
+/// reassigned callees, and never-written bindings (kept per record: one
+/// text under two URLs); compiled, then from the module cache.
 #[test]
 fn module_variable_sites_match_node() {
     let dir = Directory::new();
     let cache = dir.0.join("cache");
     fs::create_dir(&cache).unwrap();
-    let files: [(&str, &str); 2] = [
+    fs::create_dir(dir.0.join("sub")).unwrap();
+    let files: [(&str, &str); 4] = [
         ("dep.mjs", r#"export let live = 1;
 export const fixedConst = 5;
 export function setLive(v) { live = v; }
+"#),
+        ("same.mjs", r#"const tag = import.meta.url.endsWith('/sub/same.mjs') ? 'sub' : 'top';
+let hits = 0;
+export function who() { hits++; return tag + ':' + hits; }
+"#),
+        ("sub/same.mjs", r#"const tag = import.meta.url.endsWith('/sub/same.mjs') ? 'sub' : 'top';
+let hits = 0;
+export function who() { hits++; return tag + ':' + hits; }
 "#),
         ("main.mjs", r#"import { live, fixedConst, setLive } from './dep.mjs';
 import * as dep from './dep.mjs';
@@ -979,6 +989,22 @@ console.log('reassign', callF()); f = () => 'second'; console.log('reassign', ca
 function deep() { return (() => (() => (() => counter + k)())())(); }
 console.log('deep', deep(), deep());
 console.log('typeof', typeof later, typeof notDeclared, typeof Point);
+import { who as whoA } from './same.mjs';
+import { who as whoB } from './sub/same.mjs';
+console.log('records', whoA(), whoB(), whoA(), whoB());
+function readC() { return c; }
+try { readC(); } catch (e) { console.log('const tdz', e.constructor.name); }
+const c = 'c-ready';
+console.log('const', readC(), readC());
+function readV() { return v; }
+console.log('var before', readV());
+var v = 'v-ready';
+console.log('var after', readV(), readV());
+let u;
+function readU() { return u; }
+console.log('undefined', readU(), readU());
+console.log('hoisted', early(), early());
+function early() { return 'early'; }
 "#),
     ];
     for (name, source) in files { fs::write(dir.0.join(name), source).unwrap(); }
@@ -1007,6 +1033,13 @@ reassign first
 reassign second
 deep 6 6
 typeof string undefined function
+records top:1 sub:1 top:2 sub:2
+const tdz ReferenceError
+const c-ready c-ready
+var before undefined
+var after v-ready v-ready
+undefined undefined undefined
+hoisted early early
 "#;
     for _ in 0..2 {
         let output = Command::new(env!("CARGO_BIN_EXE_ferroscript"))
