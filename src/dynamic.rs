@@ -890,6 +890,116 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
     Ok(())
 }
 
+/// Variable sites of module code (docs/module-variable-sites.md): a
+/// name-keyed read, resolution or write that remembers where it found its
+/// binding, in a 4-byte cell of the unit's data (zero until the site first
+/// runs). The cell holds `(hops + 1) << 16 | slot` for a binding `hops`
+/// Scopes above the site's scope operand, or -1 when the walk reached the
+/// global Scope: the site then always takes the by-name path. As the
+/// interpreter's cached sites do (src/tier0/runtime.rs), every use checks
+/// that the slot is inside the Scope and that its metadata names the
+/// binding; an uninitialized binding (TDZ), a `const` or import binding
+/// written, an import binding read (`$ModuleImport`, which the by-name read
+/// follows) and anything else take the by-name path, which fills the cell
+/// again. Module code is strict and has no `with`, so nothing adds a
+/// binding between a site and the binding it found.
+fn module_variable_sites(module: &mut WatModule) {
+    let locals = [("$cache", T::I32), ("$hops", T::I32), ("$slot", T::I32), ("$flags", T::I32),
+        ("$uninitialized", T::I32), ("$current", T::ref_null("$Scope")), ("$entries", T::ref_null("$EntriesArray")),
+        ("$meta", T::Anyref), ("$value", T::Anyref)];
+    // Leaves the binding's Scope in $current and its slot in $slot, its
+    // metadata flags in $flags, its value in $value; branches to $slow when
+    // the cell does not describe it.
+    let walk = "local.get $scope local.set $current
+         local.get $cache i32.const 16 i32.shr_u i32.const 1 i32.sub local.set $hops
+         block $found loop $up
+           local.get $hops i32.eqz br_if $found
+           local.get $current ref.as_non_null struct.get $Scope $parent local.tee $current ref.is_null br_if $slow
+           local.get $hops i32.const 1 i32.sub local.set $hops br $up
+         end end
+         local.get $current global.get $global_scope ref.eq br_if $slow
+         local.get $cache i32.const 65535 i32.and local.tee $slot
+         local.get $current ref.as_non_null struct.get $Scope $size i32.ge_u br_if $slow
+         local.get $current ref.as_non_null struct.get $Scope $entries local.tee $entries
+         local.get $slot i32.const 1 i32.shl array.get $EntriesArray local.tee $meta
+         ref.test (ref i31) i32.eqz br_if $slow
+         local.get $meta ref.cast (ref i31) i31.get_u local.tee $flags i32.const 5 i32.shr_u local.get $name i32.ne br_if $slow
+         local.get $entries ref.as_non_null local.get $slot i32.const 1 i32.shl i32.const 1 i32.add array.get $EntriesArray local.set $value
+         local.get $value ref.test (ref i31)
+         if local.get $value ref.cast (ref i31) i31.get_u i32.const 4 i32.eq local.set $uninitialized end";
+    // Where `scope`'s chain holds `name`, into the cell.
+    crate::ecmascript::raw(module, "fs_module_site",
+        &[("$scope", T::r#ref("$Scope")), ("$name", T::I32), ("$cell", T::I32)], None,
+        &[("$current", T::ref_null("$Scope")), ("$hops", T::I32), ("$slot", T::I32)],
+        "local.get $scope local.set $current
+         block $done loop $up
+           local.get $current global.get $global_scope ref.eq
+           if local.get $cell i32.const -1 i32.store return end
+           local.get $current ref.as_non_null local.get $name call $variablemap_get local.tee $slot
+           i32.const 0 i32.ge_s br_if $done
+           local.get $current ref.as_non_null struct.get $Scope $parent local.tee $current ref.is_null
+           if return end
+           local.get $hops i32.const 1 i32.add local.set $hops br $up
+         end end
+         local.get $hops i32.const 32767 i32.lt_u local.get $slot i32.const 65536 i32.lt_u i32.and
+         if local.get $cell local.get $hops i32.const 1 i32.add i32.const 16 i32.shl local.get $slot i32.or i32.store end");
+    // `get_variable(scope, name)`. An import binding's value is a
+    // `$ModuleImport`: the exporter's binding, read through the module
+    // runtime's scope read (its TDZ included).
+    crate::ecmascript::raw(module, "fs_module_read_at",
+        &[("$scope", T::r#ref("$Scope")), ("$name", T::I32), ("$cell", T::I32)], Some(T::Anyref), &locals,
+        &format!("block $slow
+           local.get $cell i32.load local.tee $cache i32.eqz br_if $slow
+           local.get $cache i32.const -1 i32.eq
+           if local.get $scope local.get $name call $get_variable return end
+           {walk}
+           local.get $uninitialized br_if $slow
+           local.get $value ref.test (ref $ModuleImport)
+           if local.get $current ref.as_non_null local.get $slot call $fs_scope_read return end
+           local.get $value return
+         end
+         local.get $scope local.get $name local.get $cell call $fs_module_site
+         local.get $scope local.get $name call $get_variable"));
+    // `fs_resolve_binding(scope, name)`: the Scope holding the binding.
+    crate::ecmascript::raw(module, "fs_module_resolve_at",
+        &[("$scope", T::r#ref("$Scope")), ("$name", T::I32), ("$cell", T::I32)], Some(T::ref_null("$Scope")), &locals,
+        &format!("block $slow
+           local.get $cell i32.load local.tee $cache i32.eqz br_if $slow
+           local.get $cache i32.const -1 i32.eq
+           if local.get $scope local.get $name call $fs_resolve_binding return end
+           {walk}
+           local.get $current return
+         end
+         local.get $scope local.get $name local.get $cell call $fs_module_site
+         local.get $scope local.get $name call $fs_resolve_binding"));
+    // `fs_get_binding_reference(reference, name)`.
+    crate::ecmascript::raw(module, "fs_module_reference_get_at",
+        &[("$reference", T::ref_null("$Scope")), ("$name", T::I32), ("$cell", T::I32)], Some(T::Anyref), &[],
+        "local.get $reference ref.is_null
+         if local.get $reference local.get $name call $fs_get_binding_reference return end
+         local.get $reference ref.as_non_null local.get $name local.get $cell call $fs_module_read_at");
+    // `fs_put_binding_reference(reference, name, store)`.
+    let mut put_locals = locals.to_vec();
+    put_locals.push(("$scope", T::ref_null("$Scope")));
+    crate::ecmascript::raw(module, "fs_module_reference_put_at",
+        &[("$reference", T::ref_null("$Scope")), ("$name", T::I32), ("$store", T::Anyref), ("$cell", T::I32)], None, &put_locals,
+        &format!("block $slow
+           local.get $reference ref.is_null br_if $slow
+           local.get $reference local.set $scope
+           local.get $cell i32.load local.tee $cache i32.eqz br_if $slow
+           local.get $cache i32.const -1 i32.eq br_if $slow
+           {walk}
+           local.get $uninitialized br_if $slow
+           local.get $flags i32.const 1 i32.and br_if $slow
+           local.get $value ref.test (ref $ModuleImport) br_if $slow
+           local.get $entries ref.as_non_null local.get $slot i32.const 1 i32.shl i32.const 1 i32.add local.get $store array.set $EntriesArray
+           return
+         end
+         local.get $reference local.get $name local.get $store call $fs_put_binding_reference
+         local.get $reference ref.is_null i32.eqz
+         if local.get $reference ref.as_non_null local.get $name local.get $cell call $fs_module_site end"));
+}
+
 /// Runtime support for modules (docs/modules.md), in the separately compiled
 /// runtime and in whole modules that bundle a module graph: the environment
 /// hook of module wrappers, import bindings that read another module's
@@ -922,6 +1032,7 @@ pub(crate) fn install_module_runtime(module: &mut WatModule) -> Result<()> {
         &[],
         "local.get $scope global.set $fs_module_environment",
     );
+    module_variable_sites(module);
     // A binding in a module environment, found from the module's top-level
     // scope; module top levels have no other enclosing scope below the global.
     crate::ecmascript::raw(

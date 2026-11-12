@@ -62,6 +62,7 @@ mod external_buffers;
 mod linear_buffers;
 pub mod load_timings;
 mod lookups;
+mod module_sites;
 mod lower;
 mod native_runtime;
 pub mod modules;

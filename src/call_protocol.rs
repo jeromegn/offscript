@@ -989,6 +989,10 @@ fn direct_calls(
                         [.., id, W::Call(read)] if read == "$fs_get_call_property" => {
                             id.i32_identity().map(|id| (id, true))
                         }
+                        // A module's cached variable read (src/module_sites.rs).
+                        [.., id, _, W::Call(read)] if read == "$fs_module_read_at" => {
+                            id.i32_identity().map(|id| (id, false))
+                        }
                         [.., W::LocalGet(binding)] => binding_name(binding).map(|id| (id, false)),
                         [.., W::LocalGet(entries), W::I32Const(index), W::ArrayGet(ty)] if ty == "$EntriesArray" => {
                             slot_name(slots, entries, *index).map(|id| (id, false))

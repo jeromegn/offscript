@@ -4315,6 +4315,11 @@ fn compile_dynamic_unit(
         let end = crate::lookups::place_read_sites(&mut module, &site_functions, sites_start)?;
         (end, end - sites_start)
     };
+    // A module's name-keyed variable operations: cells after the sites'.
+    let (sites_end, site_bytes) = if request.kind == DynamicKind::Module && options.optimize_lookups {
+        let end = crate::module_sites::place(&mut module, &site_functions, sites_end)?;
+        (end, site_bytes + (end - sites_end))
+    } else { (sites_end, site_bytes) };
     module.data_offset = sites_end;
     lower_tables(&mut module, runtime, request.table_length)?;
     if options.optimize_function_tables { crate::tier0::place_creator_codes(&mut module)?; }
