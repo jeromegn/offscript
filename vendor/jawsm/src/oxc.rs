@@ -821,14 +821,18 @@ impl WasmTranslator {
 
     /// The module generator closes over a runtime-owned module environment.
     /// Registration uses the same info JSON and call ABI as the script frontend.
-    pub fn translate_oxc_module(&mut self, f: &Function<'_, '_>, metadata: Metadata, info: &str) {
+    /// `non_global`: every name the module or its functions bind (module
+    /// code is strict and has no `with`, so nothing else can bind a name
+    /// below the global environment): other references read the global
+    /// environment directly, as a classic script's do.
+    pub fn translate_oxc_module(&mut self, f: &Function<'_, '_>, metadata: Metadata, info: &str, non_global: Option<Vec<&str>>) {
         let previous = std::mem::replace(&mut self.module_code, true);
         self.module_wrapper = true;
         let name = self.translate_oxc_body(f, Environment {
             preparation: None, strict: true, derived: false, lexical_cell: false,
             constructor_hooks: false, super_cell: false, new_target: false,
             own_arguments: false, mapped_arguments: false, name: None,
-            non_global: None, undefined_constant: false,
+            non_global, undefined_constant: false,
         }, metadata.plans, metadata.classes, metadata.templates, metadata.captured, None);
         self.module_code = previous;
         let receiver = self.current_function().add_local("$module_receiver", WasmType::Anyref);

@@ -4318,6 +4318,16 @@ fn compile_dynamic_unit(
     module.data_offset = sites_end;
     lower_tables(&mut module, runtime, request.table_length)?;
     if options.optimize_function_tables { crate::tier0::place_creator_codes(&mut module)?; }
+    // A module is a page's or program's code, run like a classic script's
+    // unit (finish_unit): its global reads through per-name records, and
+    // its read sites' hits inline or through a unit-local entry. Eval and
+    // dynamic function units are often run once and keep the runtime's.
+    if request.kind == DynamicKind::Module {
+        if crate::global_records::offered(|name| manifest.functions.get(name).is_some(), |name| manifest.globals.get(name).is_some()) {
+            time("global records", || crate::global_records::run(&mut module, None, &translator.global_lexical_names, &translator.global_const_names));
+        }
+        time("inline loop reads", || crate::lookups::inline_loop_reads(&mut module, true, true));
+    }
     let tier_policy = lazy.as_ref().and_then(|lazy| lazy.options.tier_threshold);
     let has_stubs = request.kind == DynamicKind::Script || !stubs.is_empty();
     let (lazy_program, program_sources) = crate::script_sources::transient(|| {

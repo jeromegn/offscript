@@ -332,7 +332,14 @@ pub(crate) fn with_module<T>(
                 .map(|b| b.declaration),
         );
         metadata.captured.insert(0); // synthetic default/import declarations
-        translator.translate_oxc_module(&function, metadata, &info);
+        // References to any other name resolve in the global environment:
+        // module code is strict (a direct eval's declarations stay in its
+        // own environment) and has no `with`.
+        let non_global = catalog.bindings.iter().map(|binding| catalog.name(binding.name))
+            .chain(record.import_entries.iter().map(|entry| entry.local_name.name.as_str()))
+            .chain(["default", "*import.meta*", "*referrer*"])
+            .collect();
+        translator.translate_oxc_module(&function, metadata, &info, Some(non_global));
         if source_sites {
             crate::script_sources::register_identified(identity, source);
             // Stack traces name a module's frames by its host key (its

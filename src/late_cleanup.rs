@@ -368,7 +368,8 @@ fn cleanup_calls(list: &mut InstructionsList, scalar: bool, split: bool, functio
             }
         }
         if function_at && matches!(&instruction, W::Call(name) if name == "$fs_function_with_site") {
-            if let [.., W::RefNull(WasmType::Anyref), W::Call(create), W::I32Const(_), W::I32Const(_)] = output.as_slice() {
+            if let [.., W::RefNull(WasmType::Anyref), W::Call(create), W::I32Const(_), site] = output.as_slice()
+                && crate::call_protocol::address(site) {
                 if create == "$new_function" {
                     let at=output.len()-4; output.drain(at..at+2);
                     output.push(W::call(format!("${FUNCTION_AT}"))); counts.1 += 1; continue;

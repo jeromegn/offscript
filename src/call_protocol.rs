@@ -838,7 +838,7 @@ fn direct_method_targets(
         if site.strict.is_none() || !marks.contains_key(&site.code) { continue; }
         let list = site.list.borrow();
         let end = match &list[site.at + 4..] {
-            [W::I32Const(_), W::Call(with), rest @ ..] if with == "$fs_function_with_site" => rest,
+            [site, W::Call(with), rest @ ..] if with == "$fs_function_with_site" && address(site) => rest,
             [W::Call(with), rest @ ..] if with == "$fs_function_with_strict" => rest,
             _ => continue,
         };
@@ -849,8 +849,8 @@ fn direct_method_targets(
                 site.at.checked_sub(2).and_then(|at| list[at].i32_identity())
             }
             // `receiver.name = function () {}`.
-            [W::LocalSet(value), W::LocalGet(_), key, W::LocalGet(stored), W::I32Const(_), W::Call(store), ..]
-                if assigned_methods() && value == stored && store == "$set_property_value_at" =>
+            [W::LocalSet(value), W::LocalGet(_), key, W::LocalGet(stored), site, W::Call(store), ..]
+                if assigned_methods() && value == stored && store == "$set_property_value_at" && address(site) =>
             {
                 key.i32_identity()
             }
@@ -1611,6 +1611,17 @@ fn reads_local(list: &[W], name: &str) -> bool {
     })
 }
 
+/// A data address operand: a constant, or in a position-independent unit
+/// (a module or tier-up unit) the relocated address its linker sets, a
+/// source descriptor's (`$fs_unit_source_N`) or a cell's (`$fs_unit_data_N`).
+pub(crate) fn address(operand: &W) -> bool {
+    match operand {
+        W::I32Const(_) => true,
+        W::GlobalGet(name) => name.starts_with("$fs_unit_source_") || name.starts_with("$fs_unit_data_"),
+        _ => false,
+    }
+}
+
 /// The generic creation sequence emitted by JAWSM (`translate_function_generic`):
 /// `i32.const code`, `ref.null any`, `call $new_function`, `i32.const strict`,
 /// then `fs_function_with_site` (after its site operand) or
@@ -1622,7 +1633,7 @@ fn creation(window: &[W]) -> Option<(i32, i32)> {
             if new == "$new_function" && code.i32_identity().is_some() =>
         {
             match rest {
-                [W::I32Const(_), W::Call(with), ..] if with == "$fs_function_with_site" => {
+                [site, W::Call(with), ..] if with == "$fs_function_with_site" && address(site) => {
                     Some((code.i32_identity()?, *strict))
                 }
                 [W::Call(with), ..] if with == "$fs_function_with_strict" => {
