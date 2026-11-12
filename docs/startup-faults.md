@@ -274,3 +274,17 @@ no new trim entry point is added here):
   `src/http/server.rs` is compiled out with jemalloc, and a nonzero option is
   rejected in jemalloc builds. It cannot purge prefixed jemalloc's allocations;
   jemalloc instead has explicit arena purges and, when enabled, background decay.
+
+### Decision: one background purging thread per process, on by default
+
+The owner's call after seeing the table above: keep the allocator's
+background thread on by default in every CLI command, provided it can be
+turned off and a process never has more than one. So the CLI's and the HTTP
+server's `malloc_conf` set `background_thread:true,max_background_threads:1`
+(jemalloc otherwise starts up to one per CPU as arenas appear), and
+`FERROSCRIPT_ALLOCATOR_BACKGROUND_THREAD=0` (or jemalloc's own
+`_RJEM_MALLOC_CONF=background_thread:false`) stops it. Checked on a running
+process's thread list: one `jemalloc_bg_thd` by default, none with either
+switch. The cost stays as measured: a short `run` peaks about 2.7 MiB higher
+with the thread than without. The embeddable library selects no allocator, so
+this does not apply to embedders.

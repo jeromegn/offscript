@@ -6,6 +6,7 @@ fn main() -> std::process::ExitCode {
     #[cfg(all(feature = "jemalloc", target_os = "linux"))]
     ferroscript_preparation_buffer::prefer_native_tables();
     native_allocator::release_loader_metadata();
+    native_allocator::apply_background_thread_setting();
     ferroscript::load_timings::start();
     // Cached scripts' data is mapped from the private cache copy-on-write
     // (FERROSCRIPT_MAP_PLACED_DATA=0 turns it off; docs/startup-faults.md).

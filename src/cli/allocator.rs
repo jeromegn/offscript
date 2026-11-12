@@ -32,33 +32,29 @@ mod configuration {
     // default immediate muzzy-page decay, rather than a second delay after
     // dirty pages have already decayed.
     //
-    // Avoid background purging thread overhead for short commands. `serve`
-    // and `repl` enable it below because they can idle between operations.
+    // One background purging thread for the whole process, however many
+    // programs or workers it runs (`max_background_threads:1`; jemalloc
+    // would otherwise start up to one per CPU as arenas appear). It returns
+    // decayed pages while the process idles: a `serve` that idles after a
+    // burst holds about 69 MiB with it against 163 MiB without
+    // (docs/startup-faults.md). A short `run` gains nothing from it and
+    // peaks about 2.7 MiB higher. To turn it off:
+    // FERROSCRIPT_ALLOCATOR_BACKGROUND_THREAD=0, or jemalloc's own
+    // _RJEM_MALLOC_CONF=background_thread:false.
     #[used]
     #[unsafe(export_name = "_rjem_malloc_conf")]
     static CONFIG: Config = Config(
-        c"background_thread:false,dirty_decay_ms:1000,tcache_max:4096,oversize_threshold:524288"
+        c"background_thread:true,max_background_threads:1,dirty_decay_ms:1000,tcache_max:4096,oversize_threshold:524288"
             .as_ptr(),
     );
 }
 
-/// Long-lived commands purge decayed native pages even while idle. Preserve
-/// an explicit environment setting (including the last valid repeated key),
-/// just as jemalloc does for the built-in malloc_conf defaults.
-pub fn enable_background_thread() {
+/// FERROSCRIPT_ALLOCATOR_BACKGROUND_THREAD=0 stops the allocator's background
+/// purging thread (on by default, one per process); call once at start-up.
+pub fn apply_background_thread_setting() {
     #[cfg(all(feature = "jemalloc", target_os = "linux"))]
-    {
-        let configured = std::env::var_os("_RJEM_MALLOC_CONF");
-        let enabled = configured.as_ref().and_then(|value| {
-            value.as_encoded_bytes().rsplit(|&byte| byte == b',').find_map(|setting| {
-                match setting {
-                    b"background_thread:false" => Some(false),
-                    b"background_thread:true" => Some(true),
-                    _ => None,
-                }
-            })
-        }).unwrap_or(true);
-        ferroscript::native_allocator::set_background_thread(enabled);
+    if std::env::var_os("FERROSCRIPT_ALLOCATOR_BACKGROUND_THREAD").is_some_and(|value| value == "0") {
+        ferroscript::native_allocator::set_background_thread(false);
     }
 }
 
