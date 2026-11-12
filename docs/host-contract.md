@@ -1432,3 +1432,35 @@ elsewhere). `take_lazy_profiles()` remains capped at 128 entries per drain;
 entries now include script index, local function ID, namespace and source byte
 range. These are first batch requests, not a complete function-call trace:
 loaded neighbors bypass the compiler. Disabled profiling reads no CPU clocks.
+
+## Explicit memory pressure and page teardown
+
+Between guest turns, call
+`embedding::trim_memory(&mut store, runtime, embedding::TrimLevel::{Light,Full})`.
+The context-generic API returns `anyhow::Result<embedding::TrimReport>`; it checks
+for active Wasm frames and rejects re-entrant calls from guest imports. Light
+releases known-unused GC/linear pages and evictable cache references. Full first
+runs a synchronous full collection (previously measured at 0.5–0.9 ms per MB of
+live data), then discards freed nursery/old-space pages. Installed native code,
+suspended generator/async frames, file-mapped placed data and external buffers
+survive. Tier-up jobs are neither cancelled nor awaited.
+
+The report has GC and linear discard bytes, approximate cache eviction weight,
+resident GC/runtime/auxiliary-memory estimates before/after (Linux; unknown on
+unsupported systems), and elapsed microseconds. Discard bytes include potentially
+nonresident pages; the estimates exclude native allocator and code/metadata.
+Finalization follows ordinary collection/checkpoint rules; trim executes no
+JavaScript callbacks and does not change the current strong-target WeakRef policy.
+
+Trim selects no allocator. Order the engine trim before the host's allocator
+purge. Hosts using this build's `native_allocator::NATIVE_ALLOCATOR` can explicitly
+call `native_allocator::purge_unused_memory()` for all-arena/backend purge and its
+available resident accounting. See [memory-trim.md](memory-trim.md) for cache
+scope, bounds, return fields and the opt-in serve operator endpoint.
+
+At page teardown, dropping the Store does not stop an already dispatched tier-up
+worker: cache-eligible successful results are stored before completion delivery,
+even when the receiver is gone. A long-lived browser may let them finish.
+`embedding::settle_tier_up_compiles(&mut store, bound)` optionally waits before
+retiring the Store without installing results or dispatching more work; process
+exit, unlike Store drop, can lose unfinished compiles.

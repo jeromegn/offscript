@@ -229,8 +229,10 @@ Serve's ten-second values ranged 143.7–167.9 MiB off and 68.4–69.3 MiB on;
 the idle benefit is much larger than the thread overhead. Run has no idle GC
 maintenance, so dropping references does not itself collect/discard its guest
 heap; jemalloc cannot return those direct mappings. A tiered idle-script pilot
-hit an existing nested-timer `ReferenceError: setTimeout`, so this idle test
-uses the native linked script path; the warm-page test below remains tiered.
+hit a nested-timer `ReferenceError: setTimeout`, so this idle test uses the
+native linked script path; the warm-page test below remains tiered. Deferred
+emission now propagates the target timer policy and fixes that discrepancy
+(`tests/js/tier0-nested-timer-capture.js`).
 
 Warm page: `run --tiered /data/ferro-agents/shared-bench/page.js`, 20 alternating
 runs per setting after warm-up, normal CPU affinity, `perf stat -e instructions:u`
@@ -270,7 +272,8 @@ no new trim entry point is added here):
 - `serve --native-heap-idle-ms N` defaults to zero (disabled). In Linux/glibc
   system-allocator builds it waits for traffic and bookkeeping to become idle,
   obtains worker barriers confirming idle GC completion, then performs one
-  serialized `malloc_trim(0)` on the blocking pool per idle period. The call in
-  `src/http/server.rs` is compiled out with jemalloc, and a nonzero option is
+  serialized glibc trim on the blocking pool per idle period. The path in
+  `src/http/server.rs` now delegates to `native_allocator::purge_unused_memory()`
+  (whose system backend calls `malloc_trim(0)`); it is compiled out with jemalloc, and a nonzero option is
   rejected in jemalloc builds. It cannot purge prefixed jemalloc's allocations;
   jemalloc instead has explicit arena purges and, when enabled, background decay.
