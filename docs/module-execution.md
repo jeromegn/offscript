@@ -97,6 +97,13 @@ runtime cached, the module text new (a fresh trailing comment). Load average
 | app-vdom-i1, module, cold | 2.20 G | 2.50 G |
 | app-vdom-i1, classic, cold | 2.32 G | 2.32 G |
 
+A bundle-shaped variant of app-vdom-i1 (its `__bench` IIFE unwrapped, so
+the app's functions and state are module-scope bindings; the classic
+script's are globals), warm: main 1.032 G as a module, 0.562 G classic;
+fixes 1–3 0.712 G; with cached sites and the cached entry 0.596 G; with
+unit-local hits 0.589 G; with never-written bindings 0.576 G (classic
+0.562 G).
+
 Classic rows move by the origin/main merge only. Cold module compiles cost
 more (+11% acorn, +14% vdom): the module now gets the call protocol, inline
 reads and global records classic units already had; acorn's cold module run
