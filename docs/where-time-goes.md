@@ -257,3 +257,56 @@ the gap.
      13.5% of the burst's user cycles. That is idle purging a sub-second
      process does not need; turning it off for the CLI is a one-line
      allocator setting (allocator-thread owner).
+
+### Correction: sampling mode overweighted short-running threads
+
+The component shares in section 2 and above were sampled with
+`perf record -F` (frequency mode). It starts each new thread with a short
+sampling period and adapts the period while the thread runs, so a thread
+that runs only briefly gets sampled far more densely than its cycles
+warrant. That applies to jemalloc's background thread, the tier-up workers
+and the main thread's start-up.
+
+With a fixed period (`-c 500000`, 16 runs, under the host's 3,000/s
+sample-rate cap) the threads' shares are:
+
+| Thread | Page | Burst |
+| --- | ---: | ---: |
+| Guest | 95.7% | 86.1% |
+| Main (process start) | 4.3% | 2.5% |
+| Tier-up workers | – | 11.4% (was 19% with `-F`) |
+| `jemalloc_bg_thd` | 0 samples (was 5.2% with `-F`) | 0 samples (was 13.5% with `-F`) |
+
+So the background thread is negligible, as an earlier measurement found
+(0.03-0.05%); its `-F` samples were mostly `pthread_cond_wait` and
+`__ctype_init`.
+
+The page, by component, with a fixed period:
+
+| Component | Share |
+| --- | ---: |
+| Runtime helpers and built-ins | 28% |
+| Reading and linking prepared data | 17% |
+| Other host code on the guest thread | 17% |
+| Interpreter | 11% |
+| Hashing | 6% |
+| RegExp engine | 5% |
+| Allocator | 5% |
+| Instantiation and type registry | 4% |
+
+The burst, by component:
+
+| Component | Share |
+| --- | ---: |
+| Runtime helpers and built-ins | 45% |
+| Interpreter | 20% |
+| Tier-up workers | 11% |
+| Other host code on the guest thread | 5% |
+| Unit native code | 4.5% |
+| GC | 3.6% |
+| Reading and linking prepared data | 3% |
+
+The ranking of reducible items changes accordingly:
+
+- The jemalloc item drops out.
+- Tier-up on a warm cache is about 11% of the burst's user cycles, not 19%.

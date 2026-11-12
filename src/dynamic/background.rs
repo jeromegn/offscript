@@ -2,7 +2,7 @@
 use super::*;
 use std::sync::Arc;
 mod workers;
-pub use workers::{enable_background_tier_up_workers, poll_tier_up, finish_tier_up};
+pub use workers::{enable_background_tier_up_workers, poll_tier_up, finish_tier_up, settle_tier_up_compiles};
 pub(crate) use workers::enable_from_env;
 
 /// Opaque, realm-specific cancellation handle. A ticket is consumed at most once.

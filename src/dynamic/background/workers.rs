@@ -286,6 +286,36 @@ fn dispatch_to<T: crate::embedding::Host>(
     Ok(())
 }
 
+/// At the end of a program: wait up to `bound` for compiles already running
+/// on the workers, so that each one finishes and is stored in the tier-up
+/// cache (the worker stores a batch before reporting it), then discard the
+/// results without installing them or starting more. A compile that starts
+/// late in a short run otherwise never finishes before the process exits,
+/// is never stored, and starts again, and is lost again, in every run
+/// (docs/tier-up-batching.md). Returns how many finished.
+pub fn settle_tier_up_compiles<T: crate::embedding::Host>(
+    store: &mut impl wasmtime::AsContextMut<Data = T>,
+    bound: std::time::Duration,
+) -> usize {
+    let Some(mut workers) = take_workers(store) else { return 0 };
+    let deadline = std::time::Instant::now() + bound;
+    let mut settled = 0;
+    if let Some(pool) = &mut workers.pool {
+        while pool.outstanding != 0 {
+            let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) else { break };
+            match pool.results.recv_timeout(left) {
+                Ok(_) => {
+                    pool.outstanding -= 1;
+                    settled += 1;
+                }
+                Err(_) => break,
+            }
+        }
+    }
+    put_workers(store, workers);
+    settled
+}
+
 /// Install ready managed results at a host crossing or between guest turns.
 /// The idle fast path is one atomic load; it allocates nothing and never locks
 /// the completion queue. Manual background queues are unaffected.
