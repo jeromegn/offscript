@@ -5734,14 +5734,25 @@ pub fn compile_script_cached_with_hints(source: &str, options: crate::Javascript
 }
 
 fn compile_program_cached_hinted(sources: &[&str], options: crate::JavascriptOptions, hints: &crate::TypeHints) -> Result<crate::Artifact> {
+    // Debug covers every hint field in deterministic source order. This
+    // representation is scoped to the executable build by unit_tokens.
+    // Empty hints preserve ordinary JS keys and allocate no extra string.
+    let hint_key = if hints.is_empty() { String::new() } else { format!("-h{}", hints.cache_key()) };
+    cached_program(sources, options, &hint_key, || match sources {
+        [source] => compile_script_with_hints(source, options, hints),
+        _ => compile_page(sources, options),
+    })
+}
+
+/// A program unit of `sources` from the cache, or compiled by `compile`
+/// and stored; `kind` tells apart programs of the same sources compiled
+/// differently.
+fn cached_program(sources: &[&str], options: crate::JavascriptOptions, kind: &str,
+    compile: impl FnOnce() -> Result<crate::Artifact>) -> Result<crate::Artifact> {
     // A lazily compiled unit (lazy.rs) runs only where it was compiled.
     let store = FileStore::open().filter(|_| !crate::lazy::forced());
     let name = unit_tokens().map(|(_, current)| {
-        // Debug covers every hint field in deterministic source order. This
-        // representation is scoped to the executable build by unit_tokens.
-        // Empty hints preserve ordinary JS keys and allocate no extra string.
-        let hint_key = if hints.is_empty() { String::new() } else { format!("-h{}", hints.cache_key()) };
-        format!("unit-v{VERSION}{current}-{:03x}-{}{hint_key}.wasm", option_bits(options), program_key(sources))
+        format!("unit-v{VERSION}{current}-{:03x}-{}{kind}.wasm", option_bits(options), program_key(sources))
     });
     if let (Some(store), Some(name)) = (&store, &name) {
         if let Some(wasm) = store.read(name, NATIVE_LIMIT) {
@@ -5752,10 +5763,7 @@ fn compile_program_cached_hinted(sources: &[&str], options: crate::JavascriptOpt
             return Ok(crate::Artifact { legacy_wat: String::new(), wat: String::new(), wasm, lazy_program: None });
         }
     }
-    let artifact = match sources {
-        [source] => compile_script_with_hints(source, options, hints)?,
-        _ => compile_page(sources, options)?,
-    };
+    let artifact = compile()?;
     if let (Some(store), Some(name)) = (&store, &name) {
         let _ = store.write(name, &artifact.wasm);
     }
@@ -6323,17 +6331,19 @@ fn cached_lazy_module_for_with_tier(
 pub fn compile_module_entry(path: &std::path::Path) -> Result<crate::Artifact> {
     let path = std::fs::canonicalize(path).with_context(|| format!("reading {}", path.display()))?;
     let source = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
-    crate::early_errors::module(&source).with_context(|| path.display().to_string())?;
     let link = format!(
         "__es.module_set_file_urls(); __es.module_link_entry({}, {});",
         serde_json::to_string(&path.to_string_lossy())?,
         serde_json::to_string(&source)?
     );
-    on_compiler_thread(|| {
-        runtime_metadata(Variant::Script, crate::JavascriptOptions::default())?.compile(
-            &[link.as_str(), "__es.module_evaluate_entry();", "__fsDrain();", "__es.module_check();"],
-            |_, _| {},
-        )
+    let sources = [link.as_str(), "__es.module_evaluate_entry();", "__fsDrain();", "__es.module_check();"];
+    // The entry embeds the module's path and text, so a cached entry is one
+    // whose module passed the early-error check below: a warm run neither
+    // parses the module here nor compiles its entry again.
+    let options = crate::JavascriptOptions::default();
+    cached_program(&sources, options, "-module-entry", || {
+        crate::early_errors::module(&source).with_context(|| path.display().to_string())?;
+        on_compiler_thread(|| runtime_metadata(Variant::Script, options)?.compile(&sources, |_, _| {}))
     })
 }
 
