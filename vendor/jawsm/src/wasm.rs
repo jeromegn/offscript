@@ -36333,6 +36333,9 @@ pub fn generate_module() -> WatModule {
         fn fs_read_view_method_at(view: Object, name: i32, site: i32) -> anyref {
             if view.size != 0 { return fs_inherited_miss; }
             let mark: i32 = memory::<i32>[site + 8];
+            // A plain-object record (a shape mark), which only a DataView's
+            // reads make (fs_read_dataview_named_at).
+            if mark > 0 { return fs_read_dataview_named_at(view, name, site); }
             let flags: i32 = (view.value as Uint8ArrayRecord).length_tracking;
             let parent: anyref = view.own_prototype;
             if mark == -5 {
@@ -36518,7 +36521,6 @@ pub fn generate_module() -> WatModule {
             return fs_read_inherited_fill(view, shape_mark, name, site);
         }
         fn fs_read_view_named_at(view: Object, name: i32, site: i32) -> anyref {
-            if ((view.value as Uint8ArrayRecord).length_tracking & 8) != 0 { return fs_read_dataview_named_at(view, name, site); }
             // The site's holder record (a method), then the intrinsic
             // accessors. Measured: testing the accessors first saved them
             // about 50 instructions and cost a named method read (an
@@ -36527,6 +36529,9 @@ pub fn generate_module() -> WatModule {
             let view_hit: anyref = fs_read_view_method_at(view, name, site);
             if !ref_test!(view_hit, Number) { return view_hit; }
             if !((view_hit as Number) == fs_inherited_miss) { return view_hit; }
+            // A DataView's first read of a name, or a changed one (its
+            // recorded reads go from fs_read_view_method_at's positive mark).
+            if ((view.value as Uint8ArrayRecord).length_tracking & 8) != 0 { return fs_read_dataview_named_at(view, name, site); }
             let accessor_hit: anyref = fs_view_accessor_read(view, view.value, name);
             if !ref_test!(accessor_hit, Number) { return accessor_hit; }
             if !((accessor_hit as Number) == fs_inherited_miss) { return accessor_hit; }
