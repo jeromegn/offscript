@@ -4298,6 +4298,24 @@ fn compile_dynamic_unit(
         crate::tier0::patch_creators(&mut module, patches, options.optimize_function_tables);
     }
     let lazy_sites = module.unit_lazy_sites.iter().flatten().map(|&at| u32::try_from(at)?.checked_sub(request.data_start).context("lazy site precedes data")).collect::<Result<Vec<_>>>()?;
+    // The property sites' cells follow the data so far: zeros the host
+    // writes with it. Before `lower_tables`, as finish_unit and lazy batches
+    // do: scalar argument lowering moves each function's body into
+    // fs_scalar_body_* and leaves an adapter under its name, so sites placed
+    // afterwards found only the adapters, and every read and method call of
+    // a module, eval or dynamic script unit took the site-less entries (and
+    // the call protocol, which recognizes cached method reads, formed no
+    // local or method calls).
+    let sites_start = module.data_offset.checked_add(3).context("data overflow")? & !3;
+    let (sites_end, site_bytes) = if layout && !relocatable {
+        let (end, blocks) = crate::lookups::place_read_sites_placed(&mut module, &site_functions, sites_start, crate::layout::site_block)?;
+        crate::layout::record_sites(&blocks);
+        (end, blocks.iter().map(|(_, _, count)| *count * crate::lookups::SITE_BYTES).sum::<usize>())
+    } else {
+        let end = crate::lookups::place_read_sites(&mut module, &site_functions, sites_start)?;
+        (end, end - sites_start)
+    };
+    module.data_offset = sites_end;
     lower_tables(&mut module, runtime, request.table_length)?;
     if options.optimize_function_tables { crate::tier0::place_creator_codes(&mut module)?; }
     let tier_policy = lazy.as_ref().and_then(|lazy| lazy.options.tier_threshold);
@@ -4309,19 +4327,9 @@ fn compile_dynamic_unit(
     sources.extend(program_sources);
     let lazy_program = lazy_program?;
     if lazy_program.is_some() { crate::lazy::relocate_stub_ids(&mut module)?; }
-    // The property sites' cells follow the data: zeros the host writes with it.
-    let sites_start = module.data_offset.checked_add(3).context("data overflow")? & !3;
-    module.data_offset = if layout && !relocatable {
-        let (end, blocks) = crate::lookups::place_read_sites_placed(&mut module, &site_functions, sites_start, crate::layout::site_block)?;
-        crate::layout::record_sites(&blocks);
+    if layout {
         let used = module.data.iter().filter(|(offset, _)| *offset >= request.data_start as usize).map(|(_, bytes)| bytes.len()).sum::<usize>()
-            + blocks.iter().map(|(_, _, count)| *count * crate::lookups::SITE_BYTES).sum::<usize>();
-        crate::layout::record_memory(end, used);
-        end
-    } else { crate::lookups::place_read_sites(&mut module, &site_functions, sites_start)? };
-    if layout && relocatable {
-        let used = module.data.iter().filter(|(offset, _)| *offset >= request.data_start as usize).map(|(_, bytes)| bytes.len()).sum::<usize>()
-            + module.data_offset - sites_start;
+            + site_bytes;
         crate::layout::record_memory(module.data_offset, used);
     }
     // Dynamic scripts need the same body finalization as initial page units
