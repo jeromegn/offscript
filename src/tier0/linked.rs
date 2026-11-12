@@ -312,16 +312,29 @@ impl Data {
     }
 
     pub(crate) fn validate(&self, wasm: &[u8], data: &[u8], functions: usize) -> Result<()> {
+        self.validate_structure(data.len(), functions)?;
+        self.validate_relocations(wasm, data.len())
+    }
+
+    /// The checks that cost nothing per relocation: the directory's count
+    /// and bounds. A unit restored from its record file checks only these at
+    /// restore; its relocation addresses are checked by `plan` at link,
+    /// before anything is placed.
+    pub(crate) fn validate_structure(&self, data_len: usize, functions: usize) -> Result<()> {
         ensure!(self.count as usize == functions, "tier0 directory/descriptor count mismatch");
-        ensure!((self.directory as usize).checked_add(self.count as usize * 4).is_some_and(|end| end <= data.len()), "tier0 directory outside data");
+        ensure!((self.directory as usize).checked_add(self.count as usize * 4).is_some_and(|end| end <= data_len), "tier0 directory outside data");
+        Ok(())
+    }
+
+    fn validate_relocations(&self, wasm: &[u8], data_len: usize) -> Result<()> {
         if self.compact {
-            return validate_compact(wasm.get(self.relocations.clone()).context("tier0 relocation section missing")?, data.len());
+            return validate_compact(wasm.get(self.relocations.clone()).context("tier0 relocation section missing")?, data_len);
         }
         let mut records = self.records(wasm)?;
         while let Some((at, _, mask, _)) = records.next_run()? {
             ensure!(mask == 0 || mask == 0x8000_0000 || mask == 1 || mask == 2, "invalid tier0 relocation kind");
             let last = at.max(records.at) as usize;
-            ensure!(last.checked_add(4).is_some_and(|end| end <= data.len()), "tier0 relocation outside data");
+            ensure!(last.checked_add(4).is_some_and(|end| end <= data_len), "tier0 relocation outside data");
         }
         Ok(())
     }
@@ -339,9 +352,39 @@ impl Data {
         Ok(())
     }
 
-    pub(crate) fn relocate(&self, wasm: &[u8], data: &mut [u8], start: u32, code_base: u32, physical_code_base: u32, namespace: u32, keeps: Keeps, address: impl Fn(u32) -> Result<u32>) -> Result<()> {
+    /// One walk over the relocations, before anything is placed: every run's
+    /// kind and addresses are checked against `data_len` (a damaged record
+    /// fails here and leaves the store unchanged), and the runs that change
+    /// words are returned for `apply`.
+    pub(crate) fn plan(&self, wasm: &[u8], data_len: usize, keeps: Keeps) -> Result<Vec<(u32, i64, u32, u32)>> {
+        let mut runs = Vec::new();
         let mut records = self.records(wasm)?;
         while let Some((at, delta, mask, count)) = records.next_run()? {
+            ensure!(mask == 0 || mask == 0x8000_0000 || mask == 1 || mask == 2, "invalid tier0 relocation kind");
+            let last = i64::from(at) + delta * i64::from(count.max(1) - 1);
+            ensure!(last >= 0 && (at as usize).max(last as usize).checked_add(4).is_some_and(|end| end <= data_len),
+                "tier0 relocation outside data");
+            if !((mask == 1 && keeps.code) || ((mask == 0 || mask == 0x8000_0000) && keeps.data)) {
+                runs.push((at, delta, mask, count));
+            }
+        }
+        Ok(runs)
+    }
+
+    /// `plan`'s runs, applied to the placed data.
+    pub(crate) fn apply(&self, runs: &[(u32, i64, u32, u32)], data: &mut [u8], start: u32, code_base: u32, physical_code_base: u32, namespace: u32, address: impl Fn(u32) -> Result<u32>) -> Result<()> {
+        self.relocate_runs(runs.iter().copied().map(Ok), data, start, code_base, physical_code_base, namespace, Keeps::default(), address)
+    }
+
+    pub(crate) fn relocate(&self, wasm: &[u8], data: &mut [u8], start: u32, code_base: u32, physical_code_base: u32, namespace: u32, keeps: Keeps, address: impl Fn(u32) -> Result<u32>) -> Result<()> {
+        let mut records = self.records(wasm)?;
+        let runs = std::iter::from_fn(move || records.next_run().transpose());
+        self.relocate_runs(runs, data, start, code_base, physical_code_base, namespace, keeps, address)
+    }
+
+    fn relocate_runs(&self, runs: impl Iterator<Item = Result<(u32, i64, u32, u32)>>, data: &mut [u8], start: u32, code_base: u32, physical_code_base: u32, namespace: u32, keeps: Keeps, address: impl Fn(u32) -> Result<u32>) -> Result<()> {
+        for run in runs {
+            let (at, delta, mask, count) = run?;
             if !self.compact {
                 ensure!(mask == 0 || mask == 0x8000_0000 || mask == 1 || mask == 2, "invalid tier0 relocation tag");
             }

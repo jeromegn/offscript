@@ -188,6 +188,13 @@ impl FileStore {
         Some((File::from(fd), stat.st_size as u64))
     }
 
+    /// Unlink the stored file `name` (only a valid stored name, never through
+    /// a symbolic link): a reader that has it open or mapped keeps its inode.
+    pub(crate) fn remove(&self, name: &str) {
+        if self.access == Access::ReadOnly || !stored(name) { return; }
+        let _ = rustix::fs::unlinkat(&self.directory, name, AtFlags::empty());
+    }
+
     pub(crate) fn write(&self, name: &str, bytes: &[u8]) -> Result<()> {
         self.write_with(name, |file| Ok(file.write_all(bytes)?))
     }

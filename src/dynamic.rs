@@ -3887,6 +3887,21 @@ fn link_independent_script<T:crate::embedding::Host>(
         if key >= 0 && key as u32 >= unit.data_start && (key as u64) < u64::from(unit.data_start) + data_len as u64 { Ok(i32::try_from(address(key as u32)?)?) } else { Ok(key) }
     })).transpose()?;
     let data_phase = crate::timings::phase("script link: data and registration");
+    // The relocation runs to apply, their addresses all checked before
+    // anything is grown or placed: a damaged record fails here, leaving the
+    // store unchanged, and a record from the cache is removed so the next
+    // run compiles the script again.
+    let keeps = crate::tier0::linked::Keeps {
+        data: data_start == unit.data_start && addresses.is_empty(),
+        code: table_length == unit.table_length,
+    };
+    let runs = match lazy.and_then(|(lazy, _)| lazy.tier0.as_ref().map(|tier0| tier0.plan(&unit.wasm, data_len, keeps))).transpose() {
+        Ok(runs) => runs,
+        Err(error) => {
+            if let Some(name) = placed.and_then(|placed| placed.name.as_deref()) { crate::units::remove_cached(name); }
+            return Err(error.context("cached script record"));
+        }
+    };
     let end=if packed.is_some() {arena_end} else {
         let pages=u64::from(table_end-data_start).div_ceil(65536).max(1);
         let end=data_start.checked_add(u32::try_from(pages*65536)?).context("unit memory overflow")?;
@@ -3909,15 +3924,9 @@ fn link_independent_script<T:crate::embedding::Host>(
     if let Some((lazy, base)) = lazy {
         lazy_script::patch_sites(store, memory, data_start, lazy, base)?;
         if let Some(tier0) = &lazy.tier0 {
-            // A unit placed where it was compiled for, with no name aliased to
-            // another address, keeps every data pointer; one whose code table
-            // starts where it was compiled for keeps every code index: those
-            // runs need no walk (tier0::linked::Data::relocate).
-            let keeps = crate::tier0::linked::Keeps {
-                data: data_start == unit.data_start && addresses.is_empty(),
-                code: table_length == unit.table_length,
-            };
-            tier0.relocate(&unit.wasm, &mut memory.data_mut(&mut *store)[data_start as usize..data_start as usize + data_len], unit.data_start, unit.table_length, table_length, base, keeps, address)?;
+            // Runs whose words all keep their values (a unit placed where it
+            // was compiled for) were left out by `plan`.
+            tier0.apply(runs.as_deref().unwrap_or(&[]), &mut memory.data_mut(&mut *store)[data_start as usize..data_start as usize + data_len], unit.data_start, unit.table_length, table_length, base, address)?;
         }
     }
     set_arena(store,runtime,table_end,end)?;

@@ -868,3 +868,46 @@ fn module_units_are_cached_by_their_text() {
         .filter(|entry| entry.as_ref().unwrap().file_name().to_string_lossy().ends_with(".module")).count());
     assert_eq!(records, 0);
 }
+
+#[test]
+fn a_cached_record_that_fails_to_link_is_recompiled_in_the_same_run() {
+    let dir = Directory::new();
+    let cache = dir.0.join("cache");
+    fs::create_dir(&cache).unwrap();
+    // Deferred functions, so the unit carries tier 0 bytecode to relocate.
+    let mut source = String::new();
+    for i in 0..40 { source.push_str(&format!("function f{i}(x) {{ return x + {i}; }}\n")); }
+    source.push_str("var t = 0; for (var i = 0; i < 40; i++) t += this['f' + i](i); console.log(t);\n");
+    fs::write(dir.0.join("app.js"), &source).unwrap();
+    let run = || Command::new(env!("CARGO_BIN_EXE_ferroscript"))
+        .current_dir(&dir.0).env("FERROSCRIPT_CACHE_DIR", &cache)
+        .args(["run", "--tiered", "app.js"]).output().unwrap();
+    assert_eq!(String::from_utf8(run().stdout).unwrap(), "1560\n");
+    let runtimes = cache.join("runtimes");
+    let named = |suffix: &str| fs::read_dir(&runtimes).unwrap().map(|entry| entry.unwrap().path())
+        .filter(|path| path.to_string_lossy().contains("-independent-") && path.to_string_lossy().ends_with(suffix)).collect::<Vec<_>>();
+    let (wasm, link) = (named(".wasm"), named(".lazy-link"));
+    assert_eq!((wasm.len(), link.len()), (1, 1));
+    // A relocation outside the data: the first relocation's address is made
+    // negative in the record's Wasm (the cached files are 0600 and replaced
+    // by rename, so write a new file over it the same way).
+    let mut bytes = fs::read(&wasm[0]).unwrap();
+    let name = b"ferroscript.tier0.link.v2";
+    let at = bytes.windows(name.len()).position(|window| window == name).expect("relocation section") + name.len() + 8;
+    bytes[at] = 0x7f;
+    let replacement = runtimes.join("replacement.tmp");
+    fs::write(&replacement, &bytes).unwrap();
+    fs::set_permissions(&replacement, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+    fs::rename(&replacement, &wasm[0]).unwrap();
+    // The run ends as if the record had been a miss: the bad record is
+    // removed, the script compiled again in this run and run, and a new
+    // record written ...
+    let output = run();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success() && !stderr.contains("panicked"), "{stderr}");
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), "1560\n");
+    assert_eq!(named(".lazy-link").len(), 1);
+    assert_ne!(fs::read(&wasm[0]).unwrap(), bytes, "the damaged Wasm was replaced");
+    // ... which the next run uses.
+    assert_eq!(String::from_utf8(run().stdout).unwrap(), "1560\n");
+}
