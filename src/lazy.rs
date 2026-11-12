@@ -1644,7 +1644,9 @@ pub(crate) fn install(module: &mut WatModule, function_tables: bool) -> Result<(
     if function_tables {
         // A link-time lookup, never a compile trigger. Resolve Store-local
         // indices afresh when a cached speculative unit is linked.
-        crate::ecmascript::raw(module, "fs_lazy_scalar_code", &[("$id", T::I32)], Some(T::I32),
+        for (name, required) in [("fs_lazy_scalar_code", crate::call_protocol::PLAIN | SCALAR_ENTRY),
+            ("fs_lazy_construct_scalar_code", SCALAR_ENTRY)] {
+        crate::ecmascript::raw(module, name, &[("$id", T::I32)], Some(T::I32),
             &[("$directory", T::ref_null("$JSArgs")), ("$page", T::ref_null("$fs_LazyBodies")), ("$index", T::I32), ("$body", T::I64)],
             &format!("block $missing
               global.get $fs_lazy_bodies ref.cast (ref null $JSArgs) local.tee $directory ref.is_null br_if $missing
@@ -1656,7 +1658,8 @@ pub(crate) fn install(module: &mut WatModule, function_tables: bool) -> Result<(
               local.get $body i64.const 1 i64.sub local.tee $body i64.const 32 i64.shr_u i32.wrap_i64
               i32.const {required} i32.and i32.const {required} i32.ne br_if $missing
               local.get $body i32.wrap_i64 return
-              end i32.const -1", required=crate::call_protocol::PLAIN | SCALAR_ENTRY));
+              end i32.const -1"));
+        }
     }
     // The body installed for `id`, compiling its batch first if needed.
     if function_tables {
@@ -1971,6 +1974,8 @@ pub struct LazyRequest {
     pub call_feedback: crate::call_feedback::Snapshot,
     /// Namespace-relative callees already installed when this batch drained.
     pub compiled_call_targets: std::collections::BTreeSet<u32>,
+    /// Published scalar entries whose constructor call must install the protocol.
+    pub compiled_construct_targets: std::collections::BTreeSet<u32>,
     /// Store-local namespace base; zero for an initial program.
     pub id_base: u32,
     pub program: Arc<Program>,

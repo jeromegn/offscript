@@ -93,7 +93,7 @@ impl Identity {
         digest.update(variant.name().as_bytes());
         digest.update(super::option_bits(options).to_le_bytes());
         digest.update([u8::from(std::env::var_os("FERROSCRIPT_ENVIRONMENTS").is_none_or(|value| value != "0"))]);
-        digest.update([u8::from(crate::call_feedback::enabled()), u8::from(crate::call_feedback::stats()), u8::from(crate::call_feedback::full_recording()), u8::from(crate::call_feedback::collecting())]);
+        digest.update([u8::from(crate::call_feedback::enabled()), u8::from(crate::call_feedback::stats()), u8::from(crate::call_feedback::full_recording()), u8::from(crate::call_feedback::collecting()), u8::from(crate::call_feedback::constructs()), u8::from(crate::call_feedback::construct_outline())]);
         digest.update(id_base.to_le_bytes());
         digest.update(super::engine_hash(engine).to_le_bytes());
         let digest = digest.finalize();

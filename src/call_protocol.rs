@@ -459,7 +459,7 @@ pub(crate) fn mark(
     unit_helpers: bool,
     program: Option<&BTreeSet<String>>,
 ) -> Result<Stats> {
-    mark_with_feedback(module, base, imported, strictness_imports, unit_helpers, program, None)
+    mark_with_feedback(module, base, imported, strictness_imports, unit_helpers, program, None, None)
 }
 
 pub(crate) fn mark_with_feedback(
@@ -470,6 +470,7 @@ pub(crate) fn mark_with_feedback(
     unit_helpers: bool,
     program: Option<&BTreeSet<String>>,
     feedback: Option<&crate::call_feedback::Bodies>,
+    constructors: Option<&BTreeSet<String>>,
 ) -> Result<Stats> {
     // Read by the direct calls below only; nothing needs them afterwards.
     let slot_names = std::mem::take(&mut module.slot_names);
@@ -510,6 +511,16 @@ pub(crate) fn mark_with_feedback(
     let mut builtins: BTreeMap<i32, bool> = BTreeMap::new();
     // The graph also keeps exact creation locations and receiver/return facts.
     let graph = crate::timings::time("call protocol: facts", || Graph::new(module, imported, strictness_imports, base != 0));
+    // Existing scalar-ineligible plain bodies already have a cheap protocol
+    // path. Leave their entries and proofs unchanged. Only protocol observers
+    // need a vector adapter for the guarded constructor dispatch.
+    if let Some(constructors) = constructors {
+        let needed = constructors.iter().filter(|name| graph.observes(name)).cloned().collect();
+        let added = crate::call_arguments::construct_adapters(module, &needed);
+        if std::env::var_os("FERROSCRIPT_TIER_STATS").is_some() {
+            eprintln!("ferroscript-construct-adapters: {}", serde_json::json!({"added": added}));
+        }
+    }
     for own in &graph.facts {
         for site in &own.sites {
             if let Some(strict) = site.strict { sites.entry(site.code).or_default().insert(strict); }
@@ -944,15 +955,19 @@ fn direct_calls(
         return 0;
     }
     let targets = direct_targets(module, entries, base, marks);
+    let construct_targets: BTreeSet<&str> = feedback.into_iter().flat_map(|table| table.values()).flat_map(|sites| sites.values())
+        .filter(|target| target.construct && crate::call_feedback::constructs()).map(|target| target.body.as_str()).collect();
     let mut feedback_targets: HashMap<String, (i32, String)> = entries.iter().enumerate().filter(|_| feedback.is_some()).filter_map(|(index, name)| {
         let code = i32::try_from(base + index).ok()?;
-        if !marks.contains_key(&code) { return None; }
-        let scalar = format!("fs_scalar_body_{}", name.trim_start_matches('$'));
+        if !marks.contains_key(&code) && !construct_targets.contains(name.trim_start_matches('$')) { return None; }
+        let mut scalar = format!("fs_scalar_body_{}", name.trim_start_matches('$'));
+        if module.get_function(&scalar).is_none() { scalar = format!("fs_construct_adapter_{}", name.trim_start_matches('$')); }
         module.get_function(&scalar).filter(|body| body.params.len() <= 8)
             .map(|_| (name.trim_start_matches('$').to_owned(), (code, scalar)))
     }).collect();
     if let Some(feedback) = feedback {
-        for name in feedback.values().flat_map(|sites| sites.values()) {
+        for target in feedback.values().flat_map(|sites| sites.values()) {
+            let name = &target.body;
             if let Some(id) = name.strip_prefix("fs_external_body_").and_then(|v| v.parse::<i32>().ok()) {
                 feedback_targets.insert(name.clone(), (-id - 1, name.clone()));
             }
@@ -994,12 +1009,17 @@ fn direct_calls(
         .collect();
     let mut total = 0;
     let mut speculative = 0;
+    let mut construct_sites = 0;
+    let mut construct_protocol_sites = 0;
+    let mut construct_external = BTreeSet::new();
+    let mut construct_guard = false;
+    let mut construct_entries = BTreeMap::<(i32, String), String>::new();
     let mut external_sites = 0;
     let mut used_external = BTreeMap::<i32, i64>::new();
     let mut observed_sites = 0;
     let mut static_sites = 0;
     let supplied = feedback.map_or(0, |table| table.values().map(BTreeMap::len).sum::<usize>());
-    let no_scalar = feedback.map_or(0, |table| table.values().flat_map(|sites| sites.values()).filter(|name| !feedback_targets.contains_key(*name)).count());
+    let no_scalar = feedback.map_or(0, |table| table.values().flat_map(|sites| sites.values()).filter(|name| !feedback_targets.contains_key(&name.body)).count());
     let mut plain_split = false;
     let mut local_guards = BTreeSet::new();
     for name in names {
@@ -1011,6 +1031,7 @@ fn direct_calls(
         let slots = slot_names.get(tarnik_ast::NameText::new(name.trim_start_matches("fs_scalar_body_"))).map_or(&[][..], Vec::as_slice);
         let mut callees: HashMap<String, (i32, bool)> = HashMap::new();
         let mut sites = 0;
+        let mut construct_state = false;
         let relocatable=module.unit_table_base.is_some();
         tarnik_ast::rewrite::rewrite(module, &body, &mut |rewriter, instruction| {
             match &instruction {
@@ -1046,8 +1067,10 @@ fn direct_calls(
                 }
                 W::Call(call) if call == "$fs_call_scalar" || call == crate::numeric_returns::CALL || collection_intrinsic(call).is_some() => {
                     let position = positions.pop_front().flatten();
-                    let observed = position.and_then(|at| function_feedback?.get(&at))
-                        .and_then(|name| feedback_targets.get(name));
+                    let observed_target = position.and_then(|at| function_feedback?.get(&at));
+                    let construct = observed_target.is_some_and(|target| target.construct);
+                    let observed = observed_target.and_then(|target| feedback_targets.get(&target.body))
+                        .filter(|(code, _)| *code < 0 || marks.contains_key(code) || construct && crate::call_feedback::constructs());
                     if observed.is_some() { observed_sites += 1; }
                     if observed.is_none() && callees.is_empty() { return Some(instruction); }
                     let count = tarnik_ast::cursor::stack_effect(rewriter.module(), &instruction).0;
@@ -1066,6 +1089,7 @@ fn direct_calls(
                         None => Vec::new(),
                     };
                     let arguments: Vec<&[W]> = original.iter().copied().chain(padding.iter().map(Vec::as_slice)).collect();
+                    if construct && arguments.last().is_none_or(|meta| *meta == [W::ref_null_any()]) { return Some(instruction); }
                     let hinted = match arguments.as_slice() {
                         [func, this, rest @ ..]
                             if duplicable(this)
@@ -1098,7 +1122,9 @@ fn direct_calls(
                         // Select once during compilation rather than taxing
                         // ordinary targets with a dynamic AGNOSTIC branch.
                         let agnostic = marks.get(code).is_some_and(|bits| bits & AGNOSTIC != 0);
-                        if method && !agnostic && *code >= 0 {
+                        let protocol = use_feedback && construct && crate::call_feedback::constructs()
+                            && if *code < 0 { observed_target.is_some_and(|target| target.protocol) } else { !marks.contains_key(code) };
+                        if method && !agnostic && !protocol && *code >= 0 {
                             let strictness = strictness.get_or_insert_with(|| strictness_sites.iter().filter_map(|(code, values)| {
                                 if values.len() != 1 { return None; }
                                 let entry = usize::try_from(*code).ok().and_then(|code| code.checked_sub(base)).and_then(|index| entries.get(index))?;
@@ -1116,12 +1142,15 @@ fn direct_calls(
                         // proves the receiver is not lexical; do not load and
                         // test Function.builtin again on this path.
                         let receiver_guard = method && !use_feedback;
-                        let guard = match (agnostic, receiver_guard) {
+                        let guard = if protocol {
+                            construct_guard = true;
+                            "$fs_local_construct_target"
+                        } else { match (agnostic, receiver_guard) {
                             (false, false) => "$fs_direct_target",
                             (true, false) => "$fs_local_direct_agnostic_target",
                             (false, true) => "$fs_local_method_target",
                             (true, true) => "$fs_local_method_agnostic_target",
-                        };
+                        }};
                         if agnostic || receiver_guard { local_guards.insert((guard, agnostic, receiver_guard)); }
                         // A numeric consumer's call to a body without a numeric
                         // return takes the ordinary body and splits its value,
@@ -1180,10 +1209,33 @@ fn direct_calls(
                                 direct.push(W::local_set(DIRECT_RESULT));
                             }
                         }
+                        if protocol {
+                            if *code < 0 { construct_external.insert(-code - 1); }
+                            if crate::call_feedback::construct_outline() && numbers.is_none() && !split {
+                                let key = (*code, scalar.clone());
+                                let index = construct_entries.len();
+                                let entry = construct_entries.entry(key).or_insert_with(|| format!("$fs_construct_call_{index}"));
+                                direct = vec![W::local_get(DIRECT_CALLEE)];
+                                direct.extend(arguments[1..].iter().flat_map(|operand| operand.iter().cloned()));
+                                direct.extend([W::global_get(format!("{entry}_ref")), W::CallRef("$fs_construct_call_type".into()), W::local_set(DIRECT_RESULT)]);
+                            } else {
+                                construct_state = true;
+                                direct = construct_protocol(direct);
+                            }
+                        }
                         if use_feedback {
                             speculative += 1;
                             if *code < 0 { external_sites += 1; *used_external.entry(-code - 1).or_default() += 1; }
+                            if construct { construct_sites += 1; if protocol { construct_protocol_sites += 1; } }
                             if crate::call_feedback::stats() {
+                                if construct {
+                                    direct.splice(0..0, crate::call_feedback::increment("construct_hits"));
+                                    generic.splice(0..0, crate::call_feedback::increment("construct_misses"));
+                                    if protocol {
+                                        direct.splice(0..0, crate::call_feedback::increment("construct_protocol_hits"));
+                                        generic.splice(0..0, crate::call_feedback::increment("construct_protocol_misses"));
+                                    }
+                                }
                                 direct.splice(0..0, crate::call_feedback::increment("hits"));
                                 generic.splice(0..0, crate::call_feedback::increment("misses"));
                             }
@@ -1216,13 +1268,20 @@ fn direct_calls(
             function.add_local_exact(DIRECT_CALLEE, tarnik_ast::WasmType::ref_null("$Function"));
             function.add_local_exact(DIRECT_RESULT, tarnik_ast::WasmType::Anyref);
             function.add_local_exact(DIRECT_NUMBER, tarnik_ast::WasmType::F64);
+            if construct_state {
+                use tarnik_ast::WasmType as T;
+                for (local, ty) in [("$fs_construct_budget",T::I32),("$fs_construct_function",T::ref_null("$Function")),
+                    ("$fs_construct_home",T::Anyref),("$fs_construct_strict",T::I32),("$fs_construct_throw",T::Anyref)] {
+                    function.add_local_exact(local, ty);
+                }
+            }
             total += sites;
         }
     }
     if feedback.is_some() {
         for (id, sites) in &used_external {
             let global = format!("$fs_external_code_{id}");
-            module.unit_initializers.extend([W::i32_const(*id), W::call("$fs_lazy_scalar_code"), W::global_set(&global)]);
+            module.unit_initializers.extend([W::i32_const(*id), W::call(if construct_external.contains(id) { "$fs_lazy_construct_scalar_code" } else { "$fs_lazy_scalar_code" }), W::global_set(&global)]);
             if crate::call_feedback::stats() {
                 module.unit_initializers.extend([W::global_get(&global), W::i32_const(0), W::I32LtS,
                     W::r#if(crate::call_feedback::add_count("unavailable_sites", *sites), None)]);
@@ -1241,6 +1300,10 @@ fn direct_calls(
         }
         module.add_function(entry);
     }
+    for ((code, scalar), entry) in construct_entries {
+        install_construct_entry(module, &entry, code, &scalar);
+    }
+    if construct_guard { install_construct_guard(module); }
     for (guard, agnostic, method) in local_guards {
         module.add_function(direct_target(guard.trim_start_matches('$'), agnostic, method));
     }
@@ -1250,14 +1313,107 @@ fn direct_calls(
     crate::numeric_returns::lower(module, &numeric_used, base != 0);
     if crate::call_feedback::stats() && speculative != 0 {
         module.unit_initializers.extend(crate::call_feedback::add_count("sites", speculative as i64));
+        module.unit_initializers.extend(crate::call_feedback::add_count("construct_sites", construct_sites));
+        module.unit_initializers.extend(crate::call_feedback::add_count("construct_protocol_sites", construct_protocol_sites));
     }
     if feedback.is_some() && std::env::var_os("FERROSCRIPT_TIER_STATS").is_some() {
-        eprintln!("ferroscript-direct-calls: {}", serde_json::json!({"specialised": speculative, "external": external_sites,
+        eprintln!("ferroscript-direct-calls: {}", serde_json::json!({"specialised": speculative, "external": external_sites, "construct": construct_sites, "construct_protocol": construct_protocol_sites,
             "already_static": static_sites, "no_scalar_or_plain_proof": no_scalar,
             "unmatched_or_wide_or_construct": supplied.saturating_sub(no_scalar + observed_sites),
             "operands_or_protocol": observed_sites.saturating_sub(static_sites + speculative)}));
     }
     total
+}
+
+// A new site's validation, receiver/prototype cache and constructor_result
+// remain in the frontend. Only its body dispatch is specialised. Non-plain
+// bodies need precisely the state that fs_call_scalar_explicit installs.
+fn construct_protocol(direct: Vec<W>) -> Vec<W> {
+    let wrap = |code| std::rc::Rc::new(std::cell::RefCell::new(code));
+    let save = "global.get $fs_call_budget local.set $fs_construct_budget
+        local.get $fs_direct_callee struct.get $Function $strict i32.const 32 i32.and i32.eqz
+        if call $fs_call_enter drop end
+        global.get $current_function local.set $fs_construct_function
+        global.get $current_home_object local.set $fs_construct_home
+        global.get $global_strict_mode local.set $fs_construct_strict
+        local.get $fs_direct_callee global.set $current_function
+        local.get $fs_direct_callee struct.get $Function $home_object global.set $current_home_object
+        local.get $fs_direct_callee struct.get $Function $strict i32.const 1 i32.and global.set $global_strict_mode";
+    let restore = || W::Identifier(crate::allocator::flat_body("local.get $fs_construct_budget global.set $fs_call_budget
+        local.get $fs_construct_function global.set $current_function
+        local.get $fs_construct_home global.set $current_home_object
+        local.get $fs_construct_strict global.set $global_strict_mode"));
+    let catches = ["$JSException", "$GeneratorReturn"].into_iter().map(|tag| (tag.into(), wrap(vec![
+        W::local_set("$fs_construct_throw"), restore(), W::local_get("$fs_construct_throw"), W::Throw(tag.into())
+    ]))).collect();
+    vec![W::Identifier(crate::allocator::flat_body(save)), W::Try { try_block: wrap(direct), catches, catch_all: None }, restore()]
+}
+
+// The existing frontend ABI (Function, receiver, four values, count, meta),
+// not a changed scalar-body ABI. One helper per target/unit keeps the full
+// protocol's landing pads out of every successful caller. A typed reference
+// keeps Cranelift from duplicating that protocol back into each call site.
+fn install_construct_entry(module: &mut WatModule, entry: &str, code: i32, scalar: &str) {
+    use tarnik_ast::WasmType as T;
+    let mut function = tarnik_ast::WatFunction::new(entry.trim_start_matches('$'));
+    function.add_param(DIRECT_CALLEE, &T::ref_null("$Function"));
+    function.add_param("$this", &T::Anyref);
+    for i in 0..4 { function.add_param(format!("$a{i}"), &T::Anyref); }
+    function.add_param("$count", &T::I32);
+    function.add_param("$meta", &T::Anyref);
+    function.add_result(T::Anyref);
+    function.add_local_exact(DIRECT_RESULT, T::Anyref);
+    for (local, ty) in [("$fs_construct_budget",T::I32),("$fs_construct_function",T::ref_null("$Function")),
+        ("$fs_construct_home",T::Anyref),("$fs_construct_strict",T::I32),("$fs_construct_throw",T::Anyref)] {
+        function.add_local_exact(local, ty);
+    }
+    let mut direct = vec![W::local_get(DIRECT_CALLEE), W::struct_get("$Function", "$scope"), W::local_get("$this")];
+    direct.extend((0..4).map(|i| W::local_get(format!("$a{i}"))));
+    direct.extend([W::local_get("$count"), W::local_get("$meta")]);
+    if code < 0 {
+        direct.extend([W::global_get(format!("$fs_external_code_{}", -code - 1)),
+            W::CallIndirect { table: "$fs_scalar_code_table".into(), signature: "$fs_scalar_signature".into() }]);
+    } else { direct.push(W::call(format!("${scalar}"))); }
+    direct.push(W::local_set(DIRECT_RESULT));
+    let mut body = construct_protocol(direct);
+    body.push(W::local_get(DIRECT_RESULT));
+    function.set_body(body);
+    module.add_type("$fs_construct_call_type", T::Func { name: None, signature: Box::new(tarnik_ast::Signature {
+        params: function.params.clone(), result: Some(T::Anyref),
+    }) });
+    module.globals.insert(format!("{entry}_ref").into(), tarnik_ast::Global {
+        name: format!("{entry}_ref").into(), ty: T::r#ref("$fs_construct_call_type"), mutable: false,
+        init: vec![W::RefFunc(entry.into())],
+    });
+    module.add_function(function);
+}
+
+fn install_construct_guard(module: &mut WatModule) {
+    use tarnik_ast::WasmType as T;
+    crate::ecmascript::raw(module, "fs_local_construct_target", &[("$candidate",T::Anyref),("$code",T::I32)],
+        Some(T::ref_null("$Function")), &[("$function",T::r#ref("$Function")), ("$walk",T::r#ref("$Function")), ("$depth",T::I32)],
+        "block $other (result anyref)
+           local.get $candidate br_on_cast_fail $other anyref (ref $Function) local.set $function
+           local.get $function struct.get $Function $func local.get $code i32.eq
+           local.get $function struct.get $Function $strict global.get $fs_realm_tag i32.xor i32.const -256 i32.and i32.eqz i32.and
+           if
+             local.get $function local.set $walk
+             block $base loop $heritage
+               local.get $walk struct.get $Function $strict i32.const 2 i32.and i32.eqz br_if $base
+               local.get $depth i32.const 8 i32.ge_u if ref.null $Function return end
+               local.get $depth i32.const 1 i32.add local.set $depth
+               local.get $walk struct.get $Function $own_prototype local.tee $candidate ref.test (ref $Function) i32.eqz
+               if ref.null $Function return end
+               local.get $candidate ref.cast (ref $Function) local.set $walk
+               local.get $walk struct.get $Function $builtin i32.const 17 i32.and
+               local.get $walk struct.get $Function $home_object ref.test (ref $ProxyRecord) i32.or
+               if ref.null $Function return end
+               br $heritage
+             end end
+             local.get $function return
+           end
+           ref.null $Function return
+         end drop ref.null $Function");
 }
 
 /// Existing stack markers name source call sites after lowering too. Match
@@ -2070,7 +2226,7 @@ mod tests {
                 assert_eq!(program.functions(), 2);
                 let name = "inheritedTarget".encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>();
                 let offset = runtime.manifest.data_end + 4;
-                let request = crate::lazy::LazyRequest { call_feedback: Default::default(), compiled_call_targets: Default::default(),
+                let request = crate::lazy::LazyRequest { call_feedback: Default::default(), compiled_call_targets: Default::default(), compiled_construct_targets: Default::default(),
                     id_base: 0,
                     names: std::sync::Arc::new(vec![(offset, name.clone())]),
                     names_key: (program.key, u64::from(scalar)),

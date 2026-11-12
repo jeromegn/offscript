@@ -191,3 +191,162 @@ for (var dcI = 0; dcI < 12000; dcI++) {
   dcAssert(dcPublishedDefaultCaller(dcDefault) === 10, 'published default parameters');
 }
 console.log('published defaults and vector argument fallback ok');
+
+// Each target enters twice, and gets hot from backedges on the second entry.
+// It has not requested its own native batch when the caller later requests
+// one: the caller's quiet entries leave the recorded sites untouched.
+function dcPullFactory(seed) {
+  return function dcPullTarget(x) {
+    var sum = 0;
+    for (var i = 0; i < 600; i++) sum += i & 1;
+    return seed + x + sum;
+  };
+}
+function dcPullCaller(o, work) {
+  var result = 0;
+  if (work) for (var i = 0; i < 1200; i++) {
+    if (i === 0 || i === 950) result += o.run(3);
+  }
+  return result;
+}
+var dcPullOld = dcPullFactory(10), dcPullObject = {run: dcPullOld};
+dcAssert(dcPullCaller(dcPullObject, true) === 626, 'pull target heat');
+for (var dcI = 0; dcI < 12000; dcI++) dcAssert(dcPullCaller(dcPullObject, false) === 0, 'pull caller heat');
+dcAssert(dcPullCaller(dcPullObject, true) === 626, 'backedge-hot callee after caller tier-up');
+dcPullObject.run = dcPullFactory(30);
+dcAssert(dcPullCaller(dcPullObject, true) === 666, 'backedge-hot closure live scope');
+dcPullObject.run = dcMinus; dcPullOld = null;
+if (typeof JAWSM === 'object') JAWSM.collectGarbage();
+else if (typeof gc === 'function') gc();
+dcAssert(dcPullCaller(dcPullObject, true) === 4, 'callee replacement after GC');
+// A cold target is not eligible merely because its caller is hot.
+function dcPullCold(x) { return x + 20; }
+function dcPullColdCaller(o, work) {
+  var result = 0;
+  if (work) for (var i = 0; i < 1200; i++) {
+    if (i === 0 || i === 950) result += o.run(3);
+  }
+  return result;
+}
+var dcPullColdObject = {run: dcPullCold};
+dcAssert(dcPullColdCaller(dcPullColdObject, true) === 46, 'cold target first calls');
+for (var dcI = 0; dcI < 12000; dcI++) dcPullColdCaller(dcPullColdObject, false);
+dcAssert(dcPullColdCaller(dcPullColdObject, true) === 46, 'cold target generic call');
+dcPullColdObject.run = dcPlus;
+dcAssert(dcPullColdCaller(dcPullColdObject, true) === 8, 'cold target changes');
+console.log('backedge-hot callee scope, GC and cold calls ok');
+
+// Feedback for arrows must use the receiver and scope of the live closure.
+function dcArrowCapture(seed) {
+  this.arrow = x => [this.seed, arguments[0], new.target, x];
+  this.seed = seed;
+}
+function dcArrowAll(f, x) { return f(x); }
+var dcArrowCaptureA = new dcArrowCapture(17), dcArrowCaptureB = new dcArrowCapture(29);
+for (var dcI = 0; dcI < 12000; dcI++) dcAssert(dcArrowAll(dcArrowCaptureA.arrow, 3)[0] === 17, 'arrow warm receiver');
+var dcArrowValues = dcArrowAll(dcArrowCaptureB.arrow, 4);
+dcAssert(dcArrowValues[0] === 29 && dcArrowValues[1] === 29 && dcArrowValues[2] === dcArrowCapture && dcArrowValues[3] === 4, 'arrow live receiver arguments and new.target');
+function dcArrowLexical(seed) { return x => seed + x; }
+var dcArrowLexicalA = dcArrowLexical(7), dcArrowLexicalB = dcArrowLexical(31);
+function dcArrowCallback(f, x) { return f(x); }
+for (var dcI = 0; dcI < 12000; dcI++) dcAssert(dcArrowCallback(dcArrowLexicalA, 2) === 9, 'arrow callback warm');
+dcAssert(dcArrowCallback(dcArrowLexicalB, 2) === 33 && dcArrowCallback(dcArrowLexicalB, 3) === 34, 'arrow same code different scope');
+dcAssert([1, 2].map(dcArrowLexicalB).join(',') === '32,33', 'builtin arrow callback');
+dcAssert(dcArrowCallback(dcMinus, 2) === 1, 'arrow replaced by ordinary function');
+var dcArrowMethodA = {seed: 51, make: function () { return x => this.seed + x; }};
+var dcArrowMethodB = {seed: 73, make: dcArrowMethodA.make};
+function dcArrowMethodCall(o, x) { return o.run(x); }
+var dcArrowMethodHolder = {run: dcArrowMethodA.make()};
+for (var dcI = 0; dcI < 12000; dcI++) dcAssert(dcArrowMethodCall(dcArrowMethodHolder, 1) === 52, 'arrow method warm');
+dcArrowMethodHolder.run = dcArrowMethodB.make();
+dcAssert(dcArrowMethodCall(dcArrowMethodHolder, 1) === 74 && dcArrowMethodCall(dcArrowMethodHolder, 2) === 75, 'arrow method lexical this');
+dcArrowMethodHolder.run = dcMinus;
+dcAssert(dcArrowMethodCall(dcArrowMethodHolder, 5) === 4, 'arrow method replacement');
+console.log('arrow live scope, lexical context and callbacks ok');
+
+// Guarded new preserves the frontend's live prototype and constructor result.
+function dcNewFunction(x) { this.value = x; this.target = new.target; }
+function dcNewAt(C, x) { return new C(x); }
+for (var dcI = 0; dcI < 12000; dcI++) dcAssert(dcNewAt(dcNewFunction, dcI).target === dcNewFunction, 'function construct warm');
+var dcNewPrototype = {changed: true}; dcNewFunction.prototype = dcNewPrototype;
+var dcNewObject = dcNewAt(dcNewFunction, 8);
+dcAssert(Object.getPrototypeOf(dcNewObject) === dcNewPrototype && dcNewObject.value === 8, 'new reads changed prototype');
+class DcNewBase { field = 11; constructor(x) { this.value = x; this.target = new.target; } }
+class DcNewDerived extends DcNewBase { derived = 13; constructor(x) { super(x + 1); this.total = this.field + this.derived; } }
+function dcNewBaseAt(C, x) { return new C(x); }
+function dcNewDerivedAt(C, x) { return new C(x); }
+for (var dcI = 0; dcI < 12000; dcI++) {
+  dcAssert(dcNewBaseAt(DcNewBase, 3).field === 11, 'base fields warm');
+  dcAssert(dcNewDerivedAt(DcNewDerived, 3).total === 24, 'derived fields warm');
+}
+var dcNewDerivedObject = dcNewDerivedAt(DcNewDerived, 9);
+dcAssert(dcNewDerivedObject.target === DcNewDerived && dcNewDerivedObject.value === 10 && dcNewDerivedObject instanceof DcNewBase, 'derived new.target and this');
+function dcNewReturns(x) { if (x < 0) throw new TypeError('construct throw'); return {answer: x + 9}; }
+function dcNewReturnAt(C, x) { return new C(x); }
+for (var dcI = 0; dcI < 12000; dcI++) dcAssert(dcNewReturnAt(dcNewReturns, 2).answer === 11, 'return object warm');
+dcCaught = false;
+try { dcNewReturnAt(dcNewReturns, -1); } catch (e) { dcCaught = e instanceof TypeError && e.message === 'construct throw'; }
+dcAssert(dcCaught && dcNewReturnAt(dcNewReturns, 4).answer === 13, 'constructor throw restores state');
+function DcAlternateTarget() {}
+DcAlternateTarget.prototype = {alternate: true};
+var dcReflected = Reflect.construct(dcNewFunction, [37], DcAlternateTarget);
+dcAssert(dcReflected.target === DcAlternateTarget && dcReflected.value === 37 && Object.getPrototypeOf(dcReflected) === DcAlternateTarget.prototype, 'Reflect.construct stays generic');
+class DcBuiltinSubclass extends Array { constructor(x) { super(x); this.extra = 1; } }
+function dcNewBuiltinAt(C, x) { return new C(x); }
+for (var dcI = 0; dcI < 12000; dcI++) dcAssert(dcNewBuiltinAt(DcBuiltinSubclass, 2).length === 2, 'builtin subclass generic');
+dcAssert(dcNewBuiltinAt(DcBuiltinSubclass, 3).extra === 1, 'builtin subclass fields');
+console.log('construct prototypes, fields, derived this, new.target and exceptions ok');
+
+// This constructor needs both an escaping vector and current_function.
+function DcVectorConstructor() {
+  this.values = arguments;
+  this.callee = arguments.callee;
+  this.target = new.target;
+  if (arguments[0] < 0) throw new RangeError('vector constructor');
+}
+function dcVectorNewAt(C, x) { return new C(x); }
+for (var dcI = 0; dcI < 12000; dcI++) {
+  var dcVectorObject = dcVectorNewAt(DcVectorConstructor, dcI);
+  dcAssert(dcVectorObject.callee === DcVectorConstructor && dcVectorObject.values[0] === dcI, 'vector constructor protocol warm');
+}
+dcCaught = false;
+try { dcVectorNewAt(DcVectorConstructor, -1); } catch (e) { dcCaught = e instanceof RangeError && e.message === 'vector constructor'; }
+dcAssert(dcCaught && dcVectorNewAt(DcVectorConstructor, 21).target === DcVectorConstructor, 'vector constructor exception restores protocol');
+class DcVectorDerived extends DcVectorConstructor { constructor(x) { super(x + 1); this.derived = 1; } }
+function dcVectorDerivedNew(C, x) { return new C(x); }
+for (var dcI = 0; dcI < 12000; dcI++) {
+  var dcVectorDerivedObject = dcVectorDerivedNew(DcVectorDerived, 3);
+  dcAssert(dcVectorDerivedObject.values[0] === 4 && dcVectorDerivedObject.target === DcVectorDerived && dcVectorDerivedObject.derived === 1, 'vector derived protocol and super');
+}
+dcAssert(new DcVectorConstructor(1, 2, 3, 4, 5, 6, 7).values.length === 7, 'vector wide entry');
+console.log('vector constructors preserve arguments, callee, budget and super');
+
+function dcVectorFactory(seed) { return function DcScopedVector() { this.seed = seed; this.self = arguments.callee; }; }
+function dcScopedVectorNew(C) { return new C(); }
+var dcScopedVectorA = dcVectorFactory(41), dcScopedVectorB = dcVectorFactory(59);
+for (var dcI = 0; dcI < 12000; dcI++) dcAssert(dcScopedVectorNew(dcScopedVectorA).seed === 41, 'constructor scope warm');
+dcAssert(dcScopedVectorNew(dcScopedVectorB).seed === 59 && dcScopedVectorNew(dcScopedVectorB).self === dcScopedVectorB, 'constructor live closure scope');
+dcScopedVectorA = null;
+if (typeof JAWSM === 'object') JAWSM.collectGarbage();
+function DcReplacementVector() { this.replaced = true; }
+dcAssert(dcScopedVectorNew(DcReplacementVector).replaced, 'constructor replaced after GC');
+var dcConstructDepth = 0;
+function DcConstructBudget(n) { this.self = arguments.callee; dcConstructDepth++; if (n) new DcConstructBudget(n - 1); }
+function dcConstructBudgetAt(C, n) { return new C(n); }
+for (var dcI = 0; dcI < 12000; dcI++) dcConstructBudgetAt(DcConstructBudget, 3);
+dcConstructDepth = 0; dcCaught = false;
+try { dcConstructBudgetAt(DcConstructBudget, 100000); } catch (e) { dcCaught = e instanceof RangeError; }
+dcAssert(dcCaught && dcConstructDepth > 50 && dcConstructDepth < 30000, 'constructor call budget');
+dcAssert(dcConstructBudgetAt(DcConstructBudget, 2).self === DcConstructBudget, 'constructor budget restored');
+console.log('constructor live scope, replacement, GC and call budget ok');
+
+// Forwarding vector adapters must not add a second constructor stack frame.
+function DcConstructStack(fail) { this.self = arguments.callee; if (fail) throw new Error('constructor stack'); }
+function dcConstructStackCall(C, fail) { return new C(fail); }
+for (var dcI = 0; dcI < 12000; dcI++) dcConstructStackCall(DcConstructStack, false);
+try { dcConstructStackCall(DcConstructStack, true); } catch (e) {
+  console.log(e.stack.split('\n').slice(1, 3).map(function (s) {
+    var m = /\b(DcConstructStack|dcConstructStackCall) \(.*:(\d+):(\d+)\)/.exec(s);
+    return m ? m[1] + '@' + m[2] + ':' + m[3] : 'missing';
+  }).join(' '));
+}

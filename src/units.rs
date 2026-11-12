@@ -1519,10 +1519,10 @@ fn unit_passes(
 /// Fold the runtime's configuration into the unit and give its JS functions
 /// code-table indices from `base`, the tables' current length.
 fn lower_tables(module: &mut WatModule, runtime: &Runtime, base: usize) -> Result<()> {
-    lower_tables_with_feedback(module, runtime, base, None)
+    lower_tables_with_feedback(module, runtime, base, None, None)
 }
 
-fn lower_tables_with_feedback(module: &mut WatModule, runtime: &Runtime, base: usize, feedback: Option<&crate::call_feedback::Bodies>) -> Result<()> {
+fn lower_tables_with_feedback(module: &mut WatModule, runtime: &Runtime, base: usize, feedback: Option<&crate::call_feedback::Bodies>, constructors: Option<&std::collections::BTreeSet<String>>) -> Result<()> {
     if script_record::recipe_only(module) { return Ok(()); }
     use crate::timings::time;
     let options = runtime.options;
@@ -1541,7 +1541,7 @@ fn lower_tables_with_feedback(module: &mut WatModule, runtime: &Runtime, base: u
         // compile lookups. Warm cached units never compile, so they keep the
         // compact manifest text mapped without allocating this name set.
         let context = runtime.call_context();
-        time("call protocol", || crate::call_protocol::mark_with_feedback(module, Some(base), &runtime.manifest.call_observers, Some(context), helpers, None, feedback))?;
+        time("call protocol", || crate::call_protocol::mark_with_feedback(module, Some(base), &runtime.manifest.call_observers, Some(context), helpers, None, feedback, constructors))?;
     }
     Ok(())
 }
@@ -4795,19 +4795,24 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
     let feedback: crate::call_feedback::Bodies = request.call_feedback.iter().filter_map(|(id, sites)| {
         if rewritten_feedback_headers.contains(id) { return None; }
         let body = bodies.get(id)?.clone();
-        let sites = sites.iter().filter_map(|(at, target)| {
+        let sites = sites.iter().filter_map(|site| {
+            let (at, target) = (&site.offset, &site.target);
             // The scalar frontend supplies an arrow's lexical receiver.
             // The method guard deliberately rejects it; do not emit a known
             // failed guard for these common callback sites.
             if program.function(*target as usize)?.candidate.kind == jawsm::lazy::LazyKind::Arrow { return None; }
-            let name = bodies.get(target).cloned().or_else(|| request.compiled_call_targets.contains(target)
+            let name = bodies.get(target).cloned().or_else(|| (request.compiled_call_targets.contains(target) || site.construct && request.compiled_construct_targets.contains(target))
                 .then(|| format!("fs_external_body_{}", request.id_base + target)))?;
-            Some((*at, name))
+            Some((*at, crate::call_feedback::Target { body: name, construct: site.construct, protocol: site.construct && crate::call_feedback::constructs() && !request.compiled_call_targets.contains(target) }))
         }).collect();
         Some((body, sites))
     }).collect();
+    let constructors = (program.tiered && crate::call_feedback::enabled() && crate::call_feedback::constructs()).then(|| bodies.iter()
+        .filter(|(id, _)| program.function(**id as usize).is_some_and(|f| matches!(f.candidate.kind,
+            jawsm::lazy::LazyKind::Declaration | jawsm::lazy::LazyKind::Expression | jawsm::lazy::LazyKind::BaseConstructor | jawsm::lazy::LazyKind::DerivedConstructor)))
+        .map(|(_, name)| name.clone()).collect());
     time("lazy tables and call protocol", || lower_tables_with_feedback(&mut module, runtime, request.table_length,
-        (!feedback.is_empty()).then_some(&feedback)))?;
+        (!feedback.is_empty()).then_some(&feedback), constructors.as_ref()))?;
     if runtime.options.optimize_function_tables {
         crate::lazy::compact_body_installs(&mut module, installs.len(), program.tiered && crate::call_feedback::enabled(), request.table_length)?;
     }
@@ -7016,7 +7021,7 @@ mod tests {
                 assert_eq!(&crate::lazy::encode(&program)[..8], if coalesced { b"FSLAZY02" } else { b"FSLAZY01" });
                 let name = runtime.manifest.data_end + 64;
                 let bytes: Vec<_> = "lazyRecordExternal".encode_utf16().flat_map(u16::to_le_bytes).collect();
-                let request = crate::lazy::LazyRequest { call_feedback: Default::default(), compiled_call_targets: Default::default(),
+                let request = crate::lazy::LazyRequest { call_feedback: Default::default(), compiled_call_targets: Default::default(), compiled_construct_targets: Default::default(),
                     id_base: 0,
                     batch: program.function_batch(0).unwrap(),
                     names_key: (program.key, 1),
@@ -7161,7 +7166,7 @@ print('later lexical records ok');
             let artifact = runtime.compile_lazy_program(&[source, "__fsDrain();"], &crate::lazy::LazyOptions::default())?;
             let program = artifact.lazy_program.context("deferred property body")?;
             assert_eq!(program.functions(), 1);
-            let request = crate::lazy::LazyRequest { call_feedback: Default::default(), compiled_call_targets: Default::default(),
+            let request = crate::lazy::LazyRequest { call_feedback: Default::default(), compiled_call_targets: Default::default(), compiled_construct_targets: Default::default(),
                     id_base: 0,
                 batch: program.function_batch(0).unwrap(),
                 program,

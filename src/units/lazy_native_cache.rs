@@ -50,7 +50,7 @@ impl Cache {
         digest.update(variant.name().as_bytes());
         digest.update(super::option_bits(options).to_le_bytes());
         digest.update([u8::from(std::env::var_os("FERROSCRIPT_ENVIRONMENTS").is_none_or(|value| value != "0"))]);
-        digest.update([u8::from(crate::call_feedback::enabled()), u8::from(crate::call_feedback::stats()), u8::from(crate::call_feedback::full_recording()), u8::from(crate::call_feedback::collecting())]);
+        digest.update([u8::from(crate::call_feedback::enabled()), u8::from(crate::call_feedback::stats()), u8::from(crate::call_feedback::full_recording()), u8::from(crate::call_feedback::collecting()), u8::from(crate::call_feedback::constructs()), u8::from(crate::call_feedback::construct_outline())]);
         digest.update(batch.to_le_bytes());
         digest.update(data_start.to_le_bytes());
         digest.update((table_length as u64).to_le_bytes());

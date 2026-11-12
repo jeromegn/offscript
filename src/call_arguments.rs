@@ -124,6 +124,44 @@ fn variadic_body(function: &WatFunction, parameter: &str) -> Option<WatFunction>
     Some(scalar)
 }
 
+/// Tier-up constructors whose argument vector escapes retain that vector
+/// body. Publish an adapter in the existing scalar ABI instead of the shared
+/// fallback's second indirect dispatch. It allocates exactly the same vector.
+pub(crate) fn construct_adapters(module: &mut WatModule, candidates: &std::collections::BTreeSet<String>) -> usize {
+    if candidates.is_empty() { return 0; }
+    let Some(table) = module.function_tables.get(tarnik_ast::NameText::new("$fs_js_code_table")) else { return 0; };
+    let entries = table.functions.clone();
+    let mut added = 0;
+    for (index, name) in entries.into_iter().enumerate() {
+        if !candidates.contains(name.trim_start_matches('$')) { continue; }
+        if module.get_function(&format!("fs_scalar_body_{}", name.trim_start_matches('$'))).is_some() { continue; }
+        // This is an adapter, not a moved JS implementation: do not give it
+        // the scalar-body prefix that maps a second Error.stack frame.
+        let scalar = format!("fs_construct_adapter_{}", name.trim_start_matches('$'));
+        if module.get_function(&scalar).is_some() { continue; }
+        let mut adapter = WatFunction::new(&scalar);
+        adapter.add_param("$scope", &T::r#ref("$Scope"));
+        adapter.add_param("$this", &T::Anyref);
+        scalar_params(&mut adapter);
+        adapter.add_param("$meta", &T::Anyref);
+        adapter.add_result(T::Anyref);
+        // The vector entry still owns its implementation. Keep both entries
+        // protocol-counted, including wide calls to the vector entry. This
+        // proof barrier is dead at native lowering and allocates nothing.
+        let mut body = vec![W::Identifier("global.get $current_function drop".into())];
+        // The shared fallback has this allocation in its own module. Reuse
+        // its sequence here too, avoiding a runtime import call per vector.
+        body.extend(buffer(&mut adapter));
+        body.extend([W::local_get("$scope"), W::local_get("$this"),
+            W::local_get("$fs_scalar_buffer"), W::RefAsNonNull, W::local_get("$meta"), W::ReturnCall(name)]);
+        adapter.set_body(body);
+        module.add_function(adapter);
+        added += 1;
+        if let Some(table) = module.function_tables.get_mut(tarnik_ast::NameText::new(TABLE)) { table.functions[index] = format!("${scalar}").into(); }
+    }
+    added
+}
+
 /// A fresh vector of the scalar values. Each use gets its own: the natives
 /// never write into their vector or compare it, and building it once and
 /// keeping it in a local measured slower (`splice`, `concat`).

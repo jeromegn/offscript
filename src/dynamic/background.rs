@@ -589,7 +589,7 @@ fn take_requests<T: crate::embedding::Host>(
             header != 0 && read_u32(data, header as usize + 12).ok() == Some(0)
         };
         let compiled_call_targets: std::collections::BTreeSet<u32> = call_feedback.values().flatten()
-            .map(|(_, target)| *target).filter(installed).collect();
+            .map(|site| site.target).filter(installed).collect();
         requests.push(TierUpRequest {
             ticket: pending.ticket,
             variant: state.variant,
@@ -599,6 +599,7 @@ fn take_requests<T: crate::embedding::Host>(
             cache: queue_caches.get(&pending.base).and_then(|index| index.as_ref()).map(|index| index.identity.clone()),
             cached: pending.cached,
             request: crate::lazy::LazyRequest {
+                compiled_construct_targets: call_feedback.values().flatten().filter(|s| s.construct && crate::call_feedback::constructs()).map(|s| s.target).filter(installed).collect(),
                 call_feedback,
                 compiled_call_targets,
                 id_base: pending.base,
@@ -616,6 +617,8 @@ fn take_requests<T: crate::embedding::Host>(
     // Resolve the already-published scalar proof once per distinct installed
     // target, never per JS call. Nothing rooted is attached to a request.
     let peek = runtime.get_typed_func::<i32, i32>(&mut store, "func/fs_lazy_scalar_code").ok();
+    let construct_peek = requests.iter().any(|r| !r.request.compiled_construct_targets.is_empty())
+        .then(|| runtime.get_typed_func::<i32, i32>(&mut store, "func/fs_lazy_construct_scalar_code").ok()).flatten();
     for request in &mut requests {
         let diagnostic = tier_stats();
         let installed = diagnostic.then(|| request.request.compiled_call_targets.clone());
@@ -631,13 +634,23 @@ fn take_requests<T: crate::embedding::Host>(
                 Err(_) => { failures += 1; false }
             }
         });
+        request.request.compiled_construct_targets.retain(|target| {
+            if request.request.compiled_call_targets.contains(target) { return false; }
+            let Some(peek) = &construct_peek else { return false; };
+            queries += 1;
+            match peek.call(&mut store, (base + target) as i32) {
+                Ok(code) => code >= 0,
+                Err(_) => { failures += 1; false }
+            }
+        });
         let query_cpu = query_started.map(|start| thread_cpu_ms() - start);
         if let Some(installed) = installed {
             let mut counts = serde_json::Map::new();
-            for key in ["sites", "arrows", "outside_batch", "already_compiled", "outside_arrow", "outside_uncompiled", "outside_no_scalar", "outside_scalar_ready"] {
+            for key in ["sites", "arrows", "outside_batch", "already_compiled", "outside_arrow", "outside_uncompiled", "outside_no_scalar", "outside_scalar_ready", "outside_construct_ready"] {
                 counts.insert(key.into(), serde_json::json!(0));
             }
-            for (_, target) in request.request.call_feedback.values().flatten() {
+            for site in request.request.call_feedback.values().flatten() {
+                let target = &site.target;
                 let arrow = request.request.program.function(*target as usize).is_some_and(|f| f.candidate.kind == jawsm::lazy::LazyKind::Arrow);
                 let outside = request.ids.binary_search(target).is_err();
                 let mut add = |key: &str| {
@@ -650,6 +663,7 @@ fn take_requests<T: crate::embedding::Host>(
                     add("outside_batch");
                     if installed.contains(target) { add("already_compiled"); }
                     add(if arrow { "outside_arrow" } else if !installed.contains(target) { "outside_uncompiled" }
+                        else if site.construct && request.request.compiled_construct_targets.contains(target) { "outside_construct_ready" }
                         else if !request.request.compiled_call_targets.contains(target) { "outside_no_scalar" } else { "outside_scalar_ready" });
                 }
             }
@@ -1019,11 +1033,11 @@ for (var i = 0; i < 30; i++) { feedbackCaller(feedbackTarget, i); new FeedbackCt
         let target = (0..request.request.program.functions()).find(|&id| request.request.program.function(id).unwrap().candidate.start == 0).unwrap() as u32;
         assert!(request.ids.contains(&caller) && request.ids.contains(&target), "guard target must be in the caller's batch");
         let offset = source.find("f(x);").unwrap() as u32 - caller_start;
-        assert_eq!(request.request.call_feedback[&caller], [(offset, target)]);
+        assert_eq!(request.request.call_feedback[&caller], [crate::call_feedback::Site { offset, target, construct: false }]);
         let ctor = (0..request.request.program.functions()).find(|&id| request.request.program.function(id).unwrap().candidate.kind == jawsm::lazy::LazyKind::BaseConstructor).unwrap() as u32;
         let native_start = request.request.program.function(ctor as usize).unwrap().candidate.start;
         let ctor_offset = source.find("feedbackTarget(x);").unwrap() as u32 - native_start;
-        assert_eq!(request.request.call_feedback[&ctor], [(ctor_offset, target)], "constructor feedback uses its native source anchor");
+        assert_eq!(request.request.call_feedback[&ctor], [crate::call_feedback::Site { offset: ctor_offset, target, construct: false }], "constructor feedback uses its native source anchor");
         // Neither queued request nor snapshot can pin the called Function.
         // Force a moving collection before the worker consumes the snapshot.
         turn(&mut store, "feedbackTarget = function replacement(x) { return x - 1; };");

@@ -50,7 +50,7 @@ pub(crate) fn increment(name: &str) -> Vec<tarnik_ast::WatInstruction> { add_cou
 
 pub(crate) fn install(module: &mut tarnik_ast::WatModule) {
     if !stats() { return; }
-    for name in ["sites", "hits", "misses", "unavailable_sites"] {
+    for name in ["sites", "hits", "misses", "unavailable_sites", "construct_sites", "construct_hits", "construct_misses", "construct_protocol_sites", "construct_protocol_hits", "construct_protocol_misses"] {
         let name = format!("$fs_feedback_{name}");
         module.globals.insert(name.clone().into(), tarnik_ast::Global {
             name: name.into(), ty: tarnik_ast::WasmType::I64, mutable: true,
@@ -59,10 +59,23 @@ pub(crate) fn install(module: &mut tarnik_ast::WatModule) {
     }
 }
 
-/// Function id -> [(byte offset of source call within function, target id)].
-pub type Snapshot = BTreeMap<u32, Vec<(u32, u32)>>;
+pub(crate) fn construct_outline() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("FERROSCRIPT_DIRECT_CALL_CONSTRUCT_OUTLINE").is_none_or(|v| v != "0"))
+}
+
+pub(crate) fn constructs() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("FERROSCRIPT_DIRECT_CALL_CONSTRUCT").is_none_or(|v| v != "0"))
+}
+
+/// Function id -> stable source offsets, code ids and constructor-call kinds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Site { pub offset: u32, pub target: u32, pub construct: bool }
+pub type Snapshot = BTreeMap<u32, Vec<Site>>;
 /// The same table after re-lowering, naming this unit's Wasm bodies.
-pub(crate) type Bodies = BTreeMap<String, BTreeMap<u32, String>>;
+pub(crate) struct Target { pub body: String, pub construct: bool, pub protocol: bool }
+pub(crate) type Bodies = BTreeMap<String, BTreeMap<u32, Target>>;
 
 fn word(data: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_le_bytes(data.get(at..at.checked_add(4)?)?.try_into().ok()?))
@@ -113,7 +126,8 @@ pub(crate) fn snapshot(data: &[u8], directory: usize, base: u32, program: &crate
                     "arity": observed.map(|(_, _, _, arity)| arity), "suspended": observed.is_some_and(|(_, flags, _, _)| flags & 0x300 != 0)}));
             }
             if let (Some(offset), Some((target, _, _, _))) = (offset, selected) {
-                out.entry(id).or_insert_with(Vec::new).push((offset, target));
+                let opcode = data[pc].checked_sub(crate::tier0::FEEDBACK_CALL).and_then(|i| crate::tier0::CALL_OPS.get(i as usize).copied()).unwrap_or(data[pc]);
+                out.entry(id).or_insert_with(Vec::new).push(Site { offset, target, construct: matches!(opcode, 63 | 89) });
             }
         }
     }
@@ -125,7 +139,7 @@ pub(crate) fn snapshot(data: &[u8], directory: usize, base: u32, program: &crate
 pub(crate) fn external_entries(module: &mut tarnik_ast::WatModule, feedback: &Bodies) {
     use tarnik_ast::{WatInstruction as W, WasmType as T, Global};
     let ids: std::collections::BTreeSet<u32> = feedback.values().flat_map(|sites| sites.values())
-        .filter_map(|name| name.strip_prefix("fs_external_body_")?.parse().ok()).collect();
+        .filter_map(|name| name.body.strip_prefix("fs_external_body_")?.parse().ok()).collect();
     for id in ids {
         let global = format!("$fs_external_code_{id}");
         module.globals.insert(global.clone().into(), Global { name: global.into(), ty: T::I32, mutable: true, init: vec![W::i32_const(-1)] });

@@ -7,4 +7,10 @@ coercion stack ok
 earlier batch and closed recording window ok
 published closure scope and replaced callee ok
 published defaults and vector argument fallback ok
+backedge-hot callee scope, GC and cold calls ok
+arrow live scope, lexical context and callbacks ok
+construct prototypes, fields, derived this, new.target and exceptions ok
+vector constructors preserve arguments, callee, budget and super
+constructor live scope, replacement, GC and call budget ok
+DcConstructStack@344:81 dcConstructStackCall@345:49
 generator and async fallback ok

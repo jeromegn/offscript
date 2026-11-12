@@ -3272,7 +3272,7 @@ fn compile_lazy<T: crate::embedding::Host>(
         if request.is_none() {
             let names = link_names(caller, runtime, memory)?;
             let state = caller.data().ferroscript().dynamic.as_ref().unwrap();
-            request = Some(crate::lazy::LazyRequest { call_feedback: Default::default(), compiled_call_targets: Default::default(), id_base, program: program.clone(), batch, names,
+            request = Some(crate::lazy::LazyRequest { call_feedback: Default::default(), compiled_call_targets: Default::default(), compiled_construct_targets: Default::default(), id_base, program: program.clone(), batch, names,
                 names_key: (state.id, state.names_generation), data_start, table_length });
         }
         let request = request.as_mut().unwrap();
@@ -6517,7 +6517,7 @@ mod tests {
 pub(crate) fn direct_call_counts<T: crate::embedding::Host>(store: &mut wasmtime::Store<T>) -> serde_json::Value {
     let mut counts = serde_json::Map::new();
     if let Some(runtime) = store.data().ferroscript().dynamic.as_ref().map(|state| state.runtime) {
-        for name in ["sites", "hits", "misses", "unavailable_sites"] {
+        for name in ["sites", "hits", "misses", "unavailable_sites", "construct_sites", "construct_hits", "construct_misses", "construct_protocol_sites", "construct_protocol_hits", "construct_protocol_misses"] {
             if let Some(global) = runtime.get_global(&mut *store, &format!("global/fs_feedback_{name}")) {
                 counts.insert(name.into(), serde_json::json!(global.get(&mut *store).i64().unwrap_or(0)));
             }
