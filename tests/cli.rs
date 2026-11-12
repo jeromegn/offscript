@@ -835,12 +835,15 @@ export * as libns from './lib.mjs';
         ("cycle_a.mjs", r#"import { b, readA } from './cycle_b.mjs';
 export let a = 'a-ready';
 export function fromA() { return b; }
+export function ownA() { return a; }
 console.log('a sees', readA());
+console.log('a owns', ownA(), ownA());
 "#),
-        ("cycle_b.mjs", r#"import { a, fromA } from './cycle_a.mjs';
+        ("cycle_b.mjs", r#"import { a, fromA, ownA } from './cycle_a.mjs';
 export let b = 'b-ready';
 export function readA() { return a; }
 try { console.log('b reads a', a); } catch (e) { console.log('b TDZ', e.constructor.name); }
+try { ownA(); } catch (e) { console.log('b own TDZ', e.constructor.name); }
 try { console.log('b calls fromA', fromA()); } catch (e) { console.log('b fromA', e.constructor.name); }
 "#),
         ("dyn.mjs", r#"export const loaded = 'dynamic ' + typeof import.meta.url;
@@ -869,6 +872,16 @@ console.log('class', new Shape().area(), ns.Shape === Shape);
 console.log('ns keys', Object.keys(ns).join(','));
 try { ns.counter = 5; } catch (e) { console.log('ns write', e.constructor.name); }
 console.log('eval', eval('local + localConst.p'), eval('typeof localFn'), eval('counter'));
+// Neither the read nor the declaration mentions a write: direct eval must
+// exclude the entire module from the never-written binding optimization.
+let evalOnly = 'before';
+function readEvalOnly() { return evalOnly; }
+console.log('eval write', readEvalOnly());
+eval("evalOnly = 'top'");
+console.log('eval write', readEvalOnly());
+function nestedEvalWrite() { eval("evalOnly = 'nested'"); }
+nestedEvalWrite();
+console.log('eval write', readEvalOnly());
 eval('var leaked = 1');
 console.log('strict eval', typeof leaked);
 globalThis.dynamicGlobal = 'g1';
@@ -885,8 +898,10 @@ console.log('tla done', this === undefined);
     ];
     for (name, source) in files { fs::write(dir.0.join(name), source).unwrap(); }
     let expected = r#"b TDZ ReferenceError
+b own TDZ ReferenceError
 b calls fromA b-ready
 a sees a-ready
+a owns a-ready a-ready
 loop 54 4
 reassigned 369
 live 0 1 1 1 1 1
@@ -898,6 +913,9 @@ class 3 true
 ns keys Shape,bump,counter,default,fixed,later,setLater,useHidden
 ns write TypeError
 eval 12 function 1
+eval write before
+eval write top
+eval write nested
 strict eval undefined
 global g1
 global g2
@@ -930,7 +948,11 @@ fn module_variable_sites_match_node() {
     let cache = dir.0.join("cache");
     fs::create_dir(&cache).unwrap();
     fs::create_dir(dir.0.join("sub")).unwrap();
-    let files: [(&str, &str); 4] = [
+    let files: [(&str, &str); 5] = [
+        ("eval.mjs", r#"export let evalBinding = 'before';
+export function readEvalBinding() { return evalBinding; }
+export function changeEvalBinding() { eval("evalBinding = 'after'"); }
+"#),
         ("dep.mjs", r#"export let live = 1;
 export const fixedConst = 5;
 export function setLive(v) { live = v; }
@@ -944,6 +966,11 @@ let hits = 0;
 export function who() { hits++; return tag + ':' + hits; }
 "#),
         ("main.mjs", r#"import { live, fixedConst, setLive } from './dep.mjs';
+import { evalBinding, readEvalBinding, changeEvalBinding } from './eval.mjs';
+import * as evalNs from './eval.mjs';
+console.log('nested eval', readEvalBinding(), evalBinding, evalNs.evalBinding);
+changeEvalBinding();
+console.log('nested eval', readEvalBinding(), evalBinding, evalNs.evalBinding);
 import * as dep from './dep.mjs';
 function readLater() { return later; }
 function writeLater(v) { later = v; }
@@ -1008,7 +1035,9 @@ function early() { return 'early'; }
 "#),
     ];
     for (name, source) in files { fs::write(dir.0.join(name), source).unwrap(); }
-    let expected = r#"tdz read ReferenceError
+    let expected = r#"nested eval before before before
+nested eval after after after
+tdz read ReferenceError
 tdz write ReferenceError
 tdz read ReferenceError
 tdz write ReferenceError
