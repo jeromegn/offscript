@@ -4086,16 +4086,20 @@ mod tests {
 }
 
 /// Ferroscript: ask for transparent huge pages on the GC heap's accessible
-/// range (`FERROSCRIPT_GC_HUGEPAGES=0` turns it off). With the system's THP
-/// mode at `madvise`, the heap's first touches otherwise fault one 4 KiB page
-/// at a time: about 2 µs of kernel time each, 16% of a warm page's faults and
-/// 42% of a short run's. Only the 2 MiB-aligned part of the range can be
-/// backed by huge pages; growth calls this again for the new range.
+/// range, only when `FERROSCRIPT_GC_HUGEPAGES=1` opts in. When the kernel has
+/// free 2 MiB blocks, the heap's first touches take one fault per 2 MiB
+/// instead of one per 4 KiB page (about 2 µs of kernel time each). When it
+/// has none, the kernel's `defrag=madvise` setting (the usual one) makes
+/// each fault in an advised range stall in direct compaction, usually to
+/// fall back to 4 KiB pages anyway: that cost far more than it saved, so the
+/// advice is off by default (docs/startup-faults.md). Only the 2 MiB-aligned
+/// part of the range can be backed by huge pages; growth calls this again
+/// for the new range.
 fn ferroscript_advise_hugepages(base: *mut u8, len: usize) {
     #[cfg(target_os = "linux")]
     {
         static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        if !*ON.get_or_init(|| std::env::var("FERROSCRIPT_GC_HUGEPAGES").as_deref() != Ok("0")) {
+        if !*ON.get_or_init(|| std::env::var("FERROSCRIPT_GC_HUGEPAGES").as_deref() == Ok("1")) {
             return;
         }
         if len == 0 {

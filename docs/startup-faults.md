@@ -28,7 +28,8 @@ host heap 483, per-process items about 670.
 `MarkCompactHeap::resize_space` (vendored Wasmtime) advises
 `MADV_HUGEPAGE` on the heap's accessible range at attach and after every
 growth (the host's THP mode is `madvise`, so nothing is backed by huge pages
-unless asked). `FERROSCRIPT_GC_HUGEPAGES=0` turns it off.
+unless asked). Since the evening of 2026-11-11 this is opt-in
+(`FERROSCRIPT_GC_HUGEPAGES=1`); see "Huge pages are off by default" below.
 
 Per run, mean of 50 (two passes, off -> on):
 
@@ -156,3 +157,134 @@ restore path. Measured with an experimental caller on the warm page: 1,973
 fewer faults, 3.4 ms less wall time (median), 8.0 MiB less peak RssAnon and
 3.7 MiB more RssFile. This needs relocation and lazy-site writes that skip
 unchanged words; without them, relocation copies 989 of the 1,141 pages.
+
+## Huge pages are off by default (2026-11-11, evening)
+
+The GC heap's `MADV_HUGEPAGE` (round 2) now needs `FERROSCRIPT_GC_HUGEPAGES=1`.
+The advice is in the vendored Wasmtime's collector (`MarkCompactHeap::resize_space`,
+used by the mark-compact and generational heaps), so before this change every
+store got it, an embedder's (the browser's) as well as the CLI's. Now none
+does unless the environment variable is set in its process.
+
+- **When the kernel has free 2 MiB blocks**, the advice pays (round 2's
+  numbers above): page faults −12% on the warm page and −38% on the burst,
+  about 1 ms less system time on the page and 1.5-2 ms on the burst.
+- **When it has none**, it costs much more. With `defrag=madvise` (this
+  host's setting, and a common default), every fault in an advised range
+  stalls in direct compaction, and usually falls back to 4 KiB pages anyway.
+  This host's `/proc/buddyinfo` showed no free blocks at orders 9 and 10.
+  Over 20 warm-page runs: `compact_stall` +22, `thp_fault_alloc` +0.
+  - Page median wall time: 37.7-49.7 ms with the advice, 26.0-35.4 ms
+    without (load about 15).
+  - Burst system time: 46 ms against 9 ms; wall time 72 against 33 ms.
+- **Advising only when a huge page is free without compaction** would need
+  the kernel's state:
+  - the defrag mode, from `/sys/kernel/mm/transparent_hugepage/defrag`
+    (only `defer` and `never` avoid the stall for advised ranges);
+  - free order-9 blocks, from `/proc/buddyinfo`, which is racy: other
+    processes take them between the read and the fault.
+
+  Neither read is a sound per-start-up test, so the fix is off by default. A
+  host that knows its machine keeps spare huge pages (or runs with
+  `defrag=defer`) can opt in.
+
+## CLI background purging and idle memory (2026-11-11)
+
+The CLI's built-in jemalloc configuration now starts with
+`background_thread:false`. `serve` and `repl` enable it with
+`native_allocator::set_background_thread(true)` at command dispatch;
+`_RJEM_MALLOC_CONF=background_thread:true|false` overrides the command default.
+The control takes a C `bool`, with `newlen = size_of::<bool>()` and null
+output pointers. A library test checks successful disable/enable calls and
+reads the state back. This is startup work, with no per-request lookup,
+allocation or retained configuration cache; the environment is read once for
+long-lived commands. The library still selects no global allocator or policy.
+
+`src/bin/shared/allocator.rs` is included only by `ferroscript-http`. It keeps
+`background_thread:true,dirty_decay_ms:1000,muzzy_decay_ms:1000`: its main use
+is a long-lived HTTP server, so it should retain background purging. Its
+`--compile-only` and internal isolated-compiler modes share that executable's
+configuration; this change does not retune those modes or its decay settings.
+
+Release CLI (`target/release/ferroscript`, HTTP enabled), one private
+`FERROSCRIPT_CACHE_DIR` (mode 0700), warm-up discarded, same binary with
+`_RJEM_MALLOC_CONF=background_thread:false|true`. Three runs per setting,
+reordered pairs; medians below are process `RssAnon` in MiB. Serve loads
+precompiled HTTP Wasm, one worker, default 1000 ms idle GC, two seconds settling,
+then 32 POSTs of 1 MiB at concurrency 16; each handler reads the text and waits
+100 ms before returning its length. Run uses `--link runtime`, creates 250,000
+objects with 128-character strings, drops the global array after 50 ms, then
+waits on a 10.5-second timer. Burst peaks are sampled every 1–2 ms; idle zero
+is the end of the requests / array drop. Whole-process values include native
+pages retained from startup and guest GC mappings.
+
+| Command, background thread | Burst peak | Right after | Idle 2 s | Idle 5 s | Idle 10 s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| serve, off | 222.0 | 220.7 | 162.8 | 162.8 | 162.8 |
+| serve, on | 125.1 | 125.1 | 69.0 | 69.0 | 69.0 |
+| run, off | 68.2 | 68.2 | 68.2 | 68.2 | 68.2 |
+| run, on | 69.0 | 69.0 | 67.6 | 67.6 | 67.6 |
+
+Serve's ten-second values ranged 143.7–167.9 MiB off and 68.4–69.3 MiB on;
+the idle benefit is much larger than the thread overhead. Run has no idle GC
+maintenance, so dropping references does not itself collect/discard its guest
+heap; jemalloc cannot return those direct mappings. A tiered idle-script pilot
+hit an existing nested-timer `ReferenceError: setTimeout`, so this idle test
+uses the native linked script path; the warm-page test below remains tiered.
+
+Warm page: `run --tiered /data/ferro-agents/shared-bench/page.js`, 20 alternating
+runs per setting after warm-up, normal CPU affinity, `perf stat -e instructions:u`
+(all threads), anonymous peak sampled every 0.1 ms:
+
+| Background thread | Median peak RssAnon KiB | Median user instructions |
+| --- | ---: | ---: |
+| off | 15,504 | 139,007,879 |
+| on | 18,304 | 138,821,634 |
+
+Off saves 2,800 KiB (2.73 MiB); instructions rise 0.13%, rather than being
+literally unchanged. Peak ranges: 15,476–15,524 KiB off, 18,248–18,336 KiB on.
+A separate 20-pair CPU-2 control gave 15,372 / 17,694 KiB and
+138,833,811 / 138,796,910 instructions (off / on); CPU affinity changes the
+thread/arena workload. Other agents shared the host; no wall-time claim is made.
+Default serve/repl had `jemalloc_bg_thd` in `/proc/PID/task/*/comm`, default run
+had none, and explicit false suppressed it in serve/repl. Repeated environment
+keys were checked in both orders. Every spawned server was stopped by its PID.
+
+Existing ways to give memory back (inventory for the later embedder trim API;
+no new trim entry point is added here):
+
+- `native_allocator::release_unused_memory()` explicitly purges the calling
+  thread's jemalloc arena (`thread.arena`, then `arena.N.purge`). The whole-module
+  compiler calls it after dropping syntax trees when binary encoding succeeded,
+  text output is unnecessary and the output is at least 512 KiB. It releases
+  unused arena pages, without freeing live objects or flushing thread
+  caches; it does not purge every arena or the separate oversize arena. The
+  non-jemalloc implementation returns false. Existing CLI preparation callbacks
+  also use `release_unused_memory_for_startup()` (a bounded 64 MiB own-arena
+  reserve) and `release_all_unused_memory()` (all arenas, including oversize).
+- `serve --gc-idle-ms N` defaults to 1000; zero disables it. Periodic maintenance
+  asks an idle worker with no active requests to collect once per idle period.
+  `Session::reclaim_idle_memory()` collects its Wasmtime GC heap and discards
+  unused physical pages, keeping 64 KiB headroom in each semi-space and the
+  logical capacity for reuse. These direct mappings are separate from jemalloc.
+- `serve --native-heap-idle-ms N` defaults to zero (disabled). In Linux/glibc
+  system-allocator builds it waits for traffic and bookkeeping to become idle,
+  obtains worker barriers confirming idle GC completion, then performs one
+  serialized `malloc_trim(0)` on the blocking pool per idle period. The call in
+  `src/http/server.rs` is compiled out with jemalloc, and a nonzero option is
+  rejected in jemalloc builds. It cannot purge prefixed jemalloc's allocations;
+  jemalloc instead has explicit arena purges and, when enabled, background decay.
+
+### Decision: one background purging thread per process, on by default
+
+The owner's call after seeing the table above: keep the allocator's
+background thread on by default in every CLI command, provided it can be
+turned off and a process never has more than one. So the CLI's and the HTTP
+server's `malloc_conf` set `background_thread:true,max_background_threads:1`
+(jemalloc otherwise starts up to one per CPU as arenas appear), and
+`FERROSCRIPT_ALLOCATOR_BACKGROUND_THREAD=0` (or jemalloc's own
+`_RJEM_MALLOC_CONF=background_thread:false`) stops it. Checked on a running
+process's thread list: one `jemalloc_bg_thd` by default, none with either
+switch. The cost stays as measured: a short `run` peaks about 2.7 MiB higher
+with the thread than without. The embeddable library selects no allocator, so
+this does not apply to embedders.

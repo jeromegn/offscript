@@ -92,8 +92,8 @@ Serve also accepts --timeout-ms N, --max-requests N and --gc-heap-mib N.
 Use --gc-target-percent N to override automatic heap growth (50% below 8 MiB
 per worker, 65% above), and --gc-idle-ms N
 (default 1000, 0 disables) to reclaim unused GC pages after idle on Linux.
-Linux builds use jemalloc with background decay by default. Build with
---no-default-features to use the system allocator. In Linux/glibc system builds,
+Linux builds use jemalloc with one background purging thread per process
+(FERROSCRIPT_ALLOCATOR_BACKGROUND_THREAD=0 turns it off). Build with --no-default-features to use the system allocator. In Linux/glibc system builds,
 --native-heap-idle-ms N opts into trimming after idle and GC (default 0, disabled).
 Use compile --runtime http followed by serve to separate source compilation.
 Use --memory-details to enable GET /__ferroscript/diagnostics/memory (opt-in

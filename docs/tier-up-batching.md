@@ -306,3 +306,55 @@ variants: deterministic cold (519 batches compiled), warm twice (148 loaded,
 (151 loaded, 1 stale): failures=0 in all four. In a 96-case subset the warm
 run loaded 15 of 17 batches; the two compiled ones belong to eval code
 (`oxc-tiered-eval-classes.js`), whose namespaces are not cached.
+
+## Warm runs: compiles lost at exit (2026-11-11)
+
+On a warm burst (`app-objects-i1`), `FERROSCRIPT_TIER_STATS` reports only
+hits: 6 to 9 cached installs and no compiles. The tier-up workers still did
+real work, and the reason is that a stats line is printed only when a
+compile finishes.
+
+- **What happens.** The last batch or two are requested late in the run.
+  Their compile builds the runtime view on the worker
+  (`runtime_view_seeded`, manifest and `unit_baseline`, so
+  `jawsm::wasm::generate_module` and tarnik WAT building) and runs the
+  frontend. The process exits first, so the batch is never stored. It misses
+  again in the next run, and in every run after that.
+- **How it was found.** Phase markers on the worker (branch
+  `exp/tier-bt`):
+  - tickets 1-6 hit;
+  - ticket 7 misses, followed by `runtime_view_seeded`, two manifest index
+    decodes, `Runtime::baseline` and `WatFunction::new`;
+  - the same in every run after eight warm-ups.
+- **What a hit costs.** A hit is already a lookup and a load. With misses
+  skipped (an experiment), the workers' share of instructions, sampled
+  without throttling (`-c 5000000`), fell from 6.2% to 0%. So loading
+  cached batches is negligible, and all of the workers' cost on a warm burst
+  was the lost compile.
+- **`FERROSCRIPT_TIER_SETTLE_MS=N`** (50 ms by default in the CLI, set in
+  src/main.rs; off for library users and embedders; 0 turns it off). At the end of a page,
+  the host waits up to N ms for compiles already running, which the workers
+  then store. It installs nothing and starts nothing new
+  (`embedding::settle_tier_up_compiles`). After one or two runs that wait
+  (about 15 ms at exit each), every batch hits.
+
+Warm burst, 40 runs each, two passes, `perf stat -r 20` for the counts:
+
+| | Lost compiles (today) | Settled cache |
+| --- | ---: | ---: |
+| Instructions | 509.7 M | 472.7 M (−7.3%) |
+| Minor faults | 4,205 | 3,270 (−22%) |
+| User ms | 28.7-29.5 | 25.8-26.0 |
+| System ms | 7.2-8.0 | 5.9-6.3 |
+| Wall ms (median) | 32.2-32.3 | 31.0-31.2 |
+| Peak RssAnon | 14.2 MiB | 11.7 MiB |
+| Peak RssFile | 37.1-37.4 MiB | 29.8-29.9 MiB |
+
+The page tiers nothing up, so it is unaffected.
+
+The cost of settling is a wait at exit: about 15 ms in the run or two
+before the cache settles, and up to N ms whenever a run's late batches are
+new. A host that runs the same programs repeatedly (the CLI, a test runner)
+gains. A browser tab that is closing should not wait, so this belongs to
+the host: an embedder calls `settle_tier_up_compiles` where waiting is
+acceptable.
