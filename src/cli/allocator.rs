@@ -31,12 +31,35 @@ mod configuration {
     // ordinary arenas retain one second of dirty-page reuse. Keep jemalloc's
     // default immediate muzzy-page decay, rather than a second delay after
     // dirty pages have already decayed.
+    //
+    // Avoid background purging thread overhead for short commands. `serve`
+    // and `repl` enable it below because they can idle between operations.
     #[used]
     #[unsafe(export_name = "_rjem_malloc_conf")]
     static CONFIG: Config = Config(
-        c"background_thread:true,dirty_decay_ms:1000,tcache_max:4096,oversize_threshold:524288"
+        c"background_thread:false,dirty_decay_ms:1000,tcache_max:4096,oversize_threshold:524288"
             .as_ptr(),
     );
+}
+
+/// Long-lived commands purge decayed native pages even while idle. Preserve
+/// an explicit environment setting (including the last valid repeated key),
+/// just as jemalloc does for the built-in malloc_conf defaults.
+pub fn enable_background_thread() {
+    #[cfg(all(feature = "jemalloc", target_os = "linux"))]
+    {
+        let configured = std::env::var_os("_RJEM_MALLOC_CONF");
+        let enabled = configured.as_ref().and_then(|value| {
+            value.as_encoded_bytes().rsplit(|&byte| byte == b',').find_map(|setting| {
+                match setting {
+                    b"background_thread:false" => Some(false),
+                    b"background_thread:true" => Some(true),
+                    _ => None,
+                }
+            })
+        }).unwrap_or(true);
+        ferroscript::native_allocator::set_background_thread(enabled);
+    }
 }
 
 /// The ELF loader consumes dynamic relocation records before entering main.

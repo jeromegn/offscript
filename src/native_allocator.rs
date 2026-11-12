@@ -97,7 +97,7 @@ pub(crate) fn memory_statistics() -> Option<[usize; 5]> {
 /// This does not change allocator tuning or free live allocations. It also
 /// works for embedders using Rust's system allocator when the library was built
 /// with the `jemalloc` feature: allocator selection belongs to the executable.
-/// Jemalloc-owned pages are unaffected; its background decay handles idle reuse.
+/// Jemalloc-owned pages are unaffected; use its explicit purge or background decay.
 /// Returns false on other platforms or when glibc has no pages to release.
 pub fn release_system_unused_memory() -> bool {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
@@ -135,6 +135,30 @@ pub fn release_unused_memory() -> bool {
     }
     #[cfg(not(all(feature = "jemalloc", target_os = "linux")))]
     { false }
+}
+
+/// Start or stop jemalloc's background thread, which purges dirty pages as
+/// they decay so an idle process returns memory without allocating. A short
+/// command avoids its overhead; long-lived commands (`serve`, `repl`) opt in.
+/// Returns true on success, false if unsupported or rejected by the allocator.
+pub fn set_background_thread(enabled: bool) -> bool {
+    #[cfg(all(feature = "jemalloc", target_os = "linux"))]
+    {
+        let mut value = enabled;
+        // SAFETY: `background_thread` takes a bool written from valid storage
+        // of exactly that size; it has no output.
+        unsafe {
+            tikv_jemalloc_sys::mallctl(
+                c"background_thread".as_ptr(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                (&mut value as *mut bool).cast(),
+                std::mem::size_of::<bool>(),
+            ) == 0
+        }
+    }
+    #[cfg(not(all(feature = "jemalloc", target_os = "linux")))]
+    { let _ = enabled; false }
 }
 
 /// Release unused pages from every jemalloc arena, including the shared
@@ -219,4 +243,34 @@ pub fn release_unused_memory_for_startup() -> bool {
     }
     #[cfg(not(all(feature = "jemalloc", target_os = "linux")))]
     { false }
+}
+
+#[cfg(all(test, feature = "jemalloc", target_os = "linux"))]
+mod tests {
+    #[test]
+    fn background_thread_can_be_enabled_after_startup() {
+        fn enabled() -> bool {
+            let mut value = false;
+            let mut size = std::mem::size_of_val(&value);
+            // SAFETY: background_thread reads a bool into correctly sized storage.
+            let result = unsafe {
+                tikv_jemalloc_sys::mallctl(
+                    c"background_thread".as_ptr(),
+                    (&mut value as *mut bool).cast(),
+                    &mut size,
+                    std::ptr::null_mut(),
+                    0,
+                )
+            };
+            assert_eq!(result, 0);
+            assert_eq!(size, std::mem::size_of::<bool>());
+            value
+        }
+        let original = enabled();
+        assert!(super::set_background_thread(false));
+        assert!(!enabled());
+        assert!(super::set_background_thread(true));
+        assert!(enabled());
+        assert!(super::set_background_thread(original));
+    }
 }
