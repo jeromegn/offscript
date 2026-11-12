@@ -806,6 +806,118 @@ fn error_stacks_through_module_graphs() {
             at("m2.mjs"), at("main.mjs"), at("dyn.mjs"), at("bad.mjs")));
 }
 
+/// Module bindings as node sees them (node 24 prints the expected text):
+/// live exports, a cycle's TDZ, namespaces, re-exports, default exports,
+/// module-scope reads, writes and calls inside functions, direct eval,
+/// global reads from module code, import.meta, import() and top-level
+/// await; compiled, then from the module cache.
+#[test]
+fn module_bindings_match_node() {
+    let dir = Directory::new();
+    let cache = dir.0.join("cache");
+    fs::create_dir(&cache).unwrap();
+    let files: [(&str, &str); 6] = [
+        ("lib.mjs", r#"export let counter = 0;
+export function bump() { counter++; return counter; }
+export const fixed = { value: 7, twice(v) { return v * 2; } };
+export default function named() { return 'default fn'; }
+let hidden = 10;
+function helper(v) { return v + hidden; }
+export function useHidden(v) { hidden += 1; return helper(v); }
+export var later = 'before';
+export function setLater(v) { later = v; }
+export class Shape { area() { return 3; } }
+"#),
+        ("reexport.mjs", r#"export { counter as count, bump } from './lib.mjs';
+export * from './lib.mjs';
+export * as libns from './lib.mjs';
+"#),
+        ("cycle_a.mjs", r#"import { b, readA } from './cycle_b.mjs';
+export let a = 'a-ready';
+export function fromA() { return b; }
+console.log('a sees', readA());
+"#),
+        ("cycle_b.mjs", r#"import { a, fromA } from './cycle_a.mjs';
+export let b = 'b-ready';
+export function readA() { return a; }
+try { console.log('b reads a', a); } catch (e) { console.log('b TDZ', e.constructor.name); }
+try { console.log('b calls fromA', fromA()); } catch (e) { console.log('b fromA', e.constructor.name); }
+"#),
+        ("dyn.mjs", r#"export const loaded = 'dynamic ' + typeof import.meta.url;
+"#),
+        ("main.mjs", r#"import named, { counter, bump, fixed, useHidden, later, setLater, Shape } from './lib.mjs';
+import * as ns from './lib.mjs';
+import { count, libns } from './reexport.mjs';
+import './cycle_a.mjs';
+let local = 1;
+const localConst = { p: 5, m(v) { return v + this.p; } };
+function localFn(v) { return v + local; }
+let reassigned = function (v) { return v; };
+function loop() {
+  let s = 0;
+  for (let i = 0; i < 3; i++) { s += local; local += 1; s += localFn(i); s += localConst.p + localConst.m(i); s += reassigned(i); }
+  return s;
+}
+console.log('loop', loop(), local);
+reassigned = function (v) { return v * 100; };
+console.log('reassigned', loop());
+console.log('live', counter, bump(), counter, ns.counter, count, libns.counter);
+console.log('fixed', fixed.value, fixed.twice(4), named(), ns.default === named);
+console.log('hidden', useHidden(1), useHidden(1));
+console.log('later', later); setLater('after'); console.log('later', later, ns.later);
+console.log('class', new Shape().area(), ns.Shape === Shape);
+console.log('ns keys', Object.keys(ns).join(','));
+try { ns.counter = 5; } catch (e) { console.log('ns write', e.constructor.name); }
+console.log('eval', eval('local + localConst.p'), eval('typeof localFn'), eval('counter'));
+eval('var leaked = 1');
+console.log('strict eval', typeof leaked);
+globalThis.dynamicGlobal = 'g1';
+function readGlobal() { return dynamicGlobal; }
+console.log('global', readGlobal()); globalThis.dynamicGlobal = 'g2'; console.log('global', readGlobal());
+try { (function () { return notDefinedAnywhere; })(); } catch (e) { console.log('undeclared', e.constructor.name); }
+console.log('Math', Math.max(1, 2), typeof Object, typeof notDefinedAnywhere);
+console.log('meta', typeof import.meta.url, import.meta.url.endsWith('main.mjs'));
+const d = await import('./dyn.mjs');
+console.log(d.loaded);
+await null;
+console.log('tla done', this === undefined);
+"#),
+    ];
+    for (name, source) in files { fs::write(dir.0.join(name), source).unwrap(); }
+    let expected = r#"b TDZ ReferenceError
+b calls fromA b-ready
+a sees a-ready
+loop 54 4
+reassigned 369
+live 0 1 1 1 1 1
+fixed 7 8 default fn true
+hidden 12 13
+later before
+later after after
+class 3 true
+ns keys Shape,bump,counter,default,fixed,later,setLater,useHidden
+ns write TypeError
+eval 12 function 1
+strict eval undefined
+global g1
+global g2
+undeclared ReferenceError
+Math 2 function undefined
+meta string true
+dynamic string
+tla done true
+"#;
+    for _ in 0..2 {
+        let output = Command::new(env!("CARGO_BIN_EXE_ferroscript"))
+            .current_dir(&dir.0)
+            .env("FERROSCRIPT_CACHE_DIR", &cache)
+            .args(["run", "main.mjs"])
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8(output.stdout).unwrap(), expected);
+    }
+}
+
 #[test]
 fn module_units_are_cached_by_their_text() {
     let dir = Directory::new();
