@@ -576,6 +576,14 @@ pub fn generate_module() -> WatModule {
             get: mut Nullable<Function>,
             set: mut Nullable<Function>,
         }
+        // A pinned intrinsic accessor of %TypedArray%.prototype or
+        // DataView.prototype (fs_view_accessor_intact): the holder's compact
+        // shape when pinned, the accessor's slot in it, and the accessor.
+        struct ViewAccessorPin {
+            shape: PropertyShape,
+            slot: i32,
+            accessor: AccessorMethod,
+        }
 
         // The [[ErrorData]] of an error that captured stack frames: the host's
         // handle for them until the text of the stack is first read, then the
@@ -1272,6 +1280,11 @@ pub fn generate_module() -> WatModule {
         static mut fs_typedarray_length_index: i32 = 0;
         static mut fs_typedarray_length_pinned_getter: Nullable<Function> = null;
         static mut fs_typedarray_length_off: i32 = 0;
+        // The intrinsic getters of the view accessors that
+        // fs_view_accessor_read answers (by id, fs_view_accessor_id), and
+        // their pins (ViewAccessorPin or null), both per realm set-up.
+        static mut fs_view_getters: AnyrefArray = [];
+        static mut fs_view_pins: AnyrefArray = [];
         // For fs_typedarray_length_fast: a compact pinned map's accessor
         // record, and `length`'s bits in an entries map's key filter and in
         // a shape's filter.
@@ -16615,9 +16628,17 @@ pub fn generate_module() -> WatModule {
             global_dataview_prototype = dataview_prototype;
             set_property(dataview, data!("prototype"), create_bare_property(dataview_prototype));
             set_property(dataview_prototype, data!("constructor"), Property { value: dataview, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
-            fs_binary_getter(dataview_prototype, data!("buffer"), fs_named_builtin(new_function(global_scope as Scope, DataView_buffer, null), data!("get buffer"), 0));
-            fs_binary_getter(dataview_prototype, data!("byteLength"), fs_named_builtin(new_function(global_scope as Scope, DataView_byteLength, null), data!("get byteLength"), 0));
-            fs_binary_getter(dataview_prototype, data!("byteOffset"), fs_named_builtin(new_function(global_scope as Scope, DataView_byteOffset, null), data!("get byteOffset"), 0));
+            if len!(fs_view_getters) == 0 { fs_view_getters = [null; 8]; }
+            fs_view_pins = [null; 8];
+            let dataview_buffer: Function = fs_named_builtin(new_function(global_scope as Scope, DataView_buffer, null), data!("get buffer"), 0);
+            let dataview_byte_length: Function = fs_named_builtin(new_function(global_scope as Scope, DataView_byteLength, null), data!("get byteLength"), 0);
+            let dataview_byte_offset: Function = fs_named_builtin(new_function(global_scope as Scope, DataView_byteOffset, null), data!("get byteOffset"), 0);
+            fs_view_getters[4] = dataview_byte_length;
+            fs_view_getters[5] = dataview_byte_offset;
+            fs_view_getters[6] = dataview_buffer;
+            fs_binary_getter(dataview_prototype, data!("buffer"), dataview_buffer);
+            fs_binary_getter(dataview_prototype, data!("byteLength"), dataview_byte_length);
+            fs_binary_getter(dataview_prototype, data!("byteOffset"), dataview_byte_offset);
             set_property(dataview_prototype, data!("getUint8"), Property { value: fs_named_builtin(new_function(global_scope as Scope, DataView_getUint8, null), data!("getUint8"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(dataview_prototype, data!("getInt8"), Property { value: fs_named_builtin(new_function(global_scope as Scope, DataView_getInt8, null), data!("getInt8"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(dataview_prototype, data!("setUint8"), Property { value: fs_named_builtin(new_function(global_scope as Scope, DataView_setUint8, null), data!("setUint8"), 2), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
@@ -16663,12 +16684,21 @@ pub fn generate_module() -> WatModule {
             global_typedarray_prototype = typedarray_prototype;
             set_property(typedarray, data!("prototype"), create_bare_property(typedarray_prototype));
             set_property(typedarray_prototype, data!("constructor"), Property { value: typedarray, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
-            fs_binary_getter(typedarray_prototype, data!("buffer"), fs_named_builtin(new_function(global_scope as Scope, TypedArray_buffer, null), data!("get buffer"), 0));
+            let typedarray_buffer: Function = fs_named_builtin(new_function(global_scope as Scope, TypedArray_buffer, null), data!("get buffer"), 0);
+            if len!(fs_view_getters) == 0 { fs_view_getters = [null; 8]; }
+            fs_view_getters[3] = typedarray_buffer;
+            fs_binary_getter(typedarray_prototype, data!("buffer"), typedarray_buffer);
             let typedarray_length: Function = fs_named_builtin(new_function(global_scope as Scope, TypedArray_length, null), data!("get length"), 0);
             fs_typedarray_length_getter = typedarray_length;
             fs_binary_getter(typedarray_prototype, data!("length"), typedarray_length);
-            fs_binary_getter(typedarray_prototype, data!("byteLength"), fs_named_builtin(new_function(global_scope as Scope, TypedArray_byteLength, null), data!("get byteLength"), 0));
-            fs_binary_getter(typedarray_prototype, data!("byteOffset"), fs_named_builtin(new_function(global_scope as Scope, TypedArray_byteOffset, null), data!("get byteOffset"), 0));
+            let typedarray_byte_length: Function = fs_named_builtin(new_function(global_scope as Scope, TypedArray_byteLength, null), data!("get byteLength"), 0);
+            let typedarray_byte_offset: Function = fs_named_builtin(new_function(global_scope as Scope, TypedArray_byteOffset, null), data!("get byteOffset"), 0);
+            fs_view_getters[0] = typedarray_length;
+            fs_view_getters[1] = typedarray_byte_length;
+            fs_view_getters[2] = typedarray_byte_offset;
+            fs_view_pins = [null; 8];
+            fs_binary_getter(typedarray_prototype, data!("byteLength"), typedarray_byte_length);
+            fs_binary_getter(typedarray_prototype, data!("byteOffset"), typedarray_byte_offset);
             let tag_getter: Function = fs_named_builtin(new_function(global_scope as Scope, TypedArray_toStringTag, null), data!("get [Symbol.toStringTag]"), 0);
             set_property_sym(typedarray_prototype, symbol_to_string_tag as Symbol, Property { value: AccessorMethod { get: tag_getter, set: null }, flags: PROPERTY_IS_GETTER | PROPERTY_CONFIGURABLE, key: 0 });
             let values: Function = fs_named_builtin(new_function(global_scope as Scope, TypedArray_values, null), data!("values"), 0);
@@ -36238,7 +36268,9 @@ pub fn generate_module() -> WatModule {
             if !ref_test!(parent, Object) { return null; }
             let kind_prototype: Object = parent as Object;
             if !ref_test!(kind_prototype.value, null) { return null; }
-            if fs_map_may_hold(kind_prototype, fs_view_read_name) { return null; }
+            if fs_map_may_hold(kind_prototype, fs_view_read_name) {
+                if fs_view_kind_holds(kind_prototype, fs_view_read_name) { return null; }
+            }
             return kind_prototype.own_prototype;
         }
 
@@ -36301,6 +36333,9 @@ pub fn generate_module() -> WatModule {
         fn fs_read_view_method_at(view: Object, name: i32, site: i32) -> anyref {
             if view.size != 0 { return fs_inherited_miss; }
             let mark: i32 = memory::<i32>[site + 8];
+            // A plain-object record (a shape mark), which only a DataView's
+            // reads make (fs_read_dataview_named_at).
+            if mark > 0 { return fs_read_dataview_named_at(view, name, site); }
             let flags: i32 = (view.value as Uint8ArrayRecord).length_tracking;
             let parent: anyref = view.own_prototype;
             if mark == -5 {
@@ -36310,17 +36345,196 @@ pub fn generate_module() -> WatModule {
             if mark != -6 || (flags & 8) != 0 || !ref_test!(parent, Object) { return fs_inherited_miss; }
             let kind_prototype: Object = parent as Object;
             if !ref_test!(kind_prototype.value, null) { return fs_inherited_miss; }
-            if fs_map_may_hold(kind_prototype, name) { return fs_inherited_miss; }
+            // The kind prototype's shape when the record was made, which
+            // lacked the name (fs_read_primitive_holder_fill): the same shape
+            // has the same keys. Replaces a key-filter test, whose false
+            // positives (Uint8Array.prototype's base64 and hex methods gave
+            // `slice` one) sent every such read to the general lookup.
+            let kind_shape: Nullable<PropertyShape> = kind_prototype.shape;
+            if ref_test!(kind_shape, null) { return fs_inherited_miss; }
+            if (kind_shape as PropertyShape).id + 1 != memory::<i32>[site + 12] { return fs_inherited_miss; }
             return fs_read_holder_at(kind_prototype.own_prototype, name, site);
+        }
+        // Whether a typed array's kind prototype, whose key filter has
+        // `name`'s bit (the callers test it first, in line), holds `name`:
+        // confirmed in a compact map (the filter has false positives:
+        // Uint8Array.prototype's base64 and hex methods gave `slice` one, so
+        // every Uint8Array slice read took the general lookup).
+        fn fs_view_kind_holds(kind_prototype: Object, name: i32) -> i32 {
+            let map: PropertyMap = kind_prototype;
+            if ref_test!(map.shape, null) { return 1; }
+            return fs_compact_slot(map, name) >= 0;
         }
 
         // The miss path's read of a typed array's or DataView's inherited
         // name: the site's holder record, else recording it (out of line,
         // so the miss path's other receivers keep its size).
+        // The view accessors answered without their getter call
+        // (fs_view_accessor_read): 0-3 a typed array's length, byteLength,
+        // byteOffset and buffer (%TypedArray%.prototype), 4-6 a DataView's
+        // byteLength, byteOffset and buffer (DataView.prototype).
+        fn fs_view_accessor_name(id: i32) -> i32 {
+            if id == 0 { return data!("length"); }
+            if id == 1 || id == 4 { return data!("byteLength"); }
+            if id == 2 || id == 5 { return data!("byteOffset"); }
+            return data!("buffer");
+        }
+        // Whether `holder` (this realm's %TypedArray%.prototype or
+        // DataView.prototype) still holds the intrinsic accessor `id`: the
+        // pinned shape with the pinned accessor at its slot, holding the
+        // intrinsic getter. Shapes are immutable transitions, so a
+        // redefinition, deletion or addition gives the holder another shape,
+        // and a replaced accessor or getter differs from the pinned one;
+        // then the accessor is pinned again if it is still the intrinsic one
+        // (an unrelated change, such as a new method), or not (the read takes
+        // the general lookup).
+        fn fs_view_accessor_intact(holder: Object, id: i32) -> i32 {
+            let pinned: anyref = fs_view_pins[id];
+            let shape: Nullable<PropertyShape> = holder.shape;
+            if ref_test!(shape, null) { return 0; }
+            if !ref_test!(pinned, null) {
+                let pin: ViewAccessorPin = pinned as ViewAccessorPin;
+                if (shape as PropertyShape) == pin.shape {
+                    let values: PropertyValuesArray = holder.values;
+                    let current: anyref = values[pin.slot];
+                    if ref_test!(current, AccessorMethod) {
+                        let accessor: AccessorMethod = current as AccessorMethod;
+                        if accessor == pin.accessor && ref_test!(accessor.get, Function) {
+                            if (accessor.get as Function) == (fs_view_getters[id] as Function) { return 1; }
+                        }
+                    }
+                }
+            }
+            fs_view_pins[id] = null;
+            let holder_map: PropertyMap = holder;
+            let slot: i32 = fs_compact_slot(holder_map, fs_view_accessor_name(id));
+            if slot < 0 { return 0; }
+            if (fs_shape_flags(shape as PropertyShape, slot) & PROPERTY_IS_GETTER) == 0 { return 0; }
+            let values: PropertyValuesArray = holder.values;
+            let value: anyref = values[slot];
+            if !ref_test!(value, AccessorMethod) { return 0; }
+            let getter: anyref = (value as AccessorMethod).get;
+            if !ref_test!(getter, Function) || ref_test!(fs_view_getters[id], null) { return 0; }
+            if !((getter as Function) == (fs_view_getters[id] as Function)) { return 0; }
+            fs_view_pins[id] = ViewAccessorPin { shape: shape as PropertyShape, slot: slot, accessor: value as AccessorMethod };
+            return 1;
+        }
+        // A view accessor's value without its getter call, for a typed
+        // array or DataView without own properties whose read reaches this
+        // realm's intrinsic accessor: a typed array's ordinary direct
+        // prototype lacks the name (by its key filter) and its prototype is
+        // %TypedArray%.prototype; a DataView's prototype is
+        // DataView.prototype. The values are the getters': live lengths for
+        // detached, length-tracking, out-of-bounds and shared views, and a
+        // DataView's TypeError when detached or out of bounds.
+        // fs_inherited_miss otherwise.
+        fn fs_view_accessor_read(object: Object, inner: anyref, name: i32) -> anyref {
+            if object.size != 0 { return fs_inherited_miss; }
+            let view: Uint8ArrayRecord = inner as Uint8ArrayRecord;
+            let dataview: i32 = (view.length_tracking & 8) != 0;
+            let id: i32 = -1;
+            if name == data!("byteLength") { id = 1; }
+            else if name == data!("byteOffset") { id = 2; }
+            else if name == data!("buffer") { id = 3; }
+            else if name == data!("length") && !dataview { id = 0; }
+            if id < 0 { return fs_inherited_miss; }
+            if dataview { id = id + 3; }
+            let holder: anyref = object.own_prototype;
+            if !ref_test!(holder, Object) { return fs_inherited_miss; }
+            let expected: Nullable<Object> = global_dataview_prototype;
+            if !dataview {
+                let direct: Object = holder as Object;
+                if !ref_test!(direct.value, null) { return fs_inherited_miss; }
+                let direct_map: PropertyMap = direct;
+                if fs_map_may_hold(direct_map, name) {
+                    if fs_view_kind_holds(direct, name) { return fs_inherited_miss; }
+                }
+                holder = direct.own_prototype;
+                if !ref_test!(holder, Object) { return fs_inherited_miss; }
+                expected = global_typedarray_prototype;
+            }
+            if ref_test!(expected, null) { return fs_inherited_miss; }
+            if !((holder as Object) == (expected as Object)) { return fs_inherited_miss; }
+            if !fs_view_accessor_intact(holder as Object, id) { return fs_inherited_miss; }
+            if id == 3 || id == 6 { return view.buffer; }
+            if id == 4 { return new_number(fs_dataview_live_length(inner as DataViewRecord) as f64); }
+            if id == 5 {
+                fs_dataview_live_length(inner as DataViewRecord);
+                return new_number(view.byte_offset as f64);
+            }
+            let length: i32 = fs_uint8array_length(view);
+            if length < 0 { length = fs_typedarray_shared_length(view); }
+            if id == 2 {
+                if length < 0 { return new_number(0 as f64); }
+                return new_number(view.byte_offset as f64);
+            }
+            if length < 0 { length = 0; }
+            if id == 1 { return new_number((length * fs_uint8array_element_size(view)) as f64); }
+            return new_number(length as f64);
+        }
+        // A DataView's named read in the miss path, as for a plain object
+        // without own properties (a DataView is one, fs_plain_object_value):
+        // the site's depth-1 record of a data property, then the intrinsic
+        // accessors (fs_view_accessor_read), then the record's general read
+        // or a new record (fs_read_inherited_fill), which the method read
+        // entry (fs_read_method_at) also hits in line.
+        fn fs_read_dataview_named_at(view: Object, name: i32, site: i32) -> anyref {
+            let map: PropertyMap = view;
+            if ref_test!(map.shape, null) { return fs_read_named_property_slow(view, name); }
+            let shape_mark: i32 = (map.shape as PropertyShape).id + 1;
+            if memory::<i32>[site + 8] == shape_mark {
+                // The miss path's depth-1 hit: DataView.prototype's compact
+                // slot at the hint, its shape as recorded.
+                if memory::<i32>[site + 20] == 1 {
+                    let parent: anyref = view.own_prototype;
+                    if ref_test!(parent, Object) {
+                        let holder: Object = parent as Object;
+                        let held: PropertyMap = holder;
+                        let hint: i32 = memory::<i32>[site + 4];
+                        if ref_test!(holder.value, null) && hint < held.size && !ref_test!(held.shape, null) {
+                            let held_shape: PropertyShape = held.shape as PropertyShape;
+                            let values: PropertyValuesArray = held.values;
+                            if memory::<i32>[site + 16] == held_shape.id + 1 { return values[hint]; }
+                            let keys: I32Array = held_shape.keys;
+                            if keys[hint] == name {
+                                let value: anyref = values[hint];
+                                if !ref_test!(value, AccessorMethod) {
+                                    memory::<i32>[site + 16] = held_shape.id + 1;
+                                    return value;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            // An accessor (whose record the general read would follow with a
+            // getter call), then the record's general read or a new record.
+            let accessor_hit: anyref = fs_view_accessor_read(view, view.value, name);
+            if !ref_test!(accessor_hit, Number) { return accessor_hit; }
+            if !((accessor_hit as Number) == fs_inherited_miss) { return accessor_hit; }
+            if memory::<i32>[site + 8] == shape_mark {
+                let found: anyref = fs_read_inherited_at(view, name, site);
+                if !ref_test!(found, Number) { return found; }
+                if !((found as Number) == fs_inherited_miss) { return found; }
+                if memory::<i32>[site + 20] < 0 { return fs_read_named_property_slow(view, name); }
+            }
+            return fs_read_inherited_fill(view, shape_mark, name, site);
+        }
         fn fs_read_view_named_at(view: Object, name: i32, site: i32) -> anyref {
+            // The site's holder record (a method), then the intrinsic
+            // accessors. Measured: testing the accessors first saved them
+            // about 50 instructions and cost a named method read (an
+            // interpreted call's) about 45; a test of the accessor names
+            // before the accessor call cost it 26 (registers).
             let view_hit: anyref = fs_read_view_method_at(view, name, site);
             if !ref_test!(view_hit, Number) { return view_hit; }
             if !((view_hit as Number) == fs_inherited_miss) { return view_hit; }
+            // A DataView's first read of a name, or a changed one (its
+            // recorded reads go from fs_read_view_method_at's positive mark).
+            if ((view.value as Uint8ArrayRecord).length_tracking & 8) != 0 { return fs_read_dataview_named_at(view, name, site); }
+            let accessor_hit: anyref = fs_view_accessor_read(view, view.value, name);
+            if !ref_test!(accessor_hit, Number) { return accessor_hit; }
+            if !((accessor_hit as Number) == fs_inherited_miss) { return accessor_hit; }
             fs_view_read_name = name;
             return fs_read_primitive_holder_at(view, name, site);
         }
@@ -36470,6 +36684,14 @@ pub fn generate_module() -> WatModule {
                         if slot >= 0 {
                             memory::<i32>[site + 4] = slot;
                             memory::<i32>[site + 8] = mark;
+                            // A typed array's: its kind prototype's shape,
+                            // which fs_view_holder found without the name
+                            // (fs_read_view_method_at).
+                            if mark == -6 {
+                                let kind_shape: Nullable<PropertyShape> = ((target as Object).own_prototype as Object).shape;
+                                memory::<i32>[site + 12] = 0;
+                                if !ref_test!(kind_shape, null) { memory::<i32>[site + 12] = (kind_shape as PropertyShape).id + 1; }
+                            }
                             let found: anyref = fs_read_holder_at(holder, name, site);
                             if !ref_test!(found, Number) { return found; }
                             if !((found as Number) == fs_inherited_miss) { return found; }
@@ -36762,9 +36984,14 @@ pub fn generate_module() -> WatModule {
         // An Object with this internal value has ordinary own properties: no
         // Proxy traps, string-wrapper indices or Uint8Array elements, and its
         // stored prototype is its [[GetPrototypeOf]] result.
+        // A DataView is an ordinary object for every key (its record's bit 8;
+        // the record type is a typed array's), so its named properties and
+        // its prototype's take the plain-object paths and site cells. A
+        // typed array is not: canonical numeric keys are its own.
         fn fs_plain_object_value(inner: anyref) -> i32 {
             if ref_test!(inner, null) { return 1; }
-            if ref_test!(inner, ProxyRecord) || ref_test!(inner, Uint8ArrayRecord) { return 0; }
+            if ref_test!(inner, Uint8ArrayRecord) { return ((inner as Uint8ArrayRecord).length_tracking & 8) != 0; }
+            if ref_test!(inner, ProxyRecord) { return 0; }
             return !ref_test!(inner, String) && !ref_test!(inner, StaticString);
         }
 

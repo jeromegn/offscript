@@ -1,0 +1,82 @@
+plain 77,77,77, function,function,function,
+own own,own,own, function,function,function, getInt32
+own deleted 77,77,77,
+replaced replaced,replaced,replaced,
+restored 77,77,77,
+deleted TypeError,TypeError,TypeError, undefined,undefined,undefined,
+getter from getter,from getter,from getter, function,function,function,
+data again 77,77,77,
+other proto other proto,other proto,other proto, undefined
+back 77,77,77,
+subclass 77,77,77, subclass,subclass,subclass, 12
+added method 77,77,77, extra 16
+typed plain 7,7,7, 7,7,7,
+kind method 2,2,2, 7,7,7,
+typed own 1,1,1, 7,7,7,
+typed back 7,7,7, 7,7,7,
+accessors Int8Array 2,8,64,2,2,8,64,2
+accessors Uint8Array 2,8,64,2,2,8,64,2
+accessors Uint8ClampedArray 2,8,64,2,2,8,64,2
+accessors Int16Array 4,8,64,2,4,8,64,2
+accessors Uint16Array 4,8,64,2,4,8,64,2
+accessors Int32Array 8,8,64,2,8,8,64,2
+accessors Uint32Array 8,8,64,2,8,8,64,2
+accessors Float16Array 4,8,64,2,4,8,64,2
+accessors Float32Array 8,8,64,2,8,8,64,2
+accessors Float64Array 16,8,64,2,16,8,64,2
+accessors BigInt64Array 16,8,64,2,16,8,64,2
+accessors BigUint64Array 16,8,64,2,16,8,64,2
+accessors DataView 16,8,64,undefined,16,8,64,undefined
+detached Int8Array 0,0,0,0,0,0,0,0
+detached Uint8Array 0,0,0,0,0,0,0,0
+detached Uint8ClampedArray 0,0,0,0,0,0,0,0
+detached Int16Array 0,0,0,0,0,0,0,0
+detached Uint16Array 0,0,0,0,0,0,0,0
+detached Int32Array 0,0,0,0,0,0,0,0
+detached Uint32Array 0,0,0,0,0,0,0,0
+detached Float16Array 0,0,0,0,0,0,0,0
+detached Float32Array 0,0,0,0,0,0,0,0
+detached Float64Array 0,0,0,0,0,0,0,0
+detached BigInt64Array 0,0,0,0,0,0,0,0
+detached BigUint64Array 0,0,0,0,0,0,0,0
+detached DataView TypeError,TypeError,0,undefined,TypeError,TypeError,0,undefined
+resize 16 16,0,16,8,16,0,16,8 8,4,16,2,8,4,16,2 14,2,16,undefined,14,2,16,undefined 8,4,16,undefined,8,4,16,undefined
+resize 48 48,0,48,24,48,0,48,24 8,4,48,2,8,4,48,2 46,2,48,undefined,46,2,48,undefined 8,4,48,undefined,8,4,48,undefined
+resize 10 10,0,10,5,10,0,10,5 0,0,10,0,0,0,10,0 8,2,10,undefined,8,2,10,undefined TypeError,TypeError,10,undefined,TypeError,TypeError,10,undefined
+resize 3 2,0,3,1,2,0,3,1 0,0,3,0,0,0,3,0 1,2,3,undefined,1,2,3,undefined TypeError,TypeError,3,undefined,TypeError,TypeError,3,undefined
+resize 64 64,0,64,32,64,0,64,32 8,4,64,2,8,4,64,2 62,2,64,undefined,62,2,64,undefined 8,4,64,undefined,8,4,64,undefined
+shared 24,0,24,6,24,0,24,6 24,0,24,undefined,24,0,24,undefined
+own accessor own,0,8,4,own,0,8,4
+kind accessor 16,kind,16,4,16,kind,16,4 16,0,16,4,16,0,16,4
+chain 32,0,32,4,32,0,32,4
+plain chain plain,undefined,none,undefined,plain,undefined,none,undefined
+TypedArray byteLength replaced replaced,0,4,4,replaced,0,4,4 | 4,0,4,undefined,4,0,4,undefined
+TypedArray byteLength restored 4,0,4,4,4,0,4,4 | 4,0,4,undefined,4,0,4,undefined
+TypedArray byteLength data data,0,4,4,data,0,4,4 | 4,0,4,undefined,4,0,4,undefined
+TypedArray byteLength deleted undefined,0,4,4,undefined,0,4,4 | 4,0,4,undefined,4,0,4,undefined
+TypedArray byteLength back 4,0,4,4,4,0,4,4 | 4,0,4,undefined,4,0,4,undefined
+TypedArray byteOffset replaced 4,replaced,4,4,4,replaced,4,4 | 4,0,4,undefined,4,0,4,undefined
+TypedArray byteOffset restored 4,0,4,4,4,0,4,4 | 4,0,4,undefined,4,0,4,undefined
+TypedArray byteOffset data 4,data,4,4,4,data,4,4 | 4,0,4,undefined,4,0,4,undefined
+TypedArray byteOffset deleted 4,undefined,4,4,4,undefined,4,4 | 4,0,4,undefined,4,0,4,undefined
+TypedArray byteOffset back 4,0,4,4,4,0,4,4 | 4,0,4,undefined,4,0,4,undefined
+TypedArray buffer replaced 4,0,undefined,4,4,0,undefined,4 | 4,0,4,undefined,4,0,4,undefined
+TypedArray buffer restored 4,0,4,4,4,0,4,4 | 4,0,4,undefined,4,0,4,undefined
+TypedArray buffer data 4,0,undefined,4,4,0,undefined,4 | 4,0,4,undefined,4,0,4,undefined
+TypedArray buffer deleted 4,0,none,4,4,0,none,4 | 4,0,4,undefined,4,0,4,undefined
+TypedArray buffer back 4,0,4,4,4,0,4,4 | 4,0,4,undefined,4,0,4,undefined
+DataView byteLength replaced 4,0,4,4,4,0,4,4 | replaced,0,4,undefined,replaced,0,4,undefined
+DataView byteLength restored 4,0,4,4,4,0,4,4 | 4,0,4,undefined,4,0,4,undefined
+DataView byteLength data 4,0,4,4,4,0,4,4 | data,0,4,undefined,data,0,4,undefined
+DataView byteLength deleted 4,0,4,4,4,0,4,4 | undefined,0,4,undefined,undefined,0,4,undefined
+DataView byteLength back 4,0,4,4,4,0,4,4 | 4,0,4,undefined,4,0,4,undefined
+DataView byteOffset replaced 4,0,4,4,4,0,4,4 | 4,replaced,4,undefined,4,replaced,4,undefined
+DataView byteOffset restored 4,0,4,4,4,0,4,4 | 4,0,4,undefined,4,0,4,undefined
+DataView byteOffset data 4,0,4,4,4,0,4,4 | 4,data,4,undefined,4,data,4,undefined
+DataView byteOffset deleted 4,0,4,4,4,0,4,4 | 4,undefined,4,undefined,4,undefined,4,undefined
+DataView byteOffset back 4,0,4,4,4,0,4,4 | 4,0,4,undefined,4,0,4,undefined
+DataView buffer replaced 4,0,4,4,4,0,4,4 | 4,0,undefined,undefined,4,0,undefined,undefined
+DataView buffer restored 4,0,4,4,4,0,4,4 | 4,0,4,undefined,4,0,4,undefined
+DataView buffer data 4,0,4,4,4,0,4,4 | 4,0,undefined,undefined,4,0,undefined,undefined
+DataView buffer deleted 4,0,4,4,4,0,4,4 | 4,0,none,undefined,4,0,none,undefined
+DataView buffer back 4,0,4,4,4,0,4,4 | 4,0,4,undefined,4,0,4,undefined
