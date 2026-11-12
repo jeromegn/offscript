@@ -345,6 +345,15 @@ function exercise(buffer) {
     try { data.setFloat64(j, 1); errors.push('stored'); } catch (e) { errors.push(e.name); }
   });
   out.push('dataview elements ' + errors.join(','));
+  // The intrinsic accessors, read in loops (their table) and once.
+  var accessors = [];
+  kinds.concat([DataView]).forEach(function (K, k) {
+    var view = K === DataView ? new DataView(buffer, 7100, 24) : new K(buffer, 64 * (k + 1), 3);
+    for (var pass = 0; pass < 2; pass++) {
+      accessors.push(view.byteLength, view.byteOffset, view.buffer === buffer, view.length);
+    }
+  });
+  out.push('accessors ' + accessors.join(','));
   // Every byte, as a checksum.
   var sum = 0; for (i = 0; i < 8192; i++) sum = (sum * 31 + u8[i]) >>> 0; out.push('checksum ' + sum);
   return out;
@@ -364,6 +373,10 @@ function afterDetach(kept) {
     var line = v.constructor.name + ' ' + before + ' ' + v[0] + ' ' + v.length + ' ' + (0 in v) + ' ' + Object.keys(v).length;
     return big(v.constructor) ? line : line + ' ' + arithmeticAt(v, 0);
   });
+  kept.typed.forEach(function (v) { out.push(v.constructor.name + ' accessors ' + v.byteLength + ' ' + v.byteOffset + ' ' + v.buffer.byteLength); });
+  try { out.push('byteLength ' + kept.data.byteLength); } catch (e) { out.push('byteLength ' + e.name); }
+  try { out.push('byteOffset ' + kept.data.byteOffset); } catch (e) { out.push('byteOffset ' + e.name); }
+  out.push('buffer ' + kept.data.buffer.byteLength);
   try { kept.data.getInt8(0); out.push('getInt8'); } catch (e) { out.push('getInt8 ' + e.name); }
   try { kept.data.setFloat64(0, 1); out.push('setFloat64'); } catch (e) { out.push('setFloat64 ' + e.name); }
   return out.join('; ');
@@ -385,7 +398,7 @@ globalThis.ordinaryViews = views(ordinaryBuffer);
     /// A read or write loop over a view (instructions per element are
     /// measured from outside, N passes against none):
     /// FERROSCRIPT_PROBE=external|ordinary,Uint8Array|Float64Array,read|write,N,
-    /// or external|ordinary,DataView,getle|getbe|setle|setbe,N.
+    /// or external|ordinary,DataView,getle|getbe|setle|setbe|getInt32|setInt32|getFloat64|setFloat64,N.
     #[test]
     #[ignore = "measurement probe; set FERROSCRIPT_PROBE"]
     fn external_buffer_loop_probe() {
@@ -400,10 +413,20 @@ globalThis.ordinaryViews = views(ordinaryBuffer);
             "getbe" => ("sum += v.getUint32(i << 2);", "(v.byteLength >> 2)"),
             "setle" => ("v.setUint32(i << 2, i, true);", "(v.byteLength >> 2)"),
             "setbe" => ("v.setUint32(i << 2, i);", "(v.byteLength >> 2)"),
+            // The same accessors with the count read once.
+            "getInt32" => ("sum += v.getInt32(i << 2, true);", "n"),
+            "setInt32" => ("v.setInt32(i << 2, i, true);", "n"),
+            "getFloat64" => ("sum += v.getFloat64(i << 3, true);", "n"),
+            "setFloat64" => ("v.setFloat64(i << 3, i, true);", "n"),
             _ => (body, "v.length"),
         };
+        let initial = match operation {
+            "getFloat64" | "setFloat64" => "v.byteLength >> 3",
+            "getInt32" | "setInt32" => "v.byteLength >> 2",
+            _ => count,
+        };
         let mut fixture = Fixture::with_initial(&format!("globalThis.probe = function (buffer, passes) {{\
-            var v = new {kind}(buffer), sum = 0, n = {count};\
+            var v = new {kind}(buffer), sum = 0, n = {initial};\
             for (var pass = 0; pass < passes; pass++) for (var i = 0; i < {count}; i++) {body}\
             return n * passes + ' ' + sum; }};"));
         let buffer = fixture.buffer();
@@ -420,7 +443,7 @@ globalThis.ordinaryViews = views(ordinaryBuffer);
         fixture.deliver("externalBuffer", buffer);
         let output = fixture.run(DIFFERENTIAL);
         assert!(output.contains("differences 0"), "{output}");
-        assert!(output.contains("compared 110 "), "{output}");
+        assert!(output.contains("compared 111 "), "{output}");
         assert!(output.contains("transfer TypeError"), "{output}");
         // The buffer is the memory: the host sees what the script wrote.
         let first: Vec<String> = fixture.memory_bytes(0..8).iter().map(u8::to_string).collect();
@@ -440,7 +463,8 @@ globalThis.ordinaryViews = views(ordinaryBuffer);
             var external = afterDetach(keptViews), ordinary = afterDetach(ordinaryViews);\
             console.log(external === ordinary ? 'same ' + external : 'external ' + external + '\\nordinary ' + ordinary);");
         assert!(output.starts_with("same Int8Array undefined undefined 0 false 0 NaN;"), "{output}");
-        assert!(output.contains("; getInt8 TypeError; setFloat64 TypeError"), "{output}");
+        assert!(output.contains("; byteLength TypeError; byteOffset TypeError; buffer 0; getInt8 TypeError; setFloat64 TypeError"), "{output}");
+        assert!(output.contains("; Float64Array accessors 0 0 0;"), "{output}");
         let grown = fixture.buffer();
         fixture.deliver("externalBuffer", grown);
         let output = fixture.run("var grown = new Uint8Array(externalBuffer); console.log('grown ' + externalBuffer.byteLength + ' ' + grown[16] + ' ' + grown[131071]);\
