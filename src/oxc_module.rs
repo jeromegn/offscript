@@ -130,6 +130,10 @@ pub(crate) fn with_module<T>(
             binding.scope == 0
                 && names[&binding.name] == 1
                 && !scoping.symbol_flags(symbol).is_import()
+                // A var initializer (including for-in/of bindings) can
+                // execute repeatedly inside a top-level loop without a
+                // write reference in oxc's mutation analysis.
+                && !scoping.symbol_flags(symbol).is_function_scoped_declaration()
                 && scoping.symbol_redeclarations(symbol).is_empty()
                 && !scoping.symbol_is_mutated(symbol)
         }).map(|symbol| symbol.index() as u32).collect()

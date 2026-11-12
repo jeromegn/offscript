@@ -1036,6 +1036,13 @@ function readV() { return v; }
 console.log('var before', readV());
 var v = 'v-ready';
 console.log('var after', readV(), readV());
+function readLoopVar() { return loopVar; }
+for (let i = 0; i < 3; i++) {
+  var loopVar = i;
+  console.log('var loop', readLoopVar());
+}
+function readOfVar() { return ofVar; }
+for (var ofVar of [1, 2, 3]) console.log('var of', readOfVar());
 let u;
 function readU() { return u; }
 console.log('undefined', readU(), readU());
@@ -1077,6 +1084,12 @@ const tdz ReferenceError
 const c-ready c-ready
 var before undefined
 var after v-ready v-ready
+var loop 0
+var loop 1
+var loop 2
+var of 1
+var of 2
+var of 3
 undefined undefined undefined
 hoisted early early
 "#;
