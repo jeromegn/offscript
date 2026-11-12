@@ -548,9 +548,19 @@ pub(crate) fn accessor_wat() -> String {
 }
 
 /// The accessor module compiled for `engine`, once per engine.
+static ACCESSOR_MODULES: Mutex<Vec<(Engine, Module)>> = Mutex::new(Vec::new());
+
+pub(crate) fn trim_cache(engine: &Engine) -> usize {
+    let Ok(mut modules) = ACCESSOR_MODULES.try_lock() else { return 0 };
+    let mut bytes = 0;
+    modules.retain(|(known, module)| {
+        if Engine::same(known, engine) { bytes += module.text().len(); false } else { true }
+    });
+    bytes
+}
+
 fn accessor_module(engine: &Engine) -> Result<Module> {
-    static MODULES: Mutex<Vec<(Engine, Module)>> = Mutex::new(Vec::new());
-    let mut modules = MODULES.lock().unwrap_or_else(|e| e.into_inner());
+    let mut modules = ACCESSOR_MODULES.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((_, module)) = modules.iter().find(|(e, _)| Engine::same(e, engine)) {
         return Ok(module.clone());
     }

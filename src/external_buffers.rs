@@ -71,8 +71,18 @@ const EXPORTS: [&str; 8] = ["load", "store", "copy_out", "copy_in", "shift", "fi
 /// per engine. A process normally has one engine; the few most recent are
 /// kept (as `engines::MODULES` does), so a process that creates many (tests)
 /// does not retain them all.
+static COMPILED: Mutex<Vec<(Engine, Module)>> = Mutex::new(Vec::new());
+
+pub(crate) fn trim_cache(engine: &Engine) -> usize {
+    let Ok(mut compiled) = COMPILED.try_lock() else { return 0 };
+    let mut bytes = 0;
+    compiled.retain(|(known, module)| {
+        if Engine::same(known, engine) { bytes += module.text().len(); false } else { true }
+    });
+    bytes
+}
+
 fn accessors(engine: &Engine) -> Result<Module> {
-    static COMPILED: Mutex<Vec<(Engine, Module)>> = Mutex::new(Vec::new());
     const CACHED_ENGINES: usize = 4;
     let mut compiled = COMPILED.lock().unwrap();
     if let Some((_, module)) = compiled.iter().find(|(known, _)| Engine::same(known, engine)) {

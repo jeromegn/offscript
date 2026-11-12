@@ -180,6 +180,18 @@ pub(crate) fn defer(module: &mut WatModule) -> Result<()> {
 static MODULES: Mutex<Vec<(wasmtime::Engine, Vec<Option<wasmtime::Module>>)>> = Mutex::new(Vec::new());
 const CACHED_ENGINES: usize = 4;
 
+pub(crate) fn trim_cache(engine: &wasmtime::Engine) -> usize {
+    let Ok(mut modules) = MODULES.try_lock() else { return 0 };
+    let mut bytes = 0;
+    modules.retain(|(known, entries)| {
+        if wasmtime::Engine::same(known, engine) {
+            bytes += entries.iter().flatten().map(|m| m.text().len()).sum::<usize>();
+            false
+        } else { true }
+    });
+    bytes
+}
+
 fn module(engine: &wasmtime::Engine, index: usize) -> Result<wasmtime::Module> {
     let mut modules = MODULES.lock().unwrap();
     let position = match modules.iter().position(|(known, _)| wasmtime::Engine::same(known, engine)) {

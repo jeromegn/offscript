@@ -182,6 +182,35 @@ pub fn release_all_unused_memory() -> bool {
     { false }
 }
 
+/// Opt-in process-wide allocator purge accounting. The engine's Store trim
+/// never calls this: allocator ownership belongs to the embedding executable.
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct AllocatorPurgeReport {
+    pub supported: bool,
+    /// jemalloc control success; glibc reports whether it returned any memory.
+    pub purge_result: bool,
+    /// jemalloc resident statistics, excluding Wasmtime direct mappings.
+    /// None when jemalloc statistics are unavailable, and with the system
+    /// allocator, whose per-process ownership is unknown.
+    pub resident_before_bytes: Option<usize>,
+    pub resident_after_bytes: Option<usize>,
+    pub resident_released_bytes: Option<usize>,
+}
+
+/// Only for hosts using NATIVE_ALLOCATOR from this build. Purge after the
+/// engine trim, so freed caches can be returned too. Includes the oversize
+/// arena; other threads' thread caches are not forcibly drained.
+pub fn purge_unused_memory() -> AllocatorPurgeReport {
+    let before = memory_statistics().map(|s| s[2]);
+    let supported = cfg!(all(feature = "jemalloc", target_os = "linux")) || GLIBC_TRIM_SUPPORTED;
+    let purge_result = if cfg!(all(feature = "jemalloc", target_os = "linux")) {
+        release_all_unused_memory()
+    } else { release_system_unused_memory() };
+    let after = memory_statistics().map(|s| s[2]);
+    AllocatorPurgeReport { supported, purge_result, resident_before_bytes: before,
+        resident_after_bytes: after, resident_released_bytes: before.zip(after).map(|(a,b)| a.saturating_sub(b)) }
+}
+
 /// Keep at most 64 MiB of this thread's dirty pages for immediate startup
 /// reuse, and purge every other arena. If the reserve is larger or cannot be
 /// measured, purge it too. Hosts must also release after startup or at idle.

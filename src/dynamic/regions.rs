@@ -212,6 +212,9 @@ impl Regions {
         Some(self.free.remove(at))
     }
 
+    pub(super) fn take_free(&mut self) -> Vec<(u32, u32)> { std::mem::take(&mut self.free) }
+    pub(super) fn restore_free(&mut self, free: Vec<(u32, u32)>) { debug_assert!(self.free.is_empty()); self.free = free; }
+
     pub(super) fn free_bytes(&self) -> u64 { self.free.iter().map(|r| u64::from(r.1 - r.0)).sum() }
     pub(super) fn pending_bytes(&self) -> u64 { self.pending.iter().map(|r| u64::from(r.end - r.start)).sum() }
     pub(super) fn free_regions(&self) -> usize { self.free.len() }

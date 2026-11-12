@@ -323,7 +323,7 @@ fn serve_checked_typescript_and_precompiled_http_wasm() {
             Command::new(env!("CARGO_BIN_EXE_ferroscript"))
                 .current_dir(&dir.0)
                 .args(args)
-                .args(["--listen", "127.0.0.1:0", "--workers", "2"])
+                .args(["--listen", "127.0.0.1:0", "--workers", "2", "--memory-details"])
                 .stdout(Stdio::null())
                 .stderr(Stdio::piped())
                 .spawn()
@@ -349,6 +349,17 @@ fn serve_checked_typescript_and_precompiled_http_wasm() {
             .expect("server startup timeout")
             .unwrap();
         reader.join().unwrap();
+        for level in ["light", "full"] {
+            let mut socket = TcpStream::connect(&address).unwrap();
+            socket.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            write!(socket, "POST /__ferroscript/diagnostics/trim?level={level} HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+            let mut response = String::new();
+            socket.read_to_string(&mut response).unwrap();
+            assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+            for field in ["gc_heap_bytes", "linear_memory_bytes", "cache_bytes", "resident_before_bytes", "allocator"] {
+                assert!(response.contains(field), "{field} missing: {response}");
+            }
+        }
         for path in ["/first", "/second"] {
             let mut socket = TcpStream::connect(&address).unwrap();
             socket

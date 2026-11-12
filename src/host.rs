@@ -103,6 +103,22 @@ impl WeakDeaths {
         slot
     }
 
+    /// Discard dead large-buffer runs without consuming the death notices:
+    /// the guest still needs them to add runs to its allocator's free list.
+    pub(crate) fn discard_linear_runs(&self, mut discard: impl FnMut(u64) -> usize) -> usize {
+        let mut cells = self.cells.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(runs) = cells.get_mut(&-1) else { return 0 };
+        let mut entries = std::mem::take(runs).into_vec();
+        let mut bytes = 0;
+        for std::cmp::Reverse((_, id)) in &mut entries {
+            if *id & (1u64 << 40) != 0 { continue; }
+            let released = discard(*id);
+            if released != 0 { *id |= 1u64 << 40; bytes += released; }
+        }
+        *runs = std::collections::BinaryHeap::from(entries);
+        bytes
+    }
+
     /// A queued FinalizationRegistry cell id of this kind, if any.
     pub(crate) fn pop_cell(&self, kind: i32) -> Option<u64> {
         use std::sync::atomic::Ordering::{Relaxed, SeqCst};

@@ -65,6 +65,19 @@ pub(crate) fn keep(digest: [u8; 32], unit: Shared) {
     }
 }
 
+/// Evict this Engine's reuse references. Store-owned instances/modules stay alive.
+pub(crate) fn trim(engine: &wasmtime::Engine) -> usize {
+    let Ok(mut reuse) = REUSE.try_lock() else { return 0 };
+    let mut bytes = 0;
+    reuse.retain(|(_, unit)| {
+        if wasmtime::Engine::same(unit.1.engine(), engine) {
+            bytes += unit.0.data.len() + unit.0.wasm.len();
+            false
+        } else { true }
+    });
+    bytes
+}
+
 fn names(digest: &[u8; 32]) -> Option<(String, String)> {
     let (_, build) = super::unit_tokens()?;
     let hex: String = digest[..16].iter().map(|byte| format!("{byte:02x}")).collect();

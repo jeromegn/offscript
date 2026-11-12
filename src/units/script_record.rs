@@ -246,6 +246,20 @@ pub(super) fn native_name(engine: &wasmtime::Engine, code: &[u8], full: bool) ->
 /// A bounded process cache. Exact Engine identity keeps its GC type registry;
 /// code bytes bind the runtime/configuration. Eviction drops the Engine/Module.
 /// No source-specific bytes, data or Store roots are retained here.
+type Cached = (wasmtime::Engine, bool, Vec<u8>, wasmtime::Module);
+static CACHE: std::sync::Mutex<Vec<Cached>> = std::sync::Mutex::new(Vec::new());
+
+pub(super) fn trim(engine: &wasmtime::Engine) -> usize {
+    let Ok(mut cache) = CACHE.try_lock() else { return 0 };
+    let mut bytes = 0;
+    cache.retain(|(known, _, wasm, module)| {
+        if wasmtime::Engine::same(known, engine) {
+            bytes += wasm.capacity() + module.text().len(); false
+        } else { true }
+    });
+    bytes
+}
+
 pub(super) fn module(
     engine: &wasmtime::Engine,
     wasm: &[u8],
@@ -257,8 +271,7 @@ pub(super) fn module(
     // The quick path falls back to the primary compiler when absent. Share
     // its artifact too, rather than compiling identical fixed code twice.
     let full = full || !engine.ferroscript_has_quick_compiler();
-    type Cached = (wasmtime::Engine, bool, Vec<u8>, wasmtime::Module);
-    static CACHE: std::sync::Mutex<Vec<Cached>> = std::sync::Mutex::new(Vec::new());
+
     let code = &wasm[..record.code_end];
     let mut cache = CACHE.lock().unwrap_or_else(|error| error.into_inner());
     if let Some(at) = cache.iter().position(|(cached, mode, bytes, _)| {

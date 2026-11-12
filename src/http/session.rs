@@ -37,6 +37,7 @@ struct BulkTransfer {
     count: Global,
 }
 pub struct Session {
+    instance: wasmtime::Instance,
     store: Store<crate::host::Host>,
     memory: Memory,
     dispatch: TypedFunc<i32, i32>,
@@ -103,20 +104,23 @@ impl Session {
 
     pub(crate) fn reclaim_idle_memory(&mut self) -> Result<()> {
         let start = Instant::now();
-        self.store
-            .gc(None)
-            .map_err(|e| anyhow::anyhow!("idle GC: {e:#}"))?;
-        // Keep 64 KiB of allocation headroom in each semi-space. Retain the
-        // logical heap capacity so the next burst does not repeat heap growth.
-        let discarded = self
-            .store
-            .reclaim_gc_heap_pages(64 * 1024)
-            .map_err(|e| anyhow::anyhow!("idle GC discard: {e:#}"))?;
+        let discarded = crate::embedding::reclaim_gc_memory(&mut self.store,
+            crate::embedding::TrimLevel::Full, 64 * 1024)?;
         self.idle_reclaims += 1;
         self.idle_discard_bytes += discarded as u64;
         self.idle_gc_ns += start.elapsed().as_nanos() as u64;
         Ok(())
     }
+    pub fn trim_memory(&mut self, level: crate::embedding::TrimLevel) -> Result<crate::embedding::TrimReport> {
+        let start = Instant::now();
+        let mut report = crate::embedding::trim_memory(&mut self.store, self.instance, level)?;
+        report.cache_bytes += self.input_packet.capacity() + self.output_packet.capacity();
+        self.input_packet = Vec::new();
+        self.output_packet = Vec::new();
+        report.duration_micros = start.elapsed().as_micros().min(u64::MAX as u128) as u64;
+        Ok(report)
+    }
+
     pub(crate) fn trace_gc_context(&mut self, requests: usize, fetches: usize) {
         self.store.set_gc_trace_context(Some((requests, fetches)));
     }
@@ -301,6 +305,7 @@ impl Session {
             Ok(())
         });
         Ok(Self {
+            instance,
             store,
             memory,
             dispatch,
