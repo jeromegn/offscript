@@ -118,6 +118,13 @@ pub(crate) fn with_module<T>(
         for binding in &catalog.bindings {
             *names.entry(binding.name).or_default() += 1;
         }
+        // Oxc reuses a class declaration's outer symbol for its inner
+        // immutable name (see FunctionCatalog::non_global_names). They
+        // are different runtime bindings: a static initializer can read
+        // the inner name while the outer binding is still in its TDZ.
+        for name in catalog.class_inner_names() {
+            *names.entry(name).or_default() += 1;
+        }
         scoping.symbol_ids().filter(|&symbol| {
             let binding = &catalog.bindings[symbol.index()];
             binding.scope == 0

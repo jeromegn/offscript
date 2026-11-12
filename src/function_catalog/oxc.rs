@@ -731,6 +731,12 @@ impl FunctionCatalog {
         self.functions.iter().skip(1).any(|f| f.direct_eval)
     }
 
+    /// Implicit class-declaration bindings absent from `bindings`: oxc
+    /// reuses the outer symbol for the inner immutable class name.
+    pub fn class_inner_names(&self) -> impl Iterator<Item = u32> + '_ {
+        self.class_symbols.keys().map(|&symbol| self.bindings[symbol as usize].name)
+    }
+
     /// Names which may resolve below the script's global environment.
     pub fn non_global_names(&self) -> impl Iterator<Item = &str> {
         self.bindings.iter().filter(|binding| binding.scope != 0)

@@ -991,6 +991,15 @@ for (let i = 0; i < 3; i++) { setLive(i * 10); console.log('import read', readIm
 class Point { constructor(x) { this.x = x; } }
 function makePoint(v) { return new Point(v).x; }
 console.log('class', makePoint(3), makePoint(4));
+function readOuterClass() { return Own; }
+class Own {
+  static self = Own;
+  static early = (() => {
+    try { readOuterClass(); return 'missed TDZ'; }
+    catch (e) { return e.constructor.name; }
+  })();
+}
+console.log('class scopes', Own.early, Own.self === Own, readOuterClass() === Own);
 let shadow = 'module';
 function depths() {
   const out = [];
@@ -1055,6 +1064,7 @@ import read 5 0
 import read 15 10
 import read 25 20
 class 3 4
+class scopes ReferenceError true true
 depths module,block0,x,module,module,block1,x,module module,block0,x,module,module,block1,x,module
 gen module0,g01,g12 g2
 counter 5 g2!
