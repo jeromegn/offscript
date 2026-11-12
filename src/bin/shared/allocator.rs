@@ -26,5 +26,5 @@ mod configuration {
     #[used]
     #[unsafe(export_name = "_rjem_malloc_conf")]
     static CONFIG: Config =
-        Config(c"background_thread:true,dirty_decay_ms:1000,muzzy_decay_ms:1000,oversize_threshold:4194304".as_ptr());
+        Config(c"background_thread:true,max_background_threads:1,dirty_decay_ms:1000,muzzy_decay_ms:1000,oversize_threshold:4194304".as_ptr());
 }

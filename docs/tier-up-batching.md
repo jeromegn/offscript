@@ -331,7 +331,8 @@ compile finishes.
   without throttling (`-c 5000000`), fell from 6.2% to 0%. So loading
   cached batches is negligible, and all of the workers' cost on a warm burst
   was the lost compile.
-- **`FERROSCRIPT_TIER_SETTLE_MS=N`** (off by default). At the end of a page,
+- **`FERROSCRIPT_TIER_SETTLE_MS=N`** (50 ms by default in the CLI, set in
+  src/main.rs; off for library users and embedders; 0 turns it off). At the end of a page,
   the host waits up to N ms for compiles already running, which the workers
   then store. It installs nothing and starts nothing new
   (`embedding::settle_tier_up_compiles`). After one or two runs that wait

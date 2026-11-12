@@ -560,10 +560,24 @@ pub fn run_page(external: &[&str], order: &[PageScript<'_>], options: RunOptions
     .map_err(|e| anyhow::anyhow!("{e:#}"))
 }
 
-/// FERROSCRIPT_TIER_SETTLE_MS (off by default): see `settle_tier_up_compiles`.
+/// How long a finished page waits for tier-up compiles already running when
+/// FERROSCRIPT_TIER_SETTLE_MS is not set: 0, no wait, unless the process sets
+/// one (`crate::set_tier_settle_default`; the CLI does).
+static TIER_SETTLE_DEFAULT_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub(crate) fn set_tier_settle_default(ms: u64) {
+    TIER_SETTLE_DEFAULT_MS.store(ms, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// FERROSCRIPT_TIER_SETTLE_MS=N overrides the process default (0 turns the
+/// wait off): see `settle_tier_up_compiles`.
 fn settle_tier_up(store: &mut Store<Host>) {
     static BOUND: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
-    let bound = *BOUND.get_or_init(|| std::env::var("FERROSCRIPT_TIER_SETTLE_MS").ok().and_then(|value| value.parse().ok()).filter(|&ms| ms != 0));
+    let bound = *BOUND.get_or_init(|| {
+        std::env::var("FERROSCRIPT_TIER_SETTLE_MS").ok().and_then(|value| value.parse().ok())
+            .or_else(|| Some(TIER_SETTLE_DEFAULT_MS.load(std::sync::atomic::Ordering::Relaxed)))
+            .filter(|&ms| ms != 0)
+    });
     if let Some(ms) = bound {
         let settled = crate::embedding::settle_tier_up_compiles(store, std::time::Duration::from_millis(ms));
         if crate::timings::enabled() { eprintln!("[timings] tier-up compiles settled at exit: {settled}"); }
